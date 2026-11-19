@@ -46,6 +46,7 @@ $FLEET_STATE/slot, else $XDG_STATE_HOME/fleet-canonicals/slot, else ~/.local/sta
   slot.json      the holder and the queue, rewritten atomically under the lock
   history.jsonl  one line per change, appended, never rewritten
   lock           the flock every command takes
+  shares/        one file per share claim, held under an flock by its claimant for its lifetime
 
 THE LOAD AT GRANT TIME. Every grant (an arbiter's, and a first-come one) records the machine's load
 at that moment as `grant_load` on the holder and on the history events, and `status` marks a slot
@@ -63,8 +64,10 @@ import fcntl
 import json
 import os
 import re
+import resource
 import secrets
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -98,6 +101,18 @@ usage: fleet-slot <command> [arguments]
               then run COMMAND in this process, or print one line and exit 0. --timeout gives
               up with exit 3. For untimed heavy work that must not land on another session's
               timed sample: it waits, it never takes the slot
+  share [--cores N] [--quiet] [--job KEY] [--timeout SECONDS] [--interval SECONDS] [--as NAME]
+        -- COMMAND...
+              PROTOTYPE: not yet a fleet practice. Run COMMAND as heavy work that
+              claims N cores from the machine's budget while it runs: it starts at once while
+              the running claims fit, and waits first come, first served when they do not. A
+              --quiet run (one whose tests are timed by the wall clock) starts only while the
+              claims are at or under the quiet budget, and holds every new claim to it while
+              it runs. A claim also waits while another session holds the timing slot.
+              --cores defaults to the largest of the job's last five measured runs, rounded
+              up, else 4; a claim over the budget is clamped. --job names the work (default:
+              the directory and the command's first two words). A share inside a share runs
+              in its parent's claim. Exit: COMMAND's status, or 3 when --timeout passed first
   check [<holder>]
               exit 0 when <holder> has the slot, or the slot is free with no grant pending; 1 when
               someone else holds it, or it is free but a grant is pending for another (with an
@@ -106,7 +121,8 @@ usage: fleet-slot <command> [arguments]
               line's usage file, else $FLEET_SLOT_AS, else the agents listing, asked only when
               the slot is held or queued); when that cannot be read, it is nobody's
 
-configuration: the keys `slot-grant-cpu-some-pct` and `slot-grant-mem-full-pct` (numbers; defaults 50
+configuration: `share-budget` and `share-quiet-budget` (cores; defaults twice the CPU count and
+the CPU count) bound share's claims; the keys `slot-grant-cpu-some-pct` and `slot-grant-mem-full-pct` (numbers; defaults 50
 and 10) set when a grant counts as under load; the key `slot-arbiter` (a list) in the fleet-canonicals config file
 ($FLEET_CANONICALS_CONFIG, else $XDG_CONFIG_HOME/fleet-canonicals/config). A value is used as
 written; empty means no arbiter. Unset, the arbiter is director-canonical when the fleet record
@@ -657,6 +673,11 @@ def snapshot(recent: int) -> dict:
         out["queue"].append({**e, "waiting_minutes": mins(t - int(e["at"]))})
     rel = [e for e in hist if e.get("event") == "release"]
     out["recent"] = rel[-recent:] if recent > 0 else []
+    total, quiet = share_budgets()
+    with locked(write=True) as d:
+        claims = live_claims(d)
+    out["shares"] = {"budget": total, "quiet_budget": quiet, "claims": claims,
+                     "claimed": sum(float(c["cores"]) for c in claims if c.get("admitted"))}
     return out
 
 
@@ -692,6 +713,12 @@ def cmd_status(argv: list[str]) -> int:
         print(f"{'recent' if i == 0 else '':8} {e['holder']} "
               f"{clock(start)}-{clock(start + int(e['held_seconds']))}, {mins(int(e['held_seconds']))} "
               f"of {e['minutes']} min: {e['what']}" + (f"  {n}" if (n := under_load_note(e.get("grant_load"))) else ""))
+    sh = s["shares"]
+    print(f"shares   {sh['claimed']:g} of {sh['budget']:g} cores claimed (quiet budget {sh['quiet_budget']:g})")
+    for c in sh["claims"]:
+        state = (f"since {clock(int(c['since']))}" if c.get("admitted")
+                 else f"waiting since {clock(int(c['asked']))}")
+        print(f"         {c['who']} {c['job']}: {float(c['cores']):g} cores{' quiet' if c.get('quiet') else ''}, {state}")
     if s["arbiters"]:
         print(f"arbiter  {', '.join(s['arbiters'])}")
     else:
@@ -826,8 +853,248 @@ def command_env() -> dict[str, str]:
     return env
 
 
+# ---- share: the shared side (prototype) -----------------------------------------------------
+#
+# WHY. The slot above is exclusive: one session at a time, for a timing measurement. Heavy work
+# that is not a measurement used to take it too, and sessions queued 5 to 25 minutes on a machine
+# at load 2 to 11 (measured 2026-11-17). Running everything in parallel instead, two or three
+# sessions' gates overlapped for about 7% of a day, and a browser check timed by the wall clock
+# failed in two of those overlaps (2026-11-18 and 2026-11-19). `share` admits heavy work by what it
+# CLAIMS, not by the load it observes: a claim is a number of cores, held while the command runs,
+# and work starts at once while the claims fit the machine's budget. Observing load to decide is a
+# race (every waiter sees the same dip and starts together); a claim counted under a lock is not.
+#
+# A claim is a file in shares/ that its claimant holds an flock on for as long as it lives. The
+# kernel drops the lock when the claimant exits, however it exits, so a reader tells a live claim
+# from a dead one by trying the lock, never by a PID (a sandbox cannot see other sessions' PIDs).
+# The lock is held by this process, not the command: the descriptor is not inherited, so a command
+# that daemonizes cannot hold a claim past the wrapper.
+
+SHARE_DEFAULT_CORES = 4
+SHARE_HISTORY_RUNS = 5
+
+
+def cpus() -> int:
+    v = os.environ.get("FLEET_SLOT_CPUS")
+    if v:
+        return max(1, int(v))
+    return os.cpu_count() or 1
+
+
+def share_budgets() -> tuple[float, float]:
+    """(budget, quiet budget) in cores: config `share-budget` (default twice the CPUs: Jeremy's
+    2026-10-10 figure, and the machine has carried 1.4 times its cores without failures) and
+    `share-quiet-budget` (default the CPU count: a load-sensitive run starts only when the claims
+    leave a core each)."""
+    c = config()
+
+    def val(key: str, default: float) -> float:
+        if key not in c or c[key] == "":
+            return default
+        try:
+            v = float(c[key])
+        except ValueError:
+            raise Usage(f"config: {key} must be a number, not '{c[key]}'")
+        if v <= 0:
+            raise Usage(f"config: {key} must be above 0")
+        return v
+
+    total = val("share-budget", 2.0 * cpus())
+    quiet = val("share-quiet-budget", float(cpus()))
+    return total, min(quiet, total)
+
+
+def shares_dir(d: Path) -> Path:
+    return d / "shares"
+
+
+def live_claims(d: Path, mine: str | None = None) -> list[dict]:
+    """Every live claim, oldest ticket first; a dead claimant's file is removed on the way. Called
+    under the slot lock, so no claim is added or admitted while this reads."""
+    out = []
+    sd = shares_dir(d)
+    if not sd.is_dir():
+        return out
+    for p in sorted(sd.glob("*.json")):
+        if p.stem == mine:
+            try:
+                out.append(json.loads(p.read_text(encoding="utf-8")))
+            except (OSError, ValueError):
+                pass
+            continue
+        try:
+            fd = os.open(p, os.O_RDONLY)
+        except FileNotFoundError:
+            continue
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                try:
+                    out.append(json.loads(p.read_text(encoding="utf-8")))
+                except (OSError, ValueError):
+                    pass   # a claim being written: its owner holds the lock, and it is live
+                continue
+            p.unlink(missing_ok=True)   # nobody holds it: the claimant has gone
+        finally:
+            os.close(fd)
+    return out
+
+
+def default_cores(d: Path, job: str) -> float:
+    """The job's last measured runs, rounded up (the largest of the last few, so a light run does
+    not under-claim the next heavy one); four cores for a job never measured."""
+    seen = [e["measured_cores"] for e in read_history(d)
+            if e.get("event") == "share-end" and e.get("job") == job
+            and isinstance(e.get("measured_cores"), (int, float))]
+    if not seen:
+        return float(SHARE_DEFAULT_CORES)
+    return float(max(1, -(-max(seen[-SHARE_HISTORY_RUNS:]) // 1)))
+
+
+def fits(claims: list[dict], me: dict, total: float, quiet: float) -> tuple[bool, str]:
+    running = [c for c in claims if c.get("admitted") and c["ticket"] != me["ticket"]]
+    used = sum(float(c["cores"]) for c in running)
+    after = used + float(me["cores"])
+    if me.get("quiet") and after > quiet:
+        return False, f"a quiet run needs the claims at or under {quiet:g} cores; {used:g} are claimed"
+    q = [c for c in running if c.get("quiet")]
+    if q and after > quiet:
+        return False, (f"{q[0]['who']}'s quiet run ({q[0]['job']}) holds the machine to {quiet:g} cores; "
+                       f"{used:g} are claimed")
+    if after > total:
+        return False, f"{used:g} of {total:g} cores are claimed"
+    return True, ""
+
+
+def describe_claims(claims: list[dict]) -> str:
+    return "; ".join(f"{c['who']} {c['job']} {float(c['cores']):g} cores"
+                     + ("" if c.get("admitted") else " (waiting)") + (" quiet" if c.get("quiet") else "")
+                     for c in claims) or "none"
+
+
+def cmd_share(argv: list[str]) -> int:
+    cmd: list[str] = []
+    if "--" in argv:
+        i = argv.index("--")
+        argv, cmd = argv[:i], argv[i + 1:]
+    if not cmd:
+        raise Usage("share: a command goes after --")
+    pos, opts = parse(argv, {"--cores": True, "--quiet": False, "--job": True, "--timeout": True,
+                             "--interval": True, "--as": True})
+    if pos:
+        raise Usage("share: no positional arguments (the command goes after --)")
+    if os.environ.get("FLEET_SLOT_SHARE"):
+        # Inside a share already: the parent's claim covers this command. Waiting here would wait
+        # on the parent, which waits on this: a deadlock by construction.
+        os.execvpe(cmd[0], cmd, command_env())
+
+    def num(key: str) -> float | None:
+        if key not in opts:
+            return None
+        try:
+            v = float(str(opts[key]))
+        except ValueError:
+            raise Usage(f"share: {key} takes a number") from None
+        if v <= 0 and key != "--timeout":
+            raise Usage(f"share: {key} must be above 0")
+        return v
+
+    timeout = num("--timeout")
+    interval = num("--interval") or 2.0
+    who = str(opts["--as"]) if "--as" in opts else (session_name(listing=False) or "unnamed")
+    job = str(opts["--job"]) if "--job" in opts else f"{Path.cwd().name}: {' '.join(cmd[:2])}"
+    total, quiet = share_budgets()
+    t0 = now()
+    ticket = f"{time.time_ns():020d}-{os.getpid()}"
+
+    with locked(write=True) as d:
+        cores = num("--cores") or default_cores(d, job)
+        ceiling = quiet if "--quiet" in opts else total
+        if cores > ceiling:
+            print(f"fleet-slot: share: {cores:g} cores is more than the {ceiling:g} a run may claim; "
+                  f"claiming {ceiling:g}", file=sys.stderr)
+            cores = ceiling
+        me = {"ticket": ticket, "who": who, "job": job, "cores": cores, "quiet": "--quiet" in opts,
+              "admitted": False, "asked": t0, "cwd": str(Path.cwd()), "cmd": " ".join(cmd)[:200]}
+        sd = shares_dir(d)
+        sd.mkdir(parents=True, exist_ok=True)
+        path = sd / f"{ticket}.json"
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o644)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+
+        def write_claim() -> None:
+            data = (json.dumps(me) + "\n").encode()
+            os.ftruncate(fd, 0)
+            os.pwrite(fd, data, 0)
+
+        write_claim()   # under the slot lock, so no reader sees this ticket without its contents
+    start = time.monotonic()
+    caller: str | None = None
+    try:
+        while True:
+            with locked(write=True) as d:
+                st = load(d)
+                if st["holder"] or st["queue"]:
+                    if caller is None:
+                        caller = str(opts["--as"]) if "--as" in opts else session_name(listing=True)
+                    slot_ok, why = go_ahead(st, caller)
+                else:
+                    slot_ok, why = True, ""
+                claims = live_claims(d, mine=ticket)
+                waiting = [c for c in claims if not c.get("admitted")]
+                ahead = [c for c in waiting if c["ticket"] < ticket]
+                if slot_ok and not ahead:
+                    ok, why = fits(claims, me, total, quiet)
+                elif slot_ok:
+                    ok, why = False, f"{len(ahead)} claim(s) ahead in line"
+                else:
+                    ok = False
+                if ok:
+                    me["admitted"] = True
+                    me["since"] = now()
+                    write_claim()
+                    append_history(d, {"at": iso(me["since"]), "t": me["since"], "event": "share-start",
+                                       "who": who, "job": job, "cores": cores, "quiet": me["quiet"],
+                                       "waited_seconds": me["since"] - t0,
+                                       "claims": [{k: c[k] for k in ("who", "job", "cores")}
+                                                  for c in claims if c.get("admitted")]})
+                    break
+            if timeout is not None and time.monotonic() - start >= timeout:
+                print(f"fleet-slot: share: gave up after {timeout:g}s: {why}. Claims: "
+                      f"{describe_claims([c for c in claims if c['ticket'] != ticket])}", file=sys.stderr)
+                return EXIT_TIMEOUT
+            time.sleep(interval)
+
+        env = command_env()
+        env["FLEET_SLOT_SHARE"] = ticket
+        before = resource.getrusage(resource.RUSAGE_CHILDREN)
+        w0 = time.monotonic()
+        child = subprocess.Popen(cmd, env=env)
+        # SIGTERM and SIGHUP are passed on. SIGINT is ignored here: from a terminal the command
+        # gets its own, and passing it on would deliver it twice.
+        forward = lambda sig, _frame: child.send_signal(sig)   # noqa: E731
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            signal.signal(sig, forward)
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        rc = child.wait()
+        wall = max(time.monotonic() - w0, 1e-6)
+        after = resource.getrusage(resource.RUSAGE_CHILDREN)
+        cpu = (after.ru_utime - before.ru_utime) + (after.ru_stime - before.ru_stime)
+        with locked(write=True) as d:
+            t = now()
+            append_history(d, {"at": iso(t), "t": t, "event": "share-end", "who": who, "job": job,
+                               "cores": cores, "quiet": me["quiet"], "rc": rc,
+                               "wall_seconds": round(wall, 1), "measured_cores": round(cpu / wall, 2)})
+        return rc if rc >= 0 else 128 - rc
+    finally:
+        path.unlink(missing_ok=True)
+        os.close(fd)
+
+
 COMMANDS = {"request": cmd_request, "grant": cmd_grant, "release": cmd_release,
-            "status": cmd_status, "check": cmd_check, "wait": cmd_wait}
+            "status": cmd_status, "check": cmd_check, "wait": cmd_wait,
+            "share": cmd_share}
 
 
 def main(argv: list[str]) -> int:

@@ -631,6 +631,189 @@ def test_records_from_before_grant_load_existed_still_render(isolated):
     assert "grant_load" not in js["holder"]
 
 
+# ---- share: the shared side, heavy work claiming cores from a machine budget ------------------
+
+def share_bg(*args, env=None):
+    e = dict(os.environ, **(env or {}))
+    return subprocess.Popen([sys.executable, str(TOOL), "share", *args], stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True, env=e)
+
+
+def budget(tmp_path, total=4, quiet=2):
+    """A 4-CPU machine with a budget of 4 cores and a quiet budget of 2, from the config file."""
+    (tmp_path / "config").write_text(f"share-budget = {total}\nshare-quiet-budget = {quiet}\n")
+    return {"FLEET_SLOT_CPUS": "4"}
+
+
+def hold_until(flag):
+    """A command that runs until `flag` exists (30 s at most), and marks that it started."""
+    return ["sh", "-c", f'touch "{flag}.started"; i=0; '
+                        f'while [ ! -e "{flag}" ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done']
+
+
+def started(flag, timeout=10.0):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if Path(f"{flag}.started").exists():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def shares(tmp_path):
+    return [e for e in history(tmp_path) if e.get("event", "").startswith("share-")]
+
+
+def test_share_on_an_idle_machine_runs_at_once_and_returns_the_status(isolated):
+    env = budget(isolated)
+    r = slot("share", "--cores", "1", "--as", "alpha", "--", "sh", "-c", "echo ran; exit 5", env=env)
+    assert r.returncode == 5 and r.stdout.strip() == "ran", r.stderr
+    ends = [e for e in shares(isolated) if e["event"] == "share-end"]
+    assert len(ends) == 1 and ends[0]["cores"] == 1 and ends[0]["rc"] == 5
+    assert isinstance(ends[0]["measured_cores"], float)
+    assert list((isolated / "slot" / "shares").iterdir()) == [], "the claim outlived its run"
+
+
+def test_share_waits_while_the_claims_would_pass_the_budget_then_runs(isolated):
+    env = budget(isolated)
+    flag = isolated / "a-done"
+    a = share_bg("--cores", "3", "--as", "alpha", "--interval", "0.1", "--", *hold_until(flag), env=env)
+    assert started(flag)
+    mark = isolated / "b-ran"
+    b = share_bg("--cores", "2", "--as", "beta", "--interval", "0.1", "--", "touch", str(mark), env=env)
+    time.sleep(1.0)
+    assert b.poll() is None and not mark.exists(), "3 + 2 cores ran on a budget of 4"
+    flag.touch()
+    assert a.wait(timeout=20) == 0
+    assert b.wait(timeout=20) == 0 and mark.exists()
+
+
+def test_share_admits_side_by_side_what_fits(isolated):
+    env = budget(isolated)
+    flag = isolated / "a-done"
+    a = share_bg("--cores", "2", "--as", "alpha", "--interval", "0.1", "--", *hold_until(flag), env=env)
+    assert started(flag)
+    r = slot("share", "--cores", "2", "--as", "beta", "--timeout", "5", "--interval", "0.1", "--",
+             "echo", "beside", env=env)
+    assert r.returncode == 0 and r.stdout.strip() == "beside", r.stderr
+    flag.touch()
+    assert a.wait(timeout=20) == 0
+
+
+def test_share_is_first_come_a_later_small_claim_does_not_pass_a_waiting_one(isolated):
+    env = budget(isolated)
+    flag = isolated / "a-done"
+    a = share_bg("--cores", "3", "--as", "alpha", "--interval", "0.1", "--", *hold_until(flag), env=env)
+    assert started(flag)
+    b = share_bg("--cores", "2", "--as", "beta", "--interval", "0.1", "--", "true", env=env)
+    time.sleep(0.5)
+    mark = isolated / "c-ran"
+    c = share_bg("--cores", "1", "--as", "gamma", "--interval", "0.1", "--", "touch", str(mark), env=env)
+    time.sleep(1.0)
+    assert c.poll() is None and not mark.exists(), "a later claim passed one waiting ahead of it"
+    flag.touch()
+    for p in (a, b, c):
+        assert p.wait(timeout=20) == 0
+    assert mark.exists()
+
+
+def test_a_quiet_share_waits_for_the_quiet_budget_and_holds_others_to_it(isolated):
+    env = budget(isolated)  # total 4, quiet 2
+    flag = isolated / "a-done"
+    a = share_bg("--cores", "2", "--as", "alpha", "--interval", "0.1", "--", *hold_until(flag), env=env)
+    assert started(flag)
+    qflag = isolated / "q-done"
+    q = share_bg("--cores", "1", "--quiet", "--as", "quiet", "--interval", "0.1", "--", *hold_until(qflag), env=env)
+    time.sleep(1.0)
+    assert q.poll() is None and not Path(f"{qflag}.started").exists(), \
+        "a quiet run started at 3 of a quiet budget of 2"
+    flag.touch()
+    assert a.wait(timeout=20) == 0
+    assert started(qflag)
+    mark = isolated / "d-ran"
+    d = share_bg("--cores", "2", "--as", "delta", "--interval", "0.1", "--", "touch", str(mark), env=env)
+    time.sleep(1.0)
+    assert d.poll() is None and not mark.exists(), "a run pushed a quiet run's machine past the quiet budget"
+    qflag.touch()
+    assert q.wait(timeout=20) == 0
+    assert d.wait(timeout=20) == 0 and mark.exists()
+
+
+def test_a_killed_claimant_frees_its_cores(isolated):
+    env = budget(isolated)
+    flag = isolated / "never"
+    a = share_bg("--cores", "4", "--as", "alpha", "--interval", "0.1", "--", *hold_until(flag), env=env)
+    assert started(flag)
+    a.kill()
+    a.wait(timeout=10)
+    r = slot("share", "--cores", "4", "--as", "beta", "--timeout", "5", "--interval", "0.1", "--",
+             "echo", "after", env=env)
+    assert r.returncode == 0 and r.stdout.strip() == "after", r.stderr
+    flag.touch()
+
+
+def test_a_nested_share_runs_inside_its_parents_claim(isolated):
+    env = budget(isolated)
+    inner = f'"{sys.executable}" "{TOOL}" share --cores 4 --as alpha --timeout 3 -- echo inner'
+    r = slot("share", "--cores", "4", "--as", "alpha", "--timeout", "5", "--", "sh", "-c", inner, env=env)
+    assert r.returncode == 0 and r.stdout.strip() == "inner", r.stderr
+
+
+def test_share_waits_while_another_session_holds_the_timing_slot(isolated):
+    env = budget(isolated)
+    granted("alpha")
+    r = slot("share", "--cores", "1", "--as", "beta", "--timeout", "0.5", "--interval", "0.1", "--",
+             "echo", "ran", env=env)
+    assert r.returncode == 3 and "held by alpha" in r.stderr and "ran" not in r.stdout
+
+
+def test_share_times_out_with_exit_3_naming_the_claims(isolated):
+    env = budget(isolated)
+    flag = isolated / "a-done"
+    a = share_bg("--cores", "4", "--as", "alpha", "--job", "big-gate", "--interval", "0.1", "--",
+                 *hold_until(flag), env=env)
+    assert started(flag)
+    r = slot("share", "--cores", "1", "--as", "beta", "--timeout", "0.5", "--interval", "0.1", "--",
+             "echo", "ran", env=env)
+    assert r.returncode == 3 and "alpha" in r.stderr and "big-gate" in r.stderr
+    flag.touch()
+    assert a.wait(timeout=20) == 0
+
+
+def test_a_claim_larger_than_the_budget_is_clamped_and_says_so(isolated):
+    env = budget(isolated)
+    r = slot("share", "--cores", "40", "--as", "alpha", "--timeout", "5", "--", "true", env=env)
+    assert r.returncode == 0 and "40" in r.stderr and "4" in r.stderr
+    assert [e for e in shares(isolated) if e["event"] == "share-end"][0]["cores"] == 4
+
+
+def test_cores_default_from_the_jobs_last_measured_runs_else_four(isolated):
+    env = dict(budget(isolated, total=32, quiet=16))
+    assert slot("share", "--as", "alpha", "--job", "fresh", "--", "true", env=env).returncode == 0
+    d = isolated / "slot"
+    with open(d / "history.jsonl", "a") as fh:
+        fh.write(json.dumps({"event": "share-end", "job": "seen", "cores": 4, "measured_cores": 6.2}) + "\n")
+        fh.write(json.dumps({"event": "share-end", "job": "seen", "cores": 4, "measured_cores": 2.0}) + "\n")
+    assert slot("share", "--as", "alpha", "--job", "seen", "--", "true", env=env).returncode == 0
+    ends = {e["job"]: e["cores"] for e in shares(isolated) if e["event"] == "share-end" and "rc" in e}
+    assert ends == {"fresh": 4, "seen": 7}
+
+
+def test_status_lists_the_running_and_waiting_shares(isolated):
+    env = budget(isolated)
+    flag = isolated / "a-done"
+    a = share_bg("--cores", "3", "--as", "alpha", "--job", "gate-a", "--interval", "0.1", "--",
+                 *hold_until(flag), env=env)
+    assert started(flag)
+    b = share_bg("--cores", "2", "--as", "beta", "--job", "gate-b", "--interval", "0.1", "--", "true", env=env)
+    time.sleep(0.5)
+    r = slot("status", env=env)
+    assert r.returncode == 0
+    assert "3 of 4 cores" in r.stdout and "gate-a" in r.stdout and "waiting" in r.stdout and "gate-b" in r.stdout
+    flag.touch()
+    assert a.wait(timeout=20) == 0 and b.wait(timeout=20) == 0
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q", "-p", "no:cacheprovider"]))
 
