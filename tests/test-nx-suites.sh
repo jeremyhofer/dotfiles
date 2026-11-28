@@ -184,18 +184,22 @@ cat > "$ws/tests/test-zz-probe.sh" <<'EOF'
 #!/bin/sh
 # Fails, naming why, unless it runs as the plugin promises.
 here=$(cd "$(dirname "$0")" && pwd)
-[ "$GIT_CONFIG_GLOBAL" = "$here/git-isolated.gitconfig" ] || { echo "GIT_CONFIG_GLOBAL=$GIT_CONFIG_GLOBAL"; exit 1; }
-[ "$(git config --global user.email)" = test@example.invalid ] || { echo "the isolated config is not read"; exit 1; }
-[ "$GIT_CONFIG_NOSYSTEM" = 1 ] && [ "$TEST_GIT_ISOLATED" = 1 ] || { echo "git isolation incomplete"; exit 1; }
-[ -z "${PYTHONDONTWRITEBYTECODE:-}" ] || { echo "bytecode is not written, so every suite process compiles its imports again"; exit 1; }
-case "$PYTHONPYCACHEPREFIX" in "$(cd "$here/.." && pwd)"*|'') echo "bytecode is read from the checkout: $PYTHONPYCACHEPREFIX"; exit 1 ;; esac
-(cd "$here" && python3 -c 'import zz_probe_mod') || { echo "the probe module did not import"; exit 1; }
-[ ! -e "$here/__pycache__" ] || { echo "bytecode was written inside the checkout: $here/__pycache__"; exit 1; }
-ls "$PYTHONPYCACHEPREFIX$here"/zz_probe_mod.*.pyc >/dev/null 2>&1 || { echo "no bytecode under the prefix: $PYTHONPYCACHEPREFIX$here"; exit 1; }
-[ "$FORCE_COLOR" = 0 ] && [ "$PY_COLORS" = 0 ] && [ "$NO_COLOR" = 1 ] || { echo "color is forced: FORCE_COLOR=$FORCE_COLOR"; exit 1; }
-case "${FLEET_SLOT_STATE:-}" in /nonexistent/*) [ ! -e "$FLEET_SLOT_STATE" ] || { echo "the slot state exists: $FLEET_SLOT_STATE"; exit 1; } ;;
-  *) echo "the machine's timing slot is reachable: FLEET_SLOT_STATE=${FLEET_SLOT_STATE:-unset}"; exit 1 ;; esac
-[ ! -t 0 ] && [ -z "$(cat)" ] || { echo "stdin is not empty"; exit 1; }
+[ "$GIT_CONFIG_GLOBAL" = "$here/git-isolated.gitconfig" ] || { echo "probe: GIT_CONFIG_GLOBAL=$GIT_CONFIG_GLOBAL"; exit 1; }
+[ "$(git config --global user.email)" = test@example.invalid ] || { echo "probe: the isolated config is not read"; exit 1; }
+[ "$GIT_CONFIG_NOSYSTEM" = 1 ] && [ "$TEST_GIT_ISOLATED" = 1 ] || { echo "probe: git isolation incomplete"; exit 1; }
+[ -z "${PYTHONDONTWRITEBYTECODE:-}" ] || { echo "probe: bytecode is not written, so every suite process compiles its imports again"; exit 1; }
+case "$PYTHONPYCACHEPREFIX" in "$(cd "$here/.." && pwd)"*|'') echo "probe: bytecode is read from the checkout: $PYTHONPYCACHEPREFIX"; exit 1 ;; esac
+(cd "$here" && python3 -c 'import zz_probe_mod') || { echo "probe: the probe module did not import"; exit 1; }
+[ ! -e "$here/__pycache__" ] || { echo "probe: bytecode was written inside the checkout: $here/__pycache__"; exit 1; }
+# Python places the bytecode by the module's absolute path, which an import from the working
+# directory takes from getcwd(): the physical path. Where the temporary directory is reached through a
+# symlink (macOS: /var is /private/var) that differs from `pwd`, so the check reads the physical one.
+phys=$(cd "$here" && pwd -P)
+ls "$PYTHONPYCACHEPREFIX$phys"/zz_probe_mod.*.pyc >/dev/null 2>&1 || { echo "probe: no bytecode under the prefix: $PYTHONPYCACHEPREFIX$phys"; exit 1; }
+[ "$FORCE_COLOR" = 0 ] && [ "$PY_COLORS" = 0 ] && [ "$NO_COLOR" = 1 ] || { echo "probe: color is forced: FORCE_COLOR=$FORCE_COLOR"; exit 1; }
+case "${FLEET_SLOT_STATE:-}" in /nonexistent/*) [ ! -e "$FLEET_SLOT_STATE" ] || { echo "probe: the slot state exists: $FLEET_SLOT_STATE"; exit 1; } ;;
+  *) echo "probe: the machine's timing slot is reachable: FLEET_SLOT_STATE=${FLEET_SLOT_STATE:-unset}"; exit 1 ;; esac
+[ ! -t 0 ] && [ -z "$(cat)" ] || { echo "probe: stdin is not empty"; exit 1; }
 echo probe-ran
 EOF
 printf 'X = 1\n' > "$ws/tests/zz_probe_mod.py"
@@ -203,7 +207,7 @@ printf 'test-zz-probe.sh tests/git-isolate.sh\n' >> "$ws/tests/coverage.map"
 git -C "$ws" add -A
 if nxin "$ws" run suite-zz-probe:test --outputStyle=static && grep -q probe-ran "$tmp/out"; then
   ok "a probe suite run through Nx sees isolated git, bytecode outside the checkout, no color, no timing slot, an empty stdin"
-else bad "the probe suite through Nx" "$(grep -v '^$' "$tmp/out" | tail -5) $(errs)"; fi
+else bad "the probe suite through Nx" "$(grep '^probe:' "$tmp/out") $(grep -v '^$' "$tmp/out" | tail -5) $(errs)"; fi
 
 echo "== the differential: Nx's reach against the map's own dialect"
 # Chosen to cover each way a path can reach a suite: a leaf tool with one suite (plus the
