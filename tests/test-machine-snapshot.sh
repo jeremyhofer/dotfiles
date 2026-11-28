@@ -398,5 +398,46 @@ rec 1045
 eq "io: a previous sample without totals gives no growth" "$(field disk) $(field io_cgroups)" '"absent" "absent"'
 rm -rf "$w/sys"; mkdir -p "$w/sys"
 
+# 18) The GPU readings (macOS): `ioreg -r -d 1 -c IOAccelerator -a` lists each GPU as a plist dict
+#     whose PerformanceStatistics carry the driver's utilization figures and a count of GPU
+#     recoveries since boot. $MACHINE_SNAPSHOT_IOREG names a file that stands in for ioreg's output,
+#     so the parsing and the window summary are tested here; tests/test-machine-snapshot-darwin.sh
+#     reads the real ioreg. The fixture keeps the shape read on an M4 Mac on 2026-11-28: other keys
+#     beside the statistics, and percentages as integers.
+export MACHINE_SNAPSHOT_DIR="$w/state-gpu" MACHINE_SNAPSHOT_IOREG="$w/ioreg.plist"
+reset; A="$MACHINE_SNAPSHOT_DIR"
+# ioreg_fx DEVICE RENDERER TILER INUSE_BYTES RECOVERIES
+ioreg_fx() { python3 -c "
+import plistlib, sys
+st = {'Alloc system memory': 3049291776, 'Device Utilization %': $1, 'Renderer Utilization %': $2,
+      'Tiler Utilization %': $3, 'In use system memory': $4, 'recoveryCount': $5, 'SplitSceneCount': 0}
+gpu = {'IOClass': 'AGXAcceleratorG16G', 'AGCInfo': {'fBusyCount': 0}, 'PerformanceStatistics': st}
+sys.stdout.buffer.write(plistlib.dumps([gpu]))" > "$MACHINE_SNAPSHOT_IOREG"; }
+ioreg_fx 0 0 0 13369344 0
+rec 1000
+ioreg_fx 41 37 12 268435456 2
+rec 1015
+eq "gpu: the driver's utilization, memory in use and recoveries are recorded" "$(field gpu)" \
+  '{"device_pct": 41, "mem_mb": 256, "recoveries": 2, "renderer_pct": 37, "tiler_pct": 12}'
+has "gpu: now shows it" "$(MACHINE_SNAPSHOT_NOW=1016 python3 "$TOOL" now)" "gpu device 41%"
+printf 'not a plist' > "$MACHINE_SNAPSHOT_IOREG"
+rec 1030
+eq "gpu: unreadable output loses the figure, not the sample" "$(field gpu) $(hist_ts "$A")" \
+  '"absent" 1015.0 1030.0'
+ioreg_fx 95 90 20 268435456 3
+rec 1045
+s=$(MACHINE_SNAPSHOT_NOW=1046 python3 "$TOOL" since 5)
+has "gpu: a window summary gives the mean, max and samples over 80%" "$s" \
+  "device       mean  68.0%  max  95.0%  over 80%: 1 of 2"
+has "gpu: and the recoveries within the window, not since boot" "$s" "GPU recoveries in the window: 1"
+# A reboot restarts the count: 3, then 0 after the reboot, then 1 is one recovery, not -2.
+ioreg_fx 10 10 10 268435456 0; rec 1060
+ioreg_fx 10 10 10 268435456 1; rec 1075
+has "gpu: a reboot inside the window counts from zero" \
+  "$(MACHINE_SNAPSHOT_NOW=1076 python3 "$TOOL" between @1044 @1076)" "GPU recoveries in the window: 1"
+unset MACHINE_SNAPSHOT_IOREG
+lacks "gpu: a window with no GPU figure prints no GPU table" \
+  "$(MACHINE_SNAPSHOT_NOW=1031 python3 "$TOOL" between @1029 @1031)" "GPU"
+
 echo "passed $pass, failed $fail"
 [ "$fail" -eq 0 ]

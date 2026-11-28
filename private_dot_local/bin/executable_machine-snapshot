@@ -88,11 +88,17 @@ workstation's history, 31.7 MB, gzipped to 1.9 MB (2026-11-28).
 LINUX reads /proc; $MACHINE_SNAPSHOT_PROC replaces /proc for the test suite. MACOS reads the same
 facts through libproc (proc_pid_rusage for CPU, the CPU of reaped children, and disk I/O;
 proc_pidinfo for parent, state, start time, name and working directory; the KERN_PROCARGS2 sysctl
-for the command line), run every 15 seconds by a LaunchAgent. Three differences, each shown in the
+for the command line), run every 15 seconds by a LaunchAgent. Four differences, each shown in the
 output rather than hidden:
 - Pressure: macOS has no /proc/pressure. A sample records the kernel's memory pressure level
   (1 normal, 2 warning, 4 critical), the thermal pressure level (0 nominal, 1 moderate, 2 heavy,
   3 trapping, 4 sleeping) and swap in use, and a window summary counts samples at warning or worse.
+- GPU (macOS only): from `ioreg -r -d 1 -c IOAccelerator -a` (no root, about 10 ms on the CI
+  node, 2026-11-28), the device, renderer and tiler utilization as the driver reports them at the
+  sample (Apple does not document whether the driver smooths them), the GPU memory in use, and its
+  count of GPU recoveries since boot. A window summary
+  gives each utilization's mean, max and samples over 80%, and the recoveries within the window.
+  Linux records no GPU figure.
 - Visibility: as an ordinary user it sees its own user's processes only. macOS answers nothing at
   all about other users' (473 of 782 processes seen on the CI node, 2026-10-17), so root daemons
   such as WindowServer and kernel_task show only in the load average. On the CI node the CI work,
@@ -105,9 +111,11 @@ import glob
 import gzip
 import json
 import os
+import plistlib
 import subprocess
 import sys
 import time
+from xml.parsers.expat import ExpatError
 
 PROC = os.environ.get("MACHINE_SNAPSHOT_PROC", "/proc")
 SYS = os.environ.get("MACHINE_SNAPSHOT_SYS", "/sys")
@@ -127,6 +135,8 @@ TICK = os.sysconf("SC_CLK_TCK")
 HOME = os.path.expanduser("~")
 # The directory whose filesystem use is recorded with each sample; replaceable for the test suite.
 TMP_DIR = os.environ.get("MACHINE_SNAPSHOT_TMP", "/tmp")
+# A file standing in for `ioreg`'s output, for the test suite; set, the GPU is read on any system.
+IOREG = os.environ.get("MACHINE_SNAPSHOT_IOREG")
 # Rows that did less I/O than this in an interval (and are not otherwise kept) are left out of the
 # history, as MIN_CPU does for CPU: it keeps the file small on a busy machine.
 MIN_IO = float(os.environ.get("MACHINE_SNAPSHOT_MIN_IO_MB", "1")) * 1048576
@@ -278,6 +288,40 @@ def tmp_label(t):
     if mount and mount != os.path.realpath(d):
         return f"{mount} (the volume holding {d})"
     return d
+
+
+def gpu():
+    """macOS: the GPU's figures as its driver reports them at the sample, from the
+    PerformanceStatistics of the first IOAccelerator that has them; None when unreadable, so a
+    failed read loses the figure and never the sample. The percentages are a gauge read at the
+    sample, not a mean this tool takes over the interval; whether the driver smooths them is not
+    documented, so a window's mean of them is an estimate of its utilization, as with any sampled
+    gauge. `recoveries` counts GPU recoveries (resets after
+    a hang) since boot; a window reports its growth. $MACHINE_SNAPSHOT_IOREG names a file standing
+    in for ioreg's output, for the test suite."""
+    try:
+        if IOREG:
+            with open(IOREG, "rb") as fh:
+                raw = fh.read()
+        else:
+            raw = subprocess.run(["/usr/sbin/ioreg", "-r", "-d", "1", "-c", "IOAccelerator", "-a"],
+                                 capture_output=True, timeout=5, stdin=subprocess.DEVNULL,
+                                 check=True).stdout
+        entries = plistlib.loads(raw)
+    except (OSError, subprocess.SubprocessError, ValueError, ExpatError):
+        return None
+    for e in entries if isinstance(entries, list) else []:
+        st = e.get("PerformanceStatistics") if isinstance(e, dict) else None
+        if isinstance(st, dict) and "Device Utilization %" in st:
+            out = {"device_pct": st["Device Utilization %"]}
+            for key, name in (("renderer_pct", "Renderer Utilization %"),
+                              ("tiler_pct", "Tiler Utilization %"), ("recoveries", "recoveryCount")):
+                if name in st:
+                    out[key] = st[name]
+            if "In use system memory" in st:
+                out["mem_mb"] = st["In use system memory"] // 1048576
+            return out
+    return None
 
 
 def read_io(base):
@@ -554,6 +598,9 @@ def cmd_record():
     usage = tmp_usage()
     if usage:
         sample["tmp"] = usage
+    g = gpu() if DARWIN or IOREG else None
+    if g:
+        sample["gpu"] = g
     totals = None
     if not DARWIN:
         totals = io_totals()
@@ -672,14 +719,16 @@ def when(ts):
 
 
 def header(s):
-    p = s.get("pressure", {})
+    p, g = s.get("pressure", {}), s.get("gpu")
+    gpu_part = (f"  |  gpu device {g['device_pct']}% renderer {g.get('renderer_pct', '?')}% tiler "
+                f"{g.get('tiler_pct', '?')}%" if g else "")
     if "memory_level" in p or "thermal_level" in p:
         return (f"load {' '.join(s.get('load', []))}  |  memory pressure level "
                 f"{p.get('memory_level', '?')} (1 normal, 2 warn, 4 critical)  thermal level "
-                f"{p.get('thermal_level', '?')}  swap {p.get('swap_mb', 0)} MB")
+                f"{p.get('thermal_level', '?')}  swap {p.get('swap_mb', 0)} MB" + gpu_part)
     return (f"load {' '.join(s.get('load', []))}  |  pressure avg10: cpu {p.get('cpu_some', 0):.0f}%"
             f"  io {p.get('io_some', 0):.0f}% (all stalled {p.get('io_full', 0):.0f}%)"
-            f"  memory {p.get('memory_some', 0):.0f}%")
+            f"  memory {p.get('memory_some', 0):.0f}%" + gpu_part)
 
 
 def gb(n):
@@ -738,6 +787,8 @@ def summarize(start, end):
     cores = int(os.environ.get("MACHINE_SNAPSHOT_CORES") or os.cpu_count() or 1)
     accounted, over_cores = [], 0
     busy, cg_stall, io_samples = {}, {}, 0
+    gpu_pct = {"device_pct": [], "renderer_pct": [], "tiler_pct": []}
+    recoveries = []
     for s in window(start, end):
         n += 1
         span += s.get("interval") or 0
@@ -755,6 +806,11 @@ def summarize(start, end):
                 have = cg_stall.setdefault(g["cg"], [0, 0])
                 have[0] += g["some_ms"]
                 have[1] += g["full_ms"]
+        for key, have in gpu_pct.items():
+            if key in s.get("gpu", {}):
+                have.append(s["gpu"][key])
+        if "recoveries" in s.get("gpu", {}):
+            recoveries.append(s["gpu"]["recoveries"])
         if s.get("tmp"):
             tmp_used.append(s["tmp"]["used"])
             tmp_size = max(tmp_size, s["tmp"]["size"])
@@ -806,6 +862,19 @@ def summarize(start, end):
             print(f"  {some / 1000:8.1f}  {full / 1000:8.1f}  {cg}")
         if not cg_stall:
             print("  none")
+    if gpu_pct["device_pct"]:
+        # A gauge read at each sample, not interval means (see gpu()).
+        print(f"\nGPU utilization at each sample (mean, max, samples over 80%; "
+              f"{len(gpu_pct['device_pct'])} samples):")
+        for key, v in gpu_pct.items():
+            if v:
+                print(f"  {key[:-4]:<12} mean {sum(v) / len(v):5.1f}%  max {max(v):5.1f}%  "
+                      f"over 80%: {sum(1 for x in v if x > 80)} of {len(v)}")
+        if recoveries:
+            # The count is since boot; a reboot inside the window restarts it, so a fall counts
+            # from zero rather than going negative.
+            grown = sum(b - a if b >= a else b for a, b in zip(recoveries, recoveries[1:]))
+            print(f"  GPU recoveries in the window: {grown}")
     if tmp_used:
         print(f"\n{tmp_label(tmp_last)} used: min {gb(min(tmp_used))}, max {gb(max(tmp_used))} "
               f"of {gb(tmp_size)}")

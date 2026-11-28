@@ -62,12 +62,19 @@ v(pr.get("memory_level") in (1, 2, 4), f"memory pressure level read ({pr.get('me
 v("thermal_level" in pr and 0 <= pr["thermal_level"] <= 4, f"thermal level read ({pr.get('thermal_level')})")
 v("swap_mb" in pr, "swap read")
 v(len(s["load"]) == 3, "load read")
+# The GPU, from ioreg: present on every Apple Silicon Mac, each percentage an integer 0 to 100.
+g = s.get("gpu") or {}
+v(all(isinstance(g.get(k), int) and 0 <= g[k] <= 100
+      for k in ("device_pct", "renderer_pct", "tiler_pct")),
+  f"GPU utilization read ({g or 'absent'})")
+v(isinstance(g.get("recoveries"), int) and isinstance(g.get("mem_mb"), int),
+  f"GPU recoveries and memory in use read ({g or 'absent'})")
 PY
 while IFS= read -r line; do
   case "$line" in ok\ *) ok "${line#ok }" ;; *) bad "${line#BAD }" ;; esac
 done < "$tmp/verdicts"
 
-"$py" "$ms" now > "$tmp/now" 2>&1 && grep -q "memory pressure level" "$tmp/now" && ok "now prints" || bad "now: $(head -3 "$tmp/now")"
+"$py" "$ms" now > "$tmp/now" 2>&1 && grep -q "memory pressure level" "$tmp/now" && grep -q "gpu device" "$tmp/now" && ok "now prints" || bad "now: $(head -3 "$tmp/now")"
 "$py" "$ms" since 5 > "$tmp/since" 2>&1 && grep -q "pressure (mean" "$tmp/since" && ok "since prints" || bad "since: $(head -3 "$tmp/since")"
 
 kill "$busy" "$parent" 2>/dev/null || true
