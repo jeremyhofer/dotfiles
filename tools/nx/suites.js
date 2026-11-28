@@ -100,11 +100,16 @@ const ENV_INPUTS = ['SANDBOX_RUNTIME', 'RUN_MUTANTS'];
 //     tests/git-isolate.sh it is already done. The path is built from the task's working directory
 //     (the workspace root) in the command, never written into the graph, so every checkout of the
 //     repository computes the same task hash and shares one cache;
-//   * Python writes no bytecode and pytest no cache directory: written inside the checkout they are
-//     files one suite leaves for the next to read, which a cache hit cannot restore and Nx cannot hash.
-//     PYTHONPYCACHEPREFIX, set in the command to a directory under $TMPDIR that nothing writes, moves
-//     the bytecode Python and pytest's assertion rewriting would READ out of the checkout too: a
-//     stale tests/__pycache__ left by a run by hand was read by a suite (verify-task-io, at landing);
+//   * no bytecode and no pytest cache directory inside the checkout: there they are files one suite
+//     leaves for the next to read, which a cache hit cannot restore and Nx cannot hash, and a stale
+//     tests/__pycache__ left by a run by hand was once read by a suite (verify-task-io, at landing).
+//     PYTHONPYCACHEPREFIX, set in the command to a directory under $TMPDIR, moves every bytecode
+//     file Python and pytest's assertion rewriting write or read out of the checkout. Bytecode IS
+//     written there: with PYTHONDONTWRITEBYTECODE as well, the directory stayed empty and every
+//     suite process compiled pytest and its imports from source, about three times a Python
+//     suite's own CPU on a session whose $TMPDIR is new (measured 2026-11-28 on the workstation:
+//     one suite took 22.6 s with the directory empty and 6.0 s with it filled). Python checks each
+//     bytecode file against its source's modification time and size, as it does everywhere;
 //   * no color. Nx sets FORCE_COLOR=true for every task, so a child pytest colored its summary and a
 //     suite matching `\b1 failed\b` in it found an escape code where the word boundary was: every
 //     mutant meta-test failed under Nx while passing outside it (measured with Nx 24.0.5). A suite
@@ -119,7 +124,6 @@ const ENV_INPUTS = ['SANDBOX_RUNTIME', 'RUN_MUTANTS'];
 const SUITE_ENV = {
   GIT_CONFIG_NOSYSTEM: '1',
   TEST_GIT_ISOLATED: '1',
-  PYTHONDONTWRITEBYTECODE: '1',
   PYTEST_ADDOPTS: '-p no:cacheprovider',
   FORCE_COLOR: '0',
   NO_COLOR: '1',
@@ -139,7 +143,7 @@ function suiteCommand(suite, head) {
       fail('tests/' + suite + ': its first line names no interpreter this plugin runs (sh, bash, zsh, or `uv run --script`): ' + (bang || '(empty)'));
     }
   }
-  return 'GIT_CONFIG_GLOBAL="$PWD/tests/git-isolated.gitconfig" PYTHONPYCACHEPREFIX="${TMPDIR:-/tmp}/suites-no-pycache" exec ' + interp + ' tests/' + suite + ' < /dev/null';
+  return 'GIT_CONFIG_GLOBAL="$PWD/tests/git-isolated.gitconfig" PYTHONPYCACHEPREFIX="${TMPDIR:-/tmp}/suites-pycache" exec ' + interp + ' tests/' + suite + ' < /dev/null';
 }
 
 // The map's globs as regexes in the map's own dialect. Kept as a regex, not a Nx glob, for the jobs

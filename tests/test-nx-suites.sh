@@ -7,14 +7,15 @@
 # cached and hashes SANDBOX_RUNTIME and RUN_MUTANTS; a whole-tree check hashes the tracked file list
 # and a leaf suite does not; a suite marked `# run-all: serial` gets `parallelism: false`, an
 # unmarked one not. All read from one `nx graph`. (2) A TASK REALLY RUNS that way: in a scratch copy
-# of the tree, a probe suite run through Nx sees the isolated git config, no bytecode and stdin at
-# /dev/null. (3) A DIFFERENTIAL: for a handful of paths, the suites Nx says are affected equal the
-# suites whose map globs match the path when read in the map's own dialect (the plugin's
-# globToRegExp, which the coverage check uses), so the hash and the coverage check cannot disagree
-# about a suite's reach. (4) Two suite files naming one project are refused. (5) A map that cannot
-# be trusted (a glob matching nothing, a line naming no suite, a line with no globs, a glob outside
-# the translated subset) makes the plugin throw rather than yield a partial graph, each tried against
-# the plugin directly beside a control that passes, and one through Nx to show that Nx fails with it.
+# of the tree, a probe suite run through Nx sees the isolated git config, bytecode kept outside the
+# checkout and stdin at /dev/null. (3) A DIFFERENTIAL: for a handful of paths, the suites Nx says
+# are affected equal the suites whose map globs match the path when read in the map's own dialect
+# (the plugin's globToRegExp, which the coverage check uses), so the hash and the coverage check
+# cannot disagree about a suite's reach. (4) Two suite files naming one project are refused. (5) A
+# map that cannot be trusted (a glob matching nothing, a line naming no suite, a line with no globs,
+# a glob outside the translated subset) makes the plugin throw rather than yield a partial graph,
+# each tried against the plugin directly beside a control that passes, and one through Nx to show
+# that Nx fails with it.
 # (6) Every suite's cache key holds the mise binary, and that input is steady across two runs and
 # changed by a stand-in mise, measured by the entries Nx writes to a scratch cache directory.
 #
@@ -103,7 +104,7 @@ for t in "$here"/test-*.sh "$here"/test-*.py; do
     *) interp=$(sed -n '1s|^#!.*[/ ]||p' "$t") ;;
   esac
   ncmd=$((ncmd + 1))
-  expect="GIT_CONFIG_GLOBAL=\"\$PWD/tests/git-isolated.gitconfig\" PYTHONPYCACHEPREFIX=\"\${TMPDIR:-/tmp}/suites-no-pycache\" exec $interp tests/$s < /dev/null"
+  expect="GIT_CONFIG_GLOBAL=\"\$PWD/tests/git-isolated.gitconfig\" PYTHONPYCACHEPREFIX=\"\${TMPDIR:-/tmp}/suites-pycache\" exec $interp tests/$s < /dev/null"
   [ "$(field "$(proj "$t")" 2)" = "$expect" ] || { nbadcmd=$((nbadcmd + 1)); printf '        %s: %s\n' "$s" "$(field "$(proj "$t")" 2)"; }
 done
 [ "$nbadcmd" = 0 ] && ok "each of $ncmd targets runs its suite under the shebang's interpreter, git isolated" \
@@ -122,7 +123,7 @@ nenv=$(awk -F '\t' '$5 == "RUN_MUTANTS,SANDBOX_RUNTIME"' "$tmp/targets" | wc -l 
 ncached=$(awk -F '\t' '$3 == "true"' "$tmp/targets" | wc -l | tr -d ' ')
 [ "$ncached" = $((nwant - 1)) ] && ok "every other suite target is cached ($ncached)" \
   || bad "cached suite targets" "$ncached of $((nwant - 1))"
-niso=$(grep -cF '"GIT_CONFIG_NOSYSTEM":"1","TEST_GIT_ISOLATED":"1","PYTHONDONTWRITEBYTECODE":"1","PYTEST_ADDOPTS":"-p no:cacheprovider","FORCE_COLOR":"0","NO_COLOR":"1","PY_COLORS":"0","FLEET_SLOT_STATE":"/nonexistent/fleet-slot-for-suites"' "$tmp/targets")
+niso=$(grep -cF '"GIT_CONFIG_NOSYSTEM":"1","TEST_GIT_ISOLATED":"1","PYTEST_ADDOPTS":"-p no:cacheprovider","FORCE_COLOR":"0","NO_COLOR":"1","PY_COLORS":"0","FLEET_SLOT_STATE":"/nonexistent/fleet-slot-for-suites"' "$tmp/targets")
 [ "$niso" = "$nwant" ] && ok "all $nwant suite targets get the isolating environment" || bad "suite targets with the isolating environment" "$niso of $nwant"
 
 for s in suite-repo-hygiene suite-coverage-map suite-nx-suites suite-npm-registry; do
@@ -186,18 +187,22 @@ here=$(cd "$(dirname "$0")" && pwd)
 [ "$GIT_CONFIG_GLOBAL" = "$here/git-isolated.gitconfig" ] || { echo "GIT_CONFIG_GLOBAL=$GIT_CONFIG_GLOBAL"; exit 1; }
 [ "$(git config --global user.email)" = test@example.invalid ] || { echo "the isolated config is not read"; exit 1; }
 [ "$GIT_CONFIG_NOSYSTEM" = 1 ] && [ "$TEST_GIT_ISOLATED" = 1 ] || { echo "git isolation incomplete"; exit 1; }
-[ "$PYTHONDONTWRITEBYTECODE" = 1 ] || { echo "bytecode may be written"; exit 1; }
+[ -z "${PYTHONDONTWRITEBYTECODE:-}" ] || { echo "bytecode is not written, so every suite process compiles its imports again"; exit 1; }
 case "$PYTHONPYCACHEPREFIX" in "$(cd "$here/.." && pwd)"*|'') echo "bytecode is read from the checkout: $PYTHONPYCACHEPREFIX"; exit 1 ;; esac
+(cd "$here" && python3 -c 'import zz_probe_mod') || { echo "the probe module did not import"; exit 1; }
+[ ! -e "$here/__pycache__" ] || { echo "bytecode was written inside the checkout: $here/__pycache__"; exit 1; }
+ls "$PYTHONPYCACHEPREFIX$here"/zz_probe_mod.*.pyc >/dev/null 2>&1 || { echo "no bytecode under the prefix: $PYTHONPYCACHEPREFIX$here"; exit 1; }
 [ "$FORCE_COLOR" = 0 ] && [ "$PY_COLORS" = 0 ] && [ "$NO_COLOR" = 1 ] || { echo "color is forced: FORCE_COLOR=$FORCE_COLOR"; exit 1; }
 case "${FLEET_SLOT_STATE:-}" in /nonexistent/*) [ ! -e "$FLEET_SLOT_STATE" ] || { echo "the slot state exists: $FLEET_SLOT_STATE"; exit 1; } ;;
   *) echo "the machine's timing slot is reachable: FLEET_SLOT_STATE=${FLEET_SLOT_STATE:-unset}"; exit 1 ;; esac
 [ ! -t 0 ] && [ -z "$(cat)" ] || { echo "stdin is not empty"; exit 1; }
 echo probe-ran
 EOF
+printf 'X = 1\n' > "$ws/tests/zz_probe_mod.py"
 printf 'test-zz-probe.sh tests/git-isolate.sh\n' >> "$ws/tests/coverage.map"
 git -C "$ws" add -A
 if nxin "$ws" run suite-zz-probe:test --outputStyle=static && grep -q probe-ran "$tmp/out"; then
-  ok "a probe suite run through Nx sees isolated git, no bytecode, no color, no timing slot, an empty stdin"
+  ok "a probe suite run through Nx sees isolated git, bytecode outside the checkout, no color, no timing slot, an empty stdin"
 else bad "the probe suite through Nx" "$(grep -v '^$' "$tmp/out" | tail -5) $(errs)"; fi
 
 echo "== the differential: Nx's reach against the map's own dialect"
