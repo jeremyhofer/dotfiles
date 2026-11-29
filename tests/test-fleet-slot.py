@@ -64,9 +64,9 @@ def pressure(tmp_path, cpu=0.0, mem=0.0):
                               f"full avg10={mem:.2f} avg60=1.00 avg300=1.00 total=1\n")
 
 
-def slot(*args, env=None):
+def slot(*args, env=None, cwd=None):
     e = dict(os.environ, **(env or {}))
-    return subprocess.run([sys.executable, str(TOOL), *args], capture_output=True, text=True, env=e)
+    return subprocess.run([sys.executable, str(TOOL), *args], capture_output=True, text=True, env=e, cwd=cwd)
 
 
 def inside(tmp_path, name, sid="sid-1"):
@@ -639,10 +639,17 @@ def share_bg(*args, env=None):
                             stderr=subprocess.PIPE, text=True, env=e)
 
 
-def budget(tmp_path, total=4, quiet=2):
-    """A 4-CPU machine with a budget of 4 cores and a quiet budget of 2, from the config file."""
-    (tmp_path / "config").write_text(f"share-budget = {total}\nshare-quiet-budget = {quiet}\n")
-    return {"FLEET_SLOT_CPUS": "4"}
+def budget(tmp_path, total=4, quiet=2, mode="enforce", quiet_limit=None, extra="", cpus=4):
+    """A 4-CPU machine with a budget of 4 cores and a quiet budget of 2, from the config file.
+    Enforcing unless `mode` says otherwise (None leaves the key out, so the default applies); the
+    quiet limit is off unless `quiet_limit` says so."""
+    lines = [f"share-budget = {total}", f"share-quiet-budget = {quiet}"]
+    if mode:
+        lines.append(f"share-mode = {mode}")
+    if quiet_limit:
+        lines.append(f"share-quiet-limit = {quiet_limit}")
+    (tmp_path / "config").write_text("\n".join(lines) + "\n" + extra)
+    return {"FLEET_SLOT_CPUS": str(cpus)}
 
 
 def hold_until(flag):
@@ -670,7 +677,7 @@ def test_share_on_an_idle_machine_runs_at_once_and_returns_the_status(isolated):
     assert r.returncode == 5 and r.stdout.strip() == "ran", r.stderr
     ends = [e for e in shares(isolated) if e["event"] == "share-end"]
     assert len(ends) == 1 and ends[0]["cores"] == 1 and ends[0]["rc"] == 5
-    assert isinstance(ends[0]["measured_cores"], float)
+    assert isinstance(ends[0]["mean_cores"], float) and "measured_cores" not in ends[0]
     assert list((isolated / "slot" / "shares").iterdir()) == [], "the claim outlived its run"
 
 
@@ -718,7 +725,7 @@ def test_share_is_first_come_a_later_small_claim_does_not_pass_a_waiting_one(iso
 
 
 def test_a_quiet_share_waits_for_the_quiet_budget_and_holds_others_to_it(isolated):
-    env = budget(isolated)  # total 4, quiet 2
+    env = budget(isolated, quiet_limit="on")  # total 4, quiet 2
     flag = isolated / "a-done"
     a = share_bg("--cores", "2", "--as", "alpha", "--interval", "0.1", "--", *hold_until(flag), env=env)
     assert started(flag)
@@ -787,18 +794,6 @@ def test_a_claim_larger_than_the_budget_is_clamped_and_says_so(isolated):
     assert [e for e in shares(isolated) if e["event"] == "share-end"][0]["cores"] == 4
 
 
-def test_cores_default_from_the_jobs_last_measured_runs_else_four(isolated):
-    env = dict(budget(isolated, total=32, quiet=16))
-    assert slot("share", "--as", "alpha", "--job", "fresh", "--", "true", env=env).returncode == 0
-    d = isolated / "slot"
-    with open(d / "history.jsonl", "a") as fh:
-        fh.write(json.dumps({"event": "share-end", "job": "seen", "cores": 4, "measured_cores": 6.2}) + "\n")
-        fh.write(json.dumps({"event": "share-end", "job": "seen", "cores": 4, "measured_cores": 2.0}) + "\n")
-    assert slot("share", "--as", "alpha", "--job", "seen", "--", "true", env=env).returncode == 0
-    ends = {e["job"]: e["cores"] for e in shares(isolated) if e["event"] == "share-end" and "rc" in e}
-    assert ends == {"fresh": 4, "seen": 7}
-
-
 def test_status_lists_the_running_and_waiting_shares(isolated):
     env = budget(isolated)
     flag = isolated / "a-done"
@@ -812,6 +807,419 @@ def test_status_lists_the_running_and_waiting_shares(isolated):
     assert "3 of 4 cores" in r.stdout and "gate-a" in r.stdout and "waiting" in r.stdout and "gate-b" in r.stdout
     flag.touch()
     assert a.wait(timeout=20) == 0 and b.wait(timeout=20) == 0
+
+
+# ---- share, the admission record's gaps the prototype left (mode, peaks, job key, quiet, tasks) -----
+
+def wait_for(pred, timeout=10.0):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if pred():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def claim_files(tmp_path):
+    return sorted((tmp_path / "slot" / "shares").glob("*.json"))
+
+
+def starts(tmp_path):
+    return [e for e in shares(tmp_path) if e["event"] == "share-start"]
+
+
+def ends(tmp_path):
+    return [e for e in shares(tmp_path) if e["event"] == "share-end"]
+
+
+def seed(tmp_path, *events):
+    d = tmp_path / "slot"
+    d.mkdir(exist_ok=True)
+    with open(d / "history.jsonl", "a") as fh:
+        for e in events:
+            fh.write(json.dumps(e) + "\n")
+
+
+def ended(job, ticket, pid=77, ago=300):
+    t = int(time.time())
+    return {"event": "share-end", "job": job, "ticket": ticket, "session_pid": pid, "since": t - ago - 100,
+            "end": t - ago, "t": t - ago, "cores": 2, "rc": 0}
+
+
+def peak_event(job, ticket, peak):
+    return {"event": "share-peak", "job": job, "ticket": ticket, "peak_cores": peak, "samples": 9}
+
+
+SNAPSHOT_STUB = """#!/bin/sh
+echo "$@" >> "$STUB_LOG"
+[ -n "$STUB_FAIL" ] && { echo 'boom' >&2; exit 1; }
+if [ -n "$STUB_PEAK" ]; then echo "$STUB_PEAK"; else echo '{"peak_cores": 5.2, "samples": 9}'; fi
+"""
+
+
+def snapshot_stub(tmp_path, peak=None, fail=False):
+    stub = tmp_path / "machine-snapshot-stub"
+    stub.write_text(SNAPSHOT_STUB)
+    stub.chmod(0o755)
+    env = {"FLEET_SLOT_SNAPSHOT_CMD": str(stub), "STUB_LOG": str(tmp_path / "snapshot.log")}
+    if peak is not None:
+        env["STUB_PEAK"] = json.dumps(peak)
+    if fail:
+        env["STUB_FAIL"] = "1"
+    return env
+
+
+def snapshot_calls(tmp_path):
+    p = tmp_path / "snapshot.log"
+    return p.read_text().splitlines() if p.exists() else []
+
+
+def sessions(tmp_path, sid="sid-pp", pid=4242):
+    """~/.claude/sessions as Claude Code writes it: one file per live session, by host pid."""
+    d = tmp_path / "claude-sessions"
+    d.mkdir(exist_ok=True)
+    (d / f"{pid}.json").write_text(json.dumps({"pid": pid, "sessionId": sid, "cwd": "/x"}))
+    (d / "999.json").write_text(json.dumps({"pid": 999, "sessionId": "another-session"}))
+    return {"FLEET_SLOT_CLAUDE_SESSIONS": str(d), "CLAUDE_CODE_SESSION_ID": sid}
+
+
+GIT = ["git", "-c", "user.email=t@example.org", "-c", "user.name=t", "-c", "commit.gpgsign=false",
+       "-c", "core.hooksPath=/dev/null"]
+
+
+def make_repo(tmp_path, name="proj"):
+    r = tmp_path / name
+    r.mkdir()
+    r = r.resolve()
+    subprocess.run([*GIT, "init", "-q"], cwd=r, check=True, capture_output=True)
+    subprocess.run([*GIT, "commit", "-q", "--allow-empty", "-m", "x"], cwd=r, check=True, capture_output=True)
+    return r
+
+
+# -- gap 1: share-mode -------------------------------------------------------------------------
+
+def test_an_unknown_share_mode_is_a_usage_error(isolated):
+    env = budget(isolated, mode="sometimes")
+    r = slot("share", "--as", "alpha", "--", "echo", "ran", env=env)
+    assert r.returncode == 2 and "share-mode" in r.stderr and "ran" not in r.stdout
+    for ok_mode in ("record", "enforce"):
+        env = budget(isolated, mode=ok_mode)
+        assert slot("share", "--cores", "1", "--as", "alpha", "--", "true", env=env).returncode == 0
+
+
+# -- gap 2: record-only mode -------------------------------------------------------------------
+
+def test_record_mode_admits_at_once_through_the_timing_slot_and_records_the_wait_it_would_impose(isolated):
+    env = budget(isolated, mode="record")
+    granted("alpha")
+    r = slot("share", "--cores", "1", "--as", "beta", "--timeout", "5", "--interval", "0.1", "--",
+             "echo", "ran", env=env)
+    assert r.returncode == 0 and r.stdout.strip() == "ran", r.stderr
+    (e,) = starts(isolated)
+    assert e["mode"] == "record" and e["would_wait"] is True and "held by alpha" in e["would_wait_why"]
+
+
+def test_record_mode_records_the_wait_the_claims_would_impose_and_none_on_an_idle_machine(isolated):
+    env = budget(isolated, mode=None)   # no share-mode key: record is the default
+    idle = slot("share", "--cores", "1", "--as", "alpha", "--job", "idle", "--", "true", env=env)
+    assert idle.returncode == 0
+    flag = isolated / "a-done"
+    a = share_bg("--cores", "3", "--as", "alpha", "--job", "big", "--interval", "0.1", "--",
+                 *hold_until(flag), env=env)
+    assert started(flag)
+    r = slot("share", "--cores", "2", "--as", "beta", "--job", "over", "--timeout", "5", "--", "true", env=env)
+    assert r.returncode == 0, r.stderr
+    flag.touch()
+    assert a.wait(timeout=20) == 0
+    by_job = {e["job"]: e for e in starts(isolated)}
+    assert by_job["idle"]["would_wait"] is False and by_job["idle"]["would_wait_why"] == ""
+    assert by_job["over"]["mode"] == "record" and by_job["over"]["would_wait"] is True
+    assert "3 of 4" in by_job["over"]["would_wait_why"]
+
+
+def test_enforce_mode_records_its_mode_on_share_start(isolated):
+    env = budget(isolated, mode="enforce")
+    assert slot("share", "--cores", "1", "--as", "alpha", "--", "true", env=env).returncode == 0
+    (e,) = starts(isolated)
+    assert e["mode"] == "enforce"
+
+
+# -- gap 3: peak sizing ------------------------------------------------------------------------
+
+def test_a_job_never_measured_claims_a_quarter_of_the_cpus_rounded_up(isolated):
+    env = budget(isolated, total=40, quiet=20, cpus=10)
+    assert slot("share", "--as", "alpha", "--job", "fresh", "--", "true", env=env).returncode == 0
+    assert ends(isolated)[0]["cores"] == 3   # ceil(10 / 4)
+
+
+def test_share_records_the_sessions_pid_the_admission_epoch_and_the_ticket(isolated):
+    env = {**budget(isolated), **sessions(isolated)}
+    flag = isolated / "a-done"
+    a = share_bg("--cores", "1", "--as", "alpha", "--interval", "0.1", "--", *hold_until(flag), env=env)
+    assert started(flag)
+    (claim,) = claim_files(isolated)
+    assert json.loads(claim.read_text())["session_pid"] == 4242
+    flag.touch()
+    assert a.wait(timeout=20) == 0
+    (s,), (e,) = starts(isolated), ends(isolated)
+    assert s["session_pid"] == 4242 and e["session_pid"] == 4242
+    assert e["ticket"] == s["ticket"] == claim.stem
+    assert e["since"] == s["t"] and e["end"] >= e["since"]
+    assert isinstance(e["mean_cores"], float) and "measured_cores" not in e
+
+
+def test_a_session_with_no_match_or_no_session_id_has_a_null_pid(isolated):
+    env = {**budget(isolated), **sessions(isolated)}
+    env["CLAUDE_CODE_SESSION_ID"] = "not-in-the-directory"
+    assert slot("share", "--cores", "1", "--as", "alpha", "--", "true", env=env).returncode == 0
+    assert ends(isolated)[0]["session_pid"] is None
+    # no session id at all: the variable is removed from the child's environment
+    e = {k: v for k, v in dict(os.environ, **env).items() if k != "CLAUDE_CODE_SESSION_ID"}
+    r = subprocess.run([sys.executable, str(TOOL), "share", "--cores", "1", "--as", "beta", "--", "true"],
+                       capture_output=True, text=True, env=e)
+    assert r.returncode == 0 and ends(isolated)[-1]["session_pid"] is None
+
+
+def test_a_claim_is_the_largest_of_the_last_five_peaks_rounded_up(isolated):
+    env = {**budget(isolated, total=40, quiet=20), **snapshot_stub(isolated)}
+    seed(isolated, *[peak_event("j", f"t{i}", p) for i, p in enumerate([20.0, 1.0, 7.3, 2.1, 3.0, 1.5])])
+    assert slot("share", "--as", "alpha", "--job", "j", "--", "true", env=env).returncode == 0
+    assert ends(isolated)[-1]["cores"] == 8   # the oldest peak (20) is out; ceil(7.3)
+    assert slot("share", "--as", "alpha", "--job", "other", "--", "true", env=env).returncode == 0
+    assert ends(isolated)[-1]["cores"] == 1   # a job's peaks are its own: ceil(4/4)
+
+
+def test_a_finished_run_gets_its_peak_from_machine_snapshot_once_30_seconds_have_passed(isolated):
+    env = {**budget(isolated, total=40, quiet=20), **snapshot_stub(isolated)}
+    old, fresh = ended("j", "t-old", pid=77, ago=300), ended("j", "t-fresh", pid=78, ago=5)
+    nopid = ended("j", "t-nopid", pid=None, ago=300)
+    seed(isolated, old, fresh, nopid)
+    assert slot("share", "--as", "alpha", "--job", "j", "--", "true", env=env).returncode == 0
+    (call,) = snapshot_calls(isolated)
+    assert call.startswith("peak ") and "--session-pid 77" in call
+    assert f"--from {old['since']}" in call and f"--to {old['end']}" in call
+    peaks = [e for e in history(isolated) if e.get("event") == "share-peak"]
+    assert [(e["ticket"], e["job"], e["peak_cores"], e["samples"]) for e in peaks] == [("t-old", "j", 5.2, 9)]
+    assert ends(isolated)[-1]["cores"] == 6   # sized from the peak just read
+    assert slot("share", "--as", "alpha", "--job", "j", "--", "true", env=env).returncode == 0
+    assert len(snapshot_calls(isolated)) == 1, "a ticket that has a peak was measured again"
+
+
+def test_a_run_whose_peak_cannot_be_read_records_why_and_does_not_count(isolated):
+    cpus4 = budget(isolated, total=40, quiet=20)
+    seed(isolated, ended("missing", "t1"), ended("failing", "t2"), ended("empty", "t3"))
+    env = {**cpus4, "FLEET_SLOT_SNAPSHOT_CMD": str(isolated / "no-such-tool")}
+    assert slot("share", "--as", "alpha", "--job", "missing", "--", "true", env=env).returncode == 0
+    env = {**cpus4, **snapshot_stub(isolated, fail=True)}
+    assert slot("share", "--as", "alpha", "--job", "failing", "--", "true", env=env).returncode == 0
+    env = {**cpus4, **snapshot_stub(isolated, peak={"peak_cores": None, "samples": 0})}
+    assert slot("share", "--as", "alpha", "--job", "empty", "--", "true", env=env).returncode == 0
+    peaks = {e["job"]: e for e in history(isolated) if e.get("event") == "share-peak"}
+    assert set(peaks) == {"missing", "failing", "empty"}
+    for e in peaks.values():
+        assert e["peak_cores"] is None and e["reason"]
+    assert [e["cores"] for e in ends(isolated)][-3:] == [1, 1, 1]   # none measured: ceil(4/4)
+
+
+def test_a_run_may_declare_more_than_its_peak_never_less(isolated):
+    env = {**budget(isolated, total=40, quiet=20), **snapshot_stub(isolated)}
+    seed(isolated, peak_event("j", "t1", 5.5))
+    r = slot("share", "--cores", "2", "--as", "alpha", "--job", "j", "--", "true", env=env)
+    assert r.returncode == 0 and ends(isolated)[-1]["cores"] == 6
+    assert "2" in r.stderr and "6" in r.stderr
+    r = slot("share", "--cores", "9", "--as", "alpha", "--job", "j", "--", "true", env=env)
+    assert r.returncode == 0 and ends(isolated)[-1]["cores"] == 9 and r.stderr == ""
+    r = slot("share", "--cores", "99", "--as", "alpha", "--job", "j", "--", "true", env=env)
+    assert ends(isolated)[-1]["cores"] == 40   # above the budget: cut to it, as before
+
+
+# -- gap 4: the job key ------------------------------------------------------------------------
+
+PRINT_JOB_CASES = [
+    (["nx", "run-many", "-t", "test", "build", "--parallel=3", "--verbose", "-p", "b", "a"],
+     "nx run-many -t build,test -p a,b"),
+    (["npx", "nx", "affected", "--targets=test,lint", "--exclude", "z,y", "--base=main"],
+     "nx affected -t lint,test --exclude y,z"),
+    (["pnpm", "exec", "nx", "build", "myapp", "--configuration", "ci"], "nx run -t build -p myapp"),
+    (["yarn", "nx", "run", "myapp:build:ci"], "nx run -t build -p myapp"),
+    (["/usr/local/bin/nx", "run-many", "--target", "b", "--projects", "x"], "nx run-many -t b -p x"),
+    (["npm", "exec", "nx", "--", "run-many", "-t", "a"], "nx run-many -t a"),
+    (["pnpm", "nx", "run-many", "-t", "a", "b", "--exclude=q", "--skip-nx-cache"], "nx run-many -t a,b --exclude q"),
+    (["pytest", "-q", "tests/x"], "pytest -q tests/x"),
+    (["pnpm", "test"], "pnpm test"),
+]
+
+
+@pytest.mark.parametrize("argv,command", PRINT_JOB_CASES)
+def test_the_default_job_is_the_repository_and_the_normalized_command(isolated, argv, command):
+    repo = make_repo(isolated)
+    r = slot("share", "--print-job", "--", *argv, env={"HOME": str(isolated)}, cwd=repo)
+    assert r.returncode == 0 and r.stdout.strip() == f"~/proj: {command}", r.stderr
+
+
+def test_every_worktree_and_subdirectory_of_a_repository_shares_a_job_key(isolated):
+    repo = make_repo(isolated)
+    wt = isolated / "proj-wt"
+    subprocess.run([*GIT, "worktree", "add", "-q", str(wt), "-b", "side"], cwd=repo, check=True,
+                   capture_output=True)
+    (repo / "sub").mkdir()
+    keys = {slot("share", "--print-job", "--", "make", "all", env={"HOME": str(isolated)}, cwd=c).stdout.strip()
+            for c in (repo, wt, repo / "sub")}
+    assert keys == {"~/proj: make all"}
+
+
+def test_outside_a_repository_the_job_is_the_working_directory(isolated):
+    d = isolated / "plain"
+    d.mkdir()
+    r = slot("share", "--print-job", "--", "make", env={"HOME": str(isolated)}, cwd=d)
+    assert r.returncode == 0 and r.stdout.strip() == "~/plain: make"
+
+
+def test_a_share_without_job_files_its_runs_under_that_key(isolated):
+    repo = make_repo(isolated)
+    env = {**budget(isolated), "HOME": str(isolated)}
+    assert slot("share", "--cores", "1", "--as", "alpha", "--", "true", env=env, cwd=repo).returncode == 0
+    assert ends(isolated)[0]["job"] == "~/proj: true"
+
+
+# -- gap 5: the slot holder passes the queue ---------------------------------------------------
+
+def test_the_slot_holders_claim_is_not_held_behind_a_claim_waiting_on_its_slot(isolated):
+    env = budget(isolated)
+    granted("alpha")
+    b = share_bg("--cores", "1", "--as", "beta", "--interval", "0.1", "--timeout", "30", "--", "echo", "b", env=env)
+    try:
+        assert wait_for(lambda: len(claim_files(isolated)) == 1), "beta's claim never queued"
+        r = slot("share", "--cores", "1", "--as", "alpha", "--timeout", "5", "--interval", "0.1", "--",
+                 "echo", "mine", env=env)
+        assert r.returncode == 0 and r.stdout.strip() == "mine", r.stderr
+        assert b.poll() is None, "beta ran while alpha held the slot"
+    finally:
+        b.kill()
+        b.wait(timeout=10)
+
+
+# -- gap 6: the default wait --------------------------------------------------------------------
+
+def test_the_default_wait_is_60_minutes_when_enforcing(isolated):
+    env = budget(isolated, mode="enforce")
+    r = slot("share", "--print-timeout", "--", "true", env=env)
+    assert r.returncode == 0 and float(r.stdout.strip()) == 3600
+    r = slot("share", "--print-timeout", "--timeout", "90", "--", "true", env=env)
+    assert r.returncode == 0 and float(r.stdout.strip()) == 90
+
+
+# -- gap 7: the nested-mark rule, built and disabled --------------------------------------------
+
+def test_with_the_quiet_limit_off_quiet_is_recorded_and_ignored(isolated):
+    env = budget(isolated)   # share-quiet-limit unset: off
+    flag = isolated / "a-done"
+    a = share_bg("--cores", "3", "--as", "alpha", "--interval", "0.1", "--", *hold_until(flag), env=env)
+    assert started(flag)
+    r = slot("share", "--cores", "1", "--quiet", "--as", "quiet", "--timeout", "5", "--interval", "0.1", "--",
+             "echo", "ran", env=env)   # 3 + 1 > the quiet budget of 2, and it starts at once
+    assert r.returncode == 0 and r.stdout.strip() == "ran", r.stderr
+    assert [e["quiet"] for e in starts(isolated) if e["who"] == "quiet"] == [True]
+    flag.touch()
+    assert a.wait(timeout=20) == 0
+    assert list((isolated / "slot" / "shares").iterdir()) == []
+
+
+def test_a_nested_quiet_share_waits_then_marks_its_parent_quiet(isolated):
+    env = budget(isolated, quiet_limit="on")   # total 4, quiet 2
+    other = isolated / "x-done"
+    x = share_bg("--cores", "1", "--as", "xray", "--interval", "0.1", "--", *hold_until(other), env=env)
+    assert started(other)
+    ran = isolated / "child-ran"
+    copied = isolated / "marker-copy"
+    shares_dir = isolated / "slot" / "shares"
+    child = f'cp "{shares_dir}/$FLEET_SLOT_SHARE.quiet" "{copied}"; touch "{ran}"'
+    inner = (f'"{sys.executable}" "{TOOL}" share --quiet --as parent --interval 0.1 --timeout 20 '
+             f"-- sh -c '{child}'")
+    p = share_bg("--cores", "2", "--as", "parent", "--interval", "0.1", "--", "sh", "-c", inner, env=env)
+    try:
+        time.sleep(1.0)
+        assert p.poll() is None and not ran.exists(), "a quiet child ran with 3 cores claimed on a quiet budget of 2"
+        assert list(shares_dir.glob("*.quiet")) == [], "the parent was marked before the child could run"
+        other.touch()
+        assert x.wait(timeout=20) == 0
+        assert p.wait(timeout=20) == 0, p.stderr.read()
+        assert ran.exists() and copied.exists(), "the child did not run in a claim marked quiet"
+    finally:
+        other.touch()
+    assert list(shares_dir.iterdir()) == [], "a marker or claim outlived the parent"
+
+
+def test_a_marked_claim_holds_new_claims_to_the_quiet_budget(isolated):
+    env = budget(isolated, quiet_limit="on")
+    held = isolated / "p-done"
+    inner = (f'"{sys.executable}" "{TOOL}" share --quiet --as parent --timeout 20 '
+             f"-- sh -c 'touch \"{held}.started\"; while [ ! -e \"{held}\" ]; do sleep 0.05; done'")
+    p = share_bg("--cores", "2", "--as", "parent", "--interval", "0.1", "--", "sh", "-c", inner, env=env)
+    try:
+        assert started(held)
+        assert wait_for(lambda: list((isolated / "slot" / "shares").glob("*.quiet")))
+        r = slot("share", "--cores", "1", "--as", "late", "--timeout", "0.5", "--interval", "0.1", "--",
+                 "echo", "ran", env=env)   # 2 + 1 > the quiet budget of 2, while the parent is marked
+        assert r.returncode == 3 and "ran" not in r.stdout
+        assert slot("status", env=env).returncode == 0   # a marker is not a claim
+    finally:
+        held.touch()
+    assert p.wait(timeout=20) == 0
+
+
+def test_timing_sensitive_targets_declared_in_the_fleet_layer_count_as_quiet(isolated, monkeypatch):
+    bindir = isolated / "bin"
+    bindir.mkdir()
+    (bindir / "nx").write_text("#!/bin/sh\nexit 0\n")
+    (bindir / "nx").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
+    repo = make_repo(isolated, "myrepo")
+    env = budget(isolated, quiet_limit="on", extra="share-timing-sensitive = myrepo:e2e, other:test\n")
+    flag = isolated / "a-done"
+    a = share_bg("--cores", "2", "--as", "alpha", "--interval", "0.1", "--", *hold_until(flag), env=env)
+    assert started(flag)
+    # listed (myrepo:e2e among several targets): quiet, so 2 + 1 > 2 waits
+    r = slot("share", "--cores", "1", "--as", "beta", "--timeout", "0.5", "--interval", "0.1", "--",
+             "nx", "run-many", "-t", "lint", "e2e", env=env, cwd=repo)
+    assert r.returncode == 3
+    # a target listed only for another repo, and one not listed at all, are not quiet: 2 + 1 <= 4
+    for target in ("test", "lint"):
+        r = slot("share", "--cores", "1", "--as", "beta", "--timeout", "5", "--interval", "0.1", "--",
+                 "nx", "run-many", "-t", target, env=env, cwd=repo)
+        assert r.returncode == 0, r.stderr
+    flag.touch()
+    assert a.wait(timeout=20) == 0
+    r = slot("share", "--cores", "1", "--as", "beta", "--timeout", "5", "--", "nx", "run-many", "-t", "e2e",
+             env=env, cwd=repo)
+    assert r.returncode == 0 and starts(isolated)[-1]["quiet"] is True
+
+
+# -- gap 8: task results ------------------------------------------------------------------------
+
+def test_a_claims_task_lines_reach_the_ledger_with_its_ticket_and_job(isolated):
+    env = budget(isolated)
+    script = (
+        'echo "$FLEET_SLOT_SHARE_TASKS" > "$OUT"; '
+        'echo \'{"id":"a:build","status":"success","cache":"local","start":1,"end":2,"extra":"dropped"}\' '
+        '>> "$FLEET_SLOT_SHARE_TASKS"; '
+        'echo "this is not json" >> "$FLEET_SLOT_SHARE_TASKS"; '
+        'echo \'[1,2]\' >> "$FLEET_SLOT_SHARE_TASKS"; '
+        'echo \'{"status":"success"}\' >> "$FLEET_SLOT_SHARE_TASKS"; '
+        'echo \'{"id":"b:test","status":"failure","cache":"miss","start":3,"end":5}\' >> "$FLEET_SLOT_SHARE_TASKS"')
+    out = isolated / "tasks-path"
+    r = slot("share", "--cores", "1", "--as", "alpha", "--job", "jobx", "--", "sh", "-c", script,
+             env={**env, "OUT": str(out)})
+    assert r.returncode == 0, r.stderr
+    (e,) = ends(isolated)
+    assert out.read_text().strip().endswith(f"{e['ticket']}.tasks")
+    ledger = [json.loads(l) for l in (isolated / "slot" / "tasks.jsonl").read_text().splitlines()]
+    assert ledger == [
+        {"ticket": e["ticket"], "job": "jobx", "id": "a:build", "status": "success", "cache": "local",
+         "start": 1, "end": 2},
+        {"ticket": e["ticket"], "job": "jobx", "id": "b:test", "status": "failure", "cache": "miss",
+         "start": 3, "end": 5}]
+    assert list((isolated / "slot" / "shares").iterdir()) == [], "the tasks file outlived the claim"
 
 
 if __name__ == "__main__":

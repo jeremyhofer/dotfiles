@@ -473,5 +473,63 @@ has "leaf io: repeated globs all apply" "$s" "mean   5.0%  max  15.0%  over 10%:
 err=$(MACHINE_SNAPSHOT_NOW=70030 python3 "$TOOL" since 5 --io-exclude 2>&1 >/dev/null)
 has "leaf io: --io-exclude without a glob is an error" "$err" "--io-exclude takes a glob"
 
+# 20) `peak`: the largest one-minute mean of one session's CPU over a window, in cores. The session's
+#     CPU per sample is own + reaped of the rows whose session label names its pid, leaving out the
+#     claude process's own row; a sample is capped at --cap cores before it is averaged; the mean is
+#     of the sample and the three before it in the window (fewer when fewer exist).
+# pk DIR TS 'PID:OWN:REAPED:LABEL ...' : one 10-second history line whose rows are those (LABEL has no spaces
+#     here: `_` stands for the space inside a label such as `12_~/p`)
+pk() { python3 -c "
+import json, sys
+rows = []
+for r in sys.argv[3].split():
+    pid, own, reaped, label = r.split(':', 3)
+    rows.append({'pid': pid, 'comm': 'x', 'state': 'R', 'wchan': '', 'own': float(own), 'reaped': float(reaped),
+                 'rss_mb': 1, 'cwd': '~/p', 'session': label.replace('_', ' '), 'args': 'x'})
+print(json.dumps({'ts': int(sys.argv[2]), 'interval': 10, 'load': ['1', '1', '1'], 'pressure': {}, 'rows': rows}))" \
+  "$1" "$2" "$3" >> "$1/history.jsonl"; }
+peak() { MACHINE_SNAPSHOT_NOW=9999 python3 "$TOOL" peak "$@"; }
+pj() { python3 -c "import json,sys; d=json.loads(sys.argv[1]); print(d['peak_cores'], d['samples'])" "$1"; }
+fresh() { export MACHINE_SNAPSHOT_DIR="$w/state-peak-$1"; mkdir -p "$MACHINE_SNAPSHOT_DIR"; P="$MACHINE_SNAPSHOT_DIR"; }
+
+fresh a   # the session's own process is left out; its children count, own and reaped
+pk "$P" 100 '12:50:0:12_~/p 40:10:5:12_~/p'
+eq "peak: the claude process's own row is excluded; (10 + 5) / 10 s = 1.5 cores" \
+  "$(pj "$(peak --session-pid 12 --from 0 --to 1000)")" "1.5 1"
+
+fresh b   # pid 12 is not pid 123, in either label shape
+pk "$P" 100 '40:30:0:123_~/q 41:10:0:12_~/p 42:5:0:run.sh_12_~/p 43:90:0:1_~/r 44:90:0:112_~/s'
+eq "peak: a label for pid 123 (or 1, or 112) does not match pid 12; an anchor-prefixed label does" \
+  "$(pj "$(peak --session-pid 12 --from 0 --to 1000)")" "1.5 1"
+
+fresh c   # a sample over the cap is capped before it is averaged: (4 + 0 + 0 + 0) / 4, not (10 + 0 + 0 + 0) / 4
+pk "$P" 100 '40:0:0:12_~/p'
+pk "$P" 110 '40:0:0:12_~/p'
+pk "$P" 120 '40:0:0:12_~/p'
+pk "$P" 130 '40:100:0:12_~/p'
+eq "peak: capped at --cap 4 before the mean" "$(pj "$(peak --session-pid 12 --from 0 --to 1000 --cap 4)")" "1.0 4"
+eq "peak: a larger cap lets the sample through" "$(pj "$(peak --session-pid 12 --from 0 --to 1000 --cap 20)")" "2.5 4"
+
+fresh d   # the one-minute mean, not the largest sample: one 4-core sample among seven
+for i in 1 2 3 4 5 6 7; do
+  [ "$i" = 4 ] && pk "$P" "$((100 + i * 10))" '40:40:0:12_~/p' || pk "$P" "$((100 + i * 10))" '40:0:0:12_~/p'
+done
+eq "peak: the mean of four samples, not the largest one" \
+  "$(pj "$(peak --session-pid 12 --from 0 --to 1000 --cap 8)")" "1.0 7"
+
+fresh e   # fewer than four samples: the mean of those there; and only samples inside the window
+pk "$P" 100 '40:20:0:12_~/p'
+pk "$P" 110 '40:40:0:12_~/p'
+pk "$P" 500 '40:900:0:12_~/p'
+eq "peak: two samples in the window average over two; one outside is left out" \
+  "$(pj "$(peak --session-pid 12 --from 0 --to 200 --cap 8)")" "3.0 2"
+eq "peak: a window holding no sample reports null and 0 samples" \
+  "$(pj "$(peak --session-pid 12 --from 600 --to 700)")" "None 0"
+eq "peak: a sample with none of the session's rows is zero cores, not absent" \
+  "$(pj "$(peak --session-pid 99 --from 0 --to 200)")" "0.0 2"
+err=$(peak --session-pid 12 --from 0 2>&1 >/dev/null); rc=$?
+eq "peak: --to is required" "$rc" 1
+has "peak: and says so" "$err" "usage: machine-snapshot peak"
+
 echo "passed $pass, failed $fail"
 [ "$fail" -eq 0 ]
