@@ -148,8 +148,9 @@ disk, outside the repository's tree.
 At `done`, in this order, then commit it all at once, because the lints refuse every half-done
 state (an open entry with an archived folder, or the reverse):
 
-1. **Promote each spec's and plan's decisions** to their durable homes. `doc-lint` treats a spec
-   leaving a spec directory as finished and refuses one still holding a `pending` decision.
+1. **Check each spec's and plan's decisions are in their durable homes.** They were promoted as
+   made ("A decision record"); promote any that were missed. `doc-lint` treats a spec leaving a
+   spec directory as finished and refuses one still holding a `pending` decision.
 2. **Move each output** (a convention, a runbook, a reference page) into the subject it serves, or
    the repository-wide folders, and **update everything that cites it**: documents, configuration,
    scripts. `git grep -nF '<old file name>'` finds them; `doc-lint`'s advisory `dangling-path`
@@ -242,6 +243,13 @@ why. "None" is a valid answer when stated plainly.
 
 **Pros and cons per option** are the part worth re-reading: why the rejected options lost.
 
+**Written in the sitting the decision is made**, provisional ones included (status Proposed), not
+at an initiative's close: the sessions in between read the record, not the chat. A spec's
+Decisions list, a register History entry, a code comment or a commit message points at the record
+and is never the decision's only home. A numbered decision log kept as decisions are made (one
+file, an entry per decision with its date and status) satisfies this where a project already keeps
+one; it is not converted into separate records.
+
 **Immutable once accepted.** Correct it with a dated entry in an `## Amendment log` at the foot (what
 was wrong, what is true, why, what changed in the decision), or supersede it with a new record.
 
@@ -255,8 +263,10 @@ and record the review in a `## Review` section.
 ## A spec
 
 A status line, and a `## Decisions` list naming where each decision will live once made: a record,
-a runbook, the project's docs, or `pending`. A spec is never a decision's permanent home; promote
-each decision before calling the spec finished, then move it to `archive/specs/`; a spec in an
+a runbook, the project's docs, or `pending`. A spec is never a decision's permanent home: promote
+each decision to its home in the sitting it is made (see "A decision record"), so the list points
+at the record rather than holding the decision. When the spec is finished, move it to
+`archive/specs/`; a spec in an
 initiative folder stays there and is archived with the folder. A spec that
 commissions a check makes "seen failing on a planted defect" its acceptance criterion.
 
