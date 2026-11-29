@@ -439,5 +439,39 @@ unset MACHINE_SNAPSHOT_IOREG
 lacks "gpu: a window with no GPU figure prints no GPU table" \
   "$(MACHINE_SNAPSHOT_NOW=1031 python3 "$TOOL" between @1029 @1031)" "GPU"
 
+# 19) The leaf I/O reading: per sample, the largest "full" share among the recorded leaf cgroups
+#     that --io-exclude does not match (default: Ghostty's scopes, whose io_uring loop reads as
+#     stalled at idle), with its mean, max and samples over 10%. A sample with no such leaf reads 0.
+export MACHINE_SNAPSHOT_DIR="$w/state-leaf"; reset; A="$MACHINE_SNAPSHOT_DIR"; mkdir -p "$A"
+G=user.slice/app.slice/app-graphical.slice/app-sway-ghostty-1.scope
+# lx TS 'CG:FULL_MS ...' : one 10-second history line whose io_cgroups hold those leaves
+lx() { python3 -c "
+import json, sys
+cgs = [{'cg': c.rsplit(':', 1)[0], 'some_ms': float(c.rsplit(':', 1)[1]), 'full_ms': float(c.rsplit(':', 1)[1])}
+       for c in sys.argv[2].split()]
+print(json.dumps({'ts': 70000 + int(sys.argv[1]), 'interval': 10, 'load': ['1', '1', '1'], 'pressure': {},
+  'disk': {'nvme0n1': {'busy_pct': 1.0, 'inflight': 0, 'rd': 0, 'wr': 0}}, 'io_cgroups': cgs, 'rows': []}))" "$1" "$2" \
+  >> "$A/history.jsonl"; }
+lx 10 "$G:6000 user.slice/a.scope:2000 user.slice/b.scope:1500"
+lx 20 "$G:6000"
+lx 30 "$G:6000 user.slice/a.scope:500"
+s=$(MACHINE_SNAPSHOT_NOW=70030 python3 "$TOOL" since 5)
+has "leaf io: Ghostty left out by default, the largest other leaf, 0 where none" "$s" \
+  "largest leaf outside the excluded cgroups: mean   8.3%  max  20.0%  over 10%: 1 of 3"
+has "leaf io: the default is named" "$s" "excluded: */app-*-ghostty-*.scope"
+has "leaf io: the table marks the cgroup left out" "$s" "app-sway-ghostty-1.scope  (excluded)"
+lacks "leaf io: and only that one" "$s" "a.scope  (excluded)"
+s=$(MACHINE_SNAPSHOT_NOW=70030 python3 "$TOOL" since 5 --io-exclude '')
+has "leaf io: '' excludes nothing" "$s" \
+  "largest leaf outside the excluded cgroups: mean  60.0%  max  60.0%  over 10%: 3 of 3"
+has "leaf io: and says so" "$s" "excluded: none"
+s=$(MACHINE_SNAPSHOT_NOW=70030 python3 "$TOOL" between @70000 --io-exclude '*/a.scope' @70030)
+has "leaf io: a glob replaces the default, on between too" "$s" \
+  "largest leaf outside the excluded cgroups: mean  60.0%  max  60.0%  over 10%: 3 of 3"
+s=$(MACHINE_SNAPSHOT_NOW=70030 python3 "$TOOL" since 5 --io-exclude '*/a.scope' --io-exclude '*ghostty*')
+has "leaf io: repeated globs all apply" "$s" "mean   5.0%  max  15.0%  over 10%: 1 of 3"
+err=$(MACHINE_SNAPSHOT_NOW=70030 python3 "$TOOL" since 5 --io-exclude 2>&1 >/dev/null)
+has "leaf io: --io-exclude without a glob is an error" "$err" "--io-exclude takes a glob"
+
 echo "passed $pass, failed $fail"
 [ "$fail" -eq 0 ]

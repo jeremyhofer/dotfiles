@@ -17,6 +17,8 @@ with it: it shows other sessions' processes, and gives no way to signal them.
                                       `between 2026-10-12 09:30 2026-10-12 10:15`; a date
                                       and time may also be one quoted argument; `@EPOCH`
                                       gives exact seconds (a CI run keeps its own window so)
+    ... [--io-exclude GLOB]...        after either: the leaf cgroups left out of the leaf I/O
+                                      reading (I/O READINGS, below)
 
 A window summary (`since`, `between`) prints: pressure (mean, max and how many samples crossed a
 threshold, for cpu "some" > 50%, memory "full" > 10% and io "full" > 10%; the first two are the
@@ -71,6 +73,14 @@ device-mapper device (dm-*) sits on another device and is listed beside it, neve
 totals since boot are kept in latest.json; a previous sample without them gives no figures.
 $MACHINE_SNAPSHOT_SYS replaces /sys for the test suite. macOS has neither.
 
+A window summary therefore reads I/O pressure from the leaves as well as from the machine's line:
+for each sample, the largest "full" share of the interval among the recorded leaf cgroups that
+`--io-exclude GLOB` does not match, with its mean, max and samples over 10%. The default excludes
+Ghostty's scopes (`*/app-*-ghostty-*.scope`), whose io_uring loop is the idle stall above. Each
+`--io-exclude` replaces the default and may be repeated; `--io-exclude ''` excludes nothing. The
+largest leaf is a lower bound on the machine's stall outside the excluded cgroups, since stalls in
+two leaves may or may not overlap. The leaf table marks the cgroups it left out.
+
 A SAMPLE IS AN INSTANT. A task stalled for a few milliseconds between samples is never seen. The
 pressure figures (/proc/pressure, averaged by the kernel over 10 seconds) are recorded with each
 sample so a stall rate can be seen even when no single task is caught.
@@ -107,6 +117,7 @@ output rather than hidden:
 Attribution on macOS also anchors on the CI bridge's worker (`ci-bridge/run.sh`) and podman's VM,
 so a CI run's load is filed under the run, not under "(not under a session)".
 """
+import fnmatch
 import glob
 import gzip
 import json
@@ -774,8 +785,16 @@ def cmd_now():
             print(f"  {v / iv:6.2f}  {'(not under a session)' if k == '-' else k}")
 
 
-def summarize(start, end):
+# The leaf cgroups whose I/O stall is not load: Ghostty's io_uring event loop sleeps with a request
+# outstanding and is counted as stalled at idle (I/O READINGS, above).
+IO_EXCLUDE_DEFAULT = ["*/app-*-ghostty-*.scope"]
+IO_LEAF_LIMIT = 10   # %, the same threshold as the machine's io full line
+
+
+def summarize(start, end, io_exclude=None):
     """Print the totals for samples with start <= ts <= end. `since` and `between` both land here."""
+    io_exclude = IO_EXCLUDE_DEFAULT if io_exclude is None else [g for g in io_exclude if g]
+    excluded = lambda cg: any(fnmatch.fnmatchcase(cg, g) for g in io_exclude)
     n, span = 0, 0.0
     by_session, by_comm, stalls, loads = {}, {}, {}, []
     io_session, io_comm = {}, {}
@@ -786,7 +805,7 @@ def summarize(start, end):
     # inflated the totals to twice the machine for hours before anyone noticed.
     cores = int(os.environ.get("MACHINE_SNAPSHOT_CORES") or os.cpu_count() or 1)
     accounted, over_cores = [], 0
-    busy, cg_stall, io_samples = {}, {}, 0
+    busy, cg_stall, io_samples, leaf_full = {}, {}, 0, []
     gpu_pct = {"device_pct": [], "renderer_pct": [], "tiler_pct": []}
     recoveries = []
     for s in window(start, end):
@@ -806,6 +825,11 @@ def summarize(start, end):
                 have = cg_stall.setdefault(g["cg"], [0, 0])
                 have[0] += g["some_ms"]
                 have[1] += g["full_ms"]
+            if s.get("interval"):
+                # A leaf under the 1% floor was not recorded, so no recorded leaf reads as 0.
+                leaf_full.append(max((100 * g["full_ms"] / (s["interval"] * 1000)
+                                      for g in s.get("io_cgroups", []) if not excluded(g["cg"])),
+                                     default=0.0))
         for key, have in gpu_pct.items():
             if key in s.get("gpu", {}):
                 have.append(s["gpu"][key])
@@ -849,6 +873,12 @@ def summarize(start, end):
                   f"over {limit}{unit}: {over} of {len(v)}")
         else:
             print(f"  {label:<12} not recorded")
+    if leaf_full:
+        over = sum(1 for x in leaf_full if x > IO_LEAF_LIMIT)
+        print(f"  io full, largest leaf outside the excluded cgroups: mean "
+              f"{sum(leaf_full) / len(leaf_full):5.1f}%  max {max(leaf_full):5.1f}%  "
+              f"over {IO_LEAF_LIMIT}%: {over} of {len(leaf_full)}")
+        print(f"    excluded: {', '.join(io_exclude) or 'none'}")
     if io_samples:
         # The machine's io line counts a process waiting on io_uring as stalled whether or not a
         # device is busy, so it is read beside what the devices did and where the stall sat.
@@ -859,7 +889,8 @@ def summarize(start, end):
             print("  none recorded")
         print("\nI/O stall by leaf cgroup (seconds some, full; a sample counts a cgroup over 1% of it):")
         for cg, (some, full) in sorted(cg_stall.items(), key=lambda kv: -kv[1][0])[:5]:
-            print(f"  {some / 1000:8.1f}  {full / 1000:8.1f}  {cg}")
+            print(f"  {some / 1000:8.1f}  {full / 1000:8.1f}  {cg}"
+                  + ("  (excluded)" if excluded(cg) else ""))
         if not cg_stall:
             print("  none")
     if gpu_pct["device_pct"]:
@@ -901,9 +932,9 @@ def summarize(start, end):
         print("  none caught")
 
 
-def cmd_since(minutes):
+def cmd_since(minutes, io_exclude=None):
     now = float(NOW) if NOW else time.time()
-    summarize(now - minutes * 60, now)
+    summarize(now - minutes * 60, now, io_exclude)
 
 
 def parse_when(tokens, now):
@@ -920,7 +951,7 @@ def parse_when(tokens, now):
         raise ValueError
 
 
-def cmd_between(args):
+def cmd_between(args, io_exclude=None):
     now = float(NOW) if NOW else time.time()
     tokens = " ".join(args).split()
     try:
@@ -933,11 +964,29 @@ def cmd_between(args):
                  "local time, or @EPOCH seconds")
     if end < start:
         sys.exit("machine-snapshot: between: END is before START")
-    summarize(start, end)
+    summarize(start, end, io_exclude)
+
+
+def take_io_exclude(args):
+    """Split `--io-exclude GLOB` pairs out of args: (the rest, the globs, or None when none given)."""
+    rest, globs = [], None
+    it = iter(args)
+    for a in it:
+        if a == "--io-exclude":
+            g = next(it, None)
+            if g is None:
+                sys.exit("machine-snapshot: --io-exclude takes a glob ('' excludes nothing)")
+            globs = (globs or []) + [g]
+        else:
+            rest.append(a)
+    return rest, globs
 
 
 def main(argv):
     cmd = argv[1] if len(argv) > 1 else ""
+    if cmd in ("since", "between"):
+        rest, io_exclude = take_io_exclude(argv[2:])
+        argv = argv[:2] + rest
     if not (sys.platform.startswith("linux") or DARWIN) and "MACHINE_SNAPSHOT_PROC" not in os.environ:
         print(f"machine-snapshot: nothing to do on {sys.platform}; it reads Linux's /proc or macOS's libproc")
         return
@@ -947,15 +996,16 @@ def main(argv):
         cmd_now()
     elif cmd == "since" and len(argv) == 3:
         try:
-            cmd_since(float(argv[2]))
+            cmd_since(float(argv[2]), io_exclude)
         except ValueError:
             sys.exit("machine-snapshot: since takes a number of minutes")
     elif cmd == "between" and len(argv) >= 4:
-        cmd_between(argv[2:])
+        cmd_between(argv[2:], io_exclude)
     elif cmd in ("-h", "--help"):
         print(__doc__)
     else:
-        sys.exit("usage: machine-snapshot record | now | since MINUTES | between START END")
+        sys.exit("usage: machine-snapshot record | now | since MINUTES | between START END"
+                 "  [--io-exclude GLOB]...")
 
 
 if __name__ == "__main__":
