@@ -46,7 +46,12 @@ $FLEET_STATE/slot, else $XDG_STATE_HOME/fleet-canonicals/slot, else ~/.local/sta
   slot.json      the holder and the queue, rewritten atomically under the lock
   history.jsonl  one line per change, appended, never rewritten
   lock           the flock every command takes
-  shares/        one file per share claim, held under an flock by its claimant for its lifetime
+  shares/        one file per share claim, held under an flock by its claimant for its lifetime;
+                 beside it `<ticket>.quiet` (the claim was marked quiet by a nested quiet run) and
+                 `<ticket>.tasks` (task lines a process under the claim appended; read and removed
+                 at release)
+  tasks.jsonl    one line per task a claim ran ({ticket, job, id, status, cache, start, end}),
+                 appended at release, never rewritten
 
 THE LOAD AT GRANT TIME. Every grant (an arbiter's, and a first-come one) records the machine's load
 at that moment as `grant_load` on the holder and on the history events, and `status` marks a slot
@@ -62,10 +67,12 @@ from __future__ import annotations
 
 import fcntl
 import json
+import math
 import os
 import re
 import resource
 import secrets
+import shlex
 import shutil
 import signal
 import socket
@@ -103,16 +110,31 @@ usage: fleet-slot <command> [arguments]
               timed sample: it waits, it never takes the slot
   share [--cores N] [--quiet] [--job KEY] [--timeout SECONDS] [--interval SECONDS] [--as NAME]
         -- COMMAND...
-              PROTOTYPE: not yet a fleet practice. Run COMMAND as heavy work that
-              claims N cores from the machine's budget while it runs: it starts at once while
-              the running claims fit, and waits first come, first served when they do not. A
-              --quiet run (one whose tests are timed by the wall clock) starts only while the
-              claims are at or under the quiet budget, and holds every new claim to it while
-              it runs. A claim also waits while another session holds the timing slot.
-              --cores defaults to the largest of the job's last five measured runs, rounded
-              up, else 4; a claim over the budget is clamped. --job names the work (default:
-              the directory and the command's first two words). A share inside a share runs
-              in its parent's claim. Exit: COMMAND's status, or 3 when --timeout passed first
+              Run COMMAND as heavy work that claims cores from the machine's budget while it
+              runs. By default (`share-mode = record`) every claim is admitted at once, the
+              timing slot included, and the wait enforcement would have imposed is written
+              to the history (`would_wait`, `would_wait_why` on `share-start`). With
+              `share-mode = enforce` it starts at once while the running claims fit the
+              budget, and waits first come, first served when they do not; it also waits
+              while another session holds the timing slot, except that the slot's holder
+              passes the claims queued behind its slot. --timeout (default 3600 seconds when
+              enforcing) gives up with exit 3, naming the running claims. The claim is the
+              largest of the job's last five measured peaks (machine-snapshot's `peak`, read
+              once a finished run is 30 seconds old), rounded up to whole cores; a job never
+              measured claims a quarter of the CPUs, rounded up. --cores may claim more than
+              that, never less (it is raised, with a note); a claim over the budget is cut to
+              it. --job names the work (default: the repository's root, `~` for the home
+              directory, and the command; an Nx run is normalized to its verb, targets and
+              project selection, so `nx build app` and `nx run app:build` are one job). A
+              --quiet run, or one the fleet layer declares timing-sensitive
+              (`share-timing-sensitive`), is held to the quiet budget, but only when
+              `share-quiet-limit = on` (default off: it is recorded and ignored). A share inside
+              a share runs in its parent's claim; a quiet one first waits until every claim is
+              under the quiet budget and marks its parent quiet. COMMAND's environment carries
+              FLEET_SLOT_SHARE (the claim's ticket) and FLEET_SLOT_SHARE_TASKS, a file where a
+              process may append one JSON object per task ({id, status, cache, start, end});
+              the lines reach `tasks.jsonl` when the claim is released. Exit: COMMAND's
+              status, or 3 when --timeout passed first
   check [<holder>]
               exit 0 when <holder> has the slot, or the slot is free with no grant pending; 1 when
               someone else holds it, or it is free but a grant is pending for another (with an
@@ -122,7 +144,9 @@ usage: fleet-slot <command> [arguments]
               the slot is held or queued); when that cannot be read, it is nobody's
 
 configuration: `share-budget` and `share-quiet-budget` (cores; defaults twice the CPU count and
-the CPU count) bound share's claims; the keys `slot-grant-cpu-some-pct` and `slot-grant-mem-full-pct` (numbers; defaults 50
+the CPU count) bound share's claims; `share-mode` (`record`, the default, or `enforce`),
+`share-quiet-limit` (`off`, the default, or `on`) and `share-timing-sensitive` (a list of
+`<repo>:<target>`) shape them; the keys `slot-grant-cpu-some-pct` and `slot-grant-mem-full-pct` (numbers; defaults 50
 and 10) set when a grant counts as under load; the key `slot-arbiter` (a list) in the fleet-canonicals config file
 ($FLEET_CANONICALS_CONFIG, else $XDG_CONFIG_HOME/fleet-canonicals/config). A value is used as
 written; empty means no arbiter. Unset, the arbiter is director-canonical when the fleet record
@@ -853,7 +877,7 @@ def command_env() -> dict[str, str]:
     return env
 
 
-# ---- share: the shared side (prototype) -----------------------------------------------------
+# ---- share: the shared side -----------------------------------------------------
 #
 # WHY. The slot above is exclusive: one session at a time, for a timing measurement. Heavy work
 # that is not a measurement used to take it too, and sessions queued 5 to 25 minutes on a machine
@@ -869,9 +893,17 @@ def command_env() -> dict[str, str]:
 # from a dead one by trying the lock, never by a PID (a sandbox cannot see other sessions' PIDs).
 # The lock is held by this process, not the command: the descriptor is not inherited, so a command
 # that daemonizes cannot hold a claim past the wrapper.
+#
+# The rules are the admission record's (D1 to D5): a claim is sized from the job's measured peaks
+# and starts while the claims fit; the timing slot's holder passes the queue; the quiet budget and the
+# nested-mark rule are built and off; each task's result is kept. `share-mode = record` (the default)
+# runs the same decisions and enforces none of them, so a week of figures shows what enforcement would do.
 
-SHARE_DEFAULT_CORES = 4
-SHARE_HISTORY_RUNS = 5
+SHARE_HISTORY_RUNS = 5          # a claim is the largest of the job's last five measured peaks
+SHARE_PEAK_AFTER = 30           # seconds after a run ends before its peak is read: the sampler must have
+                                # recorded the run's last samples (it runs every 15 seconds)
+SHARE_DEFAULT_WAIT = 3600.0     # seconds an enforcing share waits before it gives up (D1)
+TASK_KEYS = ("id", "status", "cache", "start", "end")
 
 
 def cpus() -> int:
@@ -904,23 +936,52 @@ def share_budgets() -> tuple[float, float]:
     return total, min(quiet, total)
 
 
+def config_choice(key: str, allowed: tuple[str, ...], default: str) -> str:
+    v = config().get(key, "")
+    if v == "":
+        return default
+    if v not in allowed:
+        raise Usage(f"config: {key} must be {' or '.join(allowed)}, not '{v}'")
+    return v
+
+
+def share_mode() -> str:
+    """`record` (the default: every claim is admitted at once and the wait enforcement would have
+    imposed is written down) or `enforce`."""
+    return config_choice("share-mode", ("record", "enforce"), "record")
+
+
+def quiet_limit_on() -> bool:
+    """The quiet budget and the nested-mark rule are built and disabled until enforcement shows
+    timing-sensitive runs still failing at the ordinary budget: `share-quiet-limit` is `off` or `on`."""
+    return config_choice("share-quiet-limit", ("off", "on"), "off") == "on"
+
+
 def shares_dir(d: Path) -> Path:
     return d / "shares"
 
 
 def live_claims(d: Path, mine: str | None = None) -> list[dict]:
     """Every live claim, oldest ticket first; a dead claimant's file is removed on the way. Called
-    under the slot lock, so no claim is added or admitted while this reads."""
+    under the slot lock, so no claim is added or admitted while this reads. A claim whose
+    `<ticket>.quiet` marker exists is quiet whatever it asked for (the nested-mark rule)."""
     out = []
     sd = shares_dir(d)
     if not sd.is_dir():
         return out
+
+    def read_claim(p: Path) -> None:
+        try:
+            c = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return   # a claim being written: its owner holds the lock, and it is live
+        if (sd / f"{p.stem}.quiet").exists():
+            c["quiet"] = True
+        out.append(c)
+
     for p in sorted(sd.glob("*.json")):
         if p.stem == mine:
-            try:
-                out.append(json.loads(p.read_text(encoding="utf-8")))
-            except (OSError, ValueError):
-                pass
+            read_claim(p)
             continue
         try:
             fd = os.open(p, os.O_RDONLY)
@@ -930,47 +991,296 @@ def live_claims(d: Path, mine: str | None = None) -> list[dict]:
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
-                try:
-                    out.append(json.loads(p.read_text(encoding="utf-8")))
-                except (OSError, ValueError):
-                    pass   # a claim being written: its owner holds the lock, and it is live
+                read_claim(p)
                 continue
             p.unlink(missing_ok=True)   # nobody holds it: the claimant has gone
+            for side in (".quiet", ".tasks"):
+                (sd / f"{p.stem}{side}").unlink(missing_ok=True)
         finally:
             os.close(fd)
     return out
 
 
-def default_cores(d: Path, job: str) -> float:
-    """The job's last measured runs, rounded up (the largest of the last few, so a light run does
-    not under-claim the next heavy one); four cores for a job never measured."""
-    seen = [e["measured_cores"] for e in read_history(d)
-            if e.get("event") == "share-end" and e.get("job") == job
-            and isinstance(e.get("measured_cores"), (int, float))]
+# ---- the job key (D3) ------------------------------------------------------------------------
+
+NX_TARGET_FLAGS = {"-t": "targets", "--targets": "targets", "--target": "targets",
+                   "-p": "projects", "--projects": "projects", "--project": "projects",
+                   "--exclude": "exclude"}
+# Nx commands that are not a run: `nx graph` must not read as the target "graph".
+NX_OTHER_COMMANDS = {"graph", "reset", "show", "list", "report", "daemon", "connect", "init", "import",
+                     "migrate", "repair", "sync", "sync:check", "release", "generate", "g", "add", "exec",
+                     "watch", "login", "logout", "format", "format:check", "format:write", "view-logs",
+                     "start-ci-run", "fix-ci", "mcp", "configure-ai-agents"}
+
+
+def nx_argv(argv: list[str]) -> list[str] | None:
+    """The arguments after `nx` when argv is an Nx invocation (`nx`, `npx nx`, `pnpm nx`, `pnpm exec nx`,
+    `npm exec nx`, `yarn nx`), else None."""
+    if not argv:
+        return None
+    prog, rest = os.path.basename(argv[0]), argv[1:]
+    if prog != "nx":
+        if prog not in ("npx", "pnpx", "pnpm", "npm", "yarn"):
+            return None
+        while rest and rest[0].startswith("-"):
+            rest = rest[1:]
+        if prog in ("pnpm", "npm") and rest[:1] == ["exec"]:
+            rest = rest[1:]
+        if rest[:1] != ["nx"]:
+            return None
+        rest = rest[1:]
+    return rest[1:] if rest[:1] == ["--"] else rest
+
+
+def nx_run(argv: list[str]) -> dict | None:
+    """What an Nx run does, as {verb, targets, projects, exclude}: the verb (`run`, `run-many` or
+    `affected`; `nx <target> <project>` and `nx run <project>:<target>` are `run`), and its targets,
+    project selection and exclusions, each sorted and unique. None for anything else, including Nx's
+    other commands. One pure function: the Nx plugin's holder keys its claim with it too."""
+    rest = nx_argv(argv)
+    if rest is None:
+        return None
+    lists: dict[str, set[str]] = {"targets": set(), "projects": set(), "exclude": set()}
+    pos: list[str] = []
+    i = 0
+    while i < len(rest):
+        name, eq, val = rest[i].partition("=")
+        if rest[i].startswith("-"):
+            kind = NX_TARGET_FLAGS.get(name)
+            if kind:
+                vals = [val] if eq else []
+                while not eq and i + 1 < len(rest) and not rest[i + 1].startswith("-"):
+                    i += 1
+                    vals.append(rest[i])
+                lists[kind].update(x for v in vals for x in as_list(v))
+        else:
+            pos.append(rest[i])
+        i += 1
+    if not pos or pos[0] in NX_OTHER_COMMANDS:
+        return None
+    if pos[0] in ("run-many", "affected"):
+        verb = pos[0]
+    elif pos[0] == "run":
+        verb = "run"
+        if len(pos) > 1:
+            project, _, target = pos[1].partition(":")
+            lists["projects"].add(project)
+            if target:
+                lists["targets"].add(target.split(":")[0])
+    else:   # the shorthand: nx <target> <project>
+        verb = "run"
+        lists["targets"].add(pos[0])
+        if len(pos) > 1:
+            lists["projects"].add(pos[1])
+    return {"verb": verb, **{k: sorted(v) for k, v in lists.items()}}
+
+
+def command_key(argv: list[str]) -> str:
+    """The command half of a job: an Nx run normalized (so `nx build app` and `nx run app:build` are one
+    job, and a flag that does not change what runs does not make a new one), anything else as typed."""
+    run = nx_run(argv)
+    if run is None:
+        return " ".join(argv)
+    parts = ["nx", run["verb"]]
+    for flag, key in (("-t", "targets"), ("-p", "projects"), ("--exclude", "exclude")):
+        if run[key]:
+            parts += [flag, ",".join(run[key])]
+    return " ".join(parts)
+
+
+def repo_root(cwd: Path) -> Path:
+    """The repository's root, the same from any worktree or subdirectory of it (the parent of the
+    common git directory); the working directory outside a repository. A git hook's own GIT_* variables
+    would answer for the hook's repository, not this directory's."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    try:
+        r = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=cwd,
+                           capture_output=True, text=True, timeout=10, env=env)
+    except (OSError, subprocess.SubprocessError):
+        return cwd
+    out = r.stdout.strip()
+    return Path(out).parent if r.returncode == 0 and out else cwd
+
+
+def tilde_home(p: Path) -> str:
+    home = os.path.expanduser("~")
+    s = str(p)
+    if s == home:
+        return "~"
+    return "~" + s[len(home):] if home != "/" and s.startswith(home + "/") else s
+
+
+def timing_sensitive(repo: str, argv: list[str]) -> bool:
+    """Is this run declared timing-sensitive in the fleet layer? `share-timing-sensitive` lists
+    `<repo>:<target>`; it holds when the repository's name matches and the run's Nx targets include
+    the target. Never read from a repository's own scripts."""
+    declared = set(as_list(config().get("share-timing-sensitive", "")))
+    run = nx_run(argv)
+    return bool(run) and any(f"{repo}:{t}" in declared for t in run["targets"])
+
+
+# ---- sizing: the peak of each finished run (D3) ----------------------------------------------
+
+def session_pid() -> int | None:
+    """The host pid of this run's Claude Code session: ~/.claude/sessions/<pid>.json holds
+    {"pid", "sessionId", ...} for each live session, and the session id is in the environment."""
+    sid = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    if not sid:
+        return None
+    base = os.environ.get("FLEET_SLOT_CLAUDE_SESSIONS") or str(Path.home() / ".claude" / "sessions")
+    for p in sorted(Path(base).glob("*.json")):
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict) and data.get("sessionId") == sid:
+            pid = data.get("pid")
+            return pid if isinstance(pid, int) else (int(p.stem) if p.stem.isdigit() else None)
+    return None
+
+
+def read_peak(e: dict) -> dict:
+    """Ask machine-snapshot for a finished run's peak: {"peak_cores", "samples"}, or a null peak with
+    the reason it could not be had."""
+    cmd = [*shlex.split(os.environ.get("FLEET_SLOT_SNAPSHOT_CMD") or "machine-snapshot"), "peak",
+           "--session-pid", str(e["session_pid"]), "--from", str(e["since"]), "--to", str(e["end"]),
+           "--cap", str(cpus())]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=60, env=command_env())
+    except FileNotFoundError:
+        return {"peak_cores": None, "reason": f"{cmd[0]} not found"}
+    except (OSError, subprocess.SubprocessError) as ex:
+        return {"peak_cores": None, "reason": f"machine-snapshot did not run: {ex}"}
+    if r.returncode != 0:
+        why = (r.stderr.strip().splitlines() or [""])[0]
+        return {"peak_cores": None, "reason": f"machine-snapshot exited {r.returncode}: {why}"[:200]}
+    try:
+        data = json.loads(r.stdout)
+        peak, n = data.get("peak_cores"), data.get("samples")
+    except (ValueError, AttributeError):
+        return {"peak_cores": None, "reason": "machine-snapshot printed no readable answer"}
+    if not isinstance(peak, (int, float)) or isinstance(peak, bool):
+        return {"peak_cores": None, "samples": n, "reason": "no sample in the run's window"}
+    return {"peak_cores": peak, "samples": n}
+
+
+def measure_finished_runs(job: str) -> None:
+    """Lazily give each of the job's finished runs its `share-peak` event: a run that recorded its
+    session, has no peak yet and ended at least SHARE_PEAK_AFTER seconds ago. The tool runs outside
+    the slot lock (it can take seconds), and a peak another share wrote meanwhile is not written twice."""
+    with locked(write=False) as d:
+        events = read_history(d)
+    done = {e.get("ticket") for e in events if e.get("event") == "share-peak"}
+    t = now()
+    todo = [e for e in events
+            if e.get("event") == "share-end" and e.get("job") == job and e.get("ticket") not in done
+            and e.get("session_pid") is not None and isinstance(e.get("since"), (int, float))
+            and isinstance(e.get("end"), (int, float)) and t - e["end"] >= SHARE_PEAK_AFTER]
+    for e in todo[-2 * SHARE_HISTORY_RUNS:]:
+        found = read_peak(e)
+        with locked(write=True) as d:
+            if any(x.get("event") == "share-peak" and x.get("ticket") == e["ticket"] for x in read_history(d)):
+                continue
+            append_history(d, {"at": iso(t), "t": t, "event": "share-peak", "ticket": e["ticket"],
+                               "job": job, **found})
+
+
+def default_cores(d: Path, job: str) -> tuple[float, bool]:
+    """(cores, measured): the largest of the job's last measured peaks, rounded up to whole cores and
+    at least 1; a quarter of the machine's CPUs, rounded up, for a job never measured (a placeholder,
+    not a measurement)."""
+    seen = [e["peak_cores"] for e in read_history(d)
+            if e.get("event") == "share-peak" and e.get("job") == job
+            and isinstance(e.get("peak_cores"), (int, float)) and not isinstance(e["peak_cores"], bool)]
     if not seen:
-        return float(SHARE_DEFAULT_CORES)
-    return float(max(1, -(-max(seen[-SHARE_HISTORY_RUNS:]) // 1)))
+        return float(-(-cpus() // 4)), False
+    return float(max(1, math.ceil(max(seen[-SHARE_HISTORY_RUNS:])))), True
 
 
-def fits(claims: list[dict], me: dict, total: float, quiet: float) -> tuple[bool, str]:
+# ---- admission --------------------------------------------------------------------------------
+
+def fits(claims: list[dict], me: dict, total: float, quiet: float, quiet_on: bool = True) -> tuple[bool, str]:
     running = [c for c in claims if c.get("admitted") and c["ticket"] != me["ticket"]]
     used = sum(float(c["cores"]) for c in running)
     after = used + float(me["cores"])
-    if me.get("quiet") and after > quiet:
-        return False, f"a quiet run needs the claims at or under {quiet:g} cores; {used:g} are claimed"
-    q = [c for c in running if c.get("quiet")]
-    if q and after > quiet:
-        return False, (f"{q[0]['who']}'s quiet run ({q[0]['job']}) holds the machine to {quiet:g} cores; "
-                       f"{used:g} are claimed")
+    if quiet_on:
+        if me.get("quiet") and after > quiet:
+            return False, f"a quiet run needs the claims at or under {quiet:g} cores; {used:g} are claimed"
+        q = [c for c in running if c.get("quiet")]
+        if q and after > quiet:
+            return False, (f"{q[0]['who']}'s quiet run ({q[0]['job']}) holds the machine to {quiet:g} cores; "
+                           f"{used:g} are claimed")
     if after > total:
         return False, f"{used:g} of {total:g} cores are claimed"
     return True, ""
+
+
+def admission(st: dict, caller: str | None, claims: list[dict], me: dict, total: float, quiet: float,
+              quiet_on: bool) -> tuple[bool, str]:
+    """D1 for one claim: (may start, why not). The slot's go-ahead first; then arrival order; then the
+    budget. The slot's holder passes the queue: claims waiting ahead of it are waiting on its slot,
+    so holding it behind them would be a deadlock, and it is checked against admitted claims only."""
+    slot_ok, why = go_ahead(st, caller) if (st["holder"] or st["queue"]) else (True, "")
+    if not slot_ok:
+        return False, why
+    ahead = [c for c in claims if not c.get("admitted") and c["ticket"] < me["ticket"]]
+    if ahead and not st["holder"]:
+        return False, f"{len(ahead)} claim(s) ahead in line"
+    return fits(claims, me, total, quiet, quiet_on)
 
 
 def describe_claims(claims: list[dict]) -> str:
     return "; ".join(f"{c['who']} {c['job']} {float(c['cores']):g} cores"
                      + ("" if c.get("admitted") else " (waiting)") + (" quiet" if c.get("quiet") else "")
                      for c in claims) or "none"
+
+
+def mark_parent_quiet(parent: str, quiet: float, timeout: float | None, interval: float) -> int | None:
+    """The nested-mark rule (D2): a quiet run inside another claim waits until every admitted claim,
+    its parent's included, is at or under the quiet budget, then marks the parent quiet, so no claim
+    is admitted past that budget while it runs. None when it may run, else an exit status. A parent
+    that no longer holds a claim (a stale variable) is nothing to mark."""
+    start = time.monotonic()
+    while True:
+        with locked(write=True) as d:
+            claims = live_claims(d)
+            if not any(c["ticket"] == parent for c in claims):
+                return None
+            used = sum(float(c["cores"]) for c in claims if c.get("admitted"))
+            if used <= quiet:
+                (shares_dir(d) / f"{parent}.quiet").touch()
+                return None
+        if timeout is not None and time.monotonic() - start >= timeout:
+            print(f"fleet-slot: share: gave up after {timeout:g}s: {used:g} cores are claimed, over the quiet "
+                  f"budget of {quiet:g}. Claims: {describe_claims(claims)}", file=sys.stderr)
+            return EXIT_TIMEOUT
+        time.sleep(interval)
+
+
+# ---- task results (D3) ------------------------------------------------------------------------
+
+def record_tasks(d: Path, ticket: str, job: str, tasks_file: Path) -> None:
+    """Move the task lines a process under a claim appended to `tasks_file` into the ledger,
+    `tasks.jsonl`: one line per task with `ticket` and `job` and the five keys of TASK_KEYS, lines that
+    are not JSON objects or carry no `id` dropped, and the file removed. Whoever releases the claim
+    calls this (`share` here, the holder for an Nx run), under the slot lock."""
+    try:
+        lines = tasks_file.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return
+    finally:
+        tasks_file.unlink(missing_ok=True)
+    out = []
+    for line in lines:
+        try:
+            t = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(t, dict) and t.get("id") is not None:
+            out.append(json.dumps({"ticket": ticket, "job": job, **{k: t.get(k) for k in TASK_KEYS}}))
+    if out:
+        with open(d / "tasks.jsonl", "a", encoding="utf-8") as fh:
+            fh.write("\n".join(out) + "\n")
 
 
 def cmd_share(argv: list[str]) -> int:
@@ -981,13 +1291,19 @@ def cmd_share(argv: list[str]) -> int:
     if not cmd:
         raise Usage("share: a command goes after --")
     pos, opts = parse(argv, {"--cores": True, "--quiet": False, "--job": True, "--timeout": True,
-                             "--interval": True, "--as": True})
+                             "--interval": True, "--as": True, "--print-job": False,
+                             "--print-timeout": False})
     if pos:
         raise Usage("share: no positional arguments (the command goes after --)")
-    if os.environ.get("FLEET_SLOT_SHARE"):
-        # Inside a share already: the parent's claim covers this command. Waiting here would wait
-        # on the parent, which waits on this: a deadlock by construction.
-        os.execvpe(cmd[0], cmd, command_env())
+    cwd = Path.cwd()
+    root = repo_root(cwd)
+    job = str(opts["--job"]) if "--job" in opts else f"{tilde_home(root)}: {command_key(cmd)}"
+    if "--print-job" in opts:
+        print(job)
+        return 0
+    mode = share_mode()
+    quiet_on = quiet_limit_on()
+    wants_quiet = "--quiet" in opts or timing_sensitive(root.name, cmd)
 
     def num(key: str) -> float | None:
         if key not in opts:
@@ -1001,22 +1317,47 @@ def cmd_share(argv: list[str]) -> int:
         return v
 
     timeout = num("--timeout")
+    if timeout is None and mode == "enforce":
+        timeout = SHARE_DEFAULT_WAIT
     interval = num("--interval") or 2.0
-    who = str(opts["--as"]) if "--as" in opts else (session_name(listing=False) or "unnamed")
-    job = str(opts["--job"]) if "--job" in opts else f"{Path.cwd().name}: {' '.join(cmd[:2])}"
+    if "--print-timeout" in opts:
+        print("none" if timeout is None else f"{timeout:g}")
+        return 0
     total, quiet = share_budgets()
+    parent = os.environ.get("FLEET_SLOT_SHARE")
+    if parent:
+        # Inside a share already: the parent's claim covers this command. Waiting here would wait
+        # on the parent, which waits on this: a deadlock by construction. A quiet run is the one thing
+        # it may wait for: the claims around its parent, which the parent's marking then holds.
+        if wants_quiet and quiet_on and mode == "enforce":
+            rc = mark_parent_quiet(parent, quiet, timeout, interval)
+            if rc is not None:
+                return rc
+        os.execvpe(cmd[0], cmd, command_env())
+
+    who = str(opts["--as"]) if "--as" in opts else (session_name(listing=False) or "unnamed")
     t0 = now()
     ticket = f"{time.time_ns():020d}-{os.getpid()}"
+    pid = session_pid()
+    measure_finished_runs(job)
 
     with locked(write=True) as d:
-        cores = num("--cores") or default_cores(d, job)
-        ceiling = quiet if "--quiet" in opts else total
+        requested = num("--cores")
+        cores, measured = default_cores(d, job)
+        if requested is not None:
+            if measured and requested < cores:
+                print(f"fleet-slot: share: {requested:g} cores is less than the {cores:g} this job's peak "
+                      f"needs; claiming {cores:g}", file=sys.stderr)
+            else:
+                cores = requested
+        ceiling = quiet if wants_quiet and quiet_on else total
         if cores > ceiling:
             print(f"fleet-slot: share: {cores:g} cores is more than the {ceiling:g} a run may claim; "
                   f"claiming {ceiling:g}", file=sys.stderr)
             cores = ceiling
-        me = {"ticket": ticket, "who": who, "job": job, "cores": cores, "quiet": "--quiet" in opts,
-              "admitted": False, "asked": t0, "cwd": str(Path.cwd()), "cmd": " ".join(cmd)[:200]}
+        me = {"ticket": ticket, "who": who, "job": job, "cores": cores, "quiet": wants_quiet,
+              "admitted": False, "asked": t0, "cwd": str(cwd), "cmd": " ".join(cmd)[:200],
+              "session_pid": pid}
         sd = shares_dir(d)
         sd.mkdir(parents=True, exist_ok=True)
         path = sd / f"{ticket}.json"
@@ -1029,33 +1370,26 @@ def cmd_share(argv: list[str]) -> int:
             os.pwrite(fd, data, 0)
 
         write_claim()   # under the slot lock, so no reader sees this ticket without its contents
+    tasks_file = sd / f"{ticket}.tasks"
     start = time.monotonic()
     caller: str | None = None
     try:
         while True:
             with locked(write=True) as d:
                 st = load(d)
-                if st["holder"] or st["queue"]:
-                    if caller is None:
-                        caller = str(opts["--as"]) if "--as" in opts else session_name(listing=True)
-                    slot_ok, why = go_ahead(st, caller)
-                else:
-                    slot_ok, why = True, ""
+                if (st["holder"] or st["queue"]) and caller is None:
+                    caller = str(opts["--as"]) if "--as" in opts else session_name(listing=True)
                 claims = live_claims(d, mine=ticket)
-                waiting = [c for c in claims if not c.get("admitted")]
-                ahead = [c for c in waiting if c["ticket"] < ticket]
-                if slot_ok and not ahead:
-                    ok, why = fits(claims, me, total, quiet)
-                elif slot_ok:
-                    ok, why = False, f"{len(ahead)} claim(s) ahead in line"
-                else:
-                    ok = False
-                if ok:
+                ok, why = admission(st, caller, claims, me, total, quiet, quiet_on)
+                if ok or mode == "record":
+                    # Record-only (D5): admitted at once, the wait enforcement would have imposed written down.
                     me["admitted"] = True
                     me["since"] = now()
                     write_claim()
                     append_history(d, {"at": iso(me["since"]), "t": me["since"], "event": "share-start",
                                        "who": who, "job": job, "cores": cores, "quiet": me["quiet"],
+                                       "ticket": ticket, "session_pid": pid, "mode": mode,
+                                       "would_wait": not ok, "would_wait_why": why,
                                        "waited_seconds": me["since"] - t0,
                                        "claims": [{k: c[k] for k in ("who", "job", "cores")}
                                                   for c in claims if c.get("admitted")]})
@@ -1064,10 +1398,12 @@ def cmd_share(argv: list[str]) -> int:
                 print(f"fleet-slot: share: gave up after {timeout:g}s: {why}. Claims: "
                       f"{describe_claims([c for c in claims if c['ticket'] != ticket])}", file=sys.stderr)
                 return EXIT_TIMEOUT
+
             time.sleep(interval)
 
         env = command_env()
         env["FLEET_SLOT_SHARE"] = ticket
+        env["FLEET_SLOT_SHARE_TASKS"] = str(tasks_file)
         before = resource.getrusage(resource.RUSAGE_CHILDREN)
         w0 = time.monotonic()
         child = subprocess.Popen(cmd, env=env)
@@ -1083,12 +1419,18 @@ def cmd_share(argv: list[str]) -> int:
         cpu = (after.ru_utime - before.ru_utime) + (after.ru_stime - before.ru_stime)
         with locked(write=True) as d:
             t = now()
+            record_tasks(d, ticket, job, tasks_file)
+            # mean_cores is the run's whole-life CPU over its wall time: a secondary figure. The claim
+            # is sized from the peak machine-snapshot measures later (measure_finished_runs).
             append_history(d, {"at": iso(t), "t": t, "event": "share-end", "who": who, "job": job,
+                               "ticket": ticket, "session_pid": pid, "since": me["since"], "end": t,
                                "cores": cores, "quiet": me["quiet"], "rc": rc,
-                               "wall_seconds": round(wall, 1), "measured_cores": round(cpu / wall, 2)})
+                               "wall_seconds": round(wall, 1), "mean_cores": round(cpu / wall, 2)})
         return rc if rc >= 0 else 128 - rc
     finally:
         path.unlink(missing_ok=True)
+        for side in (".quiet", ".tasks"):
+            (sd / f"{ticket}{side}").unlink(missing_ok=True)
         os.close(fd)
 
 

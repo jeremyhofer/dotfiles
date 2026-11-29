@@ -19,6 +19,10 @@ with it: it shows other sessions' processes, and gives no way to signal them.
                                       gives exact seconds (a CI run keeps its own window so)
     ... [--io-exclude GLOB]...        after either: the leaf cgroups left out of the leaf I/O
                                       reading (I/O READINGS, below)
+    machine-snapshot peak --session-pid PID --from EPOCH --to EPOCH [--cap N]
+                                      one JSON object, {"peak_cores": N|null, "samples": n}: the
+                                      largest one-minute mean of that session's CPU in the window
+                                      (A SESSION'S PEAK, below)
 
 A window summary (`since`, `between`) prints: pressure (mean, max and how many samples crossed a
 threshold, for cpu "some" > 50%, memory "full" > 10% and io "full" > 10%; the first two are the
@@ -80,6 +84,16 @@ Ghostty's scopes (`*/app-*-ghostty-*.scope`), whose io_uring loop is the idle st
 `--io-exclude` replaces the default and may be repeated; `--io-exclude ''` excludes nothing. The
 largest leaf is a lower bound on the machine's stall outside the excluded cgroups, since stalls in
 two leaves may or may not overlap. The leaf table marks the cgroups it left out.
+
+A SESSION'S PEAK. `peak` is what `fleet-slot share` sizes a job's claim from. Per sample, the
+session's CPU is the sum of `own` and `reaped` over the rows whose session label names its pid
+(`<pid> <cwd>`, or `<anchor> <pid> <cwd>`; the pid is matched as a whole token, so 12 is not 123),
+leaving out the row of the session process itself, which is the agent and not the work it ran; divided
+by the sample's interval that is cores, capped at `--cap` (default the machine's logical CPUs)
+BEFORE averaging, so one sample the attribution overcounts cannot lift the figure past the machine. The
+one-minute mean at a sample is the mean of it and the three before it in the window (four samples at
+the 15-second timer), or of those there are when the window holds fewer. The peak is the largest such
+mean, null when the window holds no sample.
 
 A SAMPLE IS AN INSTANT. A task stalled for a few milliseconds between samples is never seen. The
 pressure figures (/proc/pressure, averaged by the kernel over 10 seconds) are recorded with each
@@ -967,6 +981,39 @@ def cmd_between(args, io_exclude=None):
     summarize(start, end, io_exclude)
 
 
+def session_label_has(label, pid):
+    """Does this session label belong to `pid`? Labels are `<pid> <cwd>` or `<anchor> <pid> <cwd>`;
+    the pid is a whole token, never a substring (12 is not 123), and an anchor prefix is never a number."""
+    first = label.split(" ", 2)
+    if first[0] == pid:
+        return True
+    return len(first) > 1 and first[1] == pid and not first[0].isdigit()
+
+
+def cmd_peak(args):
+    opts, i = {}, 0
+    while i < len(args):
+        if args[i] in ("--session-pid", "--from", "--to", "--cap") and i + 1 < len(args):
+            opts[args[i]] = args[i + 1]
+            i += 2
+        else:
+            sys.exit("usage: machine-snapshot peak --session-pid PID --from EPOCH --to EPOCH [--cap N]")
+    try:
+        pid = str(int(opts["--session-pid"]))
+        start, end = float(opts["--from"]), float(opts["--to"])
+        cap = float(opts["--cap"]) if "--cap" in opts else float(os.cpu_count() or 1)
+    except (KeyError, ValueError):
+        sys.exit("usage: machine-snapshot peak --session-pid PID --from EPOCH --to EPOCH [--cap N]")
+    cores = []
+    for s in window(start, end):
+        cpu = sum(r.get("own", 0) + r.get("reaped", 0) for r in s.get("rows", [])
+                  if r.get("pid") != pid and session_label_has(str(r.get("session", "")), pid))
+        interval = s.get("interval") or 0
+        cores.append(min(cpu / interval, cap) if interval > 0 else 0.0)
+    means = [sum(cores[max(0, k - 3):k + 1]) / len(cores[max(0, k - 3):k + 1]) for k in range(len(cores))]
+    print(json.dumps({"peak_cores": round(max(means), 3) if means else None, "samples": len(cores)}))
+
+
 def take_io_exclude(args):
     """Split `--io-exclude GLOB` pairs out of args: (the rest, the globs, or None when none given)."""
     rest, globs = [], None
@@ -1001,11 +1048,13 @@ def main(argv):
             sys.exit("machine-snapshot: since takes a number of minutes")
     elif cmd == "between" and len(argv) >= 4:
         cmd_between(argv[2:], io_exclude)
+    elif cmd == "peak":
+        cmd_peak(argv[2:])
     elif cmd in ("-h", "--help"):
         print(__doc__)
     else:
         sys.exit("usage: machine-snapshot record | now | since MINUTES | between START END"
-                 "  [--io-exclude GLOB]...")
+                 "  [--io-exclude GLOB]... | peak --session-pid PID --from EPOCH --to EPOCH [--cap N]")
 
 
 if __name__ == "__main__":
