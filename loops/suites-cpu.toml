@@ -1,0 +1,24 @@
+# The saturation curve's CPU-bound workload: a fixed set of this repository's own suites that each run
+# on one thread, so that NX_PARALLEL is the only parallelism in the run and no one suite is its
+# critical path. Run it with `loop-time curve loops/suites-cpu.toml --loop cpu --var NX_PARALLEL`; the
+# declaration's root is this checkout, so it runs on any machine that has one.
+#
+# How the set was chosen: every suite's test command was run once, four at a time, recording wall
+# time and user+sys CPU (os.wait4). The set is the 90 suites whose CPU-to-wall ratio is 0.8 to 1.5
+# and whose wall time is 10 s or less: 149 s of wall in all, longest 8.3 s. Left out: suites that
+# start their own worker processes (ratio above 1.5), wait-bound suites (ratio under 0.8), suites
+# over 10 s, and the serial suites. The list is frozen here so that a later suite does not change the
+# workload between samples; re-derive it when the suites change materially. A name that is no longer
+# a suite fails tests/test-loop-declarations.py.
+project = "dotfiles-suites-cpu"
+root = ".."
+versions = ["git --version", "python3 --version", "uv --version", "npx nx --version"]
+
+[[loop]]
+id = "cpu"
+command = "npx nx run-many -t test --nxBail --projects=suite-adopt-audit,suite-adr-lint,suite-alert-digest,suite-bootstrap-mac,suite-brew-inventory,suite-check-required-brew-tools,suite-chezmoi-overlay,suite-claude-context-probe,suite-claude-dispatch-hook,suite-claude-mask-sweep,suite-claude-project-settings,suite-claude-scratch-hook,suite-claude-trust-check,suite-claude-usage-override,suite-claude-usage-report,suite-claude-usage-report-sessions,suite-claude-worklog-hook,suite-claude-worktree-hook,suite-comment-lint,suite-context-footprint,suite-context-lint,suite-coverage-map,suite-doc-lint,suite-fleet-canonicals-place,suite-git-ai-coauthor,suite-git-branch-gone,suite-git-clone-worktree,suite-git-secret-scan,suite-git-snapshot,suite-hc-status,suite-hermetic-uv,suite-hook-doctor-chpwd,suite-install-claude-plugins,suite-install-test-gate,suite-kb,suite-kb-domain,suite-kb-domain-projection,suite-kb-index,suite-kb-link,suite-kb-lint,suite-kb-new,suite-kb-precommit,suite-kb-project,suite-kb-promote,suite-kb-rename,suite-kb-root,suite-land,suite-launchagent-status,suite-lint-tasknames,suite-lint-tasknames-allowances,suite-lint-tasknames-mise,suite-lint-tasknames-staged,suite-lint-tasknames-walk,suite-machine-snapshot,suite-mani-config,suite-memory-doctor,suite-mise-base,suite-mise-fleet-trust,suite-modify-settings,suite-no-new-shell,suite-npm-registry,suite-nx-suites,suite-portability-lint,suite-pre-commit-trigger,suite-preserve-claude-md,suite-prose-lint,suite-publish-check,suite-publish-pre-push,suite-python39-syntax,suite-register,suite-register-lint,suite-repo-hygiene,suite-run-repo-gates,suite-scaffold-overlay,suite-seam-probe-classify,suite-shell-parse,suite-skill-externals-sync,suite-skip-skills,suite-sops-key-loader,suite-spell-capture,suite-spell-tier-name,suite-statusline-dir,suite-statusline-usage,suite-tooling-inventory,suite-tuicr-config,suite-ui-shot,suite-us-spelling-lint,suite-worktree-post-create,suite-wt-bootstrap,suite-wt-fetch-base"
+runner = "nx"
+# The cache sits inside the workspace (ignored by the `.nx/` line of .gitignore): Nx 24.0.6 refuses one
+# under ~/.cache or $TMPDIR in a sandbox with UntrustedDataDirectoryError. A cold sample deletes it first.
+cold_prep = ["rm -rf .nx/suites-cpu-cache"]
+env = { NX_CACHE_DIRECTORY = ".nx/suites-cpu-cache", NX_DAEMON = "false", NX_TUI = "false", UV_OFFLINE = "1" }

@@ -20,6 +20,9 @@ tools/
 mise.toml
 mise.local.toml
 
+# Loop declarations for `loop-time`, run from the checkout (they name the checkout as their root).
+loops/
+
 # Overlay starter skeleton — in-repo template for scaffold-overlay, not a deployable dotfile.
 overlay-skeleton/
 

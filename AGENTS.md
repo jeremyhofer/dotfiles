@@ -46,6 +46,9 @@ No task runner beyond Nx; the commands are plain.
 - Everything else at the root deploys to `~` under chezmoi's source-state names (`dot_`,
   `private_`, `executable_`, `.tmpl`, `run_*`, `modify_`); `chezmoi target-path <source>` gives a
   file's target. `.chezmoiignore` keeps the repository's own files from deploying.
+- `loops/`: `loop-time` declarations of workloads that run from this checkout (not deployed); a
+  declaration's `root` is relative to the file, so it runs on any machine that has a clone, and
+  `tests/test-loop-declarations.py` checks every suite it names still exists.
 - `setup/`: adoption and audit tools, run from the checkout before anything is applied.
 - `overlay-skeleton/`: what a new private layer is scaffolded from.
 - `.chezmoitemplates/`: fragments composed into templates, named `<topic>.<scope>`.
