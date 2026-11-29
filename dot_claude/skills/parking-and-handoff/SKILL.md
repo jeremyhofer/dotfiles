@@ -1,6 +1,6 @@
 ---
 name: parking-and-handoff
-description: Use when a session is stopping, pausing, handing over, or being recycled — on any pause/stop/bedtime signal, when a usage ramp-down warning or gate fires, when writing or refreshing a dated handoff, when staging, placing or recording a canonical's handoff pointer, or when arming a resume for after a usage window resets. Also fires on "park", "wrap up", "checkpoint", "hand over", "recycle this session", `fleet-canonicals stage`, `place`, `handoff --set`, `wait-for-reset`, `resume-at`, `request refresh`. Covers the five park steps and which two are conditional, the audit of subagents and background jobs a park must enumerate and ask about rather than silently kill or silently abandon, why most pauses are checkpoints rather than parks, where the handoff file goes and how the pointer is recorded, closing the outgoing session, why every turn of a background session ends with a statement rather than a question, what the coordinating seat tells its peers before its own refresh, the timestamp and kickoff-block shape a successor reads, the line every park carries saying what follows it (refresh now, stop until a named time, or stop) and how a seat refreshed when it should have stopped is stopped, why a handoff cites no scratch path for anything its successor needs (the `scratch-ok:` marker), and why a handoff is complete on its own, copying every live item in rather than deferring to an earlier handoff, which it names only on its `Supersedes` line.
+description: Use when a session is stopping, pausing, handing over, or being recycled — on any pause/stop/bedtime signal, when a usage ramp-down warning or gate fires, when writing or refreshing a dated handoff, when staging, placing or recording a canonical's handoff pointer, or when arming a resume for after a usage window resets. Also fires on "park", "wrap up", "checkpoint", "hand over", "recycle this session", `fleet-canonicals stage`, `place`, `handoff --set`, `wait-for-reset`, `resume-at`, `request refresh`. Covers the five park steps and which two are conditional, the audit of subagents and background jobs a park must enumerate and ask about rather than silently kill or silently abandon, the audit of what the session made (worktrees, pushed branches, scratch) and removes once landed, why most pauses are checkpoints rather than parks, where the handoff file goes and how the pointer is recorded, closing the outgoing session, why every turn of a background session ends with a statement rather than a question, what the coordinating seat tells its peers before its own refresh, the timestamp and kickoff-block shape a successor reads, the line every park carries saying what follows it (refresh now, stop until a named time, or stop) and how a seat refreshed when it should have stopped is stopped, why a handoff cites no scratch path for anything its successor needs (the `scratch-ok:` marker), and why a handoff is complete on its own, copying every live item in rather than deferring to an earlier handoff, which it names only on its `Supersedes` line.
 ---
 
 # Parking, checkpointing and handoff
@@ -84,6 +84,17 @@ step 5's closing rule (end on a statement), which holds at every turn of a backg
    session started, not proof that the machine is quiet; say so. The failure this step prevents is
    silence, not blindness: a job the session knew about, left unreported, whose completion later
    re-invokes the parked session at a moment nobody chose.
+
+   **Then audit what this session made and is leaving behind**, which the list above does not reach,
+   because none of it is running: each worktree it created, entered or not (`wt list` in each
+   repository it worked in); each branch it pushed; each scratch tree outside its temporary root (a
+   scratch clone, a probe run directory). The seat that made a thing removes it once the work that
+   needed it has landed, in this sitting: the worktree with the bare
+   `wt remove --no-hooks --foreground <branch>` from the owning checkout (skill
+   `working-in-worktrees`), the remote branch with `git-branch-gone <branch> --delete` (the base's
+   `~/.claude/standards/sessions.md`). One it keeps goes into the handoff with its reason. One it
+   cannot remove goes in with what blocks it, for whoever can. The temporary root itself needs
+   nothing where `claude-scratch-hook` is wired, since its `session-end` deletes the whole root.
 
 1b. **Sweep for loose ends and give each a durable home.** Walk the whole session, not its last
    hour: unanswered questions, findings from you, a reviewer or a peer, promises made, "later"
