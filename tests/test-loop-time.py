@@ -36,6 +36,15 @@ lt = _load()
 
 
 @pytest.fixture(autouse=True)
+def _never_re_execute_the_suite(monkeypatch):
+    """`curve` runs in this process, and on macOS a profile with keep-awake makes it os.execve itself
+    under caffeinate, which replaces pytest mid-suite: on a Mac on 2026-11-29 the run stopped at 82% with
+    no summary. The mark says the re-execution already happened, so no test does it for real; the
+    tests of the re-execution clear it and fake execve."""
+    monkeypatch.setenv(lt.KEEP_AWAKE_MARK, "1")
+
+
+@pytest.fixture(autouse=True)
 def isolated_git(monkeypatch, tmp_path_factory):
     monkeypatch.setenv("LOOP_TIME_TMP_ROOT", str(tmp_path_factory.mktemp("tmproot")))
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
@@ -2685,6 +2694,9 @@ def test_curve_refuses_a_bad_profile_before_running_anything(tmp_path, project, 
 
 
 def test_curve_reads_a_good_profile_and_runs(tmp_path, project, quiet_machine, monkeypatch):
+    # As on macOS, where GOOD_PROFILE's keep-awake would re-execute under caffeinate: run in the suite's
+    # own process, the curve must not replace it (the autouse fixture's mark says it already ran).
+    monkeypatch.setattr(lt.platform, "system", lambda: "Darwin")
     write_profile(tmp_path, monkeypatch)
     d, log = curve_decl(tmp_path, project)
     assert curve(d, tmp_path / "r.jsonl", *SMALL) == 0 and log.exists()
@@ -2851,6 +2863,7 @@ def test_keep_awake_re_executes_once_under_caffeinate_on_macos_only():
 
 
 def test_curve_re_executes_under_caffeinate_when_the_profile_says_so(tmp_path, project, quiet_machine, monkeypatch):
+    monkeypatch.delenv(lt.KEEP_AWAKE_MARK, raising=False)   # the real decision, not the suite's mark
     write_profile(tmp_path, monkeypatch, "schema = 1\n[power]\nkeep-awake = true\n")
     monkeypatch.setattr(lt.platform, "system", lambda: "Darwin")
     seen = []
@@ -2872,6 +2885,8 @@ def test_curve_re_executes_under_caffeinate_when_the_profile_says_so(tmp_path, p
 
 
 def test_curve_does_not_re_execute_on_linux_whatever_the_profile_says(tmp_path, project, quiet_machine, monkeypatch):
+    monkeypatch.setattr(lt.platform, "system", lambda: "Linux")
+    monkeypatch.delenv(lt.KEEP_AWAKE_MARK, raising=False)   # the real decision, not the suite's mark
     write_profile(tmp_path, monkeypatch, "schema = 1\n[power]\nkeep-awake = true\n")
     monkeypatch.setattr(lt.os, "execve", lambda *a: pytest.fail("re-executed"))
     d, log = curve_decl(tmp_path, project)
