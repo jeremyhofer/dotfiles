@@ -11,3 +11,25 @@ node_modules/
 # suites run with no global git config and copy the source tree.
 .worktrees/
 .claude/worktrees/
+
+# Claude Code sandbox placeholders. The sandbox masks a list of protected config paths in a checkout
+# a session may write, and masking a path that does not exist creates it as an empty, unreadable
+# entry. A session whose launch grants this checkout write access creates the paths below, so they
+# show in `git status` while it is live, and the apply ledger records the source as dirty. None is
+# real config. No trailing slashes: a placeholder is not a directory even where the real path is.
+# Check a change with `git check-ignore -v <path>`. The cost: an ignored placeholder passes
+# `git worktree remove`'s clean check, so remove a worktree only in the two exempt bare forms (skill
+# `working-in-worktrees`); a real file later added at one of these paths needs `git add -f`.
+# DELETE WHEN the sandbox stops creating placeholders for paths that do not exist.
+/.claude/agents
+/.claude/commands
+/.claude/hooks
+/.claude/launch.json
+/.claude/loop.md
+/.claude/output-styles
+/.claude/routines
+/.claude/scheduled_tasks.json
+/.claude/settings.json
+/.claude/settings.local.json
+/.claude/workflows
+/.mcp.json
