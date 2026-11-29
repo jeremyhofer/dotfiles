@@ -1,6 +1,6 @@
 ---
 name: parking-and-handoff
-description: Use when a session is stopping, pausing, handing over, or being recycled — on any pause/stop/bedtime signal, when a usage ramp-down warning or gate fires, when writing or refreshing a dated handoff, when staging, placing or recording a canonical's handoff pointer, or when arming a resume for after a usage window resets. Also fires on "park", "wrap up", "checkpoint", "hand over", "recycle this session", `fleet-canonicals stage`, `place`, `handoff --set`, `wait-for-reset`, `resume-at`, `request refresh`. Covers the five park steps and which two are conditional, the audit of subagents and background jobs a park must enumerate and ask about rather than silently kill or silently abandon, why most pauses are checkpoints rather than parks, where the handoff file goes and how the pointer is recorded, closing the outgoing session, why every turn of a background session ends with a statement rather than a question, what the coordinating seat tells its peers before its own refresh, the timestamp and kickoff-block shape a successor reads, the line every park carries saying what follows it (refresh now, stop until a named time, or stop) and how a seat refreshed when it should have stopped is stopped, and why a handoff cites no scratch path for anything its successor needs (the `scratch-ok:` marker).
+description: Use when a session is stopping, pausing, handing over, or being recycled — on any pause/stop/bedtime signal, when a usage ramp-down warning or gate fires, when writing or refreshing a dated handoff, when staging, placing or recording a canonical's handoff pointer, or when arming a resume for after a usage window resets. Also fires on "park", "wrap up", "checkpoint", "hand over", "recycle this session", `fleet-canonicals stage`, `place`, `handoff --set`, `wait-for-reset`, `resume-at`, `request refresh`. Covers the five park steps and which two are conditional, the audit of subagents and background jobs a park must enumerate and ask about rather than silently kill or silently abandon, why most pauses are checkpoints rather than parks, where the handoff file goes and how the pointer is recorded, closing the outgoing session, why every turn of a background session ends with a statement rather than a question, what the coordinating seat tells its peers before its own refresh, the timestamp and kickoff-block shape a successor reads, the line every park carries saying what follows it (refresh now, stop until a named time, or stop) and how a seat refreshed when it should have stopped is stopped, why a handoff cites no scratch path for anything its successor needs (the `scratch-ok:` marker), and why a handoff is complete on its own, copying every live item in rather than deferring to an earlier handoff, which it names only on its `Supersedes` line.
 ---
 
 # Parking, checkpointing and handoff
@@ -227,7 +227,11 @@ day", and a successor reads it as the second. A handoff written half an hour ear
 settled overnight.
 
 1. **A header stamp** near the top, before anything else: `**Parked 2026-01-14 20:14 EST.**` It
-   works on every machine, because it is text in a document with nothing to deploy.
+   works on every machine, because it is text in a document with nothing to deploy. Write it from
+   the clock, read by a command of its own (`date +%H:%M`) before the stamp is typed, never from
+   an estimate of when the park will be done. A stamp later than the moment the handoff is staged
+   dates the park before it happened; one written that way was caught only at its successor's
+   launch, with the human at the terminal.
 2. **A time in the file name** of a new handoff, four-digit local `HHMM` after the date:
    `2026-01-14-2014-project-a-canonical-park.md`. It sorts chronologically, unlike adjective
    suffixes (`-evening` sorts before the plain name). `stage` names files this way already.
@@ -238,6 +242,25 @@ Do not rename existing handoffs to fit: they form a supersession chain and are p
 a pointer validates only existence. Before describing a file's age, run
 `git log -1 --format=%ci -- <path>`; a date stamp is evidence of when it was written, not of how
 long ago that was.
+
+### Complete on its own: nothing is deferred to another handoff
+
+A handoff is the one file its successor reads. **Anything still live from an earlier handoff is
+copied in, re-verified this sitting, and never referenced**: not "the 13:17 handoff stands except
+where this one updates it", not "the predecessor's loose ends carry forward", not a file name of an
+earlier park cited for its list. The `Supersedes` line is the one place another handoff is named,
+because the supersession chain needs it.
+
+**Why:** a reference makes the successor read a chain of files, each written against an older
+state, and the items in the chain get carried forward by nobody re-reading them. The cost lands on
+the human, who reads a handoff that sends them to three more. Measured over one domain's 858 placed
+handoffs: 118 named another handoff's file outside the `Supersedes` line, 47 said an earlier one
+"still stands", and 403 pointed at "the HH:MM handoff" or "the predecessor". A handoff that asserts
+it copied everything is not the exception either; say what it holds, not where else it came from.
+
+Copying is cheap: the live items are short by the time they reach a third handoff, and re-reading
+each to copy it is the verification the reference skipped. Where the handoffs repository gates
+this, a draft that defers is refused at `stage` and at the commit that places it.
 
 ### In-flight program state: required, and the most-omitted section
 
