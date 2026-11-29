@@ -168,7 +168,7 @@ per-gate cap is the knee: a cap at the ceiling gains nothing over it and takes c
 other session. The control spread is (max - min) / min over the passing control cells; over 5% the
 slot is marked DRIFTED and the curve should be rerun.
 
-report --curve ID --profile-stanza prints the profile's [figures.LOOP] table for the curve (knee, ceiling,
+report --curve ID --profile-stanza prints the profile's [figures."PROJECT/LOOP"] table for the curve (knee, ceiling,
 the curve id and the base commit its records carry), for the machine's profile source to take as a
 reviewed change. It writes no file: the profile on a machine is deployed, so a write there would be
 overwritten at the next apply. A curve with no knee is refused (exit 2).
@@ -187,8 +187,8 @@ machine's resources). Version 1:
   queues = [ { name = "requests", path = "~/runs/requests" } ]    a directory of waiting work
   [power]
   keep-awake = true              macOS: long measurements run under caffeinate -i
-  [figures.cpu]                  one table per workload, printed by `report --curve ID --profile-stanza`
-                                 (named for the curve's first loop)
+  [figures."suites/cpu"]         one table per workload, keyed "<project>/<loop>" (the curve's first loop),
+                                 printed by `report --curve ID --profile-stanza`
   knee = 12
   ceiling = 16
   curve = "<curve id>"
@@ -547,7 +547,7 @@ def load_profile(path=None):
             keep = False
     figures = data.get("figures", {})
     if not isinstance(figures, dict) or not all(isinstance(v, dict) for v in figures.values()):
-        problems.append(f"{where}: 'figures' must be a table of tables, one [figures.NAME] per workload")
+        problems.append(f"{where}: 'figures' must be a table of tables, one [figures.\"PROJECT/LOOP\"] per workload")
         figures = {}
     for name, fig in figures.items():
         at = f"{where}: [figures.{name}]"
@@ -2028,8 +2028,7 @@ def cmd_report_curve(args, recs):
         if a["knee"] is None or a["ceiling"] is None:
             print(f"loop-time: curve '{args.curve}' has no knee, so there is no figure to write", file=sys.stderr)
             return EXIT_INVALID
-        name = a["loops"][0]
-        key = name if re.fullmatch(r"[A-Za-z0-9_-]+", str(name)) else json.dumps(name)
+        key = json.dumps(f"{first.get('project')}/{a['loops'][0]}")
         print(f"[figures.{key}]\nknee = {a['knee']}\nceiling = {a['ceiling']}\ncurve = {json.dumps(args.curve)}\n"
               f"base = {json.dumps(first.get('git_head') or 'unknown')}")
         return 0
@@ -2410,7 +2409,7 @@ def build_parser():
                          "the wall time at B's knee rise more than 10%% over one gate's (the machine saturates "
                          "within B's gates)?")
     rp.add_argument("--profile-stanza", action="store_true",
-                    help="with --curve: print the [figures.NAME] table (knee, ceiling, curve id, base commit) for the "
+                    help="with --curve: print the [figures.\"PROJECT/LOOP\"] table (knee, ceiling, curve id, base commit) for the "
                          "machine profile; writes no file")
     rp.add_argument("--json", action="store_true")
     rp.add_argument("--percentile", type=_percent, default=None, metavar="P",

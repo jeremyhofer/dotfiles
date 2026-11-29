@@ -2903,6 +2903,18 @@ def test_detach_returns_at_once_and_the_status_file_follows_the_curve_to_its_end
     assert len([r for r in records(res) if not r.get("event")]) == 6
 
 
+def test_the_detached_curve_runs_in_a_session_of_its_own(tmp_path, project, quiet_machine):
+    sid_log = tmp_path / "sid.log"
+    d, _ = curve_decl(tmp_path, project, command=f"python3 -c \\\"import os; print(os.getsid(0))\\\" >> {sid_log}")
+    res = tmp_path / "r.jsonl"
+    assert run_main("curve", d, "--loop", "w", "--var", "W", "--no-pressure", "--quiet-for", "0",
+                    "--quiet-below", "101", "--quiet-busy-below", "101", "--results", res,
+                    "--n", "1", "--samples", "1", "--control", "1", "--seed", "5", "--detach") == 0
+    wait_for(Path(f"{res}.status"), "finished")
+    sids = {int(l) for l in sid_log.read_text().split()}
+    assert sids and os.getsid(0) not in sids
+
+
 def test_detach_status_says_the_exit_of_a_curve_that_failed(tmp_path, project, quiet_machine):
     d, log = curve_decl(tmp_path, project, command="exit 3")
     res = tmp_path / "r.jsonl"
@@ -2934,12 +2946,12 @@ def test_profile_stanza_prints_the_figures_table_the_profile_reader_accepts(tmp_
     before = sorted(p.name for p in tmp_path.iterdir())
     assert run_main("report", "--results", res, "--curve", "c1", "--profile-stanza") == 0
     out = capsys.readouterr().out
-    assert out.splitlines()[0] == "[figures.cpu]"
+    assert out.splitlines()[0] == '[figures."demo/cpu"]'     # <project>/<loop>, quoted
     assert 'curve = "c1"' in out and 'base = "0123abcdef"' in out
     assert "knee = 4" in out and "ceiling = 6" in out
     assert sorted(p.name for p in tmp_path.iterdir()) == before          # it wrote no file
     p = write_profile(tmp_path, monkeypatch, "schema = 1\n" + out)
-    assert lt.load_profile(p).figures["cpu"] == {"knee": 4, "ceiling": 6, "curve": "c1", "base": "0123abcdef"}
+    assert lt.load_profile(p).figures["demo/cpu"] == {"knee": 4, "ceiling": 6, "curve": "c1", "base": "0123abcdef"}
 
 
 def test_profile_stanza_is_refused_when_the_curve_has_no_knee(tmp_path, capsys):
