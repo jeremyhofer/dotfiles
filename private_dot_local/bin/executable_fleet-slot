@@ -53,6 +53,9 @@ $FLEET_STATE/slot, else $XDG_STATE_HOME/fleet-canonicals/slot, else ~/.local/sta
   tasks.jsonl    one line per task a claim ran ({ticket, job, id, status, cache, start, end}),
                  appended at release, never rewritten
 
+`share --hold` is the same claim for a writer that is not a child: it lasts until its standard input
+closes (D6), and `share --record-unclaimed` appends a `share-unclaimed` history event.
+
 THE LOAD AT GRANT TIME. Every grant (an arbiter's, and a first-come one) records the machine's load
 at that moment as `grant_load` on the holder and on the history events, and `status` marks a slot
 granted onto a loaded machine, so a coordinator that skipped the check leaves a visible trace. It
@@ -135,6 +138,24 @@ usage: fleet-slot <command> [arguments]
               process may append one JSON object per task ({id, status, cache, start, end});
               the lines reach `tasks.jsonl` when the claim is released. Exit: COMMAND's
               status, or 3 when --timeout passed first
+  share --hold [--cores N] [--job KEY] [--timeout SECONDS] [--interval SECONDS] [--as NAME]
+        -- NX-ARGV...
+              The holder an Nx run's plugin spawns, for a claim tied to a pipe. Admission is
+              exactly share's, but NX-ARGV is never run: it only builds the job key (as share
+              would from the working directory; --job overrides; neither is a usage error).
+              On admission it prints one line, `admitted <ticket>`, then holds the claim until
+              standard input reaches end-of-file, so a writer that dies by any means (kill -9
+              included) releases it. Each line on standard input that is a JSON object with an
+              `id` is a task result and reaches tasks.jsonl as share's do; then `share-end` is
+              recorded (`hold` true, `rc` and `mean_cores` null) and it exits 0. An enforcing
+              hold that has to wait says what for, once, on stderr; a wait that gives up prints
+              `refused <reason>` and exits 3. A writer that closes the pipe during the wait
+              ends it quietly. SIGINT is ignored (the pipe ends the claim); SIGTERM and SIGHUP
+              release it and record `share-end`. Inside another claim (FLEET_SLOT_SHARE set)
+              it refuses with exit 2: the parent's claim covers the run
+  share --record-unclaimed --reason daemon|isolated [--job KEY] [--as NAME] -- NX-ARGV...
+              record a run the plugin did not claim as a `share-unclaimed` history event and
+              exit 0; any other reason is a usage error
   check [<holder>]
               exit 0 when <holder> has the slot, or the slot is free with no grant pending; 1 when
               someone else holds it, or it is free but a grant is pending for another (with an
@@ -1283,66 +1304,75 @@ def record_tasks(d: Path, ticket: str, job: str, tasks_file: Path) -> None:
             fh.write("\n".join(out) + "\n")
 
 
-def cmd_share(argv: list[str]) -> int:
-    cmd: list[str] = []
-    if "--" in argv:
-        i = argv.index("--")
-        argv, cmd = argv[:i], argv[i + 1:]
-    if not cmd:
-        raise Usage("share: a command goes after --")
-    pos, opts = parse(argv, {"--cores": True, "--quiet": False, "--job": True, "--timeout": True,
-                             "--interval": True, "--as": True, "--print-job": False,
-                             "--print-timeout": False})
-    if pos:
-        raise Usage("share: no positional arguments (the command goes after --)")
+class GaveUp(Exception):
+    """A wait that timed out: `why` is what it waited for, `claims` the others' claims."""
+
+    def __init__(self, why: str, claims: list[dict]):
+        super().__init__(why)
+        self.why = why
+        self.claims = claims
+
+
+class Abandoned(Exception):
+    """A wait whose caller went away (its `pause` returned True) before it was admitted."""
+
+
+class Claim:
+    """One admitted claim: its file, held under an flock until `close`, and what the release records."""
+
+    def __init__(self, me: dict, fd: int, path: Path, sd: Path, mode: str):
+        self.me, self.fd, self.path, self.sd, self.mode = me, fd, path, sd, mode
+        self.ticket, self.who, self.job = me["ticket"], me["who"], me["job"]
+        self.cores, self.pid = me["cores"], me["session_pid"]
+        self.tasks_file = sd / f"{self.ticket}.tasks"
+
+    def close(self) -> None:
+        """Remove the claim file and its side files, then drop the flock."""
+        self.path.unlink(missing_ok=True)
+        for side in (".quiet", ".tasks"):
+            (self.sd / f"{self.ticket}{side}").unlink(missing_ok=True)
+        os.close(self.fd)
+
+    def record_end(self, rc: int | None, wall: float, mean_cores: float | None, **extra) -> None:
+        """The release bookkeeping, shared by `share` and `share --hold`: the task lines into the
+        ledger and one `share-end` event. mean_cores is the run's whole-life CPU over its wall time, a
+        secondary figure: the claim is sized from the peak machine-snapshot measures later."""
+        with locked(write=True) as d:
+            t = now()
+            record_tasks(d, self.ticket, self.job, self.tasks_file)
+            append_history(d, {"at": iso(t), "t": t, "event": "share-end", "who": self.who, "job": self.job,
+                               "ticket": self.ticket, "session_pid": self.pid, "since": self.me["since"],
+                               "end": t, "cores": self.cores, "quiet": self.me["quiet"], "rc": rc,
+                               "wall_seconds": round(wall, 1), "mean_cores": mean_cores, **extra})
+
+
+def num_opt(opts: dict, key: str) -> float | None:
+    if key not in opts:
+        return None
+    try:
+        v = float(str(opts[key]))
+    except ValueError:
+        raise Usage(f"share: {key} takes a number") from None
+    if v <= 0 and key != "--timeout":
+        raise Usage(f"share: {key} must be above 0")
+    return v
+
+
+def acquire(who: str, job: str, cmd: list[str], opts: dict, mode: str, wants_quiet: bool, quiet_on: bool,
+            total: float, quiet: float, timeout: float | None, interval: float, on_wait=None,
+            pause=time.sleep) -> Claim:
+    """Take a claim and wait for its admission (D1): the part of `share` and `share --hold` that is the
+    same. Returns the admitted Claim, which the caller must `close`. Raises GaveUp when `timeout`
+    passes first, Abandoned when `pause` (told how long to wait) returns True. `on_wait(why, claims)` is
+    called once, at the first wait an enforcing run has to make."""
     cwd = Path.cwd()
-    root = repo_root(cwd)
-    job = str(opts["--job"]) if "--job" in opts else f"{tilde_home(root)}: {command_key(cmd)}"
-    if "--print-job" in opts:
-        print(job)
-        return 0
-    mode = share_mode()
-    quiet_on = quiet_limit_on()
-    wants_quiet = "--quiet" in opts or timing_sensitive(root.name, cmd)
-
-    def num(key: str) -> float | None:
-        if key not in opts:
-            return None
-        try:
-            v = float(str(opts[key]))
-        except ValueError:
-            raise Usage(f"share: {key} takes a number") from None
-        if v <= 0 and key != "--timeout":
-            raise Usage(f"share: {key} must be above 0")
-        return v
-
-    timeout = num("--timeout")
-    if timeout is None and mode == "enforce":
-        timeout = SHARE_DEFAULT_WAIT
-    interval = num("--interval") or 2.0
-    if "--print-timeout" in opts:
-        print("none" if timeout is None else f"{timeout:g}")
-        return 0
-    total, quiet = share_budgets()
-    parent = os.environ.get("FLEET_SLOT_SHARE")
-    if parent:
-        # Inside a share already: the parent's claim covers this command. Waiting here would wait
-        # on the parent, which waits on this: a deadlock by construction. A quiet run is the one thing
-        # it may wait for: the claims around its parent, which the parent's marking then holds.
-        if wants_quiet and quiet_on and mode == "enforce":
-            rc = mark_parent_quiet(parent, quiet, timeout, interval)
-            if rc is not None:
-                return rc
-        os.execvpe(cmd[0], cmd, command_env())
-
-    who = str(opts["--as"]) if "--as" in opts else (session_name(listing=False) or "unnamed")
     t0 = now()
     ticket = f"{time.time_ns():020d}-{os.getpid()}"
     pid = session_pid()
     measure_finished_runs(job)
 
     with locked(write=True) as d:
-        requested = num("--cores")
+        requested = num_opt(opts, "--cores")
         cores, measured = default_cores(d, job)
         if requested is not None:
             if measured and requested < cores:
@@ -1370,9 +1400,10 @@ def cmd_share(argv: list[str]) -> int:
             os.pwrite(fd, data, 0)
 
         write_claim()   # under the slot lock, so no reader sees this ticket without its contents
-    tasks_file = sd / f"{ticket}.tasks"
+    claim = Claim(me, fd, path, sd, mode)
     start = time.monotonic()
     caller: str | None = None
+    announced = False
     try:
         while True:
             with locked(write=True) as d:
@@ -1393,17 +1424,88 @@ def cmd_share(argv: list[str]) -> int:
                                        "waited_seconds": me["since"] - t0,
                                        "claims": [{k: c[k] for k in ("who", "job", "cores")}
                                                   for c in claims if c.get("admitted")]})
-                    break
+                    return claim
+            others = [c for c in claims if c["ticket"] != ticket]
+            if on_wait is not None and not announced:
+                announced = True
+                on_wait(why, others)
             if timeout is not None and time.monotonic() - start >= timeout:
-                print(f"fleet-slot: share: gave up after {timeout:g}s: {why}. Claims: "
-                      f"{describe_claims([c for c in claims if c['ticket'] != ticket])}", file=sys.stderr)
-                return EXIT_TIMEOUT
+                raise GaveUp(why, others)
+            if pause(interval):
+                raise Abandoned()
+    except BaseException:
+        claim.close()
+        raise
 
-            time.sleep(interval)
 
+def cmd_share(argv: list[str]) -> int:
+    cmd: list[str] = []
+    if "--" in argv:
+        i = argv.index("--")
+        argv, cmd = argv[:i], argv[i + 1:]
+    pos, opts = parse(argv, {"--cores": True, "--quiet": False, "--job": True, "--timeout": True,
+                             "--interval": True, "--as": True, "--print-job": False,
+                             "--print-timeout": False, "--hold": False, "--record-unclaimed": False,
+                             "--reason": True})
+    hold, unclaimed = "--hold" in opts, "--record-unclaimed" in opts
+    if hold and unclaimed:
+        raise Usage("share: --hold and --record-unclaimed are separate commands")
+    if not (hold or unclaimed) and "--reason" in opts:
+        raise Usage("share: --reason goes with --record-unclaimed")
+    if not cmd and not ((hold or unclaimed) and "--job" in opts):
+        raise Usage("share: --hold needs the nx argv after --, or --job" if hold else
+                    "share: --record-unclaimed needs the nx argv after --, or --job" if unclaimed else
+                    "share: a command goes after --")
+    if pos:
+        raise Usage("share: no positional arguments (the command goes after --)")
+    cwd = Path.cwd()
+    root = repo_root(cwd)
+    job = str(opts["--job"]) if "--job" in opts else f"{tilde_home(root)}: {command_key(cmd)}"
+    if "--print-job" in opts:
+        print(job)
+        return 0
+    if unclaimed:
+        return record_unclaimed(opts, job)
+    mode = share_mode()
+    quiet_on = quiet_limit_on()
+    wants_quiet = "--quiet" in opts or timing_sensitive(root.name, cmd)
+    timeout = num_opt(opts, "--timeout")
+    if timeout is None and mode == "enforce":
+        timeout = SHARE_DEFAULT_WAIT
+    interval = num_opt(opts, "--interval") or 2.0
+    if "--print-timeout" in opts:
+        print("none" if timeout is None else f"{timeout:g}")
+        return 0
+    total, quiet = share_budgets()
+    parent = os.environ.get("FLEET_SLOT_SHARE")
+    if hold:
+        if parent:
+            print("fleet-slot: share --hold: this run is inside another claim, whose claim covers it; "
+                  "the plugin claims nothing here", file=sys.stderr)
+            return EXIT_USAGE
+        who = str(opts["--as"]) if "--as" in opts else (session_name(listing=False) or "unnamed")
+        return hold_claim(who, job, cmd, opts, mode, wants_quiet, quiet_on, total, quiet, timeout, interval)
+    if parent:
+        # Inside a share already: the parent's claim covers this command. Waiting here would wait
+        # on the parent, which waits on this: a deadlock by construction. A quiet run is the one thing
+        # it may wait for: the claims around its parent, which the parent's marking then holds.
+        if wants_quiet and quiet_on and mode == "enforce":
+            rc = mark_parent_quiet(parent, quiet, timeout, interval)
+            if rc is not None:
+                return rc
+        os.execvpe(cmd[0], cmd, command_env())
+
+    who = str(opts["--as"]) if "--as" in opts else (session_name(listing=False) or "unnamed")
+    try:
+        claim = acquire(who, job, cmd, opts, mode, wants_quiet, quiet_on, total, quiet, timeout, interval)
+    except GaveUp as g:
+        print(f"fleet-slot: share: gave up after {timeout:g}s: {g.why}. Claims: {describe_claims(g.claims)}",
+              file=sys.stderr)
+        return EXIT_TIMEOUT
+    try:
         env = command_env()
-        env["FLEET_SLOT_SHARE"] = ticket
-        env["FLEET_SLOT_SHARE_TASKS"] = str(tasks_file)
+        env["FLEET_SLOT_SHARE"] = claim.ticket
+        env["FLEET_SLOT_SHARE_TASKS"] = str(claim.tasks_file)
         before = resource.getrusage(resource.RUSAGE_CHILDREN)
         w0 = time.monotonic()
         child = subprocess.Popen(cmd, env=env)
@@ -1417,21 +1519,110 @@ def cmd_share(argv: list[str]) -> int:
         wall = max(time.monotonic() - w0, 1e-6)
         after = resource.getrusage(resource.RUSAGE_CHILDREN)
         cpu = (after.ru_utime - before.ru_utime) + (after.ru_stime - before.ru_stime)
-        with locked(write=True) as d:
-            t = now()
-            record_tasks(d, ticket, job, tasks_file)
-            # mean_cores is the run's whole-life CPU over its wall time: a secondary figure. The claim
-            # is sized from the peak machine-snapshot measures later (measure_finished_runs).
-            append_history(d, {"at": iso(t), "t": t, "event": "share-end", "who": who, "job": job,
-                               "ticket": ticket, "session_pid": pid, "since": me["since"], "end": t,
-                               "cores": cores, "quiet": me["quiet"], "rc": rc,
-                               "wall_seconds": round(wall, 1), "mean_cores": round(cpu / wall, 2)})
+        claim.record_end(rc, wall, round(cpu / wall, 2))
         return rc if rc >= 0 else 128 - rc
     finally:
-        path.unlink(missing_ok=True)
-        for side in (".quiet", ".tasks"):
-            (sd / f"{ticket}{side}").unlink(missing_ok=True)
-        os.close(fd)
+        claim.close()
+
+
+# ---- the holder: a claim tied to a pipe (D6) --------------------------------------------------
+
+UNCLAIMED_REASONS = ("daemon", "isolated")
+
+
+def record_unclaimed(opts: dict, job: str) -> int:
+    """A run the Nx plugin did not claim (D6) as a `share-unclaimed` event."""
+    reason = opts.get("--reason")
+    if reason not in UNCLAIMED_REASONS:
+        raise Usage(f"share: --record-unclaimed needs --reason {'|'.join(UNCLAIMED_REASONS)}")
+    who = str(opts["--as"]) if "--as" in opts else (session_name(listing=False) or "unnamed")
+    with locked(write=True) as d:
+        t = now()
+        append_history(d, {"at": iso(t), "t": t, "event": "share-unclaimed", "job": job, "reason": reason,
+                           "who": who, "session_pid": session_pid()})
+    return 0
+
+
+class StdinLines:
+    """Lines read from standard input a chunk at a time, so the holder can wait for a claim and watch for
+    the writer closing the pipe at once, and not lose what the writer sent meanwhile."""
+
+    def __init__(self) -> None:
+        self.buf = b""
+        self.eof = False
+
+    def feed(self) -> None:
+        try:
+            chunk = os.read(0, 65536)
+        except OSError:
+            chunk = b""
+        if chunk:
+            self.buf += chunk
+        else:
+            self.eof = True
+
+    def pause(self, seconds: float) -> bool:
+        """Wait up to `seconds`; True when the writer has closed the pipe."""
+        import select
+        if select.select([0], [], [], seconds)[0]:
+            self.feed()
+        return self.eof
+
+
+def hold_claim(who: str, job: str, cmd: list[str], opts: dict, mode: str, wants_quiet: bool, quiet_on: bool,
+               total: float, quiet: float, timeout: float | None, interval: float) -> int:
+    """`share --hold`: admission as `share`, then the claim's flock is held until standard input reaches
+    end-of-file, so a writer that dies by any means releases it (the kernel closes its end of the pipe).
+    Lines on standard input are task results for the ledger. SIGINT is ignored, so a Ctrl-C to the
+    writer's process group ends the claim only through the pipe, after the writer's own last write.
+    SIGTERM and SIGHUP end the hold the same way as EOF: the claim is released and its `share-end`
+    recorded (the flock goes with the process either way)."""
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+
+    def terminate(_sig, _frame):
+        raise SystemExit(0)
+
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, terminate)
+    lines = StdinLines()
+
+    def on_wait(why: str, others: list[dict]) -> None:
+        print(f"fleet-slot: share --hold: waiting: {why}. Claims: {describe_claims(others)}", file=sys.stderr)
+        sys.stderr.flush()
+
+    try:
+        claim = acquire(who, job, cmd, opts, mode, wants_quiet, quiet_on, total, quiet, timeout, interval,
+                        on_wait=on_wait if mode == "enforce" else None, pause=lines.pause)
+    except GaveUp as g:
+        print(f"refused gave up after {timeout:g}s: {g.why}. Claims: {describe_claims(g.claims)}", flush=True)
+        return EXIT_TIMEOUT
+    except Abandoned:
+        return 0   # the writer went before the claim was admitted: nothing was started, nothing to release
+    w0 = time.monotonic()
+    try:
+        try:
+            print(f"admitted {claim.ticket}", flush=True)
+        except BrokenPipeError:
+            os.dup2(os.open(os.devnull, os.O_WRONLY), 1)   # nothing reads this; keep exit quiet
+            return 0
+        with open(claim.tasks_file, "ab") as out:
+            while True:
+                while b"\n" in lines.buf:
+                    line, lines.buf = lines.buf.split(b"\n", 1)
+                    out.write(line + b"\n")
+                if lines.eof:
+                    out.write(lines.buf + (b"\n" if lines.buf else b""))
+                    break
+                lines.feed()
+        return 0
+    finally:
+        # From here a second signal must not cut the bookkeeping short.
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            signal.signal(sig, signal.SIG_IGN)
+        try:
+            claim.record_end(None, max(time.monotonic() - w0, 1e-6), None, hold=True)
+        finally:
+            claim.close()
 
 
 COMMANDS = {"request": cmd_request, "grant": cmd_grant, "release": cmd_release,
