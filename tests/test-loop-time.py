@@ -49,6 +49,9 @@ def isolated_git(monkeypatch, tmp_path_factory):
     # Never the machine's real timing slot: `true check` answers "free". The slot tests below
     # point it at the real fleet-slot with a private state directory.
     monkeypatch.setenv("LOOP_TIME_SLOT_CMD", "true")
+    # Never the machine's real profile: an absent file is the normal case, and a test that wants one
+    # writes it and points FLEET_MACHINE_PROFILE at it.
+    monkeypatch.setenv("FLEET_MACHINE_PROFILE", str(tmp_path_factory.mktemp("noprofile") / "profile.toml"))
 
 
 def git(root, *args):
@@ -2589,3 +2592,99 @@ def test_against_an_unknown_curve_is_an_error_naming_it(tmp_path, capsys):
     assert against(tmp_path, capsys, A_100, {4: [100.0] * 3}, a_id="nope") == 2
     err = capsys.readouterr().err
     assert "no records of curve 'nope'" in err
+
+
+# ---- the machine profile -----------------------------------------------------------------
+
+GOOD_PROFILE = """\
+schema = 1
+[guards]
+locks  = [ { name = "ci-worker", path = "LOCKS/worker.lock" } ]
+queues = [ { name = "ci-requests", path = "LOCKS/requests" } ]
+[power]
+keep-awake = true
+[figures.suites-cpu]
+knee = 12
+ceiling = 16
+curve = "20261129T000000-abcd"
+base = "0123abc"
+"""
+
+
+def write_profile(tmp_path, monkeypatch, text=GOOD_PROFILE):
+    p = tmp_path / "profile.toml"
+    p.write_text(text.replace("LOCKS", str(tmp_path / "ci")))
+    monkeypatch.setenv("FLEET_MACHINE_PROFILE", str(p))
+    return p
+
+
+def test_profile_path_is_the_environment_override_else_the_config_directory(monkeypatch):
+    monkeypatch.setenv("FLEET_MACHINE_PROFILE", "/x/p.toml")
+    assert lt.profile_path() == Path("/x/p.toml")
+    monkeypatch.delenv("FLEET_MACHINE_PROFILE")
+    monkeypatch.setenv("HOME", "/h")
+    assert lt.profile_path() == Path("/h/.config/fleet-machine/profile.toml")
+
+
+def test_an_absent_profile_is_normal_and_reads_as_none():
+    assert lt.load_profile() is None
+
+
+def test_a_good_profile_is_read(tmp_path, monkeypatch):
+    write_profile(tmp_path, monkeypatch)
+    pr = lt.load_profile()
+    assert [(g.kind, g.name, g.path) for g in pr.guards] == [
+        ("lock", "ci-worker", tmp_path / "ci" / "worker.lock"),
+        ("queue", "ci-requests", tmp_path / "ci" / "requests")]
+    assert pr.keep_awake is True
+    assert pr.figures["suites-cpu"]["knee"] == 12
+
+
+def test_a_guard_path_expands_the_home_directory(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", "/h")
+    write_profile(tmp_path, monkeypatch, 'schema = 1\n[guards]\nlocks = [{name="a", path="~/ci/w.lock"}]\n')
+    assert lt.load_profile().guards[0].path == Path("/h/ci/w.lock")
+
+
+def test_a_profile_with_only_a_schema_is_empty_not_an_error(tmp_path, monkeypatch):
+    write_profile(tmp_path, monkeypatch, "schema = 1\n")
+    pr = lt.load_profile()
+    assert pr.guards == [] and pr.keep_awake is False and pr.figures == {}
+
+
+@pytest.mark.parametrize("text,needle", [
+    ('schema = 1\n[guard]\nlocks = []\n', "guard"),                       # a misspelled table
+    ('schema = 1\nbogus = 1\n', "bogus"),                                    # an unknown top-level key
+    ('schema = 1\n[guards]\nlock = []\n', "lock"),                          # a misspelled guards key
+    ('schema = 1\n[power]\nkeepawake = true\n', "keepawake"),
+    ('schema = 1\n[power]\nkeep-awake = "yes"\n', "keep-awake"),
+    ('schema = 1\n[guards]\nlocks = [{path="/a"}]\n', "name"),              # a guard without a name
+    ('schema = 1\n[guards]\nlocks = [{name="a"}]\n', "path"),               # a guard without a path
+    ('schema = 1\n[guards]\nlocks = [{name="a", path="/a", extra=1}]\n', "extra"),
+    ('schema = 1\n[guards]\nlocks = [{name="a", path="/a"}]\nqueues = [{name="a", path="/b"}]\n', "duplicate"),
+    ('[guards]\n', "schema"),                                                 # no schema
+    ('schema = 2\n', "schema"),
+    ('schema = 1\n[figures.x]\nknee = "twelve"\n', "knee"),
+    ('schema = 1\n[figures.x]\nknea = 1\n', "knea"),
+    ('schema = 1\n[figures]\nx = 1\n', "figures"),
+    ('schema = 1\ncpus = 16\n', "cpus"),                                     # resources are never stored
+    ('schema = 1\n[guards\n', "not valid TOML"),
+])
+def test_a_bad_profile_is_refused_naming_the_key(tmp_path, monkeypatch, text, needle):
+    write_profile(tmp_path, monkeypatch, text)
+    with pytest.raises(lt.DeclError) as e:
+        lt.load_profile()
+    assert needle in "\n".join(e.value.problems)
+
+
+def test_curve_refuses_a_bad_profile_before_running_anything(tmp_path, project, quiet_machine, monkeypatch, capsys):
+    write_profile(tmp_path, monkeypatch, 'schema = 1\n[guard]\nlocks = []\n')
+    d, log = curve_decl(tmp_path, project)
+    assert curve(d, tmp_path / "r.jsonl", *SMALL) == 2
+    assert "guard" in capsys.readouterr().err and not log.exists()
+
+
+def test_curve_reads_a_good_profile_and_runs(tmp_path, project, quiet_machine, monkeypatch):
+    write_profile(tmp_path, monkeypatch)
+    d, log = curve_decl(tmp_path, project)
+    assert curve(d, tmp_path / "r.jsonl", *SMALL) == 0 and log.exists()

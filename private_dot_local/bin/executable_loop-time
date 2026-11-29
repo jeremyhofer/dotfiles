@@ -161,6 +161,23 @@ the same variable: if B's median wall time at B's knee is more than 10% above A'
 machine saturates within B's gates. It says so, or says why the reading is unknown (B has no knee, or A
 has no passing median at that N). Other pairings are refused (exit 2).
 
+machine profile: `curve` reads ${FLEET_MACHINE_PROFILE:-~/.config/fleet-machine/profile.toml} (TOML,
+written by the machine's private layer; absent is normal, and then every rule falls back to the
+machine's resources). Version 1:
+  schema = 1
+  [guards]                       what spoils a timing measurement on this machine
+  locks  = [ { name = "worker", path = "~/runs/worker.lock" } ]   a directory with a pid file
+  queues = [ { name = "requests", path = "~/runs/requests" } ]    a directory of waiting work
+  [power]
+  keep-awake = true              macOS: long measurements run under caffeinate -i
+  [figures.cpu]                  one table per workload, printed by `report --curve ID --profile-stanza`
+  knee = 12
+  ceiling = 16
+  curve = "<curve id>"
+  base = "<base commit>"
+An unknown key, a guard without a name and a path, a duplicate guard name or a schema other than 1 is
+refused (exit 2) naming the key. Resources (logical CPUs, memory) are never stored: they are read live.
+
 exit status: 0 ok; 1 a loop exited non-zero; 2 invalid declaration or arguments; 3 a scenario was
 blind; 4 refused under load, or a curve's machine never went quiet; 5 a file could not be restored; 6 refused: another session holds the
 timing slot.
@@ -417,6 +434,115 @@ def load_decl(path):
     if problems:
         raise DeclError(problems)
     return Decl(project, root, versions, loops, scenarios, denv)
+
+
+# ---- the machine profile -----------------------------------------------------------------
+
+PROFILE_KEYS = {"schema", "guards", "power", "figures"}
+PROFILE_GUARD_KEYS = {"locks", "queues"}
+PROFILE_GUARD_ENTRY_KEYS = {"name", "path"}
+PROFILE_POWER_KEYS = {"keep-awake"}
+PROFILE_FIGURE_KEYS = {"knee", "ceiling", "curve", "base"}
+
+
+@dataclass
+class Guard:
+    """One thing that spoils a timing measurement while it is in force. A `lock` is a directory with
+    a pid file (held while that pid lives, or while the directory has no pid file yet); a `queue` is
+    a directory whose files are waiting work (held while it has a regular file not starting with `.`)."""
+    kind: str
+    name: str
+    path: Path
+
+
+@dataclass
+class Profile:
+    guards: list = field(default_factory=list)
+    keep_awake: bool = False
+    figures: dict = field(default_factory=dict)
+
+
+def profile_path():
+    env = os.environ.get("FLEET_MACHINE_PROFILE")
+    if env:
+        return Path(env)
+    return Path(os.path.expanduser("~")) / ".config" / "fleet-machine" / "profile.toml"
+
+
+def load_profile(path=None):
+    """The machine profile, or None when there is no file (the normal case: every reader then falls
+    back to its resource rule). A file that is there and wrong raises DeclError naming the key; a
+    profile is never half-read. Resources (CPUs, memory) are not stored: they are read live."""
+    path = Path(path) if path else profile_path()
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        raise DeclError([f"cannot read machine profile {path}: {e.strerror}"])
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as e:
+        raise DeclError([f"{path}: not valid TOML: {e}"])
+    where = f"machine profile {path}"
+    problems = []
+    _unknown(data, PROFILE_KEYS, where, problems)
+    if data.get("schema") != 1:
+        problems.append(f"{where}: 'schema = 1' is required (found {data.get('schema')!r})")
+    guards, seen = [], set()
+    gt = data.get("guards", {})
+    if not isinstance(gt, dict):
+        problems.append(f"{where}: 'guards' must be a table")
+        gt = {}
+    _unknown(gt, PROFILE_GUARD_KEYS, f"{where}: [guards]", problems)
+    for table, kind in (("locks", "lock"), ("queues", "queue")):
+        entries = gt.get(table, [])
+        if not isinstance(entries, list):
+            problems.append(f"{where}: guards.{table} must be a list of {{ name, path }} tables")
+            continue
+        for i, e in enumerate(entries):
+            at = f"{where}: guards.{table}[{i}]"
+            if not isinstance(e, dict):
+                problems.append(f"{at}: must be a {{ name, path }} table")
+                continue
+            _unknown(e, PROFILE_GUARD_ENTRY_KEYS, at, problems)
+            name, gpath = e.get("name"), e.get("path")
+            if not isinstance(name, str) or not name:
+                problems.append(f"{at}: 'name' is required")
+            if not isinstance(gpath, str) or not gpath:
+                problems.append(f"{at}: 'path' is required")
+            if isinstance(name, str) and name:
+                if name in seen:
+                    problems.append(f"{at}: duplicate guard name '{name}'")
+                seen.add(name)
+            if isinstance(name, str) and name and isinstance(gpath, str) and gpath:
+                guards.append(Guard(kind, name, Path(os.path.expanduser(gpath))))
+    power = data.get("power", {})
+    keep = False
+    if not isinstance(power, dict):
+        problems.append(f"{where}: 'power' must be a table")
+    else:
+        _unknown(power, PROFILE_POWER_KEYS, f"{where}: [power]", problems)
+        keep = power.get("keep-awake", False)
+        if not isinstance(keep, bool):
+            problems.append(f"{where}: power.keep-awake must be true or false")
+            keep = False
+    figures = data.get("figures", {})
+    if not isinstance(figures, dict) or not all(isinstance(v, dict) for v in figures.values()):
+        problems.append(f"{where}: 'figures' must be a table of tables, one [figures.NAME] per workload")
+        figures = {}
+    for name, fig in figures.items():
+        at = f"{where}: [figures.{name}]"
+        _unknown(fig, PROFILE_FIGURE_KEYS, at, problems)
+        for k in ("knee", "ceiling"):
+            if k in fig and (not isinstance(fig[k], int) or isinstance(fig[k], bool) or fig[k] < 1):
+                problems.append(f"{at}: {k} must be a whole number of at least 1")
+        for k in ("curve", "base"):
+            if k in fig and not isinstance(fig[k], str):
+                problems.append(f"{at}: {k} must be a string")
+    if problems:
+        raise DeclError(problems)
+    return Profile(guards, keep, figures)
 
 
 # ---- platform reads (each degrades to None with a reason) --------------------------------
@@ -1644,6 +1770,11 @@ def cmd_curve(args):
         rx = _count_regex(text, "--flaky-regex" if name == "flaky" else "--failed-regex", problems)
         if rx is not None:
             regexes[name] = rx
+    profile = None
+    try:
+        profile = load_profile()
+    except DeclError as e:
+        problems.extend(e.problems)
     results = Path(args.results) if args.results else default_results()
     seed, curve_id, done = args.seed, None, {}
     if args.resume:
