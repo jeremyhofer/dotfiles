@@ -1222,6 +1222,244 @@ def test_a_claims_task_lines_reach_the_ledger_with_its_ticket_and_job(isolated):
     assert list((isolated / "slot" / "shares").iterdir()) == [], "the tasks file outlived the claim"
 
 
+# ---- share --hold: the claim an Nx run's plugin holds through a pipe ---------------------------
+
+def hold_bg(*args, env=None, cwd=None, stdin=subprocess.PIPE):
+    """A holder, the way the Nx plugin spawns it: stdin and stdout are pipes."""
+    e = dict(os.environ, **(env or {}))
+    return subprocess.Popen([sys.executable, str(TOOL), "share", "--hold", *args], stdin=stdin,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=e, cwd=cwd)
+
+
+def first_line(p, timeout=10.0):
+    """The holder's next stdout line, or None when none comes in time."""
+    import select
+    if not select.select([p.stdout], [], [], timeout)[0]:
+        return None
+    return p.stdout.readline().strip()
+
+
+HOLD_ARGV = ["--", "nx", "run-many", "-t", "test"]
+
+
+def test_a_hold_is_released_when_the_writer_closes_the_pipe(isolated):
+    env = budget(isolated)
+    a = hold_bg("--cores", "4", "--as", "alpha", "--interval", "0.1", *HOLD_ARGV, env=env)
+    line = first_line(a)
+    assert line and line.startswith("admitted "), line
+    blocked = slot("share", "--cores", "1", "--as", "beta", "--timeout", "0.5", "--interval", "0.1", "--",
+                   "echo", "ran", env=env)
+    assert blocked.returncode == 3, "the control: the hold must fill the budget while the pipe is open"
+    a.stdin.close()
+    assert a.wait(timeout=10) == 0
+    assert claim_files(isolated) == []
+    r = slot("share", "--cores", "4", "--as", "beta", "--timeout", "5", "--interval", "0.1", "--",
+             "echo", "after", env=env)
+    assert r.returncode == 0 and r.stdout.strip() == "after", r.stderr
+
+
+def test_a_hold_is_released_when_the_writer_is_killed_with_kill_9(isolated):
+    env = budget(isolated)
+    r_fd, w_fd = os.pipe()
+    writer = subprocess.Popen(["sleep", "60"], stdout=w_fd)   # the only process holding the write end
+    os.close(w_fd)
+    a = hold_bg("--cores", "4", "--as", "alpha", "--interval", "0.1", *HOLD_ARGV, env=env, stdin=r_fd)
+    os.close(r_fd)
+    assert (first_line(a) or "").startswith("admitted ")
+    assert a.poll() is None, "the holder ended with its writer still alive"
+    writer.kill()
+    writer.wait()
+    assert a.wait(timeout=10) == 0
+    assert claim_files(isolated) == []
+    r = slot("share", "--cores", "4", "--as", "beta", "--timeout", "5", "--interval", "0.1", "--",
+             "echo", "after", env=env)
+    assert r.returncode == 0 and r.stdout.strip() == "after", r.stderr
+
+
+def test_a_hold_is_released_when_the_holder_itself_is_killed(isolated):
+    env = budget(isolated)
+    a = hold_bg("--cores", "4", "--as", "alpha", "--interval", "0.1", *HOLD_ARGV, env=env)
+    assert (first_line(a) or "").startswith("admitted ")
+    a.kill()
+    a.wait(timeout=10)
+    r = slot("share", "--cores", "4", "--as", "beta", "--timeout", "5", "--interval", "0.1", "--",
+             "echo", "after", env=env)
+    assert r.returncode == 0 and r.stdout.strip() == "after", r.stderr
+    a.stdin.close()
+
+
+def test_a_second_hold_waits_while_the_first_fills_the_budget_and_is_admitted_when_it_closes(isolated):
+    env = budget(isolated)
+    a = hold_bg("--cores", "4", "--as", "alpha", "--interval", "0.1", *HOLD_ARGV, env=env)
+    assert (first_line(a) or "").startswith("admitted ")
+    b = hold_bg("--cores", "2", "--as", "beta", "--interval", "0.1", *HOLD_ARGV, env=env)
+    assert first_line(b, timeout=1.0) is None, "4 + 2 cores were admitted on a budget of 4"
+    a.stdin.close()
+    assert a.wait(timeout=10) == 0
+    assert (first_line(b) or "").startswith("admitted ")
+    b.stdin.close()
+    assert b.wait(timeout=10) == 0
+
+
+def test_an_enforcing_hold_says_on_stderr_what_it_waits_for(isolated):
+    env = budget(isolated)
+    a = hold_bg("--cores", "4", "--as", "alpha", "--job", "big-gate", "--interval", "0.1", *HOLD_ARGV, env=env)
+    assert (first_line(a) or "").startswith("admitted ")
+    b = hold_bg("--cores", "2", "--as", "beta", "--interval", "0.1", *HOLD_ARGV, env=env)
+    assert wait_for(lambda: "claimed" in (_peek_stderr(b) or ""), timeout=5)
+    a.stdin.close()
+    assert (first_line(b) or "").startswith("admitted ")
+    b.stdin.close()
+    b.wait(timeout=10)
+    a.wait(timeout=10)
+
+
+def _peek_stderr(p):
+    """What a holder has written to stderr so far, without blocking."""
+    import select
+    if select.select([p.stderr], [], [], 0)[0]:
+        return os.read(p.stderr.fileno(), 65536).decode()
+    return ""
+
+
+def test_a_waiting_hold_gives_up_quietly_when_its_pipe_closes_before_admission(isolated):
+    env = budget(isolated)
+    a = hold_bg("--cores", "4", "--as", "alpha", "--interval", "0.1", *HOLD_ARGV, env=env)
+    assert (first_line(a) or "").startswith("admitted ")
+    b = hold_bg("--cores", "2", "--as", "beta", "--interval", "0.1", *HOLD_ARGV, env=env)
+    time.sleep(0.5)
+    b.stdin.close()
+    assert b.wait(timeout=10) == 0 and b.stdout.read() == ""
+    assert len(claim_files(isolated)) == 1, "only alpha's claim should be left"
+    a.stdin.close()
+    a.wait(timeout=10)
+
+
+def test_task_results_written_to_a_holds_stdin_reach_the_ledger_with_its_ticket(isolated):
+    env = budget(isolated)
+    a = hold_bg("--cores", "1", "--as", "alpha", "--job", "jobx", "--interval", "0.1", env=env)
+    ticket = (first_line(a) or "").split()[-1]
+    assert ticket
+    a.stdin.write('{"id":"a:build","status":"success","cache":"local","start":1,"end":2,"extra":"dropped"}\n'
+                  'this is not json\n[1,2]\n{"status":"success"}\n'
+                  '{"id":"b:test","status":"failure","cache":"miss","start":3,"end":5}\n')
+    a.stdin.close()
+    assert a.wait(timeout=10) == 0
+    ledger = [json.loads(l) for l in (isolated / "slot" / "tasks.jsonl").read_text().splitlines()]
+    assert ledger == [
+        {"ticket": ticket, "job": "jobx", "id": "a:build", "status": "success", "cache": "local",
+         "start": 1, "end": 2},
+        {"ticket": ticket, "job": "jobx", "id": "b:test", "status": "failure", "cache": "miss",
+         "start": 3, "end": 5}]
+    (e,) = ends(isolated)
+    assert e["ticket"] == ticket and e["hold"] is True and e["rc"] is None and e["mean_cores"] is None
+    assert list((isolated / "slot" / "shares").iterdir()) == []
+
+
+def test_a_hold_that_gives_up_prints_refused_naming_the_claims_and_exits_3(isolated):
+    env = budget(isolated)
+    a = hold_bg("--cores", "4", "--as", "alpha", "--job", "big-gate", "--interval", "0.1", *HOLD_ARGV, env=env)
+    assert (first_line(a) or "").startswith("admitted ")
+    b = hold_bg("--cores", "1", "--as", "beta", "--timeout", "0.5", "--interval", "0.1", *HOLD_ARGV, env=env)
+    out = first_line(b)
+    assert b.wait(timeout=10) == 3
+    assert out.startswith("refused ") and "alpha" in out and "big-gate" in out and "\n" not in out
+    a.stdin.close()
+    a.wait(timeout=10)
+
+
+def test_record_mode_hold_admits_at_once_over_budget_and_records_would_wait(isolated):
+    env = budget(isolated, mode="record")
+    a = hold_bg("--cores", "4", "--as", "alpha", "--interval", "0.1", *HOLD_ARGV, env=env)
+    assert (first_line(a) or "").startswith("admitted ")
+    b = hold_bg("--cores", "4", "--as", "beta", "--interval", "0.1", *HOLD_ARGV, env=env)
+    assert (first_line(b, timeout=5) or "").startswith("admitted ")
+    for p in (a, b):
+        p.stdin.close()
+        assert p.wait(timeout=10) == 0
+    beta = [e for e in starts(isolated) if e["who"] == "beta"][0]
+    assert beta["mode"] == "record" and beta["would_wait"] is True
+
+
+def test_a_hold_inside_a_claim_refuses_with_exit_2(isolated):
+    env = {**budget(isolated), "FLEET_SLOT_SHARE": "some-ticket"}
+    a = hold_bg("--as", "alpha", *HOLD_ARGV, env=env)
+    out, err = a.communicate(timeout=10)
+    assert a.returncode == 2 and out == "" and "claim" in err and len(err.strip().splitlines()) == 1
+    assert claim_files(isolated) == []
+
+
+def test_sigint_does_not_release_a_hold(isolated):
+    import signal
+    env = budget(isolated)
+    a = hold_bg("--cores", "4", "--as", "alpha", "--interval", "0.1", *HOLD_ARGV, env=env)
+    assert (first_line(a) or "").startswith("admitted ")
+    a.send_signal(signal.SIGINT)
+    time.sleep(0.5)
+    assert a.poll() is None and len(claim_files(isolated)) == 1
+    assert "alpha" in slot("status", env=env).stdout
+    a.stdin.close()
+    assert a.wait(timeout=10) == 0
+
+
+def test_sigterm_releases_a_hold_and_records_its_end(isolated):
+    import signal
+    env = budget(isolated)
+    a = hold_bg("--cores", "4", "--as", "alpha", "--interval", "0.1", *HOLD_ARGV, env=env)
+    assert (first_line(a) or "").startswith("admitted ")
+    a.send_signal(signal.SIGTERM)
+    a.wait(timeout=10)
+    assert claim_files(isolated) == [] and len(ends(isolated)) == 1
+    a.stdin.close()
+
+
+def test_a_hold_whose_reader_is_gone_releases_quietly(isolated):
+    env = budget(isolated)
+    a = hold_bg("--cores", "1", "--as", "alpha", "--interval", "0.1", *HOLD_ARGV, env=env)
+    a.stdout.close()   # the plugin died before reading `admitted`
+    a.stdin.close()
+    assert a.wait(timeout=10) in (0, -13) and claim_files(isolated) == []
+    assert "Traceback" not in a.stderr.read()
+
+
+def test_a_hold_needs_an_nx_argv_or_a_job(isolated):
+    r = slot("share", "--hold", "--as", "alpha", env=budget(isolated))
+    assert r.returncode == 2 and r.stdout == ""
+    a = hold_bg("--as", "alpha", "--cores", "1", "--job", "k", env=budget(isolated))
+    assert (first_line(a) or "").startswith("admitted ")
+    a.stdin.close()
+    assert a.wait(timeout=10) == 0 and starts(isolated)[0]["job"] == "k"
+
+
+def test_record_unclaimed_writes_one_event_and_a_bad_reason_is_a_usage_error(isolated):
+    env = budget(isolated)
+    for reason in ("daemon", "isolated"):
+        r = slot("share", "--record-unclaimed", "--reason", reason, "--as", "alpha", "--job", "jobx", "--",
+                 "nx", "run-many", "-t", "test", env=env)
+        assert r.returncode == 0 and r.stdout == "", r.stderr
+    evs = [e for e in history(isolated) if e.get("event") == "share-unclaimed"]
+    assert [e["reason"] for e in evs] == ["daemon", "isolated"]
+    assert evs[0]["job"] == "jobx" and evs[0]["who"] == "alpha" and {"at", "t", "session_pid"} <= set(evs[0])
+    assert claim_files(isolated) == []
+    for bad in (["--reason", "whim"], []):
+        r = slot("share", "--record-unclaimed", *bad, "--as", "alpha", "--", "nx", "run", "x:y", env=env)
+        assert r.returncode == 2
+    assert len([e for e in history(isolated) if e.get("event") == "share-unclaimed"]) == 2
+
+
+def test_a_holds_job_key_is_the_one_share_print_job_gives(isolated):
+    repo = make_repo(isolated)
+    env = {**budget(isolated), "HOME": str(isolated)}
+    argv = ["nx", "run-many", "-t", "test,lint", "-p", "a"]
+    want = slot("share", "--print-job", "--", *argv, env=env, cwd=repo).stdout.strip()
+    assert want == "~/proj: nx run-many -t lint,test -p a"
+    a = hold_bg("--as", "alpha", "--", *argv, env=env, cwd=repo)
+    assert (first_line(a) or "").startswith("admitted ")
+    a.stdin.close()
+    assert a.wait(timeout=10) == 0
+    assert starts(isolated)[0]["job"] == want
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q", "-p", "no:cacheprovider"]))
 
