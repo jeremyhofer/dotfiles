@@ -2688,3 +2688,269 @@ def test_curve_reads_a_good_profile_and_runs(tmp_path, project, quiet_machine, m
     write_profile(tmp_path, monkeypatch)
     d, log = curve_decl(tmp_path, project)
     assert curve(d, tmp_path / "r.jsonl", *SMALL) == 0 and log.exists()
+
+
+# ---- curve per machine: the grid ---------------------------------------------------------
+
+@pytest.mark.parametrize("cpus,grid", [
+    (16, [1, 2, 4, 6, 8, 12, 16]), (10, [1, 2, 4, 6, 8, 10]), (3, [1, 2, 3]), (1, [1]), (2, [1, 2]),
+    (5, [1, 2, 4, 5]), (8, [1, 2, 4, 6, 8]), (9, [1, 2, 4, 6, 8, 9]), (24, [1, 2, 4, 6, 8, 12, 16, 20, 24]),
+])
+def test_the_default_grid_follows_the_logical_cpus(cpus, grid):
+    assert lt.default_grid(cpus) == grid
+
+
+def test_with_no_n_the_curve_runs_the_grid_of_this_machines_cpus(tmp_path, project, quiet_machine, monkeypatch):
+    monkeypatch.setattr(lt, "logical_cpus", lambda: 10)
+    d, _ = curve_decl(tmp_path, project)
+    res = tmp_path / "r.jsonl"
+    assert curve(d, res, "--samples", "1", "--control", "2", "--seed", "5") == 0
+    assert sorted({r["n"] for r in records(res) if r["role"] == "cell"}) == [1, 2, 4, 6, 8, 10]
+    monkeypatch.setattr(lt, "logical_cpus", lambda: 3)
+    res2 = tmp_path / "r2.jsonl"
+    assert curve(d, res2, "--samples", "1", "--control", "2", "--seed", "5") == 0
+    assert sorted({r["n"] for r in records(res2) if r["role"] == "cell"}) == [1, 2, 3]
+
+
+def test_an_explicit_n_overrides_the_grid(tmp_path, project, quiet_machine, monkeypatch):
+    monkeypatch.setattr(lt, "logical_cpus", lambda: 16)
+    d, _ = curve_decl(tmp_path, project)
+    res = tmp_path / "r.jsonl"
+    assert curve(d, res, *SMALL) == 0
+    assert sorted({r["n"] for r in records(res) if r["role"] == "cell"}) == [1, 2]
+
+
+# ---- curve per machine: guards -----------------------------------------------------------
+
+GUARD_PROFILE = """\
+schema = 1
+[guards]
+locks  = [ { name = "worker", path = "BASE/worker.lock" } ]
+queues = [ { name = "requests", path = "BASE/requests" } ]
+"""
+
+
+def guarded(tmp_path, monkeypatch, text=GUARD_PROFILE):
+    base = tmp_path / "ci"
+    base.mkdir(exist_ok=True)
+    p = tmp_path / "gprofile.toml"
+    p.write_text(text.replace("BASE", str(base)))
+    monkeypatch.setenv("FLEET_MACHINE_PROFILE", str(p))
+    return base
+
+
+def test_a_lock_held_by_a_live_pid_stops_the_curve_before_any_cell_and_names_the_guard(
+        tmp_path, project, quiet_machine, monkeypatch, capsys):
+    base = guarded(tmp_path, monkeypatch)
+    (base / "worker.lock").mkdir()
+    (base / "worker.lock" / "pid").write_text(f"{os.getpid()}\n")
+    d, log = curve_decl(tmp_path, project)
+    res = tmp_path / "r.jsonl"
+    assert curve(d, res, *SMALL) == 4
+    assert not log.exists()
+    ev = records(res)
+    assert len(ev) == 1 and ev[0]["event"] == "quiet_timeout" and "worker" in ev[0]["reason"]
+    assert "worker" in capsys.readouterr().err
+
+
+def test_a_lock_directory_with_no_pid_yet_is_held(tmp_path, project, quiet_machine, monkeypatch):
+    base = guarded(tmp_path, monkeypatch)
+    (base / "worker.lock").mkdir()
+    d, log = curve_decl(tmp_path, project)
+    assert curve(d, tmp_path / "r.jsonl", *SMALL) == 4 and not log.exists()
+
+
+def test_a_lock_whose_pid_is_dead_or_that_is_absent_is_not_held(tmp_path, project, quiet_machine, monkeypatch):
+    base = guarded(tmp_path, monkeypatch)
+    d, log = curve_decl(tmp_path, project)
+    assert curve(d, tmp_path / "r1.jsonl", *SMALL) == 0          # no lock directory at all
+    dead = subprocess.Popen(["true"])
+    dead.wait()
+    (base / "worker.lock").mkdir()
+    (base / "worker.lock" / "pid").write_text(f"{dead.pid}\n")
+    assert curve(d, tmp_path / "r2.jsonl", *SMALL) == 0          # a pid that is gone
+
+
+def test_a_queue_holding_a_regular_file_is_held_and_a_dotfile_or_subdirectory_is_not(
+        tmp_path, project, quiet_machine, monkeypatch):
+    base = guarded(tmp_path, monkeypatch)
+    q = base / "requests"
+    q.mkdir()
+    (q / ".keep").write_text("")
+    (q / "sub").mkdir()
+    d, log = curve_decl(tmp_path, project)
+    assert curve(d, tmp_path / "r1.jsonl", *SMALL) == 0
+    (q / "job-1").write_text("x")
+    log.unlink()
+    assert curve(d, tmp_path / "r2.jsonl", *SMALL) == 4 and not log.exists()
+
+
+def test_the_quiet_wait_goes_on_while_a_guard_is_in_force_and_resumes_when_it_clears():
+    clock = FakeClock()
+    states = iter(["worker held", "worker held", None, None, None, None, None])
+    waited = lt.wait_quiet(lambda: 0.0, 5.0, 2.0, 100.0, sleep=clock.sleep, clock=clock.now, interval=1.0,
+                           guard=lambda: next(states))
+    assert waited == 4.0      # clear from t=2, held for 2 s
+    with pytest.raises(lt.QuietError) as e:
+        lt.wait_quiet(lambda: 0.0, 5.0, 0.0, 5.0, sleep=clock.sleep, clock=clock.now, interval=1.0,
+                      guard=lambda: "lock 'worker' is held")
+    assert "lock 'worker' is held" in str(e.value)
+
+
+def test_a_guard_is_checked_before_every_cell_not_only_the_first(tmp_path, project, quiet_machine, monkeypatch):
+    base = guarded(tmp_path, monkeypatch)
+    d, log = curve_decl(tmp_path, project)
+    res = tmp_path / "r.jsonl"
+    real_run_loop = lt.run_loop
+    calls = []
+
+    def run_then_queue(*a, **kw):
+        calls.append(1)
+        if len(calls) == 2:
+            (base / "requests").mkdir(exist_ok=True)
+            (base / "requests" / "job").write_text("x")
+        return real_run_loop(*a, **kw)
+
+    monkeypatch.setattr(lt, "run_loop", run_then_queue)
+    assert curve(d, res, *SMALL) == 4
+    assert len([r for r in records(res) if not r.get("event")]) == 2
+
+
+# ---- curve per machine: owned guards -----------------------------------------------------
+
+def test_owned_guards_are_skipped_and_others_still_hold(tmp_path, project, quiet_machine, monkeypatch):
+    base = guarded(tmp_path, monkeypatch)
+    (base / "worker.lock").mkdir()
+    (base / "requests").mkdir()
+    (base / "requests" / "job").write_text("x")
+    d, log = curve_decl(tmp_path, project)
+    assert curve(d, tmp_path / "r0.jsonl", *SMALL) == 4
+    assert curve(d, tmp_path / "r1.jsonl", *SMALL, "--guards-owned", "worker,requests") == 0
+    log.unlink()
+    assert curve(d, tmp_path / "r2.jsonl", *SMALL, "--guards-owned", "worker") == 4 and not log.exists()
+
+
+def test_guards_owned_naming_no_guard_of_the_profile_is_refused(
+        tmp_path, project, quiet_machine, monkeypatch, capsys):
+    guarded(tmp_path, monkeypatch)
+    d, log = curve_decl(tmp_path, project)
+    assert curve(d, tmp_path / "r.jsonl", *SMALL, "--guards-owned", "worker,wroker") == 2
+    assert "wroker" in capsys.readouterr().err and not log.exists()
+
+
+# ---- curve per machine: keep-awake -------------------------------------------------------
+
+def test_keep_awake_re_executes_once_under_caffeinate_on_macos_only():
+    pr = lt.Profile(keep_awake=True)
+    argv = lt.keep_awake_argv(pr, "Darwin", {}, ["curve", "d.toml"])
+    assert argv[:3] == ["/usr/bin/caffeinate", "-i", sys.executable] and argv[-2:] == ["curve", "d.toml"]
+    assert lt.keep_awake_argv(pr, "Darwin", {lt.KEEP_AWAKE_MARK: "1"}, ["curve"]) is None   # not a second time
+    assert lt.keep_awake_argv(pr, "Linux", {}, ["curve"]) is None
+    assert lt.keep_awake_argv(lt.Profile(keep_awake=False), "Darwin", {}, ["curve"]) is None
+    assert lt.keep_awake_argv(None, "Darwin", {}, ["curve"]) is None
+
+
+def test_curve_re_executes_under_caffeinate_when_the_profile_says_so(tmp_path, project, quiet_machine, monkeypatch):
+    write_profile(tmp_path, monkeypatch, "schema = 1\n[power]\nkeep-awake = true\n")
+    monkeypatch.setattr(lt.platform, "system", lambda: "Darwin")
+    seen = []
+
+    class Execd(Exception):
+        pass
+
+    def fake_execve(path, argv, env):
+        seen.append((path, argv, env.get(lt.KEEP_AWAKE_MARK)))
+        raise Execd
+
+    monkeypatch.setattr(lt.os, "execve", fake_execve)
+    d, log = curve_decl(tmp_path, project)
+    with pytest.raises(Execd):
+        curve(d, tmp_path / "r.jsonl", *SMALL)
+    path, argv, mark = seen[0]
+    assert path == "/usr/bin/caffeinate" and argv[1] == "-i" and "curve" in argv and mark == "1"
+    assert not log.exists()
+
+
+def test_curve_does_not_re_execute_on_linux_whatever_the_profile_says(tmp_path, project, quiet_machine, monkeypatch):
+    write_profile(tmp_path, monkeypatch, "schema = 1\n[power]\nkeep-awake = true\n")
+    monkeypatch.setattr(lt.os, "execve", lambda *a: pytest.fail("re-executed"))
+    d, log = curve_decl(tmp_path, project)
+    assert curve(d, tmp_path / "r.jsonl", *SMALL) == 0
+
+
+# ---- curve per machine: detach -----------------------------------------------------------
+
+def wait_for(path, text, timeout=60):
+    end = time.time() + timeout
+    while time.time() < end:
+        if path.exists() and text in path.read_text():
+            return path.read_text()
+        time.sleep(0.1)
+    raise AssertionError(f"{path} never said {text!r}: {path.read_text() if path.exists() else 'absent'}")
+
+
+def test_detach_returns_at_once_and_the_status_file_follows_the_curve_to_its_end(tmp_path, project, quiet_machine):
+    d, log = curve_decl(tmp_path, project, command="sleep 1; echo $W >> " + str(tmp_path / "w.log"))
+    res = tmp_path / "r.jsonl"
+    t0 = time.time()
+    assert run_main("curve", d, "--loop", "w", "--var", "W", "--no-pressure", "--quiet-for", "0",
+                    "--quiet-below", "101", "--quiet-busy-below", "101", "--results", res, *SMALL, "--detach") == 0
+    assert time.time() - t0 < 0.9 * 6                      # six cells of one second each did not run inline
+    status = Path(f"{res}.status")
+    assert status.exists() and ("running" in status.read_text() or "finished" in status.read_text())
+    done = wait_for(status, "finished")
+    assert "exit=0" in done
+    assert len([r for r in records(res) if not r.get("event")]) == 6
+
+
+def test_detach_status_says_the_exit_of_a_curve_that_failed(tmp_path, project, quiet_machine):
+    d, log = curve_decl(tmp_path, project, command="exit 3")
+    res = tmp_path / "r.jsonl"
+    assert run_main("curve", d, "--loop", "w", "--var", "W", "--no-pressure", "--quiet-for", "0",
+                    "--quiet-below", "101", "--quiet-busy-below", "101", "--results", res, *SMALL, "--detach") == 0
+    assert "exit=1" in wait_for(Path(f"{res}.status"), "finished")
+
+
+def test_detach_refuses_a_bad_argument_instead_of_detaching(tmp_path, project, quiet_machine, capsys):
+    d, _ = curve_decl(tmp_path, project)
+    res = tmp_path / "r.jsonl"
+    assert run_main("curve", d, "--loop", "w", "--var", "W", "--results", res, "--n", "x", "--detach") == 2
+    assert not Path(f"{res}.status").exists()
+
+
+# ---- report --curve --profile-stanza -----------------------------------------------------
+
+def stanza_results(tmp_path, base="0123abcdef", **kw):
+    res = tmp_path / "r.jsonl"
+    recs = curve_recs({1: [100], 2: [60] * 3, 4: [40] * 3, 6: [38, 38, 38]})
+    for r in recs:
+        r.update(loop="cpu", curve_loops=["cpu"], git_head=base, project="demo", **kw)
+    write_curve(res, recs)
+    return res
+
+
+def test_profile_stanza_prints_the_figures_table_the_profile_reader_accepts(tmp_path, capsys, monkeypatch):
+    res = stanza_results(tmp_path)
+    before = sorted(p.name for p in tmp_path.iterdir())
+    assert run_main("report", "--results", res, "--curve", "c1", "--profile-stanza") == 0
+    out = capsys.readouterr().out
+    assert out.splitlines()[0] == "[figures.cpu]"
+    assert 'curve = "c1"' in out and 'base = "0123abcdef"' in out
+    assert "knee = 4" in out and "ceiling = 6" in out
+    assert sorted(p.name for p in tmp_path.iterdir()) == before          # it wrote no file
+    p = write_profile(tmp_path, monkeypatch, "schema = 1\n" + out)
+    assert lt.load_profile(p).figures["cpu"] == {"knee": 4, "ceiling": 6, "curve": "c1", "base": "0123abcdef"}
+
+
+def test_profile_stanza_is_refused_when_the_curve_has_no_knee(tmp_path, capsys):
+    res = tmp_path / "r.jsonl"
+    write_curve(res, curve_recs({4: [100.0, 100.0, 300.0]}))
+    assert run_main("report", "--results", res, "--curve", "c1", "--profile-stanza") == 2
+    assert "no knee" in capsys.readouterr().err
+
+
+def test_profile_stanza_needs_a_curve(tmp_path, capsys):
+    res = tmp_path / "r.jsonl"
+    res.write_text("")
+    assert run_main("report", "--results", res, "--profile-stanza") == 2
+    assert "--curve" in capsys.readouterr().err

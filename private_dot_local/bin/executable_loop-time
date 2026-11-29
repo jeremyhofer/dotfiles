@@ -120,7 +120,7 @@ the group's composition (a+a+b), apart from solo runs and from other composition
 command of the run, over the declaration's and the loop's env. This is how one declaration serves every
 N of a curve (NX_PARALLEL, PLAYWRIGHT_WORKERS). Records list the key name only, never the value.
 
-curve: `curve <decl> --loop ID[,ID...] --var NAME --n 1,2,4,6,8 --samples 3 --samples-at-1 1 --control 4
+curve: `curve <decl> --loop ID[,ID...] --var NAME [--n 1,2,4,6,8] --samples 3 --samples-at-1 1 --control 4
 [--seed S] [--gates K]` measures one loop at several values of N, the variable NAME, to find where
 adding workers stops paying. The cells are N by sample. They run round by round, each round shuffled
 from the seed (one seed, one order; a seed is drawn when none is given, and printed and recorded
@@ -131,6 +131,18 @@ one loop per gate instead, each in its own cwd (a browser workload needs its own
 the gates are the list's length, --gates stays 1 or equals it, and a control cell runs the first loop alone.
 Every record carries curve_loops, the list as given; --resume refuses a different list.
 --mode warm (default) or cold.
+Without --n the grid comes from the machine's logical CPUs: 1, 2, then every 2 up to 8, then every 4,
+always ending at the CPU count (16 CPUs: 1, 2, 4, 6, 8, 12, 16; 10: 1, 2, 4, 6, 8, 10; 3: 1, 2, 3).
+Guards: the machine profile's locks and queues (see "machine profile") are checked inside the quiet wait
+before every cell; while one is in force no quiet is counted, and one still in force at --quiet-timeout
+ends the curve with the quiet_timeout record (exit 4) naming it. --guards-owned NAME[,NAME] skips the
+guards the caller itself holds (a job that holds a CI worker's lock for the whole pass); a name the
+profile does not declare is refused. Where the profile says keep-awake = true and the system is macOS,
+curve re-executes itself once under /usr/bin/caffeinate -i; elsewhere that is ignored.
+--detach starts the curve in its own session and returns: RESULTS.status says `running`, then
+`finished exit=N curve=ID` or `stopped exit=N` (an interrupt), and RESULTS.out holds its output. A
+status of running whose pid is gone means the curve was killed. Do not use it inside a job that is
+already the detachment.
 Before every cell the quiet wait: CPU pressure avg10 (macOS: cpu_busy) must stay below --quiet-below
 (5) for --quiet-for seconds (20). On Linux the machine's CPU busy share (the non-idle part of /proc/stat's
 cpu line between two readings, iowait counted as idle, percent of the whole machine) must also stay below
@@ -156,6 +168,11 @@ per-gate cap is the knee: a cap at the ceiling gains nothing over it and takes c
 other session. The control spread is (max - min) / min over the passing control cells; over 5% the
 slot is marked DRIFTED and the curve should be rerun.
 
+report --curve ID --profile-stanza prints the profile's [figures.LOOP] table for the curve (knee, ceiling,
+the curve id and the base commit its records carry), for the machine's profile source to take as a
+reviewed change. It writes no file: the profile on a machine is deployed, so a write there would be
+overwritten at the next apply. A curve with no knee is refused (exit 2).
+
 report --curve B --against A [--json] reads Pass B (cells at gates above 1) against Pass A (gates 1) of
 the same variable: if B's median wall time at B's knee is more than 10% above A's median at that N, the
 machine saturates within B's gates. It says so, or says why the reading is unknown (B has no knee, or A
@@ -171,6 +188,7 @@ machine's resources). Version 1:
   [power]
   keep-awake = true              macOS: long measurements run under caffeinate -i
   [figures.cpu]                  one table per workload, printed by `report --curve ID --profile-stanza`
+                                 (named for the curve's first loop)
   knee = 12
   ceiling = 16
   curve = "<curve id>"
@@ -179,7 +197,7 @@ An unknown key, a guard without a name and a path, a duplicate guard name or a s
 refused (exit 2) naming the key. Resources (logical CPUs, memory) are never stored: they are read live.
 
 exit status: 0 ok; 1 a loop exited non-zero; 2 invalid declaration or arguments; 3 a scenario was
-blind; 4 refused under load, or a curve's machine never went quiet; 5 a file could not be restored; 6 refused: another session holds the
+blind; 4 refused under load, or a curve's machine never went quiet (or a profile guard stayed in force); 5 a file could not be restored; 6 refused: another session holds the
 timing slot.
 results: ~/.local/state/loop-time/results.jsonl, or $LOOP_TIME_RESULTS, or --results.
 """
@@ -1483,6 +1501,9 @@ def cmd_report(args):
     if args.against and not args.curve:
         print("loop-time: --against needs --curve (the curve run at several gates)", file=sys.stderr)
         return EXIT_INVALID
+    if args.profile_stanza and not args.curve:
+        print("loop-time: --profile-stanza needs --curve (the curve whose figures it prints)", file=sys.stderr)
+        return EXIT_INVALID
     if args.curve:
         return cmd_report_curve(args, recs)
     groups = summarize(recs, args.percentile)
@@ -1525,6 +1546,75 @@ def cmd_report(args):
 CONTROL_CELLS = 3
 
 
+def logical_cpus():
+    return os.cpu_count() or 2
+
+
+def default_grid(cpus):
+    """The values of N a curve runs when --n is not given, from the machine's logical CPUs: 1, 2, then
+    every 2 up to 8, then every 4, always ending at the CPU count (16 gives 1, 2, 4, 6, 8, 12, 16; 10
+    gives 1, 2, 4, 6, 8, 10; 3 gives 1, 2, 3)."""
+    grid = [1, 2] + list(range(4, 9, 2)) + list(range(12, max(cpus, 12) + 1, 4))
+    return sorted({n for n in grid if n < cpus} | {max(cpus, 1)})
+
+
+def pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True      # the process exists; it is someone else's
+    return True
+
+
+def guard_in_force(guards, owned=()):
+    """The first profile guard in force that the caller does not own, as a sentence, else None.
+    A lock is held while its directory holds a live pid, or has no pid file yet (its owner is between
+    creating the directory and writing the pid); a queue while it holds a regular file not starting
+    with a dot."""
+    for g in guards:
+        if g.name in owned:
+            continue
+        if g.kind == "lock":
+            if not g.path.is_dir():
+                continue
+            try:
+                pid = int((g.path / "pid").read_text().strip())
+            except FileNotFoundError:
+                return f"lock '{g.name}' ({g.path}) is held: no pid file yet"
+            except (OSError, ValueError):
+                return f"lock '{g.name}' ({g.path}) is held: its pid file is unreadable"
+            if pid_alive(pid):
+                return f"lock '{g.name}' ({g.path}) is held by pid {pid}"
+        else:
+            try:
+                waiting = [e for e in g.path.iterdir() if not e.name.startswith(".") and e.is_file()]
+            except OSError:
+                continue
+            if waiting:
+                return f"queue '{g.name}' ({g.path}) holds waiting work ({len(waiting)} file(s))"
+    return None
+
+
+KEEP_AWAKE_MARK = "LOOP_TIME_KEEP_AWAKE"
+CAFFEINATE = "/usr/bin/caffeinate"
+
+
+def keep_awake_argv(profile, system, environ, argv):
+    """The command that re-runs this invocation under caffeinate, when the profile asks for it, the
+    system is macOS and it has not already done so; else None."""
+    if profile is None or not profile.keep_awake or system != "Darwin" or environ.get(KEEP_AWAKE_MARK):
+        return None
+    return [CAFFEINATE, "-i", sys.executable, os.path.abspath(__file__), *argv]
+
+
+def write_status(path, text):
+    tmp = Path(f"{path}.tmp")
+    tmp.write_text(text + "\n")
+    os.replace(tmp, path)
+
+
 def curve_plan(ns, samples, samples_at_1, control, seed):
     """The cells of a curve, in the order they run. Round r holds sample r of every N that has one
     (N=1 may have fewer samples than the rest), and each round is shuffled from one seeded generator,
@@ -1559,10 +1649,12 @@ def read_cpu_pressure():
 
 
 def wait_quiet(read, below, hold, timeout, sleep=time.sleep, clock=time.monotonic, interval=1.0,
-               read_busy=None, busy_below=None):
+               read_busy=None, busy_below=None, guard=None):
     """Wait until `read()` has stayed below `below` for `hold` seconds; return the seconds waited.
     With `read_busy`, its reading must also stay below `busy_below` (it is read every round, so its
-    delta stays current). A reading at or above the threshold, or None, restarts the hold. Raises
+    delta stays current). With `guard`, a callable returning a sentence while something the machine
+    profile guards is in force and None otherwise, no quiet is counted while it is. A reading at or
+    above the threshold, or None, restarts the hold. Raises
     QuietError once `timeout` seconds have passed without it."""
     start = clock()
     quiet_since = None
@@ -1573,7 +1665,8 @@ def wait_quiet(read, below, hold, timeout, sleep=time.sleep, clock=time.monotoni
         last = read()
         busy = read_busy() if read_busy is not None else None
         busy_ok = read_busy is None or (busy is not None and busy < busy_below)
-        if last is not None and last < below and busy_ok:
+        held = guard() if guard is not None else None
+        if last is not None and last < below and busy_ok and held is None:
             if quiet_since is None:
                 quiet_since = now
             if now - quiet_since >= hold:
@@ -1585,8 +1678,9 @@ def wait_quiet(read, below, hold, timeout, sleep=time.sleep, clock=time.monotoni
             extra = ""
             if read_busy is not None:
                 extra = f", busy below {busy_below:g}% (last busy {'unreadable' if busy is None else f'{busy:g}%'})"
-            raise QuietError(f"the CPU did not stay below {below:g}{extra} for {hold:g}s within {timeout:g}s "
-                             f"(last reading {seen})")
+            why = f"guard in force: {held}; " if held is not None else ""
+            raise QuietError(f"{why}the CPU did not stay below {below:g}{extra} for {hold:g}s within "
+                             f"{timeout:g}s (last reading {seen})")
         sleep(interval)
 
 
@@ -1666,12 +1760,12 @@ def _curve_key(cell):
 
 
 def run_curve(decl, loops, plan, curve_id, seed, var, gates, mode, results, set_env, quiet, count_regexes,
-              done=None, slot_holder=None, ignore_slot=False, pressure_interval=1.0):
+              done=None, slot_holder=None, ignore_slot=False, pressure_interval=1.0, guard=None):
     """Run a curve's cells in plan order. Before each, wait for the machine to be quiet (`quiet` is
     (below, hold, timeout, interval, busy_below)); a timeout is written to the results as an event record and
     raised as QuietError. Each cell is one run (one gate) or one run-group of `gates` gates, one per
     loop of `loops` (a single loop is repeated `gates` times); a control cell is the first loop alone.
-    Its records carry the curve fields. `done` maps a cell key to the records it already has,
+    `guard` is the profile's guard check, asked inside each wait. Its records carry the curve fields. `done` maps a cell key to the records it already has,
     so a resumed curve runs only what is left. The load guard is not used: the 1-minute load
     average lags a heavy cell by minutes and would refuse every cell after it. Returns (cells run,
     whether any run failed)."""
@@ -1688,7 +1782,7 @@ def run_curve(decl, loops, plan, curve_id, seed, var, gates, mode, results, set_
             continue
         try:
             waited = wait_quiet(lambda: read_cpu_pressure(), below, hold, timeout, interval=interval,
-                                read_busy=read_busy, busy_below=busy_below)
+                                read_busy=read_busy, busy_below=busy_below, guard=guard)
         except QuietError as e:
             event = {"timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                      "event": "quiet_timeout", "project": decl.project, "curve": curve_id, "seed": seed,
@@ -1735,6 +1829,22 @@ def _count_regex(text, name, problems):
 
 
 def cmd_curve(args):
+    """The curve command; with --status-file (set by --detach for the process it starts) it also keeps
+    that file saying running, then finished or stopped with the exit."""
+    if not args.status_file:
+        return _cmd_curve(args)
+    args.curve_id = None
+    rc = None
+    try:
+        rc = _cmd_curve(args)
+        return rc
+    finally:
+        tail = f" curve={args.curve_id}" if args.curve_id else ""
+        state = "finished" if rc not in (None, 130) else "stopped"
+        write_status(args.status_file, f"{state} exit={130 if rc is None else rc}{tail}")
+
+
+def _cmd_curve(args):
     try:
         d = load_decl(args.declaration)
     except DeclError as e:
@@ -1756,7 +1866,7 @@ def cmd_curve(args):
         problems.append(f"--var '{args.var}' is not a valid variable name")
     if args.var in dict(args.set_env):
         problems.append(f"--var {args.var} is set by the curve for each N; drop it from --set-env")
-    ns = _positive_ints(args.n)
+    ns = _positive_ints(args.n) if args.n is not None else default_grid(logical_cpus())
     if ns is None:
         problems.append(f"--n '{args.n}' must be distinct whole numbers of at least 1, comma separated")
     for flag, value in (("--samples", args.samples), ("--samples-at-1", args.samples_at_1),
@@ -1775,6 +1885,12 @@ def cmd_curve(args):
         profile = load_profile()
     except DeclError as e:
         problems.extend(e.problems)
+    owned = [x for x in (args.guards_owned or "").split(",") if x]
+    known = {g.name for g in (profile.guards if profile else [])}
+    for name in owned:
+        if name not in known:
+            problems.append(f"--guards-owned '{name}' names no guard of the machine profile "
+                            f"({', '.join(sorted(known)) or 'it declares none'})")
     results = Path(args.results) if args.results else default_results()
     seed, curve_id, done = args.seed, None, {}
     if args.resume:
@@ -1813,12 +1929,29 @@ def cmd_curve(args):
         print(f"loop-time: refused: {e}; nothing was run", file=sys.stderr)
         return EXIT_SLOT
     quiet = (args.quiet_below, args.quiet_for, args.quiet_timeout, args.quiet_interval, args.quiet_busy_below)
+    argv = list(args.argv)
+    if args.detach:
+        status = Path(f"{results}.status")
+        child = [sys.executable, os.path.abspath(__file__), *[a for a in argv if a != "--detach"],
+                 "--status-file", str(status)]
+        write_status(status, "running")
+        with open(f"{results}.out", "ab") as out:
+            subprocess.Popen(child, stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True)
+        print(f"loop-time: curve detached; its progress is in {status}, its output in {results}.out")
+        return 0
+    wake = keep_awake_argv(profile, platform.system(), os.environ, argv)
+    if wake:
+        os.execve(wake[0], wake, {**os.environ, KEEP_AWAKE_MARK: "1"})
+    if args.status_file:
+        args.curve_id = curve_id
+        write_status(args.status_file, f"running pid={os.getpid()} curve={curve_id}")
+    guard = (lambda: guard_in_force(profile.guards, owned)) if profile and profile.guards else None
     print(f"loop-time: curve {curve_id} seed {seed}: {len(plan)} cell(s)"
           + (f", {sum(1 for c in plan if done.get(_curve_key(c), 0))} already done" if done else ""))
     _install_signal_handlers()
     rc, out = _run_errors(lambda: run_curve(
         d, loops, plan, curve_id, seed, args.var, gates, args.mode, results, dict(args.set_env), quiet,
-        regexes, done, args.slot_holder, args.ignore_slot, _pressure_interval(args)))
+        regexes, done, args.slot_holder, args.ignore_slot, _pressure_interval(args), guard))
     if rc is not None:
         return rc
     ran, failed = out
@@ -1891,6 +2024,15 @@ def cmd_report_curve(args, recs):
             return EXIT_INVALID
         reading = saturation_reading(one, a)
         a["against"] = reading
+    if args.profile_stanza:
+        if a["knee"] is None or a["ceiling"] is None:
+            print(f"loop-time: curve '{args.curve}' has no knee, so there is no figure to write", file=sys.stderr)
+            return EXIT_INVALID
+        name = a["loops"][0]
+        key = name if re.fullmatch(r"[A-Za-z0-9_-]+", str(name)) else json.dumps(name)
+        print(f"[figures.{key}]\nknee = {a['knee']}\nceiling = {a['ceiling']}\ncurve = {json.dumps(args.curve)}\n"
+              f"base = {json.dumps(first.get('git_head') or 'unknown')}")
+        return 0
     if args.json:
         print(json.dumps(a, indent=2))
         return 0
@@ -2224,7 +2366,9 @@ def build_parser():
                         "(the gates are then the list's length; control cells run the first loop alone)")
     c.add_argument("--var", required=True, metavar="NAME",
                    help="the environment variable that carries N (NX_PARALLEL, PLAYWRIGHT_WORKERS ...)")
-    c.add_argument("--n", default="1,2,4,6,8", help="comma-separated values of N (default 1,2,4,6,8)")
+    c.add_argument("--n", default=None,
+                   help="comma-separated values of N (default: from this machine's logical CPUs: 1, 2, then every 2 "
+                        "up to 8, then every 4, ending at the CPU count)")
     c.add_argument("--samples", type=int, default=3, help="samples at each N of 2 and above (default 3)")
     c.add_argument("--samples-at-1", type=int, default=1, help="samples at N=1 (default 1)")
     c.add_argument("--seed", type=int, default=None,
@@ -2247,6 +2391,12 @@ def build_parser():
     c.add_argument("--flaky-regex", metavar="R", help="a pattern with one numeric group: the flaky count in a cell's output")
     c.add_argument("--failed-regex", metavar="R", help="a pattern with one numeric group: the failed-test count")
     c.add_argument("--resume", metavar="ID", help="rerun only the cells curve ID has not finished")
+    c.add_argument("--guards-owned", metavar="NAME[,NAME]",
+                   help="machine-profile guards the caller itself holds, which the quiet wait skips")
+    c.add_argument("--detach", action="store_true",
+                   help="start the curve in its own session and return; RESULTS.status says running, then finished "
+                        "or stopped with the exit, and RESULTS.out holds its output")
+    c.add_argument("--status-file", help=argparse.SUPPRESS)
     c.add_argument("--results")
     c.add_argument("--ignore-slot", action="store_true")
     c.add_argument("--slot-holder", default=None)
@@ -2259,6 +2409,9 @@ def build_parser():
                     help="with --curve B: read B (gates > 1) against curve A (gates 1) of the same variable: does "
                          "the wall time at B's knee rise more than 10%% over one gate's (the machine saturates "
                          "within B's gates)?")
+    rp.add_argument("--profile-stanza", action="store_true",
+                    help="with --curve: print the [figures.NAME] table (knee, ceiling, curve id, base commit) for the "
+                         "machine profile; writes no file")
     rp.add_argument("--json", action="store_true")
     rp.add_argument("--percentile", type=_percent, default=None, metavar="P",
                     help="also give the P-th percentile of wall time (nearest rank, 1 to 100), per cell")
@@ -2266,7 +2419,9 @@ def build_parser():
 
 
 def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
     args = build_parser().parse_args(argv)
+    args.argv = argv
     return {"plan": cmd_plan, "run": cmd_run, "run-group": cmd_run_group, "curve": cmd_curve,
             "report": cmd_report}[args.cmd](args)
 
