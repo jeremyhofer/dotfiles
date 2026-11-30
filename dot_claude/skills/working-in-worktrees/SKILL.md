@@ -148,10 +148,24 @@ to run or compare an older commit holds no edits and is removed in the sitting t
 
 - **Run every gate inside the worktree**, never two at once in the same one: they share build output
   and collide.
-- **Use the worktree's own ports.** A repository that derives ports from the checkout's path gives
-  each worktree its own; a fixed port means a server from another worktree can answer, and a test
-  passes against the wrong build. Stop a server by its process id, never with `pkill -f <pattern>`:
-  the pattern is in `pkill`'s own command line, so it kills itself.
+- **Use the worktree's own ports.** A fixed or shared port lets a server from another checkout
+  answer, and a test then passes against the wrong build. Three rules close that:
+  - **Every server a test, gate, tool or agent starts takes a port derived from its checkout's root
+    path** and a purpose unique among the servers that can run at once there (name the lane where
+    several do: `site:e2e-chromium`, `site:e2e-firefox`). Treat the main checkout and a CI run
+    directory as checkouts too; classify none as exempt. Derive through the one helper the
+    repository or domain ships, never a hash of your own, so every caller gets the same number.
+  - **Reuse is off and the bind is strict.** A test runner never adopts a server it did not start
+    (Playwright's `reuseExistingServer: false`), and a taken port fails the start (`--strictPort`
+    or the tool's equivalent) rather than moving to another one.
+  - **A fixed port is only for a person's own session or a program configured to reach it**, listed
+    in the repository's documentation and in the domain's table, unique across the domain and
+    outside the derived range. A server an agent or tool starts never takes one, even for the same
+    target; no test connects to one; and no server sits on a tool's default port by omission
+    (Angular's 4200, Vite's 5173).
+
+  Stop a server by its process id, never with `pkill -f <pattern>`: the pattern is in `pkill`'s own
+  command line, so it kills itself.
 - **Gitignored inputs are invisible.** A linter or cache that skips ignored paths can go quiet in a
   worktree without failing. When a gate passes suspiciously fast, check that it saw the files.
 - **A shared build cache replays other worktrees' results.** When worktrees share a task cache, a
