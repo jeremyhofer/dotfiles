@@ -143,7 +143,8 @@ usage: fleet-slot <command> [arguments]
               The holder an Nx run's plugin spawns, for a claim tied to a pipe. Admission is
               exactly share's, but NX-ARGV is never run: it only builds the job key (as share
               would from the working directory; --job overrides; neither is a usage error).
-              On admission it prints one line, `admitted <ticket>`, then holds the claim until
+              On admission it prints one line, `admitted v1 <ticket>` (v1: the protocol's
+              version, which the plugin checks), then holds the claim until
               standard input reaches end-of-file, so a writer that dies by any means (kill -9
               included) releases it. Each line on standard input that is a JSON object with an
               `id` is a task result and reaches tasks.jsonl as share's do; then `share-end` is
@@ -153,9 +154,10 @@ usage: fleet-slot <command> [arguments]
               ends it quietly. SIGINT is ignored (the pipe ends the claim); SIGTERM and SIGHUP
               release it and record `share-end`. Inside another claim (FLEET_SLOT_SHARE set)
               it refuses with exit 2: the parent's claim covers the run
-  share --record-unclaimed --reason daemon|isolated [--job KEY] [--as NAME] -- NX-ARGV...
+  share --record-unclaimed --reason daemon|isolated|protocol [--job KEY] [--as NAME] -- NX-ARGV...
               record a run the plugin did not claim as a `share-unclaimed` history event and
-              exit 0; any other reason is a usage error
+              exit 0; any other reason is a usage error. `protocol`: the holder's first line was
+              not one the plugin knows, such as another protocol version
   check [<holder>]
               exit 0 when <holder> has the slot, or the slot is free with no grant pending; 1 when
               someone else holds it, or it is free but a grant is pending for another (with an
@@ -1527,7 +1529,10 @@ def cmd_share(argv: list[str]) -> int:
 
 # ---- the holder: a claim tied to a pipe (D6) --------------------------------------------------
 
-UNCLAIMED_REASONS = ("daemon", "isolated")
+# The --hold protocol's version, in its admitting line. Changing that line is a protocol change: bump
+# this, and tell keystone, whose Nx plugin records any line it does not know as an unclaimed run.
+PROTOCOL = "v1"
+UNCLAIMED_REASONS = ("daemon", "isolated", "protocol")
 
 
 def record_unclaimed(opts: dict, job: str) -> int:
@@ -1601,7 +1606,7 @@ def hold_claim(who: str, job: str, cmd: list[str], opts: dict, mode: str, wants_
     w0 = time.monotonic()
     try:
         try:
-            print(f"admitted {claim.ticket}", flush=True)
+            print(f"admitted {PROTOCOL} {claim.ticket}", flush=True)
         except BrokenPipeError:
             os.dup2(os.open(os.devnull, os.O_WRONLY), 1)   # nothing reads this; keep exit quiet
             return 0

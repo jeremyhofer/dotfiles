@@ -7,6 +7,7 @@
 under a temp dir, so nothing reads or writes the machine's real slot. fleet-slot runs as a
 subprocess, the way a session meets it."""
 import json
+import re
 import os
 import subprocess
 import sys
@@ -1201,12 +1202,12 @@ def test_a_claims_task_lines_reach_the_ledger_with_its_ticket_and_job(isolated):
     env = budget(isolated)
     script = (
         'echo "$FLEET_SLOT_SHARE_TASKS" > "$OUT"; '
-        'echo \'{"id":"a:build","status":"success","cache":"local","start":1,"end":2,"extra":"dropped"}\' '
+        'echo \'{"id":"a:build","status":"success","cache":true,"start":1,"end":2,"extra":"dropped"}\' '
         '>> "$FLEET_SLOT_SHARE_TASKS"; '
         'echo "this is not json" >> "$FLEET_SLOT_SHARE_TASKS"; '
         'echo \'[1,2]\' >> "$FLEET_SLOT_SHARE_TASKS"; '
         'echo \'{"status":"success"}\' >> "$FLEET_SLOT_SHARE_TASKS"; '
-        'echo \'{"id":"b:test","status":"failure","cache":"miss","start":3,"end":5}\' >> "$FLEET_SLOT_SHARE_TASKS"')
+        'echo \'{"id":"b:test","status":"failure","cache":false,"start":3,"end":5}\' >> "$FLEET_SLOT_SHARE_TASKS"')
     out = isolated / "tasks-path"
     r = slot("share", "--cores", "1", "--as", "alpha", "--job", "jobx", "--", "sh", "-c", script,
              env={**env, "OUT": str(out)})
@@ -1215,9 +1216,9 @@ def test_a_claims_task_lines_reach_the_ledger_with_its_ticket_and_job(isolated):
     assert out.read_text().strip().endswith(f"{e['ticket']}.tasks")
     ledger = [json.loads(l) for l in (isolated / "slot" / "tasks.jsonl").read_text().splitlines()]
     assert ledger == [
-        {"ticket": e["ticket"], "job": "jobx", "id": "a:build", "status": "success", "cache": "local",
+        {"ticket": e["ticket"], "job": "jobx", "id": "a:build", "status": "success", "cache": True,
          "start": 1, "end": 2},
-        {"ticket": e["ticket"], "job": "jobx", "id": "b:test", "status": "failure", "cache": "miss",
+        {"ticket": e["ticket"], "job": "jobx", "id": "b:test", "status": "failure", "cache": False,
          "start": 3, "end": 5}]
     assert list((isolated / "slot" / "shares").iterdir()) == [], "the tasks file outlived the claim"
 
@@ -1335,21 +1336,35 @@ def test_a_waiting_hold_gives_up_quietly_when_its_pipe_closes_before_admission(i
     a.wait(timeout=10)
 
 
+def test_the_admitting_line_is_the_protocols_v1_line(isolated):
+    # THE CONTRACT with the Nx plugin (keystone's @jmh/nx-fleet-slot), which reads this line: changing
+    # it is a protocol change. Bump the version, and tell keystone, whose plugin records any other
+    # line as an unclaimed run (reason `protocol`) rather than claiming.
+    a = hold_bg("--cores", "1", "--as", "alpha", "--interval", "0.1", *HOLD_ARGV, env=budget(isolated))
+    line = first_line(a) or ""
+    m = re.fullmatch(r"admitted v1 (\S+)", line)
+    assert m, line
+    [c] = [json.loads(f.read_text()) for f in claim_files(isolated)]
+    assert m.group(1) == str(c["ticket"]), (line, c)
+    a.stdin.close()
+    assert a.wait(timeout=10) == 0
+
+
 def test_task_results_written_to_a_holds_stdin_reach_the_ledger_with_its_ticket(isolated):
     env = budget(isolated)
     a = hold_bg("--cores", "1", "--as", "alpha", "--job", "jobx", "--interval", "0.1", env=env)
     ticket = (first_line(a) or "").split()[-1]
     assert ticket
-    a.stdin.write('{"id":"a:build","status":"success","cache":"local","start":1,"end":2,"extra":"dropped"}\n'
+    a.stdin.write('{"id":"a:build","status":"success","cache":true,"start":1,"end":2,"extra":"dropped"}\n'
                   'this is not json\n[1,2]\n{"status":"success"}\n'
-                  '{"id":"b:test","status":"failure","cache":"miss","start":3,"end":5}\n')
+                  '{"id":"b:test","status":"failure","cache":false,"start":3,"end":5}\n')
     a.stdin.close()
     assert a.wait(timeout=10) == 0
     ledger = [json.loads(l) for l in (isolated / "slot" / "tasks.jsonl").read_text().splitlines()]
     assert ledger == [
-        {"ticket": ticket, "job": "jobx", "id": "a:build", "status": "success", "cache": "local",
+        {"ticket": ticket, "job": "jobx", "id": "a:build", "status": "success", "cache": True,
          "start": 1, "end": 2},
-        {"ticket": ticket, "job": "jobx", "id": "b:test", "status": "failure", "cache": "miss",
+        {"ticket": ticket, "job": "jobx", "id": "b:test", "status": "failure", "cache": False,
          "start": 3, "end": 5}]
     (e,) = ends(isolated)
     assert e["ticket"] == ticket and e["hold"] is True and e["rc"] is None and e["mean_cores"] is None
@@ -1433,18 +1448,18 @@ def test_a_hold_needs_an_nx_argv_or_a_job(isolated):
 
 def test_record_unclaimed_writes_one_event_and_a_bad_reason_is_a_usage_error(isolated):
     env = budget(isolated)
-    for reason in ("daemon", "isolated"):
+    for reason in ("daemon", "isolated", "protocol"):
         r = slot("share", "--record-unclaimed", "--reason", reason, "--as", "alpha", "--job", "jobx", "--",
                  "nx", "run-many", "-t", "test", env=env)
         assert r.returncode == 0 and r.stdout == "", r.stderr
     evs = [e for e in history(isolated) if e.get("event") == "share-unclaimed"]
-    assert [e["reason"] for e in evs] == ["daemon", "isolated"]
+    assert [e["reason"] for e in evs] == ["daemon", "isolated", "protocol"]
     assert evs[0]["job"] == "jobx" and evs[0]["who"] == "alpha" and {"at", "t", "session_pid"} <= set(evs[0])
     assert claim_files(isolated) == []
     for bad in (["--reason", "whim"], []):
         r = slot("share", "--record-unclaimed", *bad, "--as", "alpha", "--", "nx", "run", "x:y", env=env)
         assert r.returncode == 2
-    assert len([e for e in history(isolated) if e.get("event") == "share-unclaimed"]) == 2
+    assert len([e for e in history(isolated) if e.get("event") == "share-unclaimed"]) == 3
 
 
 def test_a_holds_job_key_is_the_one_share_print_job_gives(isolated):
