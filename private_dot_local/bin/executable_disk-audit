@@ -765,7 +765,11 @@ def render(report):
         add("Not applicable: btrfs layout and snapper snapshots do not apply on this platform.")
     else:
         for c in report["snapshots"]["configs"]:
-            ret = ", ".join(f"{k}={v}" for k, v in sorted(c["retention"].items())) or "retention unknown"
+            # The text shows only the keys that decide how long snapshots are kept; the space and
+            # free-space limits act only with quotas on, and --json keeps every key.
+            shown = {k: v for k, v in c["retention"].items()
+                     if k in ("TIMELINE_CREATE", "NUMBER_LIMIT") or k.startswith("TIMELINE_LIMIT_")}
+            ret = ", ".join(f"{k}={v}" for k, v in sorted(shown.items())) or "retention unknown"
             add(f"config {c['config']} ({c['subvolume']})")
             add(f"  retention: {ret}")
             if not c["listable"]:
