@@ -1,6 +1,6 @@
 ---
 name: visual-review
-description: Use before claiming any UI or frontend change looks right, is done, or "looks good" — and whenever running Playwright or any browser automation. Covers rendering the page headless with `ui-shot`, why a full-page screenshot cannot show a 1px border, cropping to the changed region at native scale, probing computed styles when something looks off, and the headless-only rule plus the headless debugging path (screenshots, request instrumentation, trace-after-the-fact). Fires on "does this look right", "screenshot the page", "check the UI", `playwright`, `--headed`, `--ui`, `--debug`, and on any CSS/layout/token change.
+description: Use before claiming any UI or frontend change looks right, is done, or "looks good" — and whenever running Playwright or any browser automation. Covers rendering the page headless with `ui-shot`, why a full-page screenshot cannot show a 1px border, cropping to the changed region at native scale, probing computed styles when something looks off, the headless-only rule plus the headless debugging path (screenshots, request instrumentation, trace-after-the-fact), and how to show a capture to the user so it appears on every client they read from (SendUserFile, `proactive`, no `display`). Fires on "does this look right", "screenshot the page", "check the UI", `playwright`, `--headed`, `--ui`, `--debug`, and on any CSS/layout/token change.
 ---
 
 # Visual review
@@ -33,6 +33,25 @@ one thing ends and the next begins?), **alignment** (do related things line up?)
 
 And **match user-facing claims to evidence**: do not say "looking good" without a capture in hand.
 If the capture does not support the claim, the claim is wrong.
+
+## Showing a capture to the user
+
+**Send it with `SendUserFile`, `status: "proactive"`, `display` left unset, from an absolute
+path.** That form appears in the conversation wherever the user reads it: on a phone, and on the
+desktop, where a click opens it in the browser. Measured 2026-11-30: two PNGs sent with
+`status: "normal"` and `display: "render"` did not appear for the user; the same two sent again
+with `"proactive"` and no `display` did, and the user confirmed that is the form that works. Which
+of the two changes mattered was not isolated, so the rule fixes both. `normal` is meant for a reply
+to something the user just said, and a long-running session's user is usually elsewhere when a
+capture is ready.
+
+- **A path that outlives the session**: the repository, a state directory or the capture tool's
+  own output directory, not session scratch under `$TMPDIR` that a cleanup may remove. Whether the
+  client reads the file at send time or when it is opened was not measured; this removes the
+  question.
+- **Never a `file://` link** (it opens nothing on a phone) **or a terminal image viewer** (none is
+  installed, and the terminal is not where the user reads).
+- One send per set of captures, with a caption naming what to look at.
 
 ## Two crop mistakes the tool only half catches
 
