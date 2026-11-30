@@ -38,8 +38,8 @@ The base now grants what its own tools need inside a sandboxed session, so a mac
 depends on its private layer to make them work. `.chezmoidata/sandbox-grants.toml` holds one row per
 tool and grant, with its reason and whether a session runs the tool (`inSession`); the settings
 merge, now `dot_claude/modify_settings.json.tmpl`, writes every in-session row into
-`~/.claude/settings.json`; a new apply step creates each granted directory (on Linux a grant for a
-missing path does nothing); and `~/.local/share/dotfiles/sandbox-grants.json` is a copy for the new
+`~/.claude/settings.json`; a new apply step, `run_after_create-sandbox-grant-dirs.sh.tmpl`, creates
+each granted directory (on Linux a grant for a missing path does nothing); and `~/.local/share/dotfiles/sandbox-grants.json` is a copy for the new
 tool `sandbox-grants`. Beyond the interim block of the entry below, it adds `~/.local/state/git-snapshot`,
 `loop-time`, `seam-probe` and `context-footprint`, and `~/.claude-probe-sandbox`.
 `docs/reference/sandbox-grants.md` explains the layers and where each kind of grant goes, and the new
