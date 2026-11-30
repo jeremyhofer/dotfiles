@@ -348,11 +348,15 @@ class Fleet:
         self.snap.unlink(missing_ok=True)
 
     # ---- running things
-    def call(self, fn, *args):
-        """Run a function of the queue module in this process; its exit becomes a status."""
+    def call(self, fn, *args, timer=True):
+        """Run a function of the queue module in this process; its exit becomes a status. timer=False
+        runs it without the snapshot timer: for the snapshot command, which writes the snapshot
+        itself, and whose write the timer could otherwise replace between its check and its own
+        write (seen under load, 2026-11-30)."""
         out, err = io.StringIO(), io.StringIO()
         status = 0
-        with self._snapshot_timer(), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        timing = self._snapshot_timer() if timer else contextlib.nullcontext()
+        with timing, contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             try:
                 status = fn(*args) or 0
             except SystemExit as e:
@@ -369,11 +373,12 @@ class Fleet:
         return r.out
 
     def snapshot(self):
-        return self.call(self.q.cmd_snapshot, [])
+        return self.call(self.q.cmd_snapshot, [], timer=False)
 
     def fc(self, *args, env=None, timeout=300):
         """The real `fleet-canonicals` as a process; stdout and stderr together, as 2>&1 had them."""
-        with self._snapshot_timer():
+        timing = contextlib.nullcontext() if args[:1] == ("snapshot",) else self._snapshot_timer()
+        with timing:
             p = subprocess.run(["bash", str(TOOL), *map(str, args)], stdin=subprocess.DEVNULL,
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                timeout=timeout, env=dict(os.environ, **(env or {})))
@@ -2231,6 +2236,20 @@ def test_snapshot_a_listed_seat_with_a_roster_worker_is_live(fleet):
     fleet.snapshot()
     assert fleet.snap_seat("gamma-canonical") == "live", \
         "snapshot: a listed seat the roster lists as a worker is live (control): %s" % fleet.snap.read_text()
+
+
+def test_snapshot_a_slow_snapshot_is_never_overwritten_by_the_fixture_s_default(fleet, monkeypatch):
+    """The fixture's timer checks that the default is still in place, then replaces it; a tool write
+    landing between the two was overwritten under load (land check, 2026-11-30). Slowed here so the
+    timer's replace lands after the tool's write: the snapshot command must run with no timer."""
+    fleet.live_row("st000003", "gamma-canonical", "blocked", "s-st"); fleet.roster_worker("s-st")
+    take = fleet.q.take_snapshot
+    monkeypatch.setattr(fleet.q, "take_snapshot", lambda *a: (time.sleep(1.2), take(*a))[1])
+    default = fleet._default_snapshot
+    monkeypatch.setattr(fleet, "_default_snapshot", lambda: (time.sleep(1.0), default())[1])
+    fleet.snapshot()
+    assert fleet.snap_seat("gamma-canonical") == "live", \
+        "snapshot: the tool's own snapshot survives the fixture's timer: %s" % fleet.snap.read_text()
 
 
 def test_snapshot_a_listed_seat_with_an_unreadable_roster_stays_live(fleet):
