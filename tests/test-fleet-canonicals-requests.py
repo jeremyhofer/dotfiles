@@ -110,6 +110,8 @@ class Result:
 # ================================================================= the world (once per worker)
 
 CLAUDE_STUB = r"""#!/bin/sh
+# A slow machine, for the case that reproduces one: every call takes this long (seconds; default none).
+sleep "${CLAUDE_STUB_DELAY:-0}"
 printf '%s\n' "$*" >> "$CLAUDE_LOG"
 printf '%s\n' "$PATH" > "$CLAUDE_LOG.path"
 case "$1" in
@@ -300,15 +302,47 @@ class Fleet:
     DEFAULT_SNAPSHOT_MARK = "fixtureDefault"
 
     def _default_snapshot(self):
-        self.snap.write_text(json.dumps({"version": 1, "takenAt": int(time.time()), "seats": {},
-                                         self.DEFAULT_SNAPSHOT_MARK: True}))
+        tmp = Path(str(self.snap) + ".fixture")
+        tmp.write_text(json.dumps({"version": 1, "takenAt": int(time.time()), "seats": {},
+                                   self.DEFAULT_SNAPSHOT_MARK: True}))
+        tmp.replace(self.snap)
 
     def _retake_default_snapshot(self):
+        """Retake the default snapshot if it is still the one in place; True when it was retaken.
+        A case's own snapshot, or one the tool wrote, is never replaced: the file must be unchanged
+        between the read and the write."""
         try:
-            if json.loads(self.snap.read_text()).get(self.DEFAULT_SNAPSHOT_MARK):
-                self._default_snapshot()
+            before = self.snap.stat()
+            if not json.loads(self.snap.read_text()).get(self.DEFAULT_SNAPSHOT_MARK):
+                return False
+            now = self.snap.stat()
+            if (now.st_ino, now.st_mtime_ns) != (before.st_ino, before.st_mtime_ns):
+                return False
+            self._default_snapshot()
+            return True
         except (OSError, ValueError):
-            pass
+            return False
+
+    @contextlib.contextmanager
+    def _snapshot_timer(self):
+        """While a command runs, retake the default snapshot every half second, as a machine's
+        snapshot timer keeps the real one fresh. Without it a pass of several requests outlasted the
+        45 s snapshot-max-age on a slow Mac, and its last `up` refused (2026-11-30). It stops for good
+        at the first snapshot that is not the default."""
+        self._retake_default_snapshot()
+        stop = threading.Event()
+
+        def tick():
+            while not stop.wait(0.5):
+                if not self._retake_default_snapshot():
+                    return
+        t = threading.Thread(target=tick, daemon=True)
+        t.start()
+        try:
+            yield
+        finally:
+            stop.set()
+            t.join()
 
     def no_snapshot(self):
         self.snap.unlink(missing_ok=True)
@@ -316,10 +350,9 @@ class Fleet:
     # ---- running things
     def call(self, fn, *args):
         """Run a function of the queue module in this process; its exit becomes a status."""
-        self._retake_default_snapshot()
         out, err = io.StringIO(), io.StringIO()
         status = 0
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        with self._snapshot_timer(), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             try:
                 status = fn(*args) or 0
             except SystemExit as e:
@@ -340,10 +373,10 @@ class Fleet:
 
     def fc(self, *args, env=None, timeout=300):
         """The real `fleet-canonicals` as a process; stdout and stderr together, as 2>&1 had them."""
-        self._retake_default_snapshot()
-        p = subprocess.run(["bash", str(TOOL), *map(str, args)], stdin=subprocess.DEVNULL,
-                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=timeout,
-                           env=dict(os.environ, **(env or {})))
+        with self._snapshot_timer():
+            p = subprocess.run(["bash", str(TOOL), *map(str, args)], stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                               timeout=timeout, env=dict(os.environ, **(env or {})))
         return Result(p.returncode, p.stdout)
 
     # ---- the queue
@@ -955,6 +988,21 @@ def test_serve_requester(fleet):
     fleet.plant("r-own", "up", "beta-canonical", "owner")
     fleet.serve()
     fleet.expect("r-own", "done", "", "request-any in the config names who may act on anyone")
+
+
+def test_serve_a_pass_that_outlasts_snapshot_max_age_still_reads_a_fresh_snapshot(fleet, monkeypatch):
+    """On a slow Mac one pass of three requests outlasted the 45 s snapshot-max-age, and its last `up`
+    refused "the session snapshot is 48s old" (2026-11-30). The machine's snapshot timer keeps the
+    snapshot fresh while a pass runs, and so does the fixture. Here a 2 s limit and a stub that takes
+    1.5 s a call make the pass outlast the limit."""
+    monkeypatch.setenv("FLEET_SNAPSHOT_MAX_AGE", "2")
+    monkeypatch.setenv("CLAUDE_STUB_DELAY", "1.5")
+    fleet.plant("r-a", "up", "alpha-canonical", "alpha-canonical")
+    fleet.plant("r-b", "up", "beta-canonical", "beta-canonical")
+    fleet.plant("r-g", "up", "gamma-canonical", "gamma-canonical")
+    fleet.serve()
+    for rid in ("r-a", "r-b", "r-g"):
+        fleet.expect(rid, "done", "", "every up in a pass longer than snapshot-max-age reads a fresh snapshot")
 
 
 def test_serve_self_refresh(fleet):
