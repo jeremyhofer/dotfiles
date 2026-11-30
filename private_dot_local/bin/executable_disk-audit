@@ -1,0 +1,1000 @@
+#!/usr/bin/env python3
+"""disk-audit -- where is the disk going? A read-only audit that names what holds the space.
+
+    disk-audit report [--json] [--pin PATH]...   the audit, now (unprivileged)
+    disk-audit record                            write today's report as JSON to the state directory
+    disk-audit history [--days N]                what grew: the newest record against one N days earlier
+
+WHY IT EXISTS. "The disk is filling up" has several unrelated answers (snapshots that keep deleted
+data alive, caches, abandoned worktrees, a filesystem whose metadata is nearly full), and finding
+which one applies by hand means re-deriving the same dozen commands each time and sometimes choosing
+a wrong one. This tool runs the safe ones in a fixed order, shows each figure with the command or
+method it came from, and writes down the commands that need root for a person to run. It reports;
+it never deletes, moves, prunes or changes a setting, and it never runs sudo. Freeing space is
+a decision for whoever owns the data.
+
+TERMS
+- Subvolume. A btrfs directory tree that snapshots treat as a unit. A snapshot of a subvolume does
+  not include a subvolume nested inside it, which is how a cache is kept out of the snapshots. A
+  subvolume's root directory has inode number 256, which is how this tool finds nested ones.
+- Snapper config. snapper's record of one subvolume: its snapshot schedule and how many snapshots
+  of each kind to keep (files in /etc/snapper/configs/). `snapper list-configs` names them.
+- Cleanup algorithm. The label on each snapshot (`timeline`, `number`, or blank) that decides
+  whether snapper's cleanup ever deletes it. A snapshot whose label is blank is never expired by
+  any schedule: it stays until someone deletes it by hand. The report flags each one.
+- What a snapshot pins. Data deleted from the live tree stays on disk while any snapshot still
+  references it; that held-back space is what the snapshot "pins". With btrfs quotas off, no
+  command reports it directly. It is measured as the `compsize` of the snapshot and the live tree
+  together, minus the `compsize` of the live tree alone. That figure is an UPPER BOUND on what
+  deleting the snapshot would free: an extent shared with another snapshot is counted once in the
+  union, yet deleting this snapshot alone would not free it. compsize reads btrfs's internal
+  trees, so it needs root; the report ends with those commands for a person to run.
+- Stale cache. Cache content that its tool would remove in a cleanup it can show without doing: for
+  pacman, `paccache -d` (a dry run: package versions beyond the last three) and `paccache -d -u -k0`
+  (packages no longer installed). A cache whose tool has no such dry run is reported by size alone.
+
+THE REPORT, in sections
+1. Filesystems. Each mounted local filesystem once (several mounts of one device are one entry),
+   with `df`'s size, used and available; for btrfs also `btrfs filesystem df`'s data and metadata
+   use with their profiles (`single`, `DUP`). A full metadata allocation fails writes while `df`
+   still shows free space, which is why it is shown.
+2. Layout. Each mounted btrfs subvolume, its snapper config if one names it, and the nested
+   subvolumes found within three levels below it (snapper's `.snapshots` directories are not
+   searched: section 3 covers them). Deeper ones are missed and the output says so;
+   `btrfs subvolume list` sees all of them and needs root, so it is in the root block.
+3. Snapshots. Per snapper config: retention values, snapshot count, the oldest snapshot, and every
+   snapshot with a blank cleanup, marked FLAG. A config this user may not list is named, and its
+   listing command goes in the root block.
+4. Caches. Each of a fixed list of well-known cache directories that exists (npm, Nx, uv, pip,
+   cargo, pacman packages, yay, Playwright browsers, pre-commit, Go modules) and the five largest
+   children of the user cache directory, sized with `du`; for each, whether a snapshot holds it
+   (it does when the cache is not a subvolume of its own and the subvolume it sits in has a snapper
+   config). Then the stale figures from pacman's dry runs and uv's own `uv cache size`.
+   NOT RUN, deliberately: `npm cache verify` (despite its name it garbage-collects the cache) and
+   `uv cache prune` (it has no dry run, so there is no way to see what it would remove first).
+5. Worktrees. For each repository in the fleet manifest (`projects:` entries with a `path:`; those
+   tagged `upstream` are skipped), every linked git worktree: path, branch, size, last commit date
+   and whether its branch is merged into the repository's default branch. Grouped by repository,
+   largest first, with a total each.
+6. Root block. One fenced block of read-only commands for the parts that need sudo, to run in one
+   sitting: `btrfs filesystem usage -T` and `btrfs subvolume list` per btrfs filesystem, the
+   listing of each snapper config this user cannot read, and for each config's oldest snapshot and
+   each --pin PATH the two `compsize -x` commands whose second figure minus the first is the pin.
+   --pin PATH names a snapshot directory (such as /home/.snapshots/12/snapshot); its live tree is
+   the subvolume of the snapper config whose snapshot directory holds it, else the btrfs mount
+   holding it.
+
+`record` writes the report's JSON to $DISK_AUDIT_DIR (default $XDG_STATE_HOME/disk-audit, else
+~/.local/state/disk-audit) as YYYY-MM-DD.json, replacing a file of the same day. The file is
+written under a temporary name and renamed into place, so a reader never sees half a file, and a
+failed write leaves the earlier file whole. Files older than $DISK_AUDIT_KEEP_DAYS (default 400)
+are deleted after a successful write. A systemd user timer runs it daily at idle CPU and I/O
+priority. Per-snapshot pins are not in the record: they need root.
+
+`history` compares the newest record with the one nearest N days (default 7) before it and prints
+the change per filesystem (used), per cache, per repository's worktree total and per snapper
+config (snapshot count). With fewer than two records it says so and exits 0.
+
+--json prints the report as one JSON object with the same content, for a program to read.
+
+EXIT STATUS. 0 when the report or record was produced, 2 for a usage error, 1 for any other
+failure. A flag does not change the exit status: it is in the output.
+
+WHERE THE MANIFEST IS. $FLEET_RECORD if set; else the nearest of mani's four file names (mani.yaml,
+mani.yml, .mani.yaml, .mani.yml) at or above the current directory; else ~/Devel/mani.yaml. A machine
+with none reports no repositories.
+
+macOS has no btrfs or snapper: those sections print one line saying so, and the caches and
+worktrees sections run.
+
+For the test suite only: DISK_AUDIT_NOW (a fixed clock), DISK_AUDIT_PLATFORM, DISK_AUDIT_SNAPPER_CONFIGS
+(the directory of snapper config files), DISK_AUDIT_PACMAN_CACHE, DISK_AUDIT_FAKE_INODES (a JSON map
+of path to inode number, so a scratch directory can stand in for a subvolume root) and
+DISK_AUDIT_DIE_MID_WRITE (make `record` fail halfway through its write).
+"""
+import argparse
+import concurrent.futures
+import datetime
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+
+VERSION = 1
+NESTED_DEPTH = 3
+CHILD_COUNT = 5
+UNITS = {"B": 1, "KiB": 1024, "MiB": 1024 ** 2, "GiB": 1024 ** 3, "TiB": 1024 ** 4, "PiB": 1024 ** 5}
+LOCAL_FS = {"btrfs", "ext2", "ext3", "ext4", "xfs", "f2fs", "vfat", "exfat", "ntfs", "ntfs3", "zfs",
+            "jfs", "reiserfs"}
+MANIFEST_NAMES = ("mani.yaml", "mani.yml", ".mani.yaml", ".mani.yml")
+RECORD_NAME = re.compile(r"^(\d{4}-\d{2}-\d{2})\.json$")
+NOT_RUN = [
+    "npm cache verify: despite its name it garbage-collects the cache, so it changes what it measures",
+    "uv cache prune: uv has no dry run for it, so what it would remove cannot be seen first",
+]
+
+
+class Failure(Exception):
+    """A failure that ends the run with exit status 1 and this message."""
+
+
+# ---- the environment -----------------------------------------------------------------------------
+def platform():
+    return os.environ.get("DISK_AUDIT_PLATFORM") or ("darwin" if sys.platform == "darwin" else "linux")
+
+
+def now():
+    fixed = os.environ.get("DISK_AUDIT_NOW")
+    if fixed:
+        return datetime.datetime.fromisoformat(fixed)
+    return datetime.datetime.now().replace(microsecond=0)
+
+
+def home():
+    return os.environ.get("HOME") or os.path.expanduser("~")
+
+
+def cache_home():
+    return os.environ.get("XDG_CACHE_HOME") or os.path.join(home(), ".cache")
+
+
+def state_dir():
+    explicit = os.environ.get("DISK_AUDIT_DIR")
+    if explicit:
+        return explicit
+    base = os.environ.get("XDG_STATE_HOME") or os.path.join(home(), ".local", "state")
+    return os.path.join(base, "disk-audit")
+
+
+def run(argv, timeout=600):
+    """(exit status, stdout, stderr) of a command; 127 when it is not installed."""
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+    except FileNotFoundError:
+        return 127, "", f"{argv[0]}: not installed"
+    except subprocess.TimeoutExpired:
+        return 124, "", f"{argv[0]}: timed out after {timeout}s"
+    return r.returncode, r.stdout, r.stderr
+
+
+_FAKE_INODES = None
+
+
+def inode(path):
+    """The inode number of a directory, or None when it cannot be read."""
+    global _FAKE_INODES
+    fake = os.environ.get("DISK_AUDIT_FAKE_INODES")
+    if fake:
+        if _FAKE_INODES is None:
+            with open(fake) as f:
+                _FAKE_INODES = json.load(f)
+        if path in _FAKE_INODES:
+            return _FAKE_INODES[path]
+    try:
+        return os.lstat(path).st_ino
+    except OSError:
+        return None
+
+
+# ---- sizes ---------------------------------------------------------------------------------------
+def human(n):
+    if n is None:
+        return "unknown"
+    n = float(n)
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if abs(n) < 1024 or unit == "TiB":
+            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1024
+    return f"{n:.1f} TiB"
+
+
+def parse_size(text):
+    m = re.fullmatch(r"([\d.]+)\s*([KMGTP]?i?B)", text.strip())
+    if not m or m.group(2) not in UNITS:
+        return None
+    return int(float(m.group(1)) * UNITS[m.group(2)])
+
+
+def du_bytes(path):
+    """Disk use of a tree in bytes by `du -sk`, or None when the path is absent or du printed nothing.
+
+    A tree with unreadable parts makes du exit non-zero yet still print a total for what it read;
+    that total is used."""
+    if not os.path.exists(path):
+        return None
+    rc, out, _ = run(["du", "-sk", path])
+    m = re.match(r"\s*(\d+)", out)
+    return int(m.group(1)) * 1024 if m else None
+
+
+def du_many(paths):
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        return list(pool.map(du_bytes, paths))
+
+
+# ---- mounts and filesystems ------------------------------------------------------------------------
+def unescape(field):
+    return re.sub(r"\\x([0-9a-fA-F]{2})", lambda m: chr(int(m.group(1), 16)), field)
+
+
+def read_mounts(notes):
+    rc, out, err = run(["findmnt", "-rn", "-o", "TARGET,SOURCE,FSTYPE,OPTIONS"])
+    if rc != 0:
+        notes.append(f"findmnt failed ({err.strip() or rc}); no mounts are listed")
+        return []
+    mounts = []
+    for line in out.splitlines():
+        parts = line.split(" ", 3)
+        if len(parts) < 3:
+            continue
+        target, source, fstype = unescape(parts[0]), unescape(parts[1]), parts[2]
+        options = parts[3] if len(parts) > 3 else ""
+        m = re.search(r"(?:^|,)subvol=([^,]*)", options)
+        mounts.append({"target": target, "device": source.split("[")[0], "fstype": fstype,
+                       "subvol": unescape(m.group(1)) if m else None})
+    return mounts
+
+
+def parse_df(text):
+    lines = [ln for ln in text.splitlines() if ln.strip()]
+    if len(lines) < 2:
+        return None
+    parts = lines[-1].split(None, 5)
+    try:
+        return {"size": int(parts[1]) * 1024, "used": int(parts[2]) * 1024, "available": int(parts[3]) * 1024}
+    except (IndexError, ValueError):
+        return None
+
+
+def parse_btrfs_df(text):
+    out = {}
+    for line in text.splitlines():
+        m = re.match(r"^([\w+]+), (\w+): total=(\S+), used=(\S+)", line.strip())
+        if m:
+            out[m.group(1).lower().replace("+", "_")] = {
+                "profile": m.group(2), "total": parse_size(m.group(3)), "used": parse_size(m.group(4))}
+    return out
+
+
+def filesystems_section(mounts, notes):
+    entries, seen = [], {}
+    for m in mounts:
+        if m["fstype"] not in LOCAL_FS:
+            continue
+        if m["device"] in seen:
+            seen[m["device"]]["mounts"].append(m["target"])
+            continue
+        seen[m["device"]] = {"device": m["device"], "fstype": m["fstype"], "mounts": [m["target"]]}
+        entries.append(seen[m["device"]])
+    for e in entries:
+        first = e["mounts"][0]
+        rc, out, err = run(["df", "-Pk", first])
+        parsed = parse_df(out) if rc == 0 else None
+        if parsed:
+            e.update(parsed)
+        else:
+            notes.append(f"df {first} gave no usable line ({err.strip() or rc})")
+        e["method"] = f"df -Pk {first}"
+        e["btrfs"] = None
+        if e["fstype"] == "btrfs":
+            rc, out, err = run(["btrfs", "filesystem", "df", first])
+            if rc == 0:
+                e["btrfs"] = dict(parse_btrfs_df(out), method=f"btrfs filesystem df {first}")
+            else:
+                notes.append(f"btrfs filesystem df {first} failed ({err.strip() or rc})")
+    return entries
+
+
+def darwin_filesystems(notes):
+    rc, out, err = run(["df", "-Pk", "/"])
+    parsed = parse_df(out) if rc == 0 else None
+    if not parsed:
+        notes.append(f"df / gave no usable line ({err.strip() or rc})")
+        return []
+    return [dict(parsed, device="/", fstype="local", mounts=["/"], method="df -Pk /", btrfs=None)]
+
+
+# ---- snapper -------------------------------------------------------------------------------------------
+def read_config_file(name):
+    directory = os.environ.get("DISK_AUDIT_SNAPPER_CONFIGS") or "/etc/snapper/configs"
+    try:
+        with open(os.path.join(directory, name)) as f:
+            text = f.read()
+    except OSError:
+        return None
+    values = {}
+    for line in text.splitlines():
+        m = re.match(r'^([A-Z_]+)="(.*)"\s*$', line.strip())
+        if m:
+            values[m.group(1)] = m.group(2)
+    return values
+
+
+RETENTION_KEY = re.compile(r"^(TIMELINE_|NUMBER_|EMPTY_PRE_POST|SPACE_LIMIT|FREE_LIMIT)")
+
+
+def retention_of(name):
+    values = read_config_file(name)
+    if values is None:
+        rc, out, _ = run(["snapper", "--jsonout", "-c", name, "get-config"])
+        try:
+            values = json.loads(out) if rc == 0 else {}
+        except ValueError:
+            values = {}
+    return {k: v for k, v in values.items() if RETENTION_KEY.match(k)}
+
+
+def snapshots_section(notes):
+    rc, out, err = run(["snapper", "--jsonout", "list-configs"])
+    if rc != 0:
+        notes.append(f"snapper list-configs failed ({err.strip() or rc}); no snapshots are reported")
+        return []
+    try:
+        configs = json.loads(out)["configs"]
+    except (ValueError, KeyError):
+        notes.append("snapper list-configs gave output this tool cannot read")
+        return []
+    result = []
+    for c in configs:
+        entry = {"config": c["config"], "subvolume": c["subvolume"], "retention": retention_of(c["config"]),
+                 "listable": False, "count": None, "oldest": None, "blank_cleanup": []}
+        rc, out, _ = run(["snapper", "--jsonout", "-c", c["config"], "list"])
+        rows = None
+        if rc == 0:
+            try:
+                rows = json.loads(out)[c["config"]]
+            except (ValueError, KeyError):
+                rows = None
+        if rows is not None:
+            real = sorted((r for r in rows if r.get("number")), key=lambda r: r["number"])  # #0 is the live tree
+            entry["listable"] = True
+            entry["count"] = len(real)
+            if real:
+                entry["oldest"] = {"number": real[0]["number"], "date": real[0].get("date", "")}
+            entry["blank_cleanup"] = [{"number": r["number"], "date": r.get("date", ""),
+                                       "description": r.get("description") or ""}
+                                      for r in real if not r.get("cleanup")]
+        result.append(entry)
+    return result
+
+
+# ---- layout ------------------------------------------------------------------------------------------------
+def nested_subvolumes(root, stop, depth):
+    """Directories within `depth` levels below `root` whose inode is 256, never entering `stop`."""
+    found = []
+
+    def walk(path, level):
+        if level > depth:
+            return
+        try:
+            with os.scandir(path) as it:
+                children = sorted(it, key=lambda e: e.name)
+        except OSError:
+            return
+        for e in children:
+            try:
+                if e.is_symlink() or not e.is_dir(follow_symlinks=False):
+                    continue
+            except OSError:
+                continue
+            if e.path in stop or e.name == ".snapshots":   # snapper's own directory: section 3 lists it
+                continue
+            if inode(e.path) == 256:
+                found.append(e.path)
+            walk(e.path, level + 1)
+
+    walk(root, 1)
+    return found
+
+
+def layout_section(mounts, configs):
+    by_subvolume = {os.path.realpath(c["subvolume"]): c["config"] for c in configs}
+    stop = {m["target"] for m in mounts}
+    out = []
+    for m in mounts:
+        if m["fstype"] != "btrfs" or inode(m["target"]) != 256:   # bind mounts of a file or subdirectory are not subvolumes
+            continue
+        real = os.path.realpath(m["target"])
+        store = os.path.basename(real) == ".snapshots"
+        out.append({"mount": m["target"], "subvol": m["subvol"] or "/", "device": m["device"],
+                    "config": by_subvolume.get(real),
+                    "snapshots_of": by_subvolume.get(os.path.dirname(real)) if store else None,
+                    "nested": [] if store else nested_subvolumes(m["target"], stop - {m["target"]}, NESTED_DEPTH)})
+    return {"depth": NESTED_DEPTH, "mounts": out,
+            "method": f"mount table (findmnt), then inode 256 within {NESTED_DEPTH} levels"}
+
+
+# ---- caches ------------------------------------------------------------------------------------------------
+def cache_candidates():
+    h, c = home(), cache_home()
+    return [
+        ("npm", os.path.join(h, ".npm")),
+        ("nx", os.path.join(h, ".nx")),
+        ("uv", os.path.join(c, "uv")),
+        ("pip", os.path.join(c, "pip")),
+        ("cargo", os.path.join(h, ".cargo", "registry")),
+        ("pacman packages", os.environ.get("DISK_AUDIT_PACMAN_CACHE") or "/var/cache/pacman/pkg"),
+        ("yay", os.path.join(c, "yay")),
+        ("playwright", os.path.join(c, "ms-playwright")),
+        ("pre-commit", os.path.join(c, "pre-commit")),
+        ("go modules", os.environ.get("GOMODCACHE") or os.path.join(h, "go", "pkg", "mod")),
+    ]
+
+
+def snapshot_holder(path, mounts, configs):
+    """(held by a snapshot, snapper config, subvolume the path sits in) for a path on btrfs.
+
+    The subvolume a path sits in is its nearest ancestor with inode 256, not looking above the btrfs
+    mount that holds it. A path that is itself a subvolume root is outside every snapshot of what
+    contains it; otherwise a snapper config naming the subvolume it sits in holds it."""
+    real = os.path.realpath(path)
+    holding = [m for m in mounts if m["fstype"] == "btrfs"
+               and (real == m["target"] or real.startswith(m["target"].rstrip("/") + "/"))]
+    if not holding:
+        return None, None, None
+    mount = max(holding, key=lambda m: len(m["target"]))["target"]
+    probe = real
+    while True:
+        if inode(probe) == 256 or probe == mount or probe == "/":
+            break
+        probe = os.path.dirname(probe)
+    if probe == real:
+        return False, None, real
+    by_subvolume = {os.path.realpath(c["subvolume"]): c["config"] for c in configs}
+    config = by_subvolume.get(probe)
+    return config is not None, config, probe
+
+
+def caches_section(mounts, configs, is_linux, notes):
+    present = [(n, p) for n, p in cache_candidates() if os.path.isdir(p)]
+    root = cache_home()
+    try:
+        children = sorted(os.path.join(root, n) for n in os.listdir(root))
+    except OSError:
+        children = []
+    sizes = du_many([p for _, p in present] + children)
+    entries = []
+    for (name, path), size in zip(present, sizes):
+        held, config, subvolume = snapshot_holder(path, mounts, configs) if is_linux else (None, None, None)
+        entries.append({"name": name, "path": path, "bytes": size, "method": "du -sk",
+                        "held_by_snapshot": held, "config": config, "subvolume": subvolume})
+    kids = [{"name": os.path.basename(p), "path": p, "bytes": s}
+            for p, s in zip(children, sizes[len(present):]) if s is not None]
+    kids.sort(key=lambda k: (-k["bytes"], k["name"]))
+    return {"entries": entries, "cache_children": kids[:CHILD_COUNT], "cache_children_of": root,
+            "stale": {"pacman_old_versions": paccache(["-d"], notes),
+                      "pacman_uninstalled": paccache(["-d", "-u", "-k0"], notes)},
+            "uv_cache_size": uv_cache_size(notes), "not_run": list(NOT_RUN)}
+
+
+def paccache(flags, notes):
+    method = "paccache " + " ".join(flags)
+    rc, out, err = run(["paccache"] + flags)
+    if rc == 127:
+        return None
+    m = re.search(r"finished dry run: (\d+) candidates? \(disk space saved: ([\d.]+) (\w+)\)", out)
+    if m:
+        return {"candidates": int(m.group(1)), "bytes": parse_size(m.group(2) + m.group(3)), "method": method}
+    if rc == 0 and "no candidate" in (out + err).lower():
+        return {"candidates": 0, "bytes": 0, "method": method}
+    notes.append(f"{method} gave output this tool cannot read ({err.strip() or rc})")
+    return None
+
+
+def uv_cache_size(notes):
+    rc, out, err = run(["uv", "cache", "size"])
+    if rc == 127:
+        return None
+    m = re.match(r"\s*(\d+)\s*$", out)
+    if rc == 0 and m:
+        return {"bytes": int(m.group(1)), "method": "uv cache size"}
+    notes.append(f"uv cache size gave no byte count ({err.strip()[:80] or rc})")
+    return None
+
+
+# ---- worktrees ---------------------------------------------------------------------------------------------
+def find_manifest():
+    explicit = os.environ.get("FLEET_RECORD")
+    if explicit:
+        return explicit if os.path.isfile(explicit) else None
+    d = os.getcwd()
+    while True:
+        for n in MANIFEST_NAMES:
+            if os.path.isfile(os.path.join(d, n)):
+                return os.path.join(d, n)
+        parent = os.path.dirname(d)
+        if parent == d:
+            break
+        d = parent
+    fallback = os.path.join(home(), "Devel", "mani.yaml")
+    return fallback if os.path.isfile(fallback) else None
+
+
+def scalar(text):
+    text = text.split(" #")[0].strip()
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in "'\"":
+        text = text[1:-1]
+    return text
+
+
+def manifest_projects(path):
+    """[(name, absolute path, upstream)] for each `projects:` entry that declares a `path:`."""
+    base = os.path.dirname(os.path.abspath(path))
+    out, cur, in_projects, in_tags = [], None, False, False
+
+    def flush():
+        if cur and cur["path"]:
+            p = cur["path"]
+            out.append((cur["name"], p if os.path.isabs(p) else os.path.normpath(os.path.join(base, p)),
+                        cur["upstream"]))
+
+    with open(path) as f:
+        for line in f:
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            if not line[0].isspace():
+                flush()
+                cur, in_tags = None, False
+                in_projects = re.match(r"^projects:\s*(#.*)?$", line) is not None
+                continue
+            if not in_projects:
+                continue
+            indent = len(line) - len(line.lstrip(" "))
+            body = line.strip()
+            if indent == 2:
+                flush()
+                in_tags = False
+                m = re.match(r"""^(?:"([^"]+)"|'([^']+)'|([^\s:#]+))\s*:\s*(?:#.*)?$""", body)
+                cur = {"name": next(g for g in m.groups() if g), "path": None, "upstream": False} if m else None
+            elif cur is not None and indent == 4:
+                in_tags = False
+                if body.startswith("path:"):
+                    cur["path"] = scalar(body[len("path:"):]) or None
+                elif body.startswith("tags:"):
+                    rest = body[len("tags:"):]
+                    in_tags = not rest.split("#")[0].strip()
+                    if re.search(r"(?<![\w-])upstream(?![\w-])", rest.split("#")[0]):
+                        cur["upstream"] = True
+            elif cur is not None and in_tags and body.startswith("-") and scalar(body[1:]) == "upstream":
+                cur["upstream"] = True
+    flush()
+    return out
+
+
+def git(repo, *args):
+    return run(["git", "-C", repo] + list(args), timeout=120)
+
+
+def default_branch(repo, main_branch):
+    rc, out, _ = git(repo, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
+    if rc == 0 and out.strip().startswith("origin/"):
+        name = out.strip()[len("origin/"):]
+        # origin/HEAD can name a branch this clone never fetched (a stale remote default): use it only
+        # when a ref for it exists here.
+        for ref in (f"refs/heads/{name}", f"refs/remotes/origin/{name}"):
+            if git(repo, "show-ref", "--verify", "--quiet", ref)[0] == 0:
+                return name
+    for name in ("main", "master"):
+        if git(repo, "show-ref", "--verify", "--quiet", f"refs/heads/{name}")[0] == 0:
+            return name
+    return main_branch
+
+
+def parse_worktrees(text):
+    blocks, cur = [], None
+    for line in text.splitlines():
+        if line.startswith("worktree "):
+            cur = {"path": line[len("worktree "):], "branch": None, "bare": False}
+            blocks.append(cur)
+        elif cur is not None and line.startswith("branch "):
+            cur["branch"] = line[len("branch "):].replace("refs/heads/", "", 1)
+        elif cur is not None and line.strip() == "bare":
+            cur["bare"] = True
+    return blocks
+
+
+def is_merged(repo, branch, default):
+    if not branch or branch == default:
+        return None
+    for target in (f"refs/heads/{default}", f"refs/remotes/origin/{default}"):
+        if git(repo, "show-ref", "--verify", "--quiet", target)[0] == 0:
+            rc = git(repo, "merge-base", "--is-ancestor", f"refs/heads/{branch}", target)[0]
+            return True if rc == 0 else False if rc == 1 else None
+    return None
+
+
+def repository(name, path, notes):
+    rc, out, err = git(path, "worktree", "list", "--porcelain")
+    if rc != 0:
+        notes.append(f"{name}: git worktree list failed ({err.strip()[:80] or rc})")
+        return None
+    blocks = parse_worktrees(out)
+    if not blocks:
+        return None
+    main_branch = blocks[0]["branch"]
+    default = default_branch(path, main_branch)
+    linked = [b for b in blocks[1:] if not b["bare"] and os.path.isdir(b["path"])]
+    sizes = du_many([b["path"] for b in linked])
+    rows = []
+    for b, size in zip(linked, sizes):
+        rc, out, _ = git(b["path"], "log", "-1", "--format=%cI")
+        rows.append({"path": b["path"], "branch": b["branch"], "bytes": size or 0,
+                     "last_commit": out.strip()[:10] if rc == 0 and out.strip() else None,
+                     "merged": is_merged(path, b["branch"], default)})
+    rows.sort(key=lambda r: (-r["bytes"], r["path"]))
+    return {"name": name, "path": path, "default_branch": default, "total": sum(r["bytes"] for r in rows),
+            "worktrees": rows}
+
+
+def worktrees_section(notes):
+    manifest = find_manifest()
+    if not manifest:
+        notes.append("no fleet manifest found; no repositories are reported")
+        return {"manifest": None, "repositories": []}
+    repos = []
+    try:
+        projects = manifest_projects(manifest)
+    except OSError as e:
+        notes.append(f"the manifest {manifest} cannot be read ({e})")
+        projects = []
+    for name, path, upstream in projects:
+        if upstream or not os.path.isdir(path):
+            continue
+        r = repository(name, path, notes)
+        if r:
+            repos.append(r)
+    repos.sort(key=lambda r: (-r["total"], r["name"]))
+    return {"manifest": manifest, "repositories": repos}
+
+
+# ---- the root block ----------------------------------------------------------------------------------------
+def q(path):
+    return shlex.quote(path)
+
+
+def pin_commands(live, snapshot):
+    return [f"sudo compsize -x {q(live)}", f"sudo compsize -x {q(live)} {q(snapshot)}"]
+
+
+def root_block(filesystems, snapshots, mounts, pins):
+    lines = ["# Read-only. Run in one sitting; disk-audit never runs sudo itself."]
+    for fs in filesystems:
+        if fs["fstype"] == "btrfs":
+            first = fs["mounts"][0]
+            lines += [f"sudo btrfs filesystem usage -T {q(first)}", f"sudo btrfs subvolume list {q(first)}"]
+    for c in snapshots:
+        if not c["listable"]:
+            lines += [f"# config {c['config']}: this user may not list it", f"sudo snapper --jsonout -c {c['config']} list"]
+    seen = set()
+
+    def pin(label, live, snap):
+        first, union = pin_commands(live, snap)
+        if union in seen:
+            return
+        seen.add(union)
+        lines.append(f"# pin of {label}: the union's figure minus the live tree's (an upper bound)")
+        lines.extend([first, union])
+
+    for c in snapshots:
+        if c["listable"] and c["oldest"]:
+            n = c["oldest"]["number"]
+            pin(f"config {c['config']}'s oldest snapshot (#{n})", c["subvolume"],
+                os.path.join(c["subvolume"], ".snapshots", str(n), "snapshot"))
+    for p in pins:
+        live = None
+        real = os.path.realpath(p)
+        for c in snapshots:
+            if real.startswith(os.path.realpath(os.path.join(c["subvolume"], ".snapshots")) + "/"):
+                live = c["subvolume"]
+        if live is None:
+            held = [m for m in mounts if m["fstype"] == "btrfs"
+                    and (real == m["target"] or real.startswith(m["target"].rstrip("/") + "/"))]
+            live = max(held, key=lambda m: len(m["target"]))["target"] if held else None
+        if live is None:
+            lines.append(f"# --pin {p}: not on a btrfs mount this tool can see; give its live tree by hand")
+        else:
+            pin(f"--pin {p}", live, p)
+    return lines
+
+
+# ---- the report --------------------------------------------------------------------------------------------
+def build_report(pins):
+    notes = []
+    is_linux = platform() == "linux"
+    report = {"version": VERSION, "generated": now().isoformat(), "platform": platform(), "notes": notes}
+    if is_linux:
+        mounts = read_mounts(notes)
+        report["filesystems"] = filesystems_section(mounts, notes)
+        snapshots = snapshots_section(notes)
+        report["layout"] = layout_section(mounts, snapshots)
+        report["snapshots"] = {"configs": snapshots}
+    else:
+        mounts, snapshots = [], []
+        notes.append("btrfs layout and snapper snapshots do not apply on this platform")
+        report["filesystems"] = darwin_filesystems(notes)
+        report["layout"] = None
+        report["snapshots"] = None
+    report["caches"] = caches_section(mounts, snapshots, is_linux, notes)
+    report["worktrees"] = worktrees_section(notes)
+    report["root_block"] = root_block(report["filesystems"], snapshots, mounts, pins) if is_linux else []
+    return report
+
+
+def render(report):
+    L = []
+    add = L.append
+    add(f"disk-audit report, {report['generated'].replace('T', ' ')} ({report['platform']})")
+    add("Sizes are IEC (KiB = 1024 bytes); each figure names its source in [brackets].")
+    add("")
+    add("== Filesystems ==")
+    for f in report["filesystems"]:
+        shown = ", ".join(f["mounts"][:6]) + (f" (+{len(f['mounts']) - 6} more)" if len(f["mounts"]) > 6 else "")
+        add(f"{f['device']}  {f['fstype']}  mounted at {shown}")
+        if f.get("size") is not None:
+            pct = f"{100 * f['used'] / f['size']:.0f}%" if f["size"] else "?"
+            add(f"  size {human(f['size'])}, used {human(f['used'])} ({pct}), available {human(f['available'])}  [{f['method']}]")
+        b = f.get("btrfs")
+        if b:
+            for key in ("data", "metadata", "system"):
+                if key in b:
+                    v = b[key]
+                    add(f"  {key} {v['profile']}: {human(v['used'])} used of {human(v['total'])} allocated  [{b['method']}]")
+    if not report["filesystems"]:
+        add("  (none found)")
+    add("")
+    add("== Layout ==")
+    if report["layout"] is None:
+        add("Not applicable: btrfs layout and snapper snapshots do not apply on this platform.")
+    else:
+        lay = report["layout"]
+        add(f"Nested subvolumes are searched within {lay['depth']} levels of each mounted subvolume; "
+            "deeper ones are missed (`btrfs subvolume list` in the root block sees all).")
+        for m in lay["mounts"]:
+            cfg = (f"snapper config {m['config']}" if m["config"] else
+                   f"holds the snapshots of config {m['snapshots_of']}" if m.get("snapshots_of") else "no snapper config")
+            add(f"{m['mount']}  subvol {m['subvol']}  {cfg}")
+            for n in m["nested"]:
+                add(f"    nested subvolume: {n}")
+        if not lay["mounts"]:
+            add("  (no btrfs mounts)")
+    add("")
+    add("== Snapshots ==")
+    if report["snapshots"] is None:
+        add("Not applicable: btrfs layout and snapper snapshots do not apply on this platform.")
+    else:
+        for c in report["snapshots"]["configs"]:
+            ret = ", ".join(f"{k}={v}" for k, v in sorted(c["retention"].items())) or "retention unknown"
+            add(f"config {c['config']} ({c['subvolume']})")
+            add(f"  retention: {ret}")
+            if not c["listable"]:
+                add("  cannot list this config as this user; its listing command is in the root block")
+                continue
+            old = f"oldest #{c['oldest']['number']} from {c['oldest']['date']}" if c["oldest"] else "none"
+            add(f"  {c['count']} snapshots, {old}  [snapper list]")
+            for s in c["blank_cleanup"]:
+                add(f"  FLAG never expires (blank cleanup): #{s['number']} from {s['date']}  \"{s['description']}\"")
+        if not report["snapshots"]["configs"]:
+            add("  (no snapper configs)")
+    add("")
+    add("== Caches ==")
+    for e in report["caches"]["entries"]:
+        if e["held_by_snapshot"] is True:
+            held = f"held by snapshots of config {e['config']}"
+        elif e["held_by_snapshot"] is False:
+            held = "outside every snapshot"
+        else:
+            held = "snapshot holding unknown"
+        add(f"{e['name']}: {human(e['bytes'])}  {held}  [{e['method']} {e['path']}]")
+    add(f"Largest children of {report['caches']['cache_children_of']}  [du -sk]:")
+    for k in report["caches"]["cache_children"]:
+        add(f"    {human(k['bytes'])}  {k['name']}")
+    st = report["caches"]["stale"]
+    for key, label in (("pacman_old_versions", "pacman: versions beyond the last three"),
+                       ("pacman_uninstalled", "pacman: uninstalled packages")):
+        v = st[key]
+        if v:
+            add(f"stale, {label}: {v['candidates']} packages, {human(v['bytes'])}  [{v['method']}]")
+        else:
+            add(f"stale, {label}: not available")
+    uv = report["caches"]["uv_cache_size"]
+    add(f"uv's own figure: {human(uv['bytes'])}  [{uv['method']}]" if uv else "uv's own figure: not available")
+    add("Not run:")
+    for n in report["caches"]["not_run"]:
+        add(f"    {n}")
+    add("")
+    add("== Worktrees ==")
+    wt = report["worktrees"]
+    add(f"Manifest: {wt['manifest'] or 'none found'}  [git worktree list; size by du -sk]")
+    idle = [r["name"] for r in wt["repositories"] if not r["worktrees"]]
+    for r in (r for r in wt["repositories"] if r["worktrees"]):
+        add(f"{r['name']}  total {human(r['total'])}  (default branch {r['default_branch']})")
+        for w in r["worktrees"]:
+            if w["merged"] is True:
+                merged = f"merged into {r['default_branch']}"
+            elif w["merged"] is False:
+                merged = f"NOT merged into {r['default_branch']}"
+            else:
+                merged = "default branch" if w["branch"] == r["default_branch"] else "merge state unknown"
+            add(f"    {human(w['bytes'])}  {w['branch'] or '(detached)'}  last commit {w['last_commit'] or '?'}  {merged}  {w['path']}")
+    if idle:
+        add(f"No linked worktrees: {', '.join(idle)}")
+    add("")
+    add("== Root block ==")
+    if report["root_block"]:
+        add("```")
+        L.extend(report["root_block"])
+        add("```")
+    else:
+        add("Not applicable on this platform.")
+    if report["notes"]:
+        add("")
+        add("== Notes ==")
+        for n in report["notes"]:
+            add(f"- {n}")
+    return "\n".join(L) + "\n"
+
+
+# ---- record ------------------------------------------------------------------------------------------------
+def record_files(directory):
+    try:
+        names = os.listdir(directory)
+    except OSError:
+        return []
+    return sorted((m.group(1), os.path.join(directory, n)) for n in names for m in [RECORD_NAME.match(n)] if m)
+
+
+def cmd_record(args):
+    report = build_report([])
+    directory = state_dir()
+    today = now().date()
+    final = os.path.join(directory, f"{today.isoformat()}.json")
+    tmp = os.path.join(directory, f".{today.isoformat()}.json.tmp{os.getpid()}")
+    body = json.dumps(report, indent=2) + "\n"
+    try:
+        os.makedirs(directory, exist_ok=True)
+        with open(tmp, "w") as f:
+            if os.environ.get("DISK_AUDIT_DIE_MID_WRITE"):
+                f.write(body[: len(body) // 2])
+                f.flush()
+                raise OSError("simulated failure halfway through the write")
+            f.write(body)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, final)
+    except OSError as e:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise Failure(f"cannot write {final}: {e}")
+    keep = float(os.environ.get("DISK_AUDIT_KEEP_DAYS", "400"))
+    for date, path in record_files(directory):
+        if (today - datetime.date.fromisoformat(date)).days > keep:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+    print(f"disk-audit: wrote {final}")
+    return 0
+
+
+# ---- history -----------------------------------------------------------------------------------------------
+def signed(n):
+    return ("+" if n >= 0 else "-") + human(abs(n))
+
+
+def changes(old, new):
+    """[(name, before, after)] for names in either mapping, largest absolute change first."""
+    rows = [(k, old.get(k), new.get(k)) for k in sorted(set(old) | set(new))]
+    rows.sort(key=lambda r: -abs((r[2] or 0) - (r[1] or 0)))
+    return rows
+
+
+def pick_baseline(records, days):
+    newest_date = datetime.date.fromisoformat(records[-1][0])
+    target = newest_date - datetime.timedelta(days=days)
+    others = records[:-1]
+    return min(others, key=lambda r: (abs((datetime.date.fromisoformat(r[0]) - target).days), r[0]))
+
+
+def cmd_history(args):
+    records = record_files(state_dir())
+    if len(records) < 2:
+        print(f"disk-audit: fewer than two records in {state_dir()}; nothing to compare yet")
+        return 0
+    old_date, old_path = pick_baseline(records, args.days)
+    new_date, new_path = records[-1]
+    with open(old_path) as f:
+        old = json.load(f)
+    with open(new_path) as f:
+        new = json.load(f)
+    print(f"Changes {old_date} -> {new_date} (asked for {args.days} days)")
+
+    def section(title, o, n, fmt, unit_is_size=True):
+        print(f"\n== {title} ==")
+        shown = False
+        for name, before, after in changes(o, n):
+            if before == after:
+                continue
+            shown = True
+            if before is None:
+                print(f"{name}: new, {fmt(after)}")
+            elif after is None:
+                print(f"{name}: gone, was {fmt(before)}")
+            elif unit_is_size:
+                print(f"{name}: {fmt(before)} -> {fmt(after)} ({signed(after - before)})")
+            else:
+                print(f"{name}: {before} -> {after} ({after - before:+d})")
+        if not shown:
+            print("no change")
+
+    def fs(r):
+        return {f["device"]: f.get("used") for f in r.get("filesystems") or []}
+
+    def caches(r):
+        return {e["name"]: e["bytes"] for e in (r.get("caches") or {}).get("entries", [])}
+
+    def repos(r):
+        return {x["name"]: x["total"] for x in (r.get("worktrees") or {}).get("repositories", [])}
+
+    def snaps(r):
+        return {c["config"]: c["count"] for c in ((r.get("snapshots") or {}).get("configs") or [])
+                if c.get("count") is not None}
+
+    section("Filesystems", fs(old), fs(new), human)
+    section("Caches", caches(old), caches(new), human)
+    section("Worktrees", repos(old), repos(new), human)
+    section("Snapshots", snaps(old), snaps(new), str, unit_is_size=False)
+    return 0
+
+
+# ---- command line ------------------------------------------------------------------------------------------
+def cmd_report(args):
+    report = build_report(args.pin)
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        sys.stdout.write(render(report))
+    return 0
+
+
+def positive_days(text):
+    n = int(text)
+    if n < 1:
+        raise argparse.ArgumentTypeError("must be at least 1")
+    return n
+
+
+def parser():
+    p = argparse.ArgumentParser(prog="disk-audit", description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="verb", metavar="{report,record,history}")
+    sub.required = True
+    r = sub.add_parser("report", help="the audit, now")
+    r.add_argument("--json", action="store_true", help="print one JSON object")
+    r.add_argument("--pin", action="append", default=[], metavar="PATH",
+                   help="add the pin measurement for a snapshot directory to the root block")
+    r.set_defaults(func=cmd_report)
+    sub.add_parser("record", help="write today's report to the state directory").set_defaults(func=cmd_record)
+    h = sub.add_parser("history", help="what grew since a record N days earlier")
+    h.add_argument("--days", type=positive_days, default=7, metavar="N")
+    h.set_defaults(func=cmd_history)
+    return p
+
+
+def main(argv):
+    args = parser().parse_args(argv)
+    try:
+        return args.func(args)
+    except Failure as e:
+        print(f"disk-audit: {e}", file=sys.stderr)
+        return 1
+    except Exception as e:  # any other failure ends the run with status 1 and a message
+        print(f"disk-audit: {type(e).__name__}: {e}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

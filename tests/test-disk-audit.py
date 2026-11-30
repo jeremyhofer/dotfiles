@@ -1,0 +1,610 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = ["pytest==8.4.2"]
+# ///
+"""Tests for disk-audit, a read-only report of where a machine's disk is going.
+
+Everything it asks the machine goes through a command found on PATH, so each run puts a directory of
+stub executables first on PATH: `findmnt`, `df`, `btrfs`, `snapper`, `paccache` and `uv` serve
+recorded output from a fixture file, and `git` records the call and runs the real git against real
+throwaway repositories and worktrees. `sudo`, `npm` and `compsize` exist only to be recorded: the tool
+must never run them. Every stub appends its argument list to a call log, which a test reads to prove
+what the tool did and did not run. Mounts, homes, caches, the manifest and the state directory all
+live under a temp dir. A subvolume's root has inode 256, which a scratch directory cannot have, so
+DISK_AUDIT_FAKE_INODES names the directories to treat as subvolume roots. disk-audit runs as a
+subprocess, the way a user meets it."""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+HERE = Path(__file__).resolve().parent
+TOOL = HERE.parent / "private_dot_local" / "bin" / "executable_disk-audit"
+# Git reads no machine config, and every commit has an author.
+os.environ.update({"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "t",
+                   "GIT_COMMITTER_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+                   "GIT_COMMITTER_EMAIL": "t@example.invalid"})
+MiB = 1024 * 1024
+GiB = 1024 * MiB
+
+STUB = f"""#!{sys.executable}
+import json, os, sys
+name = os.path.basename(sys.argv[0])
+args = sys.argv[1:]
+d = os.environ["DA_STUB_DIR"]
+if name == "git":
+    with open(os.path.join(d, "calls.jsonl"), "a") as f:
+        f.write(json.dumps({{"cmd": name, "args": args, "matched": True}}) + "\\n")
+    os.execv(os.environ["DA_REAL_GIT"], ["git"] + args)
+fx = json.load(open(os.path.join(d, "fixtures.json"))).get(name, {{}})
+hit = fx.get(" ".join(args))
+with open(os.path.join(d, "calls.jsonl"), "a") as f:
+    f.write(json.dumps({{"cmd": name, "args": args, "matched": hit is not None}}) + "\\n")
+if hit is None:
+    sys.stderr.write("stub %s: no fixture for %r\\n" % (name, args))
+    sys.exit(127)
+sys.stdout.write(hit.get("out", ""))
+sys.stderr.write(hit.get("err", ""))
+sys.exit(hit.get("rc", 0))
+"""
+
+STUBBED = ("findmnt", "df", "btrfs", "snapper", "paccache", "uv", "git", "sudo", "npm", "compsize")
+
+BTRFS_DF = """Data, single: total=469.00GiB, used=416.03GiB
+System, DUP: total=32.00MiB, used=80.00KiB
+Metadata, DUP: total=30.00GiB, used=27.89GiB
+GlobalReserve, single: total=512.00MiB, used=0.00B
+"""
+PACCACHE_OLD = "==> finding candidate package(s)...\n==> finished dry run: 1031 candidates (disk space saved: 6.82 GiB)\n"
+PACCACHE_UNINSTALLED = "==> finished dry run: 34 candidates (disk space saved: 320.13 MiB)\n"
+UV_WARNING = ("warning: `uv cache size` is experimental and may change without warning. Pass "
+              "`--preview-features cache-size` to disable this warning.\n")
+
+
+def snapshot(number, cleanup, description, date="2026-09-01 08:48:05"):
+    return {"subvolume": "/", "number": number, "default": False, "active": False, "type": "single",
+            "pre-number": None, "date": date, "user": "root", "used-space": None, "cleanup": cleanup,
+            "description": description, "userdata": None}
+
+
+def forbidden(call):
+    """Why a recorded call is not an allowed read-only one, or None.
+
+    The allow-list is the point: anything the tool runs that is not named here is refused, so a new
+    delete-capable command cannot slip in by being unlisted."""
+    cmd, args = call["cmd"], call["args"]
+    if cmd in ("sudo", "npm", "compsize"):
+        return f"{cmd} must never run"
+    if cmd == "uv":
+        return None if args == ["cache", "size"] else "uv may only run `cache size`"
+    if cmd == "paccache":
+        if "-d" not in args and "--dryrun" not in args:
+            return "paccache without a dry run"
+        if any(a in ("-r", "-m", "--remove", "--move") for a in args):
+            return "paccache removes or moves"
+        return None
+    if cmd == "snapper":
+        rest = [a for a in args if a != "--jsonout"]
+        if rest[:1] == ["-c"]:
+            rest = rest[2:]
+        return None if rest in (["list"], ["list-configs"], ["get-config"]) else f"snapper {rest}"
+    if cmd == "btrfs":
+        return None if args[:2] == ["filesystem", "df"] else f"btrfs {args}"
+    if cmd == "git":
+        sub = [a for a in args if not a.startswith("-")][:1]
+        read = {"worktree", "symbolic-ref", "rev-parse", "merge-base", "log", "show-ref"}
+        if args[:1] == ["-C"]:
+            sub = [args[2]]
+        return None if sub and sub[0] in read and "remove" not in args and "prune" not in args else f"git {args}"
+    if cmd in ("findmnt", "df"):
+        return None
+    return f"unknown command {cmd}"
+
+
+def git(cwd, *args, **env):
+    e = {**os.environ, **env}
+    return subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True,
+                          env=e).stdout.strip()
+
+
+def commit(cwd, name, size=10, date=None):
+    (Path(cwd) / name).write_bytes(b"x" * size)
+    git(cwd, "add", name)
+    env = {"GIT_COMMITTER_DATE": f"{date}T10:00:00", "GIT_AUTHOR_DATE": f"{date}T10:00:00"} if date else {}
+    git(cwd, "-c", "commit.gpgsign=false", "commit", "-q", "-m", f"add {name}", **env)
+
+
+class World:
+    """One scratch machine: mounts, a home, a fleet manifest with repositories, stubs and a state dir."""
+
+    def __init__(self, root):
+        self.root = root
+        self.mnt = root / "mnt"
+        self.home_mount = self.mnt / "home"
+        self.data_mount = self.mnt / "data"
+        self.ext_mount = self.mnt / "ext"
+        self.home = self.home_mount / "user"
+        self.devel = root / "devel"
+        self.stubs = root / "stubs"
+        self.state = root / "state"
+        self.pacman = self.data_mount / "pkg"
+        self.snapper_cfg = root / "snapper-configs"
+        self.manifest = self.devel / "mani.yaml"
+        for d in (self.home, self.data_mount, self.ext_mount, self.devel, self.stubs, self.state,
+                  self.pacman, self.snapper_cfg):
+            d.mkdir(parents=True, exist_ok=True)
+        self.fixtures = {}
+        self.real_git = shutil.which("git")
+        script = self.stubs / "stub"
+        script.write_text(STUB)
+        script.chmod(0o755)
+        for name in STUBBED:
+            (self.stubs / name).symlink_to("stub")
+        self._machine()
+        self._home()
+        self._fleet()
+        self.write_fixtures()
+
+    # ---- the machine --------------------------------------------------------------------------
+    def fx(self, cmd, args, out="", err="", rc=0):
+        self.fixtures.setdefault(cmd, {})[args] = {"out": out, "err": err, "rc": rc}
+
+    def df(self, mount, size_gib=100, used_gib=50):
+        size, used = size_gib * 1024 * 1024, used_gib * 1024 * 1024
+        self.fx("df", f"-Pk {mount}",
+                "Filesystem     1024-blocks      Used Available Capacity Mounted on\n"
+                f"/dev/x {size} {used} {size - used} 50% {mount}\n")
+
+    def _machine(self):
+        h, d, e = self.home_mount, self.data_mount, self.ext_mount
+        self.fx("findmnt", "-rn -o TARGET,SOURCE,FSTYPE,OPTIONS",
+                f"/ /dev/sda2 ext4 rw,relatime\n"
+                f"{h} /dev/mapper/vg0-root[/@home] btrfs rw,relatime,subvolid=257,subvol=/@home\n"
+                f"{d} /dev/mapper/vg0-root[/@data] btrfs rw,relatime,subvolid=258,subvol=/@data\n"
+                f"{e} /dev/sdb1 ext4 rw,relatime\n"
+                "/proc proc proc rw,nosuid\n"
+                "/run tmpfs tmpfs rw,nosuid\n")
+        self.df(h)
+        self.df(e, 200, 20)
+        self.df("/", 30, 10)
+        self.fx("btrfs", f"filesystem df {h}", BTRFS_DF)
+        self.fx("snapper", "--jsonout list-configs", json.dumps({"configs": [
+            {"config": "home", "subvolume": str(h)}, {"config": "data", "subvolume": str(d)}]}))
+        self.fx("snapper", "--jsonout -c home list", json.dumps({"home": [
+            snapshot(0, "", "current", ""),
+            snapshot(1, "timeline", "timeline", "2026-09-01 08:48:05"),
+            snapshot(2, "", "before the big upgrade", "2026-10-02 09:00:00"),
+            snapshot(3, "number", "pre upgrade", "2026-11-01 07:00:00")]}))
+        self.fx("snapper", "--jsonout -c data list", "No permissions.\n", rc=1)
+        (self.snapper_cfg / "home").write_text(
+            'SUBVOLUME="%s"\nTIMELINE_CLEANUP="yes"\nTIMELINE_LIMIT_HOURLY="24"\nTIMELINE_LIMIT_DAILY="7"\n'
+            'NUMBER_CLEANUP="yes"\nNUMBER_LIMIT="50"\nNUMBER_LIMIT_IMPORTANT="10"\n' % h)
+        (self.snapper_cfg / "data").write_text('SUBVOLUME="%s"\nTIMELINE_LIMIT_HOURLY="5"\n' % d)
+        self.fx("paccache", "-d", PACCACHE_OLD)
+        self.fx("paccache", "-d -u -k0", PACCACHE_UNINSTALLED)
+        self.fx("uv", "cache size", "13522644992\n", err=UV_WARNING)
+
+    def _home(self):
+        def blob(path, mib):
+            path.mkdir(parents=True, exist_ok=True)
+            (path / "blob").write_bytes(b"\0" * (mib * MiB))
+        h = self.home
+        blob(h / ".cache" / "uv", 5)
+        blob(h / ".cache" / "pip", 2)
+        for i, mib in enumerate((9, 8, 7, 6, 1, 1), 1):   # with uv and pip: 8 children, 5 largest listed
+            blob(h / ".cache" / f"child{i}", mib)
+        blob(h / ".npm", 2)
+        blob(self.pacman, 1)
+        (h / "d1" / "d2" / "d3").mkdir(parents=True)
+        (h / "proj" / "vendor").mkdir(parents=True)
+        self.inodes = {str(self.home_mount): 256, str(self.data_mount): 256, str(h / ".npm"): 256,
+                       str(h / "proj" / "vendor"): 256, str(h / "d1" / "d2" / "d3"): 256}
+        (self.root / "inodes.json").write_text(json.dumps(self.inodes))
+
+    def _fleet(self):
+        d = self.devel
+        for name in ("alpha", "beta", "gamma"):
+            (d / name).mkdir()
+            git(d / name, "init", "-q", "-b", "main")
+            commit(d / name, "base.txt", date="2026-01-01")
+        alpha = d / "alpha"
+        git(alpha, "branch", "merged-feature")
+        git(alpha, "worktree", "add", "-q", str(alpha / ".claude" / "worktrees" / "merged"), "merged-feature")
+        wt = alpha / ".claude" / "worktrees" / "merged"
+        commit(wt, "m.txt", size=MiB, date="2026-01-10")
+        git(alpha, "merge", "-q", "--ff-only", "merged-feature")
+        git(alpha, "worktree", "add", "-q", "-b", "open-feature", str(alpha / ".claude" / "worktrees" / "open"))
+        wt2 = alpha / ".claude" / "worktrees" / "open"
+        commit(wt2, "o.txt", size=3 * MiB, date="2026-01-15")
+        beta = d / "beta"
+        git(beta, "worktree", "add", "-q", "-b", "small", str(beta / ".claude" / "worktrees" / "small"))
+        commit(beta / ".claude" / "worktrees" / "small", "s.txt", size=MiB // 2, date="2026-01-12")
+        self.manifest.write_text(
+            "projects:\n  alpha:\n    path: alpha\n    tags: [internal, active]\n"
+            "  beta:\n    path: beta   # a comment\n    tags: [internal]\n"
+            "  gamma:\n    path: gamma\n    tags: [upstream]\n")
+
+    def write_fixtures(self):
+        (self.stubs / "fixtures.json").write_text(json.dumps(self.fixtures))
+
+    # ---- running it ---------------------------------------------------------------------------
+    def env(self, **over):
+        path = f"{self.stubs}{os.pathsep}{os.environ['PATH']}"
+        e = {"PATH": path, "HOME": str(self.home), "XDG_STATE_HOME": str(self.state / "xdg"),
+             "DA_STUB_DIR": str(self.stubs), "DA_REAL_GIT": self.real_git,
+             "FLEET_RECORD": str(self.manifest), "DISK_AUDIT_SNAPPER_CONFIGS": str(self.snapper_cfg),
+             "DISK_AUDIT_PACMAN_CACHE": str(self.pacman), "DISK_AUDIT_FAKE_INODES": str(self.root / "inodes.json"),
+             "DISK_AUDIT_PLATFORM": "linux", "DISK_AUDIT_DIR": str(self.state / "records"),
+             "DISK_AUDIT_NOW": "2026-11-29T12:00:00", "GIT_CONFIG_GLOBAL": os.devnull,
+             "GIT_CONFIG_NOSYSTEM": "1", "LANG": "C.UTF-8"}
+        for k, v in over.items():
+            if v is None:
+                e.pop(k, None)
+            else:
+                e[k] = str(v)
+        return e
+
+    def run(self, *args, cwd=None, **over):
+        self.write_fixtures()
+        return subprocess.run([sys.executable, str(TOOL), *args], capture_output=True, text=True,
+                              cwd=str(cwd or self.root), env=self.env(**over))
+
+    def calls(self):
+        p = self.stubs / "calls.jsonl"
+        return [json.loads(line) for line in p.read_text().splitlines()] if p.exists() else []
+
+    def clear_calls(self):
+        (self.stubs / "calls.jsonl").unlink(missing_ok=True)
+
+
+@pytest.fixture(scope="module")
+def world(tmp_path_factory):
+    return World(tmp_path_factory.mktemp("da").resolve())
+
+
+@pytest.fixture(scope="module")
+def rep(world):
+    world.clear_calls()
+    r = world.run("report", "--json", "--pin", str(world.home_mount / ".snapshots" / "9" / "snapshot"))
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)
+
+
+@pytest.fixture(scope="module")
+def text(world):
+    r = world.run("report")
+    assert r.returncode == 0, r.stderr
+    return r.stdout
+
+
+def cache(rep, name):
+    return next(e for e in rep["caches"]["entries"] if e["name"] == name)
+
+
+# ---- the interface -----------------------------------------------------------------------------
+def test_help_teaches_the_terms(world):
+    r = world.run("--help")
+    assert r.returncode == 0
+    h = r.stdout.lower()
+    for term in ("subvolume", "snapper config", "cleanup algorithm", "pins", "upper bound", "compsize",
+                 "npm cache verify", "uv cache prune", "never runs sudo", "disk_audit_keep_days"):
+        assert term in h, term
+
+
+@pytest.mark.parametrize("args", [[], ["frobnicate"], ["report", "--nope"], ["history", "--days", "x"],
+                                  ["record", "extra"]])
+def test_usage_errors_exit_2(world, args):
+    assert world.run(*args).returncode == 2
+
+
+def test_report_sections_in_order(text):
+    heads = ["== Filesystems ==", "== Layout ==", "== Snapshots ==", "== Caches ==", "== Worktrees ==",
+             "== Root block =="]
+    pos = [text.index(h) for h in heads]
+    assert pos == sorted(pos)
+
+
+# ---- filesystems and layout --------------------------------------------------------------------
+def test_each_btrfs_filesystem_once_with_profiles(rep):
+    fss = rep["filesystems"]
+    btrfs = [f for f in fss if f["fstype"] == "btrfs"]
+    assert len(btrfs) == 1                                   # two mounts of one device
+    fs = btrfs[0]
+    assert len(fs["mounts"]) == 2
+    assert fs["size"] == 100 * GiB and fs["used"] == 50 * GiB
+    assert fs["btrfs"]["data"]["profile"] == "single"
+    assert fs["btrfs"]["metadata"]["profile"] == "DUP"
+    assert abs(fs["btrfs"]["data"]["used"] - 416.03 * GiB) < 0.01 * GiB
+    assert abs(fs["btrfs"]["metadata"]["total"] - 30 * GiB) < 0.01 * GiB
+    assert "btrfs filesystem df" in fs["btrfs"]["method"]
+
+
+def test_non_btrfs_local_filesystems_get_the_df_line_only(rep):
+    ext = [f for f in rep["filesystems"] if f["fstype"] == "ext4"]
+    assert {f["device"] for f in ext} == {"/dev/sda2", "/dev/sdb1"}
+    assert all(f.get("btrfs") is None for f in ext)
+    assert not any(f["fstype"] in ("proc", "tmpfs") for f in rep["filesystems"])
+
+
+def test_layout_lists_nested_subvolumes_within_three_levels(rep, text, world):
+    m = next(x for x in rep["layout"]["mounts"] if x["mount"] == str(world.home_mount))
+    assert m["subvol"] == "/@home" and m["config"] == "home"
+    nested = set(m["nested"])
+    assert str(world.home / ".npm") in nested                       # two levels down
+    assert str(world.home / "proj" / "vendor") in nested            # three levels down
+    assert str(world.home / "d1" / "d2" / "d3") not in nested       # four levels down: missed by design
+    assert rep["layout"]["depth"] == 3
+    assert "within 3 levels" in text and "btrfs subvolume list" in text
+
+
+# ---- snapshots ---------------------------------------------------------------------------------
+def test_blank_cleanup_snapshots_are_flagged(rep, text):
+    home = next(c for c in rep["snapshots"]["configs"] if c["config"] == "home")
+    assert [s["number"] for s in home["blank_cleanup"]] == [2]       # not #0 (current), not #1 or #3
+    assert home["count"] == 3
+    assert home["oldest"] == {"number": 1, "date": "2026-09-01 08:48:05"}
+    assert home["retention"]["TIMELINE_LIMIT_HOURLY"] == "24"
+    assert home["retention"]["NUMBER_LIMIT"] == "50"
+    flagged = [ln for ln in text.splitlines() if "FLAG" in ln]
+    assert len(flagged) == 1 and "#2" in flagged[0] and "before the big upgrade" in flagged[0]
+
+
+def test_unlistable_config_is_named_and_flag_free(rep, text):
+    data = next(c for c in rep["snapshots"]["configs"] if c["config"] == "data")
+    assert data["listable"] is False and data["count"] is None and data["blank_cleanup"] == []
+    assert "data" in text and "cannot list" in text
+    assert data["retention"]["TIMELINE_LIMIT_HOURLY"] == "5"
+
+
+# ---- caches ------------------------------------------------------------------------------------
+def test_cache_sizes_come_from_du(rep, world):
+    uv = cache(rep, "uv")
+    assert 5 * MiB <= uv["bytes"] < 5.1 * MiB and "du" in uv["method"]
+    assert cache(rep, "pacman packages")["bytes"] >= MiB
+    assert "nx" not in {e["name"] for e in rep["caches"]["entries"]}      # absent: not listed
+
+
+def test_cache_held_by_snapshot_only_when_not_its_own_subvolume(rep, world):
+    uv = cache(rep, "uv")
+    assert uv["held_by_snapshot"] is True and uv["config"] == "home"
+    npm = cache(rep, "npm")
+    assert npm["held_by_snapshot"] is False and npm["config"] is None   # a subvolume of its own
+    pacman = cache(rep, "pacman packages")
+    assert pacman["held_by_snapshot"] is True and pacman["config"] == "data"
+
+
+def test_five_largest_cache_children(rep):
+    names = [c["name"] for c in rep["caches"]["cache_children"]]
+    assert names == ["child1", "child2", "child3", "child4", "uv"]
+
+
+def test_stale_and_uv_figures_and_what_is_not_run(rep, text):
+    s = rep["caches"]["stale"]
+    assert s["pacman_old_versions"]["candidates"] == 1031
+    assert abs(s["pacman_old_versions"]["bytes"] - 6.82 * GiB) < 0.01 * GiB
+    assert s["pacman_uninstalled"]["candidates"] == 34
+    assert abs(s["pacman_uninstalled"]["bytes"] - 320.13 * MiB) < 0.01 * MiB
+    assert rep["caches"]["uv_cache_size"]["bytes"] == 13522644992
+    assert "paccache -d -u -k0" in text
+    assert "Not run" in text and "npm cache verify" in text and "uv cache prune" in text
+
+
+# ---- worktrees ---------------------------------------------------------------------------------
+def test_worktree_merged_flag(rep):
+    alpha = next(r for r in rep["worktrees"]["repositories"] if r["name"] == "alpha")
+    by = {Path(w["path"]).name: w for w in alpha["worktrees"]}
+    assert by["merged"]["merged"] is True and by["merged"]["branch"] == "merged-feature"
+    assert by["open"]["merged"] is False and by["open"]["branch"] == "open-feature"
+    assert by["open"]["last_commit"] == "2026-01-15" and by["merged"]["last_commit"] == "2026-01-10"
+    assert alpha["default_branch"] == "main"
+
+
+def test_worktrees_grouped_largest_first_with_totals(rep):
+    repos = rep["worktrees"]["repositories"]
+    assert [r["name"] for r in repos] == ["alpha", "beta"]           # gamma is tagged upstream
+    alpha = repos[0]
+    assert [Path(w["path"]).name for w in alpha["worktrees"]] == ["open", "merged"]
+    assert alpha["total"] == sum(w["bytes"] for w in alpha["worktrees"])
+    assert alpha["total"] > repos[1]["total"] > 0.5 * MiB
+
+
+def test_manifest_lookup_order(world, tmp_path):
+    other = tmp_path / "up" / "work"
+    other.mkdir(parents=True)
+    # nearest mani file above the working directory
+    (tmp_path / "up" / "mani.yaml").write_text(
+        f"projects:\n  only:\n    path: {world.devel / 'beta'}\n    tags: [x]\n")
+    r = world.run("report", "--json", cwd=other, FLEET_RECORD=None)
+    assert [x["name"] for x in json.loads(r.stdout)["worktrees"]["repositories"]] == ["only"]
+    # FLEET_RECORD wins over it
+    r = world.run("report", "--json", cwd=other, FLEET_RECORD=world.manifest)
+    assert [x["name"] for x in json.loads(r.stdout)["worktrees"]["repositories"]] == ["alpha", "beta"]
+    # else ~/Devel/mani.yaml
+    home = tmp_path / "h"
+    (home / "Devel").mkdir(parents=True)
+    shutil.copy(world.manifest, home / "Devel" / "mani.yaml")
+    text = (home / "Devel" / "mani.yaml").read_text().replace("path: ", f"path: {world.devel}/")
+    (home / "Devel" / "mani.yaml").write_text(text)
+    bare = tmp_path / "nowhere"
+    bare.mkdir()
+    r = world.run("report", "--json", cwd=bare, FLEET_RECORD=None, HOME=home)
+    assert [x["name"] for x in json.loads(r.stdout)["worktrees"]["repositories"]] == ["alpha", "beta"]
+    # no manifest anywhere: a note, not a failure
+    r = world.run("report", "--json", cwd=bare, FLEET_RECORD=None, HOME=tmp_path / "empty")
+    assert r.returncode == 0 and json.loads(r.stdout)["worktrees"]["repositories"] == []
+
+
+# ---- the root block ----------------------------------------------------------------------------
+def test_root_block_names_unlistable_config(rep, text, world):
+    block = [ln for ln in rep["root_block"] if not ln.startswith("#")]
+    assert "sudo snapper --jsonout -c data list" in block
+    fenced = text.split("== Root block ==")[1]
+    assert fenced.count("```") == 2 and "sudo snapper --jsonout -c data list" in fenced
+
+
+def test_root_block_has_usage_listing_and_pin_commands(rep, world):
+    block = rep["root_block"]
+    h = str(world.home_mount)
+    assert f"sudo btrfs filesystem usage -T {h}" in block
+    assert f"sudo btrfs subvolume list {h}" in block
+    # the oldest listable snapshot of `home` is #1: union and live, to subtract
+    live = f"sudo compsize -x {h}"
+    union = f"sudo compsize -x {h} {h}/.snapshots/1/snapshot"
+    assert live in block and union in block
+    pinned = f"sudo compsize -x {h} {h}/.snapshots/9/snapshot"      # --pin PATH
+    assert pinned in block
+
+
+# ---- never changes anything --------------------------------------------------------------------
+def test_forbidden_predicate_can_fail():
+    bad = [("sudo", ["btrfs", "filesystem", "usage", "/"]), ("npm", ["cache", "verify"]),
+           ("uv", ["cache", "prune"]), ("paccache", ["-r"]), ("paccache", ["-d", "-r"]),
+           ("paccache", ["-m"]), ("snapper", ["-c", "home", "delete", "3"]),
+           ("snapper", ["-c", "home", "modify", "-c", "number", "3"]), ("btrfs", ["subvolume", "delete", "x"]),
+           ("git", ["worktree", "remove", "x"]), ("git", ["-C", "x", "branch", "-D", "y"]), ("compsize", ["-x", "/"])]
+    for cmd, args in bad:
+        assert forbidden({"cmd": cmd, "args": args}), (cmd, args)
+    for cmd, args in [("uv", ["cache", "size"]), ("paccache", ["-d"]), ("paccache", ["-d", "-u", "-k0"]),
+                      ("snapper", ["--jsonout", "-c", "home", "list"]), ("btrfs", ["filesystem", "df", "/"]),
+                      ("git", ["-C", "x", "worktree", "list", "--porcelain"])]:
+        assert forbidden({"cmd": cmd, "args": args}) is None, (cmd, args)
+
+
+def test_no_forbidden_command_is_ever_run(world, rep):
+    world.clear_calls()
+    for args in (["report"], ["report", "--json"], ["record"], ["history"]):
+        assert world.run(*args).returncode == 0
+    calls = world.calls()
+    assert {c["cmd"] for c in calls} >= {"findmnt", "df", "btrfs", "snapper", "paccache", "uv", "git"}
+    problems = [(c, forbidden(c)) for c in calls if forbidden(c)]
+    assert problems == []
+    assert [c for c in calls if not c["matched"]] == []       # every call was one the fixtures know
+
+
+# ---- macOS -------------------------------------------------------------------------------------
+def test_darwin_skips_btrfs_and_snapper_and_keeps_the_rest(world):
+    world.clear_calls()
+    r = world.run("report", "--json", DISK_AUDIT_PLATFORM="darwin")
+    assert r.returncode == 0
+    out = json.loads(r.stdout)
+    assert out["platform"] == "darwin"
+    assert "do not apply" in " ".join(out["notes"])
+    assert {c["cmd"] for c in world.calls()}.isdisjoint({"snapper", "btrfs", "findmnt"})
+    assert out["worktrees"]["repositories"] and out["caches"]["entries"]
+    t = world.run("report", DISK_AUDIT_PLATFORM="darwin").stdout
+    assert t.count("do not apply") >= 1
+
+
+# ---- record ------------------------------------------------------------------------------------
+def test_record_writes_the_days_report_and_replaces_it(world, tmp_path):
+    d = tmp_path / "rec"
+    assert world.run("record", DISK_AUDIT_DIR=d).returncode == 0
+    f = d / "2026-11-29.json"
+    first = json.loads(f.read_text())
+    assert first["filesystems"] and first["generated"].startswith("2026-11-29")
+    (world.home / ".cache" / "uv" / "extra").write_bytes(b"\0" * MiB)
+    assert world.run("record", DISK_AUDIT_DIR=d).returncode == 0
+    second = json.loads(f.read_text())
+    (world.home / ".cache" / "uv" / "extra").unlink()
+    assert sorted(p.name for p in d.iterdir()) == ["2026-11-29.json"]
+    assert cache_bytes(second, "uv") > cache_bytes(first, "uv")
+
+
+def cache_bytes(report, name):
+    return next(e for e in report["caches"]["entries"] if e["name"] == name)["bytes"]
+
+
+def test_record_default_directory_follows_xdg_state_home(world, tmp_path):
+    r = world.run("record", DISK_AUDIT_DIR=None, XDG_STATE_HOME=tmp_path / "xs")
+    assert r.returncode == 0 and (tmp_path / "xs" / "disk-audit" / "2026-11-29.json").is_file()
+
+
+def test_record_failure_leaves_no_partial_file(world, tmp_path):
+    d = tmp_path / "rec"
+    d.mkdir()
+    f = d / "2026-11-29.json"
+    f.write_text('{"old": true}')
+    ancient = d / "2020-01-01.json"
+    ancient.write_text("{}")
+    r = world.run("record", DISK_AUDIT_DIR=d, DISK_AUDIT_DIE_MID_WRITE="1")
+    assert r.returncode == 1
+    assert f.read_text() == '{"old": true}'                   # the reader still sees a whole file
+    assert sorted(p.name for p in d.iterdir()) == ["2020-01-01.json", "2026-11-29.json"]   # no temp left
+    assert ancient.exists()                                    # nothing pruned after a failed write
+
+
+def test_record_prunes_only_after_success_and_by_age(world, tmp_path):
+    d = tmp_path / "rec"
+    d.mkdir()
+    for name in ("2025-10-01.json", "2025-11-01.json", "notes.txt"):   # 424 and 393 days before the run
+        (d / name).write_text("{}")
+    assert world.run("record", DISK_AUDIT_DIR=d).returncode == 0
+    assert sorted(p.name for p in d.iterdir()) == ["2025-11-01.json", "2026-11-29.json", "notes.txt"]
+    assert world.run("record", DISK_AUDIT_DIR=d, DISK_AUDIT_KEEP_DAYS="10").returncode == 0
+    assert sorted(p.name for p in d.iterdir()) == ["2026-11-29.json", "notes.txt"]
+
+
+def test_record_into_an_unwritable_place_exits_1(world, tmp_path):
+    blocker = tmp_path / "file"
+    blocker.write_text("x")
+    assert world.run("record", DISK_AUDIT_DIR=blocker / "sub").returncode == 1
+
+
+# ---- history -----------------------------------------------------------------------------------
+@pytest.fixture(scope="module")
+def recorded(world, tmp_path_factory):
+    """Five daily records whose filesystem use is 10, 20, 30, 40, 50 GiB."""
+    d = tmp_path_factory.mktemp("hist")
+    for day, used in (("2026-11-08", 10), ("2026-11-15", 20), ("2026-11-21", 30), ("2026-11-22", 40),
+                      ("2026-11-29", 50)):
+        world.df(world.home_mount, 100, used)
+        r = world.run("record", DISK_AUDIT_DIR=d, DISK_AUDIT_NOW=f"{day}T03:00:00")
+        assert r.returncode == 0, r.stderr
+    world.df(world.home_mount, 100, 50)
+    return d
+
+
+def test_history_picks_record_nearest_n_days_before_newest(world, recorded):
+    def compared(*args):
+        r = world.run("history", *args, DISK_AUDIT_DIR=recorded)
+        assert r.returncode == 0, r.stderr
+        return r.stdout
+    out = compared()                                           # 7 days before 11-29 is 11-22
+    assert "2026-11-22 -> 2026-11-29" in out and "+10.0 GiB" in out
+    out = compared("--days", "3")                              # target 11-26: 11-22 (4 off) beats 11-21
+    assert "2026-11-22 -> 2026-11-29" in out
+    out = compared("--days", "10")                             # target 11-19: 11-21 (2 off) beats 11-15
+    assert "2026-11-21 -> 2026-11-29" in out and "+20.0 GiB" in out
+    out = compared("--days", "400")                            # nothing earlier than the oldest: the oldest
+    assert "2026-11-08 -> 2026-11-29" in out and "+40.0 GiB" in out
+
+
+def test_history_reports_each_kind_of_change(world, recorded):
+    out = world.run("history", DISK_AUDIT_DIR=recorded).stdout
+    for head in ("Filesystems", "Caches", "Worktrees", "Snapshots"):
+        assert f"== {head} ==" in out
+
+
+def test_history_with_fewer_than_two_records_says_so_and_exits_0(world, tmp_path):
+    d = tmp_path / "one"
+    r = world.run("history", DISK_AUDIT_DIR=d)
+    assert r.returncode == 0 and "fewer than two records" in r.stdout
+    assert world.run("record", DISK_AUDIT_DIR=d).returncode == 0
+    r = world.run("history", DISK_AUDIT_DIR=d)
+    assert r.returncode == 0 and "fewer than two records" in r.stdout
+
+
+# ---- a flag does not change the exit status -----------------------------------------------------
+def test_a_flag_leaves_exit_status_0(world, text):
+    assert "FLAG" in text
+    assert world.run("report").returncode == 0
+
+
+if __name__ == "__main__":
+    sys.exit(pytest.main([__file__, "-q", "-p", "no:cacheprovider"]))
