@@ -7,7 +7,9 @@
 # It parses each tool with the python3 running the test and refuses two forms 3.9 cannot load:
 #   * an `X | Y` union in an annotation, unless the file has `from __future__ import annotations`
 #     (3.9 evaluates annotations when the module loads, and `|` between types is 3.10);
-#   * a `match` statement (3.10).
+#   * a `match` statement (3.10);
+#   * an `import tomllib` at the top level of the module (3.11): it fails the tool at load, so a
+#     tool that reads TOML imports it inside the function that needs it and fails only that run.
 # Parsing, not running, so no Python 3.9 is needed. It does not catch a 3.10+ call inside a function
 # body (a 3.10-only keyword argument, say); that needs a 3.9 interpreter.
 #
@@ -31,12 +33,21 @@ python3 -I - $files <<'EOF'
 import ast, sys
 
 bad = 0
+# ast.Match exists from 3.10; under 3.9 itself a match statement cannot even parse, so ast.parse refuses it.
+MATCH = getattr(ast, "Match", None)
 for path in sys.argv[1:]:
     tree = ast.parse(open(path, encoding="utf-8").read(), path)
     future = any(isinstance(n, ast.ImportFrom) and n.module == "__future__"
                  and any(a.name == "annotations" for a in n.names) for n in tree.body)
+    for node in tree.body:
+        names = [a.name for a in node.names] if isinstance(node, ast.Import) else \
+            [node.module] if isinstance(node, ast.ImportFrom) else []
+        if "tomllib" in names:
+            print(f"FAIL: {path}:{node.lineno}: a top-level `import tomllib` fails the tool at load "
+                  f"on Python 3.9; import it in the function that reads TOML")
+            bad += 1
     for node in ast.walk(tree):
-        if isinstance(node, ast.Match):
+        if MATCH is not None and isinstance(node, MATCH):
             print(f"FAIL: {path}:{node.lineno}: a match statement needs Python 3.10")
             bad += 1
         anns = []

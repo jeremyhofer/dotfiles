@@ -103,7 +103,6 @@ import signal
 import subprocess
 import sys
 import threading
-import tomllib
 from pathlib import Path
 
 SKILL_CANDIDATES = [
@@ -142,6 +141,19 @@ DEFAULT_MANIFEST = Path.home() / "Devel" / "mani.yaml"
 ALLOWANCES = None       # (file, [allowance dict]) when a file was read, else None
 ALLOWANCES_LOOKED_AT = None
 
+def toml_reader():
+    """tomllib (Python 3.11 and later), imported only where a TOML file is read, so the tool loads on
+    macOS's own python3 (3.9) and only a run that meets an allowance file or a mise config needs it.
+    Without it that run is a READER ERROR (exit 2), naming the fix."""
+    try:
+        import tomllib
+    except ImportError:
+        print(f"lint-tasknames: READER ERROR: reading TOML needs Python 3.11 or later (tomllib); this "
+              f"python3 is {sys.version.split()[0]}. Put a newer python3 first on PATH", file=sys.stderr)
+        sys.exit(2)
+    return tomllib
+
+
 def allowance_error(msg):
     print(f"lint-tasknames: allowances: {msg}", file=sys.stderr)
     sys.exit(2)
@@ -158,6 +170,7 @@ def load_allowances():
             allowance_error(f"{path} (from LINT_TASKNAMES_ALLOWANCES) does not exist")
         ALLOWANCES = None
         return
+    tomllib = toml_reader()
     try:
         data = tomllib.loads(path.read_text())
     except (tomllib.TOMLDecodeError, OSError, UnicodeDecodeError) as e:
@@ -543,6 +556,7 @@ def read_mise_static(repo):
     tasks = {}
     notes = []
     for f in mise_config_files(repo):
+        tomllib = toml_reader()
         try:
             data = tomllib.loads(f.read_text(encoding="utf-8"))
         except (tomllib.TOMLDecodeError, OSError, UnicodeDecodeError) as e:

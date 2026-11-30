@@ -32,6 +32,103 @@ Entries are newest first.
 
 ---
 
+## 2026-11-30 (the apply and `lint-tasknames` load on Python 3.9 again)
+
+Nothing to do. Since 2026-11-17 the base pins its Node in `mise.toml`, and `tests/apply-suites.py`
+read that file with `tomllib`, which arrived in Python 3.11. Under macOS's own `python3` (3.9, from
+the command-line tools) every apply was refused, naming Python 3.11, on any Mac where that `python3`
+comes first on PATH. The apply now reads the pin without `tomllib` there, the way `bootstrap-mac.sh`
+reads it: `node = "<version>"` under `[tools]` (single quotes, a quoted key and a trailing comment
+allowed), or `tools.node = "<version>"` before any header. Any other form of that key, and a
+`[tools.node]` table, are still refused under 3.9, naming Python 3.11; Python 3.11 and later read
+every form as before. Separately, `lint-tasknames` imported `tomllib` at load (since 2026-11-15), so
+under 3.9 it failed before reading anything, and so did its suite, which refused the apply too. It
+now imports `tomllib` only where it reads an allowance file or a mise config, and such a run under
+3.9 is a READER ERROR (exit 2) naming the fix. `tests/test-python39-syntax.sh` now refuses an
+`import tomllib` at a module's top level, so a third case fails at commit, and it now runs under 3.9
+itself: it named `ast.Match`, which 3.9 lacks, so under 3.9 it crashed and refused the apply too.
+Every suite that runs on the `python3` on PATH (the uv suites bring their own) passed with a real
+Python 3.9 first on PATH when this landed.
+
+## 2026-11-30 (catching up from 2026-11-13 in one pass: every ACTION, in order, for a Mac without mise)
+
+A machine whose base is from 2026-11-13 (or earlier in that week) and whose generated config does
+not set `miseActive` has the entries below, down to 2026-11-14, to act on. This is that set in the
+order to do it; each step names the entry that explains it. Skill `dotfiles-update` has the general
+walk, which this follows. Where a step depends on the private layer, it says so; a layer with no
+such piece skips it.
+
+1. **Note where you are and pull.** `git -C ~/.local/share/chezmoi log -1 --format='%h %ad' --date=short`,
+   then `chezmoi git -- pull --ff-only` and the private layer's pull. Read skill `dotfiles-update`
+   from `~/.local/share/chezmoi/dot_claude/skills/dotfiles-update/SKILL.md`, not the deployed copy.
+2. **Optionally, fetch what the apply will fetch, before anything changes**, so a package mirror
+   that lacks something fails here rather than inside the apply. From `~/.local/share/chezmoi`:
+   `fnm exec --using=26.13.0 npm ci --engine-strict --no-audit --no-fund` (Nx moved from 24.0.5 to
+   24.0.6; the Node pin is unchanged at 26.13.0, now read from `mise.toml`), then
+   `python3 tests/seed-uv-cache.py` (one new uv pin, `pyyaml==6.0.3`, for `prose-lint`). The apply
+   runs both itself.
+3. **In the private layer, before applying:**
+   - The Brewfile no longer declares fnm or direnv (2026-11-19, ACTION). While `miseActive` is
+     unset, declare `fnm` in the layer (and `direnv` if its shells use `.envrc`), or keep both
+     installed. Without fnm and without a Node 26 on PATH the apply is refused with
+     `no fnm and no node on PATH`, and a new shell reports a missing hook command.
+   - A layer that installs its own `install-test-gate` gate: edit its installer so it re-runs
+     (2026-11-19, ACTION).
+   - A layer that ships its own usage throttles: have each consult `claude-usage-override status`
+     (2026-11-16, ACTION).
+   - A script or skill that passes `fleet-wait --heartbeat` above 55 minutes: pass 50m or less
+     (2026-11-17).
+   - Optionally, a context cap in `~/.dotlocal/claude/context-cap-percent` (2026-11-17).
+   - Leave `miseActive` and `claudeWorktrees` unset. Switching a machine to mise is its own step,
+     with its own entries (2026-11-17: `miseActive`, `mise-fleet-trust`'s trigger), and
+     `claudeWorktrees` waits for the domain's checks of the new location (2026-11-18).
+4. **`chezmoi init` once** (2026-11-17, "`miseActive`", ACTION). It keeps every answer and writes
+   `miseActive = false`; until then each apply warns that the config file template has changed.
+5. **Homebrew** (2026-11-17, "tuicr from homebrew-core", ACTION). On a Mac whose tuicr came from
+   the author's tap: `brew uninstall agavra/tap/tuicr`, then `brew untap agavra/tap`. Then
+   `brew bundle --file ~/.local/share/chezmoi/Brewfile`, which installs tuicr from homebrew-core and
+   the two new formulae, `mise` and `sops` (neither is used until `miseActive` is set, and neither is
+   REQUIRED).
+6. **Apply both instances**, `chezmoi apply` then `chezmoi-overlay apply`. Every suite runs first,
+   and a failing suite refuses the apply on every OS; the refused run's report is kept at
+   `~/.local/state/dotfiles/pre-apply-<time>.log` (2026-11-15, "The apply leaves a ledger").
+   The apply runs under macOS's own Python 3.9 again (the entry above).
+7. **After the apply, from a terminal at the Mac:**
+   - Where the session fleet runs and `fleet-canonicals status` prints `no session snapshot`:
+     `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.dotfiles.fleet-canonicals-snapshot.plist`
+     (2026-11-17, ACTION).
+   - Once per Mac, after saving the work in any open tmux session (this ends the running server):
+     `tmux kill-server; launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.dotfiles.tmux-server.plist`
+     (2026-11-15, ACTION). Where a managed profile refuses the bootstrap, leave it unloaded: only a
+     tmux server first started over SSH is affected.
+   - `fleet-decl --check`: for each `[miseTrust-missing]`, declare `miseTrust: true` or
+     `miseTrust: false` on that entry in the layer's manifest (2026-11-17, ACTION).
+   - `fleet-repo check`: for each `worktrunk-default` finding, `fleet-repo clone <project>`
+     (2026-11-28).
+   - A repository that adds inline mise tasks gives each a pipefail `shell` line (2026-11-17,
+     `lint-tasknames`).
+8. **Confirm.** Each command below exits non-zero on the problem it names, and each was seen to do
+   so against a planted defect when this entry was written; `launchagent-status` is macOS-only and
+   was not.
+   - `apply-status wait --since <the time the apply began, with a zone> --timeout 1m`: 0 when both
+     instances deployed, 1 when one was refused. Then `apply-status` for the post-apply line:
+     `post-pass`, or `post-FAIL` naming the failing suites and the log.
+   - `sh ~/.local/share/chezmoi/setup/overlay-doctor`: 1 when the private layer lacks a required
+     piece or holds a placeholder. `--machine` adds the advisory machine assessment (git version and
+     whether configured hooks fire, the `python3` first on PATH, the tools, Claude Code's managed
+     setting keys), which never changes the exit status.
+   - `hook-doctor check`: 1 when a worktree's leak guard is dark (a planted marker not refused).
+   - `launchagent-status --problems`: 1 when a deployed LaunchAgent is not loaded.
+   - `fleet-decl --check`: 1 on a finding in the manifest, 2 when it cannot be read.
+   - Reports, with no pass or fail of their own: `claude-context-probe` from an ordinary terminal
+     (what Claude Code loads there), and `context-footprint` (the always-on context's size).
+
+New tools with nothing to configure, for reference: `apply-status`, `launchagent-status`,
+`claude-usage-override`, `hook-launcher`, `prose-lint`, `disk-audit` (its timer is Linux only),
+`register-lint --citations`, `loop-time run-group` and `curve`, and skills `hermetic-gates`,
+`seam-review`, `test-independence` and `visual-baselines`. `mise-fleet-trust` and `sops-key-loader`
+deploy only where `miseActive` is set.
+
 ## 2026-11-29 (disk-audit: a read-only report of where the disk is going)
 
 Nothing to do. A new tool, `disk-audit`, reports each btrfs filesystem's use and profiles, the

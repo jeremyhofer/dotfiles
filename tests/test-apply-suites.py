@@ -553,12 +553,52 @@ def test_a_mise_toml_that_does_not_parse_refuses_naming_it(rig):
     assert rig.nx_calls() == []
 
 
-def test_a_python_without_tomllib_refuses_a_mise_toml_naming_the_fix(rig):
-    # macOS's command-line tools ship Python 3.9, which has no tomllib; a hook may meet it first.
-    rig.write_mise_toml(PIN)
+def test_a_python_without_tomllib_reads_a_plain_mise_toml_pin(rig):
+    # macOS's command-line tools ship Python 3.9, which has no tomllib, and a hook may meet it first
+    # on PATH (a managed Mac without Homebrew's Python). The pin is read the way bootstrap-mac.sh
+    # reads it, so such a machine applies instead of being refused.
+    (rig.src / ".nvmrc").unlink()
+    rig.write_mise_toml(OTHER)
+    out = rig.run_without_tomllib("pre", FNM_INSTALLED=f"{PIN} {OTHER}")
+    assert out.returncode == 0, out.stderr
+    [call] = rig.nx_calls()
+    assert call["env"].get("FNM_USED") == OTHER
+
+
+@pytest.mark.parametrize("text", [
+    "# a comment\n[tools]\n  'node' = 'v{v}'  # the pin\n",
+    'tools.node = "{v}"\n\n[env]\nX = "1"\n',
+    '[env]\nnode = "1.2.3"\n\n[tools]\npython = "3.15.2"\n"node" = "{v}"\n',
+])
+def test_a_python_without_tomllib_reads_the_forms_bootstrap_mac_takes(rig, text):
+    (rig.src / ".nvmrc").unlink()
+    (rig.src / "mise.toml").write_text(text.replace("{v}", OTHER))
+    out = rig.run_without_tomllib("pre", FNM_INSTALLED=f"{PIN} {OTHER}")
+    assert out.returncode == 0, out.stderr
+    assert rig.nx_calls()[0]["env"].get("FNM_USED") == OTHER
+
+
+@pytest.mark.parametrize("text", [
+    '[tools]\nnode = { version = "26.13.0" }\n',
+    '[tools]\nnode = ["26.13.0"]\n',
+    '[tools.node]\nversion = "26.13.0"\n',
+    '[tools]\nnode = "26.13.0" extra\n',
+    '[tools]\nnode = "latest"\n',
+])
+def test_a_python_without_tomllib_refuses_a_pin_it_cannot_take(rig, text):
+    (rig.src / ".nvmrc").unlink()
+    (rig.src / "mise.toml").write_text(text)
     out = rig.run_without_tomllib("pre")
     assert out.returncode == 1
-    assert "tomllib" in out.stderr and "3.11" in out.stderr
+    assert "mise.toml" in out.stderr and "3.11" in out.stderr
+    assert rig.nx_calls() == []
+
+
+def test_a_python_without_tomllib_and_an_nvmrc_that_disagrees_refuse_naming_both(rig):
+    rig.write_mise_toml(OTHER)
+    out = rig.run_without_tomllib("pre", FNM_INSTALLED=f"{PIN} {OTHER}")
+    assert out.returncode == 1
+    assert f"mise.toml pins Node {OTHER}" in out.stderr and f".nvmrc pins {PIN}" in out.stderr
     assert rig.nx_calls() == []
 
 

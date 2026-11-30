@@ -267,6 +267,44 @@ def pin_value(value, where: str) -> str:
     return want
 
 
+_TOML_KEY = r"""(?:node|"node"|'node')"""
+_TOML_TOOLS_NODE = re.compile(r"""\s*(?:tools\.)?""" + _TOML_KEY + r"""\s*=\s*(.*)$""")
+_TOML_STRING = re.compile(r"""("([^"\\]*)"|'([^']*)')\s*(#.*)?$""")
+
+
+def toml_node_pin_narrow(text: str, toml_path: Path):
+    """The `[tools] node` pin of a mise.toml, for a python3 without tomllib (macOS's own 3.9).
+    It takes what bootstrap-mac.sh's shell reader takes, the way a pin is written: `node = "<v>"`
+    (single quotes, a quoted key and a trailing comment allowed) under a [tools] header, or
+    `tools.node = "<v>"` before any header. Any other value of that key, and a [tools.node] table,
+    are refused rather than guessed at, naming Python 3.11, whose tomllib reads every form."""
+    fix = "Put Python 3.11 or later first on PATH, or write the pin as node = \"<version>\" under [tools]"
+    why = f"{toml_path} is read without tomllib under this python3 ({sys.version.split()[0]})"
+    table = ""
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("["):
+            table = line[1:].split("]", 1)[0].strip()
+            if table in ("tools.node", 'tools."node"'):
+                raise Refused(f"{why}, which cannot take a [tools.node] table. {fix}")
+            continue
+        m = _TOML_TOOLS_NODE.fullmatch(line)
+        # `node` under [tools], or the dotted `tools.node` before any header; nothing else.
+        if not m or (table, line.startswith("tools.")) not in (("tools", False), ("", True)):
+            continue
+        s = _TOML_STRING.fullmatch(m.group(1).strip())
+        if not s:
+            raise Refused(f"{why}, which cannot take its [tools] node line: {line}. {fix}")
+        value = s.group(2) if s.group(2) is not None else s.group(3)
+        try:
+            return pin_value(value, "mise.toml's [tools] node")
+        except Refused as e:
+            raise Refused(f"{e}. {fix}")
+    return None
+
+
 def node_pin() -> tuple:
     """(pin, file): the Node version the repository pins, and the name of the file it came from.
     mise.toml's `[tools] node` first, .nvmrc while it still exists; both present must agree."""
@@ -274,17 +312,23 @@ def node_pin() -> tuple:
     from_toml = None
     if toml_path.exists():
         try:
+            text = toml_path.read_text()
+        except OSError as e:
+            raise Refused(f"{toml_path} cannot be read ({e}), so the Node the suites run under is unknown")
+        try:
             import tomllib  # Python 3.11; imported here so a repository without mise.toml needs none
         except ImportError:
-            raise Refused(f"{toml_path} cannot be read by this python3 ({sys.version.split()[0]}), "
-                          f"which has no tomllib. Put Python 3.11 or later first on PATH, then apply again")
-        try:
-            data = tomllib.loads(toml_path.read_text())
-        except (OSError, ValueError) as e:
-            raise Refused(f"{toml_path} cannot be read ({e}), so the Node the suites run under is unknown")
-        tools = data.get("tools")
-        if isinstance(tools, dict) and "node" in tools:
-            from_toml = pin_value(tools["node"], "mise.toml's [tools] node")
+            tomllib = None
+        if tomllib is None:
+            from_toml = toml_node_pin_narrow(text, toml_path)
+        else:
+            try:
+                data = tomllib.loads(text)
+            except ValueError as e:
+                raise Refused(f"{toml_path} cannot be read ({e}), so the Node the suites run under is unknown")
+            tools = data.get("tools")
+            if isinstance(tools, dict) and "node" in tools:
+                from_toml = pin_value(tools["node"], "mise.toml's [tools] node")
     from_nvmrc = None
     if nvmrc_path.exists():
         try:
