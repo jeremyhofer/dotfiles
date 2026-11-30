@@ -837,10 +837,16 @@ if "--bg" in argv:
         except (OSError, KeyError, IndexError, ValueError):
             return None
         return h.get("timeout", 600)
+    created = [0]
     def subagent(task):
         n = "agent-" + secrets.token_hex(4)
         inp = {"description": "probe", "prompt": task, "subagent_type": "general-purpose", "isolation": "worktree"}
         tmo = plugin_timeout()
+        created[0] += 1
+        # FAKE_HOOK_ENFORCED: the creations (comma-separated, 1-based) whose hook is killed at the
+        # timeout; unset, every one, as Claude Code does. The others run unbounded.
+        enf = os.environ.get("FAKE_HOOK_ENFORCED")
+        limit = tmo if enf is None or str(created[0]) in enf.split(",") else None
         wtp = here / (".worktrees" if tmo is not None else ".claude/worktrees") / n
         subprocess.run([shutil.which("git"), "-C", str(here), "worktree", "add", "-q", "-b", n, str(wtp)], check=True)
         cfg = here / ".config/wt.toml"
@@ -849,7 +855,7 @@ if "--bg" in argv:
             pr = subprocess.Popen(["sh", "-c", m.group(1).replace("{{ worktree_path }}", shlex.quote(str(wtp)))],
                                   cwd=wtp, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             try:
-                rc = pr.wait(timeout=tmo)
+                rc = pr.wait(timeout=limit)
             except subprocess.TimeoutExpired:
                 os.killpg(pr.pid, signal.SIGKILL); pr.wait()
                 call("Agent", inp, f"WorktreeCreate hook timed out after {tmo}s", True); return
@@ -1835,11 +1841,12 @@ BTM = "seams/worktree-takeover/btm"
 # The fake runs each WorktreeCreate hook under the timeout the plugin declares, as Claude Code does,
 # and kills it there (the fake claude's subagent()). The install-past-timeout plant has to be
 # killed by that clock, so a run of it lasts the whole timeout: no event can stand in for a timeout
-# that must expire. An unplanted hook is the fixture's pre-start and the fake wt-bootstrap, a few
-# short commands with no install and no network, so its outcome cannot depend on its duration as
-# long as it finishes inside the timeout. That is the one margin here: 10 s, against a 2 s timeout
-# a loaded machine could outlast. It costs 8 s, once, in the red of the plant; the test with
-# FAKE_BOOTSTRAP_LAG below holds every unplanted hook back 3 s and must still pass.
+# that must expire. Every other creation, planted or not, must finish, and its outcome must not
+# depend on how long it took: on a loaded work Mac an unplanted control's pre-start took 19 s and
+# outlasted a 10 s timeout (measured 2026-11-30). So each test names the creations the fake
+# enforces the timeout on (FAKE_HOOK_ENFORCED), and only the plant's creation is enforced: the
+# others run unbounded, and load can only slow them. The declared timeout is still the one read and
+# recorded in every reason. It costs BTM_TIMEOUT, once, in the red of the plant.
 BTM_TIMEOUT = 10
 
 
@@ -1850,9 +1857,16 @@ def btm(fake, timeout=BTM_TIMEOUT):
     return fake
 
 
+def btm_tool(fake, verb, enforce="", extra=None):
+    """seam-probe <verb> on the case, the fake enforcing the hook's timeout on ENFORCE's creations
+    (comma-separated, 1-based; empty: none)."""
+    return tool(fake, verb, "worktree-takeover", "bootstrap-timeout", "--yes",
+                extra_env={"FAKE_HOOK_ENFORCED": enforce, **(extra or {})})
+
+
 def test_bootstrap_timeout_case(fake):
     btm(fake)
-    r = tool(fake, "run", "worktree-takeover", "bootstrap-timeout", "--yes")
+    r = btm_tool(fake, "run")
     assert r.returncode == 4 and r.stdout.count("NOT-SEEN-RED") == 2, r.stdout + r.stderr
     s = summary(fake)
     # The timeout is the one the plugin declares, read from its file, and recorded in each reason.
@@ -1862,11 +1876,12 @@ def test_bootstrap_timeout_case(fake):
     (launch,) = [c for c in calls(fake) if "--bg" in c["argv"]]
     a = launch["argv"]
     assert a[a.index("--model") + 1] == "sonnet" and a[-1].count("isolation parameter") == 1
-    r = tool(fake, "red", "worktree-takeover", "bootstrap-timeout", "--yes")
+    # The plant sleeps through creation 2, the cold arm's; the control's and the warm arm's run unbounded.
+    r = btm_tool(fake, "red", enforce="2")
     assert r.returncode == 0, r.stdout + r.stderr
     # install-past-timeout is read on the cold arm alone; control-fails on both.
     assert r.stdout.count(" RED ") == 3 and f"timed out after {BTM_TIMEOUT}s" in r.stdout, r.stdout
-    assert tool(fake, "run", "worktree-takeover", "bootstrap-timeout", "--yes").returncode == 0
+    assert btm_tool(fake, "run").returncode == 0
     assert rows(fake) == [] and not (fake["sandbox"] / BTM).exists()
 
 
@@ -1876,16 +1891,19 @@ def test_bootstrap_timeout_case(fake):
 ])
 def test_bootstrap_timeout_readings(fake, extra, code, needle):
     btm(fake)
-    r = tool(fake, "run", "worktree-takeover", "bootstrap-timeout", "--yes", extra_env=extra)
+    r = btm_tool(fake, "run", extra=extra)
     assert r.returncode == code and needle in summary(fake), r.stdout
 
 
 def test_bootstrap_timeout_a_slow_unplanted_hook_still_passes(fake):
-    # Every unplanted hook held back 3 s, as on a loaded machine: each still finishes inside the
-    # timeout, so the control and both arms pass (red against the 2 s timeout this suite once declared).
-    btm(fake)
-    r = tool(fake, "run", "worktree-takeover", "bootstrap-timeout", "--yes", extra_env={"FAKE_BOOTSTRAP_LAG": "3"})
-    assert r.returncode == 4 and r.stdout.count("NOT-SEEN-RED") == 2 and "timed out" not in summary(fake), r.stdout
+    # Every hook held back 2 s against a declared 1 s, as the work Mac's load held an unplanted
+    # control 19 s against 10: unenforced, the control and both arms pass, each reason saying the
+    # install ran past the timeout read (red while the fake enforced the timeout on every creation).
+    btm(fake, timeout=1)
+    r = btm_tool(fake, "run", extra={"FAKE_BOOTSTRAP_LAG": "2"})
+    s = summary(fake)
+    assert r.returncode == 4 and r.stdout.count("NOT-SEEN-RED") == 2 and "timed out" not in s, r.stdout + s
+    assert s.count("it ran past that timeout") == 2, s
 
 
 def test_bootstrap_timeout_skips_without_the_plugin_or_its_grants(fake):
