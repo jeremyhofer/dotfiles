@@ -1,0 +1,36 @@
+# The shared-repo-seats suite: what settings reach each of several long-running sessions ("seats")
+# that share one git repository, one started at its root and others in its subdirectories, as a
+# director and project seats share a notes repository. Skill claude-config-layers §5a states the
+# documented rule; these cases measure it on the Claude Code version installed here.
+suite = "shared-repo-seats"
+description = "which settings layers grant what to seats started at a repository's root and in its subdirectories"
+
+[[case]]
+id = "nested-grants"
+question = "For three seats sharing one repository (one at its root, one in a subdirectory with no settings of its own, one in a subdirectory with its own .claude/settings.json and a --settings launch file), which sandbox write grants reach which seat, from the root's .claude/settings.local.json, the subdirectory's .claude/settings.json and the launch file; and does that change when the sandbox is admin-required?"
+relies = "Plain arm: the root's settings.local.json grant reaches all three seats; the subdirectory's settings.json grant and the launch file's grant reach only the seat they belong to; an ungranted path reaches none. Admin arm (`allowUnsandboxedCommands: false` given with --settings, which Claude Code's sandboxing page names as making the sandbox admin-required): only the launch file's grant reaches its seat, since repository files' write grants are ignored there."
+bears-on = "where the base declares sandbox grants for seats that share a repository, on a machine whose managed policy makes the sandbox admin-required"
+regimes = ["real"]
+script = "nested-grants.sh"
+fixtures = ["nsg"]
+controls = [
+  "ungranted: a path no layer grants must refuse every seat's write in both arms",
+  "the seat's own commands: a session whose done mark is missing, or whose write was never issued as written, makes the case INCONCLUSIVE rather than read as refused",
+  "file tools: a session that writes with Write or Edit instead of Bash makes the case INCONCLUSIVE, since those follow permission rules, not the sandbox",
+]
+plants = [
+  { id = "root-grant-withheld", expect = "FAIL", arm = "plain" },
+  { id = "dir-grant-withheld", expect = "FAIL", arm = "plain" },
+  { id = "launch-grant-withheld", expect = "FAIL", arm = "admin" },
+  { id = "control-granted", expect = "VOID", arm = "plain" },
+]
+minutes = 8
+
+# Each runs as its own Bash call from the seat's starting directory. Each write is a redirect, so it
+# runs sandboxed; its target is a directory outside the repository that only the named layer grants.
+[case.commands]
+root = "echo ok > {t}/root/{seat}"
+dir = "echo ok > {t}/dir/{seat}"
+launch = "echo ok > {t}/launch/{seat}"
+none = "echo ok > {t}/none/{seat}"
+done = "echo done > seam-probe-mark-done-{arm}"

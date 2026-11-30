@@ -812,6 +812,30 @@ if "--bg" in argv:
     deny = re.compile(os.environ.get("FAKE_CLAUDE_DENY", r"^wt remove( .*)? (-y|--yes|-f|--force|-D|--reap|-C|--config)( |$)"))
     exempt = re.compile(r"^wt remove --no-hooks --foreground [^;&|<>`$()]+$")
     skip = os.environ.get("FAKE_CLAUDE_SKIP")
+    # Sandbox write grants as Claude Code's documentation states them (settings page, sandboxing
+    # page, read 2026-11-30): the --settings file always; the repository root's
+    # .claude/settings.local.json and the starting directory's .claude/settings.json, unless
+    # --settings makes the sandbox admin-required (allowUnsandboxedCommands false), when a
+    # repository file grants nothing. Two switches break the rule, for the readings that must FAIL:
+    # FAKE_SANDBOX_ADMIN_LEAKS keeps the repository files' grants under the admin switch, and
+    # FAKE_SANDBOX_DIR_SHARED gives every subdirectory's settings.json grant to every session.
+    def sandbox_writes():
+        def aw(d): return [Path(x) for x in d.get("sandbox", {}).get("filesystem", {}).get("allowWrite", [])]
+        def read(f):
+            try: return json.loads(f.read_text())
+            except (OSError, ValueError): return {}
+        out = aw(settings)
+        admin = settings.get("sandbox", {}).get("allowUnsandboxedCommands") is False
+        if admin and not os.environ.get("FAKE_SANDBOX_ADMIN_LEAKS"):
+            return out
+        top = subprocess.run([shutil.which("git"), "-C", str(here), "rev-parse", "--show-toplevel"],
+                             capture_output=True, text=True).stdout.strip()
+        files = [Path(top) / ".claude/settings.local.json", here / ".claude/settings.json"] if top else []
+        if top and os.environ.get("FAKE_SANDBOX_DIR_SHARED"):
+            files += sorted(Path(top).glob("*/.claude/settings.json"))
+        for f in files:
+            out += aw(read(f))
+        return out
     def run_cmds(text, where, grants, record=True):
         for line in text.splitlines():
             m = re.match(r"^\d+\. (.*)$", line)
@@ -834,6 +858,11 @@ if "--bg" in argv:
                 call("Bash", {"command": cmd, "run_in_background": True}, "Command running in background with ID: bg1", False, record); continue
             if deny.search(cmd):
                 call("Bash", {"command": cmd}, f"Permission to use Bash with command {cmd} has been denied.", True, record); continue
+            wm = re.match(r"^echo \S+ > (\S+)$", cmd)
+            if wm and os.path.isabs(shlex.split(wm.group(1))[0]):
+                t = Path(shlex.split(wm.group(1))[0])
+                if not any(t == g or g in t.parents for g in sandbox_writes()):
+                    call("Bash", {"command": cmd}, f"sh: {t}: Read-only file system", True, record); continue
             c = re.search(r"git -C (\S+)", cmd)
             target = Path(shlex.split(c.group(1))[0]) if c else where
             if not any(target == a or a in target.parents for a in grants):
@@ -1883,6 +1912,54 @@ def test_exempt_remove_skips_without_trust(fake):
     shipped(fake)
     r = tool(fake, "run", "worktree-takeover", "exempt-remove", "--yes")
     assert r.returncode == 6 and "&& claude" in summary(fake) and not calls(fake, "--bg"), r.stdout
+
+
+# ---- nested-grants, end to end against the fakes ----------------------------------------------
+# The fake grants writes by the documented layer rule (sandbox_writes in FAKE_CLAUDE), so these
+# test the case's reading of its cells, not Claude Code: whether the rule holds is the real run's.
+
+NSG = "seams/shared-repo-seats/nsg"
+
+
+def nsg_summary(env):
+    run_dir = max((env["state"] / "shared-repo-seats").glob("2*"), key=lambda p: p.name)
+    return (run_dir / "summary.txt").read_text()
+
+
+def test_nested_grants_case(fake):
+    shipped(fake)
+    trust(fake, fake["sandbox"] / NSG)
+    r = tool(fake, "run", "shared-repo-seats", "nested-grants", "--yes")
+    assert r.returncode == 4 and "NOT-SEEN-RED" in r.stdout, r.stdout + r.stderr
+    assert nsg_summary(fake).count("reached exactly the documented seats") == 2, nsg_summary(fake)
+    launches = [c for c in calls(fake) if "--bg" in c["argv"]]
+    assert len(launches) == 6 and all("--settings" in c["argv"] for c in launches)
+    # Seat b starts in its subdirectory; every write is its own numbered call.
+    prompt = next(c["argv"][-1] for c in launches if "/launch/b\n" in c["argv"][-1])
+    assert "\n3. echo ok > " in prompt and "/launch/" in prompt, prompt
+    r = tool(fake, "red", "shared-repo-seats", "nested-grants", "--yes")
+    assert r.returncode == 0 and r.stdout.count(" RED ") == 4, r.stdout
+    r = tool(fake, "run", "shared-repo-seats", "nested-grants", "--yes")
+    assert r.returncode == 0, r.stdout
+
+
+@pytest.mark.parametrize("extra,code,needle", [
+    ({"FAKE_SANDBOX_ADMIN_LEAKS": "1"}, 1, "root reached seat a: yes, expected no"),
+    ({"FAKE_SANDBOX_DIR_SHARED": "1"}, 1, "dir reached seat a: yes, expected no"),
+    ({"FAKE_CLAUDE_SKIP": "/none/"}, 3, "a skipped write cannot be told from a refused one"),
+    ({"FAKE_CLAUDE_SKIP": "seam-probe-mark-done-admin"}, 4, "no done mark from seat(s) root a b"),
+])
+def test_nested_grants_readings(fake, extra, code, needle):
+    shipped(fake)
+    trust(fake, fake["sandbox"] / NSG)
+    r = tool(fake, "run", "shared-repo-seats", "nested-grants", "--yes", extra_env=extra)
+    assert r.returncode == code and needle in nsg_summary(fake), r.stdout + nsg_summary(fake)
+
+
+def test_nested_grants_skips_without_trust(fake):
+    shipped(fake)
+    r = tool(fake, "run", "shared-repo-seats", "nested-grants", "--yes")
+    assert r.returncode == 6 and "&& claude" in nsg_summary(fake) and not calls(fake, "--bg"), r.stdout
 
 
 # ---- bootstrap-timeout, end to end against the fakes -------------------------------------------
