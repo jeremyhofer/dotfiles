@@ -44,6 +44,33 @@ def _never_re_execute_the_suite(monkeypatch):
     monkeypatch.setenv(lt.KEEP_AWAKE_MARK, "1")
 
 
+# On macOS every pressure reading runs `top -l 2 -n 0` (two samples a second apart) and
+# `memory_pressure`, about 1.4 s together, and this process takes about 280 readings over the suite:
+# on a Mac the suite took 447 s, against 33 s on Linux, where a reading is a file read. So in this
+# process each of those two commands runs for real once per suite and its output is replayed after:
+# the platform's parsing still meets real output, and the tests that judge parsing pass their own
+# stand-ins. Readings in the tool's own subprocesses (the detach tests, about 34) still run them.
+SLOW_SAMPLERS = (("top", "-l", "2", "-n", "0"), ("memory_pressure",))
+_SAMPLED = {}
+
+
+def _sample_once(real, memo=_SAMPLED):
+    def run(argv):
+        key = tuple(argv)
+        if key not in SLOW_SAMPLERS:
+            return real(argv)
+        if key not in memo:
+            memo[key] = real(argv)
+        return memo[key]
+    run.samples_once = True
+    return run
+
+
+@pytest.fixture(autouse=True)
+def _slow_samplers_run_once(monkeypatch):
+    monkeypatch.setattr(lt, "_run_text", _sample_once(lt._run_text))
+
+
 @pytest.fixture(autouse=True)
 def isolated_git(monkeypatch, tmp_path_factory):
     monkeypatch.setenv("LOOP_TIME_TMP_ROOT", str(tmp_path_factory.mktemp("tmproot")))
@@ -1330,6 +1357,27 @@ def test_read_pressure_on_darwin_reports_no_psi_and_uses_what_the_platform_has()
     assert got["source"] == "darwin" and "no /proc/pressure" in got["reason"]
     assert got["values"]["cpu_busy"] == 20.0 and got["values"]["mem_free_pct"] == 52.0
     assert not any(k.endswith("_some") for k in got["values"])
+
+
+def test_the_slow_macos_samplers_run_once_per_suite_and_every_other_command_runs_each_time():
+    calls = []
+
+    def real(argv):
+        calls.append(argv)
+        return f"out {len(calls)}"
+
+    run = _sample_once(real, memo={})
+    assert run(["top", "-l", "2", "-n", "0"]) == "out 1"
+    assert run(["top", "-l", "2", "-n", "0"]) == "out 1"
+    assert run(["memory_pressure"]) == "out 2"
+    assert run(["memory_pressure"]) == "out 2"
+    assert run(["vm_stat"]) == "out 3"
+    assert run(["vm_stat"]) == "out 4"
+    assert calls == [["top", "-l", "2", "-n", "0"], ["memory_pressure"], ["vm_stat"], ["vm_stat"]]
+
+
+def test_the_suite_reads_the_samplers_through_the_once_per_suite_runner():
+    assert getattr(lt._run_text, "samples_once", False)
 
 
 # ---- pressure: the sampler ---------------------------------------------------------------
