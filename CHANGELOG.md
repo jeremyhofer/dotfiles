@@ -32,6 +32,53 @@ Entries are newest first.
 
 ---
 
+## 2026-11-30 (sandbox grants on a machine with a managed policy; every seat on one Claude Code build; ACTION)
+
+For a machine whose Claude Code sandbox is on, above all one with managed settings. Do these after
+the catch-up entry below (or after the apply that brings this one), in order:
+
+1. **Refresh every seat onto the installed Claude Code** (`fleet-canonicals refresh <name>`, each at
+   its next natural break), now and after every Claude Code upgrade. A long-running seat keeps the
+   build it started on, and builds differ in their sandbox: 2.1.323 makes `git worktree add`, `move`
+   and `remove` fail read-only and ignores a write grant reached through a symlink; 2.1.326 stops
+   sandboxed writes to some home folders unless user or managed settings grant them. Seats on
+   different builds then apply different rules, so one seat's command succeeds where another's is
+   refused. `fleet-canonicals status` now prints each live seat's build, `claude 2.1.332`, and flags
+   `VERSION-DIFFERS (installed X: refresh it)` when it is not the build `claude --version` reports
+   (advisory: the exit code is unchanged). Done when no line says `VERSION-DIFFERS`.
+2. **Find out whether the sandbox is admin-required:** `/status` in a session names the managed
+   settings source; the sandbox is admin-required when managed settings set
+   `sandbox.allowUnsandboxedCommands: false` or `sandbox.network.allowManagedDomainsOnly: true`.
+   Then Claude Code ignores every write, command and host grant in a repository's
+   `.claude/settings.json` and `.claude/settings.local.json`, so a grant there does nothing (its
+   sandboxing page, "Repository settings under an admin-required sandbox"; v2.1.285 and later).
+   Grants come only from managed settings, `--settings` and the user's `~/.claude/settings.json`.
+3. **Grant the base's tools in the user settings** (ACTION in the private layer): add the `sandbox`
+   block of `overlay-skeleton/dot_dotlocal/claude/executable_settings-declared.example` to this
+   layer's `~/.dotlocal/claude/settings-declared`, keeping any grants it already declares (declared
+   arrays replace the live ones), then apply. It grants `fleet-canonicals`' and the worktree hook's
+   state directories, Nx's shared cache and the package caches, and runs the two worktree removals
+   outside the sandbox. Until the base declares these itself, a machine without them sees its seats
+   refused writes to `~/.local/state/fleet-canonicals` and the rest.
+4. **Move each seat's own grants to its launch file** (ACTION in the private layer): a grant in a
+   `claudeDirSettings` or `claudeLocalSettings` file is inert under an admin-required sandbox, so
+   it goes in the seat's `canonicalLaunchSettings` file instead, which `fleet-canonicals` passes with
+   `--settings` (`docs/reference/fleet-sessions.md`). A grant every seat needs goes in step 3's block.
+5. **The context window**, where the plan's models run with 1M: `context-window = 1000000` in this
+   layer's `~/.config/fleet-canonicals/config` (a new example,
+   `overlay-skeleton/dot_config/fleet-canonicals/config.example`), so `status` reads context against
+   the right window.
+6. **On a Mac, every pane must print `Aqua`** for `launchctl managername`, or `fleet-canonicals`
+   refuses to launch there: the corrected tmux step in the catch-up entry below, step 7.
+
+New, to measure step 4's rule on a machine rather than take it from the documentation: `seam-probe`
+suite `shared-repo-seats`, case `nested-grants`. Three seats share one fixture repository (one at its
+root, two in subdirectories); it reads which seat each layer's write grant reaches, in a plain arm and
+in an admin-required one. It starts Claude Code sessions (Haiku, about 8 minutes), so it runs from a
+plain terminal, never inside a session: `seam-probe red shared-repo-seats nested-grants`, then
+`seam-probe run shared-repo-seats nested-grants`. The first run asks for the fixture's trust once and
+prints the line to run for it.
+
 ## 2026-11-30 (the apply and `lint-tasknames` load on Python 3.9 again)
 
 Nothing to do. Since 2026-11-17 the base pins its Node in `mise.toml`, and `tests/apply-suites.py`
@@ -99,8 +146,15 @@ such piece skips it.
      (2026-11-17, ACTION).
    - Once per Mac, after saving the work in any open tmux session (this ends the running server):
      `tmux kill-server; launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.dotfiles.tmux-server.plist`
-     (2026-11-15, ACTION). Where a managed profile refuses the bootstrap, leave it unloaded: only a
-     tmux server first started over SSH is affected.
+     (2026-11-15, ACTION). What matters is the session the tmux SERVER was started in, not the
+     terminal a pane is attached from: a server started outside the Aqua session (over SSH, or by a
+     background job or agent) runs every pane in the Background session, even when attached from a
+     terminal at the Mac, and `fleet-canonicals` refuses a launch there. Check with
+     `launchctl managername` in a pane: it must print `Aqua`. Where a managed profile refuses the
+     bootstrap, leave the agent unloaded and instead, at the Mac: `tmux kill-server`, then start
+     `tmux` from a fresh terminal window (Ghostty, Terminal), whose panes print `Aqua`. (Corrected
+     2026-11-30: this step said only a server first started over SSH is affected; a work Mac's
+     Ghostty-attached panes printed `Background`.)
    - `fleet-decl --check`: for each `[miseTrust-missing]`, declare `miseTrust: true` or
      `miseTrust: false` on that entry in the layer's manifest (2026-11-17, ACTION).
    - `fleet-repo check`: for each `worktrunk-default` finding, `fleet-repo clone <project>`

@@ -143,6 +143,13 @@ session in the repository, with nothing announcing it. Hence:
 A repository whose only session starts at its root has one reader of that file, and none of this
 applies.
 
+**Under an admin-required sandbox none of these files grants anything.** Where managed settings set
+`sandbox.allowUnsandboxedCommands: false` or `sandbox.network.allowManagedDomainsOnly: true`, Claude
+Code ignores the write, command and host grants in both repository files (deny rules still apply), so
+a seat's grants go in its `--settings` launch file (`canonicalLaunchSettings`) and grants every seat
+needs in the user settings. `docs/reference/private-layer.md` in the dotfiles base has the detail;
+`seam-probe` suite `shared-repo-seats` measures it on a machine.
+
 ## 5b. `CLAUDE.md` discovery walks to the filesystem root; the other layers do not
 
 Measured on core Claude Code with a two-file marker test: `CLAUDE.md` loading walks from

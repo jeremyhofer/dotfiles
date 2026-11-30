@@ -1,0 +1,9 @@
+# Optional: this domain's values for the base's `fleet-canonicals` (its `--help`, "configuration",
+# lists every key and the variable that overrides it for one run). One `key = value` per line;
+# a leading ~/ is the home directory. With no file every key is unset and the tool's defaults hold.
+#
+# context-window: the context window `status` measures a seat against when its launch model does
+# not end in [1m] (default 200000). Set it to this machine's plan's window: on a plan whose models
+# all run with a 1M window, a 200k default makes every seat read five times fuller than it is, and
+# the context flags fire early. A model whose name ends in [1m] is read as 1M either way.
+# context-window = 1000000

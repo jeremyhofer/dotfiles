@@ -546,6 +546,17 @@ the hosting repository must ignore `<directory>/.claude/settings.json`; the tool
 tracks. It also refuses a directory that is absolute, is the root (`.`), has a `.` or `..` segment,
 or resolves outside the repository through a symlink, and skips one not on this machine.
 
+**Under an admin-required sandbox these files grant nothing.** Where managed settings set
+`sandbox.allowUnsandboxedCommands: false` or `sandbox.network.allowManagedDomainsOnly: true`, Claude
+Code ignores every write, command and host grant (`allowWrite`, `excludedCommands`,
+`allowedDomains`, `Edit(...)` allows, `additionalDirectories`) in a repository's
+`.claude/settings.json` and `.claude/settings.local.json`; their deny rules still apply (Claude
+Code's sandboxing page, "Repository settings under an admin-required sandbox", v2.1.285 and later).
+On such a machine a seat's grants go in its launch file (`canonicalLaunchSettings`, passed with
+`--settings`) and grants every seat needs in the user settings fragment; `claudeLocalSettings` and
+`claudeDirSettings` remain for deny and permission rules. The changelog entry of 2026-11-30
+("sandbox grants on a machine with a managed policy") has the steps.
+
 **The root's `settings.local.json` is shared.** Claude Code reads it for every session in the
 repository and saves there a "Yes, and don't ask again" approval from any of them, so a rule one
 session saves applies to all. This is Claude Code's rule, the same on every machine. So a

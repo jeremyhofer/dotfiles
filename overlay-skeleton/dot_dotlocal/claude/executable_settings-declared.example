@@ -4,9 +4,38 @@
 # scripts to strip from every event, "retiredEnv" env keys to remove once no layer declares them. Read that script's header for the contract (declared arrays
 # REPLACE; never declare "model" or "permissions.allow"), and keep
 # run_onchange_after_merge-claude-settings.sh.tmpl beside it so a change here reaches the file.
+#
+# SANDBOX GRANTS. Until the base declares its own tools' grants, a machine whose Claude Code sandbox
+# is on needs the block below for the base's tools to work inside a session: `fleet-canonicals`
+# keeps its state in ~/.local/state/fleet-canonicals and ~/.local/state/fleet-exchange, the worktree
+# hook in ~/.local/state/worktree-hook, Nx its shared cache in ~/.nx, and the two worktree removals
+# run outside the sandbox. Grant them HERE, in the user settings, not in a repository's
+# .claude/settings.json or settings.local.json: where managed settings set
+# `allowUnsandboxedCommands: false` (the sandbox is then "admin-required"), Claude Code ignores
+# every write, command and host grant in a repository's files (its sandboxing page, "Repository
+# settings under an admin-required sandbox"). A grant one seat alone needs goes in that seat's
+# launch file instead (`canonicalLaunchSettings`, docs/reference/fleet-sessions.md). Declared arrays
+# REPLACE the live ones, so list every grant this machine needs here. Drop ~/.nx where Nx is unused.
 cat <<EOF
 {
-  "declared": {},
+  "declared": {
+    "sandbox": {
+      "excludedCommands": [
+        "git worktree remove *",
+        "wt remove --no-hooks --foreground *"
+      ],
+      "filesystem": {
+        "allowWrite": [
+          "~/.cache",
+          "~/.npm",
+          "~/.nx",
+          "~/.local/state/fleet-canonicals",
+          "~/.local/state/fleet-exchange",
+          "~/.local/state/worktree-hook"
+        ]
+      }
+    }
+  },
   "retiredHooks": [],
   "retiredEnv": []
 }
