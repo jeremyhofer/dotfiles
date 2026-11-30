@@ -327,6 +327,14 @@ refresh at the next natural boundary, high means park at the end of the current 
 critical means park now. The director's sweep acts on these words. The flags are advisory: they do
 not change `status`'s exit code.
 
+`status` also appends a live seat's Claude Code build, `claude 2.1.319`, read from the `version`
+field of each of its processes' records in `~/.claude/sessions/` (undocumented, read as the rest of
+those records are), and `VERSION-DIFFERS (installed 2.1.332: refresh it)` when it is not the build
+`claude --version` reports. A long-running seat keeps the build it started on, so after an upgrade
+seats sharing a machine, or a repository, can apply different sandbox rules: one seat's command
+succeeds where another's is refused. Refresh every seat after an upgrade. Like the context flags,
+this one is advisory.
+
 `refresh` stops the seat and then waits for a snapshot taken after the stop, up to 30 seconds
 (`FLEET_REFRESH_SNAPSHOT_WAIT`), before its `up`. The snapshot current at the stop still lists the
 stopped process, and `up` would refuse on it; on 2026-11-10 that left a refreshed seat down. The

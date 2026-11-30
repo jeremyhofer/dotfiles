@@ -282,6 +282,22 @@ snapshot_context() {
       end' "$SNAPSHOT_FILE" 2>/dev/null
 }
 
+# snapshot_version NAME -- "  claude 2.1.319" from a fresh snapshot, the Claude Code build each of the
+# seat's live processes runs, with " VERSION-DIFFERS (installed X: refresh it)" when one is not the
+# build `claude --version` reports. Advisory, like the context bands: a seat keeps the build it
+# started on, and two builds in one fleet can apply different sandbox rules. Nothing without a
+# snapshot, or for a seat whose pid records carry no version.
+snapshot_version() {
+  [ "$SNAP_USE" = 1 ] || return 0
+  jq -r --arg n "$1" '
+    (.claudeInstalled // "") as $i
+    | .seats[$n] // empty | (.claudeVersions // []) as $v
+    | if ($v | length) == 0 then empty
+      else "  claude " + ($v | join(","))
+           + (if $i != "" and ($v | any(. != $i)) then " VERSION-DIFFERS (installed \($i): refresh it)" else "" end)
+      end' "$SNAPSHOT_FILE" 2>/dev/null
+}
+
 # autostart-default: whether a seat that sets no `canonicalAutostart` starts on a bare `up`. UNSET
 # MEANS TRUE, so a machine that configures nothing behaves as it always did, and a value that is
 # neither true nor false is reported and also treated as true: a typo must never become a critical
@@ -377,7 +393,9 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     live process holds the name though `claude agents --json` omits it, so down
                     and refresh cannot see it either), or `off (on demand)` (down, and its
                     autostart is false: the intended state, not a gap); exit 0 only if every
-                    one is OK or off
+                    one is OK or off. A live seat's line also shows its context use and its
+                    Claude Code build (`claude 2.1.319`), flagged VERSION-DIFFERS when that is
+                    not the build `claude --version` reports (advisory: refresh the seat)
   up | start [--dry-run] [--stub [reason] | --force [reason]] [--all | name...]
                     launch MISSING sessions as the fleet record declares them, each behind the
                     handoff freshness gate below (compared against the seat's most recent
@@ -1099,7 +1117,7 @@ report_line() {
     0) local sst="" swhy="" newer nrc
        IFS=$'\t' read -r sst swhy <<<"$(snapshot_seat "$name")"
        case "$sst" in
-         live)    printf '%-28s LIVE-UNLISTED (%s; the sessions list here omits it)%s\n' "$name" "$swhy" "$(snapshot_context "$name")"; return ;;
+         live)    printf '%-28s LIVE-UNLISTED (%s; the sessions list here omits it)%s\n' "$name" "$swhy" "$(snapshot_context "$name")$(snapshot_version "$name")"; return ;;
          unknown) printf '%-28s UNKNOWN (%s)\n' "$name" "$swhy"; return ;;
          # Not MISSING: `up` reads that word as absent, and a stopped seat's old row would remain.
          stopped) printf '%-28s LISTED-STOPPED (%s; refresh it: fleet-canonicals refresh %s)\n' "$name" "$swhy" "$name"; return ;;
@@ -1144,7 +1162,7 @@ report_line() {
        printf '%-28s OK        (%s, started %s)%s\n' "$name" \
          "$(printf '%s' "$json" | jq -r --arg n "$name" '.[]|select(.name==$n)|.id')" \
          "$(fmt_started "$(printf '%s' "$json" | jq -r --arg n "$name" '.[]|select(.name==$n)|.startedAt')")" \
-         "$(snapshot_context "$name")" ;;
+         "$(snapshot_context "$name")$(snapshot_version "$name")" ;;
     *) ids=$(printf '%s' "$json" | jq -r --arg n "$name" \
               '[.[]|select(.name==$n)]|sort_by(.startedAt)|reverse|.[]|"\(.id)@\(.startedAt)"' | paste -sd' ' -)
        printf '%-28s DUPLICATE: %s sessions — %s\n' "$name" "$count" "$ids" ;;

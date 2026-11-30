@@ -115,6 +115,7 @@ sleep "${CLAUDE_STUB_DELAY:-0}"
 printf '%s\n' "$*" >> "$CLAUDE_LOG"
 printf '%s\n' "$PATH" > "$CLAUDE_LOG.path"
 case "$1" in
+  --version) printf '%s (Claude Code)\n' "${CLAUDE_STUB_VERSION:-2.1.332}" ;;
   respawn) jq --arg i "$2" 'map(if .id == $i then .state = "working" | .live = true else . end)' "$AGENTS" > "$AGENTS.n" && mv "$AGENTS.n" "$AGENTS"
            # A respawned session runs under the daemon, so its roster lists a worker for it, unless
            # the fixture says the respawn brought no process up.
@@ -484,11 +485,11 @@ class Fleet:
         d["workers"][session[:8]] = {"pid": 1, "sessionId": session}
         self.roster.write_text(json.dumps(d))
 
-    def pid_record(self, pid, name, procstart):
+    def pid_record(self, pid, name, procstart, **extra):
         """A Claude Code per-process record naming a canonical (its process is not alive until
         `proc_alive` gives it a /proc entry)."""
-        (self.pids / ("%s.json" % pid)).write_text(json.dumps(
-            {"pid": pid, "sessionId": "s", "kind": "bg", "name": name, "procStart": procstart, "status": "idle"}))
+        (self.pids / ("%s.json" % pid)).write_text(json.dumps(dict(
+            {"pid": pid, "sessionId": "s", "kind": "bg", "name": name, "procStart": procstart, "status": "idle"}, **extra)))
 
     def proc_alive(self, pid, start):
         """A /proc/<pid>/stat whose field 22 is `start`."""
@@ -2920,6 +2921,33 @@ def test_status_context_bands(fleet):
     fleet.set_config("context-high-pct = 75")
     line = _ctx_status(fleet, 145600)
     assert re.search(r"context 72.8%.*CONTEXT-WATCH", line), "status: context-high-pct moves the band: %s" % line
+
+
+def test_snapshot_records_each_seat_s_claude_version(fleet):
+    fleet.pid_record(4242, "alpha-canonical", "800", version="2.1.319"); fleet.proc_alive(4242, 800)
+    fleet.pid_record(4343, "beta-canonical", "900"); fleet.proc_alive(4343, 900)
+    fleet.snapshot()
+    d = json.loads(fleet.snap.read_text())
+    got = (d.get("claudeInstalled"), d["seats"]["alpha-canonical"].get("claudeVersions"),
+           d["seats"]["beta-canonical"].get("claudeVersions"), d["seats"]["gamma-canonical"].get("claudeVersions"))
+    assert got == ("2.1.332", ["2.1.319"], [], []), \
+        "snapshot: the installed build, each live seat's build from its pid record, none where a record has none: %s" % (got,)
+
+
+def test_status_flags_a_seat_on_another_claude_version(fleet):
+    fleet.pid_record(4242, "alpha-canonical", "800", version="2.1.319"); fleet.proc_alive(4242, 800)
+    fleet.snapshot()
+    rc_old = fleet.fc("status").status
+    line = _status_line(fleet, "alpha-canonical")[1]
+    assert "claude 2.1.319 VERSION-DIFFERS (installed 2.1.332: refresh it)" in line, \
+        "status: a seat on an older build than `claude --version` is flagged: %s" % line
+    fleet.pid_record(4242, "alpha-canonical", "800", version="2.1.332")
+    fleet.snapshot()
+    rc_same = fleet.fc("status").status
+    line = _status_line(fleet, "alpha-canonical")[1]
+    assert "claude 2.1.332" in line and "VERSION-DIFFERS" not in line, \
+        "status: a seat on the installed build shows it, unflagged (control): %s" % line
+    assert rc_old == rc_same, "status: the flag is advisory and leaves the exit code alone: %s vs %s" % (rc_old, rc_same)
 
 
 def test_snapshot_a_1m_model_is_measured_against_a_million_tokens(fleet):

@@ -1763,6 +1763,18 @@ def seat_context(model: str, sids: set[str], cfg: dict[str, str]) -> dict | None
             "sessionId": sid, "at": at}
 
 
+VERSION_RE = re.compile(r"\b(\d+\.\d+\.\d+)\b")
+
+
+def installed_claude_version() -> str | None:
+    """The version `claude --version` reports, which a seat started now would run; None when it
+    cannot be read. A long-running seat keeps the build it started on, so seats sharing a machine
+    can run different builds, each with its own sandbox rules, until each is refreshed."""
+    rc, out = run(claude_cmd() + ["--version"], timeout=20)
+    m = VERSION_RE.search(out) if rc == 0 else None
+    return m.group(1) if m else None
+
+
 def take_snapshot(host: str, seat_list: list[str], models: dict[str, str]) -> dict:
     """SEAT_LIST and MODELS are seat_declarations(HOST), read once by the caller.
 
@@ -1786,6 +1798,7 @@ def take_snapshot(host: str, seat_list: list[str], models: dict[str, str]) -> di
     roster = roster_session_ids()
     roster_state = "ok" if roster is not None else ("absent" if not ROSTER.exists() else "error")
     seats: dict[str, dict] = {}
+    by_pid = {d["pid"]: d for _f, d in records if isinstance(d, dict) and isinstance(d.get("pid"), int)}
     for name in seat_list:
         row = newest_row(live, name) if live is not None else None
         entries = live_pid_entries(name, records)
@@ -1817,8 +1830,13 @@ def take_snapshot(host: str, seat_list: list[str], models: dict[str, str]) -> di
             state, why = "dead", "not listed, no live pid record, no roster worker"
         seats[name] = {"state": state, "why": why, "listed": bool(row),
                        "pids": [p for p, _s, _d in entries], "sessionIds": sorted(sids),
-                       "context": seat_context(models.get(name, ""), sids, cfg) if state == "live" else None}
+                       "context": seat_context(models.get(name, ""), sids, cfg) if state == "live" else None,
+                       # Each live process's Claude Code build, from its pid record's `version`
+                       # (undocumented, read as the rest of the record is): usually one.
+                       "claudeVersions": sorted({str(by_pid[p]["version"]) for p, _s, _d in entries
+                                                 if by_pid.get(p, {}).get("version")})}
     return {"version": SNAPSHOT_VERSION, "takenAt": t, "takenAtIso": stamp(t), "host": host,
+            "claudeInstalled": installed_claude_version(),
             "sources": {"agents": "ok" if live is not None else "error",
                         "pidRecords": "ok" if pids_ok else "error", "roster": roster_state},
             "seats": seats}
