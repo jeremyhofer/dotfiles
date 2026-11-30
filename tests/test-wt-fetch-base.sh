@@ -172,7 +172,8 @@ fixture "$T/o"; C="$T/o/clone"
 printf 'fresh\n' > "$T/o/pusher/package-lock.json"
 git -C "$T/o/pusher" checkout -q main; git -C "$T/o/pusher" add package-lock.json
 git -C "$T/o/pusher" commit -q -m lock; git -C "$T/o/pusher" push -q origin main 2>/dev/null
-printf '#!/bin/sh\nb=$(git symbolic-ref --short HEAD)\ncat package-lock.json > "%s/saw-$b" 2>/dev/null || echo none > "%s/saw-$b"\n' "$T" "$T" > "$T/bin/wt-bootstrap"
+# STUB_LAG holds the install back that many seconds before it reads, as a loaded machine does.
+printf '#!/bin/sh\nsleep "${STUB_LAG:-0}"\nb=$(git symbolic-ref --short HEAD)\ncat package-lock.json > "%s/saw-$b" 2>/dev/null || echo none > "%s/saw-$b"\n' "$T" "$T" > "$T/bin/wt-bootstrap"
 chmod +x "$T/bin/wt-bootstrap"
 id=$(cd "$C" && wt config show 2>/dev/null | sed -n 's/.*Identifier: //p' | head -n 1)
 { cat "$CONF"; printf '\n[projects."%s"]\npre-start.bootstrap = "wt-bootstrap"\n' "$id"; } > "$T/ordered.toml"
@@ -183,7 +184,15 @@ id=$(cd "$C" && wt config show 2>/dev/null | sed -n 's/.*Identifier: //p' | head
 sed '/^fetch-base = "{% if base is defined %}/a\
 bootstrap = "wt-bootstrap"' "$CONF" > "$T/unordered.toml"
 grep -q '^bootstrap = "wt-bootstrap"' "$T/unordered.toml" || no "red config: insertion failed"
-(cd "$C" && wt -y --config "$T/unordered.toml" switch --create w-unord --no-cd) >/dev/null 2>&1
+# The two entries of one table start together; which reads the tree first is the scheduler's call,
+# and under load the install lost (measured 2026-11-30). So the pre-start fetch is held until the
+# install has recorded what it saw (at most 60 s), and the install is held back 1 s: the order is
+# then the gate's, whatever the load. Were the entries run one after another, the fetch would wait
+# out the 60 s, the install would see the fetched tree, and this check would fail, as it should.
+printf '#!/bin/sh\n[ "$1" = pre-start ] && { i=0; while [ ! -e "%s/saw-w-unord" ] && [ "$i" -lt 600 ]; do sleep 0.1; i=$((i + 1)); done; }\nexec "%s" "$@"\n' "$T" "$SCRIPT" > "$T/gated-fetch-base"
+chmod +x "$T/gated-fetch-base"; use_script "$T/gated-fetch-base"
+(cd "$C" && STUB_LAG=1 wt -y --config "$T/unordered.toml" switch --create w-unord --no-cd) >/dev/null 2>&1
+use_script "$SCRIPT"
 [ "$(cat "$T/saw-w-unord" 2>/dev/null)" = none ] && ok "RED: install in the same table saw the stale tree (no lockfile)" \
   || no "red: install in the same table saw '$(cat "$T/saw-w-unord" 2>/dev/null)'"
 rm -f "$T/bin/wt-bootstrap"
