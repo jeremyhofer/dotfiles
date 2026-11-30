@@ -461,6 +461,15 @@ def test_root_block_has_usage_listing_and_pin_commands(rep, world):
     assert pinned in block
 
 
+def test_root_block_pins_every_snapshot_of_each_config(rep, world):
+    # The whole config's pin, for a config this user cannot list as well: the `.snapshots` glob is
+    # readable by root only, so it is expanded by a root shell, with the live tree passed as $0.
+    block = rep["root_block"]
+    for live in (str(world.home_mount), str(world.data_mount)):
+        assert f"sudo compsize -x {live}" in block
+        assert f"sudo sh -c 'compsize -x \"$0\" \"$0\"/.snapshots/*/snapshot' {live}" in block
+
+
 # ---- never changes anything --------------------------------------------------------------------
 def test_forbidden_predicate_can_fail():
     bad = [("sudo", ["btrfs", "filesystem", "usage", "/"]), ("npm", ["cache", "verify"]),

@@ -58,8 +58,12 @@ THE REPORT, in sections
    largest first, with a total each.
 6. Root block. One fenced block of read-only commands for the parts that need sudo, to run in one
    sitting: `btrfs filesystem usage -T` and `btrfs subvolume list` per btrfs filesystem, the
-   listing of each snapper config this user cannot read, and for each config's oldest snapshot and
-   each --pin PATH the two `compsize -x` commands whose second figure minus the first is the pin.
+   listing of each snapper config this user cannot read, and for each config's oldest snapshot,
+   each config's snapshots all together (listable or not), and each --pin PATH the two
+   `compsize -x` commands whose second figure minus the first is the pin. The whole-config pair
+   expands the root-only `.snapshots` glob in a root shell (`sudo sh -c`). Nested subvolumes are
+   the trap it avoids: a config's `.snapshots` is itself a nested subvolume inside the live tree, so
+   `compsize` without `-x` on the live tree counts every snapshot as live.
    --pin PATH names a snapshot directory (such as /home/.snapshots/12/snapshot); its live tree is
    the subvolume of the snapper config whose snapshot directory holds it, else the btrfs mount
    holding it.
@@ -682,6 +686,16 @@ def root_block(filesystems, snapshots, mounts, pins):
             n = c["oldest"]["number"]
             pin(f"config {c['config']}'s oldest snapshot (#{n})", c["subvolume"],
                 os.path.join(c["subvolume"], ".snapshots", str(n), "snapshot"))
+    for c in snapshots:
+        # Every snapshot of the config at once: what deleting all of them would free, at most. The
+        # `.snapshots` directory is readable by root only, so a root shell expands the glob, with the
+        # live tree passed as $0. This works for a config this user cannot list, too.
+        live = c["subvolume"]
+        union = f"sudo sh -c 'compsize -x \"$0\" \"$0\"/.snapshots/*/snapshot' {q(live)}"
+        if union not in seen:
+            seen.add(union)
+            lines.append(f"# pin of every snapshot of config {c['config']}: the union's figure minus the live tree's (an upper bound)")
+            lines.extend([f"sudo compsize -x {q(live)}", union])
     for p in pins:
         live = None
         real = os.path.realpath(p)
