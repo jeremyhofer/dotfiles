@@ -147,7 +147,8 @@ applies.
 `sandbox.allowUnsandboxedCommands: false` or `sandbox.network.allowManagedDomainsOnly: true`, Claude
 Code ignores the write, command and host grants in both repository files (deny rules still apply), so
 a seat's grants go in its `--settings` launch file (`canonicalLaunchSettings`) and grants every seat
-needs in the user settings. `docs/reference/sandbox-grants.md` in the dotfiles base has the layers,
+needs in the user settings. Skill `sandbox-grants` is the procedure for adding and checking one.
+`docs/reference/sandbox-grants.md` in the dotfiles base has the layers,
 the grants the base declares for its own tools (merged into the user settings by every apply) and
 how a domain adds its own; `sandbox-grants check` reports a missing grant, and each repository grant
 that is inert on a machine whose sandbox is admin-required. `seam-probe` suite `shared-repo-seats`
@@ -205,7 +206,7 @@ sanctioned next step.
 
 | You see | Which layer | What is sanctioned |
 | --- | --- | --- |
-| `Read-only file system` or `Operation not permitted` on a write | the Bash sandbox's filesystem allow-list (`sandbox` in a settings layer) | write where the session was given (the working directory, `$TMPDIR`), or tell the person which path the work needs |
+| `Read-only file system` or `Operation not permitted` on a write | the Bash sandbox's filesystem allow-list (`sandbox` in a settings layer) | write where the session was given (the working directory, `$TMPDIR`), or tell the person which path the work needs; when a tool needs it on every run, skill `sandbox-grants` says which grant and where it goes |
 | `Permission denied` or `Not a directory` writing `.vscode`, `.idea`, `.mcp.json` or a `.claude/` settings file in the working directory | the sandbox's protected-path placeholders: empty read-only files it mounts over those names in the session's directory, whether or not the real one exists (they also show as untracked files in `git status`). A session working in a worktree under `.claude/worktrees/` also puts them in the main checkout, under `.claude/.claude/`, while a background command of its runs (seen 2026-11-24). The same names under `$TMPDIR` are writable (measured 2026-11-10) | a fixture or tool that needs such a file builds it under `$TMPDIR`; one that must exist in the checkout is the person's to create from a plain shell |
 | a `<sandbox_violations>` block naming a host | the sandbox's network proxy | in auto mode, re-run with that host in `allowed_domains`, when the task needs it; otherwise report |
 | a tool's own error that hides a refused fetch, such as npm's `ERESOLVE unable to resolve dependency tree` with a package `@undefined` | the sandbox's network proxy, not the dependency tree: npm reports a version it could not fetch as `undefined`. `npm ci`, which installs from the lockfile and cache, is not affected; an install that re-resolves is (measured 2026-11-24) | as the row above: re-run with the registry (`registry.npmjs.org`) in `allowed_domains`, and read any `<sandbox_violations>` block first |

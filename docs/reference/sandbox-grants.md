@@ -2,7 +2,8 @@
 
 How a tool shipped by this base gets the access it needs inside a sandboxed Claude Code session, on
 every machine, and how to tell whether a machine has it. Read before adding a tool that keeps state,
-before granting a session anything, and after a Claude Code upgrade.
+before granting a session anything, and after a Claude Code upgrade. Skill `sandbox-grants` is the
+procedure a session follows when it meets a refusal or sets grants up; this page is its reference.
 
 ## Terms
 

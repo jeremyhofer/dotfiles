@@ -1,0 +1,100 @@
+---
+name: sandbox-grants
+description: Use when a sandboxed Bash command is refused a write, a command or a host — "Read-only file system", "Operation not permitted", EROFS, a `<sandbox_violations>` block — and the work genuinely needs that access, and whenever setting up, adding, moving, auditing or checking sandbox grants ("set up grants", "add a grant", "grant this path", `sandbox.filesystem.allowWrite`, `sandbox.excludedCommands`, `sandbox.network.allowedDomains`, `sandbox-grants check`, a MISSING, NO DIR or INERT line, overlay-doctor's Tier G). Covers deciding which kind of grant the work needs and the smallest one, where it belongs (the base's own data file, the domain's settings fragment, one seat's launch file; repository settings files are inert under a managed admin-required sandbox), how to add it so an apply does not revert it, and how to verify it with `sandbox-grants check`.
+---
+
+# Sandbox grants: which grant, where it goes, how to check it
+
+Claude Code runs a session's Bash commands in a sandbox that writes only the working directories and
+what settings grant. A **grant** widens it: a write path (`sandbox.filesystem.allowWrite`), a
+command run outside the sandbox (`sandbox.excludedCommands`) or a network host
+(`sandbox.network.allowedDomains`). This skill is the procedure; the reference, with the layers in
+full, is `docs/reference/sandbox-grants.md` in the dotfiles base (`~/.local/share/chezmoi`).
+
+## 1. A refusal is a decision first
+
+Read the refusal before reaching for a grant. Skill `claude-config-layers` §8 names which layer
+refused and what is sanctioned for each signature; nothing there changes here. Write where the
+session was given (`$TMPDIR`, the working directory) when that does the job. In auto mode a host the
+task needs for one command goes in that command's `allowed_domains`, not in a standing grant. A
+grant is for access a tool needs **every time it runs in a session**, and it widens every future
+session, so it needs the person's explicit yes for that grant (§4). Never route around the refusal
+while you wait.
+
+## 2. The smallest grant that does the job
+
+| Need | Grant | Never |
+| --- | --- | --- |
+| a tool keeps state outside the working directory | the tool's own state directory, `~/.local/state/<tool>` | `~`, `~/.local`, `~/.config`, `~/.claude`, a whole repository tree |
+| a command must run outside the sandbox (it signals other sessions, writes a protected path) | that command and its verbs, `<command> *` | a shell or general entry point: `bash *`, `ssh *`, `sudo *`, `env *` (`claude-config-layers` §8) |
+| a tool reaches a host on every run | `host` or `host:port` | a wildcard wider than the service |
+
+Grant the **real path**, never one reached through a symlink: from Claude Code 2.1.323 the sandbox
+ignores write access granted through a symlink that leads elsewhere. **On Linux, a grant for a path
+that does not exist yet has no effect**, so the directory must exist (the base's apply creates every
+directory it grants; a domain's grant needs its own `mkdir -p`, from an apply step or the person).
+
+## 3. Where it goes
+
+Work out first whether this machine's sandbox is **admin-required**: `sandbox-grants check` prints
+`note: the sandbox is admin-required: …` when managed settings set
+`sandbox.allowUnsandboxedCommands: false` or `sandbox.network.allowManagedDomainsOnly: true`. Then
+repository settings files grant nothing.
+
+| Who needs it | Where | Admin-required sandbox |
+| --- | --- | --- |
+| a tool the dotfiles base ships, in any session | a row in the base's `.chezmoidata/sandbox-grants.toml` (tool, kind, value, reason, `inSession`), a change to the base | applies |
+| the domain's own tools, in every session | the private layer's settings fragment, `~/.dotlocal/claude/settings-declared`, edited in that layer's SOURCE | applies |
+| one long-running seat only | that seat's launch file, the fleet record's `canonicalLaunchSettings` (passed with `--settings`) | applies |
+| one project, on a machine whose sandbox is not admin-required | the project's declared file (`claudeLocalSettings`, written by `claude-project-settings`) | **ignored**; use a row above |
+| a deny rule | any layer, repository files included | applies |
+
+Before adding a row for a base tool, `sandbox-grants list --all` shows whether it is declared: a
+row marked `not in a session` that a session does need is a classification to correct, with the
+evidence, not a second grant somewhere else.
+
+**Never** edit `~/.claude/settings.json` by hand to add a grant: the base's merge replaces each grant
+array with the base's rows joined with the fragment's, so the next apply reverts it. Never write a
+managed settings file; it is the administrator's. Never put a grant in a repository's root
+`.claude/settings.local.json` where several seats start in that repository: every one of them reads
+it, and Claude Code saves each seat's approvals there.
+
+## 4. Adding one
+
+1. Decide the kind, the value and the place (§2, §3). Write the reason beside it: the fragment is a
+   script so a comment can sit next to each entry; a base row has a `reason` field.
+2. Tell the person, in one message: the grant, the tool that needs it, why, and where it goes. A
+   grant changes what every future session may do, so it waits for their explicit yes **to that
+   grant**; a general go-ahead does not cover it.
+3. Edit the source (the base's data file, the private layer's source, the seat's launch file), never
+   a deployed copy. In the fragment, list only the domain's own grants: the merge adds the base's.
+4. Apply. Whoever the domain names applies its dotfiles; where that is the person, hand them the
+   command and wait.
+5. Check (§5). Settings changes reach a running session without a restart, so then retry the refused
+   command in a new Bash call.
+
+## 5. Checking
+
+`sandbox-grants check` reads the deployed copy of the base's grants
+(`~/.local/share/dotfiles/sandbox-grants.json`), `~/.claude/settings.json` and the machine's managed
+settings. Exit 0 means every grant the base declares for a session is live. Each finding is one line:
+
+| Line | Means | Do |
+| --- | --- | --- |
+| `MISSING` | a base grant is not in `~/.claude/settings.json` | apply the base, then re-run |
+| `NO DIR` | a granted directory does not exist (Linux), so the grant does nothing | apply the base (it creates them), then re-run |
+| `INERT` | under an admin-required sandbox, a declared repository file holds a grant Claude Code ignores | move it to the fragment (every seat) or the seat's launch file (one seat), §3 |
+
+Exit 2 means an input is unreadable; its message names the file. `sh setup/overlay-doctor`
+(from the base's checkout) runs the same check as advisory Tier G and prints the count.
+
+A passing check proves the settings carry the grants, not that the refused command now works:
+retry the command itself, which is the claim.
+
+## 6. After a Claude Code upgrade
+
+Refresh every long-running seat. A running session keeps the build it started on, and builds differ
+in what their sandbox allows (2.1.323 made `git worktree add`, `move` and `remove` read-only and
+ignores symlinked grants; 2.1.326 stops writes to some home folders unless granted), so seats on
+mixed builds meet different refusals for the same command. `fleet-canonicals status` flags
+`VERSION-DIFFERS` for a seat not on the installed build.

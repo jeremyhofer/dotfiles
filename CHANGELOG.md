@@ -42,7 +42,9 @@ merge, now `dot_claude/modify_settings.json.tmpl`, writes every in-session row i
 missing path does nothing); and `~/.local/share/dotfiles/sandbox-grants.json` is a copy for the new
 tool `sandbox-grants`. Beyond the interim block of the entry below, it adds `~/.local/state/git-snapshot`,
 `loop-time`, `seam-probe` and `context-footprint`, and `~/.claude-probe-sandbox`.
-`docs/reference/sandbox-grants.md` explains the layers and where each kind of grant goes.
+`docs/reference/sandbox-grants.md` explains the layers and where each kind of grant goes, and the new
+skill `sandbox-grants` is what a session follows when it meets a sandbox refusal or sets grants up:
+which grant, where it belongs, how to add it, and `sandbox-grants check` to verify its own work.
 
 **Changed behavior:** for `sandbox.filesystem.allowWrite`, `sandbox.excludedCommands` and
 `sandbox.network.allowedDomains`, the fragment's array is now JOINED after the base's (an entry both
@@ -50,19 +52,31 @@ declare kept once) instead of replacing everything, and the join still replaces 
 grant added by hand to the live file is reverted on every machine now, not only where the fragment
 declared that array: declare it in the fragment, or in a seat's launch file.
 
-1. **Apply both instances.** Settings changes reach running sessions, so no seat needs a refresh for
-   this.
-2. **Remove the base's grants from the private layer's fragment** (ACTION in the private layer):
-   the interim `sandbox` block step 3 of the entry below added (`~/.cache`, `~/.npm`, `~/.nx`,
+**Written for an agent on the machine to carry out**, after it has loaded skill `sandbox-grants`
+(deployed by this apply; before the apply, read it from the pulled source,
+`dot_claude/skills/sandbox-grants/SKILL.md`). **HUMAN** marks the only steps that need the person:
+a yes to a grant change, and the apply where the domain leaves applying to them. These replace
+steps 3 and 4 of the entry below; its other steps stand.
+
+1. **HUMAN, where the domain says so: apply both instances.** A running session picks up the new
+   settings without a restart.
+2. **Run `sandbox-grants check` and read every line.** `MISSING` or `NO DIR`: the apply has not run
+   since this pull; stop and get it applied. The `note:` line says whether the sandbox is
+   admin-required.
+3. **Drop the base's grants from the private layer's fragment** (ACTION in the private layer). In
+   the fragment's SOURCE (`~/.dotlocal/claude/settings-declared` as the private instance keeps it),
+   delete each grant that `sandbox-grants list` prints, which the base now declares: the interim
+   block step 3 of the entry below added (`~/.cache`, `~/.npm`, `~/.nx`,
    `~/.local/state/fleet-canonicals`, `~/.local/state/fleet-exchange`, `git worktree remove *`,
    `wt remove --no-hooks --foreground *`), and `~/.local/state/worktree-hook`, which no tool writes
-   any longer. Keeping one is harmless (it is listed once) but gives it two owners. Keep every grant
-   the domain's own tools need. Then apply again.
-3. **Run `sandbox-grants check`.** Exit 0: every in-session grant is live. A `MISSING` or `NO DIR` line
-   means the apply has not run since this pull. On a machine whose sandbox is admin-required, each
-   `INERT` line is a grant in a project's or a directory's repository settings file that Claude Code
-   ignores there: move it to the fragment (every seat) or that seat's launch file
-   (`canonicalLaunchSettings`). `sh setup/overlay-doctor` prints the count as advisory Tier G.
+   any longer. Keep every grant the domain's own tools need. **HUMAN: a yes** to the diff, shown in
+   full (it changes what every session may do), then the apply (step 1's rule).
+4. **For each `INERT` line, move the grant** (ACTION in the private layer): skill `sandbox-grants`
+   §3 says where (the fragment for every seat, the seat's launch file for one). Show the moves
+   together; **HUMAN: a yes**, then the apply.
+5. **Verify:** `sandbox-grants check` exits 0, and a command that was refused before now runs, for
+   example `touch ~/.local/state/fleet-canonicals/.probe && rm ~/.local/state/fleet-canonicals/.probe`
+   in a session. Report both.
 
 ## 2026-11-30 (sandbox grants on a machine with a managed policy; every seat on one Claude Code build; ACTION)
 
