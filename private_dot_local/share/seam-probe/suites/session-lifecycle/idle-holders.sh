@@ -162,7 +162,7 @@ while :; do
   classify round "$record" --t "$t_round" ${rargs[@]+"${rargs[@]}"}
   if classify decided "$record"; then break; fi
   if atleast "$(since "$(now)" "$t_launch")" "$cap"; then break; fi
-  sleep "$poll"
+  nap "$poll"
 done
 classify end "$record" --t "$(now)"
 judge

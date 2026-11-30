@@ -9,6 +9,7 @@ Code. The worktree-takeover suite this base ships is linted here too."""
 import importlib.machinery
 import importlib.util
 import json
+import re
 import os
 import shutil
 import signal
@@ -603,12 +604,31 @@ cfg = json.loads(sys.argv[1])
 t0, rec, tr, idle, inf = cfg["t0"], cfg["record"], cfg["transcript"], cfg["idle"], float("inf")
 events = sorted(cfg["events"], key=lambda e: e["at"])
 clock, extra = t0, t0
+# Under the fake clock (cfg["clock"], FAKE_CLOCK below) time is the clock's, and the supervisor
+# acknowledges each time it has acted on everything due by it, so the case's wait returns only once
+# this session is as the model says at the new time. A supervisor that ends deregisters.
+cd = cfg["clock"]
+me = os.path.join(cd, "sup", cfg["sid"]) if cd else None
+def vt():
+    if not cd: return time.time()
+    with open(os.path.join(cd, "t")) as fh: return float(fh.read())
+def ack(v):
+    if not me: return
+    tmp = os.path.join(cd, ".ack-" + cfg["sid"])
+    with open(tmp, "w") as fh: fh.write("%.3f" % v)
+    os.replace(tmp, me)
+def leave():
+    if me and os.path.exists(me): os.unlink(me)
+    sys.exit(0)
 def nap(until):
     # Sleeps until UNTIL, but ends the supervisor once the record is gone (a stop, or the test's
     # cleanup): a sleep to a far stop time outlived its test.
-    while time.time() < until:
-        if not os.path.exists(rec): sys.exit(0)
-        time.sleep(min(0.05, max(0.0, until - time.time())))
+    while True:
+        if not os.path.exists(rec): leave()
+        c = vt()
+        if c >= until: return
+        ack(c)   # nothing is due before UNTIL
+        time.sleep(0.01 if cd else min(0.05, max(0.0, until - c)))
 def stop_at():
     if cfg["stop_after"] != "model":
         return inf if cfg["stop_after"] is None else t0 + cfg["stop_after"]
@@ -618,22 +638,36 @@ while True:
     nxt, s = (t0 + events[0]["at"] if events else inf), stop_at()
     if nxt < inf and nxt <= s:
         nap(nxt)
-        if not (os.path.exists(rec) and os.path.exists(tr)): sys.exit(0)
+        time.sleep(cfg["lag"])
+        if not (os.path.exists(rec) and os.path.exists(tr)): leave()
         e = events.pop(0)
-        n = time.time()
+        n = nxt if cd else time.time()   # the clock may have passed several events in one wait
         ts = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(n)) + ".%03dZ" % (n % 1 * 1000)
         with open(tr, "a") as fh:
             fh.write(json.dumps({"type": "user", "message": {"content": e["text"]}, "timestamp": ts}) + "\n")
             fh.write(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": e["word"]}]}, "timestamp": ts}) + "\n")
-        clock = time.time()
+        clock = n if cd else time.time()
         extra = max(extra, clock + cfg["completion_hold" if e["kind"] == "completion" else "fired_hold"])
         continue
-    if s == inf: sys.exit(0)
+    if s == inf: leave()
     nap(s)
+    time.sleep(cfg["lag"])
     if not cfg["stop_unseen"]:
+        # Under the clock, the wait for the case's look keeps acknowledging, or the case, waiting on
+        # this session before it looks, never looks. The time is read before the look is checked, so
+        # an acknowledgment never covers an advance made after the look: from then the stop is due.
+        t_end = time.time() + 300
+        while cd and cfg["case_record"] and time.time() < t_end:
+            c = vt()
+            try: seen = any(json.loads(x).get("kind") in ("round", "end")
+                            for x in open(cfg["case_record"]).read().splitlines() if x.startswith("{"))
+            except (OSError, ValueError): seen = False
+            if seen: break
+            ack(c)
+            time.sleep(0.01)
         wait_for(cfg["case_record"], ("round", "end"), ready=lambda: os.path.exists(rec))
     if os.path.exists(rec): os.unlink(rec)
-    sys.exit(0)
+    leave()
 '''
 def spawn_session(sid, u, disp, transcript, plain=False):
     rec_dir = Path(os.environ["SEAM_PROBE_PID_RECORDS"]); rec_dir.mkdir(parents=True, exist_ok=True)
@@ -879,7 +913,8 @@ if "--bg" in argv:
                  "kind": "background", "startedAt": len(rows)}); save()
     t = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(run_in))
     t.mkdir(parents=True, exist_ok=True)
-    t_launch = time.time()
+    clock_dir = os.environ.get("FAKE_CLOCK_DIR")
+    t_launch = float(Path(clock_dir, "t").read_text()) if clock_dir else time.time()
     lines = [{"type": "user", "message": {"content": prompt}}, *lines_,
              {"type": "assistant", "message": {"content": [{"type": "text", "text": os.environ.get("FAKE_CLAUDE_REPLY", "DONE")}]}}]
     # Every line carries its time, as Claude Code writes it (ISO 8601 UTC, 2.1.330).
@@ -904,14 +939,26 @@ if "--bg" in argv:
                    "idle": float(os.environ.get("FAKE_CLAUDE_IDLE") or "inf"), "pending": bool(pending),
                    "stop_after": stop_after, "completion_hold": float(os.environ.get("FAKE_CLAUDE_COMPLETION_HOLD", "inf")),
                    "fired_hold": float(os.environ.get("FAKE_CLAUDE_FIRED_HOLD", "0")),
-                   "case_record": CASE_RECORD, "stop_unseen": bool(os.environ.get("FAKE_CLAUDE_STOP_UNSEEN"))}
+                   "case_record": CASE_RECORD, "stop_unseen": bool(os.environ.get("FAKE_CLAUDE_STOP_UNSEEN")),
+                   "clock": clock_dir, "sid": sid, "lag": 0.0}
+            # FAKE_CLAUDE_SUPERVISOR_LAG ({"shell": seconds, ...}, on the display name): the supervisor
+            # takes that much real time to act on each event and stop that falls due, as on a loaded
+            # machine. Under the fake clock the case waits for it (the barrier); without, it looks first.
+            for key, d in json.loads(os.environ.get("FAKE_CLAUDE_SUPERVISOR_LAG", "{}")).items():
+                if "seam-probe-%s-" % key in disp: cfg["lag"] = float(d)
+            if clock_dir:   # registered before it starts, so no advance can outrun it
+                Path(clock_dir, "sup", sid).write_text("%.3f" % t_launch)
+            err = open(Path(os.environ["FAKE_CLAUDE_STATE"], "supervisor-%s.err" % sid), "w")   # a crash is read, not lost
             spawned(subprocess.Popen([sys.executable, "-c", SUPERVISOR, json.dumps(cfg)],
-                                     start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+                                     start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err))
     # FAKE_CLAUDE_LAUNCH_LAG ({"control": seconds, ...}, matched on the display name): the launch
     # returns that much later, after the session is up and its first turn written, as a launch does
-    # on a loaded machine.
+    # on a loaded machine. Under the fake clock the lag is clock time, which the clock's own sleep
+    # passes, so the supervisors act on it as they would on a real wait.
     for key, d in json.loads(os.environ.get("FAKE_CLAUDE_LAUNCH_LAG", "{}")).items():
-        if "seam-probe-%s-" % key in (opt(flags, "-n") or ""): time.sleep(d)
+        if "seam-probe-%s-" % key in (opt(flags, "-n") or ""):
+            if clock_dir: subprocess.run([os.environ["SEAM_PROBE_CLOCK"], "sleep", str(d)], check=True)
+            else: time.sleep(d)
     if not os.environ.get("FAKE_CLAUDE_NOID"): print("backgrounded · " + sid)
     sys.exit(0)
 print("fake claude: unhandled", argv, file=sys.stderr); sys.exit(2)
@@ -975,6 +1022,9 @@ def fake(env, tmp_path):
                        "SEAM_PROBE_SESSION_WAIT": "10", "SEAM_PROBE_SETUP_WAIT": "1"})
     env.update({"calls": tmp_path / "fake-state/calls.jsonl", "rows": tmp_path / "fake-state/rows.json", "cfg": cfg})
     yield env
+    fault = tmp_path / "fake-clock" / "fault"
+    if fault.exists():
+        pytest.fail("the fake clock's barrier timed out: " + fault.read_text().strip(), pytrace=False)
     leaked = outliving(tmp_path / "fake-state/spawned.pids")
     if leaked:
         pytest.fail("%d process(es) the fake claude started outlived the test and were killed: %s"
@@ -2152,8 +2202,10 @@ def test_manual_called_directly_on_a_terminal_reads_the_enter(env, tmp_path):
 # session present at the cap; a control that never stops) cannot wait on an event, because the cap
 # is the outcome. A never-stopping control needs only the one round every run writes before its cap
 # check, so its cap is free. A session present at the cap needs the control seen stopped before it,
-# which takes the setup and two rounds: those tests idle the control 5 s and cap the run at 90 s,
-# several times the worst setup measured, and a margin that cannot be replaced by an event.
+# which takes two rounds after its idle: those tests idle the control 5 s and cap the run at 20 s.
+# Every time here is the fake clock's (below), on which setup takes none, so a cap or an idle time
+# costs rounds rather than seconds; until 2026-11-30 they were real, and this cap was 90 s to
+# outlast the worst setup measured.
 #
 # The fake models the supervisor as measured (SUPERVISOR, in the fake claude): a session's pid record
 # goes FAKE_CLAUDE_IDLE seconds after its last turn ended, and not before the case's first look; a
@@ -2161,11 +2213,118 @@ def test_manual_called_directly_on_a_terminal_reads_the_enter(env, tmp_path):
 # that fires is a turn and holds nothing after. The release command is shortened to `sleep 1` in a
 # copy of the shipped suite.
 
+# The fake clock, which every idle test runs on (SEAM_PROBE_CLOCK; idle-lib.sh's `now` and `nap`).
+# Virtual time is in FAKE_CLOCK_DIR/t, started at the test's real start so transcript stamps and
+# cron minutes stay well formed, and only the case's `sleep` advances it. Each fake supervisor is
+# registered in FAKE_CLOCK_DIR/sup/ with the latest time by which it has acted on everything due
+# (SUPERVISOR, in the fake claude); `sleep` returns once each has caught up with the new time or
+# ended. That barrier is what makes a cap or an idle time an event: without it the case could look
+# in the instant before a supervisor removes a session its model has stopped. Past
+# FAKE_CLOCK_BARRIER real seconds it writes FAKE_CLOCK_DIR/fault, naming the supervisor behind, and
+# fails; the fixture reports a fault, so a lag never reads as a verdict.
+FAKE_CLOCK = r"""#!/usr/bin/env python3
+import os, sys, time
+d = os.environ["FAKE_CLOCK_DIR"]
+def get():
+    with open(os.path.join(d, "t")) as fh: return float(fh.read())
+if sys.argv[1:2] == ["now"]:
+    print("%.3f" % get()); sys.exit(0)
+if sys.argv[1:2] != ["sleep"] or len(sys.argv) != 3:
+    print("fake clock: usage: now | sleep SECONDS", file=sys.stderr); sys.exit(2)
+t = float("%.3f" % (get() + float(sys.argv[2])))   # the value written, or an exact ack reads as behind
+with open(os.path.join(d, ".t"), "w") as fh: fh.write("%.3f" % t)
+os.replace(os.path.join(d, ".t"), os.path.join(d, "t"))
+bound, sup = time.time() + float(os.environ.get("FAKE_CLOCK_BARRIER", "30")), os.path.join(d, "sup")
+while True:
+    behind = []
+    for n in os.listdir(sup):
+        try:
+            with open(os.path.join(sup, n)) as fh: v = float(fh.read())
+        except (OSError, ValueError): continue   # ended between the listing and the read
+        if v < t: behind.append(n)
+    if not behind: sys.exit(0)
+    if time.time() > bound:
+        with open(os.path.join(d, "fault"), "a") as fh: fh.write("at %.3f, behind: %s\n" % (t, " ".join(behind)))
+        print("fake clock: %s did not catch up with %.3f" % (" ".join(behind), t), file=sys.stderr); sys.exit(3)
+    time.sleep(0.005)
+"""
+
+
+def fake_clock(fake, tmp_path):
+    """Puts FAKE's runs on a fake clock of their own; returns its directory."""
+    d = tmp_path / "fake-clock"
+    (d / "sup").mkdir(parents=True)
+    (d / "t").write_text("%.3f" % time.time())
+    exe = tmp_path / "fake-clock-bin"
+    exe.write_text(FAKE_CLOCK)
+    exe.chmod(0o755)
+    fake["env"].update({"SEAM_PROBE_CLOCK": str(exe), "FAKE_CLOCK_DIR": str(d)})
+    return d
+
+
+def clock_call(d, *args, barrier="30"):
+    env = dict(os.environ, FAKE_CLOCK_DIR=str(d), FAKE_CLOCK_BARRIER=barrier)
+    return subprocess.run([sys.executable, "-c", FAKE_CLOCK, *args], env=env, capture_output=True, text=True,
+                          check=False, timeout=60)
+
+
+def test_fake_clock_waits_for_every_supervisor_to_catch_up(tmp_path):
+    d = fake_clock({"env": {}}, tmp_path)
+    t0 = float((d / "t").read_text())
+    (d / "sup" / "a").write_text("%.3f" % t0)
+
+    def catch_up():
+        time.sleep(0.5)
+        (d / "sup" / "a").write_text("%.3f" % (t0 + 10))
+    import threading
+    th = threading.Thread(target=catch_up)
+    started = time.time()
+    th.start()
+    r = clock_call(d, "sleep", "10")
+    th.join()
+    assert r.returncode == 0 and time.time() - started >= 0.5, (r.returncode, r.stderr)
+    assert float(clock_call(d, "now").stdout) == pytest.approx(t0 + 10)
+
+
+def test_fake_clock_compares_an_acknowledgment_with_the_time_it_wrote(tmp_path):
+    # 1796057134.364 + 0.2 is 1796057134.5640001 in floating point (about one advance in seven at
+    # epoch scale); the clock writes 1796057134.564, and a supervisor that acknowledges what it read
+    # must release the wait (it once read as behind until the bound, on every such advance).
+    d = fake_clock({"env": {}}, tmp_path)
+    (d / "t").write_text("1796057134.364")
+    (d / "sup" / "a").write_text("1796057134.364")
+
+    def ack():
+        while (d / "t").read_text() == "1796057134.364":
+            time.sleep(0.01)
+        (d / "sup" / "a").write_text((d / "t").read_text())
+    import threading
+    th = threading.Thread(target=ack)
+    th.start()
+    r = clock_call(d, "sleep", "0.2", barrier="2")
+    th.join()
+    assert r.returncode == 0 and not (d / "fault").exists(), r.stderr
+
+
+def test_fake_clock_fails_loudly_naming_a_supervisor_that_never_catches_up(tmp_path):
+    d = fake_clock({"env": {}}, tmp_path)
+    (d / "sup" / "stuck").write_text("0")
+    (d / "sup" / "gone").write_text("not a number")   # an unreadable entry is one that ended
+    r = clock_call(d, "sleep", "5", barrier="0.3")
+    assert r.returncode == 3 and "stuck" in r.stderr and "gone" not in r.stderr, r.stderr
+    assert "behind: stuck" in (d / "fault").read_text()
+
+
 IDL = "seams/session-lifecycle/idl"
 CPH = "seams/session-lifecycle/cph"
 CLASSIFY = SHIPPED / "session-lifecycle" / "classify.py"
 EARLY_CAP = 600   # a hang guard for a run that decides early: it ends once every arm is decided
-AT_CAP = 90       # a run whose outcome is read at the cap: see above
+AT_CAP = 20       # a run whose outcome is read at the cap: see above
+# Virtual seconds between the case's rounds: a fifth of the run's tolerance (2 s at the usual 10 s).
+# A test's real time is its rounds times the real cost of one (about half a second measured alone:
+# the case's python3 and seam-probe calls), not its virtual span, so the poll is as coarse as the
+# tolerance allows.
+POLL_PER_TOLERANCE = 0.2
 
 
 def only_plant(toml, case, plant):
@@ -2201,10 +2360,76 @@ def idle(fake, tmp_path, stop_after=None, idle_s=20, release_s=1, cap=EARLY_CAP,
         "SEAM_PROBE_SUITES": str(suites), "SEAM_PROBE_PID_RECORDS": str(recs), "SEAM_PROBE_DAEMON_ROSTER": str(roster),
         "FAKE_CLAUDE_LIVE_PID": str(os.getpid()), "FAKE_CLAUDE_IDLE": str(idle_s),
         "FAKE_CLAUDE_STOP_AFTER": json.dumps(stop_after or {}),
-        "SEAM_PROBE_IDLE_POLL": "0.2", "SEAM_PROBE_IDLE_MARGIN": str(margin), "SEAM_PROBE_IDLE_TOLERANCE": str(tolerance),
-        "SEAM_PROBE_IDLE_CAP": str(cap), "SEAM_PROBE_TURN_AT": "0"})
+        "SEAM_PROBE_IDLE_POLL": str(tolerance * POLL_PER_TOLERANCE), "SEAM_PROBE_IDLE_MARGIN": str(margin), "SEAM_PROBE_IDLE_TOLERANCE": str(tolerance),
+        "SEAM_PROBE_IDLE_CAP": str(cap), "SEAM_PROBE_TURN_AT": "0",
+        # The case's first-turn poll, on the fake clock; seam-probe's own setup waits read it too,
+        # and find their rows at the first look here.
+        "SEAM_PROBE_POLL": "0.5"})
+    fake_clock(fake, tmp_path)
     trust(fake, fake["sandbox"] / IDL, fake["sandbox"] / CPH)
     return suites
+
+
+# The idle cases read time and wait through idle-lib.sh's `now` and `nap`. A real run uses the
+# system clock and `sleep`; SEAM_PROBE_CLOCK names a command answering `now` and `sleep SECONDS`,
+# which a test sets so a cap or an idle time is an event, and the record's header then says so.
+IDLE_LIB = SHIPPED / "session-lifecycle" / "idle-lib.sh"
+
+
+def lib_shell(script, clock=None, tmp=None):
+    env = {k: v for k, v in os.environ.items() if k != "SEAM_PROBE_CLOCK"}
+    if clock:
+        env["SEAM_PROBE_CLOCK"] = str(clock)
+    env["SEAM_PROBE_SUITE_DIR"] = str(SHIPPED / "session-lifecycle")
+    return subprocess.run(["bash", "-c", f'. "{IDLE_LIB}"\n' + script], env=env, cwd=tmp,
+                          capture_output=True, text=True, check=False, timeout=30)
+
+
+def test_idle_lib_reads_the_system_clock_and_sleeps_when_no_clock_is_set():
+    t0 = time.time()
+    r = lib_shell('a=$(now); nap 0.3; b=$(now); printf "%s %s" "$a" "$b"')
+    a, b = map(float, r.stdout.split())
+    assert abs(a - t0) < 1.0 and b - a >= 0.3, (r.stdout, r.stderr)
+
+
+def test_idle_lib_reads_and_waits_through_a_clock_command_when_one_is_set(tmp_path):
+    clock = tmp_path / "clock"
+    clock.write_text('#!/bin/sh\ncase $1 in now) echo 1000.000 ;; sleep) echo "$2" >> "%s" ;; esac\n'
+                     % (tmp_path / "naps"))
+    clock.chmod(0o755)
+    t0 = time.time()
+    r = lib_shell('a=$(now); nap 300; printf "%s|%s" "$a" "$(cron_at 120)"', clock=clock)
+    a, cron = r.stdout.split("|", 1)
+    assert a == "1000.000" and (tmp_path / "naps").read_text() == "300\n", (r.stdout, r.stderr)
+    assert time.time() - t0 < 5, "nap slept for real"
+    # cron_at counts from the clock's time, not the system's.
+    assert float(cron.split("|")[1]) == datetime_floor_minute(1120.0), cron
+
+
+def datetime_floor_minute(t):
+    from datetime import datetime
+    return datetime.fromtimestamp(t).replace(second=0, microsecond=0).timestamp()
+
+
+def test_the_idle_cases_wait_only_through_nap():
+    # A bare sleep in a case or idle-lib.sh waits in real time while the test's clock stands still,
+    # so the run would reach no cap and end only at its hang guard. Only nap's own definition sleeps.
+    for name in ("idle-lib.sh", "idle-holders.sh", "completion-hold.sh"):
+        for n, line in enumerate((SHIPPED / "session-lifecycle" / name).read_text().splitlines(), 1):
+            code = line.split("#", 1)[0]
+            if re.search(r"(^|[;&|(]\s*|\s)sleep\s", code) and not code.lstrip().startswith("nap() {"):
+                pytest.fail(f"{name}:{n} waits with a bare sleep, not nap: {line.strip()}")
+
+
+@pytest.mark.parametrize("clock", [False, True])
+def test_idle_lib_marks_a_record_written_under_a_test_clock(tmp_path, clock):
+    stub = tmp_path / "clock"
+    stub.write_text("#!/bin/sh\necho 1000.000\n")
+    stub.chmod(0o755)
+    r = lib_shell('arms="control"; case_id=c; plant=; watch=control; t_launch=1; record=rec.jsonl; end_control=1\n'
+                  'write_header x=1', clock=stub if clock else None, tmp=tmp_path)
+    head = json.loads((tmp_path / "rec.jsonl").read_text().splitlines()[0])
+    assert head["config"].get("clock") == ("test" if clock else None), (head, r.stderr)
 
 
 def idle_run(fake, verb="run", extra_env=None, case="idle-holders"):
@@ -2282,7 +2507,7 @@ def test_idle_holders_pass_path(fake, tmp_path):
     assert head["kind"] == "header" and head["case"] == "idle-holders" and head["watch"] == IDLE_ARMS
     assert all(head["arms"][a]["turn_end"] for a in IDLE_ARMS) and end["kind"] == "end"
     assert head["config"] == {"record": record_name("idle-holders"), "tolerance": "10", "margin": "20",
-                              "cap": str(EARLY_CAP), "turn_due": head["config"]["turn_due"]}
+                              "cap": str(EARLY_CAP), "turn_due": head["config"]["turn_due"], "clock": "test"}
     assert all(seen_stopped(rounds, a) for a in ("control", "shell", "turn")), rounds
     assert all(x["arms"]["schedule"] == "running" and x["arms"]["release"] == "running" for x in rounds)
     assert rounds[0]["status"].get("shell") == "idle"
@@ -2336,6 +2561,18 @@ def test_idle_holders_a_control_gone_at_the_first_look_is_not_timed(fake, tmp_pa
     arms, _ = idle_arms(fake)
     assert set(verdicts_of(arms).values()) == {"INCONCLUSIVE"} and "already gone at the first look" in arms["shell"][1], arms
     assert r.returncode == 3
+
+
+def test_idle_holders_a_supervisor_slow_to_act_is_waited_for(fake, tmp_path):
+    # The shell arm's supervisor takes 4 s of real time to stop its session. The case's rounds cost
+    # well under a second of real time each, so without the fake clock's barrier it would see the
+    # session present several virtual seconds past its stop, beyond the margin, and FAIL the arm;
+    # with it, the case's wait ends only once the stop is made (red: the barrier removed).
+    idle(fake, tmp_path, idle_s=3, margin=4, tolerance=2)
+    idle_run(fake, extra_env={"FAKE_CLAUDE_SUPERVISOR_LAG": json.dumps({"shell": 4})})
+    arms, run_dir = idle_arms(fake)
+    assert arms["control"][0] == "PASS" and arms["shell"][0] == "PASS", arms
+    agree(arms, run_dir, record_name("idle-holders"))
 
 
 def test_idle_holders_a_control_whose_idle_ends_before_the_first_look_is_still_seen_to_stop(fake, tmp_path):
@@ -2682,28 +2919,14 @@ def test_attached_stop_skips_without_trust(fake, tmp_path):
     assert (fake["sandbox"] / ATS / ".git").exists()
 
 
-# The two tests read at the cap (AT_CAP, 90 s) are the suite's longest by twice, so the run is
-# shortest when each starts at once, on a worker of its own. pytest collects a module's tests in
-# the order of its namespace, and pytest-xdist's first hand-out gives each worker a block of
-# consecutive tests in that order: with `--maxschedchunk 1` (below) the block is always 2. FIRST is
-# laid out for that: the first at-cap test and one quick test make worker 0's block, and the
-# parametrized test's two cases (90 s and 30 s caps) make worker 1's. Every other test follows, on
-# every worker alike. Defined near the end, the at-cap tests started last and the run waited on
-# them; moved first without the fixed block, xdist's default block of 5 put them all on worker 0,
-# in series (214.8 s). Measured 2026-11-22 on 16 CPUs, 8 workers, interleaved: 157.4 s and 156.7 s
-# this way, against 223.9 s in namespace order between them.
-FIRST = ("test_completion_hold_a_session_present_at_the_cap_fails", "test_lint_accepts_a_single_command",
-         "test_completion_hold_red_of_each_plant")
-assert all(n in globals() for n in FIRST), "a test named in FIRST was renamed; name it again here"
-for _name in [*FIRST, *(n for n in list(globals()) if n.startswith("test_") and n not in FIRST)]:
-    globals()[_name] = globals().pop(_name)
-
-
 if __name__ == "__main__":
     # pytest-xdist runs the tests on several workers. Most of this suite's time is waiting on the
     # fake claude's idle caps and polls, not CPU: run one at a time it was 515 s of the base's 684 s
     # cold run (measured 2026-11-21). Every test's state is under its own tmp_path,
     # which xdist makes per worker. A `-n` given on the command line comes later and wins.
+    # `--maxschedchunk 1` hands each worker one test at a time, so no worker is left holding a queue
+    # of slow tests while others sit idle. (Until 2026-11-30 the two tests read at a 90 s cap were
+    # also moved first, to start at once; on the fake clock neither is long.)
     workers = str(min(8, os.cpu_count() or 2))
     sys.exit(pytest.main([__file__, "-q", "-p", "no:cacheprovider", "-n", workers, "--maxschedchunk", "1",
                           *sys.argv[1:]]))

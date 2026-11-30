@@ -31,7 +31,17 @@ getv() { eval "printf '%s' \"\${$1:-}\""; }
 setv() { eval "$1=\$2"; }
 
 command -v python3 >/dev/null 2>&1 || { all SKIPPED "python3 is not installed (this case's time arithmetic needs it)"; exit 0; }
-now() { python3 -c 'import time; print("%.3f" % time.time())'; }
+# The clock. A real run reads the system clock and waits with sleep. SEAM_PROBE_CLOCK names a command
+# answering `now` (epoch seconds) and `sleep SECONDS`, which the suite's tests set so that a cap or an
+# idle time is an event rather than a wait (tests/test-seam-probe.py, the fake clock); the record's
+# header then carries clock=test, so a verdict judged from it cannot pass for a real measurement.
+if [ -n "${SEAM_PROBE_CLOCK:-}" ]; then
+  now() { "$SEAM_PROBE_CLOCK" now; }
+  nap() { "$SEAM_PROBE_CLOCK" sleep "$1"; }
+else
+  now() { python3 -c 'import time; print("%.3f" % time.time())'; }
+  nap() { sleep "$1"; }
+fi
 since() { python3 -c 'import sys; print("%.3f" % (float(sys.argv[1]) - float(sys.argv[2])))' "$1" "$2"; }
 atleast() { python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) >= float(sys.argv[2]) else 1)' "$1" "$2"; }
 
@@ -40,10 +50,10 @@ atleast() { python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) >= float(sy
 # job is due at that minute's start, up to a minute before the instant.
 cron_at() {
   python3 -c '
-import sys, time
+import sys
 from datetime import datetime
-t = datetime.fromtimestamp(time.time() + sum(float(x) for x in sys.argv[1:])).replace(second=0, microsecond=0)
-print("%d %d %d %d *|%.3f" % (t.minute, t.hour, t.day, t.month, t.timestamp()))' "$@"
+t = datetime.fromtimestamp(sum(float(x) for x in sys.argv[1:])).replace(second=0, microsecond=0)
+print("%d %d %d %d *|%.3f" % (t.minute, t.hour, t.day, t.month, t.timestamp()))' "$(now)" "$@"
 }
 
 # The fixture and its trust. SKIPPED with the step that fixes it, the fixture left in place for it,
@@ -114,7 +124,7 @@ await_first_turns() {
     pending=${still# }
     [ -z "$pending" ] && break
     if atleast "$(since "$(now)" "$t_wait")" "$session_wait"; then break; fi
-    sleep "$first_poll"
+    nap "$first_poll"
   done
   for a in $pending; do setv res_$a "INCONCLUSIVE|the first turn did not finish within ${session_wait}s (no DONE in its transcript), so its idle clock never started"; done
 }
@@ -212,6 +222,7 @@ write_header() { # CONFIG...
   local a args=()
   for a in $arms; do args+=(--turn-end "$a=$(getv end_$a)" --pre "$a=$(getv res_$a)"); done
   for a in "$@"; do args+=(--config "$a"); done
+  [ -n "${SEAM_PROBE_CLOCK:-}" ] && args+=(--config "clock=test")
   : > "$record"
   classify header "$record" --case "$case_id" --plant "$plant" --arms "$arms" --watch "$watch" \
     --t-launch "$t_launch" --config "record=$(basename "$record")" "${args[@]}"
