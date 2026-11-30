@@ -60,6 +60,21 @@ that tool is missing, cannot tell (exit 3) or times out; `--json` carries an `ag
 tool's own object or `{"checked": false, "reason": ...}`. It is a report only and changes no exit
 code; on any other system nothing is added.
 
+TIME BUDGETS. For the base only, `status` holds the latest apply to three budgets and prints one
+`budget` line for each it can judge, ending `within` or `OVER BUDGET`. A breach is a finding for
+the base's owner, never a failure: the apply deployed and nothing exits non-zero for it.
+  pre      `start` to `deployed` or `refused`: 2 minutes when that line's `pre: <n> ran, <m>
+           replayed` shows a suite replayed (warm), 5 minutes when none did (cold). A pre with no
+           counts (one recorded before they were written) or a skipped one is timed, not judged.
+  post     the latest finished post run, `post-start` to `post-pass` or `post-FAIL`: 5 minutes.
+  suites   each suite the post line's `over <n>s: ...` names (tests/apply-suites.py writes it from
+           the post run's Nx profile): over that many seconds. A post line without it makes no
+           claim about the suites.
+`--json` carries these as each instance's `budgets`: null for the overlay, else `pre`, `post` and
+`suites`, each null when the ledger cannot say. `pre` has `seconds`, `kind` (warm, cold, skipped
+or null), `ran`, `replayed`, `budget_seconds` and `over`; `post` has `seconds`, `budget_seconds`
+and `over`; `suites` has `budget_seconds`, `over` and `suites`, a list of `{suite, seconds}`.
+
 WAIT. Polls THIS machine's ledger every --interval (default 30s), prints each new event as it
 lands and one `waiting` line per poll, so silence never looks like waiting correctly. It exits 0
 once every instance named by --instances (default `base,overlay`; `base` for a machine with no
@@ -118,6 +133,13 @@ MAX_LINES = 1000
 COLUMNS = 7
 DEFAULT_TIMEOUT = 30 * 60
 DEFAULT_INTERVAL = 30
+# The base apply's time budgets, in seconds: a pre with one suite or more replayed, and a pre with
+# none replayed or a post run. The one-suite budget is read from the post line's own detail.
+WARM_PRE_BUDGET = 120
+COLD_BUDGET = 300
+COUNTS_RE = re.compile(r"\bpre: (\d+) ran, (\d+) replayed\b")
+OVER_RE = re.compile(r"\bover (\d+)s: ([^;]*)")
+SUITE_RE = re.compile(r"^(\S+) (\d+)s$")
 
 
 class Usage(Exception):
@@ -377,12 +399,85 @@ def instance_view(rows, inst, at_now):
             "source": mine[-1]["source"] if mine else None,
             "source_head": None, "source_ahead": None,
             "post": event_dict(posts[-1]) if posts else None,
-            "post_run": post_run_view(mine, at_now)}
+            "post_run": post_run_view(mine, at_now),
+            "budgets": budgets_view(mine, since) if inst == "base" else None}
     if deployed and view["source"]:
         view["source_head"] = git_head(view["source"])
         if view["source_head"] != "unknown":
             view["source_ahead"] = view["source_head"] != view["deployed_head"]
     return view
+
+
+def pre_budget(since):
+    """The latest apply's pre wall, `start` to its `deployed` or `refused`, against its budget: warm
+    when its counts say a suite replayed, cold when none did. None while it has no end."""
+    ends = [r for r in since if r["event"] in ("deployed", "refused")]
+    if not since or not ends:
+        return None
+    view = {"seconds": int(ends[0]["at"] - since[0]["at"]), "kind": None, "ran": None,
+            "replayed": None, "budget_seconds": None, "over": None}
+    if any(r["event"] == "skipped" for r in since):
+        view["kind"] = "skipped"
+        return view
+    m = COUNTS_RE.search(ends[0]["detail"])
+    if m:
+        ran, replayed = int(m.group(1)), int(m.group(2))
+        limit = WARM_PRE_BUDGET if replayed else COLD_BUDGET
+        view.update({"kind": "warm" if replayed else "cold", "ran": ran, "replayed": replayed,
+                     "budget_seconds": limit, "over": view["seconds"] > limit})
+    return view
+
+
+def budgets_view(mine, since):
+    """The base's latest pre wall and latest finished post run against their time budgets (see
+    TIME BUDGETS in the help): `pre`, `post` and `suites`, each None when the ledger cannot say."""
+    view = {"pre": pre_budget(since), "post": None, "suites": None}
+    starts = [i for i, r in enumerate(mine) if r["event"] == "post-start"]
+    if not starts:
+        return view
+    began = mine[starts[-1]]
+    results = [r for r in mine[starts[-1] + 1:] if r["event"] in ("post-pass", "post-FAIL")]
+    if not results:
+        return view
+    secs = int(results[0]["at"] - began["at"])
+    view["post"] = {"seconds": secs, "budget_seconds": COLD_BUDGET, "over": secs > COLD_BUDGET}
+    m = OVER_RE.search(results[0]["detail"])
+    if m:
+        suites = []
+        for item in m.group(2).split(","):
+            sm = SUITE_RE.match(item.strip())
+            if sm:
+                suites.append({"suite": sm.group(1), "seconds": int(sm.group(2))})
+        view["suites"] = {"budget_seconds": int(m.group(1)), "over": bool(suites), "suites": suites}
+    return view
+
+
+def budget_lines(b):
+    """The human view's `budget` lines; a breach ends in OVER BUDGET."""
+    def verdict(over):
+        return "OVER BUDGET" if over else "within"
+
+    out = []
+    pre = b["pre"]
+    if pre and pre["kind"] == "skipped":
+        out.append("budget pre: %ds, suites skipped, so no limit applies" % pre["seconds"])
+    elif pre and pre["kind"] is None:
+        out.append("budget pre: %ds, no suite counts recorded, so no limit applies" % pre["seconds"])
+    elif pre:
+        out.append("budget pre: %ds, %s (%d ran, %d replayed), limit %ds: %s" % (
+            pre["seconds"], pre["kind"], pre["ran"], pre["replayed"], pre["budget_seconds"],
+            verdict(pre["over"])))
+    if b["post"]:
+        out.append("budget post: %ds, limit %ds: %s" % (
+            b["post"]["seconds"], b["post"]["budget_seconds"], verdict(b["post"]["over"])))
+    su = b["suites"]
+    if su and su["suites"]:
+        out.append("budget suites: %d over %ds (%s): %s" % (
+            len(su["suites"]), su["budget_seconds"],
+            ", ".join("%s %ds" % (x["suite"], x["seconds"]) for x in su["suites"]), verdict(True)))
+    elif su:
+        out.append("budget suites: none over %ds: within" % su["budget_seconds"])
+    return out
 
 
 def event_dict(r):
@@ -492,6 +587,8 @@ def human(inst, v):
     if v["post"]:
         out.append("         latest post result: %s at %s%s" % (
             v["post"]["event"], v["post"]["time"], " (" + v["post"]["detail"] + ")" if v["post"]["detail"] else ""))
+    if v.get("budgets"):
+        out.extend("         " + ln for ln in budget_lines(v["budgets"]))
     return "\n".join(out)
 
 

@@ -687,5 +687,108 @@ def test_a_tool_that_prints_no_json_is_not_checked(e):
     assert "not checked" in e.run(FAKE_UNAME="Darwin").stdout.splitlines()[-1]
 
 
+
+# --- time budgets (D2): each base apply's walls against its budgets --------------------------------
+
+def budgeted(e, pre_s, counts, post_s=None, post_detail="log: /x; over 120s: none; slowest: s 9s",
+             end="deployed"):
+    """A base apply: `start`, then `deployed` (or `refused`) pre_s seconds later carrying `counts`,
+    then a post run of post_s seconds whose result carries post_detail."""
+    src = e.tmp / "src" if (e.tmp / "src" / ".git").exists() else e.repo()
+    h = e.head(src)
+    rows = [(iso(T0), "base", "start", h, ""),
+            (iso(T0 + pre_s), "base", end, h, counts)]
+    if post_s is not None:
+        rows += [(iso(T0 + pre_s), "base", "post-start", h, ""),
+                 (iso(T0 + pre_s + post_s), "base", "post-pass", h, post_detail)]
+    e.plant(*rows)
+    return status(e)["instances"]["base"]["budgets"]
+
+
+def budget_lines(e):
+    return [ln.strip() for ln in e.run().stdout.splitlines() if ln.strip().startswith("budget ")]
+
+
+def test_a_warm_pre_is_held_to_two_minutes(e):
+    b = budgeted(e, 121, "pre: 2 ran, 3 replayed")
+    assert b["pre"] == {"seconds": 121, "kind": "warm", "ran": 2, "replayed": 3,
+                        "budget_seconds": 120, "over": True}
+    assert budget_lines(e) == ["budget pre: 121s, warm (2 ran, 3 replayed), limit 120s: OVER BUDGET"]
+
+
+def test_a_warm_pre_inside_its_budget_is_within(e):
+    b = budgeted(e, 120, "pre: 2 ran, 3 replayed")
+    assert b["pre"]["over"] is False
+    assert budget_lines(e) == ["budget pre: 120s, warm (2 ran, 3 replayed), limit 120s: within"]
+
+
+def test_a_cold_pre_is_held_to_five_minutes(e):
+    b = budgeted(e, 290, "pre: 5 ran, 0 replayed")
+    assert (b["pre"]["kind"], b["pre"]["budget_seconds"], b["pre"]["over"]) == ("cold", 300, False)
+    e.ledger.unlink()
+    b = budgeted(e, 301, "pre: 5 ran, 0 replayed")
+    assert b["pre"]["over"] is True
+
+
+def test_a_refused_pre_is_timed_too(e):
+    b = budgeted(e, 130, "suites failed: test-x.sh; report: /r; pre: 1 ran, 4 replayed", end="refused")
+    assert (b["pre"]["kind"], b["pre"]["over"]) == ("warm", True)
+
+
+def test_a_pre_with_no_counts_has_no_budget_to_judge(e):
+    b = budgeted(e, 500, "")
+    assert b["pre"] == {"seconds": 500, "kind": None, "ran": None, "replayed": None,
+                        "budget_seconds": None, "over": None}
+    assert budget_lines(e) == ["budget pre: 500s, no suite counts recorded, so no limit applies"]
+
+
+def test_a_post_run_is_held_to_five_minutes_and_each_suite_to_two(e):
+    b = budgeted(e, 60, "pre: 1 ran, 4 replayed", post_s=301,
+                 post_detail="log: /x; over 120s: suite-sleepy 121s, suite-b 130s; slowest: suite-b 130s")
+    assert b["post"] == {"seconds": 301, "budget_seconds": 300, "over": True}
+    assert b["suites"] == {"budget_seconds": 120, "over": True,
+                           "suites": [{"suite": "suite-sleepy", "seconds": 121},
+                                      {"suite": "suite-b", "seconds": 130}]}
+    assert budget_lines(e)[1:] == [
+        "budget post: 301s, limit 300s: OVER BUDGET",
+        "budget suites: 2 over 120s (suite-sleepy 121s, suite-b 130s): OVER BUDGET"]
+
+
+def test_a_post_run_inside_its_budgets_is_within(e):
+    b = budgeted(e, 60, "pre: 1 ran, 4 replayed", post_s=300)
+    assert (b["post"]["over"], b["suites"]["over"], b["suites"]["suites"]) == (False, False, [])
+    assert budget_lines(e)[1:] == ["budget post: 300s, limit 300s: within",
+                                   "budget suites: none over 120s: within"]
+
+
+def test_a_post_result_with_no_suite_field_makes_no_suite_claim(e):
+    b = budgeted(e, 60, "pre: 1 ran, 4 replayed", post_s=200, post_detail="log: /x; slowest: s 9s")
+    assert b["suites"] is None
+    assert not any(ln.startswith("budget suites") for ln in budget_lines(e))
+
+
+def test_a_post_run_still_going_has_no_wall_yet(e):
+    src = e.repo()
+    h = e.head(src)
+    e.plant((iso(T0), "base", "start", h, ""), (iso(T0 + 60), "base", "deployed", h, "pre: 1 ran, 4 replayed"),
+            (iso(T0 + 60), "base", "post-start", h, ""))
+    b = status(e, APPLY_STATUS_NOW=str(T0 + 100))["instances"]["base"]["budgets"]
+    assert b["post"] is None and b["suites"] is None
+
+
+def test_the_overlay_has_no_budgets(e):
+    budgeted(e, 60, "pre: 1 ran, 4 replayed")
+    assert status(e)["instances"]["overlay"]["budgets"] is None
+
+
+def test_a_skipped_pre_has_no_budget(e):
+    src = e.repo()
+    h = e.head(src)
+    e.plant((iso(T0), "base", "start", h, ""), (iso(T0 + 1), "base", "skipped", h, "why"),
+            (iso(T0 + 200), "base", "deployed", h, ""))
+    b = status(e)["instances"]["base"]["budgets"]
+    assert (b["pre"]["kind"], b["pre"]["over"]) == ("skipped", None)
+    assert budget_lines(e) == ["budget pre: 200s, suites skipped, so no limit applies"]
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q", *sys.argv[1:]]))

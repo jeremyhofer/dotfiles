@@ -94,6 +94,16 @@ that is still going from one that died), then `post-pass` or
 `post-FAIL` (naming the failing suites and the log) when its run ends. A ledger failure of any kind
 is ignored here: it never changes a hook's exit code.
 
+TIME BUDGETS. Two details let `apply-status` hold each apply to its time budgets (a warm pre, a
+cold pre, a post, one suite). `deployed`, and a `refused` whose suites ran, end with
+`pre: <n> ran, <m> replayed`, counted from the pre profile's per-task status (a status naming a
+cache is a replay), so a pre with one suite or more replayed is told from a cold one. `pre` deletes
+its profile first, before any skip, so a skipped pre leaves no counts rather than the last run's.
+`post-pass` and `post-FAIL` carry `over 120s: <suite> <seconds>s, ...`, longest first, or
+`over 120s: none`, from the post profile; with no profile they carry neither, since a missing
+profile proves nothing about the suites. A breach is a finding for whoever owns these suites, never
+a failure: the apply deploys and the run's result stands.
+
 THE REPORT. `pre` and `check` keep Nx's output in a log under $TMPDIR and print one summary line on a
 pass (how many suites ran, how many replayed from the cache, and the three slowest suites from the
 profile), deleting the log. `post`'s ledger line names its three slowest suites too, pass or fail. On a failure they
@@ -182,6 +192,7 @@ TARGET = "test"
 KEEP_LOGS = 5
 PROFILE_DIR = ".nx"   # gitignored; each mode's latest Nx profile is kept there
 KEEP_PROFILES = 30   # dated copies of each mode's profile, under the state directory
+SUITE_BUDGET = 120   # seconds; a post suite longer than this is named in its ledger line
 LEDGER_TOOL = SRC / "private_dot_local" / "bin" / "executable_apply-status"
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
@@ -526,6 +537,50 @@ def with_slowest(text: str, env: dict, mode: str) -> str:
     return f"{text}; {tail}" if tail else text
 
 
+def profile_tasks(env: dict, mode: str):
+    """The task events of this mode's last profile, or None when it is missing or cannot be read."""
+    try:
+        events = json.loads(profile_file(env, mode).read_text())
+        return [e for e in events if isinstance(e, dict) and e.get("ph") == "X"]
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def pre_counts(env: dict) -> str:
+    """"pre: <n> ran, <m> replayed" from the pre profile's per-task status, so apply-status can tell
+    a warm pre (one suite or more replayed) from a cold one; "" with no profile. Never raises."""
+    tasks = profile_tasks(env, "pre")
+    if tasks is None:
+        return ""
+    try:
+        status = [str((e.get("args") or {}).get("status", "")) for e in tasks]
+    except AttributeError:
+        return ""
+    ran = sum(1 for st in status if st in ("success", "failure"))
+    replayed = sum(1 for st in status if "cache" in st)
+    return f"pre: {ran} ran, {replayed} replayed"
+
+
+def over_budget(env: dict) -> str:
+    """"over 120s: <project> <seconds>s, ..." longest first, or "over 120s: none", from the post
+    profile; "" with no profile, so a missing profile is never read as every suite within budget."""
+    tasks = profile_tasks(env, "post")
+    if tasks is None:
+        return ""
+    try:
+        slow = sorted(((float(e["dur"]) / 1e6, str(e["name"]).split(":")[0]) for e in tasks),
+                      reverse=True)
+    except (KeyError, ValueError, TypeError):
+        return ""
+    over = [f"{name} {secs:.0f}s" for secs, name in slow if secs > SUITE_BUDGET]
+    return f"over {SUITE_BUDGET}s: " + (", ".join(over) or "none")
+
+
+def post_detail(text: str, env: dict) -> str:
+    tail = over_budget(env)
+    return with_slowest(f"{text}; {tail}" if tail else text, env, "post")
+
+
 def read_log(path: Path) -> list:
     try:
         text = path.read_text(errors="replace")
@@ -655,15 +710,17 @@ def keep_report(logpath: Path) -> Path:
     return dest
 
 
-def refuse(what: str, report: Path | None) -> None:
+def refuse(what: str, report: Path | None, counts: str = "") -> None:
     """Record a refusal in the ledger and announce it through the alert hook."""
     tail = f"; report: {report}" if report else ""
-    ledger("refused", f"{what}{tail}")
+    ledger("refused", f"{what}{tail}" + (f"; {counts}" if counts else ""))
     alert_hook(f"dotfiles pre-apply: apply REFUSED: {what}{tail}")
 
 
 def pre() -> int:
     ledger("start")
+    # `post` reports this apply's counts from the pre profile; a pre that skips must leave none.
+    profile_file(hook_env(), "pre").unlink(missing_ok=True)
     if os.environ.get("DOTFILES_SKIP_PRE_APPLY") == "1":
         say("pre-apply", "SKIPPED by DOTFILES_SKIP_PRE_APPLY=1; the apply goes ahead untested.")
         ledger("skipped", "DOTFILES_SKIP_PRE_APPLY=1")
@@ -717,7 +774,8 @@ def pre() -> int:
     print(f"\n  why, in full: {logpath}", file=sys.stderr)
     for project in failed:
         print(f"  re-run one:   {rerun_hint(project)}", file=sys.stderr)
-    refuse("suites failed: " + (", ".join(suite_file(p) for p in failed) or "none named, see the report"), logpath)
+    refuse("suites failed: " + (", ".join(suite_file(p) for p in failed) or "none named, see the report"),
+           logpath, pre_counts(env))
     return 1
 
 
@@ -884,7 +942,7 @@ def clean_tree(env: dict) -> str:
 
 
 def post_detach() -> int:
-    ledger("deployed")
+    ledger("deployed", pre_counts(hook_env()))
     if os.environ.get("DOTFILES_SKIP_POST_APPLY") == "1":
         say("post-apply", "SKIPPED by DOTFILES_SKIP_POST_APPLY=1; the suites do not run after this apply.")
         return 0
@@ -944,7 +1002,7 @@ def post_body(env: dict, sd: Path) -> int:
     tmp.write_text(f"{now} {tree or 'dirty'} {result} {logpath}\n")
     os.replace(tmp, sd / "post-apply.last")
     if rc == 0:
-        ledger("post-pass", with_slowest(f"log: {logpath}", env, "post"), head)
+        ledger("post-pass", post_detail(f"log: {logpath}", env), head)
         return 0
     lines = read_log(logpath)
     misses = cache_misses(lines, failures(lines))
@@ -954,7 +1012,7 @@ def post_body(env: dict, sd: Path) -> int:
                 log.write(hint + "\n")
     suites = [suite_file(p) for p in failures(lines)]
     what = ", ".join(suites) or (f"none ran ({refusal})" if refusal else "unknown")
-    ledger("post-FAIL", with_slowest(f"suites: {what}; log: {logpath}", env, "post"), head)
+    ledger("post-FAIL", post_detail(f"suites: {what}; log: {logpath}", env), head)
     alert_hook(f"dotfiles post-apply: suites failed after the apply: {what}; log: {logpath}")
     return 1
 

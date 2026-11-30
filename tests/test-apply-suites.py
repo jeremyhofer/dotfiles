@@ -1095,7 +1095,7 @@ def test_a_dry_run_is_recorded_as_a_dry_run_not_an_apply(rig, args):
     assert rig.events() == ["dry-run", "dry-run", "dry-run"]
     assert [r[3] for r in rig.ledger()] == ["start", "post-start",
                                             "post-pass: log: " + rig.status.read_text().split()[3]
-                                            + "; " + SLOWEST]
+                                            + "; over 120s: none; " + SLOWEST]
 
 
 def test_a_refusal_in_a_dry_run_is_not_recorded_as_a_refusal(rig):
@@ -1436,6 +1436,74 @@ def test_the_post_run_seeds_uv_s_cache_before_its_suites(rig):
     [call] = rig.nx_calls()
     assert call["seeded"] is True and call["env"]["UV_OFFLINE"] == "1"
 
+
+
+# --- time budgets (D2): what an apply's ledger lines carry for apply-status ------------------------
+
+def statused(*pairs):
+    """A profile of tasks with Nx's per-task status: (project, seconds, status)."""
+    return [{"name": f"{p}:test", "ph": "X", "ts": 0, "dur": int(s * 1_000_000), "pid": 1, "tid": 0,
+             "args": {"status": st}} for p, s, st in pairs]
+
+
+MIXED = statused(("suite-a", 3, "success"), ("suite-b", 1, "local-cache-kept-existing"),
+                 ("suite-c", 1, "local-cache"), ("suite-d", 1, "remote-cache"),
+                 ("suite-e", 40, "success"))
+
+
+def test_deployed_carries_how_many_pre_suites_ran_and_replayed(rig):
+    rig.nx_profile.write_text(json.dumps(MIXED))
+    assert rig.run("pre").returncode == 0
+    rig.run("post", DOTFILES_SKIP_POST_APPLY="1")
+    [deployed] = [r for r in rig.ledger() if r[1] == "deployed"]
+    assert deployed[3] == "pre: 2 ran, 3 replayed", deployed
+
+
+def test_a_refusal_carries_the_counts_of_the_run_it_refused(rig):
+    rig.nx_out.write_text(NX_FAIL)
+    rig.nx_profile.write_text(json.dumps(MIXED))
+    assert rig.run("pre", NX_STUB_RC="1").returncode == 1
+    [refused] = [r for r in rig.ledger() if r[1] == "refused"]
+    assert refused[3].endswith("; pre: 2 ran, 3 replayed"), refused
+
+
+@pytest.mark.parametrize("why", ["switch", "tool"])
+def test_a_skipped_pre_leaves_no_counts_and_never_the_last_runs(rig, why):
+    old = rig.src / ".nx" / "profile-pre.json"
+    old.parent.mkdir()
+    old.write_text(json.dumps(MIXED))
+    extra = {"DOTFILES_SKIP_PRE_APPLY": "1"} if why == "switch" else {}
+    if why == "tool":
+        (rig.bin / "uv").unlink()
+    assert rig.run("pre", **extra).returncode == 0
+    rig.run("post", DOTFILES_SKIP_POST_APPLY="1")
+    [deployed] = [r for r in rig.ledger() if r[1] == "deployed"]
+    assert deployed[3] == "" and not old.exists(), deployed
+
+
+@pytest.mark.parametrize("rc", ["0", "1"])
+def test_post_names_each_suite_over_the_one_suite_budget(rig, rc):
+    if rc == "1":
+        rig.nx_out.write_text(NX_FAIL)
+    rig.nx_profile.write_text(json.dumps(statused(
+        ("suite-sleepy", 121, "success"), ("suite-edge", 120, "success"),
+        ("suite-slower", 150.4, "success"), ("suite-quick", 5, "success"))))
+    rig.run("post", "--run", NX_STUB_RC=rc)
+    [row] = [r for r in rig.ledger() if r[1] in ("post-pass", "post-FAIL")]
+    assert "; over 120s: suite-slower 150s, suite-sleepy 121s; slowest: " in row[3], row
+
+
+def test_post_with_no_suite_over_the_budget_says_none(rig):
+    rig.run("post", "--run")
+    [row] = [r for r in rig.ledger() if r[1] == "post-pass"]
+    assert "; over 120s: none; " in row[3] and row[3].endswith("; " + SLOWEST), row
+
+
+def test_post_with_no_profile_makes_no_budget_claim(rig):
+    rig.nx_profile.unlink()
+    rig.run("post", "--run")
+    [row] = [r for r in rig.ledger() if r[1] == "post-pass"]
+    assert "over 120s" not in row[3], row
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q", *sys.argv[1:]]))
