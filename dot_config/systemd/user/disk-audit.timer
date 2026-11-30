@@ -1,0 +1,12 @@
+# Once a day. Persistent=true runs a missed run at the next start, so a machine that was off or
+# asleep at the scheduled time still gets that day's record.
+[Unit]
+Description=Record where the disk is going, daily
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=30min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

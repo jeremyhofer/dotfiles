@@ -32,6 +32,18 @@ Entries are newest first.
 
 ---
 
+## 2026-11-29 (disk-audit: a read-only report of where the disk is going)
+
+Nothing to do. A new tool, `disk-audit`, reports each btrfs filesystem's use and profiles, the
+subvolume layout, each snapper config's snapshots (flagging any whose cleanup label is blank and so
+never expires), the well-known caches and whether a snapshot holds each, and every linked worktree of
+the fleet manifest's repositories with its size and merge state; it ends with the `sudo` commands for
+what needs root, and runs no delete and no `sudo` itself. On Linux a systemd user timer
+(`disk-audit.timer`, daily, idle CPU and I/O priority) runs `disk-audit record`, which keeps a JSON
+record per day under `$XDG_STATE_HOME/disk-audit` (400 days); `disk-audit history` compares two of
+them. The timer is enabled by the symlink the apply creates in `timers.target.wants`; a machine
+without btrfs or snapper gets the caches and worktrees sections only. macOS has no timer yet.
+
 ## 2026-11-28 (fleet-repo: worktrunk's default branch follows a declared `branch:`)
 
 Nothing to do for a new clone; an existing standard clone needs one command. When a standard

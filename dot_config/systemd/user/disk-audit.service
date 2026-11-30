@@ -1,0 +1,10 @@
+# Writes today's disk-audit report to the state directory. See `disk-audit --help`.
+# Low CPU and I/O priority: the audit walks caches and worktrees and must not slow the machine down.
+[Unit]
+Description=Record where the disk is going (disk-audit)
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/disk-audit record
+Nice=10
+IOSchedulingClass=idle
