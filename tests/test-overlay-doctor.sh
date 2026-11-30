@@ -553,4 +553,27 @@ out=$(PATH="$tmp/trbin:$PATH" OVERLAY_DOCTOR_TRUST=1 OVERLAY_SRC="$tmp/ov" sh "$
 printf '%s\n' "$out" | grep -q 'OK .*Tier W' || { echo "FAIL(W6): OVERLAY_DOCTOR_TRUST=1 did not run it on the work domain"; echo "$out"; exit 1; }
 rm -f "$tmp/trbin/chezmoi" "$tmp/trbin/claude-trust-check"
 echo "ok:   Tier W: trust reported as advisory (all trusted, names needing a click, unknown, absent tool; skipped on work unless asked)"
+
+# ---- Tier G: sandbox grants are advisory and reported as a count -----------------------------------
+# A stub sandbox-grants answers by exit status; SANDBOX_GRANTS_FILE points at a planted grants copy,
+# so the tier runs whether or not this machine has applied the base.
+mkdir -p "$tmp/sgbin"; printf '[]\n' > "$tmp/sg.json"
+stub_sg() { # $1 exit status, $2 stdout
+  printf '#!/bin/sh\n[ "${1:-}" = check ] || exit 9\nprintf "%%s\\n" "%s"\nexit %s\n' "$2" "$1" > "$tmp/sgbin/sandbox-grants"
+  chmod +x "$tmp/sgbin/sandbox-grants"
+}
+sgrun() { out=$(PATH="$tmp/sgbin:$tmp/dombin:$PATH" SANDBOX_GRANTS_FILE="$1" OVERLAY_SRC="$tmp/ov" sh "$script" 2>&1) && rc=0 || rc=$?; }
+stub_sg 0 "sandbox-grants: every in-session grant (3) is in ~/.claude/settings.json"; sgrun "$tmp/sg.json"
+printf '%s\n' "$out" | grep -q 'OK .*Tier G' || { echo "FAIL(G1): clean grants not reported"; echo "$out"; exit 1; }
+stub_sg 1 "MISSING  write grant ~/a (a) is not in x
+INERT    p: sandbox.excludedCommands in /r/.claude/settings.local.json"; sgrun "$tmp/sg.json"
+[ "$rc" -eq 0 ] || { echo "FAIL(G2): findings changed the exit status to $rc"; echo "$out"; exit 1; }
+printf '%s\n' "$out" | grep -q 'advisory .*Tier G: 2 sandbox-grant finding' || { echo "FAIL(G2): the count not reported"; echo "$out"; exit 1; }
+printf '%s\n' "$out" | grep -q '/r/.claude' && { echo "FAIL(G2): a path was printed"; echo "$out"; exit 1; }
+stub_sg 2 "sandbox-grants: unreadable"; sgrun "$tmp/sg.json"
+printf '%s\n' "$out" | grep -q 'Tier G: sandbox-grants check could not read' || { echo "FAIL(G3): exit 2 not reported"; echo "$out"; exit 1; }
+sgrun "$tmp/absent.json"
+printf '%s\n' "$out" | grep -q 'Tier G' && { echo "FAIL(G4): reported with no grants copy"; echo "$out"; exit 1; }
+rm -f "$tmp/sgbin/sandbox-grants"
+echo "ok:   Tier G: sandbox grants reported as advisory (clean, a count of findings, unreadable, no grants copy)"
 echo "PASS"

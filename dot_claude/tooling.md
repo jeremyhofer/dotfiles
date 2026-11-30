@@ -44,7 +44,8 @@ codes, state files, caveats). This file is short on purpose: every session loads
 - Claude Code: `claude-usage-report` (where tokens went; `--sessions` per session) ·
   `claude-usage-override` (one temporary override of usage throttles) · `context-footprint` (bytes
   of always-on context against a budget) · `memory-doctor` (auto-memory store health) ·
-  `claude-context-probe` (what Claude Code loads) · `claude-project-settings` (writes declared repo
+  `claude-context-probe` (what Claude Code loads) · `sandbox-grants` (the base tools' sandbox
+  grants; `check`: does this machine carry them) · `claude-project-settings` (writes declared repo
   and directory settings) · `claude-trust-check` (unaccepted workspace-trust prompts) ·
   `claude-mask-sweep` (stale sandbox placeholder files) · `install-claude-plugins` ·
   `claude-dispatch-hook` (refuses a dispatch naming no model, or Fable without its opt-in) ·

@@ -1,0 +1,125 @@
+# Sandbox grants
+
+How a tool shipped by this base gets the access it needs inside a sandboxed Claude Code session, on
+every machine, and how to tell whether a machine has it. Read before adding a tool that keeps state,
+before granting a session anything, and after a Claude Code upgrade.
+
+## Terms
+
+- **Sandbox.** Claude Code runs each Bash command a session issues inside an OS sandbox (bubblewrap on
+  Linux, Seatbelt on macOS) that may write only the session's working directories and what settings
+  grant. A command outside that set is refused, often as `Read-only file system`.
+- **Grant.** A settings entry that widens the sandbox. Three kinds matter here:
+  `sandbox.filesystem.allowWrite` (a path the sandbox may write), `sandbox.excludedCommands` (a
+  command that runs outside the sandbox altogether) and `sandbox.network.allowedDomains` (a host the
+  sandbox may reach).
+- **Layer.** One of the files Claude Code merges into a session's settings: managed (root-owned, set by
+  an administrator: `/etc/claude-code/managed-settings.json` and `managed-settings.d/*.json` on Linux,
+  `/Library/Application Support/ClaudeCode/` on macOS), the `--settings` file given at launch, the
+  user's `~/.claude/settings.json`, and a repository's `.claude/settings.json` and
+  `.claude/settings.local.json`. Grant lists from every layer are combined.
+- **Admin-required sandbox.** One whose escape hatch an administrator has closed: managed settings (or
+  a `--settings` file) set `sandbox.allowUnsandboxedCommands: false`, or managed settings set
+  `sandbox.network.allowManagedDomainsOnly: true`. The same `false` in the user's own file does not
+  make it admin-required.
+- **Seat.** A long-running named session that `fleet-canonicals` launches
+  ([`fleet-sessions.md`](fleet-sessions.md)).
+
+## Which layers can grant
+
+| Layer | Plain sandbox | Admin-required sandbox |
+| --- | --- | --- |
+| managed settings | grants | grants |
+| `--settings` (a seat's launch file, `canonicalLaunchSettings`) | grants | grants |
+| user `~/.claude/settings.json` (this base's merge and the domain's fragment) | grants | grants |
+| repository `.claude/settings.json`, `.claude/settings.local.json` | grants | **ignored**: write, command and host grants and `permissions.additionalDirectories`; deny rules still apply |
+
+The right column is Claude Code's sandboxing page, "Repository settings under an admin-required
+sandbox" (2.1.285 and later; from 2.1.282 only `excludedCommands` was ignored). It is why this base
+declares its grants in the user settings and never in a repository file: on a machine whose
+administrator requires the sandbox, a repository file's grants do nothing, without any error.
+
+**On Linux, a write grant for a path that does not exist yet has no effect.** Create the directory
+first; the apply does that for every grant the base declares.
+
+## The base's own grants
+
+`.chezmoidata/sandbox-grants.toml` holds one row per tool and grant:
+
+```toml
+[[sandboxGrants]]
+tool = "git-snapshot"
+kind = "write"                         # write, command or host
+value = "~/.local/state/git-snapshot"  # a ~/ path; `<command> *`; host or host:port
+reason = "A session captures uncommitted work here before a destructive command."
+inSession = true
+```
+
+`inSession` is the classification that matters: `true` when a session runs the tool in its sandboxed
+Bash and the tool then needs the grant; `false` when only a hook (hooks run outside the sandbox), a
+timer, a user service, the apply or a person at a terminal writes there. A `false` row grants
+nothing; it records that the tool was looked at. `tests/test-sandbox-grants.py` refuses a base tool
+that names a directory under `~/.local/state` or `~/.cache` with no row, so a new stateful tool is
+classified in the commit that adds it.
+
+The apply turns the rows into three things:
+
+1. `dot_claude/modify_settings.json.tmpl` merges every in-session row into its array in
+   `~/.claude/settings.json`.
+2. `run_after_create-sandbox-grant-dirs.sh.tmpl` creates each in-session write directory.
+3. `~/.local/share/dotfiles/sandbox-grants.json`, a copy of the rows, is what `sandbox-grants check`
+   reads.
+
+A malformed row (a missing field, an unknown kind, a write path outside `~/` in letters, digits and
+`. _ / -`, or holding `..`) refuses the merge and fails the apply step that creates directories, so it
+is caught at the first apply, and by the suites before a commit.
+
+## A domain's own grants
+
+A private layer grants what only its own tools need in its settings fragment,
+`~/.dotlocal/claude/settings-declared` ([`private-layer.md`](private-layer.md)). For the three grant
+arrays the merge **joins** the base's rows and the fragment's list, base first, an entry both declare
+kept once, and the join replaces the live array. So a fragment lists only its own grants, never the
+base's, and a grant added by hand to the live file is reverted on the next apply: declare it instead.
+
+## A grant for one seat
+
+Several seats may share one repository, one at its root and others started in subdirectories. Claude
+Code reads the root's `.claude/settings.local.json` in every one of them and saves every seat's "don't
+ask again" approvals there, and a relative grant in it anchors at each seat's own starting directory.
+So a grant one seat alone needs goes in **that seat's launch file**, the fleet record's
+`canonicalLaunchSettings`, which `fleet-canonicals` passes with `--settings`: it applies to that seat
+alone, and it still grants under an admin-required sandbox. A grant every seat needs goes in the
+domain's fragment. Repository files keep their place for deny rules, and for grants on a machine
+whose sandbox is not admin-required.
+
+This rests on Claude Code's documentation. `seam-probe` suite `shared-repo-seats`, case
+`nested-grants`, measures it on a machine, in a plain arm and an admin-required one; it starts Claude
+Code sessions, so it runs from a plain terminal: `seam-probe red shared-repo-seats nested-grants`,
+then `seam-probe run shared-repo-seats nested-grants`. Until it has run on a machine, the rule there
+is the documentation's.
+
+## Checking a machine
+
+```sh
+sandbox-grants check    # exit 0 clean, 1 findings, 2 an input unreadable
+sandbox-grants list --all
+```
+
+`check` prints one line per finding:
+
+- `MISSING`: an in-session grant is not in `~/.claude/settings.json`. Apply the base.
+- `NO DIR` (Linux): a granted directory does not exist, so its grant does nothing. Apply the base.
+- `INERT`: the sandbox is admin-required and a repository settings file the fleet record declares
+  (`claudeLocalSettings`, `claudeDirSettings`) holds a grant, which Claude Code ignores. Move it to the
+  fragment (every seat) or the seat's launch file (one seat).
+
+`sh setup/overlay-doctor` runs it as an advisory tier and prints the count. It reads only the
+machine's managed settings, so a seat made admin-required by its own `--settings` file is not seen.
+
+## After a Claude Code upgrade
+
+Refresh every seat (`fleet-canonicals refresh <name>`). A running seat keeps the build it started on,
+and builds differ in what their sandbox allows, so seats on mixed builds apply different rules: one
+seat's command succeeds where another's is refused. `fleet-canonicals status` flags
+`VERSION-DIFFERS` for a seat not on the installed build.

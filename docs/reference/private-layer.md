@@ -184,7 +184,13 @@ EOF
 Rules the merge imposes:
 
 - **Arrays replace.** A declared array overwrites the live one, which is right for lists the app
-  never writes (sandbox paths, deny rules, hooks).
+  never writes (deny rules, hooks).
+- **The three sandbox grant arrays are joined with the base's.** The base declares the grants its
+  own tools need (`.chezmoidata/sandbox-grants.toml`); for `sandbox.filesystem.allowWrite`,
+  `sandbox.excludedCommands` and `sandbox.network.allowedDomains` the merge joins the base's entries
+  and the fragment's, base first, an entry both declare kept once, and the join replaces the live
+  array. So list only this domain's own grants here, never the base's; a grant added by hand to the
+  live file is reverted on the next apply ([`sandbox-grants.md`](sandbox-grants.md)).
 - **Never declare `permissions.allow`** (the app appends to it as permissions are granted; declaring
   it would discard them) **or `model`** (an enforced default belongs in the machine's managed
   settings).
@@ -555,7 +561,9 @@ Code's sandboxing page, "Repository settings under an admin-required sandbox", v
 On such a machine a seat's grants go in its launch file (`canonicalLaunchSettings`, passed with
 `--settings`) and grants every seat needs in the user settings fragment; `claudeLocalSettings` and
 `claudeDirSettings` remain for deny and permission rules. The changelog entry of 2026-11-30
-("sandbox grants on a machine with a managed policy") has the steps.
+("sandbox grants on a machine with a managed policy") has the steps. [`sandbox-grants.md`](sandbox-grants.md) has
+the layers in full, and `sandbox-grants check` reports each such grant as `INERT` on a machine whose
+sandbox is admin-required.
 
 **The root's `settings.local.json` is shared.** Claude Code reads it for every session in the
 repository and saves there a "Yes, and don't ask again" approval from any of them, so a rule one

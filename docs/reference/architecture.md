@@ -78,7 +78,7 @@ means picking one of these four, so a domain's layer always knows where to look.
    copies a hand-kept `~/.claude/CLAUDE.md` aside to `CLAUDE.md.before-base` before the base first
    replaces it.
 2. **The files**: plain files are copied, `.tmpl` files rendered with chezmoi data, and
-   `dot_claude/modify_settings.json` merges into `~/.claude/settings.json` rather than replacing it
+   `dot_claude/modify_settings.json.tmpl` merges into `~/.claude/settings.json` rather than replacing it
    (below). Third-party content (oh-my-zsh, tmux's plugin manager, a pinned agent skill) comes from
    `.chezmoiexternal.toml.tmpl` as HTTP archives, so a refresh never needs git or a key.
    `.chezmoiignore` skips what a machine should not get: the repository's own files, Linux-only

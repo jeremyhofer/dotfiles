@@ -1,7 +1,7 @@
 #!/bin/sh
 # Re-applies the BASE's ~/.claude/settings.json whenever this domain's settings fragment changes.
 #
-# WHY: the merge script is the base's (dot_claude/modify_settings.json there); it reads this
+# WHY: the merge script is the base's (dot_claude/modify_settings.json.tmpl there); it reads this
 # overlay's fragment, ~/.dotlocal/claude/settings-declared, at the moment the BASE applies. So a
 # fragment change deployed by this instance reaches the settings file only on the base's next
 # apply, which the usual order (base, then overlay) has already run. Without this, a new sandbox

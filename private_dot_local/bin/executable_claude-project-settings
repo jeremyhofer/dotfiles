@@ -98,7 +98,7 @@
 # starting directory from before v2.1.211, unseen beside the directory's declared file. A project
 # without claudeDirSettings has one session's worth of root file, and none of this applies to it.
 #
-# THE MERGE RULE, the same as the user-level file's (dot_claude/modify_settings.json): the declared
+# THE MERGE RULE, the same as the user-level file's (dot_claude/modify_settings.json.tmpl): the declared
 # keys win, merged deeply; every other key in the live file is kept, because Claude Code writes
 # there too (every permission it is granted). A declared ARRAY replaces the live one wholesale, so a
 # declared allowWrite is the complete list, and an entry dropped from the file is removed on the

@@ -19,7 +19,8 @@
 #   2. The domain's fragment: an executable at ~/.dotlocal/claude/settings-declared (or
 #      $CLAUDE_SETTINGS_FRAGMENT) that prints {"declared": {...}, "retiredHooks": [...]} (and
 #      optionally "ensureAllow" and "retiredEnv", below). A private
-#      layer supplies what only its domain has: plugins, hooks, sandbox paths, permission rules. It
+#      layer supplies what only its domain has: plugins, hooks, the sandbox's own policy and the
+#      grants its own tools need, permission rules. It
 #      is a script rather than a JSON file so the reason for each entry can sit beside it. A private
 #      chezmoi instance changing it has to re-apply this target; a domain without one gets the base
 #      block alone.
@@ -45,6 +46,21 @@
 # right for arrays the app never writes (sandbox paths, deny rules, hook lists): the source is
 # authoritative, and an entry added by hand to the live file and not declared is reverted on the
 # next apply. It is wrong only for arrays the app accretes, which is why those are never declared.
+# The three sandbox grant arrays and the hook lists are the two places the base and the fragment
+# both declare, and each is joined rather than replaced (the next two sections).
+#
+# SANDBOX GRANTS. This file is a chezmoi template so that it can read the base's own grants,
+# .chezmoidata/sandbox-grants.toml (one row per tool and grant, with its reason; that file's header
+# has the row shape). Every row with inSession = true goes into its array: kind "write" into
+# sandbox.filesystem.allowWrite, "command" into sandbox.excludedCommands, "host" into
+# sandbox.network.allowedDomains. The fragment's array for the same key is joined after the base's,
+# an entry both declare kept once, and the join replaces the live array as any declared array does,
+# so a grant added by hand to the live file is still reverted. Before this, a fragment's array
+# replaced everything, so a fragment that listed its own grants would have erased the base's.
+# A malformed row (a missing field, an unknown kind, a write path not written ~/... in letters,
+# digits and . _ / -, or holding a .. segment, a non-boolean inSession) refuses the merge: the script prints the row and exits 1, and chezmoi reports this
+# target as failed and leaves the live file as it was. That is a defect in this repository, which
+# its suite catches before a commit, not a machine's state to work around.
 #
 # HOOKS ARE THE ONE PLACE TWO DECLARING LAYERS MEET. Both the base and the fragment may declare
 # entries for the same event (SubagentStart, say), and a plain merge would let the fragment's list
@@ -139,6 +155,36 @@ EOF
 
 retired_env='["NX_SOCKET_DIR"]'
 
+# The base's sandbox grants (header, SANDBOX GRANTS), rendered by chezmoi from
+# .chezmoidata/sandbox-grants.toml; "null" when that file is absent, which grants nothing.
+grant_rows=$(cat <<'GRANTS'
+{{ if hasKey . "sandboxGrants" }}{{ .sandboxGrants | toJson }}{{ else }}null{{ end }}
+GRANTS
+)
+grants=$(printf '%s' "$grant_rows" | jq -c '
+  def ok_row:
+    type == "object"
+    and (.tool | type == "string" and length > 0)
+    and (.reason | type == "string" and length > 0)
+    and (.inSession | type == "boolean")
+    and (.value | type == "string")
+    and (if .kind == "write" then (.value | test("^~/[A-Za-z0-9._/-]+$") and (test("[.][.]|//") | not))
+         elif .kind == "command" then (.value | endswith(" *") and length > 2)
+         elif .kind == "host" then (.value | length > 0 and (test("[\\s/]") | not))
+         else false end);
+  def once: reduce .[] as $x ([]; if index([$x]) then . else . + [$x] end);
+  (if . == null then [] else . end)
+  | if type != "array" then error("the data is not a list of rows") else . end
+  | ([.[] | select(ok_row | not)][0]) as $bad
+  | if $bad != null then error("malformed row " + ($bad | tojson)) else . end
+  | [.[] | select(.inSession)] as $in
+  | {write: [$in[] | select(.kind == "write") | .value] | once,
+     command: [$in[] | select(.kind == "command") | .value] | once,
+     host: [$in[] | select(.kind == "host") | .value] | once}' 2>&1) || {
+  printf 'modify_settings.json: .chezmoidata/sandbox-grants.toml: %s; refusing the merge\n' "$grants" >&2
+  exit 1
+}
+
 cap_path=${CLAUDE_CONTEXT_CAP_FILE:-"$HOME/.dotlocal/claude/context-cap-percent"}
 cap='{}'
 if [ -f "$cap_path" ]; then
@@ -178,9 +224,15 @@ retired_env=$(jq -cn --argjson b "$retired_env" --argjson d "$domain_retired_env
   | ($b + $d) | unique | map(select(. as $k | $declared | index([$k]) | not))') \
   || retired_env='["NX_SOCKET_DIR"]'
 
-printf '%s' "$live" | jq -S --argjson base "$base" --argjson domain "$domain" --argjson retired "$retired" --argjson ensure "$ensure" --argjson retiredEnv "$retired_env" --argjson cap "$cap" '
+printf '%s' "$live" | jq -S --argjson base "$base" --argjson domain "$domain" --argjson retired "$retired" --argjson ensure "$ensure" --argjson retiredEnv "$retired_env" --argjson cap "$cap" --argjson grants "$grants" '
+  def once: reduce .[] as $x ([]; if index([$x]) then . else . + [$x] end);
+  def arr: if type == "array" then . else [] end;
   ($base.hooks // {}) as $bh | ($domain.hooks // {}) as $dh
+  | (if ($domain.sandbox | type) == "object" then $domain.sandbox else {} end) as $ds
   | (. * ($base | del(.hooks)) * ($domain | del(.hooks)) * $cap)
+  | reduce (["write", ["filesystem", "allowWrite"]], ["command", ["excludedCommands"]], ["host", ["network", "allowedDomains"]]) as [$k, $p] (.;
+      (($grants[$k] | arr) + ($ds | try getpath($p) catch null | arr) | once) as $joined
+      | if ($joined | length) > 0 then setpath(["sandbox"] + $p; $joined) else . end)
   | if (($bh | length) + ($dh | length)) > 0 then
       .hooks = ((if (.hooks | type) == "object" then .hooks else {} end)
         + reduce ((($bh | keys_unsorted) + ($dh | keys_unsorted)) | unique[]) as $e ({};

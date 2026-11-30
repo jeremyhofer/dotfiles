@@ -37,7 +37,7 @@ jq '.permissions.allow += ["Bash(foo:*)"]' ~/.claude/settings.json > "$tmp" && m
 
 ## 3. `~/.claude/settings.json` is managed, but only PARTIALLY
 
-The right way to manage it is as a chezmoi **`modify_` script** (`dot_claude/modify_settings.json`
+The right way to manage it is as a chezmoi **`modify_` script** (`dot_claude/modify_settings.json.tmpl`
 in the chezmoi source), not as a normal managed file.
 
 The reason is that **Claude Code writes to this file at runtime**: `/model` writes `model`, `/config`
@@ -147,8 +147,11 @@ applies.
 `sandbox.allowUnsandboxedCommands: false` or `sandbox.network.allowManagedDomainsOnly: true`, Claude
 Code ignores the write, command and host grants in both repository files (deny rules still apply), so
 a seat's grants go in its `--settings` launch file (`canonicalLaunchSettings`) and grants every seat
-needs in the user settings. `docs/reference/private-layer.md` in the dotfiles base has the detail;
-`seam-probe` suite `shared-repo-seats` measures it on a machine.
+needs in the user settings. `docs/reference/sandbox-grants.md` in the dotfiles base has the layers,
+the grants the base declares for its own tools (merged into the user settings by every apply) and
+how a domain adds its own; `sandbox-grants check` reports a missing grant, and each repository grant
+that is inert on a machine whose sandbox is admin-required. `seam-probe` suite `shared-repo-seats`
+measures the rule on a machine.
 
 ## 5b. `CLAUDE.md` discovery walks to the filesystem root; the other layers do not
 

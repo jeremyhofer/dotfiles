@@ -32,6 +32,38 @@ Entries are newest first.
 
 ---
 
+## 2026-11-30 (the base declares its own tools' sandbox grants; `sandbox-grants check`; ACTION)
+
+The base now grants what its own tools need inside a sandboxed session, so a machine no longer
+depends on its private layer to make them work. `.chezmoidata/sandbox-grants.toml` holds one row per
+tool and grant, with its reason and whether a session runs the tool (`inSession`); the settings
+merge, now `dot_claude/modify_settings.json.tmpl`, writes every in-session row into
+`~/.claude/settings.json`; a new apply step creates each granted directory (on Linux a grant for a
+missing path does nothing); and `~/.local/share/dotfiles/sandbox-grants.json` is a copy for the new
+tool `sandbox-grants`. Beyond the interim block of the entry below, it adds `~/.local/state/git-snapshot`,
+`loop-time`, `seam-probe` and `context-footprint`, and `~/.claude-probe-sandbox`.
+`docs/reference/sandbox-grants.md` explains the layers and where each kind of grant goes.
+
+**Changed behavior:** for `sandbox.filesystem.allowWrite`, `sandbox.excludedCommands` and
+`sandbox.network.allowedDomains`, the fragment's array is now JOINED after the base's (an entry both
+declare kept once) instead of replacing everything, and the join still replaces the live array. So a
+grant added by hand to the live file is reverted on every machine now, not only where the fragment
+declared that array: declare it in the fragment, or in a seat's launch file.
+
+1. **Apply both instances.** Settings changes reach running sessions, so no seat needs a refresh for
+   this.
+2. **Remove the base's grants from the private layer's fragment** (ACTION in the private layer):
+   the interim `sandbox` block step 3 of the entry below added (`~/.cache`, `~/.npm`, `~/.nx`,
+   `~/.local/state/fleet-canonicals`, `~/.local/state/fleet-exchange`, `git worktree remove *`,
+   `wt remove --no-hooks --foreground *`), and `~/.local/state/worktree-hook`, which no tool writes
+   any longer. Keeping one is harmless (it is listed once) but gives it two owners. Keep every grant
+   the domain's own tools need. Then apply again.
+3. **Run `sandbox-grants check`.** Exit 0: every in-session grant is live. A `MISSING` or `NO DIR` line
+   means the apply has not run since this pull. On a machine whose sandbox is admin-required, each
+   `INERT` line is a grant in a project's or a directory's repository settings file that Claude Code
+   ignores there: move it to the fragment (every seat) or that seat's launch file
+   (`canonicalLaunchSettings`). `sh setup/overlay-doctor` prints the count as advisory Tier G.
+
 ## 2026-11-30 (sandbox grants on a machine with a managed policy; every seat on one Claude Code build; ACTION)
 
 For a machine whose Claude Code sandbox is on, above all one with managed settings. Do these after

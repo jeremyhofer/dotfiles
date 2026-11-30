@@ -1,0 +1,2 @@
+{{- /* The base's sandbox grants (.chezmoidata/sandbox-grants.toml) as JSON, read at run time by `sandbox-grants check`. */ -}}
+{{ if hasKey . "sandboxGrants" }}{{ .sandboxGrants | toPrettyJson }}{{ else }}[]{{ end }}

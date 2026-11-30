@@ -1,0 +1,241 @@
+# The sandbox grants this base's own tools need: one row per tool and grant, with the reason beside it.
+# chezmoi reads this file into the template data as .sandboxGrants. Three templates render it:
+#
+#   dot_claude/modify_settings.json.tmpl       puts every row with inSession = true into
+#                                               ~/.claude/settings.json, joined with the domain's own
+#                                               grants (the merge script's header: SANDBOX GRANTS);
+#   private_dot_local/share/dotfiles/sandbox-grants.json.tmpl
+#                                               a JSON copy, which `sandbox-grants check` reads at run
+#                                               time to tell whether the live settings hold every row;
+#   run_after_create-sandbox-grant-dirs.sh.tmpl creates each in-session write directory, because on
+#                                               Linux a grant for a path that does not exist yet has
+#                                               no effect.
+#
+# A ROW. tool: the base tool (or the third-party tool a base practice runs) that needs the grant.
+# kind: "write" (sandbox.filesystem.allowWrite, a path written ~/...), "command"
+# (sandbox.excludedCommands, a command that runs OUTSIDE the sandbox, written `<command> *`) or "host"
+# (sandbox.network.allowedDomains, a host or host:port). reason: why the tool needs it.
+# inSession: true when a Claude Code session runs the tool in its sandboxed Bash and the tool then
+# needs the grant; false when only a hook, a timer, a user service, the apply or a person at a
+# terminal writes there. A false row grants nothing; it records that the tool was classified, so a
+# stateful tool with no row is one nobody has looked at yet.
+#
+# WHY HERE AND NOT IN A DOMAIN'S FRAGMENT. A tool shipped by this base must work in a sandboxed
+# session on every machine, whatever its private layer declares. And the user settings are the
+# layer to carry it: where managed settings make the sandbox admin-required
+# (`allowUnsandboxedCommands: false`), Claude Code ignores every grant in a repository's own
+# .claude/settings.json and settings.local.json (docs/reference/sandbox-grants.md).
+#
+# A new base tool that keeps state under ~/.local/state or ~/.cache gets a row here, in the same
+# commit. Several rows may name one path; the merge lists it once.
+
+# --- in a session: the session fleet --------------------------------------------------------------
+
+[[sandboxGrants]]
+tool = "fleet-canonicals"
+kind = "write"
+value = "~/.local/state/fleet-canonicals"
+reason = "A seat runs `request`, `stage` and `handoff --set` from its session; each writes the request queue, the handoff staging area or the handoff pointers here."
+inSession = true
+
+[[sandboxGrants]]
+tool = "fleet-canonicals-queue"
+kind = "write"
+value = "~/.local/state/fleet-canonicals"
+reason = "The request queue behind `fleet-canonicals request`, kept in the same state directory."
+inSession = true
+
+[[sandboxGrants]]
+tool = "fleet-slot"
+kind = "write"
+value = "~/.local/state/fleet-canonicals"
+reason = "The timing slot's lock and record (slot/), taken and released by a session that times a run."
+inSession = true
+
+[[sandboxGrants]]
+tool = "fleet-wait"
+kind = "write"
+value = "~/.local/state/fleet-canonicals"
+reason = "A waiting session writes its heartbeat record (heartbeats/)."
+inSession = true
+
+[[sandboxGrants]]
+tool = "fleet-exchange"
+kind = "write"
+value = "~/.local/state/fleet-exchange"
+reason = "The hand-off area one seat writes for another; dot_config/user-tmpfiles.d/claude-scratch.conf creates it and ages its files out after 7 days."
+inSession = true
+
+# --- in a session: other base tools ---------------------------------------------------------------
+
+[[sandboxGrants]]
+tool = "git-snapshot"
+kind = "write"
+value = "~/.local/state/git-snapshot"
+reason = "A session captures uncommitted work here before a destructive command."
+inSession = true
+
+[[sandboxGrants]]
+tool = "loop-time"
+kind = "write"
+value = "~/.local/state/loop-time"
+reason = "The records of a timed loop, written by the session that runs it."
+inSession = true
+
+[[sandboxGrants]]
+tool = "seam-probe"
+kind = "write"
+value = "~/.local/state/seam-probe"
+reason = "Each run's results and the seen-red record ($SEAM_PROBE_STATE)."
+inSession = true
+
+[[sandboxGrants]]
+tool = "seam-probe"
+kind = "write"
+value = "~/.claude-probe-sandbox"
+reason = "The suites' fixture repositories ($SEAM_PROBE_SANDBOX). A suite that starts Claude Code sessions runs from a plain terminal; the others run in a session."
+inSession = true
+
+[[sandboxGrants]]
+tool = "context-footprint"
+kind = "write"
+value = "~/.local/state/context-footprint"
+reason = "The last total, so the next run reports the change; a failed write is ignored, so without the grant only the change is lost."
+inSession = true
+
+[[sandboxGrants]]
+tool = "claude-worktree-hook"
+kind = "command"
+value = "git worktree remove *"
+reason = "A worktree is removed outside the sandbox, which mounts placeholder files over protected paths in every worktree; the hook refuses the other removal forms (skill working-in-worktrees)."
+inSession = true
+
+[[sandboxGrants]]
+tool = "claude-worktree-hook"
+kind = "command"
+value = "wt remove --no-hooks --foreground *"
+reason = "worktrunk's removal, the other form the hook accepts; it too must run outside the sandbox."
+inSession = true
+
+# --- in a session: third-party tools the base's own practice runs ---------------------------------
+
+[[sandboxGrants]]
+tool = "nx"
+kind = "write"
+value = "~/.nx"
+reason = "Nx's workspace data and shared cache, written on every suite run through Nx (the base's own suites included). Unused on a machine without Nx."
+inSession = true
+
+[[sandboxGrants]]
+tool = "npm"
+kind = "write"
+value = "~/.npm"
+reason = "npm's cache, written by the `npm ci` that wt-bootstrap runs in a new worktree."
+inSession = true
+
+[[sandboxGrants]]
+tool = "xdg-cache"
+kind = "write"
+value = "~/.cache"
+reason = "The session scratch tree (claude-scratch-hook, loop-time), uv's cache for `uv run --script` suites, Playwright's browsers for ui-shot, and mise's cache. One grant for the directory they share, which holds nothing a session cannot rebuild."
+inSession = true
+
+[[sandboxGrants]]
+tool = "chezmoi-overlay"
+kind = "write"
+value = "~/.cache"
+reason = "The private instance's cache (~/.cache/chezmoi/overlay), written by `chezmoi-overlay diff` and `status` in a session; covered by the cache grant above."
+inSession = true
+
+[[sandboxGrants]]
+tool = "mise"
+kind = "write"
+value = "~/.local/state/mise/tracked-configs"
+reason = "mise records each configuration it reads, on every `mise run` and shim call in a session. Unused where mise is not active."
+inSession = true
+
+# --- not in a session: written only by a hook, a timer, a service, the apply or a person ----------
+
+[[sandboxGrants]]
+tool = "alert-digest"
+kind = "write"
+value = "~/.local/state/alert-digest"
+reason = "Runs from a Claude Code hook at each turn; hooks run outside the sandbox."
+inSession = false
+
+[[sandboxGrants]]
+tool = "apply-status"
+kind = "write"
+value = "~/.local/state/dotfiles"
+reason = "The apply hooks append to the ledger; a session only reads it (`apply-status`, `apply-status wait`)."
+inSession = false
+
+[[sandboxGrants]]
+tool = "claude-usage-override"
+kind = "write"
+value = "~/.local/state/claude-usage"
+reason = "`set` lifts a usage throttle, which is the person's act: it refuses in a sandbox and says to run it from a terminal. claude-usage-report only reads here."
+inSession = false
+
+[[sandboxGrants]]
+tool = "claude-usage-report"
+kind = "write"
+value = "~/.local/state/claude-usage"
+reason = "Reads the usage history there and writes nothing."
+inSession = false
+
+[[sandboxGrants]]
+tool = "claude-scratch-hook"
+kind = "write"
+value = "~/.cache"
+reason = "Runs as a Claude Code hook, outside the sandbox; the scratch tree it tidies (~/.cache/agent-scratch) is written by sessions under the cache grant above."
+inSession = false
+
+[[sandboxGrants]]
+tool = "claude-worklog-hook"
+kind = "write"
+value = "~/.local/state/claude-worklog"
+reason = "Runs as a Claude Code hook, outside the sandbox."
+inSession = false
+
+[[sandboxGrants]]
+tool = "disk-audit"
+kind = "write"
+value = "~/.local/state/disk-audit"
+reason = "`record` runs from a user timer; a session runs `report` and `history`, which only read."
+inSession = false
+
+[[sandboxGrants]]
+tool = "machine-snapshot"
+kind = "write"
+value = "~/.local/state/machine-snapshot"
+reason = "`record` runs from a user timer and refuses inside a sandbox; a session only reads."
+inSession = false
+
+[[sandboxGrants]]
+tool = "memory-doctor"
+kind = "write"
+value = "~/.local/state/claude-memory-usage"
+reason = "A hook writes the read log; memory-doctor only reads it."
+inSession = false
+
+[[sandboxGrants]]
+tool = "ntfy-inbox"
+kind = "write"
+value = "~/.local/state/ntfy-inbox"
+reason = "`run` is a user service that keeps the inbox current; a session reads the file."
+inSession = false
+
+[[sandboxGrants]]
+tool = "skill-externals-sync"
+kind = "write"
+value = "~/.local/state/skill-externals"
+reason = "Runs from the apply (run_after_sync-skill-externals.sh)."
+inSession = false
+
+[[sandboxGrants]]
+tool = "image-bump"
+kind = "write"
+value = "~/.local/state/image-bump"
+reason = "Runs on a service's host, by its operator, not in a session; its signature-verification cache (TUF_ROOT) is that host's grant."
+inSession = false

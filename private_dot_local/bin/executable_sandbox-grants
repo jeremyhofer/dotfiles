@@ -1,0 +1,312 @@
+#!/usr/bin/env python3
+"""sandbox-grants -- the sandbox grants this dotfiles base declares for its own tools, and whether
+this machine's Claude Code settings carry them.
+
+    sandbox-grants check [--grants F] [--settings F] [--managed-dir D] [--no-repos]
+    sandbox-grants list  [--grants F] [--all]
+
+WHAT IT CHECKS. The base declares, in .chezmoidata/sandbox-grants.toml, each grant a base tool needs
+inside a sandboxed Claude Code session: a write path (sandbox.filesystem.allowWrite), a command run
+outside the sandbox (sandbox.excludedCommands) or a network host (sandbox.network.allowedDomains).
+The apply merges every row marked inSession into ~/.claude/settings.json and deploys a JSON copy of
+the rows to ~/.local/share/dotfiles/sandbox-grants.json, which this tool reads. `check` reports:
+
+  1. each in-session grant missing from its array in the user settings: the base has not been applied
+     since the row was added, or something rewrote the file;
+  2. on Linux, each in-session write path that does not exist: there a grant for a missing path has no
+     effect (Claude Code's sandboxing page), and the apply creates them;
+  3. where managed settings make the sandbox ADMIN-REQUIRED, each grant in a repository settings file
+     the fleet record declares, which Claude Code then ignores (below).
+
+ADMIN-REQUIRED. Claude Code's name for a sandbox whose escape hatch an administrator has closed: any
+managed source (managed-settings.json, then each managed-settings.d/*.json) setting
+sandbox.allowUnsandboxedCommands to false, or sandbox.network.allowManagedDomainsOnly to true. While it
+is, a repository's .claude/settings.json and .claude/settings.local.json grant nothing: their write,
+command and host entries, and permissions.additionalDirectories, are ignored; their deny rules still
+apply. A grant every seat needs belongs in the user settings (the domain's settings fragment); one a
+single seat needs, in that seat's launch file (the fleet record's canonicalLaunchSettings, passed with
+--settings). A seat launched with --settings carrying allowUnsandboxedCommands: false is admin-required
+too; this tool reads only the machine's managed settings, so it cannot see that case.
+
+THE REPOSITORY FILES are the ones claude-project-settings writes: each project's
+<path>/.claude/settings.local.json (claudeLocalSettings) and each declared directory's
+<path>/<dir>/.claude/settings.json (claudeDirSettings), found through fleet-decl from the record at
+$FLEET_RECORD (default ~/Devel/mani.yaml). No record, or no fleet-decl, skips this part with a note.
+
+    sandbox-grants list      the in-session rows, one per line: tool, kind, value
+    sandbox-grants list --all  every row, with in-session or not
+
+Exit status: 0 nothing to report; 1 findings; 2 bad usage, or a file it must read is unreadable or
+malformed (the grants copy, the user settings, a managed file, the fleet record).
+
+Files: the grants copy at $SANDBOX_GRANTS_FILE, default ~/.local/share/dotfiles/sandbox-grants.json;
+the user settings at ~/.claude/settings.json; the managed directory /etc/claude-code (Linux) or
+/Library/Application Support/ClaudeCode (macOS). Each has a flag above, for tests and for reading
+another copy. Python 3.9 standard library only.
+"""
+
+import glob
+import json
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+
+ARRAYS = {
+    "write": ("filesystem", "allowWrite"),
+    "command": ("excludedCommands",),
+    "host": ("network", "allowedDomains"),
+}
+WRITE_PATH = re.compile(r"^~/[A-Za-z0-9._/-]+$")
+USAGE = "usage: sandbox-grants check [--grants F] [--settings F] [--managed-dir D] [--no-repos] | list [--grants F] [--all]"
+
+
+class Unreadable(Exception):
+    pass
+
+
+def home_path(p):
+    home = os.path.expanduser("~")
+    return "~" + p[len(home):] if p == home or p.startswith(home + "/") else p
+
+
+def load_json(path, what):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    except FileNotFoundError:
+        raise Unreadable("%s %s does not exist" % (what, home_path(path)))
+    except (OSError, ValueError) as e:
+        raise Unreadable("%s %s could not be read: %s" % (what, home_path(path), e))
+
+
+def row_problem(r):
+    """Why a row is malformed, or None. The same rules as the settings merge's."""
+    if not isinstance(r, dict):
+        return "not a table"
+    for k in ("tool", "reason", "value"):
+        if not isinstance(r.get(k), str) or not r.get(k):
+            return "no %s" % k
+    if not isinstance(r.get("inSession"), bool):
+        return "inSession is not true or false"
+    v, kind = r["value"], r.get("kind")
+    if kind == "write":
+        if not WRITE_PATH.match(v) or ".." in v or "//" in v:
+            return "write path is not ~/... in letters, digits and . _ / -"
+    elif kind == "command":
+        if not (v.endswith(" *") and len(v) > 2):
+            return "command is not written `<command> *`"
+    elif kind == "host":
+        if re.search(r"[\s/]", v):
+            return "host holds a space or a slash"
+    else:
+        return "kind is not write, command or host"
+    return None
+
+
+def load_grants(path):
+    rows = load_json(path, "the grants copy")
+    if not isinstance(rows, list):
+        raise Unreadable("the grants copy %s is not a list of rows" % home_path(path))
+    for r in rows:
+        why = row_problem(r)
+        if why:
+            raise Unreadable("the grants copy %s holds a malformed row (%s): %s" % (home_path(path), why, json.dumps(r)))
+    return rows
+
+
+def dig(obj, keys):
+    for k in keys:
+        if not isinstance(obj, dict):
+            return None
+        obj = obj.get(k)
+    return obj
+
+
+def managed_dir_default():
+    if platform.system() == "Darwin":
+        return "/Library/Application Support/ClaudeCode"
+    return "/etc/claude-code"
+
+
+def admin_required(managed_dir):
+    """The managed sources that make the sandbox admin-required, as readable reasons; [] when none."""
+    sources = []
+    main = os.path.join(managed_dir, "managed-settings.json")
+    if os.path.exists(main):
+        sources.append(main)
+    sources += sorted(glob.glob(os.path.join(managed_dir, "managed-settings.d", "*.json")))
+    reasons = []
+    for src in sources:
+        data = load_json(src, "the managed settings file")
+        if not isinstance(data, dict):
+            raise Unreadable("the managed settings file %s is not a JSON object" % src)
+        if dig(data, ("sandbox", "allowUnsandboxedCommands")) is False:
+            reasons.append("%s sets sandbox.allowUnsandboxedCommands to false" % src)
+        if dig(data, ("sandbox", "network", "allowManagedDomainsOnly")) is True:
+            reasons.append("%s sets sandbox.network.allowManagedDomainsOnly to true" % src)
+    return reasons
+
+
+def fleet_decl(args):
+    p = subprocess.run(["fleet-decl"] + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                       universal_newlines=True)
+    if p.returncode == 0:
+        return p.stdout
+    if p.returncode == 1:
+        return ""
+    raise Unreadable("fleet-decl %s could not read the fleet record (exit %d): %s"
+                     % (" ".join(args), p.returncode, p.stderr.strip()))
+
+
+def repository_files():
+    """(project, file) for each repository settings file the fleet record declares, on this machine."""
+    record = os.environ.get("FLEET_RECORD") or os.path.expanduser("~/Devel/mani.yaml")
+    root = os.environ.get("FLEET_DEVEL_ROOT") or os.path.dirname(record)
+    if not os.path.exists(record):
+        return None, "no fleet record at %s" % home_path(record)
+    if not shutil.which("fleet-decl"):
+        return None, "fleet-decl is not on PATH"
+    os.environ["FLEET_RECORD"], os.environ["FLEET_DEVEL_ROOT"] = record, root
+    projects = []
+    for key in ("claudeLocalSettings", "claudeDirSettings"):
+        for p in fleet_decl(["--projects-with", key]).split():
+            if p not in projects:
+                projects.append(p)
+    files = []
+    for p in projects:
+        path = fleet_decl(["--entry", p, "path"]).strip()
+        if not path:
+            continue
+        top = path if path.startswith("/") else os.path.join(root, path)
+        if fleet_decl(["--entry", p, "claudeLocalSettings"]).strip():
+            files.append((p, os.path.join(top, ".claude", "settings.local.json")))
+        for line in fleet_decl(["--entry-map", p, "claudeDirSettings"]).splitlines():
+            d = line.split("\t", 1)[0].strip().rstrip("/")
+            if d:
+                files.append((p, os.path.join(top, d, ".claude", "settings.json")))
+    return files, None
+
+
+def repository_grants(data):
+    """The grants a repository settings file holds, as (key, entry) pairs."""
+    out = []
+    for keys in (("sandbox", "filesystem", "allowWrite"), ("sandbox", "excludedCommands"),
+                 ("sandbox", "network", "allowedDomains"), ("permissions", "additionalDirectories")):
+        for e in dig(data, keys) or []:
+            out.append((".".join(keys), e))
+    return out
+
+
+def cmd_check(a):
+    findings = []
+    rows = load_grants(a.grants)
+    settings = load_json(a.settings, "the user settings")
+    if not isinstance(settings, dict):
+        raise Unreadable("the user settings %s is not a JSON object" % home_path(a.settings))
+    live_rows = [r for r in rows if r["inSession"]]
+    for r in live_rows:
+        have = dig(settings, ("sandbox",) + ARRAYS[r["kind"]]) or []
+        if r["value"] not in have:
+            findings.append("MISSING  %s grant %s (%s) is not in %s sandbox.%s; apply the base (chezmoi apply)"
+                            % (r["kind"], r["value"], r["tool"], home_path(a.settings), ".".join(ARRAYS[r["kind"]])))
+    if platform.system() == "Linux":
+        seen = set()
+        for r in live_rows:
+            if r["kind"] == "write" and r["value"] not in seen:
+                seen.add(r["value"])
+                if not os.path.isdir(os.path.expanduser(r["value"])):
+                    findings.append("NO DIR   %s (%s) does not exist, so its grant has no effect; apply the base, which creates it"
+                                    % (r["value"], r["tool"]))
+    reasons = admin_required(a.managed_dir)
+    notes = []
+    if reasons:
+        notes.append("the sandbox is admin-required: " + "; ".join(reasons))
+        if a.no_repos:
+            notes.append("repository settings files not read (--no-repos)")
+        else:
+            files, why = repository_files()
+            if files is None:
+                notes.append("repository settings files not read: " + why)
+            for project, f in files or []:
+                if not os.path.exists(f):
+                    continue
+                data = load_json(f, "the repository settings file")
+                for key, entry in repository_grants(data):
+                    findings.append("INERT    %s: %s in %s %s is ignored under an admin-required sandbox; declare it in "
+                                    "the user settings (every seat) or the seat's launch file (one seat)"
+                                    % (project, key, home_path(f), json.dumps(entry)))
+    for n in notes:
+        print("note: " + n)
+    for f in findings:
+        print(f)
+    if findings:
+        return 1
+    print("sandbox-grants: every in-session grant (%d) is in %s" % (len(live_rows), home_path(a.settings)))
+    return 0
+
+
+def cmd_list(a):
+    for r in load_grants(a.grants):
+        if a.all:
+            print("%s\t%s\t%s\t%s" % (r["tool"], r["kind"], r["value"], "in-session" if r["inSession"] else "not in a session"))
+        elif r["inSession"]:
+            print("%s\t%s\t%s" % (r["tool"], r["kind"], r["value"]))
+    return 0
+
+
+class Args:
+    pass
+
+
+def parse(argv):
+    if not argv or argv[0] not in ("check", "list"):
+        if argv and argv[0] in ("-h", "--help"):
+            print(__doc__.strip())
+            sys.exit(0)
+        raise SystemExit(USAGE)
+    a = Args()
+    a.cmd = argv[0]
+    a.grants = os.environ.get("SANDBOX_GRANTS_FILE") or os.path.expanduser("~/.local/share/dotfiles/sandbox-grants.json")
+    a.settings = os.path.expanduser("~/.claude/settings.json")
+    a.managed_dir = managed_dir_default()
+    a.no_repos = a.all = False
+    rest = argv[1:]
+    while rest:
+        o = rest.pop(0)
+        if o in ("-h", "--help"):
+            print(__doc__.strip())
+            sys.exit(0)
+        if o in ("--grants", "--settings", "--managed-dir") and rest and not (a.cmd == "list" and o != "--grants"):
+            setattr(a, o[2:].replace("-", "_"), rest.pop(0))
+        elif o == "--no-repos" and a.cmd == "check":
+            a.no_repos = True
+        elif o == "--all" and a.cmd == "list":
+            a.all = True
+        else:
+            raise SystemExit(USAGE)
+    return a
+
+
+def main(argv):
+    try:
+        a = parse(argv)
+    except SystemExit as e:
+        if e.code not in (None, 0):
+            print(e.code, file=sys.stderr)
+            return 2
+        raise
+    try:
+        return cmd_check(a) if a.cmd == "check" else cmd_list(a)
+    except Unreadable as e:
+        print("sandbox-grants: %s" % e, file=sys.stderr)
+        return 2
+    except Exception as e:  # an uncaught exception would exit 1, which means findings here
+        print("sandbox-grants: %s: %s" % (type(e).__name__, e), file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

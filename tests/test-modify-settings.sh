@@ -4,14 +4,24 @@
 # holds. Pins the contract: live-only keys survive, the fragment wins over the base, declared arrays
 # replace wholesale, retired hooks named by the fragment are stripped, and every failure (no jq, a
 # broken fragment, unparseable input) changes as little as possible rather than writing something
-# broken.
+# broken. The script is a chezmoi template (it reads the base's sandbox grants from
+# .chezmoidata/sandbox-grants.toml), so each case runs a copy rendered by chezmoi: from this
+# repository's source, or from a small source tree with planted grant rows.
 set -u
 _TMP=${TMPDIR:-/tmp}; _TMP=${_TMP%/}
 HERE=$(cd "$(dirname "$0")" && pwd)
-SCRIPT="$HERE/../dot_claude/modify_settings.json"
+SRC="$HERE/.."
 TMP=$(mktemp -d "$_TMP/test-modify-settings.XXXXXX"); trap 'rm -rf "$TMP"' EXIT
 fail=0
 command -v jq >/dev/null 2>&1 || { echo "SKIP: jq not present"; exit 0; }
+command -v chezmoi >/dev/null 2>&1 || { echo "SKIP: chezmoi not present"; exit 0; }
+: > "$TMP/chezmoi.toml"
+render() { # <source dir> <output script>: the merge template as chezmoi renders it from that source
+  chezmoi --config "$TMP/chezmoi.toml" --persistent-state "$TMP/chezmoistate.boltdb" --source "$1" \
+    --destination "$TMP/home" execute-template < "$SRC/dot_claude/modify_settings.json.tmpl" > "$2"
+}
+SCRIPT="$TMP/modify_settings.json"
+render "$SRC" "$SCRIPT" || { echo "FAIL: the merge template does not render from this repository"; exit 1; }
 
 frag="$TMP/settings-declared"
 cat > "$frag" <<'EOF'
@@ -38,7 +48,14 @@ printf '%s' "$out" | jq -e . >/dev/null 2>&1 || { echo "FAIL: empty input must y
 [ "$(val "$out" '.statusLine.type')" = "command" ] || { echo "FAIL: base must declare the status line"; fail=1; }
 [ "$(val "$out" '.editorMode')" = "vim" ] || { echo "FAIL: base default editorMode missing"; fail=1; }
 [ "$(val "$out" '.awaySummaryEnabled')" = "false" ] || { echo "FAIL: base must turn the away recap off"; fail=1; }
-[ "$(val "$out" '.sandbox')" = "null" ] || { echo "FAIL: base must not declare a sandbox policy"; fail=1; }
+# The base declares its own tools' sandbox grants (.chezmoidata/sandbox-grants.toml), never the
+# sandbox's policy: whether it is on, and what it denies, are the domain's.
+[ "$(val "$out" '.sandbox | del(.filesystem.allowWrite, .excludedCommands) | del(.filesystem | select(. == {})) | tojson')" = "{}" ] \
+  || { echo "FAIL: the base must declare only grants under sandbox: $(val "$out" '.sandbox')"; fail=1; }
+val "$out" '.sandbox.filesystem.allowWrite[]' | grep -qx '~/.local/state/fleet-canonicals' \
+  || { echo "FAIL: an in-session base grant must reach the merged file"; fail=1; }
+val "$out" '.sandbox.filesystem.allowWrite[]' | grep -qx '~/.local/state/disk-audit' \
+  && { echo "FAIL: a base row with inSession = false must not reach the merged file"; fail=1; }
 # Nx in every Claude Code session runs with no daemon and with plugins in process, so it needs no
 # socket at all: a shared NX_SOCKET_DIR let two workspaces' daemons break each other, and newer Nx
 # refuses every socket directory inside a sandbox (skill working-with-nx)
@@ -63,9 +80,10 @@ out=$(run "$live" "$frag")
 [ "$(val "$out" '.model')" = "opus" ] || { echo "FAIL: live model must survive"; fail=1; }
 [ "$(val "$out" '.permissions.allow | length')" = "1" ] || { echo "FAIL: live permissions.allow must survive"; fail=1; }
 [ "$(val "$out" '.sandbox.filesystem.denyRead[0]')" = "~/secret" ] || { echo "FAIL: live-only nested key must survive"; fail=1; }
-# declared arrays REPLACE: the ad-hoc live grant is gone, the declared one present
-[ "$(printf '%s' "$out" | jq -c '.sandbox.filesystem.allowWrite')" = '["~/granted"]' ] \
-  || { echo "FAIL: a declared array must replace the live one"; fail=1; }
+# a declared grant array REPLACES the live one, as the join of the base's grants and the
+# fragment's: the ad-hoc live grant is gone, the fragment's is last, after every base grant
+[ "$(printf '%s' "$out" | jq -c '.sandbox.filesystem.allowWrite | (index("~/ad-hoc"), .[-1])' | tr '\n' ' ')" = 'null "~/granted" ' ] \
+  || { echo "FAIL: a declared array must replace the live one, joined after the base's grants"; fail=1; }
 [ "$(val "$out" '.statusLine.type')" = "command" ] || { echo "FAIL: base keys must still apply under a fragment"; fail=1; }
 
 # C) retired hooks named by the fragment are stripped from every event; an emptied event is dropped
@@ -198,6 +216,60 @@ out=$(run '{"env":{"NX_SOCKET_DIR":"/s","OLD_A":"1"}}' "$renv_frag")
 # A fragment with no retiredEnv removes nothing beyond the base's own list.
 out=$(run '{"env":{"OLD_A":"1"}}' "$frag")
 [ "$(val "$out" '.env.OLD_A')" = "1" ] || { echo "FAIL: without retiredEnv a live key must survive"; fail=1; }
+
+# J) the base's sandbox grants, from planted rows: an in-session row of each kind reaches its array
+# and a row with inSession = false does not; the fragment's array for the same key is JOINED after
+# the base's (an entry both declare kept once), never replacing it; the join still replaces the live
+# array, so a grant added by hand is reverted; and a second apply changes nothing.
+plant() { # <name> <toml rows>: a source tree holding only those grant rows; prints the rendered script
+  mkdir -p "$TMP/$1/.chezmoidata"; printf '%s\n' "$2" > "$TMP/$1/.chezmoidata/sandbox-grants.toml"
+  render "$TMP/$1" "$TMP/$1.sh" 2>"$TMP/render-err" || { echo "FAIL: $1 does not render: $(cat "$TMP/render-err")" >&2; fail=1; }
+  printf '%s' "$TMP/$1.sh"
+}
+row() { # <tool> <kind> <value> <inSession>
+  printf '[[sandboxGrants]]\ntool = "%s"\nkind = "%s"\nvalue = "%s"\nreason = "planted"\ninSession = %s\n' "$1" "$2" "$3" "$4"
+}
+rows=$(row t-in write '~/.local/state/t-in' true; row t-out write '~/.local/state/t-out' false
+       row t-cmd command 'tool-x *' true; row t-host host 'example.test:443' true; row t-dup write '~/shared' true)
+planted=$(plant planted "$rows")
+runp() { printf '%s' "$1" | CLAUDE_SETTINGS_FRAGMENT="$2" CLAUDE_CONTEXT_CAP_FILE="$TMP/no-cap" bash "$planted" 2>"$TMP/err"; }
+out=$(runp '' "$TMP/absent")
+[ "$(printf '%s' "$out" | jq -c '[.sandbox.filesystem.allowWrite, .sandbox.excludedCommands, .sandbox.network.allowedDomains]')" \
+  = '[["~/.local/state/t-in","~/shared"],["tool-x *"],["example.test:443"]]' ] \
+  || { echo "FAIL: in-session rows must reach their arrays and others must not: $(printf '%s' "$out" | jq -c .sandbox)"; fail=1; }
+gfrag="$TMP/grant-frag"
+cat > "$gfrag" <<'EOF'
+#!/usr/bin/env bash
+cat <<JSON
+{"declared": {"sandbox": {"enabled": true, "filesystem": {"allowWrite": ["~/shared", "~/domain-only"]},
+  "excludedCommands": ["domain-cmd *"]}}}
+JSON
+EOF
+out=$(runp '{"sandbox":{"filesystem":{"allowWrite":["~/hand-added"]},"network":{"allowedDomains":["live.test"]}}}' "$gfrag")
+[ "$(printf '%s' "$out" | jq -c '[.sandbox.filesystem.allowWrite, .sandbox.excludedCommands, .sandbox.network.allowedDomains, .sandbox.enabled]')" \
+  = '[["~/.local/state/t-in","~/shared","~/domain-only"],["tool-x *","domain-cmd *"],["example.test:443"],true]' ] \
+  || { echo "FAIL: the base's and the fragment's grants must be joined, base first, once each, replacing the live arrays: $(printf '%s' "$out" | jq -c .sandbox)"; fail=1; }
+again=$(runp "$out" "$gfrag")
+[ "$(printf '%s' "$again" | jq -S -c .)" = "$(printf '%s' "$out" | jq -S -c .)" ] || { echo "FAIL: the grant join applied twice must change nothing"; fail=1; }
+# No grant rows at all (the data file absent): the merge declares no grant, and a live grant survives.
+empty=$(plant nogrants '')
+out=$(printf '%s' '{"sandbox":{"filesystem":{"allowWrite":["~/live"]}}}' | CLAUDE_SETTINGS_FRAGMENT="$TMP/absent" CLAUDE_CONTEXT_CAP_FILE="$TMP/no-cap" bash "$empty" 2>"$TMP/err")
+[ "$(printf '%s' "$out" | jq -c '.sandbox.filesystem.allowWrite')" = '["~/live"]' ] \
+  || { echo "FAIL: with no grant rows a live grant must survive: $(printf '%s' "$out" | jq -c .sandbox)"; fail=1; }
+
+# K) a malformed row refuses the merge: exit 1, nothing on stdout, and stderr naming the data file and
+# the row. Each plant breaks one field of an otherwise valid row.
+n=0
+for bad in "$(row t write '~/ok' '"yes"')" "$(row t bogus '~/ok' true)" "$(row t write '/abs/path' true)" \
+           "$(row t write '~/a/../b' true)" "$(row t write '~/glob*' true)" "$(row t command 'no-star' true)" \
+           "$(row t host 'has space' true)" "$(row '' write '~/ok' true)" \
+           "$(printf '[[sandboxGrants]]\ntool = "t"\nkind = "write"\nvalue = "~/ok"\ninSession = true\n')"; do
+  n=$((n + 1))
+  script=$(plant "bad$n" "$bad")
+  out=$(printf '{"keep":1}' | CLAUDE_SETTINGS_FRAGMENT="$TMP/absent" CLAUDE_CONTEXT_CAP_FILE="$TMP/no-cap" bash "$script" 2>"$TMP/err"); rc=$?
+  { [ "$rc" = 1 ] && [ -z "$out" ] && grep -q 'sandbox-grants.toml: .*malformed row' "$TMP/err"; } \
+    || { echo "FAIL: malformed row $n must refuse the merge (rc=$rc, stdout '$out', stderr: $(cat "$TMP/err"))"; fail=1; }
+done
 
 # F) no jq on PATH: byte-identical passthrough
 nojq="$TMP/nojq"; mkdir -p "$nojq"

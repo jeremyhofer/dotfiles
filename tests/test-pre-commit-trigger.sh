@@ -42,7 +42,7 @@ try() { # <path> -> rc of the hook with only that path staged
 
 echo "== the suite runs for anything that deploys or runs"
 for p in private_dot_local/bin/executable_tool setup/overlay-doctor tests/test-x.sh \
-         dot_claude/modify_settings.json dot_claude/skills/demo/SKILL.md dot_gitconfig \
+         dot_claude/modify_settings.json.tmpl dot_claude/skills/demo/SKILL.md dot_gitconfig \
          .chezmoitemplates/zshrc.x run_onchange_install-x.sh.tmpl overlay-skeleton/x.example \
          dot_zshrc.tmpl .chezmoi.toml.tmpl Brewfile; do
   [ "$(try "$p")" != 0 ] && ok "$p runs the suite" || bad "$p runs the suite" "the hook skipped it"

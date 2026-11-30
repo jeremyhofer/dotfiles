@@ -708,6 +708,25 @@ elif command -v claude-trust-check >/dev/null 2>&1 && [ -f "$_rec" ]; then
   esac
 fi
 
+# --- Tier G: sandbox grants (ADVISORY, never gating) ---
+# The base declares the sandbox grants its own tools need inside a session
+# (.chezmoidata/sandbox-grants.toml), and the apply merges them into ~/.claude/settings.json.
+# sandbox-grants check says whether this machine's settings carry them, whether each granted
+# directory exists, and, where managed settings make the sandbox admin-required, which grants in a
+# repository's settings files Claude Code ignores (docs/reference/sandbox-grants.md). A count only,
+# never a path: run the tool for the lines. Silent when the tool or its grants copy is absent (the
+# base is not applied yet).
+if command -v sandbox-grants >/dev/null 2>&1 && [ -f "${SANDBOX_GRANTS_FILE:-$HOME/.local/share/dotfiles/sandbox-grants.json}" ]; then
+  _sgc=0; _sgo=$(sandbox-grants check 2>&1) || _sgc=$?
+  case "$_sgc" in
+    0) note "OK          Tier G: every in-session sandbox grant the base declares is in ~/.claude/settings.json" ;;
+    1)
+      _sgn=$(printf '%s\n' "$_sgo" | grep -cE '^(MISSING|NO DIR|INERT)' || true)
+      note "advisory    Tier G: $_sgn sandbox-grant finding(s); run \`sandbox-grants check\` for each" ;;
+    *) note "advisory    Tier G: sandbox-grants check could not read its inputs (exit $_sgc); run it by hand" ;;
+  esac
+fi
+
 assess
 
 if [ "$fail" -ne 0 ]; then

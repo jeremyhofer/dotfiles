@@ -436,26 +436,28 @@ saying the seat was unlisted because its job is done.
 A keep-alive, which would hold a canonical up against an idle stop, is not built; the runner has
 the check's place for it and no hold can exist yet.
 
-**Where the entries go.** In a settings file, as `~/...` paths:
+**Where the entries go.** The base declares the fleet's own two, `~/.local/state/fleet-canonicals`
+and `~/.local/state/fleet-exchange`, in its sandbox grants (`.chezmoidata/sandbox-grants.toml`), and
+every apply merges them into the user settings, `~/.claude/settings.json`, which cover every session;
+`sandbox-grants check` says whether a machine has them ([`sandbox-grants.md`](sandbox-grants.md)).
+What remains is the domain's, as `~/...` paths in its settings fragment, which the merge joins with
+the base's: the hub adds its handoffs repository (`"~/Devel/coordination"`) if that is not its working
+directory:
 
 ```json
-{ "sandbox": { "filesystem": { "allowWrite": ["~/.local/state/fleet-canonicals"] } } }
+{ "sandbox": { "filesystem": { "allowWrite": ["~/Devel/coordination"] } } }
 ```
 
-The hub adds its handoffs repository (`"~/Devel/coordination"`) if that is not its working
-directory; a fleet that passes files adds `"~/.local/state/fleet-exchange"`. User settings
-(`~/.claude/settings.json`) cover every session; a project's `.claude/settings.local.json` covers one,
-including every session started in a subdirectory of it, and a subdirectory's own
-`.claude/settings.json` covers a session started there. A private layer declares them in its settings
-fragment, per project with `claudeLocalSettings`, or per directory with `claudeDirSettings`
-([`private-layer.md`](private-layer.md)); a declared array replaces the live one, so list every
-entry. Where several canonicals start in subdirectories of one repository, the root's
+A grant for one session alone goes in that seat's launch file (`canonicalLaunchSettings`, passed with
+`--settings`), which applies to it only, on every machine. A project's `.claude/settings.local.json`
+(`claudeLocalSettings`) and a subdirectory's `.claude/settings.json` (`claudeDirSettings`) also grant,
+**except where managed settings make the sandbox admin-required**, where Claude Code ignores every
+grant in them. Where several canonicals start in subdirectories of one repository, the root's
 `settings.local.json` is shared by all of them, and Claude Code saves there an approval from any of
-them: put each session's entries in its own directory's file, keep the root's to what every session
-may have, and run `claude-project-settings check`, which reports a permission rule saved there as
-drift: declare one a seat needs in that seat's own file, and remove each from the root's (skill
-`claude-config-layers`, §5a). On a machine without one, edit the file by hand. Managed settings outrank both, and if they
-refuse the entry, the canonicals there cannot stage and the human runs `stage` for them.
+them: keep the root's to what every session may have, and run `claude-project-settings check`, which
+reports a permission rule saved there as drift (skill `claude-config-layers`, §5a). Managed settings
+outrank every other layer, and if they refuse an entry, the canonicals there cannot stage and the
+human runs `stage` for them.
 
 If the handoffs repository signs its commits and the sandbox blocks Unix sockets, the hub's `place`
 cannot reach the signing agent; allow that socket or run `place` from a terminal.
@@ -494,7 +496,9 @@ earlier one.
    names the key that is wrong. With `stage-check` set, run the check by hand on a copy of a
    handoff with one defect planted that the handoffs repository's commit gates refuse: it must exit
    non-zero naming the defect, and exit 0 on the unaltered handoff.
-4. **Add the sandbox entries** from the table above. Check, in a session started after the change:
+4. **The sandbox entries.** The base's apply grants the fleet's state directories ("Where the entries
+   go", above; `sandbox-grants check` exits 0 once it has); the domain adds the rest of the table,
+   such as the hub's handoffs repository. Check, in a session started after the change:
    `touch ~/.local/state/fleet-canonicals/.probe && rm ~/.local/state/fleet-canonicals/.probe`
    succeeds. Run it once before the change too, after `mkdir -p ~/.local/state/fleet-canonicals`
    from a terminal: it should fail there with `Read-only file system` or `Operation not permitted`,

@@ -1,0 +1,18 @@
+#!/bin/sh
+# Creates each directory the base grants a sandboxed Claude Code session write access to: every row
+# of kind "write" with inSession = true in .chezmoidata/sandbox-grants.toml. On Linux the sandbox
+# gives a grant for a path that does not exist yet no effect (Claude Code's sandboxing page), so a
+# tool's first write from a session would be refused until something outside the sandbox made the
+# directory. Runs on every apply: mkdir -p is idempotent, and a deleted directory comes back.
+# A path outside the merge's character set fails the render, so nothing unvetted reaches the shell.
+set -eu
+{{ if hasKey . "sandboxGrants" -}}
+{{ range .sandboxGrants -}}
+{{ if and (eq .kind "write") .inSession -}}
+{{ if or (not (regexMatch "^~/[A-Za-z0-9._/-]+$" .value)) (contains ".." .value) (contains "//" .value) -}}
+{{ fail (printf "sandbox-grants.toml: write path %q is not ~/... in letters, digits and . _ / -" .value) -}}
+{{ end -}}
+mkdir -p "$HOME/{{ trimPrefix "~/" .value }}"
+{{ end -}}
+{{ end -}}
+{{ end -}}
