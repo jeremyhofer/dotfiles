@@ -42,7 +42,9 @@ and GIT_CONFIG_VALUE_<n>, which git (and so land) reads like any other config.
 `merge` lands only when the working tree is clean, HEAD's tree has a recorded pass, and the
 integration branch is an ancestor of HEAD (otherwise rebase onto it and run `land check` again).
 When the branch is checked out in another worktree the update is made there, and refused if that
-worktree is dirty. land never pushes.
+worktree is dirty or cannot write a path the merge changes (a file on a read-only mount, as a
+sandbox makes some, or in a directory without write permission): git would write the others and
+stop, leaving it dirty. `status` reports the same. land never pushes.
 
 The ledger of passes is <git common dir>/land/passed: shared by every worktree, never committed.
 
@@ -209,7 +211,33 @@ def plan(repo):
     if git(repo.root, "merge-base", "--is-ancestor", tip, head, check=False).returncode != 0:
         problems.append(f"'{repo.branch}' is not an ancestor of HEAD; rebase onto it, then run "
                         "`land check` again")
+    where = repo.checkout_of(repo.branch)
+    bad = unwritable(where, tip, head) if where else []
+    if bad:
+        more = f" and {len(bad) - 10} more" if len(bad) > 10 else ""
+        problems.append(f"the worktree {where} cannot write {', '.join(bad[:10])}{more}, so the merge "
+                        "would stop partway and leave it dirty; land from a shell that can write them")
     return problems, info
+
+
+def unwritable(where, tip, head):
+    """The paths a merge from `tip` to `head` would create, replace or remove in the checkout at
+    `where` that it cannot: a file on a read-only mount (a sandbox mounts single files so), or one
+    whose directory, the nearest that exists for a new file, refuses writes. git writes a merge's
+    files one at a time, so one such path leaves the others written and the branch unmoved."""
+    bad = []
+    for name in out(where, "diff", "--name-only", "-z", "--no-renames", tip, head).split("\0"):
+        if not name:
+            continue
+        path = os.path.join(where, name)
+        d = os.path.dirname(path)
+        while not os.path.isdir(d):
+            d = os.path.dirname(d)
+        ro_mount = (os.path.lexists(path) and not os.path.islink(path)
+                    and bool(os.statvfs(path).f_flag & os.ST_RDONLY))
+        if ro_mount or not os.access(d, os.W_OK):
+            bad.append(name)
+    return bad
 
 
 def cmd_status(repo):

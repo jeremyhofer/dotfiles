@@ -321,6 +321,33 @@ def test_landing_into_dirty_main_worktree_refused(repo):
     assert (main / "base.txt").read_text() == "dirty\n"
 
 
+@pytest.mark.parametrize("change", ["add", "modify"])
+def test_a_path_the_integration_checkout_cannot_write_is_refused_before_any_file_moves(repo, change):
+    # Measured 2026-11-30: in a Claude Code sandbox one file of the main checkout was mounted
+    # read-only; git's fast-forward wrote the branch's other files, failed on that one, and left
+    # the checkout dirty with the branch unmoved. A directory without write permission stands in
+    # for the mount here: git can neither create nor replace a file in it.
+    main, feat = repo
+    (main / "ro").mkdir()
+    commit(main, "ro/keep.txt")
+    git(feat, "merge", "-q", "--ff-only", "main")
+    commit(feat, "a.txt")
+    commit(feat, "ro/new.txt" if change == "add" else "ro/keep.txt", "changed\n")
+    assert land(feat, "check").returncode == 0
+    before = git(main, "rev-parse", "main")
+    (main / "ro").chmod(0o555)
+    try:
+        st = land(feat, "status")
+        r = land(feat)
+    finally:
+        (main / "ro").chmod(0o755)
+    want = "ro/new.txt" if change == "add" else "ro/keep.txt"
+    assert r.returncode != 0 and want in r.stderr and "a.txt" not in r.stderr, r.stderr
+    assert st.returncode != 0 and want in st.stdout, st.stdout
+    assert git(main, "rev-parse", "main") == before
+    assert git(main, "status", "--porcelain") == "" and not (main / "a.txt").exists()
+
+
 def test_ledger_shared_across_worktrees(repo, tmp_path):
     main, feat = repo
     commit(feat, "a.txt")
