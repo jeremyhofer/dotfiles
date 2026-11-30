@@ -32,6 +32,7 @@ it that the same rig passes.
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -42,6 +43,7 @@ import pytest
 
 HERE = Path(__file__).resolve().parent
 SRC = HERE.parent
+KEEP_PROFILES = 30   # apply-suites.py's count of dated profiles kept per mode
 PIN = "26.13.0"
 OTHER = "26.14.1"
 
@@ -785,6 +787,52 @@ def test_an_unreadable_profile_reports_none_and_the_pass_stands(rig):
     rig.nx_profile.write_text("{not json")
     out = rig.run("pre")
     assert out.returncode == 0 and "slowest" not in out.stderr, out.stderr
+
+
+def kept_profiles(rig, mode):
+    return sorted((rig.root / "state" / "dotfiles" / "nx-profiles").glob(f"profile-{mode}-*.json"))
+
+
+@pytest.mark.parametrize("mode,args", [("pre", ()), ("check", ()), ("post", ("--run",))])
+def test_each_run_keeps_a_dated_copy_of_its_profile(rig, mode, args):
+    out = rig.run(mode, *args)
+    assert out.returncode == 0, out.stderr
+    [kept] = kept_profiles(rig, mode)
+    assert re.fullmatch(rf"profile-{mode}-\d{{8}}T\d{{6}}Z\.json", kept.name), kept.name
+    assert json.loads(kept.read_text()) == NX_PROFILE_EVENTS
+
+
+def test_a_failing_run_keeps_its_profile_too(rig):
+    rig.nx_out.write_text(NX_FAIL)
+    out = rig.run("check", NX_STUB_RC="1")
+    assert out.returncode == 1 and len(kept_profiles(rig, "check")) == 1, out.stderr
+
+
+def test_a_run_that_writes_no_profile_keeps_no_copy(rig):
+    rig.nx_profile.unlink()
+    assert rig.run("pre").returncode == 0
+    assert kept_profiles(rig, "pre") == []
+
+
+def test_only_the_newest_copies_of_each_mode_are_kept(rig):
+    d = rig.root / "state" / "dotfiles" / "nx-profiles"
+    d.mkdir(parents=True)
+    for i in range(KEEP_PROFILES + 3):
+        (d / f"profile-pre-2020010{i // 10}T0000{i % 10:02d}Z.json").write_text("[]")
+    (d / "profile-post-20200101T000000Z.json").write_text("[]")
+    assert rig.run("pre").returncode == 0
+    kept = kept_profiles(rig, "pre")
+    assert len(kept) == KEEP_PROFILES and kept[-1].read_text() != "[]", [k.name for k in kept]
+    assert not (d / "profile-pre-20200100T000000Z.json").exists()
+    assert kept_profiles(rig, "post"), "another mode's copies are not pruned"
+
+
+def test_a_copy_that_cannot_be_kept_leaves_the_run_s_result_alone(rig):
+    d = rig.root / "state" / "dotfiles"
+    d.mkdir(parents=True)
+    (d / "nx-profiles").write_text("not a directory")
+    out = rig.run("pre")
+    assert out.returncode == 0 and SLOWEST in out.stderr, out.stderr
 
 
 @pytest.mark.parametrize("rc", ["0", "1"])

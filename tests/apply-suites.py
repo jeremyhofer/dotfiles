@@ -73,7 +73,10 @@ socket as much as the daemon does. NX_TUI=false and --outputStyle=static, so the
 each task's output printed whole when it ends. NX_PARALLEL, unless the caller set it, is the CPU
 count up to 8. NX_PROFILE, unless the caller set it, is .nx/profile-<mode>.json (`pre`, `check` or
 `post`; .nx/ is gitignored), removed before the run, so each mode's latest run leaves what every
-suite took on disk. A passing run deletes its log, so without the profile nothing would.
+suite took on disk. A passing run deletes its log, so without the profile nothing would. Each run's
+profile, pass or fail, is also copied to
+${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles/nx-profiles/profile-<mode>-<utc time>.json, the
+newest 30 of each mode kept, so a suite's time can be followed across applies.
 
 THE LEDGER. Every step below also appends a line to the machine's apply ledger,
 ${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles/apply.log, through the SOURCE copy of the
@@ -178,6 +181,7 @@ REQUIRED = ("git", "python3", "uv", "jq", "yq", "gitleaks", "wt")
 TARGET = "test"
 KEEP_LOGS = 5
 PROFILE_DIR = ".nx"   # gitignored; each mode's latest Nx profile is kept there
+KEEP_PROFILES = 30   # dated copies of each mode's profile, under the state directory
 LEDGER_TOOL = SRC / "private_dot_local" / "bin" / "executable_apply-status"
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
@@ -480,8 +484,28 @@ def run_nx(prefix: list, env: dict, extra: list, log, mode: str) -> int:
         nenv["NX_PROFILE"] = f"{PROFILE_DIR}/profile-{mode}.json"
         # A run that ends before Nx writes its profile must not report the last run's suites.
         profile_file(nenv, mode).unlink(missing_ok=True)
-    return subprocess.run(cmd, env=nenv, cwd=str(SRC), stdin=subprocess.DEVNULL,
-                          stdout=log, stderr=subprocess.STDOUT).returncode
+    rc = subprocess.run(cmd, env=nenv, cwd=str(SRC), stdin=subprocess.DEVNULL,
+                        stdout=log, stderr=subprocess.STDOUT).returncode
+    keep_profile(nenv, mode)
+    return rc
+
+
+def keep_profile(env: dict, mode: str) -> None:
+    """Copy this mode's profile into the state directory as profile-<mode>-<utc time>.json, keeping
+    the newest KEEP_PROFILES of that mode: the next run of the mode replaces the one in .nx/. Does
+    nothing when the run wrote none; never raises, so it cannot change a run's result."""
+    src = profile_file(env, mode)
+    d = state_dir() / "nx-profiles"
+    try:
+        if not src.is_file():
+            return
+        d.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+        shutil.copyfile(str(src), str(d / f"profile-{mode}-{stamp}.json"))
+        for old in sorted(d.glob(f"profile-{mode}-*.json"), reverse=True)[KEEP_PROFILES:]:
+            old.unlink()
+    except OSError:
+        return
 
 
 def slowest(env: dict, mode: str, n: int = 3) -> str:
