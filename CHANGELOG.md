@@ -32,6 +32,23 @@ Entries are newest first.
 
 ---
 
+## 2026-12-01 (`fleet-canonicals up`, `start`, `init` and `refresh` run in Python; nothing to do)
+
+Nothing to do. Pull and apply as usual.
+
+`up` (and its spelling `start`), `init` and `refresh` now run in the Python entry point instead of the bash
+body behind it, with their launch helpers, and `refresh` and `up` call the Python handoff gate. Flags, exit
+statuses, lines of output and the order of the stop and the start are the same. In the test fixture one `up
+--dry-run` launched 125 tool processes and now launches 7; one `up`, 154 and now 9; one `refresh`, 165 and now
+18. The launched `claude` gets the same arguments, the same working directory, the same environment (the
+launch fragment's variables, the seat's settings merged with the temporary root) as before. `resume`,
+`resume-at` and the other verbs still use the bash body. Two differences carry over from the gate's port: a
+transcript holding a raw NUL byte is now read as text, and the shell's own diagnostic line before the tool's
+two lines is gone when the stub handoff cannot be written. A `refresh` already running keeps the old code until
+it exits.
+
+---
+
 ## 2026-12-01 (`kb` runs in Python; nothing to do)
 
 Nothing to do. Pull and apply as usual.

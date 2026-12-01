@@ -555,6 +555,29 @@ def test_claude_bin_resolves(fx):
     chk(r.out == "/usr/bin/true", "claude_bin honors FLEET_CLAUDE_CMD", "claude_bin override: %s" % r.out)
 
 
+# The entry point's own claude_bin, the counterpart of the body's: `up`, `init` and `refresh` run in
+# the entry point and `resume` still runs in the body, so both are asserted.
+CLAUDE_BIN_PY = """
+import importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader("fleet_canonicals_entry", sys.argv[1])
+mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(mod)
+print(mod.claude_bin())
+"""
+
+
+def test_the_entry_points_claude_bin_resolves(fx):
+    for given, want, label in ((None, "claude", "claude_bin resolves to claude by default (entry point)"),
+                               ("", "claude", "an empty FLEET_CLAUDE_CMD is the default, as in the body"),
+                               ("/usr/bin/true", "/usr/bin/true", "claude_bin honors FLEET_CLAUDE_CMD (entry point)")):
+        e = {k: v for k, v in fx.env.items() if k != "FLEET_CLAUDE_CMD"}
+        if given is not None:
+            e["FLEET_CLAUDE_CMD"] = given
+        p = subprocess.run([sys.executable, "-c", CLAUDE_BIN_PY, str(TOOL)], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=e)
+        chk(p.stdout.rstrip("\n") == want, label, "claude_bin gave %r (rc=%s)" % (p.stdout, p.returncode))
+
+
 def test_resume_at_argument_handling(fx):
     # Only the argument handling is asserted: the verb's whole job is to sleep and then launch.
     r = fx.run("resume-at", "--at", "1970-01-01 00:00:00", "--dry-run")
@@ -643,24 +666,39 @@ def test_a_live_process_the_listing_omits_holds_the_name(fx):
     chk("MISSING" not in line, "the live holder's line does not say MISSING", "status still says MISSING: %s" % out)
 
 
-QUEUE_STAND_IN = '''import os, sys
+# A listing command that counts its calls and, from call RACE_AT on, makes a live process hold the seat's
+# name (a per-process record and a /proc entry, as `Fx.live_holder` writes them). `up` reads the full
+# listing once, after its first holder check and before its last-moment re-check, so the holder appears
+# between the two, as a resume from the agents view would make it. The stand-in this replaces answered
+# `live-holders` from a queue script run once per call, which assumed the queue was a program the tool
+# started each time; the holder is now found in process, so the race is made where both implementations
+# read: the sessions listing.
+RACE_LISTING = '''import json, os, sys
 c = os.environ["RACE_COUNT"]
-n = int(open(c).read() or 0) if os.path.exists(c) else 0
-open(c, "w").write(str(n + 1))
-if sys.argv[1:2] == ["live-holders"] and n + 1 >= int(os.environ["RACE_AT"]):
-    print(f"{sys.argv[2]}\\tpid 4343 (resumed meanwhile)\\t4343\\tabcdef0123456789")
+n = (int(open(c).read() or 0) if os.path.exists(c) else 0) + 1
+open(c, "w").write(str(n))
+if n >= int(os.environ["RACE_AT"]):
+    pid = 4343
+    open(os.path.join(os.environ["FLEET_PID_RECORD_DIR"], "%d.json" % pid), "w").write(json.dumps(
+        {"pid": pid, "sessionId": "abcdef0123456789", "kind": "bg", "name": "delta-canonical",
+         "procStart": "777", "status": "idle"}))
+    os.makedirs(os.path.join(os.environ["FLEET_PROC_ROOT"], str(pid)), exist_ok=True)
+    open(os.path.join(os.environ["FLEET_PROC_ROOT"], str(pid), "stat"), "w").write(
+        "%d (claude) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 777 1 1\\n" % pid)
+sys.stdout.write(open(os.environ["RACE_LISTING_FILE"]).read())
 '''
 
 
 def race_up(fx, at):
     """A holder that appears AFTER up's first check (a resume from the agents view meanwhile): up
-    re-reads the holder just before launching. A stand-in queue answers `live-holders` with nothing on
-    its first call and a holder from call `at` on; 99 is the control, never a holder."""
+    re-reads the holder just before launching. The full listing, which `up` reads once between its two
+    checks, makes it appear on its call number `at` (1 is that read); 99 is the control, never a holder."""
     rq = fx.T / "race"
     rq.mkdir()
-    (rq / "queue.py").write_text(QUEUE_STAND_IN)
+    (rq / "listing.py").write_text(RACE_LISTING)
     return fx.run("up", "delta-canonical", env={"RACE_COUNT": rq / "count", "RACE_AT": at,
-                                                "FLEET_CANONICALS_QUEUE": rq / "queue.py"})
+                                                "RACE_LISTING_FILE": fx.T / "agents.json",
+                                                "FLEET_AGENTS_JSON_ALL_CMD": "python3 %s" % (rq / "listing.py")})
 
 
 def test_up_launches_when_no_holder_appears(fx):
@@ -670,7 +708,7 @@ def test_up_launches_when_no_holder_appears(fx):
 
 
 def test_up_rechecks_the_holder_just_before_launching(fx):
-    out = race_up(fx, 2).out
+    out = race_up(fx, 1).out
     chk(seq(out, "REFUSED", "delta-canonical", "took the name while up was checking", "pid 4343")
         and "delta-canonical" not in fx.launches(),
         "up re-checks the holder just before launching, and refuses one that appeared",
@@ -2558,6 +2596,105 @@ def test_refresh_deletes_the_old_root_only_never_the_new_one(fx):
         chk(new_root != "" and '"CLAUDE_CODE_TMPDIR":"%s"' % new_root in args, "the relaunch's --settings carries the SAME new root that got recorded",
             "the relaunch's --settings root and the recorded root disagree: root=%s args=%s" % (new_root, args))
         chk(not alive(old.pid), "the old session's process was actually terminated by the refresh", "refresh did not terminate the old session's process")
+
+
+def test_refresh_stops_the_old_session_before_the_new_one_starts(fx):
+    # Added with the port of the launch path: a refresh that launched first would leave two sessions under
+    # one name. The launcher stub records, for each call, whether the OLD process was still alive, so the
+    # order is read from what the launcher saw and not from the order of lines alone.
+    e2e = fx.T / "refresh-order"
+    state, prefix = e2e / "state", e2e / "tmproots"
+    for d in (e2e / "dir", state, prefix):
+        d.mkdir(parents=True)
+    rec = e2e / "rec.yaml"
+    rec.write_text(RECORD_HEAD + seat_yaml("rfp", "rfp", "rf-canonical", "dir", "fable"))
+    (e2e / "handoff.md").write_text("orientation\n")
+    fx.hcommit(e2e, "handoff.md")
+    fx.pointer(state, "rf-canonical", e2e / "handoff.md", fx.now)
+    with fx.sleeper() as (old,):
+        agents = e2e / "agents.sh"
+        agents.write_text("#!/bin/sh\nif kill -0 %d 2>/dev/null; then\n"
+                          "  printf '[{\"pid\":%d,\"id\":\"rfold1\",\"name\":\"rf-canonical\",\"sessionId\":\"rf-old-sess\",\"startedAt\":1}]'\n"
+                          "else\n  printf '[]'\nfi\n" % (old.pid, old.pid))
+        agents.chmod(0o755)
+        fx.ftd_from(fx.agents("rf-row.json", [{"sessionId": "rf-old-sess", "startedAt": 1}]))
+        argstub = e2e / "argstub"
+        argstub.write_text("#!/bin/sh\nif kill -0 %d 2>/dev/null; then st=old-alive; else st=old-gone; fi\n"
+                           "printf '%%s %%s\\n' \"$st\" \"$*\" >> \"$REFRESH_ARGSLOG\"\n" % old.pid)
+        argstub.chmod(0o755)
+        (e2e / "args.log").write_text("")
+        r = fx.run("refresh", "rf-canonical", env={"FLEET_ROOT": e2e, "FLEET_RECORD": rec, "FLEET_STATE": state, "FLEET_TMPROOT_PREFIX": prefix,
+                                                   "FLEET_CLAUDE_CMD": argstub, "REFRESH_ARGSLOG": e2e / "args.log",
+                                                   "FLEET_AGENTS_JSON_CMD": agents})
+        lines = [l for l in (e2e / "args.log").read_text().split("\n") if l and "--help" not in l]
+        chk(r.rc == 0 and len(lines) == 2, "refresh deletes the old row, then launches once", "refresh (rc=%s) made calls %s: %s" % (r.rc, lines, r.out))
+        chk(lines[0].startswith("old-gone rm rfold1") if lines else False,
+            "the old row is deleted once the old process has stopped", "first launcher call: %s" % lines[:1])
+        chk(len(lines) == 2 and lines[1].startswith("old-gone --bg -n rf-canonical"),
+            "the new session is launched only after the old one has stopped", "second launcher call: %s" % lines[1:])
+
+
+def test_refresh_waits_for_a_lagging_row_to_go_before_it_launches(fx):
+    # `claude rm` can lag the process exit: the row is still listed for a moment after the stop. A refresh
+    # that launched at once would find the row, decline, and leave the seat down; it must wait for the row
+    # to go. The stub's `rm` removes the row two seconds later, and each launcher call records whether the
+    # row was gone when the call came.
+    e2e = fx.T / "refresh-lag"
+    state, prefix = e2e / "state", e2e / "tmproots"
+    for d in (e2e / "dir", state, prefix):
+        d.mkdir(parents=True)
+    rec = e2e / "rec.yaml"
+    rec.write_text(RECORD_HEAD + seat_yaml("rfp", "rfp", "rf-canonical", "dir", "fable"))
+    (e2e / "handoff.md").write_text("orientation\n")
+    fx.hcommit(e2e, "handoff.md")
+    fx.pointer(state, "rf-canonical", e2e / "handoff.md", fx.now)
+    gone = e2e / "row-gone"
+    with fx.sleeper() as (old,):
+        agents = e2e / "agents.sh"
+        agents.write_text("#!/bin/sh\nif [ -e %s ]; then printf '[]'; else\n"
+                          "  printf '[{\"pid\":%d,\"id\":\"rfold1\",\"name\":\"rf-canonical\",\"sessionId\":\"rf-old-sess\",\"startedAt\":1}]'\nfi\n"
+                          % (gone, old.pid))
+        agents.chmod(0o755)
+        fx.ftd_from(fx.agents("rf-row.json", [{"sessionId": "rf-old-sess", "startedAt": 1}]))
+        argstub = e2e / "argstub"
+        argstub.write_text("#!/bin/sh\nif [ -e %s ]; then st=row-gone; else st=row-listed; fi\n"
+                           "printf '%%s %%s\\n' \"$st\" \"$*\" >> \"$REFRESH_ARGSLOG\"\n"
+                           "if [ \"$1\" = rm ]; then (sleep 2; : > %s) >/dev/null 2>&1 & fi\n" % (gone, gone))
+        argstub.chmod(0o755)
+        (e2e / "args.log").write_text("")
+        r = fx.run("refresh", "rf-canonical", env={"FLEET_ROOT": e2e, "FLEET_RECORD": rec, "FLEET_STATE": state, "FLEET_TMPROOT_PREFIX": prefix,
+                                                   "FLEET_CLAUDE_CMD": argstub, "REFRESH_ARGSLOG": e2e / "args.log",
+                                                   "FLEET_AGENTS_JSON_CMD": agents})
+        lines = [l for l in (e2e / "args.log").read_text().split("\n") if l and "--help" not in l]
+        chk(r.rc == 0 and len(lines) == 2 and lines[1].startswith("row-gone --bg -n rf-canonical"),
+            "refresh waits for the old row to go, and launches only then",
+            "refresh (rc=%s) made calls %s: %s" % (r.rc, lines, r.out))
+
+
+def test_up_reports_a_launch_that_failed_and_exits_nonzero(fx):
+    # The launch's exit status is the only evidence a session started: a failed one must not read "started 1".
+    bad = fx.T / "claude-fails"
+    bad.write_text("#!/bin/sh\nexit 3\n")
+    bad.chmod(0o755)
+    r = fx.run("up", "delta-canonical", env={"FLEET_CLAUDE_CMD": bad})
+    chk(r.rc == 1 and seq(r.out, "FAILED", "delta-canonical", "launch exited 3") and "started 0" in r.out,
+        "up reports a failed launch, counts none started and exits 1", "up with a failing launcher (rc=%s): %s" % (r.rc, r.out))
+
+
+def test_up_hands_claude_the_seats_settings_merged_in_order(fx):
+    # The settings the launch reads, byte for byte: the seat's file keeps its own key order, and the
+    # launcher's CLAUDE_CODE_TMPDIR comes last inside env, after the file's own keys.
+    ss = fx.T / "ss"
+    (ss / "seats").mkdir(parents=True)
+    (ss / "seats" / "d.json").write_text('{"permissions": {"allow": ["Bash(ls)"]}, "env": {"A": "b"}, "n": [1, 2], "z": "é"}')
+    (fx.T / "rec.yaml").write_text(record_text([(s[0], s[1], s[2], s[3], s[4], "    canonicalLaunchSettings: seats/d.json\n" if s[0] == "delta" else s[5])
+                                                for s in RECORD_SEATS]))
+    r = fx.run("up", "delta-canonical", env={"FLEET_SEAT_SETTINGS_ROOT": ss})
+    root = fx.state / "delta-canonical.tmproot"
+    root = root.read_text().rstrip("\n") if root.exists() else "?"
+    want = '{"permissions":{"allow":["Bash(ls)"]},"env":{"A":"b","CLAUDE_CODE_TMPDIR":"%s"},"n":[1,2],"z":"é"}' % root
+    chk(r.rc == 0 and want in fx.launches(), "the launch's --settings is the seat's file with the launcher's root merged in, byte for byte",
+        "wanted %s in %s (rc=%s: %s)" % (want, fx.launches(), r.rc, r.out))
 
 
 # ---- resume: the "handoff is NEWER than the transcript" advisory ------------------------------------

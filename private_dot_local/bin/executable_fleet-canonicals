@@ -9,17 +9,19 @@ each verb is for); `fleet-canonicals help` prints the usage.
 WHAT RUNS HERE AND WHAT DOES NOT. A verb is ported whole or not at all:
   * in this process: `status`, `list`, the handoff verbs `handoff`, `stage` and `place`, the
     housekeeping verbs `dedupe`, `clean` and `wait-for-reset`, `down`/`stop` with the handoff gate it
-    runs (the gate's own copy here is used by `down` alone), and the request queue's verbs
+    runs (also run by the launch verbs below), and the request queue's verbs
     `request`, `follow`, `serve-requests` and `snapshot` (the queue file, fleet-canonicals-queue, is
     loaded as a module, so no interpreter starts for them);
-  * everything else (`up`/`start`, `refresh`, `resume`, `init`, `resume-at`, help,
-    and an unknown word) is `exec` of bash on the bash body with the arguments unchanged. FLEET_CANONICALS_SH names another body.
+  * the launch path: `up`/`start`, `init` and `refresh`, with the launch's own helpers (the settings, the seat
+    record, the launch fragment, the temp root, Remote Control) and the gate above;
+  * everything else (`resume`, `resume-at`, help, and an unknown word) is `exec` of bash on the bash body with
+    the arguments unchanged. FLEET_CANONICALS_SH names another body.
     The body reads FLEET_CANONICALS_ARGV0, set here to the path this tool was invoked as, where it
     would have read $0.
   The bash body keeps its own copy of every ported verb and helper for now: the verbs still run
-  there (`up`, `refresh`, `resume`, `resume-at`) call `close_one`, `rm_tmproot`,
-  `self_pid_from_json`, the handoff gate and the usage-cache readers, and each copy goes with the
-  last verb that uses it.
+  there (`resume`, `resume-at`) call `claude_bin`, `run_bounded`, the launch helpers, `close_one`,
+  `rm_tmproot`, `self_pid_from_json`, the handoff gate and the usage-cache readers, and each copy goes with
+  the last verb that uses it.
 
 WHY IT EXISTS. `status` ran one `jq` per pid record in ~/.claude/sessions for each seat the
 snapshot read as dead (thousands of launches), and every timer pass started bash, then an
@@ -246,9 +248,10 @@ class Decl:
         mod.Record = Once
         return mod
 
-    def __call__(self, *args: str, keep_err: bool = False):
+    def __call__(self, *args: str, keep_err: bool = False, merge: bool = False):
         """(exit status, stdout). A process that cannot be started is 127, as a shell reports it.
-        The program's stderr is discarded unless KEEP_ERR (a caller whose script let it through)."""
+        The program's stderr is discarded unless KEEP_ERR (a caller whose script let it through), or
+        comes first in the text with MERGE (`2>&1`: it writes its stdout once, at exit)."""
         mod = self._module()
         if mod is None:
             exe = self._find()
@@ -256,12 +259,15 @@ class Decl:
                 return 127, ""
             try:
                 p = subprocess.run([exe] + list(args), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                   stderr=None if keep_err else subprocess.DEVNULL)
+                                   stderr=subprocess.STDOUT if merge else (None if keep_err else subprocess.DEVNULL))
             except OSError:
                 return 127, ""
             return p.returncode, p.stdout.decode("utf-8", "surrogateescape")
         del mod.OUT[:]
-        if keep_err:
+        said = []
+        if merge:
+            mod.say_err = said.append
+        elif keep_err:
             mod.say_err = mod.real_say_err
         try:
             mod.run(list(args))
@@ -270,13 +276,13 @@ class Decl:
             rc = e.code
         except Exception as e:
             rc = 2          # what fleet-decl's own main() makes of a defect: the record is unusable
-            if keep_err:
+            if keep_err or merge:
                 mod.say_err("fleet-decl: internal error (%s: %s); treat the record as unusable\n"
                             % (type(e).__name__, e))
         finally:
-            if keep_err:
+            if keep_err or merge:
                 mod.say_err = lambda text: None
-        text = "".join(mod.OUT)
+        text = "".join(said) + "".join(mod.OUT)
         del mod.OUT[:]
         return rc, text
 
@@ -655,11 +661,18 @@ if AUTOSTART_DEFAULT not in ("true", "false"):
     AUTOSTART_DEFAULT = "true"
 
 
-def autostart_effective(name: str) -> str:
+def autostart_effective(name: str, note: bool = False) -> str:
+    """true or false: does a bare `up` start this seat. The seat's own `canonicalAutostart` wins, then the
+    machine's default. A seat value other than true or false is treated as true, and NOTE (the verbs that
+    act on it) says so."""
     rc, text = DECL("--canonical", name, "canonicalAutostart")
     if rc == 0:
         v = text.rstrip("\n")
-        return v if v in ("true", "false") else "true"
+        if v in ("true", "false"):
+            return v
+        if note:
+            err("note     %-24s canonicalAutostart is %s, not true or false; treating it as true\n" % (name, v))
+        return "true"
     return AUTOSTART_DEFAULT
 
 
@@ -3235,6 +3248,1118 @@ def cmd_down(args: list) -> int:
     return 0
 
 
+# ---- the launch path: up, init, refresh ------------------------------------------------------------
+# What starts a session. `up` and `refresh` start and stop real, long-lived Claude Code sessions, so
+# every launch here is composed exactly as the bash body composed it, and the handoff gate is the
+# one above (the body's own copy still serves `resume`).
+
+def claude_bin() -> str:
+    """The `claude` binary for every call this tool makes to it: FLEET_CLAUDE_CMD, else `claude`. One
+    variable for one binary, so a test cannot stub the launch while `rm` still reaches the real CLI."""
+    return os.environ.get("FLEET_CLAUDE_CMD") or "claude"
+
+
+def run_bounded(secs, argv: list):
+    """(exit status, stdout bytes) of ARGV, killed (with anything it started) after SECS: 124 then, as
+    GNU `timeout` reports it; 127 when it cannot start. A timeout in this process, not a `timeout`
+    program, so it holds on a stock macOS where there is none."""
+    try:
+        p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                             start_new_session=True)
+    except OSError as e:
+        return (126 if isinstance(e, PermissionError) else 127), b""
+    try:
+        data, _unused = p.communicate(timeout=float(secs))
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except OSError:
+            p.kill()
+        data, _unused = p.communicate()
+        return 124, data
+    rc = p.returncode
+    return (128 - rc if rc < 0 else rc), data
+
+
+def capture_both(fn, *args):
+    """(everything FN printed to stdout and stderr, in order, and its exit status) as `$(FN ... 2>&1)`
+    gave them: a `die` inside ends only FN, as it ended the subshell."""
+    import io
+    buf = io.StringIO()
+    saved = sys.stdout, sys.stderr
+    sys.stdout = sys.stderr = buf
+    try:
+        fn(*args)
+        rc = 0
+    except SystemExit as e:
+        rc = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
+    finally:
+        sys.stdout, sys.stderr = saved
+    return buf.getvalue(), rc
+
+
+def count_named(rows, name: str):
+    """`jq '[.[]|select(.name==$n)]|length'` over the listing, as text: "" when jq gives nothing (no
+    listing at all, or an element it cannot index), with the message it printed apart."""
+    if rows is None:
+        return "", ""
+    bad = jq_index_error(rows, "name")
+    if bad:
+        return "", bad
+    return str(sum(1 for r in rows if isinstance(r, dict) and r.get("name") == name)), ""
+
+
+def named_rows_text(rows, name: str):
+    """`jq -r '[.[]|select(.name==$n)]|.[]|"\\(.pid) \\(.id)"'` joined by newlines, with jq's message
+    apart when an element cannot be indexed."""
+    if rows is None:
+        return "", ""
+    bad = jq_index_error(rows, "name")
+    if bad:
+        return "", bad
+    return "\n".join("%s %s" % (jq_str(r.get("pid")), jq_str(r.get("id")))
+                     for r in rows if isinstance(r, dict) and r.get("name") == name), ""
+
+
+def pid_id(line: str):
+    """`IFS=' ' read -r pid id`: the first field, then the rest with its edge spaces gone."""
+    parts = line.lstrip(" ").split(" ", 1)
+    return parts[0], (parts[1].strip(" ") if len(parts) > 1 else "")
+
+
+def known_names() -> str:
+    """`$(expected_names | tr '\\n' ' ')`: each name followed by a space."""
+    return "".join(n + " " for n in expected_names())
+
+
+def canonical_declared(name: str) -> bool:
+    return DECL("--canonical", name, "canonicalLaunchDir")[0] == 0
+
+
+def launch_desc(name: str):
+    """Where a launch would land, "<directory> (<model>)"; None when the record does not say."""
+    rc, d = DECL("--canonical", name, "canonicalLaunchDir")
+    if rc != 0:
+        return None
+    rc, m = DECL("--canonical", name, "canonicalLaunchModel")
+    if rc != 0:
+        return None
+    return "%s (%s)" % (d.rstrip("\n"), m.rstrip("\n"))
+
+
+def handoff_next_step(name: str) -> str:
+    """For a refusal that found NO pointer: the command that records one. It SUGGESTS and never sets,
+    because a file name is weak evidence of which handoff a seat should read. A file is named only when
+    exactly one handoff in the staging or handoffs directory carries NAME in its file name."""
+    handoffs_dir = handoff_config()[0]
+    count, one, where = 0, "", ""
+    pat = "*-" + fnmatch_escape(name) + "-*.md"
+    for d in ("%s/handoff-staging" % FLEET_STATE, handoffs_dir):
+        if not d or not os.path.isdir(d):
+            continue
+        where += " " + d
+        try:
+            names = sorted(os.listdir(d), key=collate_key)
+        except OSError:
+            continue
+        for n in names:
+            c = d + "/" + n
+            if not n.startswith(".") and fnmatch.fnmatchcase(n, pat) and os.path.isfile(c):
+                count += 1
+                one = c
+    if count == 1:
+        return ("  Next step, if this is the handoff for its last sitting (the only file naming %s):\n"
+                "      fleet-canonicals handoff %s --set %s\n" % (name, name, one))
+    text = ("  Next step: record the handoff it should read, then retry:\n"
+            "      fleet-canonicals handoff %s --set <path-to-handoff>\n" % name)
+    if count == 0:
+        text += "  (none carries %s in its file name in:%s)\n" % (name, where or " no handoff directory")
+    else:
+        text += "  (%s handoff files carry %s in their names in:%s; choose the one for its last sitting)\n" % (
+            count, name, where)
+    return text
+
+
+def fnmatch_escape(s: str) -> str:
+    """A name as a literal in an fnmatch pattern."""
+    return re.sub(r"([*?\[])", r"[\1]", s)
+
+
+def resolve_handoff(name: str):
+    """(file, None) the launch may name, or (None, why): the pointer's target, only when it exists and
+    is in a place a handoff may be."""
+    target = read_pointer(name)
+    if not target:
+        return None, "no handoff recorded for %s (expected %s)" % (name, pointer_path(name))
+    why = resolve_handoff_error(name, target)
+    if why is not None:
+        return None, why
+    return target, None
+
+
+# ---- the seat's standing context record ----
+
+_CTX_FLAG: list = []
+
+
+def claude_offers_context_flag() -> bool:
+    """Does this claude name --append-system-prompt-file? Asked once per run. Two spellings count: the
+    flag on a line of its own, and `--append-system-prompt[-file]`, the form claude 2.1.322's --help uses."""
+    if not _CTX_FLAG:
+        text = ""
+        try:
+            sys.stdout.flush()
+            p = subprocess.run([exe_path(claude_bin()), "--help"], stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            text = p.stdout.decode("utf-8", "surrogateescape")
+        except OSError:
+            pass
+        _CTX_FLAG.append("--append-system-prompt-file" in text or "--append-system-prompt[-file]" in text)
+    return _CTX_FLAG[0]
+
+
+def kb_root() -> str:
+    """The KB root as the kb tool resolves it: $KB_ROOT, else `root` in the kb config file."""
+    v = os.environ.get("KB_ROOT") or ""
+    cfg = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config"), "kb", "config.toml")
+    if not v and os.access(cfg, os.R_OK):
+        text = read_text(cfg)
+        for line in (text or "").split("\n"):
+            if re.match(r"^[ \t]*#", line):
+                continue
+            if re.match(r"^[ \t]*\[", line):
+                break
+            m = re.match(r"^[ \t]*root[ \t]*=[ \t]*(.*)$", line)
+            if m:
+                v = re.sub(r'^"|"[ \t]*$', "", m.group(1))
+                break
+    if v.startswith("~/"):
+        v = HOME + "/" + v[2:]
+    return v
+
+
+class Ctx:
+    """What prepare_context found: the seat record's path ("" when none is declared), the flag and
+    path handed to claude, and the sentence the prompt carries instead for a claude without the flag."""
+
+    def __init__(self) -> None:
+        self.path, self.args, self.note = "", [], ""
+
+
+def prepare_context(name: str):
+    """(Ctx, None), or (Ctx, why) when the launch must be refused: a declared record that cannot be
+    read, because launching without it starts a seat that looks right and knows nothing."""
+    ctx = Ctx()
+    rc, rel = DECL("--canonical", name, "canonicalContext")
+    if rc == 1:
+        return ctx, None
+    if rc != 0:
+        return ctx, "the fleet record could not be read for canonicalContext (fleet-decl exit %s)" % rc
+    rel = rel.rstrip("\n")
+    if not rel:
+        return ctx, None
+    if rel.startswith("/") or rel == ".." or rel.startswith("../") or rel.endswith("/..") or "/../" in rel:
+        return ctx, "canonicalContext %s must be a path inside the KB root, with no leading / or .." % rel
+    root = kb_root()
+    if not root:
+        return ctx, ("canonicalContext %s is declared but the KB root is not set (KB_ROOT, or root in the "
+                     "kb config file)" % rel)
+    path = "%s/%s" % (root, rel)
+    if not os.path.isfile(path):
+        return ctx, ("the seat record %s does not exist (canonicalContext %s under KB root %s); sync the "
+                     "KB checkout" % (path, rel, root))
+    ctx.path = path
+    if claude_offers_context_flag():
+        ctx.args = ["--append-system-prompt-file", path]
+    else:
+        ctx.note = "This session's seat record is at %s: read it first; it describes the seat." % path
+    return ctx, None
+
+
+# ---- the launch's settings ----
+
+def parse_docs_exact(raw: bytes):
+    """The JSON documents in a file as `jq` keeps them: a number is its own text (so 1.50 stays 1.50 and
+    1e3 prints 1E+3, as jq 1.7 and later print them); None when it does not parse."""
+    text = raw.decode("utf-8", "replace")
+    dec = json.JSONDecoder(parse_int=Decimal, parse_float=Decimal)
+    docs, i, n = [], 0, len(text)
+    try:
+        while True:
+            while i < n and text[i] in " \t\r\n":
+                i += 1
+            if i >= n:
+                return docs
+            doc, i = dec.raw_decode(text, i)
+            docs.append(doc)
+    except (ValueError, InvalidOperation):
+        return None
+
+
+def has_lone_surrogate(v) -> bool:
+    """A string (or key) holding a surrogate that no pair completes: jq refuses such an escape."""
+    if isinstance(v, str):
+        return any(0xD800 <= ord(c) <= 0xDFFF for c in v)
+    if isinstance(v, list):
+        return any(has_lone_surrogate(x) for x in v)
+    if isinstance(v, dict):
+        return any(has_lone_surrogate(k) or has_lone_surrogate(x) for k, x in v.items())
+    return False
+
+
+def jq_compact(v) -> str:
+    """`jq -c` of a value parsed by parse_docs_exact: keys in the order they were met, a string with
+    only the escapes JSON requires (and DEL, which jq escapes too), a number as its own text."""
+    if isinstance(v, dict):
+        return "{" + ",".join("%s:%s" % (jq_compact(k), jq_compact(x)) for k, x in v.items()) + "}"
+    if isinstance(v, list):
+        return "[" + ",".join(jq_compact(x) for x in v) + "]"
+    if isinstance(v, str):
+        return json.dumps(v, ensure_ascii=False).replace("\x7f", "\\u007f")
+    if v is True:
+        return "true"
+    if v is False:
+        return "false"
+    if v is None:
+        return "null"
+    return str(v)
+
+
+def deep_merge(a, b):
+    """jq's `a * b` for two objects: b's keys over a's, objects merged all the way down."""
+    out_ = dict(a)
+    for k, x in b.items():
+        out_[k] = deep_merge(out_[k], x) if isinstance(x, dict) and isinstance(out_.get(k), dict) else x
+    return out_
+
+
+def compose_settings(name: str, root: str):
+    """(settings JSON, None) for --settings, or (None, why) when the launch must be refused: the
+    launch's env block alone when the seat declares no `canonicalLaunchSettings`, else that file (a path
+    under ${FLEET_SEAT_SETTINGS_ROOT:-~/.dotlocal}) deep-merged with it, the launcher's CLAUDE_CODE_TMPDIR
+    winning. A seat launched without its sandbox and permissions looks right and is not."""
+    rc, rel = DECL("--canonical", name, "canonicalLaunchSettings")
+    if rc == 1:
+        return '{"env":{"CLAUDE_CODE_TMPDIR":"%s"}}' % root, None
+    if rc != 0:
+        return None, "the fleet record could not be read for canonicalLaunchSettings (fleet-decl exit %s)" % rc
+    rel = rel.rstrip("\n")
+    if (rel == "" or rel.startswith("/") or rel.startswith("~") or rel == ".." or rel.startswith("../")
+            or rel.endswith("/..") or "/../" in rel):
+        return None, ("canonicalLaunchSettings %s must be a path inside the seat-settings root, with no "
+                      "leading / or ~ or .." % rel)
+    base = os.environ.get("FLEET_SEAT_SETTINGS_ROOT") or os.path.join(HOME, ".dotlocal")
+    path = "%s/%s" % (base, rel)
+    if not (os.path.isfile(path) and os.access(path, os.R_OK)):
+        return None, "the seat settings file %s is missing or unreadable (canonicalLaunchSettings %s under %s)" % (
+            path, rel, base)
+    try:
+        with open(path, "rb") as fh:
+            docs = parse_docs_exact(fh.read())
+    except OSError:
+        docs = None
+    if not docs or not isinstance(docs[-1], dict) or has_lone_surrogate(docs):
+        return None, ("the seat settings file %s is not valid JSON with an object at the top "
+                      "(canonicalLaunchSettings %s)" % (path, rel))
+    env = docs[-1].get("env")
+    if isinstance(env, dict) and "CLAUDE_CODE_TMPDIR" in env:
+        return None, ("the seat settings file %s sets env.CLAUDE_CODE_TMPDIR, which the launcher owns "
+                      "(canonicalLaunchSettings %s)" % (path, rel))
+    if not isinstance(docs[0], dict):
+        return None, "could not merge the seat settings file %s (canonicalLaunchSettings %s)" % (path, rel)
+    merged = deep_merge(docs[0], {"env": {"CLAUDE_CODE_TMPDIR": root}})
+    return jq_compact(merged), None
+
+
+# ---- where a launch may start, and what it carries ----
+
+def over_ssh() -> bool:
+    return bool(os.environ.get("SSH_CONNECTION"))
+
+
+def fleet_os() -> str:
+    return os.environ.get("FLEET_OS") or os.uname().sysname
+
+
+def launch_refusal():
+    """Why a launch may not start from here, None when it may. On macOS a launch over SSH is refused, and
+    so is one outside the Aqua login session, because a daemon started elsewhere cannot read the login
+    Keychain and every session it runs inherits that. FLEET_MANAGERNAME_CMD substitutes the command that
+    names the session, or is set empty to turn that check off."""
+    if fleet_os() != "Darwin":
+        return None
+    if over_ssh():
+        return ("on macOS a launch over SSH is refused (SSH_CONNECTION is set): a daemon started here cannot "
+                "read the login Keychain; start it from a terminal at the Mac, or through `fleet-canonicals request`")
+    cmd = os.environ.get("FLEET_MANAGERNAME_CMD", "launchctl managername")
+    if not cmd:
+        return None
+    words = [w for w in re.split(r"[ \t\n]+", cmd) if w]
+    got = ""
+    if words:
+        words[0] = exe_path(words[0])
+        got = run_bounded(10, words)[1].decode("utf-8", "surrogateescape").split("\n", 1)[0]
+    if got == "Aqua":
+        return None
+    return "on macOS a launch must run in the Aqua login session; %s printed %s" % (cmd, got or "nothing")
+
+
+def launch_env_path() -> str:
+    return os.environ.get("FLEET_LAUNCH_ENV") or os.path.join(HOME, ".dotlocal", "fleet-canonicals", "launch.env")
+
+
+def read_launch_env():
+    """([KEY=VALUE, ...], None) from the launch fragment, or ([], why) when it cannot be used. An absent
+    fragment, or one skipped over SSH (a session started over SSH is meant to get none of it), is an
+    empty list; a line that is not KEY=VALUE refuses the launch rather than start a session with half
+    its environment. The file is never sourced: the value is everything after the first `=`, literally."""
+    path = launch_env_path()
+    if not os.path.exists(path) or over_ssh():
+        return [], None
+    if not (os.path.isfile(path) and os.access(path, os.R_OK)):
+        return [], "the launch fragment %s is not a readable file" % path
+    try:
+        with open(path, "rb") as fh:
+            lines = fh.read().decode("utf-8", "surrogateescape").replace("\0", "").split("\n")
+    except OSError:
+        return [], "the launch fragment %s is not a readable file" % path
+    if lines and lines[-1] == "":
+        lines.pop()
+    found = []
+    for n, line in enumerate(lines, 1):
+        if line == "" or line.startswith("#"):
+            continue
+        key = line.split("=", 1)[0]
+        if key == line or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+            return [], "the launch fragment %s line %d is not KEY=VALUE" % (path, n)
+        found.append(line)
+    return found, None
+
+
+def launch_preflight():
+    """Both checks, for the verbs that refuse before acting: the reason, None when a launch may start."""
+    why = launch_refusal()
+    if why is not None:
+        return why
+    return read_launch_env()[1]
+
+
+def remote_control_args(name: str) -> list:
+    """`--remote-control NAME` when NAME launches with Remote Control (its manifest `canonicalRemoteControl`,
+    else this machine's `remote-control` key), else nothing. The flag's name argument is optional, so it
+    is always given: a bare flag followed by the prompt would take the prompt as the name. A value other
+    than true or false is reported and treated as false, so a typo never connects a session to the phone."""
+    rc, v = DECL("--canonical", name, "canonicalRemoteControl")
+    if rc == 0:
+        v, src = v.rstrip("\n"), "canonicalRemoteControl"
+    else:
+        v, src = config_value("FLEET_REMOTE_CONTROL", "remote-control"), "remote-control in %s" % FLEET_CONFIG
+    if v == "true":
+        return ["--remote-control", name]
+    if v not in ("false", ""):
+        err("note     %-24s %s is %s, not true or false; launching without Remote Control\n" % (name, src, v))
+    return []
+
+
+def new_tmproot(name: str) -> str:
+    """A fresh scratch root for a launch of NAME: PREFIX/c-<short>-XXXXXX, made atomically (mode 0700) so
+    a refresh within the same second cannot reuse the old path. It must stay SHORT: when CLAUDE_CODE_TMPDIR
+    is long, Claude Code gives sandboxed Bash the shared default instead."""
+    import secrets
+    import string
+    base = "%s/c-%s-" % (TMPROOT_PREFIX, tmproot_short(name))
+    alphabet = string.ascii_letters + string.digits
+    for _unused in range(100):
+        root = base + "".join(secrets.choice(alphabet) for _i in range(6))
+        try:
+            os.mkdir(root, 0o700)
+            return root
+        except FileExistsError:
+            continue
+        except OSError as e:
+            err("mktemp: failed to create directory via template '%sXXXXXX': %s\n" % (base, e.strerror))
+            return ""
+    return ""
+
+
+def record_tmproot(name: str, root: str) -> bool:
+    """The one writer of the per-name record: one file per name under FLEET_STATE, holding the root."""
+    try:
+        os.makedirs(FLEET_STATE, exist_ok=True)
+    except OSError:
+        return False
+    return write_text(tmproot_path(name), root + "\n")
+
+
+def find_exe(name: str, path_var):
+    """A program as the shell would find it with this PATH: a name with a slash as given."""
+    if "/" in name:
+        return name
+    for d in (path_var or "").split(":"):
+        cand = os.path.join(d or ".", name)
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return None
+
+
+def launch_canonical(name: str) -> int:
+    """Compose and run the launch from the declaration; its exit status. The prompt is composed here, from
+    one template: it describes what the session is and names the handoff as the previous session's record
+    of work, because a persona line followed by an instruction to obey an unseen file is the shape of a
+    prompt injection. Stdin is /dev/null, and that is LOAD-BEARING: Claude Code appends piped stdin to its
+    prompt, so an inherited stream of the caller's remaining names would be glued onto the first message."""
+    # Checked again here, not only in the callers' pre-flights: every launch passes this one place.
+    if launch_refusal() is not None:
+        return 1
+    fragment, why = read_launch_env()
+    if why is not None:
+        return 1
+    rc, d = DECL("--canonical", name, "canonicalLaunchDir")
+    if rc != 0:
+        return 1
+    rc, model = DECL("--canonical", name, "canonicalLaunchModel")
+    if rc != 0:
+        return 1
+    rc, identity = DECL("--canonical", name, "canonicalIdentity")
+    if rc != 0:
+        return 1
+    d, model, identity = d.rstrip("\n"), model.rstrip("\n"), identity.rstrip("\n")
+    handoff, why = resolve_handoff(name)
+    if handoff is None:
+        err(why + "\n")
+        return 1
+    ctx, why = prepare_context(name)
+    if why is not None:
+        return 1
+    root = new_tmproot(name)
+    settings, why = compose_settings(name, root)
+    if why is not None:
+        try:
+            os.rmdir(root)
+        except OSError:
+            pass
+        return 1
+    if not record_tmproot(name, root):
+        return 1
+    argv = (["--bg", "-n", name] + remote_control_args(name) + ["--model", model] + ctx.args
+            + ["--settings", settings,
+               "This session is %s, %s. The previous session's handoff is at %s: read it first and resume the "
+               "work it describes.%s Reply with one line confirming you have resumed, then begin."
+               % (name, identity, handoff, (" " + ctx.note) if ctx.note else "")])
+    env = dict(os.environ)
+    # What the shell that ran this launch handed on: one level deeper in SHLVL, no `_`, and PWD and OLDPWD as
+    # its `cd` left them. The fragment is applied after the first two and before the `cd`, as the body did.
+    try:
+        env["SHLVL"] = str(int(env.get("SHLVL") or 0) + 1)
+    except ValueError:
+        env["SHLVL"] = "1"
+    env.pop("_", None)
+    for kv in fragment:
+        k, _eq, v = kv.partition("=")
+        env[k] = v
+    cwd = "%s/%s" % (FLEET_ROOT, d)
+    before = env["PWD"] if any(kv.startswith("PWD=") for kv in fragment) else logical_cwd()
+    try:
+        fd = os.open(cwd, os.O_RDONLY | os.O_DIRECTORY)
+        os.close(fd)
+    except OSError as e:
+        err("%s: cd: %s: %s\n" % (ARGV0, cwd, e.strerror))
+        return 1
+    logical = cd_pwd(cwd)
+    env["OLDPWD"] = before
+    env["PWD"] = logical if logical is not None else cwd
+    exe = find_exe(claude_bin(), env.get("PATH"))
+    sys.stdout.flush()
+    sys.stderr.flush()
+    try:
+        p = subprocess.run([exe or claude_bin()] + argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL)
+    except PermissionError:
+        err("%s: %s: Permission denied\n" % (ARGV0, claude_bin()))
+        return 126
+    except OSError:
+        err("%s: %s: %s\n" % (ARGV0, claude_bin(), "command not found" if "/" not in claude_bin()
+                              else "No such file or directory"))
+        return 127
+    return 128 - p.returncode if p.returncode < 0 else p.returncode
+
+
+# ---- up ------------------------------------------------------------------------------------------
+
+def snapshot_taken_fresh() -> str:
+    """`jq -r '.takenAt // empty' $SNAPSHOT_FILE` read now, not from the copy read at the start."""
+    try:
+        with open(SNAPSHOT_FILE, "rb") as fh:
+            docs = parse_docs(fh.read())
+    except OSError:
+        return ""
+    lines = []
+    for doc in docs or []:
+        if doc is None:
+            continue
+        if not isinstance(doc, dict):
+            break
+        v = doc.get("takenAt")
+        if v is not None and v is not False:
+            lines.append(jq_str(v))
+    return "\n".join(lines)
+
+
+def snapshot_state_fresh(name: str) -> str:
+    """`jq -r --arg n NAME '.seats[$n].state // "absent"' $SNAPSHOT_FILE` read now; "" where jq fails."""
+    try:
+        with open(SNAPSHOT_FILE, "rb") as fh:
+            docs = parse_docs(fh.read())
+    except OSError:
+        return ""
+    lines = []
+    for doc in docs or []:
+        if doc is not None and not isinstance(doc, dict):
+            break
+        seats = doc.get("seats") if doc is not None else None
+        if seats is not None and not isinstance(seats, dict):
+            break
+        seat = seats.get(name) if seats is not None else None
+        if seat is not None and not isinstance(seat, dict):
+            break
+        v = seat.get("state") if seat is not None else None
+        lines.append("absent" if v is None or v is False else jq_str(v))
+    return "\n".join(lines)
+
+
+def cmd_up(args: list, gate_done: bool = False) -> int:
+    started = refused = failed = dry = 0
+    wanted, all_ = "", 0
+    stub_set = force_set = 0
+    stub_text = force_text = ""
+    i = 0
+    while i < len(args):
+        a = args[i]
+        nxt = args[i + 1] if i + 1 < len(args) else ""
+        if a == "--dry-run":
+            dry = 1
+        elif a == "--all":
+            all_ = 1
+        elif a == "--stub":
+            stub_set = 1
+            if nxt == "" or nxt.startswith("-"):
+                stub_text = ""
+            else:
+                stub_text = nxt
+                i += 1
+        elif a == "--force":
+            force_set = 1
+            if nxt == "" or nxt.startswith("-"):
+                force_text = ""
+            else:
+                force_text = nxt
+                i += 1
+        elif a.startswith("-"):
+            die("up: unknown option '%s' (usage: up [--dry-run] [--stub [reason] | --force [reason]] [--all | name...])" % a)
+        else:
+            # A NAME, not a filter that silently matches nothing: a typo is refused, because treating an
+            # unrecognized word as "no filter" is how `up foo --dry-run` once launched the whole fleet.
+            if not canonical_declared(a):
+                die("up: '%s' is not a canonical declared for this machine (known: %s)" % (a, known_names()))
+            wanted = wanted + " " + a
+        i += 1
+    if wanted and all_ != 0:
+        die("up: give names or --all, not both")
+    if stub_set == 1 and force_set == 1:
+        die("up: --stub and --force are opposites, not a pair.\n"
+            "  --stub REPLACES the recorded handoff with a generated 'nothing to inherit' note.\n"
+            "  --force KEEPS the recorded handoff and skips the freshness comparison.\n"
+            "  Pick the one that matches which of the two is actually wrong.")
+    snapshot_gate("up")
+    rows = agents_json()         # None: the body's `die` ended only its command substitution (see the header)
+    if AUTOSTART_DEFAULT_BAD:
+        err("note     autostart-default in %s is %s, not true or false; treating it as true\n"
+            % (FLEET_CONFIG, AUTOSTART_DEFAULT_BAD))
+    ua_all = None
+    for name in expected_names():
+        if not name:
+            continue
+        # With names given, consider only those; bare `up` considers every missing seat that autostarts.
+        if wanted and (" %s " % name) not in (" %s " % wanted):
+            continue
+        count, bad = count_named(rows, name)
+        if bad:
+            err(bad)
+        if count != "0":
+            # Listed is not running: say so when the snapshot shows the listed seat stopped, rather than
+            # skip it as though it were up.
+            lst, lwhy = snapshot_seat(name)
+            if lst == "stopped":
+                err("REFUSED %-24s the sessions list still shows it, but it is not running (%s); a start would "
+                    "leave its old row beside the new one. Use: fleet-canonicals refresh %s\n" % (name, lwhy, name))
+                refused = 1
+            continue
+        # An on-demand seat is started only when named or under --all: the one gate every unnamed path
+        # shares (resume-at calls this verb bare). After the live-session check, so a seat that is already
+        # running is never reported as skipped.
+        if not wanted and all_ == 0 and autostart_effective(name, True) == "false":
+            out("skipped %-24s on demand (autostart is false); name it, or use --all\n" % name)
+            continue
+        # The snapshot sees from outside the sandbox: a seat it shows running, or cannot read, is not
+        # started from here.
+        sst, swhy = snapshot_seat(name)
+        if sst == "live":
+            err("REFUSED %-24s the session snapshot shows it running though the sessions list here omits it: %s\n"
+                % (name, swhy))
+            refused = 1
+            continue
+        if sst == "unknown":
+            err("REFUSED %-24s UNKNOWN in the session snapshot (%s); not starting a seat whose state cannot be read\n"
+                % (name, swhy))
+            refused = 1
+            continue
+        if sst == "stopped":
+            err("REFUSED %-24s the sessions list still shows it, but it is not running (%s); a start would leave "
+                "its old row beside the new one. Use: fleet-canonicals refresh %s\n" % (name, swhy, name))
+            refused = 1
+            continue
+        if sst == "dead":
+            nrc, newer = snapshot_newer_record(name)
+            if nrc != 1:
+                err("REFUSED %-24s reads dead in the session snapshot, but %s (%s); it may be running. Retry after "
+                    "the next snapshot, or ask the runner: fleet-canonicals request up %s --reason '<why>'\n"
+                    % (name, newer_clause(nrc), newer, name))
+                refused = 1
+                continue
+        elif sst == "":
+            # The snapshot is fresh and does not list this declared seat. From a sandbox another session's
+            # process is hidden, so the direct reading below proves nothing and would start a duplicate of a
+            # seat that is running; `status` reports the same seat UNKNOWN.
+            nrc, newer = snapshot_newer_record(name)
+            if nrc == 2:
+                err("REFUSED %-24s not in the session snapshot, and %s (%s); not starting a seat whose state "
+                    "cannot be read. Retry after the next snapshot, or ask the runner: fleet-canonicals request "
+                    "up %s --reason '<why>'\n" % (name, newer_clause(2), newer, name))
+                refused = 1
+                continue
+            if in_sandbox():
+                err("REFUSED %-24s the session snapshot lacks this seat, and this session is sandboxed, so a direct "
+                    "read cannot see its process; not starting a seat whose state cannot be read. Ask the runner, "
+                    "which works outside every sandbox: fleet-canonicals request up %s --reason '<why>'\n"
+                    % (name, name))
+                refused = 1
+                continue
+        holder = live_holder(name)
+        if holder:
+            err("REFUSED %-24s a live process holds the name though the sessions list omits it: %s\n" % (name, holder))
+            refused = 1
+            continue
+        # Where this runs, and the launch fragment: before the dry-run branch, so a rehearsal refuses what
+        # the real launch would.
+        why = launch_preflight()
+        if why is not None:
+            err("REFUSED %-24s %s\n" % (name, why.rstrip("\n")))
+            refused = 1
+            continue
+        script = launch_desc(name)
+        if script is None:
+            # Refuse rather than synthesize a launch: a guessed launch starts a session that looks right
+            # and knows nothing.
+            err("REFUSED %-24s not fully declared in the fleet record\n" % name)
+            refused = 1
+            continue
+        # The handoff is checked HERE, before the dry-run branch (launch_canonical checks it again).
+        handoff, why = resolve_handoff(name)
+        if handoff is None:
+            err("REFUSED %-24s %s\n" % (name, why))
+            if not read_pointer(name):
+                err(handoff_next_step(name))
+            refused = 1
+            continue
+        # THE HANDOFF FRESHNESS GATE, as `refresh` and `down` run it, fed the FULL listing: a stopped row
+        # still names the session that last ran. Each seat is gated apart: a refusal is reported for that
+        # seat and the others proceed, with a nonzero status at the end. `refresh` and `init` have run or
+        # skipped it already (gate_done), so it is not run twice and a `refresh --force` is not undone.
+        if not gate_done:
+            if ua_all is None:
+                ua_all = agents_list(agents_all_cmd())
+                if ua_all is None:
+                    refused = 1
+                    continue
+            gate_out, grc = capture_both(handoff_gate, name, ua_all, stub_set, stub_text, "up", force_set,
+                                         force_text, dry)
+            gate_out = gate_out.rstrip("\n")
+            if grc != 0:
+                err("REFUSED %-24s the handoff freshness gate\n%s\n" % (name, gate_out))
+                refused = 1
+                continue
+            out(gate_out + "\n")
+        ctx, why = prepare_context(name)
+        if why is not None:
+            err("REFUSED %-24s %s\n" % (name, why))
+            refused = 1
+            continue
+        settings, why = compose_settings(name, "/unused")
+        if why is not None:
+            err("REFUSED %-24s %s\n" % (name, why))
+            refused = 1
+            continue
+        if dry == 1:
+            out("would start %-20s %s\n" % (name, script))
+            if ctx.path:
+                out("  seat record %s\n" % ctx.path)
+            fragment = read_launch_env()[0]
+            if fragment:
+                out("  launch env %s (%d variables)\n" % (launch_env_path(), len(fragment)))
+            started += 1
+            continue
+        # RE-CHECK THE HOLDER at the last moment before launching: a session resumed from the agents view
+        # since the check above holds the name by now. This narrows the window to the time the launch takes
+        # to start; it does not close it.
+        del _PIDS[:]
+        holder = live_holder(name)
+        if holder:
+            err("REFUSED %-24s a live process took the name while up was checking: %s\n" % (name, holder))
+            refused = 1
+            continue
+        out("starting %-23s %s\n" % (name, script))
+        # The launch's EXIT STATUS is the only evidence the session actually started: a failed launch must
+        # not print "started 1" and return 0.
+        rc = launch_canonical(name)
+        if rc != 0:
+            err("FAILED  %-24s launch exited %s\n" % (name, rc))
+            failed = 1
+            continue
+        started += 1
+    out("started %s\n" % started)
+    return refused | failed
+
+
+def run_up_gated(name: str) -> int:
+    """`UP_GATE_DONE=1 cmd_up NAME`: up for one seat whose gate the caller has run (refresh) or has no
+    earlier session to gate (init). The variable reaches what `up` starts, as it did through the shell."""
+    saved = os.environ.get("UP_GATE_DONE")
+    os.environ["UP_GATE_DONE"] = "1"
+    try:
+        return cmd_up([name], True)
+    finally:
+        if saved is None:
+            os.environ.pop("UP_GATE_DONE", None)
+        else:
+            os.environ["UP_GATE_DONE"] = saved
+
+
+# ---- init ----------------------------------------------------------------------------------------
+
+def transcript_under_launch_dir(name: str) -> str:
+    """The first transcript under NAME's launch directory that records NAME as its session name (as its
+    LAST name), or "". Only that one directory is read: the whole transcript tree is gigabytes."""
+    d = launch_transcript_dir(name)
+    if d is None or not os.path.isdir(d):
+        return ""
+    needle = ('"agentName":"%s"' % name).encode("utf-8", "surrogateescape")
+    try:
+        names = [n for n in os.listdir(d) if n.endswith(".jsonl") and not n.startswith(".")]
+    except OSError:
+        return ""
+    for n in sorted(names, key=collate_key):
+        f = d + "/" + n
+        if not os.path.isfile(f):
+            continue
+        data = read_bytes(f)
+        if data is not None and needle in data and transcript_last_name_is(data, name):
+            return f
+    return ""
+
+
+def write_first_launch_handoff(name: str):
+    """A dated handoff for a seat's FIRST launch, written where stubs go (so the handoff gate accepts its
+    location), built from the record alone: its path, None after the message the body printed. It says
+    outright that there is nothing to inherit, as a stub does."""
+    d = stub_dir()
+    try:
+        os.makedirs(d, exist_ok=True)
+    except OSError:
+        err("cannot create %s\n" % d)
+        return None
+    now = time.localtime()
+    fp = "%s/%s-%s-first-launch.md" % (d, time.strftime("%Y-%m-%d-%H%M%S", now), name)
+    text = "# Handoff -- %s, FIRST LAUNCH (%s)\n\n" % (name, time.strftime("%Y-%m-%d %H:%M %Z", now))
+    text += ("Generated by `fleet-canonicals init`. **This seat has never run: there is nothing to\n"
+             "inherit**, and no earlier session or handoff describes work it did.\n\n")
+    text += "## What the fleet record declares\n\n"
+    for v in ("canonicalIdentity", "canonicalLaunchDir", "canonicalLaunchModel"):
+        rc, val = DECL("--canonical", name, v)
+        text += "- %s: %s\n" % (v, val.rstrip("\n") if rc == 0 else "not declared")
+    machines = DECL("--canonical-list", name, "canonicalMachines")[1].replace("\n", " ")
+    text += "- canonicalMachines: %s\n\n" % (machines[:-1] if machines.endswith(" ") else machines)
+    text += "## What a successor should do\n\n"
+    text += ("Read the project's own context file and tracked state (its register, issues or board),\n"
+             "then pick up where the operator directs. Park with a real handoff before this session ends.\n")
+    if not write_text(fp, text):
+        err("cannot write %s\n" % fp)
+        return None
+    return fp
+
+
+def cmd_init(args: list) -> int:
+    """Make a never-launched seat launchable. `up` refuses a seat with no handoff, which is right for every
+    seat that has run and wrong for one that never has: there is no park to point at. This writes the one
+    handoff a first launch can honestly have, from the record, and refuses wherever the seat may have run
+    before, since a generated handoff would then hide the real one."""
+    name, up, dry = "", 0, 0
+    for a in args:
+        if a == "--up":
+            up = 1
+        elif a == "--dry-run":
+            dry = 1
+        elif a.startswith("-"):
+            die("init: unknown option '%s' (usage: init [--up] [--dry-run] <name>)" % a)
+        else:
+            if name:
+                die("init: one name at a time")
+            name = a
+    if not name:
+        die("init: need a canonical name")
+    if name not in expected_names():
+        die("init: '%s' is not a canonical declared for this machine (known: %s)" % (name, known_names()))
+    # THE SEAT'S OWN DECLARATION, by `fleet-decl --check`'s findings on its project: not the whole
+    # record's, because an unrelated seat's gap would otherwise block every first launch.
+    proj = ""
+    for line in decl_lines(DECL("--values", "canonical")[1]):
+        cells = line.split("\t")
+        if len(cells) >= 2 and cells[1] == name:
+            proj = cells[0]
+            break
+    if not proj:
+        die("init: no project in the fleet record declares canonical '%s'" % name)
+    crc, chk = DECL("--check", merge=True)
+    if crc == 2:
+        die("init: the fleet record is unreadable (fleet-decl --check exit 2)")
+    mine = "\n".join(l for l in chk.rstrip("\n").split("\n") if "] %s: " % proj in l).rstrip("\n")
+    if mine:
+        die("init: '%s' is not completely declared (fleet-decl --check, project %s):\n%s" % (name, proj, mine))
+    if launch_desc(name) is None:
+        die("init: '%s' is not fully declared in the fleet record" % name)
+    ptr = pointer_path(name)
+    if os.path.exists(ptr):
+        die("init: '%s' already has a handoff pointer (%s), so it is not a first launch.\n"
+            "  Use: fleet-canonicals up %s   (or record its handoff with: fleet-canonicals handoff %s --set <path>)"
+            % (name, ptr, name, name))
+    t = transcript_under_launch_dir(name)
+    if t:
+        die("init: '%s' has a session transcript, so it has run before: %s\n"
+            "  Write or find its real handoff, then: fleet-canonicals handoff %s --set <path>" % (name, t, name))
+    if dry == 1:
+        out("would init %-21s first-launch handoff in %s\n" % (name, stub_dir()))
+        if up != 0:
+            out("would start %-20s %s\n" % (name, launch_desc(name)))
+        return 0
+    fp = write_first_launch_handoff(name)
+    if fp is None:
+        die("init: could not write the first-launch handoff")
+    import io
+    saved, sys.stdout = sys.stdout, io.StringIO()
+    try:
+        rc = cmd_handoff([name, "--set", fp])
+    finally:
+        sys.stdout = saved
+    if rc != 0:
+        die("init: could not record the pointer to %s" % fp)
+    out("init     %-23s %s\n" % (name, fp))
+    if up != 0:
+        return run_up_gated(name)
+    return 0
+
+
+# ---- refresh -------------------------------------------------------------------------------------
+
+def cmd_refresh(args: list) -> int:
+    dry = stub_set = force_set = 0
+    stub_text = force_text = name = ""
+    i = 0
+    usage = "(usage: refresh [--dry-run] [--stub [reason] | --force [reason]] <name>)"
+    while i < len(args):
+        a = args[i]
+        nxt = args[i + 1] if i + 1 < len(args) else ""
+        if a == "--dry-run":
+            dry = 1
+        elif a == "--stub":
+            stub_set = 1
+            if nxt == "" or nxt.startswith("-"):
+                stub_text = ""
+            else:
+                stub_text = nxt
+                i += 1
+        elif a == "--force":
+            force_set = 1
+            if nxt == "" or nxt.startswith("-"):
+                force_text = ""
+            else:
+                force_text = nxt
+                i += 1
+        elif a.startswith("-"):
+            die("refresh: unknown option '%s' %s" % (a, usage))
+        else:
+            if name:
+                die("refresh: one name at a time (got '%s' and '%s')" % (name, a))
+            name = a
+        i += 1
+    if not name:
+        die("refresh: need a canonical name %s" % usage)
+    if stub_set == 1 and force_set == 1:
+        die("refresh: --stub and --force are opposites, not a pair.\n"
+            "  --stub REPLACES the recorded handoff with a generated 'nothing to inherit' note.\n"
+            "  --force KEEPS the recorded handoff and skips the freshness comparison.\n"
+            "  Pick the one that matches which of the two is actually wrong.")
+
+    # (1) Pre-flight, and it is what makes the verb safe to reach for: if the name cannot be launched,
+    # nothing is stopped and the fleet is exactly as it was.
+    script = launch_desc(name)
+    if script is None:
+        die("refresh: '%s' is not a canonical declared for this machine (known: %s)\n"
+            "  Refusing to stop a session this machine has no way to start again." % (name, known_names()))
+    # A seat record that cannot be read would refuse the relaunch after the stop; refuse before it.
+    why = prepare_context(name)[1]
+    if why is not None:
+        die("refresh: %s\n  Refusing to stop a session whose successor cannot be launched." % why.rstrip("\n"))
+    why = compose_settings(name, "/unused")[1]
+    if why is not None:
+        die("refresh: %s\n  Refusing to stop a session whose successor cannot be launched." % why.rstrip("\n"))
+    why = launch_preflight()
+    if why is not None:
+        die("refresh: %s\n  Refusing to stop a session whose successor cannot be launched." % why.rstrip("\n"))
+    # The relaunch (`up`) refuses a missing, unreadable or stale snapshot; refuse on one here, before the
+    # stop, rather than stop the seat and then refuse to start it again.
+    snapshot_gate("refresh")
+
+    rows = agents_json()         # None: the body's `die` ended only its command substitution
+    rows_text, bad = named_rows_text(rows, name)
+    if bad:
+        err(bad)
+    gate_rows = rows if rows is not None else []
+    cur = rows if rows is not None else []
+
+    # A seat whose job reads `done` or `failed` is left out of the live listing while its process still
+    # runs. With no live row, `up` would refuse because that process holds the name, and nothing else
+    # could stop it, so the process is the session here. The gate and the worktree check read the full
+    # listing, which still has the job's row.
+    if not rows_text:
+        rows_text = live_holder_ids(name)
+        if rows_text:
+            out("note     %-24s not in the sessions list (its job reads done or failed); its live process (pid %s) "
+                "is the session\n" % (name, rows_text.split(" ")[0]))
+            all_rows = agents_list(agents_all_cmd())
+            gate_rows = all_rows if all_rows is not None else []
+            pid0 = rows_text.split(" ")[0]
+            cur = [{"pid": int(pid0) if re.fullmatch(r"[0-9]+", pid0) else pid0}]
+
+    # (2) NOT RUNNING IS NOT AN ERROR. It is the ordinary state of a canonical the morning after it parked.
+    # WHAT MUST NOT FALL THROUGH WITH IT IS THE GATE: the successor reads a handoff exactly as much when
+    # the predecessor already exited, arguably more, because nobody watched it go.
+    if not rows_text:
+        # "Not in the sessions list here" is not "not running": a sandbox hides other sessions. The snapshot
+        # sees from outside it, so it is read BEFORE the note and the gate, and a rehearsal refuses what
+        # the real run's `up` would.
+        refuse_unlisted_by_snapshot("refresh", name)
+        out("note     %-24s not running -- nothing to stop; launching it as declared\n" % name)
+        everything = agents_list(agents_all_cmd())
+        handoff_gate(name, everything if everything is not None else [], stub_set, stub_text, "refresh",
+                     force_set, force_text, dry)
+        if dry == 1:
+            out("would start %-20s %s\n" % (name, script))
+            out("refresh: dry run -- nothing to stop, nothing started\n")
+            return 0
+        return run_up_gated(name)
+
+    # (3) Self-refusal runs BEFORE the gate: no point demanding a handoff for an operation about to be refused.
+    self_pid = self_pid_from_rows(cur)
+    if self_pid:
+        for line in rows_text.split("\n"):
+            pid, _ident = pid_id(line)
+            if pid != self_pid:
+                continue
+            die("refresh: '%s' is the session this is running inside (pid %s).\n"
+                "  Refusing: stopping it would kill the process that has to launch its successor -- MEASURED\n"
+                "  2026-08-29: the verb dies at the stop, the relaunch never runs, and the harness respawns the\n"
+                "  killed worker with --resume, so the SAME session returns with its startedAt rewritten and\n"
+                "  reports OK. Nothing looks wrong, and nothing was refreshed.\n"
+                "  Run it from another session, from the agents view, or from a plain terminal." % (name, self_pid))
+
+    handoff_gate(name, gate_rows, stub_set, stub_text, "refresh", force_set, force_text, dry)
+    warn_if_worktree(name, gate_rows)
+
+    for line in rows_text.split("\n"):
+        pid, ident = pid_id(line)
+        if not pid:
+            continue
+        close_one(name, pid, ident, dry, "refresh", "stopping")
+
+    if dry == 1:
+        out("would start %-20s %s\n" % (name, script))
+        out("refresh: dry run -- nothing stopped, nothing started\n")
+        return 0
+
+    # Do not assume the stop took. `claude rm` can lag the process exit, and `up` treats ANY live row as
+    # "already running" and declines. Wait for the row to go, and refuse loudly rather than launching a
+    # duplicate if it does not; the same for the process itself, which can outlive its row by a moment.
+    waited = 0
+    live, holder = "1", ""
+    while waited < 15:
+        listing = agents_json()
+        live, bad = count_named(listing, name)
+        if bad:
+            err(bad)
+        holder = ""
+        if live == "0":
+            del _PIDS[:]
+            holder = live_holder(name)
+        if live == "0" and not holder:
+            break
+        time.sleep(1)
+        waited += 1
+    if live != "0":
+        die("refresh: '%s' still has a live row after %ds; NOT launching a second one.\n"
+            "  Check 'fleet-canonicals status' and clear it before retrying." % (name, waited))
+    if holder:
+        die("refresh: '%s' was stopped but a live process still holds the name after %ds\n"
+            "  (%s); NOT launching a second one. Check 'fleet-canonicals status' before retrying."
+            % (name, waited, holder))
+
+    # WAIT FOR A SESSION SNAPSHOT TAKEN AFTER THE STOP. The snapshot current now was taken up to one timer
+    # interval ago, while the old session was still running, so it lists the process just stopped and `up`
+    # refuses on it. This waits for the snapshot to be RETAKEN rather than treating the stopped pid as
+    # dead: inside a sandbox the view from here cannot see other sessions' processes, which is the reason
+    # the snapshot exists. Skipped when the snapshot already shows the seat dead or absent.
+    stopped_at = int(time.time())
+    snap_wait = os.environ.get("FLEET_REFRESH_SNAPSHOT_WAIT") or "30"
+    if os.path.exists(SNAPSHOT_FILE):
+        snap_state = snapshot_state_fresh(name)
+        if snap_state != "dead" and snap_state != "absent":
+            waited = 0
+            while True:
+                taken = snapshot_taken_fresh()
+                if not re.fullmatch(r"[0-9]+", taken):
+                    taken = "0"
+                if int(taken) > stopped_at:
+                    break
+                try:
+                    limit_hit = waited >= int(snap_wait)
+                except ValueError:
+                    limit_hit = False
+                if limit_hit:
+                    die("refresh: '%s' is stopped, but the session snapshot was not retaken within %ss of the stop,\n"
+                        "  and the one there predates the stop, so it still lists the stopped session; NOT launching on it.\n"
+                        "  Is the snapshot timer running? systemctl --user status fleet-canonicals-snapshot.timer\n"
+                        "  (macOS: launchctl print gui/$(id -u)/local.dotfiles.fleet-canonicals-snapshot)\n"
+                        "  Once it has run: fleet-canonicals up %s" % (name, snap_wait, name))
+                time.sleep(1)
+                waited += 1
+            out("note     %-24s waited %ss for a session snapshot taken after the stop\n" % (name, waited))
+
+    # The OLD session's root, and ONLY the old one: the wait above has confirmed zero live rows for the
+    # name, and this runs strictly BEFORE `up` writes a fresh record for the session it starts.
+    rm_tmproot(name)
+    # `up` reads the snapshot afresh: the copy read before the stop still shows the seat running.
+    del _SNAP[:]
+    del _PIDS[:]
+    return run_up_gated(name)
+
+
 def exec_bash(args: list) -> None:
     """Hand a verb that is not ported to the bash body, arguments unchanged. Python starts with
     SIGPIPE and SIGXFSZ ignored, and an ignored signal stays ignored across exec, which would change
@@ -3257,13 +4382,20 @@ def main(argv: list) -> int:
     verb = argv[0] if argv else ""
     if verb in ("request", "follow", "serve-requests", "snapshot"):
         return run_queue(argv)
-    if verb in ("list", "status", "handoff", "place", "stage", "dedupe", "clean", "wait-for-reset", "down", "stop"):
+    if verb in ("list", "status", "handoff", "place", "stage", "dedupe", "clean", "wait-for-reset", "down", "stop",
+                "up", "start", "init", "refresh"):
         signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+        if verb in ("up", "start", "init", "refresh") and "UP_GATE_DONE" in os.environ:
+            # The body assigns 0 to the variable that says the gate was run, so an inherited one cannot skip
+            # the gate; where it was exported it stays exported, and what `up` starts sees the 0.
+            os.environ["UP_GATE_DONE"] = "0"
         if verb == "status":
             return cmd_status()
+        if verb in ("up", "start"):
+            return cmd_up(argv[1:])
         return {"list": cmd_list, "handoff": cmd_handoff, "place": cmd_place, "stage": cmd_stage,
                 "dedupe": cmd_dedupe, "clean": cmd_clean, "wait-for-reset": cmd_wait_for_reset,
-                "down": cmd_down, "stop": cmd_down}[verb](argv[1:])
+                "down": cmd_down, "stop": cmd_down, "init": cmd_init, "refresh": cmd_refresh}[verb](argv[1:])
     exec_bash(argv)
     return 2
 

@@ -127,6 +127,27 @@ out=$(PATH="$BD" "$_bash" -c '. "$1"; run_bounded 5 sleep 0; echo "rc=$?"' _ "$T
 [[ "$out" == *"rc=0"* ]] && ok "run_bounded passes a command's own success through" \
     || bad "run_bounded broke a command that finished in time: $out"
 
+# The entry point's own run_bounded, which `up` and `refresh` use (through the launch refusal's
+# `launchctl managername`); the body's, above, still serves `resume`. It is a timeout in the
+# process, not a `timeout` program, so the same two properties hold with neither on PATH.
+print "\n== the entry point's run_bounded: bounds a command without GNU timeout =="
+_py=$(command -v python3)
+_load='import importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader("fleet_canonicals_entry", sys.argv[1])
+mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(mod)'
+_t0=$SECONDS
+out=$(PATH="$BD" "$_py" -c "$_load
+print('rc=%s' % mod.run_bounded(1, ['sleep', '6'])[0])" "$TOOL" 2>&1)
+_el=$(( SECONDS - _t0 ))
+[[ "$out" == *"rc="* && "$out" != *"rc=0"* && $_el -lt 5 ]] \
+    && ok "the entry point's run_bounded cuts a command off with neither timeout nor gtimeout on PATH" \
+    || bad "the entry point's run_bounded did not bound the command (elapsed ${_el}s): $out"
+out=$(PATH="$BD" "$_py" -c "$_load
+print('rc=%s' % mod.run_bounded(5, ['sleep', '0'])[0])" "$TOOL" 2>&1)
+[[ "$out" == *"rc=0"* ]] && ok "the entry point's run_bounded passes a command's own success through" \
+    || bad "the entry point's run_bounded broke a command that finished in time: $out"
+
 # ---- resume-at's unnamed-set path, end to end ---------------------------------------------------
 # A past --at makes the wait zero, so the whole path runs: it starts every seat that autostarts and
 # is missing, and not the one whose canonicalAutostart is false. The launcher is a recording stub.
