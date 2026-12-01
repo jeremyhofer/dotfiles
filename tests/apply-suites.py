@@ -4,8 +4,9 @@
     python3 tests/apply-suites.py pre          before the apply; a failure aborts it
     python3 tests/apply-suites.py post         after it: start an uncached full run, detached
     python3 tests/apply-suites.py post --run   that run, in the foreground
-    python3 tests/apply-suites.py check        every suite, cached: the commit gate and publish-check
-    python3 tests/apply-suites.py land         every suite, cached, without the mutant tests: the
+    python3 tests/apply-suites.py check        the fast tier, cached: the commit gate
+    python3 tests/apply-suites.py check --all  both tiers, cached: publish-check
+    python3 tests/apply-suites.py land         both tiers, cached, without the mutant tests: the
                                                landing gate (`land.gate`)
     python3 tests/apply-suites.py nightly      every suite uncached with the mutant tests, then the
                                                input audit of every suite, in a fresh clone of main
@@ -16,12 +17,20 @@ chezmoi reaches `pre` and `post` through tests/pre-apply.sh (`hooks.apply.pre`) 
 tests/post-apply.sh (`hooks.apply.post`), both wired in .chezmoi.toml.tmpl. chezmoi aborts the apply
 when a pre hook exits non-zero (measured with chezmoi 2.74: exit 1, no target written). The commit
 hook install-test-gate writes runs `check` under git-staged-run, so it judges what is staged;
-setup/publish-check runs `check` too. Set the landing gate once per clone, from a terminal:
+setup/publish-check runs `check --all`. Set the landing gate once per clone, from a terminal:
 `git config land.gate 'python3 tests/apply-suites.py land'`; `land check` then runs `land`.
+
+TWO TIERS. A suite that took over SLOW_SECONDS (60 s) on the workstation is declared in a `slow`
+line of tests/coverage.map, a reviewed list and not a runtime guess; tools/nx/suites.js gives its
+project the Nx tag `tier:slow`. `check` (the commit hook) runs the fast tier only: `nx run-many -t
+test --exclude=tag:tier:slow`. `land`, `pre`, `post`, `nightly` and `check --all` (publish-check)
+run both tiers, so a slow suite is judged at every landing and apply, and replays from the cache
+after `land` has run it. `check`'s pass line says how many slow suites it left to `land`, counted by
+asking Nx (`nx show projects --projects tag:tier:slow`); this script never reads the map itself.
 
 ONE PASS CACHE: NX'S. Each suite is an Nx target (tools/nx/suites.js) whose inputs are the paths
 tests/coverage.map says it reads, the shared core, the tool versions it runs through,
-SANDBOX_RUNTIME and RUN_MUTANTS. `pre` and `check` run `nx run-many -t test`: a suite whose inputs
+SANDBOX_RUNTIME and RUN_MUTANTS. `pre` and `check` (the fast tier) run `nx run-many -t test`: a suite whose inputs
 did not change since it last passed is replayed from Nx's cache, and every suite whose inputs changed
 runs. So the apply, or the commit, waits on exactly what the change can break. The working tree is
 what Nx hashes, dirty edits and untracked files included, which is also what an apply deploys; under
@@ -116,9 +125,10 @@ profile), deleting the log. `post`'s ledger line names its three slowest suites 
 name each failing suite, the log, and the command that re-runs one (`npx nx run <suite>:test`);
 `check` also prints an excerpt of each failing suite's output: its lines that say FAIL (at most 60,
 the rest counted), or its last 15 lines when none does. `land` prints Nx's output as it goes, since
-`land check` shows it to whoever runs it.
+`land check` shows it to whoever runs it. On a pass, `check`'s line ends with
+`<n> slow suite(s) left to `land``, or says the count could not be read (the pass stands).
 
-LAND TRUSTS THE CACHE. `land` runs `nx run-many -t test`, as `check` does: every suite, each replayed
+LAND TRUSTS THE CACHE. `land` runs `nx run-many -t test`, as `pre` does: both tiers, each suite replayed
 from Nx's cache when its inputs did not change, without RUN_MUTANTS. A tree whose commit hook
 already passed replays in seconds; a suite whose inputs changed since runs. It stops at Nx's first
 failure and passes through Nx's output as it goes. It does not run the uncached run, the mutant
@@ -140,6 +150,13 @@ names (`npm ci`), seed uv's cache, then two steps, both run even when the first 
      its declared inputs do not cover reported, so a suite that reads a file coverage.map does not
      give it cannot replay a stale pass. test-mise-installed.py is never audited: it checks the
      machine, so the plugin never caches it. It needs Linux and inotifywait (inotify-tools).
+  The first step also keeps the run's Nx profile (.nx/profile-nightly.json in the clone) and holds
+  the `slow` declaration against it, so the list stays honest: a suite NOT declared slow that took over
+  SLOW_SECONDS (60 s) fails the run (`nightly_fail`, which alerts), naming the suite, its seconds and
+  "declare it slow in tests/coverage.map"; a suite declared slow that took under it is one line on
+  stderr and no failure, so `test-loop-time.py`, declared for the Mac, prints that line on Linux
+  (accepted, not exempted). A run with no readable profile or slow list fails: a missing measurement
+  is not a pass.
 What it tests is the branch as landed, which no session, worktree or apply touches. It blocks nothing.
 Every outcome but a pass (a failed suite, a gap, an untrusted measurement, a missing tool, a failed
 clone or install) calls the alert
@@ -218,6 +235,9 @@ TARGET = "test"
 KEEP_LOGS = 5
 PROFILE_DIR = ".nx"   # gitignored; each mode's latest Nx profile is kept there
 KEEP_PROFILES = 30   # dated copies of each mode's profile, under the state directory
+SLOW_SECONDS = 60   # a suite over this on the workstation is declared `slow` in tests/coverage.map
+SLOW_TAG = "tier:slow"   # the Nx tag tools/nx/suites.js gives each declared suite
+SLOW_EXCLUDE = "--exclude=tag:" + SLOW_TAG   # run-many without the slow tier: the commit hook's run
 SUITE_BUDGET = 120   # seconds; a post suite longer than this is named in its ledger line
 LEDGER_TOOL = SRC / "private_dot_local" / "bin" / "executable_apply-status"
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
@@ -806,6 +826,24 @@ def refuse(what: str, report: Path | None, counts: str = "") -> None:
     alert_hook(f"dotfiles pre-apply: apply REFUSED: {what}{tail}")
 
 
+def slow_projects(prefix: list, env: dict):
+    """The projects declared slow, as Nx reports them (`nx show projects --projects tag:tier:slow`),
+    or None when Nx cannot say. The map is read by the plugin alone; this asks it."""
+    nx = SRC / "node_modules" / ".bin" / "nx"
+    cmd = prefix + [str(nx), "show", "projects", "--projects", "tag:" + SLOW_TAG, "--json"]
+    try:
+        done = subprocess.run(cmd, env=nx_env(env), cwd=str(SRC), stdin=subprocess.DEVNULL,
+                              capture_output=True, universal_newlines=True, errors="replace")
+        if done.returncode != 0:
+            return None
+        found = json.loads(done.stdout)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(found, list) or not all(isinstance(p, str) for p in found):
+        return None
+    return found
+
+
 def pre() -> int:
     ledger("start")
     # `post` reports this apply's counts from the pre profile; a pre that skips must leave none.
@@ -870,7 +908,10 @@ def pre() -> int:
 
 # --- check: the commit gate and publish-check -------------------------------------------------------
 
-def check() -> int:
+def check(both_tiers: bool = False) -> int:
+    """The commit gate: the fast tier (every suite not declared slow), each replayed from Nx's cache
+    when its inputs did not change. `both_tiers` (`check --all`) runs every suite, as publish-check
+    does: after `land` the slow ones replay from the cache, so it costs nothing there."""
     env = hook_env()
     missing = missing_tools(env)
     if missing:
@@ -886,9 +927,11 @@ def check() -> int:
         try:
             prefix, node, env = select_node(env)
             require_install(prefix)
-            say("suites", f"running the suites through Nx ({node}); a suite whose inputs are"
+            which = "every suite" if both_tiers else "the fast tier"
+            say("suites", f"running {which} through Nx ({node}); a suite whose inputs are"
                 " unchanged replays from Nx's cache, and output shows only if one fails...")
-            rc = run_nx(prefix, env, [], log, "check")
+            rc = run_nx(prefix, env, [] if both_tiers else [SLOW_EXCLUDE], log, "check")
+            slow = None if both_tiers or rc != 0 else slow_projects(prefix, env)
         except Refused as e:
             say("suites", f"{e}.")
             log.close()
@@ -896,7 +939,11 @@ def check() -> int:
             return 1
     lines = read_log(logpath)
     if rc == 0:
-        say("suites", with_slowest(nx_summary(lines), env, "check"))
+        text = with_slowest(nx_summary(lines), env, "check")
+        if not both_tiers:
+            text += ("; " + (f"{len(slow)} slow suite(s) left to `land`" if slow is not None
+                             else "the slow suites left to `land` could not be counted"))
+        say("suites", text)
         logpath.unlink()
         return 0
     failed = failures(lines)
@@ -924,12 +971,18 @@ def check() -> int:
 AUDIT = SRC / "private_dot_local" / "bin" / "executable_verify-task-io"
 
 
-def run_suites(prefix: list, env: dict, who: str, cached: bool, mutants: bool) -> int:
+def run_suites(prefix: list, env: dict, who: str, cached: bool, mutants: bool,
+               profile: str = "") -> int:
     """`nx run-many -t test` over every suite, Nx's output shown as it goes and kept, so a cache miss
     can be named after it. `cached` False adds --skip-nx-cache (no suite replayed); `mutants` sets
     RUN_MUTANTS=1 (the suites that ship mutant tests run them), else it is removed, so the run
-    is the same whatever the caller's environment held. Returns Nx's exit status."""
+    is the same whatever the caller's environment held. `profile` names the mode whose Nx profile the
+    run writes (deleted first, so a run that writes none reports none). Returns Nx's exit status."""
     run_env = nx_env(env)
+    if profile:
+        if not run_env.get("NX_PROFILE"):   # a profile path the caller set is kept, as run_nx keeps it
+            run_env["NX_PROFILE"] = f"{PROFILE_DIR}/profile-{profile}.json"
+        profile_file(run_env, profile).unlink(missing_ok=True)
     if mutants:
         run_env["RUN_MUTANTS"] = "1"
     else:
@@ -1042,6 +1095,29 @@ def nightly() -> int:
                           env=env, cwd=str(scratch), stdin=subprocess.DEVNULL).returncode
 
 
+def declaration_findings(prefix: list, env: dict, mode: str):
+    """Hold tests/coverage.map's `slow` lines against the uncached run's profile: (failures, notes).
+    A suite NOT declared slow that took over SLOW_SECONDS fails; a suite declared slow that took
+    under it is a note only (the declaration may be right on another machine). No profile, or a
+    slow list Nx cannot give, is a failure: a missing measurement proves nothing."""
+    tasks = profile_tasks(env, mode)
+    slow = slow_projects(prefix, env)
+    if tasks is None or slow is None:
+        return ["the slow-suite declaration could not be checked (no readable profile or slow list)"], []
+    took = {}
+    for e in tasks:
+        try:
+            took[str(e["name"]).split(":")[0]] = float(e["dur"]) / 1e6
+        except (KeyError, ValueError, TypeError):
+            continue
+    failures_ = [f"{name} took {secs:.0f}s uncached, over {SLOW_SECONDS}s: declare it slow in"
+                 " tests/coverage.map" for name, secs in sorted(took.items(), key=lambda kv: -kv[1])
+                 if secs > SLOW_SECONDS and name not in slow]
+    notes = [f"{name} is declared slow but took {took[name]:.0f}s uncached, under {SLOW_SECONDS}s"
+             for name in slow if name in took and took[name] <= SLOW_SECONDS]
+    return failures_, notes
+
+
 def audit() -> int:
     """Every suite uncached with the mutant tests, then verify-task-io over every cached suite, in
     this tree, installing what Nx needs first. Both steps run whatever the first one found; every
@@ -1063,9 +1139,13 @@ def audit() -> int:
     seed_uv_cache(sys.stderr)
     failed = []
     say("nightly", f"every suite uncached, with the mutant tests, at {head} ({node}; {installed})")
-    rc = run_suites(prefix, env, "nightly", cached=False, mutants=True)
+    rc = run_suites(prefix, env, "nightly", cached=False, mutants=True, profile="nightly")
     if rc != 0:
         failed.append(f"the suites failed uncached with the mutant tests (nx exit {rc})")
+    bad, notes = declaration_findings(prefix, env, "nightly")
+    for note in notes:
+        say("nightly", note)
+    failed.extend(bad)
     say("nightly", f"verify-task-io over every suite at {head}")
     rc = run_audit(prefix, env, None)
     if rc != 0:
@@ -1221,13 +1301,15 @@ def main(argv: list) -> int:
         return post_run()
     if argv == ["check"]:
         return check()
+    if argv == ["check", "--all"]:
+        return check(both_tiers=True)
     if argv == ["land"]:
         return land()
     if argv == ["nightly"]:
         return nightly()
     if argv == ["audit"]:
         return audit()
-    print("usage: apply-suites.py pre | post [--run] | check | land | nightly | audit", file=sys.stderr)
+    print("usage: apply-suites.py pre | post [--run] | check [--all] | land | nightly | audit", file=sys.stderr)
     return 2
 
 

@@ -32,6 +32,29 @@ Entries are newest first.
 
 ---
 
+## 2026-12-01 (the commit hook runs the fast tier of the suites; `land` runs both; nothing to do)
+
+`python3 tests/apply-suites.py check`, which the pre-commit hook runs, now skips the suites that
+`tests/coverage.map` declares slow: a new `slow <suite file>...` line form, for a suite that took over
+60 s in an uncached run on the workstation (seven today: `seam-probe`, `fleet-repo`, `apply-suites`,
+`fleet-canonicals`, `fleet-canonicals-requests`, `overlay-doctor` and `claude-context-probe-fleet`'s
+suites), plus `test-loop-time.py`, slow on the Mac. `tools/nx/suites.js` tags each with `tier:slow`, and `check`
+runs `nx run-many -t test --exclude=tag:tier:slow`; its pass line says how many slow suites it left to
+`land`. A cold commit falls from about 5 minutes to about 1.5 (the other suites' 668 s over Nx's 8 lanes, by
+the 2026-12-01 post profile; the first cold commit after this lands measures it). `land`, `pre`, `post` and `nightly` still
+run every suite, so a slow suite is judged at each landing and apply, and `setup/publish-check` runs
+`check --all` (both tiers, replayed from the cache after `land`). A `slow` line naming no suite, or a
+file that is not a suite, fails every Nx command, as any malformed map line does.
+
+`nightly` keeps the list honest: after its uncached run it fails, and alerts, when a suite not declared
+slow took over 60 s (naming the suite and its seconds), and prints a line when a declared suite measured
+under 60 s. On Linux that line names `test-loop-time.py` every night, which is expected.
+
+Nothing to do on any machine. A repository of your own that copies `tests/apply-suites.py` and
+`tools/nx/suites.js` gets the same behavior and may add `slow` lines.
+
+---
+
 ## 2026-12-01 (`land` replays from the cache; the uncached run, the mutant tests and the input audit run nightly; nothing to do)
 
 `python3 tests/apply-suites.py land` used to run every suite uncached with the mutant tests, then

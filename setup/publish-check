@@ -242,12 +242,12 @@ elif [ ! -f tests/apply-suites.py ]; then
   cannot "tests/apply-suites.py is missing"
 elif ! command -v python3 >/dev/null 2>&1; then
   cannot "python3 is not installed, so the suites cannot run"
-elif python3 tests/apply-suites.py check > "$work/tests" 2>&1; then
-  ok "the suites pass (tests/apply-suites.py check)"
+elif python3 tests/apply-suites.py check --all > "$work/tests" 2>&1; then
+  ok "the suites pass (tests/apply-suites.py check --all)"
 else
   # The script's report already names each failing suite with an excerpt of its output (the lines
   # that say FAIL, or its last lines), the full log and how to re-run one; it is shown as printed.
-  bad tests "the suites failed (tests/apply-suites.py check):"
+  bad tests "the suites failed (tests/apply-suites.py check --all):"
   sed 's/^/        /' "$work/tests"
 fi
 

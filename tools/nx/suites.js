@@ -32,6 +32,14 @@
 // concurrency stays at Nx's default (no `parallel` in nx.json); a machine that wants more sets
 // NX_PARALLEL.
 //
+// SLOW SUITES. A `slow <suite file>...` line in the map declares suites that took over 60 s on
+// the workstation (a reviewed list, not a runtime guess; each line carries the measurement). The
+// plugin gives each such project the Nx tag `tier:slow`, so `nx run-many -t test
+// --exclude='tag:tier:slow'` is the fast tier (the commit hook) and a run without it is both (the
+// landing gate). A `slow` line naming no suite, or a file that is not a suite in tests/, throws like
+// any other malformed line. A slow suite still needs its own line of globs: the declaration claims
+// nothing and adds no input.
+//
 // MAP_ENV exists for tests/test-nx-suites.sh and tests/test-coverage-map.py alone: it points the
 // plugin at a scratch map so a broken map can be tried without touching the real one.
 
@@ -41,6 +49,7 @@ const { execFileSync } = require('node:child_process');
 
 const MAP_ENV = 'NX_SUITES_MAP_FOR_TESTS';
 const MAP_FILE = 'tests/coverage.map';
+const SLOW_TAG = 'tier:slow';
 
 // mise moves with the package manager rather than a pin, so a cached pass must not replay once it
 // changes. The input is a checksum of the mise binary on PATH, not `mise --version`: that command
@@ -226,6 +235,7 @@ function parseMap(mapPath, suites) {
   const known = new Set(suites);
   const entries = [];
   const hasLine = new Set();
+  const slow = new Set();
   const lines = fs.readFileSync(mapPath, 'utf8').split('\n');
   lines.forEach((raw, idx) => {
     const where = mapPath + ':' + (idx + 1);
@@ -234,6 +244,14 @@ function parseMap(mapPath, suites) {
     let kind = f[0];
     let owner = '';
     let first = 1;
+    if (kind === 'slow') {
+      if (f.length < 2) fail(where + ': a slow line naming no suite');
+      for (const name of f.slice(1)) {
+        if (!known.has(name)) fail(where + ': slow names no suite in tests/: ' + name);
+        slow.add(name);
+      }
+      return;
+    }
     if (kind === 'tree' || kind === 'refs') {
       owner = f[1] || '';
       first = 2;
@@ -246,7 +264,7 @@ function parseMap(mapPath, suites) {
     if (owner !== '') hasLine.add(owner);
     for (const glob of f.slice(first)) entries.push({ kind, owner, glob, where, re: globToRegExp(glob) });
   });
-  return { entries, hasLine };
+  return { entries, hasLine, slow };
 }
 
 // A suite whose verdict depends on something no input can name at all runs every time, with its
@@ -280,7 +298,7 @@ function trackedFiles(root) {
 function readMap(root) {
   const mapPath = process.env[MAP_ENV] || path.join(root, MAP_FILE);
   const suites = listSuites(root);
-  const { entries, hasLine } = parseMap(mapPath, suites);
+  const { entries, hasLine, slow } = parseMap(mapPath, suites);
   const tracked = trackedFiles(root);
   for (const e of entries) {
     // Translate first: a glob Nx would read differently is refused whether or not it matches a file.
@@ -288,7 +306,7 @@ function readMap(root) {
     if (!tracked.some((p) => e.re.test(p))) fail(e.where + ': ' + e.kind + ' glob ' + e.glob + ' matches no tracked file');
   }
   for (const s of suites) if (!hasLine.has(s)) fail(s + ' has no line in the map: every suite declares what it reads');
-  return { mapPath, suites, entries, tracked };
+  return { mapPath, suites, entries, tracked, slow };
 }
 
 function projectName(suite) {
@@ -296,7 +314,7 @@ function projectName(suite) {
 }
 
 function buildProjects(root) {
-  const { suites, entries } = readMap(root);
+  const { suites, entries, slow } = readMap(root);
   const core = entries.filter((e) => e.kind === 'core').map((e) => e.glob);
   const projects = {};
   // TWO SUITE FILES, ONE NAME: `test-x.sh` and `test-x.py` both become `suite-x`, and the second
@@ -318,6 +336,7 @@ function buildProjects(root) {
     runtime.push(...(EXTRA_RUNTIME[s] || []));
     projects['tests/suites/' + projectName(s)] = {
       name: projectName(s),
+      tags: slow.has(s) ? [SLOW_TAG] : [],
       targets: {
         test: {
           executor: 'nx:run-commands',
@@ -391,7 +410,7 @@ const createNodes = [
   (_files, _options, context) => [[MAP_FILE, { projects: buildProjects(context.workspaceRoot) }]],
 ];
 
-module.exports = { createNodes, createNodesV2: createNodes, globToRegExp, readMap, buildProjects, coverageFindings, projectName, MISE_INPUT, DEADLINE_PERL, DEADLINE_VAR, DEADLINE_DEFAULT };
+module.exports = { createNodes, createNodesV2: createNodes, globToRegExp, readMap, buildProjects, coverageFindings, projectName, SLOW_TAG, MISE_INPUT, DEADLINE_PERL, DEADLINE_VAR, DEADLINE_DEFAULT };
 
 // `node tools/nx/suites.js --check [<workspace root>]`: the coverage check, run by
 // tests/test-coverage-map.py. Exit 0 the map covers the tree; 1 a finding (each printed); 2 the map

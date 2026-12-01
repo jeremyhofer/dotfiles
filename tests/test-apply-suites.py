@@ -19,7 +19,8 @@ aborts the apply on a failure, naming the suite, the log and how to re-run it. N
 or of the wrong version refuses the apply; a skip switch or a missing suite tool skips it, loudly.
 `post` returns at once while an uncached run goes on detached, one at a time, with a status file,
 a bounded set of logs and the alert hook on a failure. The generated chezmoi config names both hooks.
-`check` runs the same cached run but never skips and never installs: a missing tool or a stale
+`check` runs the fast tier only (`--exclude=tag:tier:slow`), counting the slow suites it left to `land` by asking
+Nx; `check --all` runs both. `nightly` fails an undeclared suite over 60 s, naming it. `check` otherwise runs the same cached run but never skips and never installs: a missing tool or a stale
 node_modules refuses it, naming the fix, and a failure prints an excerpt of each failing suite.
 `land` refuses off Linux or without inotifywait before running anything, then runs every suite
 through Nx with the cache and without RUN_MUTANTS, and nothing else: no uncached run, no mutant
@@ -155,8 +156,17 @@ class Rig:
         self.nx_profile.write_text(json.dumps(NX_PROFILE_EVENTS))
         # The stand-in Nx: records its argv, the environment it got, the Node it ran under, then
         # prints the canned log and exits NX_STUB_RC. With NX_STUB_HOLD it waits for the release file.
+        # `nx show projects --projects tag:tier:slow --json` answers the canned list in slow.json
+        # (NX_STUB_SHOW_RC makes it fail) and is recorded apart, so nx_calls() holds run-many alone.
+        self.slow_list = root / "slow.json"
+        self.slow_list.write_text(json.dumps(["suite-slow"]))
         stub(self.src / "node_modules" / ".bin" / "nx", f"""
 rec = {str(self.rec)!r}
+if sys.argv[1:2] == ["show"]:
+    with open(os.path.join(rec, "nx.show.calls"), "a") as f:
+        f.write(json.dumps(sys.argv[1:]) + "\\n")
+    sys.stdout.write(open({str(self.slow_list)!r}).read())
+    sys.exit(int(os.environ.get("NX_STUB_SHOW_RC", "0")))
 with open(os.path.join(rec, "nx.calls"), "a") as f:
     f.write(json.dumps({{"argv": sys.argv[1:], "env": dict(os.environ),
                         "seeded": os.path.exists(os.path.join(rec, "uv.calls")),
@@ -1228,15 +1238,46 @@ def test_the_post_result_records_the_head_from_before_the_run(rig):
 
 # --- check: the commit gate and publish-check -------------------------------------------------------
 
-def test_check_runs_every_suite_target_cached_under_the_pinned_node(rig):
+def test_check_runs_the_fast_tier_cached_under_the_pinned_node(rig):
     out = rig.run("check")
     assert out.returncode == 0, out.stderr
     [call] = rig.nx_calls()
-    assert call["argv"] == ["run-many", "-t", "test", "--outputStyle=static"]
+    assert call["argv"] == ["run-many", "-t", "test", "--outputStyle=static", "--exclude=tag:tier:slow"]
+    assert "1 slow suite(s) left to `land`" in out.stderr, out.stderr
     assert call["env"].get("FNM_USED") == PIN
     assert call["env"]["NX_DAEMON"] == "false" and call["env"]["NX_ISOLATE_PLUGINS"] == "false"
     assert "read the output from the cache instead of running the command for 1 out of 2" in out.stderr
     assert not list((rig.root / "logs").iterdir()), "a passing run's log is removed"
+
+
+def test_check_asks_nx_which_suites_are_slow_and_counts_them_in_its_summary(rig):
+    rig.slow_list.write_text(json.dumps(["suite-a", "suite-b", "suite-c"]))
+    out = rig.run("check")
+    assert out.returncode == 0, out.stderr
+    assert "3 slow suite(s) left to `land`" in out.stderr, out.stderr
+    assert json.loads((rig.rec / "nx.show.calls").read_text()) == [
+        "show", "projects", "--projects", "tag:tier:slow", "--json"]
+
+
+def test_check_whose_slow_count_cannot_be_read_still_passes_and_says_so(rig):
+    out = rig.run("check", NX_STUB_SHOW_RC="1")
+    assert out.returncode == 0, out.stderr
+    assert "could not be counted" in out.stderr, out.stderr
+
+
+def test_check_all_runs_both_tiers_with_no_exclusion(rig):
+    out = rig.run("check", "--all")
+    assert out.returncode == 0, out.stderr
+    [call] = rig.nx_calls()
+    assert call["argv"] == ["run-many", "-t", "test", "--outputStyle=static"]
+    assert "left to `land`" not in out.stderr and not (rig.rec / "nx.show.calls").exists()
+
+
+def test_check_leaves_a_failing_slow_tier_to_land_and_a_fast_failure_still_fails(rig):
+    rig.nx_out.write_text(NX_FAIL)
+    out = rig.run("check", NX_STUB_RC="1")
+    assert out.returncode == 1
+    assert rig.nx_calls()[0]["argv"][-1] == "--exclude=tag:tier:slow"
 
 
 def test_check_failure_shows_each_failing_suite_s_fail_lines_and_how_to_re_run(rig):
@@ -1411,6 +1452,56 @@ def test_nightly_audits_every_suite_in_a_fresh_clone_of_main(rig):
     assert any(c.startswith("ci") for c in rig.npm_calls()), "the clone gets its own install"
     assert " pass " in (rig.root / "state" / "dotfiles" / "nightly-audit.last").read_text()
     assert not alert.exists()
+
+
+def nightly_profile(rig: Rig, **seconds: float) -> None:
+    """The profile the uncached run leaves: one suite-<name> task per keyword, in seconds."""
+    rig.nx_profile.write_text(json.dumps([
+        {"name": f"suite-{n}:test", "ph": "X", "ts": 0, "dur": int(v * 1_000_000), "pid": 1, "tid": 1}
+        for n, v in seconds.items()]))
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the audit runs on Linux only")
+@pytest.mark.parametrize("secs, passes", [(61, False), (59, True), (60, True)])
+def test_nightly_fails_an_undeclared_suite_over_the_slow_threshold(rig, secs, passes):
+    land_rig(rig)
+    alert = rig.alert_stub()
+    nightly_profile(rig, slow=200, quick=secs)   # suite-slow is declared slow by the stand-in Nx
+    out = rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"))
+    if passes:
+        assert out.returncode == 0, out.stdout + out.stderr
+        assert not alert.exists()
+    else:
+        assert out.returncode == 1, out.stdout + out.stderr
+        text = rig.wait_text(alert)
+        assert "suite-quick took 61s uncached, over 60s: declare it slow in tests/coverage.map" in text
+        assert "suite-slow" not in text, "a declared suite is not named"
+        assert " FAIL " in (rig.root / "state" / "dotfiles" / "nightly-audit.last").read_text()
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the audit runs on Linux only")
+def test_nightly_notes_a_declared_slow_suite_that_measured_fast_without_failing(rig):
+    land_rig(rig)
+    alert = rig.alert_stub()
+    nightly_profile(rig, slow=12, quick=3)
+    out = rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"))
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert "suite-slow is declared slow but took 12s uncached, under 60s" in out.stderr
+    assert not alert.exists()
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the audit runs on Linux only")
+@pytest.mark.parametrize("how", ["no profile", "no slow list"])
+def test_nightly_cannot_check_the_declaration_without_its_measurements_and_says_so(rig, how):
+    land_rig(rig)
+    alert = rig.alert_stub()
+    if how == "no profile":
+        rig.nx_profile.unlink()
+        out = rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"))
+    else:
+        out = rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"), NX_STUB_SHOW_RC="1")
+    assert out.returncode == 1, out.stdout + out.stderr
+    assert "slow-suite declaration could not be checked" in rig.wait_text(alert)
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the audit runs on Linux only")

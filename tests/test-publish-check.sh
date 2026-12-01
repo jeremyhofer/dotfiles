@@ -71,7 +71,7 @@ Some prose. Currently: `alpha`. Leave one out with `skipSkills`.
 
 ### Next'
   put "$w" tests/apply-suites.py 'import os, sys
-assert sys.argv[1:] == ["check"], sys.argv
+assert sys.argv[1:] == ["check", "--all"], sys.argv
 if os.environ.get("SUITES_OUT"):
     sys.stderr.write(open(os.environ["SUITES_OUT"]).read())
 sys.exit(int(os.environ.get("SUITES_RC", "0")))'
@@ -125,7 +125,7 @@ git -C "$w" config --unset dotfiles.publishRemote
 expect "clean pass via --remote" 0 "git push pub main" --remote pub
 expect "no remote configured" 2 "git config dotfiles.publishRemote"
 git -C "$w" config dotfiles.publishRemote pub
-expect "clean pass via config, tests run" 0 "the suites pass (tests/apply-suites.py check)"
+expect "clean pass via config, tests run" 0 "the suites pass (tests/apply-suites.py check --all)"
 expect "tests skipped on request" 0 "tests skipped" --skip-tests
 
 echo "nothing to publish"

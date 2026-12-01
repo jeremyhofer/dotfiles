@@ -15,8 +15,10 @@ No task runner beyond Nx; the commands are plain.
   stale `node_modules` refuses rather than installs at commit). Node is the pin in `mise.toml`
   (`[tools] node`), run through mise where mise is active (`DOTFILES_MISE_SHIMS` set), else
   through fnm, else a `node` on PATH of the pin's major:
-  - `python3 tests/apply-suites.py check`: every suite, each replayed from Nx's cache when its
-    inputs did not change. The pre-commit hook runs this on what is staged.
+  - `python3 tests/apply-suites.py check`: the fast tier, every suite not declared `slow` in
+    `tests/coverage.map` (those that took over 60 s on the workstation), each replayed from Nx's
+    cache when its inputs did not change. The pre-commit hook runs this on what is staged; the slow
+    tier waits for `land`. `check --all` runs both tiers, as `setup/publish-check` does.
   - `npx nx run suite-<name>:test` (add `--skip-nx-cache` to force it): one suite. A suite asserting
     on CPU time or a wall-clock bound declares `# run-all: serial` among its first lines and runs alone.
   - Around `chezmoi apply`: every suite before it, cached (`tests/pre-apply.sh`), and uncached after

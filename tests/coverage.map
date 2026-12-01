@@ -11,6 +11,12 @@
 #                             its own (a tree check that matches still runs)
 #   refs <suite>  <glob>...   the suite NAMES these paths without reading them (fixture text), so
 #                             the literal-reference check below does not require a claim
+#   slow <suite file>...      the suites named are SLOW (over 60 s on the workstation, a reviewed list
+#                             and not a runtime guess): they take the Nx tag `tier:slow`, the commit
+#                             hook (`apply-suites.py check`) leaves them to `land`, which runs both
+#                             tiers. It names suites only, adds no input and claims nothing; a suite
+#                             still needs its own line of globs. `nightly` fails when a suite not
+#                             declared here took over 60 s uncached (SLOW_SECONDS in apply-suites.py).
 # Globs: `*` is any run of characters but `/`, `**` any run including `/`, `?` one character but `/`.
 #
 # A path no line claims re-runs nothing when it changes, so it is refused: `node tools/nx/suites.js
@@ -24,6 +30,25 @@ core tests/git-isolate.sh tests/git-isolated.gitconfig
 core dot_gitconfig
 core private_dot_local/bin/executable_install-test-gate private_dot_local/bin/executable_git-staged-run
 core run_onchange_install-git-hooks.sh.tmpl
+
+# --- the slow tier: left to `land` by the commit hook ---------------------------------------------
+# One line per measurement, the seconds and where they were measured above it (Nx's profile of an
+# uncached run). `nightly` keeps this list honest in both directions.
+# The workstation's uncached post run of 2026-12-01 08:20 (121 suites, 1,547 s of suite time): the
+# seven over 60 s. The rest sum to 668 s, about 85 s over Nx's 8 lanes, which is what a cold commit
+# now costs.
+# 258 s, 159 s
+slow test-seam-probe.py test-fleet-repo.sh
+# 107 s
+slow test-apply-suites.py
+# 100 s, 97 s
+slow test-fleet-canonicals.py test-fleet-canonicals-requests.py
+# 82 s, 76 s
+slow test-overlay-doctor.sh test-claude-context-probe-fleet.sh
+# Slow on the Mac only: 447 s in the home Mac's pre-apply run of 2026-11-30, where each pressure sample
+# waits on two of `top`'s samples; 26 s on the workstation, so `nightly` there prints one line
+# saying this declaration measured fast. That line is expected.
+slow test-loop-time.py
 
 # --- whole-tree checks -------------------------------------------------------------------------
 tree test-shell-parse.sh        setup/** tests/*.sh private_dot_local/bin/**

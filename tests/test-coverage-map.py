@@ -212,6 +212,41 @@ def test_inputs_of_a_refused_map_is_exit_2(fixture):
     assert "names no suite" in out.stderr
 
 
+def tags(root: Path) -> dict:
+    """{project: tags} as the plugin builds the graph for this root."""
+    js = ("const s=require(process.argv[1]);const o={};"
+          "for(const p of Object.values(s.buildProjects(process.argv[2])))o[p.name]=p.tags||[];"
+          "process.stdout.write(JSON.stringify(o))")
+    out = subprocess.run([node(), "-e", js, str(PLUGIN), str(root)], capture_output=True, text=True,
+                         timeout=60)
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout)
+
+
+def test_a_slow_line_tags_its_suites_and_claims_nothing(fixture):
+    before = json.loads(inputs(fixture).stdout)
+    append(fixture / "tests" / "coverage.map", "slow test-a.sh test-t.sh\n")
+    got = tags(fixture)
+    assert got["suite-a"] == ["tier:slow"] and got["suite-t"] == ["tier:slow"]
+    assert got["suite-b"] == [], "a suite not named is in the fast tier"
+    assert json.loads(inputs(fixture).stdout) == before, "a slow line adds no input"
+    assert check(fixture).returncode == 0
+
+
+def test_a_slow_line_naming_a_suite_that_does_not_exist_is_refused(fixture):
+    append(fixture / "tests" / "coverage.map", "slow test-nope.sh\n")
+    out = check(fixture)
+    assert out.returncode == 2
+    assert "slow names no suite in tests/: test-nope.sh" in out.stderr
+
+
+def test_a_slow_line_naming_no_suite_is_refused(fixture):
+    append(fixture / "tests" / "coverage.map", "slow\n")
+    out = check(fixture)
+    assert out.returncode == 2
+    assert "a slow line naming no suite" in out.stderr
+
+
 def test_usage_is_exit_2():
     out = subprocess.run([node(), str(PLUGIN)], capture_output=True, text=True, timeout=60)
     assert out.returncode == 2

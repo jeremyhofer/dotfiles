@@ -48,8 +48,8 @@ echo "installed pre-push leak guard -> $hook"
 # and an earlier, narrower trigger let changes to those commit without the suites that cover
 # them. tests/test-pre-commit-trigger.sh pins the rule.
 #
-# CACHED. This repository has an nx.json, so the hook runs every suite through Nx
-# (`tests/apply-suites.py check`), and Nx replays each suite whose inputs (its tests/coverage.map
+# CACHED. This repository has an nx.json, so the hook runs the fast tier of the suites
+# through Nx (`tests/apply-suites.py check`; the slow tier waits for `land`), and Nx replays each suite whose inputs (its tests/coverage.map
 # paths) the commit did not change: the commit waits on what it can break. The same suites run
 # around `chezmoi apply` (tests/pre-apply.sh and tests/post-apply.sh, from .chezmoi.toml.tmpl's
 # hooks) and at landing (`tests/apply-suites.py land`, cached); the nightly run is uncached, with the mutant tests.

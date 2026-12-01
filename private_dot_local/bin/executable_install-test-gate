@@ -2,8 +2,8 @@
 # install-test-gate -- install a commit gate into a chezmoi source repository: a .git/hooks/pre-commit
 # that runs the repository's suites when a staged change could break what it ships. Which runner,
 # decided each time the hook runs:
-#   * a repository with an nx.json runs `python3 tests/apply-suites.py check`: every suite through
-#     Nx, each replayed from Nx's cache when its inputs did not change, so a commit waits on what it
+#   * a repository with an nx.json runs `python3 tests/apply-suites.py check`: the fast tier of the
+#     suites (those not declared `slow` in tests/coverage.map) through Nx, each replayed from Nx's cache when its inputs did not change, so a commit waits on what it
 #     can break (that script's header has the rules: the Node it runs under, and why a stale
 #     node_modules refuses the commit, naming the `npm ci` to run, rather than installing). An
 #     nx.json without that script is refused, never skipped;

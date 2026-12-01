@@ -89,7 +89,8 @@ means picking one of these four, so a domain's layer always knows where to look.
    worktrunk's configuration when its inputs change; verify the pinned skill.
 
 `run_onchange_install-git-hooks.sh.tmpl` also writes this source repository's own `.git/hooks`.
-The pre-commit hook runs every suite through Nx (`tests/apply-suites.py check`), replaying from
+The pre-commit hook runs the fast tier of the suites through Nx (`tests/apply-suites.py check`; the
+suites `tests/coverage.map` declares `slow` wait for `land`), replaying from
 Nx's cache each suite whose inputs (its paths in `tests/coverage.map`) the commit did not change, and
 the pre-push hook is a floor against pushing a private key or the private layer's address. The
 suites run around an apply through Nx too: the
@@ -191,7 +192,7 @@ stays on `PATH`.
 
 | Check | When | Covers |
 | --- | --- | --- |
-| `tests/apply-suites.py check` | every commit here, unless only documentation changed | every suite through Nx on what is staged, each replayed from Nx's cache when its inputs did not change; a tracked file no `tests/coverage.map` line claims is refused (`test-coverage-map.py`) |
+| `tests/apply-suites.py check` | every commit here, unless only documentation changed | every suite not declared `slow` in `tests/coverage.map`, through Nx on what is staged (`check --all` adds the slow ones, as publish-check does), each replayed from Nx's cache when its inputs did not change; a tracked file no `tests/coverage.map` line claims is refused (`test-coverage-map.py`) |
 | `tests/pre-apply.sh` | every `chezmoi apply` of the base, before anything is written | every suite through Nx, each replayed from Nx's cache when its inputs (its `tests/coverage.map` paths, tool versions, and whether it ran in a sandbox) did not change; a failure, or no usable Node, aborts the apply on every OS, keeps the report in `~/.local/state/dotfiles/pre-apply-<time>.log` (newest 5) and calls the alert hook; skipped, saying so, while the suites' tools are missing; writes `start`, `skipped` and `refused` to the apply ledger |
 | `tests/post-apply.sh` | every `chezmoi apply` of the base, after it, detached | every suite through Nx, uncached; a failure calls the machine's alert hook (`~/.config/dotfiles/alert`) and is written to `~/.local/state/dotfiles/post-apply.last`; writes `deployed` (before it detaches), then `post-pass` or `post-FAIL`, to the apply ledger (`apply-status` reads it) |
 | `tests/apply-suites.py land` | `land check`, before a change lands on `main` (`git config land.gate`) | every suite through Nx, each replayed from Nx's cache when its inputs did not change (a tree whose commit hook passed replays in seconds), without the mutant tests; no uncached run and no input audit, which run nightly; Linux only |
