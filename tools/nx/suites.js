@@ -132,6 +132,33 @@ const SUITE_ENV = {
 };
 const SHELLS = ['sh', 'bash', 'zsh'];
 
+// A DEADLINE PER SUITE. Nothing else bounds a suite: on 2026-12-01 one hung for two hours. Each
+// suite runs under this perl wrapper, which starts the suite in a NEW PROCESS GROUP and, when the
+// deadline passes, kills the whole group with SIGKILL: a suite's orphaned children can hold Nx's
+// output pipe open, so killing only the top process would leave Nx waiting on them. The failure
+// prints `suite <name>: exceeded its deadline of <n>s, killed its process group` and exits 124.
+// A signal to the wrapper (Nx stopping the task) kills the group too. perl rather than GNU
+// `timeout`: macOS has no `timeout` and no `setsid`, but ships perl (the same reason as
+// run_bounded in private_dot_local/bin/executable_fleet-canonicals). The code holds no single quote,
+// so the shell can single-quote it.
+//   DEADLINE: SUITE_DEADLINE_SECONDS, a positive integer, read by the shell AT RUN TIME with a
+//   default of DEADLINE_DEFAULT. It is deliberately NOT in ENV_INPUTS, so it is not part of any
+//   suite's cache key: a deadline decides whether a run finishes, never what a finished run
+//   proves, so changing it must not re-run every suite. The default (900 s) is 3.6 times the
+//   slowest suite measured (suite-seam-probe, 250 s under load on 2026-12-01).
+const DEADLINE_DEFAULT = 900;
+const DEADLINE_VAR = 'SUITE_DEADLINE_SECONDS';
+const DEADLINE_PERL = [
+  'my($n,$s)=splice(@ARGV,0,2);',
+  '$s=~/^[1-9][0-9]*$/ or do{print STDERR "suite $n: SUITE_DEADLINE_SECONDS must be a positive integer, not $s\\n";exit 2};',
+  'my $p=fork;defined $p or die "fork: $!";',
+  '$p or do{setpgrp(0,0);exec{$ARGV[0]}@ARGV;exit 127};',
+  'setpgrp($p,$p);',
+  '$SIG{ALRM}=sub{kill 9,-$p;print STDERR "suite $n: exceeded its deadline of ${s}s, killed its process group\\n";waitpid $p,0;exit 124};',
+  'for my $g(qw(INT TERM HUP)){$SIG{$g}=sub{kill 9,-$p;exit 130}}',
+  'alarm $s;waitpid $p,0;exit($?&127?128+($?&127):$?>>8)',
+].join('');
+
 function suiteCommand(suite, head) {
   const bang = head[0] || '';
   let interp;
@@ -146,7 +173,7 @@ function suiteCommand(suite, head) {
     // suite: it puts mise's shims back on the PATH apply-suites.py took them off. -f reads none.
     if (interp === 'zsh') interp = 'zsh -f';
   }
-  return 'GIT_CONFIG_GLOBAL="$PWD/tests/git-isolated.gitconfig" PYTHONPYCACHEPREFIX="${TMPDIR:-/tmp}/suites-pycache" exec ' + interp + ' tests/' + suite + ' < /dev/null';
+  return 'GIT_CONFIG_GLOBAL="$PWD/tests/git-isolated.gitconfig" PYTHONPYCACHEPREFIX="${TMPDIR:-/tmp}/suites-pycache" exec perl -e \'' + DEADLINE_PERL + '\' ' + suite + ' "${' + DEADLINE_VAR + ':-' + DEADLINE_DEFAULT + '}" ' + interp + ' tests/' + suite + ' < /dev/null';
 }
 
 // The map's globs as regexes in the map's own dialect. Kept as a regex, not a Nx glob, for the jobs
@@ -364,7 +391,7 @@ const createNodes = [
   (_files, _options, context) => [[MAP_FILE, { projects: buildProjects(context.workspaceRoot) }]],
 ];
 
-module.exports = { createNodes, createNodesV2: createNodes, globToRegExp, readMap, buildProjects, coverageFindings, projectName, MISE_INPUT };
+module.exports = { createNodes, createNodesV2: createNodes, globToRegExp, readMap, buildProjects, coverageFindings, projectName, MISE_INPUT, DEADLINE_PERL, DEADLINE_VAR, DEADLINE_DEFAULT };
 
 // `node tools/nx/suites.js --check [<workspace root>]`: the coverage check, run by
 // tests/test-coverage-map.py. Exit 0 the map covers the tree; 1 a finding (each printed); 2 the map

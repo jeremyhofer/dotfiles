@@ -32,6 +32,28 @@ Entries are newest first.
 
 ---
 
+## 2026-12-01 (the test suites get no git variables outside an allowlist, and a deadline each)
+
+Nothing to do. Pull and apply as usual; the deadline uses `perl`, which every macOS and Linux
+machine here already has.
+
+The commit gate used to drop a fixed list of git's per-repository variables before running the
+suites; it now drops EVERY `GIT_` variable except those that cannot select a repository (author and
+committer name, email and date, `GIT_EDITOR`, `GIT_PAGER`, `GIT_SSH`, `GIT_SSH_COMMAND`,
+`GIT_SSH_VARIANT`, `GIT_TERMINAL_PROMPT`, `GIT_CONFIG_NOSYSTEM`). A git variable nobody has listed
+yet, or one a caller sets such as `GIT_CONFIG_SYSTEM`, no longer reaches a suite's fixtures, which
+had acted on the real repository when `GIT_DIR` leaked in.
+
+Every suite now has a wall-clock deadline of 900 seconds (the slowest suite measured took 250 s
+under load). When it passes, the suite's whole process group is killed, so a child the suite left
+behind cannot hold Nx's output pipe open, and the suite fails with
+`suite <file>: exceeded its deadline of <n>s, killed its process group` (exit 124). Set
+`SUITE_DEADLINE_SECONDS` to a positive integer to change it for one run, for example
+`SUITE_DEADLINE_SECONDS=1800 python3 tests/apply-suites.py check`. The variable is not part of any
+suite's cache key, so changing it does not re-run cached suites.
+
+---
+
 ## 2026-12-01 (commit gates fail when a gate changes the repository it is gating)
 
 Nothing to do. Every fleet repository's commit gates get this at the next apply.
@@ -88,6 +110,7 @@ It is stricter in a few places where the shell version passed silently:
 a pattern grep cannot compile, an unreadable commit-message file, a failing `git diff`, an added
 line starting with `++`, and a line grep would call binary now refuse or are scanned. A pushed
 file's hit line numbers are now the real line in the file.
+||||||| parent of a203843 (suites: every git variable outside an allowlist is dropped; each suite has a deadline)
 
 ## 2026-11-30 (`fleet-decl` is Python and starts `yq` once per call)
 

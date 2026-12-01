@@ -176,7 +176,10 @@ The alert hook is started detached and never waited for, here and after a post f
 The CHEZMOI_* variables chezmoi sets for a hook are removed first, so the suites run as they do at
 commit time rather than inside chezmoi's environment. So is git configuration passed in the
 environment (GIT_CONFIG_PARAMETERS, GIT_CONFIG_COUNT and its KEY_<n>/VALUE_<n> pairs): it is the
-caller's, and every git command a suite runs would read it. Measured: `land check` run with
+caller's, and every git command a suite runs would read it. In fact EVERY GIT_ variable is removed
+except an allowlist that cannot select a repository (GIT_KEEP: author and committer identity,
+editor, pager, ssh and prompt settings, GIT_CONFIG_NOSYSTEM), so a git variable nobody has listed yet
+is dropped too. Measured: `land check` run with
 land.gate given that way (the way its help names for a sandbox) failed test-land.py, whose scratch
 repositories then all had that gate.
 
@@ -236,23 +239,28 @@ def say(tag: str, msg: str) -> None:
     print(f"dotfiles {tag}: {msg}", file=sys.stderr, flush=True)
 
 
-GIT_ENV_CONFIG = re.compile(r"^GIT_CONFIG_(PARAMETERS|COUNT|KEY_\d+|VALUE_\d+)$")
-# The variables `git rev-parse --local-env-vars` lists (git 2.47): git sets some of them for a hook
-# (GIT_DIR, GIT_PREFIX, and GIT_INDEX_FILE for a partial commit). A suite that inherits them runs its
-# fixtures' git commands against the repository being committed to: on 2026-12-01 a fixture's
-# `git init` set core.bare in the real .git/config and another rewrote a worktree's index.
-GIT_LOCAL_ENV = frozenset((
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_OBJECT_DIRECTORY", "GIT_DIR",
-    "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE", "GIT_INDEX_FILE",
-    "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX", "GIT_SHALLOW_FILE",
-    "GIT_COMMON_DIR"))
+# EVERY GIT_ VARIABLE IS DROPPED EXCEPT THESE. git sets some for a hook (GIT_DIR, GIT_PREFIX, and
+# GIT_INDEX_FILE for a partial commit), and a suite that inherits one runs its fixtures' git commands
+# against the repository being committed to: on 2026-12-01 a fixture's `git init` set core.bare in
+# the real .git/config and another rewrote a worktree's index. The first fix named the variables
+# `git rev-parse --local-env-vars` lists; a list of what to drop misses the variable git adds next
+# (or one a caller sets, such as GIT_CONFIG_SYSTEM), so this is the inverse: the names below are the
+# ones that cannot select a repository, and an unlisted future variable is dropped without anyone
+# having listed it. GIT_CONFIG_GLOBAL is not kept: the suites' command sets it per suite itself
+# (tools/nx/suites.js). GIT_CONFIG_NOSYSTEM is kept: it only turns the system config off.
+GIT_KEEP = frozenset((
+    "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_AUTHOR_DATE",
+    "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "GIT_COMMITTER_DATE",
+    "GIT_EDITOR", "GIT_PAGER", "GIT_SSH", "GIT_SSH_COMMAND", "GIT_SSH_VARIANT",
+    "GIT_TERMINAL_PROMPT", "GIT_CONFIG_NOSYSTEM"))
 
 
 def hook_env() -> dict:
-    """The caller's environment without chezmoi's variables and without git's per-repository ones,
-    so no suite reads the hook's repository instead of its own fixture."""
+    """The caller's environment without chezmoi's variables and without every git variable outside
+    GIT_KEEP, so no suite reads the hook's repository instead of its own fixture."""
     return {k: v for k, v in os.environ.items()
-            if not k.startswith("CHEZMOI") and not GIT_ENV_CONFIG.match(k) and k not in GIT_LOCAL_ENV}
+            if not k.startswith("CHEZMOI")
+            and not (k.startswith("GIT_") and k not in GIT_KEEP)}
 
 
 def ledger(event: str, detail: str = "", head: str = "") -> None:

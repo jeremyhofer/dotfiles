@@ -95,7 +95,10 @@ nmise=$(node -e '
 [ "$nmise" = "$nwant" ] && ok "all $nwant suite targets hash the mise binary" \
   || bad "suite targets hashing the mise binary" "$nmise of $nwant"
 
-# The interpreter each suite's shebang names, read here independently of the plugin.
+# The interpreter each suite's shebang names, read here independently of the plugin. The deadline
+# wrapper's perl text is the plugin's own (its behavior is held by the hang test below); the default
+# and the variable's name are written here independently.
+dlperl=$(node -e 'process.stdout.write(require(process.argv[1]).DEADLINE_PERL)' "$plugin")
 nbadcmd=0; ncmd=0
 for t in "$here"/test-*.sh "$here"/test-*.py; do
   s=$(basename "$t")
@@ -106,13 +109,13 @@ for t in "$here"/test-*.sh "$here"/test-*.py; do
   # zsh reads ~/.zshenv even non-interactively, which can put mise's shims back on PATH.
   [ "$interp" = zsh ] && interp="zsh -f"
   ncmd=$((ncmd + 1))
-  expect="GIT_CONFIG_GLOBAL=\"\$PWD/tests/git-isolated.gitconfig\" PYTHONPYCACHEPREFIX=\"\${TMPDIR:-/tmp}/suites-pycache\" exec $interp tests/$s < /dev/null"
+  expect="GIT_CONFIG_GLOBAL=\"\$PWD/tests/git-isolated.gitconfig\" PYTHONPYCACHEPREFIX=\"\${TMPDIR:-/tmp}/suites-pycache\" exec perl -e '$dlperl' $s \"\${SUITE_DEADLINE_SECONDS:-900}\" $interp tests/$s < /dev/null"
   [ "$(field "$(proj "$t")" 2)" = "$expect" ] || { nbadcmd=$((nbadcmd + 1)); printf '        %s: %s\n' "$s" "$(field "$(proj "$t")" 2)"; }
 done
 [ "$nbadcmd" = 0 ] && ok "each of $ncmd targets runs its suite under the shebang's interpreter, git isolated" \
   || bad "targets whose command is not the suite under its shebang's interpreter" "$nbadcmd of $ncmd"
 for i in sh bash "zsh -f" "uv run --script"; do
-  grep -q "exec $i tests/" "$tmp/targets" && ok "an interpreter in use: $i" || bad "no target runs under $i" "the check above may be running on nothing"
+  grep -qF " $i tests/" "$tmp/targets" && ok "an interpreter in use: $i" || bad "no target runs under $i" "the check above may be running on nothing"
 done
 
 # Every suite is cached but the one no input can describe at all (tools/nx/suites.js, UNCACHED):
@@ -210,6 +213,50 @@ git -C "$ws" add -A
 if nxin "$ws" run suite-zz-probe:test --outputStyle=static && grep -q probe-ran "$tmp/out"; then
   ok "a probe suite run through Nx sees isolated git, bytecode outside the checkout, no color, no timing slot, an empty stdin"
 else bad "the probe suite through Nx" "$(grep '^probe:' "$tmp/out") $(grep -v '^$' "$tmp/out" | tail -5) $(errs)"; fi
+
+echo "== a suite past its deadline is killed with its whole process group"
+# A suite that sleeps forever and leaves a background child that sleeps too (which holds Nx's output
+# pipe open). Under a 3 s deadline the run must fail within seconds, name the suite and the deadline,
+# and leave neither process alive. The control is a quick suite under the same deadline: it passes.
+cat > "$ws/tests/test-zz-hang.sh" <<'EOF'
+#!/bin/sh
+here=$(cd "$(dirname "$0")" && pwd)
+sleep 3000 &
+echo $! > "$here/child.pid"
+echo $$ > "$here/leader.pid"
+while :; do sleep 1000; done
+EOF
+printf '#!/bin/sh\nexit 0\n' > "$ws/tests/test-zz-quick.sh"
+printf 'test-zz-hang.sh tests/git-isolate.sh\ntest-zz-quick.sh tests/git-isolate.sh\n' >> "$ws/tests/coverage.map"
+git -C "$ws" add -A
+if ( SUITE_DEADLINE_SECONDS=3 nxin "$ws" run suite-zz-quick:test --skip-nx-cache --outputStyle=static ); then
+  ok "a quick suite passes under a 3 s deadline (control)"
+else bad "a quick suite under a 3 s deadline" "$(errs)"; fi
+# Run in the background under a 40 s watchdog, so a deadline that does not fire fails this check
+# instead of hanging the suite.
+t0=$(date +%s)
+( SUITE_DEADLINE_SECONDS=3 nxin "$ws" run suite-zz-hang:test --skip-nx-cache --outputStyle=static ) &
+nxpid=$!
+n=0
+while kill -0 "$nxpid" 2>/dev/null && [ "$n" -lt 40 ]; do sleep 1; n=$((n + 1)); done
+if kill -0 "$nxpid" 2>/dev/null; then kill "$nxpid" 2>/dev/null; wait "$nxpid" 2>/dev/null; rc=0; echo "the watchdog stopped the run: the deadline did not fire" >> "$tmp/err"
+else wait "$nxpid"; rc=$?; fi
+el=$(( $(date +%s) - t0 ))
+[ "$rc" -ne 0 ] && [ "$el" -lt 30 ] && ok "a hanging suite fails within its deadline (rc $rc, ${el}s)" \
+  || bad "a hanging suite fails within its deadline" "rc=$rc after ${el}s: $(errs)"
+grep -qF 'suite test-zz-hang.sh: exceeded its deadline of 3s' "$tmp/out" "$tmp/err" \
+  && ok "the failure names the suite and the deadline" || bad "the failure names the suite and the deadline" "$(tail -5 "$tmp/out")"
+alive=""
+for f in child leader; do
+  pid=$(cat "$ws/tests/$f.pid" 2>/dev/null)
+  [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && alive="$alive $f($pid)"
+done
+[ -s "$ws/tests/child.pid" ] || alive="$alive (the suite never started)"
+[ -z "$alive" ] && ok "neither the suite nor its background child survives" \
+  || { bad "no process of the suite survives" "alive:$alive"; for f in child leader; do kill -9 "$(cat "$ws/tests/$f.pid" 2>/dev/null)" 2>/dev/null; done; }
+rm -f "$ws/tests/test-zz-hang.sh" "$ws/tests/test-zz-quick.sh" "$ws/tests/child.pid" "$ws/tests/leader.pid"
+grep -vE '^(test-zz-hang.sh|test-zz-quick.sh) ' "$ws/tests/coverage.map" > "$tmp/map.ws" && cp "$tmp/map.ws" "$ws/tests/coverage.map"
+git -C "$ws" add -A
 
 echo "== the differential: Nx's reach against the map's own dialect"
 # Chosen to cover each way a path can reach a suite: a leaf tool with one suite (plus the

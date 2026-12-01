@@ -470,6 +470,24 @@ def test_git_s_repository_variables_from_a_hook_do_not_reach_the_suites(rig, mod
     assert not leaked, leaked
 
 
+KEEP_GIT = ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_AUTHOR_DATE", "GIT_COMMITTER_NAME",
+            "GIT_COMMITTER_EMAIL", "GIT_COMMITTER_DATE", "GIT_EDITOR", "GIT_PAGER", "GIT_SSH",
+            "GIT_SSH_COMMAND", "GIT_SSH_VARIANT", "GIT_TERMINAL_PROMPT", "GIT_CONFIG_NOSYSTEM")
+
+
+@pytest.mark.parametrize("mode", ["pre", "check"])
+def test_every_git_variable_outside_the_allowlist_is_dropped_and_the_allowlist_survives(rig, mode):
+    # An allowlist, not a list of what to drop: a git variable nobody has named (GIT_FUTURE_REDIRECT)
+    # must not reach a suite, and GIT_CONFIG_GLOBAL is set per suite by the plugin, never inherited.
+    rig.run(mode, GIT_FUTURE_REDIRECT="/real", GIT_CONFIG_GLOBAL="/real/gitconfig",
+            **{k: "kept-" + k for k in KEEP_GIT})
+    env = rig.nx_calls()[0]["env"]
+    assert "GIT_FUTURE_REDIRECT" not in env and "GIT_CONFIG_GLOBAL" not in env, sorted(
+        k for k in env if k.startswith("GIT_"))
+    lost = [k for k in KEEP_GIT if env.get(k) != "kept-" + k]
+    assert not lost, lost
+
+
 def test_pre_removes_chezmoi_s_variables(rig):
     rig.run("pre", CHEZMOI="1", CHEZMOI_SOURCE_DIR="/somewhere")
     env = rig.nx_calls()[0]["env"]
