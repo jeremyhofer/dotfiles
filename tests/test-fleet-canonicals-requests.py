@@ -690,16 +690,22 @@ def _placed_by_place(fleet, f):
         dest.parent, f, dest, TOOL, dest)
 
 
-def _answer(fleet, docs, delay=0.3):
-    """A runner's part, from a thread: once a request is queued, write each result document in turn."""
+ANSWER_WITHIN = 300.0   # seconds a runner thread waits for a request: a hang guard, not a pace
+
+
+def _answer(fleet, docs, delay=0.3, poll=0.02, within=ANSWER_WITHIN):
+    """A runner's part, from a thread: once a request is queued, write each result document in turn.
+    It waits on a deadline, not a count of polls. Queueing runs the real fleet-decl, which on the
+    loaded work Mac took longer than the 10 s that 500 polls of 0.02 s gave; the thread then
+    returned without a word and `follow` waited out its window for a result that never came
+    (2026-11-30). Giving up now says so on stderr, which pytest shows with the failing test."""
     def work():
-        for _ in range(500):
-            reqs = fleet.queued()
-            if reqs:
-                break
-            time.sleep(0.02)
-        else:
-            return
+        t_end = time.monotonic() + within
+        while not (reqs := fleet.queued()):
+            if time.monotonic() >= t_end:
+                print("_answer: nothing was queued within %g s, so no result was written" % within, file=sys.stderr)
+                return
+            time.sleep(poll)
         rid = reqs[0].name[:-len(".request.json")]
         for d in docs:
             tmp = fleet.Q / (".tmp-" + rid)
@@ -712,6 +718,19 @@ def _answer(fleet, docs, delay=0.3):
 
 
 DONE = {"outcome": "done", "check": None, "output": "refreshed alpha-canonical\nnew session up"}
+
+
+def test_answer_waits_on_a_deadline_not_a_count_of_polls(fleet, monkeypatch):
+    # The queue reads empty for more polls than the old bound of 500, as a slow fleet-decl makes it.
+    real, n = fleet.queued, [0]
+    def slow():
+        n[0] += 1
+        return [] if n[0] <= 600 else real()
+    monkeypatch.setattr(fleet, "queued", slow)
+    _follow_setup(fleet, monkeypatch, LINE1)
+    _answer(fleet, [DONE], poll=0.001)
+    r = _follow(fleet, "alpha-canonical", "--as", HUB, "--wait", "15")
+    assert r.status == 0 and n[0] > 600, "the runner kept polling past 500 and answered (rc=%s, polls %d): %s" % (r.status, n[0], r.out)
 
 
 def _queued_doc(fleet):
@@ -763,7 +782,8 @@ def test_follow_a_line_after_the_first_fifteen_is_refused(fleet, monkeypatch):
 def test_follow_a_line_on_the_fifteenth_line_is_read(fleet, monkeypatch):
     _follow_setup(fleet, monkeypatch, LINE1, pad=11)   # 3 header lines + 11 filler = line 15
     _answer(fleet, [DONE])
-    r = _follow(fleet, "alpha-canonical", "--as", HUB, "--wait", "0.2")
+    # follow's own window: a 0.2 s one failed whenever the answer came later, as it does under load.
+    r = _follow(fleet, "alpha-canonical", "--as", HUB)
     assert r.status == 0, "(control) a line on line 15 is read: %s" % r
 
 
@@ -3345,7 +3365,8 @@ def test_mutant_fixture_refuses_a_replacement_that_changes_nothing(mutant_dir):
 if __name__ == "__main__":
     # pytest-xdist runs the cases on several workers. The landing lane is `-m "not mutant"` rather
     # than a plugin object, because each worker collects for itself and needs the same selection.
-    workers = str(min(8, os.cpu_count() or 2))
+    # apply-suites.py's share of the CPUs when it runs this suite beside others; alone, up to 8.
+    workers = os.environ.get("DOTFILES_SUITE_WORKERS") or str(min(8, os.cpu_count() or 2))
     lane = [] if os.environ.get("RUN_MUTANTS") == "1" else ["-m", "not mutant"]
     # pytest (and xdist) make a pytest-of-<user> directory under $TMPDIR for tmp_path; this file
     # does not use tmp_path, so its basetemp is one directory of its own, removed afterwards.

@@ -3209,7 +3209,8 @@ def test_the_leak_check_names_a_new_root_and_spares_what_it_should():
 
 if __name__ == "__main__":
     # pytest-xdist runs the cases on several workers. The plugin is the end check: it spans them all.
-    workers = str(min(8, os.cpu_count() or 2))
+    # apply-suites.py's share of the CPUs when it runs this suite beside others; alone, up to 8.
+    workers = os.environ.get("DOTFILES_SUITE_WORKERS") or str(min(8, os.cpu_count() or 2))
     # pytest (and xdist) make a pytest-of-<user> directory under $TMPDIR for tmp_path; this file's
     # basetemp is one directory of its own, removed afterwards.
     base = tempfile.mkdtemp(prefix="fcs-basetemp-", dir=ORIGINAL_TMP)

@@ -32,6 +32,24 @@ Entries are newest first.
 
 ---
 
+## 2026-11-30 (the apply's suites share one CPU budget with Nx; three load-sensitive tests fixed)
+
+Nothing to do. Pull and apply as usual; on a machine whose last apply refused under load, this is
+the change that lets it pass.
+
+The apply runs NX_PARALLEL suites at once (the CPU count, at most 8), and three of them
+(`test-seam-probe.py`, `test-fleet-canonicals.py`, `test-fleet-canonicals-requests.py`) each
+started up to 8 pytest-xdist workers of their own. On the work Mac's 14 CPUs that was about 30 test
+processes, at load 112 to 200, and tests that wait on a clock failed the apply. `apply-suites.py`
+now sets `DOTFILES_SUITE_WORKERS` to twice one slot's share of the CPUs (2 × cpus / NX_PARALLEL,
+rounded up, 2 to 8): 4 at 14 or 16 CPUs. A value the caller sets wins. A suite run by hand,
+outside the apply, still takes up to 8.
+
+Three tests no longer fail on a loaded machine. `follow`'s test runner thread gave up silently
+after 500 polls (about 10 s) when queueing ran slow; it now waits on a deadline and says so on
+stderr when it gives up. The line-15 `follow` test used a 0.2 s window for an answer and now uses
+`follow`'s own. `nested-grants`' four plants ran in one 300 s call and now run as four tests.
+
 ## 2026-11-30 (`land` audits only the affected suites; the full input audit runs nightly; ACTION on the landing machine)
 
 `land check` in the base used to audit every cached suite's declared inputs (`verify-task-io`, about

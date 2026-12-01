@@ -75,7 +75,9 @@ NX'S ENVIRONMENT. NX_DAEMON=false and NX_ISOLATE_PLUGINS=false, so Nx opens no s
 sandbox no socket directory passes Nx's ownership walk (from Nx 24.0.3), and plugin workers need a
 socket as much as the daemon does. NX_TUI=false and --outputStyle=static, so the log is plain lines,
 each task's output printed whole when it ends. NX_PARALLEL, unless the caller set it, is the CPU
-count up to 8. NX_PROFILE, unless the caller set it, is .nx/profile-<mode>.json (`pre`, `check` or
+count up to 8. DOTFILES_SUITE_WORKERS, unless the caller set it, is the pytest-xdist workers a suite
+that runs its own may start: twice a slot's share of the CPUs (cpus / NX_PARALLEL), 2 to 8, so the
+suites share one CPU budget with Nx (suite_workers). NX_PROFILE, unless the caller set it, is .nx/profile-<mode>.json (`pre`, `check` or
 `post`; .nx/ is gitignored), removed before the run, so each mode's latest run leaves what every
 suite took on disk. A passing run deletes its log, so without the profile nothing would. Each run's
 profile, pass or fail, is also copied to
@@ -508,7 +510,18 @@ def nx_env(env: dict) -> dict:
     out.setdefault("UV_OFFLINE", "1")
     if not out.get("NX_PARALLEL"):
         out["NX_PARALLEL"] = str(min(os.cpu_count() or 4, 8))
+    if not out.get("DOTFILES_SUITE_WORKERS"):
+        out["DOTFILES_SUITE_WORKERS"] = str(suite_workers(os.cpu_count() or 4, int(out["NX_PARALLEL"])))
     return out
+
+
+def suite_workers(cpus: int, parallel: int) -> int:
+    """The pytest-xdist workers each suite that runs its own may start: twice one Nx slot's share of
+    the CPUs, since those workers spend most of their time waiting on fakes' caps and polls, at
+    least 2 and at most 8. Each such suite once started min(8, cpus) workers on top of Nx's
+    NX_PARALLEL suites, so on the work Mac's 14 CPUs three of them ran 24 workers beside 5 other
+    suites, at load 112 to 200, and load-sensitive tests failed the apply (2026-11-30)."""
+    return min(8, max(2, -(-2 * cpus // max(1, parallel))))
 
 
 def profile_file(env: dict, mode: str) -> Path:

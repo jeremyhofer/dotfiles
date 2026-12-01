@@ -416,6 +416,22 @@ def test_pre_keeps_a_concurrency_the_caller_set(rig):
     assert rig.nx_calls()[0]["env"]["NX_PARALLEL"] == "2"
 
 
+@pytest.mark.parametrize("parallel", ["1", "2", "8"])
+def test_pre_gives_the_xdist_suites_a_share_of_the_cpus(rig, parallel):
+    # One CPU budget for Nx and the suites that run their own workers: twice a slot's share of the
+    # CPUs (cpus / NX_PARALLEL), since those workers mostly wait; at least 2, at most 8. On the work
+    # Mac's 14 CPUs at NX_PARALLEL 8 that is 4 where each took 8 (2026-11-30, load 112 to 200).
+    rig.run("pre", NX_PARALLEL=parallel)
+    cpus = os.cpu_count() or 4
+    want = min(8, max(2, -(-2 * cpus // int(parallel))))
+    assert rig.nx_calls()[0]["env"]["DOTFILES_SUITE_WORKERS"] == str(want)
+
+
+def test_pre_keeps_suite_workers_the_caller_set(rig):
+    rig.run("pre", DOTFILES_SUITE_WORKERS="3")
+    assert rig.nx_calls()[0]["env"]["DOTFILES_SUITE_WORKERS"] == "3"
+
+
 @pytest.mark.parametrize("mode", ["pre", "check"])
 def test_git_configuration_passed_in_the_environment_does_not_reach_the_suites(rig, mode):
     rig.run(mode, GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="land.gate", GIT_CONFIG_VALUE_0="x",

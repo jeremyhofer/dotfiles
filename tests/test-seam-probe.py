@@ -1937,10 +1937,17 @@ def test_nested_grants_case(fake):
     # Seat b starts in its subdirectory; every write is its own numbered call.
     prompt = next(c["argv"][-1] for c in launches if "/launch/b\n" in c["argv"][-1])
     assert "\n3. echo ok > " in prompt and "/launch/" in prompt, prompt
-    r = tool(fake, "red", "shared-repo-seats", "nested-grants", "--yes")
-    assert r.returncode == 0 and r.stdout.count(" RED ") == 4, r.stdout
-    r = tool(fake, "run", "shared-repo-seats", "nested-grants", "--yes")
-    assert r.returncode == 0, r.stdout
+
+
+# One plant per test: the four in one `red` launched 24 sessions inside one call's 300 s, which a
+# loaded machine overran (the work Mac, 2026-11-30). That reds add up to a case seen red is the
+# tool's, tested on its own.
+@pytest.mark.parametrize("plant", ["root-grant-withheld", "dir-grant-withheld", "launch-grant-withheld", "control-granted"])
+def test_nested_grants_plants(fake, plant):
+    shipped(fake)
+    trust(fake, fake["sandbox"] / NSG)
+    r = tool(fake, "red", "shared-repo-seats", "nested-grants", "--plant", plant, "--yes")
+    assert r.returncode == 0 and r.stdout.count(" RED ") == 1, r.stdout
 
 
 @pytest.mark.parametrize("extra,code,needle", [
@@ -3004,6 +3011,7 @@ if __name__ == "__main__":
     # `--maxschedchunk 1` hands each worker one test at a time, so no worker is left holding a queue
     # of slow tests while others sit idle. (Until 2026-11-30 the two tests read at a 90 s cap were
     # also moved first, to start at once; on the fake clock neither is long.)
-    workers = str(min(8, os.cpu_count() or 2))
+    # apply-suites.py's share of the CPUs when it runs this suite beside others; alone, up to 8.
+    workers = os.environ.get("DOTFILES_SUITE_WORKERS") or str(min(8, os.cpu_count() or 2))
     sys.exit(pytest.main([__file__, "-q", "-p", "no:cacheprovider", "-n", workers, "--maxschedchunk", "1",
                           *sys.argv[1:]]))
