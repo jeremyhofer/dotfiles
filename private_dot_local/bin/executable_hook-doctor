@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/usr/bin/env python3
 # hook-doctor — report whether the leak-guard is actually live, per worktree.
 # It also probes the global secret scan (hook.secret-scan, from the public base) the same way.
 #
@@ -27,35 +27,128 @@
 # `leakPolicy`, and an exemption is PRINTED WITH THE VALUE THAT CAUSED IT, because that same
 # mechanism is also how a repo could be silently disarmed.
 #
-# REPORT-ONLY. It never installs, heals, or writes to a repo. Deployed to Linux and darwin, so every
-# spelling here is two-userland safe.
+# REPORT-ONLY. It never installs, heals, or writes to a repo. Deployed to Linux and darwin.
+#
+# HOW IT IS BUILT (a Python port of the earlier shell tool; same verbs, flags, exit codes, text).
+# `check --path` runs on every entry to a worktree (once a day), so launches are the cost. Each
+# external fact is read once: the global git config in one `git config --list`, a worktree's
+# paths, object format and HEAD in one `git rev-parse`, its configured-hook events and own
+# core.hooksPath in one `git config --get-regexp`, its tracked gate files in one `git ls-files`.
+# The fleet record is asked of `fleet-decl` in at most three bulk calls (see FleetRecord) instead of
+# one run per question and worktree. The planted blob and probe commits are written as loose objects here; git still builds
+# the index and tree, and every probe still runs `git hook run`, so a hook that refuses is proved
+# by really running it.
+#
+# Standard library only, and it must load on Python 3.9 (macOS's command-line tools).
+from __future__ import annotations
 
-set -uo pipefail
+import atexit
+import hashlib
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import zlib
+from concurrent.futures import ThreadPoolExecutor
 
-DOT="$HOME/.dotlocal"
-HOOKS_DIR=${HOOK_DOCTOR_HOOKS_DIR:-"$HOME/.local/bin"}
-MANIFEST=${HOOK_DOCTOR_MANIFEST:-"$HOME/Devel/mani.yaml"}
-DEVEL_ROOT=${HOOK_DOCTOR_DEVEL_ROOT:-"$HOME/Devel"}
-CHEZMOI_SRC=${HOOK_DOCTOR_CHEZMOI_SRC:-"$HOME/.local/share/chezmoi"}
-OVERLAY_SRC=${HOOK_DOCTOR_OVERLAY_SRC:-"$HOME/.local/share/chezmoi-overlay"}
+HOME = os.environ.get("HOME", "")
+DOT = HOME + "/.dotlocal"
 
-# The marker planted into the discrimination probe: the domain's own choice, a `probe-marker=` line
-# in its ~/.dotlocal/git-leak-policy, since only the domain knows what its markers match. It should
-# be an id that cannot collide with a real one, so a probe transcript is never mistaken for content.
-PLANT_MARKER=${HOOK_DOCTOR_MARKER:-$(sed -n 's/^probe-marker=//p' "$DOT/git-leak-policy" 2>/dev/null | head -1)}
 
-# The guard is configured by the domain supplying a pattern file; with neither, the leak-guard
-# passes every commit by design, and there is nothing here to probe. Same test as the guard's.
-guard_configured() { [ -e "$DOT/git-leak-markers" ] || [ -e "$DOT/git-leak-sensitive" ]; }
+def _env(name, default):
+    return os.environ.get(name) or default
 
-ONLY_REPO=""
-ONE_PATH=""
-QUIET=0
 
-die() { printf 'hook-doctor: %s\n' "$1" >&2; exit "${2:-2}"; }
-say() { printf '%s\n' "$*"; }
+HOOKS_DIR = _env("HOOK_DOCTOR_HOOKS_DIR", HOME + "/.local/bin")
+MANIFEST = _env("HOOK_DOCTOR_MANIFEST", HOME + "/Devel/mani.yaml")
+DEVEL_ROOT = _env("HOOK_DOCTOR_DEVEL_ROOT", HOME + "/Devel")
+CHEZMOI_SRC = _env("HOOK_DOCTOR_CHEZMOI_SRC", HOME + "/.local/share/chezmoi")
+OVERLAY_SRC = _env("HOOK_DOCTOR_OVERLAY_SRC", HOME + "/.local/share/chezmoi-overlay")
 
-# --- the denominator ----------------------------------------------------------------------------
+# Resolved once: a bare name makes subprocess try every PATH directory in turn, and each miss is a
+# failed exec of its own.
+GIT = shutil.which("git") or "git"
+
+CFG_EVENTS = ["commit-msg", "pre-commit", "pre-push"]
+
+# The token is assembled at runtime so that this file never holds a whole one: the scan it probes
+# would otherwise refuse this file's own commit.
+SCAN_PLANT = "gh" "p_aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z5A"
+
+
+class Exit(Exception):
+    def __init__(self, code):
+        Exception.__init__(self)
+        self.code = code
+
+
+_out_lock = threading.Lock()
+
+
+def say(text=""):
+    sys.stdout.write(text + "\n")
+
+
+def err(text):
+    sys.stdout.flush()
+    sys.stderr.write(text)
+    sys.stderr.flush()
+
+
+def die(msg, code=2):
+    err("hook-doctor: %s\n" % msg)
+    raise Exit(code)
+
+
+def decode(b):
+    return b.decode("utf-8", "surrogateescape")
+
+
+# --- running git ---------------------------------------------------------------------------------
+
+def run(args, cwd=None, env=None, stdin_devnull=True):
+    """-> (rc, stdout, stderr) as text. rc follows the shell's 128+signal convention."""
+    try:
+        p = subprocess.run(args, cwd=cwd, env=env, stdin=subprocess.DEVNULL if stdin_devnull else None,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except OSError:
+        return 127 if not (cwd and not os.path.isdir(cwd)) else 1, "", ""
+    rc = p.returncode
+    if rc < 0:
+        rc = 128 - rc
+    return rc, decode(p.stdout), decode(p.stderr)
+
+
+# --- the empty hooks directory ------------------------------------------------------------------
+
+_empty_hooks = None
+_empty_lock = threading.Lock()
+
+
+def tmp_root():
+    return os.environ.get("TMPDIR") or "/tmp"
+
+
+def empty_hooks():
+    """A scratch hooks directory with nothing in it, pointed at by core.hooksPath during a probe
+    so that only configured hooks can answer. Created once per run."""
+    global _empty_hooks
+    with _empty_lock:
+        if _empty_hooks is None:
+            try:
+                _empty_hooks = tempfile.mkdtemp(prefix="hook-doctor-nohooks.", dir=tmp_root())
+            except OSError:
+                die("could not create a scratch directory", 2)
+            atexit.register(shutil.rmtree, _empty_hooks, True)
+        return _empty_hooks
+
+
+# --- the fleet manifest: the denominator ---------------------------------------------------------
 # Built by LISTING, never by a guessed pattern, and every entry carries the source that contributed
 # it so the denominator can be audited without reading this code. A coverage tool's worst failure is
 # a confident report over a set that quietly omits the repo that was broken.
@@ -65,91 +158,301 @@ say() { printf '%s\n' "$*"; }
 # consequence place for the boundary to be dark. A denominator taken from the manifest alone omits
 # exactly the repo with the worst blast radius.
 # A project's own path: sits at one indent level; a NESTED worktrees: entry's path: sits deeper and
-# is relative to the PROJECT, not to $DEVEL_ROOT. Resolving the two the same way is wrong, and it is
-# wrong SILENTLY -- the loose pattern produced `$DEVEL_ROOT/../devel` on the first run here.
-# Nested worktrees are already found by `git worktree list`, so excluding them loses nothing.
-# `enumerate` runs inside a command substitution, so a `die` there exits the SUBSHELL and the caller
-# sails on to print a TRUNCATED denominator at rc=0 -- a short green run, the exact failure this
-# tool's own spec forbids. Caught by acceptance criterion A5 on 2026-09-04. The readability check
-# therefore has to happen in the PARENT shell, before any subshell is entered.
-require_manifest() {
-  [ -r "$MANIFEST" ] || die "manifest unreadable: $MANIFEST -- refusing to report over a partial denominator" 2
-}
+# is relative to the PROJECT, not to the Devel root. Resolving the two the same way is wrong, and it
+# is wrong SILENTLY. Nested worktrees are already found by `git worktree list`, so excluding them
+# loses nothing.
 
-manifest_paths() {
-  [ -r "$MANIFEST" ] || return 1
-  sed -n 's/^    path:[[:space:]]*//p' "$MANIFEST" | sed 's/[[:space:]]*$//' | grep -v '^$'
-}
+_file_cache = {}
 
-# The looser control, per verification-discipline rule 2: an anchored pattern fails by matching a
-# SUBSET at exit 0, indistinguishable from a complete sweep. So the anchor's cost is MEASURED and
-# printed rather than assumed -- `list` reports how many entries the loose pattern saw that the
-# anchored one dropped, and why.
-manifest_paths_loose() {
-  [ -r "$MANIFEST" ] || return 1
-  sed -n 's/^[[:space:]]*path:[[:space:]]*//p' "$MANIFEST" | sed 's/[[:space:]]*$//' | grep -v '^$'
-}
 
-# Paths of projects tagged `upstream` in the manifest. Classified on the TAG, never on membership
-# in the file: every external repo used to be ABSENT from mani.yaml, so absence meant "external" by
-# coincidence. Recording them (2026-09-15) destroyed that coincidence and any membership test with
-# it -- a presence-based check would have silently changed meaning with no change to its own code.
-manifest_external_paths() {
-  [ -r "$MANIFEST" ] || return 1
-  awk '
-    /^  [A-Za-z0-9._-]+:[[:space:]]*$/ { pth=""; next }
-    /^    path:/ { v=$0; sub(/^    path:[[:space:]]*/,"",v); sub(/[[:space:]]*$/,"",v); pth=v; next }
-    # `upstream`, NOT `external`: the external tag also covers OUR OWN AUR package repos
-    # (tagged external, packaging), which we author and which must stay guarded. Only an
-    # upstream clone is genuinely not ours to change.
-    /^    tags:/ { if ($0 ~ /upstream/ && pth != "") print pth }
-  ' "$MANIFEST"
-}
+def read_lines(path):
+    """The lines of a file, read once per process however many questions ask. None if unreadable."""
+    if path not in _file_cache:
+        try:
+            with open(path, encoding="utf-8", errors="surrogateescape") as f:
+                _file_cache[path] = f.read().split("\n")
+                if _file_cache[path] and _file_cache[path][-1] == "":
+                    _file_cache[path].pop()
+        except OSError:
+            _file_cache[path] = None
+    return _file_cache[path]
 
-# is_external <worktree> -> 0 if it lives under an external-tagged project path
-is_external() {
-  local wt=$1 ep abs
-  manifest_external_paths 2>/dev/null | while IFS= read -r ep; do
-    case "$ep" in /*) abs=$ep ;; *) abs="$DEVEL_ROOT/$ep" ;; esac
-    case "$wt" in "$abs"|"$abs"/*) exit 9 ;; esac
-  done
-  [ $? -eq 9 ]
-}
 
-# enumerate -> "<worktree>\t<source>" per line. Each manifest path names a WORKTREE, not a
-# container, so `git worktree list` is what turns one project into its N worktrees -- and that step
-# is the ONLY one that can see the fresh-worktree defect at all.
-# enumerate -> each worktree ONCE. The manifest now lists the two chezmoi sources itself, and the
-# additions above list them again, so without this they were probed, counted and reported twice.
-# First occurrence wins, keeping the manifest's source label.
-enumerate() { enumerate_all | awk -F'\t' '!seen[$1]++'; }
+def readable(path):
+    return os.access(path, os.R_OK)
 
-enumerate_all() {
-  local p abs wt
-  if ! manifest_paths > /dev/null 2>&1; then
-    die "manifest unreadable: $MANIFEST -- refusing to report over a partial denominator" 2
-  fi
-  manifest_paths | while IFS= read -r p; do
-    case "$p" in /*) abs=$p ;; *) abs="$DEVEL_ROOT/$p" ;; esac
-    [ -d "$abs" ] || { printf '%s\t%s\n' "$abs" "mani.yaml (MISSING ON DISK)"; continue; }
-    # 2>/dev/null, never 2>&1: an ensure-keys line folded into a git listing once manufactured a
-    # phantom branch in this fleet. Never fold stderr into something you are about to parse.
-    # Skip BARE containers: `git worktree list` includes the container's bare repository
-    # (listed as <container> itself when it is named .git, as <container>/.bare in the older
-    # shape), which has no working tree at all, so every probe against it would be measuring nothing and reporting a verdict. Git marks
-    # it "bare" whatever its name, so one test covers both shapes.
-    git -C "$abs" worktree list --porcelain 2>/dev/null \
-      | awk -v src="mani.yaml:$p" '
-          /^worktree /{ wt=substr($0,10); bare=0; next }
-          /^bare$/    { bare=1 }
-          /^$/        { if (wt != "" && !bare) print wt "\t" src; wt=""; bare=0 }
-          END         { if (wt != "" && !bare) print wt "\t" src }
-        '
-  done
-  for src in "$CHEZMOI_SRC" "$OVERLAY_SRC"; do
-    [ -d "$src" ] && printf '%s\t%s\n' "$src" "chezmoi source (excluded from mani.yaml by design)"
-  done
-}
+
+def require_manifest():
+    if not readable(MANIFEST):
+        die("manifest unreadable: %s -- refusing to report over a partial denominator" % MANIFEST, 2)
+
+
+_RE_PATH4 = re.compile(r"^    path:[ \t\r\f\v]*(.*)$")
+_RE_PATHANY = re.compile(r"^[ \t\r\f\v]*path:[ \t\r\f\v]*(.*)$")
+
+
+def _paths(rx):
+    lines = read_lines(MANIFEST) or []
+    out = []
+    for ln in lines:
+        m = rx.match(ln)
+        if m:
+            v = m.group(1).rstrip(" \t\r\f\v")
+            if v:
+                out.append(v)
+    return out
+
+
+def manifest_paths():
+    return _paths(_RE_PATH4)
+
+
+def manifest_paths_loose():
+    # The looser control: an anchored pattern fails by matching a SUBSET at exit 0, so the
+    # anchor's cost is MEASURED and printed rather than assumed.
+    return _paths(_RE_PATHANY)
+
+
+_RE_HEADER = re.compile(r"^  [A-Za-z0-9._-]+:[ \t\r\f\v]*$")
+
+
+def manifest_external_paths():
+    """Paths of projects tagged `upstream`, classified on the TAG, never on membership in the file.
+    `upstream`, NOT `external`: the external tag also covers OUR OWN AUR package repos, which we
+    author and which must stay guarded."""
+    if not readable(MANIFEST):
+        return []
+    out = []
+    pth = ""
+    for ln in read_lines(MANIFEST) or []:
+        if _RE_HEADER.match(ln):
+            pth = ""
+        elif ln.startswith("    path:"):
+            pth = re.sub(r"^    path:[ \t\r\f\v]*", "", ln)
+            pth = pth.rstrip(" \t\r\f\v")
+        elif ln.startswith("    tags:"):
+            if "upstream" in ln and pth != "":
+                out.append(pth)
+    return out
+
+
+_externals = None
+
+
+def is_external(wt):
+    global _externals
+    if _externals is None:
+        _externals = manifest_external_paths()
+    for ep in _externals:
+        ab = ep if ep.startswith("/") else DEVEL_ROOT + "/" + ep
+        if wt == ab or wt.startswith(ab + "/"):
+            return True
+    return False
+
+
+def parse_worktree_list(text, src):
+    res = []
+    wt = ""
+    bare = False
+    for ln in text.split("\n"):
+        if ln.startswith("worktree "):
+            wt = ln[9:]
+            bare = False
+            continue
+        if ln == "bare":
+            bare = True
+        if ln == "":
+            if wt != "" and not bare:
+                res.append((wt, src))
+            wt = ""
+            bare = False
+    if wt != "" and not bare:
+        res.append((wt, src))
+    return res
+
+
+def enumerate_worktrees():
+    """-> [(worktree, source)], each worktree ONCE (first occurrence wins, keeping the manifest's
+    source label). Each manifest path names a WORKTREE, not a container, so `git worktree list`
+    is what turns one project into its N worktrees -- the ONLY step that can see the
+    fresh-worktree defect at all."""
+    paths = manifest_paths()
+    if not paths:
+        # The shell tool ran this inside a command substitution, so the refusal printed and the
+        # caller carried on with an empty denominator; the same shape is kept.
+        err("hook-doctor: manifest unreadable: %s -- refusing to report over a partial denominator\n" % MANIFEST)
+        return []
+
+    def one(p):
+        ab = p if p.startswith("/") else DEVEL_ROOT + "/" + p
+        if not os.path.isdir(ab):
+            return [(ab, "mani.yaml (MISSING ON DISK)")]
+        # stderr is never folded into something about to be parsed (an ensure-keys line once
+        # manufactured a phantom branch in this fleet). Bare containers are skipped: git lists the
+        # container's bare repository, which has no working tree, so a probe there would measure
+        # nothing and still return a verdict.
+        rc, out, _ = run([GIT, "-C", ab, "worktree", "list", "--porcelain"])
+        return parse_worktree_list(out, "mani.yaml:" + p)
+
+    with ThreadPoolExecutor(max_workers=min(8, len(paths))) as ex:
+        groups = list(ex.map(one, paths))
+    rows = [r for g in groups for r in g]
+    for src in (CHEZMOI_SRC, OVERLAY_SRC):
+        if os.path.isdir(src):
+            rows.append((src, "chezmoi source (excluded from mani.yaml by design)"))
+    seen = set()
+    res = []
+    for wt, src in rows:
+        if wt in seen:
+            continue
+        seen.add(wt)
+        res.append((wt, src))
+    return res
+
+
+# --- the fleet record: what the guard asks fleet-decl -------------------------------------------
+# fleet-decl is the fleet record's only reader. At most three bulk calls per process, each made
+# once and only when needed: `--values scope`, `--values leakPolicy`, `--values leakDisable`
+# (one `<project>TAB<value>` line per project declaring the key). Exit 1 is an empty answer;
+# exit 2 (an unusable record, or no yq) means the record declares nothing, which leaves a repo
+# unexempt: the safe direction. Project resolution is fleet-decl's `project_for`, in process: the
+# project whose normalized scope is the LONGEST path prefix of the normalized path; a scope
+# directory that does not exist is skipped. On an equal-length tie fleet-decl breaks it by
+# collation; here the first project in fleet-decl's output order wins.
+
+def _norm(p):
+    return os.path.realpath(p) if p and os.path.isdir(p) else ""
+
+
+class FleetRecord:
+    def __init__(self):
+        self._vals = {}
+        self._lock = threading.Lock()
+
+    def values(self, key):
+        with self._lock:
+            if key not in self._vals:
+                rows = []
+                exe = shutil.which("fleet-decl")
+                if exe:
+                    rc, out, _ = run([exe, "--values", key])
+                    if rc == 0:
+                        for ln in out.split("\n"):
+                            k, _, v = ln.partition("\t")
+                            if k:
+                                rows.append((k, v))
+                self._vals[key] = rows
+            return self._vals[key]
+
+    def project_for(self, path):
+        rp = _norm(path)
+        if not rp:
+            return None
+        root = os.environ.get("FLEET_DEVEL_ROOT") or HOME + "/Devel"
+        best = None
+        for key, scope in self.values("scope"):
+            if not scope:
+                continue
+            ab = _norm(scope if scope.startswith("/") else root + "/" + scope)
+            if ab and (rp + "/").startswith(ab + "/") and (best is None or len(ab) > best[0]):
+                best = (len(ab), key)
+        return best[1] if best else None
+
+    def decl(self, path, key):
+        proj = self.project_for(path)
+        if proj is None:
+            return ""
+        for k, v in self.values(key):
+            if k == proj:
+                return v
+        return ""
+
+
+_fleet = None
+_fleet_lock = threading.Lock()
+
+
+def fleet():
+    global _fleet
+    with _fleet_lock:
+        if _fleet is None:
+            _fleet = FleetRecord()
+        return _fleet
+
+
+# --- the probe marker and the pattern files ------------------------------------------------------
+
+def plant_marker():
+    m = os.environ.get("HOOK_DOCTOR_MARKER")
+    if m:
+        return m
+    for ln in read_lines(DOT + "/git-leak-policy") or []:
+        if ln.startswith("probe-marker="):
+            return ln[len("probe-marker="):]
+    return ""
+
+
+PLANT_MARKER = plant_marker()
+
+
+def guard_configured():
+    """The guard is configured by the domain supplying a pattern file; with neither, the
+    leak-guard passes every commit by design. Same test as the guard's."""
+    return os.path.exists(DOT + "/git-leak-markers") or os.path.exists(DOT + "/git-leak-sensitive")
+
+
+# --- global git facts, read once -----------------------------------------------------------------
+
+class GitGlobal:
+    """`git --version` and the whole config in two launches, however many questions follow."""
+
+    def __init__(self):
+        self.version_text = ""
+        self.entries = []  # (scope, key, value)
+        with ThreadPoolExecutor(max_workers=2) as ex:
+            fv = ex.submit(run, [GIT, "--version"])
+            fc = ex.submit(run, [GIT, "config", "--list", "--show-scope", "-z"])
+            self.version_text = fv.result()[1].strip("\n")
+            cfg = fc.result()[1]
+        # -z with --show-scope: <scope> NUL <key> NL <value> NUL (a key with no value has no NL)
+        toks = cfg.split("\0")
+        for i in range(0, len(toks) - 1, 2):
+            key, _, val = toks[i + 1].partition("\n")
+            self.entries.append((toks[i], _canon(key), val))
+
+    def has(self, key, scope=None):
+        k = _canon(key)
+        return any(e[1] == k and (scope is None or e[0] == scope) for e in self.entries)
+
+    def last(self, key, scope=None):
+        k = _canon(key)
+        v = ""
+        for e in self.entries:
+            if e[1] == k and (scope is None or e[0] == scope):
+                v = e[2]
+        return v
+
+
+def _canon(key):
+    """git lists section and variable lowercased and the subsection as written."""
+    first = key.find(".")
+    last = key.rfind(".")
+    if first == last:
+        return key.lower()
+    return key[:first].lower() + key[first:last] + key[last:].lower()
+
+
+_gg = None
+_gg_lock = threading.Lock()
+
+
+def git_global():
+    global _gg
+    with _gg_lock:
+        if _gg is None:
+            _gg = GitGlobal()
+        return _gg
+
 
 # --- C7: infrastructure, and it runs FIRST -------------------------------------------------------
 # If the guard's configured entries are missing, or git is too old to read them, every repo is dark
@@ -157,43 +460,84 @@ enumerate_all() {
 # infrastructure means REFUSE TO REPORT, not report a long list of findings -- a tool that prints
 # "17 repos DARK" here has inverted its own severity and sends someone chasing seventeen phantom
 # repairs instead of one real one.
-check_infrastructure() {
-  local missing=0 e v
-  # git older than 2.54 ignores configured hooks without a word, so this is the one check that
-  # names the machine-wide cause rather than leaving it to show up as every repo going dark.
-  v=$(git --version 2>/dev/null | sed -n 's/^git version \([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\1 \2/p')
-  set -- $v
-  if [ -z "${1:-}" ] || [ "$1" -lt 2 ] || { [ "$1" -eq 2 ] && [ "${2:-0}" -lt 54 ]; }; then
-    printf '  MISSING  git 2.54 or later (%s) -- older git ignores configured hooks\n' "$(git --version 2>/dev/null)"; missing=1
-  fi
-  [ -x "$HOOKS_DIR/leak-guard" ]     || { printf '  MISSING  %s/leak-guard\n' "$HOOKS_DIR"; missing=1; }
-  [ -x "$HOOKS_DIR/run-repo-gates" ] || { printf '  MISSING  %s/run-repo-gates\n' "$HOOKS_DIR"; missing=1; }
-  for e in $CFG_EVENTS; do
-    git config --get "hook.publish-guard-$e.command" >/dev/null 2>&1 \
-      || { printf '  MISSING  global config entry hook.publish-guard-%s (is the base ~/.gitconfig applied?)\n' "$e"; missing=1; }
-  done
-  for f in git-leak-markers git-leak-sensitive git-leak-policy; do
-    [ -r "$DOT/$f" ] || { printf '  MISSING  %s/%s (leak-guard pattern/policy file)\n' "$DOT" "$f"; missing=1; }
-  done
-  # The probe needs a token the domain's markers MATCH. One they do not match is let through by a
-  # healthy guard, and every repository would read DARK at once.
-  local mre; mre=$(grep -vE '^[[:space:]]*(#|$)' "$DOT/git-leak-markers" 2>/dev/null | head -1)
-  if [ -z "$PLANT_MARKER" ]; then
-    printf '  MISSING  probe-marker= in %s/git-leak-policy (a token the markers match, planted only in probes)\n' "$DOT"; missing=1
-  elif [ -n "$mre" ] && ! printf '%s\n' "$PLANT_MARKER" | grep -qE "$mre"; then
-    printf '  MISSING  a probe marker the markers match: %s does not match git-leak-markers\n' "$PLANT_MARKER"; missing=1
-  fi
-  return $missing
-}
 
-# A scratch hooks directory with nothing in it, pointed at by core.hooksPath during a probe so that
-# only configured hooks can answer. Created once per run.
-CFG_EMPTY_HOOKS=${CFG_EMPTY_HOOKS:-}   # inherited by parallel workers, so they share the parent's
-ensure_empty_hooks() {
-  [ -n "$CFG_EMPTY_HOOKS" ] && return 0
-  CFG_EMPTY_HOOKS=$(mktemp -d "${TMPDIR:-/tmp}/hook-doctor-nohooks.XXXXXX") || die "could not create a scratch directory" 2
-  trap 'rm -rf "$CFG_EMPTY_HOOKS"' EXIT
-}
+def check_infrastructure(gg):
+    """-> (the MISSING lines, as printed). Empty when the infrastructure is complete."""
+    lines = []
+    # git older than 2.54 ignores configured hooks without a word, so this is the one check that
+    # names the machine-wide cause rather than leaving it to show up as every repo going dark.
+    m = re.match(r"^git version ([0-9]+)\.([0-9]+)", gg.version_text)
+    if not m or int(m.group(1)) < 2 or (int(m.group(1)) == 2 and int(m.group(2)) < 54):
+        lines.append("  MISSING  git 2.54 or later (%s) -- older git ignores configured hooks" % gg.version_text)
+    if not os.access(HOOKS_DIR + "/leak-guard", os.X_OK):
+        lines.append("  MISSING  %s/leak-guard" % HOOKS_DIR)
+    if not os.access(HOOKS_DIR + "/run-repo-gates", os.X_OK):
+        lines.append("  MISSING  %s/run-repo-gates" % HOOKS_DIR)
+    for e in CFG_EVENTS:
+        if not gg.has("hook.publish-guard-%s.command" % e):
+            lines.append("  MISSING  global config entry hook.publish-guard-%s (is the base ~/.gitconfig applied?)" % e)
+    for f in ("git-leak-markers", "git-leak-sensitive", "git-leak-policy"):
+        if not readable(DOT + "/" + f):
+            lines.append("  MISSING  %s/%s (leak-guard pattern/policy file)" % (DOT, f))
+    # The probe needs a token the domain's markers MATCH. One they do not match is let through by a
+    # healthy guard, and every repository would read DARK at once.
+    mre = ""
+    for ln in read_lines(DOT + "/git-leak-markers") or []:
+        if not re.match(r"^[ \t\r\f\v]*(#|$)", ln):
+            mre = ln
+            break
+    if not PLANT_MARKER:
+        lines.append("  MISSING  probe-marker= in %s/git-leak-policy (a token the markers match, planted only in probes)" % DOT)
+    elif mre:
+        try:
+            matched = re.search(mre, PLANT_MARKER) is not None
+        except re.error:
+            matched = False
+        if not matched:
+            lines.append("  MISSING  a probe marker the markers match: %s does not match git-leak-markers" % PLANT_MARKER)
+    return lines
+
+
+# --- per-worktree facts --------------------------------------------------------------------------
+
+class WtInfo:
+    """What git says about one worktree, from two launches: rev-parse and config."""
+
+    def __init__(self, wt):
+        self.wt = wt
+        with ThreadPoolExecutor(max_workers=2) as ex:
+            f1 = ex.submit(run, [GIT, "-C", wt, "rev-parse", "--is-bare-repository", "--show-object-format",
+                                 "--path-format=absolute", "--git-path", "objects", "--git-path", "hooks",
+                                 "--git-common-dir", "HEAD", "HEAD^{tree}"])
+            f2 = ex.submit(run, [GIT, "-C", wt, "config", "--show-scope", "--get-regexp",
+                                 r"^(hook\..*\.event|core\.hookspath)$"])
+            _, out, _ = f1.result()
+            _, cfg, _ = f2.result()
+        ls = out.split("\n")
+        # An unborn HEAD makes rev-parse fail after printing the first five answers, which are all
+        # that is needed then; a repository answers all seven.
+        self.is_repo = len(ls) >= 6
+        self.bare = self.is_repo and ls[0] == "true"
+        self.fmt = ls[1] if self.is_repo and ls[1] in ("sha1", "sha256") else "sha1"
+        self.objs = ls[2] if self.is_repo else ""
+        self.hooks = ls[3] if self.is_repo else ""
+        self.common = ls[4] if self.is_repo else ""
+        self.head = ""
+        self.tree = ""
+        if self.is_repo and len(ls) > 7 and re.match(r"^[0-9a-f]{40,64}$", ls[5]) and re.match(r"^[0-9a-f]{40,64}$", ls[6]):
+            self.head, self.tree = ls[5], ls[6]
+        self.lhp = ""
+        self.events = []  # (hook name, event)
+        for ln in cfg.split("\n"):
+            if not ln:
+                continue
+            scope, _, rest = ln.partition("\t")
+            key, _, val = rest.partition(" ")
+            if key == "core.hookspath":
+                if scope == "local":
+                    self.lhp = val
+            elif key.startswith("hook.") and key.endswith(".event"):
+                self.events.append((key[5:-6], val))
 
 
 # --- the guard, probed per event -----------------------------------------------------------------
@@ -203,158 +547,250 @@ ensure_empty_hooks() {
 # planted marker that must be refused BY THE LEAK-GUARD.
 #
 # ISOLATION. Each probe runs with core.hooksPath pointed at an empty directory, so the repo's own
-# traditional hooks cannot answer, and with the repo-gates entries switched off, so a repository's
-# own gate (a commit-message linter, say) cannot produce a refusal that reads as the guard's. The
-# refusal must also carry the leak-guard's refusal text on stderr.
+# traditional hooks cannot answer, and with every other configured hook on the event switched
+# off, so a repository's own gate (a commit-message linter, say) cannot produce a refusal that
+# reads as the guard's. The refusal must also carry the leak-guard's own text on stderr.
 #
 # NOTHING IN THE REPOSITORY CHANGES. The pre-commit and pre-push plants are built in a temporary
 # index and a temporary object directory, with the repository's own objects reachable read-only as
 # an alternate. No ref, index or object in the repository is written.
-CFG_EVENTS="commit-msg pre-commit pre-push"
 
-# cfg_hook_run <worktree> <event> [<stdin file> | ""] [-- hook args...] -- prints "rc<TAB>SIG",
-# SIG being GUARD when the leak-guard's refusal text appears on stderr, else OTHER.
-# `git hook run` gives the hook an EMPTY stdin unless told otherwise (--to-stdin), so a pre-push
-# refs line piped into it never reaches the guard -- which then scans nothing and passes. That
-# made the first version of this probe report every repository's pre-push as dark.
-cfg_hook_run() {
-  local wt=$1 ev=$2 in=${3:-} err rc e; shift 2; [ $# -gt 0 ] && shift
-  local tostdin=(); [ -n "$in" ] && tostdin=(--to-stdin="$in")
-  # Every configured hook on this event except the guard's own entry is switched off: the repo
-  # gates, the spelling gate and any other (a Git LFS pre-push hook exits 2 on the probe's push,
-  # since the probe's remote name is not a real remote). Each refuses for reasons of its own, and a
-  # refusal of the CLEAN input would otherwise read as the guard being broken. The guard's entry is
-  # left as configured, so a disabled or replaced guard still shows. A hook name is whatever sits
-  # between "hook." and ".event", dots included.
-  local off="" name
-  while IFS=' ' read -r key val; do
-    [ "$val" = "$ev" ] || continue
-    name=${key#hook.}; name=${name%.event}
-    [ "$name" = "publish-guard-$ev" ] && continue
-    off="$off -c hook.$name.enabled=false"
-  done <<EOF_HOOKS
-$(git -C "$wt" config --get-regexp '^hook\..*\.event$' 2>/dev/null)
-EOF_HOOKS
-  # $off is word-split on purpose: it is a list of `-c key=value` pairs with no spaces inside.
-  # shellcheck disable=SC2086
-  err=$(cd "$wt" 2>/dev/null && git -c core.hooksPath="$CFG_EMPTY_HOOKS" $off hook run ${tostdin[@]+"${tostdin[@]}"} "$ev" ${1+"$@"} 2>&1 >/dev/null </dev/null)
-  rc=$?
-  # WARN: the guard reported the plant and let it through, which is its domain's warn mode
-  # (git-leak-policy mode=warn), not a hole; classify tells the two apart by this text.
-  case "$err" in
-    *"leak-guard: BLOCKED"*) printf '%s\tGUARD\n' "$rc" ;;
-    *"leak-guard: WARNED"*)  printf '%s\tWARN\n' "$rc" ;;
-    *) printf '%s\tOTHER\n' "$rc" ;;
-  esac
-}
+def write_loose(objdir, algo, kind, data):
+    body = ("%s %d\0" % (kind, len(data))).encode() + data
+    sha = hashlib.new(algo, body).hexdigest()
+    d = os.path.join(objdir, sha[:2])
+    os.makedirs(d, exist_ok=True)
+    p = os.path.join(d, sha[2:])
+    tmp = p + ".tmp"
+    with open(tmp, "wb") as f:
+        f.write(zlib.compress(body))
+    os.chmod(tmp, 0o444)
+    os.replace(tmp, p)
+    return sha
 
-# cfg_probe_event <worktree> <event> -> "clean_rc<TAB>plant_rc<TAB>plant_sig"
-cfg_probe_event() {
-  local wt=$1 ev=$2 tmpd crc psig prc objs head tree blob pc cc
-  tmpd=$(mktemp -d "${TMPDIR:-/tmp}/hook-doctor-cfg.XXXXXX") || { printf 'x\tx\tOTHER\n'; return; }
-  case "$ev" in
-    commit-msg)
-      printf 'chore: hook-doctor probe (no commit is created)\n' > "$tmpd/clean"
-      printf 'chore: hook-doctor probe %s (no commit is created)\n' "$PLANT_MARKER" > "$tmpd/plant"
-      IFS=$'\t' read -r crc _ <<<"$(cfg_hook_run "$wt" commit-msg "" -- "$tmpd/clean")"
-      IFS=$'\t' read -r prc psig <<<"$(cfg_hook_run "$wt" commit-msg "" -- "$tmpd/plant")"
-      ;;
-    pre-commit|pre-push)
-      objs=$(git -C "$wt" rev-parse --path-format=absolute --git-path objects 2>/dev/null)
-      head=$(git -C "$wt" rev-parse -q --verify HEAD 2>/dev/null || true)
-      mkdir -p "$tmpd/objects"
-      # Everything below writes only under $tmpd: objects to the temporary object directory,
-      # index entries to the temporary index.
-      export GIT_OBJECT_DIRECTORY="$tmpd/objects" GIT_ALTERNATE_OBJECT_DIRECTORIES="$objs" GIT_INDEX_FILE="$tmpd/index"
-      if [ -n "$head" ]; then git -C "$wt" read-tree "$head" 2>/dev/null; else git -C "$wt" read-tree --empty 2>/dev/null; fi
-      if [ "$ev" = pre-commit ]; then
-        IFS=$'\t' read -r crc _ <<<"$(cfg_hook_run "$wt" pre-commit "")"
-        blob=$(printf 'hook-doctor probe %s\n' "$PLANT_MARKER" | git -C "$wt" hash-object -w --stdin 2>/dev/null)
-        git -C "$wt" update-index --add --cacheinfo "100644,$blob,hook-doctor-probe.txt" 2>/dev/null
-        IFS=$'\t' read -r prc psig <<<"$(cfg_hook_run "$wt" pre-commit "")"
-      else
-        local id=(-c user.name=hook-doctor -c user.email=hook-doctor@invalid)
-        local par=(); [ -n "$head" ] && par=(-p "$head")
-        tree=$(git -C "$wt" write-tree 2>/dev/null)
-        cc=$(git -C "$wt" "${id[@]}" commit-tree "$tree" ${par[@]+"${par[@]}"} -m 'chore: hook-doctor probe' 2>/dev/null)
-        blob=$(printf 'hook-doctor probe %s\n' "$PLANT_MARKER" | git -C "$wt" hash-object -w --stdin 2>/dev/null)
-        git -C "$wt" update-index --add --cacheinfo "100644,$blob,hook-doctor-probe.txt" 2>/dev/null
-        tree=$(git -C "$wt" write-tree 2>/dev/null)
-        pc=$(git -C "$wt" "${id[@]}" commit-tree "$tree" ${par[@]+"${par[@]}"} -m 'chore: hook-doctor probe' 2>/dev/null)
-        # An update of an existing ref from HEAD, to a remote name that does not exist: the guard
-        # then scans exactly HEAD..<probe> and treats the destination as public (its strict case),
-        # with no network call.
-        local base=${head:-0000000000000000000000000000000000000000}
-        printf 'refs/heads/hook-doctor-probe %s refs/heads/hook-doctor-probe %s\n' "$cc" "$base" > "$tmpd/refs-clean"
-        printf 'refs/heads/hook-doctor-probe %s refs/heads/hook-doctor-probe %s\n' "$pc" "$base" > "$tmpd/refs-plant"
-        IFS=$'\t' read -r crc _ <<<"$(cfg_hook_run "$wt" pre-push "$tmpd/refs-clean" -- hook-doctor-probe https://hook-doctor.invalid/probe)"
-        IFS=$'\t' read -r prc psig <<<"$(cfg_hook_run "$wt" pre-push "$tmpd/refs-plant" -- hook-doctor-probe https://hook-doctor.invalid/probe)"
-      fi
-      unset GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_INDEX_FILE
-      ;;
-  esac
-  rm -rf "$tmpd"
-  printf '%s\t%s\t%s\n' "${crc:-x}" "${prc:-x}" "${psig:-OTHER}"
-}
 
-# classify <worktree> -> "VERDICT<TAB>detail"
-#   GUARDED  every event: clean input passed, planted marker refused by the leak-guard
-#   DARK     some event let a planted marker through, or refused it only by something other than
-#            the leak-guard (named per event). FAIL-OPEN: commits carrying markers land.
-#   BLOCKED  some event refused BOTH the clean and the planted input. FAIL-CLOSED: nothing leaks,
-#            nothing commits.
-#   UNKNOWN  a clean input refused but a planted one accepted: incoherent, never counted as clean
-#   EXEMPT   the fleet record exempts this repo (markers are legal here), with the value printed
-#   WARN-ONLY every event: the leak-guard REPORTED the planted marker and let it through, because the
-#            domain set mode=warn in git-leak-policy. Deliberate, so not a hole; listed so it is seen
-#   EXTERNAL an upstream clone;  SKIP  no work tree
-classify() {
-  local wt=$1 ev c p s dark="" blocked="" unknown="" policy disabled exempt="" warned=""
-  # NO WORK TREE, NOTHING TO GUARD. In the bare-container layout the container ROOT is a valid git
-  # context but has no work tree, so nothing can ever be committed from it, and a probe there would
-  # measure nothing while still returning a verdict. You pass through container roots on the way to
-  # every worktree, so a false verdict here would be frequent. Measured 2026-09-04 in a bare-container repository.
-  if [ "$(git -C "$wt" rev-parse --is-bare-repository 2>/dev/null)" = true ]; then
-    printf 'SKIP\tbare container (no work tree): nothing commits from here\n'; return
-  fi
-  if is_external "$wt"; then
-    printf 'EXTERNAL\tupstream clone (mani tag: upstream) -- ships its own hook setup, not ours to change\n'; return
-  fi
-  # READ FROM THE FLEET RECORD, not the repo's own config: an auditor that reads the audited thing's
-  # claim about itself is not auditing. The guard asks the same reader the same question, so the two
-  # cannot disagree about which repo a path belongs to.
-  policy=$(fleet-decl "$wt" leakPolicy 2>/dev/null || true)
-  disabled=$(fleet-decl "$wt" leakDisable 2>/dev/null || true)
-  case "$policy" in notes|internal) exempt="leakPolicy=$policy" ;; esac
-  case "$disabled" in true|1|yes) exempt="leakDisable=$disabled" ;; esac
-  ensure_empty_hooks
-  # The three events are independent -- each builds its plants in its own scratch directories and
-  # only reads the repository -- so they run concurrently. Each writes its own file; nothing is read
-  # until all three have finished.
-  local pdir; pdir=$(mktemp -d "${TMPDIR:-/tmp}/hook-doctor-ev.XXXXXX") || { printf 'UNKNOWN\tcould not create a scratch directory\n'; return; }
-  for ev in $CFG_EVENTS; do cfg_probe_event "$wt" "$ev" > "$pdir/$ev" & done
-  wait
-  for ev in $CFG_EVENTS; do
-    c=x; p=x; s=OTHER
-    [ -s "$pdir/$ev" ] && IFS=$'\t' read -r c p s < "$pdir/$ev"
-    if [ "$c" != 0 ] && [ "$p" != 0 ]; then
-      blocked="${blocked:+$blocked, }$ev (clean rc=$c)"
-    elif [ "$c" != 0 ]; then
-      unknown="${unknown:+$unknown, }$ev (clean rc=$c, planted rc=$p)"
-    elif [ -z "$exempt" ] && [ "$p" = 0 ] && [ "$s" = WARN ]; then
-      warned="${warned:+$warned, }$ev"
-    elif [ -z "$exempt" ] && { [ "$p" = 0 ] || [ "$s" != GUARD ]; }; then
-      dark="${dark:+$dark, }$ev (planted rc=$p, $s)"
-    fi
-  done
-  rm -rf "$pdir"
-  if [ -n "$dark" ];    then printf 'DARK\tplanted %s not refused by the leak-guard on: %s\n' "$PLANT_MARKER" "$dark"; return; fi
-  if [ -n "$blocked" ]; then printf 'BLOCKED\ta CLEAN input was refused on: %s -- nothing leaks, nothing commits\n' "$blocked"; return; fi
-  if [ -n "$unknown" ]; then printf 'UNKNOWN\tincoherent on: %s -- do not treat as clean\n' "$unknown"; return; fi
-  if [ -n "$exempt" ];  then printf 'EXEMPT\t%s (markers are legal here)\n' "$exempt"; return; fi
-  if [ -n "$warned" ];  then printf 'WARN-ONLY\tthe leak-guard reported a planted %s and let it through on: %s (git-leak-policy mode=warn)\n' "$PLANT_MARKER" "$warned"; return; fi
-  printf 'GUARDED\tcommit-msg, pre-commit and pre-push each refused a planted %s\n' "$PLANT_MARKER"
-}
+class Scratch:
+    """One worktree's throwaway objects and indexes, built lazily and each at most once."""
+
+    def __init__(self, info):
+        self.info = info
+        self.dir = None
+        self._lock = threading.Lock()
+        self._cache = {}
+        self._n = 0
+
+    def root(self):
+        with self._lock:
+            if self.dir is None:
+                self.dir = tempfile.mkdtemp(prefix="hook-doctor-cfg.", dir=tmp_root())
+                os.makedirs(self.dir + "/objects")
+            return self.dir
+
+    def once(self, name, fn):
+        with self._lock:
+            lk = self._cache.setdefault(name, [threading.Lock(), None, False])
+        with lk[0]:
+            if not lk[2]:
+                lk[1] = fn()
+                lk[2] = True
+            return lk[1]
+
+    def env(self, index):
+        e = dict(os.environ)
+        e["GIT_OBJECT_DIRECTORY"] = self.root() + "/objects"
+        e["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = self.info.objs
+        e["GIT_INDEX_FILE"] = index
+        return e
+
+    def fresh_index(self, src):
+        """A private copy of an index: a hook may refresh the one it is given."""
+        with self._lock:
+            self._n += 1
+            n = self._n
+        dst = "%s/index.%d" % (self.root(), n)
+        if os.path.exists(src):
+            shutil.copyfile(src, dst)
+        return dst
+
+    def base(self):
+        def build():
+            idx = self.root() + "/index.base"
+            args = ["read-tree", self.info.head] if self.info.head else ["read-tree", "--empty"]
+            run([GIT, "-C", self.info.wt] + args, env=self.env(idx))
+            return idx
+        return self.once("base", build)
+
+    def plant(self, name, blob_text, path):
+        """-> (index with the planted blob staged, the blob's id)."""
+        def build():
+            base = self.base()
+            algo = self.info.fmt
+            blob = write_loose(self.root() + "/objects", algo, "blob", blob_text.encode())
+            idx = self.fresh_index(base)
+            run([GIT, "-C", self.info.wt, "update-index", "--add", "--cacheinfo",
+                 "100644,%s,%s" % (blob, path)], env=self.env(idx))
+            return idx
+        return self.once(name, build)
+
+    def guard_plant(self):
+        return self.plant("guard", "hook-doctor probe %s\n" % PLANT_MARKER, "hook-doctor-probe.txt")
+
+    def scan_plant(self):
+        return self.plant("scan", 'token = "%s"\n' % SCAN_PLANT, "hook-doctor-scan-probe.txt")
+
+    def cleanup(self):
+        if self.dir:
+            shutil.rmtree(self.dir, True)
+
+
+def cfg_hook_run(info, ev, tostdin, hook_args, env=None):
+    """-> (rc, SIG): SIG is GUARD when the leak-guard's refusal text appears on stderr, WARN when it
+    reported the plant and let it through (the domain's warn mode, not a hole), else OTHER.
+    `git hook run` gives the hook an EMPTY stdin unless told otherwise (--to-stdin), so a pre-push
+    refs line piped into it never reaches the guard -- which then scans nothing and passes. That
+    made the first version of this probe report every repository's pre-push as dark."""
+    # Every configured hook on this event except the guard's own entry is switched off: the repo
+    # gates, the spelling gate and any other (a Git LFS pre-push hook exits 2 on the probe's push,
+    # since the probe's remote name is not a real remote). Each refuses for reasons of its own, and
+    # a refusal of the CLEAN input would otherwise read as the guard being broken. The guard's
+    # entry is left as configured, so a disabled or replaced guard still shows.
+    off = []
+    for name, evt in info.events:
+        if evt != ev or name == "publish-guard-" + ev:
+            continue
+        off += ["-c", "hook.%s.enabled=false" % name]
+    cmd = [GIT, "-c", "core.hooksPath=" + empty_hooks()] + off + ["hook", "run"]
+    if tostdin:
+        cmd.append("--to-stdin=" + tostdin)
+    cmd.append(ev)
+    cmd += hook_args
+    rc, _, stderr = run(cmd, cwd=info.wt, env=env)
+    if "leak-guard: BLOCKED" in stderr:
+        return rc, "GUARD"
+    if "leak-guard: WARNED" in stderr:
+        return rc, "WARN"
+    return rc, "OTHER"
+
+
+def probe_commit_msg(info, sc):
+    root = sc.root()
+    with open(root + "/cm-clean", "w") as f:
+        f.write("chore: hook-doctor probe (no commit is created)\n")
+    with open(root + "/cm-plant", "w") as f:
+        f.write("chore: hook-doctor probe %s (no commit is created)\n" % PLANT_MARKER)
+    crc, _ = cfg_hook_run(info, "commit-msg", "", ["--", root + "/cm-clean"])
+    prc, psig = cfg_hook_run(info, "commit-msg", "", ["--", root + "/cm-plant"])
+    return crc, prc, psig
+
+
+def probe_pre_commit(info, sc):
+    crc, _ = cfg_hook_run(info, "pre-commit", "", [], sc.env(sc.fresh_index(sc.base())))
+    prc, psig = cfg_hook_run(info, "pre-commit", "", [], sc.env(sc.fresh_index(sc.guard_plant())))
+    return crc, prc, psig
+
+
+def probe_pre_push(info, sc):
+    algo = info.fmt
+    objdir = sc.root() + "/objects"
+    plant_idx = sc.guard_plant()
+    # The plant's tree comes from git (write-tree on the planted index); the probe commits are
+    # loose objects written here, never reachable from a ref.
+    _, ptree, _ = run([GIT, "-C", info.wt, "write-tree"], env=sc.env(sc.fresh_index(plant_idx)))
+    ptree = ptree.strip()
+    ctree = info.tree or hashlib.new(algo, b"tree 0\0").hexdigest()
+    ts = int(time.time())
+
+    def commit(tree):
+        body = "tree %s\n" % tree
+        if info.head:
+            body += "parent %s\n" % info.head
+        ident = "hook-doctor <hook-doctor@invalid> %d +0000" % ts
+        body += "author %s\ncommitter %s\n\nchore: hook-doctor probe\n" % (ident, ident)
+        return write_loose(objdir, algo, "commit", body.encode())
+
+    cc = commit(ctree)
+    pc = commit(ptree) if ptree else ""
+    # An update of an existing ref from HEAD, to a remote name that does not exist: the guard
+    # then scans exactly HEAD..<probe> and treats the destination as public (its strict case),
+    # with no network call.
+    base = info.head or "0" * len(cc)
+    root = sc.root()
+    with open(root + "/refs-clean", "w") as f:
+        f.write("refs/heads/hook-doctor-probe %s refs/heads/hook-doctor-probe %s\n" % (cc, base))
+    with open(root + "/refs-plant", "w") as f:
+        f.write("refs/heads/hook-doctor-probe %s refs/heads/hook-doctor-probe %s\n" % (pc, base))
+    args = ["--", "hook-doctor-probe", "https://hook-doctor.invalid/probe"]
+    crc, _ = cfg_hook_run(info, "pre-push", root + "/refs-clean", args, sc.env(sc.fresh_index(plant_idx)))
+    prc, psig = cfg_hook_run(info, "pre-push", root + "/refs-plant", args, sc.env(sc.fresh_index(plant_idx)))
+    return crc, prc, psig
+
+
+def classify(wt, info, sc, scan_future=None):
+    """-> (VERDICT, detail)
+      GUARDED  every event: clean input passed, planted marker refused by the leak-guard
+      DARK     some event let a planted marker through, or refused it only by something other than
+               the leak-guard (named per event). FAIL-OPEN: commits carrying markers land.
+      BLOCKED  some event refused BOTH the clean and the planted input. FAIL-CLOSED: nothing leaks,
+               nothing commits.
+      UNKNOWN  a clean input refused but a planted one accepted: incoherent, never counted as clean
+      EXEMPT   the fleet record exempts this repo (markers are legal here), with the value printed
+      WARN-ONLY every event: the leak-guard REPORTED the planted marker and let it through, because
+               the domain set mode=warn in git-leak-policy. Deliberate, so not a hole; listed
+      EXTERNAL an upstream clone;  SKIP  no work tree"""
+    # NO WORK TREE, NOTHING TO GUARD. In the bare-container layout the container ROOT is a valid git
+    # context but has no work tree, so nothing can ever be committed from it, and a probe there
+    # would measure nothing while still returning a verdict.
+    if info.bare:
+        return "SKIP", "bare container (no work tree): nothing commits from here"
+    if is_external(wt):
+        return "EXTERNAL", "upstream clone (mani tag: upstream) -- ships its own hook setup, not ours to change"
+    # READ FROM THE FLEET RECORD, not the repo's own config: an auditor that reads the audited
+    # thing's claim about itself is not auditing.
+    fl = fleet()
+    policy = fl.decl(wt, "leakPolicy")
+    disabled = fl.decl(wt, "leakDisable")
+    exempt = ""
+    if policy in ("notes", "internal"):
+        exempt = "leakPolicy=" + policy
+    if disabled in ("true", "1", "yes"):
+        exempt = "leakDisable=" + disabled
+    empty_hooks()
+    # The three events are independent -- each reads only the repository -- so they run
+    # concurrently, and nothing is read until all three have finished.
+    probes = {"commit-msg": probe_commit_msg, "pre-commit": probe_pre_commit, "pre-push": probe_pre_push}
+    results = {}
+    with ThreadPoolExecutor(max_workers=3) as ex:
+        futs = {ev: ex.submit(fn, info, sc) for ev, fn in probes.items()}
+        for ev, f in futs.items():
+            try:
+                results[ev] = f.result()
+            except Exception:
+                results[ev] = ("x", "x", "OTHER")
+    dark, blocked, unknown, warned = [], [], [], []
+    for ev in CFG_EVENTS:
+        c, p, s = results[ev]
+        c, p = str(c), str(p)
+        if c != "0" and p != "0":
+            blocked.append("%s (clean rc=%s)" % (ev, c))
+        elif c != "0":
+            unknown.append("%s (clean rc=%s, planted rc=%s)" % (ev, c, p))
+        elif not exempt and p == "0" and s == "WARN":
+            warned.append(ev)
+        elif not exempt and (p == "0" or s != "GUARD"):
+            dark.append("%s (planted rc=%s, %s)" % (ev, p, s))
+    if dark:
+        return "DARK", "planted %s not refused by the leak-guard on: %s" % (PLANT_MARKER, ", ".join(dark))
+    if blocked:
+        return "BLOCKED", "a CLEAN input was refused on: %s -- nothing leaks, nothing commits" % ", ".join(blocked)
+    if unknown:
+        return "UNKNOWN", "incoherent on: %s -- do not treat as clean" % ", ".join(unknown)
+    if exempt:
+        return "EXEMPT", "%s (markers are legal here)" % exempt
+    if warned:
+        return "WARN-ONLY", ("the leak-guard reported a planted %s and let it through on: %s (git-leak-policy mode=warn)"
+                             % (PLANT_MARKER, ", ".join(warned)))
+    return "GUARDED", "commit-msg, pre-commit and pre-push each refused a planted %s" % PLANT_MARKER
+
 
 # --- the global secret scan, probed on pre-commit ------------------------------------------------
 # A second configured hook, hook.secret-scan, ships from the PUBLIC base's ~/.gitconfig and runs
@@ -362,366 +798,409 @@ classify() {
 # with one local setting, exactly as it can the guard, so it is probed the same way: a clean input
 # must pass and a planted fake token must be refused BY the scan, with the guard, the repo's own
 # gates and its traditional hooks all switched off. Nothing in the repository changes.
-#
-# The token is assembled at runtime so that this file never holds a whole one: the scan it probes
-# would otherwise refuse this file's own commit.
-SCAN_PLANT="gh""p_aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z5A"
 
-scan_configured() { git config --global --includes --get hook.secret-scan.command >/dev/null 2>&1; }
-
-# scan_run <worktree> -> "rc<TAB>SIG", SIG being SCAN when git-secret-scan's refusal text appears.
-scan_run() {
-  local wt=$1 err rc
-  err=$(cd "$wt" 2>/dev/null && git -c core.hooksPath="$CFG_EMPTY_HOOKS" \
-        -c hook.publish-guard-pre-commit.enabled=false -c hook.repo-gates-pre-commit.enabled=false \
-        hook run pre-commit 2>&1 >/dev/null </dev/null)
-  rc=$?
-  case "$err" in *"git-secret-scan:"*) printf '%s\tSCAN\n' "$rc" ;; *) printf '%s\tOTHER\n' "$rc" ;; esac
-}
-
-# scan_probe <worktree> -> "VERDICT<TAB>detail", VERDICT one of
-#   SCANNED       a clean input passed and the planted token was refused by the scan
-#   SCAN-DARK     the planted token was not refused, or only by something other than the scan
-#   SCAN-BLOCKED  the scan refused a CLEAN input: nothing leaks, nothing commits (gitleaks or its
-#                 floor config missing, usually)
-#   SCAN-OFF      no hook.secret-scan entry in global config on this machine
-scan_probe() {
-  local wt=$1 tmpd objs head crc prc psig blob
-  scan_configured || { printf 'SCAN-OFF\tno hook.secret-scan entry in global config\n'; return; }
-  tmpd=$(mktemp -d "${TMPDIR:-/tmp}/hook-doctor-scan.XXXXXX") || { printf 'SCAN-BLOCKED\tcould not create a scratch directory\n'; return; }
-  objs=$(git -C "$wt" rev-parse --path-format=absolute --git-path objects 2>/dev/null)
-  head=$(git -C "$wt" rev-parse -q --verify HEAD 2>/dev/null || true)
-  mkdir -p "$tmpd/objects"
-  export GIT_OBJECT_DIRECTORY="$tmpd/objects" GIT_ALTERNATE_OBJECT_DIRECTORIES="$objs" GIT_INDEX_FILE="$tmpd/index"
-  if [ -n "$head" ]; then git -C "$wt" read-tree "$head" 2>/dev/null; else git -C "$wt" read-tree --empty 2>/dev/null; fi
-  IFS=$'\t' read -r crc _ <<<"$(scan_run "$wt")"
-  blob=$(printf 'token = "%s"\n' "$SCAN_PLANT" | git -C "$wt" hash-object -w --stdin 2>/dev/null)
-  git -C "$wt" update-index --add --cacheinfo "100644,$blob,hook-doctor-scan-probe.txt" 2>/dev/null
-  IFS=$'\t' read -r prc psig <<<"$(scan_run "$wt")"
-  unset GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_INDEX_FILE
-  rm -rf "$tmpd"
-  if [ "${crc:-x}" != 0 ]; then printf 'SCAN-BLOCKED\tthe scan refused a clean input (rc=%s)\n' "${crc:-x}"; return; fi
-  if [ "${prc:-x}" = 0 ] || [ "${psig:-OTHER}" != SCAN ]; then
-    printf 'SCAN-DARK\tplanted token not refused by git-secret-scan (rc=%s, %s)\n' "${prc:-x}" "${psig:-OTHER}"; return
-  fi
-  printf 'SCANNED\ta planted token was refused by git-secret-scan\n'
-}
-
-# hookspath_local <worktree> -> the repo's OWN core.hooksPath, if it sets one. Not a guard failure
-# any more -- configured hooks run regardless -- but it still hides the repo's traditional hooks in
-# .git/hooks from git, so it is reported as a warning.
-hookspath_local() { git -C "$1" config --local --get core.hooksPath 2>/dev/null || true; }
+def scan_configured():
+    return git_global().has("hook.secret-scan.command", "global")
 
 
-# --- repository gates: declared vs wired --------------------------------------------------------
+def scan_run(info, env):
+    cmd = [GIT, "-c", "core.hooksPath=" + empty_hooks(),
+           "-c", "hook.publish-guard-pre-commit.enabled=false", "-c", "hook.repo-gates-pre-commit.enabled=false",
+           "hook", "run", "pre-commit"]
+    rc, _, stderr = run(cmd, cwd=info.wt, env=env)
+    return rc, ("SCAN" if "git-secret-scan:" in stderr else "OTHER")
+
+
+def scan_probe(info, sc):
+    """-> (VERDICT, detail), VERDICT one of
+      SCANNED       a clean input passed and the planted token was refused by the scan
+      SCAN-DARK     the planted token was not refused, or only by something other than the scan
+      SCAN-BLOCKED  the scan refused a CLEAN input: nothing leaks, nothing commits (gitleaks or its
+                    floor config missing, usually)
+      SCAN-OFF      no hook.secret-scan entry in global config on this machine"""
+    if not scan_configured():
+        return "SCAN-OFF", "no hook.secret-scan entry in global config"
+    empty_hooks()
+    crc, _ = scan_run(info, sc.env(sc.fresh_index(sc.base())))
+    prc, psig = scan_run(info, sc.env(sc.fresh_index(sc.scan_plant())))
+    if crc != 0:
+        return "SCAN-BLOCKED", "the scan refused a clean input (rc=%s)" % crc
+    if prc == 0 or psig != "SCAN":
+        return "SCAN-DARK", "planted token not refused by git-secret-scan (rc=%s, %s)" % (prc, psig)
+    return "SCANNED", "a planted token was refused by git-secret-scan"
+
+
+# --- repository gates: declared vs wired ---------------------------------------------------------
 # The guard above is the fleet's; a repo's OWN commit gates are a second question. They are reached
 # two ways: tracked in .githooks/<event> (or the older .husky/<event>) and run by run-repo-gates for
 # a manifest repo that is not an upstream clone; or an executable hook in the shared hooks directory,
 # written once per clone by hand. A missing one is skipped WITHOUT A WORD, so this names the shape.
-gates_status() { # <worktree> -> "WIRED\t<how>" | "UNWIRED\t<why>" | nothing when no gates are tracked
-  local wt="$1" declared="" runner="" f common
-  for f in .githooks/pre-commit .husky/pre-commit tools/hooks/pre-commit .pre-commit-config.yaml; do
-    [ -n "$(git -C "$wt" ls-files -- "$f" 2>/dev/null)" ] && declared="${declared:+$declared, }$f"
-  done
-  [ -z "$declared" ] && return 0
-  # Run natively when the repo's own hooks directory is its tracked gates' (run-repo-gates then
-  # defers to git rather than running them twice).
-  local nat; nat=$(git -C "$wt" rev-parse --path-format=absolute --git-path hooks 2>/dev/null)
-  if [ -n "$nat" ] && [ -x "$nat/pre-commit" ]; then
-    case "$nat" in "$wt/.githooks"|"$wt/.husky"|"$wt/.husky/_")
-      printf 'WIRED\tnatively, core.hooksPath=%s\n' "${nat#"$wt"/}"; return 0 ;;
-    esac
-  fi
-  case "$declared" in *.githooks/pre-commit*|*.husky/pre-commit*) runner=yes ;; esac
-  if [ "$runner" = yes ] && fleet-decl --project "$wt" >/dev/null 2>&1 && ! is_external "$wt"; then
-    if [ -f "$wt/package.json" ] && [ ! -d "$wt/node_modules" ]; then
-      printf 'UNWIRED\ttracks %s, but node_modules is missing, so run-repo-gates skips it here\n' "$declared"; return 0
-    fi
-    printf 'WIRED\trun-repo-gates\n'; return 0
-  fi
-  common=$(git -C "$wt" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
-  if [ -n "$common" ] && [ -x "$common/hooks/pre-commit" ]; then
-    printf 'WIRED\t%s\n' "$common/hooks/pre-commit"; return 0
-  fi
-  printf 'UNWIRED\ttracks %s, but nothing runs it in this worktree\n' "$declared"
-}
+
+GATE_FILES = [".githooks/pre-commit", ".husky/pre-commit", "tools/hooks/pre-commit", ".pre-commit-config.yaml"]
 
 
-# one_result <worktree> -> "VERDICT<US>detail<US>local hooksPath<US>gates verdict<US>gates detail", US being
-# the ASCII unit separator. NOT a tab: tab is whitespace to `read`, which merges two in a row, so an
-# empty field (no local hooksPath, the usual case) shifted every later field left -- measured on the
-# first parallel run, which reported seven repos as core.hooksPath=WIRED.
-one_result() {
-  local wt=$1 v d lhp="" gv="" gd="" sv="" sd=""
-  IFS=$'\t' read -r v d <<<"$(classify "$wt")"
-  if [ "$v" != EXTERNAL ] && [ "$v" != SKIP ]; then
-    lhp=$(hookspath_local "$wt")
-    IFS=$'\t' read -r gv gd <<<"$(gates_status "$wt")"
-    ensure_empty_hooks
-    IFS=$'\t' read -r sv sd <<<"$(scan_probe "$wt")"
-  fi
-  printf '%s\037%s\037%s\037%s\037%s\037%s\037%s\n' "$v" "$d" "$lhp" "$gv" "$gd" "$sv" "$sd"
-}
+def gates_status(wt, info):
+    """-> (verdict, detail): ("WIRED", how) | ("UNWIRED", why) | ("", "") when no gates are tracked."""
+    rc, out, _ = run([GIT, "-C", wt, "ls-files", "--"] + GATE_FILES)
+    tracked = [ln for ln in out.split("\n") if ln]
+    declared = [f for f in GATE_FILES if any(t == f or t.startswith(f + "/") for t in tracked)]
+    if not declared:
+        return "", ""
+    decl = ", ".join(declared)
+    # Run natively when the repo's own hooks directory is its tracked gates' (run-repo-gates then
+    # defers to git rather than running them twice).
+    nat = info.hooks
+    if nat and os.access(nat + "/pre-commit", os.X_OK) and os.path.exists(nat + "/pre-commit"):
+        if nat in (wt + "/.githooks", wt + "/.husky", wt + "/.husky/_"):
+            rel = nat[len(wt) + 1:] if nat.startswith(wt + "/") else nat
+            return "WIRED", "natively, core.hooksPath=" + rel
+    runner = ".githooks/pre-commit" in decl or ".husky/pre-commit" in decl
+    if runner and fleet().project_for(wt) is not None and not is_external(wt):
+        if os.path.isfile(wt + "/package.json") and not os.path.isdir(wt + "/node_modules"):
+            return "UNWIRED", "tracks %s, but node_modules is missing, so run-repo-gates skips it here" % decl
+        return "WIRED", "run-repo-gates"
+    common = info.common
+    if common and os.access(common + "/hooks/pre-commit", os.X_OK) and os.path.exists(common + "/hooks/pre-commit"):
+        return "WIRED", common + "/hooks/pre-commit"
+    return "UNWIRED", "tracks %s, but nothing runs it in this worktree" % decl
 
-# __one <outdir> <index>: the parallel worker. Reads its worktree from <outdir>/in.<index>, writes its
-# result to <outdir>/out.<index>. One file per worker, so results cannot interleave, and a worker that
-# dies leaves no out file -- which the aggregation reports, never skips.
-cmd_one() {
-  local od=$1 i=${2:-} wt
-  [ -n "$i" ] || return 0   # GNU xargs runs the command once with no argument when there is no work
-  IFS= read -r wt < "$od/in.$i" || return 1
-  one_result "$wt" > "$od/out.$i.tmp" && mv "$od/out.$i.tmp" "$od/out.$i"
-  [ "${HOOK_DOCTOR_PROGRESS:-0}" = 1 ] && printf '  done  %s\n' "$wt" >&2
-  return 0
-}
 
-# How many worktrees to probe at once: HOOK_DOCTOR_JOBS, else the CPU count, capped at 8 (each
-# worktree already runs three probes at once). getconf answers on Linux and macOS alike.
-parallel_jobs() {
-  local n=${HOOK_DOCTOR_JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}
-  case "$n" in ''|*[!0-9]*) n=4 ;; esac
-  [ "$n" -gt 8 ] && [ -z "${HOOK_DOCTOR_JOBS:-}" ] && n=8
-  [ "$n" -lt 1 ] && n=1
-  printf '%s' "$n"
-}
+# --- commands ------------------------------------------------------------------------------------
 
-# --- commands -------------------------------------------------------------------------------------
+def analyze(wt, info, sc, mode):
+    """One worktree, everything the report needs. -> dict."""
+    r = {"v": "", "d": "", "lhp": "", "gv": "", "gd": "", "sv": "", "sd": ""}
+    if info.bare or is_external(wt):
+        r["v"], r["d"] = classify(wt, info, sc)
+        return r
+    fut = None
+    ex = ThreadPoolExecutor(max_workers=1)
+    try:
+        if mode == "check" and scan_configured():
+            # The scan probe is wanted whatever the guard's verdict, so it runs beside it.
+            fut = ex.submit(scan_probe, info, sc)
+        r["v"], r["d"] = classify(wt, info, sc)
+        r["lhp"] = info.lhp
+        r["gv"], r["gd"] = gates_status(wt, info)
+        if fut is not None:
+            r["sv"], r["sd"] = fut.result()
+        elif mode == "check":
+            r["sv"], r["sd"] = scan_probe(info, sc)
+    finally:
+        ex.shutdown(wait=True)
+    return r
 
-cmd_list() {
-  require_manifest
-  say "hook-doctor list — the denominator, on $(uname -n 2>/dev/null || hostname)"
-  say ""
-  local n=0
-  while IFS=$'\t' read -r wt src; do
-    printf '  %-58s %s\n' "$wt" "$src"; n=$((n+1))
-  done <<EOF
-$(enumerate)
-EOF
-  say ""
-  say "  $n worktree(s). Sources are printed so the denominator can be audited without reading the code."
-  local strict loose
-  strict=$(manifest_paths | grep -c . || true)
-  loose=$(manifest_paths_loose | grep -c . || true)
-  if [ "$loose" -gt "$strict" ]; then
-    say "  $((loose - strict)) nested worktrees: entry/entries in the manifest are NOT resolved here —"
-    say "  they are relative to their project, not to $DEVEL_ROOT, and git worktree list already finds them."
-  fi
-  say "  Bare containers (<project>/.git, or .bare in the older shape) are excluded: no working tree, so no probe means anything there."
-}
 
-# One directory, no enumeration and no manifest -- so it stays fast enough for a shell hook and does
-# not depend on the repo being in mani.yaml at all (a brand-new worktree will not be).
-cmd_check_path() {
-  local d=$1 v det lhp
-  [ -d "$d" ] || die "no such directory: $d" 2
-  # Canonicalize, as the full check's paths already are (git worktree list prints resolved paths):
-  # git answers hooks and git-dir questions with resolved paths, so a --path reached through a
-  # symlink (macOS's /var and /tmp are both symlinks into /private) would compare unequal to them
-  # and read a natively wired repository as GATES-UNWIRED.
-  d=$(cd "$d" && pwd -P) || die "cannot resolve directory: $1" 2
-  if ! git -C "$d" rev-parse --git-dir >/dev/null 2>&1; then
-    [ "$QUIET" = 1 ] && return 0
-    say "hook-doctor: $d is not a git repository"; return 0
-  fi
-  if ! guard_configured; then
-    [ "$QUIET" = 1 ] && return 0
-    say "hook-doctor: NOT-CONFIGURED — this domain supplies no leak-guard patterns (hook-doctor explain NOT-CONFIGURED)"; return 0
-  fi
-  if ! check_infrastructure >/dev/null 2>&1; then
-    say "hook-doctor: guard infrastructure incomplete on this machine -- cannot judge $d (run: hook-doctor check)"; return 2
-  fi
-  local line; line=$(classify "$d")
-  v=${line%%	*}; det=${line#*	}
-  case "$v" in
-    GUARDED|EXEMPT|WARN-ONLY|SKIP|EXTERNAL)
-      # The repo's OWN gates are reported here too, as warnings that do not fail the check: this
-      # path blocks worktree creation, and unwired gates can be legitimately transient (a fresh
-      # worktree before its dependency install). Without this line a GUARDED here said nothing about
-      # them, and read as if it did -- reported 2026-09-24.
-      local gv="" gd="" sv="" sd=""
-      lhp=$(hookspath_local "$d")
-      if [ "$v" = GUARDED ] || [ "$v" = EXEMPT ] || [ "$v" = WARN-ONLY ]; then
-        IFS=$'\t' read -r gv gd <<<"$(gates_status "$d")"
-        ensure_empty_hooks
-        IFS=$'\t' read -r sv sd <<<"$(scan_probe "$d")"
-      fi
-      # SCAN-DARK fails the check like DARK: commits land unscanned. SCAN-BLOCKED and SCAN-OFF are
-      # warnings here, since this path runs at worktree creation and a machine still being set up can
-      # legitimately lack gitleaks for a moment; `check` reports all three as holes.
-      [ "$QUIET" = 1 ] && [ -z "$lhp" ] && [ "$gv" != UNWIRED ] && { [ -z "$sv" ] || [ "$sv" = SCANNED ]; } && return 0
-      [ "$QUIET" = 1 ] || say "hook-doctor: $v — $det"
-      [ -n "$lhp" ] && say "hook-doctor: HOOKSPATH-LOCAL — $d sets core.hooksPath=$lhp; its .git/hooks are not run (hook-doctor explain HOOKSPATH-LOCAL)"
-      [ "$gv" = UNWIRED ] && say "hook-doctor: GATES-UNWIRED — $gd (hook-doctor explain GATES-UNWIRED)"
-      case "$sv" in
-        SCAN-DARK) say "hook-doctor: SCAN-DARK — $sd (hook-doctor explain SCAN-DARK)"; return 1 ;;
-        SCAN-BLOCKED|SCAN-OFF) say "hook-doctor: $sv — $sd (hook-doctor explain $sv)" ;;
-      esac
-      return 0 ;;
-  esac
-  say ""
-  say "  !! hook-doctor: $v — $d"
-  say "     $det"
-  say "     hook-doctor explain $v"
-  say ""
-  return 1
-}
+def parallel_jobs():
+    n = os.environ.get("HOOK_DOCTOR_JOBS")
+    if not n:
+        n = str(os.cpu_count() or 4)
+        explicit = False
+    else:
+        explicit = True
+    if not n.isdigit():
+        n = "4"
+    n = int(n)
+    if n > 8 and not explicit:
+        n = 8
+    if n < 1:
+        n = 1
+    return n
 
-cmd_check() {
-  if [ -n "$ONE_PATH" ]; then cmd_check_path "$ONE_PATH"; return $?; fi
-  require_manifest
-  local host; host=$(uname -n 2>/dev/null || hostname)
-  say "hook-doctor — $host"
-  say ""
-  if ! guard_configured; then
-    say "NOT-CONFIGURED — this domain supplies no leak-guard patterns, so there is no guard to probe."
-    say "  hook-doctor explain NOT-CONFIGURED"
+
+def cmd_list():
+    require_manifest()
+    say("hook-doctor list — the denominator, on %s" % os.uname().nodename)
+    say("")
+    n = 0
+    for wt, src in enumerate_worktrees():
+        say("  %-58s %s" % (wt, src))
+        n += 1
+    say("")
+    say("  %d worktree(s). Sources are printed so the denominator can be audited without reading the code." % n)
+    strict = len(manifest_paths())
+    loose = len(manifest_paths_loose())
+    if loose > strict:
+        say("  %d nested worktrees: entry/entries in the manifest are NOT resolved here —" % (loose - strict))
+        say("  they are relative to their project, not to %s, and git worktree list already finds them." % DEVEL_ROOT)
+    say("  Bare containers (<project>/.git, or .bare in the older shape) are excluded: no working tree, so no probe means anything there.")
     return 0
-  fi
-  say "Infrastructure (C7):"
-  if ! check_infrastructure; then
-    say ""
-    die "the guard's infrastructure is incomplete -- every repo is dark at once.
-    Refusing to report per-repo findings: they would be seventeen phantom repairs for one real
-    cause. Fix the above, then re-run." 2
-  fi
-  say "  ok — $(git --version), leak-guard, run-repo-gates, the three configured entries and the policy files"
-  # A GLOBAL core.hooksPath left behind by the retired dispatcher (or set by anything else) does not
-  # touch the guard, which is configured hooks -- but git then looks for every repository's own
-  # hooks in that directory instead of .git/hooks, so every hand-installed gate on the machine stops
-  # running at once, silently. A machine-wide finding, stated once rather than per repository.
-  local ghp; ghp=$(git config --global --get core.hooksPath 2>/dev/null || true)
-  if [ -n "$ghp" ]; then
-    say "  !! global core.hooksPath=$ghp -- git reads every repo's own hooks from there, not .git/hooks;"
-    say "     each repo's hand-installed gates are skipped. Remove it: git config --global --unset core.hooksPath"
-  fi
-  say ""
 
-  # The scan's entry is machine-wide: stated once here rather than as one finding per repository.
-  local scanoff=""
-  if ! scan_configured; then
-    scanoff=1
-    say "  !! SCAN-OFF — no hook.secret-scan entry in global config: commits here are not scanned for"
-    say "     secrets. It ships in the public base's ~/.gitconfig; apply that. (hook-doctor explain SCAN-OFF)"
-  fi
-  local dark="" blocked="" unknown="" viol="" unwired="" exempt_lines="" guarded=0 exempt=0 total=0 external=0 warnonly=0 warn_lines=""
-  local scandark="" scanblocked="" scanned=0
-  # PARALLEL. Worktrees are independent, so they are probed several at a time (xargs -P, which GNU
-  # and BSD both have; bash 3.2 on macOS has no `wait -n`). Results are collected per worktree and
-  # reported in denominator order, so the output does not depend on which probe finished first.
-  #
-  # PROGRESS, on stderr and only to a terminal: nothing else is printed until every probe finishes,
-  # and a silent run and a hung one look identical. It did, on 2026-09-23, and was interrupted.
-  local denom od n_all=0 idx=0 jobs line i
-  denom=$(enumerate)
-  od=$(mktemp -d "${TMPDIR:-/tmp}/hook-doctor-run.XXXXXX") || die "could not create a scratch directory" 2
-  ensure_empty_hooks
-  HD_RUN_DIR=$od   # global: the EXIT trap runs after this function's locals are gone
-  trap 'rm -rf "$CFG_EMPTY_HOOKS" "$HD_RUN_DIR"' EXIT
-  export CFG_EMPTY_HOOKS
-  while IFS=$'\t' read -r wt src; do
-    [ -n "$wt" ] || continue
-    [ -n "$ONLY_REPO" ] && case "$wt" in *"$ONLY_REPO"*) : ;; *) continue ;; esac
-    idx=$((idx+1))
-    printf '%s\t%s\n' "$wt" "$src" > "$od/meta.$idx"
-    case "$src" in *"MISSING ON DISK"*) continue ;; esac
-    printf '%s\n' "$wt" > "$od/in.$idx"
-  done <<EOF
-$denom
-EOF
-  n_all=$idx
-  jobs=$(parallel_jobs)
-  [ -t 2 ] && { printf '  probing %s worktree(s), %s at a time\n' "$n_all" "$jobs" >&2; export HOOK_DOCTOR_PROGRESS=1; }
-  ls "$od" | sed -n 's/^in\.//p' | xargs -P "$jobs" -n 1 "${BASH:-bash}" "$0" __one "$od"
-  [ -t 2 ] && printf '\n' >&2
 
-  i=0
-  while [ "$i" -lt "$n_all" ]; do
-    i=$((i+1))
-    IFS=$'\t' read -r wt src < "$od/meta.$i"
-    total=$((total+1))
-    case "$src" in *"MISSING ON DISK"*) unknown="$unknown  $wt — declared in mani.yaml but absent on disk\n"; continue ;; esac
-    if [ ! -s "$od/out.$i" ]; then unknown="$unknown  $wt — the probe did not complete; NOT counted as clean\n"; continue; fi
-    local v d lhp gv gd sv sd
-    IFS=$'\037' read -r v d lhp gv gd sv sd < "$od/out.$i"
-    case "$sv" in
-      SCANNED)      scanned=$((scanned+1)) ;;
-      SCAN-DARK)    scandark="$scandark  $wt — $sd\n" ;;
-      SCAN-BLOCKED) scanblocked="$scanblocked  $wt — $sd\n" ;;
-    esac
-    case "$v" in
-      GUARDED)  guarded=$((guarded+1)) ;;
-      EXEMPT)   exempt=$((exempt+1)); exempt_lines="$exempt_lines  $wt — $d\n" ;;
-      WARN-ONLY) warnonly=$((warnonly+1)); warn_lines="$warn_lines  $wt — $d\n" ;;
-      DARK)     dark="$dark  $wt — $d\n" ;;
-      BLOCKED)  blocked="$blocked  $wt — $d\n" ;;
-      EXTERNAL) external=$((external+1)) ;;
-      SKIP)     : ;;
-      *)        unknown="$unknown  $wt — $d\n" ;;
-    esac
-    [ -n "$lhp" ] && viol="$viol  $wt — core.hooksPath=$lhp\n"
-    [ "$gv" = UNWIRED ] && unwired="$unwired  $wt — $gd\n"
-  done
+def cmd_check_path(path, quiet):
+    # One directory, no enumeration and no manifest -- so it stays fast enough for a shell hook and
+    # does not depend on the repo being in mani.yaml at all (a brand-new worktree will not be).
+    d = path
+    if not os.path.isdir(d):
+        die("no such directory: %s" % d, 2)
+    # Canonicalize, as the full check's paths already are (git worktree list prints resolved paths):
+    # git answers hooks and git-dir questions with resolved paths, so a --path reached through a
+    # symlink (macOS's /var and /tmp are both symlinks into /private) would compare unequal to them
+    # and read a natively wired repository as GATES-UNWIRED.
+    d = os.path.realpath(d)
+    configured = guard_configured()
+    # The git facts that do not depend on each other are read together: in one worktree that is the
+    # whole of the work, so a launch saved is latency saved on every directory change.
+    gg_fut = None
+    ex = ThreadPoolExecutor(max_workers=1)
+    try:
+        if configured:
+            gg_fut = ex.submit(git_global)
+        info = WtInfo(d)
+        if not info.is_repo:
+            if quiet:
+                return 0
+            say("hook-doctor: %s is not a git repository" % d)
+            return 0
+        if not configured:
+            if quiet:
+                return 0
+            say("hook-doctor: NOT-CONFIGURED — this domain supplies no leak-guard patterns (hook-doctor explain NOT-CONFIGURED)")
+            return 0
+        gg = gg_fut.result()
+    finally:
+        ex.shutdown(wait=True)
+    if check_infrastructure(gg):
+        say("hook-doctor: guard infrastructure incomplete on this machine -- cannot judge %s (run: hook-doctor check)" % d)
+        return 2
+    sc = Scratch(info)
+    try:
+        v, det = classify(d, info, sc)
+        if v in ("GUARDED", "EXEMPT", "WARN-ONLY", "SKIP", "EXTERNAL"):
+            # The repo's OWN gates are reported here too, as warnings that do not fail the check:
+            # this path blocks worktree creation, and unwired gates can be legitimately transient
+            # (a fresh worktree before its dependency install). Without this line a GUARDED here
+            # said nothing about them, and read as if it did -- reported 2026-09-24.
+            gv = gd = sv = sd = ""
+            lhp = info.lhp
+            if v in ("GUARDED", "EXEMPT", "WARN-ONLY"):
+                gv, gd = gates_status(d, info)
+                sv, sd = scan_probe(info, sc)
+            # SCAN-DARK fails the check like DARK: commits land unscanned. SCAN-BLOCKED and SCAN-OFF
+            # are warnings here, since this path runs at worktree creation and a machine still being
+            # set up can legitimately lack gitleaks for a moment; `check` reports all three as holes.
+            if quiet and not lhp and gv != "UNWIRED" and (not sv or sv == "SCANNED"):
+                return 0
+            if not quiet:
+                say("hook-doctor: %s — %s" % (v, det))
+            if lhp:
+                say("hook-doctor: HOOKSPATH-LOCAL — %s sets core.hooksPath=%s; its .git/hooks are not run (hook-doctor explain HOOKSPATH-LOCAL)" % (d, lhp))
+            if gv == "UNWIRED":
+                say("hook-doctor: GATES-UNWIRED — %s (hook-doctor explain GATES-UNWIRED)" % gd)
+            if sv == "SCAN-DARK":
+                say("hook-doctor: SCAN-DARK — %s (hook-doctor explain SCAN-DARK)" % sd)
+                return 1
+            if sv in ("SCAN-BLOCKED", "SCAN-OFF"):
+                say("hook-doctor: %s — %s (hook-doctor explain %s)" % (sv, sd, sv))
+            return 0
+    finally:
+        sc.cleanup()
+    say("")
+    say("  !! hook-doctor: %s — %s" % (v, d))
+    say("     %s" % det)
+    say("     hook-doctor explain %s" % v)
+    say("")
+    return 1
 
-  # LOUD is a requirement, not a tone: this whole defect class is silent, so the count of DARK
-  # worktrees leads and is never buried under per-repo detail. A fail-OPEN worktree outranks a
-  # fail-closed one, because only one of them lets content land.
-  local ndark; ndark=$(printf '%b' "$dark" | grep -c . || true)
-  say "SUMMARY: $ndark DARK (fail-open, commits land ungated) of $total worktree(s) checked"
-  say ""
-  [ -n "$dark" ]    && { say "DARK — fail-open, highest severity:";      printf '%b' "$dark"; say ""; }
-  [ -n "$blocked" ] && { say "BLOCKED — fail-closed, nothing leaks but nothing commits:"; printf '%b' "$blocked"; say ""; }
-  [ -n "$unknown" ] && { say "UNKNOWN — unclassifiable; NOT counted as clean:";  printf '%b' "$unknown"; say ""; }
-  [ -n "$unwired" ] && { say "GATES-UNWIRED — the repo tracks commit gates that will not run in this worktree:"; printf '%b' "$unwired"; say ""; }
-  [ -n "$viol" ]    && { say "HOOKSPATH-LOCAL (warning) — the repo sets its own core.hooksPath; the guard still runs, its .git/hooks do not:"; printf '%b' "$viol"; say ""; }
-  [ -n "$exempt_lines" ] && { say "EXEMPT — legitimately unguarded, with the value that caused it:"; printf '%b' "$exempt_lines"; say ""; }
-  [ -n "$warn_lines" ] && { say "WARN-ONLY — the guard reports but refuses nothing (git-leak-policy mode=warn):"; printf '%b' "$warn_lines"; say ""; }
-  [ -n "$scandark" ]    && { say "SCAN-DARK: commits here are NOT scanned for secrets (hook-doctor explain SCAN-DARK)"; printf '%b' "$scandark"; say ""; }
-  [ -n "$scanblocked" ] && { say "SCAN-BLOCKED: the secret scan refuses even a clean commit here"; printf '%b' "$scanblocked"; say ""; }
-  say "  GUARDED $guarded   EXEMPT $exempt   WARN-ONLY $warnonly   EXTERNAL $external   of $total"
-  [ -z "$scanoff" ] && say "  SCANNED $scanned of $total (the global secret scan, probed on pre-commit)"
-  say ""
-  say "  This report covers $host ONLY. Git config and hooks are per-machine, so a green run here"
-  say "  says nothing about any other machine."
 
-  [ -n "$dark$blocked$unknown$unwired$ghp$scanoff$scandark$scanblocked" ] && return 1
-  return 0
-}
+def cmd_check(one_path, only_repo, quiet):
+    if one_path:
+        return cmd_check_path(one_path, quiet)
+    require_manifest()
+    host = os.uname().nodename
+    say("hook-doctor — %s" % host)
+    say("")
+    if not guard_configured():
+        say("NOT-CONFIGURED — this domain supplies no leak-guard patterns, so there is no guard to probe.")
+        say("  hook-doctor explain NOT-CONFIGURED")
+        return 0
+    say("Infrastructure (C7):")
+    gg = git_global()
+    missing = check_infrastructure(gg)
+    for ln in missing:
+        say(ln)
+    if missing:
+        say("")
+        die("the guard's infrastructure is incomplete -- every repo is dark at once.\n"
+            "    Refusing to report per-repo findings: they would be seventeen phantom repairs for one real\n"
+            "    cause. Fix the above, then re-run.", 2)
+    say("  ok — %s, leak-guard, run-repo-gates, the three configured entries and the policy files" % gg.version_text)
+    # A GLOBAL core.hooksPath left behind by the retired dispatcher (or set by anything else) does
+    # not touch the guard, which is configured hooks -- but git then looks for every repository's own
+    # hooks in that directory instead of .git/hooks, so every hand-installed gate on the machine
+    # stops running at once, silently. A machine-wide finding, stated once rather than per repository.
+    ghp = gg.last("core.hooksPath", "global")
+    if ghp:
+        say("  !! global core.hooksPath=%s -- git reads every repo's own hooks from there, not .git/hooks;" % ghp)
+        say("     each repo's hand-installed gates are skipped. Remove it: git config --global --unset core.hooksPath")
+    say("")
 
-cmd_explain() {
-  case "${1:-}" in
-    GUARDED) say "GUARDED — on commit-msg, pre-commit and pre-push the leak-guard's configured hook passed a clean input and refused a planted marker, each probed with the repo's own hooks switched off. Nothing to do." ;;
-    DARK)    say "DARK — FAIL-OPEN on the named event(s): a planted marker was not refused by the leak-guard. Commits land unguarded there.
+    # The scan's entry is machine-wide: stated once here rather than as one finding per repository.
+    scanoff = ""
+    if not scan_configured():
+        scanoff = "1"
+        say("  !! SCAN-OFF — no hook.secret-scan entry in global config: commits here are not scanned for")
+        say("     secrets. It ships in the public base's ~/.gitconfig; apply that. (hook-doctor explain SCAN-OFF)")
+
+    # PARALLEL. Worktrees are independent, so they are probed several at a time. Results are
+    # collected per worktree and reported in denominator order, so the output does not depend on
+    # which probe finished first.
+    #
+    # PROGRESS, on stderr and only to a terminal: nothing else is printed until every probe
+    # finishes, and a silent run and a hung one look identical. It did, on 2026-09-23.
+    metas = []
+    for wt, src in enumerate_worktrees():
+        if not wt:
+            continue
+        if only_repo and only_repo not in wt:
+            continue
+        metas.append((wt, src))
+    jobs = parallel_jobs()
+    tty = sys.stderr.isatty()
+    progress = tty or os.environ.get("HOOK_DOCTOR_PROGRESS") == "1"
+    if tty:
+        err("  probing %d worktree(s), %d at a time\n" % (len(metas), jobs))
+    empty_hooks()
+
+    def work(wt):
+        sc = None
+        try:
+            info = WtInfo(wt)
+            sc = Scratch(info)
+            r = analyze(wt, info, sc, "check")
+        finally:
+            if sc is not None:
+                sc.cleanup()
+        if progress:
+            err("  done  %s\n" % wt)
+        return r
+
+    todo = [(i, wt) for i, (wt, src) in enumerate(metas) if "MISSING ON DISK" not in src]
+    results = {}
+    with ThreadPoolExecutor(max_workers=jobs) as ex:
+        futs = {i: ex.submit(work, wt) for i, wt in todo}
+        for i, f in futs.items():
+            try:
+                results[i] = f.result()
+            except Exception:
+                results[i] = None
+    if tty:
+        err("\n")
+
+    dark, blocked, unknown, viol, unwired, exempt_lines, warn_lines = [], [], [], [], [], [], []
+    scandark, scanblocked = [], []
+    guarded = exempt = total = external = warnonly = scanned = 0
+    for i, (wt, src) in enumerate(metas):
+        total += 1
+        if "MISSING ON DISK" in src:
+            unknown.append("  %s — declared in mani.yaml but absent on disk" % wt)
+            continue
+        r = results.get(i)
+        if not r or not r["v"] and not r["d"]:
+            unknown.append("  %s — the probe did not complete; NOT counted as clean" % wt)
+            continue
+        v, d, lhp, gv, gd, sv, sd = (r[k] for k in ("v", "d", "lhp", "gv", "gd", "sv", "sd"))
+        if sv == "SCANNED":
+            scanned += 1
+        elif sv == "SCAN-DARK":
+            scandark.append("  %s — %s" % (wt, sd))
+        elif sv == "SCAN-BLOCKED":
+            scanblocked.append("  %s — %s" % (wt, sd))
+        if v == "GUARDED":
+            guarded += 1
+        elif v == "EXEMPT":
+            exempt += 1
+            exempt_lines.append("  %s — %s" % (wt, d))
+        elif v == "WARN-ONLY":
+            warnonly += 1
+            warn_lines.append("  %s — %s" % (wt, d))
+        elif v == "DARK":
+            dark.append("  %s — %s" % (wt, d))
+        elif v == "BLOCKED":
+            blocked.append("  %s — %s" % (wt, d))
+        elif v == "EXTERNAL":
+            external += 1
+        elif v == "SKIP":
+            pass
+        else:
+            unknown.append("  %s — %s" % (wt, d))
+        if lhp:
+            viol.append("  %s — core.hooksPath=%s" % (wt, lhp))
+        if gv == "UNWIRED":
+            unwired.append("  %s — %s" % (wt, gd))
+
+    def block(title, lines):
+        if lines:
+            say(title)
+            for ln in lines:
+                say(ln)
+            say("")
+
+    # LOUD is a requirement, not a tone: this whole defect class is silent, so the count of DARK
+    # worktrees leads and is never buried under per-repo detail. A fail-OPEN worktree outranks a
+    # fail-closed one, because only one of them lets content land.
+    say("SUMMARY: %d DARK (fail-open, commits land ungated) of %d worktree(s) checked" % (len(dark), total))
+    say("")
+    block("DARK — fail-open, highest severity:", dark)
+    block("BLOCKED — fail-closed, nothing leaks but nothing commits:", blocked)
+    block("UNKNOWN — unclassifiable; NOT counted as clean:", unknown)
+    block("GATES-UNWIRED — the repo tracks commit gates that will not run in this worktree:", unwired)
+    block("HOOKSPATH-LOCAL (warning) — the repo sets its own core.hooksPath; the guard still runs, its .git/hooks do not:", viol)
+    block("EXEMPT — legitimately unguarded, with the value that caused it:", exempt_lines)
+    block("WARN-ONLY — the guard reports but refuses nothing (git-leak-policy mode=warn):", warn_lines)
+    block("SCAN-DARK: commits here are NOT scanned for secrets (hook-doctor explain SCAN-DARK)", scandark)
+    block("SCAN-BLOCKED: the secret scan refuses even a clean commit here", scanblocked)
+    say("  GUARDED %d   EXEMPT %d   WARN-ONLY %d   EXTERNAL %d   of %d" % (guarded, exempt, warnonly, external, total))
+    if not scanoff:
+        say("  SCANNED %d of %d (the global secret scan, probed on pre-commit)" % (scanned, total))
+    say("")
+    say("  This report covers %s ONLY. Git config and hooks are per-machine, so a green run here" % host)
+    say("  says nothing about any other machine.")
+
+    if dark or blocked or unknown or unwired or ghp or scanoff or scandark or scanblocked:
+        return 1
+    return 0
+
+
+EXPLAIN = {
+    "GUARDED": "GUARDED — on commit-msg, pre-commit and pre-push the leak-guard's configured hook passed a clean input and refused a planted marker, each probed with the repo's own hooks switched off. Nothing to do.",
+    "DARK": """DARK — FAIL-OPEN on the named event(s): a planted marker was not refused by the leak-guard. Commits land unguarded there.
   Causes, most likely first: the repo disables or redefines the entry locally (git config --show-origin --get-regexp '^hook\\.' names it -- remove it); the base ~/.gitconfig is stale on this machine (apply it).
-  A refusal by something other than the leak-guard is still DARK: that gate is not the guard and can change without anyone noticing." ;;
-    BLOCKED) say "BLOCKED — FAIL-CLOSED on the named event(s): the guard refuses even a clean input, so nothing leaks but nothing commits either.
-  Usually the leak-guard refusing to classify the repo (read its message: an unreadable fleet record, a missing policy file)." ;;
-    EXEMPT)  say "EXEMPT — markers are LEGAL here (leakPolicy=notes|internal, or leakDisable, DECLARED in the fleet record). Correct for the domain's notes repository and its private overlay.
-  Check the printed value is the one you intended: this is also the shape a silently disarmed repo would take." ;;
-    WARN-ONLY) say "WARN-ONLY — on every event the leak-guard reported the planted marker and let it through, because this machine's domain sets mode=warn in ~/.dotlocal/git-leak-policy. The guard is live; it reports and does not refuse, by the domain's choice.
-  If this machine should refuse, remove the mode line or set mode=enforce in the domain's overlay and apply it." ;;
-    UNKNOWN) say "UNKNOWN — a clean input was refused while a planted one passed, or the repo is declared but absent. It is a VERDICT, not a silence: never counted as clean. Read the printed codes." ;;
-    "HOOKSPATH-LOCAL"|"D2-VIOLATION") say "HOOKSPATH-LOCAL — a WARNING. This repo sets its own core.hooksPath. The publish guard still runs (configured hooks ignore core.hooksPath), but git no longer runs the repo's traditional hooks in .git/hooks.
+  A refusal by something other than the leak-guard is still DARK: that gate is not the guard and can change without anyone noticing.""",
+    "BLOCKED": """BLOCKED — FAIL-CLOSED on the named event(s): the guard refuses even a clean input, so nothing leaks but nothing commits either.
+  Usually the leak-guard refusing to classify the repo (read its message: an unreadable fleet record, a missing policy file).""",
+    "EXEMPT": """EXEMPT — markers are LEGAL here (leakPolicy=notes|internal, or leakDisable, DECLARED in the fleet record). Correct for the domain's notes repository and its private overlay.
+  Check the printed value is the one you intended: this is also the shape a silently disarmed repo would take.""",
+    "WARN-ONLY": """WARN-ONLY — on every event the leak-guard reported the planted marker and let it through, because this machine's domain sets mode=warn in ~/.dotlocal/git-leak-policy. The guard is live; it reports and does not refuse, by the domain's choice.
+  If this machine should refuse, remove the mode line or set mode=enforce in the domain's overlay and apply it.""",
+    "UNKNOWN": "UNKNOWN — a clean input was refused while a planted one passed, or the repo is declared but absent. It is a VERDICT, not a silence: never counted as clean. Read the printed codes.",
+    "HOOKSPATH-LOCAL": """HOOKSPATH-LOCAL — a WARNING. This repo sets its own core.hooksPath. The publish guard still runs (configured hooks ignore core.hooksPath), but git no longer runs the repo's traditional hooks in .git/hooks.
   When the repo's own tooling set it to its tracked gates (husky's .husky/_ is the usual case), those gates run natively and run-repo-gates leaves them to git; nothing needs changing unless something in .git/hooks was meant to run too.
-  When it is a leftover: git config --unset core.hooksPath, AND remove whatever re-writes it; unsetting alone reverts at the next install." ;;
-    GATES-UNWIRED) say "GATES-UNWIRED — the repo TRACKS its own commit gates, but nothing runs them in this worktree, so commits skip them silently. The publish guard is a separate verdict.
+  When it is a leftover: git config --unset core.hooksPath, AND remove whatever re-writes it; unsetting alone reverts at the next install.""",
+    "GATES-UNWIRED": """GATES-UNWIRED — the repo TRACKS its own commit gates, but nothing runs them in this worktree, so commits skip them silently. The publish guard is a separate verdict.
   .githooks/<event> or .husky/<event>: run-repo-gates runs them for a repo in the fleet manifest (with a scope:) that is not tagged upstream; add it there, or install node_modules if that is what is missing.
-  tools/hooks/pre-commit or .pre-commit-config.yaml: wire the shared hooks directory once per clone (the repo's README or justfile names the step), or move the gate to .githooks/." ;;
-    NOT-CONFIGURED) say "NOT-CONFIGURED — neither ~/.dotlocal/git-leak-markers nor ~/.dotlocal/git-leak-sensitive exists, so the leak-guard passes every commit on this machine by design: the domain has declared nothing to keep out. A domain enables it by supplying those files from its overlay, with git-leak-policy (private-url= and probe-marker=); the base's overlay skeleton has examples.
-  If this machine's domain DOES supply them, its overlay is not applied here." ;;
-    EXTERNAL) say "EXTERNAL — an upstream clone tagged 'upstream' in the manifest. Not ours to change and not probed. Nothing to do." ;;
-    SCANNED) say "SCANNED — the global secret scan (hook.secret-scan, from the public base) passed a clean commit and refused a planted fake token, probed on pre-commit with the guard and the repo's own hooks switched off. Nothing to do." ;;
-    SCAN-DARK) say "SCAN-DARK — FAIL-OPEN: a planted fake token was not refused by git-secret-scan, so commits here are not scanned for secrets.
+  tools/hooks/pre-commit or .pre-commit-config.yaml: wire the shared hooks directory once per clone (the repo's README or justfile names the step), or move the gate to .githooks/.""",
+    "NOT-CONFIGURED": """NOT-CONFIGURED — neither ~/.dotlocal/git-leak-markers nor ~/.dotlocal/git-leak-sensitive exists, so the leak-guard passes every commit on this machine by design: the domain has declared nothing to keep out. A domain enables it by supplying those files from its overlay, with git-leak-policy (private-url= and probe-marker=); the base's overlay skeleton has examples.
+  If this machine's domain DOES supply them, its overlay is not applied here.""",
+    "EXTERNAL": "EXTERNAL — an upstream clone tagged 'upstream' in the manifest. Not ours to change and not probed. Nothing to do.",
+    "SCANNED": "SCANNED — the global secret scan (hook.secret-scan, from the public base) passed a clean commit and refused a planted fake token, probed on pre-commit with the guard and the repo's own hooks switched off. Nothing to do.",
+    "SCAN-DARK": """SCAN-DARK — FAIL-OPEN: a planted fake token was not refused by git-secret-scan, so commits here are not scanned for secrets.
   Causes, most likely first: the repo disables or redefines the entry locally (git config --show-origin --get-regexp '^hook\\.' names it -- remove it); hook.pre-commit.enabled=false switches off every pre-commit hook.
-  A refusal by some other hook is still SCAN-DARK: that hook is not the scan and can change without anyone noticing." ;;
-    SCAN-BLOCKED) say "SCAN-BLOCKED — FAIL-CLOSED: the secret scan refuses even a clean commit, so nothing commits here. Usually gitleaks is not on PATH or ~/.config/gitleaks/floor.toml is missing: install gitleaks and apply the public base." ;;
-    SCAN-OFF) say "SCAN-OFF — this machine's global git config has no hook.secret-scan entry, so no commit on it is scanned for secrets. It ships in the public base's ~/.gitconfig; apply that (git 2.54+ needed for configured hooks)." ;;
-    *) die "unknown verdict '${1:-}'. One of: GUARDED DARK BLOCKED EXEMPT WARN-ONLY UNKNOWN NOT-CONFIGURED EXTERNAL HOOKSPATH-LOCAL GATES-UNWIRED SCANNED SCAN-DARK SCAN-BLOCKED SCAN-OFF" 2 ;;
-  esac
+  A refusal by some other hook is still SCAN-DARK: that hook is not the scan and can change without anyone noticing.""",
+    "SCAN-BLOCKED": "SCAN-BLOCKED — FAIL-CLOSED: the secret scan refuses even a clean commit, so nothing commits here. Usually gitleaks is not on PATH or ~/.config/gitleaks/floor.toml is missing: install gitleaks and apply the public base.",
+    "SCAN-OFF": "SCAN-OFF — this machine's global git config has no hook.secret-scan entry, so no commit on it is scanned for secrets. It ships in the public base's ~/.gitconfig; apply that (git 2.54+ needed for configured hooks).",
 }
+EXPLAIN["D2-VIOLATION"] = EXPLAIN["HOOKSPATH-LOCAL"]
 
-usage() {
-  cat <<'USAGE'
-usage: hook-doctor <command>
+
+def cmd_explain(verdict):
+    if verdict in EXPLAIN:
+        say(EXPLAIN[verdict])
+        return 0
+    die("unknown verdict '%s'. One of: GUARDED DARK BLOCKED EXEMPT WARN-ONLY UNKNOWN NOT-CONFIGURED EXTERNAL HOOKSPATH-LOCAL GATES-UNWIRED SCANNED SCAN-DARK SCAN-BLOCKED SCAN-OFF" % verdict, 2)
+
+
+USAGE = """usage: hook-doctor <command>
 
   list                    the denominator, each entry with the source that contributed it
   check --path <dir>      classify EXACTLY this directory, no enumeration (the primitive a
@@ -736,25 +1215,61 @@ usage: hook-doctor <command>
 exit: 0 all GUARDED, EXEMPT or WARN-ONLY | 1 a hole was found | 2 refused to report (believe nothing above)
 
 Report-only. It never installs, heals, or writes to a repo.
-USAGE
-}
+"""
 
-cmd=${1:-check}; shift 2>/dev/null || true
-while [ $# -gt 0 ]; do
-  case "$1" in
-    --repo) ONLY_REPO=$2; shift 2 ;;
-    --path) ONE_PATH=$2; shift 2 ;;
-    --quiet) QUIET=1; shift ;;
-    -h|--help) usage; exit 0 ;;
-    *) break ;;
-  esac
-done
 
-case "$cmd" in
-  list)    cmd_list ;;
-  check)   cmd_check ;;
-  explain) cmd_explain "${1:-}" ;;
-  __one)   cmd_one "$@" ;;          # internal: one parallel worker (see cmd_check)
-  -h|--help|help) usage ;;
-  *) usage >&2; exit 2 ;;
-esac
+def main(argv):
+    only_repo = ""
+    one_path = ""
+    quiet = False
+    cmd = argv[0] if argv else "check"
+    rest = argv[1:]
+    while rest:
+        a = rest[0]
+        if a in ("--repo", "--path"):
+            if len(rest) < 2:
+                err("hook-doctor: %s: unbound variable\n" % "$2")
+                return 1
+            if a == "--repo":
+                only_repo = rest[1]
+            else:
+                one_path = rest[1]
+            rest = rest[2:]
+        elif a == "--quiet":
+            quiet = True
+            rest = rest[1:]
+        elif a in ("-h", "--help"):
+            sys.stdout.write(USAGE)
+            return 0
+        else:
+            break
+    if cmd == "list":
+        return cmd_list()
+    if cmd == "check":
+        return cmd_check(one_path, only_repo, quiet)
+    if cmd == "explain":
+        return cmd_explain(rest[0] if rest else "")
+    if cmd in ("-h", "--help", "help"):
+        sys.stdout.write(USAGE)
+        return 0
+    sys.stderr.write(USAGE)
+    return 2
+
+
+if __name__ == "__main__":
+    if hasattr(signal, "SIGPIPE"):
+        signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="surrogateescape")
+        sys.stderr.reconfigure(encoding="utf-8", errors="surrogateescape")
+    except AttributeError:
+        pass
+    try:
+        code = main(sys.argv[1:])
+    except Exit as e:
+        code = e.code
+    except KeyboardInterrupt:
+        code = 130
+    sys.stdout.flush()
+    sys.exit(code)

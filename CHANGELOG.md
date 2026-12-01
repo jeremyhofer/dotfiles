@@ -32,6 +32,23 @@ Entries are newest first.
 
 ---
 
+## 2026-12-01 (`hook-doctor` is now Python; it launches far fewer processes per check)
+
+Nothing to do. Pull and apply as usual. `~/.local/bin/hook-doctor` keeps its name, verbs, flags,
+exit codes and output; only the language changed, from bash to `#!/usr/bin/env python3` (standard
+library only, loads on Python 3.9). The `python3` it needs is the one the other Python tools here
+already need on the `PATH` a shell hook gets, so the chpwd hook in `~/.zshrc` and worktrunk's
+`guard` hook need nothing new.
+
+The point is the cost of `hook-doctor check --path <dir> --quiet`, which runs once a day per
+worktree on `cd`. It now reads the global git config, a worktree's paths and HEAD, its configured
+hooks and its tracked gate files each in one `git` launch instead of one per question, builds the
+planted blob and probe commits itself, and asks `fleet-decl` for `scope`, `leakPolicy` and `leakDisable`
+in at most three bulk `--values` calls per run instead of a call per question and worktree. Every probe still runs `git hook run`. The internal `__one` worker verb is gone;
+`check` probes worktrees on threads rather than through `xargs`.
+
+---
+
 ## 2026-12-01 (the test suites get no git variables outside an allowlist, and a deadline each)
 
 Nothing to do. Pull and apply as usual; the deadline uses `perl`, which every macOS and Linux

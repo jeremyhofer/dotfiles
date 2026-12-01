@@ -79,7 +79,7 @@ run() { # <global config> <args...> -> output, then " rc=<n>". RUNHOME and OVR_M
     HOOK_DOCTOR_MANIFEST="$tmp/mani.yaml" HOOK_DOCTOR_DEVEL_ROOT="$devel" \
     FLEET_RECORD="$tmp/mani.yaml" FLEET_DEVEL_ROOT="$devel" \
     HOOK_DOCTOR_CHEZMOI_SRC=/nonexistent HOOK_DOCTOR_OVERLAY_SRC=/nonexistent \
-    bash "$doctor" "$@" 2>&1; printf ' rc=%s' "$?"
+    "$doctor" "$@" 2>&1; printf ' rc=%s' "$?"
 }
 newrepo() { # <path under $devel> -> a repo with one commit
   d="$devel/$1"; mkdir -p "$d"; git_q init -q "$d"
@@ -160,7 +160,7 @@ rm -f "$k/.git/hooks/commit-msg"
 # The leak-guard refuses to classify a repo when the fleet record is unusable: fail-closed.
 printf 'projects: [unclosed\n' > "$tmp/unusable.yaml"
 p8=$(HOME="$fh" GIT_CONFIG_GLOBAL="$tmp/gcfg" GIT_CONFIG_NOSYSTEM=1 FLEET_RECORD="$tmp/unusable.yaml" \
-     FLEET_DEVEL_ROOT="$devel" bash "$doctor" check --path "$k" 2>&1; printf ' rc=%s' "$?")
+     FLEET_DEVEL_ROOT="$devel" "$doctor" check --path "$k" 2>&1; printf ' rc=%s' "$?")
 want "P8 guard refusing clean input -> BLOCKED" "BLOCKED" "$p8"
 lacks "P8 not reported DARK" "DARK" "$p8"
 
@@ -200,20 +200,31 @@ want "E1 notes policy is EXEMPT"    "leakPolicy=notes"    "$e1"
 want "E1 internal policy is EXEMPT" "leakPolicy=internal" "$e1"
 lacks "E1 neither is DARK"          "DARK —"              "$e1"
 
+# --- E2: nested scopes -> the LONGEST scope decides, so an inner project's verdict is its own ------
+# An outer project (leakPolicy notes, EXEMPT) holds an inner one scoped to a subdirectory of its own
+# (leakPolicy strict, guarded). A repository in the inner scope must get the inner verdict and one in
+# the outer scope but outside the inner must get the outer's; shortest-wins reads the inner as EXEMPT.
+eo=$(newrepo work/eo); ein=$(newrepo work/eo/inner)
+printf 'projects:\n  eo:\n    path: work/eo\n    scope: work/eo\n    leakPolicy: notes\n  eoin:\n    path: work/eo/inner\n    scope: work/eo/inner\n    leakPolicy: strict\n' > "$tmp/mani.yaml"
+want  "E2 outer scope, outside the inner -> the outer's EXEMPT" "leakPolicy=notes" "$(run "$tmp/gcfg" check --path "$eo")"
+e2i=$(run "$tmp/gcfg" check --path "$ein")
+want  "E2 inner scope -> the inner project's verdict, GUARDED" "GUARDED" "$e2i"
+lacks "E2 inner scope is not the outer's exemption" "leakPolicy=notes" "$e2i"
+
 # --- D1: denominator -- a smaller manifest shrinks it; an unreadable one refuses ----------------
 newrepo work/r2 >/dev/null; manifest work/k work/r2
 d1a=$(run "$tmp/gcfg" list); manifest work/k; d1b=$(run "$tmp/gcfg" list)
 n2=$(printf '%s' "$d1a" | grep -c 'mani.yaml:' || true); n1=$(printf '%s' "$d1b" | grep -c 'mani.yaml:' || true)
 [ "$n1" -lt "$n2" ] && ok "D1 removing a project shrinks the denominator ($n2 -> $n1)" || bad "D1 denominator did not shrink" "$n2 -> $n1"
 d1c=$(HOME="$fh" HOOK_DOCTOR_MANIFEST="$tmp/nonexistent.yaml" HOOK_DOCTOR_CHEZMOI_SRC=/nonexistent \
-      HOOK_DOCTOR_OVERLAY_SRC=/nonexistent bash "$doctor" list 2>&1; printf ' rc=%s' "$?")
+      HOOK_DOCTOR_OVERLAY_SRC=/nonexistent "$doctor" list 2>&1; printf ' rc=%s' "$?")
 want "D1 unreadable manifest exits 2" " rc=2" "$d1c"
 
 # D2: a worktree reachable both from the manifest and from the tool's own additions (the chezmoi
 # sources) is listed once.
 d2=$(HOME="$fh" GIT_CONFIG_GLOBAL="$tmp/gcfg" GIT_CONFIG_NOSYSTEM=1 HOOK_DOCTOR_MANIFEST="$tmp/mani.yaml" \
      HOOK_DOCTOR_DEVEL_ROOT="$devel" FLEET_RECORD="$tmp/mani.yaml" FLEET_DEVEL_ROOT="$devel" \
-     HOOK_DOCTOR_CHEZMOI_SRC="$k" HOOK_DOCTOR_OVERLAY_SRC=/nonexistent bash "$doctor" list 2>&1)
+     HOOK_DOCTOR_CHEZMOI_SRC="$k" HOOK_DOCTOR_OVERLAY_SRC=/nonexistent "$doctor" list 2>&1)
 [ "$(printf '%s\n' "$d2" | grep -c "^  $k ")" = 1 ] && ok "D2 a worktree from two sources is listed once" || bad "D2 listed once" "$(printf '%s' "$d2" | grep "$k" | tr '\n' '|')"
 
 # --- B1: a bare CONTAINER root is SKIP, never a verdict ------------------------------------------
@@ -242,7 +253,7 @@ for shape in new old; do
   printf 'projects:\n  enum:\n    path: enum-%s/main\n' "$shape" > "$tmp/mani-enum.yaml"
   le=$(HOME="$fh" GIT_CONFIG_GLOBAL="$tmp/gcfg" GIT_CONFIG_NOSYSTEM=1 HOOK_DOCTOR_MANIFEST="$tmp/mani-enum.yaml" \
        HOOK_DOCTOR_DEVEL_ROOT="$tmp" FLEET_RECORD="$tmp/mani-enum.yaml" FLEET_DEVEL_ROOT="$tmp" \
-       HOOK_DOCTOR_CHEZMOI_SRC=/nonexistent HOOK_DOCTOR_OVERLAY_SRC=/nonexistent bash "$doctor" list 2>&1)
+       HOOK_DOCTOR_CHEZMOI_SRC=/nonexistent HOOK_DOCTOR_OVERLAY_SRC=/nonexistent "$doctor" list 2>&1)
   [ "$(printf '%s\n' "$le" | grep -c "^  $cc/main ")" = 1 ] && [ "$(printf '%s\n' "$le" | grep -c "^  $listed_as ")" = 0 ] \
     && ok "B2 $shape shape: the worktree is listed, the bare repository is not" \
     || bad "B2 $shape shape enumeration" "$(printf '%s' "$le" | tr '\n' '|' | cut -c1-300)"
@@ -323,6 +334,9 @@ want "S2 scan disabled locally -> SCAN-DARK" "SCAN-DARK" "$s2"
 want "S2 names the repo" "work/k — planted" "$s2"
 want "S2 exit 1" " rc=1" "$s2"
 lacks "S2 the guard is still GUARDED" "DARK — fail-open" "$s2"
+s2p=$(run "$tmp/gcfg" check --path "$k")
+want "S2 --path on the same repo -> SCAN-DARK" "SCAN-DARK" "$s2p"
+want "S2 --path exit 1 (it gates worktree creation)" " rc=1" "$s2p"
 git_q -C "$k" config --unset hook.secret-scan.enabled
 git_q -C "$k" config hook.secret-scan.command true
 want "S3 scan command replaced -> SCAN-DARK" "SCAN-DARK" "$(run "$tmp/gcfg" check)"
