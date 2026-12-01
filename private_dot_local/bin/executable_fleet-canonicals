@@ -2660,12 +2660,14 @@ def tool_calls_after(path: str, epoch: int):
 
 def launch_transcript_dir(name: str):
     """Where Claude Code files NAME's transcripts: <transcripts>/<launch directory, every character
-    but letters and digits made `-`>/; None when the record declares no launch directory."""
+    but letters and digits made `-`>/; None when the record declares no launch directory. The launch
+    directory is the one the process ends up in: `..` collapsed and symbolic links followed, as the OS
+    resolves a working directory (the declared `../x` is not `<root>/../x`)."""
     rc, text = DECL("--canonical", name, "canonicalLaunchDir")
     if rc != 0:
         return None
     d = text.rstrip("\n")
-    return "%s/%s" % (TRANSCRIPT_DIR, re.sub(r"[^A-Za-z0-9]", "-", "%s/%s" % (FLEET_ROOT, d)))
+    return "%s/%s" % (TRANSCRIPT_DIR, re.sub(r"[^A-Za-z0-9]", "-", os.path.realpath("%s/%s" % (FLEET_ROOT, d))))
 
 
 def transcript_last_name_is(data: bytes, name: str) -> bool:

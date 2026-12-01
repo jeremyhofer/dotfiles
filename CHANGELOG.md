@@ -32,6 +32,18 @@ Entries are newest first.
 
 ---
 
+## 2026-12-01 (`fleet-canonicals` finds a seat's transcripts when its launch directory has `..`; nothing to do)
+
+Nothing to do. Pull and apply as usual.
+
+A seat whose declared launch directory contains `..` or a symbolic link (for example `../.local/share/chezmoi`
+under the fleet root) had its transcript directory looked up under the unresolved path, which never exists, so
+`up`'s freshness check refused the seat. The Python verbs (`up`, `init`, `refresh`, `down`, the handoff gate) now
+name the directory the way the operating system resolves a working directory: `..` collapsed, links followed.
+`resume` and `resume-at` still use the bash body and keep the old lookup until their port.
+
+---
+
 ## 2026-12-01 (`fleet-canonicals up`, `start`, `init` and `refresh` run in Python; nothing to do)
 
 Nothing to do. Pull and apply as usual.

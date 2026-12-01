@@ -1018,6 +1018,40 @@ def test_init_writes_a_first_launch_handoff_for_a_never_launched_seat(fx, gate):
         "init --up launches the seat", "init --up (rc=%s): %s" % (r.rc, r.out))
 
 
+def test_the_transcript_directory_follows_a_launch_directory_with_dot_dot_and_links(fx, gate):
+    # Claude Code files a seat's transcripts under the directory the OS puts its process in: `..` collapsed,
+    # symbolic links followed. init's "has run" check looks there, so it must name that directory.
+    itd = fx.T / "dd-transcripts"
+    itd.mkdir()
+
+    def dd(launch, tag):
+        rec = fx.T / ("rec-dd-%s.yaml" % tag)
+        rec.write_text((fx.T / "rec.yaml").read_text().replace("canonicalLaunchDir: theta\n", "canonicalLaunchDir: %s\n" % launch))
+        return gate.zfc("init", "--dry-run", "theta-canonical", listing=gate.empty, env={"FLEET_TRANSCRIPT_DIR": itd, "FLEET_RECORD": rec})
+
+    def run_at(launch, tag, real):
+        k = itd / re.sub(r"[^A-Za-z0-9]", "-", str(real))
+        k.mkdir()
+        (k / "s1.jsonl").write_text('{"type":"agent-name","agentName":"theta-canonical","sessionId":"s1"}\n')
+        r = dd(launch, tag)
+        shutil.rmtree(k)
+        return r
+
+    # `../<root's own name>/theta` is the directory theta, reached through a `..`
+    r = run_at("../%s/theta" % fx.T.name, "dotdot", fx.T.resolve() / "theta")
+    chk(r.rc != 0 and "has a session transcript" in r.out,
+        "a launch directory with `..` is looked up under the directory it names", "dot-dot launch directory not resolved (rc=%s): %s" % (r.rc, r.out))
+    # a symbolic link followed by `..`: the OS goes to the link target's parent, not the link's
+    (fx.T / "ddreal" / "inner").mkdir(parents=True)
+    (fx.T / "ddlink").symlink_to(fx.T / "ddreal" / "inner")
+    r = run_at("ddlink/..", "link", fx.T.resolve() / "ddreal")
+    chk(r.rc != 0 and "has a session transcript" in r.out,
+        "a launch directory through a symbolic link is looked up under its real path", "link launch directory not resolved (rc=%s): %s" % (r.rc, r.out))
+    r = dd("ddlink/..", "link-none")
+    chk(r.rc == 0 and "would init" in r.out, "with no transcript there, the same seat is still initialised",
+        "control: init --dry-run refused (rc=%s): %s" % (r.rc, r.out))
+
+
 def test_refresh_refuses_a_missing_or_second_name_and_the_force_self_flag_is_gone(fx, gate):
     r = gate.zfc("refresh")
     chk(r.rc != 0 and "need a canonical name" in r.out, "refresh refuses with no name", "bare refresh (rc=%s): %s" % (r.rc, r.out))
