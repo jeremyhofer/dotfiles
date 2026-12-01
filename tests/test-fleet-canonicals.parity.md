@@ -282,7 +282,7 @@ single test is about 9 s at `-n 2`, which is what bounds the wall time from belo
 | 1628 | wakes an existing session via attach rather than forking it | `test_resume_prefers_waking_over_forking` |
 | 1632 | forking is opt-in (--fork), not the default | `test_resume_prefers_waking_over_forking` |
 | 1639 | the fork path reads the --all listing, so a stopped session is visible | `test_resume_prefers_waking_over_forking` |
-| 1652 | --fork on a LIVE session is refused, with stop-then-fork named as the way through | `test_resume_prefers_waking_over_forking` |
+| 1652 | --fork on a LIVE session is refused, with stop-then-fork named as the way through | `test_resume_never_touches_a_live_session` |
 | 1656 | the fork launches from the SOURCE session's cwd, not the caller's | `test_resume_prefers_waking_over_forking` |
 | 1666 | the fork path records its own temp root, same as launch_canonical | `test_resume_prefers_waking_over_forking` |
 | 1674 | BOTH fork invocations (cd-into-src-cwd and the fallback) carry --settings | `test_resume_prefers_waking_over_forking` |

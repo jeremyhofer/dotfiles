@@ -3,7 +3,7 @@
 # requires-python = ">=3.12"
 # dependencies = ["pytest==8.4.2", "pytest-xdist==3.8.0"]
 # ///
-"""Tests for `fleet-canonicals` (private_dot_local/bin/executable_fleet-canonicals, bash): the roster
+"""Tests for `fleet-canonicals` (private_dot_local/bin/executable_fleet-canonicals, a Python entry point): the roster
 and status verbs, dedupe, the handoff pointer and the freshness gate, `up`, `down`, `refresh`,
 `resume`, `clean`, `init`, the per-launch temp roots, the launch environment, and the autostart
 setting. The request queue is tests/test-fleet-canonicals-requests.py's.
@@ -49,8 +49,8 @@ HERMETIC
 THE TOOL UNDER TEST is private_dot_local/bin/executable_fleet-canonicals. FLEET_CANONICALS_TOOL
 points the suite at a modified COPY of it (a mutant: one defect planted on purpose, to see a case
 fail); a copy must sit beside copies of the queue script it runs, which the tool finds by its own
-path. FLEET_CANONICALS_SH names the bash body the few checks that read inside it use (and that the
-tool runs for the verbs it has not ported); it defaults to private_dot_local/share/fleet-canonicals/.
+path. FLEET_CANONICALS_SH names the bash body the one check that still reads inside it uses (and that the
+tool runs for help and an unknown word); it defaults to private_dot_local/share/fleet-canonicals/.
 
 PARITY: tests/test-fleet-canonicals.parity.md maps each check of the shell suite this file replaced to
 the test that makes it now. The label of each check is the message of its assertion here.
@@ -60,6 +60,7 @@ import datetime
 import json
 import os
 import re
+import select
 import shutil
 import signal
 import subprocess
@@ -75,8 +76,8 @@ HERE = Path(__file__).resolve().parent
 BIN = HERE.parent / "private_dot_local" / "bin"
 TOOL = Path(os.environ.get("FLEET_CANONICALS_TOOL") or BIN / "executable_fleet-canonicals")
 # The bash body, for the checks that read INSIDE it (eval or source a function out of it, assert on its
-# text). The tool is a Python entry point in front of it, which runs the verbs it has ported in process and
-# `exec`s the body for the rest; every check that uses the body is one that goes when its function is ported.
+# text). The tool is a Python entry point in front of it, which runs every verb in process and `exec`s the
+# body only for help and an unknown word; the one check that uses the body goes with it.
 FLEET_CANONICALS_SH = Path(os.environ.get("FLEET_CANONICALS_SH") or BIN.parent / "share" / "fleet-canonicals" / "fleet-canonicals.sh")
 DECL = BIN / "executable_fleet-decl"
 GIT_CONFIG = HERE / "git-isolated.gitconfig"
@@ -412,24 +413,6 @@ def fx(tmp_path, world):
     assert not left, "a case wrote under its HOME: %s" % left
 
 
-def tool_text():
-    return FLEET_CANONICALS_SH.read_text()
-
-
-def function_body(text, name):
-    """What `awk '/^name\\(\\)/,/^\\}/'` printed: from the function's first line to the next line that
-    starts with a closing brace."""
-    out, on = [], False
-    for line in text.split("\n"):
-        if not on and re.match(r"^%s\(\)" % re.escape(name), line):
-            on = True
-        if on:
-            out.append(line)
-            if line.startswith("}"):
-                break
-    return "\n".join(out)
-
-
 # ============================================================================== the roster and dedupe
 
 def rost(fx):
@@ -588,6 +571,45 @@ def test_resume_at_argument_handling(fx):
     r = fx.run("resume-at", "--bogus")
     chk(r.rc != 0 and "unknown argument" in r.out, "resume-at refuses an unknown argument",
         "resume-at accepted an unknown argument (rc=%s): %s" % (r.rc, r.out))
+
+
+def test_resume_at_launches_what_is_missing_once_the_reset_has_passed(fx, leak):
+    # A reset in the past is "go now": the delay is the grace (60s) less the time since, never negative. The
+    # wait over, it runs `up` bare: every missing seat that autostarts is launched, and the exit status is up's.
+    r = leak.up("resume-at", "--at", "@%d" % (fx.now - 3600))
+    started = [l for l in leak.args_log().split("\n") if l]
+    chk(r.rc == 0 and seq(r.out, "resume-at: window resets ", "waking 60s after that, in 0m", "resume-at: reset passed at ", "; launching", "started 3")
+        and len(started) == 3,
+        "resume-at launches every missing seat once the reset has passed", "resume-at did not run up (rc=%s): %s / %s" % (r.rc, started, r.out))
+    (leak.dir / "args.log").write_text("")
+    r = leak.up("resume-at", "--at", "@%d" % (fx.now - 3600), "--dry-run")
+    chk(r.rc == 0 and "resume-at: dry run -- not sleeping, not launching" in r.out and leak.args_log() == "",
+        "resume-at --dry-run neither sleeps nor launches", "the dry run launched (rc=%s): %s" % (r.rc, r.out))
+
+
+def test_resume_at_does_not_launch_before_the_reset(fx, leak):
+    # A reset an hour and 45 seconds away: the process waits (a sleep, nothing scheduled) and has launched
+    # nothing yet. With the 60 seconds' grace it says 61 minutes for as long as the start takes under 45
+    # seconds, and 60 without it.
+    e = dict(fx.env, FLEET_ROOT=str(leak.dir), FLEET_RECORD=str(leak.rec), FLEET_STATE=str(leak.st),
+             FLEET_CLAUDE_CMD=str(leak.dir / "argstub"), LEAKDIR=str(leak.dir), FLEET_AGENTS_JSON_CMD=fx.cat(leak.agents))
+    p = subprocess.Popen([str(TOOL), "resume-at", "--at", "@%d" % (fx.now + 3645)], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=e, start_new_session=True)
+    first = ""
+    try:
+        # Its first line says when it will wake; a loaded machine may take a while to get that far.
+        if select.select([p.stdout], [], [], 60)[0]:
+            first = p.stdout.readline()
+        time.sleep(3)
+        waiting = p.poll() is None
+        launched = leak.args_log()
+    finally:
+        with contextlib.suppress(OSError):
+            os.killpg(p.pid, signal.SIGKILL)
+        said = first + p.communicate()[0]
+    chk(waiting and launched == "" and "in 61m" in said and "launching" not in said,
+        "resume-at waits for the reset before it launches anything",
+        "resume-at did not wait (still running=%s, launched=%r): %s" % (waiting, launched, said))
 
 
 # ============================================================================== the handoff pointer
@@ -1664,33 +1686,36 @@ def test_refresh_refuses_the_session_it_runs_inside(fx, gate):
 # silently loses a value. So these RUN the helpers on whatever platform the suite is on, rather
 # than asserting a spelling.
 
-def helpers_source():
-    lines = tool_text().split("\n")
-    out = [l for l in lines if l.startswith("file_mtime()") or l.startswith("fmt_epoch()")]
-    on = False
-    for l in lines:
-        if not on and l.startswith("parse_time()"):
-            on = True
-        if on:
-            out.append(l)
-            if l.startswith("}"):
-                break
-    return "\n".join(out) + "\n"
+# The helpers are the entry point's own functions (`file_mtime`, `fmt_epoch`, `parse_time`), loaded as a
+# module and called, with the case's environment: `parse_time` runs the `date` first on PATH.
+HELPER_PY = """
+import importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader("fleet_canonicals_entry", sys.argv[1])
+mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(mod)
+got = getattr(mod, sys.argv[2])(*sys.argv[3:])
+if got is None:
+    sys.exit(1)
+print(got)
+"""
 
 
-def run_helper(fx, call):
-    helpers = fx.T / "helpers.sh"
-    helpers.write_text(helpers_source())
-    return fx.sh(". '%s'; %s" % (helpers, call))
+def run_helper(fx, func, *args, path=None):
+    e = dict(fx.env)
+    if path:
+        e["PATH"] = str(path) + os.pathsep + e["PATH"]
+    p = subprocess.run([sys.executable, "-c", HELPER_PY, str(TOOL), func, *map(str, args)], stdin=subprocess.DEVNULL,
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=e)
+    return R(p.returncode, p.stdout.rstrip("\n"))
 
 
 def test_file_mtime_returns_an_epoch(fx):
-    r = run_helper(fx, "file_mtime '%s'" % TOOL)
+    r = run_helper(fx, "file_mtime", TOOL)
     chk(r.out.isdigit(), "file_mtime returns an epoch on this platform (GNU or BSD stat)", "file_mtime did not resolve an mtime here: %s" % r.out)
 
 
 def test_fmt_epoch_formats_an_epoch(fx):
-    r = run_helper(fx, "fmt_epoch 1756000000 '%Y-%m-%d'")
+    r = run_helper(fx, "fmt_epoch", "1756000000", "%Y-%m-%d")
     chk(re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", r.out) is not None, "fmt_epoch formats an epoch on this platform (GNU or BSD date)",
         "fmt_epoch did not format here: %s" % r.out)
 
@@ -1699,13 +1724,13 @@ def test_parse_time_parses_a_real_time_and_refuses_junk(fx):
     # parse_time is the one helper whose two branches are NOT equivalent: GNU takes free-form input,
     # BSD needs an explicit format. Both directions are asserted: a real time must parse, and junk
     # must still be refused, because a greedy BSD format tried too early would accept junk.
-    r = run_helper(fx, "parse_time '2026-08-28 14:30'")
+    r = run_helper(fx, "parse_time", "2026-08-28 14:30")
     chk(r.out.isdigit(), "parse_time parses a date-time on this platform (GNU or BSD date)", "parse_time did not parse a real time here: %s" % r.out)
-    r = run_helper(fx, "parse_time 'not-a-time'")
+    r = run_helper(fx, "parse_time", "not-a-time")
     chk(r.rc != 0 and r.out == "", "parse_time still refuses junk on this platform", "parse_time accepted junk (rc=%s): %s" % (r.rc, r.out))
     # A minute-precision time is the START of its minute on every platform. On darwin it once was not
     # (see the BSD test below), which is how the pre-apply run refused a same-minute park.
-    r = run_helper(fx, "parse_time '2026-08-28 14:30'")
+    r = run_helper(fx, "parse_time", "2026-08-28 14:30")
     chk(r.out.isdigit() and int(r.out) % 60 == 0, "parse_time gives a minute-precision time zero seconds on this platform",
         "parse_time gave a minute-precision time nonzero seconds here: %s" % r.out)
 
@@ -1733,12 +1758,16 @@ print(int(d.timestamp()))
 '''
 
 
-def run_helper_bsd(fx, call):
+def run_helper_bsd(fx, func, *args):
+    """The helper with a BSD-semantics `date` first on PATH: `-d` is refused, `-j -f FMT STRING +%s` is the stand-in."""
     emu = fx.T / "bsd-date.py"
     emu.write_text(BSD_DATE_EMULATOR)
-    shim = ('date() { [ "$1" = -d ] && return 1; [ "$1" = -j ] && [ "$2" = -f ] || return 2; '
-            '"%s" -I "%s" "$3" "$4" "$5"; }\n' % (sys.executable, emu))
-    return run_helper(fx, shim + call)
+    bindir = fx.T / "bsd-bin"
+    bindir.mkdir(exist_ok=True)
+    date = bindir / "date"
+    date.write_text('#!/bin/sh\n[ "$1" = -d ] && exit 1\n[ "$1" = -j ] && [ "$2" = -f ] || exit 2\nexec "%s" -I "%s" "$3" "$4" "$5"\n' % (sys.executable, emu))
+    date.chmod(0o755)
+    return run_helper(fx, func, *args, path=bindir)
 
 
 def local_epoch(*parts):
@@ -1754,9 +1783,9 @@ def test_parse_time_bsd_branch_fills_no_field_from_the_clock(fx):
         ("14:30", local_epoch(2026, 1, 2, 14, 30, 0), "a time alone is today at that minute, zero seconds"),
     ]
     for at, want, what in cases:
-        r = run_helper_bsd(fx, "parse_time '%s'" % at)
+        r = run_helper_bsd(fx, "parse_time", at)
         chk(r.out == str(want), "BSD branch: %s (%s)" % (what, at), "BSD branch: %s: got %r, want %s" % (at, r.out, want))
-    r = run_helper_bsd(fx, "parse_time 'not-a-time'")
+    r = run_helper_bsd(fx, "parse_time", "not-a-time")
     chk(r.rc != 0 and r.out == "", "BSD branch: junk is still refused", "BSD branch accepted junk (rc=%s): %s" % (r.rc, r.out))
 
 
@@ -1888,12 +1917,119 @@ def test_remote_control_follows_the_machine_key_and_the_seats_override(fx, leak)
         "manifest true over config unset: %s" % a)
 
 
-def test_resume_forks_carry_the_remote_control_arguments(fx):
-    body = function_body(tool_text(), "cmd_resume").split("\n")
-    needle = '-n "$name" ${rc_args[@]+"${rc_args[@]}"} --resume "$uuid"'
-    n = sum(1 for l in body if needle in l)
-    chk(n == 2, "BOTH resume --fork invocations carry the Remote Control arguments",
-        "expected the Remote Control arguments on both fork invocations, found %s" % n)
+# `resume` wakes or forks a session, so these cases run it against a stand-in `claude` that records each call
+# (`attach`, a fork's `--bg ... --resume`, `rm`), the environment and working directory it was started in,
+# and, when told to, swaps in the sessions listing the real one would show afterwards. Every launch is
+# asserted on what reached the stand-in, which is the interface; none reads the tool's text.
+STUB_RESUME = """#!/bin/sh
+verb=rm
+case "$1" in attach) verb=attach ;; esac
+for a in "$@"; do [ "$a" = --resume ] && verb=fork; done
+printf '%s: %s\\n' "$verb" "$*" >> "$LEAKDIR/calls.log"
+if [ "$verb" != rm ]; then { pwd; env; } > "$LEAKDIR/$verb.env"; fi
+if [ -f "$LEAKDIR/after-$verb.live" ]; then
+  cp "$LEAKDIR/after-$verb.live" "$LEAKDIR/live.json"; cp "$LEAKDIR/after-$verb.all" "$LEAKDIR/all.json"
+fi
+"""
+RESUME_UUID = "a1a1a1a1-0000-4000-8000-000000000001"
+
+
+class ResumeWorld:
+    """One seat (one-canonical) with a stopped session `a1a1a1a1` and a stand-in claude. `live.json` is the
+    default sessions listing, `all.json` the one with the stopped rows; the stand-in swaps them for the
+    `after-<verb>.*` files when it is called, as the real claude's listing changes once a session is woken
+    or forked."""
+
+    def __init__(self, fx, leak):
+        self.fx, self.leak, self.d = fx, leak, leak.dir
+        self.src = self.d / "srccwd"
+        self.src.mkdir()
+        stub = self.d / "resume-stub"
+        stub.write_text(STUB_RESUME)
+        stub.chmod(0o755)
+        (self.d / "calls.log").write_text("")
+        tr = fx.ftd / "proj" / (RESUME_UUID + ".jsonl")
+        tr.write_text('{"type":"user","timestamp":"2026-01-01T00:00:00.000Z"}\n')
+        self.frag = self.d / "resume.frag"
+        self.frag.write_text("FLEET_T13_PROBE=from the fragment\n")
+        self.stopped()
+
+    def row(self, ident, pid, started, cwd=None, name="one-canonical"):
+        return {"pid": pid, "id": ident, "name": name, "sessionId": ident, "startedAt": started,
+                "cwd": str(cwd if cwd is not None else self.src), "state": "done" if pid is None else "running"}
+
+    def listing(self, live, all_=None, after=None):
+        """The listings now; AFTER is (verb, live rows, all rows) the stand-in swaps in at that verb."""
+        (self.d / "live.json").write_text(json.dumps(live))
+        (self.d / "all.json").write_text(json.dumps(live if all_ is None else all_))
+        if after:
+            verb, alive, alla = after
+            (self.d / ("after-%s.live" % verb)).write_text(json.dumps(alive))
+            (self.d / ("after-%s.all" % verb)).write_text(json.dumps(alla))
+
+    def stopped(self, cwd=None):
+        """The seat's last session stopped (no pid), what a fork or a wake starts from. The default listing
+        carries a second, older row too: the fork's own check finds a row that is not the one forked from."""
+        old = self.row("a1a1a1a1", None, 2000, cwd)
+        extra = self.row("b2b2b2b2", None, 1000, cwd)
+        self.listing([old, extra], [old, extra])
+
+    def arm(self, after):
+        """Keep the listings as they are and have the stand-in swap in AFTER when called."""
+        self.listing(json.loads((self.d / "live.json").read_text()), json.loads((self.d / "all.json").read_text()), after)
+
+    def run(self, *args, env=None):
+        e = {"FLEET_CLAUDE_CMD": self.d / "resume-stub", "LEAKDIR": self.d,
+             "FLEET_AGENTS_JSON_CMD": "cat %s" % (self.d / "live.json"),
+             "FLEET_AGENTS_JSON_ALL_CMD": "cat %s" % (self.d / "all.json"),
+             "FLEET_TRANSCRIPT_DIR": self.fx.ftd, "SSH_CONNECTION": None, "FLEET_LAUNCH_ENV": None,
+             "FLEET_REMOTE_CONTROL": ""}
+        e.update(env or {})
+        (self.d / "calls.log").write_text("")
+        for f in self.d.glob("*.env"):
+            f.unlink()
+        return self.leak.up("resume", "one-canonical", *args, env=e)
+
+    def calls(self):
+        return [l for l in (self.d / "calls.log").read_text().split("\n") if l]
+
+    def env_of(self, verb):
+        f = self.d / (verb + ".env")
+        return f.read_text().split("\n") if f.exists() else None
+
+    def after_fork(self, cwd=None):
+        """What the listing shows once the fork has started: a new row, newest, running."""
+        new = self.row("c3c3c3c3", 4999955, 9000, cwd)
+        old = self.row("a1a1a1a1", None, 2000, cwd)
+        return ("fork", [new], [new, old])
+
+    def after_wake(self):
+        woken = self.row("a1a1a1a1", 4999955, 2000)
+        return ("attach", [woken], [woken])
+
+
+@pytest.fixture
+def rs(fx, leak):
+    return ResumeWorld(fx, leak)
+
+
+def test_resume_forks_carry_the_remote_control_arguments(fx, rs):
+    # BOTH fork launches (from the source session's directory, and the fallback when that directory is
+    # gone) carry the Remote Control arguments, before the --resume; with it off neither does.
+    for label, cwd in (("the source directory", None), ("the fallback launch, source directory gone", rs.d / "gone")):
+        for rc_env, wanted in (("true", True), ("", False)):
+            rs.stopped(cwd)
+            rs.arm(rs.after_fork(cwd))
+            r = rs.run("--fork", env={"FLEET_REMOTE_CONTROL": rc_env})
+            forks = [c for c in rs.calls() if c.startswith("fork:")]
+            if wanted:
+                chk(r.rc == 0 and len(forks) == 1 and "-n one-canonical --remote-control one-canonical --resume %s" % RESUME_UUID in forks[0],
+                    "BOTH resume --fork invocations carry the Remote Control arguments",
+                    "the fork from %s lacked the Remote Control arguments (rc=%s): %s / %s" % (label, r.rc, forks, r.out))
+            else:
+                chk(r.rc == 0 and len(forks) == 1 and "--remote-control" not in forks[0],
+                    "a resume --fork with Remote Control off carries no Remote Control arguments (control)",
+                    "the fork from %s carried them with it off (rc=%s): %s" % (label, r.rc, forks))
 
 
 # ---- the launch environment: macOS refuses a launch over SSH; the launch fragment -------------------
@@ -2000,10 +2136,29 @@ def test_refresh_and_resume_refuse_over_ssh_before_acting(fx, le):
         "macOS over SSH: resume was not refused (rc=%s): %s" % (r.rc, r.out))
 
 
-def test_resume_applies_the_launch_fragment_to_every_launch(fx):
-    n = sum(1 for l in function_body(tool_text(), "cmd_resume").split("\n") if "apply_launch_env" in l)
-    chk(n == 3, "resume applies the launch fragment to the wake and to BOTH fork invocations",
-        "expected apply_launch_env on resume's wake and both forks, found %s" % n)
+def test_resume_applies_the_launch_fragment_to_every_launch(fx, rs):
+    # The wake (`claude attach`, which can start the daemon) and BOTH fork launches get the fragment's
+    # variables in the environment they start claude in.
+    probe = "FLEET_T13_PROBE=from the fragment"
+    env = {"FLEET_LAUNCH_ENV": rs.frag}
+    rs.arm(rs.after_wake())
+    r = rs.run(env=env)
+    chk(r.rc == 0 and any(c.startswith("attach: attach a1a1a1a1") for c in rs.calls()) and probe in (rs.env_of("attach") or []),
+        "resume applies the launch fragment to the wake and to BOTH fork invocations",
+        "the wake did not carry the fragment (rc=%s): %s / %s" % (r.rc, rs.calls(), r.out))
+    for label, cwd in (("the source directory", None), ("the fallback, source directory gone", rs.d / "gone")):
+        rs.stopped(cwd)
+        rs.arm(rs.after_fork(cwd))
+        r = rs.run("--fork", env=env)
+        chk(r.rc == 0 and probe in (rs.env_of("fork") or []),
+            "resume applies the launch fragment to the wake and to BOTH fork invocations",
+            "the fork from %s did not carry the fragment (rc=%s): %s" % (label, r.rc, r.out))
+    # Over SSH on Linux the fragment is not read, so no launch carries it (control).
+    rs.stopped()
+    rs.arm(rs.after_fork())
+    r = rs.run("--fork", env=dict(env, SSH_CONNECTION=SSHC, FLEET_OS="Linux"))
+    chk(r.rc == 0 and rs.env_of("fork") is not None and probe not in rs.env_of("fork"),
+        "resume over SSH on Linux does not read the launch fragment (control)", "the fragment reached a launch over SSH: %s" % r.out)
 
 
 def test_the_launchd_domain_hook_decides_where_a_macos_launch_may_run(fx, le):
@@ -2172,35 +2327,147 @@ def test_every_launch_gets_a_temp_root_that_is_recorded_and_passed(fx, leak):
 # live-session runs: spawning real sessions in a suite is not worth the cost, and these are the
 # properties that regressed or nearly did while authoring.
 
-def test_resume_prefers_waking_over_forking(fx):
-    text = tool_text()
-    body = function_body(text, "cmd_resume")
-    chk('attach "$row_id"' in text, "wakes an existing session via attach rather than forking it",
-        "no attach path in resume -- every resume would duplicate a transcript")
-    chk("force_fork" in text, "forking is opt-in (--fork), not the default", "no --fork opt-in; the lossy path must be chosen deliberately")
-    # The fork path must read the ALL listing: a stopped session is exactly what --fork branches from,
-    # and the live listing drops those.
-    chk("json=$(agents_json_all)" in body, "the fork path reads the --all listing, so a stopped session is visible",
-        "fork reads the live-only listing: --fork on a stopped session cannot see it")
-    # Forking a LIVE session is refused outright: the copy would be seeded from a transcript still
-    # being written, so it branches from an arbitrary mid-write moment. The escape hatch is
-    # stop-then-fork, so nothing is prevented, only made deliberate.
-    chk("fork is REFUSED on a live session" in body, "--fork on a LIVE session is refused, with stop-then-fork named as the way through",
-        "--fork would branch a live session from a transcript still being written")
-    # A fork inherits the CALLER's cwd, and cwd selects the project: forking a canonical from the
-    # wrong directory brings it up on another project's context while still carrying the right NAME.
-    chk("src_cwd" in body, "the fork launches from the SOURCE session's cwd, not the caller's", "fork ignores the source cwd: right name, wrong project")
-    # A fork is a real launch too, and the fix this guards is that fork was the one launch path missed
-    # the first time a temp-root pass was written.
-    chk('record_tmproot "$name" "$root"' in body, "the fork path records its own temp root, same as launch_canonical",
-        "resume's fork path never calls record_tmproot -- a forked session would share/leak a root")
-    # Both invocations (the branch that cd's into the source cwd, and the fallback) must carry the
-    # flag. Counting rather than a single containment: a regression that dropped it from only ONE of
-    # the two would still pass, since the other occurrence matches.
-    n = sum(1 for l in body.split("\n") if '--resume "$uuid" --settings "$settings"' in l)
-    chk(n == 2, "BOTH fork invocations (cd-into-src-cwd and the fallback) carry --settings",
-        "expected --settings on both fork invocations, found %s: %s" % (n, body))
+def test_resume_prefers_waking_over_forking(fx, rs):
+    # A stopped session is WOKEN: `claude attach` runs, nothing is forked, no row is closed.
+    rs.arm(rs.after_wake())
+    r = rs.run()
+    calls = rs.calls()
+    chk(r.rc == 0 and len(calls) == 1 and calls[0] == "attach: attach a1a1a1a1" and "woken, NOT forked" in r.out,
+        "wakes an existing session via attach rather than forking it",
+        "a stopped session was not woken in place (rc=%s): %s / %s" % (r.rc, calls, r.out))
+    # The dry run says what it would do, and does nothing.
+    rs.stopped()
+    r = rs.run("--dry-run")
+    chk(r.rc == 0 and "would wake" in r.out and rs.calls() == [], "a dry run of a wake starts nothing",
+        "the dry run started something or did not name the wake (rc=%s): %s / %s" % (r.rc, rs.calls(), r.out))
+    # Forking is opt-in: --fork on the same stopped session forks, and the launch is `--bg ... --resume`.
+    rs.stopped()
+    rs.arm(rs.after_fork())
+    r = rs.run("--fork")
+    calls = rs.calls()
+    forks = [c for c in calls if c.startswith("fork:")]
+    chk(r.rc == 0 and len(forks) == 1 and not any(c.startswith("attach:") for c in calls),
+        "forking is opt-in (--fork), not the default", "--fork did not fork, or woke as well (rc=%s): %s / %s" % (r.rc, calls, r.out))
+    # The dry run of a fork names EVERY row the real run would close, newest first, the one forked from included.
+    rows = [rs.row("a1a1a1a1", None, 2000), rs.row("b2b2b2b2", 4999966, 1000), rs.row("d4d4d4d4", None, 500)]
+    rs.listing(rows, rows)
+    r = rs.run("--dry-run", "--fork")
+    chk(r.rc == 0 and rs.calls() == [] and seq(r.out, "would resume one-canonical", RESUME_UUID, "would close id a1a1a1a1 pid none",
+                                              "would close id b2b2b2b2 pid 4999966", "would close id d4d4d4d4 pid none", "every row above is then closed"),
+        "a dry run of a fork lists every row it would close", "the dry run understated what it would close (rc=%s): %s" % (r.rc, r.out))
+    # --prompt replaces the default prompt, which is the last argument of the launch.
+    rs.stopped()
+    rs.arm(rs.after_fork())
+    r = rs.run("--fork", "--prompt", "my own words")
+    fork = [c for c in rs.calls() if c.startswith("fork:")]
+    chk(r.rc == 0 and len(fork) == 1 and fork[0].endswith(" my own words") and "Resumed by fleet-canonicals" not in fork[0],
+        "--prompt is the prompt of the fork", "the fork did not carry the given prompt (rc=%s): %s" % (r.rc, fork))
+    rs.stopped()
+    rs.arm(rs.after_fork())
+    r = rs.run("--fork")
+    fork = [c for c in rs.calls() if c.startswith("fork:")]
+    chk(r.rc == 0 and len(fork) == 1 and fork[0].endswith("Confirm in one line what you were working on before this resume."),
+        "without --prompt the fork carries the default prompt", "the default prompt is not the fork's last argument (rc=%s): %s" % (r.rc, fork))
+    # The fork path reads the --all listing: the live one drops a stopped session, which is exactly what
+    # --fork branches from.
+    rs.stopped()
+    old = rs.row("a1a1a1a1", None, 2000)
+    rs.listing([], [old], ("fork", [rs.row("c3c3c3c3", 4999955, 9000)], [rs.row("c3c3c3c3", 4999955, 9000), old]))
+    r = rs.run("--fork")
+    chk(r.rc == 0 and any(c.startswith("fork:") for c in rs.calls()) and seq(r.out, "forking", "up       one-canonical", "closing"),
+        "the fork path reads the --all listing, so a stopped session is visible",
+        "--fork cannot see a stopped session the live listing drops (rc=%s): %s" % (r.rc, r.out))
+    # The fork launches from the SOURCE session's cwd, not the caller's: cwd selects the project.
+    env = rs.env_of("fork")
+    chk(env is not None and os.path.realpath(env[0]) == os.path.realpath(str(rs.src)),
+        "the fork launches from the SOURCE session's cwd, not the caller's",
+        "the fork started in %s, not the source directory: %s" % (env[0] if env else None, r.out))
+    # A fork is a real launch too: it records its OWN temp root, and the --settings it passes names it.
+    fork = [c for c in rs.calls() if c.startswith("fork:")][0]
+    rec = (rs.leak.st / "one-canonical.tmproot").read_text().strip()
+    chk(rec.startswith(str(fx.T / "tmproots") + "/c-one-") and os.path.isdir(rec) and ('"CLAUDE_CODE_TMPDIR":"%s"' % rec) in fork,
+        "the fork path records its own temp root, same as launch_canonical",
+        "the fork's temp root was not recorded or not passed (record %r): %s" % (rec, fork))
+    chk(fork.index("--resume %s --settings " % RESUME_UUID) > 0,
+        "BOTH fork invocations (cd-into-src-cwd and the fallback) carry --settings", "the fork lacks --settings: %s" % fork)
+    rs.stopped(rs.d / "gone")
+    rs.arm(rs.after_fork(rs.d / "gone"))
+    r = rs.run("--fork")
+    fork = [c for c in rs.calls() if c.startswith("fork:")]
+    chk(r.rc == 0 and len(fork) == 1 and ("--resume %s --settings " % RESUME_UUID) in fork[0] and "source cwd unknown or gone" in r.out,
+        "BOTH fork invocations (cd-into-src-cwd and the fallback) carry --settings",
+        "the fallback fork lacks --settings or did not say where it started (rc=%s): %s / %s" % (r.rc, fork, r.out))
 
+
+def test_a_fork_that_produces_no_session_closes_nothing(fx, rs):
+    # Nothing is closed before the new session is seen: a launch that produced no new row closes nothing.
+    # (40 seconds of polling.)
+    rs.stopped()
+    (rs.d / "after-fork.live").unlink(missing_ok=True)
+    (rs.d / "after-fork.all").unlink(missing_ok=True)
+    only = [rs.row("a1a1a1a1", None, 2000)]
+    rs.listing(only, only)
+    r = rs.run("--fork", env={"FLEET_AGENTS_JSON_CMD": "cat %s" % (rs.d / "live.json")})
+    chk(r.rc != 0 and "NOT closing the old row" in r.out and not any(c.startswith("rm:") for c in rs.calls()),
+        "a fork that produces no new session closes nothing", "the old row was closed or the failure unreported (rc=%s): %s / %s" % (r.rc, rs.calls(), r.out))
+
+
+def test_resume_never_touches_a_live_session(fx, rs):
+    # The plan's plant: a LIVE session is neither woken nor forked, with or without --fork. A real sleeper
+    # stands for its process.
+    with rs.fx.sleeper() as procs:
+        live = rs.row("a1a1a1a1", procs[0].pid, 2000)
+        rs.listing([live], [live], rs.after_fork())
+        r = rs.run()
+        chk(r.rc == 0 and rs.calls() == [] and seq(r.out, "live     one-canonical", "is already running (pid %d)" % procs[0].pid, "claude attach a1a1a1a1"),
+            "resume of a live session starts nothing and says to attach",
+            "a live session was woken or forked (rc=%s): %s / %s" % (r.rc, rs.calls(), r.out))
+        r = rs.run("--fork")
+        chk(r.rc == 1 and rs.calls() == [] and "--fork is REFUSED on a live session" in r.out and "`fleet-canonicals down one-canonical` first" in r.out,
+            "--fork on a LIVE session is refused, with stop-then-fork named as the way through",
+            "--fork branched a live session (rc=%s): %s / %s" % (r.rc, rs.calls(), r.out))
+        r = rs.run("--dry-run", "--fork")
+        chk(r.rc == 1 and rs.calls() == [] and "would resume" not in r.out, "the refusal holds under --dry-run too",
+            "the dry run did not refuse (rc=%s): %s" % (r.rc, r.out))
+    # The session this command runs inside is named as such, and left alone the same way.
+    me = rs.row("a1a1a1a1", os.getpid(), 2000)
+    rs.listing([me], [me], rs.after_fork())
+    r = rs.run()
+    chk(r.rc == 0 and rs.calls() == [] and "refuse   one-canonical" in r.out and "that is THIS session (pid %d)" % os.getpid() in r.out,
+        "resume names the session it is running inside, and does not touch it",
+        "the caller's own session was not recognized (rc=%s): %s / %s" % (r.rc, rs.calls(), r.out))
+
+
+def test_resume_falls_back_to_a_fork_when_the_wake_does_not_take(fx, rs):
+    # `attach` ran but the session never came back: say so, then fork, announced. (30 seconds of polling.)
+    rs.arm(rs.after_fork())
+    r = rs.run()
+    forks = [c for c in rs.calls() if c.startswith("fork:")]
+    chk(r.rc == 0 and rs.calls()[0] == "attach: attach a1a1a1a1" and len(forks) == 1
+        and seq(r.out, "waking", "wake did not bring it back within 30s -- falling back to a fork", "forking", "id c3c3c3c3 (was a1a1a1a1)"),
+        "a wake that does not take falls back to a fork, announced",
+        "no announced fallback (rc=%s): %s / %s" % (r.rc, rs.calls(), r.out))
+
+
+def test_resume_refuses_what_it_cannot_resume(fx, rs):
+    r = rs.run("--bogus")
+    chk(r.rc == 2 and "resume: unknown option '--bogus' (usage: resume <name> [--dry-run] [--fork] [--prompt TEXT])" in r.out,
+        "resume refuses an unknown option", "resume took an unknown option (rc=%s): %s" % (r.rc, r.out))
+    r = rs.leak.up("resume")
+    chk(r.rc == 2 and "resume: a canonical name is required (usage: resume <name> [--dry-run])" in r.out,
+        "resume wants a name", "resume without a name (rc=%s): %s" % (r.rc, r.out))
+    r = rs.run("two-canonical")
+    chk(r.rc == 2 and "resume: one name at a time (got 'one-canonical' and 'two-canonical')" in r.out, "resume takes one name",
+        "resume took two names (rc=%s): %s" % (r.rc, r.out))
+    rs.listing([], [])
+    r = rs.run()
+    chk(r.rc == 2 and "resume: no session listed for 'one-canonical' -- nothing to resume. Use `up`" in r.out and rs.calls() == [],
+        "a seat with no session is refused, naming up", "a seat with no session (rc=%s): %s / %s" % (r.rc, rs.calls(), r.out))
+    rs.stopped()
+    (fx.ftd / "proj" / (RESUME_UUID + ".jsonl")).unlink()
+    r = rs.run("--fork")
+    chk(r.rc == 2 and "resume: no transcript found for 'one-canonical' (id a1a1a1a1) -- cannot resume without one." in r.out and rs.calls() == [],
+        "a session with no transcript is refused", "resume without a transcript (rc=%s): %s / %s" % (r.rc, rs.calls(), r.out))
 
 
 # ---- resume-proof freshness gate, and the --force hatch ----------------------------------------------

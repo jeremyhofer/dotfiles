@@ -13,15 +13,14 @@ WHAT RUNS HERE AND WHAT DOES NOT. A verb is ported whole or not at all:
     `request`, `follow`, `serve-requests` and `snapshot` (the queue file, fleet-canonicals-queue, is
     loaded as a module, so no interpreter starts for them);
   * the launch path: `up`/`start`, `init` and `refresh`, with the launch's own helpers (the settings, the seat
-    record, the launch fragment, the temp root, Remote Control) and the gate above;
-  * everything else (`resume`, `resume-at`, help, and an unknown word) is `exec` of bash on the bash body with
-    the arguments unchanged. FLEET_CANONICALS_SH names another body.
+    record, the launch fragment, the temp root, Remote Control) and the gate above, and the two verbs that
+    resume a session or wait to launch: `resume` (wake in place, else fork) and `resume-at`;
+  * everything else (help, and an unknown word) is `exec` of bash on the bash body with the arguments
+    unchanged. FLEET_CANONICALS_SH names another body.
     The body reads FLEET_CANONICALS_ARGV0, set here to the path this tool was invoked as, where it
     would have read $0.
-  The bash body keeps its own copy of every ported verb and helper for now: the verbs still run
-  there (`resume`, `resume-at`) call `claude_bin`, `run_bounded`, the launch helpers, `close_one`,
-  `rm_tmproot`, `self_pid_from_json`, the handoff gate and the usage-cache readers, and each copy goes with
-  the last verb that uses it.
+  The bash body keeps its own copy of every ported verb and helper until it goes with the last `exec`; no
+  verb that does work runs there any more.
 
 WHY IT EXISTS. `status` ran one `jq` per pid record in ~/.claude/sessions for each seat the
 snapshot read as dead (thousands of launches), and every timer pass started bash, then an
@@ -1858,6 +1857,15 @@ def cleanup_tmproot_if_gone(name: str) -> None:
         rm_tmproot(name)
 
 
+def newest_first(rows: list, name: str) -> list:
+    """`[.[]|select(.name==$n)] | sort_by(.startedAt) | reverse`: NAME's rows, the most recently started
+    first. The caller has ruled out an element jq could not index (jq_index_error)."""
+    ordered = sorted((r for r in rows if isinstance(r, dict) and r.get("name") == name),
+                     key=lambda r: jq_order(r.get("startedAt")))
+    ordered.reverse()
+    return ordered
+
+
 def cmd_dedupe(args: list) -> int:
     dry, only = 0, ""
     for a in args:
@@ -1888,11 +1896,9 @@ def cmd_dedupe(args: list) -> int:
         if bad:
             err(bad)
             continue
-        mine = [r for r in rows if isinstance(r, dict) and r.get("name") == name]
-        if len(mine) <= 1:
+        ordered = newest_first(rows, name)
+        if len(ordered) <= 1:
             continue
-        ordered = sorted(mine, key=lambda r: jq_order(r.get("startedAt")))
-        ordered.reverse()
         lines = ["%s %s" % (jq_str(r.get("pid")) if jq_present(r.get("pid")) else "-", jq_str(r.get("id")))
                  for r in ordered[1:]]
         text = "\n".join(lines).rstrip("\n")
@@ -2286,11 +2292,8 @@ def no_reset_die(verb: str) -> None:
     die("%s: no reset time cached yet -- pass --at '<time>' instead" % verb)
 
 
-def cmd_wait_for_reset(args: list) -> int:
-    """Block until the usage window resets, then exit; it launches nothing. This is the in-session
-    form: a live session runs it with the Bash tool's run_in_background and the harness re-invokes
-    that session when it exits. It prints its own pid first, so that "verify it is armed" is one
-    check."""
+def reset_args(verb: str, args: list):
+    """(dry, at, grace) from the arguments the two waiting verbs share."""
     dry, at, grace = 0, "", 60
     i = 0
     while i < len(args):
@@ -2301,8 +2304,17 @@ def cmd_wait_for_reset(args: list) -> int:
             i += 1
             at = args[i] if i < len(args) else ""
         else:
-            die("wait-for-reset: unknown argument '%s'" % a)
+            die("%s: unknown argument '%s'" % (verb, a))
         i += 1
+    return dry, at, grace
+
+
+def reset_plan(verb: str, at: str, grace: int):
+    """(target, delay): the epoch to wait for and the seconds to sleep, as both waiting verbs resolve them.
+    Wakes slightly AFTER the reported reset, since the stamp is the boundary itself and a launch can still
+    be refused at that moment. Never negative: a target in the past means "go now". DELAY is None where the
+    cached value is not a whole number (the body's arithmetic failed with its own message, left the delay
+    empty, and went on: "in 0m", and no wait)."""
     if at:
         target = parse_time(at)
         ok = target is not None
@@ -2310,20 +2322,26 @@ def cmd_wait_for_reset(args: list) -> int:
         target, ok = usage_reset_epoch()
     if not ok:
         if not at:
-            no_reset_die("wait-for-reset")
-        die("wait-for-reset: could not parse time '%s'" % at)
+            no_reset_die(verb)
+        die("%s: could not parse time '%s'" % (verb, at))
     if not target:
-        no_reset_die("wait-for-reset")
-    # Wakes slightly AFTER the reported reset, since the stamp is the boundary itself and a launch
-    # can still be refused at that moment. Never negative: a target in the past means "go now".
+        no_reset_die(verb)
     whole = re.fullmatch(r"[ \t]*(-?[0-9]+)[ \t]*", target)
     delay = None
     if whole:
         delay = max(0, int(whole.group(1)) - int(time.time()) + grace)
     else:
-        # A cached value that is not a whole number (the body's arithmetic failed with its own message,
-        # left the delay empty, and went on: "in 0m", and no wait).
-        err("fleet-canonicals: wait-for-reset: the reset value '%s' is not a whole number of seconds\n" % target)
+        err("fleet-canonicals: %s: the reset value '%s' is not a whole number of seconds\n" % (verb, target))
+    return target, delay
+
+
+def cmd_wait_for_reset(args: list) -> int:
+    """Block until the usage window resets, then exit; it launches nothing. This is the in-session
+    form: a live session runs it with the Bash tool's run_in_background and the harness re-invokes
+    that session when it exits. It prints its own pid first, so that "verify it is armed" is one
+    check."""
+    dry, at, grace = reset_args("wait-for-reset", args)
+    target, delay = reset_plan("wait-for-reset", at, grace)
     out("wait-for-reset: ARMED pid %d -- window resets %s, waking %ds later, in %dm\n"
         % (os.getpid(), fmt_epoch(target, "%H:%M %Z"), grace, (delay or 0) // 60))
     if dry == 1:
@@ -3250,10 +3268,10 @@ def cmd_down(args: list) -> int:
     return 0
 
 
-# ---- the launch path: up, init, refresh ------------------------------------------------------------
-# What starts a session. `up` and `refresh` start and stop real, long-lived Claude Code sessions, so
-# every launch here is composed exactly as the bash body composed it, and the handoff gate is the
-# one above (the body's own copy still serves `resume`).
+# ---- the launch path: up, init, refresh, resume ----------------------------------------------------
+# What starts a session. `up`, `refresh` and `resume` start and stop real, long-lived Claude Code sessions,
+# so every launch here is composed exactly as the bash body composed it, and the handoff gate is the one
+# above.
 
 def claude_bin() -> str:
     """The `claude` binary for every call this tool makes to it: FLEET_CLAUDE_CMD, else `claude`. One
@@ -3261,13 +3279,14 @@ def claude_bin() -> str:
     return os.environ.get("FLEET_CLAUDE_CMD") or "claude"
 
 
-def run_bounded(secs, argv: list):
+def run_bounded(secs, argv: list, env=None):
     """(exit status, stdout bytes) of ARGV, killed (with anything it started) after SECS: 124 then, as
     GNU `timeout` reports it; 127 when it cannot start. A timeout in this process, not a `timeout`
-    program, so it holds on a stock macOS where there is none."""
+    program, so it holds on a stock macOS where there is none. ENV is the command's environment (this
+    process's own when None)."""
     try:
         p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                             start_new_session=True)
+                             start_new_session=True, env=env)
     except OSError as e:
         return (126 if isinstance(e, PermissionError) else 127), b""
     try:
@@ -3704,6 +3723,35 @@ def find_exe(name: str, path_var):
     return None
 
 
+def launch_environ(fragment: list, cwd=None, quiet: bool = False):
+    """The environment the shell that ran a launch handed on: one level deeper in SHLVL, no `_`, the launch
+    fragment applied (after the first two, before the `cd`, as the body did), and with CWD, PWD and OLDPWD as
+    its `cd` left them. None when the shell could not enter CWD (its message is printed unless QUIET)."""
+    env = dict(os.environ)
+    try:
+        env["SHLVL"] = str(int(env.get("SHLVL") or 0) + 1)
+    except ValueError:
+        env["SHLVL"] = "1"
+    env.pop("_", None)
+    for kv in fragment:
+        k, _eq, v = kv.partition("=")
+        env[k] = v
+    if cwd is None:
+        return env
+    before = env["PWD"] if any(kv.startswith("PWD=") for kv in fragment) else logical_cwd()
+    try:
+        fd = os.open(cwd, os.O_RDONLY | os.O_DIRECTORY)
+        os.close(fd)
+    except OSError as e:
+        if not quiet:
+            err("%s: cd: %s: %s\n" % (ARGV0, cwd, e.strerror))
+        return None
+    logical = cd_pwd(cwd)
+    env["OLDPWD"] = before
+    env["PWD"] = logical if logical is not None else cwd
+    return env
+
+
 def launch_canonical(name: str) -> int:
     """Compose and run the launch from the declaration; its exit status. The prompt is composed here, from
     one template: it describes what the session is and names the handoff as the previous session's record
@@ -3748,28 +3796,10 @@ def launch_canonical(name: str) -> int:
                "This session is %s, %s. The previous session's handoff is at %s: read it first and resume the "
                "work it describes.%s Reply with one line confirming you have resumed, then begin."
                % (name, identity, handoff, (" " + ctx.note) if ctx.note else "")])
-    env = dict(os.environ)
-    # What the shell that ran this launch handed on: one level deeper in SHLVL, no `_`, and PWD and OLDPWD as
-    # its `cd` left them. The fragment is applied after the first two and before the `cd`, as the body did.
-    try:
-        env["SHLVL"] = str(int(env.get("SHLVL") or 0) + 1)
-    except ValueError:
-        env["SHLVL"] = "1"
-    env.pop("_", None)
-    for kv in fragment:
-        k, _eq, v = kv.partition("=")
-        env[k] = v
     cwd = "%s/%s" % (FLEET_ROOT, d)
-    before = env["PWD"] if any(kv.startswith("PWD=") for kv in fragment) else logical_cwd()
-    try:
-        fd = os.open(cwd, os.O_RDONLY | os.O_DIRECTORY)
-        os.close(fd)
-    except OSError as e:
-        err("%s: cd: %s: %s\n" % (ARGV0, cwd, e.strerror))
+    env = launch_environ(fragment, cwd)
+    if env is None:
         return 1
-    logical = cd_pwd(cwd)
-    env["OLDPWD"] = before
-    env["PWD"] = logical if logical is not None else cwd
     exe = find_exe(claude_bin(), env.get("PATH"))
     sys.stdout.flush()
     sys.stderr.flush()
@@ -4362,8 +4392,381 @@ def cmd_refresh(args: list) -> int:
     return run_up_gated(name)
 
 
+# ---- resume and resume-at ---------------------------------------------------------------------------
+
+def find_name(pattern: str):
+    """`find TRANSCRIPT_DIR -maxdepth 2 -name PATTERN | head -n1`: the first match in directory order, of any
+    type, the top directory's own entries before what lies under each (pattern as find reads it: `*`, `?`
+    and `[` match, nothing is special about a leading dot). None for none."""
+    if "/" in pattern or not os.path.isdir(TRANSCRIPT_DIR):
+        return None
+    base = TRANSCRIPT_DIR.rstrip("/")
+    try:
+        with os.scandir(TRANSCRIPT_DIR) as top:
+            for e in top:
+                p = base + "/" + e.name
+                if fnmatch.fnmatchcase(e.name, pattern):
+                    return p
+                try:
+                    if e.is_dir(follow_symlinks=False):
+                        with os.scandir(p) as sub:
+                            for c in sub:
+                                if fnmatch.fnmatchcase(c.name, pattern):
+                                    return p + "/" + c.name
+                except OSError:
+                    continue
+    except OSError:
+        return None
+    return None
+
+
+def transcript_uuid_for(prefix: str):
+    """The full UUID `--resume` needs for a listed 8-character session id, from the transcript's file name
+    on disk (the listing carries only a prefix, and a prefix passed on starts a session that dies without
+    writing a transcript); None when there is none."""
+    if not prefix:
+        return None
+    f = find_name(prefix + "*.jsonl")
+    if not f:
+        return None
+    return basename(f)[:-len(".jsonl")]
+
+
+def first_pid_of(rows: list, ident: str) -> str:
+    """`.[]|select(.id==$i)|.pid // empty` through `head -n1`: the first listed pid of the row with that id,
+    "" for none. jq stops at an element it cannot index, after what it already gave."""
+    for r in rows:
+        if r is not None and not isinstance(r, dict):
+            err(jq_index_error([r], "id"))
+            return ""
+        if isinstance(r, dict) and r.get("id") == ident and jq_present(r.get("pid")):
+            return jq_str(r.get("pid"))
+    return ""
+
+
+def newest_id(rows, name: str, exclude=None) -> str:
+    """`[.[]|select(.name==$n)(|select(.id != $o))] | sort_by(.startedAt) | reverse | .[0].id // empty`: the
+    id of NAME's newest row (not the excluded one), "" for none; with a listing jq cannot index, "" after
+    its message."""
+    if rows is None:
+        return ""
+    bad = jq_index_error(rows, "name")
+    if bad:
+        err(bad)
+        return ""
+    mine = newest_first(rows, name)
+    if exclude is not None:
+        mine = [r for r in mine if r.get("id") != exclude]
+    if not mine or not jq_present(mine[0].get("id")):
+        return ""
+    return jq_str(mine[0].get("id"))
+
+
+def row_field(rows, ident: str, field: str) -> str:
+    """`.[]|select(.id==$i)|.FIELD // empty` through `head -n1`, as newest_id's sibling: "" for none."""
+    if rows is None:
+        return ""
+    if field == "pid":
+        return first_pid_of(rows, ident)
+    for r in rows:
+        if r is not None and not isinstance(r, dict):
+            err(jq_index_error([r], "id"))
+            return ""
+        if isinstance(r, dict) and r.get("id") == ident and jq_present(r.get(field)):
+            return jq_str(r.get(field))
+    return ""
+
+
+def cmd_resume(args: list) -> int:
+    """Bring a canonical back from its own transcript. WAKING BEATS FORKING: `claude attach <id>` resumes a
+    background session in place (same session id, same transcript), a stopped one too, whereas
+    `claude --bg --resume <uuid>` always FORKS (a new session id, the history copied, the old row left
+    behind). So a live session is never touched (attach to it), a stopped one is woken, and a fork is made
+    only when there is nothing to wake or --fork asks for it, announced, from the source session's own
+    directory, and the rows it forked from are closed only after the new session is seen listed."""
+    name, dry, prompt, force_fork = "", 0, "", 0
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--dry-run":
+            dry = 1
+        elif a == "--fork":
+            force_fork = 1
+        elif a == "--prompt":
+            # The body's `shift 2` failed on a lone --prompt and the loop never ended; here it ends.
+            prompt = args[i + 1] if i + 1 < len(args) else ""
+            i += 1
+        elif a.startswith("-"):
+            die("resume: unknown option '%s' (usage: resume <name> [--dry-run] [--fork] [--prompt TEXT])" % a)
+        else:
+            if name:
+                die("resume: one name at a time (got '%s' and '%s')" % (name, a))
+            name = a
+        i += 1
+    if not name:
+        die("resume: a canonical name is required (usage: resume <name> [--dry-run])")
+
+    # A sandboxed session's `kill -0` cannot see another session's process, so the snapshot (taken outside
+    # every sandbox) is the second liveness signal: either one saying live refuses, before anything is woken
+    # or forked, and --dry-run included.
+    snapshot_gate("resume")
+    rst, rwhy = snapshot_seat(name)
+    if rst == "live":
+        err("REFUSED %-24s the session snapshot shows it running: %s; nothing to resume (attach to it instead; "
+            "if it stopped since the snapshot was taken, retry after the next one)\n" % (name, rwhy))
+        return 1
+    if rst == "unknown":
+        err("REFUSED %-24s UNKNOWN in the session snapshot (%s); not waking or forking a seat whose state "
+            "cannot be read\n" % (name, rwhy))
+        return 1
+    if rst == "dead":
+        nrc, newer = snapshot_newer_record(name)
+        if nrc != 1:
+            err("REFUSED %-24s reads dead in the session snapshot, but %s (%s); it may be running, and waking or "
+                "forking it would start a second session. Retry after the next snapshot, or ask the runner: "
+                "fleet-canonicals request resume %s --reason '<why>'\n" % (name, newer_clause(nrc), newer, name))
+            return 1
+    elif rst == "":
+        # Absent from a fresh snapshot: out of a sandbox the direct reads below are trusted; from inside one
+        # they cannot see another session's process, so waking or forking on them could start a second
+        # session beside a running one. A record that cannot be parsed, modified since the snapshot, may be
+        # this seat caught mid-write.
+        nrc, newer = snapshot_newer_record(name)
+        if nrc == 2:
+            err("REFUSED %-24s not in the session snapshot, and %s (%s); not waking or forking a seat whose "
+                "state cannot be read. Retry after the next snapshot, or ask the runner: fleet-canonicals "
+                "request resume %s --reason '<why>'\n" % (name, newer_clause(2), newer, name))
+            return 1
+        if in_sandbox():
+            err("REFUSED %-24s the session snapshot lacks this seat, and this session is sandboxed, so a direct "
+                "read cannot see its process; not waking or forking a seat whose state cannot be read. Ask the "
+                "runner, which works outside every sandbox: fleet-canonicals request resume %s --reason "
+                "'<why>'\n" % (name, name))
+            return 1
+
+    # --- Prefer waking the existing session over forking a copy of it. ---
+    # The full listing, so a STOPPED session is visible: those are exactly the ones worth waking, and the
+    # default listing drops them. (The body's `die` ended only its command substitution when the listing
+    # could not be had: None here, read as an empty one.)
+    all_rows = agents_list(agents_all_cmd())
+    rows = all_rows if all_rows is not None else []
+    row_id = newest_id(rows, name)
+    woke, fragment = False, []
+    if row_id:
+        row_pid = first_pid_of(rows, row_id)
+        if row_pid and signal_pid(row_pid, 0):
+            # REFUSED UNCONDITIONALLY, including under --fork. A fork of a LIVE session is seeded from a
+            # transcript that is still being written, so the copy is of an arbitrary mid-write moment and the
+            # two diverge from a point neither of them records. There is a real escape hatch (stop it first,
+            # then fork), so nothing is prevented, only made deliberate.
+            self_now = self_pid_from_rows(rows)
+            if self_now and row_pid == self_now:
+                out("refuse   %-24s that is THIS session (pid %s)\n" % (name, row_pid))
+            else:
+                out("live     %-24s id %s is already running (pid %s)\n" % (name, row_id, row_pid))
+            out("  Nothing to resume. Attach instead -- in place, no copy, nothing lost:\n")
+            out("    claude attach %s\n" % row_id)
+            if force_fork == 1:
+                out("  --fork is REFUSED on a live session: the copy would be seeded from a transcript\n")
+                out("  still being written. To branch deliberately: `fleet-canonicals down %s` first,\n" % name)
+                out("  then `resume %s --fork`.\n" % name)
+                return 1
+            return 0
+        # Waking and forking both start a session, so both pass the launch environment's checks; the live
+        # branch above starts nothing and is left alone.
+        why = launch_preflight()
+        if why is not None:
+            die("resume: %s" % why.rstrip("\n"))
+        fragment = read_launch_env()[0]
+        # Present but stopped: wake it in place. No new session id, no duplicated transcript.
+        if force_fork != 1:
+            if dry == 1:
+                out("would wake %-22s id %s in place (no fork, no row to close)\n" % (name, row_id))
+                return 0
+            out("waking   %-24s id %s (in place -- same session, same transcript)\n" % (name, row_id))
+            # attach opens a TUI. Detaching from it leaves the session running -- documented and measured. A
+            # bounded run is enough to trigger the wake; the terminal side is discarded. The launch fragment
+            # is exported to it: a wake can start the daemon too.
+            env = launch_environ(fragment)
+            run_bounded(20, [find_exe(claude_bin(), env.get("PATH")) or claude_bin(), "attach", row_id], env=env)
+            waited = 0
+            row_pid = ""
+            while waited < 30:
+                time.sleep(2)
+                waited += 2
+                row_pid = row_field(agents_json(), row_id, "pid")
+                if row_pid:
+                    break
+            if row_pid:
+                out("up       %-24s id %s pid %s (woken, NOT forked)\n" % (name, row_id, row_pid))
+                return 0
+            out("note     %-24s wake did not bring it back within %ss -- falling back to a fork\n" % (name, waited))
+            woke = True
+
+    # --- Fall through: fork. Announced, never silent. ---
+    # The full listing again, only when the wake above let time pass or this read gave nothing: the first
+    # read is the same fact otherwise.
+    if all_rows is None or woke:
+        all_rows = agents_list(agents_all_cmd())
+    json_rows = all_rows if all_rows is not None else []
+    # Newest row for this name is what we fork from; older ones are what we close afterwards.
+    old_id = newest_id(json_rows, name)
+    if not old_id:
+        die("resume: no session listed for '%s' -- nothing to resume. Use `up` to launch it as the fleet "
+            "record declares it." % name)
+    old_pid = first_pid_of(json_rows, old_id)
+    # Never resume the session this is running inside: the fork would be seeded from a transcript that is
+    # still being written, and closing the original would kill the caller mid-run.
+    self_pid = self_pid_from_rows(json_rows)
+    if self_pid and old_pid == self_pid:
+        die("resume: refusing to resume the session this is running inside. Run it from another session or a "
+            "plain terminal.")
+    uuid = transcript_uuid_for(old_id)
+    if uuid is None:
+        die("resume: no transcript found for '%s' (id %s) -- cannot resume without one." % (name, old_id))
+
+    # If a handoff is NEWER than the transcript, the session parked and `refresh` is the right verb.
+    # Advisory, not a block: the caller may know the handoff is stale anyway.
+    target = read_pointer(name)
+    if target:
+        t_file = find_name(uuid + ".jsonl")
+        t_m = stat_mtime(t_file) if t_file else None
+        h_m = stat_mtime(target) if os.path.isfile(target) else None
+        if h_m is not None and t_m is not None and h_m > t_m:
+            out("note     %-24s handoff is NEWER than the transcript -- this session looks parked; `refresh` "
+                "reads the handoff, `resume` ignores it\n" % name)
+
+    ctx, why = prepare_context(name)
+    if why is not None:
+        die("resume: %s" % why.rstrip("\n"))
+    why = compose_settings(name, "/unused")[1]
+    if why is not None:
+        die("resume: %s" % why.rstrip("\n"))
+    if not prompt:
+        prompt = ("Resumed by fleet-canonicals. Your handoff may be stale -- rely on your own context. Confirm in "
+                  "one line what you were working on before this resume.")
+    if ctx.note:
+        prompt = "%s %s" % (prompt, ctx.note)
+
+    if dry == 1:
+        out("would resume %-20s from %s\n" % (name, uuid))
+        # Enumerate EVERY row that would be closed, not just the one being forked from. A canonical that has
+        # already been resumed by hand carries more than one stale row, and a dry run that names one of them
+        # understates what the real run does -- which is the one thing a dry run must not do.
+        bad = jq_index_error(json_rows, "name")
+        if bad:
+            err(bad)
+        else:
+            for r in newest_first(json_rows, name):
+                out("  would close id %s pid %s\n" % (jq_str(r.get("id")),
+                                                       jq_str(r.get("pid")) if jq_present(r.get("pid")) else "none"))
+        out("  (the resumed session becomes newest; every row above is then closed)\n")
+        return 0
+
+    out("forking  %-24s from %s -- this creates a NEW session id and copies the transcript;\n" % (name, uuid))
+    out("         the old row is closed below. `claude attach <id>` would have been in-place.\n")
+
+    # This is a real launch too, so it gets its own temp root exactly like launch_canonical's (the flag is
+    # --settings rather than an exported TMPDIR: a `claude --bg` session does not inherit the launching
+    # shell). The record for NAME is OVERWRITTEN with the new root; the row being forked FROM is closed below,
+    # but its own root (if any) is left for whatever closes that row for good: the same single-slot
+    # limitation the handoff pointer has.
+    root = new_tmproot(name)
+    try:
+        os.makedirs(root, exist_ok=True)
+    except OSError:
+        pass
+    settings, why = compose_settings(name, root)
+    if why is not None:
+        die("resume: %s" % why.rstrip("\n"))
+    if not record_tmproot(name, root):
+        die("resume: could not record temp root for '%s'" % name)
+    rc_args = remote_control_args(name)
+
+    # LAUNCH FROM THE ORIGINAL SESSION'S CWD, not the caller's. A forked session inherits the cwd of whatever
+    # invoked it, and cwd is what selects the project: its CLAUDE.md, its memory store, its repo. Forking from
+    # the wrong directory brings it up reading another project's context while still holding the right NAME.
+    # Stdin is /dev/null for the same reason as in launch_canonical.
+    src_cwd = row_field(json_rows, old_id, "cwd")
+    argv = (["--bg", "-n", name] + rc_args + ["--resume", uuid, "--settings", settings] + ctx.args + [prompt])
+    if src_cwd and os.path.isdir(src_cwd):
+        cwd, failed = src_cwd, "resume: launch failed for '%s' (from %s)" % (name, src_cwd)
+    else:
+        out("note     %-24s source cwd unknown or gone (%s) -- launching from %s\n"
+            % (name, src_cwd or "none", logical_cwd()))
+        cwd, failed = None, "resume: launch failed for '%s'" % name
+    env = launch_environ(fragment, cwd, quiet=True)
+    ok = env is not None
+    if ok:
+        exe = find_exe(claude_bin(), env.get("PATH"))
+        # The shell sets `_` to the path of the command it runs, here a command in a subshell (an `exec`ed one,
+        # in launch_canonical, is handed none).
+        env["_"] = exe or claude_bin()
+        try:
+            ok = subprocess.run([exe or claude_bin()] + argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+        except OSError:
+            ok = False
+    if not ok:
+        die(failed)
+
+    # VERIFY BEFORE CLOSING ANYTHING. A launch that reported success but produced no new session would
+    # otherwise be followed by closing the only session there was.
+    waited = 0
+    new_id = ""
+    while waited < 40:
+        time.sleep(2)
+        waited += 2
+        new_id = newest_id(agents_json(), name, old_id)
+        if new_id:
+            break
+    if not new_id:
+        die("resume: launched '%s' but no new session appeared within %ds -- NOT closing the old row."
+            % (name, waited))
+    out("up       %-24s id %s (was %s)\n" % (name, new_id, old_id))
+
+    # Close every row for this name except the newest -- the same newest-wins rule dedupe applies.
+    rows = agents_list(agents_all_cmd())
+    if rows is not None:
+        bad = jq_index_error(rows, "name")
+        if bad:
+            err(bad)
+        else:
+            for r in newest_first(rows, name)[1:]:
+                pid = jq_str(r.get("pid")) if jq_present(r.get("pid")) else "-"
+                line = "%s %s" % (pid, jq_str(r.get("id")))
+                pid, ident = pid_id(line)
+                if not ident:
+                    continue
+                if pid == "-":
+                    pid = ""
+                if self_pid and pid == self_pid:
+                    out("skip     %-24s pid %s is this session\n" % (name, pid))
+                    continue
+                close_one(name, pid, ident, 0, "close", "closing")
+    return 0
+
+
+def cmd_resume_at(args: list) -> int:
+    """Wait until the usage window resets, then launch whatever is missing and autostarts: `up`, bare, so a
+    seat that is off stays down. The out-of-session form, for when nothing will be alive to wake: the same
+    wait as wait-for-reset, followed by `up`. It installs nothing and schedules nothing (the wait is a sleep
+    in this process): kill it and no trace survives."""
+    dry, at, grace = reset_args("resume-at", args)
+    target, delay = reset_plan("resume-at", at, grace)
+    out("resume-at: window resets %s; waking %ds after that, in %dm\n"
+        % (fmt_epoch(target, "%H:%M %Z"), grace, (delay or 0) // 60))
+    if dry == 1:
+        out("resume-at: dry run -- not sleeping, not launching\n")
+        return 0
+    if delay is not None:
+        time.sleep(delay)
+    out("resume-at: reset passed at %s; launching\n" % time.strftime("%H:%M %Z"))
+    return cmd_up([])
+
+
 def exec_bash(args: list) -> None:
-    """Hand a verb that is not ported to the bash body, arguments unchanged. Python starts with
+    """Hand what is not a verb to do (help, an unknown word) to the bash body, arguments unchanged. Python starts with
     SIGPIPE and SIGXFSZ ignored, and an ignored signal stays ignored across exec, which would change
     how every pipeline in the body ends."""
     body = body_path()
@@ -4385,9 +4788,9 @@ def main(argv: list) -> int:
     if verb in ("request", "follow", "serve-requests", "snapshot"):
         return run_queue(argv)
     if verb in ("list", "status", "handoff", "place", "stage", "dedupe", "clean", "wait-for-reset", "down", "stop",
-                "up", "start", "init", "refresh"):
+                "up", "start", "init", "refresh", "resume", "resume-at"):
         signal.signal(signal.SIGPIPE, signal.SIG_DFL)
-        if verb in ("up", "start", "init", "refresh") and "UP_GATE_DONE" in os.environ:
+        if verb in ("up", "start", "init", "refresh", "resume", "resume-at") and "UP_GATE_DONE" in os.environ:
             # The body assigns 0 to the variable that says the gate was run, so an inherited one cannot skip
             # the gate; where it was exported it stays exported, and what `up` starts sees the 0.
             os.environ["UP_GATE_DONE"] = "0"
@@ -4397,7 +4800,8 @@ def main(argv: list) -> int:
             return cmd_up(argv[1:])
         return {"list": cmd_list, "handoff": cmd_handoff, "place": cmd_place, "stage": cmd_stage,
                 "dedupe": cmd_dedupe, "clean": cmd_clean, "wait-for-reset": cmd_wait_for_reset,
-                "down": cmd_down, "stop": cmd_down, "init": cmd_init, "refresh": cmd_refresh}[verb](argv[1:])
+                "down": cmd_down, "stop": cmd_down, "init": cmd_init, "refresh": cmd_refresh,
+                "resume": cmd_resume, "resume-at": cmd_resume_at}[verb](argv[1:])
     exec_bash(argv)
     return 2
 

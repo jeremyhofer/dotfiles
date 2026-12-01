@@ -32,6 +32,26 @@ Entries are newest first.
 
 ---
 
+## 2026-12-01 (`fleet-canonicals resume` and `resume-at` run in Python; nothing to do)
+
+Nothing to do. Pull and apply as usual.
+
+`resume` and `resume-at` now run in the Python entry point instead of the bash body behind it, so no verb
+that does work uses the body any more (only `help` and an unknown word still do). Flags, exit statuses,
+lines of output and the order of what happens are the same: a live session is never touched, a stopped one
+is woken in place with `claude attach`, a fork is made only when there is nothing to wake or `--fork` asks
+for it, and a fork closes the rows it came from only after the new session is listed. The launched `claude`
+gets the same arguments, working directory and environment as before (the launch fragment, Remote Control,
+the seat's settings and temporary root). In the test fixture one `resume --dry-run --fork` launched 39 tool
+processes and now launches 4; a wake, 24 and now 8; a fork, 59 and now 11; `resume-at` with a past time (it
+then runs `up`), 305 and now 18. One difference: `resume NAME --prompt` with no text after it used to spin
+forever, and now takes an empty prompt (the default one is used). Two more are shell artifacts: the `_`
+variable that bash sets in the environment of the command it runs is no longer in the `claude attach` a wake
+runs, and a non-numeric reset time in the usage cache gets this tool's own message instead of a line from
+bash. A `resume-at` already waiting keeps the old code until it exits.
+
+---
+
 ## 2026-12-01 (`claude-context-probe` runs in Python; nothing to do)
 
 Nothing to do. Pull and apply as usual.
