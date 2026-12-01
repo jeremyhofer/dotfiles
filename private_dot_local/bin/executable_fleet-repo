@@ -1929,10 +1929,9 @@ def check_standard(p):
                 drift("worktrunk-default", p, "the manifest declares %s but the remote's default is %s, and worktrunk's "
                       "default branch is not set to it, so wt remove and wt switch fail (run: fleet-repo clone %s, or: "
                       "wt -C %s config state default-branch set %s)" % (S.P_BRANCH, rdef, p, t, S.P_BRANCH))
-    # Upstreams: the checkout's own branch and every declared worktree's.
-    # (The shell version read this list with IFS=tab, which collapses the empty first field of a
-    # detached checkout, so its row became the path with no directory. Kept: see the port report.)
-    wt_all = [(cur, t) if cur else (t, "")] + list(zip(S.WT_NAMES, S.WT_DIRS))
+    # Upstreams: the checkout's own branch and every declared worktree's. A checkout on a detached
+    # HEAD has no branch to judge, so it adds no row; checkout-branch above already reports it.
+    wt_all = ([(cur, t)] if cur else []) + list(zip(S.WT_NAMES, S.WT_DIRS))
     for b, d in wt_all:
         if not b:
             continue

@@ -914,6 +914,12 @@ git -C dom/cbranch checkout -q -b localonly
 FR check cbranch > "$TMP/out" 2>&1; rc=$?
 check "check, standard: a local-only branch in the checkout is checkout-branch, not no-upstream" \
   '[ "$rc" = 1 ] && [ "$(grep -c "^\[" "$TMP/out")" = 1 ] && grep -q "^\[checkout-branch\] cbranch: " "$TMP/out"'
+# A checkout on a detached HEAD has no branch whose upstream could be judged: the one finding is
+# checkout-branch, with no missing-worktree row for a worktree with no path.
+git -C dom/cbranch checkout -q --detach
+FR check cbranch > "$TMP/out" 2>&1; rc=$?
+check "check, standard: a detached checkout is checkout-branch alone, not also missing-worktree" \
+  '[ "$rc" = 1 ] && [ "$(grep -c "^\[" "$TMP/out")" = 1 ] && grep -q "^\[checkout-branch\] cbranch: .*a detached HEAD" "$TMP/out"'
 
 # check with no project: every bare entry as before, plus every entry that declares `branch:` and
 # reads as standard; an entry with sync: false is this machine's choice not to keep it, and one with

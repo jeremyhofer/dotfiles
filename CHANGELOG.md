@@ -32,6 +32,15 @@ Entries are newest first.
 
 ---
 
+## 2026-12-01 (`fleet-repo check`: a detached checkout is one finding; nothing to do)
+
+`fleet-repo check` on a standard clone whose checkout is on a detached HEAD printed a second finding
+beside `checkout-branch`: `[missing-worktree] ... no worktree at  for`, a row with no path. The shell
+version did the same, and the Python port kept it for parity. A detached checkout now adds no row
+to the upstream check, so `checkout-branch` is its one finding.
+
+---
+
 ## 2026-12-01 (seam-probe: the `builtin-worktrees` suite; nothing to do)
 
 New, to measure Claude Code's own worktree tools where worktrunk and custom hooks are not available,
