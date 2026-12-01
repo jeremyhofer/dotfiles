@@ -44,7 +44,9 @@ MISE_CACHE_DIR in a temporary directory, so no check installs a version, records
 anything on the machine. The CONFIG dir is the machine's, read and never written, so the checks run
 under the drop-ins this machine deploys; MISE_GLOBAL_CONFIG_FILE is never set, since it would replace
 that configuration. A pin is a fake install of an impossible Node version in the scratch data
-directory, so nothing is downloaded and the check needs no network.
+directory, so nothing is downloaded. Its `mise reshim` runs with MISE_OFFLINE=1: online, it resolves
+every tool the machine's global config names against the empty scratch cache, which fetched the
+tool's version list (with retries and back-off) on every call, about 12 s of the suite's 13 s.
 
 THE PROBES' ENVIRONMENT. Every MISE_*, __MISE_* and SOPS_* variable of the caller is dropped, then
 only the check's own are set: so a machine key (SOPS_AGE_KEY_FILE, SOPS_AGE_KEY, SOPS_AGE_KEY_CMD) never
@@ -213,7 +215,12 @@ class Rig:
         """A Node install mise counts as installed, in the scratch data dir, then its shim."""
         self.script(self.root / "data" / "installs" / "node" / version / "bin" / "node",
                     f'echo "RIG-NODE {version} trust-probe=${TRUST_VAR}"\n')
-        self.mise_ok("reshim")
+        # Offline: reshim only writes shims for what is installed, but online it also resolves every
+        # tool the machine's global config names against this rig's empty cache, which reaches the
+        # network (the tool's version list, with retries and back-off) on every call.
+        r = self.run([self.mise, "reshim"], self.root / "neutral", {"MISE_OFFLINE": "1"})
+        if r.returncode != 0:
+            raise RuntimeError(f"mise reshim failed (exit {r.returncode}): {r.stderr.strip()}")
 
     def project(self, name: str, files: dict) -> Path:
         d = self.root / "fixtures" / name
