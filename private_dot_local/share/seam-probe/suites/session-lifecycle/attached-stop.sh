@@ -53,7 +53,17 @@ getv() { eval "printf '%s' \"\${$1:-}\""; }
 setv() { eval "$1=\$2"; }
 
 command -v python3 >/dev/null 2>&1 || { all SKIPPED "python3 is not installed (this case's time arithmetic needs it)"; exit 0; }
-now() { python3 -c 'import time; print("%.3f" % time.time())'; }
+# The clock, as idle-lib.sh has it: the system clock and `sleep`, unless SEAM_PROBE_CLOCK names a
+# command answering `now` and `sleep SECONDS`, which the suite's tests set so that the watch is an
+# event rather than a wait. The record's header then carries clock=test, so a verdict judged from it
+# cannot pass for a real measurement.
+if [ -n "${SEAM_PROBE_CLOCK:-}" ]; then
+  now() { "$SEAM_PROBE_CLOCK" now; }
+  nap() { "$SEAM_PROBE_CLOCK" sleep "$1"; }
+else
+  now() { python3 -c 'import time; print("%.3f" % time.time())'; }
+  nap() { sleep "$1"; }
+fi
 since() { python3 -c 'import sys; print("%.1f" % (float(sys.argv[1]) - float(sys.argv[2])))' "$1" "$2"; }
 atleast() { python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) >= float(sys.argv[2]) else 1)' "$1" "$2"; }
 classify() { python3 "$SEAM_PROBE_SUITE_DIR/classify.py" "$@"; }
@@ -128,7 +138,7 @@ while [ -n "$pending" ]; do
   pending=${still# }
   [ -z "$pending" ] && break
   if atleast "$(since "$(now)" "$t_wait")" "$session_wait"; then break; fi
-  sleep "$poll"
+  nap "$poll"
 done
 for a in $pending; do setv res_$a "INCONCLUSIVE|the first turn did not finish within ${session_wait}s (no DONE in its transcript)"; done
 for a in $arms; do
@@ -151,6 +161,7 @@ record=$(dirname "$SEAM_PROBE_RUN")/session-attached-stop${plant:+-$plant}-recor
 : > "$record"
 hargs=()
 for a in $arms; do hargs+=(--pre "$a=$(getv res_$a)"); done
+[ -n "${SEAM_PROBE_CLOCK:-}" ] && hargs+=(--config "clock=test")
 classify header "$record" --case attached-stop --plant "$plant" --arms "$arms" \
   --config "watch=$watch" --config "record=$(basename "$record")" "${hargs[@]}"
 
@@ -186,7 +197,7 @@ stop_and_watch() { # ARM
     case $lr in 0) lst=yes ;; 1) lst=no ;; *) lst=unreadable ;; esac
     classify watch "$record" --arm "$a" --el "$el" --process "$proc" --transcript "$tr" --listed "$lst"
     if atleast "$(since "$(now)" "$t_stop")" "$watch"; then break; fi
-    sleep "$poll"
+    nap "$poll"
   done
 }
 look() { # ARM: the person looks at the attached client

@@ -82,9 +82,17 @@ def env(tmp_path, monkeypatch):
     # grant is pending, so a suite that read the live slot failed whenever any seat held it
     # (measured 2026-11-21: four bootstrap-timeout tests failed under a held slot and passed with
     # an empty slot state). A test that needs a held slot stubs fleet-slot on PATH instead.
+    # Never the machine's own git configuration either: a user's global `hook.<name>.command`
+    # entries (config-based hooks, which `core.hooksPath` does not switch off) run their commit
+    # gates, a secret scan and spelling and leak checks among them, on every commit a fixture makes,
+    # and a case run makes dozens. A case sets its own identity in each fixture repository (the
+    # tool's `fixture repo`), so nothing here reads one from the user.
+    empty_git = tmp_path / "empty-gitconfig"
+    empty_git.write_text("")
     e = dict(os.environ, SEAM_PROBE_SUITES=str(suites), SEAM_PROBE_SANDBOX=str(sandbox),
              SEAM_PROBE_STATE=str(state), HOME=os.environ.get("HOME", str(tmp_path)),
-             FLEET_SLOT_STATE=str(tmp_path / "fleet-slot"))
+             FLEET_SLOT_STATE=str(tmp_path / "fleet-slot"),
+             GIT_CONFIG_GLOBAL=str(empty_git), GIT_CONFIG_NOSYSTEM="1")
     e.pop("CLAUDECODE", None)
     e.pop("FLEET_SLOT_AS", None)
     return {"suites": suites, "sandbox": sandbox, "state": state, "env": e, "tmp": tmp_path}
@@ -561,15 +569,17 @@ if os.environ.get("SEAM_PROBE_RUN") and os.environ.get("SEAM_PROBE_CASE"):
 # line of KIND (for ARM, when given) is in it, polled every 0.05 s. The bound is a hang guard only,
 # for a case that never writes the line; READY, when given, ends the wait early when it goes false.
 WAIT_FOR = r'''
-def wait_for(path, kinds, arm=None, bound=300.0, ready=None):
+def wait_for(path, kinds, arm=None, bound=300.0, ready=None, before=None, miss=None):
     t_end = time.time() + bound
     while path and time.time() < t_end and (ready is None or ready()):
+        tok = before() if before else None
         try: lines = open(path).read().splitlines()
         except OSError: lines = []
         for x in lines:
             try: o = json.loads(x)
             except ValueError: continue
             if o.get("kind") in kinds and (arm is None or o.get("arm") == arm): return True
+        if miss: miss(tok)
         time.sleep(0.05)
     return False
 '''
@@ -586,14 +596,37 @@ SESSION_PROC = r'''
 import json, os, signal, subprocess, sys, time
 ''' + WAIT_FOR + r'''
 cfg = json.loads(sys.argv[1])
-if cfg.get("after_stop") and not wait_for(cfg["case_record"], ("stop",), cfg["arm"]):
-    sys.exit(0)
+# Under the fake clock (FAKE_CLOCK below) a sign is a supervisor of it: registered in the clock's
+# sup/ directory by the process that starts it, before the case can see the stop, it acknowledges
+# the time it read while it waits for the case's `stop` line and acts, if the line is there, before
+# acknowledging anything later. So the clock's `sleep` returns only once the sign is in place, and
+# the case's watch needs no real time for it. The time is read before the line is looked for, so an
+# acknowledgment never covers an advance made after the stop line was written.
+cd, sup = os.environ.get("FAKE_CLOCK_DIR"), cfg.get("sup")
+def vt():
+    with open(os.path.join(cd, "t")) as fh: return float(fh.read())
+def ack_as(name, v):
+    tmp = os.path.join(cd, ".ack-" + name)
+    with open(tmp, "w") as fh: fh.write("%.3f" % v)
+    os.replace(tmp, os.path.join(cd, "sup", name))
+def ack(v): ack_as(sup, v)
+def leave():
+    if cd and sup:
+        try: os.unlink(os.path.join(cd, "sup", sup))
+        except OSError: pass
+if cfg.get("after_stop") and not (wait_for(cfg["case_record"], ("stop",), cfg["arm"], before=vt, miss=ack) if cd and sup
+                                  else wait_for(cfg["case_record"], ("stop",), cfg["arm"])):
+    leave(); sys.exit(0)
 if cfg.get("grow_only"):
     open(cfg["transcript"], "a").write(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "back"}]}}) + "\n")
-    sys.exit(0)
+    leave(); sys.exit(0)
 rec = cfg["record"]
 open(rec, "w").write(json.dumps(dict(cfg["data"], pid=os.getpid())))
+leave()
 def after(extra):
+    if cd:   # registered here, before the case's stop line can exist, so no advance outruns the sign
+        extra = dict(extra, sup="sign-%d-%d" % (os.getpid(), time.time_ns()))
+        ack_as(extra["sup"], vt())
     p = subprocess.Popen([sys.executable, "-c", open(cfg["self"]).read(), json.dumps(dict(extra, spawned=cfg["spawned"]))],
                          start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     open(cfg["spawned"], "a").write("%d\n" % p.pid)
@@ -1987,7 +2020,7 @@ def test_nested_grants_plants(fake, plant):
     ({"FAKE_SANDBOX_ADMIN_LEAKS": "1"}, 1, "root reached seat a: yes, expected no"),
     ({"FAKE_SANDBOX_DIR_SHARED": "1"}, 1, "dir reached seat a: yes, expected no"),
     ({"FAKE_CLAUDE_SKIP": "/none/"}, 3, "a skipped write cannot be told from a refused one"),
-    ({"FAKE_CLAUDE_SKIP": "seam-probe-mark-done-admin"}, 4, "no done mark from seat(s) root a b"),
+    ({"FAKE_CLAUDE_SKIP": "seam-probe-mark-done-admin", "SEAM_PROBE_SESSION_WAIT": "1"}, 4, "no done mark from seat(s) root a b"),
 ])
 def test_nested_grants_readings(fake, extra, code, needle):
     shipped(fake)
@@ -2013,8 +2046,11 @@ BTM = "seams/worktree-takeover/btm"
 # outlasted a 10 s timeout (measured 2026-11-30). So each test names the creations the fake
 # enforces the timeout on (FAKE_HOOK_ENFORCED), and only the plant's creation is enforced: the
 # others run unbounded, and load can only slow them. The declared timeout is still the one read and
-# recorded in every reason. It costs BTM_TIMEOUT, once, in the red of the plant.
-BTM_TIMEOUT = 10
+# recorded in every reason. It costs BTM_TIMEOUT, once, in the red of the plant. The plant's
+# creation is killed when the timeout expires, so any timeout that has expired by then gives the same
+# outcome: load can only make a creation that is enforced run out sooner, never let the plant finish,
+# since it sleeps for the timeout plus 30 s. The timeout is 2 s (it was 10) for that reason.
+BTM_TIMEOUT = 2
 
 
 def btm(fake, timeout=BTM_TIMEOUT):
@@ -2863,16 +2899,22 @@ def test_completion_hold_skips_without_trust(fake, tmp_path):
 # line) waits for the case's `stop` line for its arm, which the case writes after the stop and the
 # transcript's base count, so the sign always lands after that count, while the watch runs; a sign
 # on a timer raced the count (SESSION_PROC, in the fake claude). The respawn plant's resume runs
-# before that line, and its process is up when the resume returns. The one margin left is between
-# the line and the end of the watch: the sign's process notices the line within a 0.05 s poll, and
-# the watch is 8 s, read every 0.5 s, its loop reading at least once before it checks the time. No
-# event can end the watch, because the watch is what looks for a return that may never come. (A
-# 0.6 s watch once missed a sign under a full 8-wide suite run, one loaded poll outlasting it.)
+# before that line, and its process is up when the resume returns.
+# The watch runs on the fake clock (SEAM_PROBE_CLOCK, as the idle tests do; attached-stop.sh's `now`
+# and `nap`), so its length costs no real time. A sign is a supervisor of that clock: it is
+# registered before the case can write its `stop` line, acknowledges each time it reads, and acts on
+# the line before it acknowledges a later time. The clock's sleep returns only once every sign is in
+# place, so the first poll after the stop's line sees it however loaded the machine is, where a real
+# 8 s watch had a margin of one loaded poll against it. (A 0.6 s real watch once missed a sign under
+# a full 8-wide suite run.) The watch is 0.5 s of clock time, read every 0.25 s: it is long enough
+# for the first poll after the sign and one more, and shorter only because every poll is a real
+# process launch. No event can end the watch, because the watch is what looks for a return that may
+# never come, so a case run for real keeps its 120 s.
 # `session term`'s SEAM_PROBE_TERM_WAIT bounds its wait for the process to end after SIGTERM, and
 # again after SIGKILL; each wait ends as soon as the process is gone, so 30 s costs nothing when the
 # process ends at once, and is a bound on failure, not a race (0.5 s was outlasted by the fake's
 # SIGTERM handler under load, so SIGKILL landed before it could plant its sign). Only a session
-# that ignores SIGTERM always runs its first wait out, so that test sets 3 s.
+# that ignores SIGTERM always runs its first wait out, so that test sets 1 s.
 # `manual` records its instruction and goes on (SEAM_PROBE_MANUAL_AUTO), where a person would attach
 # a client and press Enter. The verdict branches are classify.py's, tested with no clock; these
 # tests check that each sign is read into the record and each plant comes out as declared.
@@ -2880,7 +2922,7 @@ def test_completion_hold_skips_without_trust(fake, tmp_path):
 ATS = "seams/session-lifecycle/ats"
 
 
-def ats(fake, tmp_path, watch="8", roster=True, plant=None, **env):
+def ats(fake, tmp_path, watch="0.5", roster=True, plant=None, **env):
     suites = tmp_path / "ats-suites"
     shutil.copytree(SHIPPED / "session-lifecycle", suites / "session-lifecycle")
     if plant:
@@ -2892,7 +2934,8 @@ def ats(fake, tmp_path, watch="8", roster=True, plant=None, **env):
         roster_f.write_text(json.dumps({"workers": {}}))
     fake["env"].update({"SEAM_PROBE_SUITES": str(suites), "SEAM_PROBE_PID_RECORDS": str(recs), "SEAM_PROBE_DAEMON_ROSTER": str(roster_f),
                         "FAKE_CLAUDE_SPAWN": "1", "SEAM_PROBE_MANUAL_AUTO": "1", "SEAM_PROBE_RESPAWN_WATCH": watch,
-                        "SEAM_PROBE_POLL": "0.5", "SEAM_PROBE_TERM_WAIT": "30", **env})
+                        "SEAM_PROBE_POLL": "0.25", "SEAM_PROBE_TERM_WAIT": "30", **env})
+    fake_clock(fake, tmp_path)
     trust(fake, fake["sandbox"] / ATS)
 
 
@@ -2934,6 +2977,31 @@ def test_attached_stop_pass_path(fake, tmp_path):
     assert len(watches) >= 1 and all(x["process"] == "absent" and x["listed"] == "no" and isinstance(x["transcript"], int) for x in watches)
 
 
+def test_attached_stop_without_a_clock_hook_watches_in_real_time(fake, tmp_path):
+    # The default is the system clock: with SEAM_PROBE_CLOCK unset the watch really waits, and the
+    # record's header does not carry clock=test, which a verdict from a fake clock must.
+    ats(fake, tmp_path, watch="1")
+    for k in ("SEAM_PROBE_CLOCK", "FAKE_CLOCK_DIR"):
+        fake["env"].pop(k)
+    t0 = time.time()
+    ats_run(fake)
+    arms, run_dir = idle_arms(fake)
+    assert verdicts_of(arms) == {"control": "PASS", "terminal": "PASS", "agentview": "PASS"}, arms
+    rec = case_record(run_dir, "session-attached-stop-record.jsonl")
+    assert "clock" not in rec[0]["config"], rec[0]
+    # el is read before the loop's own check of the watch, and rounded, so the last reading is a
+    # little under the watch; the real waiting is the three watches of 1 s together.
+    assert max(x["el"] for x in rec if x["kind"] == "watch") >= 0.5, rec
+    assert time.time() - t0 >= 3
+
+
+def test_attached_stop_on_a_clock_hook_marks_its_record_as_a_test(fake, tmp_path):
+    ats(fake, tmp_path)
+    ats_run(fake)
+    _, run_dir = idle_arms(fake)
+    assert case_record(run_dir, "session-attached-stop-record.jsonl")[0]["config"]["clock"] == "test"
+
+
 @pytest.mark.parametrize("plant", ["respawn", "control-respawn"])
 def test_attached_stop_red_of_each_plant(fake, tmp_path, plant):
     ats(fake, tmp_path, plant=plant)
@@ -2956,10 +3024,11 @@ def test_attached_stop_red_of_each_plant(fake, tmp_path, plant):
 
 @pytest.mark.parametrize("knob,sign,field", [
     # Each sign with the load that once lost it planted: a SIGTERM handler slowed 1 s, against what
-    # was a 0.5 s TERM_WAIT, and a `claude rm` slowed 4 s, against what was a line added 3 s after
-    # SIGTERM, before the case's base count.
+    # was a 0.5 s TERM_WAIT, and a `claude rm` slowed 1 s (it was 4), against what was a line added
+    # 3 s after SIGTERM, before the case's base count. The sign now waits for the case's stop line
+    # whatever the lag, so the lag only has to be there, not as long as the load once was.
     ({"FAKE_CLAUDE_RESPAWN": '["terminal"]', "FAKE_CLAUDE_TERM_LAG": "1"}, "a process for its session uuid", "process"),
-    ({"FAKE_CLAUDE_GROW": '["terminal"]', "FAKE_CLAUDE_RM_LAG": '{"terminal": 4}'}, "new lines in its transcript", "transcript"),
+    ({"FAKE_CLAUDE_GROW": '["terminal"]', "FAKE_CLAUDE_RM_LAG": '{"terminal": 1}'}, "new lines in its transcript", "transcript"),
     ({"FAKE_CLAUDE_RM_KEEP": '["terminal"]'}, "a listed row for its id or uuid", "listed"),
 ], ids=["process", "transcript", "listing"])
 def test_attached_stop_each_sign_of_return_is_read_into_the_record(fake, tmp_path, knob, sign, field):
@@ -2987,7 +3056,7 @@ def end_recorded_sessions(recs):
 
 
 def test_attached_stop_a_session_that_needs_kill_is_still_stopped_and_read(fake, tmp_path):
-    ats(fake, tmp_path, FAKE_CLAUDE_TERM="ignore", SEAM_PROBE_TERM_WAIT="3")
+    ats(fake, tmp_path, FAKE_CLAUDE_TERM="ignore", SEAM_PROBE_TERM_WAIT="1")
     ats_run(fake)
     arms, run_dir = idle_arms(fake)
     stops = [x for x in case_record(run_dir, "session-attached-stop-record.jsonl") if x["kind"] == "stop"]
