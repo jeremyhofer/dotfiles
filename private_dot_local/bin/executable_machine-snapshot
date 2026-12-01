@@ -7,7 +7,9 @@ average and the pressure files, which say THAT the machine is busy, but nothing 
 session, which test lane, which kernel worker. Coordinating work across sessions without that is
 guessing. This tool runs OUTSIDE the sandbox, from a systemd user timer every 15 seconds, and
 writes what it sees to a state directory every session can read. Reading is all a session can do
-with it: it shows other sessions' processes, and gives no way to signal them.
+with it: it shows other sessions' processes, and gives no way to signal them. On macOS it runs
+from a LaunchAgent instead and sees only its own user's processes, so root's load is missing from
+its per-process figures (MACOS, below).
 
     machine-snapshot record           take one sample (the timer runs this; refuses in a sandbox)
     machine-snapshot now              the latest sample: busiest processes, stalled tasks, sessions
