@@ -111,7 +111,7 @@ test-kb-rename.sh                   private_dot_local/bin/executable_kb
 test-kb-root.sh                     private_dot_local/bin/executable_kb
 test-land.py                        private_dot_local/bin/executable_land
 test-verify-task-io.py              private_dot_local/bin/executable_verify-task-io
-test-leak-guard.sh                  private_dot_local/bin/executable_leak-guard private_dot_local/bin/executable_run-repo-gates private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_hook-launcher
+test-leak-guard.sh                  private_dot_local/bin/executable_leak-guard private_dot_local/bin/executable_run-repo-gates private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_hook-launcher tests/fixtures/leak-guard/grep-skips-invalid-utf8
 test-leak-guard-perf.sh             private_dot_local/bin/executable_leak-guard private_dot_local/bin/executable_fleet-decl
 test-lint-tasknames.sh              private_dot_local/bin/executable_lint-tasknames dot_claude/skills/naming-build-tasks/SKILL.md
 test-lint-tasknames-allowances.py  private_dot_local/bin/executable_lint-tasknames

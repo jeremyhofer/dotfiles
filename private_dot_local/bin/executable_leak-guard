@@ -43,7 +43,9 @@ BEHAVIOR THAT IS DELIBERATELY STRICTER THAN THE SHELL VERSION (each closes a sil
   * a grep that fails (a pattern it cannot compile) refuses with an internal error; it used to find
     nothing and let the commit through;
   * grep reads input as text (`-a`): a line with invalid UTF-8 or a NUL byte used to make grep call
-    the whole input binary and print nothing, which let a matching line through;
+    the whole input binary and print nothing, which let a matching line through; and grep is handed
+    valid UTF-8 only (each invalid byte replaced), since macOS's grep matches nothing on a line with
+    an illegal byte sequence in a UTF-8 locale;
   * a pattern that begins with `-` is passed with `-e`, not read as an option;
   * an unreadable commit-message file, or a failing `git diff --cached`, refuses;
   * an added line whose text begins with `++` is scanned (the diff parser skipped it as a header),
@@ -339,6 +341,11 @@ class Guard(object):
         """One grep over `data`. Exit 1 is "no match"; anything else non-zero is a grep that could
         not run (a pattern it cannot compile), which refuses rather than reading as "no match"."""
         cmd = ["grep", "-a"] + flags + (["-e", pattern] if dash_e else [pattern])
+        # grep sees valid UTF-8 only: each invalid byte becomes U+FFFD, which holds no newline, so
+        # line numbers stand. macOS's grep in a UTF-8 locale matches nothing on a line holding an
+        # illegal byte sequence, even with -a, which let a marker on such a line through (seen on
+        # macOS 2026-12-01; GNU grep matched it).
+        data = data.decode("utf-8", "replace").encode("utf-8")
         p = run(cmd, data=data)
         if p.returncode not in (0, 1):
             raise RuntimeError("grep exited %d on a leak-guard pattern" % p.returncode)

@@ -247,8 +247,11 @@ def test_own_failures_exit_125_with_one_line(tmp_path):
         (("--tools", str(tmp_path)), None, "either"),
         (("--tools", str(tmp_path), "--log", str(empty), "--", "true"), None, "either"),
         (("--tools", str(tmp_path), "--bogus"), None, "unknown argument"),
-        (("--tools", str(tmp_path), "--", "no-such-command-xyz"), None, "not found"),
     ]
+    # A command to run meets the machine first: macOS has no strace, so there it is refused as such
+    # before the command is looked up.
+    run_needle = "unavailable on macOS" if sys.platform == "darwin" else "not found"
+    cases.append((("--tools", str(tmp_path), "--", "no-such-command-xyz"), None, run_needle))
     if sys.platform.startswith("linux"):
         # PATH holds an empty directory: python3 is run by absolute path, strace is not found.
         d = tmp_path / "emptybin"

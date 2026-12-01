@@ -751,4 +751,12 @@ case "$out" in *"internal error"*"refused"*) : ;; *) echo "FAIL: an uncompilable
 r=$(newrepo binaryline); printf 'caf\351 ZZQ-6 here\n' > "$r/f.txt"; git -C "$r" add f.txt
 if gate "$r" pre-commit 2>/dev/null; then echo "FAIL: a marker on a line with invalid UTF-8 slipped through"; exit 1; fi
 
+# 28g) the same, under a grep that matches nothing on a line holding invalid UTF-8, as macOS's grep
+# does in a UTF-8 locale: the guard must hand grep valid UTF-8, so the marker is still found.
+_bsd="$tmp/bsdgrep"; mkdir -p "$_bsd"; cp "$here/fixtures/leak-guard/grep-skips-invalid-utf8" "$_bsd/grep"
+r=$(newrepo binaryline-bsd); printf 'caf\351 ZZQ-6 here\n' > "$r/f.txt"; git -C "$r" add f.txt
+if REAL_GREP=$(command -v grep) HOME="$tmp" PATH="$_bsd:$PATH" sh -c "cd '$r' && '$guard' pre-commit" 2>/dev/null; then
+  echo "FAIL: a marker on a line with invalid UTF-8 slipped past a grep that skips such lines"; exit 1
+fi
+
 echo PASS
