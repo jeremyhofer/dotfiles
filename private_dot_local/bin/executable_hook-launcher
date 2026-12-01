@@ -19,8 +19,8 @@
 #
 # WHAT IT DOES. If mise is not active on this machine, or its shim directory is not on PATH, it
 # execs the tool untouched: a `python3` failure there is not mise's, and the tool reports it for
-# itself. Otherwise it runs `python3 -c ''`
-# with stdin closed. If that starts, it execs the tool untouched. If not, it removes the shim
+# itself. So does a PATH on which another `python3` comes before the shim's: the tool would start
+# that one, which mise cannot refuse. Otherwise it runs `python3 -c ''` with stdin closed. If that starts, it execs the tool untouched. If not, it removes the shim
 # directory from PATH, prints one line naming the fix it matched in mise's error text, and execs the
 # tool, so the tool's exit status is the launcher's. The match: "not trusted" names `mise trust`; a
 # tool not installed names `mise install`; a SOPS file that would not decrypt names loading the key;
@@ -48,6 +48,15 @@ shims=${shims%/}
 [ -n "$shims" ] || exec "$@"
 case ":$PATH:" in
   *":$shims:"* | *":$shims/:"*) ;;
+  *) exec "$@" ;;
+esac
+# Only mise's shim refuses to start, so probe only when the `python3` this PATH resolves is the shim:
+# with another `python3` ahead of it (a mise install directory, the system's), the tool's own
+# `#!/usr/bin/env python3` resolves to that one too, and a probe would guard nothing. `command -v` is
+# a builtin, so the common case launches nothing extra; with no `python3` at all the tool reports it.
+py=$(command -v python3) || exec "$@"
+case $py in
+  "$shims/python3") ;;
   *) exec "$@" ;;
 esac
 err=$(python3 -c '' 2>&1 </dev/null >/dev/null) && exec "$@"

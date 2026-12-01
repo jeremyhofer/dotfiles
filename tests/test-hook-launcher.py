@@ -28,7 +28,8 @@ own exit status (3, 1, 0) passes through on both paths; mise's text matching no 
 three fixes; a `python3` failure that is not mise's shim prints no launcher line; the shim
 directory is the one DOTFILES_MISE_SHIMS names (the base exports it only where miseActive is on),
 and with it unset or empty the launcher starts no `python3` at all, even with a shim directory on
-PATH, and runs the tool directly.
+PATH, and runs the tool directly; and with another `python3` ahead of the shim directory on
+PATH, neither `python3` starts (no probe).
 
 Everything runs in a scratch HOME with scratch mise config, data, state and cache directories, a
 scratch git config, and a stub fleet-decl that reports every repository as a fleet member (so the
@@ -455,6 +456,34 @@ def test_without_the_seam_the_launcher_does_not_probe(world, tmp_path, seam):
     assert p.stderr == "", p.stderr
     count = starts.read_text().count("start") if starts.exists() else 0
     assert count == (1 if seam == "set" else 0), f"{seam}: python3 started {count} times"
+
+
+def test_a_python3_ahead_of_the_shim_is_not_probed(world, tmp_path):
+    """With another `python3` before the shim directory on PATH (a mise install directory, the
+    system's), the tool starts that one, which mise cannot refuse, so the launcher execs the tool
+    without a probe. Both `python3`s count their starts; neither may start."""
+    data = tmp_path / "share" / "mise"
+    shims = data / "shims"
+    shims.mkdir(parents=True)
+    first = tmp_path / "install-bin"
+    first.mkdir()
+    starts = tmp_path / "starts"
+    (first / "python3").write_text(
+        f'#!/bin/sh\necho first >> "{starts}"\nexec "{world.machine_python}" "$@"\n')
+    (shims / "python3").write_text(
+        f'#!/bin/sh\necho shim >> "{starts}"\necho "mise ERROR not trusted" >&2\nexit 1\n')
+    for f in (first / "python3", shims / "python3"):
+        f.chmod(0o755)
+    tool = tmp_path / "tool"
+    tool.write_text("#!/bin/sh\nexit 5\n")
+    tool.chmod(0o755)
+    p = world.run([str(world.bin / "hook-launcher"), str(tool)], world.tmp, world.config_root,
+                  DOTFILES_MISE_SHIMS=str(shims),
+                  PATH=f"{first}:{shims}:{world.stub}:{world.base_path}")
+    assert p.returncode == 5, (p.returncode, p.stderr)
+    assert p.stderr == "", p.stderr
+    started = starts.read_text().split() if starts.exists() else []
+    assert started == [], f"python3 started: {started}"
 
 
 def test_no_tool_is_a_usage_error(world):
