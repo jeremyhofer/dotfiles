@@ -6,6 +6,7 @@
 """Tests for seam-probe. Every suite here is a scratch directory of tiny case scripts, and every
 fixture lives under a temp sandbox root, so nothing touches a real repository or starts Claude
 Code. The worktree-takeover suite this base ships is linted here too."""
+import atexit
 import importlib.machinery
 import importlib.util
 import json
@@ -15,6 +16,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import textwrap
 import time
 from pathlib import Path
@@ -36,6 +38,27 @@ def _load():
 
 
 sp = _load()
+
+
+def _plain_copy():
+    """The tool, started without `uv run --script`: a copy whose first line (the shebang) names the
+    Python this suite runs on. That is 3.12 or later, and the tool needs only the standard library,
+    so it runs. A launch through the real shebang is one uv process plus one interpreter; this is
+    one interpreter. Only line 1 differs, so behavior and line numbers are the tool's own; the tool
+    never reads its own path except to hand it to a case script as $SEAM_PROBE, and a case script
+    then starts the copy too. `test_the_real_shebang_runs_the_tool` is the one test that starts the
+    tool through its own shebang, so that entry stays covered. Each pytest-xdist worker makes its own."""
+    head, body = TOOL.read_text().split("\n", 1)
+    assert head.startswith("#!"), "the tool's first line is its shebang"
+    d = Path(tempfile.mkdtemp(prefix="seam-probe-plain-"))
+    atexit.register(shutil.rmtree, d, ignore_errors=True)
+    exe = d / "seam-probe"
+    exe.write_text(f"#!{sys.executable}\n{body}")
+    exe.chmod(0o755)
+    return exe
+
+
+PLAIN = _plain_copy()
 
 CASE = """\
 [[case]]
@@ -81,7 +104,7 @@ def make_suite(env, cases, name="s", extra=""):
 
 def tool(env, *args, extra_env=None, cwd=None, timeout=300):
     e = dict(env["env"], **(extra_env or {}))
-    return subprocess.run([str(TOOL), *args], capture_output=True, text=True, env=e, cwd=cwd, timeout=timeout)
+    return subprocess.run([str(PLAIN), *args], capture_output=True, text=True, env=e, cwd=cwd, timeout=timeout)
 
 
 # ---- declarations ------------------------------------------------------------------------------
@@ -113,6 +136,16 @@ def test_lint_accepts_a_single_command(env):
     d = make_suite(env, {"c": ("", '"none"')})
     (d / "suite.toml").write_text((d / "suite.toml").read_text() + 'commands = { remove = "wt remove --no-hooks --foreground x" }\n')
     assert tool(env, "lint", "s").returncode == 0
+
+
+def test_the_real_shebang_runs_the_tool(env):
+    """The other tests start a copy with another shebang; this one starts the tool itself, so the
+    `uv run --script` entry (its header, Python floor and dependency block) is still exercised."""
+    r = subprocess.run([str(TOOL), "lint", "--help"], capture_output=True, text=True, env=env["env"], timeout=120)
+    assert r.returncode in (0, 2) and "seam-probe" in r.stdout + r.stderr, r.stdout + r.stderr
+    d = make_suite(env, {"c": ("", '"none"')})
+    r = subprocess.run([str(TOOL), "lint", "s"], capture_output=True, text=True, env=env["env"], timeout=120)
+    assert r.returncode == 0, r.stdout + r.stderr
 
 
 def test_shipped_suites_lint_clean(env):
@@ -281,7 +314,7 @@ def default_sigint():
 def test_interrupt_cleans_up(env):
     body = 'repo=$("$sp" fixture repo f1) || exit 1\ntouch "$SEAM_PROBE_SUITE_DIR/ready"\nsleep 60\n"$sp" verdict PASS late\n'
     d = make_suite(env, {"c": (body, '"none"')})
-    p = subprocess.Popen([str(TOOL), "run", "s", "--yes"], env=env["env"], stdout=subprocess.PIPE,
+    p = subprocess.Popen([str(PLAIN), "run", "s", "--yes"], env=env["env"], stdout=subprocess.PIPE,
                          stderr=subprocess.PIPE, text=True, preexec_fn=default_sigint)
     deadline = time.time() + 60
     while not (d / "ready").exists() and time.time() < deadline:
@@ -357,7 +390,7 @@ def test_none_regime_runs_inside_claude_code(env):
 
 def test_no_terminal_without_yes_is_refused(env):
     make_suite(env, {"c": ('"$sp" verdict PASS x\n', '"none"')})
-    r = subprocess.run([str(TOOL), "run", "s"], capture_output=True, text=True, env=env["env"],
+    r = subprocess.run([str(PLAIN), "run", "s"], capture_output=True, text=True, env=env["env"],
                        stdin=subprocess.DEVNULL, timeout=60)
     assert r.returncode == 2 and "--yes" in r.stderr
 
@@ -1403,7 +1436,7 @@ def test_cleanup_removes_transcripts_only_under_fixture_keys(fake):
 def test_interrupt_stops_and_removes_sessions(fake):
     body = LAUNCH + '"$sp" session launch s1 --regime real --cwd "$repo" -- go\ntouch "$SEAM_PROBE_SUITE_DIR/ready"\nsleep 60\n"$sp" verdict PASS late\n'
     d = make_suite(fake, {"c": (body, '"real"')})
-    p = subprocess.Popen([str(TOOL), "run", "s", "--yes"], env=fake["env"], stdout=subprocess.PIPE,
+    p = subprocess.Popen([str(PLAIN), "run", "s", "--yes"], env=fake["env"], stdout=subprocess.PIPE,
                          stderr=subprocess.PIPE, text=True, preexec_fn=default_sigint)
     deadline = time.time() + 60
     while not (d / "ready").exists() and time.time() < deadline:
@@ -2179,7 +2212,7 @@ def test_session_term_is_listed_in_the_help():
 def test_manual_without_a_terminal_is_refused_and_auto_records_it(fake, tmp_path):
     ledger = tmp_path / "m.jsonl"
     e = dict(fake["env"], SEAM_PROBE_RUN=str(ledger))
-    r = subprocess.run([str(TOOL), "manual", "open it"], capture_output=True, text=True, env=e,
+    r = subprocess.run([str(PLAIN), "manual", "open it"], capture_output=True, text=True, env=e,
                        stdin=subprocess.DEVNULL, start_new_session=True, timeout=30)   # no controlling terminal
     assert r.returncode == 2 and "needs a terminal" in r.stderr and not ledger.exists(), r.stdout + r.stderr
     r = tool(fake, "manual", "open it", extra_env={"SEAM_PROBE_RUN": str(ledger), "SEAM_PROBE_MANUAL_AUTO": "1"})
@@ -2196,7 +2229,7 @@ def run_on_a_pty(env, *args, answer=True, timeout=60):
     master, slave = pty.openpty()
     def ctty():
         fcntl.ioctl(0, termios.TIOCSCTTY, 0)
-    pr = subprocess.Popen([str(TOOL), *args], stdin=slave, stdout=slave, stderr=slave,
+    pr = subprocess.Popen([str(PLAIN), *args], stdin=slave, stdout=slave, stderr=slave,
                           env=env["env"], start_new_session=True, preexec_fn=ctty)
     os.close(slave)
     shown, answered, end = b"", 0, time.monotonic() + timeout
