@@ -192,7 +192,25 @@ def run(cmd: list[str], timeout: int = 60, extra_env: dict[str, str] | None = No
         return 124, out + f"\n(killed after {timeout}s)"
 
 
+# Where the system's own `hostname` lives. A `hostname` found anywhere else on PATH (a wrapper, a
+# stand-in) is a program that may answer differently from the kernel, so it is run, not bypassed.
+SYSTEM_BIN_DIRS = ("/bin", "/usr/bin", "/sbin", "/usr/sbin")
+
+
+def hostname_read() -> str | None:
+    """The host name, read from the kernel instead of launching `hostname`, which asks the kernel
+    the same question (gethostname). None when the `hostname` on PATH is not in a system
+    directory, so the caller runs it."""
+    exe = shutil.which("hostname")
+    if exe and os.path.dirname(os.path.realpath(exe)) in SYSTEM_BIN_DIRS:
+        return socket.gethostname() or None
+    return None
+
+
 def hostname() -> str:
+    name = hostname_read()
+    if name:
+        return name
     rc, out = run(["hostname"])
     return out.strip() if rc == 0 and out.strip() else socket.gethostname()
 
@@ -1767,10 +1785,28 @@ def seat_context(model: str, sids: set[str], cfg: dict[str, str]) -> dict | None
 VERSION_RE = re.compile(r"\b(\d+\.\d+\.\d+)\b")
 
 
+VERSION_FILE_RE = re.compile(r"\d+\.\d+\.\d+")
+
+
+def installed_version_from_files() -> str | None:
+    """The version the installed `claude` is, read from where it lives instead of launching it: the
+    installer keeps each build as a file named by its version in a directory called `versions`, and
+    the command is a link to the current one. None for any other layout (a shim, a wrapper, a stand-in), so
+    the caller runs `claude --version`."""
+    exe = shutil.which(claude_cmd()[0])
+    if not exe:
+        return None
+    folder, base = os.path.split(os.path.realpath(exe))
+    return base if os.path.basename(folder) == "versions" and VERSION_FILE_RE.fullmatch(base) else None
+
+
 def installed_claude_version() -> str | None:
     """The version `claude --version` reports, which a seat started now would run; None when it
     cannot be read. A long-running seat keeps the build it started on, so seats sharing a machine
     can run different builds, each with its own sandbox rules, until each is refreshed."""
+    named = installed_version_from_files()
+    if named:
+        return named
     rc, out = run(claude_cmd() + ["--version"], timeout=20)
     m = VERSION_RE.search(out) if rc == 0 else None
     return m.group(1) if m else None

@@ -2995,6 +2995,44 @@ def test_snapshot_records_each_seat_s_claude_version(fleet):
         "snapshot: the installed build, each live seat's build from its pid record, none where a record has none: %s" % (got,)
 
 
+def _claude_at(fleet, folder):
+    """A `claude` command that is a link to the stub's copy at <folder>/9.8.7, the shape of the
+    installer's layout when <folder> is `versions`; the stub answers `--version` with 2.1.332."""
+    d = fleet.T / "claude-install" / folder
+    d.mkdir(parents=True)
+    build = d / "9.8.7"
+    shutil.copy(fleet.S / "bin" / "claude-stub", build)
+    link = fleet.T / ("claude-" + folder)
+    link.symlink_to(build)
+    return link
+
+
+def test_snapshot_reads_the_installed_version_from_the_installer_layout(fleet):
+    # The link resolves into a `versions` directory, to a file named by a version, so the version is
+    # read from the name: 9.8.7, which the stub's own `--version` (2.1.332) would not say.
+    fleet.mp.setenv("FLEET_CLAUDE_CMD", str(_claude_at(fleet, "versions")))
+    assert fleet.q.installed_claude_version() == "9.8.7", "installed version: read from the installed file's name"
+    assert "--version" not in fleet.log.read_text(), "installed version: reading it launches nothing"
+
+
+def test_snapshot_runs_claude_when_the_layout_is_not_the_installer_s(fleet):
+    # Control for the read above: the same link and name, in a directory that is not `versions`, is
+    # not the installer's layout, so the answer is what `claude --version` says.
+    fleet.mp.setenv("FLEET_CLAUDE_CMD", str(_claude_at(fleet, "elsewhere")))
+    assert fleet.q.installed_claude_version() == "2.1.332", "installed version: another layout asks `claude --version`"
+
+
+def test_hostname_is_read_only_where_the_hostname_on_path_is_the_systems(fleet):
+    stub_dir = fleet.T / "hostname-bin"
+    stub_dir.mkdir()
+    _write_exe(stub_dir / "hostname", "#!/bin/sh\necho stub-host\n")
+    fleet.mp.setenv("PATH", str(stub_dir) + os.pathsep + os.environ["PATH"])
+    assert fleet.q.hostname() == "stub-host", "hostname: a `hostname` outside the system directories is run, and its answer used"
+    fleet.mp.setenv("PATH", CLEAN_PATH)
+    if shutil.which("hostname") and os.path.dirname(os.path.realpath(shutil.which("hostname"))) in fleet.q.SYSTEM_BIN_DIRS:
+        assert fleet.q.hostname() == socket.gethostname(), "hostname: the system's own is read from the kernel (control)"
+
+
 def test_status_flags_a_seat_on_another_claude_version(fleet):
     fleet.pid_record(4242, "alpha-canonical", "800", version="2.1.319"); fleet.proc_alive(4242, 800)
     fleet.snapshot()

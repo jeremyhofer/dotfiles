@@ -3,15 +3,16 @@
 # requires-python = ">=3.12"
 # dependencies = ["pytest==8.4.2"]
 # ///
-"""No new logic-bearing shell: every shell script under `private_dot_local/bin/` and `tests/` must be
-on the allowlist `tests/shell-allowlist.txt`, and every allowlist line must name a shell script that
+"""No new logic-bearing shell: every shell script under `private_dot_local/bin/`,
+`private_dot_local/share/fleet-canonicals/` (the bash body behind a tool that is partly ported) and
+`tests/` must be on the allowlist `tests/shell-allowlist.txt`, and every allowlist line must name a shell script that
 still exists. Python is the language for new tools and suites; shell stays only where it is already
 written, until it is ported.
 
 Run: npx nx run suite-no-new-shell:test
  or: uv run --script tests/test-no-new-shell.py [-k <pattern>]
 
-WHAT COUNTS AS SHELL. A tracked, non-symlink file under one of the two directories whose first line
+WHAT COUNTS AS SHELL. A tracked, non-symlink file under one of those directories whose first line
 is a `#!` line naming sh, bash, zsh, dash or ksh, directly (`#!/bin/sh`) or through env
 (`#!/usr/bin/env bash`, `#!/usr/bin/env -S zsh -f`). A file with no shebang counts when its name ends
 in `.sh`, `.bash` or `.zsh` (a sourced library has no shebang and is still shell). Anything else,
@@ -49,7 +50,7 @@ import pytest
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 ALLOWLIST = "tests/shell-allowlist.txt"
-SCANNED = ("private_dot_local/bin/", "tests/")
+SCANNED = ("private_dot_local/bin/", "private_dot_local/share/fleet-canonicals/", "tests/")
 SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
 SHELL_SUFFIXES = (".sh", ".bash", ".zsh")
 MARKERS = {"exec-only", "bootstrap"}

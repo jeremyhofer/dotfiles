@@ -32,6 +32,22 @@ Entries are newest first.
 
 ---
 
+## 2026-12-01 (`fleet-canonicals` is a Python entry point; its bash body moved to `~/.local/share/fleet-canonicals/`; nothing to do)
+
+Nothing to do. Pull and apply as usual.
+
+`~/.local/bin/fleet-canonicals` is now Python. It keeps every verb, flag, exit code and line of output,
+and runs `status`, `list` and the request queue's verbs (`request`, `follow`, `serve-requests`,
+`snapshot`) in its own process. Every other verb `exec`s bash on the old script, which moved to
+`~/.local/share/fleet-canonicals/fleet-canonicals.sh` (`FLEET_CANONICALS_SH` names another). A machine
+that applies gets both files in the one apply; nothing else names the old path. `status` no longer
+launches a `jq` per pid record in `~/.claude/sessions/` for each seat the snapshot reads as dead, and
+the snapshot pass reads the host name and the installed Claude Code version instead of launching
+`hostname` and `claude --version` where the installed files give the same answer. A
+`serve-requests --loop` already running keeps the old code until it is restarted.
+
+---
+
 ## 2026-12-01 (the commit hook runs the fast tier of the suites; `land` runs both; nothing to do)
 
 `python3 tests/apply-suites.py check`, which the pre-commit hook runs, now skips the suites that

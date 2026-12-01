@@ -13,9 +13,9 @@ _srcbin=$(mktemp -d "$_TMP/srcbin.XXXXXX")
 ln -sf "$HERE/../private_dot_local/bin/executable_fleet-decl" "$_srcbin/fleet-decl"
 PATH="$_srcbin:$PATH"; export PATH
 TOOL="$HERE/../private_dot_local/bin/executable_fleet-canonicals"
-# The bash body, for the one check that reads inside it (run_bounded's text); the tool's own path
-# until the tool stops being bash.
-FLEET_CANONICALS_SH=${FLEET_CANONICALS_SH:-$TOOL}
+# The bash body, for the one check that reads inside it (run_bounded's text): the file the tool,
+# a Python entry point, runs for the verbs it has not ported.
+FLEET_CANONICALS_SH=${FLEET_CANONICALS_SH:-$HERE/../private_dot_local/share/fleet-canonicals/fleet-canonicals.sh}
 [[ -f "$TOOL" ]] || { print "FAIL: tool not found at $TOOL"; exit 1 }
 [[ -f "$FLEET_CANONICALS_SH" ]] || { print "FAIL: bash body not found at $FLEET_CANONICALS_SH"; exit 1 }
 TMPROOT=$(mktemp -d "$_TMP/test-fleet-canonicals-bounds.XXXXXX"); trap 'rm -rf "$TMPROOT" "$_srcbin"' EXIT

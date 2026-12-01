@@ -49,8 +49,8 @@ HERMETIC
 THE TOOL UNDER TEST is private_dot_local/bin/executable_fleet-canonicals. FLEET_CANONICALS_TOOL
 points the suite at a modified COPY of it (a mutant: one defect planted on purpose, to see a case
 fail); a copy must sit beside copies of the queue script it runs, which the tool finds by its own
-path. FLEET_CANONICALS_SH names the bash file the few checks that read inside it use; it defaults
-to the tool's path.
+path. FLEET_CANONICALS_SH names the bash body the few checks that read inside it use (and that the
+tool runs for the verbs it has not ported); it defaults to private_dot_local/share/fleet-canonicals/.
 
 PARITY: tests/test-fleet-canonicals.parity.md maps each check of the shell suite this file replaced to
 the test that makes it now. The label of each check is the message of its assertion here.
@@ -75,9 +75,9 @@ HERE = Path(__file__).resolve().parent
 BIN = HERE.parent / "private_dot_local" / "bin"
 TOOL = Path(os.environ.get("FLEET_CANONICALS_TOOL") or BIN / "executable_fleet-canonicals")
 # The bash body, for the checks that read INSIDE it (eval or source a function out of it, assert on its
-# text). It is the tool's own path until the tool stops being bash; then it names the bash file left
-# behind, and every check that uses it is one that goes when its function is ported.
-FLEET_CANONICALS_SH = Path(os.environ.get("FLEET_CANONICALS_SH") or TOOL)
+# text). The tool is a Python entry point in front of it, which runs the verbs it has ported in process and
+# `exec`s the body for the rest; every check that uses the body is one that goes when its function is ported.
+FLEET_CANONICALS_SH = Path(os.environ.get("FLEET_CANONICALS_SH") or BIN.parent / "share" / "fleet-canonicals" / "fleet-canonicals.sh")
 DECL = BIN / "executable_fleet-decl"
 GIT_CONFIG = HERE / "git-isolated.gitconfig"
 # $TMPDIR as the machine gives it, read before anything changes it.
@@ -3142,6 +3142,29 @@ def test_an_unreadable_pid_record_newer_than_the_snapshot_reads_unknown(fx, snap
     os.utime(rec, (t, t))
     got = line()
     chk("UNKNOWN" not in got and "MISSING" in got, "a garbage pid record older than the snapshot is still skipped (control)", "status line: %s" % got)
+
+
+# ---- the scan for a record newer than the snapshot reads every record, not the first -------------------------
+
+def test_the_newer_record_scan_reads_every_pid_record(fx):
+    """A record naming the seat that started after the snapshot, and an unparseable one written after it,
+    are found past an earlier record that is neither: the scan stops at nothing but a match."""
+    taken = fx.now - 100
+    (fx.T / "sessions.json").write_text(json.dumps(
+        {"version": 1, "takenAt": taken, "seats": {"zeta-canonical": {"state": "dead", "why": "no session"}}}) + "\n")
+    line = lambda: [l for l in fx.run("status").out.split("\n") if l.startswith("zeta-canonical")][0]
+    # The first record by name belongs to another seat and is older than the snapshot.
+    (fx.pids / "4999001.json").write_text(json.dumps({"pid": 4999001, "name": "other-canonical", "startedAt": (taken - 50) * 1000}))
+    chk("MISSING" in line(), "no record names the seat: it is absent (control)", "status line: %s" % line())
+    (fx.pids / "4999002.json").write_text(json.dumps({"pid": 4999002, "name": "zeta-canonical", "startedAt": (taken + 10) * 1000}))
+    got = line()
+    chk("STARTING" in got and "pid 4999002" in got, "a record naming the seat, newer than the snapshot, is found after an earlier record that does not",
+        "status line: %s" % got)
+    os.remove(fx.pids / "4999002.json")
+    (fx.pids / "4999003.json").write_text('{"pid": 4999003, "name": "zeta-can')
+    got = line()
+    chk("UNKNOWN" in got and "4999003.json" in got, "an unparseable record newer than the snapshot is found after an earlier record that parses",
+        "status line: %s" % got)
 
 
 # ============================================================================== no leak into the real /tmp
