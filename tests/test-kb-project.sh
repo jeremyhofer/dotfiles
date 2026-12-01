@@ -156,4 +156,39 @@ after=$(wc -c < "$a4")
 grep -q 'MORE-HISTORY' "$a4" && { echo "FAIL: appended history reached the projection"; exit 1; }
 echo "ok:   projection size is invariant to how much history a record accumulates"
 
+# The pointer that replaces a provenance section is exact text, and the budget is a CEILING:
+# a projection exactly AT it passes, one byte over it is drift.
+grep -qxF '*Omitted here to keep the always-on set lean. Full provenance and amendment history is' "$a4" \
+  || { echo "FAIL: provenance pointer's first line is not exact"; exit 1; }
+grep -qxF 'in the source record: `standards/prov-rule.md`.*' "$a4" \
+  || { echo "FAIL: provenance pointer's second line is not exact"; exit 1; }
+echo "ok:   the provenance pointer is exact text"
+
+d5=$(mktemp -d "$_TMP/kb.XXXXXX"); trap 'rm -rf "$d" "$d2" "$d3" "$d4" "$d5" "$d6"' EXIT
+KB_ROOT="$d5" KB_DATE=2026-07-15 kb new standard budg >/dev/null
+sedi 's/^tier:.*/tier: 0/' "$d5/standards/budg.md"; sedi 's/^status:.*/status: active/' "$d5/standards/budg.md"
+KB_ROOT="$d5" kb project >/dev/null 2>&1
+size=$(wc -c < "$d5/index/projections/AGENTS.md" | tr -d ' ')
+printf 'projection_max_bytes = %s\n' "$size" > "$d5/kb.toml"
+KB_ROOT="$d5" kb project --check >/dev/null 2>&1 && rc=0 || rc=$?
+[ "${rc:-0}" -eq 0 ] || { echo "FAIL: a projection exactly at its budget ($size bytes) was refused, got ${rc:-0}"; exit 1; }
+printf 'projection_max_bytes = %s\n' "$((size - 1))" > "$d5/kb.toml"
+out=$(KB_ROOT="$d5" kb project --check 2>&1) && rc=0 || rc=$?
+[ "${rc:-0}" -eq 1 ] || { echo "FAIL: a projection one byte over its budget was accepted, got ${rc:-0}"; exit 1; }
+printf '%s' "$out" | grep -q 'OVER BUDGET' || { echo "FAIL: over budget not named; got: $out"; exit 1; }
+echo "ok:   a budget is a ceiling: at it passes, one byte over is drift"
+
+# A sensitivity the tool does not know ranks ABOVE every ceiling, so it is never projected, while
+# `private` is included at the `private` ceiling.
+d6=$(mktemp -d "$_TMP/kb.XXXXXX")
+for n in priv odd; do
+  KB_ROOT="$d6" KB_DATE=2026-07-15 kb new standard "$n" >/dev/null
+  sedi 's/^tier:.*/tier: 0/' "$d6/standards/$n.md"; sedi 's/^status:.*/status: active/' "$d6/standards/$n.md"
+done
+sedi 's/^sensitivity:.*/sensitivity: private/' "$d6/standards/priv.md"; sedi 's/^sensitivity:.*/sensitivity: weird/' "$d6/standards/odd.md"
+KB_ROOT="$d6" kb project --max-sensitivity private >/dev/null 2>&1
+grep -qx '## priv' "$d6/index/projections/AGENTS.md" || { echo "FAIL: a private record is missing at the private ceiling"; exit 1; }
+grep -qx '## odd' "$d6/index/projections/AGENTS.md" && { echo "FAIL: a record of unknown sensitivity was projected"; exit 1; }
+echo "ok:   an unknown sensitivity is never projected"
+
 echo "PASS"

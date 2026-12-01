@@ -32,6 +32,28 @@ Entries are newest first.
 
 ---
 
+## 2026-12-01 (`kb` runs in Python; nothing to do)
+
+Nothing to do. Pull and apply as usual.
+
+`kb` is now a Python script (standard library only, loads on Python 3.9) with every subcommand, flag, exit
+status, line of output and generated file unchanged: the index, the projections, the hook `install-hooks`
+writes and a renamed record come out byte for byte as before, so no KB needs to regenerate anything and no
+installed hook needs re-installing. On a 40-record fixture `kb lint` launched 1,455 tool processes and now
+launches 2 (the interpreter and the script), `kb index` 1,122 and `kb project` 238; the shell version ran
+`awk`, `sed`, `grep`, `tr` and `sort` several times per record. The twelve `kb` suites launched 6,262 tool
+processes and now launch 451, most of them the `sh <file>` the suites start the tool with (line 2 of the
+file hands that form to Python). Four differences, all at the edges: a failure of the file system (an
+unwritable directory, a file that is not a directory) is reported as `kb: <reason>: <path>` where the shell
+utility's own line was, with the same exit status; an edge target that begins with `-` is now reported as
+dangling (the shell version handed it to `grep` as an option, which hid every target after it); an
+arithmetic fault from a `kb.toml` cap written with a leading zero (`08`) or as `0` prints one `kb:` line
+where bash printed its own; and a `KB_DATE` holding `|` or a newline, used with a `.templates/` override,
+still fails with exit status 1 and still leaves the new record empty, but the message is kb's rather than
+`sed`'s. A `kb` already running keeps the old code until it exits.
+
+---
+
 ## 2026-12-01 (`seam-probe` on a machine with managed-only permission rules; nothing to do)
 
 Nothing to do. Pull and apply as usual.

@@ -117,4 +117,9 @@ XDG_CONFIG_HOME="$xdg" KB_ROOT="$d" kb project --domain devel --out "$out" >/dev
 grep -q 'devel-fact' "$out/CLAUDE.local.md" || { echo "FAIL: --out should write where it names"; exit 1; }
 echo "ok:   --out writes where it names"
 
+# The slice is written owner-only (0600): the shell version built it in a temporary file made that
+# way and moved it into place, and the mode is part of what a consumer finds on disk.
+find "$out/CLAUDE.local.md" -perm 600 | grep -q . || { echo "FAIL: CLAUDE.local.md is not mode 0600"; exit 1; }
+echo "ok:   the domain slice is written mode 0600"
+
 echo "PASS"

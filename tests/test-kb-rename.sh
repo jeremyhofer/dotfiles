@@ -62,4 +62,18 @@ KB_ROOT="$d2" kb retire ghost >/dev/null 2>&1 && rc=0 || rc=$?
 [ "${rc:-0}" -ne 0 ] || { echo "FAIL: retire of missing source should fail"; exit 1; }
 echo "ok:   retire guards missing source"
 
+# Rename rewrites only the records that MENTION the old name as a word. A record that merely holds
+# a longer word starting with it is left byte-for-byte alone, padded list and all: rewriting it would
+# normalize its frontmatter for no reason, and the commit would show an edit nobody made.
+d3=$(mktemp -d "$_TMP/kb.XXXXXX"); trap 'rm -rf "$d" "$d2" "$d3"' EXIT
+mk3() { KB_ROOT="$d3" KB_DATE=2026-07-15 kb new context "$1" >/dev/null; }
+mk3 a; mk3 other; mk3 edgy
+sed 's/^related:.*/related: [ q ,  r ]/' "$d3/context/other.md" > "$d3/o.t" && mv "$d3/o.t" "$d3/context/other.md"
+printf 'aardvark\n' >> "$d3/context/other.md"
+sed 's/^related:.*/related: [ a ,  r ]/' "$d3/context/edgy.md" > "$d3/e.t" && mv "$d3/e.t" "$d3/context/edgy.md"
+KB_ROOT="$d3" kb rename a bee >/dev/null || { echo "FAIL: rename a bee errored"; exit 1; }
+grep -qx 'related: \[ q ,  r \]' "$d3/context/other.md" || { echo "FAIL: a record holding only the word 'aardvark' was rewritten"; exit 1; }
+grep -qx 'related: \[bee, r\]' "$d3/context/edgy.md" || { echo "FAIL: a padded edge list was not rewritten to 'bee, r'"; exit 1; }
+echo "ok:   rename leaves a record that only holds a longer word alone, and rewrites a padded list"
+
 echo "PASS"

@@ -153,4 +153,15 @@ KB_ROOT="$d" kb lint >/dev/null 2>&1 && rc=0 || rc=$?
 [ "${rc:-0}" -eq 1 ] || { echo "FAIL: a code span exempted the whole LINE, hiding a real wikilink, got ${rc:-0}"; exit 1; }
 echo "ok:   a code span does not exempt the rest of its line"
 
+# An INDENTED fence line is still a fence: a `[[` inside it is code, and a real wikilink after the
+# block is still caught.
+d=$(newkb); emit "$d/context/a.md" a 'related: []'
+printf '%s\n' '  ```sh' 'if [[ -n "$x" ]]; then :; fi' '  ```' >> "$d/context/a.md"
+KB_ROOT="$d" kb lint >/dev/null 2>&1 && rc=0 || rc=$?
+[ "${rc:-0}" -eq 0 ] || { echo "FAIL: [[ in an indented fenced block flagged as prose, got ${rc:-0}"; exit 1; }
+printf '%s\n' 'after the block, [[real]]' >> "$d/context/a.md"
+KB_ROOT="$d" kb lint >/dev/null 2>&1 && rc=0 || rc=$?
+[ "${rc:-0}" -eq 1 ] || { echo "FAIL: a wikilink after an indented fence was not flagged, got ${rc:-0}"; exit 1; }
+echo "ok:   an indented fence is a fence, and prose after it is still checked"
+
 echo "PASS"

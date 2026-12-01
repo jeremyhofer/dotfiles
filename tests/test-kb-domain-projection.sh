@@ -54,6 +54,10 @@ grep -q 'BODY-fact-a' "$out" && fail "a pointer-only record's body leaked into t
 grep -q 'BODY-fact-b' "$out" || fail "an 'inline: true' record's full text is missing"
 [ "$(grep -c '^- .*fact-b' "$out")" = 1 ] || fail "an inline record still gets exactly one pointer line"
 echo "ok:   full text only for inline: true"
+# The pointer line of an inline record says where its full text is; the other does not.
+grep '^- .*fact-b' "$out" | grep -qF ' (full text below) ' || fail "an inline record's pointer line must say '(full text below)'"
+grep '^- .*fact-a' "$out" | grep -qF '(full text below)' && fail "a pointer-only record's line says its full text is below"
+echo "ok:   only an inline record's pointer line says its full text is below"
 
 # --- sensitivity ceiling ---
 grep -q 'fact-p' "$out" && fail "a private record appeared under the default (internal) ceiling"

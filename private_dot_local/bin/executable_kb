@@ -1,4 +1,5 @@
-#!/bin/sh
+#!/usr/bin/env python3
+"exec" "python3" "$0" "$@"
 # kb -- a small, deterministic CLI for a markdown knowledge base (KB).
 #
 # The KB is a set of markdown records with YAML frontmatter and typed, forward-only
@@ -9,18 +10,50 @@
 #
 # The KB root is resolved at runtime (never hardcoded), so one tool serves many KBs
 # across machines. See `kb help`.
-set -eu
-# macOS sets TMPDIR WITH a trailing slash, so a naive "$_TMP/x.XXXXXX" yields a
-# path containing "//". Harmless for file I/O and fatal the moment such a path is compared
-# textually against one a tool reports back normalized. Strip it once, here.
-_TMP=${TMPDIR:-/tmp}; _TMP=${_TMP%/}
-export LC_ALL=C   # deterministic, locale-independent sorting and byte-stable output
+#
+# LINE 2 IS A SHELL LAUNCHER. `sh kb` and `bash kb` exec python3 on this file from that line;
+# Python reads the same line as a string and goes on. Run by path, the shebang starts Python
+# directly, one launch fewer. The test suites start the tool as `sh <file>`, which is why the line
+# is kept.
+#
+# WHY IT IS PYTHON. On a machine whose endpoint-security agents inspect every process launch, the
+# cost of a tool is its launch count. The shell version started `awk`, `sed`, `grep`, `sort`,
+# `tr`, `cut`, `mktemp`, `stat` and `date` for every record it read, several per record. This one
+# reads each record once, parses it in process and starts nothing but `git`, and only for
+# `install-hooks`, where git's own discovery (GIT_DIR, worktrees, bare repositories) answers which
+# directory holds the hooks.
+#
+# BYTES, NOT CHARACTERS. The shell version ran under LC_ALL=C: it sorted by byte, measured sizes
+# in bytes and never decoded anything. This port keeps that. Every string inside it is a Latin-1
+# string, so one character is one byte; text is read and written through that mapping and sorts by
+# byte order, and a path or a record's text passes through unchanged whatever its encoding. A
+# constant holding a non-ASCII character goes through L() to get the same form.
+#
+# SHELL SEMANTICS KEPT. The frontmatter readers match what the awk programs matched: a line that
+# BEGINS with `key:` (so `tier:` is never `tier-x:`), the first match wins, and a file whose first
+# line is not exactly `---` has no frontmatter. Files are listed in directory order (what `find`
+# gave), because lint's messages and `rename`'s and `retire`'s messages follow it. A rewritten
+# record goes through a temporary file beside it and a rename, as `awk > tmp && mv` did, so the
+# record's mode becomes the umask default exactly as before.
+#
+# Python 3.9, standard library only.
+from __future__ import annotations
 
-KB_VERSION=0.3.0
+import os
+import re
+import signal
+import sys
+import time
 
-usage() {
-  cat <<'EOF'
-usage: kb [--kb-root DIR] [--instance NAME] <subcommand> [args]
+KB_VERSION = "0.3.0"
+
+
+def L(s):
+    """A literal that holds non-ASCII text, in the Latin-1 form every string here uses."""
+    return s.encode("utf-8").decode("latin-1")
+
+
+USAGE = L("""usage: kb [--kb-root DIR] [--instance NAME] <subcommand> [args]
 
   help                 show this help
   --version            print the kb version
@@ -57,1200 +90,1478 @@ KB-root resolution precedence:
 Discovery walks the current directory upward for a `kb.toml` file or a `.kb/` dir.
 
 Records are created and edited through kb, not by hand-authoring frontmatter.
-EOF
-}
+""")
 
-# kb_config_root CONFIG INSTANCE -- print the `root` for the named instance (or the
-# top-level `root` when INSTANCE is empty) from a small TOML config. Prints nothing if
-# absent. Format:
-#   root = "/default"
-#   [instance.personal]
-#   root = "/personal"
-kb_config_root() {
-  _cfg=$1
-  _inst=${2:-}
-  awk -v want="$_inst" '
-    function trim(s){ sub(/^[ \t]+/,"",s); sub(/[ \t]+$/,"",s); return s }
-    function unquote(s){ sub(/^"/,"",s); sub(/"$/,"",s); return s }
-    /^[ \t]*#/ { next }
-    /^[ \t]*\[/ {
-      sec=trim($0); sub(/^\[/,"",sec); sub(/\][ \t]*$/,"",sec)
-      cur=""
-      if (sec ~ /^instance\./) { cur=substr(sec, length("instance.")+1) }
-      next
-    }
-    /^[ \t]*root[ \t]*=/ {
-      v=$0; sub(/^[ \t]*root[ \t]*=[ \t]*/,"",v); v=unquote(trim(v))
-      if (want=="" && cur=="") { print v; exit }
-      if (want!="" && cur==want) { print v; exit }
-    }
-  ' "$_cfg"
-}
-
-# kb_config_path -- print the path to the kb config file (may not exist).
-kb_config_path() { printf '%s/kb/config.toml\n' "${XDG_CONFIG_HOME:-$HOME/.config}"; }
-
-# kb_config_domains CONFIG -- print each configured domain slug (one per line) from
-# `[domain.<slug>]` sections. Prints nothing if the file has none.
-kb_config_domains() {
-  awk '
-    /^[ \t]*#/ { next }
-    /^[ \t]*\[/ {
-      sec=$0; sub(/^[ \t]*\[/,"",sec); sub(/\][ \t]*$/,"",sec)
-      if (sec ~ /^domain\./) print substr(sec, length("domain.")+1)
-    }
-  ' "$1"
-}
-
-# kb_valid_domains -- print the space-joined set of valid domain values: `universal`
-# plus every configured `[domain.*]` slug. `universal` is always valid, config or not.
-kb_valid_domains() {
-  _cfg=$(kb_config_path)
-  _vd=universal
-  if [ -f "$_cfg" ]; then
-    _cd=$(kb_config_domains "$_cfg" | tr '\n' ' ')
-    [ -n "$_cd" ] && _vd="universal $_cd"
-  fi
-  printf '%s' "$_vd"
-}
-
-# kb_resolve_root -- print the resolved KB root per the precedence above; error non-zero
-# if none resolves. Reads globals: kb_root_flag, kb_instance.
-kb_resolve_root() {
-  if [ -n "${kb_root_flag:-}" ]; then printf '%s\n' "$kb_root_flag"; return 0; fi
-  if [ -n "${KB_ROOT:-}" ]; then printf '%s\n' "$KB_ROOT"; return 0; fi
-
-  _cfg="${XDG_CONFIG_HOME:-$HOME/.config}/kb/config.toml"
-  if [ -f "$_cfg" ]; then
-    _root=$(kb_config_root "$_cfg" "${kb_instance:-}")
-    if [ -n "$_root" ]; then printf '%s\n' "$_root"; return 0; fi
-  fi
-
-  _dir=$(pwd)
-  while [ -n "$_dir" ]; do
-    if [ -f "$_dir/kb.toml" ] || [ -d "$_dir/.kb" ]; then printf '%s\n' "$_dir"; return 0; fi
-    [ "$_dir" = "/" ] && break
-    _dir=$(dirname "$_dir")
-  done
-
-  echo "kb: could not resolve a KB root (set --kb-root, KB_ROOT, ${XDG_CONFIG_HOME:-\$HOME/.config}/kb/config.toml, or run inside a KB with a kb.toml/.kb marker)" >&2
-  return 1
-}
-
-# kb_zone_for_type TYPE -- print the zone directory for a record type; non-zero if unknown.
-kb_zone_for_type() {
-  case "$1" in
-    standard) printf 'standards\n' ;;
-    context)  printf 'context\n' ;;
-    register) printf 'registers\n' ;;
-    decision) printf 'decisions\n' ;;
-    research) printf 'research\n' ;;
-    *) return 1 ;;
-  esac
-}
-
-# kb_default_frontmatter TYPE NAME UPDATED -- emit the built-in record template. Lean,
-# lint-clean defaults; the agent fills content, never structure. Edges start empty.
-kb_default_frontmatter() {
-  cat <<EOF
----
-name: $2
-description:
-type: $1
-domain: universal
-sensitivity: internal
-tier: 2
-status: draft
-related: []
-depends-on: []
-supersedes: []
-updated: $3
----
-
-EOF
-}
-
-# kb_render TYPE NAME UPDATED ROOT -- emit a scaffolded record. A per-instance override
-# at <root>/.templates/<type>.md wins (tokens __NAME__/__TYPE__/__UPDATED__ substituted);
-# otherwise the built-in template is used.
-kb_render() {
-  _ovr="$4/.templates/$1.md"
-  if [ -f "$_ovr" ]; then
-    sed -e "s|__NAME__|$2|g" -e "s|__TYPE__|$1|g" -e "s|__UPDATED__|$3|g" "$_ovr"
-  else
-    kb_default_frontmatter "$1" "$2" "$3"
-  fi
-}
-
-# cmd_new -- kb new <type> <slug>
-cmd_new() {
-  [ $# -eq 2 ] || { echo "usage: kb new <type> <slug>" >&2; exit 2; }
-  _type=$1
-  _slug=$2
-  _zone=$(kb_zone_for_type "$_type") || {
-    echo "kb: unknown type: $_type (valid: standard|decision|context|research|register)" >&2
-    exit 2
-  }
-  case "$_slug" in
-    ""|-*|*-|*/*|*[!a-z0-9-]*) echo "kb: invalid slug: '$_slug' (kebab-case: a-z 0-9 -, no leading/trailing hyphen)" >&2; exit 2 ;;
-  esac
-  _root=$(kb_resolve_root) || exit 1
-  _dir="$_root/$_zone"
-  _file="$_dir/$_slug.md"
-  [ -e "$_file" ] && { echo "kb: record already exists: $_file" >&2; exit 1; }
-  _date=${KB_DATE:-$(date +%F)}
-  mkdir -p "$_dir"
-  kb_render "$_type" "$_slug" "$_date" "$_root" > "$_file"
-  printf '%s\n' "$_file"
-}
-
-# --- frontmatter parsing helpers ---------------------------------------------
-# Records begin with a `---` fenced YAML frontmatter block. These helpers read that
-# block only (never the body), matching the inline forms kb itself writes.
-
-# kb_fm_get FILE KEY -- print the scalar value of a top-level frontmatter key (empty if
-# absent). Matches only a line beginning exactly `KEY:`.
-kb_fm_get() {
-  awk -v key="$2" '
-    NR==1 && $0=="---" { infm=1; next }
-    infm && $0=="---" { exit }
-    infm && index($0, key ":")==1 {
-      v=substr($0, length(key)+2)
-      sub(/^[ \t]+/,"",v); sub(/[ \t]+$/,"",v)
-      print v; exit
-    }
-  ' "$1"
-}
-
-# kb_fm_has FILE KEY -- exit 0 if the frontmatter contains a line beginning `KEY:`.
-kb_fm_has() {
-  awk -v key="$2" '
-    NR==1 && $0=="---" { infm=1; next }
-    infm && $0=="---" { exit }
-    infm && index($0, key ":")==1 { found=1; exit }
-    END { exit(found?0:1) }
-  ' "$1"
-}
-
-# kb_fm_list FILE KEY -- print the items of an inline `[a, b, c]` list, one per line
-# (nothing for an empty list, a missing key, or a non-list scalar).
-kb_fm_list() {
-  _v=$(kb_fm_get "$1" "$2")
-  case "$_v" in
-    \[*\])
-      _inner=${_v#\[}
-      _inner=${_inner%\]}
-      # [[:blank:]] rather than [ \t]: inside a BRACKET EXPRESSION, BSD/macOS sed does not
-      # interpret \t as a tab -- it reads the set as {space, backslash, t}. So the trailing
-      # trim stripped a literal 't', and an edge target named e.g. `ghost` silently became
-      # `ghos` on darwin. Silently WRONG, not an error, and it reached lint messages,
-      # backlinks generation and rename alike. Caught 2026-08-29, the first time this suite
-      # was ever run on the Mac. POSIX classes mean the same thing on both userlands.
-      printf '%s' "$_inner" | tr ',' '\n' | sed 's/^[[:blank:]]*//; s/[[:blank:]]*$//' | grep -v '^$' || true
-      ;;
-    *) : ;;
-  esac
-}
-
-# kb_body FILE -- print the record body (everything after the frontmatter block).
-kb_body() {
-  awk '
-    NR==1 && $0=="---" { infm=1; next }
-    infm && $0=="---" { infm=0; body=1; next }
-    body { print }
-  ' "$1"
-}
-
-# The body with CODE removed -- fenced blocks and inline code spans. The no-wikilinks-in-prose
-# rule is about PROSE: a `[[` inside code is a regex, a shell glob, or a doubled test bracket,
-# none of which is a relationship claim and none of which belongs in frontmatter edges. Checking
-# the raw body rejected a Tier-0 commit whose only offense was quoting a character class while
-# DESCRIBING the wikilink convention -- i.e. the rule fired on documentation OF itself, which is
-# the one place the construct has to be writable.
-kb_prose() {
-  kb_body "$1" | awk '
-    /^[[:space:]]*```/ { infence = !infence; next }
-    !infence
-  ' | sed 's/`[^`]*`//g'
-}
-
-# Record zones (a record's type maps to one of these dirs; see kb_zone_for_type). Records
-# only ever live in a zone, so anything else under the root (README, generated index/,
-# .templates/, kb.toml) is not a record.
-KB_ZONES='standards decisions context research registers'
-
-# kb_find_records ROOT -- list plaintext record files in ROOT's record zones. Non-record
-# markdown at the KB root and the generated/template dirs are excluded by construction;
-# encrypted ciphertext (*.md.age) is opaque to lint and skipped by the *.md filter.
-kb_find_records() {
-  for _z in $KB_ZONES; do
-    if [ -d "$1/$_z" ]; then find "$1/$_z" -type f -name '*.md' 2>/dev/null || true; fi
-  done
-  return 0
-}
-
-KB_ENUM_TYPE='standard decision context research register'
-KB_ENUM_SENS='public internal private restricted'
-KB_ENUM_TIER='0 1 2'
-KB_ENUM_STATUS='active draft retired'
-
-# kb_in_set VALUE SET -- exit 0 if VALUE is a whitespace-separated word in SET.
-kb_in_set() {
-  for _w in $2; do [ "$1" = "$_w" ] && return 0; done
-  return 1
-}
-
-# kb_lint_file FILE NAMES_UNIQ VALID_DOMAINS -- validate one record against the schema;
-# print `FILE: reason` per violation on stderr; return non-zero if any. VALID_DOMAINS is
-# the space-joined set of acceptable `domain` values (universal + configured slugs).
-kb_lint_file() {
-  _f=$1
-  _namesu=$2
-  _validdomains=$3
-  _frc=0
-
-  for _k in name description type domain sensitivity tier status updated; do
-    kb_fm_has "$_f" "$_k" || { echo "$_f: missing required field '$_k'" >&2; _frc=1; }
-  done
-
-  # name is the stable id (filename == name) and must be a kebab-case slug — reject anything
-  # else (incl. embedded whitespace, which would also break downstream tooling).
-  _name=$(kb_fm_get "$_f" name)
-  case "$_name" in
-    ""|-*|*-|*[!a-z0-9-]*) echo "$_f: invalid name '$_name' (must be a kebab-case slug: a-z 0-9 -)" >&2; _frc=1 ;;
-  esac
-
-  _t=$(kb_fm_get "$_f" type)
-  [ -z "$_t" ] || kb_in_set "$_t" "$KB_ENUM_TYPE" || { echo "$_f: invalid type '$_t'" >&2; _frc=1; }
-  _dm=$(kb_fm_get "$_f" domain)
-  [ -z "$_dm" ] || kb_in_set "$_dm" "$_validdomains" || { echo "$_f: invalid domain '$_dm' (must be 'universal' or a configured [domain.*] slug)" >&2; _frc=1; }
-  _s=$(kb_fm_get "$_f" sensitivity)
-  [ -z "$_s" ] || kb_in_set "$_s" "$KB_ENUM_SENS" || { echo "$_f: invalid sensitivity '$_s'" >&2; _frc=1; }
-  _ti=$(kb_fm_get "$_f" tier)
-  [ -z "$_ti" ] || kb_in_set "$_ti" "$KB_ENUM_TIER" || { echo "$_f: invalid tier '$_ti'" >&2; _frc=1; }
-  _st=$(kb_fm_get "$_f" status)
-  [ -z "$_st" ] || kb_in_set "$_st" "$KB_ENUM_STATUS" || { echo "$_f: invalid status '$_st'" >&2; _frc=1; }
-  # `inline` is optional (absent == false): a tier-1 record that sets it true has its full text
-  # written into its domain's CLAUDE.local.md instead of only a pointer line.
-  if kb_fm_has "$_f" inline; then
-    _in=$(kb_fm_get "$_f" inline)
-    case "$_in" in true|false) ;; *) echo "$_f: invalid inline '$_in' (must be true or false)" >&2; _frc=1 ;; esac
-  fi
-
-  # `### Provenance` must be the record's LAST section, because `kb project` renders a tier-0
-  # body by replacing that section -- through to end of file -- with a pointer. A section added
-  # after it would therefore vanish from the always-on projection while remaining present and
-  # correct in the source, i.e. it would fail silently in the direction that hides the problem:
-  # the rule would look filed while no session ever loaded it. `####` and deeper are fine, they
-  # are subsections OF the provenance.
-  if grep -q '^### Provenance' "$_f" 2>/dev/null; then
-    _after=$(awk '/^### Provenance/{f=1;next} f && /^#{1,3} /{print}' "$_f" | head -n1)
-    [ -z "$_after" ] || { echo "$_f: '### Provenance' must be the last section (found '$_after' after it; it would be dropped from the projection)" >&2; _frc=1; }
-  fi
-
-  # restricted records must be encrypted at rest (a `.md.age` ciphertext, which lint never
-  # parses); a parsed plaintext record may not declare restricted.
-  if [ "$_s" = restricted ]; then
-    case "$_f" in *.md.age) ;; *) echo "$_f: restricted record must be encrypted at rest (.md.age)" >&2; _frc=1 ;; esac
-  fi
-
-  # every edge target must resolve to an existing record name
-  _dang=$(for _et in related depends-on supersedes; do
-    kb_fm_list "$_f" "$_et" | while IFS= read -r _item; do
-      [ -n "$_item" ] || continue
-      grep -qxF "$_item" "$_namesu" || echo "$_et target '$_item'"
-    done
-  done)
-  if [ -n "$_dang" ]; then
-    printf '%s\n' "$_dang" | while IFS= read -r _m; do echo "$_f: dangling $_m" >&2; done
-    _frc=1
-  fi
-
-  # prose must be self-contained: no `[[` wikilinks in the body (code spans/fences exempt --
-  # see kb_prose; inside code a `[[` is a regex or a shell test, not a relationship claim)
-  if kb_prose "$_f" | grep -q '\[\['; then
-    echo "$_f: '[[' wikilink in prose (relationships belong in typed frontmatter edges)" >&2
-    _frc=1
-  fi
-
-  return $_frc
-}
-
-# cmd_lint -- kb lint [path...]
-cmd_lint() {
-  _root=$(kb_resolve_root) || exit 1
-  _validdomains=$(kb_valid_domains)
-
-  _all=$(mktemp "$_TMP/kb.lint.XXXXXX")
-  _scope=$(mktemp "$_TMP/kb.lint.XXXXXX")
-  _namesu=$(mktemp "$_TMP/kb.lint.XXXXXX")
-  _names=$(mktemp "$_TMP/kb.lint.XXXXXX")
-  # `set -e` aborts on any failing command below, before the cleanup at the end; a trap removes the
-  # files on every exit path.
-  trap 'rm -f "$_all" "$_scope" "$_namesu" "$_names"' EXIT
-
-  kb_find_records "$_root" > "$_all"
-
-  if [ $# -gt 0 ]; then
-    : > "$_scope"
-    for _p in "$@"; do
-      if [ -d "$_p" ]; then find "$_p" -type f -name '*.md' 2>/dev/null >> "$_scope" || true
-      elif [ -f "$_p" ]; then printf '%s\n' "$_p" >> "$_scope"
-      fi
-    done
-  else
-    cp "$_all" "$_scope"
-  fi
-
-  # name-set (whole root, always) + duplicate detection
-  while IFS= read -r _f; do
-    [ -n "$_f" ] || continue
-    _n=$(kb_fm_get "$_f" name)
-    [ -n "$_n" ] && printf '%s\n' "$_n"
-  done < "$_all" | sort > "$_names"
-  sort -u "$_names" > "$_namesu"
-
-  _rc=0
-  # duplicate names -> flag each file bearing a duplicated name
-  _dups=$(uniq -d "$_names" || true)
-  if [ -n "$_dups" ]; then
-    printf '%s\n' "$_dups" | while IFS= read -r _dn; do
-      [ -n "$_dn" ] || continue
-      while IFS= read -r _f; do
-        [ -n "$_f" ] || continue
-        if [ "$(kb_fm_get "$_f" name)" = "$_dn" ]; then echo "$_f: duplicate name '$_dn'" >&2; fi
-      done < "$_all"
-    done
-    _rc=1
-  fi
-
-  while IFS= read -r _f; do
-    [ -n "$_f" ] || continue
-    kb_lint_file "$_f" "$_namesu" "$_validdomains" || _rc=1
-  done < "$_scope"
-
-  rm -f "$_all" "$_scope" "$_namesu" "$_names"
-  return $_rc
-}
-
-# kb_file_for_name ROOT NAME -- print the file path of the record whose `name` == NAME
-# (first match; empty if none).
-kb_file_for_name() {
-  kb_find_records "$1" | while IFS= read -r _f; do
-    if [ "$(kb_fm_get "$_f" name)" = "$2" ]; then printf '%s\n' "$_f"; break; fi
-  done
-}
-
-# kb_add_edge FILE EDGETYPE TARGET -- add TARGET to FILE's inline EDGETYPE list in the
-# frontmatter (idempotent). Creates the key before the closing fence if absent.
-kb_add_edge() {
-  _tmp="$1.kbtmp.$$"
-  awk -v et="$2" -v tgt="$3" '
-    NR==1 && $0=="---" { print; infm=1; next }
-    infm && $0=="---" {
-      if (!seen) print et ": [" tgt "]"
-      infm=0; print; next
-    }
-    infm && index($0, et ":")==1 && !seen {
-      seen=1
-      val=substr($0, length(et)+2); sub(/^[ \t]+/,"",val); sub(/[ \t]+$/,"",val)
-      if (val ~ /^\[.*\]$/) {
-        inner=substr(val, 2, length(val)-2); gsub(/^[ \t]+|[ \t]+$/,"",inner)
-        if (inner=="") { print et ": [" tgt "]" }
-        else {
-          n=split(inner, arr, ","); found=0
-          for (i=1;i<=n;i++){ g=arr[i]; gsub(/^[ \t]+|[ \t]+$/,"",g); if (g==tgt) found=1 }
-          if (found) print $0
-          else print et ": [" inner ", " tgt "]"
-        }
-      } else {
-        print et ": [" tgt "]"
-      }
-      next
-    }
-    { print }
-  ' "$1" > "$_tmp" && mv "$_tmp" "$1"
-}
-
-# cmd_link -- kb link <A> --related|--depends-on|--supersedes <B>
-cmd_link() {
-  [ $# -eq 3 ] || { echo "usage: kb link <A> --related|--depends-on|--supersedes <B>" >&2; exit 2; }
-  _a=$1
-  case "$2" in
-    --related) _et=related ;;
-    --depends-on) _et=depends-on ;;
-    --supersedes) _et=supersedes ;;
-    *) echo "kb: link needs an edge type: --related|--depends-on|--supersedes" >&2; exit 2 ;;
-  esac
-  _b=$3
-  _root=$(kb_resolve_root) || exit 1
-
-  _fa=$(kb_file_for_name "$_root" "$_a")
-  [ -n "$_fa" ] || { echo "kb: no record named '$_a'" >&2; exit 1; }
-  _fb=$(kb_file_for_name "$_root" "$_b")
-  [ -n "$_fb" ] || { echo "kb: edge target '$_b' does not exist" >&2; exit 1; }
-
-  kb_add_edge "$_fa" "$_et" "$_b"
-}
-
-# kb_reverse_label EDGETYPE -- the generated reverse-edge name for a forward edge type.
-kb_reverse_label() {
-  case "$1" in
-    depends-on) printf 'depended-on-by\n' ;;
-    related)    printf 'related-by\n' ;;
-    supersedes) printf 'superseded-by\n' ;;
-    *)          printf '%s-by\n' "$1" ;;
-  esac
-}
-
-# cmd_index -- kb index. Regenerates <root>/index/{sources-of-truth,backlinks}.md.
-# cmd_index -- kb index [--check]. Bare: regenerate index/. --check: regenerate to a
-# temp dir, diff against the committed files, write nothing, exit 1 naming each drifted
-# file.
-#
-# WHY --check EXISTS. `kb project` had one from the start and `kb index` did not, so the
-# projection was gate-able and the index was not. It drifted, exactly as an ungated derived
-# output does: between 2026-08-17 and 2026-08-29 no KB commit ran `kb index`, and
-# sources-of-truth.md ended up with NO entry for a topic adopted in that window plus four
-# superseded descriptions -- while every projection in the window was correct. The fresh
-# layer is what hid it: people read the projection, saw it current, and took that as
-# evidence the whole derivation had run. Mechanizing ONE derived output and leaving a
-# sibling to habit is worse than mechanizing neither.
-cmd_index() {
-  _check=""
-  _ifpresent=""
-  while [ $# -gt 0 ]; do
-    case "$1" in
-      --check) _check=1; shift ;;
-      --if-present) _ifpresent=1; shift ;;
-      *) echo "kb: index: unexpected argument '$1'" >&2; exit 2 ;;
-    esac
-  done
-  [ -z "$_ifpresent" ] || [ -n "$_check" ] || { echo "kb: --if-present is only meaningful with --check" >&2; exit 2; }
-
-  _root=$(kb_resolve_root) || exit 1
-
-  if [ -n "$_check" ]; then
-    if [ -n "$_ifpresent" ] \
-       && kb_check_absent "$_root/index/sources-of-truth.md" "$_root/index/backlinks.md"; then
-      echo "kb: no generated index present — nothing to check (--if-present)" >&2
-      return 0
-    fi
-    _drift=0
-    _tmp=$(mktemp -d "$_TMP/kb.index.XXXXXX")
-    trap 'rm -rf "$_tmp"' EXIT
-    kb_index_root "$_root" "$_tmp"
-    for _n in sources-of-truth.md backlinks.md; do
-      cmp -s "$_tmp/$_n" "$_root/index/$_n" 2>/dev/null \
-        || { echo "kb: index drift: $_root/index/$_n" >&2; _drift=1; }
-    done
-    rm -rf "$_tmp"
-    [ "$_drift" -eq 0 ] || echo "kb: run \`kb index\` and stage the result" >&2
-    return $_drift
-  fi
-
-  kb_index_root "$_root"
-}
-
-# kb_index_root ROOT [OUTDIR] -- (re)generate the derived index for ROOT. All views are
-# DERIVED and disposable; the forward edges in records are the source of truth.
-#
-# OUTDIR defaults to ROOT/index. It is a parameter only so `kb index --check` can render
-# the same bytes somewhere harmless and diff them, rather than duplicating the renderer --
-# a second copy of the renderer would let the checker and the generator disagree, which is
-# the one failure a freshness gate must not have.
-kb_index_root() {
-  _root=$1
-  if [ $# -ge 2 ] && [ -n "$2" ]; then _idx=$2; else _idx="$_root/index"; fi
-  mkdir -p "$_idx"
-
-  # collect forward edges as: <target>\t<edgetype>\t<source>
-  _edges="$_idx/.kb-edges.$$"
-  kb_find_records "$_root" | while IFS= read -r _f; do
-    [ -n "$_f" ] || continue
-    _n=$(kb_fm_get "$_f" name)
-    [ -n "$_n" ] || continue
-    for _et in depends-on related supersedes; do
-      kb_fm_list "$_f" "$_et" | while IFS= read -r _tgt; do
-        [ -n "$_tgt" ] && printf '%s\t%s\t%s\n' "$_tgt" "$_et" "$_n"
-      done
-    done
-  done | sort -u > "$_edges"
-
-  # sources-of-truth: one line per record, "name — relpath[ — description]", sorted by name
-  {
-    printf '# Sources of truth\n\n'
-    printf 'Generated by `kb index` — do not edit by hand.\n\n'
-    kb_find_records "$_root" | while IFS= read -r _f; do
-      [ -n "$_f" ] || continue
-      _n=$(kb_fm_get "$_f" name)
-      [ -n "$_n" ] || continue
-      _desc=$(kb_fm_get "$_f" description | tr '\t' ' ')
-      _rel=${_f#"$_root"/}
-      printf '%s\t%s\t%s\n' "$_n" "$_rel" "$_desc"
-    done | sort | awk -F'\t' '{ line=$1 " — " $2; if ($3 != "") line=line " — " $3; print line }'
-  } > "$_idx/sources-of-truth.md"
-
-  # backlinks: group edges by target, emit each reverse-edge type with its sorted sources
-  {
-    printf '# Backlinks\n\n'
-    printf 'Generated by `kb index` — do not edit by hand. Reverse views of the forward edges.\n\n'
-    cut -f1 "$_edges" | sort -u | while IFS= read -r _tgt; do
-      [ -n "$_tgt" ] || continue
-      printf '## %s\n' "$_tgt"
-      for _et in depends-on related supersedes; do
-        _lbl=$(kb_reverse_label "$_et")
-        _srcs=$(awk -F'\t' -v t="$_tgt" -v e="$_et" '$1==t && $2==e {print $3}' "$_edges" | sort -u | paste -sd, - | sed 's/,/, /g')
-        [ -n "$_srcs" ] && printf '%s: %s\n' "$_lbl" "$_srcs"
-      done
-      printf '\n'
-    done
-  } > "$_idx/backlinks.md"
-
-  rm -f "$_edges"
-}
-
-# kb_set_field FILE KEY VALUE -- replace the scalar value of a frontmatter KEY in place
-# (first occurrence only; no-op if the key is absent).
-kb_set_field() {
-  _tmp="$1.kbtmp.$$"
-  awk -v key="$2" -v val="$3" '
-    NR==1 && $0=="---" { print; infm=1; next }
-    infm && $0=="---" { infm=0; print; next }
-    infm && index($0, key ":")==1 && !done { print key ": " val; done=1; next }
-    { print }
-  ' "$1" > "$_tmp" && mv "$_tmp" "$1"
-}
-
-# kb_edge_rewrite FILE OLD NEW -- in each inline edge list of FILE's frontmatter, replace
-# list-item OLD with NEW; an empty NEW removes OLD. Body is untouched.
-kb_edge_rewrite() {
-  _tmp="$1.kbtmp.$$"
-  awk -v old="$2" -v new="$3" '
-    function emit(key, val,   inner,n,arr,i,g,out,cnt) {
-      inner=substr(val, 2, length(val)-2)
-      n=split(inner, arr, ","); cnt=0; out=""
-      for (i=1;i<=n;i++) {
-        g=arr[i]; gsub(/^[ \t]+|[ \t]+$/,"",g)
-        if (g=="") continue
-        if (g==old) { if (new=="") continue; else g=new }
-        out=(cnt==0 ? g : out ", " g); cnt++
-      }
-      return key ": [" out "]"
-    }
-    NR==1 && $0=="---" { print; infm=1; next }
-    infm && $0=="---" { infm=0; print; next }
-    infm && $0 ~ /^(related|depends-on|supersedes):/ {
-      key=$0; sub(/:.*/,"",key)
-      val=substr($0, length(key)+2); sub(/^[ \t]+/,"",val); sub(/[ \t]+$/,"",val)
-      if (val ~ /^\[.*\]$/) { print emit(key, val); next }
-      print; next
-    }
-    { print }
-  ' "$1" > "$_tmp" && mv "$_tmp" "$1"
-}
-
-# kb_has_inbound FILE NAME -- exit 0 if any of FILE's edge lists contains NAME.
-kb_has_inbound() {
-  for _et in related depends-on supersedes; do
-    kb_fm_list "$1" "$_et" | grep -qxF "$2" && return 0
-  done
-  return 1
-}
-
-# cmd_rename -- kb rename <A> <C>: rename the record + name, rewrite every inbound edge.
-cmd_rename() {
-  [ $# -eq 2 ] || { echo "usage: kb rename <old-slug> <new-slug>" >&2; exit 2; }
-  _a=$1
-  _c=$2
-  case "$_c" in
-    ""|-*|*-|*/*|*[!a-z0-9-]*) echo "kb: invalid new slug: '$_c' (kebab-case, no leading/trailing hyphen)" >&2; exit 2 ;;
-  esac
-  _root=$(kb_resolve_root) || exit 1
-
-  _fa=$(kb_file_for_name "$_root" "$_a")
-  [ -n "$_fa" ] || { echo "kb: no record named '$_a'" >&2; exit 1; }
-  _fc=$(kb_file_for_name "$_root" "$_c")
-  [ -n "$_fc" ] && { echo "kb: a record named '$_c' already exists: $_fc" >&2; exit 1; }
-
-  _dir=$(dirname "$_fa")
-  _base=$(basename "$_fa")
-  case "$_base" in "$_a".*) _suffix=${_base#"$_a"} ;; *) _suffix=".md" ;; esac
-  _new="$_dir/$_c$_suffix"
-
-  kb_set_field "$_fa" name "$_c"
-  mv "$_fa" "$_new"
-
-  kb_find_records "$_root" | while IFS= read -r _f; do
-    [ -n "$_f" ] || continue
-    [ "$_f" = "$_new" ] && continue
-    if grep -qw -- "$_a" "$_f"; then kb_edge_rewrite "$_f" "$_a" "$_c"; fi
-  done
-
-  kb_index_root "$_root"
-}
-
-# cmd_retire -- kb retire <A>: mark retired, strip inbound edges, report affected files.
-cmd_retire() {
-  [ $# -eq 1 ] || { echo "usage: kb retire <slug>" >&2; exit 2; }
-  _a=$1
-  _root=$(kb_resolve_root) || exit 1
-
-  _fa=$(kb_file_for_name "$_root" "$_a")
-  [ -n "$_fa" ] || { echo "kb: no record named '$_a'" >&2; exit 1; }
-
-  kb_set_field "$_fa" status retired
-
-  kb_find_records "$_root" | while IFS= read -r _f; do
-    [ -n "$_f" ] || continue
-    [ "$_f" = "$_fa" ] && continue
-    if kb_has_inbound "$_f" "$_a"; then
-      kb_edge_rewrite "$_f" "$_a" ""
-      echo "kb: removed inbound edge to '$_a' from $_f" >&2
-    fi
-  done
-
-  kb_index_root "$_root"
-}
-
-# cmd_install_hooks -- kb install-hooks [repo]: wire a pre-commit that runs `kb lint`.
-# Installs into the repo's OWN hooks dir (resolved via --git-common-dir so it is
-# worktree-correct and ignores any global core.hooksPath). It never touches
-# core.hooksPath, so a global hooks router (e.g. a leak-guard) still runs and simply
-# chains to this hook. Refuses to clobber a foreign (non-kb) pre-commit.
-cmd_install_hooks() {
-  if [ $# -ge 1 ]; then _repo=$1; else _repo=$(pwd); fi
-
-  # Resolve the KB root now and embed it in the hook, so the hook lints the actual KB
-  # (which may be nested below the git top level) rather than depending on the hook's cwd.
-  _kbroot=$(kb_resolve_root) \
-    || { echo "kb: cannot resolve a KB root to lint; run from inside the KB or set --kb-root/KB_ROOT/config" >&2; exit 1; }
-  case "$_kbroot" in /*) ;; *) _kbroot="$(pwd)/$_kbroot" ;; esac
-
-  _common=$(git -C "$_repo" rev-parse --git-common-dir 2>/dev/null) \
-    || { echo "kb: not a git repository: $_repo" >&2; exit 1; }
-  case "$_common" in /*) ;; *) _common="$_repo/$_common" ;; esac
-  _hookdir="$_common/hooks"
-  mkdir -p "$_hookdir"
-  _hook="$_hookdir/pre-commit"
-
-  if [ -e "$_hook" ] && ! grep -qF 'kb-precommit (generated)' "$_hook" 2>/dev/null; then
-    echo "kb: refusing to overwrite an existing non-kb pre-commit hook: $_hook" >&2
-    echo "kb: integrate 'kb lint' into it manually, or remove it and re-run." >&2
-    exit 1
-  fi
-
-  # Unquoted heredoc so the resolved root is embedded; backticks escaped.
-  cat > "$_hook" <<HOOK
-#!/bin/sh
+HOOK = L("""#!/bin/sh
 # kb-precommit (generated) — block a commit if the KB fails validation OR if either
 # derived output is stale.
 # Composes with any global hooks router: a global core.hooksPath hook runs its own
 # checks and then chains to this repo hook. Standalone, git runs this directly.
-# \`kb\` is expected on PATH (it installs to ~/.local/bin).
+# `kb` is expected on PATH (it installs to ~/.local/bin).
 #
-# THREE checks, not one. \`lint\` validates the records themselves. The other two assert
+# THREE checks, not one. `lint` validates the records themselves. The other two assert
 # that the DERIVED outputs match those records: a KB edit that regenerates one derived
 # output and not the other leaves a stale layer that nothing else will notice, because the
 # fresh layer is the one people read. Both are pure comparisons — they write nothing.
 #
-# \`--if-present\` because this hook is GENERIC: a KB that has deliberately published no
+# `--if-present` because this hook is GENERIC: a KB that has deliberately published no
 # derived outputs yet must still be able to commit. A repo that always publishes both
-# should gate with the strict form (drop \`--if-present\`), which additionally catches a
+# should gate with the strict form (drop `--if-present`), which additionally catches a
 # deleted output.
 #
 # Scope: the Tier-0 universal projection and every per-domain CLAUDE.local.md present under
 # index/projections/domains/, at the default sensitivity ceiling (stale or over its cap blocks).
 set -e
-kb --kb-root "$_kbroot" lint
-kb --kb-root "$_kbroot" project --check --if-present
-kb --kb-root "$_kbroot" index --check --if-present
-HOOK
-  chmod +x "$_hook"
-  echo "installed kb pre-commit hook -> $_hook"
+kb --kb-root "@@ROOT@@" lint
+kb --kb-root "@@ROOT@@" project --check --if-present
+kb --kb-root "@@ROOT@@" index --check --if-present
+""")
+
+EM = L("—")
+ARROW = L("→")
+
+ZONES = ["standards", "decisions", "context", "research", "registers"]
+ZONE_FOR_TYPE = {
+    "standard": "standards",
+    "context": "context",
+    "register": "registers",
+    "decision": "decisions",
+    "research": "research",
 }
+ENUM_TYPE = "standard decision context research register".split()
+ENUM_SENS = "public internal private restricted".split()
+ENUM_TIER = "0 1 2".split()
+ENUM_STATUS = "active draft retired".split()
+EDGES = ["related", "depends-on", "supersedes"]
 
-# kb_check_absent FILE... -- true when EVERY named output is absent. Only consulted under
-# `--check --if-present`.
-#
-# WHY --if-present IS OPT-IN RATHER THAN THE DEFAULT. `--check` is STRICT by design: a KB
-# with projectable content and no projection is drift, and there is a test asserting exactly
-# that. Making absence benign for everyone would have silently overturned that decision --
-# it was caught only because the test existed, which is the argument for the test.
-#
-# But a GENERIC hook cannot be strict. `kb install-hooks` runs in any KB, including a fresh
-# one that has deliberately published nothing yet, and a gate that bricks such a repo the
-# moment it is wired up gets uninstalled rather than satisfied. So the generated hook asks
-# for `--if-present` explicitly, and the strict form remains what a human or a KB-specific
-# gate gets by default.
-#
-# ALL, deliberately, not ANY: a set where some outputs exist and some do not is a
-# half-generated set, which is real drift and stays red even under --if-present. The known
-# gap is that deleting a published output silences its gate under --if-present -- a
-# deliberate act, visible in the commit diff, and the reason a repo that always publishes
-# (like a KB whose projection is consumed at every session start) gates with the strict form
-# instead.
-#
-# This lives in kb rather than in each hook on purpose. Duplicating the existence test into
-# every consumer is how the checker and its callers drift into disagreeing about what is
-# being asserted -- the same failure the shared-renderer design avoids one layer down.
-kb_check_absent() {
-  for _f in "$@"; do
-    [ -e "$_f" ] && return 1
-  done
-  return 0
-}
 
-# kb_sens_rank LEVEL -- numeric rank of a sensitivity tier (higher = more sensitive); an
-# unknown value ranks above everything so it is never included by a ceiling.
-kb_sens_rank() {
-  case "$1" in
-    public) printf 0 ;;
-    internal) printf 1 ;;
-    private) printf 2 ;;
-    restricted) printf 3 ;;
-    *) printf 99 ;;
-  esac
-}
+# ---- bytes in, bytes out -----------------------------------------------------------------------
 
-# kb_projection_records ROOT MAXRANK TIER DOMAIN -- record files with tier:TIER AND
-# status:active AND domain:DOMAIN AND sensitivity rank <= MAXRANK, sorted by name (LC_ALL=C
-# makes this byte-stable). Selection is tier AND domain (orthogonal dimensions): the
-# universal Tier-0 slice uses TIER=0 DOMAIN=universal; a per-domain slice uses TIER=1 DOMAIN=<slug>. The
-# sensitivity ceiling keeps private/restricted content out of the broadly-read projection.
-kb_projection_records() {
-  _maxrank=$2
-  _wanttier=$3
-  _wantdomain=$4
-  kb_find_records "$1" | while IFS= read -r _f; do
-    [ -n "$_f" ] || continue
-    [ "$(kb_fm_get "$_f" tier)" = "$_wanttier" ] || continue
-    [ "$(kb_fm_get "$_f" status)" = active ] || continue
-    _rd=$(kb_fm_get "$_f" domain); [ -n "$_rd" ] || _rd=universal
-    [ "$_rd" = "$_wantdomain" ] || continue
-    [ "$(kb_sens_rank "$(kb_fm_get "$_f" sensitivity)")" -le "$_maxrank" ] || continue
-    printf '%s\t%s\n' "$(kb_fm_get "$_f" name)" "$_f"
-  done | sort | cut -f2-
-}
+def P(s):
+    return s.encode("latin-1")
 
-# kb_render_agents ROOT MAXRANK TIER DOMAIN TITLE -- the AGENTS.md content (deterministic; no
-# timestamps): a banner, the TITLE, then per included record a `## <name>` section + body.
-# kb_body_projected FILE ROOT -- a record body with its historical record replaced by a pointer.
-#
-# A projection is loaded at EVERY session start and again per subagent, so every byte in it is a
-# recurring cost paid forever, so a projection is kept deliberately lean and anything that is not
-# needed at runtime becomes a pointer. A topic's trailing `### Provenance` section is history --
-# what was decided, when, and
-# which incident motivated it. That is genuinely valuable when EDITING the topic, which is why it
-# stays in the source record, and near-worthless to a session that merely has to FOLLOW the rule.
-# Measured before this was built: 32% of the always-on set was provenance.
-#
-# The heading is kept and replaced with a pointer rather than dropped silently, so a reader can see
-# the history exists and where to find it -- the whole point of the record is that decisions are not
-# re-derived, which a session cannot know to avoid if it cannot see that a record exists at all.
-#
-# Safe because `### Provenance` is the LAST section in every topic (verified across the whole tier-0
-# set before this was written, and enforced from here on by `kb lint`).
-kb_body_projected() {
-  _rel=${1#"$2"/}
-  kb_body "$1" | awk -v rel="$_rel" '
-    /^### Provenance/ && !skip {
-      print "### Provenance"
-      print ""
-      print "*Omitted here to keep the always-on set lean. Full provenance and amendment history is"
-      print "in the source record: `" rel "`.*"
-      skip = 1
-      next
-    }
-    !skip { print }
-  '
-}
 
-kb_render_agents() {
-  printf '%s\n\n' '<!-- Generated by `kb project` — do not edit by hand. Regenerate from the KB. -->'
-  printf '# %s\n\n' "$5"
-  kb_projection_records "$1" "$2" "$3" "$4" | while IFS= read -r _f; do
-    [ -n "$_f" ] || continue
-    printf '## %s\n\n' "$(kb_fm_get "$_f" name)"
-    kb_body_projected "$_f" "$1"
-    printf '\n'
-  done
-}
+def U(b):
+    return b.decode("latin-1")
 
-# kb_render_claude -- the Claude projection: a thin @AGENTS.md import (Claude Code does not
-# read AGENTS.md natively) + a marked, currently-empty Claude-only-additions section.
-kb_render_claude() {
-  printf '%s\n\n' '<!-- Generated by `kb project` — do not edit by hand. Regenerate from the KB. -->'
-  printf '%s\n\n' '@AGENTS.md'
-  printf '%s\n' '<!-- Claude-only additions below (managed separately; empty until authored). -->'
-}
 
-# cmd_project -- kb project [--out DIR]. Generates the Tier-0 projection artifacts. Output is
-# derived/disposable; default --out is a staging dir under the generated index/.
-# kb_file_bytes FILE -- size in bytes, on either userland (GNU -c, BSD -f).
-kb_file_bytes() { stat -c %s "$1" 2>/dev/null || stat -f %z "$1" 2>/dev/null; }
+def _write(fd, s):
+    data = s.encode("latin-1")
+    while data:
+        n = os.write(fd, data)
+        data = data[n:]
 
-# kb_projection_budget ROOT -- the always-on ceiling in BYTES, from this KB's own kb.toml, or empty.
-#
-# WHY A BUDGET AT ALL. The Tier-0 projection is loaded into EVERY session at startup, so its size is
-# a tax paid per session forever, not a one-off. It only ever grows: every amendment adds and none
-# subtracts, and no single addition ever looks like the one that made it expensive. Measured
-# 2026-08-29: the projection had reached ~24k tokens, 78% of the entire always-on context, having
-# been specified as "bounded/shrinking" and never bounded.
-#
-# WHY BYTES, NOT TOKENS. Bytes are exact and free to measure; a token count is an estimate that
-# varies by tokenizer. A budget that is precise about the wrong unit invites arguing with it.
-#
-# WHY IN kb.toml AND NOT HERE. This CLI is public; the ceiling is a property of one person's KB. The
-# number belongs with the records it governs, which is also what lets separate instances (personal,
-# work) carry different ceilings.
-#
-# THE POINT IS NOT THE NUMBER, IT IS THE FORCED CHOICE. Set at roughly current size, so adding a
-# rule means deciding what leaves. Ratchet it DOWN as content moves to on-demand skills; never up
-# without a deliberate decision that says why.
-kb_projection_budget() {
-  [ -f "$1/kb.toml" ] || return 0
-  sed -n 's/^[[:space:]]*projection_max_bytes[[:space:]]*=[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$1/kb.toml" 2>/dev/null | head -1
-}
 
-# kb_toml_get ROOT KEY -- the value of a top-level `KEY = value` line in ROOT/kb.toml, quotes
-# stripped; empty if the file or the key is absent.
-kb_toml_get() {
-  [ -f "$1/kb.toml" ] || return 0
-  sed -n "s/^[[:space:]]*$2[[:space:]]*=[[:space:]]*//p" "$1/kb.toml" 2>/dev/null | head -1 \
-    | sed 's/[[:space:]]*#.*$//; s/^"//; s/"[[:space:]]*$//'
-}
+def out(s):
+    _write(1, s)
 
-# kb_domain_cap ROOT -- the per-domain CLAUDE.local.md ceiling in BYTES (kb.toml
-# `domain_projection_max_bytes`), or empty when none is set.
-kb_domain_cap() {
-  _v=$(kb_toml_get "$1" domain_projection_max_bytes)
-  case "$_v" in ""|*[!0-9]*) return 0 ;; esac
-  printf '%s\n' "$_v"
-}
 
-# kb_path_root ROOT -- the directory prefix written in front of each record's path in a domain
-# projection. A session reading the file through a symlink in ANOTHER repository cannot resolve a
-# path relative to the KB root, so the path is anchored: kb.toml `projection_path_root` if set,
-# else the KB root itself, with $HOME written as `~` so one committed file reads the same on every
-# machine whose checkout sits at the same place under its home (macOS /Users/x vs Linux /home/x).
-# The override also keeps the file byte-identical when the commit gate checks out the tree
-# elsewhere, where the real root differs.
-kb_path_root() {
-  _pr=$(kb_toml_get "$1" projection_path_root)
-  if [ -z "$_pr" ]; then
-    _pr=$1
-    case "$_pr" in /*) ;; *) _pr="$(pwd)/$_pr" ;; esac
-  fi
-  _pr=${_pr%/}
-  if [ -n "${HOME:-}" ]; then
-    case "$_pr" in
-      "$HOME"/*) _pr="~${_pr#"$HOME"}" ;;
-    esac
-  fi
-  printf '%s\n' "$_pr"
-}
+def err(s):
+    _write(2, s)
 
-# kb_render_local ROOT MAXRANK DOMAIN -- the domain's CLAUDE.local.md (deterministic): a generated
-# header, one pointer line per tier-1 record, then the full text of those that declare
-# `inline: true`. A record earns full text only if a fresh session would
-# otherwise spend effort re-deriving it and would not meet it anyway; only its author can
-# judge; the `inline` field is that judgment.
-kb_render_local() {
-  _pathroot=$(kb_path_root "$1")
-  _recs=$(kb_projection_records "$1" "$2" 1 "$3")
-  printf '%s\n\n' "<!-- Generated by \`kb project --domain $3\` — do not edit by hand. Regenerate: kb project --domain $3 -->"
-  printf '# Domain context: %s (Tier 1)\n\n' "$3"
-  printf '%s\n\n' 'One line per knowledge-base record: what it is, then the path to open it when it applies.'
-  printf '%s\n' "$_recs" | while IFS= read -r _f; do
-    [ -n "$_f" ] || continue
-    _rel=${_f#"$1"/}
-    _full=""
-    [ "$(kb_fm_get "$_f" inline)" = true ] && _full=" (full text below)"
-    printf -- '- `%s` — %s%s → %s/%s\n' "$(kb_fm_get "$_f" name)" "$(kb_fm_get "$_f" description)" "$_full" "$_pathroot" "$_rel"
-  done
-  printf '%s\n' "$_recs" | while IFS= read -r _f; do
-    [ -n "$_f" ] || continue
-    [ "$(kb_fm_get "$_f" inline)" = true ] || continue
-    printf '\n## %s\n\n' "$(kb_fm_get "$_f" name)"
-    kb_body_projected "$_f" "$1"
-  done
-}
 
-# kb_check_domain ROOT MAXRANK DOMAIN OUTDIR -- 0 when OUTDIR/CLAUDE.local.md equals what
-# `kb project --domain DOMAIN` would write now AND is within the cap; otherwise prints why and
-# returns 1. Both judged on the freshly rendered text, so a change that pushes the projection over
-# the cap is caught before it is regenerated and committed.
-kb_check_domain() {
-  _cd_rc=0
-  _cd_tmp=$(mktemp "$_TMP/kb.proj.XXXXXX")
-  kb_render_local "$1" "$2" "$3" > "$_cd_tmp"
-  cmp -s "$_cd_tmp" "$4/CLAUDE.local.md" 2>/dev/null || { echo "kb: projection drift: $4/CLAUDE.local.md" >&2; _cd_rc=1; }
-  _cd_cap=$(kb_domain_cap "$1")
-  _cd_size=$(kb_file_bytes "$_cd_tmp")
-  if [ -n "$_cd_cap" ] && [ "$_cd_size" -gt "$_cd_cap" ]; then
-    echo "kb: domain projection OVER CAP: $3 is $_cd_size bytes > $_cd_cap (over by $((_cd_size - _cd_cap))); every session in its repository loads it" >&2
-    _cd_rc=1
-  fi
-  rm -f "$_cd_tmp"
-  return $_cd_rc
-}
+def getenv(name):
+    v = os.environb.get(P(name))
+    return None if v is None else U(v)
 
-cmd_project() {
-  _outflag=""
-  _check=""
-  _ifpresent=""
-  _domainflag=""
-  _maxsens=internal   # default ceiling: include public+internal, exclude private/restricted
-  while [ $# -gt 0 ]; do
-    case "$1" in
-      --out) [ $# -ge 2 ] || { echo "kb: --out needs a value" >&2; exit 2; }; _outflag=$2; shift 2 ;;
-      --out=*) _outflag=${1#*=}; [ -n "$_outflag" ] || { echo "kb: --out needs a value" >&2; exit 2; }; shift ;;
-      --domain) [ $# -ge 2 ] || { echo "kb: --domain needs a value" >&2; exit 2; }; _domainflag=$2; shift 2 ;;
-      --domain=*) _domainflag=${1#*=}; [ -n "$_domainflag" ] || { echo "kb: --domain needs a value" >&2; exit 2; }; shift ;;
-      --max-sensitivity) [ $# -ge 2 ] || { echo "kb: --max-sensitivity needs a value" >&2; exit 2; }; _maxsens=$2; shift 2 ;;
-      --max-sensitivity=*) _maxsens=${1#*=}; shift ;;
-      --check) _check=1; shift ;;
-      --if-present) _ifpresent=1; shift ;;
-      *) echo "kb: project: unexpected argument '$1'" >&2; exit 2 ;;
-    esac
-  done
-  [ -z "$_ifpresent" ] || [ -n "$_check" ] || { echo "kb: --if-present is only meaningful with --check" >&2; exit 2; }
-  case "$_maxsens" in
-    public|internal|private) ;;
-    *) echo "kb: --max-sensitivity must be public|internal|private (restricted is never projected)" >&2; exit 2 ;;
-  esac
-  _maxrank=$(kb_sens_rank "$_maxsens")
 
-  _root=$(kb_resolve_root) || exit 1
+def read_text(path):
+    with open(P(path), "rb") as f:
+        return U(f.read())
 
-  # Selection = tier AND domain. Bare: Tier-0 universal. --domain <slug>: that domain's Tier-1
-  # slice, written inside the KB. It used to default to the repository named in the config, which
-  # replaced that repository's hand-maintained AGENTS.md and CLAUDE.md whole; a repository's owner
-  # now reads the slice from here and edits what it needs into its own files.
-  if [ -n "$_domainflag" ]; then
-    _tier=1
-    _domain=$_domainflag
-    _title="Domain context: $_domain (Tier 1)"
-    if [ -n "$_outflag" ]; then _out=$_outflag
-    else _out="$_root/index/projections/domains/$_domain"; fi
-  else
-    _tier=0
-    _domain=universal
-    _title="Operating model (Tier 0)"
-    if [ -n "$_outflag" ]; then _out=$_outflag; else _out="$_root/index/projections"; fi
-  fi
 
-  if [ -n "$_check" ]; then
-    _drift=0
-    if [ -n "$_domainflag" ]; then
-      if [ -n "$_ifpresent" ] && kb_check_absent "$_out/CLAUDE.local.md"; then
-        echo "kb: no generated projection present — nothing to check (--if-present)" >&2
-        return 0
-      fi
-      kb_check_domain "$_root" "$_maxrank" "$_domain" "$_out" || _drift=1
-      return $_drift
-    fi
-    # Every domain slice present on disk is held to the same standard as Tier-0: the commit gate
-    # runs the bare `--check`, so this is where a stale or over-cap CLAUDE.local.md is refused.
-    for _dd in "$_root"/index/projections/domains/*/; do
-      [ -d "$_dd" ] || continue
-      _dd=${_dd%/}
-      kb_check_domain "$_root" "$_maxrank" "$(basename "$_dd")" "$_dd" || _drift=1
-    done
-    if [ -n "$_ifpresent" ] \
-       && kb_check_absent "$_out/AGENTS.md" "$_out/GEMINI.md" "$_out/CLAUDE.md"; then
-      echo "kb: no generated projection present — nothing to check (--if-present)" >&2
-      return $_drift
-    fi
-    # regenerate to a temp and compare; never write the real outputs. Exit 1 on any drift.
-    _tmp=$(mktemp "$_TMP/kb.proj.XXXXXX")
-    trap 'rm -f "$_tmp"' EXIT
-    kb_render_agents "$_root" "$_maxrank" "$_tier" "$_domain" "$_title" > "$_tmp"
-    cmp -s "$_tmp" "$_out/AGENTS.md" 2>/dev/null || { echo "kb: projection drift: $_out/AGENTS.md" >&2; _drift=1; }
-    cmp -s "$_tmp" "$_out/GEMINI.md" 2>/dev/null || { echo "kb: projection drift: $_out/GEMINI.md" >&2; _drift=1; }
-    # Budget check runs against the FRESHLY RENDERED projection, before $_tmp is reused below --
-    # not against the committed file. Checking the committed one would pass a change that pushes it
-    # over, since the committed file is by definition the pre-change size.
-    _budget=$(kb_projection_budget "$_root")
-    if [ -n "$_budget" ]; then
-      _psize=$(kb_file_bytes "$_tmp")
-      if [ -n "$_psize" ] && [ "$_psize" -gt "$_budget" ] 2>/dev/null; then
-        echo "kb: projection OVER BUDGET: $_psize bytes > $_budget (over by $((_psize - _budget)))" >&2
-        echo "kb: this file loads into EVERY session at startup, so its size is a per-session tax." >&2
-        echo "kb: adding here means deciding what leaves, or raising the cap in kb.toml with the reason" >&2
-        echo "kb: recorded. Move situational procedure to an on-demand skill (written and tested first)" >&2
-        echo "kb: and keep a stub, or trim an existing topic -- then re-run \`kb project\`." >&2
-        _drift=1
-      fi
-    fi
-    kb_render_claude > "$_tmp"
-    cmp -s "$_tmp" "$_out/CLAUDE.md" 2>/dev/null || { echo "kb: projection drift: $_out/CLAUDE.md" >&2; _drift=1; }
-    rm -f "$_tmp"
-    return $_drift
-  fi
+def write_text(path, text, mode=0o666):
+    fd = os.open(P(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    try:
+        data = text.encode("latin-1")
+        while data:
+            n = os.write(fd, data)
+            data = data[n:]
+    finally:
+        os.close(fd)
 
-  # A repository root's context files are hand-maintained by its owner, and this writes AGENTS.md,
-  # CLAUDE.md and GEMINI.md whole. Refuse rather than replace them.
-  if [ -e "$_out/.git" ]; then
-    echo "kb: refusing to write a projection into a repository root ($_out): its AGENTS.md and CLAUDE.md" >&2
-    echo "kb: are maintained by its owner. Project elsewhere (the default, or --out <dir>) and edit what you need in." >&2
-    exit 1
-  fi
-  if [ -n "$_domainflag" ]; then
-    _tmp=$(mktemp "$_TMP/kb.proj.XXXXXX")
-    trap 'rm -f "$_tmp"' EXIT
-    kb_render_local "$_root" "$_maxrank" "$_domain" > "$_tmp"
-    _dcap=$(kb_domain_cap "$_root")
-    _dsize=$(kb_file_bytes "$_tmp")
-    if [ -n "$_dcap" ] && [ "$_dsize" -gt "$_dcap" ]; then
-      echo "kb: refusing to write $_out/CLAUDE.local.md: $_dsize bytes > the cap of $_dcap (domain_projection_max_bytes, over by $((_dsize - _dcap)))" >&2
-      echo "kb: every session in the domain's repository loads this file. Shorten a description, set a" >&2
-      echo "kb: record's tier to 2, or remove inline: true from one; raise the cap only with the reason recorded." >&2
-      exit 1
-    fi
-    mkdir -p "$_out"
-    mv "$_tmp" "$_out/CLAUDE.local.md"
-    if [ -n "$_dcap" ]; then
-      printf 'kb: domain projection %s / %s bytes (%s%% of cap)\n' "$_dsize" "$_dcap" "$(( _dsize * 100 / _dcap ))" >&2
-    fi
-    printf '%s\n' "$_out"
+
+def replace_text(path, text, mode=0o666):
+    """`> path.kbtmp.PID && mv path.kbtmp.PID path`: write beside the file, then rename over it."""
+    tmp = "%s.kbtmp.%d" % (path, os.getpid())
+    write_text(tmp, text, mode)
+    os.replace(P(tmp), P(path))
+
+
+def isfile(p):
+    return os.path.isfile(P(p))
+
+
+def isdir(p):
+    return os.path.isdir(P(p))
+
+
+def exists(p):
+    return os.path.exists(P(p))
+
+
+def split_lines(text):
+    """awk's records: split on newline; a final newline ends the last record rather than adding one."""
+    if text == "":
+        return []
+    parts = text.split("\n")
+    if parts[-1] == "":
+        parts.pop()
+    return parts
+
+
+def join_lines(lines):
+    return "".join(x + "\n" for x in lines)
+
+
+def trim(s):
+    return s.strip(" \t")
+
+
+def valid_slug(s):
+    return (s != "" and not s.startswith("-") and not s.endswith("-")
+            and re.fullmatch(r"[a-z0-9-]+", s) is not None)
+
+
+def logical_pwd():
+    """The shell's `pwd`: $PWD when it names the current directory, else the physical one."""
+    pwd = getenv("PWD")
+    if pwd and pwd.startswith("/") and not re.search(r"(^|/)\.\.?(/|$)", pwd):
+        try:
+            if os.path.samestat(os.stat(P(pwd)), os.stat(b".")):
+                return pwd
+        except OSError:
+            pass
+    return U(os.getcwdb())
+
+
+# ---- records -----------------------------------------------------------------------------------
+
+_docs = {}
+
+
+class Doc(object):
+    """One file, read once: its lines, its frontmatter lines and its body lines."""
+
+    def __init__(self, lines, readable=True):
+        self.lines = lines
+        self.readable = readable
+        self.fm = []
+        self.body = []
+        if lines and lines[0] == "---":
+            i = 1
+            while i < len(lines) and lines[i] != "---":
+                i += 1
+            self.fm = lines[1:i]
+            if i < len(lines):
+                self.body = lines[i + 1:]
+
+    def get(self, key):
+        """The scalar of the first frontmatter line that begins `key:`, blanks trimmed; '' if none."""
+        pre = key + ":"
+        for line in self.fm:
+            if line.startswith(pre):
+                return trim(line[len(pre):])
+        return ""
+
+    def has(self, key):
+        pre = key + ":"
+        for line in self.fm:
+            if line.startswith(pre):
+                return True
+        return False
+
+    def items(self, key):
+        """The items of an inline `[a, b]` list; none for a missing key, an empty list or a scalar."""
+        v = self.get(key)
+        if len(v) >= 2 and v[0] == "[" and v[-1] == "]":
+            return [x for x in (trim(i) for i in v[1:-1].split(",")) if x != ""]
+        return []
+
+
+def doc(path):
+    """The record at PATH, read once. A file that cannot be read has no frontmatter and no body,
+    as under the shell version (its `awk` failed, said so and went on); the reason is printed once."""
+    d = _docs.get(path)
+    if d is None:
+        try:
+            d = Doc(split_lines(read_text(path)))
+        except OSError as e:
+            err("kb: cannot read %s: %s\n" % (path, e.strerror))
+            d = Doc([], False)
+        _docs[path] = d
+    return d
+
+
+def writable_doc(path):
+    """The record at PATH for rewriting: refuses one that could not be read, because rewriting what
+    was read as empty would replace the file with nothing."""
+    d = doc(path)
+    if not d.readable:
+        raise PermissionError(13, "Permission denied", path)
+    return d
+
+
+def forget(path):
+    _docs.pop(path, None)
+
+
+def find_md(start):
+    """`find START -type f -name '*.md'`: directory order, symlinks neither followed nor listed."""
+    res = []
+
+    def walk(d):
+        try:
+            entries = list(os.scandir(P(d)))
+        except OSError:
+            return
+        for e in entries:
+            name = U(e.name)
+            p = d + name if d.endswith("/") else d + "/" + name
+            if e.is_dir(follow_symlinks=False):
+                walk(p)
+            elif name.endswith(".md") and e.is_file(follow_symlinks=False):
+                res.append(p)
+
+    if os.path.islink(P(start)):
+        return res
+    if isdir(start):
+        walk(start)
+    elif isfile(start) and start.endswith(".md"):
+        res.append(start)
+    return res
+
+
+def find_records(root):
+    res = []
+    for z in ZONES:
+        d = root + "/" + z
+        if isdir(d):
+            res.extend(find_md(d))
+    return res
+
+
+def file_for_name(root, name):
+    for f in find_records(root):
+        if doc(f).get("name") == name:
+            return f
+    return ""
+
+
+# ---- configuration and the root ----------------------------------------------------------------
+
+class State(object):
+    root_flag = ""
+    instance = ""
+
+
+def config_path():
+    xdg = getenv("XDG_CONFIG_HOME")
+    base = xdg if xdg else (getenv("HOME") or "") + "/.config"
+    return base + "/kb/config.toml"
+
+
+def config_root(cfg, want):
+    """`root` of the named instance, or the top-level `root` when WANT is empty; '' if absent."""
+    cur = ""
+    for line in split_lines(read_text(cfg)):
+        if re.match(r"[ \t]*#", line):
+            continue
+        if re.match(r"[ \t]*\[", line):
+            sec = trim(line)
+            sec = re.sub(r"^\[", "", sec, count=1)
+            sec = re.sub(r"\][ \t]*\Z", "", sec, count=1)
+            cur = ""
+            if sec.startswith("instance."):
+                cur = sec[len("instance."):]
+            continue
+        if re.match(r"[ \t]*root[ \t]*=", line):
+            v = re.sub(r"^[ \t]*root[ \t]*=[ \t]*", "", line, count=1)
+            v = trim(v)
+            v = re.sub(r'^"', "", v, count=1)
+            v = re.sub(r'"\Z', "", v, count=1)
+            if want == "" and cur == "":
+                return v
+            if want != "" and cur == want:
+                return v
+    return ""
+
+
+def valid_domains():
+    """`universal` plus every `[domain.<slug>]` section of the config file."""
+    cfg = config_path()
+    words = ["universal"]
+    if isfile(cfg):
+        found = ""
+        for line in split_lines(read_text(cfg)):
+            if re.match(r"[ \t]*#", line):
+                continue
+            if re.match(r"[ \t]*\[", line):
+                sec = re.sub(r"^[ \t]*\[", "", line, count=1)
+                sec = re.sub(r"\][ \t]*\Z", "", sec, count=1)
+                if sec.startswith("domain."):
+                    found += sec[len("domain."):] + " "
+        if found != "":
+            words += [w for w in re.split(r"[ \t\n]+", found) if w != ""]
+    return words
+
+
+def resolve_root():
+    """The KB root per the precedence in the usage text, or None after saying why."""
+    if State.root_flag:
+        return State.root_flag
+    env_root = getenv("KB_ROOT")
+    if env_root:
+        return env_root
+    cfg = config_path()
+    if isfile(cfg):
+        r = config_root(cfg, State.instance)
+        if r:
+            return r
+    d = logical_pwd()
+    while d != "":
+        if isfile(d + "/kb.toml") or isdir(d + "/.kb"):
+            return d
+        if d == "/":
+            break
+        d = os.path.dirname(d)
+    xdg = getenv("XDG_CONFIG_HOME")
+    where = xdg if xdg else "$HOME/.config"
+    err("kb: could not resolve a KB root (set --kb-root, KB_ROOT, %s/kb/config.toml, or run inside a "
+        "KB with a kb.toml/.kb marker)\n" % where)
+    return None
+
+
+# ---- new ---------------------------------------------------------------------------------------
+
+def default_frontmatter(typ, name, updated):
+    return ("---\nname: %s\ndescription:\ntype: %s\ndomain: universal\nsensitivity: internal\ntier: 2\n"
+            "status: draft\nrelated: []\ndepends-on: []\nsupersedes: []\nupdated: %s\n---\n\n"
+            % (name, typ, updated))
+
+
+def sed_replacement(value, matched):
+    """What sed does with a replacement text: `&` is the match, a backslash quotes or names a control."""
+    res = []
+    i = 0
+    while i < len(value):
+        c = value[i]
+        if c == "\\" and i + 1 < len(value):
+            n = value[i + 1]
+            res.append({"n": "\n", "t": "\t"}.get(n, n))
+            i += 2
+            continue
+        res.append(matched if c == "&" else c)
+        i += 1
+    return "".join(res)
+
+
+class SedError(Exception):
+    pass
+
+
+def render_record(typ, name, updated, root):
+    ovr = root + "/.templates/" + typ + ".md"
+    if isfile(ovr):
+        # the date went into a sed `s|..|DATE|` expression: its delimiter or a newline, or a
+        # trailing backslash, is a sed syntax error
+        if "|" in updated or "\n" in updated or re.search(r"(^|[^\\])(\\\\)*\\\Z", updated):
+            raise SedError()
+        text = read_text(ovr)
+        text = text.replace("__NAME__", sed_replacement(name, "__NAME__"))
+        text = text.replace("__TYPE__", sed_replacement(typ, "__TYPE__"))
+        return text.replace("__UPDATED__", sed_replacement(updated, "__UPDATED__"))
+    return default_frontmatter(typ, name, updated)
+
+
+def today():
+    return time.strftime("%Y-%m-%d")
+
+
+def cmd_new(args):
+    if len(args) != 2:
+        err("usage: kb new <type> <slug>\n")
+        return 2
+    typ, slug = args
+    zone = ZONE_FOR_TYPE.get(typ)
+    if zone is None:
+        err("kb: unknown type: %s (valid: standard|decision|context|research|register)\n" % typ)
+        return 2
+    if not valid_slug(slug):
+        err("kb: invalid slug: '%s' (kebab-case: a-z 0-9 -, no leading/trailing hyphen)\n" % slug)
+        return 2
+    root = resolve_root()
+    if root is None:
+        return 1
+    d = root + "/" + zone
+    f = d + "/" + slug + ".md"
+    if exists(f):
+        err("kb: record already exists: %s\n" % f)
+        return 1
+    date = getenv("KB_DATE") or today()
+    os.makedirs(P(d), exist_ok=True)
+    write_text(f, "")
+    try:
+        write_text(f, render_record(typ, slug, date, root))
+    except SedError:
+        # the shell version opened the record before sed failed, leaving it empty
+        err("kb: sed: unterminated or unknown `s' command in the template expression\n")
+        return 1
+    out(f + "\n")
     return 0
-  fi
-  mkdir -p "$_out"
-  # write via temp + mv so consumers never see a half-generated set
-  kb_render_agents "$_root" "$_maxrank" "$_tier" "$_domain" "$_title" > "$_out/AGENTS.md.kbtmp.$$" && mv "$_out/AGENTS.md.kbtmp.$$" "$_out/AGENTS.md"
-  kb_render_claude                                                    > "$_out/CLAUDE.md.kbtmp.$$" && mv "$_out/CLAUDE.md.kbtmp.$$" "$_out/CLAUDE.md"
-  kb_render_agents "$_root" "$_maxrank" "$_tier" "$_domain" "$_title" > "$_out/GEMINI.md.kbtmp.$$" && mv "$_out/GEMINI.md.kbtmp.$$" "$_out/GEMINI.md"
-  _budget=$(kb_projection_budget "$_root")
-  if [ -n "$_budget" ]; then
-    _psize=$(kb_file_bytes "$_out/AGENTS.md")
-    printf 'kb: projection %s / %s bytes (%s%% of budget)\n' \
-      "$_psize" "$_budget" "$(( _psize * 100 / _budget ))" >&2
-  fi
-  printf '%s\n' "$_out"
-}
 
-# cmd_promote -- kb promote <src> --type T --domain D [--tier N] [--sensitivity S]
-#   [--slug NAME] [--date YYYY-MM-DD]. Scaffold a valid KB record from an existing memory
-# file: name from --slug > src `name:` > filename; description + body carried over (body
-# minus its frontmatter block; `[[wikilinks]]` kept verbatim for later edge conversion);
-# domain/tier/sensitivity from flags/defaults; status active; updated from --date/KB_DATE.
-# Runs `kb lint` on the result only as an ADVISORY: body wikilinks / dangling edges are an
-# expected transient during migration (resolved by edge conversion), so a lint finding does
-# NOT fail promote — the batch-end `kb lint` is the real backstop.
-cmd_promote() {
-  [ $# -ge 1 ] || { echo "usage: kb promote <src> --type T --domain D [--tier N] [--sensitivity S] [--slug NAME] [--date YYYY-MM-DD]" >&2; exit 2; }
-  _src=$1; shift
-  _ptype=""; _pdomain=""; _ptier=2; _psens=internal; _pslug=""; _pdate=${KB_DATE:-$(date +%F)}
-  while [ $# -gt 0 ]; do
-    case "$1" in
-      --type) [ $# -ge 2 ] || { echo "kb: --type needs a value" >&2; exit 2; }; _ptype=$2; shift 2 ;;
-      --type=*) _ptype=${1#*=}; shift ;;
-      --domain) [ $# -ge 2 ] || { echo "kb: --domain needs a value" >&2; exit 2; }; _pdomain=$2; shift 2 ;;
-      --domain=*) _pdomain=${1#*=}; shift ;;
-      --tier) [ $# -ge 2 ] || { echo "kb: --tier needs a value" >&2; exit 2; }; _ptier=$2; shift 2 ;;
-      --tier=*) _ptier=${1#*=}; shift ;;
-      --sensitivity) [ $# -ge 2 ] || { echo "kb: --sensitivity needs a value" >&2; exit 2; }; _psens=$2; shift 2 ;;
-      --sensitivity=*) _psens=${1#*=}; shift ;;
-      --slug) [ $# -ge 2 ] || { echo "kb: --slug needs a value" >&2; exit 2; }; _pslug=$2; shift 2 ;;
-      --slug=*) _pslug=${1#*=}; shift ;;
-      --date) [ $# -ge 2 ] || { echo "kb: --date needs a value" >&2; exit 2; }; _pdate=$2; shift 2 ;;
-      --date=*) _pdate=${1#*=}; shift ;;
-      *) echo "kb: promote: unexpected argument '$1'" >&2; exit 2 ;;
-    esac
-  done
 
-  [ -f "$_src" ] || { echo "kb: source file not found: $_src" >&2; exit 1; }
-  [ -n "$_ptype" ] || { echo "kb: promote requires --type" >&2; exit 2; }
-  [ -n "$_pdomain" ] || { echo "kb: promote requires --domain" >&2; exit 2; }
-  _zone=$(kb_zone_for_type "$_ptype") \
-    || { echo "kb: unknown type: $_ptype (valid: standard|decision|context|research|register)" >&2; exit 2; }
+# ---- lint --------------------------------------------------------------------------------------
 
-  # domain must be universal or a configured slug; guard tier/sensitivity so we never
-  # scaffold a structurally-invalid record.
-  kb_in_set "$_pdomain" "$(kb_valid_domains)" \
-    || { echo "kb: unknown domain '$_pdomain' (must be 'universal' or a configured [domain.*] slug)" >&2; exit 2; }
-  kb_in_set "$_ptier" "$KB_ENUM_TIER" || { echo "kb: invalid tier '$_ptier' (0|1|2)" >&2; exit 2; }
-  kb_in_set "$_psens" "$KB_ENUM_SENS" || { echo "kb: invalid sensitivity '$_psens'" >&2; exit 2; }
+def prose_has_wikilink(d):
+    """Does the body, with fenced blocks and inline code spans removed, hold a `[[`?"""
+    infence = False
+    for line in d.body:
+        if re.match(r"[ \t\n\v\f\r]*```", line):
+            infence = not infence
+            continue
+        if infence:
+            continue
+        if "[[" in re.sub(r"`[^`]*`", "", line):
+            return True
+    return False
 
-  # slug: --slug > src name: > filename (sans .md)
-  _name=$_pslug
-  [ -n "$_name" ] || _name=$(kb_fm_get "$_src" name)
-  if [ -z "$_name" ]; then _base=$(basename "$_src"); _name=${_base%.md}; fi
-  case "$_name" in
-    ""|-*|*-|*/*|*[!a-z0-9-]*) echo "kb: invalid slug: '$_name' (kebab-case: a-z 0-9 -, no leading/trailing hyphen)" >&2; exit 2 ;;
-  esac
 
-  _desc=$(kb_fm_get "$_src" description)
+def lint_file(f, nameset, domains, emit):
+    d = doc(f)
+    rc = 0
+    for k in ("name", "description", "type", "domain", "sensitivity", "tier", "status", "updated"):
+        if not d.has(k):
+            emit("%s: missing required field '%s'\n" % (f, k))
+            rc = 1
 
-  _root=$(kb_resolve_root) || exit 1
-  _dir="$_root/$_zone"
-  _file="$_dir/$_name.md"
-  [ -e "$_file" ] && { echo "kb: record already exists: $_file" >&2; exit 1; }
-  mkdir -p "$_dir"
+    name = d.get("name")
+    if not valid_slug(name):
+        emit("%s: invalid name '%s' (must be a kebab-case slug: a-z 0-9 -)\n" % (f, name))
+        rc = 1
 
-  # frontmatter from flags/defaults + carried description; body verbatim from src (minus fm)
-  {
-    printf '%s\n' '---'
-    printf 'name: %s\n' "$_name"
-    printf 'description: %s\n' "$_desc"
-    printf 'type: %s\n' "$_ptype"
-    printf 'domain: %s\n' "$_pdomain"
-    printf 'sensitivity: %s\n' "$_psens"
-    printf 'tier: %s\n' "$_ptier"
-    printf 'status: active\n'
-    printf 'related: []\n'
-    printf 'depends-on: []\n'
-    printf 'supersedes: []\n'
-    printf 'updated: %s\n' "$_pdate"
-    printf '%s\n' '---'
-    kb_body "$_src"
-  } > "$_file"
+    t = d.get("type")
+    if t != "" and t not in ENUM_TYPE:
+        emit("%s: invalid type '%s'\n" % (f, t))
+        rc = 1
+    dm = d.get("domain")
+    if dm != "" and dm not in domains:
+        emit("%s: invalid domain '%s' (must be 'universal' or a configured [domain.*] slug)\n" % (f, dm))
+        rc = 1
+    s = d.get("sensitivity")
+    if s != "" and s not in ENUM_SENS:
+        emit("%s: invalid sensitivity '%s'\n" % (f, s))
+        rc = 1
+    ti = d.get("tier")
+    if ti != "" and ti not in ENUM_TIER:
+        emit("%s: invalid tier '%s'\n" % (f, ti))
+        rc = 1
+    st = d.get("status")
+    if st != "" and st not in ENUM_STATUS:
+        emit("%s: invalid status '%s'\n" % (f, st))
+        rc = 1
+    # `inline` is optional (absent == false): a tier-1 record that sets it true has its full text
+    # written into its domain's CLAUDE.local.md instead of only a pointer line.
+    if d.has("inline"):
+        v = d.get("inline")
+        if v not in ("true", "false"):
+            emit("%s: invalid inline '%s' (must be true or false)\n" % (f, v))
+            rc = 1
 
-  printf '%s\n' "$_file"
+    # `### Provenance` must be the record's LAST section, because `kb project` renders a tier-0
+    # body by replacing that section, through to end of file, with a pointer. A section added
+    # after it would vanish from the always-on projection while remaining present in the source,
+    # which fails silently in the direction that hides the problem. `####` and deeper are fine.
+    if any(x.startswith("### Provenance") for x in d.lines):
+        seen = False
+        after = ""
+        for x in d.lines:
+            if x.startswith("### Provenance"):
+                seen = True
+                continue
+            if seen and re.match(r"#{1,3} ", x):
+                after = x
+                break
+        if after != "":
+            emit("%s: '### Provenance' must be the last section (found '%s' after it; it would be dropped "
+                 "from the projection)\n" % (f, after))
+            rc = 1
 
-  if ! cmd_lint "$_file" >/dev/null 2>&1; then
-    echo "kb: note: '$_name' has lint findings (expected during migration if the body has [[wikilinks]] or unresolved edges); rerun 'kb lint' after edge conversion." >&2
-  fi
-}
+    # restricted records must be encrypted at rest (a `.md.age` ciphertext, which lint never
+    # parses); a parsed plaintext record may not declare restricted.
+    if s == "restricted" and not f.endswith(".md.age"):
+        emit("%s: restricted record must be encrypted at rest (.md.age)\n" % f)
+        rc = 1
 
-main() {
-  kb_root_flag=""
-  kb_instance=""
-  while [ $# -gt 0 ]; do
-    case "$1" in
-      --kb-root) [ $# -ge 2 ] || { echo "kb: --kb-root needs a value" >&2; exit 2; }; kb_root_flag=$2; shift 2 ;;
-      --kb-root=*) kb_root_flag=${1#*=}; shift ;;
-      --instance) [ $# -ge 2 ] || { echo "kb: --instance needs a value" >&2; exit 2; }; kb_instance=$2; shift 2 ;;
-      --instance=*) kb_instance=${1#*=}; shift ;;
-      --) shift; break ;;
-      *) break ;;
-    esac
-  done
+    # every edge target must resolve to an existing record name
+    dang = []
+    for et in EDGES:
+        for item in d.items(et):
+            if item not in nameset:
+                dang.append("%s target '%s'" % (et, item))
+    if dang:
+        for m in dang:
+            emit("%s: dangling %s\n" % (f, m))
+        rc = 1
 
-  [ $# -ge 1 ] || { usage >&2; exit 2; }
-  cmd=$1
-  shift
-  case "$cmd" in
-    help|-h|--help) usage ;;
-    --version|-V) printf '%s\n' "$KB_VERSION" ;;
-    new) cmd_new "$@" ;;
-    promote) cmd_promote "$@" ;;
-    lint) cmd_lint "$@" ;;
-    link) cmd_link "$@" ;;
-    index) cmd_index "$@" ;;
-    project) cmd_project "$@" ;;
-    rename) cmd_rename "$@" ;;
-    retire) cmd_retire "$@" ;;
-    install-hooks) cmd_install_hooks "$@" ;;
-    debug-root) kb_resolve_root ;;
-    *)
-      printf 'kb: unknown subcommand: %s\n' "$cmd" >&2
-      usage >&2
-      exit 2
-      ;;
-  esac
-}
+    # prose must be self-contained: no `[[` wikilinks in the body (code spans and fences are
+    # exempt: inside code a `[[` is a regex or a shell test, not a relationship claim)
+    if prose_has_wikilink(d):
+        emit("%s: '[[' wikilink in prose (relationships belong in typed frontmatter edges)\n" % f)
+        rc = 1
+    return rc
 
-main "$@"
+
+def lint(root, paths, emit):
+    domains = valid_domains()
+    allf = find_records(root)
+    if paths:
+        scope = []
+        for p in paths:
+            if isdir(p):
+                scope.extend(find_md(p))
+            elif isfile(p):
+                scope.append(p)
+    else:
+        scope = allf
+
+    names = []
+    for f in allf:
+        n = doc(f).get("name")
+        if n != "":
+            names.append(n)
+    nameset = set(names)
+
+    rc = 0
+    seen = set()
+    dups = []
+    for n in sorted(names):
+        if n in seen and n not in dups:
+            dups.append(n)
+        seen.add(n)
+    if dups:
+        for dn in dups:
+            for f in allf:
+                if doc(f).get("name") == dn:
+                    emit("%s: duplicate name '%s'\n" % (f, dn))
+        rc = 1
+
+    for f in scope:
+        if lint_file(f, nameset, domains, emit) != 0:
+            rc = 1
+    return rc
+
+
+def cmd_lint(args):
+    root = resolve_root()
+    if root is None:
+        return 1
+    return lint(root, args, err)
+
+
+# ---- link --------------------------------------------------------------------------------------
+
+def add_edge(f, et, tgt):
+    """Add TGT to F's inline ET list in the frontmatter (idempotent); the key is created before the
+    closing fence if absent."""
+    res = []
+    infm = False
+    seen = False
+    for i, line in enumerate(writable_doc(f).lines):
+        if i == 0 and line == "---":
+            res.append(line)
+            infm = True
+            continue
+        if infm and line == "---":
+            if not seen:
+                res.append("%s: [%s]" % (et, tgt))
+            infm = False
+            res.append(line)
+            continue
+        if infm and line.startswith(et + ":") and not seen:
+            seen = True
+            val = trim(line[len(et) + 1:])
+            if len(val) >= 2 and val[0] == "[" and val[-1] == "]":
+                inner = trim(val[1:-1])
+                if inner == "":
+                    res.append("%s: [%s]" % (et, tgt))
+                elif tgt in [trim(g) for g in inner.split(",")]:
+                    res.append(line)
+                else:
+                    res.append("%s: [%s, %s]" % (et, inner, tgt))
+            else:
+                res.append("%s: [%s]" % (et, tgt))
+            continue
+        res.append(line)
+    replace_text(f, join_lines(res))
+    forget(f)
+
+
+def cmd_link(args):
+    if len(args) != 3:
+        err("usage: kb link <A> --related|--depends-on|--supersedes <B>\n")
+        return 2
+    a = args[0]
+    flag = {"--related": "related", "--depends-on": "depends-on", "--supersedes": "supersedes"}.get(args[1])
+    if flag is None:
+        err("kb: link needs an edge type: --related|--depends-on|--supersedes\n")
+        return 2
+    b = args[2]
+    root = resolve_root()
+    if root is None:
+        return 1
+    fa = file_for_name(root, a)
+    if fa == "":
+        err("kb: no record named '%s'\n" % a)
+        return 1
+    fb = file_for_name(root, b)
+    if fb == "":
+        err("kb: edge target '%s' does not exist\n" % b)
+        return 1
+    add_edge(fa, flag, b)
+    return 0
+
+
+# ---- index -------------------------------------------------------------------------------------
+
+REVERSE_LABEL = {"depends-on": "depended-on-by", "related": "related-by", "supersedes": "superseded-by"}
+
+
+def check_absent(*files):
+    """True when EVERY named output is absent. Only consulted under `--check --if-present`.
+
+    --if-present is opt-in rather than the default: `--check` is strict by design (a KB with
+    projectable content and no projection is drift), but a generic pre-commit hook cannot be, or a
+    fresh KB that has published nothing would be bricked the moment the hook is wired. ALL, not
+    ANY: a set where some outputs exist and some do not is half-generated, which is real drift."""
+    for f in files:
+        if exists(f):
+            return False
+    return True
+
+
+NUMERIC = re.compile(r"[ \t]*[-+]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][-+]?[0-9]+)?[ \t]*\Z")
+
+
+def awk_eq(a, b):
+    """awk's `$1 == t` on a field and a command-line variable: when both LOOK like numbers they are
+    compared as numbers, so the targets `7` and `07` are one target to the shell version's index."""
+    if a == b:
+        return True
+    if NUMERIC.match(a) and NUMERIC.match(b):
+        return float(a) == float(b)
+    return False
+
+
+def render_index(root):
+    """The two derived index files for ROOT, as text. All views are derived and disposable; the
+    forward edges in records are the source of truth."""
+    records = find_records(root)
+    edges = set()
+    rows = []
+    for f in records:
+        d = doc(f)
+        n = d.get("name")
+        if n == "":
+            continue
+        for et in ("depends-on", "related", "supersedes"):
+            for tgt in d.items(et):
+                edges.add("%s\t%s\t%s" % (tgt, et, n))
+        desc = d.get("description").replace("\t", " ")
+        rel = f[len(root) + 1:] if f.startswith(root + "/") else f
+        rows.append("%s\t%s\t%s" % (n, rel, desc))
+    edges = sorted(edges)
+    rows.sort()
+
+    sot = ["# Sources of truth\n\n", "Generated by `kb index` %s do not edit by hand.\n\n" % EM]
+    for r in rows:
+        parts = r.split("\t")
+        line = parts[0] + " " + EM + " " + (parts[1] if len(parts) > 1 else "")
+        f3 = parts[2] if len(parts) > 2 else ""
+        if f3 != "":
+            line += " " + EM + " " + f3
+        sot.append(line + "\n")
+
+    back = ["# Backlinks\n\n",
+            "Generated by `kb index` %s do not edit by hand. Reverse views of the forward edges.\n\n" % EM]
+    split = [e.split("\t") for e in edges]
+    for tgt in sorted(set(p[0] for p in split)):
+        if tgt == "":
+            continue
+        back.append("## %s\n" % tgt)
+        for et in ("depends-on", "related", "supersedes"):
+            srcs = sorted(set((p[2] if len(p) > 2 else "") for p in split
+                              if awk_eq(p[0], tgt) and (p[1] if len(p) > 1 else "") == et))
+            joined = ",".join(srcs).replace(",", ", ")
+            if joined != "":
+                back.append("%s: %s\n" % (REVERSE_LABEL[et], joined))
+        back.append("\n")
+    return "".join(sot), "".join(back)
+
+
+def write_index(root):
+    idx = root + "/index"
+    os.makedirs(P(idx), exist_ok=True)
+    sot, back = render_index(root)
+    write_text(idx + "/sources-of-truth.md", sot)
+    write_text(idx + "/backlinks.md", back)
+
+
+def same_file_text(path, text):
+    """`cmp -s`: does PATH exist and hold exactly TEXT?"""
+    try:
+        return read_text(path) == text
+    except OSError:
+        return False
+
+
+def cmd_index(args):
+    check = False
+    ifpresent = False
+    for a in args:
+        if a == "--check":
+            check = True
+        elif a == "--if-present":
+            ifpresent = True
+        else:
+            err("kb: index: unexpected argument '%s'\n" % a)
+            return 2
+    if ifpresent and not check:
+        err("kb: --if-present is only meaningful with --check\n")
+        return 2
+    root = resolve_root()
+    if root is None:
+        return 1
+    if check:
+        if ifpresent and check_absent(root + "/index/sources-of-truth.md", root + "/index/backlinks.md"):
+            err("kb: no generated index present %s nothing to check (--if-present)\n" % EM)
+            return 0
+        sot, back = render_index(root)
+        drift = 0
+        for n, text in (("sources-of-truth.md", sot), ("backlinks.md", back)):
+            if not same_file_text(root + "/index/" + n, text):
+                err("kb: index drift: %s/index/%s\n" % (root, n))
+                drift = 1
+        if drift:
+            err("kb: run `kb index` and stage the result\n")
+        return drift
+    write_index(root)
+    return 0
+
+
+# ---- rename and retire -------------------------------------------------------------------------
+
+def set_field(f, key, val):
+    """Replace the scalar of the first frontmatter KEY line in place (no-op if the key is absent)."""
+    res = []
+    infm = False
+    done = False
+    for i, line in enumerate(writable_doc(f).lines):
+        if i == 0 and line == "---":
+            res.append(line)
+            infm = True
+            continue
+        if infm and line == "---":
+            infm = False
+            res.append(line)
+            continue
+        if infm and line.startswith(key + ":") and not done:
+            res.append("%s: %s" % (key, val))
+            done = True
+            continue
+        res.append(line)
+    replace_text(f, join_lines(res))
+    forget(f)
+
+
+def edge_rewrite(f, old, new):
+    """In each inline edge list of F's frontmatter, replace item OLD with NEW; an empty NEW removes
+    OLD. The body is untouched."""
+    res = []
+    infm = False
+    for i, line in enumerate(writable_doc(f).lines):
+        if i == 0 and line == "---":
+            res.append(line)
+            infm = True
+            continue
+        if infm and line == "---":
+            infm = False
+            res.append(line)
+            continue
+        m = re.match(r"(related|depends-on|supersedes):", line) if infm else None
+        if m:
+            key = line[:line.index(":")]
+            val = trim(line[len(key) + 1:])
+            if len(val) >= 2 and val[0] == "[" and val[-1] == "]":
+                kept = []
+                for g in val[1:-1].split(","):
+                    g = trim(g)
+                    if g == "":
+                        continue
+                    if g == old:
+                        if new == "":
+                            continue
+                        g = new
+                    kept.append(g)
+                res.append("%s: [%s]" % (key, ", ".join(kept)))
+                continue
+        res.append(line)
+    replace_text(f, join_lines(res))
+    forget(f)
+
+
+def mentions_word(name, f):
+    """`grep -qw -- NAME F`: NAME appears in F bounded by non-word characters."""
+    pat = r"(?<![A-Za-z0-9_])" + re.escape(name) + r"(?![A-Za-z0-9_])"
+    return re.search(pat, "\n".join(doc(f).lines)) is not None
+
+
+def cmd_rename(args):
+    if len(args) != 2:
+        err("usage: kb rename <old-slug> <new-slug>\n")
+        return 2
+    a, c = args
+    if not valid_slug(c):
+        err("kb: invalid new slug: '%s' (kebab-case, no leading/trailing hyphen)\n" % c)
+        return 2
+    root = resolve_root()
+    if root is None:
+        return 1
+    fa = file_for_name(root, a)
+    if fa == "":
+        err("kb: no record named '%s'\n" % a)
+        return 1
+    fc = file_for_name(root, c)
+    if fc != "":
+        err("kb: a record named '%s' already exists: %s\n" % (c, fc))
+        return 1
+
+    d = os.path.dirname(fa)
+    base = os.path.basename(fa)
+    suffix = base[len(a):] if base.startswith(a + ".") else ".md"
+    new = d + "/" + c + suffix
+
+    set_field(fa, "name", c)
+    os.replace(P(fa), P(new))
+    forget(fa)
+    forget(new)
+
+    for f in find_records(root):
+        if f == new:
+            continue
+        if mentions_word(a, f):
+            edge_rewrite(f, a, c)
+
+    write_index(root)
+    return 0
+
+
+def has_inbound(f, name):
+    d = doc(f)
+    for et in EDGES:
+        if name in d.items(et):
+            return True
+    return False
+
+
+def cmd_retire(args):
+    if len(args) != 1:
+        err("usage: kb retire <slug>\n")
+        return 2
+    a = args[0]
+    root = resolve_root()
+    if root is None:
+        return 1
+    fa = file_for_name(root, a)
+    if fa == "":
+        err("kb: no record named '%s'\n" % a)
+        return 1
+    set_field(fa, "status", "retired")
+    for f in find_records(root):
+        if f == fa:
+            continue
+        if has_inbound(f, a):
+            edge_rewrite(f, a, "")
+            err("kb: removed inbound edge to '%s' from %s\n" % (a, f))
+    write_index(root)
+    return 0
+
+
+# ---- install-hooks -----------------------------------------------------------------------------
+
+def cmd_install_hooks(args):
+    repo = args[0] if args else logical_pwd()
+    kbroot = resolve_root()
+    if kbroot is None:
+        err("kb: cannot resolve a KB root to lint; run from inside the KB or set --kb-root/KB_ROOT/config\n")
+        return 1
+    if not kbroot.startswith("/"):
+        kbroot = logical_pwd() + "/" + kbroot
+
+    import subprocess
+    try:
+        proc = subprocess.run([b"git", b"-C", P(repo), b"rev-parse", b"--git-common-dir"],
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        common = U(proc.stdout).rstrip("\n") if proc.returncode == 0 else None
+    except OSError:
+        common = None
+    if common is None:
+        err("kb: not a git repository: %s\n" % repo)
+        return 1
+    if not common.startswith("/"):
+        common = repo + "/" + common
+    hookdir = common + "/hooks"
+    os.makedirs(P(hookdir), exist_ok=True)
+    hook = hookdir + "/pre-commit"
+
+    if exists(hook):
+        try:
+            foreign = "kb-precommit (generated)" not in read_text(hook)
+        except OSError:
+            foreign = True
+        if foreign:
+            err("kb: refusing to overwrite an existing non-kb pre-commit hook: %s\n" % hook)
+            err("kb: integrate 'kb lint' into it manually, or remove it and re-run.\n")
+            return 1
+
+    # `cat > hook` truncates in place, so an existing hook keeps its mode; `chmod +x` adds the
+    # execute bits the umask allows.
+    write_text(hook, HOOK.replace("@@ROOT@@", kbroot))
+    mask = os.umask(0)
+    os.umask(mask)
+    os.chmod(P(hook), (os.stat(P(hook)).st_mode & 0o7777) | (0o111 & ~mask))
+    out("installed kb pre-commit hook -> %s\n" % hook)
+    return 0
+
+
+# ---- project -----------------------------------------------------------------------------------
+
+SENS_RANK = {"public": 0, "internal": 1, "private": 2, "restricted": 3}
+
+
+def sens_rank(s):
+    """Numeric rank of a sensitivity tier (higher = more sensitive); an unknown value ranks above
+    everything so a ceiling never includes it."""
+    return SENS_RANK.get(s, 99)
+
+
+def projection_records(root, maxrank, wanttier, wantdomain):
+    """Record files with tier TIER AND status active AND domain DOMAIN AND sensitivity rank within
+    the ceiling, sorted by name (byte order). Selection is tier AND domain (orthogonal): the
+    universal Tier-0 slice is tier 0 / domain universal; a per-domain slice is tier 1 / <slug>."""
+    rows = []
+    for f in find_records(root):
+        d = doc(f)
+        if d.get("tier") != wanttier:
+            continue
+        if d.get("status") != "active":
+            continue
+        rd = d.get("domain") or "universal"
+        if rd != wantdomain:
+            continue
+        if sens_rank(d.get("sensitivity")) > maxrank:
+            continue
+        rows.append(d.get("name") + "\t" + f)
+    rows.sort()
+    return [r.split("\t", 1)[1] if "\t" in r else r for r in rows]
+
+
+def body_projected(f, root):
+    """A record body with its trailing `### Provenance` section replaced by a pointer.
+
+    A projection is loaded at EVERY session start, so every byte in it is a recurring cost. A
+    topic's `### Provenance` is history: valuable when editing the topic, near-worthless to a
+    session that only has to follow the rule. The heading stays, with a pointer, so a reader can
+    see the history exists and where. Safe because lint keeps it the LAST section."""
+    rel = f[len(root) + 1:] if f.startswith(root + "/") else f
+    res = []
+    for line in doc(f).body:
+        if line.startswith("### Provenance"):
+            res.append("### Provenance\n")
+            res.append("\n")
+            res.append("*Omitted here to keep the always-on set lean. Full provenance and amendment history is\n")
+            res.append("in the source record: `%s`.*\n" % rel)
+            break
+        res.append(line + "\n")
+    return "".join(res)
+
+
+BANNER = L("<!-- Generated by `kb project` — do not edit by hand. Regenerate from the KB. -->")
+
+
+def render_agents(root, maxrank, tier, domain, title):
+    res = [BANNER + "\n\n", "# %s\n\n" % title]
+    for f in projection_records(root, maxrank, tier, domain):
+        res.append("## %s\n\n" % doc(f).get("name"))
+        res.append(body_projected(f, root))
+        res.append("\n")
+    return "".join(res)
+
+
+def render_claude():
+    return (BANNER + "\n\n@AGENTS.md\n\n"
+            "<!-- Claude-only additions below (managed separately; empty until authored). -->\n")
+
+
+def toml_lines(root):
+    """The lines of ROOT/kb.toml; none if it is absent or cannot be read (the shell version read it
+    with `sed` and discarded its errors)."""
+    path = root + "/kb.toml"
+    if not isfile(path):
+        return []
+    try:
+        return split_lines(read_text(path))
+    except OSError:
+        return []
+
+
+def toml_get(root, key):
+    """The value of a top-level `KEY = value` line in ROOT/kb.toml, comment and quotes stripped;
+    '' if the file or the key is absent."""
+    lines = toml_lines(root)
+    pat = re.compile(r"[ \t\n\v\f\r]*" + re.escape(key) + r"[ \t\n\v\f\r]*=[ \t\n\v\f\r]*")
+    for line in lines:
+        m = pat.match(line)
+        if m:
+            v = line[m.end():]
+            v = re.sub(r"[ \t\n\v\f\r]*#.*\Z", "", v, count=1)
+            v = re.sub(r'^"', "", v, count=1)
+            v = re.sub(r'"[ \t\n\v\f\r]*\Z', "", v, count=1)
+            return v
+    return ""
+
+
+def projection_budget(root):
+    """The always-on ceiling in BYTES from this KB's own kb.toml, or None.
+
+    The Tier-0 projection is loaded into EVERY session, so its size is a tax paid per session
+    forever, and it only ever grows. The number lives in the KB's kb.toml, not here: this CLI is
+    public and the ceiling is a property of one person's KB."""
+    for line in toml_lines(root):
+        m = re.match(r"[ \t\n\v\f\r]*projection_max_bytes[ \t\n\v\f\r]*=[ \t\n\v\f\r]*([0-9][0-9]*)", line)
+        if m:
+            return m.group(1)
+    return None
+
+
+def domain_cap(root):
+    v = toml_get(root, "domain_projection_max_bytes")
+    if v == "" or re.search(r"[^0-9]", v):
+        return None
+    return v
+
+
+class ArithError(Exception):
+    pass
+
+
+def arith(raw):
+    """A shell arithmetic constant: `$(( ))` reads a leading zero as octal, where `test -gt` reads
+    decimal. The caps are written for people and printed as written, so the two readings can differ
+    (`010` is 10 to the comparison and 8 to the subtraction); both are kept."""
+    if len(raw) > 1 and raw.startswith("0"):
+        try:
+            return int(raw, 8)
+        except ValueError:
+            raise ArithError(raw)
+    return int(raw)
+
+
+def path_root(root):
+    """The directory prefix written in front of each record's path in a domain projection: kb.toml
+    `projection_path_root` if set, else the KB root, with $HOME written as `~` so one committed
+    file reads the same on every machine whose checkout sits at the same place under its home."""
+    pr = toml_get(root, "projection_path_root")
+    if pr == "":
+        pr = root
+        if not pr.startswith("/"):
+            pr = logical_pwd() + "/" + pr
+    if pr.endswith("/"):
+        pr = pr[:-1]
+    home = getenv("HOME")
+    if home and pr.startswith(home + "/"):
+        pr = "~" + pr[len(home):]
+    return pr
+
+
+def render_local(root, maxrank, domain):
+    """The domain's CLAUDE.local.md: a generated header, one pointer line per tier-1 record, then
+    the full text of those that declare `inline: true`."""
+    pathroot = path_root(root)
+    recs = projection_records(root, maxrank, "1", domain)
+    res = [L("<!-- Generated by `kb project --domain %s` — do not edit by hand. Regenerate: "
+             "kb project --domain %s -->") % (domain, domain) + "\n\n",
+           "# Domain context: %s (Tier 1)\n\n" % domain,
+           "One line per knowledge-base record: what it is, then the path to open it when it applies.\n\n"]
+    for f in recs:
+        d = doc(f)
+        rel = f[len(root) + 1:] if f.startswith(root + "/") else f
+        full = " (full text below)" if d.get("inline") == "true" else ""
+        res.append("- `%s` %s %s%s %s %s/%s\n" % (d.get("name"), EM, d.get("description"), full, ARROW,
+                                                    pathroot, rel))
+    for f in recs:
+        d = doc(f)
+        if d.get("inline") != "true":
+            continue
+        res.append("\n## %s\n\n" % d.get("name"))
+        res.append(body_projected(f, root))
+    return "".join(res)
+
+
+def check_domain(root, maxrank, domain, outdir):
+    """0 when OUTDIR/CLAUDE.local.md equals what `kb project --domain DOMAIN` would write now AND
+    is within the cap; otherwise says why and returns 1. Both are judged on the freshly rendered
+    text, so a change that pushes the projection over the cap is caught before it is committed."""
+    rc = 0
+    text = render_local(root, maxrank, domain)
+    if not same_file_text(outdir + "/CLAUDE.local.md", text):
+        err("kb: projection drift: %s/CLAUDE.local.md\n" % outdir)
+        rc = 1
+    cap = domain_cap(root)
+    size = len(text)
+    if cap is not None and size > int(cap):
+        err("kb: domain projection OVER CAP: %s is %d bytes > %s (over by %d); every session in its "
+            "repository loads it\n" % (domain, size, cap, size - arith(cap)))
+        rc = 1
+    return rc
+
+
+def project_arg_error(msg):
+    err(msg)
+    return 2
+
+
+def cmd_project(args):
+    outflag = ""
+    check = False
+    ifpresent = False
+    domainflag = ""
+    maxsens = "internal"   # default ceiling: include public+internal, exclude private/restricted
+    i = 0
+    n = len(args)
+    while i < n:
+        a = args[i]
+        if a in ("--out", "--domain", "--max-sensitivity"):
+            if n - i < 2:
+                return project_arg_error("kb: %s needs a value\n" % a)
+            v = args[i + 1]
+            i += 2
+        elif a.startswith("--out=") or a.startswith("--domain="):
+            v = a[a.index("=") + 1:]
+            a = a[:a.index("=")]
+            if v == "":
+                return project_arg_error("kb: %s needs a value\n" % a)
+            i += 1
+        elif a.startswith("--max-sensitivity="):
+            v = a[a.index("=") + 1:]
+            a = "--max-sensitivity"
+            i += 1
+        elif a == "--check":
+            check = True
+            i += 1
+            continue
+        elif a == "--if-present":
+            ifpresent = True
+            i += 1
+            continue
+        else:
+            return project_arg_error("kb: project: unexpected argument '%s'\n" % a)
+        if a == "--out":
+            outflag = v
+        elif a == "--domain":
+            domainflag = v
+        else:
+            maxsens = v
+    if ifpresent and not check:
+        return project_arg_error("kb: --if-present is only meaningful with --check\n")
+    if maxsens not in ("public", "internal", "private"):
+        return project_arg_error("kb: --max-sensitivity must be public|internal|private "
+                                 "(restricted is never projected)\n")
+    maxrank = sens_rank(maxsens)
+
+    root = resolve_root()
+    if root is None:
+        return 1
+
+    # Selection = tier AND domain. Bare: Tier-0 universal. --domain <slug>: that domain's Tier-1
+    # slice, written inside the KB.
+    if domainflag:
+        tier = "1"
+        domain = domainflag
+        title = "Domain context: %s (Tier 1)" % domain
+        outdir = outflag if outflag else root + "/index/projections/domains/" + domain
+    else:
+        tier = "0"
+        domain = "universal"
+        title = "Operating model (Tier 0)"
+        outdir = outflag if outflag else root + "/index/projections"
+
+    if check:
+        drift = 0
+        if domainflag:
+            if ifpresent and check_absent(outdir + "/CLAUDE.local.md"):
+                err("kb: no generated projection present %s nothing to check (--if-present)\n" % EM)
+                return 0
+            return check_domain(root, maxrank, domain, outdir)
+        # Every domain slice present on disk is held to the same standard as Tier-0: the commit
+        # gate runs the bare `--check`, so this is where a stale or over-cap CLAUDE.local.md is refused.
+        ddir = root + "/index/projections/domains"
+        try:
+            names = [U(x) for x in os.listdir(P(ddir))]
+        except OSError:
+            names = []
+        for name in sorted(names):
+            if name.startswith("."):
+                continue
+            dd = ddir + "/" + name
+            if isdir(dd):
+                if check_domain(root, maxrank, name, dd) != 0:
+                    drift = 1
+        if ifpresent and check_absent(outdir + "/AGENTS.md", outdir + "/GEMINI.md", outdir + "/CLAUDE.md"):
+            err("kb: no generated projection present %s nothing to check (--if-present)\n" % EM)
+            return drift
+        agents = render_agents(root, maxrank, tier, domain, title)
+        if not same_file_text(outdir + "/AGENTS.md", agents):
+            err("kb: projection drift: %s/AGENTS.md\n" % outdir)
+            drift = 1
+        if not same_file_text(outdir + "/GEMINI.md", agents):
+            err("kb: projection drift: %s/GEMINI.md\n" % outdir)
+            drift = 1
+        # The budget is checked on the FRESHLY RENDERED projection, not the committed file: the
+        # committed file is by definition the pre-change size and would pass a change that pushes
+        # it over.
+        budget = projection_budget(root)
+        if budget is not None:
+            size = len(agents)
+            if size > int(budget):
+                err("kb: projection OVER BUDGET: %d bytes > %s (over by %d)\n" % (size, budget, size - arith(budget)))
+                err("kb: this file loads into EVERY session at startup, so its size is a per-session tax.\n")
+                err("kb: adding here means deciding what leaves, or raising the cap in kb.toml with the reason\n")
+                err("kb: recorded. Move situational procedure to an on-demand skill (written and tested first)\n")
+                err("kb: and keep a stub, or trim an existing topic -- then re-run `kb project`.\n")
+                drift = 1
+        if not same_file_text(outdir + "/CLAUDE.md", render_claude()):
+            err("kb: projection drift: %s/CLAUDE.md\n" % outdir)
+            drift = 1
+        return drift
+
+    # A repository root's context files are hand-maintained by its owner, and this writes AGENTS.md,
+    # CLAUDE.md and GEMINI.md whole. Refuse rather than replace them.
+    if exists(outdir + "/.git"):
+        err("kb: refusing to write a projection into a repository root (%s): its AGENTS.md and CLAUDE.md\n" % outdir)
+        err("kb: are maintained by its owner. Project elsewhere (the default, or --out <dir>) and edit what you need in.\n")
+        return 1
+    if domainflag:
+        text = render_local(root, maxrank, domain)
+        cap = domain_cap(root)
+        size = len(text)
+        if cap is not None and size > int(cap):
+            err("kb: refusing to write %s/CLAUDE.local.md: %d bytes > the cap of %s "
+                "(domain_projection_max_bytes, over by %d)\n" % (outdir, size, cap, size - arith(cap)))
+            err("kb: every session in the domain's repository loads this file. Shorten a description, set a\n")
+            err("kb: record's tier to 2, or remove inline: true from one; raise the cap only with the reason recorded.\n")
+            return 1
+        os.makedirs(P(outdir), exist_ok=True)
+        # A temporary file is created owner-only, and the shell version moved it into place, so the
+        # slice is mode 0600 whatever the umask.
+        replace_text(outdir + "/CLAUDE.local.md", text, 0o600)
+        if cap is not None:
+            err("kb: domain projection %d / %s bytes (%d%% of cap)\n" % (size, cap, size * 100 // arith(cap)))
+        out(outdir + "\n")
+        return 0
+    os.makedirs(P(outdir), exist_ok=True)
+    # write via temp + rename so consumers never see a half-generated set
+    agents = render_agents(root, maxrank, tier, domain, title)
+    replace_text(outdir + "/AGENTS.md", agents)
+    replace_text(outdir + "/CLAUDE.md", render_claude())
+    replace_text(outdir + "/GEMINI.md", agents)
+    budget = projection_budget(root)
+    if budget is not None:
+        size = len(agents)
+        if arith(budget) == 0:
+            err("kb: division by zero\n")
+            return 1
+        err("kb: projection %d / %s bytes (%d%% of budget)\n" % (size, budget, size * 100 // arith(budget)))
+    out(outdir + "\n")
+    return 0
+
+
+# ---- promote -----------------------------------------------------------------------------------
+
+def cmd_promote(args):
+    usage = ("usage: kb promote <src> --type T --domain D [--tier N] [--sensitivity S] [--slug NAME] "
+             "[--date YYYY-MM-DD]\n")
+    if len(args) < 1:
+        err(usage)
+        return 2
+    src = args[0]
+    opts = {"type": "", "domain": "", "tier": "2", "sensitivity": "internal", "slug": "", "date": None}
+    rest = args[1:]
+    i = 0
+    while i < len(rest):
+        a = rest[i]
+        key = None
+        for k in ("type", "domain", "tier", "sensitivity", "slug", "date"):
+            if a == "--" + k:
+                if len(rest) - i < 2:
+                    err("kb: --%s needs a value\n" % k)
+                    return 2
+                opts[k] = rest[i + 1]
+                i += 2
+                key = k
+                break
+            if a.startswith("--" + k + "="):
+                opts[k] = a[len(k) + 3:]
+                i += 1
+                key = k
+                break
+        if key is None:
+            err("kb: promote: unexpected argument '%s'\n" % a)
+            return 2
+    ptype, pdomain, ptier = opts["type"], opts["domain"], opts["tier"]
+    psens, pslug = opts["sensitivity"], opts["slug"]
+    pdate = opts["date"] if opts["date"] is not None else (getenv("KB_DATE") or today())
+
+    if not isfile(src):
+        err("kb: source file not found: %s\n" % src)
+        return 1
+    if ptype == "":
+        err("kb: promote requires --type\n")
+        return 2
+    if pdomain == "":
+        err("kb: promote requires --domain\n")
+        return 2
+    zone = ZONE_FOR_TYPE.get(ptype)
+    if zone is None:
+        err("kb: unknown type: %s (valid: standard|decision|context|research|register)\n" % ptype)
+        return 2
+
+    # domain must be universal or a configured slug; guard tier/sensitivity so we never scaffold
+    # a structurally-invalid record.
+    if pdomain not in valid_domains():
+        err("kb: unknown domain '%s' (must be 'universal' or a configured [domain.*] slug)\n" % pdomain)
+        return 2
+    if ptier not in ENUM_TIER:
+        err("kb: invalid tier '%s' (0|1|2)\n" % ptier)
+        return 2
+    if psens not in ENUM_SENS:
+        err("kb: invalid sensitivity '%s'\n" % psens)
+        return 2
+
+    # slug: --slug > src name: > filename (sans .md)
+    sd = doc(src)
+    name = pslug
+    if name == "":
+        name = sd.get("name")
+    if name == "":
+        base = os.path.basename(src)
+        name = base[:-3] if base.endswith(".md") else base
+    if not valid_slug(name):
+        err("kb: invalid slug: '%s' (kebab-case: a-z 0-9 -, no leading/trailing hyphen)\n" % name)
+        return 2
+
+    desc = sd.get("description")
+    root = resolve_root()
+    if root is None:
+        return 1
+    d = root + "/" + zone
+    f = d + "/" + name + ".md"
+    if exists(f):
+        err("kb: record already exists: %s\n" % f)
+        return 1
+    os.makedirs(P(d), exist_ok=True)
+
+    # frontmatter from flags/defaults + carried description; body verbatim from src (minus fm)
+    head = ("---\nname: %s\ndescription: %s\ntype: %s\ndomain: %s\nsensitivity: %s\ntier: %s\n"
+            "status: active\nrelated: []\ndepends-on: []\nsupersedes: []\nupdated: %s\n---\n"
+            % (name, desc, ptype, pdomain, psens, ptier, pdate))
+    write_text(f, head + join_lines(sd.body))
+    out(f + "\n")
+
+    # Lint is ADVISORY here: body wikilinks and dangling edges are an expected transient during
+    # migration (resolved by edge conversion), so a finding does not fail promote.
+    if lint(root, [f], lambda s: None) != 0:
+        err("kb: note: '%s' has lint findings (expected during migration if the body has [[wikilinks]] or "
+            "unresolved edges); rerun 'kb lint' after edge conversion.\n" % name)
+    return 0
+
+
+# ---- dispatch ----------------------------------------------------------------------------------
+
+def run(argv):
+    args = argv
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--kb-root" or a == "--instance":
+            if len(args) - i < 2:
+                err("kb: %s needs a value\n" % a)
+                return 2
+            if a == "--kb-root":
+                State.root_flag = args[i + 1]
+            else:
+                State.instance = args[i + 1]
+            i += 2
+        elif a.startswith("--kb-root="):
+            State.root_flag = a[len("--kb-root="):]
+            i += 1
+        elif a.startswith("--instance="):
+            State.instance = a[len("--instance="):]
+            i += 1
+        elif a == "--":
+            i += 1
+            break
+        else:
+            break
+    args = args[i:]
+
+    if not args:
+        err(USAGE)
+        return 2
+    cmd, rest = args[0], args[1:]
+    if cmd in ("help", "-h", "--help"):
+        out(USAGE)
+        return 0
+    if cmd in ("--version", "-V"):
+        out(KB_VERSION + "\n")
+        return 0
+    table = {
+        "new": cmd_new,
+        "promote": cmd_promote,
+        "lint": cmd_lint,
+        "link": cmd_link,
+        "index": cmd_index,
+        "project": cmd_project,
+        "rename": cmd_rename,
+        "retire": cmd_retire,
+        "install-hooks": cmd_install_hooks,
+    }
+    if cmd in table:
+        return table[cmd](rest)
+    if cmd == "debug-root":
+        root = resolve_root()
+        if root is None:
+            return 1
+        out(root + "\n")
+        return 0
+    err("kb: unknown subcommand: %s\n" % cmd)
+    err(USAGE)
+    return 2
+
+
+def main():
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    argv = [U(os.fsencode(a)) for a in sys.argv[1:]]
+    try:
+        rc = run(argv)
+    except ArithError as e:
+        err("kb: arithmetic: value too great for base (error token is \"%s\")\n" % e.args[0])
+        rc = 1
+    except OSError as e:
+        err("kb: %s%s\n" % (e.strerror or e, ": " + U(os.fsencode(e.filename)) if e.filename else ""))
+        rc = 1
+    sys.exit(rc)
+
+
+if __name__ == "__main__":
+    main()
