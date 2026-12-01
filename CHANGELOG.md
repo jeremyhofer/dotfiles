@@ -32,6 +32,27 @@ Entries are newest first.
 
 ---
 
+## 2026-12-01 (the commit hook runs the suites of the files the commit changes; `land` still runs every suite; nothing to do)
+
+`python3 tests/apply-suites.py check`, which the pre-commit hook runs, now runs only the fast-tier
+suites that `tests/coverage.map` assigns to the staged files, instead of every fast-tier suite:
+`nx run-many -t test --projects=<those> --exclude=tag:tier:slow`. A new mode of the Nx plugin,
+`node tools/nx/suites.js --suites-for <path>...`, names them from the map's own globs: the suites whose
+lines claim a path (a suite file claims itself), the `tree` suites that match it, and every suite for a
+`core` path. Both sides of a rename and deletions count. The staged list is read from git's own
+environment before the suites' environment is built, so a partial commit (`git commit <path>`) maps what
+that commit holds. A commit whose files map to no suite runs nothing and says so; a mapping that fails,
+or nothing staged (`check` run by hand), runs the whole fast tier, as before; `check --all` is unchanged.
+
+The trade: a break in another tool's suite that reads the changed file only through the shared core now
+shows at `land` rather than at the commit, since `land` runs every suite of both tiers (replayed from
+Nx's cache where the commit hook ran it). `pre`, `post`, `nightly` and `land` are unchanged.
+
+Nothing to do on any machine. A repository of your own that copies `tests/apply-suites.py` and
+`tools/nx/suites.js` gets the same behavior.
+
+---
+
 ## 2026-12-01 (`fleet-canonicals` is a Python entry point; its bash body moved to `~/.local/share/fleet-canonicals/`; nothing to do)
 
 Nothing to do. Pull and apply as usual.

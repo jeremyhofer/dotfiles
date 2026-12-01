@@ -40,6 +40,17 @@
 // any other malformed line. A slow suite still needs its own line of globs: the declaration claims
 // nothing and adds no input.
 //
+// SUITES FOR PATHS. `node tools/nx/suites.js --suites-for <path>...` prints the Nx project name of each
+// suite the map assigns to the given repo-relative paths, one per line, sorted, and nothing when none
+// is assigned (exit 0; 2 when the map is refused or no path is given). It is what the commit hook
+// (`apply-suites.py check`) asks, so a commit runs the suites of the files it changes. A path is
+// assigned: to the suite whose own line's globs match it (a suite file also claims itself); to the
+// suite of a `tree` line that matches it; to EVERY suite when a `core` line matches it, since every
+// suite runs through the core. `exempt` and `refs` lines assign nothing, and a path no line claims
+// assigns nothing of its own (a `tree **` suite still matches it). It reads the globs through
+// globToRegExp below, the one dialect, and judges the paths as given, so a deleted file or the old
+// side of a rename maps like any other.
+//
 // MAP_ENV exists for tests/test-nx-suites.sh and tests/test-coverage-map.py alone: it points the
 // plugin at a scratch map so a broken map can be tried without touching the real one.
 
@@ -405,12 +416,21 @@ function coverageFindings(root) {
   return { findings, tracked: tracked.length };
 }
 
+// The projects the map assigns to `paths` (see SUITES FOR PATHS in the header).
+function suitesFor(root, paths) {
+  const { suites, entries } = readMap(root);
+  const everySuite = paths.some((p) => entries.some((e) => e.kind === 'core' && e.re.test(p)));
+  const chosen = suites.filter((s) => everySuite || paths.some((p) => p === 'tests/' + s
+    || entries.some((e) => (e.kind === 'suite' || e.kind === 'tree') && e.owner === s && e.re.test(p))));
+  return chosen.map(projectName);
+}
+
 const createNodes = [
   MAP_FILE,
   (_files, _options, context) => [[MAP_FILE, { projects: buildProjects(context.workspaceRoot) }]],
 ];
 
-module.exports = { createNodes, createNodesV2: createNodes, globToRegExp, readMap, buildProjects, coverageFindings, projectName, SLOW_TAG, MISE_INPUT, DEADLINE_PERL, DEADLINE_VAR, DEADLINE_DEFAULT };
+module.exports = { createNodes, createNodesV2: createNodes, globToRegExp, readMap, buildProjects, coverageFindings, suitesFor, projectName, SLOW_TAG, MISE_INPUT, DEADLINE_PERL, DEADLINE_VAR, DEADLINE_DEFAULT };
 
 // `node tools/nx/suites.js --check [<workspace root>]`: the coverage check, run by
 // tests/test-coverage-map.py. Exit 0 the map covers the tree; 1 a finding (each printed); 2 the map
@@ -421,6 +441,7 @@ module.exports = { createNodes, createNodesV2: createNodes, globToRegExp, readMa
 // same code that builds the graph. tests/test-coverage-map.py holds its output against the real tree;
 // `land` once compared the integration branch's map with HEAD's this way, to choose which suites to audit. Exit 0 printed; 2 the map is refused.
 const USAGE = 'usage: node tools/nx/suites.js --check [<workspace root>]\n'
+  + '       node tools/nx/suites.js --suites-for <path>...\n'
   + '       node tools/nx/suites.js --inputs <workspace root> [<map>]\n';
 if (require.main === module) {
   const args = process.argv.slice(2);
@@ -438,6 +459,16 @@ if (require.main === module) {
     // Not process.exit: it ends the process before a pipe has taken a large write (measured: the
     // JSON cut at 73,717 bytes), so the exit status is set and the rest of this block is skipped.
     process.stdout.write(JSON.stringify(out) + '\n');
+    process.exitCode = 0;
+  } else if (args[0] === '--suites-for' && args.length >= 2) {
+    let names;
+    try {
+      names = suitesFor(path.join(__dirname, '..', '..'), args.slice(1));
+    } catch (e) {
+      process.stderr.write(e.message + '\n');
+      process.exit(2);
+    }
+    if (names.length) process.stdout.write(names.join('\n') + '\n');
     process.exitCode = 0;
   } else if (args[0] !== '--check' || args.length > 2) {
     process.stderr.write(USAGE);

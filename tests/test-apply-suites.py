@@ -20,7 +20,9 @@ or of the wrong version refuses the apply; a skip switch or a missing suite tool
 `post` returns at once while an uncached run goes on detached, one at a time, with a status file,
 a bounded set of logs and the alert hook on a failure. The generated chezmoi config names both hooks.
 `check` runs the fast tier only (`--exclude=tag:tier:slow`), counting the slow suites it left to `land` by asking
-Nx; `check --all` runs both. `nightly` fails an undeclared suite over 60 s, naming it. `check` otherwise runs the same cached run but never skips and never installs: a missing tool or a stale
+Nx; with staged changes it runs only the suites the plugin's `--suites-for` names for the staged paths (read from
+the caller's own git environment, so a partial commit's temporary index counts), the whole fast tier when nothing is
+staged or the mapping fails, and nothing when the files map to no suite; `check --all` runs both. `nightly` fails an undeclared suite over 60 s, naming it. `check` otherwise runs the same cached run but never skips and never installs: a missing tool or a stale
 node_modules refuses it, naming the fix, and a failure prints an excerpt of each failing suite.
 `land` refuses off Linux or without inotifywait before running anything, then runs every suite
 through Nx with the cache and without RUN_MUTANTS, and nothing else: no uncached run, no mutant
@@ -177,6 +179,14 @@ if os.environ.get("NX_STUB_DIRTY"):
 if os.environ.get("NX_STUB_HOLD"):
     while not os.path.exists({str(root / "release")!r}):
         time.sleep(0.05)
+# NX_STUB_FAIL_PROJECT: that suite fails, but only in a run that includes it (no --projects, or it is
+# named there), as a real Nx run of the suites a --projects list leaves out would not run it.
+fp = os.environ.get("NX_STUB_FAIL_PROJECT")
+if fp:
+    named = [a[len("--projects="):] for a in sys.argv if a.startswith("--projects=")]
+    if not named or fp in named[0].split(","):
+        sys.stdout.write({NX_FAIL!r}.replace("suite-broken", fp))
+        sys.exit(1)
 prof = os.environ.get("NX_PROFILE")
 if prof and os.path.exists({str(self.nx_profile)!r}):
     full = os.path.join(os.getcwd(), prof.lstrip("/"))
@@ -201,7 +211,21 @@ os.execvp(args[3], args[3:])
 """)
         for d in (self.bin, root / "nodebin"):
             # The stand-in node reports the Node version.
-            stub(d / "node", 'print("v" + os.environ.get("NODE_VERSION", "0.0.0"))\n')
+            # With `--suites-for`, the plugin's mapping mode: it records the paths and names one
+            # project per path (`suite-<file name without extension>`), or prints NODE_STUB_MAP_OUT
+            # when that is set, and exits NODE_STUB_MAP_RC.
+            stub(d / "node", f"""
+if "--suites-for" in sys.argv:
+    paths = sys.argv[sys.argv.index("--suites-for") + 1:]
+    with open(os.path.join({str(self.rec)!r}, "map.calls"), "a") as f:
+        f.write(json.dumps(paths) + "\\n")
+    out = os.environ.get("NODE_STUB_MAP_OUT")
+    if out is None:
+        out = "".join("suite-" + p.rsplit("/", 1)[-1].split(".")[0] + "\\n" for p in paths)
+    sys.stdout.write(out)
+    sys.exit(int(os.environ.get("NODE_STUB_MAP_RC", "0")))
+print("v" + os.environ.get("NODE_VERSION", "0.0.0"))
+""")
             # The stand-in npm: records each call; `ci` writes the install record npm would.
             stub(d / "npm", f"""
 with open(os.path.join({str(self.rec)!r}, "npm.calls"), "a") as f:
@@ -271,6 +295,16 @@ sys.exit(int(os.environ.get("UV_STUB_RC", "0")))
     def nx_calls(self) -> list:
         f = self.rec / "nx.calls"
         return [json.loads(line) for line in f.read_text().splitlines()] if f.exists() else []
+
+    def map_calls(self) -> list:
+        """The path lists the stand-in node was asked to map (`--suites-for`)."""
+        f = self.rec / "map.calls"
+        return [json.loads(line) for line in f.read_text().splitlines()] if f.exists() else []
+
+    def stage(self, rel: str, text: str) -> None:
+        """Edit a tracked file and stage it."""
+        (self.src / rel).write_text(text)
+        self.git("add", rel)
 
     def npm_calls(self) -> list:
         f = self.rec / "npm.calls"
@@ -1263,6 +1297,86 @@ def test_check_whose_slow_count_cannot_be_read_still_passes_and_says_so(rig):
     out = rig.run("check", NX_STUB_SHOW_RC="1")
     assert out.returncode == 0, out.stderr
     assert "could not be counted" in out.stderr, out.stderr
+
+
+FAST = ["run-many", "-t", "test", "--outputStyle=static"]
+
+
+def test_check_with_staged_changes_runs_exactly_the_suites_they_map_to(rig):
+    rig.stage("tests/test-good.sh", "#!/bin/sh\nexit 0 # a\n")
+    rig.stage("tests/test-broken.sh", "#!/bin/sh\nexit 0 # b\n")
+    out = rig.run("check", NODE_STUB_MAP_OUT="suite-a\nsuite-b\n")
+    assert out.returncode == 0, out.stderr
+    [call] = rig.nx_calls()
+    assert call["argv"] == FAST + ["--projects=suite-a,suite-b", "--exclude=tag:tier:slow"]
+    assert rig.map_calls() == [["tests/test-broken.sh", "tests/test-good.sh"]]
+    assert "mapped to 2 suite(s)" in out.stderr and "1 slow suite(s) left to `land`" in out.stderr, out.stderr
+
+
+def test_check_with_nothing_staged_runs_the_whole_fast_tier_and_maps_nothing(rig):
+    out = rig.run("check")
+    assert out.returncode == 0, out.stderr
+    [call] = rig.nx_calls()
+    assert call["argv"] == FAST + ["--exclude=tag:tier:slow"]
+    assert rig.map_calls() == []
+    assert "mapped to" not in out.stderr
+
+
+def test_check_whose_staged_files_map_to_no_suite_runs_nothing_and_says_so(rig):
+    rig.stage("tests/test-good.sh", "#!/bin/sh\nexit 0 # a\n")
+    out = rig.run("check", NODE_STUB_MAP_OUT="")
+    assert out.returncode == 0, out.stderr
+    assert rig.nx_calls() == []
+    assert "map to no suite; nothing to run" in out.stderr, out.stderr
+    assert not list((rig.root / "logs").iterdir()), "the log is removed"
+
+
+@pytest.mark.parametrize("extra", [{"NODE_STUB_MAP_RC": "1"}, {"NODE_STUB_MAP_OUT": "not a project name\n"},
+                                   {"NODE_STUB_MAP_RC": "2", "NODE_STUB_MAP_OUT": ""}])
+def test_check_whose_mapping_fails_runs_the_whole_fast_tier_and_says_so(rig, extra):
+    rig.stage("tests/test-good.sh", "#!/bin/sh\nexit 0 # a\n")
+    out = rig.run("check", **extra)
+    assert out.returncode == 0, out.stderr
+    [call] = rig.nx_calls()
+    assert call["argv"] == FAST + ["--exclude=tag:tier:slow"], "never a pass with nothing run"
+    assert "could not name the suites" in out.stderr and "whole fast tier" in out.stderr, out.stderr
+
+
+def test_check_with_a_deletion_and_a_rename_maps_both_sides(rig):
+    rig.git("rm", "-q", "tests/test-broken.sh")
+    rig.git("mv", "tests/test-good.sh", "tests/test-moved.sh")
+    out = rig.run("check")
+    assert out.returncode == 0, out.stderr
+    [paths] = rig.map_calls()
+    assert sorted(paths) == ["tests/test-broken.sh", "tests/test-good.sh", "tests/test-moved.sh"]
+
+
+def test_a_partial_commit_maps_what_the_commit_holds_not_what_the_index_holds(rig):
+    """`git commit <path>` stages the commit in a temporary index named by GIT_INDEX_FILE, which
+    hook_env() strips before the suites run: the staged list has to be read before that."""
+    hook = rig.src / ".git" / "hooks" / "pre-commit"
+    hook.write_text("#!/bin/sh\nexec python3 tests/apply-suites.py check\n")
+    hook.chmod(0o755)
+    rig.stage("tests/test-good.sh", "#!/bin/sh\nexit 0 # staged, not in this commit\n")
+    (rig.src / "tests" / "test-broken.sh").write_text("#!/bin/sh\nexit 0 # in this commit\n")
+    rig.git("commit", "-q", "-m", "partial", "--", "tests/test-broken.sh")
+    assert rig.map_calls() == [["tests/test-broken.sh"]]
+    [call] = rig.nx_calls()
+    assert call["argv"][-2:] == ["--projects=suite-test-broken", "--exclude=tag:tier:slow"]
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="land runs on Linux only")
+def test_a_suite_the_commit_hook_skipped_is_caught_by_land(rig):
+    """The commit's file maps to suite-good alone; suite-broken, which it does not map to, is the one
+    that fails: `check` passes, `land` runs every suite and names suite-broken."""
+    land_rig(rig)
+    rig.stage("tests/test-good.sh", "#!/bin/sh\nexit 0 # another edit\n")
+    out = rig.run("check", NODE_STUB_MAP_OUT="suite-good\n", NX_STUB_FAIL_PROJECT="suite-broken")
+    assert out.returncode == 0, out.stderr
+    assert rig.nx_calls()[-1]["argv"] == FAST + ["--projects=suite-good", "--exclude=tag:tier:slow"]
+    landed = rig.run("land", NX_STUB_FAIL_PROJECT="suite-broken")
+    assert landed.returncode == 1
+    assert "suite-broken:test" in landed.stdout and "the suites failed" in landed.stderr
 
 
 def test_check_all_runs_both_tiers_with_no_exclusion(rig):

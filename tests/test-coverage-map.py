@@ -26,6 +26,10 @@ that list (tools/nx/suites.js, THE SET OF TRACKED FILES).
 `node tools/nx/suites.js --inputs ROOT [MAP]` prints each suite's inputs as JSON, from ROOT's map or
 MAP: `land` (tests/apply-suites.py) compares two maps' with it. Held here: the real tree's output
 whole, a given map read in place of the tree's own, and a refused map as exit 2.
+
+`node tools/nx/suites.js --suites-for PATH...` prints the projects the map assigns to the paths (the commit
+hook, tests/apply-suites.py `check`, runs those): the suite whose line claims a path, the `tree` suites that
+match it, every suite for a `core` path, nothing of its own for `exempt` or an unclaimed path.
 """
 import json
 import os
@@ -245,6 +249,63 @@ def test_a_slow_line_naming_no_suite_is_refused(fixture):
     out = check(fixture)
     assert out.returncode == 2
     assert "a slow line naming no suite" in out.stderr
+
+
+def suites_for(root: Path, *paths: str) -> subprocess.CompletedProcess:
+    """`--suites-for` reads the map of the tree the plugin sits in, so a fixture gets its own copy."""
+    plugin = root / "tools" / "nx" / "suites.js"
+    if not plugin.exists():
+        plugin.parent.mkdir(parents=True)
+        shutil.copy(PLUGIN, plugin)
+    env = {k: v for k, v in os.environ.items() if k != "NX_SUITES_MAP_FOR_TESTS"}
+    return subprocess.run([node(), str(plugin), "--suites-for", *paths], capture_output=True, text=True,
+                          env=env, timeout=60)
+
+
+def test_a_path_maps_to_the_suite_that_claims_it_and_not_to_another(fixture):
+    out = suites_for(fixture, "bin/a")
+    assert out.returncode == 0, out.stderr
+    got = out.stdout.split()
+    assert "suite-a" in got and "suite-b" not in got
+    assert got == ["suite-a", "suite-t"], "a `tree` suite whose globs match is assigned too"
+
+
+def test_a_suite_file_claims_itself_and_two_paths_give_the_union_once(fixture):
+    assert suites_for(fixture, "tests/test-b.sh").stdout.split() == ["suite-b"]
+    assert suites_for(fixture, "bin/a", "bin/b", "tests/test-a.sh").stdout.split() == [
+        "suite-a", "suite-b", "suite-t"]
+
+
+def test_a_core_path_maps_to_every_suite(fixture):
+    assert suites_for(fixture, "core.sh").stdout.split() == ["suite-a", "suite-b", "suite-t"]
+
+
+def test_exempt_and_unclaimed_paths_assign_nothing_of_their_own(fixture):
+    out = suites_for(fixture, "skip/x", "no/such/file")
+    assert out.returncode == 0 and out.stdout == ""
+
+
+def test_a_tree_star_star_suite_is_assigned_by_any_path(fixture):
+    append(fixture / "tests" / "coverage.map", "tree test-t.sh **\n")
+    assert suites_for(fixture, "no/such/file").stdout.split() == ["suite-t"]
+    assert suites_for(fixture, "skip/x").stdout.split() == ["suite-t"]
+
+
+def test_the_real_tree_core_path_maps_to_every_suite_and_a_tool_to_its_own():
+    suites = sorted("suite-" + re.sub(r"\.(sh|py)$", "", p.name[len("test-"):])
+                    for p in (HERE).glob("test-*") if p.suffix in (".sh", ".py"))
+    assert sorted(suites_for(ROOT, "dot_gitconfig").stdout.split()) == suites
+    tool = suites_for(ROOT, "private_dot_local/bin/executable_alert-digest").stdout.split()
+    assert "suite-alert-digest" in tool and "suite-adr-lint" not in tool
+    assert "suite-coverage-map" in tool, "a `tree **` suite is assigned by any path"
+
+
+def test_suites_for_with_a_refused_map_is_exit_2_and_with_no_path_is_usage(fixture):
+    append(fixture / "tests" / "coverage.map", "test-nope.sh bin/a\n")
+    out = suites_for(fixture, "bin/a")
+    assert out.returncode == 2 and "names no suite" in out.stderr
+    bare = subprocess.run([node(), str(PLUGIN), "--suites-for"], capture_output=True, text=True, timeout=60)
+    assert bare.returncode == 2 and "usage:" in bare.stderr
 
 
 def test_usage_is_exit_2():

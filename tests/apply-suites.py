@@ -4,7 +4,8 @@
     python3 tests/apply-suites.py pre          before the apply; a failure aborts it
     python3 tests/apply-suites.py post         after it: start an uncached full run, detached
     python3 tests/apply-suites.py post --run   that run, in the foreground
-    python3 tests/apply-suites.py check        the fast tier, cached: the commit gate
+    python3 tests/apply-suites.py check        the fast-tier suites the staged files map to, cached:
+                                               the commit gate (the whole fast tier when nothing is staged)
     python3 tests/apply-suites.py check --all  both tiers, cached: publish-check
     python3 tests/apply-suites.py land         both tiers, cached, without the mutant tests: the
                                                landing gate (`land.gate`)
@@ -22,11 +23,26 @@ setup/publish-check runs `check --all`. Set the landing gate once per clone, fro
 
 TWO TIERS. A suite that took over SLOW_SECONDS (60 s) on the workstation is declared in a `slow`
 line of tests/coverage.map, a reviewed list and not a runtime guess; tools/nx/suites.js gives its
-project the Nx tag `tier:slow`. `check` (the commit hook) runs the fast tier only: `nx run-many -t
+project the Nx tag `tier:slow`. `check` (the commit hook) runs the fast tier only (and of that, the changed files' suites: below): `nx run-many -t
 test --exclude=tag:tier:slow`. `land`, `pre`, `post`, `nightly` and `check --all` (publish-check)
 run both tiers, so a slow suite is judged at every landing and apply, and replays from the cache
 after `land` has run it. `check`'s pass line says how many slow suites it left to `land`, counted by
 asking Nx (`nx show projects --projects tag:tier:slow`); this script never reads the map itself.
+
+THE COMMIT RUNS ITS FILES' SUITES. With staged changes, `check` runs only the fast-tier suites that
+tests/coverage.map assigns to the paths the commit changes: `nx run-many -t test --projects=<those>
+--exclude=tag:tier:slow`. The paths are `git diff --cached --name-only --no-renames -z` (both sides of a
+rename, deletions included), and the plugin names the suites (`node tools/nx/suites.js --suites-for
+<path>...`: the suites whose lines claim a path, the `tree` suites that match it, every suite for a
+`core` path); this script never reads the map. The staged list is read FIRST, from the caller's own
+environment, git's variables intact: a partial commit (`git commit <path>`) stages its files in a
+temporary index that only GIT_INDEX_FILE names, and hook_env() strips that variable before the suites
+run, so a list read after it would be the real index's, not the commit's. A mapping that fails (node
+error, unreadable output) runs the whole fast tier and says so in one line; it never passes with
+nothing run. A commit whose files map to no suite runs nothing and says so. With nothing staged (a
+run by hand) `check` runs the whole fast tier, and `check --all` runs every suite regardless. `land`
+runs every suite of both tiers, cached, so a break in a suite the commit skipped, which a cross-tool
+change reaches only through the shared core, is caught at `land`.
 
 ONE PASS CACHE: NX'S. Each suite is an Nx target (tools/nx/suites.js) whose inputs are the paths
 tests/coverage.map says it reads, the shared core, the tool versions it runs through,
@@ -908,11 +924,52 @@ def pre() -> int:
 
 # --- check: the commit gate and publish-check -------------------------------------------------------
 
+def staged_paths():
+    """The paths the commit changes, from the CALLER's environment (git's variables intact, so a
+    partial commit's temporary index is the one read): both sides of a rename and deletions included.
+    [] when nothing is staged; None when git cannot say."""
+    try:
+        done = subprocess.run(["git", "-C", str(SRC), "diff", "--cached", "--name-only", "--no-renames", "-z"],
+                              env=dict(os.environ), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, universal_newlines=True, errors="replace")
+    except OSError:
+        return None
+    if done.returncode != 0:
+        return None
+    return [p for p in done.stdout.split("\0") if p]
+
+
+SUITE_PROJECT = re.compile(r"^suite-[A-Za-z0-9_.-]+$")
+
+
+def mapped_projects(prefix: list, env: dict, paths: list):
+    """The projects the map assigns to `paths`, as the plugin names them, or None when it cannot say
+    (a node error, a refused map, output that is not a list of project names)."""
+    cmd = prefix + ["node", str(SRC / "tools" / "nx" / "suites.js"), "--suites-for"] + paths
+    try:
+        done = subprocess.run(cmd, env=env, cwd=str(SRC), stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True,
+                              errors="replace")
+    except OSError:
+        return None
+    if done.returncode != 0:
+        return None
+    names = done.stdout.split("\n")
+    if names and names[-1] == "":
+        names.pop()
+    if not all(SUITE_PROJECT.match(n) for n in names):
+        return None
+    return names
+
+
 def check(both_tiers: bool = False) -> int:
-    """The commit gate: the fast tier (every suite not declared slow), each replayed from Nx's cache
-    when its inputs did not change. `both_tiers` (`check --all`) runs every suite, as publish-check
-    does: after `land` the slow ones replay from the cache, so it costs nothing there."""
+    """The commit gate: the fast-tier suites the staged files map to (the whole fast tier with
+    nothing staged), each replayed from Nx's cache when its inputs did not change. `both_tiers`
+    (`check --all`) runs every suite, as publish-check does: after `land` the slow ones replay from
+    the cache, so it costs nothing there."""
+    staged = None if both_tiers else staged_paths()   # BEFORE hook_env() strips GIT_INDEX_FILE
     env = hook_env()
+    mapped = None
     missing = missing_tools(env)
     if missing:
         say("suites", "not installed: " + " ".join(missing) + ", which the suites need; refused."
@@ -928,9 +985,25 @@ def check(both_tiers: bool = False) -> int:
             prefix, node, env = select_node(env)
             require_install(prefix)
             which = "every suite" if both_tiers else "the fast tier"
+            extra = [] if both_tiers else [SLOW_EXCLUDE]
+            if staged is None and not both_tiers:
+                say("suites", "git could not list the staged files; running the whole fast tier")
+            elif staged:
+                mapped = mapped_projects(prefix, env, staged)
+                if mapped is None:
+                    say("suites", "the map could not name the suites for the staged files;"
+                        " running the whole fast tier")
+                elif not mapped:
+                    say("suites", f"the commit's {len(staged)} file(s) map to no suite; nothing to run")
+                    log.close()
+                    logpath.unlink()
+                    return 0
+                else:
+                    which = f"the {len(mapped)} suite(s) the commit's files map to"
+                    extra = ["--projects=" + ",".join(mapped), SLOW_EXCLUDE]
             say("suites", f"running {which} through Nx ({node}); a suite whose inputs are"
                 " unchanged replays from Nx's cache, and output shows only if one fails...")
-            rc = run_nx(prefix, env, [] if both_tiers else [SLOW_EXCLUDE], log, "check")
+            rc = run_nx(prefix, env, extra, log, "check")
             slow = None if both_tiers or rc != 0 else slow_projects(prefix, env)
         except Refused as e:
             say("suites", f"{e}.")
@@ -941,6 +1014,8 @@ def check(both_tiers: bool = False) -> int:
     if rc == 0:
         text = with_slowest(nx_summary(lines), env, "check")
         if not both_tiers:
+            if mapped:
+                text += f"; the commit's files mapped to {len(mapped)} suite(s)"
             text += ("; " + (f"{len(slow)} slow suite(s) left to `land`" if slow is not None
                              else "the slow suites left to `land` could not be counted"))
         say("suites", text)

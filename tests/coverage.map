@@ -1,6 +1,10 @@
 # coverage.map -- which source paths each suite reads. tools/nx/suites.js turns each line into the
 # inputs of the suite's Nx target, so editing a path re-runs every suite that reads it and replays
-# the others from Nx's cache; that file's header has the rules in full.
+# the others from Nx's cache; that file's header has the rules in full. The commit hook goes one step
+# further: it runs only the fast-tier suites these lines assign to the paths the commit changes
+# (`node tools/nx/suites.js --suites-for <path>...`: a suite's own lines and the `tree` lines that
+# match, every suite for a `core` path), and `land` runs every suite of both tiers, so a break in a
+# suite the commit skipped is caught at `land`.
 #
 # Line forms (a keyword or a suite file name, then globs; a word may repeat on several lines):
 #   <suite file>  <glob>...   the suite READS these paths: an edit to one re-runs the suite
