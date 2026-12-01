@@ -1,8 +1,4 @@
-#!/usr/bin/env -S uv run --script
-# /// script
-# requires-python = ">=3.11"
-# dependencies = []
-# ///
+#!/usr/bin/env python3
 """fleet-canonicals-queue -- the lifecycle request queue behind `fleet-canonicals request` and
 `fleet-canonicals serve-requests`. Run it through `fleet-canonicals`; it is a separate file only
 because its checks are easier to state and test in Python than in the bash the verbs are written in.
@@ -117,7 +113,7 @@ def sibling(name: str, env: str) -> list[str]:
         return os.environ[env].split()
     for cand in (HERE / name, HERE / f"executable_{name}"):
         if cand.is_file():
-            return ["bash", str(cand)] if name == "fleet-canonicals" else [str(cand)]
+            return [str(cand)]
     found = shutil.which(name)
     return [found] if found else [name]
 
@@ -164,11 +160,16 @@ def as_int(cfg: dict[str, str], key: str) -> int:
 
 
 def child_env() -> dict[str, str]:
-    """This environment without what `uv run --script` added for this file: uv puts the script's
+    """This environment without what `uv run --script` added when this file ran as a uv script (it
+    runs on the plain python3 now, but a caller may still start it that way): uv puts the script's
     own environment's bin first on PATH, and everything the runner starts inherits it, a launched
     canonical session included, whose python3 then became uv's (measured 2026-11-08: a session the
     runner refreshed had uv's environment first on PATH, which a suite's machine report showed)."""
     env = dict(os.environ)
+    if sys.prefix == sys.base_prefix:
+        # Not inside a virtual environment (the plain `python3` the shebang names): sys.executable's
+        # directory is a system one such as /usr/bin, which the children need on PATH.
+        return env
     own_bin = os.path.realpath(os.path.dirname(sys.executable))
     parts = [d for d in env.get("PATH", "").split(os.pathsep)
              if d and os.path.realpath(d) != own_bin]

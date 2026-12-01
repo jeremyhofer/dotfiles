@@ -1651,7 +1651,7 @@ cmd_dedupe() {
 #   - a live process the listing omits: keep them all, since its start time is in no listing row.
 # The pid-record check sees nothing inside the Linux sandbox, where /proc shows only the sandbox's
 # own processes (measured: 8 there, while other seats' roots under /tmp stay visible), and cannot
-# run without the queue script and uv. Either way every unlisted seat would read as gone, so clean
+# run without the queue script and python3. Either way every unlisted seat would read as gone, so clean
 # refuses rather than guess.
 # A root younger than CLEAN_MIN_AGE is kept whatever the listing says, because a launch records its
 # root and creates it BEFORE its session appears in the listing. And only an exact
@@ -1717,9 +1717,9 @@ cmd_clean() {
   fi
   local q unlisted
   q=$(queue_script) || { printf 'clean: fleet-canonicals-queue is not installed beside %s, so live processes the sessions list omits cannot be found; removing nothing\n' "$0" >&2; exit 2; }
-  command -v uv >/dev/null 2>&1 || { printf 'clean: uv is required to find live processes the sessions list omits; removing nothing\n' >&2; exit 2; }
+  command -v python3 >/dev/null 2>&1 || { printf 'clean: python3 is required to find live processes the sessions list omits; removing nothing\n' >&2; exit 2; }
   # shellcheck disable=SC2086 # canonical names hold no whitespace; one argument each
-  unlisted=$(uv run --quiet --script "$q" live-holders $names 2>/dev/null) \
+  unlisted=$(python3 "$q" live-holders $names 2>/dev/null) \
     || { printf 'clean: the live-process check failed; removing nothing\n' >&2; exit 2; }
   unlisted=$(printf '%s\n' "$unlisted" | cut -f 1 | sort -u)
   # A fresh snapshot adds every seat it shows live or cannot read: either may own a root.
@@ -3795,8 +3795,8 @@ queue_script() {
 exec_queue() {
   local q
   q=$(queue_script) || die "the request queue (fleet-canonicals-queue) is not installed beside $0"
-  command -v uv >/dev/null 2>&1 || die "uv is required for request and serve-requests (they run fleet-canonicals-queue with uv run --script)"
-  exec uv run --quiet --script "$q" "$@"
+  command -v python3 >/dev/null 2>&1 || die "python3 is required for request and serve-requests (they run fleet-canonicals-queue)"
+  exec python3 "$q" "$@"
 }
 
 # live_holder <name> -> a live process that holds the name according to Claude Code's per-process
@@ -3805,12 +3805,12 @@ exec_queue() {
 # MISSING and `up` would have started a second session under the name. The queue's check reads
 # those records (see fleet-canonicals-queue, live_pid_records). Inside a sandbox other sessions'
 # processes are hidden, so this finds nothing there and the verbs behave as they did before it;
-# with no queue or no uv it also finds nothing.
+# with no queue or no python3 it also finds nothing.
 live_holder() {
   local q
   q=$(queue_script) || return 0
-  command -v uv >/dev/null 2>&1 || return 0
-  uv run --quiet --script "$q" live-holders "$1" 2>/dev/null | head -n 1 | cut -f 2
+  command -v python3 >/dev/null 2>&1 || return 0
+  python3 "$q" live-holders "$1" 2>/dev/null | head -n 1 | cut -f 2
 }
 
 # live_holder_ids <name> -> "<pid> <job id>" for the live process live_holder found, or nothing. The
@@ -3820,8 +3820,8 @@ live_holder() {
 live_holder_ids() {
   local q
   q=$(queue_script) || return 0
-  command -v uv >/dev/null 2>&1 || return 0
-  uv run --quiet --script "$q" live-holders "$1" 2>/dev/null | head -n 1 \
+  command -v python3 >/dev/null 2>&1 || return 0
+  python3 "$q" live-holders "$1" 2>/dev/null | head -n 1 \
     | awk -F '\t' '$3 != "" && $4 != "" { print $3, substr($4, 1, 8) }'
 }
 

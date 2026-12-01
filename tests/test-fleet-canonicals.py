@@ -11,7 +11,7 @@ setting. The request queue is tests/test-fleet-canonicals-requests.py's.
 Run: npx nx run suite-fleet-canonicals:test
  or: uv run --script tests/test-fleet-canonicals.py [-k <pattern>]
 
-Every case drives the real tool as a process (`bash fleet-canonicals <verb> ...`), the way a user or
+Every case drives the real tool as a process (`fleet-canonicals <verb> ...`, run by its path), the way a user or
 a launcher does. Nothing here reaches a real session or real state: the fleet record, the state
 directory, the sessions listing (`claude agents --json`, injected through $FLEET_AGENTS_JSON_CMD),
 the transcripts, the per-process records, /proc, the snapshot, the launcher (`claude`) and the temp
@@ -49,7 +49,8 @@ HERMETIC
 THE TOOL UNDER TEST is private_dot_local/bin/executable_fleet-canonicals. FLEET_CANONICALS_TOOL
 points the suite at a modified COPY of it (a mutant: one defect planted on purpose, to see a case
 fail); a copy must sit beside copies of the queue script it runs, which the tool finds by its own
-path.
+path. FLEET_CANONICALS_SH names the bash file the few checks that read inside it use; it defaults
+to the tool's path.
 
 PARITY: tests/test-fleet-canonicals.parity.md maps each check of the shell suite this file replaced to
 the test that makes it now. The label of each check is the message of its assertion here.
@@ -73,6 +74,10 @@ import pytest
 HERE = Path(__file__).resolve().parent
 BIN = HERE.parent / "private_dot_local" / "bin"
 TOOL = Path(os.environ.get("FLEET_CANONICALS_TOOL") or BIN / "executable_fleet-canonicals")
+# The bash body, for the checks that read INSIDE it (eval or source a function out of it, assert on its
+# text). It is the tool's own path until the tool stops being bash; then it names the bash file left
+# behind, and every check that uses it is one that goes when its function is ported.
+FLEET_CANONICALS_SH = Path(os.environ.get("FLEET_CANONICALS_SH") or TOOL)
 DECL = BIN / "executable_fleet-decl"
 GIT_CONFIG = HERE / "git-isolated.gitconfig"
 # $TMPDIR as the machine gives it, read before anything changes it.
@@ -174,6 +179,10 @@ def world(tmp_path_factory):
     w = tmp_path_factory.mktemp("world")
     (w / "bin").mkdir()
     os.symlink(DECL, w / "bin" / "fleet-decl")
+    # The tool runs its queue with the plain `python3` on PATH. On a machine whose PATH has mise's shim
+    # first, that shim would run mise, which records the working directory's mise.toml under the case's
+    # HOME; this interpreter, first, keeps the suite the same on every machine.
+    os.symlink(os.path.realpath(sys.executable), w / "bin" / "python3")
     # A launcher stub: every launch appends its full argument list, so a case asserts the COMPOSED command.
     stub = w / "claude-stub"
     stub.write_text("#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$TMPROOT_LAUNCHLOG\"\n")
@@ -346,7 +355,7 @@ class Fx:
                 e.pop(k, None)
             else:
                 e[k] = str(v)
-        p = subprocess.run(["bash", str(tool or TOOL), *map(str, args)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        p = subprocess.run([str(tool or TOOL), *map(str, args)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                            stderr=subprocess.STDOUT, text=True, timeout=timeout, env=e)
         return R(p.returncode, p.stdout.rstrip("\n"))
 
@@ -404,7 +413,7 @@ def fx(tmp_path, world):
 
 
 def tool_text():
-    return TOOL.read_text()
+    return FLEET_CANONICALS_SH.read_text()
 
 
 def function_body(text, name):
@@ -516,10 +525,10 @@ def test_claude_bin_resolves(fx):
     # session's process and then died before deleting its row. Every dedupe case runs --dry-run,
     # which returns before that call, so the helper is asserted to RESOLVE without invoking the path
     # that signals anything.
-    r = fx.sh(CLAUDE_BIN, TOOL, env={"FLEET_CLAUDE_CMD": None})
+    r = fx.sh(CLAUDE_BIN, FLEET_CANONICALS_SH, env={"FLEET_CLAUDE_CMD": None})
     chk(r.out == "claude", "claude_bin resolves to claude by default", "claude_bin default: %s" % r.out)
     # ONE override for the binary: launches, row deletion, attach and fork all go through it.
-    r = fx.sh(CLAUDE_BIN, TOOL, env={"FLEET_CLAUDE_CMD": "/usr/bin/true"})
+    r = fx.sh(CLAUDE_BIN, FLEET_CANONICALS_SH, env={"FLEET_CLAUDE_CMD": "/usr/bin/true"})
     chk(r.out == "/usr/bin/true", "claude_bin honors FLEET_CLAUDE_CMD", "claude_bin override: %s" % r.out)
 
 
@@ -2085,7 +2094,7 @@ class RmRoot:
         self.prefix.mkdir()
 
     def rm(self, name):
-        return self.fx.sh(RM_TMPROOT, TOOL, name, env={"FLEET_STATE": self.state, "FLEET_TMPROOT_PREFIX": self.prefix})
+        return self.fx.sh(RM_TMPROOT, FLEET_CANONICALS_SH, name, env={"FLEET_STATE": self.state, "FLEET_TMPROOT_PREFIX": self.prefix})
 
 
 @pytest.fixture

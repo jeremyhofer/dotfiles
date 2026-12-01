@@ -141,7 +141,7 @@ export FLEET_MANAGERNAME_CMD=
 fc() { FLEET_RECORD="$T/rec.yaml" FLEET_ROOT="$ROOT" FLEET_STATE="$STATE" FLEET_CLAUDE_CMD="$T/claude-stub" \
        FLEET_TMPROOT_PREFIX="$T/tmproots" FLEET_TRANSCRIPT_DIR="$T/transcripts" \
        FLEET_AGENTS_JSON_CMD="$T/agents-cmd" KB_ROOT="${KB_ROOT-$KB}" XDG_CONFIG_HOME="$T/xdg" FLEET_SEAT_SETTINGS_ROOT="${FLEET_SEAT_SETTINGS_ROOT-$SEATSET}" \
-       bash "$TOOL" "$@" 2>&1 }
+       "$TOOL" "$@" 2>&1 }
 for n in alpha beta gamma delta ls-missing ls-badjson ls-array ls-tmpdir ls-abs ls-dotdot; do
   # Declared seats that never ran: the handoff `init` writes (the gate accepts nothing else for a seat
   # with no listing row and no transcript), in the stub directory of this state.

@@ -58,7 +58,7 @@ handoff "$STG/$A" 2026-09-01-0900-alpha-canonical-park.md
 printf '%s\n# set-at 1111111111\n' "$STG/$A" > "$STATE/alpha-canonical.handoff"
 # Unrelated work already in the index must not ride along in the placement commit.
 printf 'unrelated\n' > "$R/other.md"; git -C "$R" add other.md
-out=$(bash "$TOOL" place 2>&1); rc=$?
+out=$("$TOOL" place 2>&1); rc=$?
 [ "$rc" -eq 0 ] && cmp -s "$STG/$A" "$HO/$A" \
   && ok "copies the staged file into handoffs/ verbatim" || bad "not placed" "rc=$rc: $out"
 git -C "$R" ls-files --error-unmatch "program/handoffs/$A" >/dev/null 2>&1 && [ "$(commits)" = 2 ] \
@@ -80,7 +80,7 @@ setup
 B=2026-09-27-1300-alpha-canonical-park.md; C=2026-09-27-1200-alpha-canonical-park.md
 handoff "$STG/$C" 2026-09-01-0900-alpha-canonical-park.md
 handoff "$STG/$B" "$C"
-out=$(bash "$TOOL" place 2>&1); rc=$?
+out=$("$TOOL" place 2>&1); rc=$?
 [ "$rc" -eq 0 ] && [ -f "$HO/$B" ] && [ -f "$HO/$C" ] \
   && ok "a predecessor placed in the same run resolves the chain" || bad "chain not placed" "rc=$rc: $out"
 
@@ -90,14 +90,14 @@ D=2026-09-27-1400-beta-canonical-park.md
 handoff "$STG/$D" 2026-09-20-0100-beta-canonical-park.md
 printf '%s\n# set-at 2222222222\n' "$STG/$D" > "$STATE/beta-canonical.handoff"
 before=$(commits)
-out=$(bash "$TOOL" place 2>&1); rc=$?
+out=$("$TOOL" place 2>&1); rc=$?
 [ "$rc" -ne 0 ] && has "$out" 'BROKEN-CHAIN.*2026-09-20-0100-beta-canonical-park.md' \
   && ok "names the predecessor that resolves nowhere, and exits non-zero" || bad "broken chain not reported" "rc=$rc: $out"
 [ ! -e "$HO/$D" ] && [ "$(commits)" = "$before" ] \
   && ok "places nothing for it" || bad "placed a handoff with a dangling predecessor" "a copy that succeeded is the failure"
 [ "$(first_line "$STATE/beta-canonical.handoff")" = "$STG/$D" ] \
   && ok "leaves its pointer on the staged copy" || bad "moved the pointer of an unplaced handoff" ""
-out=$(bash "$TOOL" place --accept-broken-chain 2>&1); rc=$?
+out=$("$TOOL" place --accept-broken-chain 2>&1); rc=$?
 [ "$rc" -eq 0 ] && [ -f "$HO/$D" ] && has "$out" 'BROKEN-CHAIN' \
   && ok "--accept-broken-chain places it and still names the gap" || bad "override did not work" "rc=$rc: $out"
 
@@ -110,7 +110,7 @@ setup
 E=2026-09-27-1300-beta-canonical-park.md
 handoff "$STG/$D" 2026-09-20-0100-beta-canonical-park.md
 handoff "$STG/$E" "$D"
-out=$(bash "$TOOL" place 2>&1); rc=$?
+out=$("$TOOL" place 2>&1); rc=$?
 [ "$rc" -ne 0 ] && [ ! -e "$HO/$D" ] && [ ! -e "$HO/$E" ] && has "$out" "BROKEN-CHAIN.*$E" \
   && ok "refuses the whole broken chain, naming each link" || bad "placed a successor whose predecessor was refused" "rc=$rc: $out"
 
@@ -118,7 +118,7 @@ printf '\n== leaves a non-handoff draft for a judgment call ==\n'
 setup
 handoff "$STG/2026-09-27-notes-memory-placement-pass.md" ''
 handoff "$STG/2026-09-27-1500-gamma-unknown-park.md" ''
-out=$(bash "$TOOL" place 2>&1); rc=$?
+out=$("$TOOL" place 2>&1); rc=$?
 [ "$rc" -ne 0 ] && has "$out" 'NEEDS-JUDGMENT.*notes-memory-placement-pass' && has "$out" 'NEEDS-JUDGMENT.*gamma-unknown' \
   && ok "reports files that are not a declared canonical's dated handoff, exit non-zero" || bad "draft not reported" "rc=$rc: $out"
 listing=$(ls "$HO")
@@ -129,14 +129,14 @@ setup
 handoff "$STG/$A" 2026-09-01-0900-alpha-canonical-park.md
 printf '%s\n# set-at 1111111111\n' "$STG/$A" > "$STATE/alpha-canonical.handoff"
 before=$(commits); ptr_before=$(cat "$STATE/alpha-canonical.handoff")
-out=$(bash "$TOOL" place --dry-run 2>&1); rc=$?
+out=$("$TOOL" place --dry-run 2>&1); rc=$?
 [ "$rc" -eq 0 ] && has "$out" "would place.*$A" && [ ! -e "$HO/$A" ] && [ "$(commits)" = "$before" ] \
   && [ "$(cat "$STATE/alpha-canonical.handoff")" = "$ptr_before" ] \
   && ok "reports the plan and touches nothing" || bad "dry run acted or was silent" "rc=$rc: $out"
 
 printf '\n== nothing staged ==\n'
 setup
-out=$(bash "$TOOL" place 2>&1); rc=$?
+out=$("$TOOL" place 2>&1); rc=$?
 [ "$rc" -eq 0 ] && has "$out" 'nothing to place' && ok "says so, exit 0" || bad "wrong empty-case report" "rc=$rc: $out"
 
 # ==================================================================================================
@@ -145,7 +145,7 @@ printf '\n== stage names the file, records the pointer, and hands off to place =
 setup
 SRC="$TMP/case/draft.md"; handoff "$SRC" 2026-09-01-0900-alpha-canonical-park.md
 printf '%s\n# set-at 1000000000\n' "$HO/2026-09-01-0900-alpha-canonical-park.md" > "$STATE/alpha-canonical.handoff"
-out=$(bash "$TOOL" stage alpha-canonical "$SRC" 2>&1); rc=$?
+out=$("$TOOL" stage alpha-canonical "$SRC" 2>&1); rc=$?
 staged=$(find "$STG" -name '*-alpha-canonical-park.md')
 sbase=$(basename "$staged")
 case "$sbase" in [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]-[0-9][0-9][0-9][0-9]-alpha-canonical-park.md) named=1 ;; *) named=0 ;; esac
@@ -155,7 +155,7 @@ ptr=$(cat "$STATE/alpha-canonical.handoff")
 [ "$(first_line "$STATE/alpha-canonical.handoff")" = "$staged" ] && ! has "$ptr" 'set-at 1000000000' \
   && ok "points the canonical at it with a fresh stamp (a genuine new recording)" || bad "pointer not recorded" "$ptr"
 stamp=$(sed -n 's/^# set-at //p' "$STATE/alpha-canonical.handoff")
-out=$(bash "$TOOL" place 2>&1); rc=$?
+out=$("$TOOL" place 2>&1); rc=$?
 [ "$rc" -eq 0 ] && [ -f "$HO/$sbase" ] && [ "$(first_line "$STATE/alpha-canonical.handoff")" = "$HO/$sbase" ] \
   && has "$(cat "$STATE/alpha-canonical.handoff")" "set-at $stamp" \
   && ok "place then moves it and keeps the stamp stage recorded" || bad "stage -> place did not chain" "rc=$rc: $out"
@@ -164,23 +164,23 @@ printf '\n== stage refuses what would break the chain or the fleet ==\n'
 setup
 printf '%s\n# set-at 1000000000\n' "$HO/2026-09-01-0900-alpha-canonical-park.md" > "$STATE/alpha-canonical.handoff"
 handoff "$TMP/case/nochain.md" ''
-out=$(bash "$TOOL" stage alpha-canonical "$TMP/case/nochain.md" 2>&1); rc=$?
+out=$("$TOOL" stage alpha-canonical "$TMP/case/nochain.md" 2>&1); rc=$?
 staged=$(find "$STG" -name '*.md')
 [ "$rc" -ne 0 ] && [ -z "$staged" ] && has "$out" '2026-09-01-0900-alpha-canonical-park.md' \
   && ok "refuses content that does not supersede the current pointer, naming the file to cite" \
   || bad "staged a handoff that breaks the chain" "rc=$rc: $out"
-out=$(bash "$TOOL" stage no-such-canonical "$TMP/case/nochain.md" 2>&1); rc=$?
+out=$("$TOOL" stage no-such-canonical "$TMP/case/nochain.md" 2>&1); rc=$?
 [ "$rc" -ne 0 ] && has "$out" 'no-such-canonical' \
   && ok "refuses a name that is not a declared canonical" || bad "staged for an unknown canonical" "rc=$rc: $out"
 # The timestamp is pinned so the overwrite case cannot flake across a minute boundary.
 export FLEET_STAGE_STAMP=2026-09-27-1600
 rm -f "$STATE/beta-canonical.handoff"; handoff "$TMP/case/first.md" ''
-out=$(bash "$TOOL" stage beta-canonical "$TMP/case/first.md" 2>&1); rc=$?
+out=$("$TOOL" stage beta-canonical "$TMP/case/first.md" 2>&1); rc=$?
 [ "$rc" -eq 0 ] && ok "a canonical with no pointer yet starts a chain without citing one" || bad "first handoff refused" "rc=$rc: $out"
 # The second call cites the first as its predecessor, so the chain check passes and only the
 # overwrite guard can refuse it. Without that, the chain check refused it and the case proved nothing.
 handoff "$TMP/case/second.md" 2026-09-27-1600-beta-canonical-park.md
-out=$(bash "$TOOL" stage beta-canonical "$TMP/case/second.md" 2>&1); rc=$?
+out=$("$TOOL" stage beta-canonical "$TMP/case/second.md" 2>&1); rc=$?
 n=$(find "$STG" -name '*-beta-canonical-park.md' | wc -l | tr -d '[:space:]')
 [ "$rc" -ne 0 ] && [ "$n" = 1 ] && has "$out" 'already exists' \
   && ok "refuses to overwrite a staged handoff with the same name" || bad "overwrote a staged handoff" "rc=$rc n=$n: $out"
@@ -197,7 +197,7 @@ export FLEET_PLACE_COMMIT=false
 handoff "$STG/$A" 2026-09-01-0900-alpha-canonical-park.md
 printf '%s\n# set-at 1111111111\n' "$STG/$A" > "$STATE/alpha-canonical.handoff"
 before=$(commits)
-out=$(bash "$TOOL" place 2>&1); rc=$?
+out=$("$TOOL" place 2>&1); rc=$?
 [ "$rc" -eq 0 ] && cmp -s "$STG/$A" "$HO/$A" && [ "$(commits)" = "$before" ] \
   && ok "copies the handoff and makes no commit" || bad "commit-off placement wrong" "rc=$rc: $out"
 has "$out" 'not committed' && ok "says it did not commit" || bad "silent about the missing commit" "$out"
@@ -212,15 +212,15 @@ CFG="$TMP/case/config"
 printf '# a comment\n\nhandoffs = %s\nhandoffs-search = %s\nhub = hub-canonical\nplace-commit = true\n' "$HO" "$PROG" > "$CFG"
 export FLEET_CANONICALS_CONFIG="$CFG"
 handoff "$STG/$A" 2026-09-01-0900-alpha-canonical-park.md
-out=$(bash "$TOOL" place 2>&1); rc=$?
+out=$("$TOOL" place 2>&1); rc=$?
 [ "$rc" -eq 0 ] && [ -f "$HO/$A" ] && [ "$(commits)" = 2 ] \
   && ok "places into the configured directory and commits as configured" || bad "config file not read by place" "rc=$rc: $out"
 SRC="$TMP/case/draft.md"; handoff "$SRC" ''
 rm -f "$STATE/beta-canonical.handoff"
-out=$(bash "$TOOL" stage beta-canonical "$SRC" 2>&1); rc=$?
+out=$("$TOOL" stage beta-canonical "$SRC" 2>&1); rc=$?
 [ "$rc" -eq 0 ] && has "$out" 'hub-canonical' \
   && ok "stage names the configured hub as the session that places it" || bad "stage did not name the hub" "rc=$rc: $out"
-help=$(bash "$TOOL" --help 2>&1)
+help=$("$TOOL" --help 2>&1)
 has "$help" 'FLEET_CANONICALS_CONFIG' && has "$help" 'FLEET_HANDOFFS_DIR' && has "$help" 'FLEET_CLAUDE_CMD' \
   && ok "the help documents the config file and its overrides" || bad "help omits the configuration" "$help"
 
@@ -230,7 +230,7 @@ mkdir -p "$TMP/case/elsewhere"
 printf 'handoffs = %s\nhandoffs-search = %s\nplace-commit = true\n' "$TMP/case/elsewhere" "$TMP/case/elsewhere" > "$TMP/case/config"
 export FLEET_CANONICALS_CONFIG="$TMP/case/config"
 handoff "$STG/$A" 2026-09-01-0900-alpha-canonical-park.md
-out=$(bash "$TOOL" place 2>&1); rc=$?
+out=$("$TOOL" place 2>&1); rc=$?
 [ "$rc" -eq 0 ] && [ -f "$HO/$A" ] && [ ! -e "$TMP/case/elsewhere/$A" ] \
   && ok "FLEET_HANDOFFS_DIR wins over the file's handoffs" || bad "the file overrode the variable" "rc=$rc: $out"
 
@@ -238,12 +238,12 @@ printf '\n== nothing configured ==\n'
 setup
 unset FLEET_HANDOFFS_DIR FLEET_HANDOFFS_SEARCH FLEET_PLACE_COMMIT
 handoff "$STG/$A" 2026-09-01-0900-alpha-canonical-park.md
-out=$(bash "$TOOL" place 2>&1); rc=$?
+out=$("$TOOL" place 2>&1); rc=$?
 [ "$rc" -ne 0 ] && has "$out" 'no handoffs directory is configured' && has "$out" 'FLEET_HANDOFFS_DIR' \
   && ok "place refuses, naming how to configure the directory" || bad "unconfigured place did not refuse clearly" "rc=$rc: $out"
 SRC="$TMP/case/draft.md"; handoff "$SRC" ''
 rm -f "$STATE/beta-canonical.handoff"
-out=$(bash "$TOOL" stage beta-canonical "$SRC" 2>&1); rc=$?
+out=$("$TOOL" stage beta-canonical "$SRC" 2>&1); rc=$?
 [ "$rc" -eq 0 ] && ! has "$out" 'systems canonical' \
   && ok "stage with no hub configured names no hub" || bad "stage named a hub nobody configured" "rc=$rc: $out"
 
@@ -258,7 +258,7 @@ chmod +x "$CHK"
 export FLEET_STAGE_CHECK="$CHK"
 SRC="$TMP/case/draft.md"; handoff "$SRC" ''; printf 'a BADWORD in it\n' >> "$SRC"
 rm -f "$STATE/beta-canonical.handoff"
-out=$(bash "$TOOL" stage beta-canonical "$SRC" 2>&1); rc=$?
+out=$("$TOOL" stage beta-canonical "$SRC" 2>&1); rc=$?
 staged=$(find "$STG" -name '*-beta-canonical-*.md')
 [ "$rc" -ne 0 ] && [ -z "$staged" ] && [ ! -e "$STATE/beta-canonical.handoff" ] \
   && ok "refuses a draft the check fails, staging nothing and recording no pointer" \
@@ -268,13 +268,13 @@ has "$out" 'BADWORD ==> fixed' && has "$out" "$CHK" \
 [ "$(cat "$TMP/case/checked" 2>/dev/null)" = "$SRC" ] \
   && ok "hands the check the draft's path" || bad "the check was not given the draft" "$(cat "$TMP/case/checked" 2>/dev/null)"
 handoff "$SRC" ''
-out=$(bash "$TOOL" stage beta-canonical "$SRC" 2>&1); rc=$?
+out=$("$TOOL" stage beta-canonical "$SRC" 2>&1); rc=$?
 [ "$rc" -eq 0 ] && [ -n "$(find "$STG" -name '*-beta-canonical-*.md')" ] \
   && ok "stages a draft the check passes" || bad "refused a clean draft" "rc=$rc: $out"
 setup
 export FLEET_STAGE_CHECK="$TMP/case/no-such-check"
 SRC="$TMP/case/draft.md"; handoff "$SRC" ''
-out=$(bash "$TOOL" stage beta-canonical "$SRC" 2>&1); rc=$?
+out=$("$TOOL" stage beta-canonical "$SRC" 2>&1); rc=$?
 [ "$rc" -ne 0 ] && [ -z "$(find "$STG" -name '*.md')" ] && has "$out" 'no-such-check' \
   && ok "a configured check that cannot run refuses, rather than staging unchecked" \
   || bad "skipped a configured check it could not run" "rc=$rc: $out"
@@ -283,7 +283,7 @@ printf '#!/bin/sh\nexit 1\n' > "$TMP/case/check"; chmod +x "$TMP/case/check"
 printf 'stage-check = %s\n' "$TMP/case/check" > "$TMP/case/config"
 export FLEET_CANONICALS_CONFIG="$TMP/case/config"
 SRC="$TMP/case/draft.md"; handoff "$SRC" ''
-out=$(bash "$TOOL" stage beta-canonical "$SRC" 2>&1); rc=$?
+out=$("$TOOL" stage beta-canonical "$SRC" 2>&1); rc=$?
 [ "$rc" -ne 0 ] && [ -z "$(find "$STG" -name '*.md')" ] \
   && ok "reads stage-check from the config file" || bad "the config file's stage-check was not run" "rc=$rc: $out"
 
@@ -298,10 +298,10 @@ cp "$STG/$OLD" "$HO/$OLD"; git -C "$R" add -A; git -C "$R" commit -q -m "place o
 handoff "$STG/$NEW" "$OLD"
 cp "$STG/$NEW" "$HO/$NEW"; git -C "$R" add -A; git -C "$R" commit -q -m "place new"
 printf '%s\n# set-at 1111111111\n' "$HO/$NEW" > "$STATE/alpha-canonical.handoff"
-out=$(bash "$TOOL" place --dry-run 2>&1); rc=$?
+out=$("$TOOL" place --dry-run 2>&1); rc=$?
 [ -f "$STG/$OLD" ] && has "$out" "would remove    $OLD" \
   && ok "--dry-run lists a removable staging copy and removes nothing" || bad "dry run wrong" "rc=$rc: $out"
-out=$(bash "$TOOL" place 2>&1); rc=$?
+out=$("$TOOL" place 2>&1); rc=$?
 [ "$rc" -eq 0 ] && [ ! -e "$STG/$OLD" ] && has "$out" "removed         $OLD" \
   && ok "removes a committed, superseded staging copy, even when there is nothing to place" \
   || bad "kept a copy nothing needs" "rc=$rc: $out"
@@ -312,20 +312,20 @@ setup
 handoff "$STG/$OLD" 2026-09-01-0900-alpha-canonical-park.md
 cp "$STG/$OLD" "$HO/$OLD"; git -C "$R" add -A; git -C "$R" commit -q -m "place old"
 printf '\n> amended after placing\n' >> "$HO/$OLD"; git -C "$R" commit -q -am "amend old"
-out=$(bash "$TOOL" place 2>&1); rc=$?
+out=$("$TOOL" place 2>&1); rc=$?
 [ ! -e "$STG/$OLD" ] \
   && ok "removes a copy that matches an EARLIER commit of the placed file" || bad "kept a copy git history holds" "$out"
 setup
 handoff "$STG/$OLD" 2026-09-01-0900-alpha-canonical-park.md
 cp "$STG/$OLD" "$HO/$OLD"; git -C "$R" add -A; git -C "$R" commit -q -m "place old"
 printf 'edited in staging after placing\n' >> "$STG/$OLD"
-out=$(bash "$TOOL" place 2>&1); rc=$?
+out=$("$TOOL" place 2>&1); rc=$?
 [ -f "$STG/$OLD" ] && has "$out" 'kept 1 ' \
   && ok "keeps a copy whose content no commit holds, and counts it" || bad "removed the only copy of some content" "rc=$rc: $out"
 setup
 handoff "$STG/$OLD" 2026-09-01-0900-alpha-canonical-park.md
 cp "$STG/$OLD" "$HO/$OLD"
-out=$(bash "$TOOL" place 2>&1); rc=$?
+out=$("$TOOL" place 2>&1); rc=$?
 [ -f "$STG/$OLD" ] \
   && ok "keeps a copy whose placed file was never committed" || bad "removed a copy git does not hold" "$out"
 
@@ -336,17 +336,17 @@ printf '\n== a staged handoff edited after it was placed ==\n'
 E=2026-09-28-1200-alpha-canonical-park.md
 placed_at() { # place $E through the tool, its commit dated $1
   handoff "$STG/$E" 2026-09-01-0900-alpha-canonical-park.md
-  GIT_COMMITTER_DATE="$1" GIT_AUTHOR_DATE="$1" bash "$TOOL" place >/dev/null 2>&1
+  GIT_COMMITTER_DATE="$1" GIT_AUTHOR_DATE="$1" "$TOOL" place >/dev/null 2>&1
 }
 setup
 placed_at "2026-01-01T00:00:00Z"
 printf 'edited after placing\n' >> "$STG/$E"
 printf '%s\n# set-at 1222222222\n' "$STG/$E" > "$STATE/alpha-canonical.handoff"
 before=$(commits)
-out=$(bash "$TOOL" place --dry-run 2>&1); rc=$?
+out=$("$TOOL" place --dry-run 2>&1); rc=$?
 has "$out" "would re-place  $E" && ! grep -q 'edited after placing' "$HO/$E" \
   && ok "--dry-run names the re-placement and changes nothing" || bad "dry run wrong" "rc=$rc: $out"
-out=$(bash "$TOOL" place 2>&1); rc=$?
+out=$("$TOOL" place 2>&1); rc=$?
 [ "$rc" -eq 0 ] && cmp -s "$STG/$E" "$HO/$E" && [ "$(commits)" -eq $((before + 1)) ] \
   && has "$(git -C "$R" log -1 --format=%s)" "re-place $E" && has "$out" "re-placed       $E" \
   && ok "re-places a staged copy edited after its placement, in one commit" || bad "not re-placed" "rc=$rc: $out"
@@ -356,21 +356,21 @@ setup
 placed_at "2026-01-01T00:00:00Z"
 printf '\n> amended in the repository\n' >> "$HO/$E"; GIT_COMMITTER_DATE=2026-01-02T00:00:00Z git -C "$R" commit -q -am "amend the placed copy"
 printf 'edited after placing\n' >> "$STG/$E"
-out=$(bash "$TOOL" place 2>&1); rc=$?
+out=$("$TOOL" place 2>&1); rc=$?
 [ "$rc" -ne 0 ] && has "$out" "NEEDS-JUDGMENT  $E" && grep -q 'amended in the repository' "$HO/$E" && ! grep -q 'edited after placing' "$HO/$E" \
   && ok "leaves a placed copy amended since its placement, and says so" || bad "overwrote an amended placed copy" "rc=$rc: $out"
 setup
 placed_at "2026-01-01T00:00:00Z"
 printf 'uncommitted edit\n' >> "$HO/$E"
 printf 'edited after placing\n' >> "$STG/$E"
-out=$(bash "$TOOL" place 2>&1); rc=$?
+out=$("$TOOL" place 2>&1); rc=$?
 [ "$rc" -ne 0 ] && has "$out" "NEEDS-JUDGMENT  $E" && grep -q 'uncommitted edit' "$HO/$E" \
   && ok "leaves a placed copy with uncommitted changes, and says so" || bad "overwrote uncommitted work" "rc=$rc: $out"
 setup
 placed_at "2030-01-01T00:00:00Z"
 printf 'an old draft\n' >> "$STG/$E"
 touch -t 202901010000 "$STG/$E"
-out=$(bash "$TOOL" place 2>&1); rc=$?
+out=$("$TOOL" place 2>&1); rc=$?
 [ "$rc" -eq 0 ] && has "$out" 'nothing to place' && ! grep -q 'an old draft' "$HO/$E" \
   && ok "a staging copy older than its placement is a stale draft, not an edit" || bad "re-placed a stale draft" "rc=$rc: $out"
 

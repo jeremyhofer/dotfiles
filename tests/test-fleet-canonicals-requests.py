@@ -28,12 +28,12 @@ HOW THIS RUNS FAST (the shell suite it replaced took two minutes)
   environment a run would have; the module reads its paths from the environment when it is loaded,
   so each case loads its own copy. The queue still runs the real `fleet-decl`, `hostname`, the
   `claude` stub and the real `fleet-canonicals` verbs (up, down, refresh) as processes, exactly as
-  the runner does; only the interpreter start of `bash -> uv run --script -> python` is skipped.
+  the runner does; only the interpreter start of `fleet-canonicals -> python3 -> queue` is skipped.
 * A virtual clock where a case waited for time to pass (a waiting request's `since`), and a
   respawn wait of 0 where a case waited for a process that never comes.
 
 WHAT IN-PROCESS CANNOT SEE: the layer between the machine and the queue. CONTRACT tests
-(`test_contract_*`) run the real chain `bash fleet-canonicals -> uv run --script -> queue` as
+(`test_contract_*`) run the real chain `fleet-canonicals -> python3 -> queue` as
 processes: the verbs a user types, the PATH a launched session receives, the runner lock, `--loop`
 and its signals.
 
@@ -204,7 +204,7 @@ def world():
     for n in ("alpha", "beta", "gamma", "director"):
         (s / n).mkdir()
         (s / (n + ".handoff.md")).write_text("handoff for %s\n" % n)
-        p = subprocess.run(["bash", str(TOOL), "handoff", n + "-canonical", "--set", str(s / (n + ".handoff.md"))],
+        p = subprocess.run([str(TOOL), "handoff", n + "-canonical", "--set", str(s / (n + ".handoff.md"))],
                            env=env, capture_output=True, text=True)
         assert p.returncode == 0, p.stdout + p.stderr
     # The handoff gate dates a document whose name carries no stamp by the commit that added it, so
@@ -286,7 +286,7 @@ class Fleet:
             "TRUST_NAMES": self.trust_names, "TRUST_RC": self.trust_rc,
             # The real override reader, not a stub: it reads XDG_STATE_HOME as set above.
             "CLAUDE_USAGE_OVERRIDE_CMD": BIN / "executable_claude-usage-override",
-            "FLEET_CANONICALS_BIN": "bash %s" % TOOL, "FLEET_CANONICALS_QUEUE": QUEUE_SRC,
+            "FLEET_CANONICALS_BIN": str(TOOL), "FLEET_CANONICALS_QUEUE": QUEUE_SRC,
             "PATH": str(world / "bin") + os.pathsep + CLEAN_PATH,
         }
         for k, v in env.items():
@@ -380,7 +380,7 @@ class Fleet:
         """The real `fleet-canonicals` as a process; stdout and stderr together, as 2>&1 had them."""
         timing = contextlib.nullcontext() if args[:1] == ("snapshot",) else self._snapshot_timer()
         with timing:
-            p = subprocess.run(["bash", str(TOOL), *map(str, args)], stdin=subprocess.DEVNULL,
+            p = subprocess.run([str(TOOL), *map(str, args)], stdin=subprocess.DEVNULL,
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                timeout=timeout, env=dict(os.environ, **(env or {})))
         return Result(p.returncode, p.stdout)
@@ -646,7 +646,7 @@ if [ "$1" = place ]; then
   [ -z "$PLACE_ACTION" ] || sh -c "$PLACE_ACTION"
   exit "${PLACE_RC:-0}"
 fi
-exec bash "$REAL_TOOL" "$@"
+exec "$REAL_TOOL" "$@"
 """
 
 LINE1 = "**What follows this park: (1) refresh now, to continue working.** Nothing waits on a time."
@@ -686,7 +686,7 @@ def _follow(fleet, *argv):
 def _placed_by_place(fleet, f):
     """What a real `place` does to a staged file: copy it into the handoffs directory and repoint."""
     dest = fleet.T / "handoffs" / f.name
-    return "mkdir -p '%s' && cp '%s' '%s' && bash '%s' handoff alpha-canonical --set '%s' >/dev/null" % (
+    return "mkdir -p '%s' && cp '%s' '%s' && '%s' handoff alpha-canonical --set '%s' >/dev/null" % (
         dest.parent, f, dest, TOOL, dest)
 
 
@@ -890,9 +890,9 @@ def test_follow_wait_zero_queues_and_returns_without_polling(fleet, monkeypatch)
 
 
 def test_contract_follow_dry_run_through_the_real_chain(fleet, monkeypatch):
-    """bash -> uv run --script -> queue -> the real `handoff` and `place --dry-run`."""
+    """fleet-canonicals -> python3 -> queue -> the real `handoff` and `place --dry-run`."""
     _follow_setup(fleet, monkeypatch, LINE1)
-    monkeypatch.setenv("FLEET_CANONICALS_BIN", "bash %s" % TOOL)
+    monkeypatch.setenv("FLEET_CANONICALS_BIN", str(TOOL))
     (fleet.T / "handoffs").mkdir(exist_ok=True)
     monkeypatch.setenv("FLEET_HANDOFFS_DIR", str(fleet.T / "handoffs"))
     r = fleet.fc("follow", "alpha-canonical", "--dry-run", "--as", HUB)
@@ -2121,9 +2121,50 @@ def test_serve_a_second_runner_leaves_the_queue_to_the_first(fleet):
 
 # ================================================================= contract: the real chain
 
+def test_child_env_keeps_the_interpreters_directory_outside_a_virtual_environment():
+    """On the plain python3 (macOS's is /usr/bin/python3), the directory of
+    sys.executable is a system one every child needs. child_env() once stripped it unconditionally,
+    a step meant only for uv's environment, which would have left the runner's children without
+    /usr/bin. This suite runs inside uv's environment, so the check starts the BASE interpreter."""
+    base = Path(sys.base_prefix) / "bin" / "python3"
+    if not base.exists():
+        pytest.skip(f"no base interpreter at {base}")
+    code = ("import sys, os, importlib.machinery, importlib.util\n"
+            "l = importlib.machinery.SourceFileLoader('fcq', sys.argv[1])\n"
+            "m = importlib.util.module_from_spec(importlib.util.spec_from_loader('fcq', l))\n"
+            "l.exec_module(m)\n"
+            "own = os.path.realpath(os.path.dirname(sys.executable))\n"
+            "kept = [d for d in m.child_env()['PATH'].split(os.pathsep) if d and os.path.realpath(d) == own]\n"
+            "print('kept' if kept else 'stripped')\n")
+    own_dir = str(base.parent)
+    env = {**os.environ, "PATH": own_dir + os.pathsep + os.environ.get("PATH", "")}
+    env.pop("VIRTUAL_ENV", None)
+    p = subprocess.run([str(base), "-I", "-c", code, str(QUEUE_SRC)],
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60, env=env)
+    assert p.returncode == 0, p.stdout
+    assert p.stdout.strip() == "kept", "child_env() stripped the plain interpreter's directory from PATH: " + p.stdout
+
+
+def test_sibling_runs_the_tool_by_its_path_not_through_an_interpreter(tmp_path, monkeypatch):
+    """The queue starts `fleet-canonicals` as the file it finds beside itself, with no `bash` in front:
+    the tool is not bash for long. Every other case names it in FLEET_CANONICALS_BIN, so this is the
+    one that reads `sibling()`'s own choice, with a non-bash tool beside the queue."""
+    monkeypatch.delenv("FLEET_CANONICALS_BIN", raising=False)
+    tool = tmp_path / "executable_fleet-canonicals"
+    tool.write_text("#!/usr/bin/env python3\nimport sys\nprint('ran', *sys.argv[1:])\n")
+    tool.chmod(0o755)
+    q = load_queue()
+    monkeypatch.setattr(q, "HERE", tmp_path)
+    cmd = q.sibling("fleet-canonicals", "FLEET_CANONICALS_BIN")
+    assert cmd == [str(tool)], "the tool is run as its own path, not %r" % cmd
+    p = subprocess.run(cmd + ["status"], capture_output=True, text=True)
+    assert (p.returncode, p.stdout.strip()) == (0, "ran status"), p.stdout + p.stderr
+
+
+
 def test_contract_a_launch_inherits_the_callers_path(fleet):
     """What the runner starts gets the runner's caller's PATH, without uv's environment for the queue.
-    The chain here is the real one: bash, `uv run --script`, the queue, the claude stub."""
+    The chain here is the real one: the tool, python3, the queue, the claude stub."""
     fleet.plant("r-env", "up", "alpha-canonical", "alpha-canonical")
     r = fleet.fc("serve-requests")
     fleet.expect("r-env", "done", "", "up runs (the PATH case's control)")
@@ -2167,7 +2208,7 @@ def _stop_loop(proc):
 
 def _start_loop(fleet):
     out, err = open(fleet.T / "loop.out", "w"), open(fleet.T / "loop.err", "w")
-    return subprocess.Popen(["bash", str(TOOL), "serve-requests", "--loop", "--interval", "1"],
+    return subprocess.Popen([str(TOOL), "serve-requests", "--loop", "--interval", "1"],
                             stdin=subprocess.DEVNULL, stdout=out, stderr=err, env=dict(os.environ))
 
 
@@ -3297,6 +3338,9 @@ MUTANTS = [
      "os.path.realpath(now_at.splitlines()[-1])]) == staging:", "os.path.realpath(now_at.splitlines()[-1])]) == staging + 'x':",
      "test_follow_stops_when_place_leaves_the_pointer_in_staging"),
     # --- snapshot
+    ("sibling-bash", "the queue runs fleet-canonicals through bash again",
+     '            return [str(cand)]\n', '            return ["bash", str(cand)] if name == "fleet-canonicals" else [str(cand)]\n',
+     "test_sibling_runs_the_tool_by_its_path_not_through_an_interpreter"),
     ("snapshot-sandbox", "snapshot writes from inside a sandbox",
      "    if in_sandbox():\n", "    if False:\n", "test_snapshot_refuses_inside_a_sandbox"),
     ("snapshot-unknown-state", "an unreadable source reads as dead",

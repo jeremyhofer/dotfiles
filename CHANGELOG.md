@@ -32,6 +32,24 @@ Entries are newest first.
 
 ---
 
+## 2026-12-01 (`fleet-canonicals` is executable; its request queue runs on the plain `python3`)
+
+Nothing to do. Pull and apply as usual.
+
+`fleet-canonicals` (still bash) is now mode 755, like its siblings, and nothing runs it as
+`bash <path>` any more: its request queue, the test suites and the systemd and LaunchAgent units
+all run the path. The queue (`fleet-canonicals-queue`) now starts with `#!/usr/bin/env python3` in
+place of `uv run --script`, and `fleet-canonicals` runs it with `python3` for `request`, `follow`,
+`serve-requests`, `snapshot`, `clean` and the live-process check behind `status` and `up`. That
+drops one `uv` launch from every timer pass. The queue loads on Python 3.9, the `python3` macOS
+ships; `python3` is already on the PATH every unit and LaunchAgent sets (`/usr/bin`, with mise's
+shims first where the machine has them), so no unit changes. A machine with no `python3` now sees
+`request` and `serve-requests` refuse where it used to see them refuse for a missing `uv`.
+
+This is the first stage of porting `fleet-canonicals` to Python; the tool's behavior does not change.
+
+---
+
 ## 2026-12-01 (`hook-doctor` is now Python; it launches far fewer processes per check)
 
 Nothing to do. Pull and apply as usual. `~/.local/bin/hook-doctor` keeps its name, verbs, flags,

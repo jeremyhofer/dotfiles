@@ -13,7 +13,11 @@ _srcbin=$(mktemp -d "$_TMP/srcbin.XXXXXX")
 ln -sf "$HERE/../private_dot_local/bin/executable_fleet-decl" "$_srcbin/fleet-decl"
 PATH="$_srcbin:$PATH"; export PATH
 TOOL="$HERE/../private_dot_local/bin/executable_fleet-canonicals"
+# The bash body, for the one check that reads inside it (run_bounded's text); the tool's own path
+# until the tool stops being bash.
+FLEET_CANONICALS_SH=${FLEET_CANONICALS_SH:-$TOOL}
 [[ -f "$TOOL" ]] || { print "FAIL: tool not found at $TOOL"; exit 1 }
+[[ -f "$FLEET_CANONICALS_SH" ]] || { print "FAIL: bash body not found at $FLEET_CANONICALS_SH"; exit 1 }
 TMPROOT=$(mktemp -d "$_TMP/test-fleet-canonicals-bounds.XXXXXX"); trap 'rm -rf "$TMPROOT" "$_srcbin"' EXIT
 # Nothing here reads the machine's own fleet state, config or record.
 export FLEET_CANONICALS_CONFIG="$_srcbin/no-config" FLEET_STATE="$TMPROOT/fcstate"
@@ -51,7 +55,7 @@ fi
 # already in the past clamps the delay to zero -- so the whole path executes end to end in no time
 # and without launching anything. That clamp is itself the assertion: an unclamped delay would go
 # negative and `sleep` would either error or, worse, be interpreted as a huge value.
-out=$("${BOUND[@]}" 15 bash "$TOOL" wait-for-reset --at '1970-01-01 00:00:00' 2>&1); rc=$?
+out=$("${BOUND[@]}" 15 "$TOOL" wait-for-reset --at '1970-01-01 00:00:00' 2>&1); rc=$?
 [[ $rc -eq 0 && "$out" == *"resume work"* ]] && ok "wait-for-reset with a past target fires at once" \
     || bad "wait-for-reset did not fire on a past target (rc=$rc): $out"
 
@@ -64,7 +68,7 @@ out=$("${BOUND[@]}" 15 bash "$TOOL" wait-for-reset --at '1970-01-01 00:00:00' 2>
 [[ "$out" != *canonical* ]] && ok "wait-for-reset launches nothing" \
     || bad "wait-for-reset appears to have launched something: $out"
 
-out=$(bash "$TOOL" wait-for-reset --at 'not-a-time' --dry-run 2>&1); rc=$?
+out=$("$TOOL" wait-for-reset --at 'not-a-time' --dry-run 2>&1); rc=$?
 [[ $rc -ne 0 && "$out" == *"could not parse time"* ]] && ok "wait-for-reset refuses an unparseable time" \
     || bad "wait-for-reset accepted a bad time (rc=$rc): $out"
 
@@ -76,27 +80,27 @@ UD="$TMPROOT/usage-7d"; mkdir -p "$UD/claude-usage"
 print -r -- '{"session_id":"a","five_hour_pct":null,"five_hour_resets_at":null,"seven_day_pct":40,"seven_day_resets_at":1794042000}' \
     > "$UD/claude-usage/a.json"
 for verb in wait-for-reset resume-at; do
-    out=$(XDG_RUNTIME_DIR="$UD" "${BOUND[@]}" 15 bash "$TOOL" $verb --dry-run 2>&1); rc=$?
+    out=$(XDG_RUNTIME_DIR="$UD" "${BOUND[@]}" 15 "$TOOL" $verb --dry-run 2>&1); rc=$?
     [[ $rc -ne 0 && "$out" == *"no 5-hour window"* && "$out" == *"2026-11-07"* && "$out" == *"not meaningful"* ]] \
         && ok "$verb refuses on a 7-day-only plan, naming the weekly reset" \
         || bad "$verb on a 7-day-only plan (rc=$rc): $out"
-    out=$(XDG_RUNTIME_DIR="$UD" USAGE_WINDOW=5h "${BOUND[@]}" 15 bash "$TOOL" $verb --dry-run 2>&1); rc=$?
+    out=$(XDG_RUNTIME_DIR="$UD" USAGE_WINDOW=5h "${BOUND[@]}" 15 "$TOOL" $verb --dry-run 2>&1); rc=$?
     [[ $rc -ne 0 && "$out" == *"no reset time cached yet"* && "$out" != *"no 5-hour window"* ]] \
         && ok "$verb with USAGE_WINDOW=5h keeps the plain not-cached message" \
         || bad "$verb with USAGE_WINDOW=5h (rc=$rc): $out"
-    out=$(XDG_RUNTIME_DIR="$UD" "${BOUND[@]}" 15 bash "$TOOL" $verb --at '1970-01-01 00:00:00' --dry-run 2>&1); rc=$?
+    out=$(XDG_RUNTIME_DIR="$UD" "${BOUND[@]}" 15 "$TOOL" $verb --at '1970-01-01 00:00:00' --dry-run 2>&1); rc=$?
     [[ $rc -eq 0 && "$out" == *"dry run"* ]] && ok "$verb --at still works on a 7-day-only plan" \
         || bad "$verb --at on a 7-day-only plan (rc=$rc): $out"
 done
 # With a 5-hour reset cached the original path is untouched.
 print -r -- '{"session_id":"b","five_hour_pct":40,"five_hour_resets_at":1793466000,"seven_day_pct":40,"seven_day_resets_at":1794042000}' \
     > "$UD/claude-usage/b.json"
-out=$(XDG_RUNTIME_DIR="$UD" "${BOUND[@]}" 15 bash "$TOOL" wait-for-reset --dry-run 2>&1); rc=$?
+out=$(XDG_RUNTIME_DIR="$UD" "${BOUND[@]}" 15 "$TOOL" wait-for-reset --dry-run 2>&1); rc=$?
 [[ $rc -eq 0 && "$out" == *"ARMED pid "* ]] && ok "wait-for-reset reads the 5-hour reset when the plan has one" \
     || bad "wait-for-reset with a 5-hour reset (rc=$rc): $out"
 # No cache directory at all: nothing cached, not an unparseable time.
 for verb in wait-for-reset resume-at; do
-    out=$(XDG_RUNTIME_DIR="$TMPROOT/none" "${BOUND[@]}" 15 bash "$TOOL" $verb --dry-run 2>&1); rc=$?
+    out=$(XDG_RUNTIME_DIR="$TMPROOT/none" "${BOUND[@]}" 15 "$TOOL" $verb --dry-run 2>&1); rc=$?
     [[ $rc -ne 0 && "$out" == *"no usage reset time is recorded on this machine"* && "$out" == *"--at"* ]] \
         && ok "$verb with no reset source says so and points at --at" \
         || bad "$verb with no cache dir (rc=$rc): $out"
@@ -111,7 +115,7 @@ done
 print "\n== run_bounded: bounds a command without GNU timeout =="
 BD="$TMPROOT/bounded-bin"; mkdir -p "$BD"
 ln -sf "$(command -v perl)" "$BD/perl"; ln -sf "$(command -v sleep)" "$BD/sleep"
-awk '/^run_bounded\(\)/,/^}/' "$TOOL" > "$TMPROOT/run_bounded.sh"
+awk '/^run_bounded\(\)/,/^}/' "$FLEET_CANONICALS_SH" > "$TMPROOT/run_bounded.sh"
 _bash=$(command -v bash)
 _t0=$SECONDS
 out=$(PATH="$BD" "$_bash" -c '. "$1"; run_bounded 1 sleep 6; echo "rc=$?"' _ "$TMPROOT/run_bounded.sh" 2>&1)
@@ -166,14 +170,14 @@ for _n in auto-opt-canonical auto-plain-canonical auto-crit-canonical; do
   mkdir -p "$AU/st/stub-handoffs"
   _h="$AU/st/stub-handoffs/2026-01-01-000000-$_n-first-launch.md"
   printf 'fixture first-launch handoff for %s\n' "$_n" > "$_h"
-  FLEET_ROOT="$AU" FLEET_RECORD="$AU/rec.yaml" FLEET_STATE="$AU/st" bash "$TOOL" handoff "$_n" --set "$_h" >/dev/null 2>&1
+  FLEET_ROOT="$AU" FLEET_RECORD="$AU/rec.yaml" FLEET_STATE="$AU/st" "$TOOL" handoff "$_n" --set "$_h" >/dev/null 2>&1
 done
 echo '[]' > "$AU/none.json"
 # (h) the unnamed-set path: resume-at launches whatever is missing after a usage reset. A past --at
 # makes the wait zero, so the whole path runs here; the launcher is the recording stub.
 : > "$TMPROOT_LAUNCHLOG"
 out=$("${BOUND[@]}" 30 env FLEET_ROOT="$AU" FLEET_RECORD="$AU/rec.yaml" FLEET_STATE="$AU/st" \
-      FLEET_AGENTS_JSON_CMD="cat $AU/none.json" bash "$TOOL" resume-at --at '1970-01-01 00:00:00' 2>&1); rc=$?
+      FLEET_AGENTS_JSON_CMD="cat $AU/none.json" "$TOOL" resume-at --at '1970-01-01 00:00:00' 2>&1); rc=$?
 _l=$(cat "$TMPROOT_LAUNCHLOG")
 [[ $rc -eq 0 && "$_l" == *"-n auto-plain-canonical "* && "$_l" == *"-n auto-crit-canonical "* ]] \
   && ok "h: resume-at resumes the autostart seats (rc=$rc)" || bad "h: resume-at launched too little (rc=$rc): $_l / $out"
