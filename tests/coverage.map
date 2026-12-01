@@ -56,7 +56,7 @@ slow test-loop-time.py
 
 # --- whole-tree checks -------------------------------------------------------------------------
 tree test-shell-parse.sh        setup/** tests/*.sh private_dot_local/bin/** private_dot_local/share/fleet-canonicals/*
-tree test-python39-syntax.sh    private_dot_local/bin/** tests/apply-suites.py tests/seed-uv-cache.py
+tree test-python39-syntax.sh    private_dot_local/bin/** tests/apply-suites.py tests/seed-uv-cache.py setup/overlay-doctor
 tree test-portability-lint.sh   private_dot_local/bin/** private_dot_local/share/fleet-canonicals/* setup/** tests/*.sh tests/coverage.map
 tree test-tooling-inventory.sh  private_dot_local/bin/**
 tree test-repo-hygiene.sh       **

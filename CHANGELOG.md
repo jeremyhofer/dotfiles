@@ -32,6 +32,29 @@ Entries are newest first.
 
 ---
 
+## 2026-12-01 (`setup/overlay-doctor` is Python; nothing to do)
+
+The compliance audit started thousands of processes per run (5,658 launches against a real overlay:
+`tr`, `sed`, `sort`, `grep`, `awk`, `dirname`, a subshell per path), which on a machine whose security
+agents inspect every launch was most of its cost; it now starts about 35, most of them the tools it
+asks. It is now Python (standard library only, loads on Python 3.9) and
+starts a process only for a fact no file read answers: `git`, `zsh`, `claude` and `chezmoi` for their
+answers, the tools Tiers G and W ask, and `grep` once for the domain's own leak-marker pattern. The
+manifest is read through `fleet-decl`, imported in process, with one `yq` launch for the whole run.
+Arguments, exit codes, environment variables and report text are unchanged.
+
+The file keeps working the way every caller runs it: `sh setup/overlay-doctor [--machine |
+--triggers]` (the commands in this file, the docs and the private layer's commit hook) and by path
+both start the same Python, because line 2 of the file is a shell command that execs `python3` on it
+and a Python string to the interpreter. Run by path, it starts Python directly. A private layer's
+hook that greps the file for `--triggers) mode=triggers` still finds it.
+
+One report differs from before: where `python3` on PATH is a version-manager shim, the `python3`
+line of the machine assessment names the interpreter the shim resolved to, because the tool now
+starts through that shim itself.
+
+---
+
 ## 2026-12-01 (the commit hook runs the suites of the files the commit changes; `land` still runs every suite; nothing to do)
 
 `python3 tests/apply-suites.py check`, which the pre-commit hook runs, now runs only the fast-tier

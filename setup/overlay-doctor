@@ -1,686 +1,1248 @@
-#!/bin/sh
-# overlay-doctor — audit a private overlay against the current standard and point at what
-# to provision. READ-ONLY; never mutates. Exit 0 = compliant; 1 = a required piece is
-# missing/placeholder; 2 = precondition error. Runnable from the public base checkout ALONE
-# (a fresh/locked-down box may have only the base cloned) — it inspects the overlay SOURCE
-# tree for presence + shape, and PATH for the base-provided generic mechanism.
+#!/usr/bin/env python3
+"exec" "python3" "$0" "$@"
+# overlay-doctor -- audit a private overlay against the current standard and point at what to
+# provision. READ-ONLY; never mutates. Exit 0 = compliant; 1 = a required piece is missing or a
+# placeholder; 2 = precondition error. Runnable from the public base checkout ALONE (a fresh or
+# locked-down box may have only the base cloned): it inspects the overlay SOURCE tree for presence
+# and shape, and PATH for the base-provided generic mechanism.
 #
-# Tiers: A generic (from the base, auto-propagated) · B private-vocab (authored per-domain
-# from THAT domain's own vault — never copied from another domain) · C domain-specific ·
-# H leak-guard (OPTIONAL: on when the domain supplies pattern files) · V signing-verification material
-# (ADVISORY) · W workspace trust of the manifest's directories (ADVISORY). Only required A/B/C pieces gate the exit; Tiers H, V and W are reported, never
-# enforced -- signing is legitimately disabled where an agent sandbox cannot reach ~/.ssh.
-set -eu
+# Tiers: A generic (from the base, auto-propagated) · B private-vocab (authored per-domain from THAT
+# domain's own vault, never copied from another domain) · C domain-specific · H leak-guard
+# (OPTIONAL: on when the domain supplies pattern files) · V signing-verification material (ADVISORY)
+# · W workspace trust of the manifest's directories (ADVISORY). Only required A/B/C pieces gate the
+# exit; Tiers H, V and W are reported, never enforced -- signing is legitimately disabled where an
+# agent sandbox cannot reach ~/.ssh.
+#
+# WHY LINE 2 LOOKS LIKE THAT. This file is Python (standard library only, loads on 3.9) that a
+# POSIX shell can also run: `sh setup/overlay-doctor` is what the docs, the changelog and the private
+# layer's commit hook have always typed, and the private layer is a separate repository this base
+# cannot edit. A shell reads line 2 as `exec python3 <this file> <arguments>`; Python reads it as a
+# string (the module's docstring) and goes on. Run by path, the shebang starts Python directly, one
+# launch fewer. The private layer's hook also greps this file for the text below to know the
+# doctor has a trigger-only mode, so it stays literal: --triggers) mode=triggers
+#
+# WHY IT IS PYTHON. On a machine whose endpoint-security agents inspect every process launch, the
+# cost of a tool is its launch count, and the shell version started hundreds of `grep`, `sed`, `awk`,
+# `find`, `cut`, `tr`, `sort`, `dirname` and `jq` for one run. This one starts a process only for a
+# fact no file read answers: `git` (its version, whether its configured hooks fire, its config),
+# `zsh` and `claude` (their versions), `chezmoi` (the domain), the tools Tiers G and W ask, and
+# `grep` for the domain's own ERE pattern. The manifest is read through fleet-decl, imported in
+# process, with one `yq` launch for the whole run.
+from __future__ import annotations
 
-# macOS sets TMPDIR WITH a trailing slash, so a naive "$_TMP/x.XXXXXX" yields a
-# path containing "//". Harmless for file I/O and fatal the moment such a path is compared
-# textually against one a tool reports back normalized. Strip it once, here.
-_TMP=${TMPDIR:-/tmp}; _TMP=${_TMP%/}
-OSRC="${OVERLAY_SRC:-$HOME/.local/share/chezmoi-overlay}"
-BSRC="${BASE_SRC:-$(CDPATH= cd -- "$(dirname -- "$0")/.." 2>/dev/null && pwd)}"
-STUB_MARK='FIXME(overlay-doctor)'   # scaffold stubs carry this until filled in
-fail=0
-note() { printf '  %s\n' "$*"; }
-miss() { printf '  MISSING     %s\n' "$*"; fail=1; }
-stub() { printf '  PLACEHOLDER %s\n' "$*"; fail=1; }
+import os
+import re
+import sys
 
-# --- Machine assessment (ADVISORY, never gating) ---------------------------------------------
+# Importing fleet-decl would otherwise write a __pycache__ directory next to it in the source tree,
+# and this tool never mutates.
+sys.dont_write_bytecode = True
+
+SPACE = " \t\n\v\f\r"               # [[:space:]]
+SP = r"[ \t\v\f\r]"                 # [[:space:]] within one line
+HOME = os.environ.get("HOME", "")
+STUB_MARK = "FIXME(overlay-doctor)"  # scaffold stubs carry this until filled in
+EXTERNAL_PREFIXES = ("encrypted_", "private_", "readonly_", "exact_", "executable_", "symlink_",
+                     "create_", "modify_", "remove_")
+# Entries of a source tree's top level that a source tree holds but never deploys (the repository's
+# own tests, setup tools, skeleton and Nx workspace).
+NOT_DEPLOYED = frozenset(("tests", "setup", "overlay-skeleton", "node_modules", "tools",
+                          "package.json", "package-lock.json", "nx.json"))
+
+OSRC = ""
+BSRC = ""
+REC = ""
+FD_PATH = ""
+fail = 0
+OUT = []
+
+
+class Exit(Exception):
+    def __init__(self, code):
+        Exception.__init__(self, code)
+        self.code = code
+
+
+# --- output ----------------------------------------------------------------------------------------
+# Standard output is written once, in order, before anything goes to standard error and at exit, so
+# a reader that merges the two (`2>&1`) sees the order the shell version printed.
+
+def _bytes(s):
+    try:
+        return s.encode("utf-8", "surrogateescape")
+    except UnicodeEncodeError:
+        return s.encode("utf-8", "backslashreplace")
+
+
+def _write_all(fd, data):
+    view = memoryview(data)
+    while view:
+        view = view[os.write(fd, view):]
+
+
+def flush():
+    data = "".join(OUT)
+    del OUT[:]
+    if data:
+        _write_all(1, _bytes(data))
+
+
+def out(s):
+    OUT.append(s)
+
+
+def err(s):
+    flush()
+    _write_all(2, _bytes(s))
+
+
+def note(s):
+    out("  %s\n" % s)
+
+
+def miss(s):
+    global fail
+    out("  MISSING     %s\n" % s)
+    fail = 1
+
+
+def stub(s):
+    global fail
+    out("  PLACEHOLDER %s\n" % s)
+    fail = 1
+
+
+# --- small helpers ---------------------------------------------------------------------------------
+
+def read_text(path):
+    try:
+        with open(path, "rb") as f:
+            return f.read().decode("utf-8", "surrogateescape")
+    except OSError:
+        return None
+
+
+def isf(p):
+    return os.path.isfile(p)
+
+
+def lines_of(text):
+    """`text` as the lines a line-oriented tool reads (no empty piece after a final newline)."""
+    ls = text.split("\n")
+    if ls and ls[-1] == "":
+        ls.pop()
+    return ls
+
+
+def dirname(p):
+    q = p.rstrip("/")
+    if not q:
+        return "/" if p else "."
+    i = q.rfind("/")
+    if i < 0:
+        return "."
+    return q[:i].rstrip("/") or "/"
+
+
+def basename(p):
+    return p.rstrip("/").rsplit("/", 1)[-1]
+
+
+def awk_field(text, n):
+    """`awk '{print $n}'` of text, as a command substitution returns it."""
+    rows = []
+    for ln in lines_of(text):
+        f = ln.split()
+        rows.append(f[n - 1] if len(f) >= n else "")
+    return "\n".join(rows).rstrip("\n")
+
+
+def home_safe(p):
+    """A path under the home directory is named ~-relative; any other is as given."""
+    if p.startswith(HOME + "/"):
+        return "~/" + p[len(HOME) + 1:]
+    return p
+
+
+_which = {}
+
+
+def which(name):
+    """`command -v name` for a program: its path, or None."""
+    if name in _which:
+        return _which[name]
+    found = None
+    if "/" in name:
+        if os.path.isfile(name) and os.access(name, os.X_OK):
+            found = name
+    else:
+        for d in os.environ.get("PATH", "").split(":"):
+            cand = (d or ".") + "/" + name
+            if os.path.isfile(cand) and os.access(cand, os.X_OK):
+                found = cand
+                break
+    _which[name] = found
+    return found
+
+
+def spawn(argv, env=None, capture=True, merge_err=False):
+    """Start argv (a bare program name is looked up on PATH). Return (exit status, stdout text).
+
+    posix_spawn rather than the subprocess module: importing subprocess costs more than the launch
+    it wraps. Standard input is inherited. A signal's status is 128 + n, as a shell reports it."""
+    prog = which(argv[0])
+    if prog is None:
+        return 127, ""
+    argv = [prog] + list(argv[1:])
+    actions = []
+    r = w = -1
+    if capture:
+        r, w = os.pipe()
+        actions += [(os.POSIX_SPAWN_CLOSE, r), (os.POSIX_SPAWN_DUP2, w, 1)]
+    else:
+        actions.append((os.POSIX_SPAWN_OPEN, 1, os.devnull, os.O_WRONLY, 0))
+    if merge_err and capture:
+        actions.append((os.POSIX_SPAWN_DUP2, w, 2))
+    else:
+        actions.append((os.POSIX_SPAWN_OPEN, 2, os.devnull, os.O_WRONLY, 0))
+    if capture:
+        actions.append((os.POSIX_SPAWN_CLOSE, w))
+    environ = os.environ if env is None else env
+    try:
+        try:
+            pid = os.posix_spawn(argv[0], argv, environ, file_actions=actions)
+        except OSError as e:
+            if e.errno != 8:       # ENOEXEC: a script with no #! line, which a shell would run itself
+                raise
+            pid = os.posix_spawn("/bin/sh", ["sh"] + argv, environ, file_actions=actions)
+    except OSError:
+        if capture:
+            os.close(r)
+            os.close(w)
+        return 127, ""
+    chunks = []
+    if capture:
+        os.close(w)
+        while True:
+            b = os.read(r, 65536)
+            if not b:
+                break
+            chunks.append(b)
+        os.close(r)
+    _, status = os.waitpid(pid, 0)
+    code = os.waitstatus_to_exitcode(status)
+    if code < 0:
+        code = 128 - code
+    return code, b"".join(chunks).decode("utf-8", "surrogateescape")
+
+
+def cmd_out(text):
+    """What a command substitution keeps of a command's output."""
+    return text.rstrip("\n")
+
+
+def rmtree(path):
+    try:
+        with os.scandir(path) as it:
+            entries = list(it)
+    except OSError:
+        return
+    for e in entries:
+        if e.is_dir(follow_symlinks=False):
+            rmtree(e.path)
+        else:
+            try:
+                os.unlink(e.path)
+            except OSError:
+                pass
+    try:
+        os.rmdir(path)
+    except OSError:
+        pass
+
+
+def scan(path):
+    try:
+        with os.scandir(path) as it:
+            return list(it)
+    except OSError:
+        return []
+
+
+def is_dir_nl(e):
+    try:
+        return e.is_dir(follow_symlinks=False)
+    except OSError:
+        return False
+
+
+def is_file_nl(e):
+    try:
+        return e.is_file(follow_symlinks=False)
+    except OSError:
+        return False
+
+
+def git_bool(v):
+    """`git config --type=bool`: True, False, or None when git would refuse the value."""
+    if v is None:
+        return True
+    lv = v.lower()
+    if lv in ("true", "yes", "on"):
+        return True
+    if lv in ("false", "no", "off", ""):
+        return False
+    m = re.fullmatch(r"[+-]?(0[xX][0-9a-fA-F]+|[0-9]+)[kKmMgG]?", v)
+    if m is None:
+        return None
+    digits = m.group(1)
+    return (int(digits, 16) if digits[:2] in ("0x", "0X") else int(digits)) != 0
+
+
+# --- Machine assessment (ADVISORY, never gating) ---------------------------------------------------
 # What this machine can do for the setup, measured rather than assumed: the git that runs and whether
 # its configured hooks fire, the tools the base expects, the shell, and Claude Code with the key names
 # of any managed policy. It prints versions, presence and key names only -- never a value, and never a
 # path under the home directory -- so the report can be read aloud or retyped off any machine.
 # `overlay-doctor --machine` runs this alone, with or without an overlay.
-_home_safe() { case "$1" in "$HOME"/*) printf '~/%s' "${1#"$HOME"/}" ;; *) printf '%s' "$1" ;; esac; }
-assess() {
-  echo
-  echo "machine assessment (advisory):"
-  # git: configured hooks (hook.<name>.command/.event) need 2.54+; an older git skips them silently.
-  if command -v git >/dev/null 2>&1; then
-    _gv=$(git --version 2>/dev/null | awk '{print $3}')
-    _maj=$(printf '%s' "$_gv" | cut -d. -f1); _min=$(printf '%s' "$_gv" | cut -d. -f2)
-    if [ "${_maj:-0}" -gt 2 ] 2>/dev/null || { [ "${_maj:-0}" -eq 2 ] && [ "${_min:-0}" -ge 54 ]; } 2>/dev/null; then
-      note "git                   $_gv (configured hooks supported)"
-    else
-      note "git                   $_gv -- older than 2.54: configured hooks (the secret scan, the co-author trailer) are skipped silently"
-    fi
-    _all=""; _oIFS=$IFS; IFS=:
-    for _d in $PATH; do [ -x "$_d/git" ] && _all="$_all $(_home_safe "$_d/git")"; done
-    IFS=$_oIFS
-    note "git on PATH, in order $_all"
-    # Fire one: a throwaway repository, no global or system config, one configured pre-commit hook
-    # that refuses. A commit that then fails, where the same commit without the hook succeeds, is a
-    # hook that fired. The control keeps "git could not commit at all" from reading as a yes.
-    _hr=$(mktemp -d "$_TMP/assess-hook.XXXXXX")
-    if ( cd "$_hr" && GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git init -q . >/dev/null 2>&1 ); then
-      _c() { ( cd "$_hr" && GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c user.name=a -c user.email=a@a \
-                 -c commit.gpgsign=false "$@" commit -q --allow-empty -m probe >/dev/null 2>&1 ); }
-      if ! _c; then note "configured hooks fire  INCONCLUSIVE (a plain commit failed)"
-      elif _c -c hook.assess.command=false -c hook.assess.event=pre-commit; then note "configured hooks fire  no"
-      else note "configured hooks fire  yes"
-      fi
-    else
-      note "configured hooks fire  INCONCLUSIVE (could not create a repository)"
-    fi
-    rm -rf "$_hr"
-    # A hook wired in the config can still be switched off, and a bare name reads as "the disable
-    # did not take". Say which setting turned it off: git's own hook.<name>.enabled, or the hook's
-    # own opt-out (ai-coauthor reads ai-coauthor.enabled). --includes because the private layer's
-    # gitconfig is included, and --global alone does not follow includes.
-    _gh=""
-    for _hn in $(git config --global --includes --get-regexp '^hook\..*\.event$' 2>/dev/null | sed 's/^hook\.//;s/\.event .*//'); do
-      _off=""
-      [ "$(git config --global --includes --type=bool --get "hook.$_hn.enabled" 2>/dev/null)" = false ] && _off="hook.$_hn.enabled=false"
-      if [ -z "$_off" ] && [ "$_hn" = ai-coauthor ] \
-         && [ "$(git config --global --includes --type=bool --get ai-coauthor.enabled 2>/dev/null)" = false ]; then
-        _off="ai-coauthor.enabled=false"
-      fi
-      if [ -n "$_off" ]; then _gh="$_gh$_hn (disabled by $_off) "; else _gh="$_gh$_hn "; fi
-    done
-    note "global configured hooks ${_gh:-none}"
-  else
-    note "git                   missing"
-  fi
-  # Tools the base expects. Override the list with ASSESS_TOOLS (space-separated).
-  for _t in ${ASSESS_TOOLS:-git zsh jq yq gitleaks codespell chezmoi mani wt claude}; do
-    if command -v "$_t" >/dev/null 2>&1; then note "present               $_t"; else note "missing               $_t"; fi
-  done
-  _sh=${SHELL##*/}
-  if [ "$_sh" = zsh ] && command -v zsh >/dev/null 2>&1; then
-    note "login shell           zsh $(zsh --version 2>/dev/null | awk '{print $2}')"
-  else
-    note "login shell           ${_sh:-unknown}"
-  fi
-  # The base's Python tools, two of them on every commit's hook path, run on whichever python3 is
-  # first on PATH; they are written for 3.9, the version macOS's command-line tools ship.
-  if command -v python3 >/dev/null 2>&1; then
-    note "python3               $(python3 -c 'import platform; print(platform.python_version())' 2>/dev/null) ($(_home_safe "$(command -v python3)"))"
-  else
-    note "python3               missing"
-  fi
-  note "operating system      $(uname -s) $( [ "$(uname -s)" = Darwin ] && sw_vers -productVersion 2>/dev/null || uname -r)"
-  if command -v claude >/dev/null 2>&1; then
-    note "Claude Code           $(claude --version 2>/dev/null | awk '{print $1}')"
-  else
-    note "Claude Code           not on PATH"
-  fi
-  # A managed policy an administrator installed. Key names only: they say which settings are enforced.
-  _ms=${ASSESS_MANAGED_SETTINGS:-}
-  if [ -z "$_ms" ]; then
-    for _c2 in "/Library/Application Support/ClaudeCode/managed-settings.json" /etc/claude-code/managed-settings.json; do
-      [ -f "$_c2" ] && { _ms=$_c2; break; }
-    done
-  fi
-  if [ -n "$_ms" ] && [ -f "$_ms" ]; then
-    if command -v jq >/dev/null 2>&1; then
-      note "managed settings keys $(jq -r 'keys | join(" ")' "$_ms" 2>/dev/null || echo '(unreadable)')"
-    else
-      note "managed settings      present (install jq to list its key names)"
-    fi
-  else
-    note "managed settings      none"
-  fi
-  note "next: claude-context-probe (what Claude Code loads here); claude-context-probe --fleet (background-session features)"
-}
 
-mode=full
-case "${1:-}" in
-  --machine) assess; exit 0 ;;
-  --triggers) mode=triggers ;;
-  "") ;;
-  *) echo "overlay-doctor: unknown argument '$1' (usage: overlay-doctor [--machine | --triggers])" >&2; exit 2 ;;
-esac
+def _to_int(s):
+    return int(s) if re.fullmatch(r"[+-]?[0-9]+", s) else None
 
-[ -d "$OSRC" ] || {
-  echo "overlay-doctor: no overlay source at $OSRC" >&2
-  echo "  scaffold one first:  setup/scaffold-overlay $OSRC" >&2
-  exit 2
-}
 
-# require REL DESC — a required file must exist and not still carry the stub sentinel.
-require() {
-  # A required piece may be authored as a chezmoi TEMPLATE -- ssh/config.tmpl is the same
-  # provisioned thing as ssh/config. Checking only the literal name reported the real home
-  # overlay's Brewfile.role.tmpl and ssh/config.tmpl as MISSING and exited 1 on a fully
-  # provisioned overlay; an audit that cries wolf on a correct setup trains you to ignore it.
-  _f="$OSRC/$1"
-  [ -f "$_f" ] || _f="$OSRC/$1.tmpl"
-  if [ ! -f "$_f" ]; then miss "$1 ($2)"
-  elif grep -q "$STUB_MARK" "$_f" 2>/dev/null; then stub "$1"
-  fi
-}
+def git_config_global():
+    """The global configuration, includes followed, as (key, value) pairs in file order; a key
+    with no value has None. One launch answers every question about it."""
+    rc, text = spawn(["git", "config", "--global", "--includes", "--list", "-z"])
+    entries = []
+    if rc != 0:
+        return entries
+    for item in text.split("\0"):
+        if not item:
+            continue
+        if "\n" in item:
+            k, v = item.split("\n", 1)
+            entries.append((k, v))
+        else:
+            entries.append((item, None))
+    return entries
 
-# A .chezmoiroot file moves a source tree's root into a subdirectory, which chezmoi honors; every
-# check below reads from that root. Missing it made each overlay entry map to the wrong target
-# (`home/.local` rather than `.local`), so no co-owned directory or file could ever be found.
-if [ -f "$OSRC/.chezmoiroot" ]; then
-  _oroot=$(sed -n '1{s/[[:space:]]*$//;p;}' "$OSRC/.chezmoiroot")
-  [ -n "$_oroot" ] && [ -d "$OSRC/$_oroot" ] || { echo "overlay-doctor: $OSRC/.chezmoiroot names '$_oroot', which is not a directory there" >&2; exit 2; }
-  echo "overlay-doctor: $OSRC/.chezmoiroot moves the source root to $_oroot"
-  OSRC="$OSRC/$_oroot"
-fi
-echo "overlay-doctor: auditing $OSRC"
 
-# --- Tier T, as a function so --triggers can run it alone: triggers. The base re-runs its generators only when ITS inputs change. An input this
-tier_t() {
-  # layer ships (the manifest, a settings fragment, a skill list) reaches its deployed file on apply and
-  # never the generated one, unless the layer carries a run_onchange_ script whose rendered text
-  # changes with that input -- which is what an `include "<input>" | sha256sum` line does. A missing
-  # trigger is silent: the worktrunk config at work kept the nested layout after the manifest declared
-  # bare containers. Each skeleton example is overlay-skeleton/<trigger>.example.
-  _has() { [ -f "$OSRC/$1" ] || [ -f "$OSRC/$1.tmpl" ]; }
-  _trigger() { # _trigger <trigger-file> <why> [<input-it-must-hash>...]
-    _t="$OSRC/$1"; [ -f "$_t" ] || _t="${_t%.tmpl}"
-    if [ ! -f "$_t" ]; then miss "$1 ($2; example: overlay-skeleton/$1.example or overlay-skeleton/opt-in/$1.example)"; return; fi
-    _ok=1; _tn=$1; _why=$2; shift 2
-    for _in in "$@"; do
-      grep -Eq "include \"$_in(\\.tmpl)?\"" "$_t" || { miss "$_tn does not hash $_in, so a change to it never re-runs the trigger"; _ok=0; }
-    done
-    [ "$_ok" = 0 ] || note "OK          Tier T: $_tn"
-  }
-  if _has Devel/mani.yaml; then
-    if _has dot_dotlocal/worktrunk.toml; then
-      _trigger run_onchange_after_generate-worktrunk-config.sh.tmpl "the manifest feeds worktrunk's config" Devel/mani.yaml dot_dotlocal/worktrunk.toml
-    else
-      _trigger run_onchange_after_generate-worktrunk-config.sh.tmpl "the manifest feeds worktrunk's config" Devel/mani.yaml
-    fi
-    # Opt-in: only a manifest that declares per-project Claude settings needs them written.
-    if grep -Eqs 'claude(Local|Dir)Settings:' "$OSRC/Devel/mani.yaml" "$OSRC/Devel/mani.yaml.tmpl"; then
-      _trigger run_onchange_after_apply-project-claude-settings.sh.tmpl "declaring claudeLocalSettings or claudeDirSettings does not write it" Devel/mani.yaml
-    fi
-  fi
-  _sd=dot_dotlocal/claude/executable_settings-declared
-  if _has "$_sd"; then
-    _trigger run_onchange_after_merge-claude-settings.sh.tmpl "the settings fragment is merged into ~/.claude/settings.json" "$_sd"
-    # Opt-in: only a fragment that declares plugins needs the installer (a machine that may not install
-    # plugins declares none, and carries no installer).
-    if grep -Eq 'enabledPlugins|extraKnownMarketplaces' "$OSRC/$_sd" 2>/dev/null; then
-      _trigger run_onchange_after_install-claude-plugins.sh.tmpl "declaring a plugin does not install it" "$_sd"
-    fi
-  fi
-  # Opt-in: the mise trust step re-runs with the manifest only where a project opts in to mise trust,
-  # and with the domain's miserc fragment wherever the layer ships one.
-  _mt=""
-  if _has Devel/mani.yaml && grep -Eqs 'miseTrust:' "$OSRC/Devel/mani.yaml" "$OSRC/Devel/mani.yaml.tmpl"; then
-    _mt="Devel/mani.yaml"
-  fi
-  _has dot_dotlocal/mise/miserc.extra.toml && _mt="$_mt dot_dotlocal/mise/miserc.extra.toml"
-  if [ -n "$_mt" ]; then
-    # shellcheck disable=SC2086 # the inputs are fixed words
-    _trigger run_onchange_after_trust-mise-configs.sh.tmpl "the mise trust step writes mise's miserc from these" $_mt
-  fi
-  if _has dot_dotlocal/skill-externals.yaml; then
-    _trigger run_onchange_after_sync-skill-externals.sh.tmpl "the skill list is installed by skill-externals-sync" dot_dotlocal/skill-externals.yaml
-  fi
-  # Opt-in and advisory: the gate installs a .git/hooks/pre-commit in this source repo, which some
-  # machines may not run custom hooks for.
-  if [ -f "$OSRC/tests/run-all.sh" ] && ! ls "$OSRC"/run_onchange_install-test-gate.sh* >/dev/null 2>&1; then
-    note "NOTE        Tier T: tests/run-all.sh has no commit gate; opt in with run_onchange_install-test-gate.sh.tmpl (example: overlay-skeleton/opt-in/run_onchange_install-test-gate.sh.tmpl.example)"
-  fi
-}
+def last_bool(entries, key):
+    last = None
+    seen = False
+    for k, v in entries:
+        if k == key:
+            last, seen = v, True
+    return git_bool(last) if seen else None
 
-# --triggers runs Tier T and nothing else. Every check in it reads the overlay SOURCE alone -- no
-# deployed file, no PATH, no machine state -- so its answer is the same on any machine and at any
-# moment, which is what lets the layer's own commit gate run it. The full audit cannot go there: its
-# manifest and Tier A lines read the deployed machine, so a commit would be judged by an apply.
-if [ "$mode" = triggers ]; then
-  tier_t
-  [ "$fail" -eq 0 ] || { echo "overlay-doctor --triggers: a trigger is missing or does not hash its input (above)" >&2; exit 1; }
-  echo "overlay-doctor --triggers: every input the layer ships has its trigger."
-  exit 0
-fi
 
-# --- Tier A: generic mechanism (base-provided; auto-propagated, non-gating) ---
-if command -v spell-capture >/dev/null 2>&1; then
-  note "OK          Tier A: spell-capture on PATH (base applied)"
-else
-  note "WARN        Tier A: spell-capture not on PATH — apply the base (chezmoi apply)"
-fi
+def probe_hooks():
+    """Fire one: a throwaway repository, no global or system config, one configured pre-commit hook
+    that refuses. A commit that then fails, where the same commit without the hook succeeds, is a
+    hook that fired. The control keeps "git could not commit at all" from reading as a yes."""
+    base = os.environ.get("TMPDIR") or "/tmp"
+    if base.endswith("/"):
+        base = base[:-1]
+    repo = None
+    for _ in range(20):
+        cand = "%s/assess-hook.%s" % (base, os.urandom(3).hex())
+        try:
+            os.mkdir(cand, 0o700)
+            repo = cand
+            break
+        except FileExistsError:
+            continue
+        except OSError:
+            break
+    if repo is None:
+        return "INCONCLUSIVE (could not create a repository)"
+    try:
+        env = dict(os.environ)
+        env["GIT_CONFIG_GLOBAL"] = "/dev/null"
+        env["GIT_CONFIG_NOSYSTEM"] = "1"
+        rc, _ = spawn(["git", "-C", repo, "init", "-q", "."], env=env, capture=False)
+        if rc != 0:
+            return "INCONCLUSIVE (could not create a repository)"
 
-# --- Overlay config template (chezmoi init renders it; prompts the per-machine config data) ---
-require .chezmoi.toml.tmpl "overlay config template (chezmoi init prompts this domain's [data] values)"
+        def commit(*extra):
+            argv = (["git", "-C", repo, "-c", "user.name=a", "-c", "user.email=a@a",
+                     "-c", "commit.gpgsign=false"] + list(extra)
+                    + ["commit", "-q", "--allow-empty", "-m", "probe"])
+            return spawn(argv, env=env, capture=False)[0] == 0
 
-# --- Tier B: private-vocab (author from THIS domain's vault) ---
-require dot_dotlocal/gitconfig                  "identity: user/signingkey/gpgsign"
-if [ -f "$OSRC/dot_dotlocal/gitconfig" ] && ! grep -q 'signingkey' "$OSRC/dot_dotlocal/gitconfig"; then
-  miss "dot_dotlocal/gitconfig: no signingkey (identity incomplete)"
-fi
-require dot_dotlocal/allowed_signers            "signer principals"
-require dot_dotlocal/zshenv.tmpl                "private env layer"
-require dot_config/nvim/spell/private.utf-8.add "private spell tier (may be empty)"
-# ensure-keys required only where this domain actually signs.
-if [ -f "$OSRC/dot_dotlocal/gitconfig" ] && grep -Eq 'gpgsign[[:space:]]*=[[:space:]]*true' "$OSRC/dot_dotlocal/gitconfig"; then
-  [ -f "$OSRC/private_dot_local/bin/executable_ensure-keys" ] \
-    || miss "private_dot_local/bin/executable_ensure-keys (gpgsign=true needs the signing-key preload)"
-fi
+        if not commit():
+            return "INCONCLUSIVE (a plain commit failed)"
+        if commit("-c", "hook.assess.command=false", "-c", "hook.assess.event=pre-commit"):
+            return "no"
+        return "yes"
+    finally:
+        rmtree(repo)
 
-# --- Tier C: domain-specific ---
-require dot_dotlocal/Brewfile.role "role Brewfile (private additions; the base self-includes it)"
-require dot_dotlocal/ssh/config    "ssh host config"
-require Devel/mani.yaml.tmpl       "fleet repo manifest (mani clones/syncs ~/Devel)"
-# The manifest's SCHEMA, checked on the DEPLOYED record (the source is a template): the same
-# `fleet-decl --check` every reader of the record trusts, so a typo'd key, a missing policy or a
-# half-declared canonical gates here rather than surfacing later as a guard quietly using its
-# default. Not yet deployed is reported, not gated: apply the overlay and re-run.
-_rec="${FLEET_RECORD:-$HOME/Devel/mani.yaml}"
-_fd="$BSRC/private_dot_local/bin/executable_fleet-decl"
-if [ ! -f "$_rec" ]; then
-  note "WARN        manifest: $(_home_safe "$_rec") is not deployed yet; apply the overlay, then re-run"
-elif [ ! -f "$_fd" ]; then
-  note "WARN        manifest: no fleet-decl in the base checkout, so its schema is not checked"
-else
-  _mo=$(FLEET_RECORD="$_rec" "$_fd" --check 2>&1) && _mrc=0 || _mrc=$?
-  case "$_mrc" in
-    0) note "OK          manifest: $(_home_safe "$_rec") passes fleet-decl --check" ;;
-    1) printf '%s\n' "$_mo" | grep '^\[' | while IFS= read -r _l; do printf '  MISSING     manifest: %s\n' "$_l"; done
-       fail=1 ;;
-    *) miss "manifest: fleet-decl --check cannot read $(_home_safe "$_rec"): $(printf '%s' "$_mo" | head -1)" ;;
-  esac
-fi
 
-tier_t
+def managed_keys(path):
+    """The key names of a managed policy, as `jq -r 'keys | join(" ")'` prints them."""
+    import json
+    text = read_text(path)
+    if text is None:
+        return "(unreadable)"
+    if not text.strip(SPACE):
+        return ""
+    try:
+        doc = json.loads(text)
+    except ValueError:
+        return "(unreadable)"
+    if isinstance(doc, dict):
+        return " ".join(sorted(doc))
+    if isinstance(doc, list):
+        return " ".join(str(i) for i in range(len(doc)))
+    return "(unreadable)"
 
-# The global gitignore must carry the base's defaults. git reads ONE global ignore file, so the
-# overlay owns it and the defaults have to be copied in; this keeps the copy from drifting. The list
-# is the skeleton's example, every non-comment line above its domain-additions marker.
-_gdef="$BSRC/overlay-skeleton/dot_gitignore_global.example"
-_gi="$OSRC/dot_gitignore_global"; [ -f "$_gi" ] || _gi="$_gi.tmpl"
-if [ ! -f "$_gdef" ]; then
-  note "WARN        gitignore: the base has no default list ($_gdef), so none is checked"
-elif [ ! -f "$_gi" ]; then
-  miss "dot_gitignore_global (the global gitignore; it must carry the base defaults in $_gdef)"
-else
-  _gm=$(sed '/^# --- domain-specific additions below ---/,$d' "$_gdef" \
-        | grep -v '^[[:space:]]*#' | grep -v '^[[:space:]]*$' \
-        | while IFS= read -r _l; do grep -qxF -- "$_l" "$_gi" || printf '%s\n' "$_l"; done)
-  if [ -n "$_gm" ]; then
-    printf '%s\n' "$_gm" | while IFS= read -r _l; do printf '  MISSING     dot_gitignore_global lacks the base default: %s\n' "$_l"; done
-    # The lines themselves, ready to append: the base adds defaults over time, and a reader who is
-    # only told one name per line has to work out where the list lives and what to do with it.
-    printf '  (the base default list is overlay-skeleton/dot_gitignore_global.example)\n'
-    printf '  fix: append these lines to dot_gitignore_global in the overlay source, then apply the overlay:\n'
-    printf '%s\n' "$_gm" | while IFS= read -r _l; do printf '    %s\n' "$_l"; done
-    fail=1
-  else
-    note "OK          gitignore: every base default is in dot_gitignore_global"
-  fi
-fi
-ls "$OSRC"/dot_dotlocal/bootstrap.d/*.sh >/dev/null 2>&1 \
-  || miss "dot_dotlocal/bootstrap.d/*.sh (at least one stage)"
 
-# --- Tier S: skills layer (base ships the public half; the overlay supplies private fragments) ---
-# Promised when the skills layer was designed and initially not built, so every hybrid skill's
-# fragment was verified BY HAND -- the vigilance-instead-of-mechanism this auditor exists to replace.
-_skdir="$BSRC/dot_claude/skills"
-if [ -d "$_skdir" ]; then
-  for _sk in "$_skdir"/*/SKILL.md; do
-    [ -f "$_sk" ] || continue
-    _skname=$(basename "$(dirname "$_sk")")
-    # Pointer resolution: a public skill that defers to a fragment must have that fragment supplied
-    # by THIS overlay, or its deferral is a dead end for the reader.
-    for _ref in $(grep -o '\.dotlocal/skills/[A-Za-z0-9._-]*\.md' "$_sk" 2>/dev/null | sort -u); do
-      _frag=${_ref##*/}
-      if [ -f "$OSRC/dot_dotlocal/skills/$_frag" ]; then
-        note "OK          Tier S: skill '$_skname' -> fragment $_frag supplied"
-      else
-        # Non-gating by design: the public half must stand alone on a machine whose domain has
-        # nothing to add, so an unsupplied fragment is a gap to notice, not a broken overlay.
-        note "WARN        Tier S: skill '$_skname' defers to $_frag, which this overlay does not supply"
-      fi
-    done
-  done
+def assess():
+    out("\n")
+    out("machine assessment (advisory):\n")
+    # git: configured hooks (hook.<name>.command/.event) need 2.54+; an older git skips them silently.
+    if which("git"):
+        gv = awk_field(spawn(["git", "--version"])[1], 3)
+        maj = (gv.split(".")[0] or "0") if gv else "0"
+        mnr = (gv.split(".")[1] if "." in gv else gv) or "0"
+        imaj, imnr = _to_int(maj), _to_int(mnr)
+        if (imaj is not None and imaj > 2) or (imaj == 2 and imnr is not None and imnr >= 54):
+            note("git                   %s (configured hooks supported)" % gv)
+        else:
+            note("git                   %s -- older than 2.54: configured hooks (the secret scan, "
+                 "the co-author trailer) are skipped silently" % gv)
+        allgit = ""
+        for d in os.environ.get("PATH", "").split(":"):
+            if os.access(d + "/git", os.X_OK):
+                allgit += " " + home_safe(d + "/git")
+        note("git on PATH, in order %s" % allgit)
+        note("configured hooks fire  %s" % probe_hooks())
+        # A hook wired in the config can still be switched off, and a bare name reads as "the disable
+        # did not take". Say which setting turned it off: git's own hook.<name>.enabled, or the hook's
+        # own opt-out (ai-coauthor reads ai-coauthor.enabled). Includes are followed because the
+        # private layer's gitconfig is included.
+        entries = git_config_global()
+        gh = ""
+        for k, v in entries:
+            if not re.match(r"hook\..*\.event$", k):
+                continue
+            name = k[5:-6] if v is not None else k[5:]
+            for hn in name.split():
+                off = ""
+                if last_bool(entries, "hook.%s.enabled" % hn) is False:
+                    off = "hook.%s.enabled=false" % hn
+                if not off and hn == "ai-coauthor" and last_bool(entries, "ai-coauthor.enabled") is False:
+                    off = "ai-coauthor.enabled=false"
+                if off:
+                    gh += "%s (disabled by %s) " % (hn, off)
+                else:
+                    gh += "%s " % hn
+        note("global configured hooks %s" % (gh or "none"))
+    else:
+        note("git                   missing")
+    # Tools the base expects. Override the list with ASSESS_TOOLS (space-separated).
+    tools = os.environ.get("ASSESS_TOOLS") or "git zsh jq yq gitleaks codespell chezmoi mani wt claude"
+    for t in tools.split():
+        if which(t):
+            note("present               %s" % t)
+        else:
+            note("missing               %s" % t)
+    shell = os.environ.get("SHELL", "").rsplit("/", 1)[-1]
+    if shell == "zsh" and which("zsh"):
+        note("login shell           zsh %s" % awk_field(spawn(["zsh", "--version"])[1], 2))
+    else:
+        note("login shell           %s" % (shell or "unknown"))
+    # The base's Python tools, two of them on every commit's hook path, run on whichever python3 is
+    # first on PATH; they are written for 3.9, the version macOS's command-line tools ship.
+    py = which("python3")
+    if py:
+        if sys.executable and os.path.realpath(py) == os.path.realpath(sys.executable):
+            pyver = sys.version.split()[0]     # this very interpreter: no second launch to ask it
+        else:
+            pyver = cmd_out(spawn(["python3", "-c", "import platform; print(platform.python_version())"])[1])
+        note("python3               %s (%s)" % (pyver, home_safe(py)))
+    else:
+        note("python3               missing")
+    un = os.uname()
+    osver = un.release
+    if un.sysname == "Darwin":
+        rc, sv = spawn(["sw_vers", "-productVersion"])
+        if rc == 0:
+            osver = cmd_out(sv)
+    note("operating system      %s %s" % (un.sysname, osver))
+    if which("claude"):
+        note("Claude Code           %s" % awk_field(spawn(["claude", "--version"])[1], 1))
+    else:
+        note("Claude Code           not on PATH")
+    # A managed policy an administrator installed. Key names only: they say which settings are enforced.
+    ms = os.environ.get("ASSESS_MANAGED_SETTINGS", "")
+    if not ms:
+        for c2 in ("/Library/Application Support/ClaudeCode/managed-settings.json",
+                   "/etc/claude-code/managed-settings.json"):
+            if isf(c2):
+                ms = c2
+                break
+    if ms and isf(ms):
+        if which("jq"):
+            note("managed settings keys %s" % managed_keys(ms))
+        else:
+            note("managed settings      present (install jq to list its key names)")
+    else:
+        note("managed settings      none")
+    note("next: claude-context-probe (what Claude Code loads here); "
+         "claude-context-probe --fleet (background-session features)")
 
-  # Publish-safety: the base is PUBLIC. Its skills must not carry this domain's private vocabulary.
-  # The vocabulary is read from the OVERLAY at runtime, so the public base never embeds the patterns
-  # it is being checked against -- the same reason the leak-guard keeps its word list private.
-  _vocab="$OSRC/dot_dotlocal/git-leak-markers"
-  if [ -f "$_vocab" ]; then
-    _re=$(grep -v '^[[:space:]]*#' "$_vocab" 2>/dev/null | grep -v '^[[:space:]]*$' | head -1)
-    if [ -n "$_re" ]; then
-      _hits=$(grep -rInE "$_re" "$_skdir" 2>/dev/null | head -5 || true)
-      if [ -n "$_hits" ]; then
-        printf '%s\n' "$_hits" | while IFS= read -r _h; do [ -n "$_h" ] && printf '  found       %s\n' "$_h"; done
-        miss "public base skills carry this domain's private vocabulary (above) — move that content into an overlay fragment; the base is world-readable"
-      fi
-    fi
-  fi
-fi
 
-# --- Tier V: signing verification material (ADVISORY, never gating) ---
-#
-# `allowed_signers` is a shared, overlay-managed asset: every signing repo on this machine points
-# `gpg.ssh.allowedSignersFile` at the same file, so one bad or absent copy degrades signature
-# VERIFICATION everywhere at once, silently -- git reports an unverified signature much the same
-# way it reports a missing signer file.
-#
-# REPORTED, NEVER ENFORCED, and that is a deliberate constraint rather than laziness: signing is
-# legitimately disabled in some environments. Where an agent's sandbox cannot reach ~/.ssh at all,
-# even for a signing key, requiring signers would turn a correct setup into a hard failure -- exactly the cry-wolf failure the `require` helper above already
-# documents for templated files. An advisory line is useful; a gate here would be wrong.
-_as=$(git config --get gpg.ssh.allowedSignersFile 2>/dev/null || true)
-case "$_as" in "~/"*) _as="$HOME/${_as#\~/}" ;; esac
-if [ -z "$_as" ]; then
-  note "info        Tier V: no allowedSignersFile configured (signature verification is off here)"
-elif [ ! -f "$_as" ]; then
-  note "advisory    Tier V: allowedSignersFile points at a missing file: $(_home_safe "$_as")"
-  note "            signature verification cannot succeed; not gating (signing may be off by design)"
-else
-  # A principal line is "<principal> [namespaces=...] <keytype> <key>". Comment and blank lines
-  # do not count -- a file containing only comments looks populated and verifies nothing.
-  _n=$(grep -cE '^[^#[:space:]]+[[:space:]]+.*(ssh-|sk-ssh-)' "$_as" 2>/dev/null || true)
-  if [ "${_n:-0}" -eq 0 ]; then
-    note "advisory    Tier V: allowedSignersFile has no principal lines: $(_home_safe "$_as")"
-  else
-    note "OK          Tier V: allowedSignersFile present, $_n principal(s)"
-  fi
-fi
+# --- the fleet record, read through fleet-decl -----------------------------------------------------
+# fleet-decl is the one reader of the manifest. It is imported here rather than launched, and the
+# record is parsed once for every question this run asks of it (the schema check, the overlay's
+# leakPolicy, its record key): each of those would otherwise be a Python start and a `yq` start.
 
-# --- Tier H: leak-guard (optional, per domain) ---
-# The guard and its git wiring ship in the base; a domain turns it on by supplying its own pattern
-# files (~/.dotlocal/git-leak-markers and/or git-leak-sensitive). Without them the guard passes every
-# commit, which is correct for a domain that has nothing to keep out. hook-doctor plants a token the
-# markers match to prove the guard live, and only the domain knows one: `probe-marker=` in its
-# git-leak-policy.
-_lk=$(find "$OSRC/dot_dotlocal" -maxdepth 1 \( -name '*git-leak-markers*' -o -name '*git-leak-sensitive*' \) 2>/dev/null | head -1)
-if [ -z "$_lk" ]; then
-  note "info        Tier H: leak-guard not configured (optional; this domain supplies no pattern files)"
-else
-  note "OK          Tier H: leak-guard configured by this domain's pattern files"
-  # A pattern file that EXISTS but holds no pattern (only comments and blank lines, or zero bytes)
-  # counts as configured, so the deployed guard refuses every commit in every strict repository on
-  # the machine. It fails closed on purpose: reading it as "no patterns" would let a truncated file
-  # switch the guard off. Reported here, before it deploys. Advisory like the rest of Tier H.
-  for _pf in $(find "$OSRC/dot_dotlocal" -maxdepth 1 \( -name '*git-leak-markers*' -o -name '*git-leak-sensitive*' \) 2>/dev/null | sort); do
-    [ -f "$_pf" ] || continue
-    if ! grep -qvE '^[[:space:]]*(#|$)' "$_pf" 2>/dev/null; then
-      note "WARN        Tier H: $(basename "$_pf") exists but holds no patterns (only comments or blank lines); once deployed, leak-guard refuses every commit in every strict repository"
-      note "            fix: delete it if this domain has none of that vocabulary to keep out, or add a pattern on its first non-comment line"
-    fi
-  done
-  _lp=$(find "$OSRC/dot_dotlocal" -maxdepth 1 -name '*git-leak-policy*' 2>/dev/null | head -1)
-  if [ -z "$_lp" ] || ! grep -q '^probe-marker=' "$_lp" 2>/dev/null; then
-    note "advisory    Tier H: no probe-marker= in git-leak-policy, so hook-doctor cannot prove the guard live"
-  fi
-fi
+_fd = {"mod": None, "err": None, "tree": None, "fail": None}
 
-# The overlay is itself a repository the leak-guard classifies, from the same fleet record as every
-# other. An overlay the record does not declare gets the strict default: program markers and
-# sensitive terms are refused in it, so legitimate internal content passes only while the patterns
-# stay narrow. Declaring it makes that a decision instead of luck. Reported when the guard is
-# configured; never gating, since the machine chooses (`internal` or `private`, or leaving it strict).
-if [ -n "$_lk" ] && [ -f "$_fd" ]; then
-  _drc=0; _dv=$(FLEET_RECORD="$_rec" "$_fd" "$OSRC" leakPolicy 2>/dev/null) || _drc=$?
-  _prc=0; _dp=$(FLEET_RECORD="$_rec" "$_fd" --project "$OSRC" 2>/dev/null) || _prc=$?
-  if [ "$_drc" -ge 2 ] || [ "$_prc" -ge 2 ]; then
-    note "WARN        Tier H: the fleet record is unreadable (fleet-decl exit 2), so whether the overlay repository is declared in it is unknown; run: fleet-decl --check"
-  elif [ "$_drc" -eq 0 ] && [ -n "$_dv" ]; then
-    note "OK          Tier H: the overlay repository is declared in the fleet record (leakPolicy: $_dv)"
-  else
-    if [ "$_prc" -eq 0 ] && [ -n "$_dp" ]; then
-      _why="the overlay repository's record entry ($_dp) declares no leakPolicy"
-    else
-      _why="the overlay repository is not declared in the fleet record"
-    fi
-    note "CONSIDER    Tier H: $_why, so leak-guard treats it as strict: markers and sensitive terms are refused in it, and internal content passes only while the patterns stay narrow"
-    note "            if this repository is internal or private, add an entry whose scope covers it with leakPolicy: internal (or private) to the manifest; strict stays correct if you want it guarded (see docs/reference/fleet-manifest.md)"
-  fi
-fi
+
+class _Sink(object):
+    def __init__(self):
+        self.parts = []
+
+    def write(self, s):
+        self.parts.append(s)
+
+    def flush(self):
+        pass
+
+
+def _fd_internal(e):
+    return "fleet-decl: internal error (%s: %s); treat the record as unusable\n" % (type(e).__name__, e)
+
+
+def _fd_import():
+    import importlib.machinery
+    import importlib.util
+    prev = os.environ.get("FLEET_RECORD")
+    os.environ["FLEET_RECORD"] = REC          # fleet-decl reads its record's path when it loads
+    try:
+        loader = importlib.machinery.SourceFileLoader("fleet_decl", FD_PATH)
+        spec = importlib.util.spec_from_loader("fleet_decl", loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+    except Exception as e:
+        _fd["err"] = _fd_internal(e)
+        return
+    finally:
+        if prev is None:
+            os.environ.pop("FLEET_RECORD", None)
+        else:
+            os.environ["FLEET_RECORD"] = prev
+    original = mod.Record.load
+
+    def load_once(self):
+        if _fd["fail"] is not None:
+            raise mod.Exit(_fd["fail"])
+        if _fd["tree"] is None:
+            try:
+                original(self)
+            except mod.Exit as e:
+                _fd["fail"] = e.code
+                raise
+            _fd["tree"] = (self.root, self.projects, self.projects_is_map)
+        else:
+            self.root, self.projects, self.projects_is_map = _fd["tree"]
+        return self
+
+    mod.Record.load = load_once
+    _fd["mod"] = mod
+
+
+def fleet_decl(args):
+    """Run `fleet-decl <args>` in process: (exit status, stdout text, stderr text)."""
+    if _fd["mod"] is None and _fd["err"] is None:
+        _fd_import()
+    if _fd["err"] is not None:
+        return 2, "", _fd["err"]
+    mod = _fd["mod"]
+    del mod.OUT[:]
+    saved = sys.stderr
+    sink = _Sink()
+    sys.stderr = sink
+    try:
+        try:
+            mod.run(list(args))
+            rc = 0
+        except mod.Exit as e:
+            rc = e.code
+        except Exception as e:
+            del mod.OUT[:]
+            sink.write(_fd_internal(e))
+            rc = 2
+    finally:
+        sys.stderr = saved
+    text = "".join(mod.OUT)
+    del mod.OUT[:]
+    return rc, text, "".join(sink.parts)
+
+
+# --- chezmoi source names --------------------------------------------------------------------------
+
+def totarget(p):
+    """A chezmoi SOURCE relpath's TARGET relpath and the (sorted) attribute set of its LAST component."""
+    tgt = ""
+    la = []
+    for c in p.split("/"):
+        if c == ".":
+            continue
+        r = c
+        a = []
+        while True:
+            for pre in EXTERNAL_PREFIXES:
+                if r.startswith(pre):
+                    a.append(pre[:-1])
+                    r = r[len(pre):]
+                    break
+            else:
+                if r.startswith("literal_"):
+                    r = r[len("literal_"):]
+                    continue
+                break
+        if r.startswith("dot_"):
+            r = "." + r[4:]
+        tgt += "/" + r
+        la = a
+    # A template's `.tmpl` suffix is not part of its target: ssh/config.tmpl deploys ~/.ssh/config.
+    # Keeping it made a plain file in one layer and a template of the same target in the other look
+    # like two different files, and a reason written for the target never matched its template.
+    if tgt.endswith(".tmpl"):
+        tgt = tgt[:-5]
+    return tgt[1:], " ".join(sorted(la))
+
+
+def emit_targets(tree, want_dirs):
+    """The (target, attributes) of each directory (or file) a source tree deploys, in the order
+    `find` meets them. Skipped: version control, every dot-named entry (chezmoi never deploys one;
+    dotfiles are spelled dot_ in a source tree) and what a source tree holds but never deploys."""
+    res = []
+    if not os.path.isdir(tree):
+        return res
+
+    def rec(path, rel, top):
+        for e in scan(path):
+            name = e.name
+            if name.startswith("."):
+                continue
+            if top and name in NOT_DEPLOYED:
+                continue
+            r = rel + "/" + name if rel else name
+            if is_dir_nl(e):
+                if want_dirs:
+                    res.append(totarget(r))
+                rec(e.path, r, False)
+            elif not want_dirs and is_file_nl(e):
+                res.append(totarget(r))
+
+    rec(tree, "", True)
+    return res
+
+
+def srcdir(tree, target):
+    """The source path (relative to tree) of the first directory deploying target, or ""."""
+    def rec(path, rel, top):
+        for e in scan(path):
+            if top and e.name == ".git":
+                continue
+            if not is_dir_nl(e):
+                continue
+            r = rel + "/" + e.name if rel else e.name
+            if totarget(r)[0] == target:
+                return r
+            found = rec(e.path, r, False)
+            if found:
+                return found
+        return ""
+
+    if not os.path.isdir(tree):
+        return ""
+    return rec(tree, "", True)
+
+
+def ext_parents(tree):
+    """Each parent directory an external implies, sorted, once each. An external (.chezmoiexternal.toml,
+    or .toml.tmpl) makes its instance create every parent of its target, with plain attributes unless
+    the source tree declares that directory itself. Those directories never appear in the tree, so the
+    overlay's clone into ~/.local/share/<name> made ~/.local 0755 against the base's private 0700, with
+    chezmoi asking to overwrite ~/.local on every apply and nothing here to see. Each key is a target
+    path; a templated key contributes the part before its first `{{`. YAML and JSON externals files
+    are not read."""
+    found = set()
+    key_re = re.compile(r'^' + SP + r'*\[' + SP + r'*"([^"]*)"' + SP + r'*\]' + SP + r'*$')
+    for name in (".chezmoiexternal.toml", ".chezmoiexternal.toml.tmpl"):
+        text = read_text(tree + "/" + name)
+        if text is None:
+            continue
+        for ln in lines_of(text):
+            m = key_re.match(ln)
+            if m is None:
+                continue
+            k = m.group(1)
+            if "{{" in k:
+                k = k.split("{{", 1)[0]
+                if k.endswith("/"):
+                    k = k[:-1]
+                k = k + "/x"
+            d = dirname(k)
+            while d and d != "." and d != "/":
+                found.add(d)
+                d = dirname(d)
+    return sorted(found)
+
+
+def all_dirs(tree):
+    """(every directory the tree deploys or implies, the implied ones the tree does not declare)."""
+    explicit = emit_targets(tree, True)
+    declared = set(t for t, _ in explicit)
+    implicit = [d for d in ext_parents(tree) if d not in declared]
+    return explicit + [(d, "") for d in implicit], implicit
+
+
+def find_destructive(root):
+    """Everything under root named exact_*, remove_* or with _exact_ or _remove_ inside, in the
+    order `find` lists it; a `.git` is pruned, and a root that is itself a symlink is not entered."""
+    hits = []
+
+    def rec(path, name, entered):
+        if path.endswith("/.git"):
+            return
+        if (name.startswith("exact_") or "_exact_" in name or name.startswith("remove_")
+                or "_remove_" in name):
+            hits.append(path)
+        if entered:
+            for e in scan(path):
+                rec(e.path, e.name, is_dir_nl(e))
+
+    if os.path.lexists(root):
+        rec(root, basename(root), os.path.isdir(root) and not os.path.islink(root))
+    return hits
+
+
+_ignore_cache = {}
+
+
+def ignored(tree, target):
+    """Is target a literal line of the tree's .chezmoiignore? Templated or glob rules are not
+    evaluated here, so this can only ever UNDER-ignore, i.e. it may report a collision that ignores
+    would have excused, never hide a real one."""
+    if tree not in _ignore_cache:
+        text = read_text(tree + "/.chezmoiignore")
+        lines = set()
+        if text is not None:
+            for ln in lines_of(text):
+                if re.match(SP + r"*#", ln) or "{{" in ln:
+                    continue
+                lines.add(ln.rstrip(SPACE))
+        _ignore_cache[tree] = None if text is None else lines
+    s = _ignore_cache[tree]
+    return s is not None and target in s
+
+
+# --- the audit -------------------------------------------------------------------------------------
+
+def require(rel, desc):
+    """A required file must exist and not still carry the stub sentinel. A required piece may be
+    authored as a chezmoi TEMPLATE -- ssh/config.tmpl is the same provisioned thing as ssh/config.
+    Checking only the literal name reported the real home overlay's Brewfile.role.tmpl and
+    ssh/config.tmpl as MISSING and exited 1 on a fully provisioned overlay; an audit that cries wolf
+    on a correct setup trains you to ignore it."""
+    f = OSRC + "/" + rel
+    if not isf(f):
+        f = OSRC + "/" + rel + ".tmpl"
+    if not isf(f):
+        miss("%s (%s)" % (rel, desc))
+    else:
+        text = read_text(f)
+        if text is not None and STUB_MARK in text:
+            stub(rel)
+
+
+def has(rel):
+    return isf(OSRC + "/" + rel) or isf(OSRC + "/" + rel + ".tmpl")
+
+
+def file_has(path, regex):
+    text = read_text(path)
+    return text is not None and re.search(regex, text) is not None
+
+
+def trigger(trig, why, *inputs):
+    t = OSRC + "/" + trig
+    if not isf(t) and t.endswith(".tmpl"):
+        t = t[:-5]
+    if not isf(t):
+        miss("%s (%s; example: overlay-skeleton/%s.example or overlay-skeleton/opt-in/%s.example)"
+             % (trig, why, trig, trig))
+        return
+    ok = True
+    text = read_text(t) or ""
+    for inp in inputs:
+        if re.search('include "' + inp + r'(\.tmpl)?"', text) is None:
+            miss("%s does not hash %s, so a change to it never re-runs the trigger" % (trig, inp))
+            ok = False
+    if ok:
+        note("OK          Tier T: %s" % trig)
+
+
+def tier_t():
+    """Tier T, a function so --triggers can run it alone: triggers. The base re-runs its generators
+    only when ITS inputs change. An input this layer ships (the manifest, a settings fragment, a
+    skill list) reaches its deployed file on apply and never the generated one, unless the layer
+    carries a run_onchange_ script whose rendered text changes with that input -- which is what an
+    `include "<input>" | sha256sum` line does. A missing trigger is silent: the worktrunk config at
+    work kept the nested layout after the manifest declared bare containers. Each skeleton example
+    is overlay-skeleton/<trigger>.example."""
+    manifest = (OSRC + "/Devel/mani.yaml", OSRC + "/Devel/mani.yaml.tmpl")
+    if has("Devel/mani.yaml"):
+        if has("dot_dotlocal/worktrunk.toml"):
+            trigger("run_onchange_after_generate-worktrunk-config.sh.tmpl",
+                    "the manifest feeds worktrunk's config", "Devel/mani.yaml", "dot_dotlocal/worktrunk.toml")
+        else:
+            trigger("run_onchange_after_generate-worktrunk-config.sh.tmpl",
+                    "the manifest feeds worktrunk's config", "Devel/mani.yaml")
+        # Opt-in: only a manifest that declares per-project Claude settings needs them written.
+        if any(file_has(m, r"claude(Local|Dir)Settings:") for m in manifest):
+            trigger("run_onchange_after_apply-project-claude-settings.sh.tmpl",
+                    "declaring claudeLocalSettings or claudeDirSettings does not write it", "Devel/mani.yaml")
+    sd = "dot_dotlocal/claude/executable_settings-declared"
+    if has(sd):
+        trigger("run_onchange_after_merge-claude-settings.sh.tmpl",
+                "the settings fragment is merged into ~/.claude/settings.json", sd)
+        # Opt-in: only a fragment that declares plugins needs the installer (a machine that may not
+        # install plugins declares none, and carries no installer).
+        if file_has(OSRC + "/" + sd, r"enabledPlugins|extraKnownMarketplaces"):
+            trigger("run_onchange_after_install-claude-plugins.sh.tmpl",
+                    "declaring a plugin does not install it", sd)
+    # Opt-in: the mise trust step re-runs with the manifest only where a project opts in to mise
+    # trust, and with the domain's miserc fragment wherever the layer ships one.
+    mt = []
+    if has("Devel/mani.yaml") and any(file_has(m, r"miseTrust:") for m in manifest):
+        mt.append("Devel/mani.yaml")
+    if has("dot_dotlocal/mise/miserc.extra.toml"):
+        mt.append("dot_dotlocal/mise/miserc.extra.toml")
+    if mt:
+        trigger("run_onchange_after_trust-mise-configs.sh.tmpl",
+                "the mise trust step writes mise's miserc from these", *mt)
+    if has("dot_dotlocal/skill-externals.yaml"):
+        trigger("run_onchange_after_sync-skill-externals.sh.tmpl",
+                "the skill list is installed by skill-externals-sync", "dot_dotlocal/skill-externals.yaml")
+    # Opt-in and advisory: the gate installs a .git/hooks/pre-commit in this source repo, which some
+    # machines may not run custom hooks for.
+    if isf(OSRC + "/tests/run-all.sh") and not any(
+            n.startswith("run_onchange_install-test-gate.sh") for n in os.listdir(OSRC)):
+        note("NOTE        Tier T: tests/run-all.sh has no commit gate; opt in with "
+             "run_onchange_install-test-gate.sh.tmpl (example: "
+             "overlay-skeleton/opt-in/run_onchange_install-test-gate.sh.tmpl.example)")
+
+
+def check_manifest():
+    """The manifest's SCHEMA, checked on the DEPLOYED record (the source is a template): the same
+    `fleet-decl --check` every reader of the record trusts, so a typo'd key, a missing policy or a
+    half-declared canonical gates here rather than surfacing later as a guard quietly using its
+    default. Not yet deployed is reported, not gated: apply the overlay and re-run."""
+    global fail
+    if not isf(REC):
+        note("WARN        manifest: %s is not deployed yet; apply the overlay, then re-run" % home_safe(REC))
+    elif not isf(FD_PATH):
+        note("WARN        manifest: no fleet-decl in the base checkout, so its schema is not checked")
+    else:
+        rc, so, se = fleet_decl(["--check"])
+        mo = cmd_out(se + so)       # fleet-decl writes a diagnostic as it happens, its answer at exit
+        if rc == 0:
+            note("OK          manifest: %s passes fleet-decl --check" % home_safe(REC))
+        elif rc == 1:
+            for ln in lines_of(mo):
+                if ln.startswith("["):
+                    out("  MISSING     manifest: %s\n" % ln.strip(" \t"))
+            fail = 1
+        else:
+            miss("manifest: fleet-decl --check cannot read %s: %s" % (home_safe(REC), mo.split("\n")[0]))
+
+
+def read_lines_dropping_last_partial(text):
+    """The lines a shell `while read` loop sees: a final line with no newline is not one of them."""
+    return text.split("\n")[:-1]
+
+
+def check_gitignore():
+    """The global gitignore must carry the base's defaults. git reads ONE global ignore file, so the
+    overlay owns it and the defaults have to be copied in; this keeps the copy from drifting. The list
+    is the skeleton's example, every non-comment line above its domain-additions marker."""
+    global fail
+    gdef = BSRC + "/overlay-skeleton/dot_gitignore_global.example"
+    gi = OSRC + "/dot_gitignore_global"
+    if not isf(gi):
+        gi = gi + ".tmpl"
+    if not isf(gdef):
+        note("WARN        gitignore: the base has no default list (%s), so none is checked" % gdef)
+    elif not isf(gi):
+        miss("dot_gitignore_global (the global gitignore; it must carry the base defaults in %s)" % gdef)
+    else:
+        have = set(lines_of(read_text(gi) or ""))
+        missing = []
+        for ln in lines_of(read_text(gdef) or ""):
+            if ln.startswith("# --- domain-specific additions below ---"):
+                break
+            if re.match(SP + r"*#", ln) or re.match(SP + r"*$", ln):
+                continue
+            if ln not in have:
+                missing.append(ln.strip(" \t"))
+        if missing:
+            for ln in missing:
+                out("  MISSING     dot_gitignore_global lacks the base default: %s\n" % ln)
+            # The lines themselves, ready to append: the base adds defaults over time, and a reader
+            # who is only told one name per line has to work out where the list lives and what to do.
+            out("  (the base default list is overlay-skeleton/dot_gitignore_global.example)\n")
+            out("  fix: append these lines to dot_gitignore_global in the overlay source, "
+                "then apply the overlay:\n")
+            for ln in missing:
+                out("    %s\n" % ln)
+            fail = 1
+        else:
+            note("OK          gitignore: every base default is in dot_gitignore_global")
+
+
+def check_skills():
+    """Tier S: the skills layer (base ships the public half; the overlay supplies private fragments).
+    Promised when the skills layer was designed and initially not built, so every hybrid skill's
+    fragment was verified BY HAND -- the vigilance-instead-of-mechanism this auditor exists to replace."""
+    skdir = BSRC + "/dot_claude/skills"
+    if not os.path.isdir(skdir):
+        return
+    try:
+        names = sorted(os.listdir(skdir))
+    except OSError:
+        names = []
+    for name in names:
+        if name.startswith("."):
+            continue
+        sk = skdir + "/" + name + "/SKILL.md"
+        if not isf(sk):
+            continue
+        text = read_text(sk) or ""
+        # Pointer resolution: a public skill that defers to a fragment must have that fragment
+        # supplied by THIS overlay, or its deferral is a dead end for the reader.
+        for ref in sorted(set(re.findall(r"\.dotlocal/skills/[A-Za-z0-9._-]*\.md", text))):
+            frag = ref.rsplit("/", 1)[-1]
+            if isf(OSRC + "/dot_dotlocal/skills/" + frag):
+                note("OK          Tier S: skill '%s' -> fragment %s supplied" % (name, frag))
+            else:
+                # Non-gating by design: the public half must stand alone on a machine whose domain
+                # has nothing to add, so an unsupplied fragment is a gap to notice, not a broken overlay.
+                note("WARN        Tier S: skill '%s' defers to %s, which this overlay does not supply"
+                     % (name, frag))
+    # Publish-safety: the base is PUBLIC. Its skills must not carry this domain's private vocabulary.
+    # The vocabulary is read from the OVERLAY at runtime, so the public base never embeds the patterns
+    # it is being checked against -- the same reason the leak-guard keeps its word list private.
+    vocab = OSRC + "/dot_dotlocal/git-leak-markers"
+    if isf(vocab):
+        first = ""
+        for ln in lines_of(read_text(vocab) or ""):
+            if re.match(SP + r"*#", ln) or re.match(SP + r"*$", ln):
+                continue
+            first = ln
+            break
+        if first:
+            # The pattern is the domain's own POSIX extended regex, so the system grep reads it.
+            hits = lines_of(spawn(["grep", "-rInE", first, skdir])[1])[:5]
+            if hits:
+                for h in hits:
+                    if h:
+                        out("  found       %s\n" % h)
+                miss("public base skills carry this domain's private vocabulary (above) — move that "
+                     "content into an overlay fragment; the base is world-readable")
+
+
+def check_signers():
+    """Tier V: signing verification material (ADVISORY, never gating).
+
+    `allowed_signers` is a shared, overlay-managed asset: every signing repo on this machine points
+    `gpg.ssh.allowedSignersFile` at the same file, so one bad or absent copy degrades signature
+    VERIFICATION everywhere at once, silently -- git reports an unverified signature much the same
+    way it reports a missing signer file.
+
+    REPORTED, NEVER ENFORCED, and that is a deliberate constraint rather than laziness: signing is
+    legitimately disabled in some environments. Where an agent's sandbox cannot reach ~/.ssh at all,
+    even for a signing key, requiring signers would turn a correct setup into a hard failure --
+    exactly the cry-wolf failure the `require` helper above already documents for templated files. An
+    advisory line is useful; a gate here would be wrong."""
+    rc, o = spawn(["git", "config", "--get", "gpg.ssh.allowedSignersFile"])
+    asf = cmd_out(o)
+    if asf.startswith("~/"):
+        asf = HOME + "/" + asf[2:]
+    if not asf:
+        note("info        Tier V: no allowedSignersFile configured (signature verification is off here)")
+    elif not isf(asf):
+        note("advisory    Tier V: allowedSignersFile points at a missing file: %s" % home_safe(asf))
+        note("            signature verification cannot succeed; not gating (signing may be off by design)")
+    else:
+        # A principal line is "<principal> [namespaces=...] <keytype> <key>". Comment and blank lines
+        # do not count -- a file containing only comments looks populated and verifies nothing.
+        pat = re.compile(r"[^# \t\n\v\f\r]+" + SP + r"+.*(ssh-|sk-ssh-)")
+        n = sum(1 for ln in lines_of(read_text(asf) or "") if pat.match(ln))
+        if n == 0:
+            note("advisory    Tier V: allowedSignersFile has no principal lines: %s" % home_safe(asf))
+        else:
+            note("OK          Tier V: allowedSignersFile present, %d principal(s)" % n)
+
+
+def leak_files():
+    """The names in the domain's dot_dotlocal that hold leak-guard patterns, in directory order."""
+    try:
+        names = os.listdir(OSRC + "/dot_dotlocal")
+    except OSError:
+        return []
+    return [n for n in names if "git-leak-markers" in n or "git-leak-sensitive" in n]
+
+
+def check_leak_guard():
+    """Tier H: leak-guard (optional, per domain). The guard and its git wiring ship in the base; a
+    domain turns it on by supplying its own pattern files (~/.dotlocal/git-leak-markers and/or
+    git-leak-sensitive). Without them the guard passes every commit, which is correct for a domain
+    that has nothing to keep out. hook-doctor plants a token the markers match to prove the guard
+    live, and only the domain knows one: `probe-marker=` in its git-leak-policy."""
+    lk = leak_files()
+    if not lk:
+        note("info        Tier H: leak-guard not configured (optional; this domain supplies no pattern files)")
+        return
+    note("OK          Tier H: leak-guard configured by this domain's pattern files")
+    # A pattern file that EXISTS but holds no pattern (only comments and blank lines, or zero bytes)
+    # counts as configured, so the deployed guard refuses every commit in every strict repository on
+    # the machine. It fails closed on purpose: reading it as "no patterns" would let a truncated file
+    # switch the guard off. Reported here, before it deploys. Advisory like the rest of Tier H.
+    for name in sorted(lk):
+        pf = OSRC + "/dot_dotlocal/" + name
+        if not isf(pf):
+            continue
+        text = read_text(pf) or ""
+        if not any(not re.match(SP + r"*(#|$)", ln) for ln in lines_of(text)):
+            note("WARN        Tier H: %s exists but holds no patterns (only comments or blank lines); "
+                 "once deployed, leak-guard refuses every commit in every strict repository" % name)
+            note("            fix: delete it if this domain has none of that vocabulary to keep out, "
+                 "or add a pattern on its first non-comment line")
+    policy = ""
+    try:
+        for n in os.listdir(OSRC + "/dot_dotlocal"):
+            if "git-leak-policy" in n:
+                policy = OSRC + "/dot_dotlocal/" + n
+                break
+    except OSError:
+        pass
+    if not policy or not file_has(policy, r"(?m)^probe-marker="):
+        note("advisory    Tier H: no probe-marker= in git-leak-policy, so hook-doctor cannot prove the guard live")
+    # The overlay is itself a repository the leak-guard classifies, from the same fleet record as every
+    # other. An overlay the record does not declare gets the strict default: program markers and
+    # sensitive terms are refused in it, so legitimate internal content passes only while the patterns
+    # stay narrow. Declaring it makes that a decision instead of luck. Reported when the guard is
+    # configured; never gating, since the machine chooses (`internal` or `private`, or leaving it strict).
+    if isf(FD_PATH):
+        drc, dv, _ = fleet_decl([OSRC, "leakPolicy"])
+        dv = cmd_out(dv)
+        prc, dp, _ = fleet_decl(["--project", OSRC])
+        dp = cmd_out(dp)
+        if drc >= 2 or prc >= 2:
+            note("WARN        Tier H: the fleet record is unreadable (fleet-decl exit 2), so whether the "
+                 "overlay repository is declared in it is unknown; run: fleet-decl --check")
+        elif drc == 0 and dv:
+            note("OK          Tier H: the overlay repository is declared in the fleet record (leakPolicy: %s)" % dv)
+        else:
+            if prc == 0 and dp:
+                why = "the overlay repository's record entry (%s) declares no leakPolicy" % dp
+            else:
+                why = "the overlay repository is not declared in the fleet record"
+            note("CONSIDER    Tier H: %s, so leak-guard treats it as strict: markers and sensitive terms "
+                 "are refused in it, and internal content passes only while the patterns stay narrow" % why)
+            note("            if this repository is internal or private, add an entry whose scope covers "
+                 "it with leakPolicy: internal (or private) to the manifest; strict stays correct if "
+                 "you want it guarded (see docs/reference/fleet-manifest.md)")
+
 
 # ============================================================================================
 # Cross-layer safety — base <-> overlay are two chezmoi instances both targeting ~. Their managed
-# sets must stay disjoint (no co-owned target FILE) and neither may put a DELETING attribute (exact_/remove_) on a co-owned or
-# shared directory, or conflicting perms on a co-owned one. (Born from a real data-loss incident.)
+# sets must stay disjoint (no co-owned target FILE) and neither may put a DELETING attribute
+# (exact_/remove_) on a co-owned or shared directory, or conflicting perms on a co-owned one.
+# (Born from a real data-loss incident.)
 # ============================================================================================
-TAB=$(printf '\t')
 
-# Map a chezmoi SOURCE relpath to its TARGET relpath + the (sorted) attribute-set on its LAST component.
-_totarget() {
-  _p=$1; _tgt=""; _la=""; _oIFS=$IFS; IFS=/
-  for _c in $_p; do
-    [ "$_c" = "." ] && continue
-    _r=$_c; _a=""
-    while :; do
-      case $_r in
-        encrypted_*)  _a="${_a}encrypted ";  _r=${_r#encrypted_} ;;
-        private_*)    _a="${_a}private ";    _r=${_r#private_} ;;
-        readonly_*)   _a="${_a}readonly ";   _r=${_r#readonly_} ;;
-        exact_*)      _a="${_a}exact ";      _r=${_r#exact_} ;;
-        executable_*) _a="${_a}executable "; _r=${_r#executable_} ;;
-        symlink_*)    _a="${_a}symlink ";    _r=${_r#symlink_} ;;
-        create_*)     _a="${_a}create ";     _r=${_r#create_} ;;
-        modify_*)     _a="${_a}modify ";     _r=${_r#modify_} ;;
-        remove_*)     _a="${_a}remove ";     _r=${_r#remove_} ;;
-        literal_*)    _r=${_r#literal_} ;;
-        *) break ;;
-      esac
-    done
-    case $_r in dot_*) _r=".${_r#dot_}" ;; esac
-    _tgt="$_tgt/$_r"; _la=$_a
-  done
-  IFS=$_oIFS
-  # A template's `.tmpl` suffix is not part of its target: ssh/config.tmpl deploys ~/.ssh/config.
-  # Keeping it made a plain file in one layer and a template of the same target in the other look
-  # like two different files, and a reason written for the target never matched its template.
-  _tgt=${_tgt%.tmpl}
-  printf '%s\t%s\n' "${_tgt#/}" "$(printf '%s' "$_la" | tr ' ' '\n' | sort | tr '\n' ' ' | sed 's/^ *//;s/ *$//')"
-}
+def cross_layer():
+    global fail
+    conflicts = [0]
 
-# Emit "target<TAB>attrs" per managed directory in a source tree (skip VCS + non-deployed meta dirs).
-# Both walks skip what a source tree holds but never deploys: tests/, setup/ and overlay-skeleton/,
-# and the Nx workspace, which runs from the source tree only (node_modules/, tools/, package.json, package-lock.json,
-# nx.json), each listed in .chezmoiignore. Walking node_modules/ also ran the per-file loop below
-# over thousands of files no apply ever writes.
-#
-# Same as _emit_dirs but for FILES, and skipping chezmoi METADATA (.chezmoi*), which exists in
-# both trees by design and is never a deployed target -- counting it would false-positive forever.
-_emit_files() {
-  [ -d "$1" ] || return 0
-  ( CDPATH= cd -- "$1" && find . -type f \
-      ! -path './.git' ! -path './.git/*' \
-      ! -name '.chezmoi*' ! -path './.chezmoi*' \
-      ! -name '.chezmoitemplates' ! -path './.chezmoitemplates/*' \
-      ! -path './tests' ! -path './tests/*' ! -path './setup' ! -path './setup/*' \
-      ! -path './overlay-skeleton' ! -path './overlay-skeleton/*' \
-      ! -path './node_modules' ! -path './node_modules/*' ! -path './tools' ! -path './tools/*' \
-      ! -path './package.json' ! -path './package-lock.json' ! -path './nx.json' -print ) \
-  | while IFS= read -r _pp; do
-      [ "$_pp" = "." ] && continue
-      # chezmoi never deploys a source entry whose name starts with `.` (the repository's
-      # .gitignore, say); dotfiles are spelled dot_ in a source tree.
-      case "/${_pp#./}" in */.*) continue ;; esac
-      _totarget "${_pp#./}"
-    done
-}
+    def xbad(s):
+        out("  CONFLICT    %s\n" % s)
+        conflicts[0] += 1
 
-_emit_dirs() {
-  [ -d "$1" ] || return 0
-  ( CDPATH= cd -- "$1" && find . -type d \
-      ! -path './.git' ! -path './.git/*' \
-      ! -name '.chezmoitemplates' ! -path './.chezmoitemplates/*' \
-      ! -path './tests' ! -path './tests/*' ! -path './setup' ! -path './setup/*' \
-      ! -path './overlay-skeleton' ! -path './overlay-skeleton/*' \
-      ! -path './node_modules' ! -path './node_modules/*' ! -path './tools' ! -path './tools/*' \
-      ! -path './package.json' ! -path './package-lock.json' ! -path './nx.json' -print ) \
-  | while IFS= read -r _pp; do
-      [ "$_pp" = "." ] && continue
-      # chezmoi never deploys a source entry whose name starts with `.` (the repository's
-      # .gitignore, say); dotfiles are spelled dot_ in a source tree.
-      case "/${_pp#./}" in */.*) continue ;; esac
-      _totarget "${_pp#./}"
-    done
-}
+    out("\n")
+    out("cross-layer safety (base <-> overlay):\n")
 
-echo
-echo "cross-layer safety (base <-> overlay):"
-xmark=$(mktemp "$_TMP/xdoctor.XXXXXX"); btmp=$(mktemp "$_TMP/xdoctor-b.XXXXXX")
-bftmp=$(mktemp "$_TMP/xdoctor-bf.XXXXXX")
-trap 'rm -f "$xmark" "$btmp" "$bftmp"' EXIT
-xbad() { printf '  CONFLICT    %s\n' "$*"; printf 'x\n' >> "$xmark"; }
+    # (1) Destructive attributes anywhere (exact_/remove_) — the ONLY attrs that delete unmanaged
+    #     files. A stray exact_ on a co-owned dir (~/.local/bin, ~/.config) wipes the other layer +
+    #     real tools.
+    dz = find_destructive(BSRC) + find_destructive(OSRC)
+    if dz:
+        for d in dz:
+            out("  found       %s\n" % d)
+        xbad("'exact_'/'remove_' attribute present (above) — it deletes unmanaged files in its target "
+             "dir; forbidden on the co-owned home tree. Remove it, or confine it to a directory ONLY "
+             "this layer owns.")
 
-# (1) Destructive attributes anywhere (exact_/remove_) — the ONLY attrs that delete unmanaged files.
-#     A stray exact_ on a co-owned dir (~/.local/bin, ~/.config) wipes the other layer + real tools.
-_dz=$(find "$BSRC" "$OSRC" -path '*/.git' -prune -o \( -name 'exact_*' -o -name '*_exact_*' -o -name 'remove_*' -o -name '*_remove_*' \) -print 2>/dev/null || true)
-if [ -n "$_dz" ]; then
-  printf '%s\n' "$_dz" | while IFS= read -r _d; do [ -n "$_d" ] && printf '  found       %s\n' "$_d"; done
-  xbad "'exact_'/'remove_' attribute present (above) — it deletes unmanaged files in its target dir; forbidden on the co-owned home tree. Remove it, or confine it to a directory ONLY this layer owns."
-fi
+    # (2) Directory attribute conflicts on co-owned dirs (e.g. private_ vs plain -> 0700<->0755
+    #     flip-flop). Seen on a machine as chezmoi asking, on every apply, to overwrite the
+    #     directory: each instance resets the mode the other set. The report names both source
+    #     entries and the rename that makes the overlay agree, taking the base's own name for the
+    #     same target as the one to match.
+    base_dirs, base_implicit = all_dirs(BSRC)
+    over_dirs, over_implicit = all_dirs(OSRC)
+    base_attrs = {}
+    for t, a in base_dirs:
+        base_attrs.setdefault(t, []).append(a)
+    for otgt, oattr in over_dirs:
+        if not otgt:
+            continue
+        if otgt not in base_attrs:
+            continue
+        battr = "\n".join(base_attrs[otgt])
+        if battr == oattr:
+            continue
+        bsp = srcdir(BSRC, otgt)
+        if otgt in over_implicit:
+            xbad("directory '~/%s' is managed by both layers with different attributes — base [%s] as "
+                 "'%s', overlay [none] as the parent of an external in its .chezmoiexternal file, which "
+                 "has no entry for it in the source tree. Each apply resets the other's mode, so "
+                 "chezmoi asks to overwrite it every time. Fix in the overlay repository: declare it as the base does, mkdir -p "
+                 "'%s' && touch '%s/.keep', and commit the .keep"
+                 % (otgt, battr or "none", bsp, bsp, bsp))
+        elif otgt in base_implicit:
+            osp = srcdir(OSRC, otgt)
+            xbad("directory '~/%s' is managed by both layers with different attributes — base [none] "
+                 "as the parent of an external in its .chezmoiexternal file, overlay [%s] as '%s'. "
+                 "Each apply resets the other's mode, so chezmoi asks to overwrite it every time. "
+                 "Make the overlay's entry plain, or report it against the base."
+                 % (otgt, oattr or "none", osp))
+        else:
+            osp = srcdir(OSRC, otgt)
+            want = dirname(osp) + "/" + basename(bsp)
+            if want.startswith("./"):
+                want = want[2:]
+            xbad("directory '~/%s' is managed by both layers with different attributes — base [%s] as "
+                 "'%s', overlay [%s] as '%s'. Each apply resets the other's mode, so chezmoi asks to "
+                 "overwrite it every time. Fix in the overlay repository: git mv '%s' '%s'"
+                 % (otgt, battr or "none", bsp, oattr or "none", osp, osp, want))
 
-# (2) Directory attribute conflicts on co-owned dirs (e.g. private_ vs plain -> 0700<->0755 flip-flop).
-#     Seen on a machine as chezmoi asking, on every apply, to overwrite the directory: each instance
-#     resets the mode the other set. The report names both source entries and the rename that makes
-#     the overlay agree, taking the base's own name for the same target as the one to match.
-_srcdir() {  # _srcdir <tree> <target>: the source path (relative to <tree>) of the directory deploying <target>
-  ( CDPATH= cd -- "$1" && find . -type d ! -path './.git' ! -path './.git/*' -print ) \
-  | while IFS= read -r _sp; do
-      [ "$_sp" = "." ] && continue
-      [ "$(_totarget "${_sp#./}" | cut -f1)" = "$2" ] && { printf '%s\n' "${_sp#./}"; break; }
-    done
-}
-# An external (.chezmoiexternal.toml, or .toml.tmpl) makes its instance create every parent of its
-# target, with plain attributes unless the source tree declares that directory itself. Those
-# directories never appear in the tree, so the overlay's clone into ~/.local/share/<name> made
-# ~/.local 0755 against the base's private 0700, with chezmoi asking to overwrite ~/.local on
-# every apply and nothing here to see. Each key is a target path; a templated key contributes the
-# part before its first `{{`. YAML and JSON externals files are not read.
-_ext_parents() {  # _ext_parents <tree>: each parent directory an external implies, one per line
-  _tpl='{{'
-  for _ef in "$1/.chezmoiexternal.toml" "$1/.chezmoiexternal.toml.tmpl"; do
-    [ -f "$_ef" ] || continue
-    sed -n 's/^[[:space:]]*\[[[:space:]]*"\([^"]*\)"[[:space:]]*\][[:space:]]*$/\1/p' "$_ef"
-  done | while IFS= read -r _k; do
-    case "$_k" in *"$_tpl"*) _k=${_k%%"$_tpl"*}; _k=${_k%/}; _k="$_k/x" ;; esac
-    _d=$(dirname -- "$_k")
-    while [ -n "$_d" ] && [ "$_d" != . ] && [ "$_d" != / ]; do printf '%s\n' "$_d"; _d=$(dirname -- "$_d"); done
-  done | sort -u
-}
-_all_dirs() {  # _all_dirs <tree> <implicit-list-out>: explicit source dirs, then implied ones not declared
-  _emit_dirs "$1" > "$2.explicit"
-  _ext_parents "$1" | while IFS= read -r _d; do
-    awk -F"$TAB" -v t="$_d" '$1==t{f=1} END{exit !f}' "$2.explicit" || printf '%s\n' "$_d"
-  done > "$2"
-  cat "$2.explicit"; while IFS= read -r _d; do printf '%s\t\n' "$_d"; done < "$2"
-  rm -f "$2.explicit"
-}
-_bimp=$(mktemp "$_TMP/xdoctor-bi.XXXXXX"); _oimp=$(mktemp "$_TMP/xdoctor-oi.XXXXXX")
-_all_dirs "$BSRC" "$_bimp" > "$btmp"
-_all_dirs "$OSRC" "$_oimp" | while IFS="$TAB" read -r _otgt _oattr; do
-  [ -n "$_otgt" ] || continue
-  if _battr=$(awk -F"$TAB" -v t="$_otgt" '$1==t{print $2; f=1} END{exit !f}' "$btmp"); then
-    if [ "$_battr" != "$_oattr" ]; then
-      _bsp=$(_srcdir "$BSRC" "$_otgt")
-      if grep -qxF "$_otgt" "$_oimp"; then
-        xbad "directory '~/$_otgt' is managed by both layers with different attributes — base [${_battr:-none}] as '$_bsp', overlay [none] as the parent of an external in its .chezmoiexternal file, which has no entry for it in the source tree. Each apply resets the other's mode, so chezmoi asks to overwrite it every time. Fix in the overlay repository: declare it as the base does, mkdir -p '$_bsp' && touch '$_bsp/.keep', and commit the .keep"
-      elif grep -qxF "$_otgt" "$_bimp"; then
-        _osp=$(_srcdir "$OSRC" "$_otgt")
-        xbad "directory '~/$_otgt' is managed by both layers with different attributes — base [none] as the parent of an external in its .chezmoiexternal file, overlay [${_oattr:-none}] as '$_osp'. Each apply resets the other's mode, so chezmoi asks to overwrite it every time. Make the overlay's entry plain, or report it against the base."
-      else
-        _osp=$(_srcdir "$OSRC" "$_otgt")
-        _want="$(dirname -- "$_osp")/$(basename -- "$_bsp")"; _want=${_want#./}
-        xbad "directory '~/$_otgt' is managed by both layers with different attributes — base [${_battr:-none}] as '$_bsp', overlay [${_oattr:-none}] as '$_osp'. Each apply resets the other's mode, so chezmoi asks to overwrite it every time. Fix in the overlay repository: git mv '$_osp' '$_want'"
-      fi
-    fi
-  fi
-done
+    # (2b) The SAME TARGET FILE owned by BOTH layers. The rule at the top of this section -- managed
+    # sets stay disjoint -- was stated but never enforced: only directory ATTRIBUTES were compared,
+    # so a co-owned FILE passed silently and became last-apply-wins, each instance behaving
+    # correctly by its own lights and neither able to see the other. That is the same silent-loss
+    # shape as a stray exact_, and it is invisible after the fact. Repo docs are excluded with the
+    # rest of the metadata. Honor each tree's .chezmoiignore for this comparison: a file both trees
+    # carry but neither DEPLOYS (agent context like CLAUDE.md, repo READMEs) is not a collision.
+    base_files = set(t for t, _ in emit_targets(BSRC, False))
+    over_files = emit_targets(OSRC, False)
+    for otgt, _ in over_files:
+        if not otgt:
+            continue
+        # A run_ script is executed by its own instance and deployed nowhere, so a same-named script
+        # in each tree is two scripts, not one file with two owners. Counting it failed a correct overlay.
+        if otgt.rsplit("/", 1)[-1].startswith("run_"):
+            continue
+        if otgt in base_files:
+            if ignored(BSRC, otgt) or ignored(OSRC, otgt):
+                continue
+            xbad("co-owned file '%s' is managed by BOTH layers — last-apply-wins, silently. Give it "
+                 "exactly one owner; if the other layer needs a say, use the ~/.dotlocal "
+                 "fragment-include indirection." % otgt)
 
-rm -f "$_bimp" "$_oimp"
+    # (3) Always-print destructive-directive summary — the "be careful, review this" line, never silent.
+    for who, d in (("base", BSRC), ("overlay", OSRC)):
+        text = read_text(d + "/.chezmoiremove") if isf(d + "/.chezmoiremove") else None
+        if text is None:
+            continue
+        # The file is a TEMPLATE. Printing it raw listed '{{ if ... }}' and '{{ end }}' as if they were
+        # removal targets, and left the reader unable to tell whether a guarded entry applies to THIS
+        # machine -- in a summary whose entire job is to warn before something is deleted. Control
+        # lines are now shown as the guard they are, and entries inside one are marked conditional.
+        guard = ""
+        for raw in lines_of(text):
+            if re.match(SP + r"*#", raw) or re.match(SP + r"*$", raw):
+                continue
+            ln = raw.strip(" \t")
+            if not ln:
+                continue
+            if re.search(r"\{\{.*end.*\}\}", ln):
+                guard = ""
+                continue
+            if "{{" in ln:
+                guard = ln.replace("{", "").replace("}", "").strip(SPACE + "-")
+                continue
+            if guard:
+                out("  removes (%s)  %s   [ONLY IF: %s -- depends on this machine]\n" % (who, ln, guard))
+            else:
+                out("  removes (%s)  %s   [ALWAYS]\n" % (who, ln))
 
-# (2b) The SAME TARGET FILE owned by BOTH layers. The rule at the top of this section -- managed
-# sets stay disjoint -- was stated but never enforced: only directory ATTRIBUTES were compared, so a
-# co-owned FILE passed silently and became last-apply-wins, each instance behaving correctly by its
-# own lights and neither able to see the other. That is the same silent-loss shape as a stray exact_,
-# and it is invisible after the fact. Repo docs are excluded above with the rest of the metadata.
-# Honor each tree's .chezmoiignore for this comparison: a file both trees carry but neither
-# DEPLOYS (agent context like CLAUDE.md, repo READMEs) is not a collision. Literal lines only --
-# templated or glob rules are not evaluated here, so this can only ever UNDER-ignore, i.e. it may
-# report a collision that ignores would have excused, never hide a real one.
-_ignored() {  # _ignored <tree> <target-path>
-  _ig="$1/.chezmoiignore"; [ -f "$_ig" ] || return 1
-  grep -v '^[[:space:]]*#' "$_ig" 2>/dev/null | grep -v '{{' \
-    | sed 's/[[:space:]]*$//' | grep -qxF "$2"
-}
+    if conflicts[0]:
+        fail = 1
+    else:
+        note("OK          no cross-layer conflicts")
 
-_emit_files "$BSRC" > "$bftmp"
-_emit_files "$OSRC" | while IFS="$TAB" read -r _otgt _oattr; do
-  [ -n "$_otgt" ] || continue
-  # A run_ script is executed by its own instance and deployed nowhere, so a same-named script in
-  # each tree is two scripts, not one file with two owners. Counting it failed a correct overlay.
-  case "${_otgt##*/}" in run_*) continue ;; esac
-  if awk -F"$TAB" -v t="$_otgt" '$1==t{f=1} END{exit !f}' "$bftmp"; then
-    _ignored "$BSRC" "$_otgt" && continue
-    _ignored "$OSRC" "$_otgt" && continue
-    xbad "co-owned file '$_otgt' is managed by BOTH layers — last-apply-wins, silently. Give it exactly one owner; if the other layer needs a say, use the ~/.dotlocal fragment-include indirection."
-  fi
-done
 
-# (3) Always-print destructive-directive summary — the "be careful, review this" line, never silent.
-for _pair in "base=$BSRC" "overlay=$OSRC"; do
-  _who=${_pair%%=*}; _dir=${_pair#*=}
-  if [ -f "$_dir/.chezmoiremove" ]; then
-    # The file is a TEMPLATE. Printing it raw listed '{{ if ... }}' and '{{ end }}' as if they were
-    # removal targets, and left the reader unable to tell whether a guarded entry applies to THIS
-    # machine -- in a summary whose entire job is to warn before something is deleted. Control lines
-    # are now shown as the guard they are, and entries inside one are marked conditional.
-    _guard=""
-    grep -vE '^[[:space:]]*#|^[[:space:]]*$' "$_dir/.chezmoiremove" 2>/dev/null \
-      | while IFS= read -r _ln; do
-          [ -n "$_ln" ] || continue
-          case "$_ln" in
-            *'{{'*'end'*'}}'*) _guard=""; continue ;;
-            *'{{'*)            _guard=$(printf '%s' "$_ln" | tr -d '{}' | sed 's/^[[:space:]-]*//;s/[[:space:]-]*$//'); continue ;;
-          esac
-          if [ -n "$_guard" ]; then
-            printf '  removes (%s)  %s   [ONLY IF: %s -- depends on this machine]\n' "$_who" "$_ln" "$_guard"
-          else
-            printf '  removes (%s)  %s   [ALWAYS]\n' "$_who" "$_ln"
-          fi
-        done
-  fi
-done
-
-if [ -s "$xmark" ]; then fail=1; else note "OK          no cross-layer conflicts"; fi
-
-# --- Tier P: a reason to be private (ADVISORY, never gating) ---
+# --- Tier P: a reason to be private (ADVISORY, never gating) ---------------------------------------
 # Public by default: every file the overlay deploys either carries one of five reasons to stay private,
 # or is a candidate to move to the base, with the private part supplied through a ~/.dotlocal fragment,
 # chezmoi data, the repository manifest or an environment variable. The reasons are listed in
-# PRIVATE-REASONS at the overlay source root, one "target-glob<TAB>reason<TAB>why" line each; the
-# glob is matched against the deployed path relative to $HOME, and `*` crosses `/`. Advisory, so an
-# overlay written before the list existed still passes, and its report is the list of what to move.
-echo
-echo "Tier P: reasons to stay private (advisory):"
-_reasons="$OSRC/PRIVATE-REASONS"
-if [ ! -f "$_reasons" ]; then
-  note "ADVISORY    Tier P: no PRIVATE-REASONS at the overlay root, so no file states why it is private"
-else
-  _ptmp=$(mktemp "$_TMP/xdoctor-p.XXXXXX")
-  _emit_files "$OSRC" | while IFS="$TAB" read -r _t _a; do
-    [ -n "$_t" ] || continue
-    _ignored "$OSRC" "$_t" && continue
-    _hit=""; _why=""
-    while IFS="$TAB" read -r _g _r _rest; do
-      case "$_g" in ''|'#'*) continue ;; esac
-      # shellcheck disable=SC2254 -- the glob is the point
-      case "$_t" in $_g) _hit=$_r; break ;; esac
-    done < "$_reasons"
-    if [ -z "$_hit" ]; then
-      printf '  UNREASONED  %s\n' "$_t"; printf 'u\n' >> "$_ptmp"
-    else
-      case "$_hit" in
-        secrets|identity|infra|domain-program|domain-context) ;;
-        *) printf '  BADREASON   %s  (%s is not one of: secrets identity infra domain-program domain-context)\n' "$_t" "$_hit"
-           printf 'b\n' >> "$_ptmp" ;;
-      esac
-    fi
-  done
-  _nu=$(grep -c u "$_ptmp" 2>/dev/null || true); _nb=$(grep -c b "$_ptmp" 2>/dev/null || true)
-  rm -f "$_ptmp"
-  if [ "${_nu:-0}" -eq 0 ] && [ "${_nb:-0}" -eq 0 ]; then
-    note "OK          Tier P: every overlay file states a reason to stay private"
-  else
-    note "ADVISORY    Tier P: ${_nu:-0} file(s) with no reason (candidates to move to the base), ${_nb:-0} with an unknown reason"
-  fi
-fi
+# PRIVATE-REASONS at the overlay source root, one "target-glob<TAB>reason<TAB>why" line each; the glob
+# is matched against the deployed path relative to $HOME, and `*` crosses `/`. Advisory, so an overlay
+# written before the list existed still passes, and its report is the list of what to move.
 
-# --- Tier W: workspace trust (ADVISORY, never gating) ---
+def tier_p():
+    import fnmatch
+    out("\n")
+    out("Tier P: reasons to stay private (advisory):\n")
+    reasons = OSRC + "/PRIVATE-REASONS"
+    if not isf(reasons):
+        note("ADVISORY    Tier P: no PRIVATE-REASONS at the overlay root, so no file states why it is private")
+        return
+    rules = []
+    # A final line with no newline is not read: the shell loop this replaces did not read it either.
+    for ln in read_lines_dropping_last_partial(read_text(reasons) or ""):
+        parts = re.split(r"\t+", ln.lstrip("\t"), maxsplit=2)
+        g = parts[0]
+        r = parts[1] if len(parts) > 1 else ""
+        if g == "" or g.startswith("#"):
+            continue
+        rules.append((g, r))
+    nu = nb = 0
+    for t, _ in emit_targets(OSRC, False):
+        if not t:
+            continue
+        if ignored(OSRC, t):
+            continue
+        hit = ""
+        for g, r in rules:
+            if fnmatch.fnmatchcase(t, g):
+                hit = r
+                break
+        if not hit:
+            out("  UNREASONED  %s\n" % t)
+            nu += 1
+        elif hit not in ("secrets", "identity", "infra", "domain-program", "domain-context"):
+            out("  BADREASON   %s  (%s is not one of: secrets identity infra domain-program "
+                "domain-context)\n" % (t, hit))
+            nb += 1
+    if nu == 0 and nb == 0:
+        note("OK          Tier P: every overlay file states a reason to stay private")
+    else:
+        note("ADVISORY    Tier P: %d file(s) with no reason (candidates to move to the base), %d with "
+             "an unknown reason" % (nu, nb))
+
+
+# --- Tier W: workspace trust (ADVISORY, never gating) ----------------------------------------------
 # Claude Code refuses a background session in a directory whose trust prompt nobody has accepted, and
 # only a person can accept it. claude-trust-check lists the manifest's directories still waiting.
 # Names only, never a path: this report is read aloud or retyped off a machine. Silent when the tool
@@ -688,27 +1250,53 @@ fi
 # Skipped on the work domain unless asked for (OVERLAY_DOCTOR_TRUST=1): there the manifest lists
 # hundreds of repositories, few of them places a background session is launched, so the list is noise
 # and the check is slow. The domain is this machine's chezmoi data; with no chezmoi it runs.
-_domain=$(chezmoi data --format json 2>/dev/null | jq -r '.domain // empty' 2>/dev/null || true)
-if [ "$_domain" = work ] && [ "${OVERLAY_DOCTOR_TRUST:-0}" != 1 ]; then
-  note "skipped     Tier W: workspace trust is not checked on the work domain (OVERLAY_DOCTOR_TRUST=1 runs it)"
-elif command -v claude-trust-check >/dev/null 2>&1 && [ -f "$_rec" ]; then
-  _trc=0; _trn=$(FLEET_RECORD="$_rec" claude-trust-check --names-only 2>/dev/null) || _trc=$?
-  case "$_trc" in
-    0) note "OK          Tier W: every manifest directory has accepted Claude Code's workspace trust" ;;
-    1)
-      _trk=$(printf '%s\n' "$_trn" | grep -c .)
-      if [ "$_trk" -gt 0 ]; then
-        note "advisory    Tier W: $_trk project(s) still need a workspace-trust click: $(printf '%s' "$_trn" | tr '\n' ' ')"
-        note "            fix: open \`claude\` once in each and accept the trust prompt (claude-trust-check prints where)"
-      else
-        note "advisory    Tier W: a manifest path is not a git repository; run claude-trust-check"
-      fi ;;
-    3) note "info        Tier W: workspace trust is unknown here (Claude Code has written no state file yet)" ;;
-    *) note "advisory    Tier W: claude-trust-check could not run (exit $_trc); run it by hand" ;;
-  esac
-fi
 
-# --- Tier G: sandbox grants (ADVISORY, never gating) ---
+def machine_domain():
+    # The domain is read from `chezmoi data` as jq's `.domain // empty` read it, and only where jq is
+    # installed (a machine without it has always run Tier W); parsing it here saves the jq launch.
+    if not which("jq"):
+        return ""
+    import json
+    rc, text = spawn(["chezmoi", "data", "--format", "json"])
+    if rc != 0:
+        return ""
+    try:
+        doc = json.loads(text)
+    except ValueError:
+        return ""
+    if isinstance(doc, dict) and isinstance(doc.get("domain"), str):
+        return doc["domain"]
+    return ""
+
+
+def tier_w():
+    domain = machine_domain()
+    if domain == "work" and os.environ.get("OVERLAY_DOCTOR_TRUST", "0") != "1":
+        note("skipped     Tier W: workspace trust is not checked on the work domain "
+             "(OVERLAY_DOCTOR_TRUST=1 runs it)")
+    elif which("claude-trust-check") and isf(REC):
+        env = dict(os.environ)
+        env["FLEET_RECORD"] = REC
+        rc, names = spawn(["claude-trust-check", "--names-only"], env=env)
+        trn = cmd_out(names)
+        if rc == 0:
+            note("OK          Tier W: every manifest directory has accepted Claude Code's workspace trust")
+        elif rc == 1:
+            trk = sum(1 for ln in trn.split("\n") if ln)
+            if trk > 0:
+                note("advisory    Tier W: %d project(s) still need a workspace-trust click: %s"
+                     % (trk, trn.replace("\n", " ")))
+                note("            fix: open `claude` once in each and accept the trust prompt "
+                     "(claude-trust-check prints where)")
+            else:
+                note("advisory    Tier W: a manifest path is not a git repository; run claude-trust-check")
+        elif rc == 3:
+            note("info        Tier W: workspace trust is unknown here (Claude Code has written no state file yet)")
+        else:
+            note("advisory    Tier W: claude-trust-check could not run (exit %d); run it by hand" % rc)
+
+
+# --- Tier G: sandbox grants (ADVISORY, never gating) -----------------------------------------------
 # The base declares the sandbox grants its own tools need inside a session
 # (.chezmoidata/sandbox-grants.toml), and the apply merges them into ~/.claude/settings.json.
 # sandbox-grants check says whether this machine's settings carry them, whether each granted
@@ -716,29 +1304,153 @@ fi
 # repository's settings files Claude Code ignores (docs/reference/sandbox-grants.md). A count only,
 # never a path: run the tool for the lines. Silent when the tool or its grants copy is absent (the
 # base is not applied yet).
-if command -v sandbox-grants >/dev/null 2>&1 && [ -f "${SANDBOX_GRANTS_FILE:-$HOME/.local/share/dotfiles/sandbox-grants.json}" ]; then
-  _sgc=0; _sgo=$(sandbox-grants check 2>&1) || _sgc=$?
-  case "$_sgc" in
-    0) note "OK          Tier G: every in-session sandbox grant the base declares is in ~/.claude/settings.json" ;;
-    1)
-      _sgn=$(printf '%s\n' "$_sgo" | grep -cE '^(MISSING|NO DIR|INERT)' || true)
-      note "advisory    Tier G: $_sgn sandbox-grant finding(s); run \`sandbox-grants check\` for each" ;;
-    *) note "advisory    Tier G: sandbox-grants check could not read its inputs (exit $_sgc); run it by hand" ;;
-  esac
-fi
 
-assess
+def tier_g():
+    grants = os.environ.get("SANDBOX_GRANTS_FILE") or (HOME + "/.local/share/dotfiles/sandbox-grants.json")
+    if which("sandbox-grants") and isf(grants):
+        rc, o = spawn(["sandbox-grants", "check"], merge_err=True)
+        if rc == 0:
+            note("OK          Tier G: every in-session sandbox grant the base declares is in "
+                 "~/.claude/settings.json")
+        elif rc == 1:
+            n = sum(1 for ln in lines_of(o) if re.match(r"(MISSING|NO DIR|INERT)", ln))
+            note("advisory    Tier G: %d sandbox-grant finding(s); run `sandbox-grants check` for each" % n)
+        else:
+            note("advisory    Tier G: sandbox-grants check could not read its inputs (exit %d); "
+                 "run it by hand" % rc)
 
-if [ "$fail" -ne 0 ]; then
-  cat >&2 <<'MSG'
 
+# --- the run ---------------------------------------------------------------------------------------
+
+USAGE_ERR = "overlay-doctor: unknown argument '%s' (usage: overlay-doctor [--machine | --triggers])\n"
+
+INCOMPLETE = """
 overlay-doctor: the overlay is INCOMPLETE. Provision each MISSING/PLACEHOLDER item above
 from THIS domain's own vault/records (identity + signing key, signer principals, host
 aliases) and remove the FIXME line once filled. Generic mechanism (Tier A) comes from the
 base automatically — apply the base if it is not on PATH. Never copy private values from
 another domain's overlay.
-MSG
-  exit 1
-fi
-echo "overlay-doctor: compliant — every required tier is present and filled."
-exit 0
+"""
+
+
+def run(argv):
+    global OSRC, BSRC, REC, FD_PATH
+    OSRC = os.environ.get("OVERLAY_SRC") or (HOME + "/.local/share/chezmoi-overlay")
+    BSRC = os.environ.get("BASE_SRC") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    first = argv[0] if argv else ""
+    mode = "full"
+    if first == "--machine":
+        assess()
+        raise Exit(0)
+    elif first == "--triggers":
+        mode = "triggers"
+    elif first == "":
+        pass
+    else:
+        err(USAGE_ERR % first)
+        raise Exit(2)
+
+    if not os.path.isdir(OSRC):
+        err("overlay-doctor: no overlay source at %s\n" % OSRC)
+        err("  scaffold one first:  setup/scaffold-overlay %s\n" % OSRC)
+        raise Exit(2)
+
+    # A .chezmoiroot file moves a source tree's root into a subdirectory, which chezmoi honors; every
+    # check below reads from that root. Missing it made each overlay entry map to the wrong target
+    # (`home/.local` rather than `.local`), so no co-owned directory or file could ever be found.
+    if isf(OSRC + "/.chezmoiroot"):
+        text = read_text(OSRC + "/.chezmoiroot") or ""
+        oroot = text.split("\n")[0].rstrip(SPACE)
+        if not oroot or not os.path.isdir(OSRC + "/" + oroot):
+            err("overlay-doctor: %s/.chezmoiroot names '%s', which is not a directory there\n" % (OSRC, oroot))
+            raise Exit(2)
+        out("overlay-doctor: %s/.chezmoiroot moves the source root to %s\n" % (OSRC, oroot))
+        OSRC = OSRC + "/" + oroot
+    out("overlay-doctor: auditing %s\n" % OSRC)
+
+    # --triggers runs Tier T and nothing else. Every check in it reads the overlay SOURCE alone -- no
+    # deployed file, no PATH, no machine state -- so its answer is the same on any machine and at any
+    # moment, which is what lets the layer's own commit gate run it. The full audit cannot go there:
+    # its manifest and Tier A lines read the deployed machine, so a commit would be judged by an apply.
+    if mode == "triggers":
+        tier_t()
+        if fail != 0:
+            err("overlay-doctor --triggers: a trigger is missing or does not hash its input (above)\n")
+            raise Exit(1)
+        out("overlay-doctor --triggers: every input the layer ships has its trigger.\n")
+        raise Exit(0)
+
+    REC = os.environ.get("FLEET_RECORD") or (HOME + "/Devel/mani.yaml")
+    FD_PATH = BSRC + "/private_dot_local/bin/executable_fleet-decl"
+
+    # --- Tier A: generic mechanism (base-provided; auto-propagated, non-gating) ---
+    if which("spell-capture"):
+        note("OK          Tier A: spell-capture on PATH (base applied)")
+    else:
+        note("WARN        Tier A: spell-capture not on PATH — apply the base (chezmoi apply)")
+
+    # --- Overlay config template (chezmoi init renders it; prompts the per-machine config data) ---
+    require(".chezmoi.toml.tmpl", "overlay config template (chezmoi init prompts this domain's [data] values)")
+
+    # --- Tier B: private-vocab (author from THIS domain's vault) ---
+    require("dot_dotlocal/gitconfig", "identity: user/signingkey/gpgsign")
+    gitconfig = OSRC + "/dot_dotlocal/gitconfig"
+    if isf(gitconfig) and "signingkey" not in (read_text(gitconfig) or ""):
+        miss("dot_dotlocal/gitconfig: no signingkey (identity incomplete)")
+    require("dot_dotlocal/allowed_signers", "signer principals")
+    require("dot_dotlocal/zshenv.tmpl", "private env layer")
+    require("dot_config/nvim/spell/private.utf-8.add", "private spell tier (may be empty)")
+    # ensure-keys required only where this domain actually signs.
+    if isf(gitconfig) and file_has(gitconfig, r"gpgsign" + SP + r"*=" + SP + r"*true"):
+        if not isf(OSRC + "/private_dot_local/bin/executable_ensure-keys"):
+            miss("private_dot_local/bin/executable_ensure-keys (gpgsign=true needs the signing-key preload)")
+
+    # --- Tier C: domain-specific ---
+    require("dot_dotlocal/Brewfile.role", "role Brewfile (private additions; the base self-includes it)")
+    require("dot_dotlocal/ssh/config", "ssh host config")
+    require("Devel/mani.yaml.tmpl", "fleet repo manifest (mani clones/syncs ~/Devel)")
+    check_manifest()
+
+    tier_t()
+    check_gitignore()
+    try:
+        has_stage = any(n.endswith(".sh") and not n.startswith(".")
+                        for n in os.listdir(OSRC + "/dot_dotlocal/bootstrap.d"))
+    except OSError:
+        has_stage = False
+    if not has_stage:
+        miss("dot_dotlocal/bootstrap.d/*.sh (at least one stage)")
+
+    check_skills()
+    check_signers()
+    check_leak_guard()
+    cross_layer()
+    tier_p()
+    tier_w()
+    tier_g()
+    assess()
+
+    if fail != 0:
+        err(INCOMPLETE)
+        raise Exit(1)
+    out("overlay-doctor: compliant — every required tier is present and filled.\n")
+    raise Exit(0)
+
+
+def main():
+    import signal
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    try:
+        run(sys.argv[1:])
+    except Exit as e:
+        flush()
+        sys.exit(e.code)
+    except Exception as e:
+        # A defect here is a precondition failure (2), never "an overlay piece is missing" (1).
+        del OUT[:]
+        err("overlay-doctor: internal error (%s: %s)\n" % (type(e).__name__, e))
+        sys.exit(2)
+
+
+if __name__ == "__main__":
+    main()

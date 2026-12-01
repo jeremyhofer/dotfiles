@@ -195,6 +195,20 @@ echo "ok:   --machine runs with no overlay"
 out=$(PATH="$fakebin:$PATH" OVERLAY_SRC="$tmp/nope" sh "$script" --machine 2>&1) || true
 echo "$out" | grep -q 'git .*2\.50\.1.*older than 2\.54' || { echo "FAIL(M2): an old git not flagged"; echo "$out"; exit 1; }
 echo "ok:   a git older than 2.54 is flagged (configured hooks skipped)"
+# The boundary itself: 2.54.0 is the first git that runs configured hooks, so 2.53.9 is flagged and
+# 2.54.0 and a later major are not. (2.50.1 above passes a threshold anywhere from 2.51 up.)
+for gver in 2.53.9 2.54.0 3.0.0; do
+  printf '#!/bin/sh\n[ "$1" = "--version" ] && { echo "git version %s"; exit 0; }\nexec %s "$@"\n' "$gver" "$(command -v git)" > "$fakebin/git"
+  out=$(PATH="$fakebin:$PATH" OVERLAY_SRC="$tmp/nope" sh "$script" --machine 2>&1) || true
+  case "$gver" in
+    2.53.9) want="  git                   2.53.9 -- older than 2.54: configured hooks (the secret scan, the co-author trailer) are skipped silently" ;;
+    2.54.0) want="  git                   2.54.0 (configured hooks supported)" ;;
+    3.0.0)  want="  git                   3.0.0 (configured hooks supported)" ;;
+  esac
+  printf '%s\n' "$out" | grep -qxF "$want" || { echo "FAIL(M2b): git $gver is not reported as '$want'"; echo "$out"; exit 1; }
+done
+printf '#!/bin/sh\n[ "$1" = "--version" ] && { echo "git version 2.50.1"; exit 0; }\nexec %s "$@"\n' "$(command -v git)" > "$fakebin/git"
+echo "ok:   the 2.54 boundary: 2.53.9 is flagged, 2.54.0 and 3.0.0 are not"
 out=$(OVERLAY_SRC="$tmp/nope" sh "$script" --machine 2>&1) || true
 echo "$out" | grep -q 'configured hooks fire *yes' || { echo "FAIL(M3): configured hooks not seen firing on this git"; echo "$out"; exit 1; }
 echo "ok:   configured hooks are seen firing"
@@ -240,6 +254,8 @@ mk "$tmp/ov"; b="$tmp/base"; rm -rf "$b"; mkdir -p "$b/dot_local/bin" "$b/dot_co
 out=$(OVERLAY_SRC="$tmp/ov" BASE_SRC="$b" sh "$script" 2>&1) && rc=0 || rc=$?
 [ "${rc:-0}" -eq 1 ] || { echo "FAIL(G): attr conflict should exit 1, got ${rc:-0}"; echo "$out"; exit 1; }
 echo "$out" | grep -q "CONFLICT.*'~/.local'" || { echo "FAIL(G): .local conflict not flagged"; echo "$out"; exit 1; }
+echo "$out" | grep -q "^  CONFLICT    directory '~/.local' is managed by both layers with different attributes" \
+  || { echo "FAIL(G): the conflict is not reported as an indented CONFLICT line"; echo "$out"; exit 1; }
 # The report names the fix: the overlay's entry renamed to the base's name for the same target.
 _ovl=$(cd "$tmp/ov" && find . -maxdepth 1 -type d -name '*dot_local' | sed 's|^\./||' | head -1)
 echo "$out" | grep -qF "git mv '$_ovl' 'dot_local'" || { echo "FAIL(G): the fix (git mv '$_ovl' 'dot_local') not named"; echo "$out"; exit 1; }
@@ -409,6 +425,8 @@ printf 'projects:\n  alpha:\n    scope: internal/alpha\n' > "$tmp/mani-bad.yaml"
 out=$(FLEET_RECORD="$tmp/mani-bad.yaml" OVERLAY_SRC="$tmp/ovm" sh "$script" 2>&1) && rc=0 || rc=$?
 [ "${rc:-0}" -eq 1 ] || { echo "FAIL(M1): a manifest finding must gate (exit ${rc:-0})"; echo "$out"; exit 1; }
 printf '%s\n' "$out" | grep -q 'policy-missing' || { echo "FAIL(M1): the finding is not named"; echo "$out"; exit 1; }
+printf '%s\n' "$out" | grep -qxF '  MISSING     manifest: [policy-missing] alpha: no leakPolicy declared' \
+  || { echo "FAIL(M1): the finding is not reported as an indented MISSING manifest line"; echo "$out"; exit 1; }
 echo "ok:   a manifest schema finding gates, and is named"
 out=$(FLEET_RECORD="$tmp/no-such.yaml" OVERLAY_SRC="$tmp/ovm" sh "$script" 2>&1) && rc=0 || rc=$?
 [ "${rc:-0}" -eq 0 ] || { echo "FAIL(M2): an undeployed manifest must not gate (exit ${rc:-0})"; echo "$out"; exit 1; }
