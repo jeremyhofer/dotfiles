@@ -1,725 +1,1371 @@
-#!/bin/sh
-# fleet-decl -- read one fleet DECLARATION about a repo from the per-repo record.
-#
-#   usage: fleet-decl <repo-path> <key>
-#          fleet-decl --project <repo-path>      # print the record key for that repo
-#          fleet-decl --fleet <key>              # a FLEET-level (non per-repo) declaration
-#          fleet-decl --fleet-keys <key>         # the keys of a fleet-level map, one per line
-#          fleet-decl --fleet-list <key>         # the items of a fleet-level sequence, one per line
-#          fleet-decl --canonicals               # every declared canonical name, one per line
-#          fleet-decl --canonical <name> <key>    # a key on the project declaring that canonical
-#          fleet-decl --canonical-list <name> <key>  # ...when that key holds a sequence
-#          fleet-decl --projects-with <key>      # every project that declares <key>, one per line
-#          fleet-decl --entry <project> <key>    # a key on the project named <project>
-#          fleet-decl --values <key>             # <project><TAB><value> for every project declaring <key>
-#          fleet-decl --values-list <key>        # <project><TAB><item> for each item of every project's <key> sequence
-#          fleet-decl --entry-list <project> <key> [<item-key>]
-#                                                # the items of a sequence on <project>, one per line;
-#                                                # with <item-key> the items are maps and that key is
-#                                                # read from each (`--entry-list ios worktrees name`)
-#          fleet-decl --entry-map <project> <key>  # <map key><TAB><value> for each pair of a map on <project>
-#          fleet-decl --layout <project>         # `bare` or `standard`: how <project> is laid out on disk
-#          fleet-decl --live-data-paths          # every project's liveDataPaths, ~/ expanded, sorted, once each
-#          fleet-decl --check                    # validate the record; print findings
-#
-#   exit 0  value printed on stdout (empty output means the key is declared empty)
-#   exit 1  no declaration -- either the path is not a known repo, or the key is absent
-#   exit 2  THE RECORD IS UNUSABLE. A caller enforcing anything MUST FAIL CLOSED on this.
-#
-# WHY THIS IS A SEPARATE PROGRAM RATHER THAN A FUNCTION IN EACH CALLER. Two tools need the same
-# answer -- the commit-time publish guard and the hook auditor -- and they are written in
-# different shells. Copying the resolution into both is how the two drift into disagreeing about
-# which repo a path belongs to, which is worse than either being wrong alone: the auditor would
-# then certify a repo the guard is treating as something else. One implementation, one test suite.
-#
-# WHY EXIT 2 EXISTS AND IS NOT FOLDED INTO EXIT 1. "This repo declares nothing" and "I cannot read
-# the record" are opposite situations wearing the same empty output. The first is ordinary -- most
-# repos on a machine are not fleet repos. The second means every answer this program gives is
-# unfounded, and a guard that treats it as "nothing declared" silently downgrades itself to the
-# default for every repo at once, on every commit, with nothing to see. The caller decides what to
-# do; this program's job is to make the two distinguishable.
-#
-# THE READER IS PINNED BY BEHAVIOR, NOT BY NAME. Two different programs in common package repos
-# install a `yq`, and their query syntaxes are incompatible -- one is a Go implementation, the
-# other a Python wrapper around jq. A machine with the wrong one would not error in an obvious
-# way; it would fail to parse and look like an empty record. So the version probe below checks the
-# implementation and exit 2 covers the mismatch.
-set -eu
+#!/usr/bin/env python3
+"""fleet-decl -- read one fleet DECLARATION about a repo from the per-repo record.
 
-RECORD="${FLEET_RECORD:-$HOME/Devel/mani.yaml}"
-DEVEL_ROOT="${FLEET_DEVEL_ROOT:-$HOME/Devel}"
+  usage: fleet-decl <repo-path> <key>
+         fleet-decl --project <repo-path>      # print the record key for that repo
+         fleet-decl --fleet <key>              # a FLEET-level (non per-repo) declaration
+         fleet-decl --fleet-keys <key>         # the keys of a fleet-level map, one per line
+         fleet-decl --fleet-list <key>         # the items of a fleet-level sequence, one per line
+         fleet-decl --canonicals               # every declared canonical name, one per line
+         fleet-decl --canonical <name> <key>    # a key on the project declaring that canonical
+         fleet-decl --canonical-list <name> <key>  # ...when that key holds a sequence
+         fleet-decl --projects-with <key>      # every project that declares <key>, one per line
+         fleet-decl --entry <project> <key>    # a key on the project named <project>
+         fleet-decl --values <key>             # <project><TAB><value> for every project declaring <key>
+         fleet-decl --values-list <key>        # <project><TAB><item> for each item of every project's <key> sequence
+         fleet-decl --entry-list <project> <key> [<item-key>]
+                                               # the items of a sequence on <project>, one per line;
+                                               # with <item-key> the items are maps and that key is
+                                               # read from each (`--entry-list ios worktrees name`)
+         fleet-decl --entry-map <project> <key>  # <map key><TAB><value> for each pair of a map on <project>
+         fleet-decl --layout <project>         # `bare` or `standard`: how <project> is laid out on disk
+         fleet-decl --live-data-paths          # every project's liveDataPaths, ~/ expanded, sorted, once each
+         fleet-decl --check                    # validate the record; print findings
 
-die_unusable() { printf 'fleet-decl: %s\n' "$1" >&2; exit 2; }
+  exit 0  value printed on stdout (empty output means the key is declared empty)
+  exit 1  no declaration -- either the path is not a known repo, or the key is absent
+  exit 2  THE RECORD IS UNUSABLE. A caller enforcing anything MUST FAIL CLOSED on this.
 
-# Letters spelled out, never as a range. In a case pattern a range such as a-z follows the locale's
-# collation in some shells: macOS's /bin/sh under en_US.UTF-8 interleaves the cases, so [!a-z]
-# admitted `Alpha` as a lowercase slug (measured on a work Mac, 2026-11-12), and A-Z can admit
-# accented letters. The sets below mean the same thing in every locale.
-_LOWER=abcdefghijklmnopqrstuvwxyz
-_UPPER=ABCDEFGHIJKLMNOPQRSTUVWXYZ
+WHY THIS IS A SEPARATE PROGRAM RATHER THAN A FUNCTION IN EACH CALLER. Two tools need the same
+answer -- the commit-time publish guard and the hook auditor -- and they are written in
+different shells. Copying the resolution into both is how the two drift into disagreeing about
+which repo a path belongs to, which is worse than either being wrong alone: the auditor would
+then certify a repo the guard is treating as something else. One implementation, one test suite.
 
-command -v yq >/dev/null 2>&1 || die_unusable "yq is not installed; the per-repo record cannot be read"
-# Identify the implementation rather than trusting the command name.
-yq --version 2>&1 | grep -q 'mikefarah' \
-  || die_unusable "the 'yq' on PATH is not the mikefarah implementation; its query syntax differs"
-[ -f "$RECORD" ] || die_unusable "no record at $RECORD"
-yq -e '.projects' "$RECORD" >/dev/null 2>&1 \
-  || die_unusable "record at $RECORD does not parse, or has no .projects"
+WHY EXIT 2 EXISTS AND IS NOT FOLDED INTO EXIT 1. "This repo declares nothing" and "I cannot read
+the record" are opposite situations wearing the same empty output. The first is ordinary -- most
+repos on a machine are not fleet repos. The second means every answer this program gives is
+unfounded, and a guard that treats it as "nothing declared" silently downgrades itself to the
+default for every repo at once, on every commit, with nothing to see. The caller decides what to
+do; this program's job is to make the two distinguishable.
 
-# Resolve a repo path to its record key by LONGEST declared scope that prefixes it.
-#
-# Longest-match, not first-match: scopes nest. A repo living inside another repo's tree would
-# match both, and first-match would hand it whichever the record happened to list first -- a
-# silent, order-dependent answer. Longest wins is the only reading that is stable under reordering
-# the record, which somebody will do.
-#
-# The scope is a path PREFIX rather than a regex. The values it replaces were regexes, and they
-# did not need to be: every one of them was a literal path fragment. A prefix cannot
-# accidentally match an unrelated repo the way an unanchored expression can.
-# Normalize a path so a prefix comparison means what it looks like.
-#
-# NEEDED BECAUSE A SCOPE MAY POINT OUTSIDE THE TREE. A relative scope is relative to the
-# manifest's own directory (an absolute one is used as written), and two managed repos legitimately sit outside it -- reached as
-# `../.local/share/...`. Joined naively that yields `<root>/../.local/share/...`, which is the
-# correct location and the WRONG STRING: it shares no prefix with the resolved path the caller
-# passes in, so the repo silently resolves to nothing and falls to the default. Comparing paths
-# textually without normalizing them is the whole bug.
-#
-# `cd` + `pwd -P` rather than `realpath -m` or `readlink -f`: both of those are GNU-only spellings
-# that ERROR on BSD, which would take this out on the Mac only -- the hardest failure to notice
-# from the workstation. A scope that does not exist on this machine yields nothing and is skipped,
-# which is correct: the caller's path does exist, so it cannot be under a directory that does not.
-norm_path() { (CDPATH= cd -P -- "$1" 2>/dev/null && pwd -P) || true; }
+WHY THIS IS PYTHON AND READS THE RECORD ONCE. The tool is called many times per command by the
+session launcher and every tool that reads the fleet, and on a machine whose endpoint-security
+agents inspect each process launch the cost of a call is its PROCESS COUNT, not its work. The
+shell version ran `yq` four to eight times per call, each query behind a subshell or a pipeline
+(about a hundred forks for one lookup). This one starts `yq` at most once, converts the whole
+record to JSON, and answers every form from the parsed tree. A form that needs nothing from the
+record (a usage error, a malformed key) starts nothing.
 
-project_for() {
-  _rp=$(norm_path "$1")
-  [ -n "$_rp" ] || return 0
-  # shellcheck disable=SC2016
-  yq -r '.projects | to_entries[] | select(.value.scope != null) | .key + "\t" + .value.scope' \
-     "$RECORD" 2>/dev/null | while IFS="$(printf '\t')" read -r _k _scope; do
-    [ -n "$_k" ] && [ -n "$_scope" ] || continue
-    # An absolute scope is used as written; joined onto the root it names a directory that does not
-    # exist, and the repo is skipped as if it were not checked out.
-    case "$_scope" in
-      /*) _abs=$(norm_path "$_scope") ;;
-      *)  _abs=$(norm_path "$DEVEL_ROOT/$_scope") ;;
-    esac
-    [ -n "$_abs" ] || continue
-    case "$_rp/" in
-      "$_abs"/*) printf '%s\t%s\n' "${#_abs}" "$_k" ;;
-    esac
-  done | sort -rn | head -n1 | cut -f2
-}
+THE READER IS PINNED BY BEHAVIOR, NOT BY NAME. Two different programs in common package repos
+install a `yq`, and their query syntaxes are incompatible -- one is a Go implementation, the
+other a Python wrapper around jq. A machine with the wrong one would not error in an obvious
+way; it would fail to parse and look like an empty record. The conversion expression below is
+mikefarah syntax that jq rejects, so the wrong program fails the one call this tool makes, and
+only then is `yq --version` asked, to name the real cause; exit 2 covers the mismatch.
 
-# Fleet-level reads. Three verbs rather than one that guesses from the value's type: a caller in
-# shell has to know whether it is about to get one line or many BEFORE it reads, and a reader that
-# returns a scalar for a one-element list and a list otherwise produces code that works until the
-# list has one entry. The shape is part of the question, so the caller states it.
-# Which project declares a canonical -- and AMBIGUITY IS A REFUSAL, not a tie-break.
-#
-# The record makes one hazard possible that the mechanism it replaced could not express the other
-# way round: two PROJECTS declaring the same canonical name. The old discovery had the mirror
-# problem (two kickoff scripts claiming one name, resolved by locale collation, with the loser
-# often the live checkout) and refused rather than guessing. Same answer here, for the same reason:
-# a launcher that picks one would start a session in whichever project sorted first.
-#
-# Exit 2, not 1: this is "the record cannot answer", which is a defect in the record, not an
-# ordinary absence.
-canonical_project() {
-  _hits=$(yq -e -r ".projects | to_entries[] | select(.value.canonical == \"$1\") | .key" \
-          "$RECORD" 2>/dev/null) || return 1
-  [ -n "$_hits" ] || return 1
-  _n=$(printf '%s\n' "$_hits" | grep -c .)
-  if [ "$_n" -gt 1 ]; then
-    printf 'fleet-decl: canonical %s is declared by %s projects (%s) and this is not tie-broken\n' \
-      "$1" "$_n" "$(printf '%s' "$_hits" | tr '\n' ' ')" >&2
-    return 2
-  fi
-  printf '%s' "$_hits"
-}
+WHAT THE JSON ROUTE HAS TO PRESERVE, because the shell version printed what `yq -r` printed:
+  * A scalar prints as its SOURCE text (`1.50`, `0x1F`, `~`, an empty null), which JSON would
+    normalize. So the conversion expression replaces every scalar that is not a plain string
+    with a {tag, text} pair, and the reader keeps the tag as well: `--check` tells a string
+    from a bool or an int by it, and JSON cannot (a timestamp is a string there).
+  * A map or sequence prints in the source's own style (flow or block, quoting, comments),
+    which no re-serializer reproduces. A form that has to PRINT one runs the original query
+    through `yq` instead (a second launch, only for that rare value) so the bytes are the same.
+  * `-e` fails when no output is neither null nor false, and `yq` prints the outputs BEFORE it
+    fails; the forms that stream straight to stdout therefore still print what they found.
+  * Anchors, aliases and `<<` merges are expanded (`explode`), so a value reached through one
+    reads as it did through `yq`'s path lookup. A key listing of a record that uses a merge shows
+    the merged keys rather than `<<` itself.
+"""
+import os
+import sys
+import json
 
-# liveDataPaths: directories holding real, non-reproducible data (a live database, a state file),
-# which every session's sandbox is denied writing. A project may declare several. A test that ran a
-# project's real purge script from its main checkout deleted a live database on 2026-11-07; nothing
-# stood between an agent's command and the file. Each entry must be absolute or ~/-relative and
-# narrower than a root: a deny on `/` or the home directory would make every session unusable, and a
-# relative or globbed entry would mean something different to each reader.
-# live_findings -- print one finding per invalid declaration, nothing when all are valid.
-live_findings() {
-  for _lp in $(yq -r '.projects | to_entries[] | select(.value | has("liveDataPaths")) | .key' "$RECORD" 2>/dev/null || true); do
-    if [ "$(yq -r ".projects.\"$_lp\".liveDataPaths | tag" "$RECORD" 2>/dev/null)" != '!!seq' ]; then
-      printf '[liveDataPaths-value] %s: liveDataPaths must be a list of paths\n' "$_lp"; continue
-    fi
-    yq -r ".projects.\"$_lp\".liveDataPaths[] | (tag) + \"\t\" + (. | tostring)" "$RECORD" 2>/dev/null \
-      | while IFS="$(printf '\t')" read -r _lt _lv; do
-      _bad=""
-      [ "$_lt" = '!!str' ] || _bad="is not a string"
-      case "$_lv" in
-        ''|/|'~'|'~/') _bad=${_bad:-"names a root, not a directory under one"} ;;
-        /*|'~/'*) ;;
-        *) _bad=${_bad:-"is neither absolute nor ~/-relative"} ;;
-      esac
-      case "/$_lv/" in */../*|*/./*) _bad=${_bad:-"has a . or .. component"} ;; esac
-      case "$_lv" in *'*'*|*'?'*|*'['*) _bad=${_bad:-"has a glob character"} ;; esac
-      [ -z "$_bad" ] || printf '[liveDataPaths-value] %s: liveDataPaths entry %s %s\n' "$_lp" "'$_lv'" "$_bad"
-    done
-  done
-}
+HOME = os.environ.get("HOME", "")
+RECORD = os.environ.get("FLEET_RECORD") or (HOME + "/Devel/mani.yaml")
+DEVEL_ROOT = os.environ.get("FLEET_DEVEL_ROOT") or (HOME + "/Devel")
 
-# kbDomain: the one knowledge-base domain whose private project records a project's sessions load
-# (the fleet linker makes <repo>/CLAUDE.local.md a symlink to that domain's projection).
-# canonicalContext: a path, relative to the knowledge base's root, to the record describing a
-# canonical session's standing context, which the session launcher passes at launch. fleet-decl
-# cannot know the kb config's domain list, so for kbDomain it checks SHAPE only (a lowercase slug);
-# the linker checks membership. A canonicalContext that were absolute, `~`-relative, globbed or
-# climbing out through `..` would name a file outside the knowledge base, so each is refused here.
-# canonicalLaunchSettings: a path, relative to the seat-settings root (default ~/.dotlocal), to a JSON
-# file of Claude Code settings (sandbox, permissions) that fleet-canonicals merges into the --settings
-# it passes at launch. The same shape rules as canonicalContext apply, ending in .json: a value that
-# were absolute, `~`-relative, globbed or climbing out through `..` would name a file outside the
-# root. fleet-canonicals re-checks the shape and refuses the launch when the file cannot be used.
-# kb_findings -- print one finding per invalid declaration, nothing when all are valid.
-kb_findings() {
-  for _kp in $(yq -r '.projects | to_entries[] | select(.value | has("kbDomain")) | .key' "$RECORD" 2>/dev/null || true); do
-    _kt=$(yq -r ".projects.\"$_kp\".kbDomain | tag" "$RECORD" 2>/dev/null)
-    _kv=$(yq -r ".projects.\"$_kp\".kbDomain | tostring" "$RECORD" 2>/dev/null)
-    if [ "$_kt" != '!!str' ]; then
-      printf '[kbDomain-value] %s: kbDomain must be a single domain name (a string)\n' "$_kp"
-    else
-      case "$_kv" in
-        ''|*[!${_LOWER}0123456789-]*) printf '[kbDomain-value] %s: kbDomain %s is not a slug (lowercase letters, digits and hyphens)\n' "$_kp" "'$_kv'" ;;
-      esac
-    fi
-  done
-  for _kp in $(yq -r '.projects | to_entries[] | select(.value | has("canonicalContext")) | .key' "$RECORD" 2>/dev/null || true); do
-    _kt=$(yq -r ".projects.\"$_kp\".canonicalContext | tag" "$RECORD" 2>/dev/null)
-    _kv=$(yq -r ".projects.\"$_kp\".canonicalContext | tostring" "$RECORD" 2>/dev/null)
-    _bad=""
-    [ "$_kt" = '!!str' ] || _bad="is not a string"
-    case "$_kv" in
-      '') _bad=${_bad:-"is empty"} ;;
-      /*|'~'*) _bad=${_bad:-"is not relative to the knowledge base root"} ;;
-    esac
-    case "/$_kv/" in */../*|*/./*|*//*) _bad=${_bad:-"has an empty, . or .. component"} ;; esac
-    case "$_kv" in *'*'*|*'?'*|*'['*) _bad=${_bad:-"has a glob character"} ;; esac
-    case "$_kv" in *.md) ;; *) _bad=${_bad:-"does not end in .md"} ;; esac
-    [ -z "$_bad" ] || printf '[canonicalContext-value] %s: canonicalContext %s %s\n' "$_kp" "'$_kv'" "$_bad"
-  done
-  for _kp in $(yq -r '.projects | to_entries[] | select(.value | has("canonicalLaunchSettings")) | .key' "$RECORD" 2>/dev/null || true); do
-    _kt=$(yq -r ".projects.\"$_kp\".canonicalLaunchSettings | tag" "$RECORD" 2>/dev/null)
-    _kv=$(yq -r ".projects.\"$_kp\".canonicalLaunchSettings | tostring" "$RECORD" 2>/dev/null)
-    _bad=""
-    [ "$_kt" = '!!str' ] || _bad="is not a string"
-    case "$_kv" in
-      '') _bad=${_bad:-"is empty"} ;;
-      /*|'~'*) _bad=${_bad:-"is not relative to the seat-settings root"} ;;
-    esac
-    case "/$_kv/" in */../*|*/./*|*//*) _bad=${_bad:-"has an empty, . or .. component"} ;; esac
-    case "$_kv" in *'*'*|*'?'*|*'['*) _bad=${_bad:-"has a glob character"} ;; esac
-    case "$_kv" in *.json) ;; *) _bad=${_bad:-"does not end in .json"} ;; esac
-    [ -z "$_bad" ] || printf '[canonicalLaunchSettings-value] %s: canonicalLaunchSettings %s %s\n' "$_kp" "'$_kv'" "$_bad"
-  done
-}
+# Letters spelled out, never as a range, for the reason the shell version did: a range follows
+# the locale's collation in some shells, and these sets must mean the same thing everywhere.
+_LOWER = frozenset("abcdefghijklmnopqrstuvwxyz")
+_UPPER = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+_DIGIT = frozenset("0123456789")
+KEY_CHARS = _LOWER | _UPPER | _DIGIT | frozenset("_.")
+NAME_CHARS = _LOWER | _UPPER | _DIGIT | frozenset("_.-")
 
-# miseTrust: a project's opt-in to mise trust. The apply trusts an opted-in project's own mise.toml
-# and mise.local.toml as exact files, and nothing else is trusted, so a repository that COMMITS a
-# mise.toml at its top level, or holds a .mise.secrets.sops.json there, without `miseTrust: true`
-# is a defect: untrusted, its pins and [env] fail every shim run with no terminal to approve them
-# (a service, an agent session, a hook), and the failure names mise, not the missing opt-in. Both
-# facts are read from the checkout at the entry's `path`, so the check speaks for this machine's
-# checkouts only; one that is not on disk here is skipped. Such a repository must DECLARE the key:
-# `true` trusts it, an explicit `false` is a recorded decline (it stays untrusted, as one with no
-# entry does), and only a missing or malformed key is refused. Default deny, configured per
-# repository; no tag is exempt either way, so a third-party clone gets its own line too.
-# miseIgnore: paths inside the project whose mise configs are ignored (a vendored tree, a fixture
-# holding a mise.toml). Each is joined onto the project's directory by the trust render, so one that
-# is absolute, ~-relative, globbed or climbing out with `..` would ignore something outside the
-# project, or mean something different to each reader. It is read only beside `miseTrust: true`; on
-# any other project it would be silently unused.
-# mise_findings -- print one finding per defect, nothing when there is none. Exit 2 when the record
-# cannot be queried: a failed query read as "no projects" would make the check clean.
-mise_findings() {
-  # One parse for every project's facts. Every field is a word except the path, which goes LAST: a
-  # tab is a whitespace IFS character, so an empty field between two tabs would vanish and shift
-  # every field after it.
-  _rows=$(yq -r '.projects | to_entries[]
-                 | .key + "\t"
-                   + ((((.value.miseTrust | tag) == "!!bool") and (.value.miseTrust == true)) | tostring) + "\t"
-                   + (((.value | has("miseTrust")) and ((.value.miseTrust | tag) != "!!bool")) | tostring) + "\t"
-                   + (.value | has("miseIgnore") | tostring) + "\t"
-                   + (((.value | has("miseTrust")) and ((.value.miseTrust | tag) == "!!bool")) | tostring) + "\t"
-                   + (.value.path // "" | tostring)' \
-          "$RECORD" 2>/dev/null) || die_unusable "--check: the mise query failed on $RECORD -- refusing to report it clean"
-  [ -n "$_rows" ] || return 0
-  printf '%s\n' "$_rows" | while IFS="$(printf '\t')" read -r _mp _mtrust _mbadt _mhasi _mdecl _mpath; do
-    if [ "$_mbadt" = true ]; then
-      printf '[miseTrust-value] %s: miseTrust must be true or false, unquoted\n' "$_mp"
-    fi
-    if [ "$_mhasi" = true ]; then
-      [ "$_mtrust" = true ] \
-        || printf '[miseIgnore-value] %s: miseIgnore is read only for a project with miseTrust: true\n' "$_mp"
-      if [ "$(yq -r ".projects.\"$_mp\".miseIgnore | tag" "$RECORD" 2>/dev/null)" != '!!seq' ]; then
-        printf '[miseIgnore-value] %s: miseIgnore must be a list of paths inside the project\n' "$_mp"
-      else
-        yq -r ".projects.\"$_mp\".miseIgnore[] | (tag) + \"\t\" + (. | tostring)" "$RECORD" 2>/dev/null \
-          | while IFS="$(printf '\t')" read -r _it _iv; do
-          _bad=""
-          [ "$_it" = '!!str' ] || _bad="is not a string"
-          case "$_iv" in
-            '') _bad=${_bad:-"is empty"} ;;
-            /*|'~'*) _bad=${_bad:-"is not relative to the project"} ;;
-          esac
-          case "/$_iv/" in */../*|*/./*|*//*) _bad=${_bad:-"has an empty, . or .. component"} ;; esac
-          case "$_iv" in *'*'*|*'?'*|*'['*) _bad=${_bad:-"has a glob character"} ;; esac
-          [ -z "$_bad" ] || printf '[miseIgnore-value] %s: miseIgnore entry %s %s\n' "$_mp" "'$_iv'" "$_bad"
-        done
-      fi
-    fi
-    [ "$_mdecl" = true ] && continue
-    [ -n "$_mpath" ] || continue
-    case "$_mpath" in /*) _md=$_mpath ;; *) _md="$DEVEL_ROOT/$_mpath" ;; esac
-    [ -d "$_md" ] || continue
-    if [ -e "$_md/.mise.secrets.sops.json" ] || [ -L "$_md/.mise.secrets.sops.json" ]; then
-      printf '[miseTrust-missing] %s: %s holds .mise.secrets.sops.json but declares no miseTrust (true trusts it, false declines)\n' "$_mp" "$_mpath"
-    fi
-    # Only a checkout's own .git: without one, git would search upward and answer for whatever
-    # repository encloses the directory. The exported git variables are cleared because inside a
-    # hook they name the repository being committed, and ls-files would read that index instead.
-    [ -e "$_md/.git" ] || continue
-    if _mt=$(unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
-                   GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_PREFIX
-             git -C "$_md" -c core.fsmonitor=false ls-files -- mise.toml 2>/dev/null); then
-      [ -z "$_mt" ] \
-        || printf '[miseTrust-missing] %s: %s tracks mise.toml but declares no miseTrust (true trusts it, false declines)\n' "$_mp" "$_mpath"
-    else
-      printf '[miseTrust-unreadable] %s: %s has a .git that git cannot read, so whether it tracks mise.toml is unknown\n' "$_mp" "$_mpath"
-    fi
-  done
-  :
-}
+# The tag and text of a non-string scalar travel through JSON under these two names.
+TAG_KEY = "__fleet_decl_tag__"
+TEXT_KEY = "__fleet_decl_text__"
+CONVERT = (
+    'explode(.) | (.. | select(tag != "!!str" and tag != "!!seq" and tag != "!!map")) '
+    '|= {"%s": tag, "%s": tostring}' % (TAG_KEY, TEXT_KEY)
+)
 
-valid_key() {
-  case "$1" in
-    ""|*[!${_UPPER}${_LOWER}0123456789_.]*) printf 'fleet-decl: key %s is not an identifier path\n' "$1" >&2; exit 2 ;;
-  esac
-}
 
-# Is the value at a yq path a valid `branches` setting: `all`, `default`, or a list of non-empty
-# strings? Prints what is wrong and returns 0 when it is NOT valid, so the caller reads
-# `branches_finding ... && report`. A bare shell function so the project-level and the fleet-level
-# checks cannot drift into accepting different things.
-branches_finding() {
-  case "$(yq -r "$1 | tag" "$RECORD" 2>/dev/null)" in
-    '!!str')
-      case "$(yq -r "$1" "$RECORD" 2>/dev/null)" in
-        all|default) return 1 ;;
-        *) printf 'must be all, default or a list of branch names (got %s)' "$(yq -r "$1" "$RECORD" 2>/dev/null)"; return 0 ;;
-      esac ;;
-    '!!seq')
-      [ "$(yq -r "[$1 | .[] | select(tag != \"!!str\" or . == \"\")] | length" "$RECORD" 2>/dev/null)" = 0 ] && return 1
-      printf 'must hold only non-empty branch names'; return 0 ;;
-    *) printf 'must be all, default or a list of branch names'; return 0 ;;
-  esac
-}
+class Exit(Exception):
+    def __init__(self, code):
+        Exception.__init__(self, code)
+        self.code = code
 
-# CANONICAL-KEYED LOOKUPS. Everywhere else this program answers "what does the record say about
-# this PATH"; a launcher needs the inverse -- "which project declares this canonical" -- and that
-# reverse index belongs here rather than in the caller, for the same reason the forward one does:
-# two readers of the same record disagreeing about which project a name belongs to is a worse
-# failure than either being wrong alone.
-#
-# Deliberately NOT filtered by machine. Which canonicals a given host should run is policy the
-# launcher owns, and a reader that silently hid rows would make "declared but not for here"
-# indistinguishable from "not declared" -- the exact collapse this program's exit codes exist to
-# prevent everywhere else.
-case "${1:-}" in
-  --canonicals)
-    yq -e -r '.projects | to_entries[] | select(.value.canonical != null) | .value.canonical' \
-       "$RECORD" 2>/dev/null || exit 1
-    exit 0 ;;
-  --canonical-list)
-    # The list form, for the same reason the fleet-level read has one: a shell caller must know
-    # whether it is getting one line or many before it reads, and a reader that returned a scalar
-    # for a one-element sequence would produce code that works until the sequence has one entry --
-    # which for a per-machine roster is the common case, not the edge.
-    [ $# -eq 3 ] || { printf 'usage: fleet-decl --canonical-list <name> <key>\n' >&2; exit 2; }
-    valid_key "$3"
-    _proj=$(canonical_project "$2") || exit $?
-    yq -e -r ".projects.\"$_proj\".$3 | .[]" "$RECORD" 2>/dev/null || exit 1
-    exit 0 ;;
-  --canonical)
-    [ $# -eq 3 ] || { printf 'usage: fleet-decl --canonical <name> <key>\n' >&2; exit 2; }
-    valid_key "$3"
-    _proj=$(canonical_project "$2") || exit $?
+
+class Err(Exception):
+    """`yq` would have reported an error here (an index into the wrong kind of node)."""
+
+
+class Fallback(Exception):
+    """The answer needs `yq`'s own rendering of a map or sequence; run the original query."""
+
+
+class Scalar(object):
+    """A non-string scalar: its YAML tag and its source text (`~`, `0x1F`, `true`)."""
+    __slots__ = ("tag", "text")
+
+    def __init__(self, tag, text):
+        self.tag = tag
+        self.text = text
+
+
+class _NoMatch(object):
+    """What `yq` yields for a path that steps through a scalar: no output at all, which is not
+    the same as null (a null prints `null`, no match prints nothing)."""
+
+
+NOMATCH = _NoMatch()
+
+OUT = []   # stdout, written once at exit so a form that dies halfway prints in order
+
+
+def emit(text):
+    OUT.append(text)
+
+
+def flush():
+    view = memoryview("".join(OUT).encode("utf-8", "surrogateescape"))
+    OUT[:] = []
+    while view:
+        view = view[os.write(1, view):]
+
+
+def say_err(text):
+    sys.stderr.write(text)
+    sys.stderr.flush()
+
+
+def die_unusable(msg):
+    say_err("fleet-decl: %s\n" % msg)
+    raise Exit(2)
+
+
+# --- process launching -----------------------------------------------------------------------
+# os.posix_spawn rather than the subprocess module: importing subprocess costs more than the
+# launch it wraps, and this program's whole purpose is to be cheap per call.
+
+def which(name):
+    for d in os.environ.get("PATH", "").split(":"):
+        cand = os.path.join(d or ".", name)
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return None
+
+
+def spawn(argv, env=None, merge_err=False):
+    """Run argv; return (exit status, stdout bytes). stderr is discarded, or merged into stdout."""
+    r, w = os.pipe()
+    actions = [(os.POSIX_SPAWN_CLOSE, r), (os.POSIX_SPAWN_DUP2, w, 1)]
+    if merge_err:
+        actions.append((os.POSIX_SPAWN_DUP2, w, 2))
+    else:
+        actions.append((os.POSIX_SPAWN_OPEN, 2, os.devnull, os.O_WRONLY, 0))
+    actions.append((os.POSIX_SPAWN_CLOSE, w))
+    try:
+        pid = os.posix_spawn(argv[0], argv, os.environ if env is None else env, file_actions=actions)
+    except OSError:
+        os.close(r)
+        os.close(w)
+        return 127, b""
+    os.close(w)
+    chunks = []
+    while True:
+        b = os.read(r, 65536)
+        if not b:
+            break
+        chunks.append(b)
+    os.close(r)
+    _, status = os.waitpid(pid, 0)
+    return os.waitstatus_to_exitcode(status), b"".join(chunks)
+
+
+# --- the record ------------------------------------------------------------------------------
+
+def revive(x):
+    """Turn the JSON tree into: str, Scalar, list, dict. Nothing else is left in it."""
+    if isinstance(x, dict):
+        if len(x) == 2 and TAG_KEY in x and TEXT_KEY in x:
+            return Scalar(x[TAG_KEY], x[TEXT_KEY])
+        return dict((k, revive(v)) for k, v in x.items())
+    if isinstance(x, list):
+        return [revive(v) for v in x]
+    return x if isinstance(x, str) else Scalar("!!null", "null")
+
+
+def is_null(n):
+    return n is None or (type(n) is Scalar and n.tag == "!!null")
+
+
+def eq_null(n):
+    """yq's `== null` / `!= null`: true for a null AND for the plain string "null" (a quirk of
+    its comparison, measured; `-e`, `//` and `tag` still tell the two apart)."""
+    return is_null(n) or (isinstance(n, str) and n == "null")
+
+
+def is_false(n):
+    return type(n) is Scalar and n.tag == "!!bool" and n.text == "false"
+
+
+def truthy(n):
+    """What `yq -e` counts as an output: neither null nor false."""
+    return not (is_null(n) or is_false(n))
+
+
+def tag_of(n):
+    if isinstance(n, str):
+        return "!!str"
+    if type(n) is Scalar:
+        return n.tag
+    if isinstance(n, list):
+        return "!!seq"
+    if isinstance(n, dict):
+        return "!!map"
+    return "!!null"
+
+
+def render(n):
+    """What `yq -r` prints for a node, when that is not a map or a sequence."""
+    if isinstance(n, str):
+        return n
+    if type(n) is Scalar:
+        return n.text
+    if n is None:
+        return "null"
+    raise Fallback()
+
+
+def step(node, seg):
+    if node is NOMATCH:
+        return NOMATCH
+    if is_null(node):
+        return None
+    if isinstance(node, dict):
+        return node.get(seg)
+    if isinstance(node, list):
+        if seg.isascii() and seg.isdigit():
+            i = int(seg)
+            return node[i] if i < len(node) else None
+        raise Err()
+    return NOMATCH
+
+
+def walk(node, segs):
+    for s in segs:
+        node = step(node, s)
+    return node
+
+
+def path_segs(key):
+    """A dotted key as path steps. An empty step is a syntax error in the query language."""
+    segs = key.split(".")
+    if "" in segs:
+        raise Err()
+    return segs
+
+
+def children(n):
+    """What `.[]` yields: a sequence's items, a map's values, nothing for anything else."""
+    if isinstance(n, list):
+        return list(n)
+    if isinstance(n, dict):
+        return list(n.values())
+    return []
+
+
+def keys_of(n):
+    """What `keys | .[]` yields. A scalar or null has no keys (yq errors)."""
+    if isinstance(n, dict):
+        return list(n.keys())
+    if isinstance(n, list):
+        return [str(i) for i in range(len(n))]
+    raise Err()
+
+
+def has(n, key):
+    return isinstance(n, dict) and key in n
+
+
+def read_rows(raw):
+    """What `while IFS=<tab> read -r a b` makes of each line of raw: the first field, then the
+    rest. Tab is IFS whitespace, so tabs around the fields are dropped."""
+    rows = []
+    if not raw:
+        return rows
+    lines = raw.split("\n")
+    if lines[-1] == "":
+        lines.pop()
+    for line in lines:
+        a, _, b = line.lstrip("\t").partition("\t")
+        rows.append((a, b.strip("\t")))
+    return rows
+
+
+_COLLATE = []
+
+
+def collate_key(s):
+    """Sort key matching `sort` in the caller's locale, which the shell version used for the
+    two sorts that print (duplicate names). Byte order breaks ties, as `sort` does."""
+    if not _COLLATE:
+        import locale
+        try:
+            locale.setlocale(locale.LC_COLLATE, "")
+        except locale.Error:
+            pass
+        _COLLATE.append(locale.strxfrm)
+    return (_COLLATE[0](s), s.encode("utf-8", "surrogateescape"))
+
+
+class Record(object):
+    def __init__(self, yq):
+        self.yq = yq
+        self.root = None
+        self.projects = None
+        self.projects_is_map = True
+
+    # -- loading --
+    def load(self):
+        """Parse the record once. Exit 2, naming the cause, if it cannot be read."""
+        rc, data = spawn([self.yq, "-o=json", "-I=0", CONVERT, RECORD])
+        tree = None
+        if rc == 0 and data.strip():
+            try:
+                tree = revive(json.loads(data))
+            except ValueError:
+                tree = None
+        if tree is None:
+            # Only now spend a second launch, to say WHY: the wrong program, or a bad record.
+            vrc, vout = spawn([self.yq, "--version"], merge_err=True)
+            if b"mikefarah" not in vout:
+                die_unusable("the 'yq' on PATH is not the mikefarah implementation; its query syntax differs")
+            die_unusable("record at %s does not parse, or has no .projects" % RECORD)
+        projects = tree.get("projects") if isinstance(tree, dict) else None
+        # `yq -e .projects` is the usability test: a missing, null or false `projects` is no record.
+        if projects is None or not truthy(projects):
+            die_unusable("record at %s does not parse, or has no .projects" % RECORD)
+        self.root = tree
+        self.projects_is_map = isinstance(projects, dict)
+        self.projects = projects if self.projects_is_map else {}
+        return self
+
+    # -- the original query, for what only yq can print --
+    def yq_raw(self, expr, e):
+        argv = [self.yq] + (["-e"] if e else []) + ["-r", expr, RECORD]
+        rc, data = spawn(argv)
+        return rc, data.decode("utf-8", "surrogateescape")
+
+    def q(self, expr, gen, e=True):
+        """Answer `yq [-e] -r expr` from the tree: (exit status, stdout). `gen` yields the nodes
+        the query would output; anything it cannot render sends the ORIGINAL query to yq."""
+        out = []
+        failed = False
+        try:
+            try:
+                for n in gen():
+                    out.append(n)
+            except Err:
+                failed = True
+            text = "".join(render(n) + "\n" for n in out)
+        except Fallback:
+            return self.yq_raw(expr, e)
+        if failed or (e and not any(truthy(n) for n in out)):
+            return 1, text
+        return 0, text
+
+    def node_text(self, node, expr):
+        """`yq -r expr` of a node, as the shell's $(...) captured it."""
+        try:
+            return render(node)
+        except Fallback:
+            return self.yq_raw(expr, False)[1].rstrip("\n")
+
+    def project_items(self):
+        for k, v in self.projects.items():
+            yield k, v
+
+    # -- resolution --
+    def project_for(self, path):
+        """The record key whose scope is the LONGEST prefix of path, or "".
+
+        Longest-match, not first-match: scopes nest. A repo living inside another repo's tree
+        would match both, and first-match would hand it whichever the record happened to list
+        first -- a silent, order-dependent answer. Longest wins is the only reading that is
+        stable under reordering the record, which somebody will do."""
+        rp = norm_path(path)
+        if not rp:
+            return ""
+        hits = []
+        for k, v in self.projects.items():
+            if not k or not isinstance(v, dict):
+                continue
+            scope = v.get("scope")
+            if not isinstance(scope, str) or not scope:
+                continue
+            absolute = norm_path(scope) if scope.startswith("/") else norm_path(DEVEL_ROOT + "/" + scope)
+            if absolute and (rp + "/").startswith(absolute + "/"):
+                hits.append((len(absolute), k))
+        if not hits:
+            return ""
+        best = max(h[0] for h in hits)
+        tied = [k for n, k in hits if n == best]
+        if len(tied) == 1:
+            return tied[0]
+        # `sort -rn | head -n1` breaks a tie by the reversed collation of the whole line.
+        return max(tied, key=lambda k: collate_key("%d\t%s" % (best, k)))
+
+    def canonical_project(self, name):
+        """Which project declares a canonical -- and AMBIGUITY IS A REFUSAL, not a tie-break.
+
+        Two PROJECTS declaring one canonical name is a hazard the old discovery mechanism had
+        in mirror image (two kickoff scripts claiming one name, resolved by locale collation,
+        with the loser often the live checkout) and refused rather than guessing. A launcher
+        that picked one would start a session in whichever project sorted first. Exit 2, not 1:
+        this is "the record cannot answer", a defect in the record, not an ordinary absence."""
+        expr = '.projects | to_entries[] | select(.value.canonical == "%s") | .key' % name
+
+        def gen():
+            for k, v in self.project_items():
+                c = walk(v, ["canonical"])
+                if c is NOMATCH or is_null(c):
+                    continue
+                # A map or sequence never equals a name; a number or bool compares by its text.
+                if isinstance(c, (str, Scalar)) and render(c) == name:
+                    yield k
+        if '"' in name or "\\" in name:
+            rc, raw = self.yq_raw(expr, True)     # a name that reaches the query language
+        else:
+            rc, raw = self.q(expr, gen)
+        hits = raw.rstrip("\n")
+        if rc != 0 or not hits:
+            raise Exit(1)
+        lines = [h for h in hits.split("\n") if h]
+        if len(lines) > 1:
+            say_err("fleet-decl: canonical %s is declared by %d projects (%s) and this is not tie-broken\n"
+                    % (name, len(lines), hits.replace("\n", " ")))
+            raise Exit(2)
+        return hits
+
+
+def norm_path(p):
+    """Normalize a path so a prefix comparison means what it looks like.
+
+    NEEDED BECAUSE A SCOPE MAY POINT OUTSIDE THE TREE. A relative scope is relative to the
+    manifest's own directory (an absolute one is used as written), and two managed repos
+    legitimately sit outside it -- reached as `../.local/share/...`. Joined naively that yields
+    `<root>/../.local/share/...`, which is the correct location and the WRONG STRING: it shares
+    no prefix with the resolved path the caller passes in, so the repo silently resolves to
+    nothing and falls to the default. Comparing paths textually without normalizing them is the
+    whole bug. A scope that does not exist on this machine yields nothing and is skipped, which
+    is correct: the caller's path does exist, so it cannot be under a directory that does not.
+    """
+    if not p or not os.path.isdir(p):
+        return ""
+    return os.path.realpath(p)
+
+
+def usage(text):
+    say_err("usage: fleet-decl %s\n" % text)
+    raise Exit(2)
+
+
+def valid_key(k):
+    if not k or not set(k) <= KEY_CHARS:
+        say_err("fleet-decl: key %s is not an identifier path\n" % k)
+        raise Exit(2)
+
+
+def valid_name(n):
+    if not n or not set(n) <= NAME_CHARS:
+        say_err("fleet-decl: project name %s is not a manifest key\n" % n)
+        raise Exit(2)
+
+
+def captured(rc, raw):
+    """`_out=$(yq ...) || exit 1`, then the `null` test, then `printf '%s\\n' "$_out"`.
+
+    STDOUT MUST STAY EMPTY ON THE NOT-DECLARED PATH. The reader prints the literal string `null`
+    for an absent key even while signaling absence through its exit status, so passing its
+    output straight through hands a caller a four-character value that looks declared. Every
+    caller would then have to know to check the status AND filter a magic word, and the ones
+    that only do the first get "null" written into a config. Capture, then decide."""
+    if rc != 0:
+        raise Exit(1)
+    out = raw.rstrip("\n")
+    if out == "null":
+        raise Exit(1)
+    emit(out + "\n")
+    raise Exit(0)
+
+
+def direct(rc, raw):
+    """A query whose stdout went straight to the caller: it prints even when -e then fails."""
+    emit(raw)
+    raise Exit(1 if rc != 0 else 0)
+
+
+def qpath(proj, key):
+    return '.projects."%s".%s' % (proj, key)
+
+
+def entry_query(rec, proj, key):
+    """`.projects."proj".key` as a generator of its one output node."""
+    def gen():
+        n = walk(rec.projects.get(proj) if proj in rec.projects else None, path_segs(key))
+        if n is not NOMATCH:
+            yield n
+    return gen
+
+
+# --- the forms -------------------------------------------------------------------------------
+
+def form_default(rec, repo, key):
+    proj = rec.project_for(repo)
+    if not proj:
+        raise Exit(1)
+    # `// ""` is deliberately NOT used: it would turn an absent key into an empty string,
+    # erasing the difference between "declared empty" and "not declared" that this program's
+    # exit codes exist to preserve.
+    captured(*rec.q(qpath(proj, key), entry_query(rec, proj, key)))
+
+
+def form_project(rec, repo):
+    proj = rec.project_for(repo)
+    if not proj:
+        raise Exit(1)
+    emit(proj + "\n")
+    raise Exit(0)
+
+
+def form_canonicals(rec):
+    def gen():
+        for k, v in rec.project_items():
+            c = walk(v, ["canonical"])
+            if c is not NOMATCH and not eq_null(c):
+                yield c
+    direct(*rec.q('.projects | to_entries[] | select(.value.canonical != null) | .value.canonical', gen))
+
+
+def form_canonical_list(rec, name, key):
+    valid_key(key)
+    proj = rec.canonical_project(name)
+    expr = '%s | .[]' % qpath(proj, key)
+
+    def gen():
+        n = walk(rec.projects.get(proj), path_segs(key))
+        for c in children(n):
+            yield c
+    direct(*rec.q(expr, gen))
+
+
+def form_canonical(rec, name, key):
+    valid_key(key)
+    proj = rec.canonical_project(name)
     # No -e: it exits 1 on a `false` value as well as on a missing one, so a declared false (a
-    # canonical's canonicalRemoteControl or canonicalAutostart) would read as not declared. Absence is the null below.
-    _out=$(yq -r ".projects.\"$_proj\".$3" "$RECORD" 2>/dev/null) || exit 1
-    [ "$_out" = "null" ] && exit 1
-    printf '%s\n' "$_out"
-    exit 0 ;;
-  --fleet)
-    [ $# -eq 2 ] || { printf 'usage: fleet-decl --fleet <key>\n' >&2; exit 2; }
-    valid_key "$2"
-    _out=$(yq -e -r ".$2" "$RECORD" 2>/dev/null) || exit 1
-    [ "$_out" = "null" ] && exit 1
-    printf '%s\n' "$_out"
-    exit 0 ;;
-  --fleet-keys)
-    [ $# -eq 2 ] || { printf 'usage: fleet-decl --fleet-keys <key>\n' >&2; exit 2; }
-    valid_key "$2"
-    yq -e -r ".$2 | keys | .[]" "$RECORD" 2>/dev/null || exit 1
-    exit 0 ;;
-  --fleet-list)
-    [ $# -eq 2 ] || { printf 'usage: fleet-decl --fleet-list <key>\n' >&2; exit 2; }
-    valid_key "$2"
-    yq -e -r ".$2 | .[]" "$RECORD" 2>/dev/null || exit 1
-    exit 0 ;;
-  --projects-with)
+    # canonical's canonicalRemoteControl or canonicalAutostart) would read as not declared.
+    # Absence is the null below.
+    rc, raw = rec.q(qpath(proj, key), entry_query(rec, proj, key), e=False)
+    captured(rc, raw)
+
+
+def form_fleet(rec, key):
+    valid_key(key)
+    def gen():
+        n = walk(rec.root, path_segs(key))
+        if n is not NOMATCH:
+            yield n
+    captured(*rec.q(".%s" % key, gen))
+
+
+def form_fleet_keys(rec, key):
+    valid_key(key)
+
+    def gen():
+        for k in keys_of(walk(rec.root, path_segs(key))):
+            yield k
+    direct(*rec.q(".%s | keys | .[]" % key, gen))
+
+
+def form_fleet_list(rec, key):
+    valid_key(key)
+    def gen():
+        for c in children(walk(rec.root, path_segs(key))):
+            yield c
+    direct(*rec.q(".%s | .[]" % key, gen))
+
+
+def form_projects_with(rec, key):
     # The ENUMERATION a generator needs: every project that declares a key. Exit 1 when none do,
     # 2 when the record is unusable -- the same distinction every other mode keeps, because a
     # generator that read "none" from a broken record would write a config with nothing in it.
-    [ $# -eq 2 ] || { printf 'usage: fleet-decl --projects-with <key>\n' >&2; exit 2; }
-    valid_key "$2"
-    yq -e -r ".projects | to_entries[] | select(.value.$2 != null) | .key" "$RECORD" 2>/dev/null || exit 1
-    exit 0 ;;
-  --values)
+    valid_key(key)
+
+    def gen():
+        segs = path_segs(key)
+        for k, v in rec.project_items():
+            n = walk(v, segs)
+            if n is not NOMATCH and not eq_null(n):
+                yield k
+    direct(*rec.q('.projects | to_entries[] | select(.value.%s != null) | .key' % key, gen))
+
+
+def form_values(rec, key):
     # The bulk form of --projects-with plus --entry: one parse of the record instead of one per
-    # project, for a caller reading one key of every project (a manifest of hundreds of repositories
-    # made the per-project form take minutes). A scalar prints as YAML gives it, so a declared false
-    # prints `false` here where --entry reports it as not declared. Exit 1 when no project declares it.
-    [ $# -eq 2 ] || { printf 'usage: fleet-decl --values <key>\n' >&2; exit 2; }
-    valid_key "$2"
-    _out=$(yq -e -r ".projects | to_entries[] | select(.value.$2 != null) | .key + \"\t\" + (.value.$2 | tostring)" "$RECORD" 2>/dev/null) || exit 1
-    [ -n "$_out" ] || exit 1
-    printf '%s\n' "$_out"
-    exit 0 ;;
-  --values-list)
-    # The bulk form of --canonical-list, for the same reason --values exists. --values cannot serve a
-    # sequence: it prints the list as YAML gives it, one line for a flow-style list and several
-    # untabbed lines for a block-style one, so a caller splitting on the tab finds no items for the
-    # second. One line per item instead. A project whose key is not a sequence is skipped: the tag
-    # test is for a map, whose values `[]` would otherwise print as items (a scalar has none). Exit 1
-    # when no project has an item.
-    [ $# -eq 2 ] || { printf 'usage: fleet-decl --values-list <key>\n' >&2; exit 2; }
-    valid_key "$2"
-    _out=$(yq -e -r ".projects | to_entries[] | select(.value.$2 | tag == \"!!seq\") | .key as \$k | .value.$2[] | \$k + \"\t\" + (. | tostring)" "$RECORD" 2>/dev/null) || exit 1
-    [ -n "$_out" ] || exit 1
-    printf '%s\n' "$_out"
-    exit 0 ;;
-  --entry)
-    # By project NAME rather than by path. A project name is interpolated into the query, so it is
-    # held to the characters a manifest key actually uses; anything else could escape the quoting.
-    [ $# -eq 3 ] || { printf 'usage: fleet-decl --entry <project> <key>\n' >&2; exit 2; }
-    case "$2" in
-      ""|*[!${_UPPER}${_LOWER}0123456789_.-]*) printf 'fleet-decl: project name %s is not a manifest key\n' "$2" >&2; exit 2 ;;
-    esac
-    valid_key "$3"
-    _out=$(yq -e -r ".projects.\"$2\".$3" "$RECORD" 2>/dev/null) || exit 1
-    [ "$_out" = "null" ] && exit 1
-    printf '%s\n' "$_out"
-    exit 0 ;;
-  --entry-list)
-    # The sequence form of --entry, for a tool that reads a project's `worktrees:` or `tags:`. The
-    # shape is stated by the caller for the reason --fleet-list exists: one line or many must be
-    # known BEFORE reading. With an item key the sequence holds maps; an item that lacks the key
-    # yields an EMPTY line rather than none, so two reads of the same sequence (`worktrees name`,
-    # `worktrees path`) stay line-for-line aligned. Exit 1 when the key is absent, is not a
-    # sequence, or is empty; stdout stays empty then. The item key is held to identifier characters
-    # because it is interpolated into the query.
-    { [ $# -eq 3 ] || [ $# -eq 4 ]; } \
-      || { printf 'usage: fleet-decl --entry-list <project> <key> [<item-key>]\n' >&2; exit 2; }
-    case "$2" in
-      ""|*[!${_UPPER}${_LOWER}0123456789_.-]*) printf 'fleet-decl: project name %s is not a manifest key\n' "$2" >&2; exit 2 ;;
-    esac
-    valid_key "$3"
-    if [ $# -eq 4 ]; then
-      valid_key "$4"
-      _q=".projects.\"$2\".$3 | .[] | (.$4 // \"\")"
-    else
-      _q=".projects.\"$2\".$3 | .[]"
-    fi
-    _out=$(yq -e -r "$_q" "$RECORD" 2>/dev/null) || exit 1
-    printf '%s\n' "$_out"
-    exit 0 ;;
-  --entry-map)
+    # project, for a caller reading one key of every project. A scalar prints as YAML gives it,
+    # so a declared false prints `false` here where --entry reports it as not declared.
+    valid_key(key)
+
+    def gen():
+        segs = path_segs(key)
+        for k, v in rec.project_items():
+            n = walk(v, segs)
+            if n is not NOMATCH and not eq_null(n):
+                yield k + "\t" + render(n)
+    expr = '.projects | to_entries[] | select(.value.%s != null) | .key + "\\t" + (.value.%s | tostring)' % (key, key)
+    rc, raw = rec.q(expr, gen)
+    if rc != 0 or not raw.rstrip("\n"):
+        raise Exit(1)
+    emit(raw.rstrip("\n") + "\n")
+    raise Exit(0)
+
+
+def form_values_list(rec, key):
+    # The bulk form of --canonical-list. --values cannot serve a sequence: it prints the list as
+    # YAML gives it, so a caller splitting on the tab finds no items for a block-style one. One
+    # line per item instead. A project whose key is not a sequence is skipped.
+    valid_key(key)
+
+    def gen():
+        segs = path_segs(key)
+        for k, v in rec.project_items():
+            n = walk(v, segs)
+            if isinstance(n, list):
+                for item in n:
+                    yield k + "\t" + render(item)
+    expr = ('.projects | to_entries[] | select(.value.%s | tag == "!!seq") | .key as $k | '
+            '.value.%s[] | $k + "\\t" + (. | tostring)' % (key, key))
+    rc, raw = rec.q(expr, gen)
+    if rc != 0 or not raw.rstrip("\n"):
+        raise Exit(1)
+    emit(raw.rstrip("\n") + "\n")
+    raise Exit(0)
+
+
+def form_entry(rec, proj, key):
+    # By project NAME rather than by path. A project name is interpolated into the query, so it
+    # is held to the characters a manifest key actually uses; anything else could escape it.
+    valid_name(proj)
+    valid_key(key)
+    captured(*rec.q(qpath(proj, key), entry_query(rec, proj, key)))
+
+
+def form_entry_list(rec, proj, key, item=None):
+    # The sequence form of --entry. With an item key the sequence holds maps; an item that lacks
+    # the key yields an EMPTY line rather than none, so two reads of the same sequence
+    # (`worktrees name`, `worktrees path`) stay line-for-line aligned. Exit 1 when the key is
+    # absent, is not a sequence, or is empty; stdout stays empty then.
+    valid_name(proj)
+    valid_key(key)
+    if item is not None:
+        valid_key(item)
+        expr = '%s | .[] | (.%s // "")' % (qpath(proj, key), item)
+    else:
+        expr = '%s | .[]' % qpath(proj, key)
+
+    def gen():
+        segs = path_segs(key)
+        seq = walk(rec.projects.get(proj), segs)
+        for it in children(seq):
+            if item is None:
+                yield it
+                continue
+            n = walk(it, path_segs(item))
+            yield "" if n is NOMATCH or not truthy(n) else n
+    rc, raw = rec.q(expr, gen)
+    if rc != 0:
+        raise Exit(1)
+    emit(raw.rstrip("\n") + "\n")
+    raise Exit(0)
+
+
+def form_entry_map(rec, proj, key):
     # The map form of --entry, for a declaration keyed by something a dotted key path cannot
-    # address, such as a directory path (`claudeDirSettings: {seats/one: x.json}`). One
-    # <key><TAB><value> line per pair, in the record's order. Exit 1 when the key is absent, is not a
-    # map, or is empty. A key or value holding a tab or a newline would break the line format, so the
-    # caller that reads paths must refuse those; this reader passes them through unchanged.
-    [ $# -eq 3 ] || { printf 'usage: fleet-decl --entry-map <project> <key>\n' >&2; exit 2; }
-    case "$2" in
-      ""|*[!${_UPPER}${_LOWER}0123456789_.-]*) printf 'fleet-decl: project name %s is not a manifest key\n' "$2" >&2; exit 2 ;;
-    esac
-    valid_key "$3"
-    _out=$(yq -e -r ".projects.\"$2\".$3 | select(tag == \"!!map\") | to_entries | .[] | .key + \"\t\" + (.value | tostring)" \
-           "$RECORD" 2>/dev/null) || exit 1
-    [ -n "$_out" ] || exit 1
-    printf '%s\n' "$_out"
-    exit 0 ;;
-  --layout)
-    # Which of the two shapes a project's repository takes on disk. A STANDARD clone is an ordinary,
-    # non-bare clone at `path`, its worktrees nested under <path>/.worktrees/ (or
-    # <path>/.claude/worktrees/ where a machine sets claudeWorktrees). A BARE CONTAINER is a
-    # directory holding a bare repository named .git with every branch checked out beside it.
-    #
-    # Bare only when the entry DECLARES a container, by any one of three clauses: a `container:`
-    # block, a `clone:` command that runs fleet-repo (or its older name, git-clone-worktree), or
-    # `worktrunk.layout: bare`. Everything else is standard. Declared rather than detected from the
-    # disk because a cloner has nothing on disk to inspect yet, and a drift check exists to compare
-    # the declaration against the disk, which it cannot do if the declaration is read from the disk.
-    # Every tool that needs the answer asks here, so no two of them can disagree about an entry.
-    #
-    # Exit 1 when the project is not declared, 2 when the record cannot be read: a cloner that took
-    # an unreadable record for "standard" would build the wrong shape.
-    [ $# -eq 2 ] || { printf 'usage: fleet-decl --layout <project>\n' >&2; exit 2; }
-    case "$2" in
-      ""|*[!${_UPPER}${_LOWER}0123456789_.-]*) printf 'fleet-decl: project name %s is not a manifest key\n' "$2" >&2; exit 2 ;;
-    esac
-    # Each read either answers or ends the program with exit 2. Falling through on a failed read
-    # would make that clause silently absent, and the entry would read as standard.
-    lq() { yq -r "$1" "$RECORD" 2>/dev/null || die_unusable "--layout: cannot read $2 from $RECORD"; }
-    # Assigned, not tested inline: a failed read inside `[ ... ]` would not end the program, and
-    # would read as "not declared".
-    _has=$(lq ".projects | has(\"$2\")" "the project list")
-    [ "$_has" = true ] || exit 1
-    _container=$(lq ".projects.\"$2\".container != null" "$2's container")
-    _wtlayout=$(lq ".projects.\"$2\" | select(.worktrunk | tag == \"!!map\") | .worktrunk.layout // \"\"" "$2's worktrunk.layout")
-    _clone=$(lq ".projects.\"$2\".clone // \"\"" "$2's clone")
+    # address, such as a directory path. One <key><TAB><value> line per pair, in the record's
+    # order. Exit 1 when the key is absent, is not a map, or is empty.
+    valid_name(proj)
+    valid_key(key)
+
+    def gen():
+        n = walk(rec.projects.get(proj), path_segs(key))
+        if isinstance(n, dict):
+            for k, v in n.items():
+                yield k + "\t" + render(v)
+    expr = ('%s | select(tag == "!!map") | to_entries | .[] | .key + "\\t" + (.value | tostring)'
+            % qpath(proj, key))
+    rc, raw = rec.q(expr, gen)
+    if rc != 0 or not raw.rstrip("\n"):
+        raise Exit(1)
+    emit(raw.rstrip("\n") + "\n")
+    raise Exit(0)
+
+
+def form_layout(rec, proj):
+    """Which of the two shapes a project's repository takes on disk. A STANDARD clone is an
+    ordinary, non-bare clone at `path`, its worktrees nested under <path>/.worktrees/ (or
+    <path>/.claude/worktrees/ where a machine sets claudeWorktrees). A BARE CONTAINER is a
+    directory holding a bare repository named .git with every branch checked out beside it.
+
+    Bare only when the entry DECLARES a container, by any one of three clauses: a `container:`
+    block, a `clone:` command that runs fleet-repo (or its older name, git-clone-worktree), or
+    `worktrunk.layout: bare`. Everything else is standard. Declared rather than detected from
+    the disk because a cloner has nothing on disk to inspect yet, and a drift check exists to
+    compare the declaration against the disk, which it cannot do if the declaration is read from
+    the disk. Every tool that needs the answer asks here, so no two of them can disagree.
+
+    Exit 1 when the project is not declared, 2 when the record cannot be read: a cloner that
+    took an unreadable record for "standard" would build the wrong shape."""
+    valid_name(proj)
+    if not rec.projects_is_map:
+        die_unusable("--layout: cannot read the project list from %s" % RECORD)
+    if proj not in rec.projects:
+        raise Exit(1)
+    p = rec.projects[proj]
+    if isinstance(p, list):
+        die_unusable("--layout: cannot read %s's container from %s" % (proj, RECORD))
+    container = False
+    wt_layout = ""
+    clone = ""
+    if isinstance(p, dict):
+        container = not eq_null(p.get("container"))
+        wt = p.get("worktrunk")
+        if isinstance(wt, dict) and truthy(wt.get("layout")):
+            wt_layout = rec.node_text(
+                wt["layout"], '.projects."%s" | select(.worktrunk | tag == "!!map") | .worktrunk.layout // ""' % proj)
+        if truthy(p.get("clone")):
+            clone = rec.node_text(p["clone"], '.projects."%s".clone // ""' % proj)
+    import re
     # A command WORD, not a substring: `echo not-fleet-repo-really` makes no container.
-    if [ "$_container" = true ] || [ "$_wtlayout" = bare ] \
-       || printf '%s\n' "$_clone" | grep -Eq '(^|[ /;&|])(fleet-repo|git-clone-worktree)([ ]|$)'; then
-      printf 'bare\n'
-    else
-      printf 'standard\n'
-    fi
-    exit 0 ;;
-  --live-data-paths)
-    # Read by the settings layer that turns each path into a sandbox write-deny for every session.
-    # FAILS CLOSED: an invalid entry is exit 2, never skipped, because a guard that drops one entry
-    # leaves that data unprotected and says nothing.
-    [ $# -eq 1 ] || { printf 'usage: fleet-decl --live-data-paths\n' >&2; exit 2; }
-    yq -r '.projects' "$RECORD" >/dev/null 2>&1 || die_unusable "--live-data-paths: cannot read $RECORD"
-    _f=$(live_findings)
-    [ -z "$_f" ] || { printf '%s\n' "$_f" >&2; die_unusable "--live-data-paths: the record declares an invalid entry; refusing a partial list"; }
-    _out=$(yq -r '.projects | to_entries[] | .value.liveDataPaths // [] | .[]' "$RECORD" 2>/dev/null) \
-      || die_unusable "--live-data-paths: the query failed on $RECORD"
-    [ -n "$_out" ] || exit 1
-    printf '%s\n' "$_out" | while IFS= read -r _lv; do
-      case "$_lv" in '~/'*) printf '%s/%s\n' "$HOME" "${_lv#'~/'}" ;; *) printf '%s\n' "$_lv" ;; esac
-    done | LC_ALL=C sort -u
-    exit 0 ;;
-  --check)
-    rc=0
+    if (container or wt_layout == "bare"
+            or re.search(r"(^|[ /;&|])(fleet-repo|git-clone-worktree)([ ]|$)", clone, re.M)):
+        emit("bare\n")
+    else:
+        emit("standard\n")
+    raise Exit(0)
+
+
+# --- liveDataPaths, kbDomain, mise, worktrunk: the checked declarations --------------------------
+
+def slash_components_bad(v, empty_ok=False):
+    """`case "/$v/" in */../*|*/./*|*//*`. The live-path check omits the empty-component arm: its
+    entries start with `/`, so the wrapped string always holds `//`."""
+    s = "/" + v + "/"
+    return "/../" in s or "/./" in s or (not empty_ok and "//" in s)
+
+
+def has_glob(v):
+    return "*" in v or "?" in v or "[" in v
+
+
+def first(bad, msg):
+    """`_bad=${_bad:-msg}`: the first reason found stays."""
+    return bad or msg
+
+
+def tag_text_rows(rec, node_list, expr):
+    """The `<tag><TAB><text>` line per item that the shell read in a loop, as (tag, text)."""
+    def gen():
+        for n in node_list:
+            yield tag_of(n) + "\t" + render(n)
+    rc, raw = rec.q(expr, gen, e=False)
+    return read_rows(raw)
+
+
+def live_findings(rec):
+    """liveDataPaths: directories holding real, non-reproducible data (a live database, a state
+    file), which every session's sandbox is denied writing. A project may declare several. A
+    test that ran a project's real purge script from its main checkout deleted a live database
+    on 2026-11-07; nothing stood between an agent's command and the file. Each entry must be
+    absolute or ~/-relative and narrower than a root: a deny on `/` or the home directory would
+    make every session unusable, and a relative or globbed entry would mean something different
+    to each reader."""
+    out = []
+    for lp, v in rec.project_items():
+        if not has(v, "liveDataPaths"):
+            continue
+        node = v["liveDataPaths"]
+        if not isinstance(node, list):
+            out.append("[liveDataPaths-value] %s: liveDataPaths must be a list of paths\n" % lp)
+            continue
+        expr = '.projects."%s".liveDataPaths[] | (tag) + "\\t" + (. | tostring)' % lp
+        for lt, lv in tag_text_rows(rec, node, expr):
+            bad = ""
+            if lt != "!!str":
+                bad = "is not a string"
+            if lv in ("", "/", "~", "~/"):
+                bad = first(bad, "names a root, not a directory under one")
+            elif lv.startswith("/") or lv.startswith("~/"):
+                pass
+            else:
+                bad = first(bad, "is neither absolute nor ~/-relative")
+            if slash_components_bad(lv, True):
+                bad = first(bad, "has a . or .. component")
+            if has_glob(lv):
+                bad = first(bad, "has a glob character")
+            if bad:
+                out.append("[liveDataPaths-value] %s: liveDataPaths entry '%s' %s\n" % (lp, lv, bad))
+    return out
+
+
+def kb_findings(rec):
+    """kbDomain: the one knowledge-base domain whose private project records a project's
+    sessions load. canonicalContext: a path, relative to the knowledge base's root, to the
+    record describing a canonical session's standing context. canonicalLaunchSettings: a path,
+    relative to the seat-settings root, to a JSON file of Claude Code settings that the session
+    launcher merges into the --settings it passes at launch. fleet-decl cannot know the kb
+    config's domain list, so for kbDomain it checks SHAPE only (a lowercase slug); the linker
+    checks membership. A path that were absolute, `~`-relative, globbed or climbing out through
+    `..` would name a file outside its root, so each is refused here."""
+    out = []
+    for kp, v in rec.project_items():
+        if not has(v, "kbDomain"):
+            continue
+        n = v["kbDomain"]
+        kv = rec.node_text(n, '.projects."%s".kbDomain | tostring' % kp)
+        if tag_of(n) != "!!str":
+            out.append("[kbDomain-value] %s: kbDomain must be a single domain name (a string)\n" % kp)
+        elif kv == "" or not set(kv) <= (_LOWER | _DIGIT | frozenset("-")):
+            out.append("[kbDomain-value] %s: kbDomain '%s' is not a slug (lowercase letters, digits and hyphens)\n" % (kp, kv))
+    for key, ext, root in (("canonicalContext", ".md", "the knowledge base root"),
+                           ("canonicalLaunchSettings", ".json", "the seat-settings root")):
+        for kp, v in rec.project_items():
+            if not has(v, key):
+                continue
+            n = v[key]
+            kv = rec.node_text(n, '.projects."%s".%s | tostring' % (kp, key))
+            bad = "" if tag_of(n) == "!!str" else "is not a string"
+            if kv == "":
+                bad = first(bad, "is empty")
+            elif kv.startswith("/") or kv.startswith("~"):
+                bad = first(bad, "is not relative to %s" % root)
+            if slash_components_bad(kv):
+                bad = first(bad, "has an empty, . or .. component")
+            if has_glob(kv):
+                bad = first(bad, "has a glob character")
+            if not kv.endswith(ext):
+                bad = first(bad, "does not end in %s" % ext)
+            if bad:
+                out.append("[%s-value] %s: %s '%s' %s\n" % (key, kp, key, kv, bad))
+    return out
+
+
+def git_env():
+    # The exported git variables are cleared because inside a hook they name the repository
+    # being committed, and ls-files would read that index instead of the checkout's own.
+    drop = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_PREFIX")
+    return dict((k, v) for k, v in os.environ.items() if k not in drop)
+
+
+def mise_findings(rec):
+    """miseTrust: a project's opt-in to mise trust. The apply trusts an opted-in project's own
+    mise.toml and mise.local.toml as exact files, and nothing else is trusted, so a repository
+    that COMMITS a mise.toml at its top level, or holds a .mise.secrets.sops.json there, without
+    `miseTrust: true` is a defect: untrusted, its pins and [env] fail every shim run with no
+    terminal to approve them (a service, an agent session, a hook), and the failure names mise,
+    not the missing opt-in. Both facts are read from the checkout at the entry's `path`, so the
+    check speaks for this machine's checkouts only; one that is not on disk here is skipped.
+    Such a repository must DECLARE the key: `true` trusts it, an explicit `false` is a recorded
+    decline, and only a missing or malformed key is refused. Default deny, per repository.
+
+    miseIgnore: paths inside the project whose mise configs are ignored (a vendored tree, a
+    fixture holding a mise.toml). Each is joined onto the project's directory by the trust
+    render, so one that is absolute, ~-relative, globbed or climbing out with `..` would ignore
+    something outside the project, or mean something different to each reader. It is read only
+    beside `miseTrust: true`; on any other project it would be silently unused."""
+    out = []
+    for mp, v in rec.project_items():
+        trust_node = v.get("miseTrust")
+        is_bool = tag_of(trust_node) == "!!bool"
+        trust = is_bool and trust_node.text == "true"
+        declared = has(v, "miseTrust") and is_bool
+        if has(v, "miseTrust") and not is_bool:
+            out.append("[miseTrust-value] %s: miseTrust must be true or false, unquoted\n" % mp)
+        if has(v, "miseIgnore"):
+            if not trust:
+                out.append("[miseIgnore-value] %s: miseIgnore is read only for a project with miseTrust: true\n" % mp)
+            node = v["miseIgnore"]
+            if not isinstance(node, list):
+                out.append("[miseIgnore-value] %s: miseIgnore must be a list of paths inside the project\n" % mp)
+            else:
+                expr = '.projects."%s".miseIgnore[] | (tag) + "\\t" + (. | tostring)' % mp
+                for it, iv in tag_text_rows(rec, node, expr):
+                    bad = "" if it == "!!str" else "is not a string"
+                    if iv == "":
+                        bad = first(bad, "is empty")
+                    elif iv.startswith("/") or iv.startswith("~"):
+                        bad = first(bad, "is not relative to the project")
+                    if slash_components_bad(iv):
+                        bad = first(bad, "has an empty, . or .. component")
+                    if has_glob(iv):
+                        bad = first(bad, "has a glob character")
+                    if bad:
+                        out.append("[miseIgnore-value] %s: miseIgnore entry '%s' %s\n" % (mp, iv, bad))
+        if declared:
+            continue
+        pnode = v.get("path")
+        if pnode is None or not truthy(pnode):
+            continue
+        mpath = rec.node_text(pnode, '.projects."%s".path // "" | tostring' % mp)
+        if not mpath:
+            continue
+        md = mpath if mpath.startswith("/") else DEVEL_ROOT + "/" + mpath
+        if not os.path.isdir(md):
+            continue
+        if os.path.lexists(md + "/.mise.secrets.sops.json"):
+            out.append("[miseTrust-missing] %s: %s holds .mise.secrets.sops.json but declares no miseTrust (true trusts it, false declines)\n" % (mp, mpath))
+        # Only a checkout's own .git: without one, git would search upward and answer for
+        # whatever repository encloses the directory.
+        if not os.path.exists(md + "/.git"):
+            continue
+        git = which("git")
+        rc, data = spawn([git or "git", "-C", md, "-c", "core.fsmonitor=false", "ls-files", "--", "mise.toml"],
+                         env=git_env()) if git else (127, b"")
+        if rc == 0:
+            if data.strip(b"\n"):
+                out.append("[miseTrust-missing] %s: %s tracks mise.toml but declares no miseTrust (true trusts it, false declines)\n" % (mp, mpath))
+        else:
+            out.append("[miseTrust-unreadable] %s: %s has a .git that git cannot read, so whether it tracks mise.toml is unknown\n" % (mp, mpath))
+    return out
+
+
+def branches_finding(rec, node, expr):
+    """Is this node a valid `branches` setting: `all`, `default`, or a list of non-empty
+    strings? Returns what is wrong, or None when it is valid. One function so the project-level
+    and the fleet-level checks cannot drift into accepting different things."""
+    t = tag_of(node)
+    if t == "!!str":
+        if node in ("all", "default"):
+            return None
+        return "must be all, default or a list of branch names (got %s)" % node
+    if t == "!!seq":
+        if all(isinstance(i, str) and i != "" for i in node):
+            return None
+        return "must hold only non-empty branch names"
+    return "must be all, default or a list of branch names"
+
+
+KNOWN_KEYS = frozenset((
+    "scope", "leakPrefix", "leakPolicy", "leakDisable",
+    "canonical", "canonicalIdentity", "canonicalLaunchDir", "canonicalLaunchModel", "canonicalMachines",
+    "canonicalRemoteControl",   # read by fleet-canonicals: true or false
+    "canonicalAutostart",       # read by fleet-canonicals: true or false
+    "worktrunk", "container", "claudeTrust",
+    "claudeLocalSettings", "claudeDirSettings",   # read by claude-project-settings
+    "liveDataPaths",            # read through --live-data-paths by the settings layer
+    "kbDomain",                 # read by fleet-repo link (shape checked below)
+    "canonicalContext",         # read by fleet-canonicals (shape checked below)
+    "canonicalLaunchSettings",  # read by fleet-canonicals (shape checked below)
+    "miseTrust", "miseIgnore",  # read by the mise trust render (checked below)
+))
+TYPO_PREFIXES = ("leak", "canonical", "container", "claude", "Claude", "live", "Live", "kb", "Kb", "mise", "Mise")
+
+
+def form_check(rec):
+    rc = 0
+    out = []
+
+    def finding(text):
+        out.append(text)
+
+    def done(code):
+        emit("".join(out))
+        raise Exit(code)
+
+    # A project's value that is not a map has no keys to read: the policy query below fails on
+    # it, and a check that cannot run must not report the record clean.
+    for k, v in rec.project_items():
+        if not isinstance(v, dict):
+            say_err("fleet-decl: --check: the policy query failed on %s -- refusing to report it clean\n" % RECORD)
+            raise Exit(2)
+
     # Every project must declare a policy. An ABSENT key is the failure this check exists for:
     # the record tolerates unknown and missing keys silently, so a typo'd or forgotten policy
     # reads exactly like a repo that was never meant to have one, and the guard quietly uses its
     # default. Absence has to be loud here or the declaration is not really required.
-    # Upstream clones are excluded: they are somebody else's repositories, mirrored here and not
-    # authored, so a policy declaration about them would be asserting something we do not decide.
-    # The tag is the fleet's existing exclusion and is used by every other reader of this record.
+    # Upstream clones are excluded: they are somebody else's repositories, mirrored here and
+    # not authored, so a policy declaration about them would be asserting something we do not
+    # decide. The tag is the fleet's existing exclusion and is used by every other reader.
     # Also exempt: a FLEET-ONLY project, one with no scope that declares a canonical session or
-    # worktrunk settings. With no scope the guard can never resolve a path to it, so a policy would
-    # govern nothing. Narrow on purpose: a project with no declarations at all still needs one.
-    missing=$(yq -r '.projects | to_entries[]
-                     | select([(.value.tags // [])[] | select(. == "upstream")] | length == 0)
-                     | select((.value.scope == null
-                               and ([.value | keys | .[] | select(test("^canonical") or . == "worktrunk")] | length > 0)) | not)
-                     | select(.value.leakPolicy == null) | .key' "$RECORD" 2>/dev/null) \
-      || die_unusable "--check: the policy query failed on $RECORD -- refusing to report it clean"
-    for p in $missing; do printf '[policy-missing] %s: no leakPolicy declared\n' "$p"; rc=1; done
+    # worktrunk settings. With no scope the guard can never resolve a path to it, so a policy
+    # would govern nothing. Narrow on purpose: a project with no declarations at all still needs one.
+    for p, v in rec.project_items():
+        tags = v.get("tags")
+        tag_items = [] if tags is None or not truthy(tags) else children(tags)
+        if isinstance(tags, (str, Scalar)) and truthy(tags):
+            say_err("fleet-decl: --check: the policy query failed on %s -- refusing to report it clean\n" % RECORD)
+            raise Exit(2)
+        if any(isinstance(t, str) and t == "upstream" for t in tag_items):
+            continue
+        fleet_only = eq_null(v.get("scope")) and any(
+            k.startswith("canonical") or k == "worktrunk" for k in v)
+        if fleet_only:
+            continue
+        if eq_null(v.get("leakPolicy")):
+            finding("[policy-missing] %s: no leakPolicy declared\n" % p)
+            rc = 1
+
     # A near-miss key name is silently ignored by the record's own reader, so it cannot be left
     # to a human to spot. Only the spellings we own are checked; unknown keys in general are
     # legitimate, because other tools read this file too.
-    for p in $(yq -r '.projects | keys | .[]' "$RECORD" 2>/dev/null || true); do
-      for k in $(yq -r ".projects.\"$p\" | keys | .[]" "$RECORD" 2>/dev/null || true); do
-        case "$k" in
-          scope|leakPrefix|leakPolicy|leakDisable) ;;
-          canonical|canonicalIdentity|canonicalLaunchDir|canonicalLaunchModel|canonicalMachines) ;;
-          canonicalRemoteControl) ;;   # read by fleet-canonicals: true or false
-          canonicalAutostart) ;;       # read by fleet-canonicals: true or false
-          worktrunk) ;;
-          container) ;;
-          claudeTrust) ;;
-          claudeLocalSettings|claudeDirSettings) ;;   # read by claude-project-settings
-          liveDataPaths) ;;            # read through --live-data-paths by the settings layer
-          kbDomain) ;;                 # read by fleet-repo link (shape checked below)
-          canonicalContext) ;;         # read by fleet-canonicals (shape checked below)
-          canonicalLaunchSettings) ;;  # read by fleet-canonicals (shape checked below)
-          miseTrust|miseIgnore) ;;     # read by the mise trust render (checked below)
-          leak*|canonical*|container*|claude*|Claude*|live*|Live*|kb*|Kb*|mise*|Mise*)
-            printf '[unknown-key] %s: %s is not a declaration this fleet reads (typo?)\n' "$p" "$k"; rc=1 ;;
-        esac
-      done
-    done
-    _f=$(live_findings); [ -z "$_f" ] || { printf '%s\n' "$_f"; rc=1; }
-    _f=$(kb_findings); [ -z "$_f" ] || { printf '%s\n' "$_f"; rc=1; }
-    _f=$(mise_findings) || exit 2; [ -z "$_f" ] || { printf '%s\n' "$_f"; rc=1; }
-    # The worktrunk block is read by a generator that writes worktrunk's config. A value it does not
-    # understand has to be refused somewhere every caller passes through, and this is that place --
-    # otherwise the generator either guesses or silently drops the setting.
-    for p in $(yq -r '.projects | to_entries[] | select(.value.worktrunk != null) | .key' "$RECORD" 2>/dev/null || true); do
-      for k in $(yq -r ".projects.\"$p\".worktrunk | keys | .[]" "$RECORD" 2>/dev/null || true); do
-        if [ "$k" = bootstrapDirs ]; then
-          # A list of directories, relative to the repository root, that wt-bootstrap installs after
-          # the root. The generator writes each into a TOML string on a command line, so only plain
-          # path characters pass: a space or quote is refused here rather than escaped there.
-          if [ "$(yq -r ".projects.\"$p\".worktrunk.bootstrapDirs | tag" "$RECORD" 2>/dev/null)" != '!!seq' ]; then
-            printf '[worktrunk-value] %s: worktrunk.bootstrapDirs must be a list of directories\n' "$p"; rc=1; continue
-          fi
-          if [ "$(yq -r ".projects.\"$p\".worktrunk.bootstrap" "$RECORD" 2>/dev/null)" != true ]; then
-            printf '[worktrunk-value] %s: worktrunk.bootstrapDirs is read only with worktrunk.bootstrap: true\n' "$p"; rc=1
-          fi
-          _bn=$(yq -r ".projects.\"$p\".worktrunk.bootstrapDirs | length" "$RECORD" 2>/dev/null)
-          if [ "$_bn" = 0 ]; then
-            printf '[worktrunk-value] %s: worktrunk.bootstrapDirs is empty; omit the key instead\n' "$p"; rc=1; continue
-          fi
-          # Each case pattern below opens with '(': macOS's /bin/sh is bash 3.2, which misreads an
-          # unbalanced ')' in a case pattern inside $( ) as the substitution's end and fails to parse.
-          _bf=$(yq -r ".projects.\"$p\".worktrunk.bootstrapDirs[] | (tag) + \"\t\" + (. | tostring)" "$RECORD" 2>/dev/null \
-            | while IFS="$(printf '\t')" read -r _bt _bv; do
-              _bad=""
-              [ "$_bt" = '!!str' ] || _bad="is not a string"
-              case "$_bv" in
-                ('') _bad=${_bad:-"is empty"} ;;
-                (/*|'~'*) _bad=${_bad:-"is not relative to the repository root"} ;;
-              esac
-              case "/$_bv/" in (*/../*|*/./*|*//*) _bad=${_bad:-"has an empty, . or .. component"} ;; esac
-              case "$_bv" in (*[!${_UPPER}${_LOWER}0123456789._/-]*) _bad=${_bad:-"has a character outside letters, digits and ._-/"} ;; esac
-              [ -z "$_bad" ] || printf '[worktrunk-value] %s: worktrunk.bootstrapDirs entry %s %s\n' "$p" "'$_bv'" "$_bad"
-            done)
-          [ -z "$_bf" ] || { printf '%s\n' "$_bf"; rc=1; }
-          _bd=$(yq -r ".projects.\"$p\".worktrunk.bootstrapDirs[] | tostring" "$RECORD" 2>/dev/null | sort | uniq -d)
-          [ -z "$_bd" ] || { printf '[worktrunk-value] %s: worktrunk.bootstrapDirs lists %s twice\n' "$p" "$(printf '%s' "$_bd" | tr '\n' ' ')"; rc=1; }
-          continue
-        fi
-        v=$(yq -r ".projects.\"$p\".worktrunk.$k" "$RECORD" 2>/dev/null)
-        case "$k=$v" in
-          layout=bare|layout=nested|bootstrap=true|bootstrap=false) ;;
-          layout=*|bootstrap=*)
-            printf '[worktrunk-value] %s: worktrunk.%s = %s is not a value this fleet reads\n' "$p" "$k" "$v"; rc=1 ;;
-          *)
-            printf '[worktrunk-key] %s: worktrunk.%s is not a key this fleet reads (typo?)\n' "$p" "$k"; rc=1 ;;
-        esac
-      done
-    done
-    # claudeTrust is read by claude-trust-check, where only a YAML false opts a project out. A quoted
-    # "false" or a bare `no` is a STRING in YAML 1.2 and would leave the project checked, the opposite
-    # of what the line says, so any value that is not a boolean is refused here.
-    for p in $(yq -r '.projects | to_entries[] | select(.value | has("claudeTrust")) | .key' "$RECORD" 2>/dev/null || true); do
-      if [ "$(yq -r ".projects.\"$p\".claudeTrust | tag" "$RECORD" 2>/dev/null)" != '!!bool' ]; then
-        printf '[claudeTrust-value] %s: claudeTrust must be true or false, unquoted\n' "$p"; rc=1
-      fi
-    done
+    for p, v in rec.project_items():
+        for k in v:
+            if k not in KNOWN_KEYS and k.startswith(TYPO_PREFIXES):
+                finding("[unknown-key] %s: %s is not a declaration this fleet reads (typo?)\n" % (p, k))
+                rc = 1
+    for f in (live_findings(rec), kb_findings(rec)):
+        if f:
+            finding("".join(f))
+            rc = 1
+    f = mise_findings(rec)
+    if f:
+        finding("".join(f))
+        rc = 1
+
+    # The worktrunk block is read by a generator that writes worktrunk's config. A value it does
+    # not understand has to be refused somewhere every caller passes through, and this is that
+    # place -- otherwise the generator either guesses or silently drops the setting.
+    for p, v in rec.project_items():
+        wt = v.get("worktrunk")
+        if wt is None or eq_null(wt):
+            continue
+        try:
+            wkeys = keys_of(wt)
+        except Err:
+            wkeys = []
+        for k in wkeys:
+            sub = wt.get(k) if isinstance(wt, dict) else None
+            if k == "bootstrapDirs":
+                # A list of directories, relative to the repository root, that wt-bootstrap
+                # installs after the root. The generator writes each into a TOML string on a
+                # command line, so only plain path characters pass: a space or quote is
+                # refused here rather than escaped there.
+                if not isinstance(sub, list):
+                    finding("[worktrunk-value] %s: worktrunk.bootstrapDirs must be a list of directories\n" % p)
+                    rc = 1
+                    continue
+                if rec.node_text(wt.get("bootstrap"), '.projects."%s".worktrunk.bootstrap' % p) != "true":
+                    finding("[worktrunk-value] %s: worktrunk.bootstrapDirs is read only with worktrunk.bootstrap: true\n" % p)
+                    rc = 1
+                if len(sub) == 0:
+                    finding("[worktrunk-value] %s: worktrunk.bootstrapDirs is empty; omit the key instead\n" % p)
+                    rc = 1
+                    continue
+                expr = '.projects."%s".worktrunk.bootstrapDirs[] | (tag) + "\\t" + (. | tostring)' % p
+                rows = tag_text_rows(rec, sub, expr)
+                bf = []
+                for bt, bv in rows:
+                    bad = "" if bt == "!!str" else "is not a string"
+                    if bv == "":
+                        bad = first(bad, "is empty")
+                    elif bv.startswith("/") or bv.startswith("~"):
+                        bad = first(bad, "is not relative to the repository root")
+                    if slash_components_bad(bv):
+                        bad = first(bad, "has an empty, . or .. component")
+                    if not set(bv) <= (_UPPER | _LOWER | _DIGIT | frozenset("._/-")):
+                        bad = first(bad, "has a character outside letters, digits and ._-/")
+                    if bad:
+                        bf.append("[worktrunk-value] %s: worktrunk.bootstrapDirs entry '%s' %s\n" % (p, bv, bad))
+                if bf:
+                    finding("".join(bf).rstrip("\n") + "\n")
+                    rc = 1
+                texts = [rec.node_text(i, '.projects."%s".worktrunk.bootstrapDirs[] | tostring' % p) for i in sub]
+                dup = sorted(set(t for t in texts if texts.count(t) > 1), key=collate_key)
+                if dup:
+                    finding("[worktrunk-value] %s: worktrunk.bootstrapDirs lists %s twice\n" % (p, " ".join(dup)))
+                    rc = 1
+                continue
+            val = ""
+            if k in ("layout", "bootstrap"):
+                val = rec.node_text(sub, '.projects."%s".worktrunk.%s' % (p, k))
+            if (k, val) in (("layout", "bare"), ("layout", "nested"), ("bootstrap", "true"), ("bootstrap", "false")):
+                continue
+            if k in ("layout", "bootstrap"):
+                finding("[worktrunk-value] %s: worktrunk.%s = %s is not a value this fleet reads\n" % (p, k, val))
+            else:
+                finding("[worktrunk-key] %s: worktrunk.%s is not a key this fleet reads (typo?)\n" % (p, k))
+            rc = 1
+
+    # claudeTrust is read by claude-trust-check, where only a YAML false opts a project out. A
+    # quoted "false" or a bare `no` is a STRING in YAML 1.2 and would leave the project checked,
+    # the opposite of what the line says, so any value that is not a boolean is refused here.
     # canonicalRemoteControl is read by fleet-canonicals, which treats anything but true as off;
     # refusing a quoted or YAML 1.1 spelling here is what makes a typo visible before a launch.
-    for p in $(yq -r '.projects | to_entries[] | select(.value | has("canonicalRemoteControl")) | .key' "$RECORD" 2>/dev/null || true); do
-      if [ "$(yq -r ".projects.\"$p\".canonicalRemoteControl | tag" "$RECORD" 2>/dev/null)" != '!!bool' ]; then
-        printf '[canonicalRemoteControl-value] %s: canonicalRemoteControl must be true or false, unquoted\n' "$p"; rc=1
-      fi
-    done
-    # canonicalAutostart is read by fleet-canonicals, which treats anything but a boolean as true so a
-    # typo never keeps a critical seat down; refusing a quoted or YAML 1.1 spelling here is what makes
-    # the typo visible instead of silently starting a seat the line meant to leave off.
-    for p in $(yq -r '.projects | to_entries[] | select(.value | has("canonicalAutostart")) | .key' "$RECORD" 2>/dev/null || true); do
-      if [ "$(yq -r ".projects.\"$p\".canonicalAutostart | tag" "$RECORD" 2>/dev/null)" != '!!bool' ]; then
-        printf '[canonicalAutostart-value] %s: canonicalAutostart must be true or false, unquoted\n' "$p"; rc=1
-      fi
-    done
-    # claudeDirSettings maps a directory inside the repository to its settings file. Its keys are
-    # paths, so they are checked where they are used (claude-project-settings refuses one that leaves
-    # the repository); here only the shape: a map whose every value is a non-empty string.
-    for p in $(yq -r '.projects | to_entries[] | select(.value | has("claudeDirSettings")) | .key' "$RECORD" 2>/dev/null || true); do
-      if [ "$(yq -r ".projects.\"$p\".claudeDirSettings | tag" "$RECORD" 2>/dev/null)" != '!!map' ]; then
-        printf '[claudeDirSettings-value] %s: claudeDirSettings must be a map of <directory>: <settings file>\n' "$p"; rc=1; continue
-      fi
-      yq -r ".projects.\"$p\".claudeDirSettings | to_entries | .[] | select((.value | tag) != \"!!str\" or .value == \"\") | .key" \
-         "$RECORD" 2>/dev/null | while IFS= read -r _d; do
-        printf '[claudeDirSettings-value] %s: claudeDirSettings.%s must name a settings file\n' "$p" "$_d"
-      done | grep . && rc=1
-    done
-    # The container block is read by the cloner (fleet-repo), which would otherwise have to decide
-    # what to do with a value it does not understand -- and a mistyped `branchs: default` would
-    # silently mean `all`, the opposite of what was asked.
-    for p in $(yq -r '.projects | to_entries[] | select(.value.container != null) | .key' "$RECORD" 2>/dev/null || true); do
-      if [ "$(yq -r ".projects.\"$p\".container | tag" "$RECORD" 2>/dev/null)" != '!!map' ]; then
-        printf '[container-value] %s: container must be a map (branches, filter)\n' "$p"; rc=1; continue
-      fi
-      for k in $(yq -r ".projects.\"$p\".container | keys | .[]" "$RECORD" 2>/dev/null || true); do
-        case "$k" in
-          branches)
-            _w=$(branches_finding ".projects.\"$p\".container.branches") \
-              && { printf '[container-value] %s: container.branches %s\n' "$p" "$_w"; rc=1; } ;;
-          filter)
-            if [ "$(yq -r ".projects.\"$p\".container.filter | tag" "$RECORD" 2>/dev/null)" != '!!str' ] \
-               || [ -z "$(yq -r ".projects.\"$p\".container.filter" "$RECORD" 2>/dev/null)" ]; then
-              printf '[container-value] %s: container.filter must be a non-empty string (e.g. blob:none)\n' "$p"; rc=1
-            fi ;;
-          *) printf '[container-key] %s: container.%s is not a key this fleet reads (typo?)\n' "$p" "$k"; rc=1 ;;
-        esac
-      done
-    done
+    # canonicalAutostart is read by fleet-canonicals, which treats anything but a boolean as true
+    # so a typo never keeps a critical seat down; refusing a quoted or YAML 1.1 spelling here is
+    # what makes the typo visible instead of silently starting a seat the line meant to leave off.
+    for key in ("claudeTrust", "canonicalRemoteControl", "canonicalAutostart"):
+        for p, v in rec.project_items():
+            if has(v, key) and tag_of(v[key]) != "!!bool":
+                finding("[%s-value] %s: %s must be true or false, unquoted\n" % (key, p, key))
+                rc = 1
+
+    # claudeDirSettings maps a directory inside the repository to its settings file. Its keys
+    # are paths, so they are checked where they are used (claude-project-settings refuses one
+    # that leaves the repository); here only the shape: a map whose every value is a non-empty
+    # string.
+    for p, v in rec.project_items():
+        if not has(v, "claudeDirSettings"):
+            continue
+        n = v["claudeDirSettings"]
+        if not isinstance(n, dict):
+            finding("[claudeDirSettings-value] %s: claudeDirSettings must be a map of <directory>: <settings file>\n" % p)
+            rc = 1
+            continue
+        found = False
+        for d, dv in n.items():
+            if tag_of(dv) != "!!str" or dv == "":
+                # The shell read each key with `read -r`, which trims surrounding blanks.
+                finding("[claudeDirSettings-value] %s: claudeDirSettings.%s must name a settings file\n" % (p, d.strip(" \t\n")))
+                found = True
+        if found:
+            rc = 1
+
+    # The container block is read by the cloner (fleet-repo), which would otherwise have to
+    # decide what to do with a value it does not understand -- and a mistyped `branchs: default`
+    # would silently mean `all`, the opposite of what was asked.
+    for p, v in rec.project_items():
+        c = v.get("container")
+        if c is None or eq_null(c):
+            continue
+        if not isinstance(c, dict):
+            finding("[container-value] %s: container must be a map (branches, filter)\n" % p)
+            rc = 1
+            continue
+        for k in c:
+            if k == "branches":
+                w = branches_finding(rec, c[k], "")
+                if w is not None:
+                    finding("[container-value] %s: container.branches %s\n" % (p, w.rstrip("\n")))
+                    rc = 1
+            elif k == "filter":
+                fv = c[k]
+                if tag_of(fv) != "!!str" or fv == "":
+                    finding("[container-value] %s: container.filter must be a non-empty string (e.g. blob:none)\n" % p)
+                    rc = 1
+            else:
+                finding("[container-key] %s: container.%s is not a key this fleet reads (typo?)\n" % (p, k))
+                rc = 1
+
     # The fleet-wide default for those blocks; absent means every branch.
-    for k in $(yq -r 'keys | .[]' "$RECORD" 2>/dev/null || true); do
-      case "$k" in
-        containerDefaults) ;;
-        containerDefault*) printf '[unknown-key] fleet: %s is not a declaration this fleet reads (typo?)\n' "$k"; rc=1 ;;
-      esac
-    done
-    if [ "$(yq -r '.containerDefaults | tag' "$RECORD" 2>/dev/null)" != '!!null' ]; then
-      if [ "$(yq -r '.containerDefaults | tag' "$RECORD" 2>/dev/null)" != '!!map' ]; then
-        printf '[containerDefaults-value] containerDefaults must be a map (branches)\n'; rc=1
-      else
-        for k in $(yq -r '.containerDefaults | keys | .[]' "$RECORD" 2>/dev/null || true); do
-          case "$k" in
-            branches)
-              _w=$(branches_finding '.containerDefaults.branches') \
-                && { printf '[containerDefaults-value] containerDefaults.branches %s\n' "$_w"; rc=1; } ;;
-            *) printf '[containerDefaults-key] containerDefaults.%s is not a key this fleet reads (typo?)\n' "$k"; rc=1 ;;
-          esac
-        done
-      fi
-    fi
+    for k in rec.root:
+        if k != "containerDefaults" and k.startswith("containerDefault"):
+            finding("[unknown-key] fleet: %s is not a declaration this fleet reads (typo?)\n" % k)
+            rc = 1
+    cd = rec.root.get("containerDefaults")
+    if not is_null(cd):
+        if not isinstance(cd, dict):
+            finding("[containerDefaults-value] containerDefaults must be a map (branches)\n")
+            rc = 1
+        else:
+            for k in cd:
+                if k == "branches":
+                    w = branches_finding(rec, cd[k], "")
+                    if w is not None:
+                        finding("[containerDefaults-value] containerDefaults.branches %s\n" % w)
+                        rc = 1
+                else:
+                    finding("[containerDefaults-key] containerDefaults.%s is not a key this fleet reads (typo?)\n" % k)
+                    rc = 1
+
     # Two projects claiming one canonical name. Nothing else would notice: each entry is
     # individually well formed, and the collision only shows up as a launcher refusing later.
-    dupes=$(yq -r '.projects | to_entries[] | select(.value.canonical != null) | .value.canonical' "$RECORD" 2>/dev/null \
-            | sort | uniq -d)
-    for d in $dupes; do printf '[canonical-duplicate] %s: declared by more than one project\n' "$d"; rc=1; done
+    names = []
+    for p, v in rec.project_items():
+        c = v.get("canonical")
+        if c is not None and not eq_null(c):
+            names.append(rec.node_text(c, '.projects."%s".canonical' % p))
+    seen = set()
+    dupes = []
+    for nm in sorted(names, key=collate_key):
+        if names.count(nm) > 1 and nm not in seen:
+            seen.add(nm)
+            dupes.append(nm)
+    for d in dupes:
+        for part in d.split():
+            finding("[canonical-duplicate] %s: declared by more than one project\n" % part)
+            rc = 1
+
     # A canonical needs its companions or the launcher cannot start it, and would discover that
     # only at launch time.
-    for p in $(yq -r '.projects | to_entries[] | select(.value.canonical != null) | .key' "$RECORD" 2>/dev/null || true); do
-      for k in canonicalIdentity canonicalLaunchDir canonicalLaunchModel canonicalMachines; do
-        yq -e ".projects.\"$p\".$k" "$RECORD" >/dev/null 2>&1 \
-          || { printf '[canonical-incomplete] %s: declares a canonical but no %s\n' "$p" "$k"; rc=1; }
-      done
-    done
-    [ "$rc" -eq 0 ] && printf 'fleet-decl: record is clean.\n'
-    exit "$rc" ;;
-  --project)
-    [ $# -eq 2 ] || { printf 'usage: fleet-decl --project <repo-path>\n' >&2; exit 2; }
-    proj=$(project_for "$2")
-    [ -n "$proj" ] || exit 1
-    printf '%s\n' "$proj"; exit 0 ;;
-esac
+    for p, v in rec.project_items():
+        c = v.get("canonical")
+        if c is None or eq_null(c):
+            continue
+        for k in ("canonicalIdentity", "canonicalLaunchDir", "canonicalLaunchModel", "canonicalMachines"):
+            if not truthy(v.get(k)):
+                finding("[canonical-incomplete] %s: declares a canonical but no %s\n" % (p, k))
+                rc = 1
+    if rc == 0:
+        finding("fleet-decl: record is clean.\n")
+    done(rc)
 
-[ $# -eq 2 ] || { printf 'usage: fleet-decl <repo-path> <key>\n' >&2; exit 2; }
-# A dotted key reaches a nested declaration (env.MIRROR_URL). The key is interpolated into a query
-# unquoted so its dots act as path separators, so it is constrained to identifier characters --
-# an unconstrained key would be an injection point into the query language.
-case "$2" in
-  *[!${_UPPER}${_LOWER}0123456789_.]*) printf 'fleet-decl: key %s is not an identifier path\n' "$2" >&2; exit 2 ;;
-esac
-proj=$(project_for "$1")
-[ -n "$proj" ] || exit 1
-# `// ""` is deliberately NOT used: it would turn an absent key into an empty string, erasing the
-# difference between "declared empty" and "not declared" that this program's exit codes exist to
-# preserve.
-#
-# STDOUT MUST STAY EMPTY ON THE NOT-DECLARED PATH. The reader prints the literal string `null` for
-# an absent key even while signaling absence through its exit status, so passing its output
-# straight through hands a caller a four-character value that looks declared. Every caller would
-# then have to know to check the status AND filter a magic word, and the ones that only do the
-# first get "null" written into a config. Capture, then decide.
-_out=$(yq -e -r ".projects.\"$proj\".$2" "$RECORD" 2>/dev/null) || exit 1
-[ "$_out" = "null" ] && exit 1
-printf '%s\n' "$_out"
+
+def form_live_data_paths(rec):
+    """Read by the settings layer that turns each path into a sandbox write-deny for every
+    session. FAILS CLOSED: an invalid entry is exit 2, never skipped, because a guard that drops
+    one entry leaves that data unprotected and says nothing."""
+    findings = live_findings(rec)
+    if findings:
+        say_err("".join(findings).rstrip("\n") + "\n")
+        die_unusable("--live-data-paths: the record declares an invalid entry; refusing a partial list")
+    paths = []
+    for p, v in rec.project_items():
+        if isinstance(v, list):
+            die_unusable("--live-data-paths: the query failed on %s" % RECORD)
+        n = v.get("liveDataPaths") if isinstance(v, dict) else None
+        if n is None or not truthy(n):
+            continue
+        if not isinstance(n, (list, dict)):
+            die_unusable("--live-data-paths: the query failed on %s" % RECORD)
+        for item in children(n):
+            paths.append(rec.node_text(item, '.projects."%s".liveDataPaths[]' % p))
+    if not "\n".join(paths).strip("\n"):
+        raise Exit(1)
+    lines = []
+    for lv in "\n".join(paths).split("\n"):
+        lines.append(HOME + "/" + lv[2:] if lv.startswith("~/") else lv)
+    emit("".join(l + "\n" for l in sorted(set(lines), key=lambda s: s.encode("utf-8", "surrogateescape"))))
+    raise Exit(0)
+
+
+# --- dispatch --------------------------------------------------------------------------------
+
+def run(args):
+    yq = which("yq")
+    if yq is None:
+        die_unusable("yq is not installed; the per-repo record cannot be read")
+    if not os.path.isfile(RECORD):
+        die_unusable("no record at %s" % RECORD)
+    n = len(args)
+    a = args[0] if args else ""
+
+    # Each branch validates its arguments BEFORE the record is read: a malformed call needs
+    # nothing from the record, so it starts no process. The exit code is the same either way.
+    if a == "--canonicals":
+        form = lambda rec: form_canonicals(rec)
+    elif a == "--canonical-list":
+        if n != 3:
+            usage("--canonical-list <name> <key>")
+        valid_key(args[2])
+        form = lambda rec: form_canonical_list(rec, args[1], args[2])
+    elif a == "--canonical":
+        if n != 3:
+            usage("--canonical <name> <key>")
+        valid_key(args[2])
+        form = lambda rec: form_canonical(rec, args[1], args[2])
+    elif a == "--fleet":
+        if n != 2:
+            usage("--fleet <key>")
+        valid_key(args[1])
+        form = lambda rec: form_fleet(rec, args[1])
+    elif a == "--fleet-keys":
+        if n != 2:
+            usage("--fleet-keys <key>")
+        valid_key(args[1])
+        form = lambda rec: form_fleet_keys(rec, args[1])
+    elif a == "--fleet-list":
+        if n != 2:
+            usage("--fleet-list <key>")
+        valid_key(args[1])
+        form = lambda rec: form_fleet_list(rec, args[1])
+    elif a == "--projects-with":
+        if n != 2:
+            usage("--projects-with <key>")
+        valid_key(args[1])
+        form = lambda rec: form_projects_with(rec, args[1])
+    elif a == "--values":
+        if n != 2:
+            usage("--values <key>")
+        valid_key(args[1])
+        form = lambda rec: form_values(rec, args[1])
+    elif a == "--values-list":
+        if n != 2:
+            usage("--values-list <key>")
+        valid_key(args[1])
+        form = lambda rec: form_values_list(rec, args[1])
+    elif a == "--entry":
+        if n != 3:
+            usage("--entry <project> <key>")
+        valid_name(args[1])
+        valid_key(args[2])
+        form = lambda rec: form_entry(rec, args[1], args[2])
+    elif a == "--entry-list":
+        if n not in (3, 4):
+            usage("--entry-list <project> <key> [<item-key>]")
+        valid_name(args[1])
+        valid_key(args[2])
+        if n == 4:
+            valid_key(args[3])
+        form = lambda rec: form_entry_list(rec, *args[1:])
+    elif a == "--entry-map":
+        if n != 3:
+            usage("--entry-map <project> <key>")
+        valid_name(args[1])
+        valid_key(args[2])
+        form = lambda rec: form_entry_map(rec, args[1], args[2])
+    elif a == "--layout":
+        if n != 2:
+            usage("--layout <project>")
+        valid_name(args[1])
+        form = lambda rec: form_layout(rec, args[1])
+    elif a == "--live-data-paths":
+        if n != 1:
+            usage("--live-data-paths")
+        form = lambda rec: form_live_data_paths(rec)
+    elif a == "--check":
+        form = lambda rec: form_check(rec)
+    elif a == "--project":
+        if n != 2:
+            usage("--project <repo-path>")
+        form = lambda rec: form_project(rec, args[1])
+    else:
+        if n != 2:
+            usage("<repo-path> <key>")
+        # A dotted key reaches a nested declaration (env.MIRROR_URL). It is held to identifier
+        # characters because the query language would otherwise read the rest of it.
+        if not set(args[1]) <= KEY_CHARS:
+            say_err("fleet-decl: key %s is not an identifier path\n" % args[1])
+            raise Exit(2)
+        form = lambda rec: form_default(rec, args[0], args[1])
+    form(Record(yq).load())
+
+
+def main():
+    # A reader that closes the pipe early (`fleet-decl ... | head -1`) ends this process the way it
+    # ended the shell version, by SIGPIPE, rather than with a Python traceback.
+    import signal
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    try:
+        run(sys.argv[1:])
+    except Exit as e:
+        flush()
+        sys.exit(e.code)
+    except Exception as e:
+        # A defect here must read as "the record is unusable" (exit 2), which every caller treats
+        # as fail closed, never as Python's default exit 1, which means "declares nothing" and
+        # which a guard takes as permission. Nothing half-built is printed.
+        OUT[:] = []
+        say_err("fleet-decl: internal error (%s: %s); treat the record as unusable\n"
+                % (type(e).__name__, e))
+        sys.exit(2)
+    flush()
+
+
+if __name__ == "__main__":
+    main()

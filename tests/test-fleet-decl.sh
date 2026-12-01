@@ -182,9 +182,11 @@ FLEET_RECORD="$TMP/broken.yaml" FLEET_DEVEL_ROOT="$ROOT" "$TOOL" "$ROOT/internal
 [ "$rc" -eq 2 ] && ok "an UNPARSEABLE record is exit 2, never 1" || bad "unparseable record rc" "rc=$rc"
 
 # No yq on PATH must also be exit 2. Resolve the interpreter first: emptying PATH hides the `env`
-# in the shebang, which fails 127 and looks exactly like the tool not failing closed.
-SH_ABS=$(command -v sh)
-PATH="$TMP" FLEET_RECORD="$REC" FLEET_DEVEL_ROOT="$ROOT" "$SH_ABS" "$TOOL" "$ROOT/internal/alpha" leakPolicy >/dev/null 2>&1; rc=$?
+# in the shebang, which fails 127 and looks exactly like the tool not failing closed. The tool is
+# Python, so the interpreter is python3 (a shell reading it would fail with 2 for the wrong reason).
+PY_ABS=$(command -v python3)
+PATH="$TMP" FLEET_RECORD="$REC" FLEET_DEVEL_ROOT="$ROOT" "$PY_ABS" "$TOOL" "$ROOT/internal/alpha" leakPolicy >/dev/null 2>$TMP/noyq.err; rc=$?
+grep -q 'yq is not installed' "$TMP/noyq.err" || rc=99
 [ "$rc" -eq 2 ] && ok "no yq on PATH is exit 2" || bad "no yq rc" "rc=$rc"
 
 # --- --project --------------------------------------------------------------------------------
@@ -844,6 +846,27 @@ out=$(FLEET_RECORD="$TMP/mise-abs.yaml" FLEET_DEVEL_ROOT="$TMP/elsewhere" "$TOOL
 printf 'projects:\n  hub:\n    canonical: hub-c\n    canonicalIdentity: hub\n    canonicalLaunchDir: x\n    canonicalLaunchModel: m\n    canonicalMachines: [h]\n    miseTrust: true\n    miseIgnore: [fixtures]\n' > "$TMP/mise-nopath.yaml"
 out=$(FLEET_RECORD="$TMP/mise-nopath.yaml" FLEET_DEVEL_ROOT="$ROOT" "$TOOL" --check 2>&1); rc=$?
 [ "$rc" -eq 0 ] && ok "--check reads miseTrust and miseIgnore on an entry with no path" || bad "--check mise keys without a path" "rc=$rc out=$out"
+
+# A defect inside the tool must read as "unusable" (exit 2, fail closed), never as "declares
+# nothing" (exit 1), which a guard would take as permission, and must print nothing on stdout. The
+# defect is planted by loading the tool as a module and making its dispatcher raise.
+out=$(python3 - "$TOOL" 2>"$TMP/crash.err" <<'PY'
+import importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader("fleet_decl_under_test", sys.argv[1])
+spec = importlib.util.spec_from_loader("fleet_decl_under_test", loader)
+m = importlib.util.module_from_spec(spec)
+loader.exec_module(m)
+def planted(argv):
+    m.emit("partial\n")
+    raise RuntimeError("planted defect")
+m.run = planted
+sys.argv = ["fleet-decl", "--canonicals"]
+m.main()
+PY
+); rc=$?
+[ "$rc" -eq 2 ] && [ -z "$out" ] && grep -q 'fleet-decl: internal error' "$TMP/crash.err" &&
+  ok "an internal error is exit 2 with nothing on stdout" ||
+  bad "internal error" "rc=$rc out=$out err=$(cat "$TMP/crash.err")"
 
 printf '\nfleet-decl: %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

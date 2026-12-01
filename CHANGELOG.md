@@ -32,6 +32,39 @@ Entries are newest first.
 
 ---
 
+## 2026-11-30 (`fleet-decl` is Python and starts `yq` once per call)
+
+Nothing to do. Pull and apply as usual; any machine that already runs the base's other Python tools
+has the `python3` it needs, and the tool loads on macOS's own 3.9.
+
+`fleet-decl` was a shell script that ran `yq` four to eight times per call, each behind a subshell
+or a pipeline: one `canonical` lookup made 9 program launches and about 98 forks, and the
+repo-path form repeated that work for every scoped project in the record. On a machine whose
+security agents inspect every launch, that process count was the cost (hundreds of milliseconds a
+call). It is now Python (standard library only) and starts `yq` once, converts the record to JSON
+and answers every form from that. Output, exit codes (0, 1, and 2 for an unusable record) and the
+documented forms are unchanged. Two visible differences: a record that uses a YAML merge key lists
+the merged keys in `--check` and `--fleet-keys` rather than `<<`, and a usage or malformed-key
+error is reported without first reading the record, so when both a bad argument and an unusable
+record are present the message names the argument (the exit status is 2 either way).
+An unexpected error inside the tool exits 2 (unusable, fail closed) with nothing on stdout, never 1,
+which means "declares nothing". Because it is no longer a shell script, `sh fleet-decl` fails; the
+base's three callers that ran it that way (`setup/overlay-doctor`, skill `dotfiles-update`'s
+command and a test's wrapper) now run it directly. Anything of your own that runs it through `sh`
+must do the same.
+
+The commit gate no longer passes git's per-repository variables (`GIT_DIR`, `GIT_INDEX_FILE` and
+the rest of what `git rev-parse --local-env-vars` lists) into the suites. A suite that inherited
+them ran its fixtures' git commands against the repository being committed to instead of its own
+fixture: one could set `core.bare` in the real `.git/config` or rewrite a worktree's index. It
+stayed hidden because those suites almost always replay from Nx's cache.
+
+On a machine where mise is active, the suites an apply runs now reach their tools through the
+directories mise resolves for the base, once per run, instead of through mise's shims. A shim finds
+its version through mise's configuration under HOME, so a Python tool reached through the `python3`
+shim failed inside every suite that gives itself its own HOME; each shim was also one more launch
+per call. If `mise env --json` cannot resolve them, the apply refuses and says so.
+
 ## 2026-11-30 (the apply's suites share one CPU budget with Nx; three load-sensitive tests fixed)
 
 Nothing to do. Pull and apply as usual; on a machine whose last apply refused under load, this is

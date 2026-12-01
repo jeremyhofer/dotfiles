@@ -237,11 +237,22 @@ def say(tag: str, msg: str) -> None:
 
 
 GIT_ENV_CONFIG = re.compile(r"^GIT_CONFIG_(PARAMETERS|COUNT|KEY_\d+|VALUE_\d+)$")
+# The variables `git rev-parse --local-env-vars` lists (git 2.47): git sets some of them for a hook
+# (GIT_DIR, GIT_PREFIX, and GIT_INDEX_FILE for a partial commit). A suite that inherits them runs its
+# fixtures' git commands against the repository being committed to: on 2026-12-01 a fixture's
+# `git init` set core.bare in the real .git/config and another rewrote a worktree's index.
+GIT_LOCAL_ENV = frozenset((
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_OBJECT_DIRECTORY", "GIT_DIR",
+    "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE", "GIT_INDEX_FILE",
+    "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX", "GIT_SHALLOW_FILE",
+    "GIT_COMMON_DIR"))
 
 
 def hook_env() -> dict:
+    """The caller's environment without chezmoi's variables and without git's per-repository ones,
+    so no suite reads the hook's repository instead of its own fixture."""
     return {k: v for k, v in os.environ.items()
-            if not k.startswith("CHEZMOI") and not GIT_ENV_CONFIG.match(k)}
+            if not k.startswith("CHEZMOI") and not GIT_ENV_CONFIG.match(k) and k not in GIT_LOCAL_ENV}
 
 
 def ledger(event: str, detail: str = "", head: str = "") -> None:
@@ -512,7 +523,34 @@ def nx_env(env: dict) -> dict:
         out["NX_PARALLEL"] = str(min(os.cpu_count() or 4, 8))
     if not out.get("DOTFILES_SUITE_WORKERS"):
         out["DOTFILES_SUITE_WORKERS"] = str(suite_workers(os.cpu_count() or 4, int(out["NX_PARALLEL"])))
-    return out
+    return without_mise_shims(out)
+
+
+def without_mise_shims(env: dict) -> dict:
+    """`env` with mise's shims directory replaced on PATH by the directories mise resolves for this
+    tree, once per Nx run. A shim finds its tool's version through mise's configuration under HOME,
+    and many suites isolate HOME, so a tool reached through a shim (a Python tool through the
+    python3 shim) failed only inside those suites; each shim is also one more launch per call.
+    Only PATH is taken: mise's environment can carry a repository's secrets, which no suite needs.
+    Unchanged where mise is not active, its shims are not on PATH, or no mise is."""
+    shims = env.get("DOTFILES_MISE_SHIMS")
+    parts = env.get("PATH", "").split(os.pathsep)
+    if not shims or os.path.normpath(shims) not in {os.path.normpath(p) for p in parts if p}:
+        return env
+    mise = shutil.which("mise", path=env.get("PATH", ""))
+    if mise is None:
+        return env
+    out = capture([mise, "env", "--json"], dict(env, **MISE_NO_INSTALL))
+    try:
+        resolved = json.loads(out or "").get("PATH") or ""
+    except (ValueError, AttributeError):
+        resolved = ""
+    if not resolved:
+        # The output can hold secrets, so it is not quoted.
+        raise Refused("`mise env --json` gave no PATH here, so the suites would reach their tools "
+                      "through mise's shims, which fail under a suite's own HOME")
+    keep = [p for p in resolved.split(os.pathsep) if p and os.path.normpath(p) != os.path.normpath(shims)]
+    return dict(env, PATH=os.pathsep.join(keep))
 
 
 def suite_workers(cpus: int, parallel: int) -> int:

@@ -75,7 +75,7 @@ git -C ~/.local/share/chezmoi pull --ff-only
 chezmoi init                                          # regenerate the generated config from the pulled templates
 brew bundle --file ~/.local/share/chezmoi/Brewfile    # macOS: install what the Brewfile now requires
 exec zsh -l                                           # a new login shell, so PATH changes take effect
-sh ~/.local/share/chezmoi/private_dot_local/bin/executable_fleet-decl --check   # the manifest the git hooks read
+~/.local/share/chezmoi/private_dot_local/bin/executable_fleet-decl --check   # the manifest the git hooks read
 sh ~/.local/share/chezmoi/setup/overlay-doctor --machine   # BEFORE the apply: what can this machine do?
 chezmoi-overlay git pull                              # if the machine has a private layer
 sh ~/.local/share/chezmoi/setup/overlay-doctor        # BEFORE the apply too: cross-layer conflicts

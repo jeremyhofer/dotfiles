@@ -15,7 +15,6 @@ private_dot_local/bin/executable_claude-worklog-hook
 private_dot_local/bin/executable_claude-worktree-hook
 private_dot_local/bin/executable_context-footprint
 private_dot_local/bin/executable_fleet-canonicals
-private_dot_local/bin/executable_fleet-decl
 private_dot_local/bin/executable_fleet-repo
 private_dot_local/bin/executable_git-ai-coauthor
 private_dot_local/bin/executable_git-clone-worktree

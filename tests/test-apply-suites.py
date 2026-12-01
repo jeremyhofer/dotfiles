@@ -292,6 +292,13 @@ sys.exit(int(os.environ.get("UV_STUB_RC", "0")))
 args = sys.argv[1:]
 with open(os.path.join({str(self.rec)!r}, "mise.calls"), "a") as f:
     f.write(json.dumps({{"argv": args, "env": dict(os.environ)}}) + "\\n")
+if args == ["env", "--json"] and os.environ.get("MISE_ENV_FAILS"):
+    sys.exit(1)
+if args == ["env", "--json"]:
+    # What mise resolves for the tree: its tools' directories ahead of the PATH it was given.
+    print(json.dumps({{"PATH": {str(self.root / "pybin")!r} + os.pathsep + os.environ["PATH"],
+                      "SOME_TOOL_VAR": "1"}}))
+    sys.exit(0)
 if len(args) < 4 or args[0] != "exec" or not args[1].startswith("node@") or args[2] != "--":
     sys.stderr.write(f"stub mise: unexpected call {{args}}\\n")
     sys.exit(2)
@@ -448,6 +455,19 @@ def test_git_configuration_passed_in_the_environment_does_not_reach_the_suites(r
     env = rig.nx_calls()[0]["env"]
     assert not [k for k in env if k.startswith("GIT_CONFIG_") and k not in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM")]
     assert env["GIT_CONFIG_NOSYSTEM"] == "1", "the rig's own isolation is kept"
+
+
+@pytest.mark.parametrize("mode", ["pre", "check"])
+def test_git_s_repository_variables_from_a_hook_do_not_reach_the_suites(rig, mode):
+    # git gives a hook GIT_DIR and GIT_PREFIX (GIT_INDEX_FILE for a partial commit). A suite that
+    # inherited them ran its fixtures' git commands on the repository being committed to: on
+    # 2026-12-01 one set core.bare in the real .git/config and one rewrote a worktree's index.
+    rig.run(mode, GIT_DIR="/real/.git", GIT_INDEX_FILE="/real/.git/index", GIT_PREFIX="sub/",
+            GIT_WORK_TREE="/real", GIT_COMMON_DIR="/real/.git", GIT_OBJECT_DIRECTORY="/real/objects")
+    env = rig.nx_calls()[0]["env"]
+    leaked = [k for k in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_WORK_TREE", "GIT_COMMON_DIR",
+                          "GIT_OBJECT_DIRECTORY") if k in env]
+    assert not leaked, leaked
 
 
 def test_pre_removes_chezmoi_s_variables(rig):
@@ -669,6 +689,41 @@ def test_mise_active_runs_node_through_mise_for_the_pin(rig):
     assert f"Node v{PIN} via mise" in out.stderr
     calls = rig.mise_calls()
     assert calls and all(c[:3] == ["exec", f"node@{PIN}", "--"] for c in calls), calls
+
+
+def test_mise_active_gives_the_suites_the_tools_mise_resolves_not_its_shims(rig):
+    # A shim finds its version through mise's configuration under HOME, and a suite that isolates
+    # HOME takes that away, so a Python tool reached through the python3 shim failed only inside
+    # such a suite (77 failures in one, 2026-11-30). The suites get the directories mise resolves
+    # for this tree instead, once, and nothing else of mise's environment.
+    rig.add_mise()
+    shims = rig.root / "shims"
+    shims.mkdir()
+    out = rig.run("pre", DOTFILES_MISE_SHIMS=str(shims), MISE_INSTALLED=PIN,
+                  PATH=str(shims) + os.pathsep + str(rig.bin))
+    assert out.returncode == 0, out.stderr
+    [call] = rig.nx_calls()
+    path = call["env"]["PATH"].split(os.pathsep)
+    assert str(shims) not in path, path
+    assert str(rig.root / "pybin") in path, path
+    assert "SOME_TOOL_VAR" not in call["env"]
+
+
+def test_mise_active_refuses_when_mise_cannot_resolve_the_tools(rig):
+    rig.add_mise()
+    shims = rig.root / "shims"
+    shims.mkdir()
+    out = rig.run("pre", DOTFILES_MISE_SHIMS=str(shims), MISE_INSTALLED=PIN, MISE_ENV_FAILS="1",
+                  PATH=str(shims) + os.pathsep + str(rig.bin))
+    assert out.returncode != 0
+    assert "mise env --json` gave no PATH" in out.stderr
+    assert not rig.nx_calls()
+
+
+def test_mise_active_with_no_shims_on_path_leaves_path_alone(rig):
+    rig.add_mise()
+    rig.run("pre", DOTFILES_MISE_SHIMS=str(rig.root / "shims"), MISE_INSTALLED=PIN)
+    assert ["env", "--json"] not in rig.mise_calls()
 
 
 def test_mise_active_takes_the_pin_from_mise_toml(rig):

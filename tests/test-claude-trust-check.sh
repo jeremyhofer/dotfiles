@@ -44,7 +44,7 @@ LIVE="$CLAUDE_CONFIG_DIR/.config.json"
 OLD="$HOME/.claude.json"
 
 mkdir -p "$TMP/bin"
-printf '#!/bin/sh\nexec sh "%s" "$@"\n' "$DECL" > "$TMP/bin/fleet-decl"
+printf '#!/bin/sh\nexec "%s" "$@"\n' "$DECL" > "$TMP/bin/fleet-decl"
 chmod +x "$TMP/bin/fleet-decl"; export PATH="$TMP/bin:$PATH"
 
 WS="$TMP/ws"; mkdir -p "$WS"
