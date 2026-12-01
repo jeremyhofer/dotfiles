@@ -103,13 +103,15 @@ for t in "$here"/test-*.sh "$here"/test-*.py; do
     *"uv run --script"*) interp="uv run --script" ;;
     *) interp=$(sed -n '1s|^#!.*[/ ]||p' "$t") ;;
   esac
+  # zsh reads ~/.zshenv even non-interactively, which can put mise's shims back on PATH.
+  [ "$interp" = zsh ] && interp="zsh -f"
   ncmd=$((ncmd + 1))
   expect="GIT_CONFIG_GLOBAL=\"\$PWD/tests/git-isolated.gitconfig\" PYTHONPYCACHEPREFIX=\"\${TMPDIR:-/tmp}/suites-pycache\" exec $interp tests/$s < /dev/null"
   [ "$(field "$(proj "$t")" 2)" = "$expect" ] || { nbadcmd=$((nbadcmd + 1)); printf '        %s: %s\n' "$s" "$(field "$(proj "$t")" 2)"; }
 done
 [ "$nbadcmd" = 0 ] && ok "each of $ncmd targets runs its suite under the shebang's interpreter, git isolated" \
   || bad "targets whose command is not the suite under its shebang's interpreter" "$nbadcmd of $ncmd"
-for i in sh bash zsh "uv run --script"; do
+for i in sh bash "zsh -f" "uv run --script"; do
   grep -q "exec $i tests/" "$tmp/targets" && ok "an interpreter in use: $i" || bad "no target runs under $i" "the check above may be running on nothing"
 done
 

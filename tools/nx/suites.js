@@ -142,6 +142,9 @@ function suiteCommand(suite, head) {
     if (!SHELLS.includes(interp)) {
       fail('tests/' + suite + ': its first line names no interpreter this plugin runs (sh, bash, zsh, or `uv run --script`): ' + (bang || '(empty)'));
     }
+    // zsh reads ~/.zshenv even when not interactive, so a user's startup file would shape the
+    // suite: it puts mise's shims back on the PATH apply-suites.py took them off. -f reads none.
+    if (interp === 'zsh') interp = 'zsh -f';
   }
   return 'GIT_CONFIG_GLOBAL="$PWD/tests/git-isolated.gitconfig" PYTHONPYCACHEPREFIX="${TMPDIR:-/tmp}/suites-pycache" exec ' + interp + ' tests/' + suite + ' < /dev/null';
 }
