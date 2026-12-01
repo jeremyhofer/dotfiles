@@ -7,14 +7,16 @@ output text and the FLEET_* variables they read are those of the bash body it fr
 each verb is for); `fleet-canonicals help` prints the usage.
 
 WHAT RUNS HERE AND WHAT DOES NOT. A verb is ported whole or not at all:
-  * in this process: `status`, `list`, and the request queue's verbs `request`, `follow`,
-    `serve-requests` and `snapshot` (the queue file, fleet-canonicals-queue, is loaded as a module,
-    so no interpreter starts for them);
-  * everything else (`up`/`start`, `down`/`stop`, `refresh`, `resume`, `handoff`, `init`, `place`,
-    `stage`, `dedupe`, `clean`, `wait-for-reset`, `resume-at`, help, and an unknown word) is `exec`
+  * in this process: `status`, `list`, the handoff verbs `handoff`, `stage` and `place`, and the
+    request queue's verbs `request`, `follow`, `serve-requests` and `snapshot` (the queue file,
+    fleet-canonicals-queue, is loaded as a module, so no interpreter starts for them);
+  * everything else (`up`/`start`, `down`/`stop`, `refresh`, `resume`, `init`, `dedupe`, `clean`,
+    `wait-for-reset`, `resume-at`, help, and an unknown word) is `exec`
     of bash on the bash body with the arguments unchanged. FLEET_CANONICALS_SH names another body.
     The body reads FLEET_CANONICALS_ARGV0, set here to the path this tool was invoked as, where it
     would have read $0.
+  The bash body keeps its own `handoff`, `stage` and `place` for now: its handoff gate (used by `down`
+  and `refresh`) still calls the body's `cmd_handoff`, and moves with those verbs.
 
 WHY IT EXISTS. `status` ran one `jq` per pid record in ~/.claude/sessions for each seat the
 snapshot read as dead (thousands of launches), and every timer pass started bash, then an
@@ -209,7 +211,8 @@ class Decl:
     @staticmethod
     def _load(exe: str):
         mod = load_module(exe, "fleet_decl_reader")
-        mod.say_err = lambda text: None          # every caller discards the program's stderr
+        mod.real_say_err = mod.say_err
+        mod.say_err = lambda text: None          # most callers discard the program's stderr
         orig = mod.Record
 
         class Once(orig):
@@ -234,8 +237,9 @@ class Decl:
         mod.Record = Once
         return mod
 
-    def __call__(self, *args: str):
-        """(exit status, stdout). A process that cannot be started is 127, as a shell reports it."""
+    def __call__(self, *args: str, keep_err: bool = False):
+        """(exit status, stdout). A process that cannot be started is 127, as a shell reports it.
+        The program's stderr is discarded unless KEEP_ERR (a caller whose script let it through)."""
         mod = self._module()
         if mod is None:
             exe = self._find()
@@ -243,18 +247,26 @@ class Decl:
                 return 127, ""
             try:
                 p = subprocess.run([exe] + list(args), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                   stderr=subprocess.DEVNULL)
+                                   stderr=None if keep_err else subprocess.DEVNULL)
             except OSError:
                 return 127, ""
             return p.returncode, p.stdout.decode("utf-8", "surrogateescape")
         del mod.OUT[:]
+        if keep_err:
+            mod.say_err = mod.real_say_err
         try:
             mod.run(list(args))
             rc = 0
         except mod.Exit as e:
             rc = e.code
-        except Exception:
+        except Exception as e:
             rc = 2          # what fleet-decl's own main() makes of a defect: the record is unusable
+            if keep_err:
+                mod.say_err("fleet-decl: internal error (%s: %s); treat the record as unusable\n"
+                            % (type(e).__name__, e))
+        finally:
+            if keep_err:
+                mod.say_err = lambda text: None
         text = "".join(mod.OUT)
         del mod.OUT[:]
         return rc, text
@@ -759,7 +771,347 @@ def report_line(name: str, rows) -> str:
     return "%-28s DUPLICATE: %d sessions — %s" % (name, count, ids)
 
 
-# ---- unplaced handoffs -----------------------------------------------------------------------------
+# ---- paths, as the shell's `cd`, `pwd`, `dirname` and `basename` give them -----------------------------
+
+def basename(p: str) -> str:
+    s = p.rstrip("/")
+    if not s:
+        return "/" if p else ""
+    return s.rsplit("/", 1)[-1]
+
+
+def dirname(p: str) -> str:
+    s = p.rstrip("/")
+    if not s:
+        return "/" if p else "."
+    i = s.rfind("/")
+    if i < 0:
+        return "."
+    return s[:i].rstrip("/") or "/"
+
+
+def logical_cwd() -> str:
+    """$PWD as a shell starts with it: the inherited value when it names the current directory, else
+    the physical one."""
+    pwd = os.environ.get("PWD") or ""
+    try:
+        if pwd.startswith("/") and os.path.samestat(os.stat(pwd), os.stat(".")):
+            return pwd
+    except OSError:
+        pass
+    return os.getcwd()
+
+
+def cd_pwd(path: str):
+    """`$(cd PATH && pwd)`: the logical absolute path (symbolic links kept, `.` and `..` resolved
+    lexically), or None when the shell could not enter it."""
+    full = path if path.startswith("/") else logical_cwd().rstrip("/") + "/" + path
+    full = os.path.normpath(full)
+    if full.startswith("///"):
+        full = "/" + full.lstrip("/")
+    if not (os.path.isdir(full) and os.access(full, os.X_OK)):
+        return None
+    return full
+
+
+def cd_pwd_p(path: str):
+    """`$(cd PATH && pwd -P)`: the physical path, or None."""
+    if not (os.path.isdir(path) and os.access(path, os.X_OK)):
+        return None
+    return os.path.realpath(path)
+
+
+def read_text(path: str):
+    try:
+        with open(path, "rb") as fh:
+            return fh.read().decode("utf-8", "surrogateescape")
+    except OSError:
+        return None
+
+
+def write_text(path: str, text: str) -> bool:
+    try:
+        with open(path, "wb") as fh:
+            fh.write(text.encode("utf-8", "surrogateescape"))
+    except OSError:
+        return False
+    return True
+
+
+def cp_file(src: str, dst: str) -> bool:
+    """`cp SRC DST`: the content, through a link at DST; a new file takes the source's mode less the
+    umask, an existing one keeps its own."""
+    import shutil
+    import stat as stat_mod
+    existed = os.path.lexists(dst)
+    try:
+        shutil.copyfile(src, dst)
+        if not existed:
+            um = os.umask(0)
+            os.umask(um)
+            os.chmod(dst, stat_mod.S_IMODE(os.stat(src).st_mode) & ~um)
+    except (OSError, shutil.Error):
+        return False
+    return True
+
+
+# ---- a directory tree, searched as `find TREE -name NAME -not -path '*/.git/*' -print -quit` --------
+
+class Tree:
+    """Every entry under ROOT by name, with the first path `find` would print for it: the root itself
+    included, a symbolic link never followed (a root that is one is not entered either, as `find`
+    without -H or -L does not), nothing under a `.git` directory. A NAME with a glob character is a
+    pattern, as it is to `find -name`."""
+
+    def __init__(self, root: str) -> None:
+        self.first_path = {}
+        self.order = {}
+        self.count = 0
+        if os.path.lexists(root):
+            self.add(basename(root) if root.strip("/") else "/", root)
+        if os.path.isdir(root) and not os.path.islink(root):
+            self.walk(root)
+
+    def add(self, name: str, path: str) -> None:
+        if name not in self.first_path:
+            self.first_path[name] = path
+            self.order[name] = self.count
+        self.count += 1
+
+    def walk(self, d: str) -> None:
+        try:
+            with os.scandir(d) as it:
+                entries = list(it)
+        except OSError:
+            return
+        prefix = d if d.endswith("/") else d + "/"
+        for e in entries:
+            path = prefix + e.name
+            self.add(e.name, path)
+            if e.name == ".git":
+                continue
+            try:
+                if e.is_dir(follow_symlinks=False):
+                    self.walk(path)
+            except OSError:
+                pass
+
+    def first(self, name: str):
+        if not any(c in name for c in "*?[\\"):
+            return self.first_path.get(name)
+        import fnmatch
+        best = None
+        for n, path in self.first_path.items():
+            if fnmatch.fnmatchcase(n, name) and (best is None or self.order[n] < self.order[best]):
+                best = n
+        return self.first_path[best] if best is not None else None
+
+
+_TREES: dict = {}
+
+
+def tree_of(root: str) -> Tree:
+    if root not in _TREES:
+        _TREES[root] = Tree(root)
+    return _TREES[root]
+
+
+def tree_changed() -> None:
+    _TREES.clear()
+
+
+# ---- the handoff pointer ---------------------------------------------------------------------------
+
+def pointer_path(name: str) -> str:
+    return "%s/%s.handoff" % (FLEET_STATE, name)
+
+
+def read_pointer(name: str) -> str:
+    """The first line of the pointer that holds anything once `#` comments and surrounding space are
+    gone; "" when there is no readable pointer or nothing in it."""
+    ptr = pointer_path(name)
+    if not os.access(ptr, os.R_OK):
+        return ""
+    text = read_text(ptr)
+    if text is None:
+        return ""
+    for line in text.split("\n"):
+        line = line.split("#", 1)[0].strip(SPACE)
+        if line:
+            return line
+    return ""
+
+
+def file_mtime(path: str):
+    try:
+        return os.lstat(path).st_mtime_ns // 1000000000
+    except OSError:
+        return None
+
+
+def handoff_set_at(name: str):
+    """The `# set-at` stamp of the pointer, else the pointer file's mtime; None for neither."""
+    ptr = pointer_path(name)
+    if not os.access(ptr, os.R_OK):
+        return None
+    text = read_text(ptr)
+    for line in (text or "").split("\n"):
+        m = re.match(r"^#[ \t\r\f\v]*set-at[ \t\r\f\v]+([0-9]+)", line)
+        if m:
+            return m.group(1)
+    mt = file_mtime(ptr)
+    return None if mt is None else str(mt)
+
+
+def pointer_files() -> list:
+    """`"$FLEET_STATE"/*.handoff` that are files, in the shell's glob order."""
+    try:
+        names = [n for n in os.listdir(FLEET_STATE) if n.endswith(".handoff") and not n.startswith(".")]
+    except OSError:
+        return []
+    return ["%s/%s" % (FLEET_STATE, n)
+            for n in sorted(names, key=collate_key) if os.path.isfile("%s/%s" % (FLEET_STATE, n))]
+
+
+def all_canonical_names():
+    """(exit status, names as the shell captured them): the roster file when CANONICAL_ROSTER is
+    readable, else every canonical the fleet record declares."""
+    roster = os.environ.get("CANONICAL_ROSTER") or ""
+    if roster and os.access(roster, os.R_OK):
+        text = read_text(roster) or ""
+        names = []
+        for line in text.split("\n"):
+            line = re.sub(r"[ \t\r\n\f\v]", "", line.split("#", 1)[0])
+            if line:
+                names.append(line)
+        return 0, "\n".join(names)
+    rc, text = DECL("--canonicals", keep_err=True)
+    return rc, text.rstrip("\n")
+
+
+def is_canonical_handoff(base: str, names: list) -> bool:
+    for n in names:
+        if n and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{4}-" + re.escape(n) + r"-.*\.md", base,
+                              re.S):
+            return True
+    return False
+
+
+def predecessors(path: str) -> list:
+    """The `*.md` names in backticks on a "Supersedes" line among a file's first 15 lines, as bare
+    names, sorted and without repeats."""
+    found = set()
+    try:
+        with open(path, "rb") as fh:
+            lines = [fh.readline() for _ in range(15)]
+    except OSError:
+        return []
+    for raw in lines:
+        line = raw.decode("utf-8", "surrogateescape").rstrip("\n")
+        if not re.search("supersedes", line, re.I | re.A):
+            continue
+        for m in re.finditer(r"`[^`]+\.md`", line):
+            found.add(m.group(0).replace("`", "").rsplit("/", 1)[-1])
+    return sorted(found, key=collate_key)
+
+
+# ---- git, for the placing verbs ---------------------------------------------------------------------
+
+_GIT: list = []
+
+
+def git_exe() -> str:
+    """git found once by searching PATH, so each launch is one exec and not one failed exec per
+    directory ahead of it."""
+    if not _GIT:
+        _GIT.append(which("git") or "git")
+    return _GIT[0]
+
+
+def git_capture(args: list):
+    """(exit status, stdout bytes) of git with its stderr discarded; 127 when git cannot start."""
+    sys.stdout.flush()
+    try:
+        p = subprocess.run([git_exe()] + args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    except OSError:
+        return 127, b""
+    return p.returncode, p.stdout
+
+
+def git_visible(args: list) -> int:
+    """git with its output going where ours does."""
+    sys.stdout.flush()
+    sys.stderr.flush()
+    try:
+        return subprocess.run([git_exe()] + args).returncode
+    except OSError:
+        return 127
+
+
+def history_blobs(dirpath: str, bases: list):
+    """{base: set of blob ids that file had in some commit} from ONE `git log` over every name in
+    DIRPATH, or None when git could not answer."""
+    rc, raw = git_capture(["-C", dirpath, "log", "--no-abbrev", "--raw", "-z", "--format=", "--"] + bases)
+    if rc != 0:
+        return None
+    toks = raw.decode("utf-8", "surrogateescape").split("\0")
+    got: dict = {}
+    i = 0
+    while i < len(toks):
+        m = re.match(r"^:[0-7]+ [0-7]+ ([0-9a-f]+) ([0-9a-f]+) ([A-Z])[0-9]*$", toks[i])
+        if not m:
+            i += 1
+            continue
+        npaths = 2 if m.group(3) in ("R", "C") else 1
+        paths = toks[i + 1:i + 1 + npaths]
+        if paths:
+            got.setdefault(basename(paths[-1]), set()).add(m.group(2))
+        i += 1 + npaths
+    return got
+
+
+def in_placed_history_one(staged: str, placed: str) -> bool:
+    """Is STAGED's exact content in some commit of PLACED's file: the hash by git, then every blob the
+    file had. A file git does not track has no history."""
+    d, b = dirname(placed), basename(placed)
+    rc, raw = git_capture(["-C", d, "hash-object", "--", staged])
+    blob = raw.decode("utf-8", "surrogateescape").rstrip("\n")
+    if rc != 0:
+        return False
+    got = history_blobs(d, [b])
+    return bool(got) and blob in got.get(b, set())
+
+
+def in_placed_history_many(pairs: list) -> list:
+    """in_placed_history for each (staged, placed): one `git log` and one `git hash-object` per
+    directory the placed copies sit in, a pair with a glob character in its name asked alone."""
+    result = [False] * len(pairs)
+    groups: dict = {}
+    for idx, (staged, placed) in enumerate(pairs):
+        b = basename(placed)
+        if any(c in b for c in "*?[\\") or b.startswith(":") or b.startswith("-"):
+            result[idx] = in_placed_history_one(staged, placed)
+        else:
+            groups.setdefault(dirname(placed), []).append(idx)
+    for d, idxs in groups.items():
+        for lo in range(0, len(idxs), 400):
+            chunk = idxs[lo:lo + 400]
+            bases = sorted({basename(pairs[i][1]) for i in chunk})
+            got = history_blobs(d, bases)
+            if not got:
+                continue
+            rc, raw = git_capture(["-C", d, "hash-object", "--"] + [pairs[i][0] for i in chunk])
+            hashes = raw.decode("utf-8", "surrogateescape").split("\n")[:-1] if rc == 0 else []
+            if rc != 0 or len(hashes) != len(chunk):
+                for i in chunk:
+                    result[i] = in_placed_history_one(*pairs[i])
+                continue
+            for i, h in zip(chunk, hashes):
+                result[i] = h in got.get(basename(pairs[i][1]), set())
+    return result
+
+
+# ---- unplaced handoffs -----------------------------------------------------------------------------------
 
 PLACED_RE = re.compile(rb"^>[ \t\r\f\v]*\*\*(PLACED|SUPERSEDED)")
 
@@ -774,35 +1126,32 @@ def declares_placed(path: str) -> bool:
     return any(PLACED_RE.match(line) for line in head)
 
 
+def staging_dir() -> str:
+    return FLEET_STATE + "/handoff-staging"
+
+
+def staged_files() -> list:
+    """`"$staging"/*.md` that are files: bare names, in the shell's glob order."""
+    staging = staging_dir()
+    try:
+        names = [n for n in os.listdir(staging) if n.endswith(".md") and not n.startswith(".")
+                 and os.path.isfile(staging + "/" + n)]
+    except OSError:
+        return []
+    return sorted(names, key=collate_key)
+
+
 def unplaced_handoffs(handoffs_search: str) -> list:
-    staging = os.path.join(FLEET_STATE, "handoff-staging")
-    if not os.path.isdir(staging):
+    if not os.path.isdir(staging_dir()):
         return []
     # Unconfigured, or a tree this machine does not have: nothing to compare against.
     if not handoffs_search or not os.path.isdir(handoffs_search):
         return []
-    staged = sorted((n for n in os.listdir(staging) if n.endswith(".md") and not n.startswith(".")
-                     and os.path.isfile(os.path.join(staging, n))), key=collate_key)
+    staged = staged_files()
     if not staged:
         return []
-    import fnmatch
-    wanted = set(staged)
-    placed = set()
-    plain = {n for n in wanted if not any(c in n for c in "*?[\\")}
-    patterns = wanted - plain
-    # `find -name NAME -not -path '*/.git/*'`, once for all of them: any entry (a directory too) named
-    # NAME outside a .git directory, symbolic links not followed.
-    for _dir, subdirs, files in os.walk(handoffs_search):
-        subdirs[:] = [d for d in subdirs if d != ".git"]
-        for entry in list(subdirs) + files:
-            if entry in plain:
-                placed.add(entry)
-            for pat in patterns:
-                if fnmatch.fnmatchcase(entry, pat):
-                    placed.add(pat)
-        if len(placed) == len(wanted):
-            break
-    return [n for n in staged if n not in placed and not declares_placed(os.path.join(staging, n))]
+    tree = tree_of(handoffs_search)
+    return [n for n in staged if tree.first(n) is None and not declares_placed(staging_dir() + "/" + n)]
 
 
 # ---- the verbs -----------------------------------------------------------------------------------------
@@ -856,6 +1205,420 @@ def cmd_status() -> int:
     return unhealthy
 
 
+def handoff_config():
+    """(handoffs directory, the tree searched for placed copies): the tree defaults to the directory."""
+    d = config_value("FLEET_HANDOFFS_DIR", "handoffs")
+    return d, config_value("FLEET_HANDOFFS_SEARCH", "handoffs-search") or d
+
+
+def edited_after_placement(names: list) -> list:
+    """Staged handoffs whose name is already placed but whose staging copy was edited AFTER that
+    placement: (name, placed path). An edit means all three: the content differs from the placed file,
+    is in no commit of it, and the staging copy is newer than the placed file's latest commit. A file
+    git does not track has no commit to be newer than, so it is never reported."""
+    staging = staging_dir()
+    _hdir, search = handoff_config()
+    if not (os.path.isdir(staging) and search and os.path.isdir(search)):
+        return []
+    tree = tree_of(search)
+    cands = []
+    for base in staged_files():
+        f = staging + "/" + base
+        if not is_canonical_handoff(base, names) or declares_placed(f):
+            continue
+        placed = tree.first(base)
+        if placed is None:
+            continue
+        a, b = read_bytes(f), read_bytes(placed)
+        if a is not None and a == b:
+            continue
+        cands.append((base, f, placed))
+    hist = in_placed_history_many([(f, placed) for _b, f, placed in cands])
+    found = []
+    for (base, f, placed), seen in zip(cands, hist):
+        if seen:
+            continue
+        rc, raw = git_capture(["-C", dirname(placed), "log", "-1", "--format=%ct", "--", basename(placed)])
+        ct = raw.decode("utf-8", "surrogateescape").rstrip("\n")
+        mt = file_mtime(f)
+        if mt is None or not re.fullmatch(r"[0-9]+", ct) or not mt > int(ct):
+            continue
+        found.append((base, placed))
+    return found
+
+
+def read_bytes(path: str):
+    try:
+        with open(path, "rb") as fh:
+            return fh.read()
+    except OSError:
+        return None
+
+
+def prune_staging(dry: int) -> None:
+    """Remove the staging copies nothing can need any more, and say what stays: a copy goes only when
+    its exact content is in a commit of the same-named placed copy AND no pointer names that handoff."""
+    staging = staging_dir()
+    if not os.path.isdir(staging):
+        return
+    named = set()
+    for ptr in pointer_files():
+        t = read_pointer(basename(ptr)[:-len(".handoff")])
+        if t:
+            named.add(basename(t))
+    _hdir, search = handoff_config()
+    tree = tree_of(search) if search else None
+    items = []
+    for base in staged_files():
+        placed = tree.first(base) if tree is not None else None
+        if placed is None or base in named:
+            continue
+        items.append((base, staging + "/" + base, placed))
+    hist = in_placed_history_many([(f, placed) for _b, f, placed in items])
+    kept = 0
+    for (base, f, placed), seen in zip(items, hist):
+        if not seen:
+            kept += 1
+            if dry == 1:
+                out("kept            %s  (content in no commit of %s)\n" % (base, placed))
+            continue
+        if dry == 1:
+            out("would remove    %s  (committed in %s)\n" % (base, placed))
+            continue
+        try:
+            try:
+                os.remove(f)
+            except FileNotFoundError:
+                pass
+            out("removed         %s  (committed in %s)\n" % (base, placed))
+        except OSError:
+            err("note            could not remove %s\n" % f)
+    if kept > 0 and dry == 0:
+        out("kept %d staging cop%s whose content is in no commit of the placed file (place --dry-run lists "
+            "them)\n" % (kept, "y" if kept == 1 else "ies"))
+
+
+def handoff_set(name: str, set_to: str) -> str:
+    """`handoff NAME --set PATH`: record the pointer, return the absolute path it names."""
+    if not os.path.exists(set_to):
+        die("handoff --set: no such file: %s" % set_to)
+    d = cd_pwd(dirname(set_to))
+    if d is None:
+        die("handoff --set: cannot resolve %s" % set_to)
+    absp = "%s/%s" % (d, basename(set_to))
+    try:
+        os.makedirs(FLEET_STATE, exist_ok=True)
+    except OSError:
+        die("handoff --set: cannot create %s" % FLEET_STATE)
+    # The set-at stamp is what the freshness gate compares against a session's startedAt, written as a
+    # #-comment because the pointer reader strips those.
+    ptr = pointer_path(name)
+    if not write_text(ptr, "%s\n# set-at %d\n" % (absp, int(time.time()))):
+        die("handoff --set: cannot write %s" % ptr)
+    return absp
+
+
+def cmd_handoff(args: list) -> int:
+    name, set_to = "", ""
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--set":
+            set_to = args[i + 1] if i + 1 < len(args) else ""
+            if not set_to:
+                die("handoff --set needs a path")
+            i += 2
+        elif a.startswith("-"):
+            die("handoff: unknown option %s" % a)
+        else:
+            if name:
+                die("handoff: unexpected argument %s" % a)
+            name = a
+            i += 1
+    if not name:
+        die("handoff: need a canonical name")
+    ptr = pointer_path(name)
+    if set_to:
+        out(handoff_set(name, set_to) + "\n")
+        return 0
+    if not os.access(ptr, os.R_OK):
+        die("no handoff recorded for '%s' (expected %s).\n  Record one with: fleet-canonicals handoff %s "
+            "--set <path>" % (name, ptr, name))
+    target = read_pointer(name)
+    if not target:
+        die("handoff pointer for '%s' is empty: %s" % (name, ptr))
+    if not os.path.exists(target):
+        die("handoff for '%s' points at a missing file: %s\n  (recorded in %s)" % (name, target, ptr))
+    out(target + "\n")
+    return 0
+
+
+def cmd_place(args: list) -> int:
+    dry = accept = 0
+    for a in args:
+        if a == "--dry-run":
+            dry = 1
+        elif a == "--accept-broken-chain":
+            accept = 1
+        else:
+            die("place: unknown argument %s" % a)
+    staging = staging_dir()
+    dest, prog = handoff_config()
+    if not dest:
+        die("place: no handoffs directory is configured.\n  Set `handoffs = <dir>` in %s, or "
+            "FLEET_HANDOFFS_DIR for one run." % FLEET_CONFIG)
+    if not os.path.isdir(dest):
+        die("place: no handoffs directory at %s" % dest)
+    resolved = cd_pwd(dest)
+    if resolved is None:
+        die("place: cannot resolve %s" % dest)
+    dest = resolved
+    if not os.path.isdir(prog):
+        die("place: the handoffs-search tree %s does not exist" % prog)
+    pc = config_value("FLEET_PLACE_COMMIT", "place-commit")
+    if pc in ("true", "yes", "on", "1"):
+        commit = 1
+    elif pc in ("false", "no", "off", "0", ""):
+        commit = 0
+    else:
+        die("place: place-commit must be true or false, not '%s'" % pc)
+    repo = ""
+    # The repository is the one that holds the handoffs directory: a placed file can only be committed
+    # where it lives, so there is nothing separate to configure.
+    if commit == 1:
+        rc, raw = git_capture(["-C", dest, "rev-parse", "--show-toplevel"])
+        if rc != 0:
+            die("place: place-commit is on, but %s is not inside a git repository" % dest)
+        repo = raw.decode("utf-8", "surrogateescape").rstrip("\n")
+    rc, text = all_canonical_names()
+    if rc != 0:
+        die("place: the canonical names could not be read (fleet-decl exit %d)" % rc)
+    if not text:
+        die("place: no canonical names declared -- cannot tell a handoff from a draft")
+    names = text.split("\n")
+
+    cands, judgment, left = [], [], 0
+    for base in unplaced_handoffs(prog):
+        (cands if is_canonical_handoff(base, names) else judgment).append(base)
+
+    # A staged handoff edited after its placement is placed again, over the placed copy, only when
+    # nothing written since in the repository would be lost: the placed copy is in the handoffs
+    # directory, has no uncommitted change, and its latest commit is a placement. Otherwise it is
+    # reported for the hub to merge by hand.
+    replacing: list = []
+    if commit == 1:
+        for base, placed in edited_after_placement(names):
+            if cd_pwd(dirname(placed)) != dest:
+                out("NEEDS-JUDGMENT  %s  (edited in staging after placement, but placed outside %s: %s)\n"
+                    % (base, dest, placed))
+                left = 1
+            elif git_capture(["-C", repo, "diff", "--quiet", "HEAD", "--", placed])[0] != 0:
+                out("NEEDS-JUDGMENT  %s  (edited in staging after placement, and the placed copy has "
+                    "uncommitted changes)\n" % base)
+                left = 1
+            else:
+                raw = git_capture(["-C", repo, "log", "-1", "--format=%h %s", "--", placed])[1]
+                subj = raw.decode("utf-8", "surrogateescape").rstrip("\n")
+                rest = subj.split(" ", 1)[1] if " " in subj else subj
+                if rest.startswith("handoffs: place ") or rest.startswith("handoffs: re-place "):
+                    replacing.append(base)
+                else:
+                    out("NEEDS-JUDGMENT  %s  (edited in staging after placement, and the placed copy was "
+                        "changed since, in %s; diff the two and merge by hand)\n" % (base, subj))
+                    left = 1
+        cands = cands + replacing
+    if not cands and not judgment:
+        if left != 1:
+            out("nothing to place: every staged handoff is already in %s\n" % prog)
+        prune_staging(dry)
+        return left
+
+    for base in judgment:
+        out("NEEDS-JUDGMENT  %s  (not a declared canonical's dated handoff; place it by hand)\n" % base)
+        left = 1
+
+    # Resolve the chain to a fixpoint. A predecessor counts as resolved if it is anywhere in the
+    # handoffs-search tree, or is being placed in this same run -- so removing one broken handoff can
+    # break a successor that leaned on it, which is why this loops until nothing changes. A pass walks
+    # the list as it stood when the pass began, but each test reads the list as it stands.
+    cur = list(cands)
+    changed, reported = True, []
+    tree = tree_of(prog)
+    preds: dict = {}
+    while changed:
+        changed = False
+        for base in list(cur):
+            if base not in preds:
+                preds[base] = predecessors("%s/%s" % (staging, base))
+            missing = [p for p in preds[base] if p not in cur and tree.first(p) is None]
+            if not missing:
+                continue
+            if base not in reported:
+                out("BROKEN-CHAIN    %s  supersedes %s, which resolves nowhere in %s\n"
+                    % (base, " ".join(missing), prog))
+                reported.append(base)
+            if accept == 0:
+                cur = [x for x in cur if x != base]
+                left = 1
+                changed = True
+
+    placing = [x for x in cur if x]
+    if not placing:
+        out("placed nothing\n")
+        prune_staging(dry)
+        return left
+
+    staging_abs = cd_pwd_p(staging)
+    if dry == 1:
+        for base in placing:
+            if base in replacing:
+                out("would re-place  %s -> %s/  (edited in staging after placement)\n" % (base, dest))
+            else:
+                out("would place     %s -> %s/\n" % (base, dest))
+        prune_staging(dry)
+        return left
+
+    paths = []
+    for base in placing:
+        if not cp_file("%s/%s" % (staging, base), "%s/%s" % (dest, base)):
+            die("place: could not copy %s into %s" % (base, dest))
+        tree_changed()
+        paths.append("%s/%s" % (dest, base))
+        if base in replacing:
+            out("re-placed       %s  (edited in staging after placement)\n" % base)
+        else:
+            out("placed          %s\n" % base)
+    if commit == 1:
+        if git_visible(["-C", repo, "add", "--"] + paths) != 0:
+            die("place: git add failed; the files are copied but not committed")
+        # Each subject starts "handoffs: place " or "handoffs: re-place ", which is how a later run
+        # knows the placed copy's latest commit was a placement.
+        fresh = "".join(b + " " for b in placing if b not in replacing)
+        again = "".join(b + " " for b in placing if b in replacing)
+        if fresh and again:
+            subject = "handoffs: place %s and re-place %s from staging" % (fresh[:-1], again[:-1])
+        elif fresh:
+            subject = "handoffs: place %s from staging" % fresh[:-1]
+        else:
+            subject = "handoffs: re-place %s from staging (edited after placement)" % again[:-1]
+        # Paths on the commit line: only these files are committed, whatever else is in the index.
+        if git_visible(["-C", repo, "commit", "-q", "-m", subject, "--"] + paths) != 0:
+            die("place: commit failed; the files are copied and staged but NOT committed, and no pointer "
+                "was moved")
+        short = git_capture(["-C", repo, "rev-parse", "--short", "HEAD"])[1].decode(
+            "utf-8", "surrogateescape").rstrip("\n")
+        out("committed       %s in %s (not pushed)\n" % (short, repo))
+    else:
+        out("not committed   place-commit is off; committing %s is up to whoever owns it\n" % dest)
+
+    for ptr in pointer_files():
+        pname = basename(ptr)[:-len(".handoff")]
+        target = read_pointer(pname)
+        if not target:
+            continue
+        base = basename(target)
+        if base not in placing:
+            continue
+        if cd_pwd_p(dirname(target)) != staging_abs:
+            continue
+        stamp = handoff_set_at(pname) or ""
+        # The write's status is that of its last command, so an empty stamp fails it, as it did.
+        ok = write_text(ptr, "%s/%s\n%s" % (dest, base, "# set-at %s\n" % stamp if stamp else ""))
+        if not ok or not stamp:
+            die("place: could not rewrite the pointer %s" % ptr)
+        out("repointed       %s -> %s/%s (set-at kept)\n" % (pname, dest, base))
+    prune_staging(dry)
+    return left
+
+
+def run_stage_check(check: str, src: str):
+    """(exit status, its stdout and stderr together): the executable run on the draft."""
+    sys.stdout.flush()
+    argv = [check, src]
+    try:
+        p = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    except OSError as e:
+        import errno
+        if e.errno == errno.ENOEXEC:     # no interpreter line: the shell runs it as a script itself
+            p = subprocess.run(["bash"] + argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT)
+        else:
+            return 126, ("%s: cannot execute: %s\n" % (check, e.strerror)).encode()
+    return p.returncode, p.stdout
+
+
+def cmd_stage(args: list) -> int:
+    kind, name, src = "park", "", ""
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--kind":
+            kind = args[i + 1] if i + 1 < len(args) else ""
+            if not kind:
+                die("stage: --kind needs a value")
+            i += 2
+        elif a.startswith("-"):
+            die("stage: unknown option %s" % a)
+        else:
+            if not name:
+                name = a
+            elif not src:
+                src = a
+            else:
+                die("stage: unexpected argument %s" % a)
+            i += 1
+    if not (name and src):
+        die("stage: usage: fleet-canonicals stage <canonical> <content-file> [--kind park|checkpoint]")
+    if kind not in ("park", "checkpoint"):
+        die("stage: --kind must be park or checkpoint, not %s" % kind)
+    rc, text = all_canonical_names()
+    if rc != 0:
+        die("stage: the canonical names could not be read")
+    if name not in text.split("\n"):
+        die("stage: %s is not a declared canonical" % name)
+    if not os.path.isfile(src):
+        die("stage: no such file: %s" % src)
+
+    prev = read_pointer(name)
+    if prev:
+        if basename(prev) not in predecessors(src):
+            die("stage: %s does not supersede %s's current handoff.\n  Add this line near the top of it:  "
+                "Supersedes `%s`." % (src, name, basename(prev)))
+
+    # THE HANDOFFS REPOSITORY'S GATES, RUN NOW. `place` commits there, and its commit hooks refuse what
+    # they refuse; met at `place`, a refusal lands on the hub and holds every handoff staged with it.
+    # Run here, it reaches the session that wrote the draft while the draft is still its own to fix. A
+    # configured check that cannot run refuses too: a gate that silently does not run reads exactly
+    # like a clean draft.
+    check = config_value("FLEET_STAGE_CHECK", "stage-check")
+    if check:
+        if not (os.path.isfile(check) and os.access(check, os.X_OK)):
+            die("stage: the configured stage-check is not an executable file: %s\n  Nothing was staged. Fix "
+                "stage-check in %s (or FLEET_STAGE_CHECK) and stage again." % (check, FLEET_CONFIG))
+        crc, raw = run_stage_check(check, src)
+        if crc != 0:
+            err(raw.decode("utf-8", "surrogateescape").rstrip("\n") + "\n")
+            die("stage: the handoffs repository's check refused %s (exit %d from %s).\n  Nothing was staged "
+                "and no pointer moved. Fix the draft as reported above and stage again." % (src, crc, check))
+
+    staging = staging_dir()
+    try:
+        os.makedirs(staging, exist_ok=True)
+    except OSError:
+        die("stage: cannot create %s" % staging)
+    stamp = os.environ.get("FLEET_STAGE_STAMP") or time.strftime("%Y-%m-%d-%H%M")
+    dest = "%s/%s-%s-%s.md" % (staging, stamp, name, kind)
+    if os.path.exists(dest):
+        die("stage: %s already exists; refusing to overwrite a staged handoff" % dest)
+    if not cp_file(src, dest):
+        die("stage: could not write %s" % dest)
+    handoff_set(name, dest)
+    hub = config_value("FLEET_HUB", "hub")
+    out("staged          %s\npointer         %s -> it\nplace it with   fleet-canonicals place%s\n"
+        % (dest, name, " (run by %s)" % hub if hub else ""))
+    return 0
+
+
 def exec_bash(args: list) -> None:
     """Hand a verb that is not ported to the bash body, arguments unchanged. Python starts with
     SIGPIPE and SIGXFSZ ignored, and an ignored signal stays ignored across exec, which would change
@@ -878,9 +1641,11 @@ def main(argv: list) -> int:
     verb = argv[0] if argv else ""
     if verb in ("request", "follow", "serve-requests", "snapshot"):
         return run_queue(argv)
-    if verb in ("list", "status"):
+    if verb in ("list", "status", "handoff", "place", "stage"):
         signal.signal(signal.SIGPIPE, signal.SIG_DFL)
-        return cmd_list(argv[1:]) if verb == "list" else cmd_status()
+        if verb == "status":
+            return cmd_status()
+        return {"list": cmd_list, "handoff": cmd_handoff, "place": cmd_place, "stage": cmd_stage}[verb](argv[1:])
     exec_bash(argv)
     return 2
 

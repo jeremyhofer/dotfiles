@@ -32,6 +32,24 @@ Entries are newest first.
 
 ---
 
+## 2026-12-01 (`fleet-canonicals handoff`, `stage` and `place` run in Python; nothing to do)
+
+The three handoff verbs, run by every seat at every park and by the placing seat after it, now run in
+the Python entry point instead of the bash body behind it. `place` asked `git`, `find`, `grep`, `cmp`
+and `basename` about every staged file in several loops: one placement of a 31-file staging directory
+made 552 process launches and now makes 9 (the interpreter, and `git` for what changes a repository
+or reads its history, now one `git log` and one `git hash-object` per directory instead of two
+launches per file). A `stage` went from 14 launches to 2 and a `handoff --set` from 8 to 2. Verbs,
+flags, exit codes, output text and its order are unchanged; the bash body keeps its own copies of
+these verbs for the handoff gate, which still calls it until `down` and `refresh` move.
+
+One behavior now matches the bash body where the first Python stage did not: a handoffs-search tree
+that is itself a symbolic link is not searched through the link (`find` without `-L` does not enter
+it), so `status` reports every staged handoff unplaced there, as the body did. A path with a trailing
+slash is searched.
+
+---
+
 ## 2026-12-01 (`fleet-repo` is Python; nothing to do)
 
 `fleet-repo` (`clone`, `update`, `check`, `link`) started a `fleet-decl` and a `yq` for every key it
