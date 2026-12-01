@@ -162,8 +162,8 @@ failure and passes through Nx's output as it goes. It does not run the uncached 
 tests (test-image-bump.py and test-fleet-canonicals-requests.py deselect them unless
 RUN_MUTANTS=1) or the input audit (verify-task-io): those moved to `nightly`, so a fault only they
 would show (a suite that reads a file it does not declare and replays a stale pass, a weakened
-mutant test) surfaces in the next nightly alert instead of at the landing. `land` is still refused
-off Linux or without inotifywait, before it runs anything.
+mutant test) surfaces in the next nightly alert instead of at the landing. `land` runs on any
+system and needs no inotifywait: only the nightly audit traces file access.
 
 NIGHTLY: THE FULL PROOF, OFF THE LANDING PATH. `nightly` deletes and re-clones
 ${XDG_CACHE_HOME:-$HOME/.cache}/dotfiles/nightly-audit from this checkout's integration branch (no
@@ -1099,13 +1099,7 @@ def run_suites(prefix: list, env: dict, who: str, cached: bool, mutants: bool,
 
 def land() -> int:
     env = hook_env()
-    if not sys.platform.startswith("linux"):
-        say("land", f"refused on {sys.platform}: Linux only; land from a Linux machine (the"
-            " nightly input audit it stands beside traces file access with inotify).")
-        return 1
     missing = missing_tools(env)
-    if shutil.which("inotifywait", path=env.get("PATH", "")) is None:
-        missing.append("inotifywait (inotify-tools)")
     if missing:
         say("land", "not installed: " + " ".join(missing) + "; refused before running anything.")
         return 1
@@ -1124,6 +1118,16 @@ def land() -> int:
     say("land", "passed: every suite. The uncached run, the mutant tests and the input audit run in"
         " `nightly`.")
     return 0
+
+
+# verify-task-io's exit statuses, as its --help states them. An untrusted measurement (2) can come
+# with gaps printed beside it, so its words do not say "no gap".
+AUDIT_EXITS = {
+    1: "found a gap",
+    2: "could not trust its measurement (any gap it printed may still be real)",
+    3: "was refused as a usage error",
+    4: "cannot trace on this machine (not Linux, or no inotifywait)",
+}
 
 
 def run_audit(prefix: list, env: dict, targets) -> int:
@@ -1241,8 +1245,8 @@ def audit() -> int:
     say("nightly", f"verify-task-io over every suite at {head}")
     rc = run_audit(prefix, env, None)
     if rc != 0:
-        what = "found a gap" if rc == 1 else "could not be trusted or run"
-        failed.append(f"verify-task-io {what} (exit {rc}; its header names each finding)")
+        failed.append(f"verify-task-io {AUDIT_EXITS.get(rc, 'failed')} (exit {rc}; its header names"
+                      " each finding)")
     if failed:
         return nightly_fail(f"{'; '.join(failed)} at {head}")
     say("nightly", f"passed: every suite, uncached with the mutant tests, and every suite's inputs"

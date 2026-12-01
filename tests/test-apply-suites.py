@@ -25,7 +25,7 @@ Nx; with staged changes it runs only the suites the plugin's `--suites-for` name
 the caller's own git environment, so a partial commit's temporary index counts), the whole fast tier when nothing is
 staged or the mapping fails, and nothing when the files map to no suite; `check --all` runs both. `nightly` fails an undeclared suite over 60 s, naming it. `check` otherwise runs the same cached run but never skips and never installs: a missing tool or a stale
 node_modules refuses it, naming the fix, and a failure prints an excerpt of each failing suite.
-`land` refuses off Linux or without inotifywait before running anything, then runs every suite
+`land` runs on any system, without inotifywait, and runs every suite
 through Nx with the cache and without RUN_MUTANTS, and nothing else: no uncached run, no mutant
 tests, no verify-task-io, no scope computation.
 `nightly`, in a fresh clone of main, runs every suite uncached with RUN_MUTANTS=1, then
@@ -1366,7 +1366,6 @@ def test_a_partial_commit_maps_what_the_commit_holds_not_what_the_index_holds(ri
     assert call["argv"][-2:] == ["--projects=suite-test-broken", "--exclude=tag:tier:slow"]
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="land runs on Linux only")
 def test_a_suite_the_commit_hook_skipped_is_caught_by_land(rig):
     """The commit's file maps to suite-good alone; suite-broken, which it does not map to, is the one
     that fails: `check` passes, `land` runs every suite and names suite-broken."""
@@ -1495,7 +1494,6 @@ def run_many_calls(rig: Rig) -> list:
     return [c for c in rig.nx_calls() if c["argv"][:1] == ["run-many"]]
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="land runs on Linux only")
 def test_land_runs_every_suite_cached_without_mutants_and_audits_nothing(rig):
     land_rig(rig)
     out = rig.run("land", RUN_MUTANTS="1")
@@ -1510,7 +1508,6 @@ def test_land_runs_every_suite_cached_without_mutants_and_audits_nothing(rig):
     assert "passed" in out.stderr and "nightly" in out.stderr
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="land runs on Linux only")
 def test_land_fails_on_a_failing_suite(rig):
     land_rig(rig)
     out = rig.run("land", NX_STUB_RC="1")
@@ -1519,17 +1516,14 @@ def test_land_fails_on_a_failing_suite(rig):
     assert audit_calls(rig) == []
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="land runs on Linux only")
-def test_land_without_inotifywait_is_refused_before_running_anything(rig):
+def test_land_needs_no_inotifywait(rig):
     land_rig(rig)
     (rig.bin / "inotifywait").unlink()
     out = rig.run("land")
-    assert out.returncode == 1
-    assert "inotifywait (inotify-tools)" in out.stderr
-    assert rig.nx_calls() == [] and audit_calls(rig) == []
+    assert out.returncode == 0, out.stderr
+    assert len(rig.nx_calls()) == 1 and audit_calls(rig) == []
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="land runs on Linux only")
 def test_land_refuses_a_stale_install(rig):
     land_rig(rig)
     (rig.src / "node_modules" / ".package-lock.json").unlink()
@@ -1635,6 +1629,18 @@ def test_nightly_alerts_on_a_gap_and_waits_for_the_alert(rig):
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the audit runs on Linux only")
+def test_nightly_says_an_untrusted_audit_may_still_hold_gaps(rig):
+    land_rig(rig, audit_rc=2)
+    alert = rig.rec / "alert"
+    stub(rig.root / "cfg" / "dotfiles" / "alert", f"open({str(alert)!r}, 'a').write(sys.argv[1])\n")
+    out = rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"))
+    assert out.returncode == 1
+    text = alert.read_text()
+    assert "could not trust its measurement (any gap it printed may still be real) (exit 2" in text
+    assert "could not be trusted or run" not in text
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the audit runs on Linux only")
 def test_nightly_alerts_on_a_failing_uncached_run_and_still_audits(rig):
     land_rig(rig)
     alert = rig.alert_stub()
@@ -1675,14 +1681,6 @@ def test_nightly_alerts_when_the_audit_cannot_run(rig):
     out = rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"))
     assert out.returncode == 1
     assert "git clone of no-such-branch" in alert.read_text()
-
-
-@pytest.mark.skipif(sys.platform.startswith("linux"), reason="the refusal is for other systems")
-def test_land_is_refused_off_linux(rig):
-    out = rig.run("land")
-    assert out.returncode == 1
-    assert "Linux only" in out.stderr
-    assert rig.nx_calls() == []
 
 
 # --- uv offline, and the line a cache miss gets ---------------------------------------------------

@@ -32,6 +32,14 @@ Entries are newest first.
 
 ---
 
+## 2026-12-01 (`land` runs on macOS and without inotifywait; nothing to do)
+
+`apply-suites.py land`, the landing gate, no longer refuses off Linux or without `inotifywait`:
+it runs the suites through Nx's cache and nothing else, and only the nightly input audit traces
+file access. A Mac can now `land check` and land. The nightly alert also names each of
+`verify-task-io`'s exit statuses; an untrusted measurement (exit 2) no longer reads as if no gap
+was found.
+
 ## 2026-12-01 (pre-apply runs the fast tier and the critical slow suites; nothing to do)
 
 An apply now waits only on the suites whose failure would stop work at once. Pre-apply runs the fast

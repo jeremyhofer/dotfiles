@@ -397,6 +397,13 @@ the same refusal deferred. Instead:
   the Monitor tool only when you want an event per occurrence rather than one at the end, and make
   its filter match the failure states too, or a crash reads as "still running".
 
+**Never find or wait on a process with `pgrep -f '<pattern>'`.** The `until pgrep -f …` loop's own
+shell carries the pattern on its command line, so `pgrep -f` matches the waiter itself: a "still
+running" check never goes false, and a "has it started" check is true at once. Inside the sandbox it
+is worse: each command runs in its own process namespace, so the processes you mean are not visible
+at all, and the only match is your own. Wait on what the tool leaves behind instead: its lock
+directory, its pid or result file, its ledger line, or its own `status` verb.
+
 ## 18. LOUD — `rm` on a path built from a variable is refused, and should be
 
 `rm -rf $B/build` is `rm -rf /build` the moment `B` is empty, and auto mode's permission check refuses it on sight ("Dangerous rm operation on
