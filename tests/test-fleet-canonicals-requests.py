@@ -2125,7 +2125,10 @@ def test_child_env_keeps_the_interpreters_directory_outside_a_virtual_environmen
     """On the plain python3 (macOS's is /usr/bin/python3), the directory of
     sys.executable is a system one every child needs. child_env() once stripped it unconditionally,
     a step meant only for uv's environment, which would have left the runner's children without
-    /usr/bin. This suite runs inside uv's environment, so the check starts the BASE interpreter."""
+    /usr/bin. This suite runs inside uv's environment, so the check starts the BASE interpreter.
+    The child puts its OWN directory on PATH, as realpath(dirname(sys.executable)) gives it: the
+    parent cannot know it, because on Homebrew's framework Python sys.base_prefix/bin and the
+    directory of the sys.executable the child reports resolve to different places."""
     base = Path(sys.base_prefix) / "bin" / "python3"
     if not base.exists():
         pytest.skip(f"no base interpreter at {base}")
@@ -2134,10 +2137,10 @@ def test_child_env_keeps_the_interpreters_directory_outside_a_virtual_environmen
             "m = importlib.util.module_from_spec(importlib.util.spec_from_loader('fcq', l))\n"
             "l.exec_module(m)\n"
             "own = os.path.realpath(os.path.dirname(sys.executable))\n"
+            "os.environ['PATH'] = own + os.pathsep + os.environ.get('PATH', '')\n"
             "kept = [d for d in m.child_env()['PATH'].split(os.pathsep) if d and os.path.realpath(d) == own]\n"
             "print('kept' if kept else 'stripped')\n")
-    own_dir = str(base.parent)
-    env = {**os.environ, "PATH": own_dir + os.pathsep + os.environ.get("PATH", "")}
+    env = dict(os.environ)
     env.pop("VIRTUAL_ENV", None)
     p = subprocess.run([str(base), "-I", "-c", code, str(QUEUE_SRC)],
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60, env=env)
