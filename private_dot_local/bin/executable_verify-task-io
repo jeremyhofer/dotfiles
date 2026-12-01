@@ -761,6 +761,13 @@ def _audit(root, nx, scratch, requested, static_only, drain, out):
         if graph.noop is None:
             raise UsageError("no target with executor nx:noop exists to serve as the control; add one "
                              "(a target whose only setting is `\"executor\": \"nx:noop\"`) and rerun.")
+        # A fresh clone's index cannot vouch for any file (git wrote the files and the index in
+        # the same second), so the first `git diff HEAD` a target runs, as Nx does to build its
+        # file map, re-reads every tracked file, and every read would be reported as undeclared.
+        # A long-lived worktree's index is trusted and reads nothing, so refresh it here, before
+        # the watch starts. Its status is 1 when a file really is modified, which is not a fault.
+        subprocess.run(["git", "update-index", "-q", "--refresh"], cwd=root,
+                       stdin=subprocess.DEVNULL, capture_output=True)
         dirs, limit = count_dirs(root), read_watch_limit()
         if limit is not None and dirs > limit:
             raise MeasurementError(f"{dirs} directories against an inotify limit of {limit}; raise "

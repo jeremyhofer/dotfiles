@@ -432,6 +432,15 @@ def test_pre_keeps_suite_workers_the_caller_set(rig):
     assert rig.nx_calls()[0]["env"]["DOTFILES_SUITE_WORKERS"] == "3"
 
 
+def test_the_report_names_the_cpu_budget_the_suites_ran_under(rig):
+    # A slow or failed apply on another machine is judged from its kept report, and whether the
+    # budget ran there (and at what size) was otherwise readable only from the deployed source.
+    rig.nx_out.write_text(NX_FAIL)
+    rig.run("pre", NX_STUB_RC="1", NX_PARALLEL="2", DOTFILES_SUITE_WORKERS="3")
+    [report] = (rig.root / "state" / "dotfiles").glob("pre-apply-*.log")
+    assert "NX_PARALLEL=2 DOTFILES_SUITE_WORKERS=3" in report.read_text()
+
+
 @pytest.mark.parametrize("mode", ["pre", "check"])
 def test_git_configuration_passed_in_the_environment_does_not_reach_the_suites(rig, mode):
     rig.run(mode, GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="land.gate", GIT_CONFIG_VALUE_0="x",

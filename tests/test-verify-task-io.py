@@ -15,6 +15,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -210,6 +211,32 @@ def test_clean_target_exits_zero(tmp_path):
     out = io.StringIO()
     r = vti.audit(root, single_nx(root, "cat libs/a/src/main.txt > /dev/null; mkdir -p dist/a; "
                                         "echo a > dist/a/o"),
+                  tmp_path / "s", requested=[], static_only=False, drain=DRAIN, out=out, err=out)
+    assert r.code == 0 and not r.findings, out.getvalue()
+
+
+@needs_inotify
+def test_a_fresh_clones_untrusted_index_is_refreshed_before_anything_is_measured(tmp_path):
+    # In a fresh clone git cannot trust the index's stat data for any file (the files and the index
+    # were written in the same second), so a target's `git diff HEAD`, which Nx runs to build its
+    # file map, re-reads every tracked file, and each read reported as undeclared: 283 false gaps
+    # in the base's first nightly audit. A long-lived worktree's index is trusted, so it never
+    # showed there. The audit refreshes the index first; the target's own verdict is unchanged.
+    root = tmp_path / "ws"
+    root.mkdir()
+    make_workspace(root)
+    # Every file and the index stamped with one second an hour ago: what a clone leaves, aged the
+    # way the nightly's is by its install. An index rewritten in that same second would stay
+    # untrusted, which is why the stamp is in the past.
+    tracked = subprocess.run(["git", "ls-files"], cwd=root, capture_output=True, text=True,
+                             check=True).stdout.split()
+    then = time.time() - 3600
+    for p in [root / f for f in tracked] + [root / ".git" / "index"]:
+        os.utime(p, (then, then))
+    import io
+    out = io.StringIO()
+    r = vti.audit(root, single_nx(root, "cat libs/a/src/main.txt > /dev/null; git diff --quiet HEAD; "
+                                        "mkdir -p dist/a; echo a > dist/a/o"),
                   tmp_path / "s", requested=[], static_only=False, drain=DRAIN, out=out, err=out)
     assert r.code == 0 and not r.findings, out.getvalue()
 

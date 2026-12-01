@@ -536,8 +536,12 @@ def run_nx(prefix: list, env: dict, extra: list, log, mode: str) -> int:
         raise Refused(f"{nx} is missing after the install, so Nx cannot run")
     cmd = prefix + [str(nx), "run-many", "-t", TARGET, "--outputStyle=static"] + extra
     log.write("apply-suites: " + " ".join(cmd) + "\n")
-    log.flush()
     nenv = nx_env(env)
+    # The budget the suites ran under, so a report from another machine says it without that
+    # machine's source being read.
+    log.write(f"apply-suites: NX_PARALLEL={nenv['NX_PARALLEL']} "
+              f"DOTFILES_SUITE_WORKERS={nenv['DOTFILES_SUITE_WORKERS']} cpus={os.cpu_count()}\n")
+    log.flush()
     if not nenv.get("NX_PROFILE"):
         nenv["NX_PROFILE"] = f"{PROFILE_DIR}/profile-{mode}.json"
         # A run that ends before Nx writes its profile must not report the last run's suites.
