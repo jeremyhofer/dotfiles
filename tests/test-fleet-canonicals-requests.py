@@ -47,7 +47,7 @@ MUTANTS (at the end of this file) lists each with the test that must fail agains
 runs that test against that copy in a child pytest, via FLEET_CANONICALS_QUEUE (the variable
 `fleet-canonicals` itself reads to find the queue, and that the cases here use to load it). A check
 whose test has never been seen to fail is of unknown value; the table is how each is seen to fail.
-The mutants run only in the landing lane (RUN_MUTANTS=1, `tests/apply-suites.py land`); a normal run through
+The mutants run only in the nightly run (RUN_MUTANTS=1, `tests/apply-suites.py nightly`); a normal run through
 this file's own entry point deselects the tests marked `mutant`.
 """
 import calendar

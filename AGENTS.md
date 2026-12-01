@@ -22,11 +22,12 @@ No task runner beyond Nx; the commands are plain.
   - Around `chezmoi apply`: every suite before it, cached (`tests/pre-apply.sh`), and uncached after
     it (`tests/post-apply.sh`). Both also append to the apply ledger through `apply-status`
     (`~/.local/state/dotfiles/apply.log`), which a session reads instead of the terminal.
-  - The landing lane, `python3 tests/apply-suites.py land`: every suite uncached with the slow
-    mutant tests (`RUN_MUTANTS=1`; test-image-bump.py and test-fleet-canonicals-requests.py), then
-    `verify-task-io` over the cached suites the change affects; Linux only. Every suite's inputs are
-    audited nightly instead (`apply-suites.py nightly`, the user timer `dotfiles-nightly-audit`,
-    alerting on a gap). Set the gate once per clone, from a terminal:
+  - The landing lane, `python3 tests/apply-suites.py land`: every suite, cached and without the slow
+    mutant tests, so a tree whose commit hook passed replays in seconds; Linux only. The uncached run
+    of every suite with the mutant tests (`RUN_MUTANTS=1`; test-image-bump.py and
+    test-fleet-canonicals-requests.py), then the `verify-task-io` input audit of every suite, run
+    nightly instead (`apply-suites.py nightly`, the user timer `dotfiles-nightly-audit`, alerting on
+    a failure of either), so a fault only they show surfaces in the next nightly alert. Set the gate once per clone, from a terminal:
     `git config land.gate 'python3 tests/apply-suites.py land'`; then `land check` runs it and
     `land` merges only a tree that passed.
   - Every run of the suites is uv-offline: `apply-suites.py` gives Nx `UV_OFFLINE=1` unless the

@@ -64,7 +64,7 @@ been seen to fail is of unknown value; the table is how each behavior's test is 
 THE LANDING LANE. The mutants take ten times as long as every other test here (each starts a child
 pytest), so they run only before work lands on the integration branch, not on every run. They carry
 the `mutant` marker; a run through this file's own entry point (its Nx target, `uv run --script`)
-deselects them unless RUN_MUTANTS=1, which the landing gate sets (`tests/apply-suites.py land`). Running pytest
+deselects them unless RUN_MUTANTS=1, which the nightly run sets (`tests/apply-suites.py nightly`). Running pytest
 on this file directly bypasses that entry point and runs everything.
 """
 import gzip
@@ -2151,8 +2151,8 @@ def test_mutant_fixture_refuses_a_replacement_that_changes_nothing(work):
 
 
 class _Lane:
-    """The landing lane. A normal run deselects every test marked `mutant`; with RUN_MUTANTS=1 (the
-    landing gate sets it) they all run. Deselecting, not skipping, so the summary says how many were
+    """The mutant lane. A normal run deselects every test marked `mutant`; with RUN_MUTANTS=1 (the
+    nightly run sets it) they all run. Deselecting, not skipping, so the summary says how many were
     left out ("N deselected") instead of counting them as passes."""
 
     def pytest_collection_modifyitems(self, config, items):

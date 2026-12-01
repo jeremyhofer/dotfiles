@@ -1,8 +1,9 @@
-# The dotfiles base's full input audit, once a night: `tests/apply-suites.py nightly` clones the
+# The dotfiles base's full proof, once a night: `tests/apply-suites.py nightly` clones the
 # base's integration branch (main) from this machine's chezmoi source into
-# ~/.cache/dotfiles/nightly-audit and runs verify-task-io over every cached suite there. `land`
-# audits only the suites a change affects, so this run is what finds an undeclared read in any other
-# suite, within a day. A gap, or an audit that could not run, calls ~/.config/dotfiles/alert;
+# ~/.cache/dotfiles/nightly-audit, runs every suite there uncached with the mutant tests, then
+# verify-task-io over every cached suite. `land` replays from Nx's cache and audits nothing, so this
+# run is what finds an undeclared read or a weakened test, within a day. A failure of either step, or
+# a run that could not happen, calls ~/.config/dotfiles/alert;
 # the result is also in ~/.local/state/dotfiles/nightly-audit.last. See `apply-suites.py`'s header.
 # Linux only: the base's .chezmoiignore skips .config/systemd on macOS, and the audit traces with
 # inotify.
@@ -11,7 +12,7 @@
 # machine the base is landed from. Its owner enables the timer once, from a terminal:
 #   systemctl --user daemon-reload && systemctl --user enable --now dotfiles-nightly-audit.timer
 [Unit]
-Description=Audit every dotfiles suite's declared inputs (apply-suites.py nightly)
+Description=Run every dotfiles suite uncached with the mutant tests, then audit their declared inputs (apply-suites.py nightly)
 
 [Service]
 Type=oneshot

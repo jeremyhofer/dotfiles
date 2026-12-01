@@ -34,7 +34,7 @@ tree test-repo-hygiene.sh       **
 tree test-coverage-map.py      **
 tree test-no-new-shell.py       private_dot_local/bin/** tests/**
 # chezmoi run against the whole source (a scratch copy of it, or the checkout itself) reads every
-# file it does not ignore, so these verdicts can change with any of them (verify-task-io, at landing,
+# file it does not ignore, so these verdicts can change with any of them (verify-task-io, nightly,
 # measured 376, 376 and 306 of 383 tracked files read on 2026-11-17). All three run in about 6 s
 # together, so re-running them on every commit is cheap.
 tree test-sops-key-loader.py    **
@@ -205,7 +205,7 @@ exempt run_*.sh run_*.sh.tmpl
 # chezmoi metadata and fragments no suite reads.
 exempt .chezmoidata.yaml .chezmoiexternal.toml.tmpl .chezmoiremove .chezmoitemplates/zprofile.linux
 exempt .gitignore .us-spelling-lint
-# The landing gate's audit register (verify-task-io reads it at landing; no suite does).
+# The nightly audit's register (verify-task-io reads it; no suite does).
 exempt .verify-task-io.toml
 # Configuration and content deployed as is.
 exempt dot_claude/CLAUDE.md.tmpl dot_claude/standards/** dot_claude/skills/** .claude/skills/*

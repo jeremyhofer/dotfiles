@@ -1,7 +1,7 @@
 # Once a night, at 03:30 local time. Persistent=true runs a missed night at the next start.
 # Enabled by hand, once; see dotfiles-nightly-audit.service.
 [Unit]
-Description=Audit every dotfiles suite's declared inputs, nightly
+Description=Run and audit every dotfiles suite, nightly
 
 [Timer]
 OnCalendar=*-*-* 03:30

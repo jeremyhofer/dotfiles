@@ -149,8 +149,8 @@ The workspace needs one target whose executor is `nx:noop` to serve as the contr
 
 WHEN TO RUN IT. On demand, never on the commit path and never in a routine lane: a full run executes
 every cached target once, browser suites included. Run it after changing a target's command, its
-tool's configuration or its inputs, passing the changed targets after `--`; at landing; and on a
-schedule. Standard library only.
+tool's configuration or its inputs, passing the changed targets after `--`; and on a schedule
+(the base's nightly run). Standard library only.
 """
 from __future__ import annotations
 

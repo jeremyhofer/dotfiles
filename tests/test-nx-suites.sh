@@ -43,8 +43,8 @@ bad() { fail=$((fail + 1)); printf '  FAIL  %s\n        %s\n' "$1" "$2"; }
 
 # No daemon, so no process outlives this run, and plugins in process, so Nx opens no socket.
 NX_DAEMON=false; NX_ISOLATE_PLUGINS=false; export NX_DAEMON NX_ISOLATE_PLUGINS
-# The outer run's cache switches are not this suite's: run under `nx --skip-nx-cache` (the landing
-# gate), Nx hands every task NX_SKIP_NX_CACHE=true, and the inner runs below then wrote no cache entry,
+# The outer run's cache switches are not this suite's: run under `nx --skip-nx-cache` (the nightly
+# run), Nx hands every task NX_SKIP_NX_CACHE=true, and the inner runs below then wrote no cache entry,
 # so the mise-input check counted none. Its runs use their own cache directory, so nothing reaches
 # the outer cache either way.
 unset NX_SKIP_NX_CACHE NX_DISABLE_NX_CACHE

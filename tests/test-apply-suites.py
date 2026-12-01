@@ -22,11 +22,11 @@ a bounded set of logs and the alert hook on a failure. The generated chezmoi con
 `check` runs the same cached run but never skips and never installs: a missing tool or a stale
 node_modules refuses it, naming the fix, and a failure prints an excerpt of each failing suite.
 `land` refuses off Linux or without inotifywait before running anything, then runs every suite
-uncached with RUN_MUTANTS=1, then verify-task-io without it, stopping at the first failure, over the
-cached suites Nx calls affected against main or whose coverage.map lines changed, over none when
-none is, and over every suite when what declares them all changed or the scope cannot be computed.
-`nightly` audits every suite in a fresh clone of main, and alerts (waiting for the hook) on a gap or
-on any reason the audit could not run.
+through Nx with the cache and without RUN_MUTANTS, and nothing else: no uncached run, no mutant
+tests, no verify-task-io, no scope computation.
+`nightly`, in a fresh clone of main, runs every suite uncached with RUN_MUTANTS=1, then
+verify-task-io over every suite, both even when the first fails, and alerts (waiting for the hook)
+on a failing suite, a gap or any reason the run could not happen.
 
 Everything runs in a scratch copy: the script beside a stand-in `node_modules/.bin/nx` that records
 how it was called and prints a canned Nx log, and a PATH of stand-ins for fnm, node, npm and the
@@ -162,18 +162,6 @@ with open(os.path.join(rec, "nx.calls"), "a") as f:
                         "seeded": os.path.exists(os.path.join(rec, "uv.calls")),
                         "ledger": open({str(root / "state" / "dotfiles" / "apply.log")!r}).read()
                                   if os.path.exists({str(root / "state" / "dotfiles" / "apply.log")!r}) else ""}}) + "\\n")
-# `land`'s audit scope: `show projects --affected` prints NX_STUB_AFFECTED (default suite-good);
-# `graph --file=F` writes a graph of NX_STUB_PROJECTS, each cached unless NX_STUB_UNCACHED names it.
-if sys.argv[1:2] == ["show"]:
-    sys.stdout.write(os.environ.get("NX_STUB_AFFECTED", '["suite-good"]'))
-    sys.exit(int(os.environ.get("NX_STUB_SHOW_RC", "0")))
-if sys.argv[1:2] == ["graph"]:
-    out = [a for a in sys.argv if a.startswith("--file=")][0][len("--file="):]
-    names = json.loads(os.environ.get("NX_STUB_PROJECTS", '["suite-good", "suite-broken", "suite-uv"]'))
-    uncached = os.environ.get("NX_STUB_UNCACHED", "").split()
-    json.dump({{"graph": {{"nodes": {{n: {{"data": {{"targets": {{"test": {{"cache": n not in uncached}}}}}}}}
-                                     for n in names}}}}}}, open(out, "w"))
-    sys.exit(0)
 if os.environ.get("NX_STUB_DIRTY"):
     open({str(self.src / "dirtied")!r}, "w").write("x")
 if os.environ.get("NX_STUB_HOLD"):
@@ -202,13 +190,8 @@ os.environ["PATH"] = {str(root / "nodebin")!r} + os.pathsep + os.environ["PATH"]
 os.execvp(args[3], args[3:])
 """)
         for d in (self.bin, root / "nodebin"):
-            # `node tools/nx/suites.js --inputs ROOT [MAP]` prints NODE_STUB_INPUTS, or with a map
-            # NODE_STUB_INPUTS_OLD; any other call reports the Node version.
-            stub(d / "node", 'if len(sys.argv) > 1 and sys.argv[1].endswith("suites.js"):\n'
-                 '    sys.stdout.write(os.environ.get("NODE_STUB_INPUTS_OLD" if len(sys.argv) > 4'
-                 ' else "NODE_STUB_INPUTS", "{}"))\n'
-                 '    sys.exit(0)\n'
-                 'print("v" + os.environ.get("NODE_VERSION", "0.0.0"))\n')
+            # The stand-in node reports the Node version.
+            stub(d / "node", 'print("v" + os.environ.get("NODE_VERSION", "0.0.0"))\n')
             # The stand-in npm: records each call; `ci` writes the install record npm would.
             stub(d / "npm", f"""
 with open(os.path.join({str(self.rec)!r}, "npm.calls"), "a") as f:
@@ -221,6 +204,12 @@ if sys.argv[1:2] == ["ci"]:
     pk = {{k: v for k, v in lock["packages"].items() if k and "darwin" not in k}}
     os.makedirs("node_modules", exist_ok=True)
     json.dump(dict(lock, packages=pk), open("node_modules/.package-lock.json", "w"))
+    # What npm ci installs for Nx: the rig's stand-in, so a fresh clone can run it.
+    src_nx = {str(self.src / "node_modules" / ".bin" / "nx")!r}
+    if os.path.exists(src_nx) and not os.path.exists("node_modules/.bin/nx"):
+        import shutil
+        os.makedirs("node_modules/.bin", exist_ok=True)
+        shutil.copy2(src_nx, "node_modules/.bin/nx")
 """)
         # The stand-in uv records each call and exits UV_STUB_RC (seeding with it set fails).
         stub(self.bin / "uv", f"""
@@ -1321,7 +1310,8 @@ def land_rig(rig: Rig, audit_rc: int = 0) -> None:
     stub(rig.bin / "inotifywait", "sys.exit(0)\n")
     stub(rig.bin / "uv", f"""
 with open(os.path.join({str(rig.rec)!r}, "uv.calls"), "a") as f:
-    f.write(json.dumps({{"argv": sys.argv[1:], "env": dict(os.environ)}}) + "\\n")
+    f.write(json.dumps({{"argv": sys.argv[1:], "env": dict(os.environ),
+                        "nx_ran": os.path.exists(os.path.join({str(rig.rec)!r}, "nx.calls"))}}) + "\\n")
 sys.exit({audit_rc} if "--workspace" in sys.argv else 0)
 """)
     (rig.src / "tests" / "coverage.map").write_text("test-good.sh tests/test-good.sh\n")
@@ -1350,43 +1340,27 @@ def run_many_calls(rig: Rig) -> list:
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="land runs on Linux only")
-def test_land_runs_every_suite_uncached_with_mutants_then_audits_the_affected_without(rig):
+def test_land_runs_every_suite_cached_without_mutants_and_audits_nothing(rig):
     land_rig(rig)
-    out = rig.run("land", RUN_MUTANTS="0")
+    out = rig.run("land", RUN_MUTANTS="1")
     assert out.returncode == 0, out.stdout + out.stderr
     [call] = run_many_calls(rig)
-    assert call["argv"] == ["run-many", "-t", "test", "--skip-nx-cache", "--outputStyle=static"]
-    assert call["env"]["RUN_MUTANTS"] == "1"
+    assert call["argv"] == ["run-many", "-t", "test", "--outputStyle=static"], "cached: no --skip-nx-cache"
+    assert "RUN_MUTANTS" not in call["env"], "whatever the caller set"
     assert call["env"].get("FNM_USED") == PIN
-    main = rig.git("rev-parse", "main").strip()
-    [show] = [c for c in rig.nx_calls() if c["argv"][:1] == ["show"]]
-    assert show["argv"] == ["show", "projects", "--affected", f"--base={main}", "--head=HEAD", "-t",
-                            "test", "--json"]
-    [audit] = audit_calls(rig)
-    assert audit["argv"] == ["run", "--script",
-                             str(rig.src / "private_dot_local" / "bin" / "executable_verify-task-io"),
-                             "--workspace", str(rig.src), "--", "suite-good:test"]
-    assert "RUN_MUTANTS" not in audit["env"]
-    assert audit["env"].get("FNM_USED") == PIN, "the audit's Nx runs under the pinned Node"
+    assert len(rig.nx_calls()) == 1, "no affected-suite computation, no other Nx call"
+    assert audit_calls(rig) == [], "the input audit left the landing"
     assert "Successfully ran target test" in out.stdout, "Nx's output is shown as it goes"
-    assert "passed" in out.stderr
+    assert "passed" in out.stderr and "nightly" in out.stderr
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="land runs on Linux only")
-def test_land_stops_at_a_failing_suite_without_auditing(rig):
+def test_land_fails_on_a_failing_suite(rig):
     land_rig(rig)
     out = rig.run("land", NX_STUB_RC="1")
     assert out.returncode == 1
-    assert "the input audit did not run" in out.stderr
+    assert "the suites failed" in out.stderr
     assert audit_calls(rig) == []
-
-
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="land runs on Linux only")
-def test_land_fails_on_an_audit_finding(rig):
-    land_rig(rig, audit_rc=1)
-    out = rig.run("land")
-    assert out.returncode == 1
-    assert "verify-task-io failed (exit 1" in out.stderr
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="land runs on Linux only")
@@ -1409,62 +1383,6 @@ def test_land_refuses_a_stale_install(rig):
     assert rig.nx_calls() == [] and rig.npm_calls() == []
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="land runs on Linux only")
-def test_land_audits_only_cached_suites_and_nothing_when_none_is_affected(rig):
-    land_rig(rig)
-    out = rig.run("land", NX_STUB_AFFECTED='["suite-good", "suite-broken"]', NX_STUB_UNCACHED="suite-good")
-    assert out.returncode == 0, out.stderr
-    assert audit_calls(rig)[0]["argv"][-2:] == ["--", "suite-broken:test"]
-    (rig.rec / "uv.calls").unlink()
-    out = rig.run("land", NX_STUB_AFFECTED="[]")
-    assert out.returncode == 0, out.stderr
-    assert audit_calls(rig) == []
-    assert "nothing to audit" in out.stderr
-
-
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="land runs on Linux only")
-@pytest.mark.parametrize("path", ["nx.json", "package.json", "tools/nx/suites.js"])
-def test_land_audits_every_suite_when_what_declares_them_all_changed(rig, path):
-    land_rig(rig)
-    (rig.src / path).parent.mkdir(parents=True, exist_ok=True)
-    commit_change(rig, path, "{}\n")
-    out = rig.run("land", NX_STUB_AFFECTED="[]")
-    assert out.returncode == 0, out.stderr
-    [audit] = audit_calls(rig)
-    assert "--" not in audit["argv"], "no target list: verify-task-io audits every cached target"
-    assert f"{path} changed" in out.stderr
-
-
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="land runs on Linux only")
-def test_land_audits_a_suite_whose_map_lines_changed_though_nx_calls_it_unaffected(rig):
-    land_rig(rig)
-    commit_change(rig, "tests/coverage.map", "test-good.sh tests/test-good.sh\ntest-broken.sh tests/x\n")
-    now = '{"suite-good": ["a"], "suite-broken": ["b", "x"]}'
-    then = '{"suite-good": ["a"], "suite-broken": ["b"]}'
-    out = rig.run("land", NX_STUB_AFFECTED="[]", NODE_STUB_INPUTS=now, NODE_STUB_INPUTS_OLD=then)
-    assert out.returncode == 0, out.stderr
-    assert audit_calls(rig)[0]["argv"][-2:] == ["--", "suite-broken:test"]
-    # The control: the same maps' inputs equal, so no suite is re-declared and none is audited.
-    (rig.rec / "uv.calls").unlink()
-    out = rig.run("land", NX_STUB_AFFECTED="[]", NODE_STUB_INPUTS=then, NODE_STUB_INPUTS_OLD=then)
-    assert out.returncode == 0, out.stderr
-    assert audit_calls(rig) == []
-
-
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="land runs on Linux only")
-@pytest.mark.parametrize("broken", [{"NX_STUB_SHOW_RC": "1"}, {"NX_STUB_AFFECTED": "not json"},
-                                    {"NODE_STUB_INPUTS_OLD": "not json"}])
-def test_land_audits_every_suite_when_the_scope_cannot_be_computed(rig, broken):
-    land_rig(rig)
-    commit_change(rig, "tests/coverage.map", "test-good.sh tests/test-good.sh tests/x\n")
-    extra = {"NODE_STUB_INPUTS": '{"suite-good": ["a"]}', "NODE_STUB_INPUTS_OLD": '{"suite-good": ["a"]}'}
-    extra.update(broken)
-    out = rig.run("land", **extra)
-    assert out.returncode == 0, out.stderr
-    [audit] = audit_calls(rig)
-    assert "--" not in audit["argv"]
-
-
 # --- nightly: the full audit in a fresh clone of main ------------------------------------------------
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the audit runs on Linux only")
@@ -1474,9 +1392,15 @@ def test_nightly_audits_every_suite_in_a_fresh_clone_of_main(rig):
     clone = rig.root / "cache" / "dotfiles" / "nightly-audit"
     clone.mkdir(parents=True)
     (clone / "stale").write_text("from last night")
-    out = rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"))
+    out = rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"), RUN_MUTANTS="0")
     assert out.returncode == 0, out.stdout + out.stderr
+    [uncached] = run_many_calls(rig)
+    assert uncached["argv"] == ["run-many", "-t", "test", "--skip-nx-cache", "--outputStyle=static"]
+    assert uncached["env"]["RUN_MUTANTS"] == "1"
+    assert uncached["env"].get("FNM_USED") == PIN
     [audit] = audit_calls(rig)
+    assert audit["nx_ran"], "the uncached run comes before the audit"
+    assert "RUN_MUTANTS" not in audit["env"]
     assert audit["argv"] == ["run", "--script",
                              str(clone / "private_dot_local" / "bin" / "executable_verify-task-io"),
                              "--workspace", str(clone)]
@@ -1505,13 +1429,41 @@ def test_nightly_alerts_on_a_gap_and_waits_for_the_alert(rig):
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the audit runs on Linux only")
+def test_nightly_alerts_on_a_failing_uncached_run_and_still_audits(rig):
+    land_rig(rig)
+    alert = rig.alert_stub()
+    out = rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"), NX_STUB_RC="1")
+    assert out.returncode == 1
+    text = alert.read_text()
+    assert "dotfiles nightly audit: the suites failed uncached with the mutant tests (nx exit 1)" in text
+    assert "verify-task-io" not in text, "the audit passed: only the suites are named"
+    assert len(audit_calls(rig)) == 1, "a failing suite does not hide a gap"
+    assert " FAIL " in (rig.root / "state" / "dotfiles" / "nightly-audit.last").read_text()
+    # The control: the same rig with the suites passing alerts nothing.
+    alert.unlink()
+    out = rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"))
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert not alert.exists()
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the audit runs on Linux only")
+def test_nightly_alert_names_both_failures_when_both_steps_fail(rig):
+    land_rig(rig, audit_rc=1)
+    alert = rig.alert_stub()
+    out = rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"), NX_STUB_RC="1")
+    assert out.returncode == 1
+    text = alert.read_text()
+    assert "the suites failed uncached" in text and "verify-task-io found a gap" in text
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the audit runs on Linux only")
 def test_nightly_alerts_when_the_audit_cannot_run(rig):
     land_rig(rig)
     alert = rig.alert_stub()
     (rig.bin / "inotifywait").unlink()
     out = rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"))
     assert out.returncode == 1
-    assert audit_calls(rig) == []
+    assert audit_calls(rig) == [] and run_many_calls(rig) == []
     assert "inotifywait" in alert.read_text()
     rig.git("config", "land.branch", "no-such-branch")
     out = rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"))
@@ -1570,10 +1522,12 @@ def test_every_run_gives_nx_offline_uv_unless_the_caller_chose(rig, mode):
         assert rig.nx_calls()[0]["env"]["UV_OFFLINE"] == want, (mode, value)
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="land runs on Linux only")
-def test_land_s_audit_runs_uv_offline_too(rig):
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the audit runs on Linux only")
+def test_nightly_s_runs_are_uv_offline_too(rig):
     land_rig(rig)
-    assert rig.run("land").returncode == 0
+    assert rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache")).returncode == 0
+    [uncached] = run_many_calls(rig)
+    assert uncached["env"]["UV_OFFLINE"] == "1"
     [audit] = audit_calls(rig)
     assert audit["env"]["UV_OFFLINE"] == "1"
 

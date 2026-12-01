@@ -32,6 +32,23 @@ Entries are newest first.
 
 ---
 
+## 2026-12-01 (`land` replays from the cache; the uncached run, the mutant tests and the input audit run nightly; nothing to do)
+
+`python3 tests/apply-suites.py land` used to run every suite uncached with the mutant tests, then
+audit the affected suites' declared inputs (`verify-task-io`), about 24 minutes. It now runs every
+suite through Nx with its cache and without the mutant tests (`nx run-many -t test`), so a tree whose
+commit hook already passed replays in seconds. Its refusals, report and exit statuses are unchanged.
+
+What `land` no longer runs moved to `python3 tests/apply-suites.py nightly`, in its fresh clone of
+`main`: every suite uncached with `RUN_MUTANTS=1`, then the input audit of every suite. Either step
+failing calls `~/.config/dotfiles/alert`; it blocks nothing. So a fault only those would show (an
+undeclared input that lets a suite replay a stale pass, a weakened mutant test) now surfaces in the
+next nightly alert instead of at the landing. A machine that landed from the base and has not enabled
+`dotfiles-nightly-audit.timer` (see the 2026-11-30 entry on `land` auditing only the affected suites)
+gets no uncached run or audit at all. Nothing to do on any other machine.
+
+---
+
 ## 2026-12-01 (`fleet-canonicals` is executable; its request queue runs on the plain `python3`)
 
 Nothing to do. Pull and apply as usual.
@@ -115,6 +132,7 @@ rather than skipping the check.
 Nothing to do. Pull and apply as usual.
 
 `launch-count` counts the process launches and forks a command causes, split into the tool under test and its harness, on Linux with `strace` (`launch-count -- CMD`, or `launch-count --log FILE` on an existing log). It is how a port of a shell tool to Python records its launch counts before and after.
+||||||| parent of 9260389 (land trusts the cache; the uncached run, mutant tests and input audit run nightly)
 
 ## 2026-11-30 (`leak-guard` is Python, run through `hook-launcher`; ACTION on every machine: `python3` must be on git's PATH)
 

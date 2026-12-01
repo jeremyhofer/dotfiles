@@ -1,7 +1,7 @@
 'use strict';
 // suites.js -- an Nx plugin that makes each test suite in tests/ one Nx project with one cached
 // target. Every run of the suites goes through it: the commit hook and publish-check (cached), the
-// apply (cached before, uncached after) and the landing gate (uncached, with the mutant tests), all
+// apply (cached before, uncached after) and the landing gate (cached; the nightly run is uncached, with the mutant tests), all
 // by way of tests/apply-suites.py. A suite whose inputs did not change since it last passed replays
 // from Nx's cache; every suite whose inputs changed runs.
 //
@@ -85,7 +85,7 @@ const EXTRA_RUNTIME = {
 // terminal: one did, because the sandbox could not write /tmp, so the leak it checks for could not
 // happen there. Claude Code sets SANDBOX_RUNTIME in a sandboxed command, so hashing the variable
 // keeps a pass recorded in a sandbox from replaying in a terminal, and the reverse. RUN_MUTANTS
-// selects the slow mutant tests a suite ships (the landing gate sets it), so a pass without them
+// selects the slow mutant tests a suite ships (the nightly run sets it), so a pass without them
 // never replays for a run that asked for them. Every suite's target carries both, since which suites
 // they change cannot be known in advance.
 const ENV_INPUTS = ['SANDBOX_RUNTIME', 'RUN_MUTANTS'];
@@ -102,7 +102,7 @@ const ENV_INPUTS = ['SANDBOX_RUNTIME', 'RUN_MUTANTS'];
 //     repository computes the same task hash and shares one cache;
 //   * no bytecode and no pytest cache directory inside the checkout: there they are files one suite
 //     leaves for the next to read, which a cache hit cannot restore and Nx cannot hash, and a stale
-//     tests/__pycache__ left by a run by hand was once read by a suite (verify-task-io, at landing).
+//     tests/__pycache__ left by a run by hand was once read by a suite (verify-task-io, in the nightly run).
 //     PYTHONPYCACHEPREFIX, set in the command to a directory under $TMPDIR, moves every bytecode
 //     file Python and pytest's assertion rewriting write or read out of the checkout. Bytecode IS
 //     written there: with PYTHONDONTWRITEBYTECODE as well, the directory stayed empty and every
@@ -399,9 +399,8 @@ module.exports = { createNodes, createNodesV2: createNodes, globToRegExp, readMa
 //
 // `node tools/nx/suites.js --inputs <workspace root> [<map>]`: each suite's test-target inputs as one
 // JSON object, {project: inputs}, built from <map> (default: the root's own tests/coverage.map) by the
-// same code that builds the graph. tests/apply-suites.py `land` compares the integration branch's map
-// with HEAD's this way, because an edited map line changes a suite's declared inputs without
-// touching anything Nx's `affected` reads as that suite's. Exit 0 printed; 2 the map is refused.
+// same code that builds the graph. tests/test-coverage-map.py holds its output against the real tree;
+// `land` once compared the integration branch's map with HEAD's this way, to choose which suites to audit. Exit 0 printed; 2 the map is refused.
 const USAGE = 'usage: node tools/nx/suites.js --check [<workspace root>]\n'
   + '       node tools/nx/suites.js --inputs <workspace root> [<map>]\n';
 if (require.main === module) {

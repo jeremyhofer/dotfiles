@@ -5,12 +5,12 @@
     python3 tests/apply-suites.py post         after it: start an uncached full run, detached
     python3 tests/apply-suites.py post --run   that run, in the foreground
     python3 tests/apply-suites.py check        every suite, cached: the commit gate and publish-check
-    python3 tests/apply-suites.py land         every suite uncached with the mutant tests, then the
-                                               input audit of the affected suites: the landing gate
-                                               (`land.gate`)
-    python3 tests/apply-suites.py nightly      the input audit of every suite, in a fresh clone of
-                                               main (the user timer dotfiles-nightly-audit)
-    python3 tests/apply-suites.py audit        that audit in this tree; what `nightly` runs in its clone
+    python3 tests/apply-suites.py land         every suite, cached, without the mutant tests: the
+                                               landing gate (`land.gate`)
+    python3 tests/apply-suites.py nightly      every suite uncached with the mutant tests, then the
+                                               input audit of every suite, in a fresh clone of main
+                                               (the user timer dotfiles-nightly-audit)
+    python3 tests/apply-suites.py audit        those two runs in this tree; what `nightly` runs in its clone
 
 chezmoi reaches `pre` and `post` through tests/pre-apply.sh (`hooks.apply.pre`) and
 tests/post-apply.sh (`hooks.apply.post`), both wired in .chezmoi.toml.tmpl. chezmoi aborts the apply
@@ -62,7 +62,7 @@ missing or unreadable):
     network and rewrites node_modules would be a side effect of the gate, which a sandboxed session
     may not even be allowed; refusing cannot skip a suite, and the fix is one command.
 
-UV RUNS OFFLINE. nx_env gives Nx, and so every suite and `land`'s audit, UV_OFFLINE=1 (a value the
+UV RUNS OFFLINE. nx_env gives Nx, and so every suite and `nightly`'s audit, UV_OFFLINE=1 (a value the
 caller set stays, whatever it is), so a uv-script suite takes its packages from uv's cache and never
 reaches a registry. Both `pre` and `post --run` first run tests/seed-uv-cache.py, with the network,
 to fill that cache; a seed that fails is logged and the suites go ahead on what is cached. A
@@ -118,39 +118,31 @@ name each failing suite, the log, and the command that re-runs one (`npx nx run 
 the rest counted), or its last 15 lines when none does. `land` prints Nx's output as it goes, since
 `land check` shows it to whoever runs it.
 
-LAND: THE SLOW TIER. `land` runs, in order, stopping at the first failure:
-  1. `nx run-many -t test --skip-nx-cache` with RUN_MUTANTS=1: every suite, none replayed, and the
-     suites that ship mutant tests (test-image-bump.py, test-fleet-canonicals-requests.py) run them;
-     every other run leaves them out, because each such suite deselects them unless RUN_MUTANTS=1;
-  2. verify-task-io (this tree's copy, private_dot_local/bin/executable_verify-task-io) over the
-     cached suites the change affects: each suite run alone under an inotify watch, and every file
-     it reads or writes that its declared inputs do not cover reported, so a suite that reads a file
-     coverage.map does not give it cannot replay a stale pass. It runs without RUN_MUTANTS: the mutant
-     tests read the tool their suite already declares, and would multiply the audit's time.
-     test-mise-installed.py is never audited: it checks the machine, so the plugin never caches it.
-WHICH SUITES `land` AUDITS. The audit is most of a landing's time (measured 2026-11-30: about 20
-minutes for 118 suites, against 3.5 for step 1), so `land` audits only the suites the change can
-have made wrong, and `nightly` audits all of them. The change is HEAD against its merge base with
-the integration branch (git config land.branch, default main). A suite is audited when:
-  * Nx's `show projects --affected` names it: an input it declares changed (Nx 24 selects by each
-    target's declared inputs here; measured: an edit to one tool selects its suite and the
-    whole-tree checks, an unchanged tree none); or
-  * its lines in tests/coverage.map changed: an edited line changes what the suite declares without
-    touching any input Nx reads as that suite's, and a wrong declaration is what the audit is for.
-    The two maps' inputs come from the plugin (`node tools/nx/suites.js --inputs`), so the map is
-    read by one parser.
-Every suite is audited when what declares them all changed (tools/nx/suites.js, nx.json,
-package.json, package-lock.json), or when any step above cannot answer. No suite affected: step 2
-says so and passes.
-verify-task-io needs Linux and inotifywait (inotify-tools). Elsewhere `land` is refused before it
-runs anything, rather than landing with the audit skipped.
+LAND TRUSTS THE CACHE. `land` runs `nx run-many -t test`, as `check` does: every suite, each replayed
+from Nx's cache when its inputs did not change, without RUN_MUTANTS. A tree whose commit hook
+already passed replays in seconds; a suite whose inputs changed since runs. It stops at Nx's first
+failure and passes through Nx's output as it goes. It does not run the uncached run, the mutant
+tests (test-image-bump.py and test-fleet-canonicals-requests.py deselect them unless
+RUN_MUTANTS=1) or the input audit (verify-task-io): those moved to `nightly`, so a fault only they
+would show (a suite that reads a file it does not declare and replays a stale pass, a weakened
+mutant test) surfaces in the next nightly alert instead of at the landing. `land` is still refused
+off Linux or without inotifywait, before it runs anything.
 
-NIGHTLY: EVERY SUITE'S INPUTS, OFF THE LANDING PATH. `nightly` deletes and re-clones
+NIGHTLY: THE FULL PROOF, OFF THE LANDING PATH. `nightly` deletes and re-clones
 ${XDG_CACHE_HOME:-$HOME/.cache}/dotfiles/nightly-audit from this checkout's integration branch (no
 hooks run), then runs that clone's own copy of this script as `audit`: install what package-lock.json
-names (`npm ci`), seed uv's cache, run verify-task-io over every cached suite. What it audits is the
-branch as landed, which no session, worktree or apply touches. It blocks nothing. Every outcome but a
-pass (a gap, an untrusted measurement, a missing tool, a failed clone or install) calls the alert
+names (`npm ci`), seed uv's cache, then two steps, both run even when the first fails:
+  1. every suite uncached (`nx run-many -t test --skip-nx-cache`) with RUN_MUTANTS=1, so the suites
+     that ship mutant tests run them;
+  2. verify-task-io (this tree's copy, private_dot_local/bin/executable_verify-task-io) over every
+     cached suite, without RUN_MUTANTS (the mutant tests read the tool their suite already
+     declares): each suite run alone under an inotify watch, and every file it reads or writes that
+     its declared inputs do not cover reported, so a suite that reads a file coverage.map does not
+     give it cannot replay a stale pass. test-mise-installed.py is never audited: it checks the
+     machine, so the plugin never caches it. It needs Linux and inotifywait (inotify-tools).
+What it tests is the branch as landed, which no session, worktree or apply touches. It blocks nothing.
+Every outcome but a pass (a failed suite, a gap, an untrusted measurement, a missing tool, a failed
+clone or install) calls the alert
 hook, waiting for it, since systemd stops a service's every process when its main one exits; the
 result is one line in ${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles/nightly-audit.last (time,
 `pass` or `FAIL`, the commit or the cause). The user timer dotfiles-nightly-audit runs it at 03:30
@@ -198,7 +190,7 @@ with one argument naming the failing suites and the log (the same hook, with its
 `pre` refusal). This base knows no notification service; a private layer supplies the file. A
 failing alert hook is ignored: the status file and the ledger hold the result.
 
-Exit: `nightly` and `audit` 0 every suite's inputs declared; 1 anything else. `pre` 0 the suites passed, or skipped; 1 a suite failed or the suites could not be run (the
+Exit: `nightly` and `audit` 0 every suite passed uncached and every suite's inputs are declared; 1 anything else. `pre` 0 the suites passed, or skipped; 1 a suite failed or the suites could not be run (the
 apply is aborted; the ledger and alert never change this). `post` 0 always. `post --run` 0 a pass
 (or another run holds the lock), 1 a failure. `check` and `land` 0 a pass; 1 a failure, or the suites
 could not be run.
@@ -932,11 +924,39 @@ def check() -> int:
 AUDIT = SRC / "private_dot_local" / "bin" / "executable_verify-task-io"
 
 
+def run_suites(prefix: list, env: dict, who: str, cached: bool, mutants: bool) -> int:
+    """`nx run-many -t test` over every suite, Nx's output shown as it goes and kept, so a cache miss
+    can be named after it. `cached` False adds --skip-nx-cache (no suite replayed); `mutants` sets
+    RUN_MUTANTS=1 (the suites that ship mutant tests run them), else it is removed, so the run
+    is the same whatever the caller's environment held. Returns Nx's exit status."""
+    run_env = nx_env(env)
+    if mutants:
+        run_env["RUN_MUTANTS"] = "1"
+    else:
+        run_env.pop("RUN_MUTANTS", None)
+    nx = SRC / "node_modules" / ".bin" / "nx"
+    cmd = prefix + [str(nx), "run-many", "-t", TARGET] + ([] if cached else ["--skip-nx-cache"]) \
+        + ["--outputStyle=static"]
+    proc = subprocess.Popen(cmd, env=run_env, cwd=str(SRC), stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True,
+                            errors="replace")
+    lines = []
+    for ln in proc.stdout:
+        sys.stdout.write(ln)
+        sys.stdout.flush()
+        lines.append(ANSI.sub("", ln).rstrip())
+    rc = proc.wait()
+    if rc != 0:
+        for hint in cache_misses(lines, failures(lines)).values():
+            say(who, hint)
+    return rc
+
+
 def land() -> int:
     env = hook_env()
     if not sys.platform.startswith("linux"):
-        say("land", f"refused on {sys.platform}: the gate's input audit (verify-task-io) traces file"
-            " access with inotify, which is Linux only. Land from a Linux machine.")
+        say("land", f"refused on {sys.platform}: Linux only; land from a Linux machine (the"
+            " nightly input audit it stands beside traces file access with inotify).")
         return 1
     missing = missing_tools(env)
     if shutil.which("inotifywait", path=env.get("PATH", "")) is None:
@@ -950,41 +970,14 @@ def land() -> int:
     except Refused as e:
         say("land", f"{e}.")
         return 1
-    nx = SRC / "node_modules" / ".bin" / "nx"
-    say("land", f"1/2 every suite through Nx, uncached, with the mutant tests ({node})")
-    mutants = dict(nx_env(env), RUN_MUTANTS="1")
-    cmd = prefix + [str(nx), "run-many", "-t", TARGET, "--skip-nx-cache", "--outputStyle=static"]
-    # Nx's output is shown as it goes and kept, so a cache miss can be named after it.
-    proc = subprocess.Popen(cmd, env=mutants, cwd=str(SRC), stdin=subprocess.DEVNULL,
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True,
-                            errors="replace")
-    lines = []
-    for ln in proc.stdout:
-        sys.stdout.write(ln)
-        sys.stdout.flush()
-        lines.append(ANSI.sub("", ln).rstrip())
-    rc = proc.wait()
+    say("land", f"every suite through Nx, replaying from its cache what the commit hook already"
+        f" passed, without the mutant tests ({node})")
+    rc = run_suites(prefix, env, "land", cached=True, mutants=False)
     if rc != 0:
-        for hint in cache_misses(lines, failures(lines)).values():
-            say("land", hint)
-        say("land", f"the suites failed (nx exit {rc}); the input audit did not run.")
+        say("land", f"the suites failed (nx exit {rc}).")
         return 1
-    targets, why = audit_scope(prefix, env)
-    if targets == []:
-        say("land", f"2/2 the input audit: no cached suite is affected ({why}); nothing to audit.")
-        say("land", "passed: every suite with its mutants; no suite's inputs needed auditing.")
-        return 0
-    which = "every suite" if targets is None else f"{len(targets)} suite(s)"
-    say("land", f"2/2 verify-task-io over {which} ({why}): does each declare every file it reads?")
-    if targets:
-        say("land", "  " + " ".join(t.split(":")[0] for t in targets))
-    rc = run_audit(prefix, env, targets)
-    if rc != 0:
-        say("land", f"verify-task-io failed (exit {rc}; its header names each finding).")
-        return 1
-    say("land", "passed: every suite with its mutants, and " + (
-        "every suite's inputs audited." if targets is None
-        else f"the inputs of {which} audited; `nightly` audits every suite's."))
+    say("land", "passed: every suite. The uncached run, the mutant tests and the input audit run in"
+        " `nightly`.")
     return 0
 
 
@@ -999,76 +992,7 @@ def run_audit(prefix: list, env: dict, targets) -> int:
     return subprocess.run(cmd, env=audit_env, cwd=str(SRC), stdin=subprocess.DEVNULL).returncode
 
 
-# What declares every suite's inputs at once: a change to one re-declares them all.
-DECLARING = ("tools/nx/suites.js", "nx.json", "package.json", "package-lock.json")
-MAP = "tests/coverage.map"
-
-
-def suite_inputs(prefix: list, env: dict, map_file: Path | None = None) -> dict | None:
-    """{project: its test target's inputs} from the plugin, for this tree's map or `map_file`."""
-    cmd = prefix + ["node", str(SRC / "tools" / "nx" / "suites.js"), "--inputs", str(SRC)]
-    out = capture(cmd + ([str(map_file)] if map_file else []), env)
-    try:
-        return json.loads(out) if out else None
-    except ValueError:
-        return None
-
-
-def audit_scope(prefix: list, env: dict) -> tuple:
-    """Which cached suites `land` audits: (None, why) for every one, else (sorted project:target names, why). A suite is in when Nx's `affected`
-    against the merge base with the integration branch (land.branch, default main) names it, or when
-    its map lines changed there: an edited line changes what a suite declares while touching nothing
-    Nx reads as that suite's, and a wrong declaration is what the audit exists to find. A change to
-    what declares every suite (DECLARING), or a step that cannot answer, audits them all."""
-    branch = git_out(env, "config", "land.branch") or "main"
-    base = git_out(env, "merge-base", branch, "HEAD")
-    if not base:
-        return None, f"no merge base with {branch}"
-    diff = git_out(env, "diff", "--name-only", base, "HEAD")
-    if diff is None:
-        return None, f"git diff against {branch} failed"
-    changed = [p for p in diff.splitlines() if p]
-    wide = [p for p in changed if p in DECLARING]
-    if wide:
-        return None, f"{', '.join(wide)} changed, which declare(s) every suite's inputs"
-    nx = str(SRC / "node_modules" / ".bin" / "nx")
-    nenv = nx_env(env)
-    out = capture(prefix + [nx, "show", "projects", "--affected", f"--base={base}", "--head=HEAD",
-                            "-t", TARGET, "--json"], nenv)
-    try:
-        picked = set(json.loads(out)) if out else None
-    except ValueError:
-        picked = None
-    if picked is None:
-        return None, "Nx could not list the affected suites"
-    why = f"affected against {branch}"
-    if MAP in changed:
-        old = git_out(env, "show", f"{base}:{MAP}")
-        then = None
-        if old is not None:
-            with tempfile.TemporaryDirectory() as tmp:
-                old_map = Path(tmp) / "coverage.map"
-                old_map.write_text(old + "\n")
-                then = suite_inputs(prefix, env, old_map)
-        now = suite_inputs(prefix, env)
-        if then is None or now is None:
-            return None, f"{MAP} changed and the two maps' inputs could not be compared"
-        redeclared = {p for p in now if now[p] != then.get(p)}
-        picked |= redeclared
-        why += f", or re-declared by {MAP} ({len(redeclared)})"
-    with tempfile.TemporaryDirectory() as tmp:
-        graph_file = Path(tmp) / "graph.json"
-        capture(prefix + [nx, "graph", f"--file={graph_file}"], nenv)
-        try:
-            nodes = json.loads(graph_file.read_text())["graph"]["nodes"]
-            cached = {name for name, node in nodes.items()
-                      if (node["data"]["targets"].get(TARGET) or {}).get("cache")}
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            return None, "Nx could not describe which suites it caches"
-    return sorted(f"{p}:{TARGET}" for p in picked if p in cached), why
-
-
-# --- nightly: the full input audit, off the landing path -------------------------------------------
+# --- nightly: the full proof, off the landing path ---------------------------------------------------
 
 def nightly_dir() -> Path:
     base = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
@@ -1119,7 +1043,8 @@ def nightly() -> int:
 
 
 def audit() -> int:
-    """verify-task-io over every cached suite of this tree, installing what Nx needs first; every
+    """Every suite uncached with the mutant tests, then verify-task-io over every cached suite, in
+    this tree, installing what Nx needs first. Both steps run whatever the first one found; every
     outcome but a pass alerts. Run by `nightly` in its clone."""
     env = hook_env()
     head = git_out(env, "rev-parse", "--short", "HEAD") or "unknown"
@@ -1136,14 +1061,22 @@ def audit() -> int:
     except Refused as e:
         return nightly_fail(f"{e}; the audit did not run")
     seed_uv_cache(sys.stderr)
-    say("nightly", f"verify-task-io over every suite at {head} ({node}; {installed})")
+    failed = []
+    say("nightly", f"every suite uncached, with the mutant tests, at {head} ({node}; {installed})")
+    rc = run_suites(prefix, env, "nightly", cached=False, mutants=True)
+    if rc != 0:
+        failed.append(f"the suites failed uncached with the mutant tests (nx exit {rc})")
+    say("nightly", f"verify-task-io over every suite at {head}")
     rc = run_audit(prefix, env, None)
-    if rc == 0:
-        say("nightly", f"passed: every suite's inputs at {head} are declared.")
-        nightly_status("pass", head)
-        return 0
-    what = "found a gap" if rc == 1 else "could not be trusted or run"
-    return nightly_fail(f"verify-task-io {what} at {head} (exit {rc}; its header names each finding)")
+    if rc != 0:
+        what = "found a gap" if rc == 1 else "could not be trusted or run"
+        failed.append(f"verify-task-io {what} (exit {rc}; its header names each finding)")
+    if failed:
+        return nightly_fail(f"{'; '.join(failed)} at {head}")
+    say("nightly", f"passed: every suite, uncached with the mutant tests, and every suite's inputs"
+        f" declared, at {head}.")
+    nightly_status("pass", head)
+    return 0
 
 
 # --- post ------------------------------------------------------------------------------------------
