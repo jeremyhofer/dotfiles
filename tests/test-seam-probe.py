@@ -10,6 +10,7 @@ import atexit
 import importlib.machinery
 import importlib.util
 import json
+import marshal
 import re
 import os
 import shutil
@@ -47,13 +48,23 @@ def _plain_copy():
     one interpreter. Only line 1 differs, so behavior and line numbers are the tool's own; the tool
     never reads its own path except to hand it to a case script as $SEAM_PROBE, and a case script
     then starts the copy too. `test_the_real_shebang_runs_the_tool` is the one test that starts the
-    tool through its own shebang, so that entry stays covered. Each pytest-xdist worker makes its own."""
+    tool through its own shebang, so that entry stays covered. Each pytest-xdist worker makes its own.
+
+    The copy runs the tool's code compiled once here, not its source: a script run by path is
+    compiled again at every start (Python caches bytecode only for an imported module), and the tool
+    is over 2,000 lines, so a start cost about 14 ms of 52 ms, and a builtin-worktrees case makes 75
+    starts (measured 2026-12-01). The code is compiled under the tool's own path from the tool's own
+    lines, so a traceback names the tool's file and line; it runs in the copy's own `__main__`
+    namespace, as the source would, by the interpreter that compiled it."""
     head, body = TOOL.read_text().split("\n", 1)
     assert head.startswith("#!"), "the tool's first line is its shebang"
     d = Path(tempfile.mkdtemp(prefix="seam-probe-plain-"))
     atexit.register(shutil.rmtree, d, ignore_errors=True)
+    code = d / "seam-probe.code"
+    code.write_bytes(marshal.dumps(compile("\n" + body, str(TOOL), "exec")))
     exe = d / "seam-probe"
-    exe.write_text(f"#!{sys.executable}\n{body}")
+    exe.write_text(f"#!{sys.executable}\nimport marshal\nwith open({str(code)!r}, 'rb') as f:\n"
+                   "    exec(marshal.load(f))\n")
     exe.chmod(0o755)
     return exe
 
