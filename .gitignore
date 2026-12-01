@@ -33,3 +33,5 @@ node_modules/
 /.claude/settings.local.json
 /.claude/workflows
 /.mcp.json
+/.idea
+/.vscode
