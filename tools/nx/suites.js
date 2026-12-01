@@ -366,24 +366,48 @@ module.exports = { createNodes, createNodesV2: createNodes, globToRegExp, readMa
 // `node tools/nx/suites.js --check [<workspace root>]`: the coverage check, run by
 // tests/test-coverage-map.py. Exit 0 the map covers the tree; 1 a finding (each printed); 2 the map
 // itself is refused (the error the plugin would throw).
+//
+// `node tools/nx/suites.js --inputs <workspace root> [<map>]`: each suite's test-target inputs as one
+// JSON object, {project: inputs}, built from <map> (default: the root's own tests/coverage.map) by the
+// same code that builds the graph. tests/apply-suites.py `land` compares the integration branch's map
+// with HEAD's this way, because an edited map line changes a suite's declared inputs without
+// touching anything Nx's `affected` reads as that suite's. Exit 0 printed; 2 the map is refused.
+const USAGE = 'usage: node tools/nx/suites.js --check [<workspace root>]\n'
+  + '       node tools/nx/suites.js --inputs <workspace root> [<map>]\n';
 if (require.main === module) {
   const args = process.argv.slice(2);
-  if (args[0] !== '--check' || args.length > 2) {
-    process.stderr.write('usage: node tools/nx/suites.js --check [<workspace root>]\n');
+  if (args[0] === '--inputs' && (args.length === 2 || args.length === 3)) {
+    if (args[2]) process.env[MAP_ENV] = path.resolve(args[2]);
+    let projects;
+    try {
+      projects = buildProjects(path.resolve(args[1]));
+    } catch (e) {
+      process.stderr.write(e.message + '\n');
+      process.exit(2);
+    }
+    const out = {};
+    for (const p of Object.values(projects)) if (p.targets.test) out[p.name] = p.targets.test.inputs;
+    // Not process.exit: it ends the process before a pipe has taken a large write (measured: the
+    // JSON cut at 73,717 bytes), so the exit status is set and the rest of this block is skipped.
+    process.stdout.write(JSON.stringify(out) + '\n');
+    process.exitCode = 0;
+  } else if (args[0] !== '--check' || args.length > 2) {
+    process.stderr.write(USAGE);
     process.exit(2);
+  } else {
+    const root = path.resolve(args[1] || path.join(__dirname, '..', '..'));
+    let result;
+    try {
+      result = coverageFindings(root);
+    } catch (e) {
+      process.stderr.write(e.message + '\n');
+      process.exit(2);
+    }
+    for (const f of result.findings) process.stdout.write('  ' + f + '\n');
+    if (result.findings.length) {
+      process.stdout.write('suites --check: ' + result.findings.length + ' finding(s) in ' + MAP_FILE + '\n');
+      process.exit(1);
+    }
+    process.stdout.write('suites --check: the map covers all ' + result.tracked + ' tracked files\n');
   }
-  const root = path.resolve(args[1] || path.join(__dirname, '..', '..'));
-  let result;
-  try {
-    result = coverageFindings(root);
-  } catch (e) {
-    process.stderr.write(e.message + '\n');
-    process.exit(2);
-  }
-  for (const f of result.findings) process.stdout.write('  ' + f + '\n');
-  if (result.findings.length) {
-    process.stdout.write('suites --check: ' + result.findings.length + ' finding(s) in ' + MAP_FILE + '\n');
-    process.exit(1);
-  }
-  process.stdout.write('suites --check: the map covers all ' + result.tracked + ' tracked files\n');
 }

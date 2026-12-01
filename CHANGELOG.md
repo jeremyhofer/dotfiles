@@ -32,6 +32,30 @@ Entries are newest first.
 
 ---
 
+## 2026-11-30 (`land` audits only the affected suites; the full input audit runs nightly; ACTION on the landing machine)
+
+`land check` in the base used to audit every cached suite's declared inputs (`verify-task-io`, about
+20 minutes) after running the suites. It now audits only the suites the change affects: those Nx's
+`affected` names against `main`, and those whose `tests/coverage.map` lines changed; every suite when
+`tools/nx/suites.js`, `nx.json` or the package files changed. The full audit moved to
+`python3 tests/apply-suites.py nightly`, which clones `main` into `~/.cache/dotfiles/nightly-audit`,
+audits every suite there, blocks nothing, and calls `~/.config/dotfiles/alert` on a gap or when it
+could not run. An undeclared read in an unaffected suite now surfaces within a day instead of at the
+landing. A new user unit pair, `dotfiles-nightly-audit.service` and `.timer` (Linux), runs it at 03:30.
+The plugin gained `node tools/nx/suites.js --inputs ROOT [MAP]`, which `land` uses to compare maps.
+
+**ACTION, on the Linux machine the base is landed from, after the apply.** The base enables the timer
+nowhere, since the audit is heavy. **HUMAN** (`systemctl --user` does not work inside a sandboxed
+session), once:
+
+```sh
+systemctl --user daemon-reload && systemctl --user enable --now dotfiles-nightly-audit.timer
+```
+
+Then `systemctl --user list-timers dotfiles-nightly-audit.timer` shows the next run. To run one now
+and read it: `systemctl --user start dotfiles-nightly-audit.service`, then
+`cat ~/.local/state/dotfiles/nightly-audit.last`. Every other machine: nothing to do.
+
 ## 2026-11-30 (the base declares its own tools' sandbox grants; `sandbox-grants check`; ACTION)
 
 The base now grants what its own tools need inside a sandboxed session, so a machine no longer

@@ -1,0 +1,30 @@
+# The dotfiles base's full input audit, once a night: `tests/apply-suites.py nightly` clones the
+# base's integration branch (main) from this machine's chezmoi source into
+# ~/.cache/dotfiles/nightly-audit and runs verify-task-io over every cached suite there. `land`
+# audits only the suites a change affects, so this run is what finds an undeclared read in any other
+# suite, within a day. A gap, or an audit that could not run, calls ~/.config/dotfiles/alert;
+# the result is also in ~/.local/state/dotfiles/nightly-audit.last. See `apply-suites.py`'s header.
+# Linux only: the base's .chezmoiignore skips .config/systemd on macOS, and the audit traces with
+# inotify.
+#
+# Not enabled by the base: the audit runs about 20 minutes under load, so it runs only on the
+# machine the base is landed from. Its owner enables the timer once, from a terminal:
+#   systemctl --user daemon-reload && systemctl --user enable --now dotfiles-nightly-audit.timer
+[Unit]
+Description=Audit every dotfiles suite's declared inputs (apply-suites.py nightly)
+
+[Service]
+Type=oneshot
+{{ if get . "miseActive" -}}
+# A user unit's PATH is the manager's, which lacks mise's shims and ~/.local/bin; the suites resolve
+# Node through mise as a terminal does, which DOTFILES_MISE_SHIMS turns on.
+Environment=PATH=%h/{{ .mise_shims_dir }}:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=DOTFILES_MISE_SHIMS=%h/{{ .mise_shims_dir }}
+{{ else -}}
+# A user unit's PATH is the manager's, which lacks ~/.local/bin and fnm's default Node.
+Environment=PATH=%h/.local/bin:%h/.local/share/fnm/aliases/default/bin:/usr/local/bin:/usr/bin:/bin
+{{ end -}}
+ExecStart=/usr/bin/python3 {{ .chezmoi.sourceDir }}/tests/apply-suites.py nightly
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=3h

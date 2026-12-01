@@ -22,8 +22,14 @@ has each finding planted in turn and refused, and is clean again once each plant
 every refusal is seen against the defect it names beside a control the same check passes. The check
 reads `git ls-files`, so under the commit hook it judges what is staged; this suite's target hashes
 that list (tools/nx/suites.js, THE SET OF TRACKED FILES).
+
+`node tools/nx/suites.js --inputs ROOT [MAP]` prints each suite's inputs as JSON, from ROOT's map or
+MAP: `land` (tests/apply-suites.py) compares two maps' with it. Held here: the real tree's output
+whole, a given map read in place of the tree's own, and a refused map as exit 2.
 """
+import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -171,6 +177,39 @@ def test_a_suite_with_no_line_is_exit_2(fixture):
     out = check(fixture)
     assert out.returncode == 2
     assert "test-c.sh has no line in the map" in out.stderr
+
+
+def inputs(root: Path, *map_file: Path) -> subprocess.CompletedProcess:
+    env = {k: v for k, v in os.environ.items() if k != "NX_SUITES_MAP_FOR_TESTS"}
+    return subprocess.run([node(), str(PLUGIN), "--inputs", str(root), *map(str, map_file)],
+                          capture_output=True, text=True, env=env, timeout=60)
+
+
+def test_inputs_prints_every_suite_of_the_real_tree_whole():
+    # The real tree's output is over 70 KB: a process.exit right after the write cut it short.
+    out = inputs(ROOT)
+    assert out.returncode == 0, out.stderr
+    got = json.loads(out.stdout)
+    suites = [p for p in (ROOT / "tests").iterdir() if re.match(r"test-.*\.(sh|py)$", p.name)]
+    assert len(got) == len(suites)
+
+
+def test_inputs_reads_the_given_map_instead_of_the_tree_s_own(fixture):
+    own = json.loads(inputs(fixture).stdout)
+    assert "{workspaceRoot}/bin/a" in own["suite-a"] and "{workspaceRoot}/core.sh" in own["suite-a"]
+    other = fixture.parent / "other.map"
+    other.write_text(MAP.replace("test-a.sh  bin/a", "test-a.sh  bin/b")
+                     + "test-b.sh private_dot_local/bin/executable_tool\n")
+    then = json.loads(inputs(fixture, other).stdout)
+    assert "{workspaceRoot}/bin/b" in then["suite-a"] and "{workspaceRoot}/bin/a" not in then["suite-a"]
+    assert then["suite-b"] == own["suite-b"] and then["suite-t"] == own["suite-t"]
+
+
+def test_inputs_of_a_refused_map_is_exit_2(fixture):
+    append(fixture / "tests" / "coverage.map", "test-nope.sh bin/a\n")
+    out = inputs(fixture)
+    assert out.returncode == 2
+    assert "names no suite" in out.stderr
 
 
 def test_usage_is_exit_2():

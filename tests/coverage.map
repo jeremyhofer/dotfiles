@@ -181,7 +181,7 @@ test-hermetic-uv.py                 tests/seed-uv-cache.py tests/apply-suites.py
 
 # --- names in fixture text, not reads ------------------------------------------------------------
 refs test-pre-commit-trigger.sh     dot_claude/modify_settings.json.tmpl setup/overlay-doctor
-refs test-apply-suites.py           private_dot_local/bin/executable_verify-task-io
+refs test-apply-suites.py           private_dot_local/bin/executable_verify-task-io tools/nx/suites.js
 refs test-publish-check.sh          dot_claude/tooling.md docs/reference/private-layer.md
 refs test-mise-installed.py        docs/reference/private-layer.md
 refs test-context-lint.sh           docs/README.md
