@@ -171,7 +171,6 @@ rather than skipping the check.
 Nothing to do. Pull and apply as usual.
 
 `launch-count` counts the process launches and forks a command causes, split into the tool under test and its harness, on Linux with `strace` (`launch-count -- CMD`, or `launch-count --log FILE` on an existing log). It is how a port of a shell tool to Python records its launch counts before and after.
-||||||| parent of 9260389 (land trusts the cache; the uncached run, mutant tests and input audit run nightly)
 
 ## 2026-11-30 (`leak-guard` is Python, run through `hook-launcher`; ACTION on every machine: `python3` must be on git's PATH)
 
@@ -202,7 +201,6 @@ It is stricter in a few places where the shell version passed silently:
 a pattern grep cannot compile, an unreadable commit-message file, a failing `git diff`, an added
 line starting with `++`, and a line grep would call binary now refuse or are scanned. A pushed
 file's hit line numbers are now the real line in the file.
-||||||| parent of a203843 (suites: every git variable outside an allowlist is dropped; each suite has a deadline)
 
 ## 2026-11-30 (`fleet-decl` is Python and starts `yq` once per call)
 
@@ -236,9 +234,6 @@ directories mise resolves for the base, once per run, instead of through mise's 
 its version through mise's configuration under HOME, so a Python tool reached through the `python3`
 shim failed inside every suite that gives itself its own HOME; each shim was also one more launch
 per call. If `mise env --json` cannot resolve them, the apply refuses and says so.
-||||||| parent of edabc5f (leak-guard is Python and runs through hook-launcher)
-||||||| parent of 77e9137 (launch-count: count a command's process launches, tool against harness)
-||||||| parent of 4649a02 (git-staged-run: a gate that changes the repository it is gating fails the commit)
 
 ## 2026-11-30 (the apply's suites share one CPU budget with Nx; three load-sensitive tests fixed)
 
