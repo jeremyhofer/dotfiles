@@ -252,6 +252,21 @@ else
   printf '  SKIP worktreeinclude arm: wt is not installed\n'
 fi
 
+# A branch name git cannot hold is skipped by name, apart from one the remote merely lacks: each is
+# reported with its own reason, the rest of the declared set still comes down, and the exit is 1.
+cat > mani.yaml <<EOF
+projects:
+  fbadname:
+    path: fbadname/main
+    url: $(url ob)
+    clone: fleet-repo clone fbadname
+    container:
+      branches: [develop, 'a..b', 'x.lock', 'gone/branch']
+EOF
+FR clone fbadname > "$TMP/out" 2>&1; rc=$?
+check "an invalid branch name in the declared list is skipped as invalid, one that is merely absent as absent; exit 1, the rest fetched" \
+  '[ "$rc" = 1 ] && grep -q "^fleet-repo: WARNING: .a\.\.b. is not a valid branch name; skipped" "$TMP/out" && grep -q "^fleet-repo: WARNING: .x\.lock. is not a valid branch name; skipped" "$TMP/out" && grep -q "^fleet-repo: WARNING: branch gone/branch is declared but does not exist on the remote; skipped" "$TMP/out" && [ "$(rrefs fbadname)" = "develop main" ]'
+
 # A declared worktree whose branch is not on the remote cannot exist: said, and not silent.
 cat > mani.yaml <<EOF
 projects:
@@ -492,6 +507,12 @@ FR update --project up > "$TMP/out" 2>&1; rc=$?
 check "update: a worktree that cannot fast-forward is reported by name, and the exit is 1" '[ "$rc" = 1 ] && grep -q "CANNOT fast-forward develop" "$TMP/out"'
 check "update: ...it is left as it was, and the other worktree still moved" \
   '[ "$(git -C "$WS/up/develop" rev-parse HEAD)" = "$before_dev" ] && [ "$(git -C "$WS/up/main" rev-parse HEAD)" = "$(git -C "$TMP/pusher" rev-parse origin/main)" ]'
+# A worktree on a detached HEAD has no branch to move: said, skipped, and not a failure.
+git -C "$WS/up/develop" checkout -q --detach
+FR update --project up > "$TMP/out" 2>&1; rc=$?
+check "update: a worktree on a detached HEAD is reported and skipped, and the exit stays 0" \
+  '[ "$rc" = 0 ] && grep -q "up/develop: detached HEAD, skipped" "$TMP/out" && grep -q "up/main: main already up to date" "$TMP/out"'
+git -C "$WS/up/develop" checkout -q develop
 cd "$TMP/nomani" || exit 1
 FLEET_RECORD="$WS/mani.yaml" FR update > "$TMP/out" 2>&1; rc=$?
 check "update from a directory no entry's scope contains: exit 2, says how to name one" '[ "$rc" = 2 ] && grep -q -- "--project" "$TMP/out"'
@@ -1113,6 +1134,22 @@ check "link fixture: lkb's declared worktree exists and is a linked worktree" '[
 FR link lkw > "$TMP/out" 2>&1; rc=$?
 check "link: at a linked worktree the exclude line goes to the shared git directory and the link is ignored" \
   '[ "$rc" = 0 ] && [ -L dom/lkb/.worktrees/feature/CLAUDE.local.md ] && [ -z "$(git -C dom/lkb/.worktrees/feature status --porcelain)" ] && grep -qx "CLAUDE.local.md" dom/lkb/.git/info/exclude'
+
+# An exclude file whose last line has no newline gets the name on a line of its own, not glued on.
+git clone -q "$(url st)" dom/lknl
+printf 'mine' > dom/lknl/.git/info/exclude
+cat > m-nl.yaml <<EOF
+projects:
+  lknl:
+    path: dom/lknl
+    url: $(url st)
+    branch: main
+    kbDomain: alpha
+EOF
+FLEET_RECORD="$LK/m-nl.yaml" FR link lknl > "$TMP/out" 2>&1; rc=$?
+check "link: an exclude file with no final newline keeps its last line and gains the name on its own line" \
+  '[ "$rc" = 0 ] && [ "$(cat dom/lknl/.git/info/exclude)" = "mine
+CLAUDE.local.md" ] && [ -L dom/lknl/CLAUDE.local.md ]'
 
 # A bare container: the link goes at the default branch's worktree, the exclude in the container's .git.
 FR clone lkbare > /dev/null 2>&1

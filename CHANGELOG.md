@@ -32,6 +32,28 @@ Entries are newest first.
 
 ---
 
+## 2026-12-01 (`fleet-repo` is Python; nothing to do)
+
+`fleet-repo` (`clone`, `update`, `check`, `link`) started a `fleet-decl` and a `yq` for every key it
+read, and `git`, `sed`, `awk`, `grep` and `ls` for facts a file read answers: about 13,800 launches
+across its suite (about 9,300 of them the tool's), which on a machine whose security agents inspect
+every launch made it the slowest suite in the post-apply run. The suite now makes about 6,000, 1,500
+of them the tool's; one `check` went from 127 launches to 4. It is now Python (standard library
+only, loads on Python 3.9) and starts a process only for what changes a repository or needs the
+network or the working tree (`clone`,
+`fetch`, `worktree add`, `merge`, `config` writes, `ls-remote`, `wt` and the two hooks). The manifest
+is read through `fleet-decl`, imported in process, with one `yq` launch for the whole run; a
+repository's HEAD, refs, upstreams, local config and exclude file are read from the files git keeps
+them in. Arguments, exit codes, environment variables, output text and its order are unchanged
+(`fleet-repo --help` prints the same text), and `sh fleet-repo` and `bash fleet-repo` still work:
+line 2 of the file is a shell command that execs `python3` on it and a Python string to the
+interpreter. Run by path, the shebang starts Python directly.
+
+A repository whose refs are stored as reftable, or whose `.git` is a shape the tool does not
+recognize, is still asked through `git`, so those keep git's own answer.
+
+---
+
 ## 2026-12-01 (`land` runs on macOS and without inotifywait; nothing to do)
 
 `apply-suites.py land`, the landing gate, no longer refuses off Linux or without `inotifywait`:

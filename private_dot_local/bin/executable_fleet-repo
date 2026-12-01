@@ -1,1236 +1,2117 @@
-#!/usr/bin/env bash
-# fleet-repo — make each repository on disk match its entry in the fleet manifest.
+#!/usr/bin/env python3
+"exec" "python3" "$0" "$@"
+# fleet-repo -- make each repository on disk match its entry in the fleet manifest.
 #
-#   fleet-repo clone <project> [--filter=<spec>] [--branches=<all|default|a,b,..>]
-#   fleet-repo clone --url <url> [target] [--filter=<spec>] [--branches=<all|default|a,b,..>]
-#   fleet-repo update [--project <name>]
-#   fleet-repo check [<project>]
-#   fleet-repo link [<project>...]
-#   fleet-repo -h | --help
+# The usage text (`fleet-repo --help`) is USAGE below: the whole design of the tool, the two layouts,
+# every verb and the manifest keys it reads. This header says only how the file is built.
 #
-#   exit 0  done / no drift
-#   exit 1  something could not be done (a worktree that would not create or fast-forward, a fetch
-#           that failed) or, for `check`, drift was found
-#   exit 2  the invocation or the manifest is unusable: bad usage, no manifest found, or a manifest
-#           `fleet-decl` cannot read. A caller enforcing anything treats 2 as a refusal.
+# LINE 2 IS A SHELL LAUNCHER. `sh fleet-repo` and `bash fleet-repo` exec python3 on this file from
+# that line; Python reads the same line as a string and goes on. Run by path, the shebang starts
+# Python directly, one launch fewer. Nothing in either dotfiles repository runs the tool as
+# `sh <file>`; the test suite starts it as `bash <file>`, which is why the line is kept.
 #
-# LINK. A project that declares `kbDomain:` gets a CLAUDE.local.md at its repository root (a bare
-# container's default-branch worktree), a symlink to that domain's projection in the knowledge base,
-# so every session in the repository, subagents and nested worktrees included, loads the project's
-# private knowledge without the repository holding any of it. `fleet-repo link` with no name does
-# every project that declares one; a name does just that project. The domain must be listed in the
-# kb config ($XDG_CONFIG_HOME/kb/config.toml, else ~/.config/kb/config.toml, the file `kb` reads) and
-# the target is <kb root>/index/projections/domains/<domain>/CLAUDE.local.md, the kb root being
-# KB_ROOT, else the config's top-level `root`. One idempotent command; it NEVER replaces anything.
-# Per project, one line; a report uses the `[tag] project: message` form `check` uses:
-#     link P: created <file> -> <target>      a missing link was made, and the name added to the
-#                                             clone's .git/info/exclude (shared by its worktrees)
-#     link P: already linked                  the right link was there; nothing changed
-#     link P: skipped (not cloned ...)        no checkout on this machine; an error only if named
-#     [link-foreign-file] P: ...              a regular file is there; left as it was
-#     [link-foreign-link] P: ...              a symlink to somewhere else; left as it was
-#     [link-dangling] P: ...                  the link is right and its target is missing (no notes
-#                                             checkout, or the projection not generated yet)
-#     [link-unknown-domain] P: ...            the kb config does not list the domain, or is missing
-#     [link-no-kb-root] P: ...                the kb root could not be resolved
-#     [link-no-checkout] P: ...               named, but no checkout of its own at the path
-#   exit 0 every project fine (linked, already linked, skipped, or nothing declared); exit 1 any
-#   report above; exit 2 bad usage or an unreadable manifest. `clone` and `update` run it for the
-#   project they act on and print the same lines, but a link problem never fails them: the clone or
-#   update is complete without the link, and the report says what to fix.
+# WHY IT IS PYTHON. On a machine whose endpoint-security agents inspect every process launch, the
+# cost of a tool is its launch count. The shell version started a `fleet-decl` (and with it a
+# `yq`) for every key it read, `sed`, `awk`, `grep`, `ls`, `dirname`, `tr` and `sort` for text it
+# could have handled itself, and `git` for facts that a file read answers. This one starts a process
+# only for a fact no file read answers:
+#   * the manifest is read through fleet-decl, imported in process, with one `yq` for the whole run;
+#   * a repository's HEAD, its refs (loose and packed), its local config (core.bare, the fetch
+#     refspecs, a branch's upstream, worktrunk.default-branch), a worktree's git directory and the
+#     exclude file's place are read from the files git keeps them in;
+#   * `git` itself runs for what changes a repository or needs the network or the working tree:
+#     clone, fetch, ls-remote, worktree add, merge, config writes, update-ref, set-upstream-to
+#     (skipped when the branch already tracks that ref), remote set-branches, for-each-ref;
+#   * `wt` and the two hooks run as before.
+# A repository that keeps its refs in the reftable format, or whose layout the file reads do not
+# recognize, is read with `git` instead, so those cases keep the answer git gives.
 #
-# TWO LAYOUTS, chosen by the DECLARATION (`fleet-decl --layout <project>`), never by what is on disk:
-# an entry is a bare container when it declares one (a `container:` block, a `clone:` that runs this
-# tool or its older name, or `worktrunk.layout: bare`), and a standard clone otherwise.
+# SHELL SEMANTICS KEPT. The shell version ran under `set -e`, so a git command it did not guard
+# ended the tool with that command's own exit status (a failed `git clone` exits 128, not 1). `run()`
+# below is that rule: with check=True a non-zero status raises Exit(<that status>).
 #
-# THE STANDARD CLONE is the fleet's layout: an ordinary clone at `path`, checked out on the branch
-# mani's `branch:` key names, with worktrees nested inside it:
-#
-#   <repo>/                 the checkout, on the declared branch; <repo>/.git is an ordinary git dir
-#     <dir>/<name>/         further worktrees (<dir> is `.worktrees` or `.claude/worktrees`, below; it
-#                           must be ignored, or tools that walk the tree meet a second copy of the
-#                           repository)
-#
-# A declared worktree with no `path` goes where worktrunk would put it: <repo>/<dir>/<name>, the
-# branch's slashes becoming dashes, where <dir> is the one line of ~/.config/worktrunk/worktree-dir
-# ($XDG_CONFIG_HOME/worktrunk/ when that is set; FLEET_REPO_WORKTREE_DIR_FILE names another file).
-# The dotfiles render that file from the per-machine chezmoi data flag claudeWorktrees: `.worktrees`,
-# or `.claude/worktrees` with the flag on. Absent, <dir> is `.worktrees`. A line that is not a plain
-# relative directory is exit 2. A declared `path` always wins.
-#
-# WORKTRUNK'S DEFAULT BRANCH. When `branch:` differs from the remote's default (asked of the remote,
-# else read from origin/HEAD), `clone` runs `wt config state default-branch set <branch>` in the
-# clone, which writes worktrunk.default-branch into its git config. Without it worktrunk expects the
-# remote's default, which is not checked out, and `wt remove` and `wt switch` fail. No `branch:`, or
-# one equal to the remote's default, sets nothing; no wt is a warning; a failing wt is a reported
-# problem (exit 1). `check` reports worktrunk-default when the pin is missing (offline: it reads
-# origin/HEAD, which a single-branch clone lacks, so such a clone is not judged).
-#
-# Its point: an agent session may write the directory it stands in and that repository's .git, so
-# with everything inside one directory a session and the subagents it starts in their own worktrees
-# can all work without any extra sandbox grant. The cost: the checkout is load-bearing, and deleting
-# it takes every nested worktree with it.
-#
-# THE BARE CONTAINER, the older layout, still supported for machines that have not changed over. A
-# "container" is a bare clone with every branch checked out as a sibling directory:
-#
-#   <container>/
-#     .git/             the git directory itself: a bare clone (core.bare = true), no pointer file
-#     <default-branch>/ a worktree for the repository's default branch
-#     <other-branch>/   further worktrees, declared in the manifest or added later with `wt`
-#
-# Its point: no single directory's deletion is catastrophic. The git data lives in <container>/.git, so
-# removing any one worktree, the default branch's included, loses only that checkout. In an ordinary
-# clone the git directory lives inside the primary checkout, and deleting it orphans every other
-# worktree of the repository. The directory is named .git because Claude Code's sandbox lets a
-# linked worktree write its shared git directory only under that name.
-#
-# THE OLD SHAPE. Containers made before that rename keep the git data in <container>/.bare, with
-# <container>/.git a one-line file reading "gitdir: ./.bare". Every verb still works on one, so a
-# machine can update before it converts anything; `check` reports it as old-layout and prints the
-# three commands that convert it. There is no conversion verb: the conversion is a rename plus one
-# `git worktree repair`, and it must run with nothing using the container.
-#
-# WHAT EACH VERB DOES, for a STANDARD entry
-#   clone <project>   An absent or empty `path`: `git clone --branch <branch>` (plus --single-branch
-#                     when `single_branch: true`, as mani does), then each declared worktree nested at
-#                     its `path`, relative to the clone. An existing clone is RECONCILED: missing
-#                     worktrees created, missing upstreams set; a checkout on another branch than the
-#                     declared one is REPORTED, never switched. A bare container at `path` is refused
-#                     untouched: changing one over is a documented procedure, never a side effect.
-#   update            As below, for the checkout and its worktrees; refuses a bare container.
-#   check [<project>] Findings: no-checkout, bare-container, not-a-clone, checkout-branch, no-upstream,
-#                     missing-worktree, worktrunk-bare (the generated worktrunk config would put new
-#                     worktrees beside the repository). With no project, every entry that declares
-#                     `branch:` and reads as standard is examined, besides the bare ones.
-#
-# WHAT EACH VERB DOES, for a BARE entry
-#   clone <project>   Read the entry, make the container match it. A fresh path: clone the default
-#                     branch only, add the rest of the fetched set, fetch once, set each worktree
-#                     branch's upstream, create the worktrees. An existing container is RECONCILED:
-#                     missing refspecs are added and fetched; a branch no longer declared loses its
-#                     refspec and remote-tracking ref, but a local branch or worktree for it is only
-#                     REPORTED, never deleted (it may hold unpushed work); upstreams are repaired and
-#                     missing worktrees created. Idempotent, which is what makes it safe as a
-#                     `clone:` command a sync tool invokes. `clone --url` is the same for a
-#                     repository not in the manifest, with no declaration, so every branch.
-#   update            In a repository (or `--project <name>`): ONE fetch for the container, then a
-#                     fast-forward-only merge of each worktree's upstream, one line per worktree
-#                     saying what happened. Exit 1 if any could not move. Across many repositories:
-#                     mani exec --all --ignore-non-existing --parallel 'fleet-repo update'
-#   check [<project>] Drift between declaration and disk, reported and never fixed: no container, a
-#                     plain clone where a container is declared, fetch refspecs that differ from the
-#                     declared set, a missing worktree, a missing upstream, a worktrunk default
-#                     branch not pinned to the declared branch (standard), a container the
-#                     generated worktrunk config has no table for, a container still in the old
-#                     .bare shape (old-layout, with the conversion commands). With no project, every entry that
-#                     declares a container. Offline.
-#
-# THE DECLARATION, read through fleet-decl so every tool resolves an entry the same way. Standard:
-#     path:   <repo>                       the repository root, where mani runs tasks
-#     url:    <the remote>
-#     branch: <the checkout's branch>      mani's own key; absent means the remote's default
-#     single_branch: true                  mani's own key: fetch that branch only
-#     worktrees: [{name: <branch>, path: .worktrees/<name>}]   relative to path
-#                                           (`.claude/worktrees/<name>` where the flag is on)
-# Bare:
-#     path: <container>/<default-branch>   the container is its PARENT (mani runs tasks in `path`)
-#     url:  <the remote>
-#     worktrees: [{name: <branch>, path: <relative to path>}]    mani's own key, each name a branch
-#     container:
-#       branches: all | default | [names]  default: containerDefaults.branches, else all
-#       filter:   blob:none                a partial clone; applies to a FRESH clone only
-#   The fetched set is the remote's default branch, plus every `worktrees:` branch, plus all
-#   branches / none / the listed names. It is written into the container as fetch refspecs, so every
-#   later `git fetch` and `git pull` stays inside it: a branch that is not declared never arrives,
-#   which also keeps branch names that differ only in case (Feature/x, feature/x) from colliding on
-#   a case-insensitive filesystem. `all` is the one form that needs no second fetch after cloning.
-#
-#   --filter=<spec> and --branches=<..> override the declaration. --filter=blob:none fetches every
-#   commit and tree but file contents only as needed (the server must allow filters; GitHub does),
-#   for a repository with a long history of large files; old versions (`blame`, `log -p`) are fetched
-#   on demand and need the network. A filter declared for an EXISTING unfiltered container is
-#   reported and not applied: converting one is a re-clone.
-#
-# WHERE THE MANIFEST IS. $FLEET_RECORD if set; else the nearest of mani's four names at or above the
-# current directory, as mani itself finds it (the nearest directory wins; within one, mani.yaml,
-# mani.yml, .mani.yaml, .mani.yml, measured on mani v0.32.1); else ~/Devel/mani.yaml. `path` is
-# resolved against the manifest's directory, never the current one: run by hand from a
-# subdirectory, the old tool built the container there. The manifest is read with fleet-decl (a sibling file, else on PATH).
-#
-# Two hooks are offered, not required: post-worktree-create and post-clone, each described at its
-# runner below (run_post_worktree_create_hook, run_post_clone_hook).
-set -euo pipefail
+# Must load on Python 3.9 (the interpreter a hook may meet first on macOS): no `match`, no `X | Y`
+# type unions, no parenthesized context managers.
+import os
+import re
+import sys
 
-die() { printf 'fleet-repo: %s\n' "$1" >&2; exit "${2:-1}"; }
-say() { printf 'fleet-repo: %s\n' "$1"; }
-PROBLEMS=0
-problem() { printf 'fleet-repo: WARNING: %s\n' "$1" >&2; PROBLEMS=$((PROBLEMS + 1)); }
+# Importing fleet-decl would otherwise write a __pycache__ directory beside it in the source tree.
+sys.dont_write_bytecode = True
 
-usage() { sed -n '2,/^set /{/^set /d;s/^# \{0,1\}//;p;}' "$0"; }
+USAGE = r"""fleet-repo — make each repository on disk match its entry in the fleet manifest.
 
-# ---- plumbing ---------------------------------------------------------------------------------
+  fleet-repo clone <project> [--filter=<spec>] [--branches=<all|default|a,b,..>]
+  fleet-repo clone --url <url> [target] [--filter=<spec>] [--branches=<all|default|a,b,..>]
+  fleet-repo update [--project <name>]
+  fleet-repo check [<project>]
+  fleet-repo link [<project>...]
+  fleet-repo -h | --help
 
-# Find a companion tool: next to this file when it runs from a source tree or an install directory
-# (the source copy is named executable_<name>), else on PATH. The sibling comes first so the
-# forwarding shim and the test suite use the checkout they sit in, not an older deployed copy.
-here=$(cd "$(dirname "$0")" && pwd)
-sibling() {
-  local c
-  for c in "$here/$1" "$here/executable_$1"; do
-    if [ -x "$c" ]; then printf '%s\n' "$c"; return 0; fi
-  done
-  command -v "$1" 2>/dev/null || true
-}
-FLEET_DECL=$(sibling fleet-decl)
+  exit 0  done / no drift
+  exit 1  something could not be done (a worktree that would not create or fast-forward, a fetch
+          that failed) or, for `check`, drift was found
+  exit 2  the invocation or the manifest is unusable: bad usage, no manifest found, or a manifest
+          `fleet-decl` cannot read. A caller enforcing anything treats 2 as a refusal.
 
-# decl_into VAR <fleet-decl args>: VAR gets the value. Returns 1 when nothing is declared (VAR is
-# empty), exits 2 when the manifest cannot be read. Never `x=$(decl ..) || x=""`: that would turn
-# exit 2 into "nothing declared", the collapse fleet-decl's exit codes exist to prevent.
-decl_into() {
-  local _v=$1 _out _rc=0
-  shift
-  _out=$("$FLEET_DECL" "$@" 2>&1) || _rc=$?
-  case "$_rc" in
-    0) printf -v "$_v" '%s' "$_out" ;;
-    1) printf -v "$_v" '%s' ""; return 1 ;;
-    *) die "the manifest cannot be read: $_out" 2 ;;
-  esac
-}
+LINK. A project that declares `kbDomain:` gets a CLAUDE.local.md at its repository root (a bare
+container's default-branch worktree), a symlink to that domain's projection in the knowledge base,
+so every session in the repository, subagents and nested worktrees included, loads the project's
+private knowledge without the repository holding any of it. `fleet-repo link` with no name does
+every project that declares one; a name does just that project. The domain must be listed in the
+kb config ($XDG_CONFIG_HOME/kb/config.toml, else ~/.config/kb/config.toml, the file `kb` reads) and
+the target is <kb root>/index/projections/domains/<domain>/CLAUDE.local.md, the kb root being
+KB_ROOT, else the config's top-level `root`. One idempotent command; it NEVER replaces anything.
+Per project, one line; a report uses the `[tag] project: message` form `check` uses:
+    link P: created <file> -> <target>      a missing link was made, and the name added to the
+                                            clone's .git/info/exclude (shared by its worktrees)
+    link P: already linked                  the right link was there; nothing changed
+    link P: skipped (not cloned ...)        no checkout on this machine; an error only if named
+    [link-foreign-file] P: ...              a regular file is there; left as it was
+    [link-foreign-link] P: ...              a symlink to somewhere else; left as it was
+    [link-dangling] P: ...                  the link is right and its target is missing (no notes
+                                            checkout, or the projection not generated yet)
+    [link-unknown-domain] P: ...            the kb config does not list the domain, or is missing
+    [link-no-kb-root] P: ...                the kb root could not be resolved
+    [link-no-checkout] P: ...               named, but no checkout of its own at the path
+  exit 0 every project fine (linked, already linked, skipped, or nothing declared); exit 1 any
+  report above; exit 2 bad usage or an unreadable manifest. `clone` and `update` run it for the
+  project they act on and print the same lines, but a link problem never fails them: the clone or
+  update is complete without the link, and the report says what to fix.
 
-# A path with . and .. collapsed lexically; relative input is taken against $PWD. Lexical because a
-# declared worktree path usually does not exist yet, so `cd` cannot resolve it.
-lexnorm() {
-  local p=$1 out="" seg rest
-  case "$p" in /*) ;; *) p="$PWD/$p" ;; esac
-  rest=${p#/}
-  while [ -n "$rest" ]; do
-    case "$rest" in
-      */*) seg=${rest%%/*}; rest=${rest#*/} ;;
-      *)   seg=$rest; rest="" ;;
-    esac
-    case "$seg" in
-      ""|.) ;;
-      ..) out=${out%/*} ;;
-      *) out="$out/$seg" ;;
-    esac
-  done
-  printf '%s\n' "${out:-/}"
-}
+TWO LAYOUTS, chosen by the DECLARATION (`fleet-decl --layout <project>`), never by what is on disk:
+an entry is a bare container when it declares one (a `container:` block, a `clone:` that runs this
+tool or its older name, or `worktrunk.layout: bare`), and a standard clone otherwise.
 
-# Sets RECORD and MDIR (the manifest's directory) and exports what fleet-decl reads. Exit 2 with a
-# message that names where it looked, since "no such project" would send the reader to the wrong
-# place.
-load_manifest() {
-  local r="" d
-  [ -n "$FLEET_DECL" ] || die "fleet-decl is not installed, so the manifest cannot be read" 2
-  if [ -n "${FLEET_RECORD:-}" ]; then
-    r=$FLEET_RECORD
-    [ -f "$r" ] || die "FLEET_RECORD names $r, which does not exist" 2
-  else
-    d=$PWD
-    while :; do
-      for n in mani.yaml mani.yml .mani.yaml .mani.yml; do
-        if [ -f "$d/$n" ]; then r="$d/$n"; break; fi
-      done
-      [ -n "$r" ] && break
-      [ "$d" = / ] && break
-      d=$(dirname "$d")
-    done
-    if [ -z "$r" ] && [ -f "$HOME/Devel/mani.yaml" ]; then r="$HOME/Devel/mani.yaml"; fi
-    [ -n "$r" ] || die "no manifest: looked for mani.yaml, mani.yml, .mani.yaml or .mani.yml at or above $PWD, and at $HOME/Devel/mani.yaml (set FLEET_RECORD to name one)" 2
-  fi
-  MDIR=$(cd "$(dirname "$r")" && pwd)
-  RECORD="$MDIR/$(basename "$r")"
-  export FLEET_RECORD="$RECORD"
-  export FLEET_DEVEL_ROOT="${FLEET_DEVEL_ROOT:-$MDIR}"
-}
+THE STANDARD CLONE is the fleet's layout: an ordinary clone at `path`, checked out on the branch
+mani's `branch:` key names, with worktrees nested inside it:
 
-# Newline lists as sets. All exact-line, so branch names that differ only in case stay different.
-list_minus() { awk 'NR==FNR { b[$0] = 1; next } NF && !($0 in b)' <(printf '%s\n' "$2") <(printf '%s\n' "$1"); }
-list_dedupe() { awk 'NF && !seen[$0]++'; }
-brief() {  # a newline list as "a b c (+N more)"
-  awk 'NF { n++; if (n <= 5) s = s (n > 1 ? " " : "") $0 } END { if (n > 5) s = s " (+" (n - 5) " more)"; print s }'
-}
+  <repo>/                 the checkout, on the declared branch; <repo>/.git is an ordinary git dir
+    <dir>/<name>/         further worktrees (<dir> is `.worktrees` or `.claude/worktrees`, below; it
+                          must be ignored, or tools that walk the tree meet a second copy of the
+                          repository)
 
-# ---- the entry --------------------------------------------------------------------------------
-# Fills P_LAYOUT (bare|standard) P_URL P_PATH P_TARGET (absolute: the container, or the standard
-# clone's root) P_EXPECT (bare: the default worktree's directory name as declared) P_BRANCH and
-# P_SINGLE (standard: the declared checkout branch, and "1" for single_branch: true) P_FILTER P_MODE
-# (all|default|list) P_LIST WT_NAMES WT_DIRS (parallel newline lists; WT_DIRS absolute).
-load_entry() {
-  local p=$1 v names paths i n rel
-  case "$p" in ""|*[!A-Za-z0-9_.-]*) die "'$p' is not a manifest project name" 2 ;; esac
-  decl_into P_URL --entry "$p" url || die "no such project in $RECORD, or it has no url: $p" 2
-  decl_into P_PATH --entry "$p" path || die "project $p has no path in $RECORD" 2
-  [ -n "$P_URL" ] || die "project $p has no url" 2
-  [ -n "$P_PATH" ] || die "project $p has no path" 2
-  decl_into P_LAYOUT --layout "$p" || die "project $p is not declared in $RECORD" 2
-  P_BRANCH=""; P_SINGLE=""
-  decl_into P_BRANCH --entry "$p" branch || P_BRANCH=""
-  if decl_into v --entry "$p" single_branch && [ "$v" = true ]; then P_SINGLE=1; fi
-  if [ "$P_LAYOUT" = standard ]; then
-    # The repository root IS path: mani clones there and runs tasks there.
-    P_TARGET=$(lexnorm "$MDIR/$P_PATH")
-    P_EXPECT=""
-  else
-    # mani's path names the DEFAULT-BRANCH WORKTREE, so the container is its parent. Keeping that
-    # convention is what lets `mani exec` run ordinary git commands: the container is bare and has no
-    # work tree, so it cannot be the exec target.
-    P_TARGET=$(lexnorm "$MDIR/$(dirname "$P_PATH")")
-    P_EXPECT=$(basename "$P_PATH")
-  fi
-  decl_into P_FILTER --entry "$p" container.filter || P_FILTER=""
-  P_MODE=all; P_LIST=""
-  if decl_into v --entry-list "$p" container.branches; then P_MODE=list; P_LIST=$v
-  elif decl_into v --entry "$p" container.branches; then P_MODE=$v
-  elif decl_into v --fleet-list containerDefaults.branches; then P_MODE=list; P_LIST=$v
-  elif decl_into v --fleet containerDefaults.branches; then P_MODE=$v
-  fi
-  [ "$P_MODE" != '[]' ] || { P_MODE=list; P_LIST=""; }
-  case "$P_MODE" in all|default|list) ;; *) die "container.branches for $p is '$P_MODE': want all, default or a list (fleet-decl --check says more)" 2 ;; esac
-  WT_NAMES=""; WT_DIRS=""
-  if decl_into names --entry-list "$p" worktrees name; then
-    decl_into paths --entry-list "$p" worktrees path || paths=""
-    i=0
-    while IFS= read -r n; do
-      i=$((i + 1))
-      [ -n "$n" ] || continue
-      rel=$(printf '%s\n' "$paths" | sed -n "${i}p")
-      # Undeclared: where worktrunk would put it, a branch's slashes becoming dashes.
-      if [ -z "$rel" ]; then
-        if [ "$P_LAYOUT" = standard ]; then
-          load_worktree_dir
-          rel="$WORKTREE_DIR/$(printf '%s' "$n" | tr '/' '-')"
-        else rel="../$n"; fi
-      fi
-      WT_NAMES="$WT_NAMES$n
-"
-      WT_DIRS="$WT_DIRS$(lexnorm "$MDIR/$P_PATH/$rel")
-"
-    done <<EOF
-$names
-EOF
-  fi
-  return 0
-}
+A declared worktree with no `path` goes where worktrunk would put it: <repo>/<dir>/<name>, the
+branch's slashes becoming dashes, where <dir> is the one line of ~/.config/worktrunk/worktree-dir
+($XDG_CONFIG_HOME/worktrunk/ when that is set; FLEET_REPO_WORKTREE_DIR_FILE names another file).
+The dotfiles render that file from the per-machine chezmoi data flag claudeWorktrees: `.worktrees`,
+or `.claude/worktrees` with the flag on. Absent, <dir> is `.worktrees`. A line that is not a plain
+relative directory is exit 2. A declared `path` always wins.
 
-# Sets WORKTREE_DIR, once, to the directory a standard clone nests worktrees under, from the
-# worktree-dir file the dotfiles render (the header's "A declared worktree with no path"). Called
-# directly, never in $( ): its refusal must end the tool, not a subshell.
-WORKTREE_DIR=""
-load_worktree_dir() {
-  local f=${FLEET_REPO_WORKTREE_DIR_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/worktrunk/worktree-dir} v
-  [ -z "$WORKTREE_DIR" ] || return 0
-  if [ ! -f "$f" ]; then WORKTREE_DIR=.worktrees; return 0; fi
-  v=$(sed -n '1{s/^[[:space:]]*//;s/[[:space:]]*$//;p;}' "$f")
-  case "$v" in
-    ''|/*|*/|*//*|*[!A-Za-z0-9._/-]*|.|..|./*|../*|*/.|*/..|*/./*|*/../*)
-      die "the worktree-dir file $f reads '$v'; want a relative directory such as .worktrees" 2 ;;
-  esac
-  WORKTREE_DIR=$v
-}
+WORKTRUNK'S DEFAULT BRANCH. When `branch:` differs from the remote's default (asked of the remote,
+else read from origin/HEAD), `clone` runs `wt config state default-branch set <branch>` in the
+clone, which writes worktrunk.default-branch into its git config. Without it worktrunk expects the
+remote's default, which is not checked out, and `wt remove` and `wt switch` fail. No `branch:`, or
+one equal to the remote's default, sets nothing; no wt is a warning; a failing wt is a reported
+problem (exit 1). `check` reports worktrunk-default when the pin is missing (offline: it reads
+origin/HEAD, which a single-branch clone lacks, so such a clone is not judged).
 
-# The nth line of a newline list.
-nth() { printf '%s\n' "$1" | sed -n "${2}p"; }
+Its point: an agent session may write the directory it stands in and that repository's .git, so
+with everything inside one directory a session and the subagents it starts in their own worktrees
+can all work without any extra sandbox grant. The cost: the checkout is load-bearing, and deleting
+it takes every nested worktree with it.
 
-# ---- git helpers ------------------------------------------------------------------------------
-# managed_refspecs: the branch names (or *) behind the container's `+refs/heads/X:refs/remotes/
-# origin/X` fetch refspecs. Other refspecs are somebody else's and left alone.
-managed_refspecs() {
-  git --git-dir="$1" config --get-all remote.origin.fetch 2>/dev/null \
-    | sed -n 's#^+refs/heads/\([^:]*\):refs/remotes/origin/\1$#\1#p' || true
-}
+THE BARE CONTAINER, the older layout, still supported for machines that have not changed over. A
+"container" is a bare clone with every branch checked out as a sibling directory:
 
-has_ref() { git --git-dir="$1" rev-parse -q --verify "$2" >/dev/null 2>&1; }
-# The same, for a repository named by its working directory rather than its git directory.
-has_ref_c() { git -C "$1" rev-parse -q --verify "$2" >/dev/null 2>&1; }
+  <container>/
+    .git/             the git directory itself: a bare clone (core.bare = true), no pointer file
+    <default-branch>/ a worktree for the repository's default branch
+    <other-branch>/   further worktrees, declared in the manifest or added later with `wt`
 
-# CONTRACT: ~/.dotlocal/hooks/post-worktree-create <absolute-worktree-path>
-# A new worktree is the moment a per-worktree defect is BORN and the cheapest moment to catch it:
-# whoever is here is about to run an install anyway. This base repo is public and must not depend on
-# any private tooling, so it does not name a checker; it offers a documented hook and runs it if
-# something has been installed there. ADVISORY ONLY: the exit status is discarded, because a
-# reporting hook that can fail a worktree creation is a guard people route around.
-run_post_worktree_create_hook() {
-  local hook="$HOME/.dotlocal/hooks/post-worktree-create"
-  [ -x "$hook" ] || return 0
-  "$hook" "$1" || true
-}
+Its point: no single directory's deletion is catastrophic. The git data lives in <container>/.git, so
+removing any one worktree, the default branch's included, loses only that checkout. In an ordinary
+clone the git directory lives inside the primary checkout, and deleting it orphans every other
+worktree of the repository. The directory is named .git because Claude Code's sandbox lets a
+linked worktree write its shared git directory only under that name.
 
-# CONTRACT: ~/.dotlocal/hooks/post-clone <absolute-repository-path> <project>
-# Runs at the end of every `clone <project>`, fresh or reconciling, in either layout; the path is the
-# standard clone's root or the bare container's directory. It is where a private layer finishes a
-# clone this public tool cannot finish without naming private tooling, such as wiring the remotes its
-# own convention declares. So it runs on every re-run and must be idempotent. NOT ADVISORY, unlike
-# post-worktree-create: a hook that fails leaves the clone incomplete, so it is a problem and the
-# exit is 1; the clone itself is left in place. `clone --url` has no manifest entry to hand over and
-# does not run it.
-run_post_clone_hook() {
-  local hook="$HOME/.dotlocal/hooks/post-clone" path
-  [ -n "${PROJECT:-}" ] && [ -x "$hook" ] || return 0
-  path=$(cd "$TARGET" 2>/dev/null && pwd) || { problem "post-clone hook not run: $TARGET is not a directory"; return 0; }
-  "$hook" "$path" "$PROJECT" || problem "the post-clone hook ($hook) failed for $PROJECT; the clone is in place but incomplete"
-}
+THE OLD SHAPE. Containers made before that rename keep the git data in <container>/.bare, with
+<container>/.git a one-line file reading "gitdir: ./.bare". Every verb still works on one, so a
+machine can update before it converts anything; `check` reports it as old-layout and prints the
+three commands that convert it. There is no conversion verb: the conversion is a rename plus one
+`git worktree repair`, and it must run with nothing using the container.
 
-# A new worktree gets a copy of the gitignored files its repository lists in a .worktreeinclude at
-# the root of the primary worktree (Gradle's local.properties, a .env): the standard in
-# docs/reference/repository-layouts.md. worktrunk does this through a pre-start hook, but `git
-# worktree add` runs no worktrunk hook, so worktrees made here would otherwise go without. The copy
-# itself is worktrunk's (`wt step copy-ignored`), so the two paths cannot disagree about what is
-# copied. Nothing to do without a list, or without wt. A failed copy is a warning and not a failed
-# clone: the worktree exists and is correct, it only lacks a file someone can copy by hand.
-# The primary worktree is the standard clone's root, or a container's default-branch directory.
-copy_listed_files() {  # $1 primary worktree's directory, $2 its branch, $3 new worktree's branch
-  [ -f "$1/.worktreeinclude" ] || return 0
-  if ! command -v wt >/dev/null 2>&1; then
-    say "NOTE: $1 lists files in .worktreeinclude, but wt is not installed, so worktree $3 did not get them"
-    return 0
-  fi
-  if ! wt -C "$1" step copy-ignored --require-include --from "$2" --to "$3" >/dev/null; then
-    printf 'fleet-repo: WARNING: could not copy the files listed in %s/.worktreeinclude into worktree %s\n' "$1" "$3" >&2
-  fi
-}
+WHAT EACH VERB DOES, for a STANDARD entry
+  clone <project>   An absent or empty `path`: `git clone --branch <branch>` (plus --single-branch
+                    when `single_branch: true`, as mani does), then each declared worktree nested at
+                    its `path`, relative to the clone. An existing clone is RECONCILED: missing
+                    worktrees created, missing upstreams set; a checkout on another branch than the
+                    declared one is REPORTED, never switched. A bare container at `path` is refused
+                    untouched: changing one over is a documented procedure, never a side effect.
+  update            As below, for the checkout and its worktrees; refuses a bare container.
+  check [<project>] Findings: no-checkout, bare-container, not-a-clone, checkout-branch, no-upstream,
+                    missing-worktree, worktrunk-bare (the generated worktrunk config would put new
+                    worktrees beside the repository). With no project, every entry that declares
+                    `branch:` and reads as standard is examined, besides the bare ones.
 
-# The git directory of the container at $1, or nothing if it is not one. Two shapes:
-#   new  <c>/.git is a directory holding a bare repository
-#   old  <c>/.git is a file reading "gitdir: ./.bare", and <c>/.bare is the bare repository
-# An ordinary clone's <c>/.git is also a directory, so the new shape also requires core.bare.
-container_gitdir() {
-  local c=$1 line
-  if [ -d "$c/.git" ]; then
-    if [ "$(git --git-dir="$c/.git" rev-parse --is-bare-repository 2>/dev/null || true)" = true ]; then
-      printf '%s\n' "$c/.git"
-    fi
-  elif [ -f "$c/.git" ] && [ -d "$c/.bare" ]; then
-    IFS= read -r line < "$c/.git" || true
-    [ "$line" != "gitdir: ./.bare" ] || printf '%s\n' "$c/.bare"
-  fi
-  return 0
-}
+WHAT EACH VERB DOES, for a BARE entry
+  clone <project>   Read the entry, make the container match it. A fresh path: clone the default
+                    branch only, add the rest of the fetched set, fetch once, set each worktree
+                    branch's upstream, create the worktrees. An existing container is RECONCILED:
+                    missing refspecs are added and fetched; a branch no longer declared loses its
+                    refspec and remote-tracking ref, but a local branch or worktree for it is only
+                    REPORTED, never deleted (it may hold unpushed work); upstreams are repaired and
+                    missing worktrees created. Idempotent, which is what makes it safe as a
+                    `clone:` command a sync tool invokes. `clone --url` is the same for a
+                    repository not in the manifest, with no declaration, so every branch.
+  update            In a repository (or `--project <name>`): ONE fetch for the container, then a
+                    fast-forward-only merge of each worktree's upstream, one line per worktree
+                    saying what happened. Exit 1 if any could not move. Across many repositories:
+                    mani exec --all --ignore-non-existing --parallel 'fleet-repo update'
+  check [<project>] Drift between declaration and disk, reported and never fixed: no container, a
+                    plain clone where a container is declared, fetch refspecs that differ from the
+                    declared set, a missing worktree, a missing upstream, a worktrunk default
+                    branch not pinned to the declared branch (standard), a container the
+                    generated worktrunk config has no table for, a container still in the old
+                    .bare shape (old-layout, with the conversion commands). With no project, every entry that
+                    declares a container. Offline.
 
-# ---- clone ------------------------------------------------------------------------------------
-# Globals in: URL TARGET EXPECT FILTER MODE LIST WT_NAMES WT_DIRS
-do_clone() {
-  local bare fresh=0 default desired have want drop add b n i dir refspec remote_heads
-  local wild='+refs/heads/*:refs/remotes/origin/*'
+THE DECLARATION, read through fleet-decl so every tool resolves an entry the same way. Standard:
+    path:   <repo>                       the repository root, where mani runs tasks
+    url:    <the remote>
+    branch: <the checkout's branch>      mani's own key; absent means the remote's default
+    single_branch: true                  mani's own key: fetch that branch only
+    worktrees: [{name: <branch>, path: .worktrees/<name>}]   relative to path
+                                          (`.claude/worktrees/<name>` where the flag is on)
+Bare:
+    path: <container>/<default-branch>   the container is its PARENT (mani runs tasks in `path`)
+    url:  <the remote>
+    worktrees: [{name: <branch>, path: <relative to path>}]    mani's own key, each name a branch
+    container:
+      branches: all | default | [names]  default: containerDefaults.branches, else all
+      filter:   blob:none                a partial clone; applies to a FRESH clone only
+  The fetched set is the remote's default branch, plus every `worktrees:` branch, plus all
+  branches / none / the listed names. It is written into the container as fetch refspecs, so every
+  later `git fetch` and `git pull` stays inside it: a branch that is not declared never arrives,
+  which also keeps branch names that differ only in case (Feature/x, feature/x) from colliding on
+  a case-insensitive filesystem. `all` is the one form that needs no second fetch after cloning.
 
-  bare=$(container_gitdir "$TARGET")
+  --filter=<spec> and --branches=<..> override the declaration. --filter=blob:none fetches every
+  commit and tree but file contents only as needed (the server must allow filters; GitHub does),
+  for a repository with a long history of large files; old versions (`blame`, `log -p`) are fetched
+  on demand and need the network. A filter declared for an EXISTING unfiltered container is
+  reported and not applied: converting one is a re-clone.
 
-  # A directory that already holds files but is not a container is refused: making it one would put a
-  # .git into whatever it was. The usual cause is a manifest `path:` naming the container instead of
-  # its default-branch worktree: the container is then the PARENT, and for a top-level entry that is
-  # the devel root itself.
-  if [ -z "$bare" ] && [ -d "$TARGET" ] && [ -n "$(ls -A "$TARGET")" ]; then
-    # `branch:` is the standard clone's key. With it beside a container clause, the likeliest story
-    # is a manifest change from container to standard clone made only halfway: path: already names
-    # the repository root, so its parent, a directory of other repositories, became the "container".
-    if [ -n "${BRANCH:-}" ]; then
-      die "$TARGET already holds files and is not a container; nothing was created. This entry declares a container (clone:, container: or worktrunk.layout: bare) AND branch:, which only a standard clone uses: the manifest change looks half made. Finish it (remove the container clause) or revert it"
-    fi
-    die "$TARGET already holds files and is not a container; refusing to clone into it. As a mani clone: command, path: must name the worktree, <container>/<default-branch>, and the container is its parent"
-  fi
+WHERE THE MANIFEST IS. $FLEET_RECORD if set; else the nearest of mani's four names at or above the
+current directory, as mani itself finds it (the nearest directory wins; within one, mani.yaml,
+mani.yml, .mani.yaml, .mani.yml, measured on mani v0.32.1); else ~/Devel/mani.yaml. `path` is
+resolved against the manifest's directory, never the current one: run by hand from a
+subdirectory, the old tool built the container there. The manifest is read with fleet-decl (a sibling file, else on PATH).
 
-  if [ -n "$bare" ]; then
-    say "$TARGET already present; ensuring it is complete"
-  else
-    fresh=1
-    bare="$TARGET/.git"
-    mkdir -p "$TARGET"
-    if [ "$MODE" = all ]; then
-      # A bare clone does not fetch like a normal one: it records no fetch refspec, so `git fetch`
-      # would update nothing and no refs/remotes/origin/* would exist. Given at clone time, the
-      # clone itself fills them, so a fresh `all` clone needs no second fetch (a further network
-      # round trip, and the fetch set off git's automatic maintenance as well).
-      git clone --bare ${FILTER:+"--filter=$FILTER"} -c "remote.origin.fetch=$wild" "$URL" "$bare"
-    else
-      # Only the default branch comes down; the rest of the fetched set is added below.
-      git clone --bare --single-branch ${FILTER:+"--filter=$FILTER"} "$URL" "$bare"
-    fi
-  fi
+Two hooks are offered, not required: post-worktree-create and post-clone, each described at its
+runner below (run_post_worktree_create_hook, run_post_clone_hook).
+"""
 
-  # The default branch comes from the bare clone's own HEAD, which git set from the remote's HEAD at
-  # clone time. This is why main / master / develop all work without being special-cased, and it
-  # needs no second network round trip.
-  default=$(git --git-dir="$bare" symbolic-ref --short HEAD 2>/dev/null || true)
-  [ -n "$default" ] || die "could not determine the default branch of $URL"
+HOME = os.environ.get("HOME", "")
+LINK_NAME = "CLAUDE.local.md"
 
-  # --- the fetched set: refspecs ------------------------------------------------------------
-  if [ "$MODE" = all ]; then
-    want='*'
-  else
-    desired=$(printf '%s\n%s%s\n' "$default" "$WT_NAMES" "$LIST" | list_dedupe)
-    # Only branches that exist on the remote: a refspec for a missing one makes every later fetch
-    # fail with "couldn't find remote ref". One listing, exact-string match.
-    remote_heads=$(git --git-dir="$bare" ls-remote --heads origin | sed 's#^[0-9a-f]*[[:space:]]*refs/heads/##') \
-      || die "cannot list the branches of $URL"
-    want=""
-    while IFS= read -r b; do
-      [ -n "$b" ] || continue
-      if ! git check-ref-format "refs/heads/$b" 2>/dev/null; then
-        problem "'$b' is not a valid branch name; skipped"
-      elif [ "$b" = "$default" ] || printf '%s\n' "$remote_heads" | grep -Fxq -- "$b"; then
-        want="$want$b
-"
-      else
-        problem "branch $b is declared but does not exist on the remote; skipped"
-      fi
-    done <<EOF
-$desired
-EOF
-  fi
-  have=$(managed_refspecs "$bare")
-  drop=$(list_minus "$have" "$want")
-  add=$(list_minus "$want" "$have")
-  while IFS= read -r b; do
-    [ -n "$b" ] || continue
-    git --git-dir="$bare" config --fixed-value --unset-all remote.origin.fetch "+refs/heads/$b:refs/remotes/origin/$b"
-  done <<EOF
-$drop
-EOF
-  while IFS= read -r b; do
-    [ -n "$b" ] || continue
-    if [ "$b" = '*' ]; then
-      git --git-dir="$bare" config --add remote.origin.fetch "$wild"
-    else
-      git --git-dir="$bare" remote set-branches --add origin "$b"
-    fi
-  done <<EOF
-$add
-EOF
 
-  # A fresh `all` clone already fetched everything; every other case fetches once.
-  if [ "$fresh" = 0 ] || [ "$MODE" != all ]; then
-    git --git-dir="$bare" fetch --quiet origin
-  fi
+class Exit(Exception):
+    def __init__(self, code):
+        Exception.__init__(self, code)
+        self.code = code
 
-  # --- branches no longer declared ----------------------------------------------------------
-  if [ "$MODE" != all ]; then
-    # Remote-tracking refs outside the set go, in ONE update-ref transaction (a process per ref is
-    # what made the old tool take 8.9 s at 3000 branches). Empty input is a no-op that exits 0.
-    local keep_refs have_refs gone
-    keep_refs=$(printf '%s\n' "$want" | awk 'NF { print "refs/remotes/origin/" $0 }')
-    have_refs=$(git --git-dir="$bare" for-each-ref --format='%(refname)' refs/remotes/origin/ | grep -v '^refs/remotes/origin/HEAD$' || true)
-    gone=$(list_minus "$have_refs" "$keep_refs")
-    if [ -n "$gone" ]; then
-      printf '%s\n' "$gone" | sed 's/^/delete /' | git --git-dir="$bare" update-ref --stdin
-      say "dropped $(printf '%s\n' "$gone" | awk 'END { print NR }') remote-tracking ref(s) no longer declared"
-      # Never delete what may hold work: say what survives, and how to remove it.
-      local wts
-      wts=$(git --git-dir="$bare" worktree list --porcelain | awk '/^worktree /{p=substr($0,10)} /^branch refs\/heads\//{print substr($0,19) "\t" p}')
-      while IFS= read -r b; do
-        n=${b#refs/remotes/origin/}
-        if has_ref "$bare" "refs/heads/$n"; then
-          say "kept local branch $n (no longer declared; remove with: git branch -D $n)"
-        fi
-        printf '%s\n' "$wts" | awk -F'\t' -v n="$n" '$1 == n { print $2 }' | while IFS= read -r dir; do
-          say "kept worktree $dir for $n (no longer declared; remove with: wt -C $TARGET/$default remove --no-delete-branch $n)"
-        done
-      done <<EOF
-$gone
-EOF
-    fi
-  fi
 
-  # A bare clone creates a local branch for every remote branch, so `git branch` lists them all and
-  # every one of them is a name that cannot be checked out anywhere useful. On a FRESH clone keep
-  # only the default; the rest remain reachable as refs/remotes/origin/*, which is what a later
-  # `git worktree add` wants. Never on an existing container: a local branch there is somebody's.
-  # One transaction; with --single-branch there are no extras, and empty input is a no-op.
-  if [ "$fresh" = 1 ] && [ "$MODE" = all ]; then
-    git --git-dir="$bare" for-each-ref --format='delete %(refname)' refs/heads/ \
-      | awk -v keep="delete refs/heads/$default" '$0 != keep' \
-      | git --git-dir="$bare" update-ref --stdin
-  fi
+class State(object):
+    """The tool's globals (the shell version's P_*, WT_*, TARGET and friends)."""
+    PROBLEMS = 0
+    DRIFT = 0
+    RECORD = ""
+    MDIR = ""
+    WORKTREE_DIR = ""
+    PROJECT = ""
+    BRANCH = ""
+    SINGLE = ""
+    FILTER = ""
+    URL = ""
+    TARGET = ""
+    EXPECT = ""
+    MODE = "all"
+    LIST = ""
+    WT_NAMES = []
+    WT_DIRS = []
+    P_LAYOUT = ""
+    P_URL = ""
+    P_PATH = ""
+    P_TARGET = ""
+    P_EXPECT = ""
+    P_BRANCH = ""
+    P_SINGLE = ""
+    P_FILTER = ""
+    P_MODE = "all"
+    P_LIST = ""
 
-  if [ -n "$EXPECT" ] && [ "$EXPECT" != "$default" ]; then
-    printf 'fleet-repo: WARNING: manifest expects the worktree at %s/%s, but the default branch is %s.\n' \
-      "$TARGET" "$EXPECT" "$default" >&2
-    printf '            Creating %s. Update the manifest path, or that path will not resolve.\n' "$default" >&2
-  fi
 
-  # --- worktrees ----------------------------------------------------------------------------
-  if [ -d "$TARGET/$default" ]; then
-    say "worktree $TARGET/$default already present"
-  else
-    git -C "$TARGET" worktree add "$default" "$default"
-  fi
+S = State()
 
-  i=0
-  while IFS= read -r b; do
-    i=$((i + 1))
-    [ -n "$b" ] || continue
-    [ "$b" != "$default" ] || continue            # the default has its own worktree above
-    dir=$(nth "$WT_DIRS" "$i")
-    if [ -e "$dir" ]; then
-      say "worktree $dir already present"
-      continue
-    fi
-    if ! has_ref "$bare" "refs/heads/$b"; then
-      if has_ref "$bare" "refs/remotes/origin/$b"; then
-        git --git-dir="$bare" branch --quiet --track "$b" "origin/$b"
-      else
-        problem "worktree $dir: branch $b is not on the remote, so it cannot be created"
-        continue
-      fi
-    fi
-    if git -C "$TARGET" worktree add "$dir" "$b"; then
-      copy_listed_files "$TARGET/$default" "$default" "$b"
-      run_post_worktree_create_hook "$(cd "$dir" 2>/dev/null && pwd)"
-    else
-      problem "could not create worktree $dir for $b"
-    fi
-  done <<EOF
-$WT_NAMES
-EOF
 
-  # A bare clone records no upstream, so `git pull` in a worktree stops at "There is no tracking
-  # information" -- and `mani exec --all 'git pull --ff-only'`, the fleet's update, skipped every
-  # container while updating every plain clone. Set it on every run for every branch that has a
-  # worktree, so a re-run also repairs a container cloned before this line existed.
-  for b in "$default" $(printf '%s' "$WT_NAMES" | tr '\n' ' '); do
-    if has_ref "$bare" "refs/heads/$b" && has_ref "$bare" "refs/remotes/origin/$b"; then
-      git --git-dir="$bare" branch --set-upstream-to="origin/$b" "$b" >/dev/null
-    fi
-  done
+# ---- output -----------------------------------------------------------------------------------
 
-  # A filter is applied by `git clone`, so it cannot be applied here.
-  if [ "$fresh" = 0 ] && [ -n "$FILTER" ] \
-     && [ "$(git --git-dir="$bare" config remote.origin.promisor 2>/dev/null || true)" != true ]; then
-    say "NOTE: filter $FILTER is declared but $TARGET is not a partial clone; not applied (a filter applies to a fresh clone only; re-clone to change it)"
-  fi
+def out(text):
+    sys.stdout.write(text)
+    sys.stdout.flush()
 
-  say "$TARGET ready (default branch: $default)"
-  # ABSOLUTIZE before handing the path over. $TARGET may come from the caller relative, and a hook
-  # that receives a relative path resolves it against whatever directory it runs in, so it would
-  # inspect the wrong tree and report confidently either way. `cd`+`pwd` rather than `realpath`,
-  # which is not present on both userlands.
-  run_post_worktree_create_hook "$(cd "$TARGET/$default" 2>/dev/null && pwd)"
-  run_post_clone_hook
-  link_after "${PROJECT:-}"
-  [ "$PROBLEMS" -eq 0 ] || return 1
-}
 
-# The remote's default branch as the clone knows it, for a standard clone. Asked of the remote first
-# (`ls-remote --symref`), because a single-branch clone has no refs/remotes/origin/HEAD to read; that
-# ref is the fallback when the remote cannot be asked (and the only source `check` uses, which is
-# offline). Prints nothing when neither says.
-remote_default_branch() {  # $1 clone root, $2 "remote" to ask the remote first
-  local d=""
-  if [ "${2:-}" = remote ]; then
-    d=$(git -C "$1" ls-remote --symref origin HEAD 2>/dev/null | awk '$1 == "ref:" { sub("^refs/heads/", "", $2); print $2; exit }')
-  fi
-  [ -n "$d" ] || d=$(git -C "$1" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null | sed 's#^origin/##')
-  printf '%s\n' "$d"
-}
+def err(text):
+    sys.stderr.write(text)
+    sys.stderr.flush()
 
-# worktrunk guesses its default branch (a local main, else the remote's HEAD). A checkout on a
-# declared branch that is not the remote's default, with no local copy of that default, leaves it
-# expecting a branch that is not there: `wt remove` fails its branch step and `wt switch <default>`
-# refuses. So the declared branch is pinned in the clone's own git config. Nothing is set when
-# `branch:` is absent or is the remote's default. Without wt it is a note, not a failure.
-pin_worktrunk_default() {
-  local remote_def
-  [ -n "$BRANCH" ] || return 0
-  remote_def=$(remote_default_branch "$TARGET" remote)
-  [ -n "$remote_def" ] && [ "$remote_def" != "$BRANCH" ] || return 0
-  if ! command -v wt >/dev/null 2>&1; then
-    say "WARNING: wt is not installed, so worktrunk's default branch for $TARGET was not set to $BRANCH (the remote's is $remote_def); run: wt -C $TARGET config state default-branch set $BRANCH"
-    return 0
-  fi
-  wt -C "$TARGET" config state default-branch set "$BRANCH" >/dev/null \
-    || problem "could not set worktrunk's default branch to $BRANCH for $PROJECT (the remote's is $remote_def); run: wt -C $TARGET config state default-branch set $BRANCH"
-}
 
-# ---- clone, standard ----------------------------------------------------------------------------
-# Globals in: PROJECT URL TARGET BRANCH SINGLE FILTER WT_NAMES WT_DIRS
-do_clone_standard() {
-  local cur b i dir need_fetch="" wild='+refs/heads/*:refs/remotes/origin/*'
+def die(msg, code=1):
+    err("fleet-repo: %s\n" % msg)
+    raise Exit(code)
 
-  # Refused before anything else, and before any write: a container is changed over by a person,
-  # following the documented procedure, with the old directory kept aside. Converting it here would
-  # edit the only copy of whatever its worktrees hold.
-  if [ -n "$(container_gitdir "$TARGET")" ]; then
-    die "$TARGET is a bare container, but the manifest declares a standard clone for $PROJECT. Not converted and not touched: change it over by hand (docs/reference/standard-clone-changeover.md in the dotfiles), or revert the manifest entry"
-  fi
 
-  if [ -d "$TARGET" ] && [ -n "$(ls -A "$TARGET")" ]; then
-    # Only a clone whose root is exactly TARGET is reconciled. A directory of files, or one that is
-    # merely inside some other repository, would otherwise have worktrees and branches added to a
-    # repository that is not this entry's.
-    if [ "$(git -C "$TARGET" rev-parse --show-toplevel 2>/dev/null || true)" != "$(cd "$TARGET" && pwd -P)" ]; then
-      die "$TARGET already holds files and is not a clone of its own; refusing to clone into it"
-    fi
-    say "$TARGET already present; ensuring it is complete"
-  else
-    mkdir -p "$(dirname "$TARGET")"
-    # The same command mani runs for an entry with no clone:, so `mani sync` and this tool give one
-    # declaration the same checkout and the same fetch refspecs. A filter comes only from --filter=:
-    # the declared filter lives under container:, and declaring that makes the entry bare.
-    git clone ${BRANCH:+--branch "$BRANCH"} ${SINGLE:+--single-branch} ${FILTER:+"--filter=$FILTER"} "$URL" "$TARGET"
-  fi
+def say(msg):
+    out("fleet-repo: %s\n" % msg)
 
-  cur=$(git -C "$TARGET" branch --show-current)
-  # Reported, never switched: the checkout belongs to whoever works in it, and a switch could strand
-  # or carry their uncommitted work.
-  if [ -n "$BRANCH" ] && [ "$cur" != "$BRANCH" ]; then
-    say "NOTE: $TARGET is on ${cur:-a detached HEAD}; the manifest declares $BRANCH. Not switched"
-  fi
 
-  pin_worktrunk_default
+def problem(msg):
+    err("fleet-repo: WARNING: %s\n" % msg)
+    S.PROBLEMS += 1
 
-  # A worktree's branch must be fetched before it can be checked out. A single-branch clone fetches
-  # only its own branch, so each worktree branch it lacks gets a refspec of its own, as a bare
-  # container's declared set does; then one fetch serves them all.
-  while IFS= read -r b; do
-    [ -n "$b" ] || continue
-    has_ref_c "$TARGET" "refs/heads/$b" && continue
-    has_ref_c "$TARGET" "refs/remotes/origin/$b" && continue
-    if ! git -C "$TARGET" config --get-all remote.origin.fetch | grep -Fxq -- "$wild"; then
-      git -C "$TARGET" remote set-branches --add origin "$b"
-    fi
-    need_fetch=1
-  done <<EOF
-$WT_NAMES
-EOF
-  if [ -n "$need_fetch" ]; then
-    git -C "$TARGET" fetch --quiet origin || problem "fetch failed for $PROJECT; worktrees whose branch is not yet here cannot be made"
-  fi
 
-  i=0
-  while IFS= read -r b; do
-    i=$((i + 1))
-    [ -n "$b" ] || continue
-    dir=$(nth "$WT_DIRS" "$i")
-    if [ -e "$dir" ]; then say "worktree $dir already present"; continue; fi
-    if [ "$b" = "$cur" ]; then
-      problem "worktree $dir: branch $b is the checkout's own branch, and git allows a branch in one worktree only"
-      continue
-    fi
-    if ! has_ref_c "$TARGET" "refs/heads/$b"; then
-      if has_ref_c "$TARGET" "refs/remotes/origin/$b"; then
-        git -C "$TARGET" branch --quiet --track "$b" "origin/$b"
-      else
-        problem "worktree $dir: branch $b is not on the remote, so it cannot be created"
-        continue
-      fi
-    fi
-    if git -C "$TARGET" worktree add --quiet "$dir" "$b"; then
-      copy_listed_files "$TARGET" "$cur" "$b"
-      run_post_worktree_create_hook "$(cd "$dir" 2>/dev/null && pwd)"
-    else
-      problem "could not create worktree $dir for $b"
-    fi
-  done <<EOF
-$WT_NAMES
-EOF
+def usage_text():
+    return USAGE
 
-  # Upstreams: only where one is MISSING. In a standard clone a person may have pointed a branch at
-  # another remote on purpose; a missing one is never a choice, and without it `git pull` and
-  # `fleet-repo update` stop at "There is no tracking information".
-  for b in "$BRANCH" "$cur" $(printf '%s' "$WT_NAMES" | tr '\n' ' '); do
-    [ -n "$b" ] || continue
-    if has_ref_c "$TARGET" "refs/heads/$b" && has_ref_c "$TARGET" "refs/remotes/origin/$b" \
-       && ! git -C "$TARGET" rev-parse -q --verify "$b@{u}" >/dev/null 2>&1; then
-      git -C "$TARGET" branch --quiet --set-upstream-to="origin/$b" "$b"
-    fi
-  done
 
-  say "$TARGET ready (on ${cur:-a detached HEAD})"
-  run_post_worktree_create_hook "$(cd "$TARGET" 2>/dev/null && pwd)"
-  run_post_clone_hook
-  link_after "${PROJECT:-}"
-  [ "$PROBLEMS" -eq 0 ] || return 1
-}
+# ---- processes --------------------------------------------------------------------------------
 
-cmd_clone() {
-  local project="" url="" target="" filter="" branches="" use_url=0 pos=0 a
-  while [ $# -gt 0 ]; do
-    a=$1; shift
-    case "$a" in
-      -h|--help) usage; exit 0 ;;
-      --filter=*) filter=${a#--filter=}; [ -n "$filter" ] || die "--filter needs a spec, e.g. --filter=blob:none" 2 ;;
-      --branches=*) branches=${a#--branches=}; [ -n "$branches" ] || die "--branches needs all, default or a comma-separated list" 2 ;;
-      --url) use_url=1; url=${1:-}; [ -n "$url" ] || die "--url needs a repository url" 2; shift ;;
-      -*) die "unknown option '$a' (see --help)" 2 ;;
-      *)
-        pos=$((pos + 1))
-        if [ "$use_url" = 1 ]; then target=$a; [ "$pos" -le 1 ] || die "usage: fleet-repo clone --url <url> [target]" 2
-        else project=$a; [ "$pos" -le 1 ] || die "usage: fleet-repo clone <project>" 2; fi ;;
-    esac
-  done
-  if [ "$use_url" = 0 ] && [ -z "$project" ]; then die "usage: fleet-repo clone <project> | clone --url <url> [target]" 2; fi
+_sp = []
 
-  if [ "$use_url" = 1 ]; then
-    # No declaration: the manifest is not consulted, so every branch unless --branches says less.
-    URL=$url; EXPECT=""; MODE=all; LIST=""; WT_NAMES=""; WT_DIRS=""
-    if [ -z "$target" ]; then target=${url##*/}; target=${target%.git}; fi
-    TARGET=$target
-  else
-    load_manifest
-    load_entry "$project"
-    URL=$P_URL; TARGET=$P_TARGET; EXPECT=$P_EXPECT; MODE=$P_MODE; LIST=$P_LIST
-    PROJECT=$project; BRANCH=$P_BRANCH; SINGLE=$P_SINGLE
-    if [ "$P_LAYOUT" = standard ]; then
-      # --branches chooses what a bare container fetches; a standard clone's set is mani's
-      # (single_branch:), so the option would silently mean nothing here.
-      [ -z "$branches" ] || die "--branches applies to a bare container; $project is declared a standard clone (single_branch: in the manifest limits its fetch)" 2
-      FILTER=$filter
-      do_clone_standard
-      return
-    fi
-  fi
-  FILTER=${filter:-${P_FILTER:-}}
-  if [ -n "$branches" ]; then
-    case "$branches" in
-      all|default) MODE=$branches; LIST="" ;;
-      *) MODE=list; LIST=$(printf '%s\n' "$branches" | tr ',' '\n') ;;
-    esac
-  fi
-  do_clone
-}
 
-# ---- update -----------------------------------------------------------------------------------
-cmd_update() {
-  local project="" a b i dir branch before after out rc default dirs bare
-  while [ $# -gt 0 ]; do
-    a=$1; shift
-    case "$a" in
-      -h|--help) usage; exit 0 ;;
-      --project) project=${1:-}; [ -n "$project" ] || die "--project needs a name" 2; shift ;;
-      *) die "usage: fleet-repo update [--project <name>]" 2 ;;
-    esac
-  done
-  load_manifest
-  if [ -z "$project" ]; then
-    decl_into project --project "$PWD" \
-      || die "$PWD is not inside a repository the manifest declares (no entry's scope contains it); name one with --project" 2
-  fi
-  load_entry "$project"
-  dir="$MDIR/$P_PATH"
-  [ -d "$dir" ] || die "$project is not cloned at $dir; run: fleet-repo clone $project"
-  # Refused BEFORE the fetch: the manifest says this machine should hold a standard clone, so the
-  # container found instead is waiting to be changed over, and is left exactly as it is.
-  if [ "$P_LAYOUT" = standard ] && [ -n "$(container_gitdir "$dir")" ]; then
-    printf '[bare-container] %s: %s is a bare container, but the manifest declares a standard clone; not updated (change it over by hand, or revert the manifest entry)\n' "$project" "$dir"
-    exit 1
-  fi
-  # The link is a report and never fails the update; it is made first so a failed fetch leaves it.
-  link_after "$project"
-  # One fetch serves every worktree: they share the repository's git directory.
-  git -C "$dir" fetch --quiet origin || die "fetch failed for $project"
-  dirs="$dir
-"
-  i=0
-  while IFS= read -r b; do
-    i=$((i + 1))
-    [ -n "$b" ] || continue
-    dirs="$dirs$(nth "$WT_DIRS" "$i")
-"
-  done <<EOF
-$WT_NAMES
-EOF
-  while IFS= read -r dir; do
-    [ -n "$dir" ] || continue
-    if [ ! -d "$dir" ]; then
-      printf '%s: MISSING (run: fleet-repo clone %s)\n' "$dir" "$project"; PROBLEMS=$((PROBLEMS + 1)); continue
-    fi
-    branch=$(git -C "$dir" branch --show-current)
-    if [ -z "$branch" ]; then printf '%s: detached HEAD, skipped\n' "$dir"; continue; fi
-    if ! git -C "$dir" rev-parse -q --verify '@{u}' >/dev/null 2>&1; then
-      printf '%s: %s has no upstream, skipped (fleet-repo clone %s repairs it)\n' "$dir" "$branch" "$project"
-      PROBLEMS=$((PROBLEMS + 1)); continue
-    fi
-    before=$(git -C "$dir" rev-parse HEAD)
-    rc=0; out=$(git -C "$dir" merge --ff-only --quiet '@{u}' 2>&1) || rc=$?
-    if [ "$rc" -ne 0 ]; then
-      printf '%s: CANNOT fast-forward %s: %s\n' "$dir" "$branch" "$(printf '%s\n' "$out" | sed -n '1p')"
-      PROBLEMS=$((PROBLEMS + 1)); continue
-    fi
-    after=$(git -C "$dir" rev-parse HEAD)
-    if [ "$before" = "$after" ]; then printf '%s: %s already up to date\n' "$dir" "$branch"
-    else printf '%s: %s fast-forwarded %s..%s\n' "$dir" "$branch" "$(printf '%s' "$before" | cut -c1-7)" "$(printf '%s' "$after" | cut -c1-7)"; fi
-  done <<EOF
-$dirs
-EOF
-  [ "$PROBLEMS" -eq 0 ]
-}
+def _subprocess():
+    if not _sp:
+        import subprocess
+        _sp.append(subprocess)
+    return _sp[0]
 
-# ---- link ---------------------------------------------------------------------------------------
+
+def run(argv, check=True, capture=False, merge_err=False, quiet=False, stdin_text=None, cwd=None, err_null=False):
+    """Run argv. Returns (status, stdout text). With check, a non-zero status ends the tool with that
+    status, as an unguarded command did under `set -e`. capture keeps stdout; quiet drops it."""
+    sp = _subprocess()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    kw = {}
+    if capture:
+        kw["stdout"] = sp.PIPE
+    elif quiet:
+        kw["stdout"] = sp.DEVNULL
+    if merge_err:
+        kw["stderr"] = sp.STDOUT
+    elif err_null:
+        kw["stderr"] = sp.DEVNULL
+    if stdin_text is not None:
+        kw["stdin"] = sp.PIPE
+    if cwd is not None:
+        kw["cwd"] = cwd
+    try:
+        p = sp.Popen(argv, **kw)
+    except OSError as e:
+        import errno
+        if e.errno == errno.ENOEXEC and argv:
+            p = sp.Popen(["/bin/sh"] + list(argv), **kw)
+        else:
+            err("fleet-repo: %s: %s\n" % (argv[0], "command not found" if e.errno == errno.ENOENT else e.strerror))
+            rc = 127 if e.errno == errno.ENOENT else 126
+            if check:
+                raise Exit(rc)
+            return rc, ""
+    o, _ = p.communicate(stdin_text.encode("utf-8", "surrogateescape") if stdin_text is not None else None)
+    rc = p.returncode
+    text = o.decode("utf-8", "surrogateescape") if o is not None else ""
+    if check and rc != 0:
+        raise Exit(rc if rc > 0 else 128 - rc)
+    return rc, text
+
+
+def git(args, check=True, capture=False, merge_err=False, quiet=False, stdin_text=None, err_null=False):
+    return run(["git"] + list(args), check=check, capture=capture, merge_err=merge_err, quiet=quiet,
+               stdin_text=stdin_text, err_null=err_null)
+
+
+def have_command(name):
+    """`command -v name` for an external tool."""
+    for d in os.environ.get("PATH", "").split(":"):
+        c = os.path.join(d or ".", name)
+        if os.path.isfile(c) and os.access(c, os.X_OK):
+            return True
+    return False
+
+
+def mkdir_p(path):
+    try:
+        os.makedirs(path, exist_ok=True)
+    except OSError as e:
+        err("mkdir: cannot create directory '%s': %s\n" % (path, e.strerror))
+        raise Exit(1)
+
+
+def lines_of(text):
+    return text.split("\n")
+
+
+def nonempty_dir(path):
+    """`[ -n "$(ls -A path)" ]`."""
+    try:
+        return len(os.listdir(path)) > 0
+    except OSError:
+        return False
+
+
+def logical_pwd():
+    """$PWD as the shell keeps it: the logical path, symlinks not resolved."""
+    p = os.environ.get("PWD")
+    try:
+        if p and os.path.isabs(p) and os.path.samefile(p, "."):
+            return p
+    except OSError:
+        pass
+    return os.getcwd()
+
+
+def read_text(path):
+    with open(path, "rb") as f:
+        return f.read().decode("utf-8", "surrogateescape")
+
+
+# ---- the manifest, read through fleet-decl -----------------------------------------------------
+
+def sibling(name):
+    """A companion tool: next to this file (the source copy is named executable_<name>), else on
+    PATH. The sibling comes first so a checkout's tool and its companion move together."""
+    here = os.path.dirname(os.path.abspath(sys.argv[0]))
+    for c in (here + "/" + name, here + "/executable_" + name):
+        if os.path.isfile(c) and os.access(c, os.X_OK):
+            return c
+    for d in os.environ.get("PATH", "").split(":"):
+        c = os.path.join(d or ".", name)
+        if os.path.isfile(c) and os.access(c, os.X_OK):
+            return c
+    return ""
+
+
+FLEET_DECL = ""
+_fd = {"mod": None, "tried": False}
+
+
+class _Sink(object):
+    def __init__(self):
+        self.parts = []
+
+    def write(self, s):
+        self.parts.append(s)
+
+    def flush(self):
+        pass
+
+
+def _fd_import():
+    """Load fleet-decl as a module. The record is parsed once for the whole run (one `yq`), whatever
+    number of questions are asked of it. None when the file is not Python (an older shell copy on
+    PATH), in which case it is launched per question as before."""
+    _fd["tried"] = True
+    try:
+        with open(FLEET_DECL, "rb") as f:
+            first = f.readline()
+    except OSError:
+        return
+    if b"python" not in first:
+        return
+    import importlib.machinery
+    import importlib.util
+    try:
+        loader = importlib.machinery.SourceFileLoader("fleet_decl", FLEET_DECL)
+        spec = importlib.util.spec_from_loader("fleet_decl", loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+    except Exception:
+        return
+    original = mod.Record.load
+    cache = {"tree": None, "fail": None}
+
+    def load_once(self):
+        if cache["fail"] is not None:
+            raise mod.Exit(cache["fail"])
+        if cache["tree"] is None:
+            try:
+                original(self)
+            except mod.Exit as e:
+                cache["fail"] = e.code
+                raise
+            cache["tree"] = (self.root, self.projects, self.projects_is_map)
+        else:
+            self.root, self.projects, self.projects_is_map = cache["tree"]
+        return self
+
+    mod.Record.load = load_once
+    _fd["mod"] = mod
+
+
+def fleet_decl(args):
+    """`fleet-decl <args>` with stderr and stdout merged, as `2>&1` read it: (status, text)."""
+    if not _fd["tried"]:
+        _fd_import()
+    mod = _fd["mod"]
+    if mod is None:
+        rc, text = run([FLEET_DECL] + list(args), check=False, capture=True, merge_err=True)
+        return rc, text
+    del mod.OUT[:]
+    saved = sys.stderr
+    sink = _Sink()
+    sys.stderr = sink
+    try:
+        try:
+            mod.run(list(args))
+            rc = 0
+        except mod.Exit as e:
+            rc = e.code
+        except Exception as e:
+            del mod.OUT[:]
+            sink.write("fleet-decl: internal error (%s: %s); treat the record as unusable\n"
+                       % (type(e).__name__, e))
+            rc = 2
+    finally:
+        sys.stderr = saved
+    text = "".join(sink.parts) + "".join(mod.OUT)
+    del mod.OUT[:]
+    return rc, text
+
+
+def decl(*args):
+    """decl_into: the declared value, or None when nothing is declared (fleet-decl exit 1). Exit 2 ends
+    the tool: never `x=$(decl ..) || x=""`, which would turn an unreadable manifest into "nothing
+    declared", the collapse fleet-decl's exit codes exist to prevent."""
+    rc, text = fleet_decl(args)
+    if rc == 0:
+        return text.rstrip("\n")
+    if rc == 1:
+        return None
+    die("the manifest cannot be read: %s" % text.rstrip("\n"), 2)
+
+
+def projects_with(key):
+    rc, text = fleet_decl(["--projects-with", key])
+    if rc == 0:
+        return text.rstrip("\n")
+    if rc == 1:
+        return ""
+    die("the manifest cannot be read: %s" % text.rstrip("\n"), 2)
+
+
+def lexnorm(p):
+    """A path with . and .. collapsed lexically; relative input is taken against $PWD. Lexical
+    because a declared worktree path usually does not exist yet."""
+    if not p.startswith("/"):
+        p = logical_pwd() + "/" + p
+    outp = ""
+    for seg in p[1:].split("/"):
+        if seg in ("", "."):
+            continue
+        if seg == "..":
+            outp = outp[:outp.rfind("/")] if "/" in outp else ""
+        else:
+            outp = outp + "/" + seg
+    return outp or "/"
+
+
+def load_manifest():
+    """Sets RECORD and MDIR and exports what fleet-decl reads. Exit 2 with a message that names where
+    it looked."""
+    global FLEET_DECL
+    if not FLEET_DECL:
+        die("fleet-decl is not installed, so the manifest cannot be read", 2)
+    r = ""
+    fr = os.environ.get("FLEET_RECORD", "")
+    if fr:
+        r = fr
+        if not os.path.isfile(r):
+            die("FLEET_RECORD names %s, which does not exist" % r, 2)
+    else:
+        d = logical_pwd()
+        while True:
+            for n in ("mani.yaml", "mani.yml", ".mani.yaml", ".mani.yml"):
+                if os.path.isfile(d + "/" + n):
+                    r = d + "/" + n
+                    break
+            if r:
+                break
+            if d == "/":
+                break
+            d = os.path.dirname(d)
+        if not r and os.path.isfile(HOME + "/Devel/mani.yaml"):
+            r = HOME + "/Devel/mani.yaml"
+        if not r:
+            die("no manifest: looked for mani.yaml, mani.yml, .mani.yaml or .mani.yml at or above %s, and at "
+                "%s/Devel/mani.yaml (set FLEET_RECORD to name one)" % (logical_pwd(), HOME), 2)
+    base = os.path.dirname(r) or "."
+    if not base.startswith("/"):
+        base = logical_pwd() + "/" + base
+    S.MDIR = os.path.normpath(base)
+    S.RECORD = S.MDIR + "/" + os.path.basename(r)
+    os.environ["FLEET_RECORD"] = S.RECORD
+    if not os.environ.get("FLEET_DEVEL_ROOT"):
+        os.environ["FLEET_DEVEL_ROOT"] = S.MDIR
+
+
+def list_minus(a, b):
+    """The lines of a that are not lines of b (exact match), blank lines dropped, order and repeats kept."""
+    bs = set(b)
+    return [x for x in a if x.strip(" \t") and x not in bs]
+
+
+def list_dedupe(a):
+    seen = set()
+    res = []
+    for x in a:
+        if x.strip(" \t") and x not in seen:
+            seen.add(x)
+            res.append(x)
+    return res
+
+
+def brief(a):
+    items = [x for x in a if x.strip(" \t")]
+    s = " ".join(items[:5])
+    if len(items) > 5:
+        s += " (+%d more)" % (len(items) - 5)
+    return s
+
+
+def sort_unique(items):
+    """`sort -u` in the caller's locale (fleet-decl's own collation key)."""
+    mod = _fd["mod"]
+    key = mod.collate_key if mod is not None else (lambda s: s)
+    return sorted(set(items), key=key)
+
+
+# ---- git, read from its files ------------------------------------------------------------------
+# Each reader answers from the files git keeps the fact in and returns None where it cannot be sure
+# (a layout it does not recognize, reftable refs): the caller then asks git, so the answer stays git's.
+
+_cfg_cache = {}
+
+
+def parse_config(text):
+    """A git config file as (section, subsection, key, value) rows; section and key lower-cased,
+    value None for a key with no `=` (true)."""
+    rows = []
+    i = 0
+    n = len(text)
+    sec = None
+    sub = None
+    while i < n:
+        c = text[i]
+        if c in " \t\r\n":
+            i += 1
+            continue
+        if c in "#;":
+            j = text.find("\n", i)
+            i = n if j < 0 else j + 1
+            continue
+        if c == "[":
+            i += 1
+            j = i
+            while j < n and (text[j].isalnum() or text[j] in "-."):
+                j += 1
+            name = text[i:j]
+            i = j
+            sub = None
+            if "." in name:
+                name, sub = name.split(".", 1)
+            while i < n and text[i] in " \t":
+                i += 1
+            if i < n and text[i] == '"':
+                i += 1
+                buf = []
+                while i < n and text[i] != '"' and text[i] != "\n":
+                    if text[i] == "\\" and i + 1 < n:
+                        i += 1
+                    buf.append(text[i])
+                    i += 1
+                sub = "".join(buf)
+                if i < n and text[i] == '"':
+                    i += 1
+            while i < n and text[i] in " \t":
+                i += 1
+            if i < n and text[i] == "]":
+                i += 1
+            sec = name.lower()
+            continue
+        j = i
+        while j < n and (text[j].isalnum() or text[j] == "-"):
+            j += 1
+        key = text[i:j].lower()
+        i = j
+        if not key:
+            i += 1
+            continue
+        while i < n and text[i] in " \t":
+            i += 1
+        val = None
+        if i < n and text[i] == "=":
+            i += 1
+            while i < n and text[i] in " \t":
+                i += 1
+            buf = []
+            keep = 0
+            inq = False
+            while i < n:
+                ch = text[i]
+                if ch == "\n":
+                    break
+                if ch == "\\" and i + 1 < n:
+                    nx = text[i + 1]
+                    if nx == "\n":
+                        i += 2
+                        continue
+                    if nx == "\r" and text[i + 2:i + 3] == "\n":
+                        i += 3
+                        continue
+                    buf.append({"n": "\n", "t": "\t", "b": "\b"}.get(nx, nx))
+                    keep = len(buf)
+                    i += 2
+                    continue
+                if ch == '"':
+                    inq = not inq
+                    keep = len(buf)
+                    i += 1
+                    continue
+                if not inq and ch in "#;":
+                    while i < n and text[i] != "\n":
+                        i += 1
+                    break
+                buf.append(ch)
+                if inq or ch not in " \t\r":
+                    keep = len(buf)
+                i += 1
+            val = "".join(buf[:keep])
+        if sec is not None:
+            rows.append((sec, sub, key, val))
+    return rows
+
+
+def read_config(path):
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    sig = (st.st_mtime_ns, st.st_size, st.st_ino)
+    c = _cfg_cache.get(path)
+    if c is not None and c[0] == sig:
+        return c[1]
+    try:
+        rows = parse_config(read_text(path))
+    except OSError:
+        return None
+    _cfg_cache[path] = (sig, rows)
+    return rows
+
+
+def config_all(common, section, sub, key):
+    """`git config --get-all section[.sub].key` from the repository's own config file; None if that
+    file cannot be read."""
+    rows = read_config(common + "/config")
+    if rows is None:
+        return None
+    return [v for (s, u, k, v) in rows if s == section and u == sub and k == key]
+
+
+def config_get(common, section, sub, key):
+    """The last value, or "" when unset (a key with no value reads as "true")."""
+    vals = config_all(common, section, sub, key)
+    if not vals:
+        return ""
+    v = vals[-1]
+    return "true" if v is None else v
+
+
+def uses_reftable(common):
+    rows = read_config(common + "/config") or []
+    return any(s == "extensions" and k == "refstorage" for (s, u, k, v) in rows)
+
+
+def worktree_gitdirs(path):
+    """(git dir, common dir) of the work tree at `path` from its own `.git`; None when `path` has no
+    `.git` of its own or it is not a shape this reads."""
+    g = path + "/.git"
+    if os.path.isdir(g):
+        return g, g
+    if os.path.isfile(g):
+        try:
+            line = read_text(g).split("\n", 1)[0]
+        except OSError:
+            return None
+        if not line.startswith("gitdir:"):
+            return None
+        gd = line[len("gitdir:"):].strip()
+        if not gd.startswith("/"):
+            gd = path + "/" + gd
+        gd = os.path.normpath(gd)
+        cf = gd + "/commondir"
+        if os.path.isfile(cf):
+            try:
+                cd = read_text(cf).split("\n", 1)[0]
+            except OSError:
+                return None
+            if not cd.startswith("/"):
+                cd = gd + "/" + cd
+            return gd, os.path.realpath(cd)
+        return gd, gd
+    return None
+
+
+def common_of(gitdir):
+    """The common directory of a git directory (a bare container's own, or a worktree's admin dir)."""
+    cf = gitdir + "/commondir"
+    if os.path.isfile(cf):
+        try:
+            cd = read_text(cf).split("\n", 1)[0]
+        except OSError:
+            return gitdir
+        if not cd.startswith("/"):
+            cd = gitdir + "/" + cd
+        return os.path.realpath(cd)
+    return gitdir
+
+
+def is_bare(gd):
+    """`git --git-dir=gd rev-parse --is-bare-repository` is true."""
+    if not os.path.isfile(gd + "/HEAD"):
+        return False
+    vals = config_all(gd, "core", None, "bare")
+    if not vals:
+        rc, o = git(["--git-dir=" + gd, "rev-parse", "--is-bare-repository"], check=False, capture=True, err_null=True)
+        return rc == 0 and o.strip() == "true"
+    v = vals[-1]
+    return v is None or v.strip().lower() in ("true", "yes", "on", "1")
+
+
+def head_branch(gd):
+    """`git symbolic-ref --short HEAD` for a git directory: the branch name, or ""."""
+    try:
+        line = read_text(gd + "/HEAD").split("\n", 1)[0]
+    except OSError:
+        return ""
+    if line.startswith("ref: refs/heads/"):
+        return line[len("ref: refs/heads/"):]
+    return ""
+
+
+_packed = {}
+
+
+def packed_refs(common):
+    p = common + "/packed-refs"
+    try:
+        st = os.stat(p)
+    except OSError:
+        return {}
+    sig = (st.st_mtime_ns, st.st_size, st.st_ino)
+    c = _packed.get(p)
+    if c is not None and c[0] == sig:
+        return c[1]
+    refs = {}
+    try:
+        for line in read_text(p).split("\n"):
+            if not line or line[0] in "#^":
+                continue
+            sha, _, name = line.partition(" ")
+            refs[name] = sha
+    except OSError:
+        return {}
+    _packed[p] = (sig, refs)
+    return refs
+
+
+def ref_sha(common, ref, depth=0):
+    """What `git rev-parse -q --verify <ref>` prints for a full ref name, or None."""
+    if depth > 5:
+        return None
+    try:
+        with open(common + "/" + ref, "rb") as f:
+            data = f.read().decode("utf-8", "surrogateescape").split("\n", 1)[0].strip()
+        if data.startswith("ref:"):
+            return ref_sha(common, data[4:].strip(), depth + 1)
+        if re.match(r"^[0-9a-f]{40,64}$", data):
+            return data
+        return None
+    except IsADirectoryError:
+        return None
+    except OSError:
+        pass
+    return packed_refs(common).get(ref)
+
+
+def has_ref_in(common, ref):
+    if uses_reftable(common):
+        rc, _ = git(["--git-dir=" + common, "rev-parse", "-q", "--verify", ref], check=False, quiet=True, err_null=True)
+        return rc == 0
+    return ref_sha(common, ref) is not None
+
+
+def has_ref(gitdir, ref):
+    """has_ref: a repository named by its git directory."""
+    return has_ref_in(common_of(gitdir), ref)
+
+
+def has_ref_c(wt, ref):
+    """has_ref_c: a repository named by its working directory."""
+    gd = worktree_gitdirs(wt)
+    if gd is None:
+        rc, _ = git(["-C", wt, "rev-parse", "-q", "--verify", ref], check=False, quiet=True, err_null=True)
+        return rc == 0
+    return has_ref_in(gd[1], ref)
+
+
+def refspec_map(common, remote, ref):
+    """The remote-tracking ref a fetch refspec of `remote` stores `ref` in, or None."""
+    for spec in config_all(common, "remote", remote, "fetch") or []:
+        if spec is None:
+            continue
+        s = spec[1:] if spec.startswith("+") else spec
+        src, _, dst = s.partition(":")
+        if not dst:
+            continue
+        if "*" in src:
+            pre, _, post = src.partition("*")
+            if ref.startswith(pre) and ref.endswith(post) and len(ref) >= len(pre) + len(post):
+                mid = ref[len(pre):len(ref) - len(post)]
+                return dst.replace("*", mid, 1)
+        elif src == ref:
+            return dst
+    return None
+
+
+def upstream_ok(common, branch):
+    """`git rev-parse -q --verify <branch>@{u}` succeeds: the branch names an upstream and the
+    remote-tracking ref it stands for exists."""
+    remote = config_get(common, "branch", branch, "remote")
+    merge = config_get(common, "branch", branch, "merge")
+    if not remote or not merge:
+        return False
+    if remote == ".":
+        return has_ref_in(common, merge)
+    ref = refspec_map(common, remote, merge)
+    return ref is not None and has_ref_in(common, ref)
+
+
+def upstream_ok_c(wt, branch):
+    gd = worktree_gitdirs(wt)
+    if gd is None or uses_reftable(gd[1]):
+        spec = (branch + "@{u}") if branch else "@{u}"
+        rc, _ = git(["-C", wt, "rev-parse", "-q", "--verify", spec], check=False, quiet=True, err_null=True)
+        return rc == 0
+    return upstream_ok(gd[1], branch)
+
+
+def current_branch(wt):
+    """`git -C wt branch --show-current`."""
+    gd = worktree_gitdirs(wt)
+    if gd is None:
+        return git(["-C", wt, "branch", "--show-current"], capture=True)[1].rstrip("\n")
+    return head_branch(gd[0])
+
+
+def head_sha(wt):
+    """`git -C wt rev-parse HEAD`."""
+    gd = worktree_gitdirs(wt)
+    if gd is not None and not uses_reftable(gd[1]):
+        try:
+            line = read_text(gd[0] + "/HEAD").split("\n", 1)[0]
+        except OSError:
+            line = ""
+        if line.startswith("ref: "):
+            sha = ref_sha(gd[1], line[5:].strip())
+            if sha:
+                return sha
+        elif re.match(r"^[0-9a-f]{40,64}$", line):
+            return line
+    return git(["-C", wt, "rev-parse", "HEAD"], capture=True)[1].rstrip("\n")
+
+
+def is_own_toplevel(path):
+    """`git -C path rev-parse --show-toplevel` names path itself."""
+    gd = worktree_gitdirs(path)
+    if gd is None:
+        rc, o = git(["-C", path, "rev-parse", "--show-toplevel"], check=False, capture=True, err_null=True)
+        top = o.rstrip("\n") if rc == 0 else ""
+        return top != "" and top == os.path.realpath(path)
+    if not os.path.isfile(gd[0] + "/HEAD"):
+        return False
+    if os.path.isdir(path + "/.git") and is_bare(gd[0]):
+        return False
+    return True
+
+
+def managed_refspecs(gitdir):
+    """The branch names (or *) behind the container's `+refs/heads/X:refs/remotes/origin/X` fetch
+    refspecs. Other refspecs are somebody else's and left alone."""
+    vals = config_all(common_of(gitdir), "remote", "origin", "fetch")
+    if vals is None:
+        vals = git(["--git-dir=" + gitdir, "config", "--get-all", "remote.origin.fetch"], check=False,
+                   capture=True, err_null=True)[1].split("\n")
+    res = []
+    for v in vals:
+        m = re.match(r"^\+refs/heads/([^:]*):refs/remotes/origin/(.*)$", v or "")
+        if m and m.group(1) == m.group(2):
+            res.append(m.group(1))
+    return res
+
+
+def check_ref_format(name):
+    """`git check-ref-format <name>` (no options) succeeds."""
+    if not name or name.endswith("/") or name.endswith(".") or ".." in name or "@{" in name or name == "@":
+        return False
+    if "//" in name or "/" not in name:
+        return False
+    if re.search(r"[\x00-\x20\x7f~^:?*\[\\]", name):
+        return False
+    for comp in name.split("/"):
+        if comp.startswith(".") or comp.endswith(".lock"):
+            return False
+    return True
+
+
+def container_gitdir(c):
+    """The git directory of the container at c, or "" if it is not one. Two shapes:
+      new  <c>/.git is a directory holding a bare repository
+      old  <c>/.git is a file reading "gitdir: ./.bare", and <c>/.bare is the bare repository
+    An ordinary clone's <c>/.git is also a directory, so the new shape also requires core.bare."""
+    g = c + "/.git"
+    if os.path.isdir(g):
+        if is_bare(g):
+            return g
+    elif os.path.isfile(g) and os.path.isdir(c + "/.bare"):
+        try:
+            line = read_text(g).split("\n", 1)[0]
+        except OSError:
+            line = ""
+        if line == "gitdir: ./.bare":
+            return c + "/.bare"
+    return ""
+
+
+def remote_default_branch(root, ask_remote=False):
+    """The remote's default branch as the clone knows it, for a standard clone. Asked of the remote
+    first (`ls-remote --symref`), because a single-branch clone has no refs/remotes/origin/HEAD to
+    read; that ref is the fallback when the remote cannot be asked (and the only source `check`
+    uses, which is offline). "" when neither says."""
+    d = ""
+    if ask_remote:
+        rc, o = git(["-C", root, "ls-remote", "--symref", "origin", "HEAD"], check=False, capture=True, err_null=True)
+        for line in o.split("\n"):
+            f = line.split()
+            if len(f) >= 2 and f[0] == "ref:":
+                d = re.sub(r"^refs/heads/", "", f[1])
+                break
+    if not d:
+        gd = worktree_gitdirs(root)
+        if gd is not None and not uses_reftable(gd[1]):
+            try:
+                line = read_text(gd[1] + "/refs/remotes/origin/HEAD").split("\n", 1)[0]
+            except OSError:
+                line = ""
+            if line.startswith("ref: refs/remotes/"):
+                d = line[len("ref: refs/remotes/"):]
+        else:
+            rc, o = git(["-C", root, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"], check=False, capture=True, err_null=True)
+            d = o.rstrip("\n")
+        d = re.sub(r"^origin/", "", d)
+    return d
+
+
+# ---- the entry ---------------------------------------------------------------------------------
+
+def load_worktree_dir():
+    """Sets WORKTREE_DIR, once, to the directory a standard clone nests worktrees under, from the
+    worktree-dir file the dotfiles render (the usage text's "A declared worktree with no path")."""
+    f = os.environ.get("FLEET_REPO_WORKTREE_DIR_FILE") or (
+        (os.environ.get("XDG_CONFIG_HOME") or (HOME + "/.config")) + "/worktrunk/worktree-dir")
+    if S.WORKTREE_DIR:
+        return
+    if not os.path.isfile(f):
+        S.WORKTREE_DIR = ".worktrees"
+        return
+    try:
+        first = read_text(f).split("\n", 1)[0]
+    except OSError:
+        first = ""
+    v = first.strip(" \t\n\v\f\r")
+    if (v == "" or v.startswith("/") or v.endswith("/") or "//" in v or re.search(r"[^A-Za-z0-9._/-]", v)
+            or v in (".", "..") or v.startswith("./") or v.startswith("../") or v.endswith("/.")
+            or v.endswith("/..") or "/./" in v or "/../" in v):
+        die("the worktree-dir file %s reads '%s'; want a relative directory such as .worktrees" % (f, v), 2)
+    S.WORKTREE_DIR = v
+
+
+def load_entry(p):
+    """Fills the P_* globals and WT_NAMES / WT_DIRS (parallel lists; WT_DIRS absolute)."""
+    if p == "" or re.search(r"[^A-Za-z0-9_.-]", p):
+        die("'%s' is not a manifest project name" % p, 2)
+    v = decl("--entry", p, "url")
+    if v is None:
+        die("no such project in %s, or it has no url: %s" % (S.RECORD, p), 2)
+    S.P_URL = v
+    v = decl("--entry", p, "path")
+    if v is None:
+        die("project %s has no path in %s" % (p, S.RECORD), 2)
+    S.P_PATH = v
+    if not S.P_URL:
+        die("project %s has no url" % p, 2)
+    if not S.P_PATH:
+        die("project %s has no path" % p, 2)
+    v = decl("--layout", p)
+    if v is None:
+        die("project %s is not declared in %s" % (p, S.RECORD), 2)
+    S.P_LAYOUT = v
+    v = decl("--entry", p, "branch")
+    S.P_BRANCH = v if v is not None else ""
+    S.P_SINGLE = ""
+    v = decl("--entry", p, "single_branch")
+    if v is not None and v == "true":
+        S.P_SINGLE = "1"
+    if S.P_LAYOUT == "standard":
+        # The repository root IS path: mani clones there and runs tasks there.
+        S.P_TARGET = lexnorm(S.MDIR + "/" + S.P_PATH)
+        S.P_EXPECT = ""
+    else:
+        # mani's path names the DEFAULT-BRANCH WORKTREE, so the container is its parent.
+        S.P_TARGET = lexnorm(S.MDIR + "/" + (os.path.dirname(S.P_PATH) or "."))
+        S.P_EXPECT = os.path.basename(S.P_PATH)
+    v = decl("--entry", p, "container.filter")
+    S.P_FILTER = v if v is not None else ""
+    S.P_MODE = "all"
+    S.P_LIST = ""
+    v = decl("--entry-list", p, "container.branches")
+    if v is not None:
+        S.P_MODE = "list"
+        S.P_LIST = v
+    else:
+        v = decl("--entry", p, "container.branches")
+        if v is not None:
+            S.P_MODE = v
+        else:
+            v = decl("--fleet-list", "containerDefaults.branches")
+            if v is not None:
+                S.P_MODE = "list"
+                S.P_LIST = v
+            else:
+                v = decl("--fleet", "containerDefaults.branches")
+                if v is not None:
+                    S.P_MODE = v
+    if S.P_MODE == "[]":
+        S.P_MODE = "list"
+        S.P_LIST = ""
+    if S.P_MODE not in ("all", "default", "list"):
+        die("container.branches for %s is '%s': want all, default or a list (fleet-decl --check says more)"
+            % (p, S.P_MODE), 2)
+    S.WT_NAMES = []
+    S.WT_DIRS = []
+    names = decl("--entry-list", p, "worktrees", "name")
+    if names is not None:
+        paths = decl("--entry-list", p, "worktrees", "path")
+        plines = (paths if paths is not None else "").split("\n")
+        for i, n in enumerate(names.split("\n")):
+            if not n:
+                continue
+            rel = plines[i] if i < len(plines) else ""
+            # Undeclared: where worktrunk would put it, a branch's slashes becoming dashes.
+            if not rel:
+                if S.P_LAYOUT == "standard":
+                    load_worktree_dir()
+                    rel = S.WORKTREE_DIR + "/" + n.replace("/", "-")
+                else:
+                    rel = "../" + n
+            S.WT_NAMES.append(n)
+            S.WT_DIRS.append(lexnorm(S.MDIR + "/" + S.P_PATH + "/" + rel))
+
+
+def names_text():
+    return "".join(n + "\n" for n in S.WT_NAMES)
+
+
+# ---- hooks and the worktree-include copy ---------------------------------------------------------
+
+def abs_dir(d):
+    """`$(cd "$d" 2>/dev/null && pwd)`: the directory's logical absolute path, or "" if it is not one."""
+    if not os.path.isdir(d):
+        return ""
+    return d if d.startswith("/") else os.path.normpath(logical_pwd() + "/" + d)
+
+
+def run_post_worktree_create_hook(path):
+    """CONTRACT: ~/.dotlocal/hooks/post-worktree-create <absolute-worktree-path>
+    A new worktree is the moment a per-worktree defect is BORN and the cheapest moment to catch it.
+    This base repo is public and must not depend on any private tooling, so it does not name a
+    checker; it offers a documented hook and runs it if something has been installed there. ADVISORY
+    ONLY: the exit status is discarded."""
+    hook = HOME + "/.dotlocal/hooks/post-worktree-create"
+    if not os.access(hook, os.X_OK):
+        return
+    run([hook, path], check=False)
+
+
+def run_post_clone_hook():
+    """CONTRACT: ~/.dotlocal/hooks/post-clone <absolute-repository-path> <project>
+    Runs at the end of every `clone <project>`, fresh or reconciling, in either layout; the path is the
+    standard clone's root or the bare container's directory. NOT ADVISORY: a hook that fails leaves
+    the clone incomplete, so it is a problem and the exit is 1; the clone itself is left in place.
+    `clone --url` has no manifest entry to hand over and does not run it."""
+    hook = HOME + "/.dotlocal/hooks/post-clone"
+    if not (S.PROJECT and os.access(hook, os.X_OK)):
+        return
+    path = abs_dir(S.TARGET)
+    if not path:
+        problem("post-clone hook not run: %s is not a directory" % S.TARGET)
+        return
+    rc, _ = run([hook, path, S.PROJECT], check=False)
+    if rc != 0:
+        problem("the post-clone hook (%s) failed for %s; the clone is in place but incomplete" % (hook, S.PROJECT))
+
+
+def copy_listed_files(primary, primary_branch, new_branch):
+    """A new worktree gets a copy of the gitignored files its repository lists in a .worktreeinclude at
+    the root of the primary worktree: the standard in docs/reference/repository-layouts.md. The copy
+    itself is worktrunk's (`wt step copy-ignored`). A failed copy is a warning and not a failed clone."""
+    if not os.path.isfile(primary + "/.worktreeinclude"):
+        return
+    if not have_command("wt"):
+        say("NOTE: %s lists files in .worktreeinclude, but wt is not installed, so worktree %s did not get them"
+            % (primary, new_branch))
+        return
+    rc, _ = run(["wt", "-C", primary, "step", "copy-ignored", "--require-include", "--from", primary_branch,
+                 "--to", new_branch], check=False, quiet=True)
+    if rc != 0:
+        err("fleet-repo: WARNING: could not copy the files listed in %s/.worktreeinclude into worktree %s\n"
+            % (primary, new_branch))
+
+
+def pin_worktrunk_default():
+    """worktrunk guesses its default branch (a local main, else the remote's HEAD). A checkout on a
+    declared branch that is not the remote's default, with no local copy of that default, leaves it
+    expecting a branch that is not there. So the declared branch is pinned in the clone's own git
+    config. Nothing is set when `branch:` is absent or is the remote's default."""
+    if not S.BRANCH:
+        return
+    remote_def = remote_default_branch(S.TARGET, True)
+    if not (remote_def and remote_def != S.BRANCH):
+        return
+    if not have_command("wt"):
+        say("WARNING: wt is not installed, so worktrunk's default branch for %s was not set to %s (the remote's is %s); "
+            "run: wt -C %s config state default-branch set %s" % (S.TARGET, S.BRANCH, remote_def, S.TARGET, S.BRANCH))
+        return
+    rc, _ = run(["wt", "-C", S.TARGET, "config", "state", "default-branch", "set", S.BRANCH], check=False, quiet=True)
+    if rc != 0:
+        problem("could not set worktrunk's default branch to %s for %s (the remote's is %s); run: wt -C %s config "
+                "state default-branch set %s" % (S.BRANCH, S.PROJECT, remote_def, S.TARGET, S.BRANCH))
+
+
+# ---- clone, bare container -----------------------------------------------------------------------
+
+def do_clone():
+    """Globals in: URL TARGET EXPECT FILTER MODE LIST WT_NAMES WT_DIRS"""
+    wild = "+refs/heads/*:refs/remotes/origin/*"
+    fresh = False
+    bare = container_gitdir(S.TARGET)
+
+    # A directory that already holds files but is not a container is refused: making it one would put a
+    # .git into whatever it was.
+    if not bare and os.path.isdir(S.TARGET) and nonempty_dir(S.TARGET):
+        if S.BRANCH:
+            die("%s already holds files and is not a container; nothing was created. This entry declares a container "
+                "(clone:, container: or worktrunk.layout: bare) AND branch:, which only a standard clone uses: the "
+                "manifest change looks half made. Finish it (remove the container clause) or revert it" % S.TARGET)
+        die("%s already holds files and is not a container; refusing to clone into it. As a mani clone: command, "
+            "path: must name the worktree, <container>/<default-branch>, and the container is its parent" % S.TARGET)
+
+    if bare:
+        say("%s already present; ensuring it is complete" % S.TARGET)
+    else:
+        fresh = True
+        bare = S.TARGET + "/.git"
+        mkdir_p(S.TARGET)
+        flt = ["--filter=" + S.FILTER] if S.FILTER else []
+        if S.MODE == "all":
+            # A bare clone records no fetch refspec, so it is given at clone time and the clone itself
+            # fills refs/remotes/origin/*: a fresh `all` clone needs no second fetch.
+            git(["clone", "--bare"] + flt + ["-c", "remote.origin.fetch=" + wild, S.URL, bare])
+        else:
+            # Only the default branch comes down; the rest of the fetched set is added below.
+            git(["clone", "--bare", "--single-branch"] + flt + [S.URL, bare])
+
+    # The default branch comes from the bare clone's own HEAD, which git set from the remote's HEAD at
+    # clone time.
+    default = head_branch(bare)
+    if not default:
+        die("could not determine the default branch of %s" % S.URL)
+
+    # --- the fetched set: refspecs
+    if S.MODE == "all":
+        want = ["*"]
+    else:
+        desired = list_dedupe(("%s\n%s%s\n" % (default, names_text(), S.LIST)).split("\n"))
+        # Only branches that exist on the remote: a refspec for a missing one makes every later fetch
+        # fail with "couldn't find remote ref". One listing, exact-string match.
+        rc, o = git(["--git-dir=" + bare, "ls-remote", "--heads", "origin"], check=False, capture=True)
+        if rc != 0:
+            die("cannot list the branches of %s" % S.URL)
+        remote_heads = set(re.sub(r"^[0-9a-f]*[ \t\n\v\f\r]*refs/heads/", "", ln) for ln in o.rstrip("\n").split("\n"))
+        want = []
+        for b in desired:
+            if not b:
+                continue
+            if not check_ref_format("refs/heads/" + b):
+                problem("'%s' is not a valid branch name; skipped" % b)
+            elif b == default or b in remote_heads:
+                want.append(b)
+            else:
+                problem("branch %s is declared but does not exist on the remote; skipped" % b)
+    have = managed_refspecs(bare)
+    drop = list_minus(have, want)
+    add = list_minus(want, have)
+    for b in drop:
+        git(["--git-dir=" + bare, "config", "--fixed-value", "--unset-all", "remote.origin.fetch",
+             "+refs/heads/%s:refs/remotes/origin/%s" % (b, b)])
+    for b in add:
+        if b == "*":
+            git(["--git-dir=" + bare, "config", "--add", "remote.origin.fetch", wild])
+        else:
+            git(["--git-dir=" + bare, "remote", "set-branches", "--add", "origin", b])
+
+    # A fresh `all` clone already fetched everything; every other case fetches once.
+    if not fresh or S.MODE != "all":
+        git(["--git-dir=" + bare, "fetch", "--quiet", "origin"])
+
+    # --- branches no longer declared
+    if S.MODE != "all":
+        # Remote-tracking refs outside the set go, in ONE update-ref transaction. Empty input is a no-op.
+        keep_refs = ["refs/remotes/origin/" + b for b in want if b.strip(" \t")]
+        rc, o = git(["--git-dir=" + bare, "for-each-ref", "--format=%(refname)", "refs/remotes/origin/"],
+                    check=False, capture=True)
+        have_refs = [ln for ln in o.split("\n") if ln and ln != "refs/remotes/origin/HEAD"] if rc == 0 else []
+        gone = list_minus(have_refs, keep_refs)
+        if gone:
+            git(["--git-dir=" + bare, "update-ref", "--stdin"],
+                stdin_text="".join("delete %s\n" % g for g in gone))
+            say("dropped %d remote-tracking ref(s) no longer declared" % len(gone))
+            # Never delete what may hold work: say what survives, and how to remove it.
+            _, o = git(["--git-dir=" + bare, "worktree", "list", "--porcelain"], capture=True)
+            wts = []
+            p = ""
+            for ln in o.split("\n"):
+                if ln.startswith("worktree "):
+                    p = ln[9:]
+                if ln.startswith("branch refs/heads/"):
+                    wts.append((ln[18:], p))
+            for b in gone:
+                n = b[len("refs/remotes/origin/"):] if b.startswith("refs/remotes/origin/") else b
+                if has_ref(bare, "refs/heads/" + n):
+                    say("kept local branch %s (no longer declared; remove with: git branch -D %s)" % (n, n))
+                for br, d in wts:
+                    if br == n:
+                        say("kept worktree %s for %s (no longer declared; remove with: wt -C %s/%s remove "
+                            "--no-delete-branch %s)" % (d, n, S.TARGET, default, n))
+
+    # A bare clone creates a local branch for every remote branch, so `git branch` lists them all. On a
+    # FRESH clone keep only the default. Never on an existing container: a local branch there is somebody's.
+    if fresh and S.MODE == "all":
+        _, o = git(["--git-dir=" + bare, "for-each-ref", "--format=delete %(refname)", "refs/heads/"], capture=True)
+        keep = "delete refs/heads/" + default
+        lines = [ln for ln in o.split("\n") if ln and ln != keep]
+        git(["--git-dir=" + bare, "update-ref", "--stdin"], stdin_text="".join(ln + "\n" for ln in lines))
+
+    if S.EXPECT and S.EXPECT != default:
+        err("fleet-repo: WARNING: manifest expects the worktree at %s/%s, but the default branch is %s.\n"
+            % (S.TARGET, S.EXPECT, default))
+        err("            Creating %s. Update the manifest path, or that path will not resolve.\n" % default)
+
+    # --- worktrees
+    if os.path.isdir(S.TARGET + "/" + default):
+        say("worktree %s/%s already present" % (S.TARGET, default))
+    else:
+        git(["-C", S.TARGET, "worktree", "add", default, default])
+
+    for i, b in enumerate(S.WT_NAMES):
+        if b == default:
+            continue                      # the default has its own worktree above
+        d = S.WT_DIRS[i]
+        if os.path.exists(d):
+            say("worktree %s already present" % d)
+            continue
+        if not has_ref(bare, "refs/heads/" + b):
+            if has_ref(bare, "refs/remotes/origin/" + b):
+                git(["--git-dir=" + bare, "branch", "--quiet", "--track", b, "origin/" + b])
+            else:
+                problem("worktree %s: branch %s is not on the remote, so it cannot be created" % (d, b))
+                continue
+        rc, _ = git(["-C", S.TARGET, "worktree", "add", d, b], check=False)
+        if rc == 0:
+            copy_listed_files(S.TARGET + "/" + default, default, b)
+            run_post_worktree_create_hook(abs_dir(d))
+        else:
+            problem("could not create worktree %s for %s" % (d, b))
+
+    # A bare clone records no upstream, so `git pull` in a worktree stops at "There is no tracking
+    # information". Set it on every run for every branch that has a worktree, so a re-run also repairs a
+    # container cloned before this line existed. (Skipped when the branch already tracks that ref, which
+    # is what the command would write.)
+    for b in [default] + list(S.WT_NAMES):
+        if has_ref(bare, "refs/heads/" + b) and has_ref(bare, "refs/remotes/origin/" + b):
+            common = common_of(bare)
+            if (config_all(common, "branch", b, "remote") == ["origin"]
+                    and config_all(common, "branch", b, "merge") == ["refs/heads/" + b]):
+                continue
+            git(["--git-dir=" + bare, "branch", "--set-upstream-to=origin/" + b, b], quiet=True)
+
+    # A filter is applied by `git clone`, so it cannot be applied here.
+    if not fresh and S.FILTER:
+        pv = config_get(common_of(bare), "remote", "origin", "promisor")
+        if pv != "true":
+            say("NOTE: filter %s is declared but %s is not a partial clone; not applied (a filter applies to a "
+                "fresh clone only; re-clone to change it)" % (S.FILTER, S.TARGET))
+
+    say("%s ready (default branch: %s)" % (S.TARGET, default))
+    # ABSOLUTIZE before handing the path over: a hook that receives a relative path resolves it against
+    # whatever directory it runs in.
+    run_post_worktree_create_hook(abs_dir(S.TARGET + "/" + default))
+    run_post_clone_hook()
+    link_after(S.PROJECT)
+    return 0 if S.PROBLEMS == 0 else 1
+
+
+# ---- clone, standard ------------------------------------------------------------------------------
+
+def do_clone_standard():
+    """Globals in: PROJECT URL TARGET BRANCH SINGLE FILTER WT_NAMES WT_DIRS"""
+    wild = "+refs/heads/*:refs/remotes/origin/*"
+    need_fetch = False
+
+    # Refused before anything else, and before any write: a container is changed over by a person,
+    # following the documented procedure, with the old directory kept aside.
+    if container_gitdir(S.TARGET):
+        die("%s is a bare container, but the manifest declares a standard clone for %s. Not converted and not "
+            "touched: change it over by hand (docs/reference/standard-clone-changeover.md in the dotfiles), or "
+            "revert the manifest entry" % (S.TARGET, S.PROJECT))
+
+    if os.path.isdir(S.TARGET) and nonempty_dir(S.TARGET):
+        # Only a clone whose root is exactly TARGET is reconciled.
+        if not is_own_toplevel(S.TARGET):
+            die("%s already holds files and is not a clone of its own; refusing to clone into it" % S.TARGET)
+        say("%s already present; ensuring it is complete" % S.TARGET)
+    else:
+        mkdir_p(os.path.dirname(S.TARGET) or ".")
+        # The same command mani runs for an entry with no clone:, so `mani sync` and this tool give one
+        # declaration the same checkout and the same fetch refspecs.
+        argv = ["clone"]
+        if S.BRANCH:
+            argv += ["--branch", S.BRANCH]
+        if S.SINGLE:
+            argv += ["--single-branch"]
+        if S.FILTER:
+            argv += ["--filter=" + S.FILTER]
+        git(argv + [S.URL, S.TARGET])
+
+    cur = current_branch(S.TARGET)
+    # Reported, never switched: the checkout belongs to whoever works in it.
+    if S.BRANCH and cur != S.BRANCH:
+        say("NOTE: %s is on %s; the manifest declares %s. Not switched" % (S.TARGET, cur or "a detached HEAD", S.BRANCH))
+
+    pin_worktrunk_default()
+
+    # A worktree's branch must be fetched before it can be checked out. A single-branch clone fetches
+    # only its own branch, so each worktree branch it lacks gets a refspec of its own; then one fetch
+    # serves them all.
+    for b in S.WT_NAMES:
+        if has_ref_c(S.TARGET, "refs/heads/" + b):
+            continue
+        if has_ref_c(S.TARGET, "refs/remotes/origin/" + b):
+            continue
+        gd = worktree_gitdirs(S.TARGET)
+        fetch_vals = config_all(gd[1], "remote", "origin", "fetch") if gd is not None else None
+        if fetch_vals is None:
+            fetch_vals = git(["-C", S.TARGET, "config", "--get-all", "remote.origin.fetch"], check=False,
+                             capture=True)[1].split("\n")
+        if wild not in fetch_vals:
+            git(["-C", S.TARGET, "remote", "set-branches", "--add", "origin", b])
+        need_fetch = True
+    if need_fetch:
+        rc, _ = git(["-C", S.TARGET, "fetch", "--quiet", "origin"], check=False)
+        if rc != 0:
+            problem("fetch failed for %s; worktrees whose branch is not yet here cannot be made" % S.PROJECT)
+
+    for i, b in enumerate(S.WT_NAMES):
+        d = S.WT_DIRS[i]
+        if os.path.exists(d):
+            say("worktree %s already present" % d)
+            continue
+        if b == cur:
+            problem("worktree %s: branch %s is the checkout's own branch, and git allows a branch in one worktree only"
+                    % (d, b))
+            continue
+        if not has_ref_c(S.TARGET, "refs/heads/" + b):
+            if has_ref_c(S.TARGET, "refs/remotes/origin/" + b):
+                git(["-C", S.TARGET, "branch", "--quiet", "--track", b, "origin/" + b])
+            else:
+                problem("worktree %s: branch %s is not on the remote, so it cannot be created" % (d, b))
+                continue
+        rc, _ = git(["-C", S.TARGET, "worktree", "add", "--quiet", d, b], check=False)
+        if rc == 0:
+            copy_listed_files(S.TARGET, cur, b)
+            run_post_worktree_create_hook(abs_dir(d))
+        else:
+            problem("could not create worktree %s for %s" % (d, b))
+
+    # Upstreams: only where one is MISSING. In a standard clone a person may have pointed a branch at
+    # another remote on purpose; a missing one is never a choice.
+    for b in [S.BRANCH, cur] + list(S.WT_NAMES):
+        if not b:
+            continue
+        if (has_ref_c(S.TARGET, "refs/heads/" + b) and has_ref_c(S.TARGET, "refs/remotes/origin/" + b)
+                and not upstream_ok_c(S.TARGET, b)):
+            git(["-C", S.TARGET, "branch", "--quiet", "--set-upstream-to=origin/" + b, b])
+
+    say("%s ready (on %s)" % (S.TARGET, cur or "a detached HEAD"))
+    run_post_worktree_create_hook(abs_dir(S.TARGET))
+    run_post_clone_hook()
+    link_after(S.PROJECT)
+    return 0 if S.PROBLEMS == 0 else 1
+
+
+def cmd_clone(args):
+    project = ""
+    url = ""
+    target = ""
+    flt = ""
+    branches = ""
+    use_url = False
+    pos = 0
+    args = list(args)
+    while args:
+        a = args.pop(0)
+        if a in ("-h", "--help"):
+            out(usage_text())
+            return 0
+        elif a.startswith("--filter="):
+            flt = a[len("--filter="):]
+            if not flt:
+                die("--filter needs a spec, e.g. --filter=blob:none", 2)
+        elif a.startswith("--branches="):
+            branches = a[len("--branches="):]
+            if not branches:
+                die("--branches needs all, default or a comma-separated list", 2)
+        elif a == "--url":
+            use_url = True
+            url = args[0] if args else ""
+            if not url:
+                die("--url needs a repository url", 2)
+            args.pop(0)
+        elif a.startswith("-"):
+            die("unknown option '%s' (see --help)" % a, 2)
+        else:
+            pos += 1
+            if use_url:
+                target = a
+                if pos > 1:
+                    die("usage: fleet-repo clone --url <url> [target]", 2)
+            else:
+                project = a
+                if pos > 1:
+                    die("usage: fleet-repo clone <project>", 2)
+    if not use_url and not project:
+        die("usage: fleet-repo clone <project> | clone --url <url> [target]", 2)
+
+    if use_url:
+        # No declaration: the manifest is not consulted, so every branch unless --branches says less.
+        S.URL = url
+        S.EXPECT = ""
+        S.MODE = "all"
+        S.LIST = ""
+        S.WT_NAMES = []
+        S.WT_DIRS = []
+        if not target:
+            target = url.rsplit("/", 1)[-1] if "/" in url else url
+            if target.endswith(".git"):
+                target = target[:-4]
+        S.TARGET = target
+        S.P_FILTER = ""
+    else:
+        load_manifest()
+        load_entry(project)
+        S.URL = S.P_URL
+        S.TARGET = S.P_TARGET
+        S.EXPECT = S.P_EXPECT
+        S.MODE = S.P_MODE
+        S.LIST = S.P_LIST
+        S.PROJECT = project
+        S.BRANCH = S.P_BRANCH
+        S.SINGLE = S.P_SINGLE
+        if S.P_LAYOUT == "standard":
+            # --branches chooses what a bare container fetches; a standard clone's set is mani's
+            # (single_branch:), so the option would silently mean nothing here.
+            if branches:
+                die("--branches applies to a bare container; %s is declared a standard clone (single_branch: in the "
+                    "manifest limits its fetch)" % project, 2)
+            S.FILTER = flt
+            return do_clone_standard()
+    S.FILTER = flt or S.P_FILTER
+    if branches:
+        if branches in ("all", "default"):
+            S.MODE = branches
+            S.LIST = ""
+        else:
+            S.MODE = "list"
+            S.LIST = branches.replace(",", "\n").rstrip("\n")
+    return do_clone()
+
+
+# ---- update --------------------------------------------------------------------------------------
+
+def cmd_update(args):
+    project = ""
+    args = list(args)
+    while args:
+        a = args.pop(0)
+        if a in ("-h", "--help"):
+            out(usage_text())
+            return 0
+        elif a == "--project":
+            project = args[0] if args else ""
+            if not project:
+                die("--project needs a name", 2)
+            args.pop(0)
+        else:
+            die("usage: fleet-repo update [--project <name>]", 2)
+    load_manifest()
+    if not project:
+        v = decl("--project", logical_pwd())
+        if v is None:
+            die("%s is not inside a repository the manifest declares (no entry's scope contains it); name one "
+                "with --project" % logical_pwd(), 2)
+        project = v
+    load_entry(project)
+    d0 = S.MDIR + "/" + S.P_PATH
+    if not os.path.isdir(d0):
+        die("%s is not cloned at %s; run: fleet-repo clone %s" % (project, d0, project))
+    # Refused BEFORE the fetch: the manifest says this machine should hold a standard clone, so the
+    # container found instead is waiting to be changed over, and is left exactly as it is.
+    if S.P_LAYOUT == "standard" and container_gitdir(d0):
+        out("[bare-container] %s: %s is a bare container, but the manifest declares a standard clone; not "
+            "updated (change it over by hand, or revert the manifest entry)\n" % (project, d0))
+        return 1
+    # The link is a report and never fails the update; it is made first so a failed fetch leaves it.
+    link_after(project)
+    # One fetch serves every worktree: they share the repository's git directory.
+    rc, _ = git(["-C", d0, "fetch", "--quiet", "origin"], check=False)
+    if rc != 0:
+        die("fetch failed for %s" % project)
+    dirs = [d0] + list(S.WT_DIRS)
+    for d in dirs:
+        if not d:
+            continue
+        if not os.path.isdir(d):
+            out("%s: MISSING (run: fleet-repo clone %s)\n" % (d, project))
+            S.PROBLEMS += 1
+            continue
+        branch = current_branch(d)
+        if not branch:
+            out("%s: detached HEAD, skipped\n" % d)
+            continue
+        if not upstream_ok_c(d, branch):
+            out("%s: %s has no upstream, skipped (fleet-repo clone %s repairs it)\n" % (d, branch, project))
+            S.PROBLEMS += 1
+            continue
+        before = head_sha(d)
+        rc, o = git(["-C", d, "merge", "--ff-only", "--quiet", "@{u}"], check=False, capture=True, merge_err=True)
+        if rc != 0:
+            out("%s: CANNOT fast-forward %s: %s\n" % (d, branch, o.rstrip("\n").split("\n")[0]))
+            S.PROBLEMS += 1
+            continue
+        after = head_sha(d)
+        if before == after:
+            out("%s: %s already up to date\n" % (d, branch))
+        else:
+            out("%s: %s fast-forwarded %s..%s\n" % (d, branch, before[:7], after[:7]))
+    return 0 if S.PROBLEMS == 0 else 1
+
+
+# ---- link ----------------------------------------------------------------------------------------
 # The file name is the same in the repository and in the projection directory.
-LINK_NAME=CLAUDE.local.md
 
-kb_config_file() { printf '%s/kb/config.toml\n' "${XDG_CONFIG_HOME:-$HOME/.config}"; }
+def kb_config_file():
+    return (os.environ.get("XDG_CONFIG_HOME") or (HOME + "/.config")) + "/kb/config.toml"
 
-# The kb root as `kb` resolves it (KB_ROOT, else the config's top-level root), a leading ~/ expanded.
-# Prints nothing when neither names one. Parsed as kb parses it, so the two cannot disagree.
-kb_root_dir() {
-  local r="" cfg
-  if [ -n "${KB_ROOT:-}" ]; then r=$KB_ROOT
-  else
-    cfg=$(kb_config_file)
-    if [ -f "$cfg" ]; then
-      r=$(awk '
-        function trim(s){ sub(/^[ \t]+/,"",s); sub(/[ \t]+$/,"",s); return s }
-        function unquote(s){ sub(/^"/,"",s); sub(/"$/,"",s); return s }
-        /^[ \t]*#/ { next }
-        /^[ \t]*\[/ { sec=trim($0); sub(/^\[/,"",sec); sub(/\][ \t]*$/,"",sec); cur=""; if (sec ~ /^instance\./) cur=substr(sec, 10); next }
-        /^[ \t]*root[ \t]*=/ { v=$0; sub(/^[ \t]*root[ \t]*=[ \t]*/,"",v); v=unquote(trim(v)); if (cur=="") { print v; exit } }
-      ' "$cfg")
-    fi
-  fi
-  case "$r" in '~/'*) r="$HOME/${r#'~/'}" ;; esac
-  printf '%s\n' "$r"
-}
 
-# Is $1 a domain the kb config lists (a [domain.<slug>] section)? A missing config lists none.
-kb_domain_listed() {
-  local cfg
-  cfg=$(kb_config_file)
-  [ -f "$cfg" ] || return 1
-  awk '/^[ \t]*#/ { next }
-       /^[ \t]*\[/ { sec=$0; sub(/^[ \t]*\[/,"",sec); sub(/\][ \t]*$/,"",sec); if (sec ~ /^domain\./) print substr(sec, 8) }' "$cfg" \
-    | grep -Fxq -- "$1"
-}
+def _trim(s):
+    return s.strip(" \t")
 
-# THE ONE PLACE the link's target is named: where the knowledge base writes a domain's projection
-# (`kb project --domain <slug>`). $1 kb root, $2 domain.
-link_target() { printf '%s/index/projections/domains/%s/%s\n' "$1" "$2" "$LINK_NAME"; }
 
-# Add CLAUDE.local.md to the clone's info/exclude if it is not there. `--git-path` asks git where
-# that file is for THIS checkout: a linked worktree shares its repository's, a bare container's is
-# inside the container's .git. The answer is relative to the directory git ran in.
-link_exclude() {  # $1 project $2 repository root
-  local x
-  x=$(git -C "$2" rev-parse --git-path info/exclude 2>/dev/null) || { printf '[link-no-checkout] %s: git cannot say where %s keeps its exclude file\n' "$1" "$2"; return 1; }
-  case "$x" in /*) ;; *) x="$2/$x" ;; esac
-  if [ -f "$x" ] && grep -qxF -- "$LINK_NAME" "$x"; then return 0; fi
-  mkdir -p "$(dirname "$x")"
-  # A file without a final newline would otherwise get the name glued to its last line.
-  if [ -s "$x" ] && [ "$(tail -c1 "$x" | wc -l | tr -d ' ')" = 0 ]; then printf '\n' >> "$x"; fi
-  printf '%s\n' "$LINK_NAME" >> "$x"
-  say "link $1: added $LINK_NAME to $x"
-}
+def kb_root_dir():
+    """The kb root as `kb` resolves it (KB_ROOT, else the config's top-level root), a leading ~/
+    expanded. "" when neither names one. Parsed as kb parses it, so the two cannot disagree."""
+    r = ""
+    if os.environ.get("KB_ROOT"):
+        r = os.environ["KB_ROOT"]
+    else:
+        cfg = kb_config_file()
+        if os.path.isfile(cfg):
+            cur = ""
+            for line in read_text(cfg).split("\n"):
+                if re.match(r"^[ \t]*#", line):
+                    continue
+                if re.match(r"^[ \t]*\[", line):
+                    sec = _trim(line)
+                    sec = re.sub(r"^\[", "", sec, count=1)
+                    sec = re.sub(r"\][ \t]*$", "", sec, count=1)
+                    cur = sec[9:] if sec.startswith("instance.") else ""
+                    continue
+                if re.match(r"^[ \t]*root[ \t]*=", line):
+                    v = re.sub(r"^[ \t]*root[ \t]*=[ \t]*", "", line, count=1)
+                    v = _trim(v)
+                    v = re.sub(r'^"', "", v, count=1)
+                    v = re.sub(r'"$', "", v, count=1)
+                    if cur == "":
+                        r = v
+                        break
+    if r.startswith("~/"):
+        r = HOME + "/" + r[2:]
+    return r
 
-# link_project <project> <named>: one project's link. <named> is 1 when the person asked for this
-# project by name (so an absent checkout is an error, not a skip). Prints one outcome; returns 1 when
-# it printed a [link-*] report, 0 otherwise. Never replaces a file or a link.
-link_project() {
-  local p=$1 named=$2 dom root file target kbroot cur u pp
-  decl_into dom --entry "$p" kbDomain || {
-    [ "$named" != 1 ] || say "link $p: declares no kbDomain; nothing to link"
+
+def kb_domain_listed(domain):
+    """Is `domain` one the kb config lists (a [domain.<slug>] section)? A missing config lists none."""
+    cfg = kb_config_file()
+    if not os.path.isfile(cfg):
+        return False
+    for line in read_text(cfg).split("\n"):
+        if re.match(r"^[ \t]*#", line):
+            continue
+        if re.match(r"^[ \t]*\[", line):
+            sec = re.sub(r"^[ \t]*\[", "", line, count=1)
+            sec = re.sub(r"\][ \t]*$", "", sec, count=1)
+            if sec.startswith("domain.") and sec[7:] == domain:
+                return True
+    return False
+
+
+def link_target(kbroot, domain):
+    """THE ONE PLACE the link's target is named: where the knowledge base writes a domain's projection."""
+    return "%s/index/projections/domains/%s/%s" % (kbroot, domain, LINK_NAME)
+
+
+def exclude_file(root):
+    """`git -C root rev-parse --git-path info/exclude`, as a path from root; None when git cannot say."""
+    gd = worktree_gitdirs(root)
+    if gd is not None:
+        if gd[0] == gd[1]:
+            if os.path.isdir(root + "/.git") and not os.path.isfile(root + "/.git"):
+                return root + "/.git/info/exclude"
+        elif os.path.isfile(gd[0] + "/commondir"):
+            return gd[1] + "/info/exclude"
+    rc, o = git(["-C", root, "rev-parse", "--git-path", "info/exclude"], check=False, capture=True, err_null=True)
+    if rc != 0:
+        return None
+    x = o.rstrip("\n")
+    return x if x.startswith("/") else root + "/" + x
+
+
+def link_exclude(p, root):
+    """Add CLAUDE.local.md to the clone's info/exclude if it is not there. A linked worktree shares its
+    repository's, a bare container's is inside the container's .git. Returns False after reporting."""
+    x = exclude_file(root)
+    if x is None:
+        out("[link-no-checkout] %s: git cannot say where %s keeps its exclude file\n" % (p, root))
+        return False
+    data = b""
+    if os.path.isfile(x):
+        with open(x, "rb") as f:
+            data = f.read()
+        if LINK_NAME.encode("utf-8", "surrogateescape") in data.split(b"\n"):
+            return True
+    mkdir_p(os.path.dirname(x))
+    # A file without a final newline would otherwise get the name glued to its last line.
+    pre = b"\n" if (len(data) > 0 and not data.endswith(b"\n")) else b""
+    try:
+        with open(x, "ab") as f:
+            f.write(pre + (LINK_NAME + "\n").encode("utf-8", "surrogateescape"))
+    except OSError as e:
+        err("fleet-repo: %s: %s\n" % (x, e.strerror))
+        raise Exit(1)
+    say("link %s: added %s to %s" % (p, LINK_NAME, x))
+    return True
+
+
+def link_project(p, named):
+    """One project's link. `named` is True when the person asked for this project by name (so an absent
+    checkout is an error, not a skip). Prints one outcome; returns True when it printed a [link-*]
+    report. Never replaces a file or a link."""
+    dom = decl("--entry", p, "kbDomain")
+    if dom is None:
+        if not named:
+            return False
+        say("link %s: declares no kbDomain; nothing to link" % p)
+        return False
+    # A project the record cannot place is reported here, not left to load_entry's exit.
+    if decl("--entry", p, "url") is None or decl("--entry", p, "path") is None:
+        out("[link-no-checkout] %s: the manifest gives it no url or path, so there is no checkout to link in\n" % p)
+        return True
+    load_entry(p)
+    root = lexnorm(S.MDIR + "/" + S.P_PATH)
+    if not os.path.isdir(root):
+        if named:
+            out("[link-no-checkout] %s: nothing at %s (run: fleet-repo clone %s)\n" % (p, root, p))
+            return True
+        say("link %s: skipped (not cloned at %s)" % (p, root))
+        return False
+    if not is_own_toplevel(root):
+        out("[link-no-checkout] %s: %s is not a git checkout of its own\n" % (p, root))
+        return True
+    if not kb_domain_listed(dom):
+        out("[link-unknown-domain] %s: kbDomain '%s' is not a domain in %s (or that config is missing)\n"
+            % (p, dom, kb_config_file()))
+        return True
+    kbroot = kb_root_dir()
+    if not kbroot:
+        out("[link-no-kb-root] %s: no knowledge-base root: KB_ROOT is unset and %s names none\n"
+            % (p, kb_config_file()))
+        return True
+    target = link_target(kbroot, dom)
+    file = root + "/" + LINK_NAME
+    dangling = ("[link-dangling] %s: %s points at %s, which does not exist (no knowledge-base checkout here, or no "
+                "projection generated for %s)\n" % (p, file, target, dom))
+    if os.path.islink(file):
+        cur = os.readlink(file).rstrip("\n")
+        if cur != target:
+            out("[link-foreign-link] %s: %s points at %s, not at %s; left as it is\n" % (p, file, cur, target))
+            return True
+        if not link_exclude(p, root):
+            return True
+        if not os.path.exists(file):
+            out(dangling)
+            return True
+        say("link %s: already linked" % p)
+        return False
+    if os.path.exists(file):
+        out("[link-foreign-file] %s: %s is a regular file, not a link to %s; left as it is\n" % (p, file, target))
+        return True
+    try:
+        os.symlink(target, file)
+    except OSError as e:
+        err("ln: failed to create symbolic link '%s': %s\n" % (file, e.strerror))
+        raise Exit(1)
+    say("link %s: created %s -> %s" % (p, file, target))
+    if not link_exclude(p, root):
+        return True
+    if not os.path.exists(file):
+        out(dangling)
+        return True
+    return False
+
+
+def link_after(project):
+    """What clone and update do: the same, for the project they act on, and a report is all it ever is."""
+    if not project:
+        return
+    link_project(project, False)
+
+
+def cmd_link(args):
+    names = []
+    for a in args:
+        if a in ("-h", "--help"):
+            out(usage_text())
+            return 0
+        if a.startswith("-"):
+            die("unknown option '%s' (see --help)" % a, 2)
+        names.append(a)
+    load_manifest()
+    named = False
+    if names:
+        named = True
+        for n in names:
+            if not n:
+                continue
+            if re.search(r"[^A-Za-z0-9_.-]", n):
+                die("'%s' is not a manifest project name" % n, 2)
+            # fleet-decl answers 1 for a project it does not know and 2 for a record it cannot read.
+            if decl("--entry", n, "path") is None:
+                die("no such project in %s (or it has no path): %s" % (S.RECORD, n), 2)
+    else:
+        text = projects_with("kbDomain")
+        if not text:
+            say("no project declares kbDomain")
+            return 0
+        names = text.split("\n")
+    rc = 0
+    for n in names:
+        if not n:
+            continue
+        if link_project(n, named):
+            rc = 1
+    return rc
+
+
+# ---- check ---------------------------------------------------------------------------------------
+
+def url_to_id(url):
+    """<host>[:<port>]/<owner>/<repo> from a remote URL, exactly as wt-config-gen derives it for
+    worktrunk's per-project table (keep the two copies identical): a scheme URL keeps its port, as
+    worktrunk 0.82 does; scp-style user@host:path has none."""
+    if "://" in url:
+        s = re.sub(r"^[A-Za-z][A-Za-z0-9+.-]*://", "", url, count=1)
+        s = re.sub(r"^[^@/]*@", "", s, count=1)
+    else:
+        s = re.sub(r"^[^@/]*@", "", url, count=1)
+        s = re.sub(r"^([^/:]+):", r"\1/", s, count=1)
+    s = re.sub(r"\.git/?$", "", s)
+    s = re.sub(r"/+$", "", s)
+    return s if re.match(r"^[^/]+/.+", s) else ""
+
+
+def drift(tag, project, msg):
+    out("[%s] %s: %s\n" % (tag, project, msg))
+    S.DRIFT += 1
+
+
+def wt_table(cfg, ident):
+    """The generated worktrunk config's table for a project's id, body only (empty without one)."""
+    h = '[projects."%s"]' % ident
+    body = []
+    f = False
+    for line in read_text(cfg).split("\n"):
+        if line.startswith(h):
+            f = True
+            continue
+        if line.startswith("["):
+            f = False
+        if f:
+            body.append(line)
+    return body
+
+
+def check_one(p):
+    if S.P_LAYOUT == "standard":
+        check_standard(p)
+    else:
+        check_bare(p)
+
+
+def check_standard(p):
+    t = S.P_TARGET
+    # Each of the first three findings ends the check: nothing below means anything without a clone.
+    if container_gitdir(t):
+        drift("bare-container", p, "%s is a bare container, but the manifest declares a standard clone (changing it "
+              "over is manual: see the standard-clone changeover reference)" % t)
+        return
+    if not os.path.isdir(t) or not nonempty_dir(t):
+        drift("no-checkout", p, "nothing at %s (run: fleet-repo clone %s)" % (t, p))
+        return
+    if not is_own_toplevel(t):
+        drift("not-a-clone", p, "%s holds files but is not a git clone of its own" % t)
+        return
+    cur = current_branch(t)
+    if S.P_BRANCH and cur != S.P_BRANCH:
+        drift("checkout-branch", p, "%s is on %s; the manifest declares %s (switching it back is its owner's call)"
+              % (t, cur or "a detached HEAD", S.P_BRANCH))
+    # worktrunk's default branch, pinned when the declared branch is not the remote's default (see
+    # pin_worktrunk_default). Judged offline, from origin/HEAD; a single-branch clone has none.
+    if S.P_BRANCH:
+        rdef = remote_default_branch(t)
+        if rdef and rdef != S.P_BRANCH:
+            gd = worktree_gitdirs(t)
+            if gd is not None:
+                pinned = config_get(gd[1], "worktrunk", None, "default-branch")
+            else:
+                pinned = git(["-C", t, "config", "--get", "worktrunk.default-branch"], check=False, capture=True,
+                             err_null=True)[1].rstrip("\n")
+            if pinned != S.P_BRANCH:
+                drift("worktrunk-default", p, "the manifest declares %s but the remote's default is %s, and worktrunk's "
+                      "default branch is not set to it, so wt remove and wt switch fail (run: fleet-repo clone %s, or: "
+                      "wt -C %s config state default-branch set %s)" % (S.P_BRANCH, rdef, p, t, S.P_BRANCH))
+    # Upstreams: the checkout's own branch and every declared worktree's.
+    # (The shell version read this list with IFS=tab, which collapses the empty first field of a
+    # detached checkout, so its row became the path with no directory. Kept: see the port report.)
+    wt_all = [(cur, t) if cur else (t, "")] + list(zip(S.WT_NAMES, S.WT_DIRS))
+    for b, d in wt_all:
+        if not b:
+            continue
+        if not os.path.isdir(d):
+            drift("missing-worktree", p, "no worktree at %s for %s (fleet-repo clone %s creates it)" % (d, b, p))
+            continue
+        # Only a branch the remote also has: a local-only branch has nothing to track yet, and clone
+        # could not repair it, so reporting it would be a finding nobody can clear.
+        if (has_ref_c(t, "refs/heads/" + b) and has_ref_c(t, "refs/remotes/origin/" + b)
+                and not upstream_ok_c(t, b)):
+            drift("no-upstream", p, "branch %s has no upstream (fleet-repo clone %s repairs it)" % (b, p))
+    # A table left from the time this entry was a container (wt-config-gen not re-run since the
+    # manifest changed) would put new worktrees BESIDE the repository, outside the directory a
+    # session may write. Only judged where the generated file exists.
+    cfg = (os.environ.get("XDG_CONFIG_HOME") or (HOME + "/.config")) + "/worktrunk/config.toml"
+    if os.path.isfile(cfg):
+        ident = url_to_id(S.P_URL)
+        if ident and any("{{ repo_path }}/../" in ln for ln in wt_table(cfg, ident)):
+            drift("worktrunk-bare", p, "the generated worktrunk config still places new worktrees beside the "
+                  "repository for %s (run: wt-config-gen)" % ident)
+
+
+def check_bare(p):
+    bare = container_gitdir(S.P_TARGET)
+    d0 = S.MDIR + "/" + S.P_PATH
+    if not bare:
+        if os.path.isdir(S.P_TARGET + "/.git") or os.path.isdir(d0 + "/.git"):
+            drift("plain-clone", p, "a container is declared but %s holds an ordinary clone. If it has changed over to a "
+                  "standard clone, the manifest entry has not: remove its container clause, point path: at the "
+                  "repository root and declare branch: (see the repository-layouts reference)" % S.P_TARGET)
+        else:
+            drift("no-container", p, "nothing at %s (run: fleet-repo clone %s)" % (S.P_TARGET, p))
+        return
+    default = head_branch(bare)
+    if not default:
+        drift("no-container", p, "%s has no HEAD" % bare)
+        return
+
+    if bare == S.P_TARGET + "/.bare":
+        drift("old-layout", p, "the git data is in %s/.bare behind a pointer file; the current layout names it .git. "
+              "Convert with nothing running in %s (between the second and third command every worktree is broken, and "
+              "any git process or session there would fail or hold it open), then move the container's Claude Code "
+              "memory store to the project key without the --bare suffix:\n"
+              "    rm %s/.git\n    mv %s/.bare %s/.git\n    git -C %s/.git worktree repair"
+              % (S.P_TARGET, S.P_TARGET, S.P_TARGET, S.P_TARGET, S.P_TARGET, S.P_TARGET))
+
+    # The fetched set, compared offline: what the declaration asks for against the refspecs on disk.
+    if S.P_MODE == "all":
+        want = ["*"]
+    else:
+        want = list_dedupe(("%s\n%s%s\n" % (default, names_text(), S.P_LIST)).split("\n"))
+    have = managed_refspecs(bare)
+    missing = list_minus(want, have)
+    extra = list_minus(have, want)
+    if missing or extra:
+        drift("refspec-drift", p, "fetch refspecs differ from the declared set; missing: %s; not declared: %s"
+              % (brief(missing), brief(extra)))
+
+    # Worktrees and upstreams: the default branch and every declared one.
+    wt_all = [(default, S.P_TARGET + "/" + default)]
+    for i, b in enumerate(S.WT_NAMES):
+        if b != default:
+            wt_all.append((b, S.WT_DIRS[i]))
+    common = common_of(bare)
+    for b, d in wt_all:
+        if not b:
+            continue
+        if not os.path.isdir(d):
+            drift("missing-worktree", p, "no worktree at %s for %s" % (d, b))
+            continue
+        if has_ref(bare, "refs/heads/" + b) and not upstream_ok(common, b):
+            drift("no-upstream", p, "branch %s has no upstream (fleet-repo clone %s repairs it)" % (b, p))
+
+    # wt-config-gen writes a per-project table; a container without one gets worktrunk's nested
+    # default, so new worktrees land inside the default branch's checkout. Only judged on a machine
+    # that has the generated file at all.
+    cfg = (os.environ.get("XDG_CONFIG_HOME") or (HOME + "/.config")) + "/worktrunk/config.toml"
+    if os.path.isfile(cfg):
+        ident = url_to_id(S.P_URL)
+        if ident and ('[projects."%s"]' % ident) not in read_text(cfg):
+            drift("worktrunk-missing", p, "the generated worktrunk config has no table for %s, so new worktrees would "
+                  "nest (run: wt-config-gen)" % ident)
+
+
+def cmd_check(args):
+    project = ""
+    for a in args:
+        if a in ("-h", "--help"):
+            out(usage_text())
+            return 0
+        if a.startswith("-"):
+            die("unknown option '%s' (see --help)" % a, 2)
+        if project:
+            die("usage: fleet-repo check [<project>]", 2)
+        project = a
+    load_manifest()
+    S.DRIFT = 0
+    count = 0
+    if project:
+        load_entry(project)
+        check_one(project)
+        count = 1
+    else:
+        # The entries examined: every one that declares a container, as always, plus every one that
+        # declares mani's `branch:` and reads as standard. Not every standard entry: on a machine
+        # whose manifest has not moved to standard clones, its plain entries were never examined, and
+        # an entry that names its checkout branch is the one that has opted in.
+        cands = projects_with("container")
+        clones = projects_with("clone")
+        branches = projects_with("branch")
+        cands = sort_unique((cands + "\n" + clones + "\n" + branches).split("\n"))
+        blines = branches.split("\n")
+        names = []
+        for n in cands:
+            if not n:
+                continue
+            layout = decl("--layout", n)
+            if layout is None:
+                continue
+            if layout == "bare" or n in blines:
+                names.append(n)
+        names = sort_unique(names)
+        syncs = projects_with("sync").split("\n")
+        for n in names:
+            if not n:
+                continue
+            # sync: false means this machine does not keep the repository, so its absence is not drift.
+            # fleet-decl reads a YAML false as "not declared" (exit 1), so a declared key that reads as
+            # absent is the false.
+            if n in syncs and decl("--entry", n, "sync") is None:
+                continue
+            load_entry(n)
+            check_one(n)
+            count += 1
+    if S.DRIFT == 0:
+        say("%d repository(ies) match their declarations." % count)
+        return 0
+    return 1
+
+
+# ---- main ----------------------------------------------------------------------------------------
+
+def main(argv):
+    global FLEET_DECL
+    try:
+        import signal
+        signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    except (ImportError, ValueError, AttributeError):
+        pass
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="surrogateescape")
+        except AttributeError:
+            pass
+    FLEET_DECL = sibling("fleet-decl")
+    first = argv[0] if argv else ""
+    rest = argv[1:]
+    try:
+        if first in ("-h", "--help"):
+            out(usage_text())
+            return 0
+        if first == "clone":
+            return cmd_clone(rest)
+        if first == "update":
+            return cmd_update(rest)
+        if first == "check":
+            return cmd_check(rest)
+        if first == "link":
+            return cmd_link(rest)
+        if first == "":
+            err(usage_text())
+            return 2
+        if first.startswith("-"):
+            die("unknown option '%s' (see --help)" % first, 2)
+        die("unknown verb '%s' (clone, update, check or link; see --help)" % first, 2)
+    except Exit as e:
+        return e.code
     return 0
-  }
-  # A project the record cannot place is reported here, not left to load_entry's exit.
-  if ! decl_into u --entry "$p" url || ! decl_into pp --entry "$p" path; then
-    printf '[link-no-checkout] %s: the manifest gives it no url or path, so there is no checkout to link in\n' "$p"; return 1
-  fi
-  load_entry "$p"
-  root=$(lexnorm "$MDIR/$P_PATH")
-  if [ ! -d "$root" ]; then
-    if [ "$named" = 1 ]; then printf '[link-no-checkout] %s: nothing at %s (run: fleet-repo clone %s)\n' "$p" "$root" "$p"; return 1; fi
-    say "link $p: skipped (not cloned at $root)"; return 0
-  fi
-  if [ "$(git -C "$root" rev-parse --show-toplevel 2>/dev/null || true)" != "$(cd "$root" && pwd -P)" ]; then
-    printf '[link-no-checkout] %s: %s is not a git checkout of its own\n' "$p" "$root"; return 1
-  fi
-  if ! kb_domain_listed "$dom"; then
-    printf "[link-unknown-domain] %s: kbDomain '%s' is not a domain in %s (or that config is missing)\n" "$p" "$dom" "$(kb_config_file)"; return 1
-  fi
-  kbroot=$(kb_root_dir)
-  if [ -z "$kbroot" ]; then
-    printf '[link-no-kb-root] %s: no knowledge-base root: KB_ROOT is unset and %s names none\n' "$p" "$(kb_config_file)"; return 1
-  fi
-  target=$(link_target "$kbroot" "$dom")
-  file="$root/$LINK_NAME"
-  if [ -L "$file" ]; then
-    cur=$(readlink "$file")
-    if [ "$cur" != "$target" ]; then
-      printf '[link-foreign-link] %s: %s points at %s, not at %s; left as it is\n' "$p" "$file" "$cur" "$target"; return 1
-    fi
-    link_exclude "$p" "$root" || return 1
-    if [ ! -e "$file" ]; then
-      printf '[link-dangling] %s: %s points at %s, which does not exist (no knowledge-base checkout here, or no projection generated for %s)\n' "$p" "$file" "$target" "$dom"; return 1
-    fi
-    say "link $p: already linked"; return 0
-  fi
-  if [ -e "$file" ]; then
-    printf '[link-foreign-file] %s: %s is a regular file, not a link to %s; left as it is\n' "$p" "$file" "$target"; return 1
-  fi
-  ln -s "$target" "$file"
-  say "link $p: created $file -> $target"
-  link_exclude "$p" "$root" || return 1
-  if [ ! -e "$file" ]; then
-    printf '[link-dangling] %s: %s points at %s, which does not exist (no knowledge-base checkout here, or no projection generated for %s)\n' "$p" "$file" "$target" "$dom"; return 1
-  fi
-  return 0
-}
 
-# What clone and update do: the same, for the project they act on, and a report is all it ever is.
-link_after() {  # $1 project
-  [ -n "${1:-}" ] || return 0
-  link_project "$1" 0 || true
-}
 
-cmd_link() {
-  local a names="" n rc=0 named=0 has
-  while [ $# -gt 0 ]; do
-    a=$1; shift
-    case "$a" in
-      -h|--help) usage; exit 0 ;;
-      -*) die "unknown option '$a' (see --help)" 2 ;;
-      *) names="$names$a
-" ;;
-    esac
-  done
-  load_manifest
-  if [ -n "$names" ]; then
-    named=1
-    while IFS= read -r n; do
-      [ -n "$n" ] || continue
-      case "$n" in *[!A-Za-z0-9_.-]*) die "'$n' is not a manifest project name" 2 ;; esac
-      # fleet-decl answers 1 for a project it does not know and 2 for a record it cannot read.
-      decl_into has --entry "$n" path || die "no such project in $RECORD (or it has no path): $n" 2
-    done <<EOF
-$names
-EOF
-  else
-    names=$(projects_with kbDomain)
-    [ -n "$names" ] || { say "no project declares kbDomain"; exit 0; }
-  fi
-  while IFS= read -r n; do
-    [ -n "$n" ] || continue
-    link_project "$n" "$named" || rc=1
-  done <<EOF
-$names
-EOF
-  exit "$rc"
-}
-
-# ---- check ------------------------------------------------------------------------------------
-# <host>[:<port>]/<owner>/<repo> from a remote URL, exactly as wt-config-gen derives it for
-# worktrunk's per-project table (keep the two copies identical): a scheme URL keeps its port, as
-# worktrunk 0.82 does; scp-style user@host:path has none.
-url_to_id() {
-  case "$1" in
-    *://*) printf '%s\n' "$1" | sed -E \
-             -e 's#^[A-Za-z][A-Za-z0-9+.-]*://##' \
-             -e 's#^[^@/]*@##' ;;
-    *) printf '%s\n' "$1" | sed -E \
-         -e 's#^[^@/]*@##' \
-         -e 's#^([^/:]+):#\1/#' ;;
-  esac | sed -E -e 's#\.git/?$##' -e 's#/+$##' | grep -E '^[^/]+/.+' || true
-}
-
-drift() { printf '[%s] %s: %s\n' "$1" "$2" "$3"; DRIFT=$((DRIFT + 1)); }
-
-projects_with() {  # prints names; exits 2 if the manifest is unusable
-  local out rc=0
-  out=$("$FLEET_DECL" --projects-with "$1" 2>&1) || rc=$?
-  case "$rc" in 0) printf '%s\n' "$out" ;; 1) ;; *) die "the manifest cannot be read: $out" 2 ;; esac
-}
-
-check_one() {
-  load_entry "$1"
-  if [ "$P_LAYOUT" = standard ]; then check_standard "$1"; else check_bare "$1"; fi
-}
-
-# The generated worktrunk config's table for a project's id, body only (empty without one).
-wt_table() {  # $1 config file, $2 id
-  awk -v h="[projects.\"$2\"]" 'index($0, h) == 1 { f = 1; next } /^\[/ { f = 0 } f' "$1"
-}
-
-check_standard() {
-  local p=$1 t=$P_TARGET cur b i dir wt_all cfg id rdef
-  # Each of the first three findings ends the check: nothing below means anything without a clone.
-  if [ -n "$(container_gitdir "$t")" ]; then
-    drift bare-container "$p" "$t is a bare container, but the manifest declares a standard clone (changing it over is manual: see the standard-clone changeover reference)"
-    return 0
-  fi
-  if [ ! -d "$t" ] || [ -z "$(ls -A "$t")" ]; then
-    drift no-checkout "$p" "nothing at $t (run: fleet-repo clone $p)"
-    return 0
-  fi
-  if [ "$(git -C "$t" rev-parse --show-toplevel 2>/dev/null || true)" != "$(cd "$t" && pwd -P)" ]; then
-    drift not-a-clone "$p" "$t holds files but is not a git clone of its own"
-    return 0
-  fi
-  cur=$(git -C "$t" branch --show-current)
-  if [ -n "$P_BRANCH" ] && [ "$cur" != "$P_BRANCH" ]; then
-    drift checkout-branch "$p" "$t is on ${cur:-a detached HEAD}; the manifest declares $P_BRANCH (switching it back is its owner's call)"
-  fi
-  # worktrunk's default branch, pinned when the declared branch is not the remote's default (see
-  # pin_worktrunk_default). Judged offline, from origin/HEAD; a single-branch clone has none.
-  if [ -n "$P_BRANCH" ]; then
-    rdef=$(remote_default_branch "$t")
-    if [ -n "$rdef" ] && [ "$rdef" != "$P_BRANCH" ] \
-       && [ "$(git -C "$t" config --get worktrunk.default-branch 2>/dev/null || true)" != "$P_BRANCH" ]; then
-      drift worktrunk-default "$p" "the manifest declares $P_BRANCH but the remote's default is $rdef, and worktrunk's default branch is not set to it, so wt remove and wt switch fail (run: fleet-repo clone $p, or: wt -C $t config state default-branch set $P_BRANCH)"
-    fi
-  fi
-  # Upstreams: the checkout's own branch and every declared worktree's.
-  wt_all="$cur	$t
-"
-  i=0
-  while IFS= read -r b; do
-    i=$((i + 1))
-    [ -n "$b" ] || continue
-    wt_all="$wt_all$b	$(nth "$WT_DIRS" "$i")
-"
-  done <<EOF
-$WT_NAMES
-EOF
-  while IFS="	" read -r b dir; do
-    [ -n "$b" ] || continue
-    if [ ! -d "$dir" ]; then drift missing-worktree "$p" "no worktree at $dir for $b (fleet-repo clone $p creates it)"; continue; fi
-    # Only a branch the remote also has: a local-only branch has nothing to track yet, and clone
-    # could not repair it, so reporting it would be a finding nobody can clear.
-    if has_ref_c "$t" "refs/heads/$b" && has_ref_c "$t" "refs/remotes/origin/$b" \
-       && ! git -C "$t" rev-parse -q --verify "$b@{u}" >/dev/null 2>&1; then
-      drift no-upstream "$p" "branch $b has no upstream (fleet-repo clone $p repairs it)"
-    fi
-  done <<EOF
-$wt_all
-EOF
-  # A table left from the time this entry was a container (wt-config-gen not re-run since the
-  # manifest changed) would put new worktrees BESIDE the repository, outside the directory a
-  # session may write. Only judged where the generated file exists.
-  cfg="${XDG_CONFIG_HOME:-$HOME/.config}/worktrunk/config.toml"
-  if [ -f "$cfg" ]; then
-    id=$(url_to_id "$P_URL")
-    if [ -n "$id" ] && wt_table "$cfg" "$id" | grep -Fq '{{ repo_path }}/../'; then
-      drift worktrunk-bare "$p" "the generated worktrunk config still places new worktrees beside the repository for $id (run: wt-config-gen)"
-    fi
-  fi
-}
-
-check_bare() {
-  local p=$1 bare default dir b i want have wt_all cfg id
-  bare=$(container_gitdir "$P_TARGET")
-  dir="$MDIR/$P_PATH"
-  if [ -z "$bare" ]; then
-    if [ -d "$P_TARGET/.git" ] || [ -d "$dir/.git" ]; then
-      drift plain-clone "$p" "a container is declared but $P_TARGET holds an ordinary clone. If it has changed over to a standard clone, the manifest entry has not: remove its container clause, point path: at the repository root and declare branch: (see the repository-layouts reference)"
-    else
-      drift no-container "$p" "nothing at $P_TARGET (run: fleet-repo clone $p)"
-    fi
-    return 0
-  fi
-  default=$(git --git-dir="$bare" symbolic-ref --short HEAD 2>/dev/null || true)
-  [ -n "$default" ] || { drift no-container "$p" "$bare has no HEAD"; return 0; }
-
-  if [ "$bare" = "$P_TARGET/.bare" ]; then
-    drift old-layout "$p" "the git data is in $P_TARGET/.bare behind a pointer file; the current layout names it .git. Convert with nothing running in $P_TARGET (between the second and third command every worktree is broken, and any git process or session there would fail or hold it open), then move the container's Claude Code memory store to the project key without the --bare suffix:
-    rm $P_TARGET/.git
-    mv $P_TARGET/.bare $P_TARGET/.git
-    git -C $P_TARGET/.git worktree repair"
-  fi
-
-  # The fetched set, compared offline: what the declaration asks for against the refspecs on disk.
-  if [ "$P_MODE" = all ]; then want='*'
-  else want=$(printf '%s\n%s%s\n' "$default" "$WT_NAMES" "$P_LIST" | list_dedupe); fi
-  have=$(managed_refspecs "$bare")
-  if [ -n "$(list_minus "$want" "$have")$(list_minus "$have" "$want")" ]; then
-    drift refspec-drift "$p" "fetch refspecs differ from the declared set; missing: $(list_minus "$want" "$have" | brief); not declared: $(list_minus "$have" "$want" | brief)"
-  fi
-
-  # Worktrees and upstreams: the default branch and every declared one.
-  wt_all="$default	$P_TARGET/$default
-"
-  i=0
-  while IFS= read -r b; do
-    i=$((i + 1))
-    [ -n "$b" ] || continue
-    [ "$b" != "$default" ] || continue
-    wt_all="$wt_all$b	$(nth "$WT_DIRS" "$i")
-"
-  done <<EOF
-$WT_NAMES
-EOF
-  while IFS="	" read -r b dir; do
-    [ -n "$b" ] || continue
-    if [ ! -d "$dir" ]; then drift missing-worktree "$p" "no worktree at $dir for $b"; continue; fi
-    if has_ref "$bare" "refs/heads/$b" \
-       && ! git --git-dir="$bare" rev-parse -q --verify "$b@{u}" >/dev/null 2>&1; then
-      drift no-upstream "$p" "branch $b has no upstream (fleet-repo clone $p repairs it)"
-    fi
-  done <<EOF
-$wt_all
-EOF
-
-  # wt-config-gen writes a per-project table; a container without one gets worktrunk's nested
-  # default, so new worktrees land inside the default branch's checkout. Only judged on a machine
-  # that has the generated file at all.
-  cfg="${XDG_CONFIG_HOME:-$HOME/.config}/worktrunk/config.toml"
-  if [ -f "$cfg" ]; then
-    id=$(url_to_id "$P_URL")
-    if [ -n "$id" ] && ! grep -Fq "[projects.\"$id\"]" "$cfg"; then
-      drift worktrunk-missing "$p" "the generated worktrunk config has no table for $id, so new worktrees would nest (run: wt-config-gen)"
-    fi
-  fi
-}
-
-cmd_check() {
-  local project="" a names clones syncs n count=0 cands branches layout
-  while [ $# -gt 0 ]; do
-    a=$1; shift
-    case "$a" in
-      -h|--help) usage; exit 0 ;;
-      -*) die "unknown option '$a' (see --help)" 2 ;;
-      *) [ -z "$project" ] || die "usage: fleet-repo check [<project>]" 2; project=$a ;;
-    esac
-  done
-  load_manifest
-  DRIFT=0
-  if [ -n "$project" ]; then
-    load_entry "$project"
-    check_one "$project"
-    count=1
-  else
-    # Assigned one at a time, in this shell: a die inside a command substitution or a loop
-    # expression would only end that subshell and read as "no containers".
-    # The entries examined: every one that declares a container, as always, plus every one that
-    # declares mani's `branch:` and reads as standard. Not every standard entry: on a machine whose
-    # manifest has not moved to standard clones, its plain entries were never examined, and an
-    # entry that names its checkout branch is the one that has opted in.
-    cands=$(projects_with container)
-    clones=$(projects_with clone)
-    branches=$(projects_with branch)
-    cands=$(printf '%s\n%s\n%s\n' "$cands" "$clones" "$branches" | sort -u)
-    names=""
-    while IFS= read -r n; do
-      [ -n "$n" ] || continue
-      decl_into layout --layout "$n" || continue
-      if [ "$layout" = bare ] || printf '%s\n' "$branches" | grep -Fxq -- "$n"; then names="$names
-$n"; fi
-    done <<EOF
-$cands
-EOF
-    names=$(printf '%s\n' "$names" | sort -u)
-    syncs=$(projects_with sync)
-    while IFS= read -r n; do
-      [ -n "$n" ] || continue
-      # sync: false means this machine does not keep the repository, so its absence is not drift.
-      # fleet-decl reads a YAML false as "not declared" (exit 1), so a declared key that reads as
-      # absent is the false.
-      if printf '%s\n' "$syncs" | grep -Fxq -- "$n" && ! decl_into a --entry "$n" sync; then continue; fi
-      check_one "$n"; count=$((count + 1))
-    done <<EOF
-$names
-EOF
-  fi
-  if [ "$DRIFT" -eq 0 ]; then say "$count repository(ies) match their declarations."; exit 0; fi
-  exit 1
-}
-
-# ---- main -------------------------------------------------------------------------------------
-case "${1:-}" in
-  -h|--help) usage; exit 0 ;;
-  clone) shift; cmd_clone "$@" ;;
-  update) shift; cmd_update "$@" ;;
-  check) shift; cmd_check "$@" ;;
-  link) shift; cmd_link "$@" ;;
-  "") usage >&2; exit 2 ;;
-  -*) die "unknown option '$1' (see --help)" 2 ;;
-  *) die "unknown verb '$1' (clone, update, check or link; see --help)" 2 ;;
-esac
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
