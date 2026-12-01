@@ -468,6 +468,40 @@ def test_pre_gives_the_xdist_suites_a_share_of_the_cpus(rig, parallel):
     assert rig.nx_calls()[0]["env"]["DOTFILES_SUITE_WORKERS"] == str(want)
 
 
+def test_post_shares_the_cpus_among_the_suites_it_runs(rig):
+    # Post runs only the `apply:post` suites, fewer than NX_PARALLEL's slots, so each slot's share
+    # is cpus / that count: one machine's post ran 5 suites at NX_PARALLEL 8, and seam-probe got 3
+    # workers on 10 CPUs where 4 keep the same two-per-CPU budget (122 s, over the suite budget).
+    rig.slow_list.write_text(json.dumps(["s1", "s2", "s3", "s4", "s5"]))
+    rig.run("post", "--run", NX_PARALLEL="8")
+    cpus = os.cpu_count() or 4
+    want = min(8, max(2, -(-2 * cpus // 5)))
+    assert rig.nx_calls()[0]["env"]["DOTFILES_SUITE_WORKERS"] == str(want)
+    shows = [json.loads(line) for line in (rig.rec / "nx.show.calls").read_text().splitlines()]
+    assert ["show", "projects", "--projects", "tag:apply:post", "--json"] in shows
+
+
+def test_post_with_more_suites_than_slots_keeps_the_slots_share(rig):
+    rig.slow_list.write_text(json.dumps(["s1", "s2", "s3", "s4", "s5"]))
+    rig.run("post", "--run", NX_PARALLEL="2")
+    cpus = os.cpu_count() or 4
+    assert rig.nx_calls()[0]["env"]["DOTFILES_SUITE_WORKERS"] == str(min(8, max(2, -(-2 * cpus // 2))))
+
+
+def test_post_falls_back_to_the_slots_when_nx_cannot_list_its_suites(rig):
+    rig.run("post", "--run", NX_PARALLEL="8", NX_STUB_SHOW_RC="1")
+    cpus = os.cpu_count() or 4
+    want = min(8, max(2, -(-2 * cpus // 8)))
+    assert rig.nx_calls()[0]["env"]["DOTFILES_SUITE_WORKERS"] == str(want)
+
+
+def test_pre_shares_the_cpus_among_the_slots_whatever_post_runs(rig):
+    rig.slow_list.write_text(json.dumps(["s1"]))
+    rig.run("pre", NX_PARALLEL="8")
+    cpus = os.cpu_count() or 4
+    assert rig.nx_calls()[0]["env"]["DOTFILES_SUITE_WORKERS"] == str(min(8, max(2, -(-2 * cpus // 8))))
+
+
 def test_pre_keeps_suite_workers_the_caller_set(rig):
     rig.run("pre", DOTFILES_SUITE_WORKERS="3")
     assert rig.nx_calls()[0]["env"]["DOTFILES_SUITE_WORKERS"] == "3"

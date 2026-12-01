@@ -113,7 +113,8 @@ socket as much as the daemon does. NX_TUI=false and --outputStyle=static, so the
 each task's output printed whole when it ends. NX_PARALLEL, unless the caller set it, is the CPU
 count up to 8. DOTFILES_SUITE_WORKERS, unless the caller set it, is the pytest-xdist workers a suite
 that runs its own may start: twice a slot's share of the CPUs (cpus / NX_PARALLEL), 2 to 8, so the
-suites share one CPU budget with Nx (suite_workers). NX_PROFILE, unless the caller set it, is .nx/profile-<mode>.json (`pre`, `check` or
+suites share one CPU budget with Nx (suite_workers). Post, which runs only the `apply:post` suites,
+asks Nx how many those are and divides by that count where it is smaller than NX_PARALLEL. NX_PROFILE, unless the caller set it, is .nx/profile-<mode>.json (`pre`, `check` or
 `post`; .nx/ is gitignored), removed before the run, so each mode's latest run leaves what every
 suite took on disk. A passing run deletes its log, so without the profile nothing would. Each run's
 profile, pass or fail, is also copied to
@@ -563,7 +564,9 @@ def seed_uv_cache(log) -> None:
     log.flush()
 
 
-def nx_env(env: dict) -> dict:
+def nx_env(env: dict, width: int | None = None) -> dict:
+    """Nx's environment. `width` is how many suites the run holds, where the caller knows it: a run
+    with fewer suites than NX_PARALLEL's slots shares the CPUs among the suites it has."""
     out = dict(env)
     out["NX_DAEMON"] = "false"
     out["NX_ISOLATE_PLUGINS"] = "false"
@@ -574,7 +577,10 @@ def nx_env(env: dict) -> dict:
     if not out.get("NX_PARALLEL"):
         out["NX_PARALLEL"] = str(min(os.cpu_count() or 4, 8))
     if not out.get("DOTFILES_SUITE_WORKERS"):
-        out["DOTFILES_SUITE_WORKERS"] = str(suite_workers(os.cpu_count() or 4, int(out["NX_PARALLEL"])))
+        slots = int(out["NX_PARALLEL"])
+        if width:
+            slots = min(slots, width)
+        out["DOTFILES_SUITE_WORKERS"] = str(suite_workers(os.cpu_count() or 4, slots))
     return without_mise_shims(out)
 
 
@@ -620,13 +626,13 @@ def profile_file(env: dict, mode: str) -> Path:
     return SRC / (env.get("NX_PROFILE") or f"{PROFILE_DIR}/profile-{mode}.json").lstrip("/")
 
 
-def run_nx(prefix: list, env: dict, extra: list, log, mode: str) -> int:
+def run_nx(prefix: list, env: dict, extra: list, log, mode: str, width: int | None = None) -> int:
     nx = SRC / "node_modules" / ".bin" / "nx"
     if not nx.exists():
         raise Refused(f"{nx} is missing after the install, so Nx cannot run")
     cmd = prefix + [str(nx), "run-many", "-t", TARGET, "--outputStyle=static"] + extra
     log.write("apply-suites: " + " ".join(cmd) + "\n")
-    nenv = nx_env(env)
+    nenv = nx_env(env, width)
     # The budget the suites ran under, so a report from another machine says it without that
     # machine's source being read.
     log.write(f"apply-suites: NX_PARALLEL={nenv['NX_PARALLEL']} "
@@ -861,8 +867,13 @@ def refuse(what: str, report: Path | None, counts: str = "") -> None:
 def slow_projects(prefix: list, env: dict):
     """The projects declared slow, as Nx reports them (`nx show projects --projects tag:tier:slow`),
     or None when Nx cannot say. The map is read by the plugin alone; this asks it."""
+    return tagged_projects(prefix, env, SLOW_TAG)
+
+
+def tagged_projects(prefix: list, env: dict, tag: str):
+    """The projects carrying `tag`, as Nx reports them, or None when Nx cannot say."""
     nx = SRC / "node_modules" / ".bin" / "nx"
-    cmd = prefix + [str(nx), "show", "projects", "--projects", "tag:" + SLOW_TAG, "--json"]
+    cmd = prefix + [str(nx), "show", "projects", "--projects", "tag:" + tag, "--json"]
     try:
         done = subprocess.run(cmd, env=nx_env(env), cwd=str(SRC), stdin=subprocess.DEVNULL,
                               capture_output=True, universal_newlines=True, errors="replace")
@@ -1359,7 +1370,11 @@ def post_body(env: dict, sd: Path) -> int:
             prefix, node, env = select_node(env)
             log.write(f"apply-suites: {node}; {ensure_install(prefix, env, log)}\n")
             seed_uv_cache(log)
-            rc = run_nx(prefix, env, ["--skip-nx-cache", POST_ONLY], log, "post")
+            # Post runs only its own suites, usually fewer than Nx's slots: the CPUs are shared
+            # among the suites it has (None, when Nx cannot list them, keeps the slots' share).
+            posts = tagged_projects(prefix, env, POST_TAG)
+            rc = run_nx(prefix, env, ["--skip-nx-cache", POST_ONLY], log, "post",
+                        len(posts) if posts else None)
             refusal = ""
         except Refused as e:
             log.write(f"apply-suites: refused: {e}\n")
