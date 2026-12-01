@@ -32,6 +32,23 @@ Entries are newest first.
 
 ---
 
+## 2026-12-01 (`fleet-canonicals down` and its handoff gate run in Python; nothing to do)
+
+Nothing to do. Pull and apply as usual.
+
+`down` (and its spelling `stop`) now runs in the Python entry point instead of the bash body behind it, with
+the handoff gate it runs, in the same flags, exit statuses and lines of output. One call of `down --dry-run` on
+a seat that parked correctly launched 69 tool processes and now launches 6 (the shell version ran `jq`, `date`,
+`ps`, `grep` and `head` once per check, per transcript and per ancestor); the gate reads the transcripts in
+process. `refresh`, `up`, `resume` and the other verbs that run the gate still use the bash body's copy until
+the launch path moves. Three differences, all at the edges: a transcript holding a raw NUL byte was skipped as
+binary by `grep` and is now read as text (the gate refuses where it used to pass); a name given to `down` is no
+longer expanded as a file-name pattern; and when the stub handoff cannot be written, the shell's own
+diagnostic line that preceded the tool's two lines is gone. A `down` already running keeps the old code until
+it exits.
+
+---
+
 ## 2026-12-01 (`fleet-canonicals dedupe`, `clean` and `wait-for-reset` run in Python; nothing to do)
 
 Nothing to do. Pull and apply as usual.

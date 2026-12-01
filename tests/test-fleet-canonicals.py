@@ -1346,6 +1346,231 @@ def test_down_gates_the_holder_but_not_all_or_dedupe(fx, gate):
         "dedupe was gated (rc=%s): %s" % (r.rc, r.out))
 
 
+def test_down_refuses_a_session_that_kept_working_after_its_park(fx, gate):
+    # The work-since-park count, through `down` (the Python gate): more than 40 main-thread tool calls
+    # after the document's date refuse; 40 is the boundary; sidechain calls and repeated lines do not count.
+    w = Wsp(fx, gate)
+    w.build(41, 0, 0)
+    w.fresh()
+    r = w.fc("down", "zeta-canonical", "--dry-run")
+    chk(r.rc != 0 and "kept working" in r.out and "41" in r.out and "limit is 40" in r.out and "would stop" not in r.out
+        and "--force" in r.out and "--stub" in r.out,
+        "down refuses a session with 41 main-thread tool calls after the document date",
+        "41 tool calls after the park passed or lacked the text (rc=%s): %s" % (r.rc, r.out))
+    r = w.fc("down", "zeta-canonical", "--force", "test", "--dry-run")
+    chk(r.rc == 0 and "FORCED" in r.out and "would stop" in r.out, "down --force skips the work-since-park refusal",
+        "--force work-since-park (rc=%s): %s" % (r.rc, r.out))
+    for args, label in (((40, 0, 0), "exactly 40 calls"), ((40, 5, 0), "calls before the document"),
+                        ((41, 0, 1), "a sidechain call"), ((40, 0, 0, 5), "one message split across lines")):
+        w.build(*args)
+        w.fresh()
+        r = w.fc("down", "zeta-canonical", "--dry-run")
+        chk(r.rc == 0 and "would stop" in r.out and "kept working" not in r.out, "down passes %s" % label,
+            "%s refused (rc=%s): %s" % (label, r.rc, r.out))
+
+
+def test_down_stub_replaces_the_pointer_and_never_the_real_handoff(fx, gate):
+    # --stub writes a NEW stub file and records the pointer to it; the recorded handoff stays as it was.
+    # --force leaves the pointer exactly where it is and writes no stub.
+    w = Wsp(fx, gate)
+    w.build(0, 0, 0)
+    w.fresh()
+    real = gate.staged(w.doc)
+    before = real.read_text()
+    r = w.fc("down", "zeta-canonical", "--force", "kept")
+    stubs = gate.gs2 / "stub-handoffs"
+    chk(r.rc == 0 and "FORCED" in r.out and not stubs.exists() and w.fc("handoff", "zeta-canonical").out == str(real),
+        "down --force writes no stub and leaves the pointer on the real handoff", "--force (rc=%s): %s" % (r.rc, r.out))
+    r = w.fc("down", "zeta-canonical", "--stub", "nothing in flight")
+    made = sorted(stubs.glob("*-zeta-canonical-stub.md")) if stubs.is_dir() else []
+    chk(r.rc == 0 and "stub written and recorded" in r.out and len(made) == 1 and "nothing in flight" in made[0].read_text()
+        and w.fc("handoff", "zeta-canonical").out == str(made[0]),
+        "down --stub writes a stub and records the pointer to it", "--stub (rc=%s, stubs %s): %s" % (r.rc, made, r.out))
+    chk(real.exists() and real.read_text() == before, "down --stub leaves the real handoff file untouched",
+        "the real handoff was changed or removed: %r" % (real.read_text() if real.exists() else None))
+
+
+def test_down_gate_compares_the_handoff_with_the_holders_true_start(fx, gate):
+    # The freshness comparisons, through `down` (the Python gate): the equal-second boundary, the true start
+    # read from the transcript after a resume, and the holder (newest row) of a name with a superseded one.
+    g, start, now = gate, gate.start, gate.now
+    g.gfresh("-", start)
+    r = g.gzfc("down", "zeta-canonical", "--dry-run")
+    chk(r.rc != 0 and "PREDATES" in r.out and "would stop" not in r.out, "down refuses a pointer recorded in the very second the session started",
+        "equal-second pointer passed (rc=%s): %s" % (r.rc, r.out))
+    g.gfresh("-", start + 1)
+    r = g.gzfc("down", "zeta-canonical", "--dry-run")
+    chk(r.rc == 0 and "would stop" in r.out and "PREDATES" not in r.out, "down passes a pointer one second after the start (control)",
+        "one second after the start refused (rc=%s): %s" % (r.rc, r.out))
+    # a resume rewrote the listing's start to 10 minutes ago; the transcript still begins an hour ago
+    resumed = fx.agents("zeta-resumed.json", [{"pid": P4, "id": "ddd4", "name": "zeta-canonical", "sessionId": "sz", "startedAt": (now - 600) * 1000}])
+    g.gfresh("-", now - 1800)
+    r = g.gzfc("down", "zeta-canonical", "--dry-run", listing=resumed)
+    chk(r.rc == 0 and "would stop" in r.out and seq(r.out, "resumed:", "using the transcript"),
+        "down reads the session's true start from its transcript, and says it did", "resumed session refused or silent (rc=%s): %s" % (r.rc, r.out))
+    g.gfresh("-", now - 5000)
+    r = g.gzfc("down", "zeta-canonical", "--dry-run", listing=resumed)
+    chk(r.rc != 0 and "PREDATES" in r.out, "down still refuses a handoff older than the transcript's start", "stale pointer passed (rc=%s): %s" % (r.rc, r.out))
+    # two rows under the name: the NEWER one holds it, so a pointer recorded between their starts predates it
+    two = fx.agents("zeta-two.json", [{"pid": P5, "id": "eee5", "name": "zeta-canonical", "sessionId": "sold", "startedAt": (now - 7200) * 1000},
+                                      {"pid": P4, "id": "ddd4", "name": "zeta-canonical", "sessionId": "sz", "startedAt": start * 1000}])
+    fx.ftd_from(two)
+    g.gfresh("-", now - 5000)
+    r = g.gzfc("down", "zeta-canonical", "--dry-run", listing=two)
+    chk(r.rc != 0 and "PREDATES" in r.out, "down gates against the holder of the name, not a superseded row", "superseded row used (rc=%s): %s" % (r.rc, r.out))
+
+
+def test_down_refuses_a_newer_handoff_and_gates_every_named_seat_first(fx, gate):
+    g, start, now = gate, gate.start, gate.now
+    f = g.staged(start + 600)
+    g.gfresh(f, now - 60)
+    g.gdoc(f)
+    newer = g.gh2 / ("%s-%s" % (gstamp(start + 1800), GS_NAME))
+    g.gdoc(newer)
+    r = g.gzfc("down", "zeta-canonical", "--dry-run")
+    chk(r.rc != 0 and "NEWER handoff" in r.out and "handoff zeta-canonical --set %s" % newer in r.out and "would stop" not in r.out,
+        "down refuses a standard target while a newer one is placed, naming it and the command", "newer handoff not caught (rc=%s): %s" % (r.rc, r.out))
+    # two names: the gate runs over every one BEFORE anything is stopped, so a refused second name stops the first too
+    g.gfresh("-", start - 100)
+    alpha = fx.agents("two-seats.json", [{"pid": P1, "id": "aaa1", "name": "alpha-canonical", "sessionId": "sa", "startedAt": start * 1000},
+                                         {"pid": P4, "id": "ddd4", "name": "zeta-canonical", "sessionId": "sz", "startedAt": start * 1000}])
+    fx.ftd_from(alpha)
+    fx.pointer(g.gs2, "alpha-canonical", fx.hdoc("alpha-doc.md"), now - 60)
+    r = g.gzfc("down", "alpha-canonical", "zeta-canonical", "--dry-run", listing=alpha)
+    chk(r.rc != 0 and "PREDATES" in r.out and "would stop" not in r.out,
+        "a refused second name stops nothing, the first included", "the first name was stopped despite the second's refusal (rc=%s): %s" % (r.rc, r.out))
+    g.gfresh("-", start + 1)
+    fx.pointer(g.gs2, "alpha-canonical", fx.hrepo / "alpha-doc.md", now - 60)
+    r = g.gzfc("down", "alpha-canonical", "zeta-canonical", "--dry-run", listing=alpha)
+    chk(r.rc == 0 and "2 target(s)" in r.out, "both names pass when both are parked (control)", "two parked seats (rc=%s): %s" % (r.rc, r.out))
+
+
+def test_down_warns_when_the_canonical_sits_in_a_linked_worktree(fx, gate):
+    wtrepo, linked = fx.T / "wtrepo", fx.T / "wtlinked"
+    subprocess.run(["git", "init", "-q", str(wtrepo)], env=fx.env, capture_output=True)
+    subprocess.run(["git", "-C", str(wtrepo), "-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false",
+                    "-c", "gpg.format=openpgp", "commit", "-q", "--allow-empty", "-m", "init"], env=fx.env, capture_output=True)
+    subprocess.run(["git", "-C", str(wtrepo), "worktree", "add", "-q", "-b", "side", str(linked)], env=fx.env, capture_output=True)
+    chk(linked.is_dir(), "fixture: a linked worktree", "fixture: could not create a linked worktree")
+    g = gate
+    g.gfresh("-", g.now - 60)
+
+    def listing(cwd):
+        return fx.agents("wt-down.json", [{"pid": P4, "id": "ddd4", "name": "zeta-canonical", "sessionId": "sz",
+                                           "startedAt": g.start * 1000, "cwd": str(cwd)}])
+    r = g.gzfc("down", "zeta-canonical", "--dry-run", listing=listing(linked))
+    chk("linked worktree" in r.out and "would stop" in r.out, "down warns, and still proceeds, for a canonical in a linked worktree",
+        "no worktree warning, or it refused (rc=%s): %s" % (r.rc, r.out))
+    r = g.gzfc("down", "zeta-canonical", "--dry-run", listing=listing(wtrepo))
+    chk("linked worktree" not in r.out and "would stop" in r.out, "down does not warn for a primary checkout", "warned on a primary checkout (rc=%s): %s" % (r.rc, r.out))
+
+
+def test_down_refuses_a_pointer_it_may_not_hand_over(fx, gate):
+    # What the recorded pointer names must be a file the fleet's own tooling put in place, and --force
+    # vouches for the comparison, never for the file's existence or for there being a pointer at all.
+    g, now = gate, gate.now
+    f = g.staged(g.start + 600)
+    g.gfresh(f, now - 60)
+    g.gdoc(f)
+    # a file that is gone
+    f.unlink()
+    for extra in ([], ["--force", "x"]):
+        r = g.gzfc("down", "zeta-canonical", "--dry-run", *extra)
+        chk(r.rc != 0 and "points at a missing file" in r.out and "FORCED" not in r.out and "would stop" not in r.out,
+            "down refuses a pointer whose file is gone, with or without --force", "missing file %s (rc=%s): %s" % (extra, r.rc, r.out))
+    # a symbolic link
+    g.gfresh("-", now - 60)
+    real = g.staged(g.start + 700)
+    g.gdoc(real)
+    link = g.staged(g.start + 800)
+    os.symlink(real, link)
+    fx.pointer(g.gs2, "zeta-canonical", link, now - 60)
+    r = g.gzfc("down", "zeta-canonical", "--dry-run")
+    chk(r.rc != 0 and "is a symbolic link" in r.out, "down refuses a pointer that names a symbolic link", "link (rc=%s): %s" % (r.rc, r.out))
+    # a file outside every handoff tree
+    outside = fx.T.parent / ("outside-%s" % fx.T.name)
+    outside.mkdir()
+    o = outside / ("%s-zeta-canonical-park.md" % gstamp(g.start + 600))
+    o.write_text("x\n")
+    g.gfresh(o, now - 60)
+    r = g.gzfc("down", "zeta-canonical", "--dry-run")
+    chk(r.rc != 0 and "outside the handoff directories" in r.out, "down refuses a pointer outside the handoff trees", "outside (rc=%s): %s" % (r.rc, r.out))
+    # no pointer at all: --force is not the hatch
+    g.gfresh("-", now - 60)
+    (g.gs2 / "zeta-canonical.handoff").unlink()
+    r = g.gzfc("down", "zeta-canonical", "--dry-run", "--force", "x")
+    chk(r.rc != 0 and "no handoff is recorded" in r.out and "FORCED" not in r.out and "would stop" not in r.out,
+        "down --force with no pointer is refused (it would hand the successor nothing)", "--force, no pointer (rc=%s): %s" % (r.rc, r.out))
+    r = g.gzfc("down", "zeta-canonical", "--dry-run", "--stub", "x")
+    chk(r.rc == 0 and "would write a stub handoff" in r.out and not (g.gs2 / "stub-handoffs").exists(),
+        "down --stub with no pointer is the hatch (a dry run writes nothing)", "--stub, no pointer (rc=%s): %s" % (r.rc, r.out))
+
+
+def test_down_of_a_seat_with_no_row_runs_the_gate_on_its_transcripts(fx, gate):
+    # A done seat whose process lives has no row in the live listing. Its last session is recovered from its
+    # transcripts; with none, only the first-launch handoff `init` writes passes.
+    g, now = gate, gate.now
+    fx.live_holder(P6, "zeta-canonical", "zzzzzzzz-sess")
+    empty = fx.agents("none.json", [])
+    env = {"FLEET_AGENTS_JSON_ALL_CMD": fx.cat(empty)}
+    f = g.staged(g.start + 600)
+    g.gfresh(f, now - 60)
+    g.gdoc(f)
+    r = g.gzfc("down", "zeta-canonical", "--dry-run", listing=empty, env=env)
+    chk(r.rc != 0 and "has no row" in r.out and "would stop" not in r.out,
+        "down refuses a no-row seat with no transcript and a pointer that is not the first-launch handoff", "no row, no transcript (rc=%s): %s" % (r.rc, r.out))
+    first = fx.first_launch_handoff(g.gs2, "zeta-canonical")
+    fx.pointer(g.gs2, "zeta-canonical", first, now - 60)
+    r = g.gzfc("down", "zeta-canonical", "--dry-run", listing=empty, env=env)
+    chk(r.rc == 0 and "would stop" in r.out, "down passes a no-row seat whose pointer is its first-launch handoff", "first launch (rc=%s): %s" % (r.rc, r.out))
+    # a transcript names the seat: the session is recovered from it, and its start is what the pointer is compared with
+    lines = [{"type": "user", "isSidechain": False, "timestamp": iso(g.start)}, {"type": "agent-name", "agentName": "zeta-canonical", "sessionId": "tz"}]
+    key = re.sub(r"[^A-Za-z0-9]", "-", "%s/zeta" % fx.T)
+    (fx.ftd / key).mkdir(parents=True, exist_ok=True)
+    (fx.ftd / key / "tz.jsonl").write_text("".join(json.dumps(l, separators=(",", ":")) + "\n" for l in lines))
+    g.gfresh("-", g.start - 100)
+    r = g.gzfc("down", "zeta-canonical", "--dry-run", listing=empty, env=env)
+    chk(r.rc != 0 and "PREDATES" in r.out and "session start taken from the transcript" in r.out,
+        "down recovers a no-row seat's session from its transcript and compares the pointer with it", "recovered session (rc=%s): %s" % (r.rc, r.out))
+    # two transcripts name the seat: the one active LAST is the session the park must describe
+    old = [{"type": "user", "isSidechain": False, "timestamp": iso(now - 9000)}, {"type": "agent-name", "agentName": "zeta-canonical", "sessionId": "ta"},
+           {"type": "user", "isSidechain": False, "timestamp": iso(now - 8000)}]
+    (fx.ftd / key / "ta.jsonl").write_text("".join(json.dumps(l, separators=(",", ":")) + "\n" for l in old))
+    g.gfresh("-", now - 5000)
+    r = g.gzfc("down", "zeta-canonical", "--dry-run", listing=empty, env=env)
+    chk(r.rc != 0 and "PREDATES" in r.out and "transcript of session tz" in r.out,
+        "down takes the transcript active last as the seat's session, not the earliest", "last session (rc=%s): %s" % (r.rc, r.out))
+
+
+def test_down_refuses_a_document_stamped_after_its_pointer(fx, gate):
+    # `stage` records the pointer right after it stamps, so a genuine park is never stamped later than its
+    # pointer; a later stamp would switch off the newer-handoff and work-since-park checks.
+    g, now = gate, gate.now
+    f = g.staged(now - 30)
+    g.gfresh(f, now - 120)
+    g.gdoc(f)
+    r = g.gzfc("down", "zeta-canonical", "--dry-run")
+    chk(r.rc != 0 and "STAMPED AFTER the pointer" in r.out and "would stop" not in r.out and "--force" in r.out,
+        "down refuses a document stamped after the pointer that records it", "stamp after pointer passed (rc=%s): %s" % (r.rc, r.out))
+    r = g.gzfc("down", "zeta-canonical", "--force", "x", "--dry-run")
+    chk(r.rc == 0 and "FORCED" in r.out, "--force lifts it", "--force stamp after pointer (rc=%s): %s" % (r.rc, r.out))
+
+
+def test_down_of_an_unlisted_seat_the_snapshot_reads_dead_refuses_when_a_newer_record_names_it(fx):
+    # A seat started after the snapshot reads dead in it and a sandbox cannot see its process; a pid record
+    # that names it and started after the snapshot says it may be running.
+    taken = int(time.time()) - 30
+    (fx.T / "sessions.json").write_text(json.dumps({"version": 1, "takenAt": taken, "seats": {"zeta-canonical": {"state": "dead", "why": "no process"}}}))
+    env = {"FLEET_AGENTS_JSON_CMD": fx.cat(fx.agents("none.json", []))}
+    r = fx.run("down", "zeta-canonical", "--dry-run", env=env)
+    chk(r.rc == 0 and "nothing to stop" in r.out, "down of an unlisted seat the snapshot reads dead says there is nothing to stop",
+        "dead seat (rc=%s): %s" % (r.rc, r.out))
+    (fx.pids / "9.json").write_text(json.dumps({"pid": P1, "name": "zeta-canonical", "startedAt": (taken + 10) * 1000}))
+    r = fx.run("down", "zeta-canonical", "--dry-run", env=env)
+    chk(r.rc != 0 and "reads dead in the session snapshot" in r.out and "request down zeta-canonical" in r.out and "nothing to stop" not in r.out,
+        "down refuses a seat the snapshot reads dead when a newer pid record names it", "newer record ignored (rc=%s): %s" % (r.rc, r.out))
+
+
 def test_refresh_refuses_the_session_it_runs_inside(fx, gate):
     # $$ analogue: this process is an ancestor of the tool and no CLAUDE_SESSION_ID is set, so this
     # exercises the ancestry path that actually runs. --dry-run is mandatory: if the refusal regressed

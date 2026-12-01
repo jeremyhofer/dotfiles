@@ -8,15 +8,16 @@ each verb is for); `fleet-canonicals help` prints the usage.
 
 WHAT RUNS HERE AND WHAT DOES NOT. A verb is ported whole or not at all:
   * in this process: `status`, `list`, the handoff verbs `handoff`, `stage` and `place`, the
-    housekeeping verbs `dedupe`, `clean` and `wait-for-reset`, and the request queue's verbs
+    housekeeping verbs `dedupe`, `clean` and `wait-for-reset`, `down`/`stop` with the handoff gate it
+    runs (the gate's own copy here is used by `down` alone), and the request queue's verbs
     `request`, `follow`, `serve-requests` and `snapshot` (the queue file, fleet-canonicals-queue, is
     loaded as a module, so no interpreter starts for them);
-  * everything else (`up`/`start`, `down`/`stop`, `refresh`, `resume`, `init`, `resume-at`, help,
+  * everything else (`up`/`start`, `refresh`, `resume`, `init`, `resume-at`, help,
     and an unknown word) is `exec` of bash on the bash body with the arguments unchanged. FLEET_CANONICALS_SH names another body.
     The body reads FLEET_CANONICALS_ARGV0, set here to the path this tool was invoked as, where it
     would have read $0.
   The bash body keeps its own copy of every ported verb and helper for now: the verbs still run
-  there (`down`, `up`, `refresh`, `resume`, `resume-at`) call `close_one`, `rm_tmproot`,
+  there (`up`, `refresh`, `resume`, `resume-at`) call `close_one`, `rm_tmproot`,
   `self_pid_from_json`, the handoff gate and the usage-cache readers, and each copy goes with the
   last verb that uses it.
 
@@ -37,6 +38,9 @@ with an empty list, reporting each seat DUPLICATE with no sessions. That is repr
 """
 from __future__ import annotations
 
+import calendar
+import datetime
+import fnmatch
 import importlib.machinery
 import importlib.util
 import json
@@ -2242,7 +2246,9 @@ def fmt_epoch(epoch: str, fmt: str) -> str:
         pass
     try:
         # `date -d @N` takes a fraction too (not an exponent): the whole seconds are the time.
-        return time.strftime(fmt, time.localtime(int(Decimal(epoch)) if re.fullmatch(r"-?[0-9]+(\.[0-9]*)?", epoch) else int(epoch)))
+        tm = time.localtime(int(Decimal(epoch)) if re.fullmatch(r"-?[0-9]+(\.[0-9]*)?", epoch) else int(epoch))
+        # `date` pads the year to four digits; the C library's %Y does not (year 1 gives "1").
+        return time.strftime(fmt.replace("%Y", "%04d" % tm.tm_year) if tm.tm_year < 1000 else fmt, tm)
     except (OverflowError, OSError, ValueError, InvalidOperation):
         return ""
 
@@ -2316,6 +2322,919 @@ def cmd_wait_for_reset(args: list) -> int:
     return 0
 
 
+# ---- the handoff gate and `down` ------------------------------------------------------------------
+
+TRANSCRIPT_DIR = os.environ.get("FLEET_TRANSCRIPT_DIR") or os.path.join(HOME, ".claude", "projects")
+FLEET_ROOT = os.environ.get("FLEET_ROOT") or os.path.join(HOME, "Devel")
+# The most main-thread tool calls a session may have made after its handoff document's date before the
+# gate refuses (twice the largest tail measured after a real park: 19 calls).
+WORK_SINCE_PARK_MAX = 40
+
+
+def trunc_div(a: int, b: int) -> int:
+    """Shell arithmetic division: toward zero."""
+    q = abs(a) // abs(b)
+    return q if (a < 0) == (b < 0) else -q
+
+
+def holder_field(rows, name: str, field: str) -> str:
+    """The FIELD of the newest row carrying NAME (names resolve newest-wins), "" for none. A listing
+    holding an element jq cannot index failed the body's jq: its message on stderr, nothing on stdout."""
+    bad = jq_index_error(rows, "name")
+    if bad:
+        err(bad)
+        return ""
+    mine = [r for r in rows if isinstance(r, dict) and r.get("name") == name]
+    ordered = sorted(mine, key=lambda r: jq_order(r.get("startedAt")))
+    ordered.reverse()
+    if not ordered:
+        return ""
+    v = ordered[0].get(field)
+    return jq_str(v) if jq_present(v) else ""
+
+
+def to_secs(v):
+    """startedAt is epoch MILLISECONDS and set-at epoch SECONDS: whole numbers in seconds, None for
+    anything else."""
+    if v is None or not re.fullmatch(r"[0-9]+", v):
+        return None
+    n = int(v)
+    return n // 1000 if n > 100000000000 else n
+
+
+ISO_RE = re.compile(r"(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?Z")
+
+
+def iso_to_epoch(iso: str):
+    """ISO 8601 as a transcript writes it (2026-09-06T23:05:42.123Z) to epoch seconds, None for none.
+    The one shape transcripts hold is read in process; any other goes to `date`, GNU's `-d` then BSD's
+    `-j -f`, as the body did."""
+    if not iso:
+        return None
+    m = ISO_RE.fullmatch(iso)
+    if m:
+        y, mo, d, h, mi, s = (int(g) for g in m.groups())
+        try:
+            datetime.date(y, mo, d)
+            if h < 24 and mi < 60 and s < 60:
+                return calendar.timegm((y, mo, d, h, mi, s))
+        except (ValueError, OverflowError):
+            pass
+    trimmed = iso.split(".", 1)[0]
+    if trimmed.endswith("Z"):
+        trimmed = trimmed[:-1]
+    for args in (["-u", "-d", iso, "+%s"], ["-j", "-u", "-f", "%Y-%m-%dT%H:%M:%S", trimmed, "+%s"]):
+        got = date_out(args)
+        if got is not None:
+            return int(got) if re.fullmatch(r"-?[0-9]+", got) else None
+    return None
+
+
+def session_transcript_file(sid: str):
+    """The path of a session's main transcript (<transcripts>/<project key>/<sid>.jsonl), found as
+    `find DIR -maxdepth 2 -type f -name SID.jsonl | head -n1` found it (directory order, the first
+    match, a file only, nothing under a project's own subdirectories); None when none is readable."""
+    if not sid or not os.path.isdir(TRANSCRIPT_DIR):
+        return None
+    pat = sid + ".jsonl"
+    if "/" in pat:
+        return None
+    glob = any(c in pat for c in "*?[\\")
+
+    def hit(n):
+        return fnmatch.fnmatchcase(n, pat) if glob else n == pat
+
+    found = None
+    try:
+        with os.scandir(TRANSCRIPT_DIR) as top:
+            for e in top:
+                p = TRANSCRIPT_DIR.rstrip("/") + "/" + e.name if TRANSCRIPT_DIR != "/" else "/" + e.name
+                try:
+                    if e.is_file(follow_symlinks=False):
+                        if hit(e.name):
+                            found = p
+                            break
+                    elif e.is_dir(follow_symlinks=False):
+                        with os.scandir(p) as sub:
+                            for c in sub:
+                                if c.is_file(follow_symlinks=False) and hit(c.name):
+                                    found = p + "/" + c.name
+                                    break
+                        if found:
+                            break
+                except OSError:
+                    continue
+    except OSError:
+        return None
+    if found and os.access(found, os.R_OK):
+        return found
+    return None
+
+
+def json_object(line: bytes):
+    """One transcript line as `fromjson? | objects` reads it: the object, None for anything else."""
+    try:
+        v = json.loads(line.decode("utf-8", "replace"))
+    except (ValueError, RecursionError):
+        return None
+    return v if isinstance(v, dict) else None
+
+
+def transcript_start_epoch(path: str):
+    """The epoch of a transcript's first timestamped entry. Read line by line: a line that does not
+    parse is skipped, never the end of the read."""
+    try:
+        with open(path, "rb") as fh:
+            for line in fh:
+                d = json_object(line)
+                if d is not None and jq_present(d.get("timestamp")):
+                    first = jq_str(d["timestamp"]).split("\n")[0]
+                    return iso_to_epoch(first) if first else None
+    except OSError:
+        return None
+    return None
+
+
+def tail_lines(path: str, n: int):
+    """The last N lines of a file (`tail -n N`), None where it cannot be read."""
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(0, 2)
+            pos = fh.tell()
+            data = b""
+            while pos > 0 and data.count(b"\n") <= n:
+                step = min(65536, pos)
+                pos -= step
+                fh.seek(pos)
+                data = fh.read(step) + data
+    except OSError:
+        return None
+    lines = data.split(b"\n")
+    if lines and lines[-1] == b"":
+        lines.pop()
+    return lines[-n:] if n else []
+
+
+def transcript_last_epoch(path: str):
+    """The epoch of a transcript's LAST timestamped entry, read from its last 200 lines."""
+    last = None
+    for line in tail_lines(path, 200) or []:
+        d = json_object(line)
+        if d is not None and jq_present(d.get("timestamp")):
+            last = jq_str(d["timestamp"]).split("\n")[-1]
+    return iso_to_epoch(last) if last else None
+
+
+def session_true_start(sid: str):
+    """The session's TRUE start, from its transcript rather than the listing (a resume rewrites the
+    listing's startedAt and appends to the same transcript)."""
+    f = session_transcript_file(sid)
+    return None if f is None else transcript_start_epoch(f)
+
+
+def stub_dir() -> str:
+    return "%s/stub-handoffs" % FLEET_STATE
+
+
+def write_stub_handoff(name: str, reason: str):
+    """A dated stub handoff saying outright that there is no orientation to inherit: its path, None
+    after the message the body printed when it could not be written."""
+    d = stub_dir()
+    try:
+        os.makedirs(d, exist_ok=True)
+    except OSError:
+        err("cannot create %s\n" % d)
+        return None
+    now = time.time()
+    fp = "%s/%s-%s-stub.md" % (d, time.strftime("%Y-%m-%d-%H%M%S", time.localtime(now)), name)
+    text = (
+        "# Handoff -- %s, STUB (%s)\n\n"
+        "Generated by `fleet-canonicals --stub`. **No substantive handoff was written for the\n"
+        "sitting that ended here**, deliberately: the operator chose a stub rather than leave the\n"
+        "previous handoff to be re-read as though it described this sitting.\n\n"
+        "**Reason given:** %s\n\n"
+        "## What a successor should do\n\n"
+        "There is no orientation to inherit from the previous session. Do not go looking for one,\n"
+        "and do not treat an older handoff elsewhere as describing recent work -- it does not.\n"
+        "Read the project's tracked state (its register, issues or board) for where things\n"
+        "stand, then pick up where the operator directs.\n"
+    ) % (name, time.strftime("%Y-%m-%d %H:%M %Z", time.localtime(now)), reason or "none given")
+    if not write_text(fp, text):
+        err("cannot write %s\n" % fp)
+        return None
+    return fp
+
+
+def std_handoff_epoch(path: str, name: str):
+    """When FILE's basename is exactly the standard staged-handoff name for seat NAME
+    (YYYY-MM-DD-HHMM-NAME-park.md or -checkpoint.md): its stamp as epoch seconds (local time, minute
+    precision); None for any other name. NAME is compared as a literal string."""
+    base = path.rsplit("/", 1)[-1]
+    if base.endswith("-park.md"):
+        rest = base[:-len("-park.md")]
+    elif base.endswith("-checkpoint.md"):
+        rest = base[:-len("-checkpoint.md")]
+    else:
+        return None
+    stamp = rest[:15]
+    if rest[15:] != "-" + name:
+        return None
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{4}", stamp):
+        return None
+    try:
+        y, mo, d, h, mi = int(stamp[0:4]), int(stamp[5:7]), int(stamp[8:10]), int(stamp[11:13]), int(stamp[13:15])
+        datetime.datetime(y, mo, d, h, mi)
+        e = int(time.mktime((y, mo, d, h, mi, 0, 0, 0, -1)))
+        lt = time.localtime(e)
+        if (lt.tm_year, lt.tm_mon, lt.tm_mday, lt.tm_hour, lt.tm_min) == (y, mo, d, h, mi):
+            return e
+    except (ValueError, OverflowError, OSError):
+        pass
+    # A stamp the local clock does not have (a DST gap) or that is not a date: `date` decides.
+    got = parse_time("%s %s:%s" % (stamp[:10], stamp[11:13], stamp[13:15]))
+    return int(got) if got is not None and re.fullmatch(r"-?[0-9]+", got) else None
+
+
+def added_epoch(path: str):
+    """The commit time of the commit that ADDED FILE in its repository (--follow, so a moved document
+    is dated by its first commit); None when git cannot say."""
+    d = cd_pwd_p(dirname(path))
+    if d is None:
+        return None
+    rc, raw = git_capture(["-C", d, "log", "--follow", "--diff-filter=A", "--format=%ct", "-1", "--", basename(path)])
+    if rc != 0:
+        return None
+    ct = raw.decode("utf-8", "surrogateescape").rstrip("\n")
+    return int(ct) if re.fullmatch(r"[0-9]+", ct) else None
+
+
+def newest_standard_handoff(name: str):
+    """(epoch, path) of the newest standard-named handoff for NAME in the staging and handoffs
+    directories (top level only); None when there is none."""
+    handoffs_dir = handoff_config()[0]
+    best, best_e = None, 0
+    for d in ("%s/handoff-staging" % FLEET_STATE, handoffs_dir):
+        if not d or not os.path.isdir(d):
+            continue
+        try:
+            names = [n for n in os.listdir(d) if n.endswith(".md") and not n.startswith(".")]
+        except OSError:
+            continue
+        for n in sorted(names, key=collate_key):
+            f = d + "/" + n
+            if not os.path.isfile(f):
+                continue
+            e = std_handoff_epoch(f, name)
+            if e is None:
+                continue
+            if best is None or e > best_e:
+                best, best_e = f, e
+    return None if best is None else (best_e, best)
+
+
+def ukey(v):
+    """jq's `unique` identity of a JSON value."""
+    if isinstance(v, float) and v.is_integer():
+        v = int(v)
+    return json.dumps(v, sort_keys=True)
+
+
+def ts_epoch(ts):
+    """`sub("\\.[0-9]+"; "") | fromdateiso8601`, 0 where jq would have failed (a timestamp that is not a
+    string of that shape counts as epoch 0, so it is never counted as after)."""
+    if not isinstance(ts, str):
+        return 0
+    m = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})Z", re.sub(r"\.[0-9]+", "", ts, count=1))
+    if not m:
+        return 0
+    y, mo, d, h, mi, s = (int(g) for g in m.groups())
+    if not (1 <= mo <= 12 and 1 <= d <= 31 and h < 24 and mi < 60 and s < 62):
+        return 0
+    try:
+        return calendar.timegm((y, mo, 1, h, mi, 0)) + (d - 1) * 86400 + s
+    except (ValueError, OverflowError):
+        return 0
+
+
+def tool_calls_after(path: str, epoch: int):
+    """The number of DISTINCT main-thread tool calls in a transcript whose entry is timestamped after
+    EPOCH; None when it cannot be counted. Distinct tool_use ids, not lines (one assistant message can
+    be split across lines, each repeating its content blocks); sidechain entries are another thread's
+    work. Read line by line: a line that does not parse (a session cut off mid-write) is skipped."""
+    ids = set()
+    try:
+        with open(path, "rb") as fh:
+            for line in fh:
+                try:
+                    d = json.loads(line.decode("utf-8", "replace"))
+                except (ValueError, RecursionError):
+                    continue
+                if not (isinstance(d, dict) and d.get("type") == "assistant" and d.get("isSidechain") is not True):
+                    continue
+                if not ts_epoch(d.get("timestamp")) > epoch:
+                    continue
+                msg = d.get("message")
+                content = msg.get("content") if isinstance(msg, dict) else None
+                if not isinstance(content, list):
+                    continue
+                for c in content:
+                    if isinstance(c, dict) and c.get("type") == "tool_use":
+                        ids.add(ukey(c.get("id")))
+    except OSError:
+        return None
+    return len(ids)
+
+
+def launch_transcript_dir(name: str):
+    """Where Claude Code files NAME's transcripts: <transcripts>/<launch directory, every character
+    but letters and digits made `-`>/; None when the record declares no launch directory."""
+    rc, text = DECL("--canonical", name, "canonicalLaunchDir")
+    if rc != 0:
+        return None
+    d = text.rstrip("\n")
+    return "%s/%s" % (TRANSCRIPT_DIR, re.sub(r"[^A-Za-z0-9]", "-", "%s/%s" % (FLEET_ROOT, d)))
+
+
+def transcript_last_name_is(data: bytes, name: str) -> bool:
+    """Is the LAST `agentName` entry in the transcript NAME? A fork copies its source's entries and then
+    records its own name, so a file merely containing the seat's name may be a fork renamed away."""
+    found = re.findall(rb'"agentName":"[^"\n]*"', data)
+    return bool(found) and found[-1] == ('"agentName":"%s"' % name).encode("utf-8", "surrogateescape")
+
+
+def last_session_from_transcripts(name: str):
+    """The seat's MOST RECENTLY ACTIVE session, from the transcripts under its launch directory that
+    record NAME: (session id, start epoch, last epoch) for the one whose last timestamped entry is
+    latest (ties to the later start, then the later id); None when none is found. A transcript whose
+    dates cannot be read is skipped, and so is one whose LAST `agentName` entry is not NAME."""
+    d = launch_transcript_dir(name)
+    if d is None or not os.path.isdir(d):
+        return None
+    needle = ('"agentName":"%s"' % name).encode("utf-8", "surrogateescape")
+    best = None
+    try:
+        names = [n for n in os.listdir(d) if n.endswith(".jsonl") and not n.startswith(".")]
+    except OSError:
+        return None
+    for n in sorted(names, key=collate_key):
+        f = d + "/" + n
+        if not os.path.isfile(f):
+            continue
+        data = read_bytes(f)
+        if data is None or needle not in data or not transcript_last_name_is(data, name):
+            continue
+        s = transcript_start_epoch(f)
+        if s is None:
+            continue
+        l = transcript_last_epoch(f)
+        if l is None:
+            l = s
+        ident = n[:-len(".jsonl")]
+        if best is None or l > best[2] or (l == best[2] and (s > best[1] or (s == best[1] and collate_key(ident) > collate_key(best[0])))):
+            best = (ident, s, l)
+    return best
+
+
+def handoff_target(name: str):
+    """What `handoff NAME` prints with its complaints discarded: the recorded file, None for any
+    refusal (no pointer, an empty one, a file that is gone)."""
+    if not os.access(pointer_path(name), os.R_OK):
+        return None
+    target = read_pointer(name)
+    if not target or not os.path.exists(target):
+        return None
+    return target
+
+
+def handoff_problem(f: str):
+    """Why a launch must not name FILE, None when it may. LOCATION: inside the staging directory, the
+    stub directory or a configured handoffs tree, compared after resolving the directory physically,
+    and not itself a link. PROVENANCE, where the file sits in a git repository: committed, and unchanged
+    since its last commit."""
+    if os.path.islink(f):
+        return "is a symbolic link: %s" % f
+    d = cd_pwd_p(dirname(f))
+    if d is None:
+        return "is in a directory that cannot be read: %s" % f
+    base = basename(f)
+    phys = "%s/%s" % (d, base)
+    handoffs_dir, handoffs_search = handoff_config()
+    inside, roots = False, ""
+    for root in ("%s/handoff-staging" % FLEET_STATE, stub_dir(), handoffs_dir, handoffs_search):
+        if not root or not os.path.isdir(root):
+            continue
+        r = cd_pwd_p(root)
+        if r is None:
+            continue
+        roots += " " + r
+        if phys.startswith(r + "/"):
+            inside = True
+    if not inside:
+        return ("is outside the handoff directories: %s (allowed:%s). Record a handoff with `stage`, or name its "
+                "tree with `handoffs` in %s" % (phys, roots or " none exist", FLEET_CONFIG))
+    if git_capture(["-C", d, "rev-parse", "--is-inside-work-tree"])[0] != 0:
+        return None
+    rc, raw = git_capture(["-C", d, "log", "-1", "--format=%H", "--", base])
+    if not raw.decode("utf-8", "surrogateescape").rstrip("\n"):
+        return "is in a git repository but not committed: %s" % phys
+    if git_capture(["-C", d, "diff", "--quiet", "HEAD", "--", base])[0] != 0:
+        return "has changed since its last commit: %s" % phys
+    return None
+
+
+def resolve_handoff_error(name: str, target: str):
+    """The reason a launch may not name the pointer's target, None when it may (the body's
+    resolve_handoff, whose reasons go to stderr)."""
+    if not os.path.exists(target):
+        return "handoff for %s points at a missing file: %s" % (name, target)
+    why = handoff_problem(target)
+    if why is not None:
+        return "handoff for %s %s" % (name, why)
+    return None
+
+
+def force_stub_lines(verb: str, name: str) -> str:
+    return ("      fleet-canonicals %s %s --force 'why the recorded handoff still describes this sitting'\n"
+            "  Only if there is genuinely nothing to hand over, REPLACING the recorded handoff with a stub:\n"
+            "      fleet-canonicals %s %s --stub 'why there is nothing to hand over'" % (verb, name, verb, name))
+
+
+def hm(epoch: int) -> str:
+    return fmt_epoch(str(epoch), "%Y-%m-%d %H:%M")
+
+
+def handoff_gate(name: str, rows: list, stub_set: int, stub_text: str, verb: str, force_set: int,
+                 force_text: str, dry: int) -> None:
+    """Return to proceed, die when it refuses. THE TEST IS A COMPARISON, NOT AN AGE: was the handoff
+    recorded AFTER the session it describes started? Its scope is deliberately narrow (the operator's
+    call, 2026-08-28): it fires when ending a session that HOLDS its canonical name, and not for
+    `dedupe`, `down --all` or a superseded row, where the replacement already exists or no successor is
+    coming. DRY: the gate judges and refuses as it would, but `--stub` writes nothing and records
+    nothing. The comments of the body's handoff_gate say why each refusal exists."""
+    started_s = to_secs(holder_field(rows, name, "startedAt"))
+
+    # PREFER THE TRANSCRIPT'S START over the listing's: a resume rewrites the listing's.
+    sid = holder_field(rows, name, "sessionId")
+    true_s = session_true_start(sid)
+    if true_s is not None:
+        if started_s is not None and true_s < started_s:
+            out("note     %-24s resumed: listing says %s, transcript says %s -- using the transcript\n"
+                % (name, hm(started_s), hm(true_s)))
+        started_s = true_s
+
+    # A RECORDED POINTER WHOSE FILE IS GONE IS NO HANDOFF, under either hatch but --stub.
+    if stub_set != 1:
+        target = read_pointer(name)
+        if target:
+            why = resolve_handoff_error(name, target)
+            if why is not None:
+                die("%s: the %s\n  Record the handoff that exists, then retry:\n"
+                    "      fleet-canonicals handoff %s --set <path-to-handoff>" % (verb, why, name))
+
+    # NO RECORDED HANDOFF IS REFUSED BEFORE --force IS CONSIDERED.
+    set_at = handoff_set_at(name)
+    set_at_s = to_secs(set_at)
+    if stub_set != 1 and set_at_s is None:
+        die("%s: no handoff is recorded for '%s', so its successor would start with no orientation.\n"
+            "  Park properly, then retry:\n"
+            "      fleet-canonicals handoff %s --set <path-to-handoff>\n"
+            "  Or state outright that there is nothing to hand over:\n"
+            "      fleet-canonicals %s %s --stub 'why there is nothing to hand over'\n"
+            "  --force is NOT the hatch for this one. It keeps the recorded handoff and skips the freshness\n"
+            "  comparison -- but there is no recorded handoff here, so it would launch the successor blind.\n"
+            "  --force is for when a GOOD handoff exists and only the comparison is wrong."
+            % (verb, name, name, verb, name))
+
+    # --force is the OPERATOR'S JUDGMENT: it leaves the pointer exactly as it is and says what it skipped.
+    if force_set == 1:
+        set_at = handoff_set_at(name)
+        set_at_s = to_secs(set_at)
+        out("FORCED   %-24s freshness gate skipped by the operator\n" % name)
+        if set_at_s is not None:
+            out("         handoff recorded   %s\n" % hm(set_at_s))
+        else:
+            out("         handoff recorded   NONE -- the successor will start with no orientation\n")
+        if started_s is not None:
+            out("         session started    %s\n" % hm(started_s))
+        out("         reason given       %s\n" % (force_text or "none given"))
+        tgt = handoff_target(name)
+        if tgt:
+            out("         pointer LEFT AS-IS %s\n" % tgt)
+        return
+
+    if stub_set == 1 and dry == 1:
+        out("handoff  %-24s would write a stub handoff in %s and record it (dry run)\n" % (name, stub_dir()))
+        return
+    if stub_set == 1:
+        stub_file = write_stub_handoff(name, stub_text)
+        if stub_file is None:
+            die("%s: could not write the stub handoff" % verb)
+        handoff_set(name, stub_file)
+        out("handoff  %-24s stub written and recorded\n" % name)
+        out("         %s\n" % stub_file)
+        return
+
+    # NO LISTING ROW IS NOT "NO SESSION", and A ROW IS NOT "THE LAST SESSION" EITHER: the seat's last
+    # session is recovered from its transcripts and every check below runs against it.
+    if holder_field(rows, name, "name"):
+        last = last_session_from_transcripts(name)
+        if last is not None:
+            t_sid, t_start, t_last = last
+            if t_sid != sid:
+                row_last = None
+                tfile = session_transcript_file(sid)
+                if tfile is not None:
+                    row_last = transcript_last_epoch(tfile)
+                if row_last is None:
+                    row_last = started_s if started_s is not None else 0
+                if t_last > row_last:
+                    out("note     %-24s the listing's newest row is session %s, but session %s was active later "
+                        "(last entry %s); using it\n" % (name, sid or "(none)", t_sid, hm(t_last)))
+                    sid, started_s = t_sid, t_start
+    else:
+        last = last_session_from_transcripts(name)
+        if last is not None:
+            sid, started_s, t_last = last
+            out("note     %-24s the listing has no row for this name; session start taken from the transcript of "
+                "session %s (%s)\n" % (name, sid, hm(started_s)))
+        else:
+            ptr_target = read_pointer(name)
+            first_launch = re.escape(stub_dir() + "/") + r"[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{6}-" \
+                + re.escape(name) + r"-first-launch\.md"
+            if not re.fullmatch(first_launch, ptr_target, re.S):
+                tdir = launch_transcript_dir(name)
+                if tdir is None:
+                    tdir = "(no launch directory is declared for it)"
+                die("%s: the listing has no row for '%s', and no transcript naming it was found, so its last session\n"
+                    "  cannot be found and the handoff recorded for it cannot be compared against that session.\n"
+                    "      looked for         a transcript recording \"agentName\":\"%s\" in %s\n"
+                    "      recorded handoff   %s\n"
+                    "  A seat that never ran passes only on the first-launch handoff 'fleet-canonicals init' writes, and\n"
+                    "  the recorded one is not that. If the seat HAS run, its transcripts are missing or elsewhere.\n"
+                    "  Park properly, then retry once the session can be found:\n"
+                    "      fleet-canonicals handoff %s --set <path-to-handoff>\n"
+                    "  Or, if the RECORDED HANDOFF IS GOOD and the comparison cannot be made, keep the pointer and say so:\n"
+                    "      fleet-canonicals %s %s --force 'why the recorded handoff still describes this sitting'\n"
+                    "  Only if there is genuinely nothing to hand over, REPLACING the recorded handoff with a stub:\n"
+                    "      fleet-canonicals %s %s --stub 'why there is nothing to hand over'"
+                    % (verb, name, name, tdir, ptr_target or "none", name, verb, name, verb, name))
+
+    # A row exists but gave no start, and no transcript was found either.
+    if started_s is None and holder_field(rows, name, "name"):
+        die("%s: the start of '%s''s session is not known (the listing has no startedAt and no\n"
+            "  transcript was found), so the handoff recorded for it cannot be compared against the session.\n"
+            "  Park properly, then retry once the session's start can be read:\n"
+            "      fleet-canonicals handoff %s --set <path-to-handoff>\n"
+            "  Or, if the RECORDED HANDOFF IS GOOD and only the comparison cannot be made,\n"
+            "  keep the pointer and say so:\n%s" % (verb, name, name, force_stub_lines(verb, name)))
+
+    if started_s is not None and set_at_s <= started_s:
+        die("%s: the handoff recorded for '%s' PREDATES the session it would replace.\n"
+            "      handoff recorded   %s\n"
+            "      session started    %s\n"
+            "  So it describes an earlier sitting, and the successor would read it as current -- confidently\n"
+            "  oriented to work that is not this session's.\n"
+            "  Park properly, then retry:\n"
+            "      fleet-canonicals handoff %s --set <path-to-handoff>\n"
+            "  Or, if the RECORDED HANDOFF IS GOOD and it is this comparison that is wrong -- the usual cause is\n"
+            "  a session that was resumed after it was parked, which rewrites its start time -- keep the pointer\n"
+            "  and say so:\n%s" % (verb, name, hm(set_at_s), hm(started_s), name, force_stub_lines(verb, name)))
+
+    ptr_target = read_pointer(name)
+    started_min = (started_s if started_s is not None else 0) - (started_s if started_s is not None else 0) % 60
+    tgt_label, std_stamp = "document stamped   ", 0
+    tgt_e = std_handoff_epoch(ptr_target, name)
+    if tgt_e is not None:
+        floor_e, std_stamp = tgt_e, 1
+    else:
+        # A name with no standard stamp is dated by the commit that added the file. The pointer's own
+        # time is NOT a date for the document: a pointer recorded after the start can name an old file.
+        floor_e = set_at_s - set_at_s % 60
+        tgt_label = "document committed "
+        if started_s is not None:
+            tgt_e = added_epoch(ptr_target)
+            if tgt_e is None:
+                die("%s: the handoff recorded for '%s' names a document whose date cannot be read.\n"
+                    "      document           %s\n"
+                    "  Its name carries no standard stamp (YYYY-MM-DD-HHMM-%s-park.md), and no commit that added it\n"
+                    "  could be found (not in a git repository, not committed, or git failed), so it cannot be dated\n"
+                    "  against the session's start. The pointer's own time is not used instead: it says when the pointer\n"
+                    "  was recorded, not when the document was written.\n"
+                    "  Park properly, then retry:\n"
+                    "      fleet-canonicals handoff %s --set <path-to-handoff>\n"
+                    "  Or, if the RECORDED HANDOFF IS GOOD, keep the pointer and say so:\n%s"
+                    % (verb, name, ptr_target, name, name, force_stub_lines(verb, name)))
+    # A STAMP LATER THAN THE POINTER IS REFUSED: standard names only.
+    if std_stamp == 1 and tgt_e > set_at_s:
+        die("%s: the handoff recorded for '%s' is STAMPED AFTER the pointer was recorded.\n"
+            "      document           %s\n"
+            "      document stamped   %s\n"
+            "      handoff recorded   %s\n"
+            "  `stage` records the pointer right after it stamps, so a genuine park is never stamped later than\n"
+            "  its pointer. A later stamp dates the document past the session's work, which would switch off the\n"
+            "  checks for a newer handoff and for work since the park.\n"
+            "  Park properly (stage a fresh one), then retry:\n"
+            "      fleet-canonicals handoff %s --set <path-to-handoff>\n"
+            "  Or, if the RECORDED HANDOFF IS GOOD and the stamp is what is wrong, keep the pointer\n"
+            "  and say so:\n%s" % (verb, name, ptr_target, hm(tgt_e), hm(set_at_s), name, force_stub_lines(verb, name)))
+    if started_s is not None and tgt_e is not None and tgt_e < started_min:
+        die("%s: the handoff recorded for '%s' names a document written BEFORE the session started.\n"
+            "      document           %s\n"
+            "      %s%s\n"
+            "      session started    %s\n"
+            "  The pointer was recorded after the start, but it names a superseded document, so the successor\n"
+            "  would read an earlier sitting's park as current.\n"
+            "  Park properly, then retry:\n"
+            "      fleet-canonicals handoff %s --set <path-to-handoff>\n"
+            "  Or, if the RECORDED HANDOFF IS GOOD (a resumed session rewrites its start\n"
+            "  time), keep the pointer and say so:\n%s"
+            % (verb, name, ptr_target, tgt_label, hm(tgt_e), hm(started_min), name, force_stub_lines(verb, name)))
+    newest = newest_standard_handoff(name)
+    if newest is not None:
+        newest_e, newest_p = newest
+        if basename(newest_p) != basename(ptr_target) and newest_e > floor_e:
+            die("%s: a NEWER handoff exists for '%s' than the one recorded.\n"
+                "      recorded           %s\n"
+                "      newer              %s  (stamped %s)\n"
+                "  The recorded pointer would hand the successor an older document than the newest one written.\n"
+                "  If the newer one is the park for this sitting, record it, then retry:\n"
+                "      fleet-canonicals handoff %s --set %s\n"
+                "  Or, if the RECORDED HANDOFF IS GOOD and the newer file is not for this\n"
+                "  sitting, keep the pointer and say so:\n%s"
+                % (verb, name, ptr_target, newest_p, hm(newest_e), name, newest_p, force_stub_lines(verb, name)))
+
+    # WORK SINCE THE PARK. A session whose transcript cannot be read is REFUSED (a count that cannot be
+    # made is not a pass).
+    if tgt_e is not None:
+        tfile = session_transcript_file(sid)
+        calls = tool_calls_after(tfile, tgt_e) if tfile is not None else None
+        if calls is not None:
+            if calls > WORK_SINCE_PARK_MAX:
+                die("%s: '%s' kept working after the handoff it recorded.\n"
+                    "      document           %s\n"
+                    "      %s%s\n"
+                    "      tool calls since   %d  (the limit is %d)\n"
+                    "  The pointer names a park or checkpoint the session has worked well past, so the successor would\n"
+                    "  read an old orientation as current. A seat that kept working after a park or checkpoint owes a\n"
+                    "  new park.\n"
+                    "  Park properly, then retry:\n"
+                    "      fleet-canonicals handoff %s --set <path-to-handoff>\n"
+                    "  Or, if the RECORDED HANDOFF IS GOOD and the work since is not worth a new park, keep the\n"
+                    "  pointer and say so:\n%s"
+                    % (verb, name, ptr_target, tgt_label, hm(tgt_e), calls, WORK_SINCE_PARK_MAX, name,
+                       force_stub_lines(verb, name)))
+        elif sid or holder_field(rows, name, "name"):
+            # FAILS CLOSED: a session that was identified and whose transcript cannot be counted cannot
+            # be shown not to have worked past its park.
+            die("%s: the work '%s' did after its recorded handoff cannot be counted: no readable transcript for session %s.\n"
+                "      document           %s\n"
+                "      %s%s\n"
+                "  Without the transcript the check that the session did not keep working past this park cannot be made.\n"
+                "  Park properly, then retry once the transcript can be read:\n"
+                "      fleet-canonicals handoff %s --set <path-to-handoff>\n"
+                "  Or, if the RECORDED HANDOFF IS GOOD and the transcript is the thing that is missing, keep the\n"
+                "  pointer and say so:\n%s"
+                % (verb, name, sid or "(none)", ptr_target, tgt_label, hm(tgt_e), name, force_stub_lines(verb, name)))
+        else:
+            out("note     %-24s work-since-park check skipped: no session for this name to count\n" % name)
+
+    now = int(time.time())
+    out("handoff  %-24s recorded %s (%dm ago)\n" % (name, hm(set_at_s), trunc_div(now - set_at_s, 60)))
+    tgt = handoff_target(name)
+    if tgt:
+        out("         %s\n" % tgt)
+
+
+def warn_if_worktree(name: str, rows: list) -> None:
+    """A session sitting in a LINKED WORKTREE cannot always be stopped, and the failure is silent until
+    it is not (measured 2026-09-07). This warns rather than refuses, deliberately."""
+    cwd = holder_field(rows, name, "cwd")
+    if not cwd or not os.path.isdir(cwd):
+        return
+    rc, raw = git_capture(["-C", cwd, "rev-parse", "--absolute-git-dir", "--path-format=absolute", "--git-common-dir"])
+    lines = raw.decode("utf-8", "surrogateescape").split("\n")
+    if rc != 0 or len(lines) < 2:
+        return
+    if lines[0] == lines[1]:
+        return
+    out("WARNING  %-24s is sitting in a linked worktree, not its primary checkout\n" % name)
+    out("         %s\n" % cwd)
+    out("         Stopping it may FAIL on worktree removal and leave the row live (measured\n")
+    out("         2026-09-07). If it does: resolve the worktree first -- commit or merge what is\n")
+    out("         in it and ExitWorktree from that session -- then stop the row. Never force-remove\n")
+    out("         the worktree to make the stop succeed.\n")
+
+
+def live_holder_ids(name: str) -> str:
+    """"<pid> <job id>" for a live process the pid records say holds the name, or "": the job id is the
+    first 8 characters of the process's session id, which is what the agents view and `claude rm` call
+    a job. Only the first holder counts, and only with a session id."""
+    q = queue_module()
+    if q is None:
+        return ""
+    records = [(q.Path(r.path), r.qdoc) for r in pid_records() if r.qdoc is not UNSET and r.is_file]
+    try:
+        found = q.live_pid_entries(name, records)
+    except Exception:
+        return ""
+    if not found or not found[0][1]:
+        return ""
+    return "%s %s" % (found[0][0], found[0][1][:8])
+
+
+def is_self_pid(pid: str) -> bool:
+    """Does this command run inside that process? The pid is checked as a one-row listing."""
+    if not re.fullmatch(r"[0-9]+", pid):
+        return False
+    return self_pid_from_rows([{"pid": int(pid)}]) == pid
+
+
+def row_listed(rows: list, name: str) -> bool:
+    """`jq -e 'any(.[]; .name == $n)'`: a row carries NAME; an element jq cannot index ends it with its
+    message (and so, not true) unless a row before it already matched."""
+    for r in rows:
+        if r is not None and not isinstance(r, dict):
+            err(jq_index_error([r], "name"))
+            return False
+        if isinstance(r, dict) and r.get("name") == name:
+            return True
+    return False
+
+
+def newer_clause(rc: int) -> str:
+    if rc == 2:
+        return "an unreadable pid record was written after the snapshot was taken, and it may name it"
+    return "a pid record names it and started after the snapshot was taken"
+
+
+def refuse_unlisted_by_snapshot(verb: str, name: str) -> None:
+    """For a seat this session's sessions list omits: die when the snapshot, taken outside every
+    sandbox, reads it live, unknown or stopped, or dead with a pid record started after the snapshot;
+    return for dead or absent. Needs snapshot_gate to have run."""
+    sst, swhy = snapshot_seat(name)
+    runner = "fleet-canonicals request %s %s --reason '<why>'" % (verb, name)
+    if sst == "live":
+        die("%s: '%s' is not in the sessions list here, but the session snapshot shows it running: %s\n"
+            "  A sandbox hides it from this session, which therefore cannot stop it. Ask the runner, which works\n"
+            "  outside every sandbox (if it stopped since the snapshot was taken, retry after the next one):\n"
+            "      %s" % (verb, name, swhy, runner))
+    if sst == "unknown":
+        die("%s: '%s' is UNKNOWN in the session snapshot (%s); not stopping or starting a seat whose state cannot be read.\n"
+            "  Retry after the next snapshot, or ask the runner: %s" % (verb, name, swhy, runner))
+    if sst == "stopped":
+        die("%s: '%s' is not running, but the sessions list outside this sandbox still shows it (%s).\n"
+            "  Only a %s that can see that row can close it. Ask the runner:\n"
+            "      %s" % (verb, name, swhy, verb, runner))
+    if sst == "dead":
+        nrc, newer = snapshot_newer_record(name)
+        if nrc != 1:
+            die("%s: '%s' reads dead in the session snapshot, but %s (%s).\n"
+                "  It may be running; a sandbox cannot see its process, so this session would not know. Ask the runner,\n"
+                "  or retry after the next snapshot:\n"
+                "      %s" % (verb, name, newer_clause(nrc), newer, runner))
+    elif sst == "":
+        nrc, newer = snapshot_newer_record(name)
+        if nrc == 2:
+            die("%s: '%s' is not in the session snapshot, and %s (%s).\n"
+                "  Retry after the next snapshot, or ask the runner: %s" % (verb, name, newer_clause(2), newer, runner))
+
+
+def cmd_down(args: list) -> int:
+    """Stop the named canonicals (their process, then their row). Names are REQUIRED: there is
+    deliberately no bare `down` that closes everything, and `--all` says it out loud."""
+    dry = all_ = 0
+    wanted = ""
+    stub_set = force_set = 0
+    stub_text = force_text = ""
+    usage = "(usage: down [--dry-run] [--stub [reason] | --force [reason]] <name>... | down [--dry-run] --all)"
+    i = 0
+    while i < len(args):
+        a = args[i]
+        nxt = args[i + 1] if i + 1 < len(args) else ""
+        if a == "--dry-run":
+            dry = 1
+        elif a == "--all":
+            all_ = 1
+        elif a == "--stub":
+            stub_set = 1
+            if nxt == "" or nxt.startswith("-"):
+                stub_text = ""
+            else:
+                stub_text = nxt
+                i += 1
+        elif a == "--force":
+            force_set = 1
+            if nxt == "" or nxt.startswith("-"):
+                force_text = ""
+            else:
+                force_text = nxt
+                i += 1
+        elif a.startswith("-"):
+            die("down: unknown option '%s' %s" % (a, usage))
+        else:
+            wanted = wanted + " " + a
+        i += 1
+    if not wanted and all_ != 1:
+        die("down: need a canonical name, or --all to stop every one (usage: down [--dry-run] <name>... | down [--dry-run] --all)")
+    if wanted and all_ != 0:
+        die("down: give names or --all, not both")
+
+    rows = agents_json()
+    if rows is None:
+        rows = []       # the body's `die` ended only its command substitution (see the header)
+    self_pid = self_pid_from_rows(rows)
+
+    # Resolve against LIVE sessions rather than the expected roster: a name may be running without a
+    # declaration (a renamed session), and stopping it is still legitimate.
+    if all_ == 1:
+        wanted = " ".join(expected_names()) + " "
+    names = [n for n in re.split(r"[ \t\n]+", wanted) if n]       # `for name in $wanted`: IFS is space, tab, newline
+
+    # A seat this session's list omits is not necessarily stopped: a sandbox hides other sessions from
+    # the list and their processes from live_holder_ids, and the snapshot sees from outside. Read it for
+    # every such seat BEFORE anything is closed. The request runner works outside every sandbox, so its
+    # list is complete: it sets FLEET_VERB_FROM_RUNNER and this check is skipped there.
+    snap_checked = False
+    for name in names:
+        if os.environ.get("FLEET_VERB_FROM_RUNNER"):
+            break
+        if row_listed(rows, name):
+            continue
+        if live_holder_ids(name):
+            continue
+        if not snap_checked:
+            snapshot_gate("down")
+            snap_checked = True
+        refuse_unlisted_by_snapshot("down", name)
+
+    # Handoff gate, as a PRE-PASS over every named target before anything is closed: gating inside the
+    # close loop would let the first name be stopped and a later one refused. THREE EXEMPTIONS: `--all`
+    # (the ramp-down path), a row that is not its name's HOLDER (a superseded duplicate), and this
+    # session's own row.
+    if all_ == 0:
+        all_rows = None
+        for name in names:
+            holder_pid = holder_field(rows, name, "pid")
+            gate_rows = rows
+            if not holder_pid:
+                # No live row: a process whose job went `done` is the session (see cmd_refresh).
+                holder_pid = live_holder_ids(name).split(" ")[0]
+                if not holder_pid:
+                    continue
+                if is_self_pid(holder_pid):
+                    continue
+                if all_rows is None:
+                    all_rows = agents_list(agents_all_cmd())
+                    gate_rows = [] if all_rows is None else all_rows
+                else:
+                    gate_rows = all_rows
+            if self_pid and holder_pid == self_pid:
+                continue
+            handoff_gate(name, gate_rows, stub_set, stub_text, "down", force_set, force_text, dry)
+            warn_if_worktree(name, gate_rows)
+
+    targets = 0
+    for name in names:
+        bad = jq_index_error(rows, "name")
+        if bad:
+            err(bad)
+            text = ""
+        else:
+            text = "\n".join("%s %s" % (jq_str(r.get("pid")), jq_str(r.get("id")))
+                             for r in rows if isinstance(r, dict) and r.get("name") == name)
+        # Report rather than pass silently: a NAMED canonical that is not running is either a typo or a
+        # wrong assumption, and a stop that prints nothing is indistinguishable from one that did nothing.
+        unl = 0
+        if not text:
+            text = live_holder_ids(name)
+            if text:
+                unl = 1
+                out("note     %-24s not in the sessions list (its job reads done or failed); its live process (pid %s) "
+                    "is the session\n" % (name, text.split(" ")[0]))
+            else:
+                if all_ != 1:
+                    out("not running %-20s nothing to stop\n" % name)
+                continue
+        for line in text.split("\n"):
+            # `IFS=' ' read -r pid id`: the first field, then the rest with its edge spaces gone.
+            parts = line.lstrip(" ").split(" ", 1)
+            pid = parts[0]
+            ident = parts[1].strip(" ") if len(parts) > 1 else ""
+            if not pid:
+                continue
+            if (self_pid and pid == self_pid) or (unl == 1 and is_self_pid(pid)):
+                out("skip     %-24s pid %s is this session\n" % (name, pid))
+                continue
+            targets += 1
+            close_one(name, pid, ident, dry, "stop", "stopping")
+        # `down` is the verb that can legitimately empty a name entirely, so this is where
+        # cleanup_tmproot_if_gone's zero-rows check actually fires in the ordinary case.
+        if dry != 1:
+            cleanup_tmproot_if_gone(name)
+    out("%d target(s)\n" % targets)
+    return 0
+
+
 def exec_bash(args: list) -> None:
     """Hand a verb that is not ported to the bash body, arguments unchanged. Python starts with
     SIGPIPE and SIGXFSZ ignored, and an ignored signal stays ignored across exec, which would change
@@ -2338,12 +3257,13 @@ def main(argv: list) -> int:
     verb = argv[0] if argv else ""
     if verb in ("request", "follow", "serve-requests", "snapshot"):
         return run_queue(argv)
-    if verb in ("list", "status", "handoff", "place", "stage", "dedupe", "clean", "wait-for-reset"):
+    if verb in ("list", "status", "handoff", "place", "stage", "dedupe", "clean", "wait-for-reset", "down", "stop"):
         signal.signal(signal.SIGPIPE, signal.SIG_DFL)
         if verb == "status":
             return cmd_status()
         return {"list": cmd_list, "handoff": cmd_handoff, "place": cmd_place, "stage": cmd_stage,
-                "dedupe": cmd_dedupe, "clean": cmd_clean, "wait-for-reset": cmd_wait_for_reset}[verb](argv[1:])
+                "dedupe": cmd_dedupe, "clean": cmd_clean, "wait-for-reset": cmd_wait_for_reset,
+                "down": cmd_down, "stop": cmd_down}[verb](argv[1:])
     exec_bash(argv)
     return 2
 
