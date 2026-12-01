@@ -42,7 +42,9 @@ Its cases run with worktrunk's plugin off and every hook off (`disableAllHooks` 
 command) and `subagent` (a subagent's `isolation: "worktree"` commits in a worktree of its own). They
 start Claude Code sessions (Haiku, about 6 and 5 minutes), so they run from a plain terminal, never
 inside a session: `seam-probe trust builtin-worktrees` once, then `seam-probe red builtin-worktrees
-enter-exit` and `seam-probe run builtin-worktrees enter-exit`, and the same for `subagent`.
+enter-exit` and `seam-probe run builtin-worktrees enter-exit`, and the same for `subagent`. Its
+files, all new, are in `~/.local/share/seam-probe/suites/builtin-worktrees/`: `suite.toml`,
+`enter-exit.sh`, `subagent.sh`, and `bw-lib.sh`, which both cases source.
 
 ---
 
