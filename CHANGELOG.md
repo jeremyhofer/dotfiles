@@ -32,6 +32,27 @@ Entries are newest first.
 
 ---
 
+## 2026-12-01 (commit gates fail when a gate changes the repository it is gating)
+
+Nothing to do. Every fleet repository's commit gates get this at the next apply.
+
+`git-staged-run`, which every commit gate runs through (`run-repo-gates` and the gate
+`install-test-gate` writes), now compares the repository before and after the gate command: the
+shared `.git/config` (its key=value lines, without the `branch.*` keys), this worktree's HEAD, the
+commit the current branch points at, and the set of paths the index lists. A gate may read the repository and may not change it, so a
+difference fails the commit with exit 1, after the unstaged edits are put back, whatever route the
+gate took (an inherited `GIT_DIR`, a fixture's `git` run from the repository root, a hard-coded
+path). It was added after a test suite's fixtures acted on the real repository through the hook's
+`GIT_DIR`. Index content, other branches' refs, the worktree list and the config's `branch.*`
+sections are not compared: a gate that formats a staged file and `git add`s it again passes, and
+other sessions move those, or add a tracking section with `git push -u`, mid-commit.
+
+Reading a refusal: stderr says `` `<command>` changed the repository it was gating `` and names each
+item that moved (`config`, `HEAD`, `branch ref`, `index paths`), with the changed config lines or the
+differing paths. Nothing is repaired for you: undo what it names (for config, edit the lines back),
+then fix the gate. If the fingerprint cannot be read, before or after, the gate fails saying so
+rather than skipping the check.
+
 ## 2026-11-30 (new tool: `launch-count`)
 
 Nothing to do. Pull and apply as usual.
@@ -102,6 +123,7 @@ shim failed inside every suite that gives itself its own HOME; each shim was als
 per call. If `mise env --json` cannot resolve them, the apply refuses and says so.
 ||||||| parent of edabc5f (leak-guard is Python and runs through hook-launcher)
 ||||||| parent of 77e9137 (launch-count: count a command's process launches, tool against harness)
+||||||| parent of 4649a02 (git-staged-run: a gate that changes the repository it is gating fails the commit)
 
 ## 2026-11-30 (the apply's suites share one CPU budget with Nx; three load-sensitive tests fixed)
 

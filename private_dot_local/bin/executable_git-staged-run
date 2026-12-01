@@ -26,14 +26,79 @@
 # both patch files are KEPT and named: nothing is discarded without a copy. `git apply --3way` is not
 # used: it also writes the index, which would put the unstaged edits into the commit being made.
 #
+# THE TRIPWIRE. A gate reads the repository; it never changes it. Whatever route a gate (or a test
+# suite it runs) takes to git, if it acts on the REAL repository, which a fixture's `git init` and
+# `git commit` did when a hook's GIT_DIR leaked into them, the outcome shows. Before the command and
+# after it, this takes a fingerprint of: the shared .git/config (by content); this worktree's HEAD
+# (symbolic ref or detached) and the commit the current branch points at; the SET of paths the index
+# lists (names only, in index order, so a gate that formats a staged file and `git add`s it again
+# passes). Other branches' refs, the worktree list, index content and objects are not watched: other
+# sessions move them mid-commit. If any differs, this exits 1 after putting the unstaged edits back,
+# and says which item changed. It repairs nothing. If a fingerprint cannot be taken, the gate fails
+# saying so: it never skips the check. A gate that failed on its own keeps its own status.
+#
 # Run from inside the repository's work tree (any directory in it).
 set -u
 [ $# -ge 1 ] || { printf 'usage: git-staged-run <command> [args...]\n' >&2; exit 2; }
 case "$1" in -h|--help) sed -n '2,/^set -u/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;; esac
 
 top=$(git rev-parse --show-toplevel 2>/dev/null) || { "$@"; exit $?; }
-if [ -e "$(git rev-parse --git-path MERGE_HEAD)" ]; then "$@"; exit $?; fi
+merging=0; [ -e "$(git rev-parse --git-path MERGE_HEAD)" ] && merging=1
 cd "$top" || exit 1
+
+cfgfile=$(cd "$(git rev-parse --git-common-dir)" 2>/dev/null && pwd) && cfgfile=$cfgfile/config || cfgfile=""
+unset s_cfg s_head s_ref s_idx
+
+# snap: read the fingerprint into s_cfg s_head s_ref s_idx; non-zero if any part cannot be read.
+snap() {
+  [ -n "$cfgfile" ] || return 1
+  s_cfg=$(git config --file "$cfgfile" --list) || return 1
+  s_cfg=$(printf '%s\n' "$s_cfg" | sed '/^branch\./d')
+  s_head=$(git symbolic-ref -q HEAD); case $? in 0) ;; 1) s_head=detached ;; *) return 1 ;; esac
+  s_ref=$(git rev-parse -q --verify HEAD); case $? in 0) ;; 1) s_ref=unborn ;; *) return 1 ;; esac
+  s_idx=$(git ls-files) || return 1
+}
+
+snap || { printf 'git-staged-run: could not take the repository fingerprint before the gate; not run -- refusing.\n' >&2; exit 1; }
+b_cfg=$s_cfg; b_head=$s_head; b_ref=$s_ref; b_idx=$s_idx
+
+# tripwire <status>: compare the fingerprint now with the one before; prints the status to exit with.
+tripwire() {
+  if ! snap; then
+    printf 'git-staged-run: could not take the repository fingerprint after `%s`; the check could not run -- refusing.\n' "$cmdname" >&2
+    return 1
+  fi
+  hit=0
+  tt=${TMPDIR:-/tmp}; tt=${tt%/}
+  td=$(mktemp -d "$tt/git-staged-run-trip.XXXXXX") || td=""
+  note() { [ "$hit" = 0 ] && printf 'git-staged-run: `%s` changed the repository it was gating. A gate may only read it.\n' "$cmdname" >&2; hit=1; }
+  if [ "$s_cfg" != "$b_cfg" ]; then
+    note; printf '  config: %s changed (branch.* keys not compared). Lines that differ (< before, > now):\n' "$cfgfile" >&2
+    if [ -n "$td" ]; then printf '%s\n' "$b_cfg" >"$td/a"; printf '%s\n' "$s_cfg" >"$td/b"; diff "$td/a" "$td/b" | sed -n '/^[<>]/p' | sed -n '1,20p' | sed 's/^/    /' >&2; fi
+    printf '  Repair: put the < lines back (and drop the > lines) in that file.\n' >&2
+  fi
+  if [ "$s_head" != "$b_head" ]; then
+    note; printf '  HEAD: was %s, now %s. Repair: git symbolic-ref HEAD %s (or git checkout the branch).\n' "$b_head" "$s_head" "$b_head" >&2
+  fi
+  if [ "$s_ref" != "$b_ref" ]; then
+    note; printf '  branch ref: the commit HEAD points at was %s, now %s. Repair: git update-ref <branch> %s.\n' "$b_ref" "$s_ref" "$b_ref" >&2
+  fi
+  if [ "$s_idx" != "$b_idx" ]; then
+    note; printf '  index paths: the set of paths the index lists changed. Differing paths (< before, > now):\n' >&2
+    if [ -n "$td" ]; then printf '%s\n' "$b_idx" >"$td/a"; printf '%s\n' "$s_idx" >"$td/b"; diff "$td/a" "$td/b" | sed -n '/^[<>]/p' | sed -n '1,10p' | sed 's/^/    /' >&2; fi
+  fi
+  [ -n "$td" ] && rm -rf "$td"
+  return "$hit"
+}
+
+cmdname=$1
+# finish <status>: the tripwire, then the status to exit with (the command's own unless it passed).
+finish() {
+  tripwire || { [ "$1" != 0 ] || set -- 1; }
+  exit "$1"
+}
+
+if [ "$merging" = 1 ]; then "$@"; rc=$?; finish "$rc"; fi
 
 patch=$(mktemp "${TMPDIR:-/tmp}/git-staged-run-unstaged.XXXXXX") || {
   printf 'git-staged-run: no temp file for the unstaged edits; not run -- refusing.\n' >&2; exit 1; }
@@ -42,7 +107,7 @@ if ! git diff --binary --no-color --no-ext-diff --ignore-submodules >"$patch"; t
   printf 'git-staged-run: could not read the unstaged edits; not run -- refusing.\n' >&2
   exit 1
 fi
-if [ ! -s "$patch" ]; then rm -f "$patch"; "$@"; exit $?; fi
+if [ ! -s "$patch" ]; then rm -f "$patch"; "$@"; rc=$?; finish "$rc"; fi
 if ! git apply --reverse --binary --whitespace=nowarn "$patch"; then
   rm -f "$patch"
   printf 'git-staged-run: could not set the unstaged edits aside; not run -- refusing.\n' >&2
@@ -71,4 +136,4 @@ trap 'restore; exit 1' HUP INT TERM
 trap restore EXIT
 "$@"; rc=$?
 restore || [ "$rc" != 0 ] || rc=1
-exit "$rc"
+finish "$rc"

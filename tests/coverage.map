@@ -85,6 +85,7 @@ test-worktree-post-create.sh        private_dot_local/bin/executable_git-clone-w
 test-git-ai-coauthor.sh             private_dot_local/bin/executable_git-ai-coauthor
 test-git-secret-scan.sh             private_dot_local/bin/executable_git-secret-scan dot_config/gitleaks/floor.toml
 test-git-snapshot.sh                private_dot_local/bin/executable_git-snapshot
+test-git-staged-run.py             private_dot_local/bin/executable_git-staged-run
 test-hc-status.sh                   private_dot_local/bin/executable_hc-status tests/stub-hc-server.py
 # hook-doctor's suite installs leak-guard, run-repo-gates, git-secret-scan, hook-launcher from here.
 test-hook-doctor.sh                 private_dot_local/bin/executable_hook-doctor private_dot_local/bin/executable_fleet-decl
