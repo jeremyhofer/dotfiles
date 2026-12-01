@@ -86,13 +86,26 @@ memory "full" above 10% when it failed, is load-induced. Report it, with the tim
 snapshot reading, to whoever coordinates the shared machine (on a fleet with a systems hub, that
 session), within the day, while it can still change what runs next; the samples stay readable for 14 days.
 
-**Browser end-to-end lanes are the load that does this, and shell suites are not.** Each lane runs
-real browsers, so two or more at once, from different sessions, can push a shared machine far past
-its core count. The symptom is a TIMEOUT, not an assertion failure: tests failing at their limit
-with milliseconds to spare. Measured on a 16-core machine: four heavy gates at once, two of them
-browser lanes, put the 1-minute load at 24 to 35, and one lane's tests hit their 15 s limit, while
-shell suites running alongside added under one core. So before starting a browser-heavy run on a
-shared machine, read the load first, and follow the domain's rule for when one may start.
+**Two kinds of run produce this load: browser end-to-end lanes, and test runners whose layers
+each size their parallelism as if they ran alone.** The symptom is the same for both: a TIMEOUT,
+not an assertion failure, with tests failing at their limit with milliseconds to spare, or a
+helper that polls a fixed number of times giving up silently and failing with a message about
+something else.
+
+- **Browser lanes.** Each lane runs real browsers, so two or more at once, from different sessions,
+  can push a shared machine far past its core count. Measured on a 16-core machine: four heavy gates
+  at once, two of them browser lanes, put the 1-minute load at 24 to 35, and one lane's tests hit
+  their 15 s limit. Ordinary shell suites running alongside added under one core.
+- **Stacked parallelism.** A runner that starts 8 suites at once, where some suites start up to 8
+  workers of their own, can put 24 workers and more on a 14-CPU machine. Measured on such a Mac:
+  an apply's suites ran 50 minutes at a load of about 200 and failed. On a machine whose security
+  agents inspect every process launch (about 14 ms of agent CPU per exec there), a suite that
+  launches thousands of processes is load in its own right, whatever language it is in. So
+  "it is only shell suites" does not rule load out: count the workers every layer starts, and the
+  launches, before concluding.
+
+Before starting a browser-heavy or wide-parallel run on a shared machine, read the load first, and
+follow the domain's rule for when one may start.
 
 ## Which rungs are BLIND from where you are standing
 
