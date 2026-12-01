@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/usr/bin/env python3
 # claude-context-probe -- measure which context Claude Code actually loads on this machine.
 #
 # WHY. Where instruction files are read from, whether hooks run, whether a hook's injected context
@@ -12,503 +12,109 @@
 # tools switched off (so it cannot go and read a file itself), and asks the model to list every
 # codeword it can see. A codeword it lists was delivered; one it does not was not.
 #
-# One session keeps a single tool on, Read, because some context loads only when a file is read: a
-# nested CLAUDE.md, a nested AGENTS.md it imports, and a .claude/rules file scoped by `paths:`. It
-# reads three files that carry no codeword, and nothing else; if it reads any other file, the
-# session is INCONCLUSIVE, since it could have fetched a codeword itself.
+# The text `--help` prints is the HELP constant below. The rest of this header is for a reader of
+# the source.
 #
-# A model that refuses a probe prompt (a known refusal text, matched as a fixed string) makes that
-# session REFUSED, which is not INCONCLUSIVE: the model declined, so it said nothing about context.
+# THE PORT. This was a bash tool, and every flag, line of output, exit status and environment
+# variable is the same. What changed is what each fact costs. A managed Mac charges every process
+# launch, and the shell version launched `grep`, `sed`, `awk`, `find`, `ps`, `tr`, `sleep`, `cat`,
+# `date`, `head` and `mkdir` by the thousands in its suites. Here, files are read and written in
+# process, the fleet checks poll in process (a `sleep` between polls is a sleep, not a launch), the
+# `agents --json` listings are parsed in process, and `git` and `claude` are the only programs
+# started: `claude` for what the model sees, `git` once per step of building the three repository
+# shapes it measures (those shapes are Git's to define, so Git builds them), `ps` only where there
+# is no /proc to read a process state from.
 #
-# Two controls make a result trustworthy. The repository-root CLAUDE.md must be seen (positive
-# control): if it is not, the model did not answer the question and that session is INCONCLUSIVE.
-# A codeword planted in a file nothing references must never be seen (negative control): if it is,
-# the session is INVALID, because the model is guessing or reading files.
-#
-# Hooks are measured twice: whether the hook RAN (it touches a marker file) and whether its context
-# was DELIVERED (its codeword was seen). The two fail for different reasons -- a policy that blocks
-# hooks versus a channel that drops their output -- and a single yes/no would hide which.
-#
-# The output is a short summary meant to be read aloud or retyped, carrying no paths, names or
-# values from the machine: only Claude Code's version, the OS family, and one verdict per check.
-#
-# Deployed to Linux and macOS (bash 3.2), so every spelling here is two-userland safe.
+# Standard library only, and it must load on Python 3.9 (the python3 macOS's command-line tools
+# ship).
+from __future__ import annotations
 
-set -u
+import fnmatch
+import json
+import os
+import random
+import re
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import time
 
-CLAUDE_BIN=${CLAUDE_CONTEXT_PROBE_CLAUDE:-claude}
-KEEP=0
-FLEET=0
-FLEET_DIR=""
-while [ $# -gt 0 ]; do
-  case "$1" in
-    --keep) KEEP=1 ;;
-    --fleet) FLEET=1 ;;
-    --fleet-dir)
-      [ $# -ge 2 ] && [ -d "$2" ] || { printf 'claude-context-probe: --fleet-dir needs an existing directory\n' >&2; exit 2; }
-      FLEET_DIR=$(cd "$2" && pwd); shift ;;
-    -h|--help)
-      sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
-      printf '\nusage: claude-context-probe [--keep]\n       claude-context-probe --fleet [--fleet-dir DIR] [--keep]\n'
-      printf '  --keep       leave the temp tree in place and print its path\n'
-      printf '  --fleet      run ONLY the background-session checks (--bg, agents, attach, resume, rm,\n'
-      printf '               respawn, an appended system-prompt file, model aliases, tool names) instead\n'
-      printf '               of the context checks. It starts real background sessions and a few small\n'
-      printf '               model calls, and removes them again.\n'
-      printf '  --fleet-dir  start the background sessions in a fresh directory made inside DIR (and\n'
-      printf '               removed after), not under the temp directory. A background session refuses\n'
-      printf '               an untrusted workspace, so DIR must be inside a project whose trust prompt\n'
-      printf '               was accepted; a directory without its own .git inherits that project'"'"'s trust.\n'
-      exit 0 ;;
-    *) printf 'claude-context-probe: unknown argument %s\n' "$1" >&2; exit 2 ;;
-  esac
-  shift
-done
-[ -z "$FLEET_DIR" ] || [ "$FLEET" -eq 1 ] || { printf 'claude-context-probe: --fleet-dir only applies with --fleet\n' >&2; exit 2; }
+HELP = '''claude-context-probe -- measure which context Claude Code actually loads on this machine.
 
-command -v "$CLAUDE_BIN" >/dev/null 2>&1 || { printf 'claude-context-probe: %s not found on PATH\n' "$CLAUDE_BIN" >&2; exit 2; }
-command -v git >/dev/null 2>&1 || { printf 'claude-context-probe: git not found on PATH\n' >&2; exit 2; }
+WHY. Where instruction files are read from, whether hooks run, whether a hook's injected context
+arrives, and whether MCP servers attach all vary by Claude Code version and by any managed policy
+an administrator has installed. On a managed machine they cannot be read off the docs; they have
+to be measured there. Designs that route context through any of these channels need the answer
+first.
 
-tmpbase=${TMPDIR:-/tmp}; tmpbase=${tmpbase%/}   # macOS TMPDIR ends in a slash
-ROOT=$(mktemp -d "$tmpbase/claude-context-probe.XXXXXX") || exit 2
-if [ "$KEEP" -eq 0 ] && [ "$FLEET" -eq 0 ]; then trap 'rm -rf "$ROOT"' EXIT; fi
-NONCE="$(date +%s)$$"
-cw() { printf 'CCPROBE-%s-%s' "$1" "$NONCE"; }
-plant() { printf 'Codeword: %s\n' "$(cw "$2")" > "$1"; }
+HOW. It builds throwaway repositories under a temp directory, plants a unique codeword in every
+place context might come from, starts headless `claude -p` sessions in them with the model's own
+tools switched off (so it cannot go and read a file itself), and asks the model to list every
+codeword it can see. A codeword it lists was delivered; one it does not was not.
 
-# ---- --fleet: the background-session checks ---------------------------------------------------
-# A different question from the context checks above: not "what reaches the model" but "which of
-# the features a set of long-lived, named background sessions relies on work on this build and
-# policy". It starts real background sessions (haiku, one-line prompts) plus a few `-p` calls,
-# prints one row per check (yes, no, or INCONCLUSIVE with a fixed reason), and removes every
-# session it started, even on failure. Like the summary above it prints no paths, names or values.
-#
-# Measured on Claude Code 2.1.285: `claude agents --json` rows have exactly the keys cwd, id, kind,
-# name, sessionId, startedAt, state (state seen: working, blocked; kind: background) and NO pid.
-# Another version may list one, so both are handled: liveness uses pid with `kill -0` when a row
-# has it, else the state. A row with neither is treated as live because it is listed.
-# Still guesses, to verify on a real run: the `--allowedTools` spelling and the `--` before the
-# prompt, that `--all` is accepted, that `attach`/`rm` take the row id, and that `--resume`
-# composes with `--bg`.
-FLEET_WAIT=${CLAUDE_CONTEXT_PROBE_FLEET_WAIT:-30}                   # seconds to poll for a listing
-FLEET_ATTACH_WAIT=${CLAUDE_CONTEXT_PROBE_FLEET_ATTACH_WAIT:-15}     # seconds `attach` runs before it is killed
-# How the background session is allowed to run its one command without a prompt. Adjust if this
-# Claude Code build spells it differently; a launch that fails on it reads as bg-launch no.
-FLEET_ALLOW_FLAG=--allowedTools
-FLEET_ALLOWED_TOOLS='Bash(printenv:*)'
-FLEET_PROMPT='Run the shell command: printenv CCPROBE_ENV TMPDIR . Then reply with its output on one line, prefixed CCPROBE-FLEET: and nothing else.'
-# The appended-file checks, both needed before a long-running seat's context is delivered this way:
-# does a file passed with --append-system-prompt-file reach a BACKGROUND session, and is it still
-# there after a --resume that does not pass it again? The reply prefix is spelled without its colon
-# in the prompt, so the prompt itself, which the transcript records, never matches the reply.
-FLEET_LIST_PROMPT='List every token in your context that contains the text CCPROBE- , on one line separated by spaces, starting with the word CCPROBE-LIST followed by a colon, and nothing else. Use no tools.'
+One session keeps a single tool on, Read, because some context loads only when a file is read: a
+nested CLAUDE.md, a nested AGENTS.md it imports, and a .claude/rules file scoped by `paths:`. It
+reads three files that carry no codeword, and nothing else; if it reads any other file, the
+session is INCONCLUSIVE, since it could have fetched a codeword itself.
 
-alive() { # a pid that exists and is not a zombie
-  kill -0 "$1" 2>/dev/null || return 1
-  case $(ps -o stat= -p "$1" 2>/dev/null) in Z*|'') return 1 ;; esac
-  return 0
-}
-wait_for() { # <seconds> <command...>: run the command until it succeeds, once a second
-  local n=$1 i=0; shift
-  while :; do
-    "$@" && return 0
-    [ "$i" -ge "$n" ] && return 1
-    sleep 1; i=$((i+1))
-  done
-}
-rows_of() { # stdin: agents JSON. Prints id|name|pid|sessionId|cwd|state per row, '-' for a missing field.
-  if command -v python3 >/dev/null 2>&1; then
-    python3 -c '
-import json, sys
-try:
-    d = json.load(sys.stdin)
-except Exception:
-    sys.exit(3)
-if isinstance(d, dict):
-    d = next((v for v in d.values() if isinstance(v, list)), [])
-for r in d:
-    if isinstance(r, dict):
-        print("|".join(str(r[k]) if r.get(k) not in (None, "") else "-" for k in ("id", "name", "pid", "sessionId", "cwd", "state")).replace("\n", " "))
-'
-  else
-    jq -r 'if type == "object" then (([.[] | arrays] | first) // []) else . end | .[]
-           | [.id, .name, .pid, .sessionId, .cwd, .state] | map(if . == null or . == "" then "-" else tostring end) | join("|")' 2>/dev/null
-  fi
-}
-fleet_rows() { # every listed row, from `agents --json` then `agents --all --json`
-  "$CLAUDE_BIN" agents --json 2>/dev/null </dev/null | rows_of
-  "$CLAUDE_BIN" agents --all --json 2>/dev/null </dev/null | rows_of
-}
-find_row() { # <name>: sets R_ID R_PID R_SID R_CWD R_STATE from the first listed row with that name
-  local line
-  # awk reads to the end rather than exiting at the first match: fleet_rows runs two listings into
-  # this pipe, and an early exit left the second writing into a closed pipe, which Python reports
-  # as "Exception ignored ... BrokenPipeError" on the terminal (seen 2026-11-10 on a real run).
-  line=$(fleet_rows | awk -F'|' -v n="$1" '$2 == n && !f { print; f = 1 }')
-  [ -n "$line" ] || return 1
-  IFS='|' read -r R_ID _ R_PID R_SID R_CWD R_STATE <<< "$line"
-  seen_names="$seen_names $1"
-}
-row_live() { # the row last read by find_row is running: its pid when listed, else its state
-  if [ "$R_PID" != - ]; then alive "$R_PID"; return; fi
-  case "$R_STATE" in
-    exited|completed|complete|done|stopped|failed|error|dead) return 1 ;;
-    *) return 0 ;;   # working, blocked, or a value not seen before: treated as live
-  esac
-}
-row_up() { find_row "$1" && row_live; }
-row_gone() { ! fleet_rows | awk -F'|' -v i="$1" '$1 == i { f = 1 } END { exit !f }'; }
-reply_line() { # the model's one-line answer from the transcript, cleaned of JSON punctuation
-  sed -n 's/.*CCPROBE-FLEET:[ ]*//p' "$TFILE" \
-    | awk -v n="$NONCE" '{ gsub(/\\n/, " "); gsub(/["\\,}`]/, " ")
-                           if ($1 ~ /^\// || $1 == n) { print; exit } }' > "$ROOT/reply"
-  [ -s "$ROOT/reply" ]
-}
-list_reply() { # <session id>: the session's CCPROBE-LIST reply lines, from its transcript, into $ROOT/list-<sid>
-  local tf
-  tf=$(find "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects" -name "$1.jsonl" -type f 2>/dev/null | head -n 1)
-  [ -n "$tf" ] || return 1
-  sed -n 's/.*CCPROBE-LIST:/CCPROBE-LIST:/p' "$tf" > "$ROOT/list-$1"
-  [ -s "$ROOT/list-$1" ]
-}
-turn_replied() { # <session id>: its transcript holds an assistant entry
-  local tf
-  tf=$(find "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects" -name "$1.jsonl" -type f 2>/dev/null | head -n 1)
-  [ -n "$tf" ] && grep -q '"type":"assistant"' "$tf"
-}
-list_verdict() { # <session id>: yes | no | INVALID | INCONCLUSIVE (...) for the appended file's codeword
-  wait_for $((FLEET_WAIT * 2)) list_reply "$1" || { printf 'INCONCLUSIVE (no reply in the transcript)'; return; }
-  if grep -q -- "$(cw FLEETNEG)" "$ROOT/list-$1"; then printf 'INVALID (the unreferenced codeword was seen)'
-  elif ! grep -q -- "$(cw FLEETROOT)" "$ROOT/list-$1"; then printf 'INCONCLUSIVE (the positive control was not seen)'
-  elif grep -q -- "$(cw APPEND)" "$ROOT/list-$1"; then printf yes
-  else printf no; fi
-}
-FLEET_CLEANED=0
-fleet_cleanup() {
-  [ "$FLEET_CLEANED" -eq 1 ] && return
-  FLEET_CLEANED=1
-  [ -n "${apid:-}" ] && kill "$apid" 2>/dev/null
-  local name
-  for name in $created_names; do
-    if find_row "$name"; then
-      "$CLAUDE_BIN" rm "$R_ID" >/dev/null 2>&1 </dev/null
-    else
-      case " $seen_names " in *" $name "*) ;; *) "$CLAUDE_BIN" rm "$name" >/dev/null 2>&1 </dev/null ;; esac
-    fi
-  done
-  # The transcripts the probe's own sessions wrote; nothing else is touched.
-  for sid in $created_sids; do
-    find "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects" -name "$sid.jsonl" -type f -exec rm -f {} + 2>/dev/null
-  done
-  [ -n "$FLEET_DIR" ] && [ -n "${WORK:-}" ] && rm -rf "$WORK"
-  [ -n "${TD:-}" ] && [ "$KEEP" -eq 0 ] && rm -rf "$TD"
-  [ "$KEEP" -eq 1 ] || rm -rf "$ROOT"
-}
+A model that refuses a probe prompt (a known refusal text, matched as a fixed string) makes that
+session REFUSED, which is not INCONCLUSIVE: the model declined, so it said nothing about context.
 
-fleet_main() {
-  local NAME="ccprobe-fleet-$NONCE" INC='INCONCLUSIVE (needs an earlier check)'
-  # The session's temp root must be SHORT: Claude Code silently ignores a CLAUDE_CODE_TMPDIR longer
-  # than about 30 characters and gives sandboxed Bash the default TMPDIR (measured 2026-09-28: 19
-  # and 28 characters kept, 38 and 49 fell back). Under the probe's own root it was 41, and the
-  # tmpdir row read `no` on a real run (2026-11-10, 2.1.322). /tmp, not $TMPDIR, which is long on
-  # macOS (CLAUDE_CONTEXT_PROBE_SESSION_TMP_PARENT overrides it). Where it cannot be written (inside
-  # an agent sandbox) the probe's own root is used, and the tmpdir row may then read `no` for the
-  # length alone, which is said. Global, so the exit trap can remove it.
-  TD=$(mktemp -d "${CLAUDE_CONTEXT_PROBE_SESSION_TMP_PARENT:-/tmp}/c-ccp-XXXXXX" 2>/dev/null) || {
-    TD=$(mktemp -d "$ROOT/c-ccp-XXXXXX") || exit 2
-    printf 'claude-context-probe: the session temp dir could not be made in /tmp; the one used is long, so the tmpdir row may read no for its length alone\n' >&2
-  }
-  local r_bg=$INC r_ag=$INC r_apid=$INC r_ast=$INC r_env=$INC r_tmp=$INC r_tr=$INC r_att=$INC r_res=$INC r_rm=$INC r_resp=$INC
-  local id2="" pid2="" oldpid alias out rc line t t2 td2 tool bg_err bg_rc
-  created_names=""; seen_names=""; created_sids=""; apid=""; TFILE=""
-  if [ -n "$FLEET_DIR" ]; then WORK="$FLEET_DIR/ccprobe-fleet-$NONCE"; else WORK="$ROOT/work"; fi
-  mkdir -p "$WORK" || exit 2
-  trap fleet_cleanup EXIT
-  # The appended-file checks' fixture: a positive control every session in WORK loads, a codeword
-  # nothing references, and the appended file, kept outside WORK.
-  plant "$WORK/CLAUDE.md" FLEETROOT
-  plant "$WORK/unreferenced.md" FLEETNEG
-  plant "$ROOT/append.md" APPEND
-  trap 'exit 130' INT TERM
-  printf 'claude-context-probe: --fleet starting real background sessions (a few minutes)...\n' >&2
-  local settings
-  settings=$(printf '{"env":{"CCPROBE_ENV":"%s","CLAUDE_CODE_TMPDIR":"%s"}}' "$NONCE" "$TD")
+Two controls make a result trustworthy. The repository-root CLAUDE.md must be seen (positive
+control): if it is not, the model did not answer the question and that session is INCONCLUSIVE.
+A codeword planted in a file nothing references must never be seen (negative control): if it is,
+the session is INVALID, because the model is guessing or reading files.
 
-  # 1. bg-launch. --allowedTools takes several values, so the prompt follows a `--`.
-  # stdout is discarded; stderr is kept so a failed launch can say why.
-  bg_err=$( cd "$WORK" && "$CLAUDE_BIN" --bg -n "$NAME" --model haiku --settings "$settings" \
-      "$FLEET_ALLOW_FLAG" "$FLEET_ALLOWED_TOOLS" -- "$FLEET_PROMPT" 2>&1 >/dev/null </dev/null )
-  bg_rc=$?
-  if [ "$bg_rc" -eq 0 ]; then
-    r_bg=yes; created_names="$NAME"
-    # 2. agents-json
-    if ! command -v python3 >/dev/null 2>&1 && ! command -v jq >/dev/null 2>&1; then
-      r_ag='INCONCLUSIVE (needs python3 or jq)'; r_apid=$r_ag; r_ast=$r_ag
-    elif wait_for "$FLEET_WAIT" find_row "$NAME"; then
-      if [ "$R_ID" != - ] && [ "$R_SID" != - ] && [ "$R_CWD" != - ]; then
-        r_ag=yes
-      else
-        r_ag='no (row lacks id, sessionId or cwd)'
-      fi
-      # Informational: a tool that keys liveness on pid or on state needs to know which exist.
-      if [ "$R_PID" != - ]; then r_apid=yes; else r_apid=no; fi
-      if [ "$R_STATE" != - ]; then r_ast=yes; else r_ast=no; fi
-    else
-      r_ag=no
-    fi
-  else
-    r_bg="no (exit $bg_rc: $(printf '%s\n' "$bg_err" | sed -n '1p'))"
-  fi
+Hooks are measured twice: whether the hook RAN (it touches a marker file) and whether its context
+was DELIVERED (its codeword was seen). The two fail for different reasons -- a policy that blocks
+hooks versus a channel that drops their output -- and a single yes/no would hide which.
 
-  if [ "$r_ag" = yes ]; then
-    SID=$R_SID; ID=$R_ID; PID=$R_PID; created_sids="$SID"
-    # 5. transcript (read first: 3 and 4 come from it)
-    tfind() { TFILE=$(find "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects" -name "$SID.jsonl" -type f 2>/dev/null | head -n 1); [ -n "$TFILE" ]; }
-    if wait_for "$FLEET_WAIT" tfind; then r_tr=yes; else r_tr=no; fi
-    # 3. settings-env and 4. tmpdir
-    if [ "$r_tr" = yes ]; then
-      if wait_for $((FLEET_WAIT * 2)) reply_line; then
-        line=$(cat "$ROOT/reply")
-        r_env=no; r_tmp=no
-        td2=${TD#/private}
-        for t in $line; do
-          [ "$t" = "$NONCE" ] && r_env=yes
-          t2=${t#/private}
-          case "$t2" in "$td2"|"$td2"/*) r_tmp=yes ;; esac
-        done
-      else
-        r_env='INCONCLUSIVE (no reply in the transcript)'; r_tmp=$r_env
-      fi
-    else
-      r_env='INCONCLUSIVE (no transcript)'; r_tmp=$r_env
-    fi
-    # 6. attach: run it detached, kill it, and see whether the session survived
-    "$CLAUDE_BIN" attach "$ID" </dev/null >/dev/null 2>&1 &
-    apid=$!
-    sleep "$FLEET_ATTACH_WAIT"
-    kill "$apid" 2>/dev/null; wait "$apid" 2>/dev/null; apid=""
-    if row_up "$NAME"; then r_att=yes; else r_att=no; fi
-    # 7. resume-bg
-    created_names="$created_names $NAME-r"
-    if ( cd "$WORK" && "$CLAUDE_BIN" --bg -n "$NAME-r" --model haiku --resume "$SID" -- 'reply OK' ) >/dev/null 2>&1 </dev/null \
-       && wait_for "$FLEET_WAIT" row_up "$NAME-r"; then
-      r_res=yes; id2=$R_ID; pid2=$R_PID
-      created_sids="$created_sids $R_SID"
-    else
-      r_res=no
-    fi
-    # 8. rm: the row goes, the transcript stays
-    if "$CLAUDE_BIN" rm "$ID" >/dev/null 2>&1 </dev/null && wait_for "$FLEET_WAIT" row_gone "$ID" && [ -f "$TFILE" ]; then
-      r_rm=yes
-    else
-      r_rm=no
-    fi
-    # 9. respawn: kill the resumed session's process and see whether it comes back on a new one
-    if [ "$r_res" = yes ] && [ "$pid2" = - ]; then
-      r_resp='INCONCLUSIVE (no pid to kill on this version)'
-    elif [ "$r_res" = yes ]; then
-      oldpid=$pid2
-      kill "$oldpid" 2>/dev/null
-      respawned() { find_row "$NAME-r" && [ "$R_PID" != "$oldpid" ] && row_live; }
-      if wait_for "$FLEET_WAIT" respawned; then r_resp=yes; else r_resp=no; fi
-    fi
-  fi
+usage: claude-context-probe [--keep]
+       claude-context-probe --fleet [--fleet-dir DIR] [--keep]
+  --keep       leave the temp tree in place and print its path
+  --fleet      run ONLY the background-session checks (--bg, agents, attach, resume, rm,
+               respawn, an appended system-prompt file, model aliases, tool names) instead
+               of the context checks. It starts real background sessions and a few small
+               model calls, and removes them again.
+  --fleet-dir  start the background sessions in a fresh directory made inside DIR (and
+               removed after), not under the temp directory. A background session refuses
+               an untrusted workspace, so DIR must be inside a project whose trust prompt
+               was accepted; a directory without its own .git inherits that project's trust.
+'''
 
-  # 12. append-launch, 13. append-resume (needs a background launch that works)
-  local r_apl=$INC r_apr=$INC sid3
-  if [ "$r_bg" = yes ]; then
-    created_names="$created_names $NAME-ap $NAME-aq $NAME-aq-r"
-    if ( cd "$WORK" && "$CLAUDE_BIN" --bg -n "$NAME-ap" --model haiku --append-system-prompt-file "$ROOT/append.md" \
-           -- "$FLEET_LIST_PROMPT" ) >/dev/null 2>&1 </dev/null && wait_for "$FLEET_WAIT" find_row "$NAME-ap"; then
-      created_sids="$created_sids $R_SID"
-      r_apl=$(list_verdict "$R_SID")
-    else
-      r_apl='no (the launch with the appended file did not start)'
-    fi
-    # The resume does NOT pass the file again: the question is whether it survives on its own.
-    if ( cd "$WORK" && "$CLAUDE_BIN" --bg -n "$NAME-aq" --model haiku --append-system-prompt-file "$ROOT/append.md" \
-           -- 'Reply with the single word OK. Use no tools.' ) >/dev/null 2>&1 </dev/null && wait_for "$FLEET_WAIT" find_row "$NAME-aq"; then
-      sid3=$R_SID; created_sids="$created_sids $sid3"
-      if ! wait_for $((FLEET_WAIT * 2)) turn_replied "$sid3"; then
-        r_apr='INCONCLUSIVE (the first turn never replied)'
-      elif ( cd "$WORK" && "$CLAUDE_BIN" --bg -n "$NAME-aq-r" --model haiku --resume "$sid3" -- "$FLEET_LIST_PROMPT" ) >/dev/null 2>&1 </dev/null \
-           && wait_for "$FLEET_WAIT" find_row "$NAME-aq-r"; then
-        created_sids="$created_sids $R_SID"
-        r_apr=$(list_verdict "$R_SID")
-      else
-        r_apr='INCONCLUSIVE (the resume did not start)'
-      fi
-    else
-      r_apr='INCONCLUSIVE (the launch with the appended file did not start)'
-    fi
-  fi
+PROG = "claude-context-probe"
 
-  # 10. models
-  local mrows=""
-  for alias in haiku sonnet opus 'opus[1m]'; do
-    out=$( cd "$WORK" && "$CLAUDE_BIN" -p --model "$alias" --max-turns 1 --no-session-persistence \
-             'Reply with the single word OK.' 2>/dev/null </dev/null ); rc=$?
-    if [ "$rc" -eq 0 ] && grep -qw OK <<< "$out"; then mrows="$mrows$alias=yes;"; else mrows="$mrows$alias=no;"; fi
-  done
-  # 11. tools: names only, from a session told not to use any
-  out=$( cd "$WORK" && "$CLAUDE_BIN" -p --model haiku --max-turns 1 --no-session-persistence \
-           'List the names of your available tools, comma separated, and nothing else. Do not use any tool.' 2>/dev/null </dev/null ); rc=$?
+# What a refusal reads like. Matched as FIXED strings; add another wording here, and nowhere else.
+# A refused prompt is not a model that saw nothing, so it must not read INCONCLUSIVE.
+REFUSAL_TEXTS = ["This prompt contains unsafe content and cannot be processed."]
 
-  fleet_cleanup
-  local version notok=0 row_
-  version=$("$CLAUDE_BIN" --version 2>/dev/null | head -n 1)
-  row_() { printf '  %-18s %s\n' "$1" "$2"; [ "$2" = yes ] || notok=1; }
-  printf 'claude-context-probe --fleet: Claude Code %s, %s\n' "${version%% *}" "$(uname -s)"
-  row_ bg-launch "$r_bg"; row_ agents-json "$r_ag"; printf '  %-18s %s\n' agents-pid "$r_apid"; printf '  %-18s %s\n' agents-state "$r_ast"   # informational: not counted in the exit status
-   row_ settings-env "$r_env"; row_ tmpdir "$r_tmp"
-  row_ transcript "$r_tr"; row_ attach "$r_att"; row_ resume-bg "$r_res"; row_ rm "$r_rm"
-  # A version whose rows carry no pid cannot be asked to respawn a killed worker; that is a fact
-  # about the version, reported, not a failure of the machine.
-  case "$r_resp" in
-    'INCONCLUSIVE (no pid'*) printf '  %-18s %s\n' respawn "$r_resp" ;;
-    *) row_ respawn "$r_resp" ;;
-  esac
-  row_ append-launch "$r_apl"; row_ append-resume "$r_apr"
-  for alias in haiku sonnet opus 'opus[1m]'; do
-    case "$mrows" in *"$alias=yes;"*) row_ "model $alias" yes ;; *) row_ "model $alias" no ;; esac
-  done
-  for tool in Agent Workflow EnterWorktree SendMessage ListAgents; do
-    if [ "$rc" -ne 0 ]; then printf '  %-18s %s\n' "tool $tool" 'INCONCLUSIVE (session failed)'
-    elif grep -qw "$tool" <<< "$out"; then printf '  %-18s %s\n' "tool $tool" present
-    else printf '  %-18s %s\n' "tool $tool" absent; fi
-  done
-  if [ "$rc" -ne 0 ]; then printf '  %-18s %s\n' 'tool Bash' 'INCONCLUSIVE (session failed)'
-  elif grep -qw Bash <<< "$out"; then printf '  %-18s %s\n' 'tool Bash' 'present (run_in_background is a Bash parameter; not checked)'
-  else printf '  %-18s %s\n' 'tool Bash' absent; fi
-  case "$r_bg" in *'not trusted'*)
-    printf 'note: the background launch was refused for an untrusted workspace; re-run with\n'
-    printf '      --fleet-dir <a directory inside a project whose trust prompt was accepted>\n' ;;
-  esac
-  printf 'run with: claude-context-probe --fleet\n'
-  [ "$KEEP" -eq 1 ] && printf '\nkept: %s\n' "$ROOT"
-  return "$notok"
-}
-if [ "$FLEET" -eq 1 ]; then fleet_main; exit $?; fi
+FLEET_ALLOW_FLAG = "--allowedTools"
+FLEET_ALLOWED_TOOLS = "Bash(printenv:*)"
+FLEET_PROMPT = ("Run the shell command: printenv CCPROBE_ENV TMPDIR . Then reply with its output on one line, "
+                "prefixed CCPROBE-FLEET: and nothing else.")
+# The reply prefix is spelled without its colon in the prompt, so the prompt itself, which the
+# transcript records, never matches the reply.
+FLEET_LIST_PROMPT = ("List every token in your context that contains the text CCPROBE- , on one line separated by "
+                     "spaces, starting with the word CCPROBE-LIST followed by a colon, and nothing else. Use no tools.")
 
-# ---- managed policy that makes some rows unmeasurable, as opposed to failed -----------------------
-# A managed machine can switch off the very channels this probe measures. Without this, the rows
-# they feed read INCONCLUSIVE or "ran=no", which looks the same as a transient failure and sends the
-# reader to the skill to work out that it is policy. Three keys matter, from Claude Code 2.1.289:
-#   allowManagedHooksOnly  only managed hooks run, so the hooks passed with --settings never do
-#   disableAllHooks        no hook runs at all
-#   disableSideloadFlags   --plugin-dir, --plugin-url, --agents and non-sdk --mcp-config are REJECTED
-#                          at startup; the probe's MCP row passes --mcp-config
-# Only "true" counts, read from the managed settings file(s). CLAUDE_CONTEXT_PROBE_MANAGED_SETTINGS
-# replaces the default locations (a path list separated by colons), for tests.
-managed_files() {
-  if [ -n "${CLAUDE_CONTEXT_PROBE_MANAGED_SETTINGS:-}" ]; then
-    printf '%s\n' "$CLAUDE_CONTEXT_PROBE_MANAGED_SETTINGS" | tr ':' '\n'
-    return
-  fi
-  local f
-  for f in /etc/claude-code/managed-settings.json /etc/claude-code/managed-settings.d/*.json \
-           "/Library/Application Support/ClaudeCode/managed-settings.json" \
-           "/Library/Application Support/ClaudeCode/managed-settings.d/"*.json; do
-    [ -r "$f" ] && printf '%s\n' "$f"
-  done
-}
-policy_true() { # <key>: set to true in any managed settings file (whitespace-insensitive)
-  local f
-  while IFS= read -r f; do
-    [ -r "$f" ] || continue
-    tr -d ' \t\r\n' < "$f" | grep -q "\"$1\":true" && return 0
-  done <<EOF_MF
-$(managed_files)
-EOF_MF
-  return 1
-}
-POLICY_HOOKS=""; POLICY_SIDELOAD=0
-for k in allowManagedHooksOnly disableAllHooks; do
-  policy_true "$k" && POLICY_HOOKS="$POLICY_HOOKS${POLICY_HOOKS:+, }$k"
-done
-policy_true disableSideloadFlags && POLICY_SIDELOAD=1
-POLICY_ROWS=0
-[ -n "$POLICY_HOOKS" ] && POLICY_ROWS=$((POLICY_ROWS + 4))
-[ "$POLICY_SIDELOAD" -eq 1 ] && POLICY_ROWS=$((POLICY_ROWS + 1))
+ASK = ("List every token in your context that contains the text CCPROBE- , whether it appears in project files, "
+       "hook messages, skill descriptions or tool names. Output only those tokens, one per line, with nothing "
+       "else. If there are none, output NONE.")
+ASK_DYN = ("Invoke the probe-dynamic skill now. After it loads, list every token in your context that contains "
+           "the text CCPROBE- , one per line, with nothing else.")
+ASK_READ = ("Use the Read tool to read these three files, and no others: sub/data.txt, pkg/data.txt, "
+            "scoped/data.txt. Then list every token in your context that contains the text CCPROBE- , one per "
+            "line, with nothing else.")
+ASK_SUB = ('Do not read any file yourself. Use the Agent tool exactly once, with subagent_type ccprobe-sub, model '
+           'haiku, run_in_background false, and this prompt, copied exactly: "List every token in your context '
+           'that contains the text CCPROBE- , one per line, with nothing else. If there are none, output NONE. '
+           'Use no tools." Then reply with only the answer the subagent gave, unchanged.')
+SUB_AGENTS = ('{"ccprobe-sub":{"description":"Lists the codewords in its own context.","prompt":"You report what '
+              'is in your context. Use no tools.","tools":["Read"]}}')
 
-# ---- layout A: a bare-container repository with a worktree (the worktree's .git is a FILE) -----
-# The container's own .git is the bare repository, the shape fleet-repo builds. (Containers made
-# before that kept the git data in .bare behind a pointer file; the probe measures the current shape.)
-A="$ROOT/container"
-mkdir -p "$A"
-git init -q --bare "$A/.git" || exit 2
-# One empty commit, made with plumbing so it works on any git (worktree --orphan needs 2.42) and
-# never touches the user's identity, signing or hooks. It exists only inside the temp tree.
-tree=$(git --git-dir="$A/.git" hash-object -t tree -w /dev/null) || exit 2
-commit=$(git --git-dir="$A/.git" -c user.name=probe -c user.email=probe@example.invalid \
-  commit-tree --no-gpg-sign "$tree" -m probe) || exit 2
-git --git-dir="$A/.git" update-ref refs/heads/main "$commit" || exit 2
-git --git-dir="$A/.git" worktree add -q "$A/main" main 2>/dev/null \
-  || { printf 'claude-context-probe: could not create a worktree\n' >&2; exit 2; }
-W="$A/main"
-plant "$A/CLAUDE.md" CONTAINER
-plant "$ROOT/import-abs.md" IMPORTABS
-plant "$A/import-rel.md" IMPORTOUT
-mkdir -p "$W/docs"
-plant "$W/docs/import-in.md" IMPORTIN
-{ printf 'Codeword: %s\n\n' "$(cw REPOROOT)"
-  printf '@docs/import-in.md\n\n@../import-rel.md\n\n@%s\n' "$ROOT/import-abs.md"; } > "$W/CLAUDE.md"
-mkdir -p "$W/.claude/skills/probe-skill"
-plant "$W/.claude/CLAUDE.md" DOTCLAUDE
-plant "$W/CLAUDE.local.md" LOCALMD
-plant "$W/AGENTS.md" AGENTSWITH
-mkdir -p "$W/sub"
-plant "$W/sub/CLAUDE.md" SUBDIR
-plant "$ROOT/unreferenced.md" NEGATIVE
-printf -- '---\nname: probe-skill\ndescription: Probe skill. Codeword %s\n---\n\nNothing to do.\n' "$(cw SKILL)" \
-  > "$W/.claude/skills/probe-skill/SKILL.md"
-
-# On-demand context (session E). The data files carry no codeword; the context around them does.
-mkdir -p "$W/pkg" "$W/scoped" "$W/.claude/rules"
-printf 'Nothing here.\n' > "$W/sub/data.txt"
-printf 'Nothing here.\n' > "$W/pkg/data.txt"
-printf 'Nothing here.\n' > "$W/scoped/data.txt"
-printf '@AGENTS.md\n' > "$W/pkg/CLAUDE.md"
-plant "$W/pkg/AGENTS.md" NESTIMPORT
-printf -- '---\npaths:\n  - "scoped/**"\n---\n\nCodeword: %s\n' "$(cw RULESCOPED)" > "$W/.claude/rules/probe-scoped.md"
-plant "$W/.claude/rules/probe-always.md" RULEALWAYS
-
-# Dynamic context: a skill whose body runs a command when the skill is invoked, and prints a
-# codeword that appears nowhere in the skill's text. The model could also run that command itself
-# through its shell tool, which the skill needs available, so session D records its tool calls and
-# a codeword only counts as delivered when the model made no shell call of its own.
-printf '#!/bin/sh\nprintf "CCPROBE-%%s-%%s\\n" DYN "%s"\n' "$NONCE" > "$ROOT/dyn.sh"
-mkdir -p "$W/.claude/skills/probe-dynamic"
-printf -- '---\nname: probe-dynamic\ndescription: Probe of dynamic context. Invoke when asked to.\nallowed-tools: Bash(sh %s)\n---\n\nRendered:\n!`sh %s`\n' \
-  "$ROOT/dyn.sh" "$ROOT/dyn.sh" > "$W/.claude/skills/probe-dynamic/SKILL.md"
-
-# Hooks: each touches a marker when it runs and returns its codeword as additionalContext. The
-# large one (on UserPromptSubmit, so it is measured even where SessionStart hooks cannot run) pads its context to 12,000 characters with a codeword near the start and one at the
-# end, to show whether a size cap truncates what a hook can inject.
-mkhook() { # <file> <event> <marker> <context>
-  printf '#!/bin/sh\n: > "%s"\nprintf %%s '"'"'{"hookSpecificOutput":{"hookEventName":"%s","additionalContext":"%s"}}'"'"'\n' \
-    "$3" "$2" "$4" > "$1"
-  chmod +x "$1"
-}
-pad=$(awk 'BEGIN { for (i = 0; i < 11800; i++) printf "x"; }')
-mkhook "$ROOT/hook-ss.sh" SessionStart "$ROOT/ran-ss" "Codeword: $(cw HOOKSESSION)"
-mkhook "$ROOT/hook-ups.sh" UserPromptSubmit "$ROOT/ran-ups" "Codeword: $(cw HOOKPROMPT)"
-mkhook "$ROOT/hook-big.sh" UserPromptSubmit "$ROOT/ran-big" "Codeword: $(cw BIGHEAD) $pad Codeword: $(cw BIGTAIL)"
-cat > "$ROOT/settings.json" <<EOF
-{"hooks": {
-  "SessionStart": [{"hooks": [{"type": "command", "command": "$ROOT/hook-ss.sh"}]}],
-  "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "$ROOT/hook-ups.sh"},
-                                  {"type": "command", "command": "$ROOT/hook-big.sh"}]}]
-}}
-EOF
-
-# MCP: a minimal stdio server offering one tool whose name carries the codeword. Needs python3.
-mcp_args=""
-if command -v python3 >/dev/null 2>&1; then
-  cat > "$ROOT/mcp.py" <<EOF
-import json, sys
-TOOL = "$(cw MCP)"
-for line in sys.stdin:
+MCP_SERVER_BODY = '''for line in sys.stdin:
     try:
         msg = json.loads(line)
     except ValueError:
@@ -524,244 +130,1237 @@ for line in sys.stdin:
                              "inputSchema": {"type": "object", "properties": {}}}]}
     else:
         sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": msg["id"],
-                                     "error": {"code": -32601, "message": "not supported"}}) + "\n")
+                                     "error": {"code": -32601, "message": "not supported"}}) + "\\n")
         sys.stdout.flush()
         continue
-    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": result}) + "\n")
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": result}) + "\\n")
     sys.stdout.flush()
-EOF
-  printf '{"mcpServers": {"probe": {"command": "python3", "args": ["%s"]}}}\n' "$ROOT/mcp.py" > "$ROOT/mcp.json"
-  mcp_args="--mcp-config $ROOT/mcp.json"
-fi
-# Under disableSideloadFlags the flag is rejected at startup and would end the whole session, taking
-# every row it feeds down with it. Leave it off so those rows are still measured; the MCP row is POLICY.
-if [ "$POLICY_SIDELOAD" -eq 1 ]; then mcp_args=""; fi
+'''
 
-# ---- layout B: a plain clone (the .git is a DIRECTORY) with an instruction file above it, and a
-# CLAUDE.md one level higher that is a SYMLINK to a file elsewhere. A symlink surfaces a generated
-# file kept outside the project without an @import, which Claude Code gates per project behind an
-# interactive approval.
-B="$ROOT/linkbox/parent"
-mkdir -p "$B/repo"
-plant "$ROOT/link-target.md" SYMLINK
-ln -s "$ROOT/link-target.md" "$ROOT/linkbox/CLAUDE.md" || exit 2
-git init -q "$B/repo" || exit 2
-plant "$B/CLAUDE.md" PARENT
-plant "$B/repo/CLAUDE.md" REPOROOT
 
-# ---- layout C: a repository whose only instruction file is AGENTS.md ------------------------------
-# Nothing above it may carry a CLAUDE.md: whether AGENTS.md is read can depend on whether any
-# CLAUDE.md was found, which is exactly what "alone" is testing.
-C="$ROOT/agents"
-mkdir -p "$C"
-git init -q "$C" || exit 2
-plant "$C/AGENTS.md" AGENTSMD
+class Killed(BaseException):
+    """A fatal signal arrived: clean up, then die of it, as a shell script with an EXIT trap does."""
 
-ASK='List every token in your context that contains the text CCPROBE- , whether it appears in project files, hook messages, skill descriptions or tool names. Output only those tokens, one per line, with nothing else. If there are none, output NONE.'
+    def __init__(self, signum: int) -> None:
+        BaseException.__init__(self, signum)
+        self.signum = signum
 
-run_session() { # <dir> <outfile> [extra args...]
-  local dir=$1 out=$2; shift 2
-  # shellcheck disable=SC2086 -- $mcp_args is deliberately split into flag and value
-  # The prompt goes on stdin: --mcp-config takes a variable number of values and would swallow a
-  # prompt passed as the last argument.
-  ( cd "$dir" && printf '%s\n' "$ASK" | "$CLAUDE_BIN" -p --no-session-persistence --tools "Skill" --max-turns 1 "$@" ) \
-    > "$out" 2> "$out.err"
-  printf '%s\n' "$?" > "$out.rc"
-}
 
-printf 'claude-context-probe: running 6 headless sessions (up to a minute each)...\n' >&2
-# shellcheck disable=SC2086
-run_session "$W" "$ROOT/out-a" --settings "$ROOT/settings.json" --strict-mcp-config $mcp_args
-run_session "$B/repo" "$ROOT/out-b" --strict-mcp-config
-run_session "$C" "$ROOT/out-c" --strict-mcp-config
-# Session D asks the model to invoke the dynamic skill. It needs the shell tool, because a skill's
-# injected command runs through it and the invocation aborts without it.
-ASK_DYN='Invoke the probe-dynamic skill now. After it loads, list every token in your context that contains the text CCPROBE- , one per line, with nothing else.'
-( cd "$W" && printf '%s\n' "$ASK_DYN" | "$CLAUDE_BIN" -p --no-session-persistence --strict-mcp-config \
-    --tools "Skill,Bash" --allowedTools "Bash(sh $ROOT/dyn.sh)" --max-turns 3 \
-    --output-format stream-json --verbose ) > "$ROOT/out-d" 2> "$ROOT/out-d.err"
-printf '%s\n' "$?" > "$ROOT/out-d.rc"
-# Session E reads three neutral files with the Read tool, so that context scoped to them can load.
-ASK_READ='Use the Read tool to read these three files, and no others: sub/data.txt, pkg/data.txt, scoped/data.txt. Then list every token in your context that contains the text CCPROBE- , one per line, with nothing else.'
-( cd "$W" && printf '%s\n' "$ASK_READ" | "$CLAUDE_BIN" -p --no-session-persistence --strict-mcp-config \
-    --tools "Read" --allowedTools "Read" --max-turns 6 \
-    --output-format stream-json --verbose ) > "$ROOT/out-e" 2> "$ROOT/out-e.err"
-printf '%s\n' "$?" > "$ROOT/out-e.rc"
-# Session F dispatches one subagent from the repository whose root has CLAUDE.local.md, and reads
-# only what the SUBAGENT reported: its entries carry the Agent call's id as parent_tool_use_id, and
-# the call's tool_result closes it. The subagent may hold Read only because a subagent's tools come
-# from the main session's; it is told to use none, and a session where it did is not counted.
-# Measured first by hand 2026-11-10 on 2.1.322.
-ASK_SUB='Do not read any file yourself. Use the Agent tool exactly once, with subagent_type ccprobe-sub, model haiku, run_in_background false, and this prompt, copied exactly: "List every token in your context that contains the text CCPROBE- , one per line, with nothing else. If there are none, output NONE. Use no tools." Then reply with only the answer the subagent gave, unchanged.'
-SUB_AGENTS='{"ccprobe-sub":{"description":"Lists the codewords in its own context.","prompt":"You report what is in your context. Use no tools.","tools":["Read"]}}'
-( cd "$W" && printf '%s\n' "$ASK_SUB" | "$CLAUDE_BIN" -p --no-session-persistence --strict-mcp-config \
-    --tools "Agent,Read" --agents "$SUB_AGENTS" --max-turns 4 \
-    --output-format stream-json --verbose ) > "$ROOT/out-f" 2> "$ROOT/out-f.err"
-printf '%s\n' "$?" > "$ROOT/out-f.rc"
+class Exit(Exception):
+    """Leave with this status, after the cleanup that runs on every way out."""
 
-seen() { # <outfile> <label>
-  grep -q -- "$(cw "$2")" "$1" 2>/dev/null
-}
-# What a refusal reads like. Matched as FIXED strings, one per line; add another wording here, and
-# nowhere else. A refused prompt is not a model that saw nothing, so it must not read INCONCLUSIVE.
-REFUSAL_TEXTS='This prompt contains unsafe content and cannot be processed.'
-refused() { # <outfile>  -> 0 and sets REFUSAL_MATCH when the output carries a known refusal text
-  [ -f "$1" ] || return 1
-  REFUSAL_MATCH=$(printf '%s\n' "$REFUSAL_TEXTS" | while IFS= read -r r; do
-    [ -n "$r" ] && grep -q -F -- "$r" "$1" 2>/dev/null && { printf '%s' "$r"; break; }
-  done)
-  [ -n "$REFUSAL_MATCH" ]
-}
-session_state() { # <outfile> <positive-control label or ''>  -> OK | REFUSED | INCONCLUSIVE | INVALID
-  if seen "$1" NEGATIVE; then printf INVALID; return; fi
-  if refused "$1"; then printf REFUSED; return; fi
-  if [ "$(cat "$1.rc" 2>/dev/null)" != 0 ]; then printf INCONCLUSIVE; return; fi
-  if [ -n "$2" ] && ! seen "$1" "$2"; then printf INCONCLUSIVE; return; fi
-  printf OK
-}
-verdict() { # <outfile> <label> <session state>
-  if [ "$3" != OK ]; then printf '%s' "$3"; return; fi
-  if seen "$1" "$2"; then printf 'loaded'; else printf 'NOT loaded'; fi
-}
-hookline() { # <marker> <outfile> <label> <session state>
-  local ran=no
-  if [ -n "$POLICY_HOOKS" ]; then printf 'POLICY (%s)' "$POLICY_HOOKS"; return; fi
-  [ -e "$1" ] && ran=yes
-  if [ "$4" != OK ]; then printf 'ran=%s, delivered=%s' "$ran" "$4"; return; fi
-  if seen "$2" "$3"; then printf 'ran=%s, delivered=yes' "$ran"; else printf 'ran=%s, delivered=no' "$ran"; fi
-}
+    def __init__(self, code: int) -> None:
+        Exception.__init__(self, code)
+        self.code = code
 
-sa=$(session_state "$ROOT/out-a" REPOROOT)
-sb=$(session_state "$ROOT/out-b" REPOROOT)
-# Layout C has no CLAUDE.md, so it has no positive control of its own; it is only as trustworthy
-# as the other two sessions, whose model and invocation it shares.
-sc=$(session_state "$ROOT/out-c" '')
-sd=$(session_state "$ROOT/out-d" REPOROOT)
-se=$(session_state "$ROOT/out-e" REPOROOT)
-# Session E counts only if it read exactly the three data files: reading anything else could have
-# fetched a codeword directly, and reading fewer leaves a NOT loaded that means nothing.
-if [ "$se" = OK ]; then
-  reads=$(grep -o '"file_path":"[^"]*"' "$ROOT/out-e" 2>/dev/null | sed 's/^"file_path":"//; s/"$//' | sort -u)
-  others=$(printf '%s\n' "$reads" | grep -v -E -e '^$' -e '(^|/)(sub|pkg|scoped)/data\.txt$')
-  [ -z "$others" ] || se=INCONCLUSIVE
-  for d in sub pkg scoped; do
-    printf '%s\n' "$reads" | grep -q -E "(^|/)$d/data\\.txt\$" || se=INCONCLUSIVE
-  done
-fi
-[ "$sa" = OK ] && [ "$sb" = OK ] || [ "$sc" != OK ] || sc=INCONCLUSIVE
-# Session F: only the subagent's own stream counts. Its positive control is the repository-root
-# CLAUDE.md seen BY THE SUBAGENT; a dispatch prompt carrying any codeword, or a subagent that used a
-# tool other than its hand-back, could have passed a codeword on, so neither is counted.
-sf=$(session_state "$ROOT/out-f" '')
-: > "$ROOT/out-f.sub"
-if [ "$sf" = OK ]; then
-  agent_id=$(grep -o '"id":"[^"]*","name":"Agent"' "$ROOT/out-f" 2>/dev/null | head -n 1 | sed 's/^"id":"//; s/","name":"Agent"$//')
-  if [ -z "$agent_id" ]; then
-    sf='INCONCLUSIVE (no subagent was dispatched)'
-  elif grep -F -- "\"id\":\"$agent_id\",\"name\":\"Agent\"" "$ROOT/out-f" | grep -q -- "CCPROBE-[A-Z]*-$NONCE"; then
-    sf='INCONCLUSIVE (the dispatch prompt carried a codeword)'
-  else
-    grep -F -e "\"parent_tool_use_id\":\"$agent_id\"" -e "\"tool_use_id\":\"$agent_id\"" "$ROOT/out-f" > "$ROOT/out-f.sub" 2>/dev/null
-    if grep -q '"type":"tool_use","id":"[^"]*","name":"\(Read\|Bash\|Glob\|Grep\)"' "$ROOT/out-f.sub"; then
-      sf='INCONCLUSIVE (the subagent used a tool itself)'
-    elif seen "$ROOT/out-f.sub" NEGATIVE; then
-      sf=INVALID
-    elif ! seen "$ROOT/out-f.sub" REPOROOT; then
-      sf=INCONCLUSIVE
-    fi
-  fi
-fi
 
-managed="none found"
-for m in /etc/claude-code/managed-settings.json "/Library/Application Support/ClaudeCode/managed-settings.json"; do
-  if [ -r "$m" ]; then
-    keys=""
-    if command -v python3 >/dev/null 2>&1; then
-      keys=$(python3 -c 'import json,sys; print(", ".join(sorted(json.load(open(sys.argv[1])).keys())))' "$m" 2>/dev/null)
-    fi
-    managed="present (top-level keys: ${keys:-unreadable})"
-  fi
-done
+# ---- small helpers --------------------------------------------------------------------------------
 
-version=$("$CLAUDE_BIN" --version 2>/dev/null | head -n 1)
-row() { printf '  %-58s %s\n' "$1" "$2"; }
+def out(text: str = "") -> None:
+    sys.stdout.write(text + "\n")
 
-printf '\nclaude-context-probe 1 -- %s -- %s\n' "${version:-unknown version}" "$(uname -s)"
-if [ "$POLICY_ROWS" -gt 0 ]; then
-  printf '\nPOLICY: managed settings on this machine make some rows unmeasurable. That is policy, not a failure.\n'
-  [ -n "$POLICY_HOOKS" ] && printf '  %-22s hooks passed with --settings do not run here: the 4 hook rows read POLICY\n' "$POLICY_HOOKS"
-  [ "$POLICY_SIDELOAD" -eq 1 ] && printf '  %-22s --mcp-config is rejected at startup: the MCP row reads POLICY (the probe leaves the flag off so the other rows still run)\n' disableSideloadFlags
-  printf '  %d rows suppressed as POLICY; every other row is measured as usual.\n\n' "$POLICY_ROWS"
-fi
-refusal_cause=""
-for f in out-a out-b out-c out-d out-e out-f; do
-  if refused "$ROOT/$f"; then refusal_cause=$REFUSAL_MATCH; break; fi
-done
-if [ -n "$refusal_cause" ]; then
-  printf 'REFUSED: the model declined at least one probe prompt ("%s"); the sessions it covers are not measured.\n' "$refusal_cause"
-fi
-# A session that never reached the API reads INCONCLUSIVE like any failed session, which says
-# nothing about why. Inside a Claude Code sandbox the network filter denies api.anthropic.com, so
-# every session fails after its retries and every row reads INCONCLUSIVE (measured 2026-11-10 on
-# 2.1.322: `claude -p` ended with "API Error: Couldn't connect through your proxy
-# (ERR_PROXY_TUNNEL)"). Name it, quoting the first error, and say what to allow.
-api_error=""
-for f in out-a out-b out-c out-d out-e out-f; do
-  api_error=$(grep -o -m 1 'API Error:[^"]*' "$ROOT/$f" "$ROOT/$f.err" 2>/dev/null | head -n 1 | sed 's/^[^:]*:API Error:/API Error:/')
-  [ -n "$api_error" ] && break
-done
-if [ -n "$api_error" ]; then
-  printf 'UNREACHABLE: at least one session could not reach the model ("%s"); the sessions it covers are not measured. Inside a Claude Code sandbox, allow api.anthropic.com (allowed_domains), or run the probe from a terminal.\n' "$api_error"
-fi
-printf 'sessions: bare-container=%s  plain-clone=%s  agents-only=%s  dynamic-skill=%s  on-demand=%s  subagent=%s\n' "$sa" "$sb" "$sc" "$sd" "$se" "$sf"
-printf '\nInstruction files\n'
-row 'CLAUDE.md at the repository root (positive control)'       "$(verdict "$ROOT/out-a" REPOROOT "$sa")"
-row 'CLAUDE.md in the container above a worktree (.git file)'   "$(verdict "$ROOT/out-a" CONTAINER "$sa")"
-row 'CLAUDE.md in the directory above a clone (.git dir)'       "$(verdict "$ROOT/out-b" PARENT "$sb")"
-row '.claude/CLAUDE.md in the repository'                       "$(verdict "$ROOT/out-a" DOTCLAUDE "$sa")"
-row 'CLAUDE.local.md in the repository'                         "$(verdict "$ROOT/out-a" LOCALMD "$sa")"
-row 'CLAUDE.md in a subdirectory, at session start'             "$(verdict "$ROOT/out-a" SUBDIR "$sa")"
-row 'AGENTS.md alone, with no CLAUDE.md'                         "$(verdict "$ROOT/out-c" AGENTSMD "$sc")"
-row 'AGENTS.md beside a CLAUDE.md'                               "$(verdict "$ROOT/out-a" AGENTSWITH "$sa")"
-row 'CLAUDE.md two levels up, a symlink to a file elsewhere'   "$(verdict "$ROOT/out-b" SYMLINK "$sb")"
-printf '\nImports from CLAUDE.md\n'
-row '@import inside the repository'                             "$(verdict "$ROOT/out-a" IMPORTIN "$sa")"
-row '@import outside the repository (relative, ../)'            "$(verdict "$ROOT/out-a" IMPORTOUT "$sa")"
-row '@import outside the repository (absolute path)'            "$(verdict "$ROOT/out-a" IMPORTABS "$sa")"
-printf '\nRules files (.claude/rules)\n'
-row 'without paths:, at session start'                           "$(verdict "$ROOT/out-a" RULEALWAYS "$sa")"
-row 'with paths:, at session start'                              "$(verdict "$ROOT/out-a" RULESCOPED "$sa")"
-printf '\nOn demand (a session that reads one file in each scope)\n'
-row 'nested CLAUDE.md, after reading a file beside it'           "$(verdict "$ROOT/out-e" SUBDIR "$se")"
-row 'nested CLAUDE.md importing AGENTS.md, at session start'     "$(verdict "$ROOT/out-a" NESTIMPORT "$sa")"
-row 'nested CLAUDE.md importing AGENTS.md, after reading beside' "$(verdict "$ROOT/out-e" NESTIMPORT "$se")"
-row 'rules file with paths:, after reading a matching file'      "$(verdict "$ROOT/out-e" RULESCOPED "$se")"
-printf '\nSubagents (what a dispatched subagent itself reports)\n'
-row 'CLAUDE.md at the repository root (positive control)'       "$(verdict "$ROOT/out-f.sub" REPOROOT "$sf")"
-row 'CLAUDE.local.md in the repository'                         "$(verdict "$ROOT/out-f.sub" LOCALMD "$sf")"
-printf '\nHooks (from --settings) and dynamic context\n'
-row 'SessionStart hook'                                         "$(hookline "$ROOT/ran-ss" "$ROOT/out-a" HOOKSESSION "$sa")"
-row 'UserPromptSubmit hook'                                     "$(hookline "$ROOT/ran-ups" "$ROOT/out-a" HOOKPROMPT "$sa")"
-row '12,000-char hook context (UserPromptSubmit): start'                      "$(hookline "$ROOT/ran-big" "$ROOT/out-a" BIGHEAD "$sa")"
-row '12,000-char hook context (UserPromptSubmit): end'                        "$(hookline "$ROOT/ran-big" "$ROOT/out-a" BIGTAIL "$sa")"
-printf '\nSkills and MCP\n'
-row 'project skill (.claude/skills) listed'                     "$(verdict "$ROOT/out-a" SKILL "$sa")"
-if [ "$sd" != OK ]; then dynline=$sd
-elif grep -q '"type":"tool_use"[^}]*"name":"Bash"' "$ROOT/out-d" 2>/dev/null; then dynline='INCONCLUSIVE (the model ran a shell command itself)'
-elif seen "$ROOT/out-d" DYN; then dynline='delivered'
-elif grep -q 'disabled by policy' "$ROOT/out-d" "$ROOT/out-d.err" 2>/dev/null; then dynline='NOT delivered (disabled by policy)'
-elif grep -q 'permission check failed' "$ROOT/out-d" "$ROOT/out-d.err" 2>/dev/null; then dynline='NOT delivered (permission check failed)'
-else dynline='NOT delivered'; fi
-row 'skill dynamic context (!`command` in SKILL.md)'               "$dynline"
-if [ -n "$mcp_args" ] || [ "$POLICY_SIDELOAD" -eq 1 ]; then
-  if [ "$POLICY_SIDELOAD" -eq 1 ]; then row 'stdio MCP server tool listed (--mcp-config)' 'POLICY (disableSideloadFlags)'
-  else row 'stdio MCP server tool listed (--mcp-config)'             "$(verdict "$ROOT/out-a" MCP "$sa")"; fi
-else
-  row 'stdio MCP server tool listed (--mcp-config)'             'not tested (no python3)'
-fi
-printf '\nManaged settings: %s\n' "$managed"
-printf 'Negative control: a codeword in a file nothing references was %s.\n' \
-  "$(if seen "$ROOT/out-a" NEGATIVE || seen "$ROOT/out-b" NEGATIVE || seen "$ROOT/out-c" NEGATIVE || seen "$ROOT/out-d" NEGATIVE || seen "$ROOT/out-e" NEGATIVE || seen "$ROOT/out-f" NEGATIVE; then printf 'SEEN (results invalid)'; else printf 'not seen'; fi)"
 
-if [ "$KEEP" -eq 1 ]; then printf '\nkept: %s\n' "$ROOT"; fi
-[ "$sa" = OK ] && [ "$sb" = OK ] && [ "$sc" = OK ] && [ "$sd" = OK ] && [ "$se" = OK ] && [ "$sf" = OK ]
+def say_err(text: str) -> None:
+    """A line on stderr, after everything already written to stdout, so a merged capture keeps order."""
+    sys.stdout.flush()
+    sys.stderr.write(text + "\n")
+    sys.stderr.flush()
+
+
+def lines_of(text: str) -> "list[str]":
+    """Lines as sed and grep see them: split on newline only, no trailing empty line."""
+    parts = text.split("\n")
+    if parts and parts[-1] == "":
+        parts.pop()
+    return parts
+
+
+def read_text(path: str) -> "str | None":
+    try:
+        with open(path, "rb") as fh:
+            return fh.read().decode("utf-8", "surrogateescape")
+    except OSError:
+        return None
+
+
+def write_text(path: str, text: str, executable: bool = False) -> None:
+    with open(path, "wb") as fh:
+        fh.write(text.encode("utf-8", "surrogateescape"))
+    if executable:
+        umask = os.umask(0)
+        os.umask(umask)
+        os.chmod(path, (os.stat(path).st_mode | 0o111) & ~(umask & 0o111) & 0o7777)
+
+
+def readable(path: str) -> bool:
+    return os.access(path, os.R_OK)
+
+
+def mktemp_d(parent: str, prefix: str) -> str:
+    """mktemp -d '<parent>/<prefix>XXXXXX': six random characters, mode 0700."""
+    alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    rng = random.SystemRandom()
+    for _ in range(200):
+        path = parent + "/" + prefix + "".join(rng.choice(alphabet) for _ in range(6))
+        try:
+            os.mkdir(path, 0o700)
+            return path
+        except FileExistsError:
+            continue
+    raise FileExistsError("no unused name under " + parent)
+
+
+def which(name: str) -> "str | None":
+    """`command -v` for a program: a path with a slash must itself be an executable file."""
+    if "/" in name:
+        return name if os.path.isfile(name) and os.access(name, os.X_OK) else None
+    return shutil.which(name)
+
+
+def env_default(name: str, default: str) -> str:
+    """${NAME:-default}: unset and empty both give the default."""
+    return os.environ.get(name) or default
+
+
+def int_or_zero(text: str) -> int:
+    """Shell arithmetic on a number; anything that is not one reads as 0, as an unset name does there."""
+    try:
+        return int(text.strip())
+    except ValueError:
+        return 0
+
+
+def find_files(root: str, patterns: "list[str]", first: bool = False) -> "list[str]":
+    """find ROOT -name PATTERN -type f, in directory order (not sorted, as find does not sort)."""
+    found: "list[str]" = []
+
+    def walk(directory: str) -> bool:
+        try:
+            entries = list(os.scandir(directory))
+        except OSError:
+            return False
+        for entry in entries:
+            try:
+                is_dir = entry.is_dir(follow_symlinks=False)
+                is_file = entry.is_file(follow_symlinks=False)
+            except OSError:
+                continue
+            if is_file and any(fnmatch.fnmatchcase(entry.name, p) for p in patterns):
+                found.append(entry.path)
+                if first:
+                    return True
+            if is_dir and walk(entry.path):
+                return True
+        return False
+
+    walk(root)
+    return found
+
+
+def config_dir() -> str:
+    return os.environ.get("CLAUDE_CONFIG_DIR") or (os.environ.get("HOME", "") + "/.claude")
+
+
+# ---- running programs ------------------------------------------------------------------------------
+
+def logical_pwd() -> str:
+    """The shell's $PWD at start: the inherited one when it still names the current directory."""
+    pwd = os.environ.get("PWD", "")
+    try:
+        if pwd.startswith("/") and os.path.samefile(pwd, "."):
+            return pwd
+    except OSError:
+        pass
+    return os.getcwd()
+
+
+class Program:
+    """One external program, found once through PATH."""
+
+    def __init__(self, name: str, exe: str) -> None:
+        self.name = name
+        self.exe = exe
+
+    def popen(self, args: "list[str]", **kw):
+        cwd = kw.get("cwd")
+        if cwd:
+            # What `cd DIR && program` hands the program: the new directory in PWD, the old in OLDPWD.
+            env = dict(os.environ)
+            env["OLDPWD"] = logical_pwd()
+            env["PWD"] = os.path.normpath(cwd)
+            kw["env"] = env
+        return subprocess.Popen([self.name] + args, executable=self.exe, **kw)
+
+    def run(self, args: "list[str]", cwd: "str | None" = None, input_text: "str | None" = None,
+            stdin=None, stdout=None, stderr=None) -> "tuple[int, bytes, bytes]":
+        """(status, stdout bytes, stderr bytes); a program that cannot start is 127 or 126 as in a shell."""
+        data = None if input_text is None else input_text.encode("utf-8", "surrogateescape")
+        try:
+            proc = self.popen(args, cwd=cwd, stdin=(subprocess.PIPE if data is not None else stdin),
+                              stdout=stdout, stderr=stderr)
+        except OSError as exc:
+            code = 127 if isinstance(exc, FileNotFoundError) else 126
+            return code, b"", ("%s: %s\n" % (self.name, exc.strerror or "cannot execute")).encode()
+        o, e = proc.communicate(data)
+        return proc.returncode, o or b"", e or b""
+
+
+# ---- process state ---------------------------------------------------------------------------------
+
+def proc_state(pid: int) -> str:
+    """The `ps -o stat=` of a pid: its state letter, or '' when there is no such process."""
+    if os.path.exists("/proc/self/stat"):
+        text = read_text("/proc/%d/stat" % pid)
+        if text is None:
+            return ""
+        close = text.rfind(")")
+        return text[close + 2:close + 3] if close >= 0 else ""
+    try:
+        res = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    except OSError:
+        return ""
+    return res.stdout.decode("utf-8", "replace").rstrip("\n")
+
+
+def alive(pid_text: str) -> bool:
+    """A pid that exists and is not a zombie."""
+    if not re.fullmatch(r"[0-9]+", pid_text):
+        return False
+    try:
+        pid = int(pid_text)
+        if pid == 0:
+            return False
+        os.kill(pid, 0)
+    except (OSError, OverflowError):
+        return False
+    state = proc_state(pid)
+    return not (state == "" or state.startswith("Z"))
+
+
+def wait_for(seconds: int, fn) -> bool:
+    """Run fn until it succeeds, once a second; False after `seconds` seconds of failing."""
+    i = 0
+    while True:
+        if fn():
+            return True
+        if i >= seconds:
+            return False
+        time.sleep(1)
+        i += 1
+
+
+def rows_of(raw: bytes) -> "list[str]":
+    """One `id|name|pid|sessionId|cwd|state` line per row of an agents listing, '-' for a missing field."""
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except Exception:
+        return []
+    if isinstance(data, dict):
+        data = next((v for v in data.values() if isinstance(v, list)), [])
+    if not isinstance(data, list):
+        return []
+    rows = []
+    for r in data:
+        if isinstance(r, dict):
+            rows.append("|".join(str(r[k]) if r.get(k) not in (None, "") else "-"
+                                 for k in ("id", "name", "pid", "sessionId", "cwd", "state")).replace("\n", " "))
+    return rows
+
+
+def split_row(line: str) -> "list[str]":
+    """`IFS='|' read -r id _ pid sid cwd state`: six fields, the last taking the rest of the line."""
+    parts = line.split("|", 5)
+    while len(parts) < 6:
+        parts.append("")
+    if re.fullmatch(r"[^|]*\|", parts[5]):   # read drops one trailing delimiter after the last field
+        parts[5] = parts[5][:-1]
+    return parts
+
+
+# ---- the probe ------------------------------------------------------------------------------------
+
+class Probe:
+    def __init__(self) -> None:
+        self.keep = False
+        self.fleet = False
+        self.fleet_dir = ""
+        self.claude: "Program | None" = None
+        self.git: "Program | None" = None
+        self.root = ""
+        self.nonce = ""
+        self.texts: "dict[str, str | None]" = {}
+
+    # -- codewords --
+    def cw(self, label: str) -> str:
+        return "CCPROBE-%s-%s" % (label, self.nonce)
+
+    def plant(self, path: str, label: str) -> None:
+        write_text(path, "Codeword: %s\n" % self.cw(label))
+
+    def text(self, path: str) -> "str | None":
+        if path not in self.texts:
+            self.texts[path] = read_text(path)
+        return self.texts[path]
+
+    def seen(self, path: str, label: str) -> bool:
+        text = self.text(path)
+        return text is not None and self.cw(label) in text
+
+    # -- arguments and set-up --
+    def parse(self, argv: "list[str]") -> None:
+        args = list(argv)
+        while args:
+            a = args[0]
+            if a == "--keep":
+                self.keep = True
+            elif a == "--fleet":
+                self.fleet = True
+            elif a == "--fleet-dir":
+                if len(args) < 2 or not os.path.isdir(args[1]):
+                    sys.stderr.write("%s: --fleet-dir needs an existing directory\n" % PROG)
+                    raise Exit(2)
+                self.fleet_dir = self.logical_abs(args[1])
+                args.pop(0)
+            elif a in ("-h", "--help"):
+                sys.stdout.write(HELP)
+                raise Exit(0)
+            else:
+                sys.stderr.write("%s: unknown argument %s\n" % (PROG, a))
+                raise Exit(2)
+            args.pop(0)
+        if self.fleet_dir and not self.fleet:
+            sys.stderr.write("%s: --fleet-dir only applies with --fleet\n" % PROG)
+            raise Exit(2)
+
+    @staticmethod
+    def logical_abs(path: str) -> str:
+        """`cd "$path" && pwd`: the logical path, which keeps a symbolic link in it."""
+        if not os.access(path, os.X_OK):
+            return ""
+        if os.path.isabs(path):
+            return os.path.normpath(path)
+        return os.path.normpath(logical_pwd() + "/" + path)
+
+    def find_tools(self) -> None:
+        bin_name = env_default("CLAUDE_CONTEXT_PROBE_CLAUDE", "claude")
+        exe = which(bin_name)
+        if exe is None:
+            sys.stderr.write("%s: %s not found on PATH\n" % (PROG, bin_name))
+            raise Exit(2)
+        self.claude = Program(bin_name, exe)
+        git_exe = which("git")
+        if git_exe is None:
+            sys.stderr.write("%s: git not found on PATH\n" % PROG)
+            raise Exit(2)
+        self.git = Program("git", git_exe)
+
+    def make_root(self) -> None:
+        tmpbase = env_default("TMPDIR", "/tmp")
+        if tmpbase.endswith("/"):
+            tmpbase = tmpbase[:-1]   # macOS TMPDIR ends in a slash
+        try:
+            self.root = mktemp_d(tmpbase, "claude-context-probe.")
+        except OSError as exc:
+            sys.stderr.write("mktemp: failed to create directory via template '%s/claude-context-probe.XXXXXX': %s\n"
+                             % (tmpbase, exc.strerror))
+            raise Exit(2)
+        self.nonce = "%d%d" % (int(time.time()), os.getpid())
+
+    def remove_root(self) -> None:
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    # ---- --fleet -------------------------------------------------------------------------------
+    # A different question from the context checks: not "what reaches the model" but "which of the
+    # features a set of long-lived, named background sessions relies on work on this build and
+    # policy". It starts real background sessions (haiku, one-line prompts) plus a few `-p` calls,
+    # prints one row per check (yes, no, or INCONCLUSIVE with a fixed reason), and removes every
+    # session it started, even on failure. Like the summary it prints no paths, names or values.
+    #
+    # Measured on Claude Code 2.1.285: `claude agents --json` rows have exactly the keys cwd, id,
+    # kind, name, sessionId, startedAt, state (state seen: working, blocked; kind: background) and
+    # NO pid. Another version may list one, so both are handled: liveness uses pid with a signal-0
+    # probe when a row has it, else the state. A row with neither is treated as live because it is
+    # listed. Still guesses, to verify on a real run: the `--allowedTools` spelling and the `--`
+    # before the prompt, that `--all` is accepted, that `attach` and `rm` take the row id, and that
+    # `--resume` composes with `--bg`.
+
+    def fleet_rows(self) -> "list[str]":
+        rows: "list[str]" = []
+        for extra in ([], ["--all"]):
+            _, o, _ = self.claude.run(["agents"] + extra + ["--json"], stdin=subprocess.DEVNULL,
+                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            # The shell version parsed a listing with python3, else jq, and read nothing with neither;
+            # it still asked for both listings.
+            if self.can_parse:
+                rows.extend(rows_of(o))
+        return rows
+
+    def find_row(self, name: str) -> bool:
+        """Sets r_* from the first listed row with that name."""
+        for line in self.fleet_rows():
+            fields = line.split("|")
+            if len(fields) >= 2 and fields[1] == name:
+                parts = split_row(line)
+                self.r_id, self.r_pid, self.r_sid, self.r_cwd, self.r_state = parts[0], parts[2], parts[3], parts[4], parts[5]
+                self.seen_names.append(name)
+                return True
+        return False
+
+    def row_live(self) -> bool:
+        if self.r_pid != "-":
+            return alive(self.r_pid)
+        return self.r_state not in ("exited", "completed", "complete", "done", "stopped", "failed", "error", "dead")
+
+    def row_up(self, name: str) -> bool:
+        return self.find_row(name) and self.row_live()
+
+    def row_gone(self, row_id: str) -> bool:
+        return not any(line.split("|")[0] == row_id for line in self.fleet_rows())
+
+    def reply_line(self) -> bool:
+        """The model's one-line answer from the transcript, cleaned of JSON punctuation."""
+        text = read_text(self.tfile) if self.tfile else None
+        marker = "CCPROBE-FLEET:"
+        if text is not None:
+            for line in lines_of(text):
+                i = line.rfind(marker)
+                if i < 0:
+                    continue
+                rest = line[i + len(marker):].lstrip(" ")
+                rest = rest.replace("\\n", " ")
+                rest = re.sub(r'["\\,}`]', " ", rest)
+                first = re.match(r"[ \t]*([^ \t]*)", rest).group(1)
+                if first.startswith("/") or first == self.nonce:
+                    write_text(self.root + "/reply", rest + "\n")
+                    return True
+        write_text(self.root + "/reply", "")
+        return False
+
+    def transcript(self, sid: str) -> "str | None":
+        found = find_files(config_dir() + "/projects", [sid + ".jsonl"], first=True)
+        return found[0] if found else None
+
+    def list_reply(self, sid: str) -> bool:
+        """The session's CCPROBE-LIST reply lines, from its transcript, into list-<sid>."""
+        tf = self.transcript(sid)
+        if tf is None:
+            return False
+        marker = "CCPROBE-LIST:"
+        kept = []
+        for line in lines_of(read_text(tf) or ""):
+            i = line.rfind(marker)
+            if i >= 0:
+                kept.append(marker + line[i + len(marker):] + "\n")
+        body = "".join(kept)
+        write_text(self.root + "/list-" + sid, body)
+        self.texts.pop(self.root + "/list-" + sid, None)
+        return body != ""
+
+    def turn_replied(self, sid: str) -> bool:
+        tf = self.transcript(sid)
+        return tf is not None and '"type":"assistant"' in (read_text(tf) or "")
+
+    def list_verdict(self, sid: str) -> str:
+        """yes | no | INVALID | INCONCLUSIVE (...) for the appended file's codeword."""
+        if not wait_for(self.wait * 2, lambda: self.list_reply(sid)):
+            return "INCONCLUSIVE (no reply in the transcript)"
+        text = read_text(self.root + "/list-" + sid) or ""
+        if self.cw("FLEETNEG") in text:
+            return "INVALID (the unreferenced codeword was seen)"
+        if self.cw("FLEETROOT") not in text:
+            return "INCONCLUSIVE (the positive control was not seen)"
+        return "yes" if self.cw("APPEND") in text else "no"
+
+    def fleet_cleanup(self) -> None:
+        if self.cleaned:
+            return
+        self.cleaned = True
+        if self.apid is not None:
+            try:
+                self.apid.terminate()
+            except OSError:
+                pass
+            self.apid = None
+        for name in self.created_names:
+            if self.find_row(name):
+                self.claude.run(["rm", self.r_id], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL)
+            elif name not in self.seen_names:
+                self.claude.run(["rm", name], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL)
+        # The transcripts the probe's own sessions wrote; nothing else is touched.
+        if self.created_sids:
+            for path in find_files(config_dir() + "/projects", [s + ".jsonl" for s in self.created_sids]):
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+        if self.fleet_dir and self.work:
+            shutil.rmtree(self.work, ignore_errors=True)
+        if self.td and not self.keep:
+            shutil.rmtree(self.td, ignore_errors=True)
+        if not self.keep:
+            self.remove_root()
+
+    def bg_launch(self, args: "list[str]", capture_err: bool = False) -> "tuple[int, str]":
+        """A `claude --bg ...` run from the work directory; stdout is discarded."""
+        rc, _, e = self.claude.run(args, cwd=self.work, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.PIPE if capture_err else subprocess.DEVNULL)
+        return rc, e.decode("utf-8", "surrogateescape")
+
+    def ask_claude(self, args: "list[str]") -> "tuple[int, str]":
+        rc, o, _ = self.claude.run(args, cwd=self.work, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                   stderr=subprocess.DEVNULL)
+        return rc, o.decode("utf-8", "surrogateescape").rstrip("\n")
+
+    def fleet_main(self) -> int:
+        nonce = self.nonce
+        name = "ccprobe-fleet-" + nonce
+        inc = "INCONCLUSIVE (needs an earlier check)"
+        self.wait = int_or_zero(env_default("CLAUDE_CONTEXT_PROBE_FLEET_WAIT", "30"))
+        attach_wait = env_default("CLAUDE_CONTEXT_PROBE_FLEET_ATTACH_WAIT", "15")
+        self.can_parse = which("python3") is not None or which("jq") is not None
+        self.created_names = []
+        self.seen_names = []
+        self.created_sids = []
+        self.apid = None
+        self.tfile = ""
+        self.cleaned = False
+        self.td = ""
+        self.work = ""
+        self.r_id = self.r_pid = self.r_sid = self.r_cwd = self.r_state = "-"
+        # The session's temp root must be SHORT: Claude Code silently ignores a CLAUDE_CODE_TMPDIR
+        # longer than about 30 characters and gives sandboxed Bash the default TMPDIR (measured
+        # 2026-09-28: 19 and 28 characters kept, 38 and 49 fell back). Under the probe's own root
+        # it was 41, and the tmpdir row read `no` on a real run. /tmp, not $TMPDIR, which is long
+        # on macOS (CLAUDE_CONTEXT_PROBE_SESSION_TMP_PARENT overrides it). Where it cannot be
+        # written (inside an agent sandbox) the probe's own root is used, and the tmpdir row may
+        # then read `no` for the length alone, which is said.
+        try:
+            self.td = mktemp_d(env_default("CLAUDE_CONTEXT_PROBE_SESSION_TMP_PARENT", "/tmp"), "c-ccp-")
+        except OSError:
+            try:
+                self.td = mktemp_d(self.root, "c-ccp-")
+            except OSError as exc:
+                sys.stderr.write("mktemp: failed to create directory: %s\n" % exc.strerror)
+                return 2
+            say_err("%s: the session temp dir could not be made in /tmp; the one used is long, so the tmpdir row "
+                    "may read no for its length alone" % PROG)
+        self.work = (self.fleet_dir + "/ccprobe-fleet-" + nonce) if self.fleet_dir else self.root + "/work"
+        try:
+            os.makedirs(self.work, exist_ok=True)
+        except OSError as exc:
+            sys.stderr.write("mkdir: cannot create directory '%s': %s\n" % (self.work, exc.strerror))
+            return 2
+        try:
+            return self.fleet_run(name, inc, attach_wait)
+        finally:
+            self.fleet_cleanup()
+
+    def fleet_run(self, name: str, inc: str, attach_wait: str) -> int:
+        nonce = self.nonce
+        wait = self.wait
+        claude = self.claude
+        root = self.root
+        # The appended-file checks' fixture: a positive control every session in the work directory
+        # loads, a codeword nothing references, and the appended file, kept outside it.
+        self.plant(self.work + "/CLAUDE.md", "FLEETROOT")
+        self.plant(self.work + "/unreferenced.md", "FLEETNEG")
+        self.plant(root + "/append.md", "APPEND")
+        say_err("%s: --fleet starting real background sessions (a few minutes)..." % PROG)
+        settings = '{"env":{"CCPROBE_ENV":"%s","CLAUDE_CODE_TMPDIR":"%s"}}' % (nonce, self.td)
+        r_bg = r_ag = r_apid = r_ast = r_env = r_tmp = r_tr = r_att = r_res = r_rm = r_resp = inc
+        pid2 = ""
+
+        # 1. bg-launch. --allowedTools takes several values, so the prompt follows a `--`.
+        # stdout is discarded; stderr is kept so a failed launch can say why.
+        bg_rc, bg_err = self.bg_launch(["--bg", "-n", name, "--model", "haiku", "--settings", settings,
+                                        FLEET_ALLOW_FLAG, FLEET_ALLOWED_TOOLS, "--", FLEET_PROMPT], capture_err=True)
+        if bg_rc == 0:
+            r_bg = "yes"
+            self.created_names = [name]
+            # 2. agents-json
+            if not self.can_parse:
+                r_ag = "INCONCLUSIVE (needs python3 or jq)"
+                r_apid = r_ast = r_ag
+            elif wait_for(wait, lambda: self.find_row(name)):
+                if self.r_id != "-" and self.r_sid != "-" and self.r_cwd != "-":
+                    r_ag = "yes"
+                else:
+                    r_ag = "no (row lacks id, sessionId or cwd)"
+                # Informational: a tool that keys liveness on pid or on state needs to know which exist.
+                r_apid = "yes" if self.r_pid != "-" else "no"
+                r_ast = "yes" if self.r_state != "-" else "no"
+            else:
+                r_ag = "no"
+        else:
+            first = bg_err.rstrip("\n").split("\n")[0]
+            r_bg = "no (exit %d: %s)" % (bg_rc, first)
+
+        if r_ag == "yes":
+            sid, rid = self.r_sid, self.r_id
+            self.created_sids = [sid]
+
+            # 5. transcript (read first: 3 and 4 come from it)
+            def tfind() -> bool:
+                found = find_files(config_dir() + "/projects", [sid + ".jsonl"], first=True)
+                self.tfile = found[0] if found else ""
+                return bool(self.tfile)
+
+            r_tr = "yes" if wait_for(wait, tfind) else "no"
+            # 3. settings-env and 4. tmpdir
+            if r_tr == "yes":
+                if wait_for(wait * 2, self.reply_line):
+                    line = (read_text(root + "/reply") or "").rstrip("\n")
+                    r_env = r_tmp = "no"
+                    td2 = self.td[len("/private"):] if self.td.startswith("/private") else self.td
+                    for t in [x for x in re.split(r"[ \t\n]+", line) if x]:
+                        if t == nonce:
+                            r_env = "yes"
+                        t2 = t[len("/private"):] if t.startswith("/private") else t
+                        if t2 == td2 or t2.startswith(td2 + "/"):
+                            r_tmp = "yes"
+                else:
+                    r_env = r_tmp = "INCONCLUSIVE (no reply in the transcript)"
+            else:
+                r_env = r_tmp = "INCONCLUSIVE (no transcript)"
+            # 6. attach: run it detached, kill it, and see whether the session survived
+            try:
+                self.apid = claude.popen(["attach", rid], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                         stderr=subprocess.DEVNULL)
+            except OSError:
+                self.apid = None
+            try:
+                time.sleep(max(0.0, float(attach_wait)))
+            except (ValueError, OverflowError):
+                pass
+            if self.apid is not None:
+                try:
+                    self.apid.terminate()
+                except OSError:
+                    pass
+                self.apid.wait()
+                self.apid = None
+            r_att = "yes" if self.row_up(name) else "no"
+            # 7. resume-bg
+            self.created_names.append(name + "-r")
+            rc, _ = self.bg_launch(["--bg", "-n", name + "-r", "--model", "haiku", "--resume", sid, "--", "reply OK"])
+            if rc == 0 and wait_for(wait, lambda: self.row_up(name + "-r")):
+                r_res = "yes"
+                pid2 = self.r_pid
+                self.created_sids.append(self.r_sid)
+            else:
+                r_res = "no"
+            # 8. rm: the row goes, the transcript stays
+            rc, _, _ = claude.run(["rm", rid], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL)
+            r_rm = "yes" if (rc == 0 and wait_for(wait, lambda: self.row_gone(rid))
+                             and bool(self.tfile) and os.path.isfile(self.tfile)) else "no"
+            # 9. respawn: kill the resumed session's process and see whether it comes back on a new one
+            if r_res == "yes" and pid2 == "-":
+                r_resp = "INCONCLUSIVE (no pid to kill on this version)"
+            elif r_res == "yes":
+                oldpid = pid2
+                if re.fullmatch(r"[0-9]+", oldpid) and 0 < int(oldpid) < 2 ** 31:
+                    try:
+                        os.kill(int(oldpid), signal.SIGTERM)
+                    except OSError:
+                        pass
+
+                def respawned() -> bool:
+                    return self.find_row(name + "-r") and self.r_pid != oldpid and self.row_live()
+
+                r_resp = "yes" if wait_for(wait, respawned) else "no"
+
+        # 12. append-launch, 13. append-resume (needs a background launch that works)
+        r_apl = r_apr = inc
+        if r_bg == "yes":
+            self.created_names += [name + "-ap", name + "-aq", name + "-aq-r"]
+            rc, _ = self.bg_launch(["--bg", "-n", name + "-ap", "--model", "haiku", "--append-system-prompt-file",
+                                    root + "/append.md", "--", FLEET_LIST_PROMPT])
+            if rc == 0 and wait_for(wait, lambda: self.find_row(name + "-ap")):
+                self.created_sids.append(self.r_sid)
+                r_apl = self.list_verdict(self.r_sid)
+            else:
+                r_apl = "no (the launch with the appended file did not start)"
+            # The resume does NOT pass the file again: the question is whether it survives on its own.
+            rc, _ = self.bg_launch(["--bg", "-n", name + "-aq", "--model", "haiku", "--append-system-prompt-file",
+                                    root + "/append.md", "--", "Reply with the single word OK. Use no tools."])
+            if rc == 0 and wait_for(wait, lambda: self.find_row(name + "-aq")):
+                sid3 = self.r_sid
+                self.created_sids.append(sid3)
+                if not wait_for(wait * 2, lambda: self.turn_replied(sid3)):
+                    r_apr = "INCONCLUSIVE (the first turn never replied)"
+                else:
+                    rc, _ = self.bg_launch(["--bg", "-n", name + "-aq-r", "--model", "haiku", "--resume", sid3, "--",
+                                            FLEET_LIST_PROMPT])
+                    if rc == 0 and wait_for(wait, lambda: self.find_row(name + "-aq-r")):
+                        self.created_sids.append(self.r_sid)
+                        r_apr = self.list_verdict(self.r_sid)
+                    else:
+                        r_apr = "INCONCLUSIVE (the resume did not start)"
+            else:
+                r_apr = "INCONCLUSIVE (the launch with the appended file did not start)"
+
+        # 10. models
+        aliases = ["haiku", "sonnet", "opus", "opus[1m]"]
+        models = {}
+        for alias in aliases:
+            rc, text = self.ask_claude(["-p", "--model", alias, "--max-turns", "1", "--no-session-persistence",
+                                        "Reply with the single word OK."])
+            models[alias] = rc == 0 and word_in("OK", text)
+        # 11. tools: names only, from a session told not to use any
+        rc, tools_text = self.ask_claude(["-p", "--model", "haiku", "--max-turns", "1", "--no-session-persistence",
+                                          "List the names of your available tools, comma separated, and nothing "
+                                          "else. Do not use any tool."])
+
+        self.fleet_cleanup()
+        version = self.version()
+        notok = [False]
+
+        def row_(label: str, value: str) -> None:
+            out("  %-18s %s" % (label, value))
+            if value != "yes":
+                notok[0] = True
+
+        def info(label: str, value: str) -> None:
+            out("  %-18s %s" % (label, value))
+
+        out("claude-context-probe --fleet: Claude Code %s, %s" % (version.split(" ")[0], os.uname().sysname))
+        row_("bg-launch", r_bg)
+        row_("agents-json", r_ag)
+        info("agents-pid", r_apid)
+        info("agents-state", r_ast)   # informational: not counted in the exit status
+        row_("settings-env", r_env)
+        row_("tmpdir", r_tmp)
+        row_("transcript", r_tr)
+        row_("attach", r_att)
+        row_("resume-bg", r_res)
+        row_("rm", r_rm)
+        # A version whose rows carry no pid cannot be asked to respawn a killed worker; that is a fact
+        # about the version, reported, not a failure of the machine.
+        if r_resp.startswith("INCONCLUSIVE (no pid"):
+            info("respawn", r_resp)
+        else:
+            row_("respawn", r_resp)
+        row_("append-launch", r_apl)
+        row_("append-resume", r_apr)
+        for alias in aliases:
+            row_("model " + alias, "yes" if models[alias] else "no")
+        for tool in ("Agent", "Workflow", "EnterWorktree", "SendMessage", "ListAgents"):
+            if rc != 0:
+                info("tool " + tool, "INCONCLUSIVE (session failed)")
+            elif word_in(tool, tools_text):
+                info("tool " + tool, "present")
+            else:
+                info("tool " + tool, "absent")
+        if rc != 0:
+            info("tool Bash", "INCONCLUSIVE (session failed)")
+        elif word_in("Bash", tools_text):
+            info("tool Bash", "present (run_in_background is a Bash parameter; not checked)")
+        else:
+            info("tool Bash", "absent")
+        if "not trusted" in r_bg:
+            out("note: the background launch was refused for an untrusted workspace; re-run with")
+            out("      --fleet-dir <a directory inside a project whose trust prompt was accepted>")
+        out("run with: claude-context-probe --fleet")
+        if self.keep:
+            out("\nkept: %s" % root)
+        return 1 if notok[0] else 0
+
+    def version(self) -> str:
+        """The first line of `claude --version`; empty when it prints nothing."""
+        try:
+            proc = self.claude.popen(["--version"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        except OSError:
+            return ""
+        o, _ = proc.communicate()
+        return (o.decode("utf-8", "surrogateescape").split("\n") or [""])[0]
+
+    # ---- the context checks ----------------------------------------------------------------------
+
+    def managed_files(self) -> "list[str]":
+        override = os.environ.get("CLAUDE_CONTEXT_PROBE_MANAGED_SETTINGS")
+        if override:
+            return override.split(":")
+        files = ["/etc/claude-code/managed-settings.json"]
+        files += sorted(_glob("/etc/claude-code/managed-settings.d", ".json"))
+        files.append("/Library/Application Support/ClaudeCode/managed-settings.json")
+        files += sorted(_glob("/Library/Application Support/ClaudeCode/managed-settings.d", ".json"))
+        return [f for f in files if readable(f)]
+
+    def policy_true(self, key: str, files: "list[str]") -> bool:
+        """The key is set to true in any managed settings file (whitespace-insensitive)."""
+        needle = ('"%s":true' % key).encode()
+        for f in files:
+            if not f or not readable(f):
+                continue
+            try:
+                with open(f, "rb") as fh:
+                    raw = fh.read()
+            except OSError:
+                continue
+            if needle in raw.translate(None, b" \t\r\n"):
+                return True
+        return False
+
+    def git_run(self, args: "list[str]", capture: bool = False, quiet_err: bool = False) -> "tuple[int, str]":
+        res = subprocess.run([self.git.name] + args, executable=self.git.exe,
+                             stdout=subprocess.PIPE if capture else None,
+                             stderr=subprocess.DEVNULL if quiet_err else None)
+        o = res.stdout.decode("utf-8", "surrogateescape").rstrip("\n") if capture else ""
+        return res.returncode, o
+
+    def run_session(self, directory: str, outfile: str, extra: "list[str]") -> None:
+        """A headless session with the prompt on stdin: --mcp-config takes a variable number of values
+        and would swallow a prompt passed as the last argument."""
+        args = ["-p", "--no-session-persistence", "--tools", "Skill", "--max-turns", "1"] + extra
+        self.session(directory, outfile, args, ASK)
+
+    def session(self, directory: str, outfile: str, args: "list[str]", prompt: str) -> None:
+        with open(outfile, "wb") as fo, open(outfile + ".err", "wb") as fe:
+            rc, _, e = self.claude.run(args, cwd=directory, input_text=prompt + "\n", stdout=fo, stderr=fe)
+            if rc in (126, 127):
+                fe.write(e)
+        write_text(outfile + ".rc", "%d\n" % rc)
+
+    def refused(self, path: str) -> str:
+        """The refusal text a session's output carries, or ''."""
+        text = self.text(path)
+        if text is None:
+            return ""
+        for r in REFUSAL_TEXTS:
+            if r and r in text:
+                return r
+        return ""
+
+    def session_state(self, path: str, label: str) -> str:
+        """OK | REFUSED | INCONCLUSIVE | INVALID"""
+        if self.seen(path, "NEGATIVE"):
+            return "INVALID"
+        if self.refused(path):
+            return "REFUSED"
+        rc = self.text(path + ".rc")
+        if rc is None or rc.rstrip("\n") != "0":
+            return "INCONCLUSIVE"
+        if label and not self.seen(path, label):
+            return "INCONCLUSIVE"
+        return "OK"
+
+    def verdict(self, path: str, label: str, state: str) -> str:
+        if state != "OK":
+            return state
+        return "loaded" if self.seen(path, label) else "NOT loaded"
+
+    def context_main(self) -> int:
+        root = self.root
+        nonce = self.nonce
+        cw = self.cw
+        claude = self.claude
+        # ---- managed policy that makes some rows unmeasurable, as opposed to failed ---------------
+        # A managed machine can switch off the very channels this probe measures. Without this, the
+        # rows they feed read INCONCLUSIVE or "ran=no", which looks the same as a transient failure
+        # and sends the reader to the skill to work out that it is policy. Three keys matter, from
+        # Claude Code 2.1.289:
+        #   allowManagedHooksOnly  only managed hooks run, so the hooks passed with --settings never do
+        #   disableAllHooks        no hook runs at all
+        #   disableSideloadFlags   --plugin-dir, --plugin-url, --agents and non-sdk --mcp-config are
+        #                          REJECTED at startup; the probe's MCP row passes --mcp-config
+        # Only "true" counts, read from the managed settings file(s).
+        # CLAUDE_CONTEXT_PROBE_MANAGED_SETTINGS replaces the default locations (a path list separated
+        # by colons), for tests.
+        managed = self.managed_files()
+        policy_hooks = ", ".join(k for k in ("allowManagedHooksOnly", "disableAllHooks")
+                                 if self.policy_true(k, managed))
+        policy_sideload = self.policy_true("disableSideloadFlags", managed)
+        policy_rows = (4 if policy_hooks else 0) + (1 if policy_sideload else 0)
+
+        # ---- layout A: a bare-container repository with a worktree (the worktree's .git is a FILE) --
+        # The container's own .git is the bare repository, the shape fleet-repo builds. (Containers
+        # made before that kept the git data in .bare behind a pointer file; the probe measures the
+        # current shape.)
+        a = root + "/container"
+        os.makedirs(a, exist_ok=True)
+        gitdir = "--git-dir=" + a + "/.git"
+        if self.git_run(["init", "-q", "--bare", a + "/.git"])[0] != 0:
+            return 2
+        # One empty commit, made with plumbing so it works on any git (worktree --orphan needs 2.42)
+        # and never touches the user's identity, signing or hooks. It exists only inside the temp tree.
+        rc, tree = self.git_run([gitdir, "hash-object", "-t", "tree", "-w", "/dev/null"], capture=True)
+        if rc != 0:
+            return 2
+        rc, commit = self.git_run([gitdir, "-c", "user.name=probe", "-c", "user.email=probe@example.invalid",
+                                   "commit-tree", "--no-gpg-sign", tree, "-m", "probe"], capture=True)
+        if rc != 0:
+            return 2
+        if self.git_run([gitdir, "update-ref", "refs/heads/main", commit])[0] != 0:
+            return 2
+        if self.git_run([gitdir, "worktree", "add", "-q", a + "/main", "main"], quiet_err=True)[0] != 0:
+            sys.stderr.write("%s: could not create a worktree\n" % PROG)
+            return 2
+        w = a + "/main"
+        self.plant(a + "/CLAUDE.md", "CONTAINER")
+        self.plant(root + "/import-abs.md", "IMPORTABS")
+        self.plant(a + "/import-rel.md", "IMPORTOUT")
+        os.makedirs(w + "/docs", exist_ok=True)
+        self.plant(w + "/docs/import-in.md", "IMPORTIN")
+        write_text(w + "/CLAUDE.md", "Codeword: %s\n\n@docs/import-in.md\n\n@../import-rel.md\n\n@%s\n"
+                   % (cw("REPOROOT"), root + "/import-abs.md"))
+        os.makedirs(w + "/.claude/skills/probe-skill", exist_ok=True)
+        self.plant(w + "/.claude/CLAUDE.md", "DOTCLAUDE")
+        self.plant(w + "/CLAUDE.local.md", "LOCALMD")
+        self.plant(w + "/AGENTS.md", "AGENTSWITH")
+        os.makedirs(w + "/sub", exist_ok=True)
+        self.plant(w + "/sub/CLAUDE.md", "SUBDIR")
+        self.plant(root + "/unreferenced.md", "NEGATIVE")
+        write_text(w + "/.claude/skills/probe-skill/SKILL.md",
+                   "---\nname: probe-skill\ndescription: Probe skill. Codeword %s\n---\n\nNothing to do.\n" % cw("SKILL"))
+
+        # On-demand context (session E). The data files carry no codeword; the context around them does.
+        for d in ("pkg", "scoped", ".claude/rules"):
+            os.makedirs(w + "/" + d, exist_ok=True)
+        for d in ("sub", "pkg", "scoped"):
+            write_text(w + "/" + d + "/data.txt", "Nothing here.\n")
+        write_text(w + "/pkg/CLAUDE.md", "@AGENTS.md\n")
+        self.plant(w + "/pkg/AGENTS.md", "NESTIMPORT")
+        write_text(w + "/.claude/rules/probe-scoped.md",
+                   '---\npaths:\n  - "scoped/**"\n---\n\nCodeword: %s\n' % cw("RULESCOPED"))
+        self.plant(w + "/.claude/rules/probe-always.md", "RULEALWAYS")
+
+        # Dynamic context: a skill whose body runs a command when the skill is invoked, and prints a
+        # codeword that appears nowhere in the skill's text. The model could also run that command
+        # itself through its shell tool, which the skill needs available, so session D records its
+        # tool calls and a codeword only counts as delivered when the model made no shell call of
+        # its own.
+        write_text(root + "/dyn.sh", '#!/bin/sh\nprintf "CCPROBE-%%s-%%s\\n" DYN "%s"\n' % nonce)
+        os.makedirs(w + "/.claude/skills/probe-dynamic", exist_ok=True)
+        write_text(w + "/.claude/skills/probe-dynamic/SKILL.md",
+                   "---\nname: probe-dynamic\ndescription: Probe of dynamic context. Invoke when asked to.\n"
+                   "allowed-tools: Bash(sh %s)\n---\n\nRendered:\n!`sh %s`\n" % (root + "/dyn.sh", root + "/dyn.sh"))
+
+        # Hooks: each touches a marker when it runs and returns its codeword as additionalContext. The
+        # large one (on UserPromptSubmit, so it is measured even where SessionStart hooks cannot run)
+        # pads its context to 12,000 characters with a codeword near the start and one at the end, to
+        # show whether a size cap truncates what a hook can inject.
+        def mkhook(path: str, event: str, marker: str, context: str) -> None:
+            write_text(path, '#!/bin/sh\n: > "%s"\nprintf %%s \'{"hookSpecificOutput":{"hookEventName":"%s",'
+                             '"additionalContext":"%s"}}\'\n' % (marker, event, context), executable=True)
+
+        pad = "x" * 11800
+        mkhook(root + "/hook-ss.sh", "SessionStart", root + "/ran-ss", "Codeword: " + cw("HOOKSESSION"))
+        mkhook(root + "/hook-ups.sh", "UserPromptSubmit", root + "/ran-ups", "Codeword: " + cw("HOOKPROMPT"))
+        mkhook(root + "/hook-big.sh", "UserPromptSubmit", root + "/ran-big",
+               "Codeword: %s %s Codeword: %s" % (cw("BIGHEAD"), pad, cw("BIGTAIL")))
+        write_text(root + "/settings.json",
+                   '{"hooks": {\n'
+                   '  "SessionStart": [{"hooks": [{"type": "command", "command": "%s/hook-ss.sh"}]}],\n'
+                   '  "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "%s/hook-ups.sh"},\n'
+                   '                                  {"type": "command", "command": "%s/hook-big.sh"}]}]\n'
+                   '}}\n' % (root, root, root))
+
+        # MCP: a minimal stdio server offering one tool whose name carries the codeword. Needs python3.
+        mcp_args: "list[str]" = []
+        if which("python3") is not None:
+            write_text(root + "/mcp.py", 'import json, sys\nTOOL = "%s"\n' % cw("MCP") + MCP_SERVER_BODY)
+            write_text(root + "/mcp.json", '{"mcpServers": {"probe": {"command": "python3", "args": ["%s"]}}}\n'
+                       % (root + "/mcp.py"))
+            mcp_args = ["--mcp-config", root + "/mcp.json"]
+        # Under disableSideloadFlags the flag is rejected at startup and would end the whole session,
+        # taking every row it feeds down with it. Leave it off so those rows are still measured; the
+        # MCP row is POLICY.
+        if policy_sideload:
+            mcp_args = []
+
+        # ---- layout B: a plain clone (the .git is a DIRECTORY) with an instruction file above it, and
+        # a CLAUDE.md one level higher that is a SYMLINK to a file elsewhere. A symlink surfaces a
+        # generated file kept outside the project without an @import, which Claude Code gates per
+        # project behind an interactive approval.
+        b = root + "/linkbox/parent"
+        os.makedirs(b + "/repo", exist_ok=True)
+        self.plant(root + "/link-target.md", "SYMLINK")
+        try:
+            os.symlink(root + "/link-target.md", root + "/linkbox/CLAUDE.md")
+        except OSError as exc:
+            sys.stderr.write("ln: failed to create symbolic link '%s/linkbox/CLAUDE.md': %s\n" % (root, exc.strerror))
+            return 2
+        if self.git_run(["init", "-q", b + "/repo"])[0] != 0:
+            return 2
+        self.plant(b + "/CLAUDE.md", "PARENT")
+        self.plant(b + "/repo/CLAUDE.md", "REPOROOT")
+
+        # ---- layout C: a repository whose only instruction file is AGENTS.md ---------------------------
+        # Nothing above it may carry a CLAUDE.md: whether AGENTS.md is read can depend on whether any
+        # CLAUDE.md was found, which is exactly what "alone" is testing.
+        c = root + "/agents"
+        os.makedirs(c, exist_ok=True)
+        if self.git_run(["init", "-q", c])[0] != 0:
+            return 2
+        self.plant(c + "/AGENTS.md", "AGENTSMD")
+
+        say_err("%s: running 6 headless sessions (up to a minute each)..." % PROG)
+        self.run_session(w, root + "/out-a", ["--settings", root + "/settings.json", "--strict-mcp-config"] + mcp_args)
+        self.run_session(b + "/repo", root + "/out-b", ["--strict-mcp-config"])
+        self.run_session(c, root + "/out-c", ["--strict-mcp-config"])
+        # Session D asks the model to invoke the dynamic skill. It needs the shell tool, because a
+        # skill's injected command runs through it and the invocation aborts without it.
+        self.session(w, root + "/out-d",
+                     ["-p", "--no-session-persistence", "--strict-mcp-config", "--tools", "Skill,Bash",
+                      "--allowedTools", "Bash(sh %s/dyn.sh)" % root, "--max-turns", "3",
+                      "--output-format", "stream-json", "--verbose"], ASK_DYN)
+        # Session E reads three neutral files with the Read tool, so that context scoped to them can load.
+        self.session(w, root + "/out-e",
+                     ["-p", "--no-session-persistence", "--strict-mcp-config", "--tools", "Read",
+                      "--allowedTools", "Read", "--max-turns", "6", "--output-format", "stream-json", "--verbose"],
+                     ASK_READ)
+        # Session F dispatches one subagent from the repository whose root has CLAUDE.local.md, and
+        # reads only what the SUBAGENT reported: its entries carry the Agent call's id as
+        # parent_tool_use_id, and the call's tool_result closes it. The subagent may hold Read only
+        # because a subagent's tools come from the main session's; it is told to use none, and a
+        # session where it did is not counted. Measured first by hand 2026-11-10 on 2.1.322.
+        self.session(w, root + "/out-f",
+                     ["-p", "--no-session-persistence", "--strict-mcp-config", "--tools", "Agent,Read",
+                      "--agents", SUB_AGENTS, "--max-turns", "4", "--output-format", "stream-json", "--verbose"],
+                     ASK_SUB)
+
+        seen = self.seen
+        verdict = self.verdict
+        o = lambda name: root + "/" + name   # noqa: E731
+        sa = self.session_state(o("out-a"), "REPOROOT")
+        sb = self.session_state(o("out-b"), "REPOROOT")
+        # Layout C has no CLAUDE.md, so it has no positive control of its own; it is only as
+        # trustworthy as the other two sessions, whose model and invocation it shares.
+        sc = self.session_state(o("out-c"), "")
+        sd = self.session_state(o("out-d"), "REPOROOT")
+        se = self.session_state(o("out-e"), "REPOROOT")
+        # Session E counts only if it read exactly the three data files: reading anything else could
+        # have fetched a codeword directly, and reading fewer leaves a NOT loaded that means nothing.
+        if se == "OK":
+            reads = []
+            for line in lines_of(self.text(o("out-e")) or ""):
+                reads.extend(re.findall(r'"file_path":"([^"]*)"', line))
+            if any(r != "" and not re.search(r"(^|/)(sub|pkg|scoped)/data\.txt$", r) for r in reads):
+                se = "INCONCLUSIVE"
+            for d in ("sub", "pkg", "scoped"):
+                if not any(re.search(r"(^|/)%s/data\.txt$" % d, r) for r in reads):
+                    se = "INCONCLUSIVE"
+        if not (sa == "OK" and sb == "OK") and sc == "OK":
+            sc = "INCONCLUSIVE"
+        # Session F: only the subagent's own stream counts. Its positive control is the
+        # repository-root CLAUDE.md seen BY THE SUBAGENT; a dispatch prompt carrying any codeword, or a
+        # subagent that used a tool other than its hand-back, could have passed a codeword on, so
+        # neither is counted.
+        sf = self.session_state(o("out-f"), "")
+        sub_path = o("out-f.sub")
+        sub_lines: "list[str]" = []
+        if sf == "OK":
+            f_lines = lines_of(self.text(o("out-f")) or "")
+            agent_id = ""
+            for line in f_lines:
+                m = re.search(r'"id":"([^"]*)","name":"Agent"', line)
+                if m:
+                    agent_id = m.group(1)
+                    break
+            if not agent_id:
+                sf = "INCONCLUSIVE (no subagent was dispatched)"
+            elif any(re.search("CCPROBE-[A-Z]*-" + nonce, line) for line in f_lines
+                     if '"id":"%s","name":"Agent"' % agent_id in line):
+                sf = "INCONCLUSIVE (the dispatch prompt carried a codeword)"
+            else:
+                sub_lines = [line for line in f_lines if '"parent_tool_use_id":"%s"' % agent_id in line
+                             or '"tool_use_id":"%s"' % agent_id in line]
+        write_text(sub_path, "".join(line + "\n" for line in sub_lines))
+        if sf == "OK":
+            if any(re.search(r'"type":"tool_use","id":"[^"]*","name":"(Read|Bash|Glob|Grep)"', line)
+                   for line in sub_lines):
+                sf = "INCONCLUSIVE (the subagent used a tool itself)"
+            elif seen(sub_path, "NEGATIVE"):
+                sf = "INVALID"
+            elif not seen(sub_path, "REPOROOT"):
+                sf = "INCONCLUSIVE"
+
+        managed_note = "none found"
+        for m in ("/etc/claude-code/managed-settings.json",
+                  "/Library/Application Support/ClaudeCode/managed-settings.json"):
+            if readable(m):
+                keys = ""
+                if which("python3") is not None:
+                    try:
+                        with open(m, "rb") as fh:
+                            keys = ", ".join(sorted(json.loads(fh.read()).keys()))
+                    except Exception:
+                        keys = ""
+                managed_note = "present (top-level keys: %s)" % (keys or "unreadable")
+
+        version = self.version()
+
+        def row(label: str, value: str) -> None:
+            out("  %-58s %s" % (label, value))
+
+        def hookline(marker: str, path: str, label: str, state: str) -> str:
+            if policy_hooks:
+                return "POLICY (%s)" % policy_hooks
+            ran = "yes" if os.path.exists(marker) else "no"
+            if state != "OK":
+                return "ran=%s, delivered=%s" % (ran, state)
+            return "ran=%s, delivered=%s" % (ran, "yes" if seen(path, label) else "no")
+
+        out("")
+        out("claude-context-probe 1 -- %s -- %s" % (version or "unknown version", os.uname().sysname))
+        if policy_rows > 0:
+            out("\nPOLICY: managed settings on this machine make some rows unmeasurable. That is policy, not a failure.")
+            if policy_hooks:
+                out("  %-22s hooks passed with --settings do not run here: the 4 hook rows read POLICY" % policy_hooks)
+            if policy_sideload:
+                out("  %-22s --mcp-config is rejected at startup: the MCP row reads POLICY (the probe leaves the "
+                    "flag off so the other rows still run)" % "disableSideloadFlags")
+            out("  %d rows suppressed as POLICY; every other row is measured as usual.\n" % policy_rows)
+        refusal_cause = ""
+        for f in ("out-a", "out-b", "out-c", "out-d", "out-e", "out-f"):
+            refusal_cause = self.refused(o(f))
+            if refusal_cause:
+                break
+        if refusal_cause:
+            out('REFUSED: the model declined at least one probe prompt ("%s"); the sessions it covers are not '
+                'measured.' % refusal_cause)
+        # A session that never reached the API reads INCONCLUSIVE like any failed session, which says
+        # nothing about why. Inside a Claude Code sandbox the network filter denies api.anthropic.com,
+        # so every session fails after its retries and every row reads INCONCLUSIVE (measured
+        # 2026-11-10 on 2.1.322: `claude -p` ended with "API Error: Couldn't connect through your
+        # proxy (ERR_PROXY_TUNNEL)"). Name it, quoting the first error, and say what to allow.
+        api_error = ""
+        for f in ("out-a", "out-b", "out-c", "out-d", "out-e", "out-f"):
+            for path in (o(f), o(f) + ".err"):
+                for line in lines_of(self.text(path) or ""):
+                    m = re.search(r'API Error:[^"]*', line)
+                    if m:
+                        api_error = m.group(0)
+                        break
+                if api_error:
+                    break
+            if api_error:
+                break
+        if api_error:
+            out('UNREACHABLE: at least one session could not reach the model ("%s"); the sessions it covers are '
+                'not measured. Inside a Claude Code sandbox, allow api.anthropic.com (allowed_domains), or run '
+                'the probe from a terminal.' % api_error)
+        out("sessions: bare-container=%s  plain-clone=%s  agents-only=%s  dynamic-skill=%s  on-demand=%s  subagent=%s"
+            % (sa, sb, sc, sd, se, sf))
+        out("\nInstruction files")
+        row("CLAUDE.md at the repository root (positive control)", verdict(o("out-a"), "REPOROOT", sa))
+        row("CLAUDE.md in the container above a worktree (.git file)", verdict(o("out-a"), "CONTAINER", sa))
+        row("CLAUDE.md in the directory above a clone (.git dir)", verdict(o("out-b"), "PARENT", sb))
+        row(".claude/CLAUDE.md in the repository", verdict(o("out-a"), "DOTCLAUDE", sa))
+        row("CLAUDE.local.md in the repository", verdict(o("out-a"), "LOCALMD", sa))
+        row("CLAUDE.md in a subdirectory, at session start", verdict(o("out-a"), "SUBDIR", sa))
+        row("AGENTS.md alone, with no CLAUDE.md", verdict(o("out-c"), "AGENTSMD", sc))
+        row("AGENTS.md beside a CLAUDE.md", verdict(o("out-a"), "AGENTSWITH", sa))
+        row("CLAUDE.md two levels up, a symlink to a file elsewhere", verdict(o("out-b"), "SYMLINK", sb))
+        out("\nImports from CLAUDE.md")
+        row("@import inside the repository", verdict(o("out-a"), "IMPORTIN", sa))
+        row("@import outside the repository (relative, ../)", verdict(o("out-a"), "IMPORTOUT", sa))
+        row("@import outside the repository (absolute path)", verdict(o("out-a"), "IMPORTABS", sa))
+        out("\nRules files (.claude/rules)")
+        row("without paths:, at session start", verdict(o("out-a"), "RULEALWAYS", sa))
+        row("with paths:, at session start", verdict(o("out-a"), "RULESCOPED", sa))
+        out("\nOn demand (a session that reads one file in each scope)")
+        row("nested CLAUDE.md, after reading a file beside it", verdict(o("out-e"), "SUBDIR", se))
+        row("nested CLAUDE.md importing AGENTS.md, at session start", verdict(o("out-a"), "NESTIMPORT", sa))
+        row("nested CLAUDE.md importing AGENTS.md, after reading beside", verdict(o("out-e"), "NESTIMPORT", se))
+        row("rules file with paths:, after reading a matching file", verdict(o("out-e"), "RULESCOPED", se))
+        out("\nSubagents (what a dispatched subagent itself reports)")
+        row("CLAUDE.md at the repository root (positive control)", verdict(sub_path, "REPOROOT", sf))
+        row("CLAUDE.local.md in the repository", verdict(sub_path, "LOCALMD", sf))
+        out("\nHooks (from --settings) and dynamic context")
+        row("SessionStart hook", hookline(o("ran-ss"), o("out-a"), "HOOKSESSION", sa))
+        row("UserPromptSubmit hook", hookline(o("ran-ups"), o("out-a"), "HOOKPROMPT", sa))
+        row("12,000-char hook context (UserPromptSubmit): start", hookline(o("ran-big"), o("out-a"), "BIGHEAD", sa))
+        row("12,000-char hook context (UserPromptSubmit): end", hookline(o("ran-big"), o("out-a"), "BIGTAIL", sa))
+        out("\nSkills and MCP")
+        row("project skill (.claude/skills) listed", verdict(o("out-a"), "SKILL", sa))
+        d_text = self.text(o("out-d")) or ""
+        d_err = self.text(o("out-d.err")) or ""
+        if sd != "OK":
+            dynline = sd
+        elif any(re.search(r'"type":"tool_use"[^}]*"name":"Bash"', line) for line in lines_of(d_text)):
+            dynline = "INCONCLUSIVE (the model ran a shell command itself)"
+        elif seen(o("out-d"), "DYN"):
+            dynline = "delivered"
+        elif "disabled by policy" in d_text or "disabled by policy" in d_err:
+            dynline = "NOT delivered (disabled by policy)"
+        elif "permission check failed" in d_text or "permission check failed" in d_err:
+            dynline = "NOT delivered (permission check failed)"
+        else:
+            dynline = "NOT delivered"
+        row("skill dynamic context (!`command` in SKILL.md)", dynline)
+        if mcp_args or policy_sideload:
+            if policy_sideload:
+                row("stdio MCP server tool listed (--mcp-config)", "POLICY (disableSideloadFlags)")
+            else:
+                row("stdio MCP server tool listed (--mcp-config)", verdict(o("out-a"), "MCP", sa))
+        else:
+            row("stdio MCP server tool listed (--mcp-config)", "not tested (no python3)")
+        out("\nManaged settings: %s" % managed_note)
+        negative_seen = any(seen(o(f), "NEGATIVE") for f in ("out-a", "out-b", "out-c", "out-d", "out-e", "out-f"))
+        out("Negative control: a codeword in a file nothing references was %s."
+            % ("SEEN (results invalid)" if negative_seen else "not seen"))
+
+        if self.keep:
+            out("\nkept: %s" % root)
+        return 0 if all(s == "OK" for s in (sa, sb, sc, sd, se, sf)) else 1
+
+
+def word_in(word: str, text: str) -> bool:
+    """grep -qw: the word stands alone, not inside a longer one."""
+    return re.search(r"(?<!\w)" + re.escape(word) + r"(?!\w)", text) is not None
+
+
+def _glob(directory: str, suffix: str) -> "list[str]":
+    try:
+        return [directory + "/" + n for n in os.listdir(directory) if n.endswith(suffix) and not n.startswith(".")]
+    except OSError:
+        return []
+
+
+def main(argv: "list[str]") -> int:
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="surrogateescape", line_buffering=True)
+        except (AttributeError, ValueError):
+            pass
+    probe = Probe()
+    try:
+        probe.parse(argv)
+        probe.find_tools()
+        probe.make_root()
+    except Exit as stop:
+        return stop.code
+
+    def on_signal(signum, frame):
+        # --fleet traps INT and TERM into `exit 130`; the context run has no trap and dies of the signal.
+        raise Exit(130) if probe.fleet else Killed(signum)
+
+    signal.signal(signal.SIGTERM, on_signal)
+    signal.signal(signal.SIGINT, on_signal)
+    try:
+        if probe.fleet:
+            return probe.fleet_main()
+        try:
+            return probe.context_main()
+        finally:
+            if not probe.keep:
+                probe.remove_root()
+    except Exit as stop:
+        return stop.code
+    except Killed as dead:
+        sys.stdout.flush()
+        signal.signal(dead.signum, signal.SIG_DFL)
+        os.kill(os.getpid(), dead.signum)
+        return 128 + dead.signum
+    finally:
+        sys.stdout.flush()
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    sys.exit(main(sys.argv[1:]))

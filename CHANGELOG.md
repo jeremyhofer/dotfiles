@@ -32,6 +32,25 @@ Entries are newest first.
 
 ---
 
+## 2026-12-01 (`claude-context-probe` runs in Python; nothing to do)
+
+Nothing to do. Pull and apply as usual.
+
+`claude-context-probe`, with `--fleet`, `--fleet-dir` and `--keep`, is now a Python tool (standard library,
+loads on Python 3.9) in the same flags, exit statuses, lines of output and `CLAUDE_CONTEXT_PROBE_*` variables.
+One context run against a stub `claude` launched 111 programs and now launches 27: the shell version ran
+`grep`, `sed`, `head`, `mkdir`, `tr` and `cat` for every file it planted and every verdict it read, and those
+are now done in process. What still launches is `git` (building the three repository shapes it measures) and
+`claude` itself. The `--fleet` checks poll and parse the `agents --json` listings in process, so a poll's wait
+is a sleep rather than a launch. Differences, all at the edges: the shell's own diagnostic lines for a
+`--fleet-dir` it cannot enter, and for a directory named as the managed settings file, are gone; `mktemp`'s
+failure message is now the tool's own, quoted with plain quotes; a listed pid of 0 or below is never sent a
+signal (the shell's `kill` would have signaled a process group); and a SIGTERM or Ctrl-C during `--fleet` ends
+the run at once rather than after the child that was running. A probe already running keeps the old code until
+it exits.
+
+---
+
 ## 2026-12-01 (`fleet-canonicals` finds a seat's transcripts when its launch directory has `..`; nothing to do)
 
 Nothing to do. Pull and apply as usual.

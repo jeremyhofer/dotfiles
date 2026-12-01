@@ -5,7 +5,6 @@
 # `# bootstrap` marker is explained in that suite's docstring; an unmarked line is shell waiting for
 # its port.
 private_dot_local/bin/executable_chezmoi-overlay
-private_dot_local/bin/executable_claude-context-probe
 private_dot_local/bin/executable_claude-dispatch-hook
 private_dot_local/bin/executable_claude-mask-sweep
 private_dot_local/bin/executable_claude-project-settings

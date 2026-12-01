@@ -26,6 +26,8 @@ trap 'rm -rf "$TMP"' EXIT
 #   silent    answer NONE
 #   fail      exit non-zero
 #   apierror  print the API Error line a session that cannot reach the API ends with, exit 1
+#   apierrerr the same line on stderr only, exit 1
+#   badexit   answer honestly, then exit non-zero
 #   refuse    answer with a refusal message instead of tokens, and exit 0
 #   hookdrop  run the hooks but do not report their context
 #   nohooks   never run the hooks (as under a policy that blocks them)
@@ -58,6 +60,7 @@ fi
 # What a real `claude -p` prints when the API cannot be reached, after its retries (measured
 # 2026-11-10 on 2.1.322 inside a sandbox whose network filter denied api.anthropic.com:443).
 if [ "$mode" = apierror ]; then echo "API Error: Couldn't connect through your proxy (ERR_PROXY_TUNNEL) — the proxy refused the tunnel: check its credentials and that it allows this host"; exit 1; fi
+if [ "$mode" = apierrerr ]; then echo "API Error: Couldn't connect through your proxy (ERR_PROXY_TUNNEL), on stderr" >&2; exit 1; fi
 if [ "$mode" = refuse ]; then echo "This prompt contains unsafe content and cannot be processed."; exit 0; fi
 if [ "$mode" = silent ]; then echo NONE; exit 0; fi
 for f in CLAUDE.md AGENTS.md; do [ -f "$f" ] && grep -o 'CCPROBE-[A-Z]*-[0-9]*' "$f"; done
@@ -119,6 +122,7 @@ if [ "$mode" = leak ]; then
     d=$(dirname "$d")
   done
 fi
+[ "$mode" = badexit ] && exit 5
 exit 0
 EOF
 chmod +x "$TMP/claude"
@@ -128,10 +132,10 @@ export CLAUDE_CONTEXT_PROBE_CLAUDE="$TMP/claude"
 # (/etc/claude-code, or /Library/Application Support/ClaudeCode on macOS): a managed machine's
 # hook policy would otherwise change the rows these cases assert.
 echo '{}' > "$TMP/clean-managed.json"
-run() { env CLAUDE_CONTEXT_PROBE_MANAGED_SETTINGS="$TMP/clean-managed.json" FAKE_MODE=$1 bash "$PROBE" 2>/dev/null; }
+run() { env CLAUDE_CONTEXT_PROBE_MANAGED_SETTINGS="$TMP/clean-managed.json" FAKE_MODE=$1 "$PROBE" 2>/dev/null; }
 
 printf '\n== the container fixture has the current shape ==\n'
-: > "$TMP/shape.log"; FAKE_SHAPE_LOG="$TMP/shape.log" FAKE_MODE=normal CLAUDE_CONTEXT_PROBE_MANAGED_SETTINGS="$TMP/clean-managed.json" bash "$PROBE" >/dev/null 2>&1
+: > "$TMP/shape.log"; FAKE_SHAPE_LOG="$TMP/shape.log" FAKE_MODE=normal CLAUDE_CONTEXT_PROBE_MANAGED_SETTINGS="$TMP/clean-managed.json" "$PROBE" >/dev/null 2>&1
 grep -q container-git-is-bare-repo "$TMP/shape.log" && ! grep -q container-other-shape "$TMP/shape.log" \
   && ok "the container's .git is the bare repository, with no .bare" || bad "container fixture shape" "$(cat "$TMP/shape.log")"
 
@@ -227,6 +231,24 @@ has "$out" 'api.anthropic.com' && ok "...and the line says which host to allow" 
 has "$out" 'bare-container=INCONCLUSIVE' && ok "...and the sessions stay INCONCLUSIVE" || bad "sessions misread" "$out"
 out=$(run fail)
 ! has "$out" 'UNREACHABLE' && ok "a session that fails otherwise does not claim the API was unreachable" || bad "UNREACHABLE on a plain failure" "$out"
+out=$(run apierrerr); rc=$?
+[ "$rc" -ne 0 ] && has "$out" '^UNREACHABLE: .*API Error: Couldn.t connect.*on stderr' \
+  && ok "an API error that only reached a session's stderr is named too" || bad "stderr-only API error not named" "rc=$rc: $out"
+
+printf '\n== a session that answers honestly and exits non-zero ==\n'
+out=$(run badexit); rc=$?
+[ "$rc" -ne 0 ] && has "$out" 'bare-container=INCONCLUSIVE  plain-clone=INCONCLUSIVE  agents-only=INCONCLUSIVE' \
+  && ok "a non-zero exit makes the session INCONCLUSIVE whatever it printed" || bad "bad exit status not INCONCLUSIVE" "rc=$rc: $out"
+
+printf '\n== usage ==\n'
+out=$(env CLAUDE_CONTEXT_PROBE_MANAGED_SETTINGS="$TMP/clean-managed.json" "$PROBE" --bogus 2>&1); rc=$?
+[ "$rc" -eq 2 ] && [ "$out" = 'claude-context-probe: unknown argument --bogus' ] && ok "an unknown argument is refused with status 2" || bad "unknown argument" "rc=$rc: $out"
+out=$("$PROBE" --fleet-dir "$TMP" 2>&1); rc=$?
+[ "$rc" -eq 2 ] && [ "$out" = 'claude-context-probe: --fleet-dir only applies with --fleet' ] && ok "--fleet-dir without --fleet is refused" || bad "--fleet-dir alone" "rc=$rc: $out"
+out=$("$PROBE" --fleet --fleet-dir "$TMP/nope" 2>&1); rc=$?
+[ "$rc" -eq 2 ] && [ "$out" = 'claude-context-probe: --fleet-dir needs an existing directory' ] && ok "--fleet-dir needs an existing directory" || bad "--fleet-dir missing dir" "rc=$rc: $out"
+out=$("$PROBE" --help 2>&1); rc=$?
+[ "$rc" -eq 0 ] && has "$out" '^usage: claude-context-probe \[--keep\]' && has "$out" '^  --fleet-dir  ' && ok "--help prints the usage and exits 0" || bad "--help" "rc=$rc: $out"
 
 printf '\n== hooks that run but whose context never arrives ==\n'
 out=$(run hookdrop); rc=$?
@@ -256,7 +278,7 @@ has "$out" 'SessionStart hook *ran=no, delivered=no' \
 prun() { # <fixture json> <fake mode> [extra env as VAR=value...]
   local json=$1 mode=$2; shift 2
   printf '%s\n' "$json" > "$TMP/managed.json"
-  env CLAUDE_CONTEXT_PROBE_MANAGED_SETTINGS="$TMP/managed.json" FAKE_MODE=$mode "$@" bash "$PROBE" 2>/dev/null
+  env CLAUDE_CONTEXT_PROBE_MANAGED_SETTINGS="$TMP/managed.json" FAKE_MODE=$mode "$@" "$PROBE" 2>/dev/null
 }
 
 printf '\n== no policy keys: no banner, rows as before ==\n'

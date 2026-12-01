@@ -10,6 +10,9 @@
 #   nolist      `--bg` exits 0 but the session never appears in `agents --json`
 #   noenv       the session's reply carries TMPDIR but not the settings-injected variable
 #   rmkeeps     `rm` exits 0 but leaves the row listed
+#   rmeats      `rm` removes the row and the session's transcript too
+#   badword     `-p --model haiku` answers NOTOK, a reply with OK only inside a longer word
+#   zombie      every session's process has exited but is not yet reaped (listed with a pid)
 #   norespawn   a killed session is not brought back
 #   bad1m       `-p --model opus[1m]` fails
 #   noworkflow  the tool listing omits Workflow
@@ -31,7 +34,10 @@ bad() { printf '  FAIL %s\n     %s\n' "$1" "${2:-}"; fail=$((fail+1)); }
 
 TMP=$(mktemp -d "$_TMP/test-claude-context-probe-fleet.XXXXXX") || exit 1
 STATE="$TMP/state"; FHOME="$TMP/home"
-cleanup_stub() { [ -f "$STATE/rows" ] && while IFS='|' read -r _ _ pid _; do kill "$pid" 2>/dev/null; done < "$STATE/rows"; rm -rf "$TMP"; }
+# A zombie's parent (the zombie mode's stand-in for a process that never reaped its child) is killed too.
+reap_stub() { local p; [ -f "$STATE/rows" ] && while IFS='|' read -r _ _ pid _; do kill "$pid" 2>/dev/null; done < "$STATE/rows"
+  [ -f "$STATE/zparents" ] && while read -r p; do kill "$p" 2>/dev/null; done < "$STATE/zparents"; return 0; }
+cleanup_stub() { reap_stub; rm -rf "$TMP"; }
 trap cleanup_stub EXIT
 
 cat > "$TMP/claude" <<'EOF'
@@ -40,7 +46,15 @@ S=$FAKE_STATE; mode=${FAKE_MODE:-normal}
 mkdir -p "$S"; touch "$S/rows" "$S/log"
 printf '%s\n' "$*" >> "$S/args"
 alive() { kill -0 "$1" 2>/dev/null && case $(ps -o stat= -p "$1" 2>/dev/null) in Z*|'') return 1 ;; esac; }
-spawn() { sleep 300 </dev/null >/dev/null 2>&1 & echo $!; }
+spawn() {
+  if [ "$mode" = zombie ]; then
+    # a child that has exited, under a parent that never waits for it: the child stays a zombie
+    local f; f=$(mktemp "$S/z.XXXXXX")
+    bash -c 'true & echo $! > "$1"; echo $$ >> "$2"; exec sleep 60' _ "$f" "$S/zparents" </dev/null >/dev/null 2>&1 &
+    while [ ! -s "$f" ]; do sleep 0.05; done
+    sleep 0.2; cat "$f"
+  else sleep 300 </dev/null >/dev/null 2>&1 & echo $!; fi
+}
 list_rows() {
   local out="" first=1 id name pid sid cwd
   : > "$S/rows.new"
@@ -68,6 +82,7 @@ case "${1:-}" in
       if [ "$id" = "$2" ] || [ "$name" = "$2" ]; then
         kill "$pid" 2>/dev/null
         [ "$mode" = rmkeeps ] && printf '%s|%s|%s|%s|%s\n' "$id" "$name" "$pid" "$sid" "$cwd" >> "$S/rows.new"
+        [ "$mode" = rmeats ] && rm -f "$FAKE_HOME/.claude/projects/proj/$sid.jsonl"
       else
         printf '%s|%s|%s|%s|%s\n' "$id" "$name" "$pid" "$sid" "$cwd" >> "$S/rows.new"
       fi
@@ -118,7 +133,8 @@ case "${1:-}" in
     while [ $# -gt 0 ]; do case "$1" in --model) model=$2; shift 2 ;; -p|--no-session-persistence) shift ;; --max-turns) shift 2 ;; *) prompt=$1; shift ;; esac; done
     case "$prompt" in
       *tools*) if [ "$mode" = noworkflow ]; then echo "Bash, Read, Agent, EnterWorktree, SendMessage, ListAgents"; else echo "Bash, Read, Agent, Workflow, EnterWorktree, SendMessage, ListAgents"; fi ;;
-      *) [ "$mode" = bad1m ] && [ "$model" = 'opus[1m]' ] && { echo "model unavailable" >&2; exit 1; }; echo OK ;;
+      *) [ "$mode" = bad1m ] && [ "$model" = 'opus[1m]' ] && { echo "model unavailable" >&2; exit 1; }
+         [ "$mode" = badword ] && [ "$model" = haiku ] && { echo NOTOK; exit 0; }; echo OK ;;
     esac ;;
   *) exit 64 ;;
 esac
@@ -130,7 +146,7 @@ export CLAUDE_CONTEXT_PROBE_FLEET_WAIT=3 CLAUDE_CONTEXT_PROBE_FLEET_ATTACH_WAIT=
 # is checked once, below, where it can be written.
 mkdir -p "$TMP/s"; export CLAUDE_CONTEXT_PROBE_SESSION_TMP_PARENT="$TMP/s"
 
-run() { rm -rf "$STATE" "$FHOME"; mkdir -p "$FHOME"; FAKE_MODE=$1 HOME="$FHOME" bash "$PROBE" --fleet 2>/dev/null; }
+run() { reap_stub; rm -rf "$STATE" "$FHOME"; mkdir -p "$FHOME"; FAKE_MODE=$1 HOME="$FHOME" "$PROBE" --fleet 2>/dev/null; }
 # Every session the stub created must have had `rm` called on it.
 cleaned() {
   local id
@@ -170,14 +186,14 @@ grep -q -- '--bg -n ccprobe-fleet-' "$STATE/args" && ok "the session is named cc
 
 printf '\n== the probe plumbing ==\n'
 rm -rf "$STATE" "$FHOME"; mkdir -p "$FHOME"
-err=$(FAKE_MODE=normal HOME="$FHOME" bash "$PROBE" --fleet 2>&1 >/dev/null)
+err=$(FAKE_MODE=normal HOME="$FHOME" "$PROBE" --fleet 2>&1 >/dev/null)
 has "$err" 'BrokenPipe' && bad "a listing helper wrote into a closed pipe" "$err" || ok "no broken-pipe noise on stderr"
 # CLAUDE_CODE_TMPDIR longer than about 30 characters silently falls back to the default TMPDIR
 # (measured 2026-09-28, fleet-canonicals' new_tmproot), which made the tmpdir row read `no` on a
 # real run (2026-11-10, 2.1.322) when the probe's own path was 41 characters.
 if ( d=$(mktemp -d /tmp/c-ccpt-XXXXXX 2>/dev/null) && rmdir "$d" ); then
   rm -rf "$STATE" "$FHOME"; mkdir -p "$FHOME"
-  FAKE_MODE=normal HOME="$FHOME" env -u CLAUDE_CONTEXT_PROBE_SESSION_TMP_PARENT bash "$PROBE" --fleet >/dev/null 2>&1
+  FAKE_MODE=normal HOME="$FHOME" env -u CLAUDE_CONTEXT_PROBE_SESSION_TMP_PARENT "$PROBE" --fleet >/dev/null 2>&1
   td=$(sed -n 's/.*"CLAUDE_CODE_TMPDIR":"\([^"]*\)".*/\1/p' "$STATE/args" | head -n 1)
   [ -n "$td" ] && [ "${#td}" -le 22 ] && ok "the session temp dir is short enough to be honored (${#td} chars)" || bad "session temp dir too long" "${#td}: $td"
   [ -n "$td" ] && [ ! -e "$td" ] && ok "...and it is removed" || bad "session temp dir left behind" "$td"
@@ -202,7 +218,7 @@ row "$out" bg-launch 'no (exit 1: Workspace not trusted' && has "$out" '^note: t
   && ok "an untrusted workspace is named, with the --fleet-dir way out" || bad "untrusted" "$out"
 row "$out" append-launch 'INCONCLUSIVE' && ok "the append rows are INCONCLUSIVE when nothing can launch" || bad "append rows without a launch" "$out"
 fd="$TMP/trusted"; mkdir -p "$fd"; rm -rf "$STATE" "$FHOME"; mkdir -p "$FHOME"
-out=$(FAKE_MODE=normal HOME="$FHOME" bash "$PROBE" --fleet --fleet-dir "$fd" 2>/dev/null)
+out=$(FAKE_MODE=normal HOME="$FHOME" "$PROBE" --fleet --fleet-dir "$fd" 2>/dev/null)
 grep -q "^.*|$fd/ccprobe-fleet-" "$STATE/cwds" 2>/dev/null && ok "--fleet-dir starts the sessions inside DIR" || bad "--fleet-dir cwd" "$(cat "$STATE/cwds" 2>/dev/null)"
 [ -z "$(ls -A "$fd")" ] && ok "--fleet-dir leaves DIR empty afterwards" || bad "--fleet-dir left files" "$(ls -A "$fd")"
 has "$out" "$fd" && bad "--fleet-dir's path leaked into the output" "$out" || ok "no --fleet-dir path in the output"
@@ -257,6 +273,23 @@ out=$(FAKE_PID=1 run norespawn); rc=$?
 row "$out" respawn no && row "$out" rm yes && ok "respawn no" || bad "norespawn" "$out"
 cleaned && ok "cleanup" || bad "cleanup" "$(cat "$STATE/log")"
 
+printf '\n== rm takes the transcript with it ==\n'
+out=$(run rmeats)
+row "$out" rm no && ok "rm reads no when the transcript did not stay" || bad "rmeats" "$out"
+
+printf '\n== a model whose reply holds OK only inside a longer word ==\n'
+out=$(run badword)
+row "$out" 'model haiku' no && row "$out" 'model sonnet' yes && ok "NOTOK is not an OK" || bad "badword" "$out"
+
+printf '\n== the probe removes its own sessions'"'"' transcripts ==\n'
+out=$(run normal)
+[ -z "$(ls -A "$FHOME/.claude/projects/proj" 2>/dev/null)" ] && ok "no transcript is left behind" || bad "transcripts left behind" "$(ls -A "$FHOME/.claude/projects/proj")"
+
+printf '\n== a listed process that has exited but is not reaped ==\n'
+out=$(FAKE_PID=1 run zombie)
+row "$out" attach no && ok "a zombie is not a live session" || bad "zombie read as live" "$out"
+reap_stub
+
 printf '\n== one model fails, one tool is missing ==\n'
 out=$(run bad1m)
 row "$out" 'model opus\[1m\]' no && row "$out" 'model opus' yes && ok "only the failing alias reads no" || bad "bad1m" "$out"
@@ -264,10 +297,10 @@ out=$(run noworkflow)
 row "$out" 'tool Workflow' absent && row "$out" 'tool Agent' present && ok "an absent tool reads absent" || bad "noworkflow" "$out"
 
 printf '\n== --help and --keep ==\n'
-out=$(bash "$PROBE" --help 2>&1)
+out=$("$PROBE" --help 2>&1)
 has "$out" "fleet" && ok "--help documents --fleet" || bad "help" "$out"
 rm -rf "$STATE" "$FHOME"; mkdir -p "$FHOME"
-out=$(FAKE_MODE=normal HOME="$FHOME" bash "$PROBE" --fleet --keep 2>/dev/null)
+out=$(FAKE_MODE=normal HOME="$FHOME" "$PROBE" --fleet --keep 2>/dev/null)
 kept=$(sed -n 's/^kept: //p' <<< "$out")
 [ -n "$kept" ] && [ -d "$kept" ] && ok "--fleet --keep leaves the temp dir and prints it" || bad "keep" "$out"
 rm -rf "$kept"
