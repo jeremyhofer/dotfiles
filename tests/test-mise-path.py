@@ -331,6 +331,14 @@ def rel(source: Path) -> str:
     return str(source.relative_to(ROOT))
 
 
+def outside_the_checkout(text: str) -> str:
+    """Rendered text with this checkout's own path taken out: a unit that runs a tool from the source
+    tree names that path, and a worktree whose name holds "mise" would otherwise read as naming it."""
+    for root in sorted({str(ROOT), str(ROOT.resolve())}, key=len, reverse=True):
+        text = text.replace(root, "<source>")
+    return text
+
+
 @pytest.mark.parametrize("flag", ["off", "absent"])
 def test_units_and_agents_off_name_no_shims(tmp_path, flag):
     """A unit or LaunchAgent that deploys with the flag off names no shims. One that .chezmoiignore
@@ -340,13 +348,13 @@ def test_units_and_agents_off_name_no_shims(tmp_path, flag):
     for u in units():
         if rel(u) in linux:
             checked.append(u.name)
-            assert "mise" not in render(tmp_path, u, "linux", flag), u.name
+            assert "mise" not in outside_the_checkout(render(tmp_path, u, "linux", flag)), u.name
     for a in agents():
         if rel(a) in darwin:
             checked.append(a.name)
             text = render(tmp_path, a, "darwin", flag)
             plistlib.loads(text.encode())
-            assert "mise" not in text, a.name
+            assert "mise" not in outside_the_checkout(text), a.name
     assert any(n.endswith((".service", ".service.tmpl")) for n in checked), "no unit checked"
     assert any(n.endswith((".plist", ".plist.tmpl")) for n in checked), "no LaunchAgent checked"
 
