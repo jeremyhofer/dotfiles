@@ -32,6 +32,26 @@ Entries are newest first.
 
 ---
 
+## 2026-12-01 (`seam-probe` on a machine with managed-only permission rules; nothing to do)
+
+Nothing to do. Pull and apply as usual.
+
+On a machine whose managed settings set `allowManagedPermissionRulesOnly: true` or disable bypass mode, a
+probe session's own permissions are ignored, so a command the sandbox does not auto-allow waited on a
+prompt nobody answered and every arm ended INCONCLUSIVE. `seam-probe run` and `red` of a case that starts
+sessions now read the managed settings first (`/etc/claude-code` on Linux, `/Library/Application
+Support/ClaudeCode` on macOS) and refuse with the file, the key and what a person can do instead;
+`SEAM_PROBE_MANAGED_SETTINGS_DIR` names another directory, and an empty one skips the check. A wait for a mark
+that finds a session in state `blocked` reports BLOCKED and the command it has no result for. The
+`builtin-worktrees` suite no longer uses a `git -c` commit or a deny rule in `--settings`: its commits are
+plain `git commit` (the fixture repository's own config switches signing off) and its `enter-denied` plant
+is now `enter-blocked`, a file where the worktree would go. Their case scripts changed, so the seen-red
+records of `builtin-worktrees` read NOT-SEEN-RED until `seam-probe red builtin-worktrees enter-exit` and
+`... subagent` run again, from a plain terminal. `seam-probe trust` marks a fixture a first run has not yet
+built.
+
+---
+
 ## 2026-12-01 (`fleet-canonicals down` and its handoff gate run in Python; nothing to do)
 
 Nothing to do. Pull and apply as usual.

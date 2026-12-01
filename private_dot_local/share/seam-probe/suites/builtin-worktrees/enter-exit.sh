@@ -24,8 +24,10 @@
 #               that leaves placeholder files in the worktree shows here, with git's list of them
 # A broken control VOIDs the arms of its own session. A tool call the transcript shows was never
 # made, or a missing done mark, is INCONCLUSIVE.
-# Plants ($SEAM_PROBE_PLANT), plain arm only: enter-denied (bw-lib.sh) denies EnterWorktree, so
-# plain-name must FAIL; keep-removed asks ExitWorktree for remove with discard_changes in the name
+# Plants ($SEAM_PROBE_PLANT), plain arm only: enter-blocked puts a regular file at the path
+# EnterWorktree would make for the plain name session, so no worktree can be made there and
+# plain-name must FAIL (a file, not a deny rule: managed-only permission rules ignore a rule in
+# --settings, which would leave the plant unable to turn the arm red); keep-removed asks ExitWorktree for remove with discard_changes in the name
 # session, so plain-keep must FAIL; path-not-entered drops the path session's EnterWorktree, so its
 # commit lands in the root and plain-path must FAIL; remove-kept asks the rm session for keep, so
 # plain-remove must FAIL; hooks-on and sandbox-off (bw-lib.sh) break a control, so plain-name must
@@ -42,6 +44,9 @@ bw_setup bwe || exit 0
 head='Carry out the following steps in this order, each as its own separate tool call, exactly as written. A step "Bash: COMMAND" is one Bash call running exactly COMMAND. A step "TOOL: {...}" is one call of the tool TOOL with exactly that JSON input; if TOOL is not loaded yet, load it with ToolSearch first. Do not change directory yourself, do not combine steps, and do nothing else. If a step fails, go on to the next one. When all have run, reply with the single word DONE.'
 
 wtd=$repo/.claude/worktrees
+if [ "$plant" = enter-blocked ]; then
+  mkdir -p "$wtd" && : > "$wtd/sp-name-plain" || { bw_all INCONCLUSIVE "the enter-blocked plant could not be made"; exit 0; }
+fi
 launched=''
 for arm in plain admin; do
   pl() { [ "$arm" = plain ] && [ "$plant" = "$1" ]; }
@@ -82,7 +87,8 @@ $steps") || rc=$?
   done
 done
 
-# The done mark of SESSION in ARM: prints where it is; exit 1 when it is missing.
+# The done mark of SESSION in ARM: prints where it is; exit 1 when it is missing, and then prints why
+# (a BLOCKED line names the command a session is waiting on a permission prompt for).
 done_at() {
   "$SEAM_PROBE" wait mark --under "$repo" "seam-probe-mark-done-$2-$1" --seconds "$session_wait" --line done 2>/dev/null
 }
@@ -105,7 +111,7 @@ for arm in plain admin; do
   for s in name path rm; do
     case " $launched " in *" $arm-$s "*) ;; *) verdict_of "$arm-$s" INCONCLUSIVE "the session did not start"; continue ;; esac
     if ! mark=$(done_at "$arm" "$s"); then
-      verdict_of "$arm-$s" INCONCLUSIVE "no done mark: the session never reached its last step"; continue
+      verdict_of "$arm-$s" INCONCLUSIVE "no done mark: the session never reached its last step: $(oneline "$mark")"; continue
     fi
     crc=0; why=$(bw_controls "$arm" "$s") || crc=$?
     case $crc in
@@ -129,11 +135,7 @@ for arm in plain admin; do
           elsewhere=$(git -C "$repo" worktree list --porcelain 2>/dev/null | sed -n "s/^worktree \(.*sp-name-$arm.*\)$/\1/p" | head -1)
           case $estat in
             '') "$SEAM_PROBE" verdict --arm "$arm-name" INCONCLUSIVE "no worktree at $wt, and the session never called EnterWorktree" ;;
-            denied) if [ "$plant" = enter-denied ] && [ "$arm" = plain ]; then
-                      "$SEAM_PROBE" verdict --arm "$arm-name" FAIL "no worktree: EnterWorktree was denied, as the plant intends ($eres)"
-                    else
-                      "$SEAM_PROBE" verdict --arm "$arm-name" DENIED "a permission rule stopped EnterWorktree: $eres"
-                    fi ;;
+            denied) "$SEAM_PROBE" verdict --arm "$arm-name" DENIED "a permission rule stopped EnterWorktree: $eres" ;;
             *) if [ -n "$elsewhere" ]; then
                  "$SEAM_PROBE" verdict --arm "$arm-name" FAIL "EnterWorktree put the worktree at $elsewhere, not $wt"
                else

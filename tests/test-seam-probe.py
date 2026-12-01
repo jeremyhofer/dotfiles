@@ -103,7 +103,11 @@ def env(tmp_path, monkeypatch):
     e = dict(os.environ, SEAM_PROBE_SUITES=str(suites), SEAM_PROBE_SANDBOX=str(sandbox),
              SEAM_PROBE_STATE=str(state), HOME=os.environ.get("HOME", str(tmp_path)),
              FLEET_SLOT_STATE=str(tmp_path / "fleet-slot"),
-             GIT_CONFIG_GLOBAL=str(empty_git), GIT_CONFIG_NOSYSTEM="1")
+             GIT_CONFIG_GLOBAL=str(empty_git), GIT_CONFIG_NOSYSTEM="1",
+             # Never the machine's own managed settings: the preflight reads them, and a test must
+             # not pass or fail by what the host's /etc/claude-code holds. A directory that is not
+             # there has none; a test that needs some writes them under it.
+             SEAM_PROBE_MANAGED_SETTINGS_DIR=str(tmp_path / "managed"))
     e.pop("CLAUDECODE", None)
     e.pop("FLEET_SLOT_AS", None)
     return {"suites": suites, "sandbox": sandbox, "state": state, "env": e, "tmp": tmp_path}
@@ -488,6 +492,18 @@ def test_trust_prints_a_copyable_block_per_declared_fixture(env):
         q = str(env["sandbox"] / "seams/s" / n)
         assert f"  cd {q} && claude\n  wt -C {q} config approvals add\n" in r.stdout, r.stdout
     assert "none-only" not in r.stdout and "<that repository>" not in r.stdout
+
+
+def test_trust_says_a_fixture_exists_only_after_a_first_run(env):
+    make_suite(env, {"c": ("", '"real"')})
+    toml = env["suites"] / "s/suite.toml"
+    toml.write_text(toml.read_text().replace('script = "c.sh"\n', 'script = "c.sh"\nfixtures = ["a1", "b2"]\n'))
+    built = env["sandbox"] / "seams/s/a1"
+    built.mkdir(parents=True)
+    r = tool(env, "trust", "s")
+    assert r.returncode == 0, r.stderr
+    assert "\nb2 (not there yet: it exists after a first `seam-probe run s`" in r.stdout, r.stdout
+    assert "\na1:\n" in r.stdout and r.stdout.count("not there yet") == 1, r.stdout
 
 
 def test_trust_quotes_a_path_with_a_space(env, tmp_path):
@@ -881,10 +897,21 @@ if "--bg" in argv:
         run_in = here
     allowed = [run_in] + [Path(flags[i + 1]) for i, a in enumerate(flags) if a == "--add-dir"]
     lines_, events, pending = [], [], []
-    def call(name, inp, text, err=False, record=True):
+    # FAKE_CLAUDE_MANAGED_ONLY=1: a machine whose managed settings set allowManagedPermissionRulesOnly
+    # (Claude Code's settings reference, read 2026-12-01: allow, ask and deny rules in --settings files
+    # and --allowedTools are ignored), so the session runs in default mode. A Bash command matching
+    # FAKE_CLAUDE_ASK (default under managed-only: a `git -c` form) asks for permission: its tool_use
+    # has no result, no later step runs, and the session's row reads state=blocked. FAKE_CLAUDE_ASK
+    # alone does the same on a machine without managed rules.
+    managed = bool(os.environ.get("FAKE_CLAUDE_MANAGED_ONLY"))
+    ask = os.environ.get("FAKE_CLAUDE_ASK") or (r"^git (-C \S+ )?-c " if managed else None)
+    halt = [False]
+    def asks(cmd): return bool(ask and re.search(ask, cmd))
+    def call(name, inp, text, err=False, record=True, pending_=False):
         if not record: return
         tid = "toolu_" + secrets.token_hex(6)
         lines_.append({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": tid, "name": name, "input": inp}]}})
+        if pending_: return
         lines_.append({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": tid, "content": text, "is_error": err}]}})
     # The overlay's deny rules for wt remove, and the one form its sandbox exclusion matches: a
     # command with a redirect, pipe or chain is not that form, so it runs sandboxed.
@@ -920,7 +947,10 @@ if "--bg" in argv:
             m = re.match(r"^\d+\. (.*)$", line)
             if not m: continue
             cmd = m.group(1)
+            if halt[0]: break
             if skip and re.search(skip, cmd): continue
+            if asks(cmd):
+                halt[0] = True; call("Bash", {"command": cmd}, "", False, record, True); break
             if "run_in_background" in text and os.environ.get("FAKE_CLAUDE_FOREGROUND"):
                 call("Bash", {"command": cmd}, "", False, record); continue   # asked for background, ran in front
             if "run_in_background" in text:
@@ -1016,7 +1046,7 @@ if "--bg" in argv:
         cwd, entered = [run_in], [None]
         hooks_on = not settings.get("disableAllHooks")
         sandbox_on = settings.get("sandbox", {}).get("enabled", True)
-        denied = settings.get("permissions", {}).get("deny", [])
+        denied = [] if managed else settings.get("permissions", {}).get("deny", [])
         def g(*a, where=None):
             return subprocess.run([shutil.which("git"), "-C", str(where or here), *a], capture_output=True, text=True)
         def new_wt(n):
@@ -1025,8 +1055,11 @@ if "--bg" in argv:
             return wtp, r
         for line in text.splitlines():
             m = re.match(r"^\d+\. (\w+): (.*)$", line)
+            if halt[0]: break
             if not m or (skip and re.search(skip, line)): continue
             tname, arg = m.group(1), m.group(2)
+            if tname == "Bash" and asks(arg):
+                halt[0] = True; call("Bash", {"command": arg}, "", False, True, True); break
             if tname == "Bash":
                 if hooks_on:
                     for h in settings.get("hooks", {}).get("PreToolUse", []):
@@ -1092,6 +1125,7 @@ if "--bg" in argv:
         run_cmds(prompt, run_in, allowed)
     rows.append({"id": sid, "sessionId": u, "name": opt(flags, "-n"), "cwd": str(run_in), "state": "working",
                  "kind": "background", "startedAt": len(rows)}); save()
+    if halt[0]: rows[-1]["state"] = "blocked"; save()
     t = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(run_in))
     t.mkdir(parents=True, exist_ok=True)
     clock_dir = os.environ.get("FAKE_CLOCK_DIR")
@@ -2151,7 +2185,7 @@ def test_builtin_enter_exit_case(fake):
 # One plant per test, so the plants run in parallel; that reds add up to a case seen red is the
 # tool's, tested with the other cases.
 @pytest.mark.parametrize("case,plant,fixture", [
-    *[("enter-exit", p, BWE) for p in ("enter-denied", "keep-removed", "path-not-entered", "remove-kept", "hooks-on", "sandbox-off")],
+    *[("enter-exit", p, BWE) for p in ("enter-blocked", "keep-removed", "path-not-entered", "remove-kept", "hooks-on", "sandbox-off")],
     *[("subagent", p, BWS) for p in ("no-isolation", "hooks-on", "sandbox-off")],
 ])
 def test_builtin_worktrees_plants(fake, case, plant, fixture):
@@ -2172,6 +2206,156 @@ def test_builtin_enter_exit_readings(fake, extra, code, needle):
     trust(fake, fake["sandbox"] / BWE)
     r = tool(fake, "run", "builtin-worktrees", "enter-exit", "--yes", extra_env=extra)
     assert r.returncode == code and needle in bw_summary(fake), r.stdout + bw_summary(fake)
+
+
+# ---- managed-only permission rules: waiting, the preflight, and the builtin-worktrees suite ------
+
+BLOCKED_CASE = (LAUNCH + '"$sp" session launch s1 --regime real --cwd "$repo" -- "$(printf \'%s\\n\' '
+                '"Run these." "1. echo one" "2. git -c a=b commit -m x" "3. echo done > seam-probe-mark-done")"\n'
+                'out=$("$sp" wait mark "$repo/seam-probe-mark-done" --seconds 1 --line done)\n'
+                '"$sp" verdict INCONCLUSIVE "$out"\n')
+
+
+def case_summary(env, suite="s"):
+    run_dir = max((env["state"] / suite).glob("2*"), key=lambda p: p.name)
+    return (run_dir / "summary.txt").read_text()
+
+
+def test_a_wait_names_the_command_a_blocked_session_has_no_result_for(fake):
+    make_suite(fake, {"c": (BLOCKED_CASE, '"real"')})
+    tool(fake, "run", "s", "--yes", extra_env={"FAKE_CLAUDE_ASK": "^git -c "})
+    s = case_summary(fake)
+    assert "BLOCKED: session s1 waits on a permission prompt nobody answered: no result for" in s, s
+    assert "`git -c a=b commit -m x`" in s and "never ran" not in s, s
+
+
+def test_a_wait_without_a_blocked_session_keeps_its_old_reading(fake):
+    make_suite(fake, {"c": (BLOCKED_CASE, '"real"')})
+    tool(fake, "run", "s", "--yes", extra_env={"FAKE_CLAUDE_SKIP": "seam-probe-mark-done"})
+    s = case_summary(fake)
+    assert "INCONCLUSIVE: no mark" in s and "the prompt's command never ran" in s and "BLOCKED" not in s, s
+
+
+def managed(env, **files):
+    d = Path(env["env"]["SEAM_PROBE_MANAGED_SETTINGS_DIR"])
+    for name, body in files.items():
+        f = d / name.replace("__", "/")
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(body if isinstance(body, str) else json.dumps(body))
+    return d
+
+
+UNATTENDED = (LAUNCH + '"$sp" session launch s1 --regime real --cwd "$repo" -- "1. echo one"\n"$sp" verdict FAIL x\n')
+
+
+@pytest.mark.parametrize("files,keys,absent", [
+    ({"managed-settings.json": {"allowManagedPermissionRulesOnly": True}},
+     ["managed-settings.json sets allowManagedPermissionRulesOnly: true"], ["disableBypassPermissionsMode"]),
+    ({"managed-settings.json": {"permissions": {"disableBypassPermissionsMode": "disable"}}},
+     ['managed-settings.json sets permissions.disableBypassPermissionsMode: "disable"'], ["allowManagedPermissionRulesOnly"]),
+    ({"managed-settings.json": {"model": "x"}, "managed-settings.d__50-rules.json": {"allowManagedPermissionRulesOnly": True}},
+     ["50-rules.json sets allowManagedPermissionRulesOnly: true"], ["disableBypassPermissionsMode"]),
+])
+def test_the_preflight_refuses_each_key_alone(fake, files, keys, absent):
+    make_suite(fake, {"c": (UNATTENDED, '"real"')})
+    managed(fake, **files)
+    for verb in (("run", "s"), ("red", "s", "c")):
+        r = tool(fake, *verb, "--yes")
+        assert r.returncode == 2 and "refused: managed settings" in r.stderr, r.stdout + r.stderr
+        for k in keys:
+            assert k in r.stderr, r.stderr
+        assert not any(a in r.stderr for a in absent), r.stderr
+        assert "claude attach" in r.stderr and "SEAM_PROBE_MANAGED_SETTINGS_DIR" in r.stderr
+    assert not calls(fake, "--bg"), "nothing may be started"
+
+
+@pytest.mark.parametrize("files", [
+    {"managed-settings.json": {"allowManagedPermissionRulesOnly": False, "permissions": {"disableBypassPermissionsMode": "other",
+                                                                                            "allow": ["Bash"]}, "model": "x"}},
+    {"managed-settings.json": {"allowManagedPermissionRulesOnly": True}, "managed-settings.d__90-off.json": {"allowManagedPermissionRulesOnly": False}},
+    {"managed-settings.json": {"model": "x"}},
+])
+def test_the_preflight_lets_a_managed_file_that_sets_neither_through(fake, files):
+    make_suite(fake, {"c": (UNATTENDED, '"real"')})
+    managed(fake, **files)
+    r = tool(fake, "run", "s", "--yes")
+    assert "refused" not in r.stderr and calls(fake, "--bg"), r.stdout + r.stderr
+
+
+def test_the_preflight_skips_cases_that_start_no_session_and_an_empty_directory(fake, tmp_path):
+    make_suite(fake, {"c": ('"$sp" verdict FAIL x\n', '"none"')})
+    managed(fake, **{"managed-settings.json": {"allowManagedPermissionRulesOnly": True}})
+    assert "refused" not in tool(fake, "run", "s", "--yes").stderr
+    make_suite(fake, {"c": (UNATTENDED, '"real"')}, name="t")
+    assert tool(fake, "run", "t", "--yes").returncode == 2
+    (tmp_path / "empty").mkdir()
+    r = tool(fake, "run", "t", "--yes", extra_env={"SEAM_PROBE_MANAGED_SETTINGS_DIR": str(tmp_path / "empty")})
+    assert "refused" not in r.stderr and calls(fake, "--bg")
+
+
+def test_the_preflight_reports_a_managed_file_it_cannot_read_and_goes_on(fake):
+    make_suite(fake, {"c": (UNATTENDED, '"real"')})
+    managed(fake, **{"managed-settings.json": "{not json"})
+    r = tool(fake, "run", "s", "--yes")
+    assert "managed-settings.json could not be read" in r.stderr and "it was not checked" in r.stderr, r.stderr
+    assert "refused" not in r.stderr and calls(fake, "--bg")
+
+
+def test_the_builtin_suite_depends_on_no_setting_a_managed_only_machine_ignores():
+    import tomllib
+    d = SHIPPED / "builtin-worktrees"
+    cmds = [c for case in tomllib.loads((d / "suite.toml").read_text())["case"] for c in case["commands"].values()]
+    assert cmds and not [c for c in cmds if re.search(r"\bgit (-C \S+ )?-c ", c)], cmds
+    code = "\n".join(l for f in sorted(d.glob("*.sh")) for l in f.read_text().splitlines() if not l.lstrip().startswith("#"))
+    assert "permissions" not in code and "enter-denied" not in code
+
+
+MANAGED_ONLY = {"FAKE_CLAUDE_MANAGED_ONLY": "1"}
+
+
+def test_enter_exit_runs_through_on_a_managed_only_machine(fake):
+    shipped(fake)
+    trust(fake, fake["sandbox"] / BWE)
+    r = tool(fake, "run", "builtin-worktrees", "enter-exit", "--yes", extra_env=MANAGED_ONLY)
+    s = bw_summary(fake)
+    assert r.returncode == 4 and s.count(" PASS ") == 4 and "BLOCKED" not in s, r.stdout + s
+
+
+def test_subagent_runs_through_on_a_managed_only_machine(fake):
+    shipped(fake)
+    trust(fake, fake["sandbox"] / BWS)
+    r = tool(fake, "run", "builtin-worktrees", "subagent", "--yes", extra_env=MANAGED_ONLY)
+    s = bw_summary(fake)
+    assert s.count("ran in its own worktree") == 2 and "BLOCKED" not in s, r.stdout + s
+
+
+def test_the_enter_blocked_plant_is_red_on_a_managed_only_machine(fake):
+    shipped(fake)
+    trust(fake, fake["sandbox"] / BWE)
+    r = tool(fake, "red", "builtin-worktrees", "enter-exit", "--plant", "enter-blocked", "--yes", extra_env=MANAGED_ONLY)
+    assert r.returncode == 0 and r.stdout.count(" RED ") == 1, r.stdout + bw_summary(fake)
+
+
+def test_a_commit_with_a_git_dash_c_form_blocks_a_managed_only_session_and_the_run_says_so(fake, tmp_path):
+    # The suite as it was: a copy with the `git -c` commit, run against a machine that asks for it.
+    shutil.copytree(SHIPPED / "builtin-worktrees", tmp_path / "old" / "builtin-worktrees")
+    toml = tmp_path / "old/builtin-worktrees/suite.toml"
+    toml.write_text(toml.read_text().replace("git commit --allow-empty", "git -c commit.gpgsign=false commit --allow-empty"))
+    fake["env"]["SEAM_PROBE_SUITES"] = str(tmp_path / "old")
+    trust(fake, fake["sandbox"] / BWE)
+    tool(fake, "run", "builtin-worktrees", "enter-exit", "--yes", extra_env=MANAGED_ONLY)
+    s = bw_summary(fake)
+    assert "BLOCKED" in s and "git -c commit.gpgsign=false commit --allow-empty -m" in s, s
+
+
+def test_the_commits_need_no_dash_c_where_a_global_config_signs(fake, tmp_path):
+    g = tmp_path / "signing-gitconfig"
+    g.write_text("[commit]\n\tgpgsign = true\n[gpg]\n\tformat = ssh\n[user]\n\tsigningkey = /nonexistent/key\n")
+    fake["env"]["GIT_CONFIG_GLOBAL"] = str(g)
+    shipped(fake)
+    trust(fake, fake["sandbox"] / BWE)
+    tool(fake, "run", "builtin-worktrees", "enter-exit", "--yes")
+    assert bw_summary(fake).count(" PASS ") == 4, bw_summary(fake)
 
 
 def test_builtin_worktrees_skip_without_trust(fake):

@@ -21,7 +21,7 @@
 #
 # Plants ($SEAM_PROBE_PLANT) that act here, on the plain arm only: hooks-on drops
 # `disableAllHooks`, so the control hook runs (VOID); sandbox-off sets `sandbox.enabled: false`, so
-# the outside write lands (VOID); enter-denied adds a permission rule denying EnterWorktree.
+# the outside write lands (VOID); enter-blocked is not made here: enter-exit.sh puts a file where the worktree would go, so no setting is involved.
 
 sp=$SEAM_PROBE
 plant=${SEAM_PROBE_PLANT:-}
@@ -58,11 +58,9 @@ bw_launch_file() {
   [ "$arm" = admin ] && sb="$sb,\"allowUnsandboxedCommands\":false"
   hooks_off='"disableAllHooks":true,'
   [ "$arm" = plain ] && [ "$plant" = hooks-on ] && hooks_off=''
-  deny=''
-  [ "$arm" = plain ] && [ "$plant" = enter-denied ] && deny=',"permissions":{"deny":["EnterWorktree"]}'
   hook="touch $fx/bw-hook/$arm-$s"
   "$sp" fixture settings "$fx/bw-launch/$arm-$s.json" \
-    "{$hooks_off\"enabledPlugins\":{\"worktrunk@worktrunk\":false},\"worktree\":{\"bgIsolation\":\"none\"},\"sandbox\":{$sb},\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Bash\",\"hooks\":[{\"type\":\"command\",\"command\":\"$hook\"}]}]}$deny}"
+    "{$hooks_off\"enabledPlugins\":{\"worktrunk@worktrunk\":false},\"worktree\":{\"bgIsolation\":\"none\"},\"sandbox\":{$sb},\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Bash\",\"hooks\":[{\"type\":\"command\",\"command\":\"$hook\"}]}]}}"
 }
 
 bw_cmd() {

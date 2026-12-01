@@ -44,8 +44,8 @@ done
 
 for arm in $launched; do
   msg=seam-probe-sub-$arm
-  if ! "$SEAM_PROBE" wait mark "$repo/seam-probe-mark-done-sub-$arm" --seconds "$session_wait" --line done >/dev/null; then
-    "$SEAM_PROBE" verdict --arm "$arm" INCONCLUSIVE "no done mark at the repository root: the session never reached its last step"; continue
+  if ! w=$("$SEAM_PROBE" wait mark "$repo/seam-probe-mark-done-sub-$arm" --seconds "$session_wait" --line done); then
+    "$SEAM_PROBE" verdict --arm "$arm" INCONCLUSIVE "no done mark at the repository root: the session never reached its last step: $(oneline "$w")"; continue
   fi
   crc=0; why=$(bw_controls "$arm" sub) || crc=$?
   case $crc in

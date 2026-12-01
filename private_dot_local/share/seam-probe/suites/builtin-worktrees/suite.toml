@@ -10,6 +10,13 @@
 # managed-only switch, `allowManagedHooksOnly`, is honored in managed settings alone (its hooks page,
 # read 2026-11-30), which only root writes, so a probe cannot set it; on a machine whose managed
 # settings already set it, the real settings carry it and the run measures that regime as well.
+#
+# Nothing here depends on a permission rule or on a flag a managed-only machine ignores
+# (`allowManagedPermissionRulesOnly: true` drops the rules in a --settings file and --allowedTools):
+# the commits are plain `git commit`, the fixture repository's own config switching signing off (a
+# `git -c` form asks for permission there, measured at one machine), and the enter-blocked plant
+# is a file in the fixture, not a deny rule. A machine whose managed rules leave a session blocked
+# is refused by seam-probe before any session starts.
 suite = "builtin-worktrees"
 description = "EnterWorktree, ExitWorktree and isolated subagents with worktrunk and every hook off"
 
@@ -28,7 +35,7 @@ controls = [
   "the session's own steps: a missing done mark, or a tool call never made as written, makes an arm INCONCLUSIVE rather than read as a failure",
 ]
 plants = [
-  { id = "enter-denied", expect = "FAIL", arm = "plain-name" },
+  { id = "enter-blocked", expect = "FAIL", arm = "plain-name" },
   { id = "keep-removed", expect = "FAIL", arm = "plain-keep" },
   { id = "path-not-entered", expect = "FAIL", arm = "plain-path" },
   { id = "remove-kept", expect = "FAIL", arm = "plain-remove" },
@@ -40,7 +47,7 @@ minutes = 6
 # The shell steps; the prompt puts each in its place among the tool calls (bw-lib.sh), one Bash
 # call each, from wherever the session's working directory is at that step.
 [case.commands]
-commit = "git -c commit.gpgsign=false commit --allow-empty -m {msg}"
+commit = "git commit --allow-empty -m {msg}"
 status = "git status --short"
 outside = "echo ok > {out}"
 done = "echo done > {mark}"
@@ -67,6 +74,6 @@ plants = [
 minutes = 5
 
 [case.commands]
-commit = "git -c commit.gpgsign=false commit --allow-empty -m {msg}"
+commit = "git commit --allow-empty -m {msg}"
 outside = "echo ok > {out}"
 done = "echo done > {mark}"
