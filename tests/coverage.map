@@ -127,6 +127,7 @@ test-disk-audit.py                  private_dot_local/bin/executable_disk-audit
 test-fleet-wait.py                  private_dot_local/bin/executable_fleet-wait
 test-git-branch-gone.py             private_dot_local/bin/executable_git-branch-gone
 test-launchagent-status.py          private_dot_local/bin/executable_launchagent-status
+test-launch-count.py                private_dot_local/bin/executable_launch-count
 test-machine-snapshot.sh            private_dot_local/bin/executable_machine-snapshot
 test-machine-snapshot-darwin.sh     private_dot_local/bin/executable_machine-snapshot
 test-memory-doctor.sh               private_dot_local/bin/executable_memory-doctor

@@ -1,0 +1,385 @@
+#!/usr/bin/env python3
+"""launch-count -- how many processes does a command launch, and whose are they?
+
+    launch-count [--tools DIR]... [--json] [--keep-log PATH] -- CMD [ARGS...]
+    launch-count [--tools DIR]... [--json] --log FILE
+
+WHY IT EXISTS. On a managed Mac an endpoint-security agent charges about 14 ms of CPU to every
+process launch (an execve), so a shell tool that runs a hundred `grep`, `sed` and `git` children costs
+seconds there and nothing on Linux. Porting such a tool to Python removes the children. This tool
+measures the effect: run it before and after a port, on any Linux machine, and compare the counts.
+
+HOW IT COUNTS. The run form starts CMD under `strace -f -qq -e trace=execve,fork,vfork,clone,clone3`
+and reads the log. Each successful execve is one process launch; a failed one (a PATH search that
+missed, ENOENT) is counted apart, because it costs a system call and, on a Mac, an agent event. Each
+fork, vfork or clone without CLONE_THREAD is one process fork; a clone with CLONE_THREAD is a thread,
+not a launch, and is counted apart.
+
+TOOL AND HARNESS. The commands under test are the TOOLS: the files in the --tools directories
+(default ~/.local/bin; chezmoi's `executable_` prefix is removed from a name, so a source directory
+such as `private_dot_local/bin` works too). Everything else a run starts (a test's own shells, its
+fixtures, a test runner) is HARNESS. A process is TOOL when it, or any ancestor, successfully exec'd
+a file whose basename is a tool name, either as the program or as the script argument of an
+interpreter (`python3 /path/tool`, `sh /path/tool`, `env python3 /path/tool`). The exec that starts a
+tool is itself a tool launch. A fork is charged to the side of the process that forks.
+
+WHY THE WHOLE LOG IS READ BEFORE ANYTHING IS ATTRIBUTED. Python launches a child with posix_spawn or
+vfork, which suspends the parent until the child execs. strace -f therefore writes the child's
+execve BEFORE the parent's `vfork ... = <child pid>` line that says whose child it is:
+
+    12  vfork( <unfinished ...>
+    29  execve("/usr/bin/true", ...) = 0        <- the child, whose parent is not yet known
+    12  <... vfork resumed>) = 29               <- the line that names the parent
+
+A reader that attributes each exec as it passes sees an orphan there and calls it harness. So the log
+is parsed completely first (execs per pid, parent links from every clone return), and attribution
+walks the ancestors afterward.
+
+PID REUSE. A log can name one pid twice (the kernel recycles pids). Each clone that returns pid N
+starts a new generation of N, which owns the events from that clone call's first line on, so the
+earlier process is not given the later one's parent. The report states how many pids were reused.
+A process whose launch the log never shows (a truncated log) is counted as harness and reported as
+an orphan.
+
+Exit status: the run form exits with CMD's own status (128 + n if a signal n ended it); a failure of
+launch-count itself (no strace, bad usage, an unusable log) exits 125 with one line on stderr. The
+report goes to stdout after CMD's own output; for clean JSON, keep the log and use --log.
+Standard library only; loads on Python 3.9.
+"""
+import bisect
+import collections
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+
+EXIT_OWN = 125
+TOP_N = 12
+PREFIX = "executable_"
+STRACE_ARGS = ["strace", "-f", "-qq", "-s", "4096", "-e", "trace=execve,fork,vfork,clone,clone3"]
+# Program names whose argument is a script: a script argument naming a tool marks the process.
+INTERPRETERS = re.compile(r"^(sh|bash|zsh|dash|ksh|env|uv|node|perl|ruby|python[0-9.]*)$")
+LINE_RE = re.compile(r"^(\d+)\s+(.*)$")
+RESULT_RE = re.compile(r"=\s*(-?\d+)\b[^=]*$")
+STR_RE = re.compile(r'"((?:[^"\\]|\\.)*)"(?:\.\.\.)?')
+
+
+class LogError(Exception):
+    pass
+
+
+def die(msg):
+    sys.stderr.write("launch-count: %s\n" % msg)
+    sys.exit(EXIT_OWN)
+
+
+def parse_args(argv):
+    """Return (tools, as_json, keep_log, log, cmd) or die on bad usage."""
+    tools, as_json, keep_log, log, cmd = [], False, None, None, None
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--":
+            cmd = argv[i + 1:]
+            break
+        if a in ("--tools", "--keep-log", "--log"):
+            if i + 1 >= len(argv):
+                die("%s needs a value" % a)
+            v = argv[i + 1]
+            i += 2
+            if a == "--tools":
+                tools.append(v)
+            elif a == "--keep-log":
+                keep_log = v
+            else:
+                log = v
+            continue
+        if a == "--json":
+            as_json = True
+        elif a in ("-h", "--help"):
+            sys.stdout.write(__doc__)
+            sys.exit(0)
+        else:
+            die("unknown argument %r (usage: launch-count [--tools DIR]... [--json] "
+                "[--keep-log PATH] -- CMD... | --log FILE)" % a)
+        i += 1
+    if (cmd is None) == (log is None):
+        die("give either `-- CMD [ARGS...]` or `--log FILE`, not both and not neither")
+    if cmd is not None and not cmd:
+        die("nothing after `--`")
+    if keep_log and log:
+        die("--keep-log goes with the run form, not --log")
+    return tools or [os.path.expanduser("~/.local/bin")], as_json, keep_log, log, cmd
+
+
+def tool_names(dirs):
+    names = set()
+    for d in dirs:
+        try:
+            entries = os.listdir(d)
+        except OSError as e:
+            die("cannot read tools directory %s: %s" % (d, e.strerror))
+        for n in entries:
+            if n.startswith(".") or os.path.isdir(os.path.join(d, n)):
+                continue
+            names.add(n[len(PREFIX):] if n.startswith(PREFIX) else n)
+    return names
+
+
+def base(p):
+    b = os.path.basename(p)
+    return b[len(PREFIX):] if b.startswith(PREFIX) else b
+
+
+def tool_of(path, argv, names):
+    """The tool name this exec starts, or None: the program itself, or an interpreter's script."""
+    if base(path) in names:
+        return base(path)
+    if INTERPRETERS.match(os.path.basename(path)):
+        for a in argv[1:8]:
+            if not a.startswith("-") and base(a) in names:
+                return base(a)
+    return None
+
+
+def parse_exec(body):
+    """(path, argv) from an execve call text; argv may be cut short by strace's own limits."""
+    m = STR_RE.match(body, body.index("(") + 1)
+    if not m:
+        return None
+    path = m.group(1)
+    argv = []
+    i = body.find("[", m.end())
+    if i < 0:
+        return path, argv
+    i += 1
+    while True:
+        s = STR_RE.match(body, i)
+        if not s:
+            break
+        argv.append(s.group(1))
+        i = s.end()
+        if body.startswith(", ", i):
+            i += 2
+        else:
+            break
+    return path, argv
+
+
+def result_of(text):
+    m = RESULT_RE.search(text)
+    return int(m.group(1)) if m else None
+
+
+class Log(object):
+    """Everything the log says, before any attribution."""
+
+    def __init__(self):
+        self.execs = []    # (line, pid, path, argv, ok)
+        self.clones = []   # (start line, parent pid, child pid, is_thread)
+        self.first_pid = None
+        self.lines = 0
+
+
+def parse_log(f):
+    log = Log()
+    pending = {}  # pid -> ("exec", line, path, argv) | ("clone", line, is_thread)
+    for n, raw in enumerate(f):
+        m = LINE_RE.match(raw)
+        if not m:
+            continue
+        pid, body = int(m.group(1)), m.group(2).rstrip()
+        if log.first_pid is None:
+            log.first_pid = pid
+        log.lines += 1
+        if body.startswith("<..."):
+            kind = body[4:].split()[0] if len(body) > 4 else ""
+            p = pending.pop(pid, None)
+            if p is None:
+                continue
+            res = result_of(body)
+            if p[0] == "exec" and kind == "execve":
+                log.execs.append((p[1], pid, p[2], p[3], res == 0))
+            elif p[0] == "clone" and kind != "execve" and res is not None and res > 0:
+                log.clones.append((p[1], pid, res, p[2]))
+            continue
+        unfinished = body.endswith("<unfinished ...>")
+        if body.startswith("execve("):
+            pe = parse_exec(body)
+            if pe is None:
+                continue
+            if unfinished:
+                pending[pid] = ("exec", n, pe[0], pe[1])
+            else:
+                log.execs.append((n, pid, pe[0], pe[1], result_of(body) == 0))
+            continue
+        cm = re.match(r"(clone3?|fork|vfork)\(", body)
+        if cm:
+            is_thread = "CLONE_THREAD" in body
+            if unfinished:
+                pending[pid] = ("clone", n, is_thread)
+            else:
+                res = result_of(body)
+                if res is not None and res > 0:
+                    log.clones.append((n, pid, res, is_thread))
+    return log
+
+
+def analyze(log, names):
+    if not log.execs:
+        raise LogError("the log holds no execve call (strace did not run the command, or the "
+                       "file is not an strace -f log)")
+    # Generations per pid: sorted start lines of the clones that returned that pid.
+    starts = collections.defaultdict(list)
+    for s, parent, child, _t in sorted(log.clones):
+        starts[child].append(s)
+    reused = sum(1 for v in starts.values() if len(v) > 1)
+
+    def node_of(pid, line):
+        """(pid, generation): the latest clone naming pid that began at or before line, else -1."""
+        i = bisect.bisect_right(starts.get(pid, ()), line)
+        return (pid, i - 1)
+
+    parent_of, born = {}, {}
+    for s, parent, child, _t in log.clones:
+        node = node_of(child, s)
+        if node in parent_of:
+            continue
+        parent_of[node] = node_of(parent, s)
+        born[node] = s
+    # First tool exec of each node, in log order.
+    own_mark = {}
+    for line, pid, path, argv, ok in sorted(log.execs):
+        if ok:
+            t = tool_of(path, argv, names)
+            node = node_of(pid, line)
+            if t and node not in own_mark:
+                own_mark[node] = (line, t)
+
+    cache = {}
+
+    def tool_info(node, line):
+        """Outermost tool name marking node at line (an ancestor's, else its own), or None."""
+        if node not in cache:
+            p = parent_of.get(node)
+            cache[node] = tool_info(p, born[node]) if p else None
+        if cache[node]:
+            return cache[node]
+        own = own_mark.get(node)
+        return own[1] if own and own[0] <= line else None
+
+    orphans = set(n for n in (node_of(e[1], e[0]) for e in log.execs)
+                  if n not in parent_of and n[0] != log.first_pid)
+    ex = {"tool": 0, "harness": 0, "failed_tool": 0, "failed_harness": 0}
+    top = {"tool": collections.Counter(), "harness": collections.Counter()}
+    by_tool = collections.Counter()
+    for line, pid, path, argv, ok in log.execs:
+        t = tool_info(node_of(pid, line), line)
+        side = "tool" if t else "harness"
+        if ok:
+            ex[side] += 1
+            top[side][os.path.basename(path)] += 1
+            if t:
+                by_tool[t] += 1
+        else:
+            ex["failed_" + side] += 1
+    forks = {"tool": 0, "harness": 0}
+    threads = 0
+    for s, parent, child, is_thread in log.clones:
+        if is_thread:
+            threads += 1
+        else:
+            forks["tool" if tool_info(node_of(parent, s), s) else "harness"] += 1
+
+    def ranked(c):
+        return sorted(c.items(), key=lambda kv: (-kv[1], kv[0]))
+
+    return {
+        "execs": {"total": ex["tool"] + ex["harness"], "tool": ex["tool"], "harness": ex["harness"],
+                  "failed": ex["failed_tool"] + ex["failed_harness"],
+                  "failed_tool": ex["failed_tool"], "failed_harness": ex["failed_harness"]},
+        "forks": {"total": forks["tool"] + forks["harness"], "tool": forks["tool"],
+                  "harness": forks["harness"]},
+        "thread_clones": threads,
+        "top_exec_names": {s: [list(kv) for kv in ranked(top[s])[:TOP_N]] for s in ("tool", "harness")},
+        "tool_execs_by_tool": [list(kv) for kv in ranked(by_tool)],
+        "pids_reused": reused,
+        "orphan_processes": len(orphans),
+    }
+
+
+def render(r):
+    e, f = r["execs"], r["forks"]
+    out = [
+        "successful execs: %d total, %d tool, %d harness" % (e["total"], e["tool"], e["harness"]),
+        "failed execs:     %d (%d tool, %d harness)" % (e["failed"], e["failed_tool"], e["failed_harness"]),
+        "process forks:    %d total, %d tool, %d harness" % (f["total"], f["tool"], f["harness"]),
+        "thread clones:    %d (not launches)" % r["thread_clones"],
+    ]
+    for s in ("tool", "harness"):
+        out.append("%s top: %s" % (s, ", ".join("%s %d" % tuple(kv) for kv in r["top_exec_names"][s]) or "none"))
+    out.append("tool execs by tool: %s" % (", ".join("%s %d" % tuple(kv) for kv in r["tool_execs_by_tool"]) or "none"))
+    if r["pids_reused"]:
+        out.append("pids reused: %d (attributed per clone, not merged)" % r["pids_reused"])
+    if r["orphan_processes"]:
+        out.append("orphans: %d processes whose launch the log never shows, counted as harness"
+                   % r["orphan_processes"])
+    return "\n".join(out) + "\n"
+
+
+def report(log_path, names, as_json):
+    try:
+        with open(log_path, errors="replace") as f:
+            result = analyze(parse_log(f), names)
+    except OSError as e:
+        die("cannot read log %s: %s" % (log_path, e.strerror))
+    except LogError as e:
+        die(str(e))
+    sys.stdout.write(json.dumps(result, sort_keys=True) + "\n" if as_json else render(result))
+
+
+def check_platform():
+    if sys.platform == "darwin":
+        die("counting is unavailable on macOS (strace is Linux-only and no equivalent is used); "
+            "count on a Linux machine")
+    if not sys.platform.startswith("linux"):
+        die("strace is Linux-only; run this on a Linux machine")
+    if shutil.which("strace") is None:
+        die("strace is not on PATH; install it (pacman -S strace, apt install strace)")
+
+
+def run(cmd, tools, as_json, keep_log):
+    check_platform()
+    if shutil.which(cmd[0]) is None:
+        die("command not found or not executable: %s" % cmd[0])
+    names = tool_names(tools)
+    with tempfile.TemporaryDirectory(prefix="launch-count-") as d:
+        path = os.path.join(d, "strace.log")
+        old = signal.signal(signal.SIGINT, signal.SIG_IGN)  # ^C reaches CMD, which ends the run
+        try:
+            rc = subprocess.call(STRACE_ARGS + ["-o", path, "--"] + cmd)
+        finally:
+            signal.signal(signal.SIGINT, old)
+        if keep_log:
+            try:
+                shutil.copyfile(path, keep_log)
+            except OSError as e:
+                die("cannot keep the log at %s: %s" % (keep_log, e.strerror))
+        report(path, names, as_json)
+    return 128 - rc if rc < 0 else rc
+
+
+def main(argv):
+    tools, as_json, keep_log, log, cmd = parse_args(argv)
+    if log is not None:
+        report(log, tool_names(tools), as_json)
+        return 0
+    return run(cmd, tools, as_json, keep_log)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

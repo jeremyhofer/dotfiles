@@ -32,6 +32,12 @@ Entries are newest first.
 
 ---
 
+## 2026-11-30 (new tool: `launch-count`)
+
+Nothing to do. Pull and apply as usual.
+
+`launch-count` counts the process launches and forks a command causes, split into the tool under test and its harness, on Linux with `strace` (`launch-count -- CMD`, or `launch-count --log FILE` on an existing log). It is how a port of a shell tool to Python records its launch counts before and after.
+
 ## 2026-11-30 (`leak-guard` is Python, run through `hook-launcher`; ACTION on every machine: `python3` must be on git's PATH)
 
 **ACTION, on each machine after the apply.** The three configured hooks (`hook.publish-guard-*`)
@@ -95,6 +101,7 @@ its version through mise's configuration under HOME, so a Python tool reached th
 shim failed inside every suite that gives itself its own HOME; each shim was also one more launch
 per call. If `mise env --json` cannot resolve them, the apply refuses and says so.
 ||||||| parent of edabc5f (leak-guard is Python and runs through hook-launcher)
+||||||| parent of 77e9137 (launch-count: count a command's process launches, tool against harness)
 
 ## 2026-11-30 (the apply's suites share one CPU budget with Nx; three load-sensitive tests fixed)
 
