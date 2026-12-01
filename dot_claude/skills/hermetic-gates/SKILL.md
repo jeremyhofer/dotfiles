@@ -1,6 +1,6 @@
 ---
 name: hermetic-gates
-description: Use when a gate, test suite or timed run reaches, or is about to reach, a package registry or another remote service — deciding whether to allow a registry or network host for a check, `npm install` or `pip install` inside a check or test, a local test registry (Verdaccio or similar) that proxies to a public one, `--offline`, `--no-index`, an E403, ENOTFOUND, ETIMEDOUT or "network is unreachable" from a registry during a test run, a timing measurement whose samples fetched packages, or a check whose result changed with no commit. Covers the rule (a gate or timed run takes no network access; only explicit cache-filling steps reach a registry), the three reasons for it, how to make a package-manager workspace's checks run offline, and why a check of the real deployment stays separate.
+description: Use when a gate, test suite or timed run reaches, or is about to reach, a package registry or another remote service, and before reproducing a gate or test by hand with `GIT_DIR`, `HOME`, `CLAUDE_CONFIG_DIR` or another variable that names a real resource — deciding whether to allow a registry or network host for a check, `npm install` or `pip install` inside a check or test, a local test registry (Verdaccio or similar) that proxies to a public one, `--offline`, `--no-index`, an E403, ENOTFOUND, ETIMEDOUT or "network is unreachable" from a registry during a test run, a timing measurement whose samples fetched packages, or a check whose result changed with no commit. Covers the rule (a gate or timed run takes no network access; only explicit cache-filling steps reach a registry), the three reasons for it, how to make a package-manager workspace's checks run offline, why a hand reproduction that sets such a variable runs against a decoy, and why a check of the real deployment stays separate.
 ---
 
 # Hermetic gates: a gate or timed run fetches nothing
@@ -53,6 +53,36 @@ fetching it.
   sample it writes is marked as having fetched over the network, so its numbers are never compared
   with offline ones as if they were alike. This marks a transition, not an accepted state: the work
   still owed is to make the run offline.
+
+## An experiment that sets a production variable runs against a decoy
+
+A gate is contained only while its suites act on nothing but what they create. The same holds for
+the person or agent reproducing a gate's failure by hand, and there no runner strips anything.
+
+**The rule.** A reproduction or experiment that sets a variable naming a real resource runs with that
+variable pointed at a **decoy**, a throwaway copy made for the run, never at the real thing. The
+variables that matter are the ones that select where a tool reads and writes: `GIT_DIR` and
+`GIT_WORK_TREE` (which repository git acts on), `HOME` (every dotfile and tool state under it),
+`CLAUDE_CONFIG_DIR` (an agent's settings, sessions and memory), and any variable a tool reads to find
+its own configuration or record (a fleet manifest, a registry, a database path).
+
+- **Make the decoy first, from a fresh start:** `git init "$TMPDIR/decoy"`, or a `git clone` of the
+  real repository into `$TMPDIR`, then `GIT_DIR="$TMPDIR/decoy/.git"`. For `HOME`, an empty
+  directory under `$TMPDIR` holding only the files the run needs, copied in.
+- **Read the decoy after the run,** not only the command's output: a decoy that changed shows what
+  the real resource would have suffered (objects written, configuration set, an index rewritten).
+- **The reason this is a rule, not a habit:** a hook exports `GIT_DIR` for the repository being
+  committed to, so "run the suites the way the hook does" sounds like a faithful reproduction and
+  is an experiment against the real repository. Measured on 2026-12-01: a hand reproduction of a
+  hanging commit hook set `GIT_DIR` to the real checkout; a test fixture's `git init` then set
+  `core.bare = true` in its shared `.git/config` and another rewrote a worktree's index to stage
+  every tracked file as deleted. Every git command in the checkout failed until the owner repaired
+  it by hand, four hours later. Run against a decoy, the same reproduction gives the same answer
+  and leaves nothing to repair.
+
+The runner's own guards (dropping git's per-repository variables before a suite starts, and a
+check that the repository's configuration, `HEAD` and index are unchanged after a gate) contain the
+gate. They do not contain a person typing the same command outside it.
 
 ## A deployment check is separate
 
