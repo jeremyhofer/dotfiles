@@ -32,6 +32,20 @@ Entries are newest first.
 
 ---
 
+## 2026-12-01 (seam-probe: the `builtin-worktrees` suite; nothing to do)
+
+New, to measure Claude Code's own worktree tools where worktrunk and custom hooks are not available,
+as on a machine whose managed policy allows no custom hooks: `seam-probe` suite `builtin-worktrees`.
+Its cases run with worktrunk's plugin off and every hook off (`disableAllHooks` in each session's
+`--settings` file), each in a plain arm and an admin-required one (`allowUnsandboxedCommands: false`):
+`enter-exit` (EnterWorktree by name and by path, ExitWorktree `keep` and `remove` after a sandboxed
+command) and `subagent` (a subagent's `isolation: "worktree"` commits in a worktree of its own). They
+start Claude Code sessions (Haiku, about 6 and 5 minutes), so they run from a plain terminal, never
+inside a session: `seam-probe trust builtin-worktrees` once, then `seam-probe red builtin-worktrees
+enter-exit` and `seam-probe run builtin-worktrees enter-exit`, and the same for `subagent`.
+
+---
+
 ## 2026-12-01 (`fleet-canonicals handoff`, `stage` and `place` run in Python; nothing to do)
 
 The three handoff verbs, run by every seat at every park and by the placing seat after it, now run in

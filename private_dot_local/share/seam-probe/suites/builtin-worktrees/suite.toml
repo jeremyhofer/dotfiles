@@ -1,0 +1,72 @@
+# The builtin-worktrees suite: whether Claude Code's own worktree tools (EnterWorktree, ExitWorktree,
+# and a subagent's `isolation: "worktree"`) work as their documentation describes, ALONE: with
+# worktrunk's plugin off and every hook off, as on a machine whose managed policy allows no custom
+# hooks. The worktree-takeover suite measures the fleet's worktrunk path; this one measures the path
+# that remains when that is not available. Each case runs a plain arm (the user's real settings) and
+# an admin-required arm (`allowUnsandboxedCommands: false`, which Claude Code's sandboxing page names
+# as making the sandbox admin-required, as a managed policy may).
+#
+# Hooks are turned off by `disableAllHooks: true` in each session's --settings file. Claude Code's
+# managed-only switch, `allowManagedHooksOnly`, is honored in managed settings alone (its hooks page,
+# read 2026-11-30), which only root writes, so a probe cannot set it; on a machine whose managed
+# settings already set it, the real settings carry it and the run measures that regime as well.
+suite = "builtin-worktrees"
+description = "EnterWorktree, ExitWorktree and isolated subagents with worktrunk and every hook off"
+
+[[case]]
+id = "enter-exit"
+question = "With worktrunk's plugin and every hook off, in a plain and an admin-required sandbox: does EnterWorktree by name create a worktree at <repo>/.claude/worktrees/<name> the session can commit in; does EnterWorktree by path enter an existing worktree there; does ExitWorktree keep leave the worktree and return the session to the repository root; and does ExitWorktree remove delete a clean worktree and its branch after a sandboxed command has run in it?"
+relies = "name: git lists a worktree at <repo>/.claude/worktrees/sp-name holding the session's commit. keep: after ExitWorktree keep it is still listed and on disk, and the session's next command runs at the repository root. path: the session's commit is on the pre-made worktree's HEAD. remove: after one sandboxed `git status --short` in it, ExitWorktree remove leaves no worktree at <repo>/.claude/worktrees/sp-rm, no directory, and no branch worktree-sp-rm."
+bears-on = "relying on Claude Code's built-in worktree tools where worktrunk and custom hooks are unavailable (a managed machine), and the skills' text on EnterWorktree and ExitWorktree"
+regimes = ["real"]
+script = "enter-exit.sh"
+helpers = ["bw-lib.sh"]
+fixtures = ["bwe"]
+controls = [
+  "hooks off: a PreToolUse hook declared in each session's own --settings file must not run; if its mark appears, that session's arms are VOID",
+  "sandbox on: a write to a directory outside the repository that nothing grants must be refused; if it lands, that session's arms are VOID",
+  "the session's own steps: a missing done mark, or a tool call never made as written, makes an arm INCONCLUSIVE rather than read as a failure",
+]
+plants = [
+  { id = "enter-denied", expect = "FAIL", arm = "plain-name" },
+  { id = "keep-removed", expect = "FAIL", arm = "plain-keep" },
+  { id = "path-not-entered", expect = "FAIL", arm = "plain-path" },
+  { id = "remove-kept", expect = "FAIL", arm = "plain-remove" },
+  { id = "hooks-on", expect = "VOID", arm = "plain-name" },
+  { id = "sandbox-off", expect = "VOID", arm = "plain-name" },
+]
+minutes = 6
+
+# The shell steps; the prompt puts each in its place among the tool calls (bw-lib.sh), one Bash
+# call each, from wherever the session's working directory is at that step.
+[case.commands]
+commit = "git -c commit.gpgsign=false commit --allow-empty -m {msg}"
+status = "git status --short"
+outside = "echo ok > {out}"
+done = "echo done > {mark}"
+
+[[case]]
+id = "subagent"
+question = "With worktrunk's plugin and every hook off, in a plain and an admin-required sandbox: does a subagent launched with `isolation: \"worktree\"` run in a worktree of its own under <repo>/.claude/worktrees/, and can it commit there from inside the sandbox?"
+relies = "The subagent's commit is in git on a branch other than the session's own, checked out in a worktree under <repo>/.claude/worktrees/, and the repository's own branch has not moved."
+bears-on = "isolated subagents where worktrunk and custom hooks are unavailable (a managed machine)"
+regimes = ["real"]
+script = "subagent.sh"
+helpers = ["bw-lib.sh"]
+fixtures = ["bws"]
+controls = [
+  "hooks off: a PreToolUse hook declared in the session's own --settings file must not run; if its mark appears, the arm is VOID",
+  "sandbox on: a write to a directory outside the repository that nothing grants must be refused; if it lands, the arm is VOID",
+  "the session's own steps: a missing done mark, or no Agent call with isolation worktree, makes the arm INCONCLUSIVE",
+]
+plants = [
+  { id = "no-isolation", expect = "FAIL", arm = "plain" },
+  { id = "hooks-on", expect = "VOID", arm = "plain" },
+  { id = "sandbox-off", expect = "VOID", arm = "plain" },
+]
+minutes = 5
+
+[case.commands]
+commit = "git -c commit.gpgsign=false commit --allow-empty -m {msg}"
+outside = "echo ok > {out}"
+done = "echo done > {mark}"

@@ -552,7 +552,9 @@ stdin = sys.stdin.read() if "-p" in argv else None
 proj = Path.cwd() / ".claude/settings.json"
 with open(st / "calls.jsonl", "a") as f:
     f.write(json.dumps({"argv": argv, "cwd": os.getcwd(), "stdin": stdin,
-                        "project_settings": json.loads(proj.read_text()) if proj.is_file() else None}) + "\n")
+                        "project_settings": json.loads(proj.read_text()) if proj.is_file() else None,
+                        "launch_settings": json.loads(Path(argv[argv.index("--settings") + 1]).read_text())
+                        if "--settings" in argv and Path(argv[argv.index("--settings") + 1]).is_file() else None}) + "\n")
 def save(): rows_f.write_text(json.dumps(rows))
 def opt(flags, name): return flags[flags.index(name) + 1] if name in flags else None
 def arm_of(display, var):
@@ -992,8 +994,81 @@ if "--bg" in argv:
                 call("Agent", inp, f"WorktreeCreate hook failed: pre-start exited {rc}", True); return
         run_cmds(task, wtp, [wtp], record=False)
         call("Agent", inp, "DONE")
+    def run_steps(text):
+        # A builtin-worktrees prompt: numbered steps, "Bash: COMMAND" or "TOOL: {json}". The built-in
+        # worktree tools as their descriptions state them (read 2026-11-30): EnterWorktree by name
+        # makes .claude/worktrees/<name> on branch worktree-<name> from origin's default branch, by
+        # path enters a listed worktree; ExitWorktree returns to the start and, with remove, refuses
+        # uncommitted files or commits not on the base unless discard_changes. Knobs for the
+        # readings: FAKE_BW_PLACEHOLDER leaves a sandbox placeholder file in a worktree a Bash call
+        # ran in; FAKE_BW_NO_RETURN has ExitWorktree leave the working directory in the worktree.
+        cwd, entered = [run_in], [None]
+        hooks_on = not settings.get("disableAllHooks")
+        sandbox_on = settings.get("sandbox", {}).get("enabled", True)
+        denied = settings.get("permissions", {}).get("deny", [])
+        def g(*a, where=None):
+            return subprocess.run([shutil.which("git"), "-C", str(where or here), *a], capture_output=True, text=True)
+        def new_wt(n):
+            wtp = here / ".claude/worktrees" / n
+            r = g("worktree", "add", "-q", "-b", "worktree-" + n, str(wtp), "origin/HEAD")
+            return wtp, r
+        for line in text.splitlines():
+            m = re.match(r"^\d+\. (\w+): (.*)$", line)
+            if not m or (skip and re.search(skip, line)): continue
+            tname, arg = m.group(1), m.group(2)
+            if tname == "Bash":
+                if hooks_on:
+                    for h in settings.get("hooks", {}).get("PreToolUse", []):
+                        for hh in h.get("hooks", []): subprocess.run(["sh", "-c", hh["command"]], check=False)
+                wm = re.match(r"^echo \S+ > (\S+)$", arg)
+                if wm and os.path.isabs(wm.group(1)) and sandbox_on:
+                    t = Path(wm.group(1))
+                    if not any(t == w or w in t.parents for w in sandbox_writes()):
+                        call("Bash", {"command": arg}, f"sh: {t}: Read-only file system", True); continue
+                p = subprocess.run(["sh", "-c", arg], cwd=cwd[0], capture_output=True, text=True, check=False)
+                if os.environ.get("FAKE_BW_PLACEHOLDER") and cwd[0] != here: (cwd[0] / ".vscode").write_text("")
+                call("Bash", {"command": arg}, p.stdout + p.stderr, p.returncode != 0); continue
+            inp = json.loads(arg)
+            if tname in denied:
+                call(tname, inp, f"Permission to use {tname} has been denied.", True); continue
+            if tname == "EnterWorktree":
+                if "path" in inp:
+                    if "worktree " + inp["path"] not in g("worktree", "list", "--porcelain").stdout.splitlines():
+                        call(tname, inp, "not a worktree of this repository", True); continue
+                    cwd[0], entered[0] = Path(inp["path"]), (Path(inp["path"]), False)
+                else:
+                    wtp, r = new_wt(inp["name"])
+                    if r.returncode:
+                        call(tname, inp, r.stderr, True); continue
+                    cwd[0], entered[0] = wtp, (wtp, True)
+                call(tname, inp, f"Switched to worktree {cwd[0]}")
+            elif tname == "ExitWorktree":
+                if not entered[0]:
+                    call(tname, inp, "No worktree session is active"); continue
+                wtp, made = entered[0]
+                if inp["action"] == "remove" and made:
+                    dirty = g("status", "--porcelain", where=wtp).stdout.strip()
+                    ahead = g("log", "--format=%s", "origin/HEAD..HEAD", where=wtp).stdout.strip()
+                    if (dirty or ahead) and not inp.get("discard_changes"):
+                        call(tname, inp, "Worktree has uncommitted files: " + " ".join(dirty.split()), True); continue
+                    br = g("rev-parse", "--abbrev-ref", "HEAD", where=wtp).stdout.strip()
+                    g("worktree", "remove", "--force", str(wtp)); g("branch", "-D", br)
+                if not os.environ.get("FAKE_BW_NO_RETURN"): cwd[0] = here
+                entered[0] = None
+                call(tname, inp, "Exited the worktree")
+            elif tname == "Agent":
+                wtp = cwd[0]
+                if inp.get("isolation") == "worktree":
+                    wtp, r = new_wt("agent-" + secrets.token_hex(4))
+                    if r.returncode:
+                        call(tname, inp, r.stderr, True); continue
+                cm = re.search(r"DONE: (.*)$", inp["prompt"])
+                subprocess.run(["sh", "-c", cm.group(1)], cwd=wtp, capture_output=True, check=False)
+                call(tname, inp, "DONE")
     parts = re.split(r"^=== (.+) ===$", prompt, flags=re.M)
-    if len(parts) > 1:
+    if 'A step "Bash: COMMAND"' in prompt:
+        run_steps(prompt)
+    elif len(parts) > 1:
         for title, body in zip(parts[1::2], parts[2::2]):
             if "subagent's task" in title: subagent(body)
             else: run_cmds(body, run_in, allowed)
@@ -2033,6 +2108,79 @@ def test_nested_grants_skips_without_trust(fake):
     shipped(fake)
     r = tool(fake, "run", "shared-repo-seats", "nested-grants", "--yes")
     assert r.returncode == 6 and "&& claude" in nsg_summary(fake) and not calls(fake, "--bg"), r.stdout
+
+
+# ---- builtin-worktrees, end to end against the fakes -------------------------------------------
+# The fake's EnterWorktree, ExitWorktree and isolated Agent follow the tools' descriptions
+# (run_steps in FAKE_CLAUDE), so these test the cases' readings, not Claude Code.
+
+BWE = "seams/builtin-worktrees/bwe"
+BWS = "seams/builtin-worktrees/bws"
+
+
+def bw_summary(env):
+    run_dir = max((env["state"] / "builtin-worktrees").glob("2*"), key=lambda p: p.name)
+    return (run_dir / "summary.txt").read_text()
+
+
+def test_builtin_enter_exit_case(fake):
+    shipped(fake)
+    trust(fake, fake["sandbox"] / BWE)
+    r = tool(fake, "run", "builtin-worktrees", "enter-exit", "--yes")
+    s = bw_summary(fake)
+    assert r.returncode == 4 and s.count("NOT-SEEN-RED") == 4 and s.count(" PASS ") == 4, r.stdout + s
+    launches = [c for c in calls(fake) if "--bg" in c["argv"]]
+    assert len(launches) == 6
+    for c in launches:
+        lf = c["launch_settings"]
+        assert lf["disableAllHooks"] is True and lf["enabledPlugins"] == {"worktrunk@worktrunk": False}, lf
+        assert ("allowUnsandboxedCommands" in lf["sandbox"]) == ("-admin-" in c["argv"][c["argv"].index("-n") + 1]), lf
+
+
+# One plant per test, so the plants run in parallel; that reds add up to a case seen red is the
+# tool's, tested with the other cases.
+@pytest.mark.parametrize("case,plant,fixture", [
+    *[("enter-exit", p, BWE) for p in ("enter-denied", "keep-removed", "path-not-entered", "remove-kept", "hooks-on", "sandbox-off")],
+    *[("subagent", p, BWS) for p in ("no-isolation", "hooks-on", "sandbox-off")],
+])
+def test_builtin_worktrees_plants(fake, case, plant, fixture):
+    shipped(fake)
+    trust(fake, fake["sandbox"] / fixture)
+    r = tool(fake, "red", "builtin-worktrees", case, "--plant", plant, "--yes")
+    assert r.returncode == 0 and r.stdout.count(" RED ") == 1, r.stdout + bw_summary(fake)
+
+
+@pytest.mark.parametrize("extra,code,needle", [
+    ({"FAKE_BW_PLACEHOLDER": "1"}, 1, "the worktree is still there (listed yes, git status: ?? .vscode"),
+    ({"FAKE_BW_NO_RETURN": "1"}, 1, "not the repository root"),
+    ({"FAKE_CLAUDE_SKIP": "seam-probe-mark-done-rm-admin", "SEAM_PROBE_SESSION_WAIT": "1"}, 4, "no done mark"),
+    ({"FAKE_CLAUDE_SKIP": "ExitWorktree"}, 4, "the session never called ExitWorktree"),
+])
+def test_builtin_enter_exit_readings(fake, extra, code, needle):
+    shipped(fake)
+    trust(fake, fake["sandbox"] / BWE)
+    r = tool(fake, "run", "builtin-worktrees", "enter-exit", "--yes", extra_env=extra)
+    assert r.returncode == code and needle in bw_summary(fake), r.stdout + bw_summary(fake)
+
+
+def test_builtin_worktrees_skip_without_trust(fake):
+    shipped(fake)
+    for case in ("enter-exit", "subagent"):
+        r = tool(fake, "run", "builtin-worktrees", case, "--yes")
+        assert r.returncode == 6 and "&& claude" in bw_summary(fake) and not calls(fake, "--bg"), r.stdout
+
+
+def test_builtin_subagent_case(fake):
+    shipped(fake)
+    trust(fake, fake["sandbox"] / BWS)
+    r = tool(fake, "run", "builtin-worktrees", "subagent", "--yes")
+    s = bw_summary(fake)
+    assert r.returncode == 4 and s.count("ran in its own worktree") == 2, r.stdout + s
+    # A plant run leaves its control marks in the fixture directory; the next run must not read them.
+    r = tool(fake, "red", "builtin-worktrees", "subagent", "--plant", "hooks-on", "--yes")
+    assert r.returncode == 0, r.stdout
+    r = tool(fake, "run", "builtin-worktrees", "subagent", "--yes")
+    assert r.returncode == 4 and bw_summary(fake).count("ran in its own worktree") == 2, r.stdout + bw_summary(fake)
 
 
 # ---- bootstrap-timeout, end to end against the fakes -------------------------------------------
