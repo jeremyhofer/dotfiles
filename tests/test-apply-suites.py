@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.12"
-# dependencies = ["pytest==8.4.2"]
+# dependencies = ["pytest==8.4.2", "pytest-xdist==3.8.0"]
 # ///
 """Tests for tests/apply-suites.py, which runs the suites through Nx around `chezmoi apply`, at
 commit (`check`) and at landing (`land`), and for its two chezmoi hooks, tests/pre-apply.sh and
@@ -1218,8 +1218,13 @@ def test_a_post_failure_records_post_fail_with_the_suites_and_the_log(rig):
 def test_a_second_run_that_finds_the_lock_held_records_nothing(rig):
     rig.lock.mkdir()
     (rig.lock / "pid").write_text(f"{os.getpid()}\n")
-    rig.run("post", "--run")
-    assert rig.ledger() == []
+    try:
+        rig.run("post", "--run")
+        assert rig.ledger() == []
+    finally:
+        # The lock names this live process, so nothing would ever release it: the fixture's
+        # wait for an idle rig would run to its 20 s cap.
+        shutil.rmtree(rig.lock, ignore_errors=True)
 
 
 # --- review fixes ----------------------------------------------------------------------------------
@@ -1917,4 +1922,9 @@ def test_post_with_no_profile_makes_no_budget_claim(rig):
     assert "over 120s" not in row[3], row
 
 if __name__ == "__main__":
-    sys.exit(pytest.main([__file__, "-q", *sys.argv[1:]]))
+    # pytest-xdist runs the tests on several workers: each rig is a scratch tree of its own under its
+    # tmp_path, and the time is in process launches, which overlap. apply-suites.py's share of the
+    # CPUs when it runs this suite beside others; alone, up to 8. A `-n` on the command line wins.
+    workers = os.environ.get("DOTFILES_SUITE_WORKERS") or str(min(8, os.cpu_count() or 2))
+    sys.exit(pytest.main([__file__, "-q", "-p", "no:cacheprovider", "-n", workers, "--maxschedchunk", "1",
+                          *sys.argv[1:]]))
