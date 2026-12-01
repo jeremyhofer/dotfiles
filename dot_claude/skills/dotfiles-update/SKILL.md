@@ -151,6 +151,14 @@ what makes them safe to move off it.
   so an unpushed commit reaches this machine and silently not the others.
 - **Not while a machine is doing work.** An apply replaces scripts and config under whatever is
   running; on a machine that runs builds or jobs, check that none is in flight first.
+- **While an apply runs, leave its source checkout alone until post-apply reports.** The base's
+  after-apply suites (`tests/post-apply.sh`) run detached, from the live source checkout, not from
+  a frozen copy. A landing that moves that checkout's `main` while they run swaps files under the
+  suites and mixes two heads into one result. So on the applying machine, a landing waits for the
+  ledger's `post-pass` or `post-FAIL` (`apply-status`), not for `deployed`. A push waits only until
+  every other applying machine has pulled, because each one applies its own checkout, not the
+  remote. A run of `publish-check` from the source checkout is the same case: it runs the suites
+  there too, so nothing lands in that checkout until it ends.
 
 ## Things that will bite
 
