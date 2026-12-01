@@ -468,6 +468,29 @@ def test_dedupe_dry_run_targets_only_the_older_duplicate(fx):
     chk(str(P2) in out, "dedupe with no name still sweeps the fleet", "regression: %s" % out)
 
 
+def test_dedupe_never_closes_the_session_it_runs_inside(fx):
+    # The pid dedupe would close is this very process, an ancestor of the tool: the real shape, a listed
+    # session that is an ancestor and no env var. --dry-run is mandatory: if the guard regressed, the
+    # tool would TERM this process. The newer row keeps `beta` a duplicated name (the survivor).
+    rows = [{"pid": os.getpid(), "id": "me1", "name": "beta-canonical", "sessionId": "sx", "startedAt": 1},
+            {"pid": P3, "id": "ccc3", "name": "beta-canonical", "sessionId": "s3", "startedAt": 9000}]
+    env = dict(rost(fx), FLEET_AGENTS_JSON_CMD=fx.cat(fx.agents("self-dd.json", rows)))
+    r = fx.run("dedupe", "--dry-run", "beta-canonical", env=env)
+    chk(seq(r.out, "skip", "is this session") and "would close" not in r.out and "0 target(s)" in r.out,
+        "dedupe skips the session it runs inside, found by process ancestry", "dedupe did not protect its own session: %s" % r.out)
+    # By the harness's session id: a listed session that is NOT an ancestor, named by CLAUDE_SESSION_ID.
+    rows[0] = {"pid": P1, "id": "me1", "name": "beta-canonical", "sessionId": "sx", "startedAt": 1}
+    env = dict(rost(fx), FLEET_AGENTS_JSON_CMD=fx.cat(fx.agents("self-dd2.json", rows)), CLAUDE_SESSION_ID="sx")
+    r = fx.run("dedupe", "--dry-run", "beta-canonical", env=env)
+    chk(seq(r.out, "skip", "is this session") and "would close" not in r.out and "0 target(s)" in r.out,
+        "dedupe skips the session CLAUDE_SESSION_ID names", "dedupe ignored CLAUDE_SESSION_ID: %s" % r.out)
+    # Control: with neither, the same older row is a target.
+    env.pop("CLAUDE_SESSION_ID")
+    r = fx.run("dedupe", "--dry-run", "beta-canonical", env=env)
+    chk(seq(r.out, "would close", "beta-canonical", str(P1)) and "1 target(s)" in r.out,
+        "...and without either it is closed (control)", "the control did not target the older row: %s" % r.out)
+
+
 def test_dedupe_refuses_what_it_cannot_scope(fx):
     # An unknown name must be REFUSED. Reported as "0 target(s)" it is indistinguishable from a clean
     # fleet, so a typo would read as a completed dedupe.
@@ -2080,12 +2103,20 @@ def test_status_reports_staged_handoffs_nobody_placed(fx):
 # Every real filesystem path below is redirected under the case's scratch directory (via
 # FLEET_TMPROOT_PREFIX or a scratch FLEET_STATE), never the real /tmp a production launch uses.
 
-RM_TMPROOT = 'eval "$(sed -n "/^tmproot_path()/,/^}/p;/^rm_tmproot()/,/^}/p" "$1")"; rm_tmproot "$2"'
+# The tool's own file loaded as a module, then rm_tmproot called: the function in isolation, with the
+# environment the case sets (FLEET_STATE and FLEET_TMPROOT_PREFIX are read when the file loads).
+RM_TMPROOT = """
+import importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader("fleet_canonicals_entry", sys.argv[1])
+mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(mod)
+mod.rm_tmproot(sys.argv[2])
+"""
 
 
 class RmRoot:
-    """The REAL rm_tmproot in isolation: just that function (and the tmproot_path it calls) is sourced
-    out of the tool under test, rather than reimplemented here where a second copy could drift."""
+    """The REAL rm_tmproot in isolation: the tool's file is loaded as a module and just that function
+    (and the tmproot_path it calls) is run, rather than reimplemented here where a second copy could drift."""
 
     def __init__(self, fx):
         self.fx = fx
@@ -2094,7 +2125,10 @@ class RmRoot:
         self.prefix.mkdir()
 
     def rm(self, name):
-        return self.fx.sh(RM_TMPROOT, FLEET_CANONICALS_SH, name, env={"FLEET_STATE": self.state, "FLEET_TMPROOT_PREFIX": self.prefix})
+        e = dict(self.fx.env, FLEET_STATE=str(self.state), FLEET_TMPROOT_PREFIX=str(self.prefix))
+        p = subprocess.run([sys.executable, "-c", RM_TMPROOT, str(TOOL), name], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=e)
+        return R(p.returncode, p.stdout.rstrip("\n"))
 
 
 @pytest.fixture
@@ -2238,6 +2272,25 @@ def test_dedupe_never_deletes_the_survivors_root(fx):
             "dedupe altered the surviving session's tmproot record")
 
 
+def test_dedupe_stops_the_process_and_deletes_the_row(fx):
+    # BOTH halves are required: a TERMed session still holds a `done` row under --all, which is the
+    # clutter closing exists to remove. `claude rm <id>` deletes the row and keeps the transcript.
+    with fx.sleeper(2) as (old, new):
+        rows = [{"pid": old.pid, "id": "old1", "name": "beta-canonical", "startedAt": 1000},
+                {"pid": new.pid, "id": "new1", "name": "beta-canonical", "startedAt": 9000}]
+        env = dict(rost(fx), FLEET_AGENTS_JSON_CMD=fx.cat(fx.agents("dd-rm.json", rows)))
+        r = fx.run("dedupe", "beta-canonical", env=env)
+        chk(not alive(old.pid) and alive(new.pid), "dedupe stops the older duplicate's process and only that one", "dedupe (rc=%s): %s" % (r.rc, r.out))
+        chk(fx.launches().split("\n")[:-1] == ["rm old1"], "dedupe deletes the older duplicate's row, with `claude rm <id>`, and no other",
+            "dedupe's claude calls: %r (%s)" % (fx.launches(), r.out))
+    with fx.sleeper(2) as (old, new):
+        rows[0]["pid"], rows[1]["pid"] = old.pid, new.pid
+        env["FLEET_CLAUDE_CMD"] = "/usr/bin/false"
+        r = fx.run("dedupe", "beta-canonical", env=env)
+        chk("could not delete row old1; it will still be listed under --all" in r.out and "1 target(s)" in r.out,
+            "a row `claude rm` cannot delete is reported, not hidden", "dedupe with a failing claude rm (rc=%s): %s" % (r.rc, r.out))
+
+
 def test_refresh_deletes_the_old_root_only_never_the_new_one(fx):
     e2e = fx.T / "refresh-e2e"
     state, prefix = e2e / "state", e2e / "tmproots"
@@ -2315,6 +2368,24 @@ def test_resume_fork_advisory_fires_only_for_a_newer_handoff(fx):
     chk("NEWER than the transcript" not in r.out, "the advisory stays quiet when the handoff is older than the transcript",
         "advisory fired for an older handoff: %s" % r.out)
 
+
+
+# ---- wait-for-reset: which reset it waits for ----------------------------------------------------------------
+
+def test_wait_for_reset_waits_for_the_newest_reset(fx):
+    # Newest wins, because a fresher payload reflects the current window: the status line's cache holds a
+    # payload per session, and an older session's stamp is a window that has already passed.
+    cache = fx.T / "run" / "claude-usage"
+    cache.mkdir()
+    stamps = (1793466000, 1793476800, 1793469600)
+    for i, t in enumerate(stamps):
+        (cache / ("s%d.json" % i)).write_text(json.dumps({"five_hour_resets_at": t, "seven_day_resets_at": 1794042000}))
+    r = fx.run("wait-for-reset", "--dry-run", env={"TZ": "UTC"})
+    want = time.strftime("window resets %H:%M UTC", time.gmtime(max(stamps)))
+    chk(r.rc == 0 and want in r.out, "wait-for-reset takes the newest of several cached resets",
+        "wait-for-reset did not read the newest reset (rc=%s, wanted '%s'): %s" % (r.rc, want, r.out))
+    chk(time.strftime("window resets %H:%M UTC", time.gmtime(min(stamps))) not in r.out,
+        "...and not the oldest", "wait-for-reset read the oldest reset: %s" % r.out)
 
 
 # ---- clean: scratch roots whose session is gone -------------------------------------------------------
@@ -2429,6 +2500,27 @@ def test_clean_keeps_the_roots_of_a_seat_the_listing_omits_while_its_process_liv
     r = c.fc()
     chk(r.rc == 0 and not (c.prefix / "c-ghost-MMMMMM").exists() and not (c.prefix / "c-ghost-NNNNNN").exists(),
         "with no live process behind it, an unlisted seat's roots are removed", "clean kept a gone seat's roots (rc=%s): %s" % (r.rc, r.out))
+
+
+def test_clean_keeps_the_roots_of_a_seat_the_fresh_snapshot_does_not_read_dead(fx):
+    # A fresh snapshot adds every seat it shows live or cannot read: either may own a root, though the
+    # sessions list omits it and no pid record names it.
+    c = Clean(fx, ["ghost-canonical"])
+    c.mkroot("c-ghost-SSSSSS")
+    r = c.fc()
+    chk(r.rc == 0 and not (c.prefix / "c-ghost-SSSSSS").exists(), "with the snapshot listing no seat, a gone seat's root is removed (control)",
+        "control: clean kept the root (rc=%s): %s" % (r.rc, r.out))
+    for state in ("unknown", "live"):
+        if not c.exists("c-ghost-SSSSSS"):
+            c.mkroot("c-ghost-SSSSSS")
+        (fx.T / "sessions.json").write_text(json.dumps({"version": 1, "takenAt": fx.now, "seats": {"ghost-canonical": {"state": state, "why": "x"}}}))
+        r = c.fc()
+        chk(r.rc == 0 and (c.prefix / "c-ghost-SSSSSS").is_dir() and seq(r.out, "c-ghost-SSSSSS", "live process"),
+            "clean keeps the root of a seat the snapshot reads %s" % state, "clean removed the root of a seat read %s (rc=%s): %s" % (state, r.rc, r.out))
+    (fx.T / "sessions.json").write_text(json.dumps({"version": 1, "takenAt": fx.now, "seats": {"ghost-canonical": {"state": "dead", "why": "x"}}}))
+    r = c.fc()
+    chk(r.rc == 0 and not (c.prefix / "c-ghost-SSSSSS").exists(), "...and removes it once the snapshot reads the seat dead",
+        "clean kept the root of a seat read dead (rc=%s): %s" % (r.rc, r.out))
 
 
 def test_clean_refuses_where_it_cannot_see_live_processes(fx):

@@ -32,6 +32,21 @@ Entries are newest first.
 
 ---
 
+## 2026-12-01 (`fleet-canonicals dedupe`, `clean` and `wait-for-reset` run in Python; nothing to do)
+
+Nothing to do. Pull and apply as usual.
+
+The three housekeeping verbs now run in the Python entry point instead of the bash body behind it, with
+every flag, exit status and line of output unchanged. `clean` reads the sessions list, the snapshot, the
+pid records and the temp roots in its own process (one call of 13 roots: 47 tool launches to 3), `dedupe`
+finds its own session by reading `/proc` instead of one `ps` per ancestor (22 to 3), and
+`wait-for-reset` reads the usage cache once and sleeps in process (11 to 2). One message differs: a cached
+reset value that is not a whole number printed a bash arithmetic error naming the script's line; it now
+prints one `fleet-canonicals:` line, and the exit status and stdout are the same. A `wait-for-reset`
+already armed keeps the old code until it exits.
+
+---
+
 ## 2026-12-01 (`fleet-repo check`: a detached checkout is one finding; nothing to do)
 
 `fleet-repo check` on a standard clone whose checkout is on a detached HEAD printed a second finding

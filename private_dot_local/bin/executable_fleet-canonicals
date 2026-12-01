@@ -7,16 +7,18 @@ output text and the FLEET_* variables they read are those of the bash body it fr
 each verb is for); `fleet-canonicals help` prints the usage.
 
 WHAT RUNS HERE AND WHAT DOES NOT. A verb is ported whole or not at all:
-  * in this process: `status`, `list`, the handoff verbs `handoff`, `stage` and `place`, and the
-    request queue's verbs `request`, `follow`, `serve-requests` and `snapshot` (the queue file,
-    fleet-canonicals-queue, is loaded as a module, so no interpreter starts for them);
-  * everything else (`up`/`start`, `down`/`stop`, `refresh`, `resume`, `init`, `dedupe`, `clean`,
-    `wait-for-reset`, `resume-at`, help, and an unknown word) is `exec`
-    of bash on the bash body with the arguments unchanged. FLEET_CANONICALS_SH names another body.
+  * in this process: `status`, `list`, the handoff verbs `handoff`, `stage` and `place`, the
+    housekeeping verbs `dedupe`, `clean` and `wait-for-reset`, and the request queue's verbs
+    `request`, `follow`, `serve-requests` and `snapshot` (the queue file, fleet-canonicals-queue, is
+    loaded as a module, so no interpreter starts for them);
+  * everything else (`up`/`start`, `down`/`stop`, `refresh`, `resume`, `init`, `resume-at`, help,
+    and an unknown word) is `exec` of bash on the bash body with the arguments unchanged. FLEET_CANONICALS_SH names another body.
     The body reads FLEET_CANONICALS_ARGV0, set here to the path this tool was invoked as, where it
     would have read $0.
-  The bash body keeps its own `handoff`, `stage` and `place` for now: its handoff gate (used by `down`
-  and `refresh`) still calls the body's `cmd_handoff`, and moves with those verbs.
+  The bash body keeps its own copy of every ported verb and helper for now: the verbs still run
+  there (`down`, `up`, `refresh`, `resume`, `resume-at`) call `close_one`, `rm_tmproot`,
+  `self_pid_from_json`, the handoff gate and the usage-cache readers, and each copy goes with the
+  last verb that uses it.
 
 WHY IT EXISTS. `status` ran one `jq` per pid record in ~/.claude/sessions for each seat the
 snapshot read as dead (thousands of launches), and every timer pass started bash, then an
@@ -41,10 +43,13 @@ import json
 import math
 import os
 import re
+import shutil
 import signal
+import stat as stat_mod
 import subprocess
 import sys
 import time
+from decimal import Decimal, InvalidOperation
 
 # The modules loaded below are files without a .py suffix beside this one (a source tree, or a
 # directory chezmoi deploys into): never write bytecode next to them.
@@ -692,30 +697,49 @@ def expected_names() -> list:
     return sorted(found, key=collate_key)
 
 
-def agents_json():
-    """The sessions list as `claude agents --json` gives it, or None after the message the bash
-    body's `die` printed inside its command substitution (see the header: the caller goes on)."""
-    argv = AGENTS_CMD.split()
+def agents_list(cmd: str, quiet: bool = False):
+    """The sessions list a listing command gives, or None after the message the bash body's `die`
+    printed inside its command substitution (see the header: the caller goes on). The command's
+    program is found once through PATH, so its launch is one exec."""
+    argv = cmd.split()
+    if argv:
+        argv[0] = exe_path(argv[0])
     try:
         p = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) if argv else None
         rc, raw = (p.returncode, p.stdout) if p else (0, b"")
     except OSError:
         rc, raw = 127, b""
     if rc != 0:
-        err("fleet-canonicals: could not run: %s\n" % AGENTS_CMD)
+        if not quiet:
+            err("fleet-canonicals: could not run: %s\n" % cmd)
         return None
     text = raw.decode("utf-8", "surrogateescape").rstrip("\n")
     if not text:
-        err("fleet-canonicals: empty output from: %s\n" % AGENTS_CMD)
+        if not quiet:
+            err("fleet-canonicals: empty output from: %s\n" % cmd)
         return None
     try:
         rows = json.loads(text)
     except ValueError:
         rows = None
     if not isinstance(rows, list):
-        err("fleet-canonicals: output of '%s' is not a JSON array\n" % AGENTS_CMD)
+        if not quiet:
+            err("fleet-canonicals: output of '%s' is not a JSON array\n" % cmd)
         return None
     return rows
+
+
+def agents_json():
+    """The live sessions list (`claude agents --json`)."""
+    return agents_list(AGENTS_CMD)
+
+
+def exe_path(name: str) -> str:
+    """A program as the shell would find it: a name with a slash as given, else the first match on
+    PATH, else the name itself (whose launch then fails as the shell's would)."""
+    if "/" in name:
+        return name
+    return which(name) or name
 
 
 def report_line(name: str, rows) -> str:
@@ -1619,6 +1643,679 @@ def cmd_stage(args: list) -> int:
     return 0
 
 
+# ---- housekeeping: dedupe, clean, wait-for-reset ---------------------------------------------------
+
+TMPROOT_PREFIX = os.environ.get("FLEET_TMPROOT_PREFIX") or "/tmp"
+CLEAN_MIN_AGE = 600
+ROOT_TAIL = r"[A-Za-z0-9]{6}"
+
+
+def agents_all_cmd() -> str:
+    """The command listing every row, exited ones too: a fixture command answers both views."""
+    if os.environ.get("FLEET_AGENTS_JSON_ALL_CMD"):
+        return os.environ["FLEET_AGENTS_JSON_ALL_CMD"]
+    if os.environ.get("FLEET_AGENTS_JSON_CMD"):
+        return AGENTS_CMD
+    return AGENTS_CMD + " --all"
+
+
+def jq_present(v) -> bool:
+    """jq's `// empty`: null and false give nothing."""
+    return v is not None and v is not False
+
+
+def jq_order(v):
+    """jq's order across types for sort_by: null, false, true, numbers, strings, arrays, objects."""
+    if v is None:
+        return (0, 0)
+    if v is False:
+        return (1, 0)
+    if v is True:
+        return (2, 0)
+    if is_number(v):
+        return (3, v)
+    if isinstance(v, str):
+        return (4, v)
+    return (5 if isinstance(v, list) else 6, 0)
+
+
+def jq_index_error(rows, field: str) -> str:
+    """The message jq gives when a listing holds an element it cannot index by FIELD (anything but an
+    object or null), else "". The bash body let jq fail on it, which stopped that jq program: no
+    output from it, so a verb that kills acted on nothing there."""
+    for r in rows:
+        if r is not None and not isinstance(r, dict):
+            kind = ("string" if isinstance(r, str) else "boolean" if isinstance(r, bool)
+                    else "number" if is_number(r) else "array")
+            return 'jq: error (at <stdin>:0): Cannot index %s with string ("%s")\n' % (kind, field)
+    return ""
+
+
+def parent_pid(pid: int):
+    """The parent of a process, from /proc where there is one, else `ps` (macOS); None for none."""
+    if os.path.exists("/proc/self/stat"):
+        try:
+            with open("/proc/%d/stat" % pid, "rb") as fh:
+                data = fh.read().decode("utf-8", "replace")
+            return int(data.rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            return None
+    try:
+        p = subprocess.run([exe_path("ps"), "-o", "ppid=", "-p", str(pid)], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        return int(p.stdout.decode().replace(" ", "").strip() or "x")
+    except (OSError, ValueError):
+        return None
+
+
+def self_pid_from_rows(rows) -> str:
+    """The pid of the session this command is running inside, if it is listed ("" when not): never
+    signaled, because killing it mid-run would look exactly like a crash. The harness's session id
+    first (it is not exported into a session's own shell, so this seldom answers); else this
+    process's ancestors, against the listed pids."""
+    sid = os.environ.get("CLAUDE_SESSION_ID") or ""
+    if sid:
+        printed = []
+        for r in rows:
+            if r is not None and not isinstance(r, dict):
+                err(jq_index_error([r], "sessionId"))
+                break
+            if isinstance(r, dict) and r.get("sessionId") == sid and jq_present(r.get("pid")):
+                printed.append(jq_str(r.get("pid")))
+        if printed and printed[0]:
+            return printed[0]
+    listed = set()
+    for r in rows:
+        if r is not None and not isinstance(r, dict):
+            err(jq_index_error([r], "pid"))
+            break
+        if isinstance(r, dict) and jq_present(r.get("pid")):
+            listed.add(jq_str(r.get("pid")))
+    if not listed:
+        return ""
+    p = os.getpid()
+    while p is not None and p > 1:
+        if str(p) in listed:
+            return str(p)
+        p = parent_pid(p)
+    return ""
+
+
+def signal_pid(pid: str, sig: int) -> bool:
+    """`kill -SIG PID`, quietly: True when the signal was sent."""
+    if not re.fullmatch(r"[0-9]+", pid or ""):
+        return False
+    try:
+        os.kill(int(pid), sig)
+    except (OSError, OverflowError, ValueError):
+        return False
+    return True
+
+
+def close_one(name: str, pid: str, ident: str, dry: int, verb: str = "close", ving: str = "closing") -> None:
+    """Stop a session's process (TERM, five one-second polls, then KILL), then delete its row.
+    BOTH halves are required: a TERMed session leaves the default listing but stays in `--all` as a
+    `done` row, which is the clutter closing exists to remove. `claude rm` deletes the row and keeps
+    the transcript, so the session stays resumable."""
+    if dry == 1:
+        out("would %s %-21s pid %s (id %s)\n" % (verb, name, pid, ident))
+        return
+    out("%-8s %-24s pid %s (id %s)\n" % (ving, name, pid or "none", ident))
+    # An exited session has a row but no live process: signaling is a no-op there, and an absent pid
+    # must not skip the row's deletion below.
+    if pid:
+        signal_pid(pid, signal.SIGTERM)
+    for _ in range(5):
+        if not signal_pid(pid, 0):
+            break
+        time.sleep(1)
+    if signal_pid(pid, 0):
+        out("  did not exit on TERM after 5s; sending KILL\n")
+        signal_pid(pid, signal.SIGKILL)
+    if ident:
+        try:
+            rc = subprocess.run([exe_path(os.environ.get("FLEET_CLAUDE_CMD") or "claude"), "rm", ident],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL).returncode
+        except OSError:
+            rc = 127
+        if rc != 0:
+            out("  could not delete row %s; it will still be listed under --all\n" % ident)
+
+
+def tmproot_path(name: str) -> str:
+    return "%s/%s.tmproot" % (FLEET_STATE, name)
+
+
+def tmproot_short(name: str) -> str:
+    s = name[:-len("-canonical")] if name.endswith("-canonical") else name
+    return s[:8]
+
+
+def first_line(path: str):
+    """`head -n 1`, or None where the file cannot be read."""
+    text = read_text(path)
+    return None if text is None else text.split("\n", 1)[0]
+
+
+def rm_tmproot(name: str) -> None:
+    """Delete the recorded temp root for NAME, GUARDED: only if the recorded value is exactly the
+    shape a launch makes for this name (PREFIX/c-<short>-XXXXXX, not a prefix match, not a glob over
+    PREFIX/c-<name>-*), and only if that path exists, is a directory and is not a link. Anything
+    else is left alone, the record included, so a mismatch stays visible. Callers decide WHEN it is
+    safe to call this; this decides only WHETHER the delete itself is safe once called."""
+    rp = tmproot_path(name)
+    if not os.access(rp, os.R_OK):
+        return
+    root = first_line(rp) or ""
+    if not re.fullmatch(re.escape("%s/c-%s-" % (TMPROOT_PREFIX, tmproot_short(name))) + ROOT_TAIL, root, re.S):
+        err("note     %-24s recorded temp root does not match the expected shape; leaving it alone: %s\n"
+            % (name, root or "<empty>"))
+        return
+    if os.path.exists(root) and not os.path.islink(root) and os.path.isdir(root):
+        shutil.rmtree(root, ignore_errors=True)
+        try:
+            os.unlink(rp)
+        except OSError:
+            pass
+    elif not os.path.exists(root) and not os.path.islink(root):
+        # The usual case on a stop or refresh: the scratch hook deletes the root at session end.
+        try:
+            os.unlink(rp)
+        except OSError:
+            pass
+        err("note     %-24s recorded temp root already gone (removed at session end); record cleared: %s\n"
+            % (name, root))
+    else:
+        err("note     %-24s recorded temp root is not a directory, or is a symlink; leaving it alone: %s\n"
+            % (name, root))
+
+
+def cleanup_tmproot_if_gone(name: str) -> None:
+    """Remove NAME's recorded root iff NO row for NAME is live right now: a fresh read, because the
+    rows just closed changed the answer."""
+    rows = agents_list(AGENTS_CMD, quiet=True)
+    if rows is None or jq_index_error(rows, "name"):
+        return
+    if sum(1 for r in rows if isinstance(r, dict) and r.get("name") == name) == 0:
+        rm_tmproot(name)
+
+
+def cmd_dedupe(args: list) -> int:
+    dry, only = 0, ""
+    for a in args:
+        if a == "--dry-run":
+            dry = 1
+        elif a.startswith("-"):
+            die("dedupe: unknown option '%s' (usage: dedupe [--dry-run] [<name>])" % a)
+        else:
+            if only:
+                die("dedupe: one canonical name at a time (got '%s' and '%s')" % (only, a))
+            only = a
+    # A name that is not on the roster is REFUSED, not skipped: a typo would otherwise walk the
+    # same path as a clean fleet ("0 target(s)", exit 0) and read as a completed dedupe.
+    names = expected_names()
+    if only and only not in names:
+        die("dedupe: '%s' is not a canonical name; expected one of: %s" % (only, " ".join(names)))
+    rows = agents_list(agents_all_cmd())
+    if rows is None:
+        rows = []           # the body's `die` ended only its command substitution (see the header)
+    self_pid = self_pid_from_rows(rows)
+    targets = 0
+    for name in ([only] if only else names):
+        if not name:
+            continue
+        # Only names that are BOTH expected and duplicated are eligible; newest first, drop the head,
+        # so the survivor is the one whose name would resolve anyway.
+        bad = jq_index_error(rows, "name")
+        if bad:
+            err(bad)
+            continue
+        mine = [r for r in rows if isinstance(r, dict) and r.get("name") == name]
+        if len(mine) <= 1:
+            continue
+        ordered = sorted(mine, key=lambda r: jq_order(r.get("startedAt")))
+        ordered.reverse()
+        lines = ["%s %s" % (jq_str(r.get("pid")) if jq_present(r.get("pid")) else "-", jq_str(r.get("id")))
+                 for r in ordered[1:]]
+        text = "\n".join(lines).rstrip("\n")
+        if not text:
+            continue
+        for line in text.split("\n"):
+            # `read -r pid id` with IFS=' ': the first field, then the rest with its edge spaces gone.
+            # The pid is a literal "-" when absent, because `read` would collapse an empty first field
+            # and put the id in it.
+            parts = line.lstrip(" ").split(" ", 1)
+            pid = parts[0]
+            ident = parts[1].strip(" ") if len(parts) > 1 else ""
+            if not ident:
+                continue        # the id, not the pid, is the guard: an exited row has no pid
+            if pid == "-":
+                pid = ""
+            if self_pid and pid == self_pid:
+                out("skip     %-24s pid %s is this session\n" % (name, pid))
+                continue
+            targets += 1
+            close_one(name, pid, ident, dry, "close", "closing")
+        if dry != 1:
+            cleanup_tmproot_if_gone(name)
+    out("%d target(s)\n" % targets)
+    return 0
+
+
+def stat_mtime(path: str):
+    """`stat -c %Y`: the modification time in seconds, through a link; None where unreadable."""
+    try:
+        return os.stat(path).st_mtime_ns // 1000000000
+    except OSError:
+        return None
+
+
+def snapshot_nondead_seats() -> list:
+    """`.seats | to_entries[] | select(.value.state != "dead") | .key` of the snapshot."""
+    doc = snapshot_doc()
+    seats = doc.get("seats") if isinstance(doc, dict) else None
+    if isinstance(seats, dict):
+        items = list(seats.items())
+    elif isinstance(seats, list):
+        items = list(enumerate(seats))
+    else:
+        return []
+    found = []
+    for k, v in items:
+        if isinstance(v, dict):
+            state = v.get("state")
+        elif v is None:
+            state = None
+        else:
+            break               # jq's error ended the stream here
+        if state != "dead":
+            found.append(jq_str(k))
+    return found
+
+
+def clean_keep_for(short: str, rows: list, names: str, unlisted: set) -> str:
+    """Which roots of this short name a running session may own: `none`, `all`, `live` (a live
+    process the listing omits holds the name), or the one root path to keep. UNLISTED is the set of
+    names a live pid record or the snapshot holds."""
+    live = []
+    for n in names.split("\n"):
+        if not n or tmproot_short(n) != short:
+            continue
+        bad = jq_index_error(rows, "name")
+        if bad:
+            err(bad)
+            live.append("%s:" % n)      # no count: neither none nor one, so the roots are kept
+            continue
+        count = sum(1 for r in rows if isinstance(r, dict) and r.get("name") == n)
+        if count == 0:
+            if n not in unlisted:
+                continue
+            live.append("%s:live" % n)
+        else:
+            live.append("%s:%d" % (n, count))
+    if not live:
+        return "none"
+    # More than one name sharing the short, or more than one session under one name: each may own a
+    # root of this shape, and nothing records which is whose.
+    if len(live) != 1:
+        return "all"
+    n, count = live[0].split(":", 1)[0], live[0].rsplit(":", 1)[-1]
+    if count == "live":
+        return "live"
+    if count != "1":
+        return "all"
+    rp = tmproot_path(n)
+    if not os.access(rp, os.R_OK):
+        return "all"
+    root = first_line(rp) or ""
+    if not root or not os.path.isdir(root):
+        return "all"
+    holder = [r for r in rows if isinstance(r, dict) and r.get("name") == n][0].get("startedAt")
+    started = holder if isinstance(holder, str) else (str(int(holder)) if isinstance(holder, int)
+                                                     and not isinstance(holder, bool) else "")
+    if not re.fullmatch(r"[0-9]+", started):
+        return "all"
+    started = int(started)
+    started = started // 1000 if started > 100000000000 else started
+    rec_m = stat_mtime(rp)
+    if rec_m is None:
+        return "all"
+    # A launch writes the record moments before it starts the session; a record written well AFTER
+    # the session started belongs to some later launch, and this session's own root is unknown.
+    if rec_m > started + 120:
+        return "all"
+    return root
+
+
+def live_process_names(names: str):
+    """The names a live process holds by Claude Code's per-process records, which the sessions list
+    may omit: the queue's check, over the records read once. None when the check cannot run."""
+    q = queue_module()
+    if q is None:
+        return None
+    records = [(q.Path(r.path), r.qdoc) for r in pid_records() if r.qdoc is not UNSET and r.is_file]
+    try:
+        return set(n for n in names.split() if q.live_pid_entries(n, records))
+    except Exception:
+        return None
+
+
+def cmd_clean(args: list) -> int:
+    dry = 0
+    for a in args:
+        if a == "--dry-run":
+            dry = 1
+        else:
+            die("clean: unknown argument '%s' (usage: clean [--dry-run])" % a)
+    # Fail closed: an unreadable listing is not an empty fleet, and reading it as one would remove
+    # every root.
+    rows = agents_json()
+    if rows is None:
+        return 2
+    rc, names = all_canonical_names()
+    if rc != 0:
+        die("clean: the canonical names could not be read (fleet-decl exit %d)" % rc)
+    if not names:
+        die("clean: no canonical names declared -- cannot tell this tool's roots from anything else")
+    shorts = sorted(set(tmproot_short(n) for n in names.split("\n") if n), key=collate_key)
+    # Seats the live listing omits while their process runs. Fail closed.
+    if in_sandbox():
+        err("clean: refusing to run inside a sandbox: other sessions' processes are hidden\n")
+        err("  from here, so every seat the sessions list omits would read as gone. Run it from a plain terminal.\n")
+        return 2
+    if queue_script() is None:
+        err("clean: fleet-canonicals-queue is not installed beside %s, so live processes the sessions list "
+            "omits cannot be found; removing nothing\n" % ARGV0)
+        return 2
+    unlisted = live_process_names(names)
+    if unlisted is None:
+        err("clean: the live-process check failed; removing nothing\n")
+        return 2
+    # A fresh snapshot adds every seat it shows live or cannot read: either may own a root.
+    snapshot_gate("clean")
+    unlisted.update(snapshot_nondead_seats())
+    now = int(time.time())
+    try:
+        entries = sorted((n for n in os.listdir(TMPROOT_PREFIX) if n.startswith("c-")), key=collate_key)
+    except OSError:
+        entries = []
+    removed = failed = 0
+    for base in entries:
+        d = "%s/%s" % (TMPROOT_PREFIX, base)
+        if not os.path.lexists(d):
+            continue
+        owner = ""
+        for s in shorts:
+            if re.fullmatch("c-" + re.escape(s) + "-" + ROOT_TAIL, base, re.S):
+                owner = s
+                break
+        if not owner:
+            out("keep     %s  (not the shape of a root made for a declared canonical)\n" % d)
+            continue
+        if os.path.islink(d) or not os.path.isdir(d):
+            out("keep     %s  (not a real directory)\n" % d)
+            continue
+        # The caller's own root, whatever the records say.
+        if (os.environ.get("CLAUDE_CODE_TMPDIR") or "") == d or ((os.environ.get("TMPDIR") or "") + "/").startswith(d + "/"):
+            out("keep     %s  (this session's own root)\n" % d)
+            continue
+        keep = clean_keep_for(owner, rows, names, unlisted)
+        if keep == "all":
+            out("keep     %s  (a running session under that name may own it)\n" % d)
+            continue
+        if keep == "live":
+            out("keep     %s  (a live process holds the name, though the sessions list omits it)\n" % d)
+            continue
+        if keep != "none" and keep == d:
+            out("keep     %s  (the running session's recorded root)\n" % d)
+            continue
+        mt = stat_mtime(d)
+        if mt is None or now - mt < CLEAN_MIN_AGE:
+            out("keep     %s  (younger than %ss, or its age is unknown; a launch may be starting)\n"
+                % (d, CLEAN_MIN_AGE))
+            continue
+        if dry == 1:
+            out("would remove %s\n" % d)
+            removed += 1
+            continue
+        shutil.rmtree(d, ignore_errors=True)
+        if not os.path.exists(d):
+            out("removed  %s\n" % d)
+            removed += 1
+            # A record that named this root now names nothing; clear it so `down` does not report it.
+            for n in names.split("\n"):
+                if not n:
+                    continue
+                rp = tmproot_path(n)
+                if os.access(rp, os.R_OK) and first_line(rp) == d:
+                    try:
+                        os.unlink(rp)
+                    except OSError:
+                        pass
+        else:
+            err("FAILED   %s  (could not remove it)\n" % d)
+            failed = 1
+    out("%d root(s) %s\n" % (removed, "would be removed" if dry == 1 else "removed"))
+    return failed
+
+
+# ---- wait-for-reset ----------------------------------------------------------------------------------
+
+def usage_cache_dir() -> str:
+    return "%s/claude-usage" % (os.environ.get("XDG_RUNTIME_DIR") or "/tmp")
+
+
+def usage_cache_present() -> bool:
+    """Any reset source at all: a `*.json` file there (a link to one counts, a hidden name does not)."""
+    d = usage_cache_dir()
+    try:
+        return any(n.endswith(".json") and not n.startswith(".") and os.path.isfile("%s/%s" % (d, n))
+                   for n in os.listdir(d))
+    except OSError:
+        return False
+
+
+def jq_lines(v) -> list:
+    """What `jq -r` prints for a value, as lines: a string raw, a number as its literal's canonical
+    text, a container pretty-printed."""
+    if isinstance(v, str):
+        return v.split("\n")
+    if v is True:
+        return ["true"]
+    if isinstance(v, Decimal):
+        return [str(v)]
+    if isinstance(v, (list, dict)):
+        return jq_pretty(v, 0).split("\n")
+    return [json.dumps(v)]
+
+
+def jq_pretty(v, depth: int) -> str:
+    pad, inner = "  " * depth, "  " * (depth + 1)
+    if isinstance(v, list):
+        if not v:
+            return "[]"
+        return "[\n" + ",\n".join(inner + jq_pretty(x, depth + 1) for x in v) + "\n" + pad + "]"
+    if isinstance(v, dict):
+        if not v:
+            return "{}"
+        return "{\n" + ",\n".join("%s%s: %s" % (inner, json.dumps(k, ensure_ascii=False), jq_pretty(x, depth + 1))
+                                  for k, x in v.items()) + "\n" + pad + "}"
+    if isinstance(v, Decimal):
+        return str(v)
+    return json.dumps(v, ensure_ascii=False)
+
+
+def sort_n_key(line: str):
+    """GNU `sort -n`'s key: the leading blanks, a minus sign, digits and one decimal point read as a
+    number (0 where there is none); equal numbers fall back to the whole line in the locale's order."""
+    m = re.match(r"[ \t]*(-?[0-9]*\.?[0-9]*)", line)
+    txt = m.group(1) if m else ""
+    try:
+        num = Decimal(txt) if re.search(r"[0-9]", txt) else Decimal(0)
+    except InvalidOperation:
+        num = Decimal(0)
+    return (num, collate_key(line))
+
+
+def usage_reset_epoch(key: str = "five_hour_resets_at"):
+    """(text, ok): the newest reset stamp for one window across this machine's cached status-line
+    payloads, read once in process. OK is False where the body's pipeline (`find | xargs jq | sort |
+    tail`, under pipefail) would have failed: no cache directory, a file jq could not open, a payload
+    that does not parse, or a last payload that is neither an object nor null. Then the caller treats
+    the cache as holding nothing, as it did, though the text is still what the pipeline printed."""
+    d = usage_cache_dir()
+    if not os.path.isdir(d):
+        return "", False
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return "", False
+    chunks, ok = [], True
+    for n in names:
+        p = "%s/%s" % (d, n)
+        try:
+            if not n.endswith(".json") or not stat_mod.S_ISREG(os.lstat(p).st_mode):
+                continue
+            with open(p, "rb") as fh:
+                chunks.append(fh.read())
+        except OSError:
+            ok = False
+    # jq reads the files as ONE stream, so a document cut off at the end of one runs on into the next.
+    text = b"".join(chunks).decode("utf-8", "replace")
+    dec = json.JSONDecoder(parse_float=Decimal, parse_int=Decimal)
+    lines, i, last_err = [], 0, False
+    while True:
+        while i < len(text) and text[i] in " \t\r\n":
+            i += 1
+        if i >= len(text):
+            break
+        try:
+            doc, i = dec.raw_decode(text, i)
+        except ValueError:
+            ok = False
+            break
+        if isinstance(doc, dict):
+            last_err = False
+            v = doc.get(key)
+            if jq_present(v):
+                lines.extend(jq_lines(v))
+        else:
+            last_err = doc is not None
+    if last_err:
+        ok = False
+    return (max(lines, key=sort_n_key) if lines else ""), ok
+
+
+def date_out(args: list):
+    """`date ARGS` quietly: its output without the final newline, None where it failed."""
+    try:
+        p = subprocess.run([exe_path("date")] + args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                           stderr=subprocess.DEVNULL)
+    except OSError:
+        return None
+    return p.stdout.decode("utf-8", "surrogateescape").rstrip("\n") if p.returncode == 0 else None
+
+
+def parse_time(at: str):
+    """A human-written time as epoch seconds, by `date`: GNU's free-form `-d`, else the BSD forms,
+    most specific first (BSD parses greedily and takes a prefix). None when no form takes it."""
+    for args in (["-d", at, "+%s"],
+                 ["-j", "-f", "%Y-%m-%dT%H:%M:%S", at, "+%s"],
+                 ["-j", "-f", "%Y-%m-%d %H:%M:%S", at, "+%s"],
+                 ["-j", "-f", "%Y-%m-%d %H:%M:%S", at + ":00", "+%s"],
+                 ["-j", "-f", "%Y-%m-%d %H:%M:%S", at + " 00:00:00", "+%s"],
+                 ["-j", "-f", "%H:%M:%S", at, "+%s"],
+                 ["-j", "-f", "%H:%M:%S", at + ":00", "+%s"]):
+        got = date_out(args)
+        if got is not None:
+            return got
+    return None
+
+
+def fmt_epoch(epoch: str, fmt: str) -> str:
+    """An epoch second as local time, in process (no `date` launch)."""
+    import locale
+    try:
+        locale.setlocale(locale.LC_TIME, "")
+    except locale.Error:
+        pass
+    try:
+        # `date -d @N` takes a fraction too (not an exponent): the whole seconds are the time.
+        return time.strftime(fmt, time.localtime(int(Decimal(epoch)) if re.fullmatch(r"-?[0-9]+(\.[0-9]*)?", epoch) else int(epoch)))
+    except (OverflowError, OSError, ValueError, InvalidOperation):
+        return ""
+
+
+def no_reset_die(verb: str) -> None:
+    """No 5-hour reset is cached and no --at was given. With no cache at all the machine records no
+    usage, and --at is the whole interface. On a plan whose only rolling limit is the 7-day window
+    the payload's five_hour is null, so waiting is not the answer: say so, with the weekly reset
+    time, rather than report "nothing cached" as if a later retry would help. USAGE_WINDOW=5h says a
+    5-hour window is expected, so the plain message applies there."""
+    if not usage_cache_present():
+        die("%s: no usage reset time is recorded on this machine (nothing in %s/*.json, which a status-line "
+            "recorder writes where one is installed). Pass --at '<time>' to wait until a time of your choosing"
+            % (verb, usage_cache_dir()))
+    if (os.environ.get("USAGE_WINDOW") or "auto") != "5h":
+        weekly = usage_reset_epoch("seven_day_resets_at")[0]
+        if weekly:
+            die("%s: this plan has no 5-hour window (the weekly one resets %s); a resume-after-reset is not "
+                "meaningful on a 7-day-only plan. Pass --at '<time>' to wait for a time of your choosing, or "
+                "set USAGE_WINDOW=5h if a 5-hour window is expected"
+                % (verb, fmt_epoch(weekly, "%a %Y-%m-%d %H:%M %Z")))
+    die("%s: no reset time cached yet -- pass --at '<time>' instead" % verb)
+
+
+def cmd_wait_for_reset(args: list) -> int:
+    """Block until the usage window resets, then exit; it launches nothing. This is the in-session
+    form: a live session runs it with the Bash tool's run_in_background and the harness re-invokes
+    that session when it exits. It prints its own pid first, so that "verify it is armed" is one
+    check."""
+    dry, at, grace = 0, "", 60
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--dry-run":
+            dry = 1
+        elif a == "--at":
+            i += 1
+            at = args[i] if i < len(args) else ""
+        else:
+            die("wait-for-reset: unknown argument '%s'" % a)
+        i += 1
+    if at:
+        target = parse_time(at)
+        ok = target is not None
+    else:
+        target, ok = usage_reset_epoch()
+    if not ok:
+        if not at:
+            no_reset_die("wait-for-reset")
+        die("wait-for-reset: could not parse time '%s'" % at)
+    if not target:
+        no_reset_die("wait-for-reset")
+    # Wakes slightly AFTER the reported reset, since the stamp is the boundary itself and a launch
+    # can still be refused at that moment. Never negative: a target in the past means "go now".
+    whole = re.fullmatch(r"[ \t]*(-?[0-9]+)[ \t]*", target)
+    delay = None
+    if whole:
+        delay = max(0, int(whole.group(1)) - int(time.time()) + grace)
+    else:
+        # A cached value that is not a whole number (the body's arithmetic failed with its own message,
+        # left the delay empty, and went on: "in 0m", and no wait).
+        err("fleet-canonicals: wait-for-reset: the reset value '%s' is not a whole number of seconds\n" % target)
+    out("wait-for-reset: ARMED pid %d -- window resets %s, waking %ds later, in %dm\n"
+        % (os.getpid(), fmt_epoch(target, "%H:%M %Z"), grace, (delay or 0) // 60))
+    if dry == 1:
+        out("wait-for-reset: dry run -- not sleeping\n")
+        return 0
+    if delay is not None:
+        time.sleep(delay)
+    out("wait-for-reset: reset passed at %s -- resume work\n" % time.strftime("%H:%M %Z"))
+    return 0
+
+
 def exec_bash(args: list) -> None:
     """Hand a verb that is not ported to the bash body, arguments unchanged. Python starts with
     SIGPIPE and SIGXFSZ ignored, and an ignored signal stays ignored across exec, which would change
@@ -1641,11 +2338,12 @@ def main(argv: list) -> int:
     verb = argv[0] if argv else ""
     if verb in ("request", "follow", "serve-requests", "snapshot"):
         return run_queue(argv)
-    if verb in ("list", "status", "handoff", "place", "stage"):
+    if verb in ("list", "status", "handoff", "place", "stage", "dedupe", "clean", "wait-for-reset"):
         signal.signal(signal.SIGPIPE, signal.SIG_DFL)
         if verb == "status":
             return cmd_status()
-        return {"list": cmd_list, "handoff": cmd_handoff, "place": cmd_place, "stage": cmd_stage}[verb](argv[1:])
+        return {"list": cmd_list, "handoff": cmd_handoff, "place": cmd_place, "stage": cmd_stage,
+                "dedupe": cmd_dedupe, "clean": cmd_clean, "wait-for-reset": cmd_wait_for_reset}[verb](argv[1:])
     exec_bash(argv)
     return 2
 
