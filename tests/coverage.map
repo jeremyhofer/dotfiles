@@ -86,9 +86,9 @@ test-git-ai-coauthor.sh             private_dot_local/bin/executable_git-ai-coau
 test-git-secret-scan.sh             private_dot_local/bin/executable_git-secret-scan dot_config/gitleaks/floor.toml
 test-git-snapshot.sh                private_dot_local/bin/executable_git-snapshot
 test-hc-status.sh                   private_dot_local/bin/executable_hc-status tests/stub-hc-server.py
-# hook-doctor's suite installs leak-guard, run-repo-gates and git-secret-scan from this tree.
+# hook-doctor's suite installs leak-guard, run-repo-gates, git-secret-scan, hook-launcher from here.
 test-hook-doctor.sh                 private_dot_local/bin/executable_hook-doctor private_dot_local/bin/executable_fleet-decl
-test-hook-doctor.sh                 private_dot_local/bin/executable_leak-guard private_dot_local/bin/executable_run-repo-gates
+test-hook-doctor.sh                 private_dot_local/bin/executable_leak-guard private_dot_local/bin/executable_run-repo-gates private_dot_local/bin/executable_hook-launcher
 test-hook-doctor.sh                 private_dot_local/bin/executable_git-secret-scan dot_config/gitleaks/floor.toml
 test-hook-doctor-chpwd.sh           .chezmoitemplates/zshrc.guard-check
 test-hook-launcher.py               private_dot_local/bin/executable_hook-launcher private_dot_local/bin/executable_us-spelling-lint dot_gitconfig mise.toml
@@ -110,7 +110,7 @@ test-kb-rename.sh                   private_dot_local/bin/executable_kb
 test-kb-root.sh                     private_dot_local/bin/executable_kb
 test-land.py                        private_dot_local/bin/executable_land
 test-verify-task-io.py              private_dot_local/bin/executable_verify-task-io
-test-leak-guard.sh                  private_dot_local/bin/executable_leak-guard private_dot_local/bin/executable_run-repo-gates private_dot_local/bin/executable_fleet-decl
+test-leak-guard.sh                  private_dot_local/bin/executable_leak-guard private_dot_local/bin/executable_run-repo-gates private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_hook-launcher
 test-leak-guard-perf.sh             private_dot_local/bin/executable_leak-guard private_dot_local/bin/executable_fleet-decl
 test-lint-tasknames.sh              private_dot_local/bin/executable_lint-tasknames dot_claude/skills/naming-build-tasks/SKILL.md
 test-lint-tasknames-allowances.py  private_dot_local/bin/executable_lint-tasknames
@@ -135,7 +135,7 @@ test-sops-key-loader.py             private_dot_local/bin/executable_sops-key-lo
 test-portability-lint.sh            private_dot_local/bin/executable_portability-lint
 test-register.sh                    private_dot_local/bin/executable_register private_dot_local/bin/executable_fleet-decl
 test-register-lint.sh               private_dot_local/bin/executable_register-lint private_dot_local/bin/executable_register
-test-run-repo-gates.sh              private_dot_local/bin/executable_run-repo-gates private_dot_local/bin/executable_leak-guard private_dot_local/bin/executable_fleet-decl
+test-run-repo-gates.sh              private_dot_local/bin/executable_run-repo-gates private_dot_local/bin/executable_leak-guard private_dot_local/bin/executable_hook-launcher private_dot_local/bin/executable_fleet-decl
 test-skill-externals-sync.sh        private_dot_local/bin/executable_skill-externals-sync
 test-spell-capture.sh               private_dot_local/bin/executable_spell-capture
 test-ui-shot.sh                     private_dot_local/bin/executable_ui-shot

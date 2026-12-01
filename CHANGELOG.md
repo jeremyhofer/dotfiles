@@ -32,6 +32,36 @@ Entries are newest first.
 
 ---
 
+## 2026-11-30 (`leak-guard` is Python, run through `hook-launcher`; ACTION on every machine: `python3` must be on git's PATH)
+
+**ACTION, on each machine after the apply.** The three configured hooks (`hook.publish-guard-*`)
+no longer run the guard through `sh`; they run `~/.local/bin/leak-guard`, whose first line is now
+`#!/usr/bin/env python3`, through `hook-launcher`, as `us-spelling-lint` already runs: where mise's
+`python3` will not start in a repository, the launcher runs the guard on the machine's own Python
+instead of refusing every commit there. A hook runs with the PATH of whatever started git, so check
+that `python3` resolves there, not only in an interactive shell:
+
+```sh
+env -i HOME="$HOME" PATH=/usr/bin:/bin sh -c 'command -v python3'   # the PATH a GUI git client or launchd job has
+hook-doctor check                                                    # GUARDED on every event = the guard still refuses
+```
+
+On macOS `/usr/bin/python3` (3.9) is enough: the tool uses the standard library only and loads on
+3.9. Where `python3` is not on a hook's PATH the guard cannot start, git reports the hook as failed,
+and the commit or push is refused (`env: 'python3': No such file or directory`): it fails closed,
+never open.
+A domain whose own tests or scripts run the guard as `sh <path>/leak-guard` must drop the `sh`.
+
+Behavior is the same, with far fewer process launches: the staged diff or pushed range is read in
+one git call and each gate runs one `grep` over every scanned line, where the shell version forked
+about 25 processes per staged file. Measured here with strace: a one-file commit went from 74
+execs to 47 (about 32 of those are the four `fleet-decl` calls, unchanged), and a 31-file commit from
+794 to 39. `grep -E` is still the matcher, so a domain's pattern files mean exactly what they did.
+It is stricter in a few places where the shell version passed silently:
+a pattern grep cannot compile, an unreadable commit-message file, a failing `git diff`, an added
+line starting with `++`, and a line grep would call binary now refuse or are scanned. A pushed
+file's hit line numbers are now the real line in the file.
+
 ## 2026-11-30 (`fleet-decl` is Python and starts `yq` once per call)
 
 Nothing to do. Pull and apply as usual; any machine that already runs the base's other Python tools
@@ -64,6 +94,7 @@ directories mise resolves for the base, once per run, instead of through mise's 
 its version through mise's configuration under HOME, so a Python tool reached through the `python3`
 shim failed inside every suite that gives itself its own HOME; each shim was also one more launch
 per call. If `mise env --json` cannot resolve them, the apply refuses and says so.
+||||||| parent of edabc5f (leak-guard is Python and runs through hook-launcher)
 
 ## 2026-11-30 (the apply's suites share one CPU budget with Nx; three load-sensitive tests fixed)
 

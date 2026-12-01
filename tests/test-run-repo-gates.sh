@@ -290,7 +290,7 @@ mkrepo work/ours
 echo "== the shipped configured-hook entries"
 shipped="$base/dot_gitconfig"
 for e in pre-commit commit-msg pre-push; do
-  want="sh \"\$HOME/.local/bin/leak-guard\" $e"
+  want="\"\$HOME/.local/bin/hook-launcher\" \"\$HOME/.local/bin/leak-guard\" $e"
   got=$(git config --file "$shipped" --get "hook.publish-guard-$e.command")
   [ "$got" = "$want" ] && ok "publish-guard-$e reads back intact" || bad "publish-guard-$e command" "got: $got"
   [ "$(git config --file "$shipped" --get-all "hook.publish-guard-$e.event")" = "$e" ] \
@@ -318,6 +318,7 @@ case "$(git --version)" in
     # gitconfig, which would pull in its other hooks).
     fh="$tmp/home"; mkdir -p "$fh/.dotlocal" "$fh/.local/bin" "$tmp/nohooks"
     cp "$guard"  "$fh/.local/bin/leak-guard"
+    cp "$base/private_dot_local/bin/executable_hook-launcher" "$fh/.local/bin/hook-launcher"
     cp "$runner" "$fh/.local/bin/run-repo-gates"
     cp "$base/private_dot_local/bin/executable_git-staged-run" "$fh/.local/bin/git-staged-run"
     printf '\\b(ZZP|ZZQ)(-ADR)?-[0-9]+\n' > "$fh/.dotlocal/git-leak-markers"

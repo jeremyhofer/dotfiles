@@ -37,7 +37,7 @@ while [ "$i" -lt 4000 ]; do printf 'clean line %s\n' "$i" >> "$r/big.txt"; i=$((
 printf 'and a ZZQ-77 marker at the end\n' >> "$r/big.txt"
 git -C "$r" add big.txt
 start=$(date +%s)
-out=$(HOME="$tmp" sh -c "cd '$r' && sh '$guard' pre-commit" 2>&1 || true)
+out=$(HOME="$tmp" sh -c "cd '$r' && '$guard' pre-commit" 2>&1 || true)
 elapsed=$(( $(date +%s) - start ))
 printf '%s' "$out" | grep -qE 'big\.txt:4001:.*ZZQ-77' || { echo "FAIL: the scan should report ZZQ-77 at big.txt line 4001"; echo "$out"; exit 1; }
 [ "$elapsed" -le 5 ] || { echo "FAIL: 4k-line scan took ${elapsed}s (>5s) -- per-line fork regression"; exit 1; }

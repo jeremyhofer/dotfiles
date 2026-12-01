@@ -47,7 +47,7 @@ command -v gitleaks >/dev/null 2>&1 || { bad "gitleaks on PATH" "git-secret-scan
 
 # --- fixtures -------------------------------------------------------------------------------------
 fh="$tmp/home"; mkdir -p "$fh/.dotlocal" "$fh/.local/bin" "$fh/.config/gitleaks"
-for s in leak-guard run-repo-gates git-secret-scan; do
+for s in leak-guard run-repo-gates git-secret-scan hook-launcher; do
   cp "$base/private_dot_local/bin/executable_$s" "$fh/.local/bin/$s"; chmod +x "$fh/.local/bin/$s"
 done
 [ -r "$base/dot_config/gitleaks/floor.toml" ] || { bad "the secret scan's floor config" "missing at $base/dot_config/gitleaks/floor.toml"; exit 1; }

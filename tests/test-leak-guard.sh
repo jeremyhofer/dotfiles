@@ -83,7 +83,7 @@ setpolicy() { _decl "$1" leakPolicy "$2"; }
 setdisable() { _decl "$1" leakDisable true; }
 setprefix() { _decl "$1" leakPrefix "$2"; }
 # Run the guard in a repo under the fixture domain: gate <repo> <mode> [args...]
-gate() { _r=$1; shift; HOME="$tmp" sh -c "cd '$_r' && sh '$guard' \"\$@\"" guard "$@"; }
+gate() { _r=$1; shift; HOME="$tmp" sh -c "cd '$_r' && '$guard' \"\$@\"" guard "$@"; }
 
 # 1) sensitive content in an UNSET-policy repo (treated public) -> BLOCK
 r=$(newrepo pub); stage "$r" "uses hush-term here"
@@ -221,12 +221,13 @@ out=$(push "$r" "$sha" "$Z" "$lacks" "$lacks" 2>&1) || {
   echo "FAIL: a clean new-branch push was refused when the remote holds a commit the clone lacks"
   printf '%s\n' "$out"; exit 1; }
 
-# 16e) a CRASH is never a silent refusal. A temp directory that does not exist fails the guard's
-# `mktemp`, an unintended exit under `set -e`: the push must still be refused, and the guard must
-# say an internal error refused it rather than end with no word.
-out=$(printf 'refs/heads/main %s refs/heads/main %s\n' "$sha" "$Z" \
-  | TMPDIR="$tmp/no-such-dir" gate "$r" pre-push origin https://public.example/x/y 2>&1) && {
-  echo "FAIL: a crashed guard let the push through"; exit 1; }
+# 16e) a CRASH is never a silent refusal. A commit-message file that cannot be opened is an
+# unintended failure inside the guard: the commit must still be refused, and the guard must say an
+# internal error refused it rather than end with no word. (The shell version died on a `mktemp` it
+# could not make; this one makes no temp files, and a message file it cannot read is the natural
+# crash left.)
+out=$(gate "$r" commit-msg "$tmp/no-such-message-file" 2>&1) && {
+  echo "FAIL: a crashed guard let the commit through"; exit 1; }
 case "$out" in
   *"leak-guard: internal error at line"*"refused"*) : ;;
   *) echo "FAIL: a crashed guard refused without saying so: $out"; exit 1 ;;
@@ -240,21 +241,21 @@ modehome() { # modehome <dir> <mode line>: a fixture HOME whose policy carries t
   printf '%s\n' "$2" >> "$1/.dotlocal/git-leak-policy"; }
 modehome "$tmp/warn-home" mode=warn
 r=$(newrepo warnmode); stage "$r" "the marker ZZQ-71 is here"
-out=$(HOME="$tmp/warn-home" sh -c "cd '$r' && sh '$guard' pre-commit" 2>&1) || {
+out=$(HOME="$tmp/warn-home" sh -c "cd '$r' && '$guard' pre-commit" 2>&1) || {
   echo "FAIL: warn mode refused a marker it should only report: $out"; exit 1; }
 case "$out" in
   *ZZQ-71*"leak-guard: WARNED"*) : ;;
   *) echo "FAIL: warn mode did not report the finding: $out"; exit 1 ;;
 esac
 case "$out" in *"BLOCKED"*) echo "FAIL: warn mode said BLOCKED: $out"; exit 1 ;; esac
-out=$(HOME="$tmp/warn-home" FLEET_RECORD="$tmp/absent.yaml" sh -c "cd '$r' && sh '$guard' pre-commit" 2>&1) || {
+out=$(HOME="$tmp/warn-home" FLEET_RECORD="$tmp/absent.yaml" sh -c "cd '$r' && '$guard' pre-commit" 2>&1) || {
   echo "FAIL: warn mode refused on an unusable record instead of reporting it: $out"; exit 1; }
 case "$out" in
   *"record is unusable"*"WARNED, not refused"*) : ;;
   *) echo "FAIL: warn mode hid a fail-closed refusal: $out"; exit 1 ;;
 esac
 modehome "$tmp/typo-home" mode=wran
-out=$(HOME="$tmp/typo-home" sh -c "cd '$r' && sh '$guard' pre-commit" 2>&1) && {
+out=$(HOME="$tmp/typo-home" sh -c "cd '$r' && '$guard' pre-commit" 2>&1) && {
   echo "FAIL: an unknown mode switched the guard off"; exit 1; }
 case "$out" in
   *"neither enforce nor warn; enforcing"*"BLOCKED"*) : ;;
@@ -269,7 +270,7 @@ cp "$tmp/.dotlocal/git-leak-sensitive" "$nomarkhome/.dotlocal/git-leak-sensitive
 cp "$tmp/.dotlocal/git-leak-policy"    "$nomarkhome/.dotlocal/git-leak-policy"
 # (git-leak-markers deliberately NOT copied -- simulates missing/partial apply)
 r=$(newrepo nomark); stage "$r" "see ZZQ-69 for detail"
-if HOME="$nomarkhome" sh -c "cd '$r' && sh '$guard' pre-commit"; then echo "FAIL: missing markers pattern file failed OPEN (allowed a marker)"; exit 1; fi
+if HOME="$nomarkhome" sh -c "cd '$r' && '$guard' pre-commit"; then echo "FAIL: missing markers pattern file failed OPEN (allowed a marker)"; exit 1; fi
 
 # 19) an INACTIVE gate (sensitive, in a private repo) must NOT be forced to fail closed just because
 # its file happens to also be missing -- only ACTIVE gates require their pattern file.
@@ -278,7 +279,7 @@ cp "$tmp/.dotlocal/git-leak-markers" "$nosenshome/.dotlocal/git-leak-markers"
 cp "$tmp/.dotlocal/git-leak-policy"  "$nosenshome/.dotlocal/git-leak-policy"
 # (git-leak-sensitive deliberately NOT copied)
 r=$(newrepo nosens); setpolicy "$r" private; stage "$r" "uses hush-term here"
-if ! HOME="$nosenshome" sh -c "cd '$r' && sh '$guard' pre-commit"; then echo "FAIL: inactive sensitive gate wrongly blocked on its own missing pattern file"; exit 1; fi
+if ! HOME="$nosenshome" sh -c "cd '$r' && '$guard' pre-commit"; then echo "FAIL: inactive sensitive gate wrongly blocked on its own missing pattern file"; exit 1; fi
 
 # --- private-url classification, against the fixture policy ---
 
@@ -342,7 +343,7 @@ cp "$tmp/.dotlocal/git-leak-sensitive" "$noallowhome/.dotlocal/git-leak-sensitiv
 cp "$tmp/.dotlocal/git-leak-policy"    "$noallowhome/.dotlocal/git-leak-policy"
 # (git-leak-allow deliberately NOT copied)
 r=$(newrepo allow_baseline); stagefile "$r" package-lock.json "$LOCKLINE"
-if HOME="$noallowhome" sh -c "cd '$r' && sh '$guard' pre-commit"; then echo "FAIL: lockfile registry URL should BLOCK with no allowlist (baseline control)"; exit 1; fi
+if HOME="$noallowhome" sh -c "cd '$r' && '$guard' pre-commit"; then echo "FAIL: lockfile registry URL should BLOCK with no allowlist (baseline control)"; exit 1; fi
 
 # 26) WITH the allow file, that same line in package-lock.json is exempt -> ALLOW
 r=$(newrepo allow_hit); stagefile "$r" package-lock.json "$LOCKLINE"
@@ -429,27 +430,27 @@ if gate "$r" pre-commit; then echo "FAIL: token after escaped tab not blocked"; 
 # $HOME has no .dotlocal at all here, and the record is the fixture one (the repo is strict).
 noguardhome="$tmp/noguard-home"; mkdir -p "$noguardhome"
 r=$(newrepo noguard); stage "$r" "see ZZQ-69 and hush-term"
-if ! HOME="$noguardhome" sh -c "cd '$r' && sh '$guard' pre-commit"; then echo "FAIL: a domain with no pattern files was refused (it configured no guard)"; exit 1; fi
+if ! HOME="$noguardhome" sh -c "cd '$r' && '$guard' pre-commit"; then echo "FAIL: a domain with no pattern files was refused (it configured no guard)"; exit 1; fi
 printf 'fix ZZQ-69 thing\n' > "$tmp/noguard-msg.txt"
-if ! HOME="$noguardhome" sh -c "cd '$r' && sh '$guard' commit-msg '$tmp/noguard-msg.txt'"; then echo "FAIL: no-guard commit-msg refused"; exit 1; fi
+if ! HOME="$noguardhome" sh -c "cd '$r' && '$guard' commit-msg '$tmp/noguard-msg.txt'"; then echo "FAIL: no-guard commit-msg refused"; exit 1; fi
 r2=$(newrepo noguard_push); sha=$(mkpush "$r2" "msg ZZQ-69" "content ZZQ-69 hush-term")
-if ! printf 'refs/heads/main %s refs/heads/main %s\n' "$sha" "$Z" | HOME="$noguardhome" sh -c "cd '$r2' && sh '$guard' pre-push origin https://public.example/x/y"; then echo "FAIL: no-guard pre-push refused"; exit 1; fi
+if ! printf 'refs/heads/main %s refs/heads/main %s\n' "$sha" "$Z" | HOME="$noguardhome" sh -c "cd '$r2' && '$guard' pre-push origin https://public.example/x/y"; then echo "FAIL: no-guard pre-push refused"; exit 1; fi
 # an EMPTY .dotlocal directory is still "no pattern file"
 mkdir -p "$noguardhome/.dotlocal"
-if ! HOME="$noguardhome" sh -c "cd '$r' && sh '$guard' pre-commit"; then echo "FAIL: an empty ~/.dotlocal was treated as a configured guard"; exit 1; fi
+if ! HOME="$noguardhome" sh -c "cd '$r' && '$guard' pre-commit"; then echo "FAIL: an empty ~/.dotlocal was treated as a configured guard"; exit 1; fi
 
 # N2) THE CONTROL for N1: the same repo and the same staged content, with only a markers file added,
 # BLOCKS. Without it N1 would also pass if the guard never blocked anything.
 guardedhome="$tmp/guarded-home"; mkdir -p "$guardedhome/.dotlocal"
 cp "$tmp/.dotlocal/git-leak-markers" "$guardedhome/.dotlocal/git-leak-markers"
-if HOME="$guardedhome" sh -c "cd '$r' && sh '$guard' pre-commit" 2>&1; then echo "FAIL: same content passed once a markers file existed (N1's control)"; exit 1; fi
+if HOME="$guardedhome" sh -c "cd '$r' && '$guard' pre-commit" 2>&1; then echo "FAIL: same content passed once a markers file existed (N1's control)"; exit 1; fi
 # (Either file alone activates it: case 18 above is the sensitive-file-only form.)
 
 # N3) "configured" is decided by EXISTENCE, not content: an emptied markers file is a configured
 # domain whose gate cannot run, which refuses. Treating it as "no guard" would turn a truncated file
 # into a silent off switch.
 emptyhome="$tmp/empty-home"; mkdir -p "$emptyhome/.dotlocal"; : > "$emptyhome/.dotlocal/git-leak-markers"
-if HOME="$emptyhome" sh -c "cd '$r' && sh '$guard' pre-commit" 2>/dev/null; then echo "FAIL: an EMPTY markers file was treated as no guard (must fail closed)"; exit 1; fi
+if HOME="$emptyhome" sh -c "cd '$r' && '$guard' pre-commit" 2>/dev/null; then echo "FAIL: an EMPTY markers file was treated as no guard (must fail closed)"; exit 1; fi
 
 # N4) A PRESENT-BUT-PATTERNLESS file (only comments and blank lines, such as a scaffold left behind)
 # is a trap if the refusal is vague: it activates the guard, fails closed on every commit, and the
@@ -460,13 +461,13 @@ printf '# only a comment\n\n   \n# and another\n' > "$commhome/.dotlocal/git-lea
 cp "$tmp/.dotlocal/git-leak-policy" "$commhome/.dotlocal/git-leak-policy"
 r=$(newrepo commentonly); stage "$r" "innocent text"
 cout="$tmp/comment-out.txt"
-if HOME="$commhome" sh -c "cd '$r' && sh '$guard' pre-commit" 2> "$cout"; then
+if HOME="$commhome" sh -c "cd '$r' && '$guard' pre-commit" 2> "$cout"; then
   echo "FAIL: a comment-only markers file did not refuse (must fail closed)"; exit 1; fi
 for want in "$commhome/.dotlocal/git-leak-markers" "no patterns" "delete the file" "add a pattern"; do
   grep -qF -- "$want" "$cout" || { echo "FAIL: comment-only refusal does not say '$want':"; cat "$cout"; exit 1; }
 done
 # and the ABSENT form says missing, not "no patterns", so the two causes stay distinguishable
-HOME="$nomarkhome" sh -c "cd '$r' && sh '$guard' pre-commit" 2> "$cout" || true
+HOME="$nomarkhome" sh -c "cd '$r' && '$guard' pre-commit" 2> "$cout" || true
 grep -qF "is missing" "$cout" || { echo "FAIL: absent markers file refusal does not say it is missing:"; cat "$cout"; exit 1; }
 
 # CONFIGURED-HOOK FIXTURE. The guard runs as git configured hooks from the base gitconfig. The
@@ -478,6 +479,7 @@ grep -qF "is missing" "$cout" || { echo "FAIL: absent markers file refusal does 
 mkdir -p "$tmp/.local/bin"
 cp "$guard"  "$tmp/.local/bin/leak-guard"
 cp "$runner" "$tmp/.local/bin/run-repo-gates"
+cp "$base/private_dot_local/bin/executable_hook-launcher" "$tmp/.local/bin/hook-launcher"   # the shipped guard entries run through it
 cp "$base/private_dot_local/bin/executable_git-staged-run" "$tmp/.local/bin/git-staged-run"   # deployed beside the runner
 : > "$tmp/gcfg"
 git config --file "$base/dot_gitconfig" --get-regexp '^hook\.(publish-guard|repo-gates)-' > "$tmp/shipped-hooks"
@@ -499,7 +501,7 @@ stage "$r" "hush-term leak"
 if cgit "$r" commit -q -m leak 2>/dev/null; then echo "FAIL: leak not refused by the configured guard on a real commit"; exit 1; fi
 
 # 14b) the shipped entries fire on a real commit with NO guard configured: they pass, and say nothing.
-mkdir -p "$noguardhome/.local/bin"; cp "$tmp/.local/bin/leak-guard" "$tmp/.local/bin/run-repo-gates" "$tmp/.local/bin/git-staged-run" "$noguardhome/.local/bin/"
+mkdir -p "$noguardhome/.local/bin"; cp "$tmp/.local/bin/leak-guard" "$tmp/.local/bin/run-repo-gates" "$tmp/.local/bin/git-staged-run" "$tmp/.local/bin/hook-launcher" "$noguardhome/.local/bin/"
 r=$(newrepo chain_noguard); stage "$r" "ZZQ-69 hush-term"
 out=$(HOME="$noguardhome" GIT_CONFIG_GLOBAL="$tmp/gcfg" GIT_CONFIG_NOSYSTEM=1 git -C "$r" -c commit.gpgsign=false commit -q -m "ZZQ-69 message" 2>&1) \
   || { echo "FAIL: a commit was refused by the shipped hooks in a domain with no guard: $out"; exit 1; }
@@ -665,13 +667,13 @@ if gate "$r" pre-commit; then
 #     fleet-wide, on every commit, with nothing to see.
 r=$(newrepo recbroken); stage "$r" "| ZZP-10 |"
 printf 'projects: [not a map\n' > "$tmp/broken.yaml"
-out=$(HOME="$tmp" FLEET_RECORD="$tmp/broken.yaml" sh -c "cd '$r' && sh '$guard' pre-commit" 2>&1) && {
+out=$(HOME="$tmp" FLEET_RECORD="$tmp/broken.yaml" sh -c "cd '$r' && '$guard' pre-commit" 2>&1) && {
   echo "FAIL: an unreadable record did not refuse"; exit 1; }
 case "$out" in
   *"record is unusable"*) : ;;
   *) echo "FAIL: refused without saying the record was unusable: $out"; exit 1 ;;
 esac
-out=$(HOME="$tmp" FLEET_RECORD="$tmp/absent.yaml" sh -c "cd '$r' && sh '$guard' pre-commit" 2>&1) && {
+out=$(HOME="$tmp" FLEET_RECORD="$tmp/absent.yaml" sh -c "cd '$r' && '$guard' pre-commit" 2>&1) && {
   echo "FAIL: a missing record did not refuse"; exit 1; }
 
 # 26a) a repo ABSENT from the record gets the strictest treatment, which is what an unset
@@ -688,16 +690,65 @@ _minpath="$(dirname "$(command -v yq)"):$(dirname "$(command -v git)"):/usr/bin:
 PATH="$_minpath" command -v fleet-decl >/dev/null 2>&1 && { echo "FAIL: fleet-decl is on the minimal PATH; the case cannot run"; exit 1; }
 r=$(newrepo lonepath); stage "$r" "hello"
 for _h in leak-guard; do
-  out=$(HOME="$tmp" PATH="$_minpath" sh -c "cd '$r' && sh '$_lone/$_h' pre-commit" 2>&1) && {
+  out=$(HOME="$tmp" PATH="$_minpath" sh -c "cd '$r' && '$_lone/$_h' pre-commit" 2>&1) && {
     echo "FAIL: $_h with no fleet-decl anywhere did not refuse"; exit 1; }
   case "$out" in *"fleet-decl is not installed"*) : ;;
     *) echo "FAIL: $_h control refused for another reason: $out"; exit 1 ;; esac
 done
 ln -s "$_fd" "$_lone/fleet-decl"
 for _h in leak-guard; do
-  out=$(HOME="$tmp" PATH="$_minpath" sh -c "cd '$r' && sh '$_lone/$_h' pre-commit" 2>&1) || true
+  out=$(HOME="$tmp" PATH="$_minpath" sh -c "cd '$r' && '$_lone/$_h' pre-commit" 2>&1) || true
   case "$out" in *"fleet-decl is not installed"*)
     echo "FAIL: $_h did not find the fleet-decl beside it: $out"; exit 1 ;; esac
 done
+
+# ---------------------------------------------------------------------------------------
+# DIFF PARSING AND MATCHING EDGES: behavior of the one-pass scan that no case above pins.
+# ---------------------------------------------------------------------------------------
+# 28) a RENAMED file is scanned in full, not just its edited lines: the old per-file `git diff -- NEW`
+#     could not pair the rename, so the whole new file was "added". A parser that trusted rename
+#     detection would see only the delta and let a pre-existing leak ride along into a new name.
+r=$(newrepo rename); printf 'a\nhush-term old line\nb\n' > "$r/old.txt"; git -C "$r" add old.txt
+git -C "$r" -c commit.gpgsign=false commit -q --no-verify -m base
+git -C "$r" mv old.txt new.txt; printf 'a\nhush-term old line\nb\nc\n' > "$r/new.txt"; git -C "$r" add new.txt
+out=$(gate "$r" pre-commit 2>&1 || true)
+printf '%s' "$out" | grep -qE 'new\.txt:2:.*hush-term' || { echo "FAIL: a renamed file's old content was not scanned (expected a hit at new.txt:2): $out"; exit 1; }
+
+# 28b) an added line that BEGINS with "++" is scanned (the diff header `+++ b/path` and the content
+#      "+++..." look alike; the parser tells them apart by where they sit, not by how they look).
+r=$(newrepo plusplus); stage "$r" '++ ZZQ-5 after two plus signs'
+out=$(gate "$r" pre-commit 2>&1 || true)
+printf '%s' "$out" | grep -qE 'f\.txt:1:.*ZZQ-5' || { echo "FAIL: an added line starting with ++ was skipped: $out"; exit 1; }
+
+# 28c) file names git quotes (a tab, a quote, high bytes) and names with spaces still key the path
+#      rules: the tab-named file is ignored like any other file by the license rule's twin below,
+#      and a leak in a quoted name is reported under its real name.
+r=$(newrepo oddnames); printf 'ZZQ-1\n' > "$r/$(printf 'tab\tname.txt')"; printf 'ZZQ-2\n' > "$r/q\"uote.txt"
+printf 'ZZQ-3\n' > "$r/sp ace.txt"; printf 'ZZQ-4\n' > "$r/caf$(printf '\303\251').txt"; git -C "$r" add -A
+out=$(gate "$r" pre-commit 2>&1 || true)
+for want in 'tab	name.txt:1:' 'q"uote.txt:1:' 'sp ace.txt:1:' "caf$(printf '\303\251').txt:1:"; do
+  printf '%s' "$out" | grep -qF -- "$want" || { echo "FAIL: odd file name not reported as '$want': $out"; exit 1; }
+done
+
+# 28d) a PUSHED range reports each token at its REAL new-file line (not shifted by context lines),
+#      under a quoted file name too.
+r=$(newrepo pushlines)
+mkpush "$r" "base" "$(printf 'l1\nl2\nl3\nl4\nl5\nl6')" >/dev/null; base_sha=$(git -C "$r" rev-parse HEAD)
+mkdir -p "$r/d"; printf 'ZZR-3\n' > "$r/d/q r.txt"
+sha=$(mkpush "$r" "second" "$(printf 'l1\nl2\nl3\nl4\nl5\nl6 ZZQ-8')")
+out=$(push "$r" "$sha" "$base_sha" origin https://public.example/x/y 2>&1 || true)
+printf '%s' "$out" | grep -qE 'pushed p\.txt @[0-9a-f]+:6:.*ZZQ-8' || { echo "FAIL: pushed token not at its real line 6: $out"; exit 1; }
+
+# 28e) a pattern grep cannot compile REFUSES with an internal error, rather than finding nothing and
+#      letting the commit through (the shell version's `grep ... || true` swallowed the failure).
+badhome="$tmp/bad-home"; mkdir -p "$badhome/.dotlocal"; cp "$tmp/.dotlocal/"git-leak-* "$badhome/.dotlocal/"
+printf '(unclosed\n' > "$badhome/.dotlocal/git-leak-markers"
+r=$(newrepo badregex); stage "$r" "clean content"
+out=$(HOME="$badhome" sh -c "cd '$r' && '$guard' pre-commit" 2>&1) && { echo "FAIL: an uncompilable marker pattern let the commit through"; exit 1; }
+case "$out" in *"internal error"*"refused"*) : ;; *) echo "FAIL: an uncompilable pattern refused without saying so: $out"; exit 1 ;; esac
+
+# 28f) a line grep would call BINARY (invalid UTF-8) is still matched: grep reads the input as text.
+r=$(newrepo binaryline); printf 'caf\351 ZZQ-6 here\n' > "$r/f.txt"; git -C "$r" add f.txt
+if gate "$r" pre-commit 2>/dev/null; then echo "FAIL: a marker on a line with invalid UTF-8 slipped through"; exit 1; fi
 
 echo PASS

@@ -29,7 +29,6 @@ private_dot_local/bin/executable_hook-launcher  # bootstrap
 private_dot_local/bin/executable_install-claude-plugins
 private_dot_local/bin/executable_install-test-gate
 private_dot_local/bin/executable_kb
-private_dot_local/bin/executable_leak-guard
 private_dot_local/bin/executable_memory-doctor
 private_dot_local/bin/executable_nvim-healthdump
 private_dot_local/bin/executable_run-repo-gates
