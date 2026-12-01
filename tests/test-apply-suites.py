@@ -10,14 +10,15 @@ tests/post-apply.sh.
 Run: npx nx run suite-apply-suites:test
  or: uv run --script tests/test-apply-suites.py [-k <pattern>]
 
-What is held: `pre` runs `nx run-many -t test` under the Node the repository pins (mise.toml's
+What is held: `pre` runs `nx run-many -t test --exclude=tag:apply:post` (the fast tier and the
+critical slow suites) under the Node the repository pins (mise.toml's
 `[tools] node`, else .nvmrc; both present must agree, or the apply is refused naming both): through
 mise where mise is active (DOTFILES_MISE_SHIMS set, and mise on PATH) with its installing and
 network access off, else through fnm, else a node on PATH of the pinned major. It runs `npm ci` only when node_modules does not hold what
 package-lock.json names, gives Nx no socket to open, removes chezmoi's CHEZMOI_* variables, and
 aborts the apply on a failure, naming the suite, the log and how to re-run it. Node that is missing
 or of the wrong version refuses the apply; a skip switch or a missing suite tool skips it, loudly.
-`post` returns at once while an uncached run goes on detached, one at a time, with a status file,
+`post` returns at once while an uncached run of the `apply:post` suites goes on detached, one at a time, with a status file,
 a bounded set of logs and the alert hook on a failure. The generated chezmoi config names both hooks.
 `check` runs the fast tier only (`--exclude=tag:tier:slow`), counting the slow suites it left to `land` by asking
 Nx; with staged changes it runs only the suites the plugin's `--suites-for` names for the staged paths (read from
@@ -430,11 +431,11 @@ def rig(tmp_path):
 
 # --- pre: the run ----------------------------------------------------------------------------------
 
-def test_pre_runs_every_suite_target_through_nx_under_the_pinned_node(rig):
+def test_pre_runs_all_but_the_post_suites_through_nx_under_the_pinned_node(rig):
     out = rig.run("pre")
     assert out.returncode == 0, out.stderr
     [call] = rig.nx_calls()
-    assert call["argv"] == ["run-many", "-t", "test", "--outputStyle=static"]
+    assert call["argv"] == ["run-many", "-t", "test", "--outputStyle=static", "--exclude=tag:apply:post"]
     assert call["env"].get("FNM_USED") == PIN, "Nx did not run under fnm's pinned Node"
     assert "Successfully ran target test for 2 projects" in out.stderr
     assert "read the output from the cache instead of running the command for 1 out of 2" in out.stderr
@@ -892,7 +893,7 @@ def test_post_returns_at_once_and_the_detached_run_records_a_pass(rig):
     assert (label, result) == (tree, "pass")
     assert "PASS   test-good.sh" in Path(log).read_text()
     assert rig.nx_calls()[0]["argv"] == ["run-many", "-t", "test", "--outputStyle=static",
-                                         "--skip-nx-cache"]
+                                         "--skip-nx-cache", "--projects=tag:apply:post"]
 
 
 def test_post_failure_calls_the_alert_hook_with_the_suites_and_the_log(rig):

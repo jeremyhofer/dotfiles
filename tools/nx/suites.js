@@ -40,6 +40,15 @@
 // any other malformed line. A slow suite still needs its own line of globs: the declaration claims
 // nothing and adds no input.
 //
+// THE APPLY'S TWO HALVES. A `critical <suite file>...` line
+// declares suites whose failure would at once stop a person or an agent from working: the shell
+// starting, git and commits, Claude Code and its hooks and settings loading, the apply itself. Each
+// takes the tag `apply:critical`. A slow suite NOT declared critical also takes the tag `apply:post`:
+// pre-apply runs `--exclude=tag:apply:post` (the fast tier and the critical slow suites, before
+// chezmoi writes), post-apply runs `--projects=tag:apply:post` (after it, detached). A fast suite
+// runs in pre whether or not it is declared critical; declaring it says it must stay in pre if it is
+// ever declared slow. Malformed `critical` lines throw as `slow` lines do.
+//
 // SUITES FOR PATHS. `node tools/nx/suites.js --suites-for <path>...` prints the Nx project name of each
 // suite the map assigns to the given repo-relative paths, one per line, sorted, and nothing when none
 // is assigned (exit 0; 2 when the map is refused or no path is given). It is what the commit hook
@@ -61,6 +70,8 @@ const { execFileSync } = require('node:child_process');
 const MAP_ENV = 'NX_SUITES_MAP_FOR_TESTS';
 const MAP_FILE = 'tests/coverage.map';
 const SLOW_TAG = 'tier:slow';
+const CRITICAL_TAG = 'apply:critical';
+const POST_TAG = 'apply:post';
 
 // mise moves with the package manager rather than a pin, so a cached pass must not replay once it
 // changes. The input is a checksum of the mise binary on PATH, not `mise --version`: that command
@@ -247,6 +258,7 @@ function parseMap(mapPath, suites) {
   const entries = [];
   const hasLine = new Set();
   const slow = new Set();
+  const critical = new Set();
   const lines = fs.readFileSync(mapPath, 'utf8').split('\n');
   lines.forEach((raw, idx) => {
     const where = mapPath + ':' + (idx + 1);
@@ -255,11 +267,11 @@ function parseMap(mapPath, suites) {
     let kind = f[0];
     let owner = '';
     let first = 1;
-    if (kind === 'slow') {
-      if (f.length < 2) fail(where + ': a slow line naming no suite');
+    if (kind === 'slow' || kind === 'critical') {
+      if (f.length < 2) fail(where + ': a ' + kind + ' line naming no suite');
       for (const name of f.slice(1)) {
-        if (!known.has(name)) fail(where + ': slow names no suite in tests/: ' + name);
-        slow.add(name);
+        if (!known.has(name)) fail(where + ': ' + kind + ' names no suite in tests/: ' + name);
+        (kind === 'slow' ? slow : critical).add(name);
       }
       return;
     }
@@ -275,7 +287,7 @@ function parseMap(mapPath, suites) {
     if (owner !== '') hasLine.add(owner);
     for (const glob of f.slice(first)) entries.push({ kind, owner, glob, where, re: globToRegExp(glob) });
   });
-  return { entries, hasLine, slow };
+  return { entries, hasLine, slow, critical };
 }
 
 // A suite whose verdict depends on something no input can name at all runs every time, with its
@@ -309,7 +321,7 @@ function trackedFiles(root) {
 function readMap(root) {
   const mapPath = process.env[MAP_ENV] || path.join(root, MAP_FILE);
   const suites = listSuites(root);
-  const { entries, hasLine, slow } = parseMap(mapPath, suites);
+  const { entries, hasLine, slow, critical } = parseMap(mapPath, suites);
   const tracked = trackedFiles(root);
   for (const e of entries) {
     // Translate first: a glob Nx would read differently is refused whether or not it matches a file.
@@ -317,7 +329,17 @@ function readMap(root) {
     if (!tracked.some((p) => e.re.test(p))) fail(e.where + ': ' + e.kind + ' glob ' + e.glob + ' matches no tracked file');
   }
   for (const s of suites) if (!hasLine.has(s)) fail(s + ' has no line in the map: every suite declares what it reads');
-  return { mapPath, suites, entries, tracked, slow };
+  return { mapPath, suites, entries, tracked, slow, critical };
+}
+
+// A suite's tags: `tier:slow` when declared slow, `apply:critical` when declared critical, and
+// `apply:post` when slow and not critical (the suites post-apply runs and pre-apply leaves to it).
+function suiteTags(suite, slow, critical) {
+  const tags = [];
+  if (slow.has(suite)) tags.push(SLOW_TAG);
+  if (critical.has(suite)) tags.push(CRITICAL_TAG);
+  if (slow.has(suite) && !critical.has(suite)) tags.push(POST_TAG);
+  return tags;
 }
 
 function projectName(suite) {
@@ -325,7 +347,7 @@ function projectName(suite) {
 }
 
 function buildProjects(root) {
-  const { suites, entries, slow } = readMap(root);
+  const { suites, entries, slow, critical } = readMap(root);
   const core = entries.filter((e) => e.kind === 'core').map((e) => e.glob);
   const projects = {};
   // TWO SUITE FILES, ONE NAME: `test-x.sh` and `test-x.py` both become `suite-x`, and the second
@@ -347,7 +369,7 @@ function buildProjects(root) {
     runtime.push(...(EXTRA_RUNTIME[s] || []));
     projects['tests/suites/' + projectName(s)] = {
       name: projectName(s),
-      tags: slow.has(s) ? [SLOW_TAG] : [],
+      tags: suiteTags(s, slow, critical),
       targets: {
         test: {
           executor: 'nx:run-commands',
@@ -430,7 +452,7 @@ const createNodes = [
   (_files, _options, context) => [[MAP_FILE, { projects: buildProjects(context.workspaceRoot) }]],
 ];
 
-module.exports = { createNodes, createNodesV2: createNodes, globToRegExp, readMap, buildProjects, coverageFindings, suitesFor, projectName, SLOW_TAG, MISE_INPUT, DEADLINE_PERL, DEADLINE_VAR, DEADLINE_DEFAULT };
+module.exports = { createNodes, createNodesV2: createNodes, globToRegExp, readMap, buildProjects, coverageFindings, suitesFor, projectName, SLOW_TAG, CRITICAL_TAG, POST_TAG, MISE_INPUT, DEADLINE_PERL, DEADLINE_VAR, DEADLINE_DEFAULT };
 
 // `node tools/nx/suites.js --check [<workspace root>]`: the coverage check, run by
 // tests/test-coverage-map.py. Exit 0 the map covers the tree; 1 a finding (each printed); 2 the map

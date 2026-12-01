@@ -21,6 +21,13 @@
 #                             tiers. It names suites only, adds no input and claims nothing; a suite
 #                             still needs its own line of globs. `nightly` fails when a suite not
 #                             declared here took over 60 s uncached (SLOW_SECONDS in apply-suites.py).
+#   critical <suite file>...  the suites named are MISSION-CRITICAL: a failure would at once stop
+#                             a person or an agent from working (the shell starting, git and commits,
+#                             Claude Code and its hooks and settings loading, the apply itself, the
+#                             seats' launch and refresh). Pre-apply runs the fast tier and the critical
+#                             slow suites; a slow suite not declared critical runs in post-apply,
+#                             after the deploy (Nx tag `apply:post`). Names suites only, like `slow`.
+#                             Judge every newly slow suite against this before declaring it.
 # Globs: `*` is any run of characters but `/`, `**` any run including `/`, `?` one character but `/`.
 #
 # A path no line claims re-runs nothing when it changes, so it is refused: `node tools/nx/suites.js
@@ -53,6 +60,14 @@ slow test-overlay-doctor.sh test-claude-context-probe-fleet.sh
 # waits on two of `top`'s samples; 26 s on the workstation, so `nightly` there prints one line
 # saying this declaration measured fast. That line is expected.
 slow test-loop-time.py
+
+# --- the apply's critical suites: these slow suites stay in pre-apply ------------------------------
+# Decided 2026-12-01: fast and mission-critical suites stay in pre; the other slow suites are
+# verified after the apply. apply-suites is the apply itself;
+# fleet-canonicals launches and refreshes every seat; its request queue is how seats park and are
+# recycled before their context cap. seam-probe, fleet-repo, overlay-doctor,
+# claude-context-probe-fleet and loop-time run in post.
+critical test-apply-suites.py test-fleet-canonicals.py test-fleet-canonicals-requests.py
 
 # --- whole-tree checks -------------------------------------------------------------------------
 tree test-shell-parse.sh        setup/** tests/*.sh private_dot_local/bin/** private_dot_local/share/fleet-canonicals/*

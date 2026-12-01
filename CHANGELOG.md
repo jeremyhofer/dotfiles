@@ -32,6 +32,18 @@ Entries are newest first.
 
 ---
 
+## 2026-12-01 (pre-apply runs the fast tier and the critical slow suites; nothing to do)
+
+An apply now waits only on the suites whose failure would stop work at once. Pre-apply runs the fast
+tier and the three slow suites `tests/coverage.map` declares `critical` (`apply-suites`,
+`fleet-canonicals`, `fleet-canonicals-requests`), cached. The other slow suites (`seam-probe`,
+`fleet-repo`, `overlay-doctor`, `claude-context-probe-fleet`, `loop-time`) run in post-apply,
+uncached and detached, and no longer refuse an apply: a failure there is a `post-FAIL` in
+`apply-status` and an alert after the deploy. Post-apply no longer re-runs the fast tier uncached;
+the nightly run (`dotfiles-nightly-audit`, where enabled) runs every suite uncached. On the
+workstation a cold pre-apply's longest suite drops from `seam-probe` (about 300 s) to about 110 s.
+Nothing to change on a machine.
+
 ## 2026-12-01 (`setup/overlay-doctor` is Python; nothing to do)
 
 The compliance audit started thousands of processes per run (5,658 launches against a real overlay:

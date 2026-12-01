@@ -231,7 +231,7 @@ def test_a_slow_line_tags_its_suites_and_claims_nothing(fixture):
     before = json.loads(inputs(fixture).stdout)
     append(fixture / "tests" / "coverage.map", "slow test-a.sh test-t.sh\n")
     got = tags(fixture)
-    assert got["suite-a"] == ["tier:slow"] and got["suite-t"] == ["tier:slow"]
+    assert got["suite-a"] == ["tier:slow", "apply:post"] and got["suite-t"] == ["tier:slow", "apply:post"]
     assert got["suite-b"] == [], "a suite not named is in the fast tier"
     assert json.loads(inputs(fixture).stdout) == before, "a slow line adds no input"
     assert check(fixture).returncode == 0
@@ -249,6 +249,31 @@ def test_a_slow_line_naming_no_suite_is_refused(fixture):
     out = check(fixture)
     assert out.returncode == 2
     assert "a slow line naming no suite" in out.stderr
+
+
+def test_a_critical_slow_suite_stays_in_pre_and_a_critical_fast_one_is_only_marked(fixture):
+    before = json.loads(inputs(fixture).stdout)
+    append(fixture / "tests" / "coverage.map", "slow test-a.sh test-t.sh\ncritical test-a.sh test-b.sh\n")
+    got = tags(fixture)
+    assert got["suite-a"] == ["tier:slow", "apply:critical"], "a critical slow suite is not left to post"
+    assert got["suite-t"] == ["tier:slow", "apply:post"], "a slow suite not declared critical runs in post"
+    assert got["suite-b"] == ["apply:critical"], "a critical fast suite takes no post tag"
+    assert json.loads(inputs(fixture).stdout) == before, "a critical line adds no input"
+    assert check(fixture).returncode == 0
+
+
+def test_a_critical_line_naming_a_suite_that_does_not_exist_is_refused(fixture):
+    append(fixture / "tests" / "coverage.map", "critical test-nope.sh\n")
+    out = check(fixture)
+    assert out.returncode == 2
+    assert "critical names no suite in tests/: test-nope.sh" in out.stderr
+
+
+def test_a_critical_line_naming_no_suite_is_refused(fixture):
+    append(fixture / "tests" / "coverage.map", "critical\n")
+    out = check(fixture)
+    assert out.returncode == 2
+    assert "a critical line naming no suite" in out.stderr
 
 
 def suites_for(root: Path, *paths: str) -> subprocess.CompletedProcess:

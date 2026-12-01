@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """apply-suites -- run this source tree's suites through Nx: at apply, at commit and at landing.
 
-    python3 tests/apply-suites.py pre          before the apply; a failure aborts it
-    python3 tests/apply-suites.py post         after it: start an uncached full run, detached
+    python3 tests/apply-suites.py pre          before the apply, the fast tier and the critical slow
+                                               suites, cached; a failure aborts it
+    python3 tests/apply-suites.py post         after it: start an uncached run of the other slow
+                                               suites, detached
     python3 tests/apply-suites.py post --run   that run, in the foreground
     python3 tests/apply-suites.py check        the fast-tier suites the staged files map to, cached:
                                                the commit gate (the whole fast tier when nothing is staged)
@@ -24,10 +26,19 @@ setup/publish-check runs `check --all`. Set the landing gate once per clone, fro
 TWO TIERS. A suite that took over SLOW_SECONDS (60 s) on the workstation is declared in a `slow`
 line of tests/coverage.map, a reviewed list and not a runtime guess; tools/nx/suites.js gives its
 project the Nx tag `tier:slow`. `check` (the commit hook) runs the fast tier only (and of that, the changed files' suites: below): `nx run-many -t
-test --exclude=tag:tier:slow`. `land`, `pre`, `post`, `nightly` and `check --all` (publish-check)
-run both tiers, so a slow suite is judged at every landing and apply, and replays from the cache
-after `land` has run it. `check`'s pass line says how many slow suites it left to `land`, counted by
+test --exclude=tag:tier:slow`. `land`, `nightly` and `check --all` (publish-check) run both tiers,
+so a slow suite is judged at every landing, and replays from the cache after `land` has run it.
+`check`'s pass line says how many slow suites it left to `land`, counted by
 asking Nx (`nx show projects --projects tag:tier:slow`); this script never reads the map itself.
+
+THE APPLY'S TWO HALVES. A slow suite is also declared
+`critical` in tests/coverage.map when its failure would at once stop a person or an agent from
+working (the apply itself, the seats' launch and refresh). The plugin tags every slow suite NOT
+declared critical `apply:post`. `pre` runs everything else, cached, before chezmoi writes: `nx
+run-many -t test --exclude=tag:apply:post`, the fast tier and the critical slow suites. `post` runs
+the `apply:post` suites, uncached, after the deploy (`--projects=tag:apply:post --skip-nx-cache`),
+blocking nothing: a failure there is found after the deploy (post-FAIL, which alerts) instead of
+refusing it. Every suite still runs uncached every night (`nightly`).
 
 THE COMMIT RUNS ITS FILES' SUITES. With staged changes, `check` runs only the fast-tier suites that
 tests/coverage.map assigns to the paths the commit changes: `nx run-many -t test --projects=<those>
@@ -144,7 +155,7 @@ the rest counted), or its last 15 lines when none does. `land` prints Nx's outpu
 `land check` shows it to whoever runs it. On a pass, `check`'s line ends with
 `<n> slow suite(s) left to `land``, or says the count could not be read (the pass stands).
 
-LAND TRUSTS THE CACHE. `land` runs `nx run-many -t test`, as `pre` does: both tiers, each suite replayed
+LAND TRUSTS THE CACHE. `land` runs `nx run-many -t test`: both tiers, each suite replayed
 from Nx's cache when its inputs did not change, without RUN_MUTANTS. A tree whose commit hook
 already passed replays in seconds; a suite whose inputs changed since runs. It stops at Nx's first
 failure and passes through Nx's output as it goes. It does not run the uncached run, the mutant
@@ -208,10 +219,12 @@ is dropped too. Measured: `land check` run with
 land.gate given that way (the way its help names for a sandbox) failed test-land.py, whose scratch
 repositories then all had that gate.
 
-POST: EVERY SUITE, UNCACHED, IN THE BACKGROUND. `post` returns at once and leaves
+POST: THE SLOW SUITES PRE LEFT, UNCACHED, IN THE BACKGROUND. `post` returns at once and leaves
 `post --run` running in its own session with every descriptor closed, because chezmoi waits for a
-hook's output pipes as well as its exit. That run is `nx run-many -t test --skip-nx-cache`: the one
-run that trusts no recorded pass, on a machine that may never land a change itself. One run at a
+hook's output pipes as well as its exit. That run is `nx run-many -t test --skip-nx-cache
+--projects=tag:apply:post`: it trusts no recorded pass. The fast tier and the critical suites are not
+run again uncached here; on a machine that never lands a change itself, they are judged by its own
+cache in `pre`, and every suite runs uncached in the workstation's `nightly`. One run at a
 time: an atomic mkdir of <git common dir>/post-apply.lock, holding the run's pid; a second run that
 finds a live holder exits without testing, and a lock whose pid is gone is reclaimed. Its results,
 under ${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles/:
@@ -254,6 +267,9 @@ KEEP_PROFILES = 30   # dated copies of each mode's profile, under the state dire
 SLOW_SECONDS = 60   # a suite over this on the workstation is declared `slow` in tests/coverage.map
 SLOW_TAG = "tier:slow"   # the Nx tag tools/nx/suites.js gives each declared suite
 SLOW_EXCLUDE = "--exclude=tag:" + SLOW_TAG   # run-many without the slow tier: the commit hook's run
+POST_TAG = "apply:post"   # the slow suites not declared critical in tests/coverage.map
+PRE_EXCLUDE = "--exclude=tag:" + POST_TAG   # pre-apply: the fast tier and the critical slow suites
+POST_ONLY = "--projects=tag:" + POST_TAG    # post-apply: the slow suites pre left to it
 SUITE_BUDGET = 120   # seconds; a post suite longer than this is named in its ledger line
 LEDGER_TOOL = SRC / "private_dot_local" / "bin" / "executable_apply-status"
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
@@ -887,9 +903,10 @@ def pre() -> int:
             prefix, node, env = select_node(env)
             installed = ensure_install(prefix, env, log)
             seed_uv_cache(log)
-            say("pre-apply", f"running the suites through Nx ({node}; {installed}); a suite whose"
-                " inputs are unchanged replays from Nx's cache...")
-            rc = run_nx(prefix, env, [], log, "pre")
+            say("pre-apply", f"running the fast tier and the critical slow suites through Nx ({node};"
+                f" {installed}); a suite whose inputs are unchanged replays from Nx's cache, and the"
+                " other slow suites run after the apply...")
+            rc = run_nx(prefix, env, [PRE_EXCLUDE], log, "pre")
         except Refused as e:
             log.write(f"apply-suites: refused: {e}\n")
             log.flush()
@@ -1301,8 +1318,8 @@ def post_detach() -> int:
         say("post-apply", "suites SKIPPED, not installed: " + " ".join(missing)
             + ". Install them and the next apply runs the suites.")
         return 0
-    say("post-apply", "running every suite in the background, uncached; last result in the status"
-        " file post-apply.last")
+    say("post-apply", "running the slow suites pre-apply left (Nx tag apply:post) in the background,"
+        " uncached; last result in the status file post-apply.last")
     subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "post", "--run"],
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                      start_new_session=True, close_fds=True, cwd=str(SRC))
@@ -1338,7 +1355,7 @@ def post_body(env: dict, sd: Path) -> int:
             prefix, node, env = select_node(env)
             log.write(f"apply-suites: {node}; {ensure_install(prefix, env, log)}\n")
             seed_uv_cache(log)
-            rc = run_nx(prefix, env, ["--skip-nx-cache"], log, "post")
+            rc = run_nx(prefix, env, ["--skip-nx-cache", POST_ONLY], log, "post")
             refusal = ""
         except Refused as e:
             log.write(f"apply-suites: refused: {e}\n")
