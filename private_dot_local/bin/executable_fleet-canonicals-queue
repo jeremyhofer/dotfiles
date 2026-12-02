@@ -47,6 +47,16 @@ request-max-age. Without this a session could never have itself refreshed: it is
 construction, at the moment it writes the request, and the runner serves a new request within
 seconds. A waiting pass writes no audit line, so waiting never counts against the rate limits.
 Only a positive reading of work waits; a listing or transcript that cannot be read refuses at once.
+
+A `down` OR `refresh` OF A SEAT A HUMAN PROMPTED RECENTLY WAITS TOO (provisional). No signal says a
+human is attached to a session, so the age of the seat's LAST TYPED PROMPT in its transcript stands in
+for one: while it is younger than HUMAN_RECENT_SECONDS (15 minutes) the request stays queued with a
+`waiting` result naming the age. A stand-in, to be replaced if an attach signal appears. See
+typed_prompt_text for what counts as typed.
+
+A `refresh` MAY CARRY A MESSAGE (provisional): `request refresh <name> --message <text>` (at most 2,000
+characters, refused above that) is appended to the prompt of the session the runner launches, after a
+line naming the requester, and is recorded in the request, its result and its audit line.
 """
 from __future__ import annotations
 
@@ -68,6 +78,15 @@ VERBS = ("up", "down", "refresh", "resume", "init")
 STOPPING = ("down", "refresh")                  # verbs that end a running session
 STARTING = ("up", "refresh", "resume", "init")  # verbs that spend usage (init runs with --up)
 REQUEST_KEYS = {"id", "time", "verb", "name", "reason", "requester"}
+OPTIONAL_KEYS = {"message"}                     # present only when `request --message` was given
+MESSAGE_VERBS = ("refresh",)                    # the verbs whose launch prompt can carry a message
+MESSAGE_MAX = 2000                              # characters; a longer one is refused, never truncated
+HOLD_VERBS = STOPPING                           # the verbs held while a human prompted recently
+# PROVISIONAL, pending the operator's answer: a `down` or `refresh` is held while the target's
+# last TYPED prompt is younger than this. The age of that prompt is a STAND-IN for "a human is attached
+# to this session", a signal the session record does not carry; replace the check with the real one if
+# one appears. One constant, one check (check_human_recent), its own tests: a revert is those three.
+HUMAN_RECENT_SECONDS = 900                      # 15 minutes
 RETAIN_SECONDS = 7 * 24 * 3600
 VERB_TIMEOUT = 600
 
@@ -372,7 +391,7 @@ def who_is_asking(claimed: str, who: str) -> str:
     return requester
 
 
-def enqueue(verb: str, name: str, reason: str, requester: str, who: str) -> tuple[str, Path]:
+def enqueue(verb: str, name: str, reason: str, requester: str, who: str, message: str = "") -> tuple[str, Path]:
     """Write one request, atomically, and return its id and path. The one place a request is made."""
     QUEUE.mkdir(parents=True, exist_ok=True)
     pend = pending_for(name)
@@ -382,6 +401,8 @@ def enqueue(verb: str, name: str, reason: str, requester: str, who: str) -> tupl
     t = now()
     rid = f"{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime(t))}-{name}-{secrets.token_hex(3)}"
     req = {"id": rid, "time": t, "verb": verb, "name": name, "reason": reason, "requester": requester}
+    if message:
+        req["message"] = message
     path = QUEUE / f"{rid}.request.json"
     write_atomic(path, req)
     return rid, path
@@ -389,20 +410,24 @@ def enqueue(verb: str, name: str, reason: str, requester: str, who: str) -> tupl
 
 def cmd_request(argv: list[str]) -> int:
     usage = ("usage: fleet-canonicals request <up|down|refresh|resume|init> <name> --reason <text> [--as <requester>]\n"
+             "                                  [--message <text, at most 2000 characters; refresh only>]\n"
              "       fleet-canonicals request cancel <id|name> [--as <requester>]")
     if argv and argv[0] == "cancel":
         return cmd_cancel(argv[1:], usage)
     pos: list[str] = []
     reason = ""
     claimed = ""
+    message = ""
     i = 0
     while i < len(argv):
         a = argv[i]
-        if a in ("--reason", "--as"):
+        if a in ("--reason", "--as", "--message"):
             if i + 1 >= len(argv) or not argv[i + 1].strip():
                 die(f"request: {a} needs a value\n{usage}")
             if a == "--reason":
                 reason = argv[i + 1].strip()
+            elif a == "--message":
+                message = argv[i + 1].strip()
             else:
                 claimed = argv[i + 1].strip()
             i += 2
@@ -424,9 +449,18 @@ def cmd_request(argv: list[str]) -> int:
         die(f"request: '{verb}' cannot be requested; the queue accepts {', '.join(VERBS)}")
     if not reason:
         die(f"request: --reason is required; it is what the audit log will say this was for\n{usage}")
+    if message and verb not in MESSAGE_VERBS:
+        die(f"request: --message is carried only by {', '.join(MESSAGE_VERBS)}: it is appended to the prompt of the "
+            f"session the runner launches, and `{verb}` launches none that can take one (`resume` restarts the "
+            f"session with `claude respawn`, which takes no prompt)\n{usage}")
+    if len(message) > MESSAGE_MAX:
+        die(f"request: --message is {len(message)} characters; the most it carries is {MESSAGE_MAX}. "
+            f"Nothing was queued; shorten it, or put the text in the handoff.\n{usage}")
     requester = vet_target(name, claimed, "request")
-    rid, path = enqueue(verb, name, reason, requester, "request")
+    rid, path = enqueue(verb, name, reason, requester, "request", message)
     print(f"queued   {verb} {name} (from {requester})")
+    if message:
+        print(f"message  {message}")
     print(f"         {path}")
     print(f"         the runner checks and serves it within a minute or two; the outcome will be in")
     print(f"         {QUEUE / (rid + '.result.json')}")
@@ -792,8 +826,9 @@ class Pass:
 
 
 def check_shape(req: dict, ctx: Pass, path: Path) -> str | None:
-    if set(req) != REQUEST_KEYS:
-        return f"malformed: the request's fields are not exactly {sorted(REQUEST_KEYS)}"
+    keys = set(req)
+    if not REQUEST_KEYS <= keys or not keys <= REQUEST_KEYS | OPTIONAL_KEYS:
+        return f"malformed: the request's fields are not exactly {sorted(REQUEST_KEYS)} (and optionally {sorted(OPTIONAL_KEYS)})"
     for k in ("verb", "name", "reason", "requester", "id"):
         if not isinstance(req[k], str) or not req[k].strip():
             return f"malformed: '{k}' is not a non-empty string"
@@ -801,6 +836,14 @@ def check_shape(req: dict, ctx: Pass, path: Path) -> str | None:
         return "malformed: 'time' is not an integer (epoch seconds)"
     if path.name != f"{req['id']}.request.json":
         return f"malformed: its id ({req['id']}) is not its file name"
+    if "message" in req:
+        msg = req["message"]
+        if not isinstance(msg, str) or not msg.strip():
+            return "malformed: 'message' is not a non-empty string"
+        if len(msg) > MESSAGE_MAX:
+            return f"malformed: 'message' is {len(msg)} characters, over the {MESSAGE_MAX} a request carries"
+        if req["verb"] not in MESSAGE_VERBS:
+            return f"malformed: a '{req['verb']}' request carries no message (only {', '.join(MESSAGE_VERBS)} does)"
     return None
 
 
@@ -1022,11 +1065,8 @@ def check_keepalive(req: dict, ctx: Pass, path: Path) -> str | None:
     return f"'{req['name']}' is held up by {holders[0]}" if holders else None
 
 
-def transcript_turn_ended(session_id: str) -> bool | None:
-    """True when the session's last turn ended, False when one is in progress, None when its
-    transcript cannot be read. A turn has ended when the last main-thread entry is the turn's
-    closing system line or an assistant message that stopped on end_turn; a user entry (a prompt or
-    a tool result) or an assistant tool call last means a turn is in progress."""
+def transcript_tail(session_id: str) -> list[str] | None:
+    """The last 512 KB of the session's transcript as lines, or None when it cannot be found or read."""
     if not session_id:
         return None
     hits = list(TRANSCRIPTS.glob(f"*/{session_id}.jsonl")) + list(TRANSCRIPTS.glob(f"{session_id}.jsonl"))
@@ -1037,8 +1077,90 @@ def transcript_turn_ended(session_id: str) -> bool | None:
             fh.seek(0, os.SEEK_END)
             size = fh.tell()
             fh.seek(max(0, size - 512 * 1024))
-            tail = fh.read().decode("utf-8", errors="replace").splitlines()
+            return fh.read().decode("utf-8", errors="replace").splitlines()
     except OSError:
+        return None
+
+
+def typed_prompt_text(e: dict) -> str:
+    """The text of a transcript entry when a human typed it, else "". THE RULE, from the entries'
+    shape and the worklog hook's own classification of a prompt: a main-thread `user` entry, not marked
+    meta, whose content is a string or a list of text blocks (a list holding a tool_result is a tool's
+    answer, not a prompt), whose stripped text is not empty and does not open with a tag (`<cross-
+    session-message`, `<task-notification>`, `<command-name>`, `<local-command-stdout>`, `<system-
+    reminder>`) or with the prefix a delivered cross-session message carries. A HUMAN WHO TYPES A LINE
+    STARTING WITH `<` AND A LETTER (pasted markup) IS NOT COUNTED: the hold is then absent, which is the
+    unsafe direction, taken because no field separates a typed tag from a system one. A launch prompt
+    passed on the command line (a seat's kickoff) is also a typed-looking entry and counts."""
+    if e.get("type") != "user" or e.get("isSidechain") or e.get("isMeta"):
+        return ""
+    content = (e.get("message") or {}).get("content")
+    if isinstance(content, str):
+        text = content
+    elif isinstance(content, list):
+        if any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content):
+            return ""
+        text = "\n".join(str(b.get("text") or "") for b in content if isinstance(b, dict) and b.get("type") == "text")
+    else:
+        return ""
+    text = text.strip()
+    if not text or re.match(r"<[A-Za-z]", text) or text.startswith("Another Claude session sent a message:"):
+        return ""
+    return text
+
+
+def last_typed_prompt_at(session_id: str) -> int | None:
+    """Epoch seconds of the session's last typed prompt within the transcript's tail, or None when
+    there is none there or the transcript cannot be read."""
+    tail = transcript_tail(session_id)
+    if tail is None:
+        return None
+    for line in reversed(tail):
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(e, dict) or not typed_prompt_text(e):
+            continue
+        ts = e.get("timestamp")
+        if not isinstance(ts, str):
+            continue
+        try:   # UTC, ISO 8601 with a trailing Z
+            return calendar.timegm(time.strptime(ts[:19], "%Y-%m-%dT%H:%M:%S"))
+        except ValueError:
+            continue
+    return None
+
+
+def check_human_recent(req: dict, ctx: Pass, path: Path) -> str | None:
+    """PROVISIONAL. Hold a `down` or `refresh` while a human prompted the target within
+    HUMAN_RECENT_SECONDS. No signal says a human is attached (the session record has no such field),
+    so the age of the session's LAST TYPED PROMPT stands in for one; replace this with the real signal
+    if one appears. Where the session or its transcript cannot be found or read, nothing is held on
+    this account: the working check has already refused what it cannot read."""
+    if req["verb"] not in HOLD_VERBS:
+        return None
+    live = ctx.live()
+    row = newest_row(live, req["name"]) if live else None
+    if row is None:
+        return None
+    at = last_typed_prompt_at(str(row.get("sessionId") or ""))
+    if at is None:
+        return None
+    age = ctx.t - at
+    if 0 <= age < HUMAN_RECENT_SECONDS:
+        return Wait(f"a human prompted '{req['name']}' {age // 60}m ago; held until the prompt is "
+                    f"{HUMAN_RECENT_SECONDS // 60} minutes old")
+    return None
+
+
+def transcript_turn_ended(session_id: str) -> bool | None:
+    """True when the session's last turn ended, False when one is in progress, None when its
+    transcript cannot be read. A turn has ended when the last main-thread entry is the turn's
+    closing system line or an assistant message that stopped on end_turn; a user entry (a prompt or
+    a tool result) or an assistant tool call last means a turn is in progress."""
+    tail = transcript_tail(session_id)
+    if tail is None:
         return None
     for line in reversed(tail):
         try:
@@ -1618,6 +1740,7 @@ CHECKS = [
     ("snapshot", check_snapshot),
     ("live-process", check_live_process),
     ("working", check_working),
+    ("human-recent", check_human_recent),
 ]
 
 
@@ -1682,8 +1805,13 @@ def execute(req: dict, ctx: Pass) -> tuple[str, str]:
     # init is requested to START a never-launched seat, so it runs with --up; `init` alone only
     # records a handoff, which nobody would queue a request for.
     extra = ["--up"] if req["verb"] == "init" else []
+    # The message travels in the environment, read only where FLEET_VERB_FROM_RUNNER is set, and is set
+    # to empty for a request with none, so a value in the runner's own environment never reaches a launch.
     rc, out = run(sibling("fleet-canonicals", "FLEET_CANONICALS_BIN") + [req["verb"]] + extra + [req["name"]],
-                  timeout=VERB_TIMEOUT, extra_env={"FLEET_VERB_FROM_RUNNER": "1"})
+                  timeout=VERB_TIMEOUT,
+                  extra_env={"FLEET_VERB_FROM_RUNNER": "1",
+                             "FLEET_VERB_MESSAGE": req.get("message") or "",
+                             "FLEET_VERB_MESSAGE_FROM": req.get("requester") or ""})
     ctx.refresh_listing()
     return ("done" if rc == 0 else "failed"), f"fleet-canonicals {req['verb']} {req['name']} exited {rc}\n{out}"
 
@@ -1719,6 +1847,8 @@ def serve_one(path: Path, ctx: Pass) -> None:
     result = {"id": rid, "at": now(), "verb": req.get("verb"), "name": req.get("name"),
               "requester": req.get("requester"), "reason": req.get("reason"),
               "outcome": outcome, "check": check or None}
+    if req.get("message"):
+        result["message"] = req["message"]
     if not check and req.get("_admitted"):
         # Which idle path let a stopping verb through, so a served request can be told apart from
         # the stuck-row and unlisted-process cases afterwards; the journal names only the outcome.
@@ -1732,6 +1862,8 @@ def serve_one(path: Path, ctx: Pass) -> None:
     entry = {k: result[k] for k in ("at", "id", "verb", "name", "requester", "outcome", "check")}
     if check:
         entry["detail"] = detail
+    if "message" in result:
+        entry["message"] = result["message"]
     if "usage_override" in result:
         entry["usage_override"] = result["usage_override"]
     append_audit(entry)

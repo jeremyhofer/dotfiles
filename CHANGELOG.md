@@ -32,6 +32,27 @@ Entries are newest first.
 
 ---
 
+## 2026-12-01 (`fleet-canonicals request`: a hold while a human prompted, and `--message`; both provisional; nothing to do)
+
+Nothing to do. Pull and apply as usual. Both behaviors are provisional, each one self-contained so the
+operator's later answer is a keep or a small revert. Behavior changes:
+
+- The request runner holds a `down` or `refresh` while the target's last typed prompt is under 15 minutes old
+  (`HUMAN_RECENT_SECONDS`). The request stays queued with a `waiting` result ("a human prompted '<name>' 5m ago;
+  held until the prompt is 15 minutes old") and is checked again each pass. No session field says a human is
+  attached, so the prompt's age stands in for one, to be replaced if such a signal appears. A prompt counts when it
+  is a main-thread `user` entry that is not meta, not a tool result and not a tagged system entry (cross-session
+  message, task notification, command output). Where the transcript cannot be read, nothing is held. A request is
+  still refused as stale after `request-max-age` (10 minutes by default), so a hold longer than that ends in a
+  refusal rather than a late run.
+- `fleet-canonicals request refresh <name> --reason TEXT --message TEXT` carries a message (at most 2000
+  characters; longer is refused with exit 2, never cut) into the prompt of the session the runner launches,
+  after a line "Message from <requester>:". The message is recorded in the request, its result and its audit line.
+  `--message` on any other verb is refused with exit 2, `resume` included: the queue resumes with `claude respawn`,
+  which takes no prompt. The help text names both behaviors, and its pinned digest in the suite moved with it.
+
+---
+
 ## 2026-12-01 (`memory-doctor` reads a UTC timestamp as UTC on macOS; nothing to do)
 
 Nothing to do. Pull and apply as usual.

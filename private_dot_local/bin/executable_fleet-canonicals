@@ -284,11 +284,15 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     enables once; refuses inside a sandbox. status, up and clean use a fresh one,
                     refuse a stale one, and note a missing one.
 
-  request <up|down|refresh|resume|init> <name> --reason TEXT [--as REQUESTER]
+  request <up|down|refresh|resume|init> <name> --reason TEXT [--as REQUESTER] [--message TEXT]
                     ask for a lifecycle action from INSIDE a sandbox, where the verbs above
                     cannot run. Writes one request into $FLEET_STATE/requests/; never runs
                     anything. Refuses --force and --stub, a name not declared for this machine,
                     a never-touch name, and a second request for a canonical already queued.
+                    --message (refresh only, at most 2000 characters, longer is refused with exit
+                    2, never cut) is appended to the prompt of the session the runner launches
+                    ("Message from <requester>:" then the text) and recorded in the request, its
+                    result and its audit line. Provisional.
 
   request cancel <id|name> [--as REQUESTER]
                     withdraw a request the runner has not picked up: by request id, or by canonical
@@ -327,7 +331,10 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     reports an override active), up/resume in an untrusted workspace,
                     and any verb for a name a live process holds that the sessions list omits.
                     A stop of a session that is working waits, queued, until it is idle or
-                    stale. A resume of a session still listed, in any state, is served only
+                    stale. So does a down or refresh of a session a human prompted within the last
+                    15 minutes: its last typed prompt in the transcript is a stand-in for "a human
+                    is attached", a signal that does not exist; replace it if one appears
+                    (provisional). A resume of a session still listed, in any state, is served only
                     when no live pid record holds the name and the daemon roster lists no
                     worker for it, and is confirmed by a process coming back; else refused.
                     Otherwise runs the verb above (resume: `claude respawn` on its last
@@ -4127,6 +4134,23 @@ def launch_environ(fragment: list, cwd=None, quiet: bool = False):
     return env
 
 
+REQUEST_MESSAGE_MAX = 2000      # the queue's cap on `request --message`; re-checked where it is used
+
+
+def runner_message() -> str:
+    """The message a queued request carried, as the lines that end a launch prompt, or "". PROVISIONAL.
+    Read only when the request runner started this verb (FLEET_VERB_FROM_RUNNER): a variable a person's
+    shell happens to hold must not reach a session's prompt. The runner has already vetted the text
+    (non-empty, at most REQUEST_MESSAGE_MAX characters); a longer one here is dropped whole, not cut."""
+    if not os.environ.get("FLEET_VERB_FROM_RUNNER"):
+        return ""
+    text = (os.environ.get("FLEET_VERB_MESSAGE") or "").strip()
+    if not text or len(text) > REQUEST_MESSAGE_MAX:
+        return ""
+    who = (os.environ.get("FLEET_VERB_MESSAGE_FROM") or "").strip() or "the requester"
+    return "\n\nMessage from %s:\n%s" % (who, text)
+
+
 def launch_canonical(name: str) -> int:
     """Compose and run the launch from the declaration; its exit status. The prompt is composed here, from
     one template: it describes what the session is and names the handoff as the previous session's record
@@ -4156,6 +4180,10 @@ def launch_canonical(name: str) -> int:
     ctx, why = prepare_context(name)
     if why is not None:
         return 1
+    prompt = ("This session is %s, %s. The previous session's handoff is at %s: read it first and resume the "
+              "work it describes.%s Reply with one line confirming you have resumed, then begin."
+              % (name, identity, handoff, (" " + ctx.note) if ctx.note else ""))
+    prompt += runner_message()
     root = new_tmproot(name)
     settings, why = compose_settings(name, root)
     if why is not None:
@@ -4167,10 +4195,7 @@ def launch_canonical(name: str) -> int:
     if not record_tmproot(name, root):
         return 1
     argv = (["--bg", "-n", name] + remote_control_args(name) + ["--model", model] + ctx.args
-            + ["--settings", settings,
-               "This session is %s, %s. The previous session's handoff is at %s: read it first and resume the "
-               "work it describes.%s Reply with one line confirming you have resumed, then begin."
-               % (name, identity, handoff, (" " + ctx.note) if ctx.note else "")])
+            + ["--settings", settings, prompt])
     cwd = "%s/%s" % (FLEET_ROOT, d)
     env = launch_environ(fragment, cwd)
     if env is None:
