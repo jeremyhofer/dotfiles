@@ -32,6 +32,22 @@ Entries are newest first.
 
 ---
 
+## 2026-12-02 (`seam-probe --attended`, an early BLOCKED, and more policy sources; nothing to do)
+
+Nothing to do. Pull and apply as usual.
+
+`seam-probe run`, `red` and `verify` take `--attended`, for a person at the terminal who answers a
+session's permission prompts with `claude attach <id>`. On a machine whose policy ignores a probe
+session's own permission rules, the preflight then warns instead of refusing, each session first read
+`blocked` is announced on the terminal, and each wait and the case-script timeout run
+`SEAM_PROBE_ATTENDED_FACTOR` (default 3) times longer; the ledger, `summary.txt` and `verified.jsonl`
+record it, and the seen-red key is unchanged. Unattended, a `wait mark` now ends with BLOCKED as soon as a
+session reads blocked on two reads `SEAM_PROBE_BLOCKED_GRACE` seconds (30) apart, instead of waiting out
+its timeout. The preflight also reads the server-managed settings cache (`remote-settings.json`; a 0-byte
+placeholder is absent), the macOS configuration profile (best effort, unverified) and, for the `real`
+regime, the user's own `settings.json` for `disableBypassPermissionsMode`. Pointing
+`SEAM_PROBE_MANAGED_SETTINGS_DIR` at an empty directory is no longer the way for a person to run anyway.
+
 ## 2026-12-02 (`fleet-canonicals` finds a listed session's process in the pid records; nothing to do)
 
 Nothing to do. Pull and apply as usual.

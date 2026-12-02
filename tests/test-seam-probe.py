@@ -2400,11 +2400,11 @@ def test_the_preflight_refuses_each_key_alone(fake, files, keys, absent):
     managed(fake, **files)
     for verb in (("run", "s"), ("red", "s", "c")):
         r = tool(fake, *verb, "--yes")
-        assert r.returncode == 2 and "refused: managed settings" in r.stderr, r.stdout + r.stderr
+        assert r.returncode == 2 and "refused: settings" in r.stderr, r.stdout + r.stderr
         for k in keys:
             assert k in r.stderr, r.stderr
         assert not any(a in r.stderr for a in absent), r.stderr
-        assert "claude attach" in r.stderr and "SEAM_PROBE_MANAGED_SETTINGS_DIR" in r.stderr
+        assert "claude attach" in r.stderr and "--attended" in r.stderr
     assert not calls(fake, "--bg"), "nothing may be started"
 
 
@@ -2438,6 +2438,234 @@ def test_the_preflight_reports_a_managed_file_it_cannot_read_and_goes_on(fake):
     r = tool(fake, "run", "s", "--yes")
     assert "managed-settings.json could not be read" in r.stderr and "it was not checked" in r.stderr, r.stderr
     assert "refused" not in r.stderr and calls(fake, "--bg")
+
+
+# ---- attended runs, early BLOCKED, and the other policy sources ---------------------------------
+
+ONLY = {"allowManagedPermissionRulesOnly": True}
+BYPASS = {"permissions": {"disableBypassPermissionsMode": "disable"}}
+
+
+def run_dir_of(env, suite="s"):
+    # The newest by time written: two runs in one second, from two processes, order by pid in a name.
+    return max((env["state"] / suite).glob("2*"), key=lambda p: p.stat().st_mtime_ns)
+
+
+def latest_summary(env):
+    return (run_dir_of(env) / "summary.txt").read_text()
+
+
+def wait_entries(env):
+    return [json.loads(l) for l in (run_dir_of(env) / "ledger-c.jsonl").read_text().splitlines() if '"kind": "wait"' in l]
+
+
+@pytest.mark.parametrize("body", [ONLY, BYPASS])
+@pytest.mark.parametrize("verb", [("run", "s"), ("red", "s", "c")])
+def test_attended_turns_the_refusal_into_a_warning_and_the_run_goes_on(fake, body, verb):
+    make_suite(fake, {"c": (UNATTENDED, '"real"')})
+    managed(fake, **{"managed-settings.json": body})
+    # Unattended, this machine refuses: the flag is the only difference.
+    refused = tool(fake, *verb, "--yes")
+    assert refused.returncode == 2 and "refused" in refused.stderr and not calls(fake, "--bg")
+    r = tool(fake, *verb, "--yes", "--attended")
+    assert "refused" not in r.stderr and "warning:" in r.stderr and "claude attach" in r.stderr, r.stdout + r.stderr
+    assert calls(fake, "--bg"), "an attended run starts its sessions"
+
+
+def test_the_case_script_is_told_it_is_attended_only_when_it_is(fake):
+    make_suite(fake, {"c": ('"$sp" verdict FAIL "attended=${SEAM_PROBE_ATTENDED-unset}"\n', '"none"')})
+    tool(fake, "run", "s", "--yes", "--attended")
+    assert "attended=1" in latest_summary(fake)
+    tool(fake, "run", "s", "--yes", extra_env={"SEAM_PROBE_ATTENDED": "1"})
+    assert "attended=unset" in latest_summary(fake), "an inherited variable must not make a run attended"
+
+
+def test_an_attended_run_is_recorded_in_the_ledger_summary_and_results(fake):
+    make_suite(fake, {"c": ('"$sp" verdict FAIL x\n', '"none"')})
+    tool(fake, "run", "s", "--yes", "--attended")
+    d = run_dir_of(fake)
+    assert "attended: a person answered prompts" in (d / "summary.txt").read_text()
+    assert json.loads((d / "results.jsonl").read_text().splitlines()[0])["attended"] is True
+    assert '"kind": "attended"' in (d / "ledger-c.jsonl").read_text()
+    tool(fake, "run", "s", "--yes")
+    d = run_dir_of(fake)
+    assert "attended" not in (d / "summary.txt").read_text()
+    assert json.loads((d / "results.jsonl").read_text().splitlines()[0])["attended"] is False
+
+
+def test_verify_records_whether_it_was_attended(env):
+    make_suite(env, {"c": (PLANT_PASS, '"none"')})
+    extra = versioned_claude(env, "1.2.3")
+    assert tool(env, "verify", "s", "c", "--yes", "--attended", extra_env=extra).returncode == 0
+    assert tool(env, "verify", "s", "c", "--yes", extra_env=extra).returncode == 0
+    assert [r["attended"] for r in verify_results(env)] == [True, False]
+
+
+def test_attended_multiplies_the_script_timeout_and_each_wait(fake, monkeypatch):
+    monkeypatch.delenv("SEAM_PROBE_ATTENDED_FACTOR", raising=False)
+    assert sp.script_timeout({"minutes": 1}, False) == 120
+    assert sp.script_timeout({"minutes": 1}, True) == 360          # the default factor is 3
+    assert sp.script_timeout({"minutes": 3}, False) == 360 and sp.script_timeout({"minutes": 3}, True) == 1080
+    monkeypatch.setenv("SEAM_PROBE_ATTENDED_FACTOR", "2")
+    assert sp.script_timeout({"minutes": 1}, True) == 240
+    # A wait of 1 s with nothing to find: attended at factor 2 it waits 2 s, unattended 1 s.
+    body = '"$sp" wait mark "$SEAM_PROBE_FIXTURES/none" --seconds 1 >/dev/null\n"$sp" verdict INCONCLUSIVE x\n'
+    make_suite(fake, {"c": (body, '"none"')})
+    waits = {}
+    for flag in ("--attended", None):
+        tool(fake, "run", "s", "--yes", *([flag] if flag else []), extra_env={"SEAM_PROBE_ATTENDED_FACTOR": "2"})
+        (w,) = wait_entries(fake)
+        waits[flag] = w["waited_s"]
+    assert 1.9 <= waits["--attended"] < 3.5 and 0.9 <= waits[None] < 1.9, waits
+
+
+BLOCKED_WAIT = (LAUNCH + '"$sp" session launch s1 --regime real --cwd "$repo" -- "$(printf \'%s\\n\' '
+                '"Run these." "1. echo one" "2. git -c a=b commit -m x" "3. echo done > seam-probe-mark-done")"\n'
+                'out=$("$sp" wait mark "$repo/seam-probe-mark-done" --seconds ${WAIT_S:-20} --line done)\n'
+                '"$sp" verdict INCONCLUSIVE "$out"\n')
+FAST = {"FAKE_CLAUDE_ASK": "^git -c ", "SEAM_PROBE_BLOCKED_POLL": "0.1", "SEAM_PROBE_BLOCKED_GRACE": "0.5"}
+
+
+def detached(env, *args, extra_env=None):
+    """tool(), with no controlling terminal, so a notice for the person goes to stderr, which the
+    case's output file keeps, whatever terminal the test run itself has."""
+    e = dict(env["env"], **(extra_env or {}))
+    return subprocess.run([str(PLAIN), *args], capture_output=True, text=True, env=e, timeout=300, start_new_session=True)
+
+
+def test_an_unattended_wait_ends_at_once_on_a_session_read_blocked_twice_a_grace_apart(fake):
+    make_suite(fake, {"c": (BLOCKED_WAIT, '"real"')})
+    tool(fake, "run", "s", "--yes", extra_env=FAST)
+    s = latest_summary(fake)
+    assert "BLOCKED: session s1 waits on a permission prompt nobody answered: no result for" in s, s
+    assert "ended early" in s and "two reads at least 0.5s apart" in s, s
+    (w,) = wait_entries(fake)
+    assert w["early"] is True and w["waited_s"] < 10, "a 20 s wait must not run its length"
+
+
+def test_one_blocked_read_does_not_end_a_wait(fake):
+    # The grace is longer than the wait: the session is read blocked, but never twice a grace apart.
+    make_suite(fake, {"c": (BLOCKED_WAIT, '"real"')})
+    tool(fake, "run", "s", "--yes", extra_env={**FAST, "SEAM_PROBE_BLOCKED_GRACE": "100", "WAIT_S": "2"})
+    s = latest_summary(fake)
+    assert "BLOCKED: session s1" in s and "ended early" not in s and "after 2s" in s, s
+
+
+def test_an_attended_wait_never_ends_early_and_tells_the_person_once_per_session(fake):
+    make_suite(fake, {"c": (BLOCKED_WAIT, '"real"')})
+    detached(fake, "run", "s", "--yes", "--attended",
+             extra_env={**FAST, "WAIT_S": "2", "SEAM_PROBE_ATTENDED_FACTOR": "1"})
+    s = latest_summary(fake)
+    assert "BLOCKED: session s1" in s and "ended early" not in s and "after 2s" in s, s
+    out = (run_dir_of(fake) / "output-c.txt").read_text()
+    assert out.count(">>> BLOCKED: session s1 waits on a permission prompt") == 1, out
+    notices = [json.loads(l) for l in (run_dir_of(fake) / "ledger-c.jsonl").read_text().splitlines() if "attended-notice" in l]
+    assert len(notices) == 1 and notices[0]["id"] and f"claude attach {notices[0]['id']}" in out, (out, notices)
+
+
+def test_the_notice_goes_to_the_descriptor_the_tool_handed_down(monkeypatch, capfd):
+    r, w = os.pipe()
+    monkeypatch.setenv("SEAM_PROBE_TTY_FD", str(w))
+    sp.tell_person("hello person\n")
+    assert os.read(r, 100) == b"hello person\n" and capfd.readouterr().err == ""
+    monkeypatch.setenv("SEAM_PROBE_TTY_FD", "")
+    sp.tell_person("to stderr\n")
+    assert capfd.readouterr().err == "to stderr\n"
+
+
+def test_a_row_without_waiting_for_reads_blocked_and_names_nothing_extra(fake):
+    # The real listing row read on Claude Code 2.1.334 carried cwd, id, kind, name, sessionId,
+    # startedAt and state, no waitingFor; the fake's row is the same shape.
+    make_suite(fake, {"c": (BLOCKED_WAIT, '"real"')})
+    tool(fake, "run", "s", "--yes", extra_env={**FAST, "WAIT_S": "1", "SEAM_PROBE_BLOCKED_GRACE": "100"})
+    assert "(waiting for:" not in latest_summary(fake) and "BLOCKED: session s1" in latest_summary(fake)
+
+
+def test_a_waiting_for_field_is_named_when_a_row_has_it(monkeypatch, tmp_path):
+    ledger = tmp_path / "l.jsonl"
+    ledger.write_text(json.dumps({"kind": "session", "name": "s1", "display": "d1", "id": "abc12345"}) + "\n")
+    monkeypatch.setenv("SEAM_PROBE_RUN", str(ledger))
+    monkeypatch.setattr(sp, "listing", lambda include_done: [
+        {"id": "abc12345", "name": "d1", "state": "blocked", "waitingFor": "sandbox request"}])
+    monkeypatch.setattr(sp, "transcript_files", lambda uuid: [])
+    ((name, sid, text),) = sp.blocked_info()
+    assert (name, sid) == ("s1", "abc12345") and "(waiting for: sandbox request)" in text, text
+
+
+def remote_cache(env, body):
+    f = env["cfg"] / "remote-settings.json"
+    f.write_text(body if isinstance(body, str) else json.dumps(body))
+    return f
+
+
+@pytest.mark.parametrize("body,key", [(ONLY, "allowManagedPermissionRulesOnly: true"),
+                                      (BYPASS, 'disableBypassPermissionsMode: "disable"')])
+def test_the_preflight_reads_the_server_managed_cache(fake, body, key):
+    make_suite(fake, {"c": (UNATTENDED, '"real"')})
+    remote_cache(fake, body)
+    r = tool(fake, "run", "s", "--yes")
+    assert r.returncode == 2 and "server-managed settings cache" in r.stderr and key in r.stderr, r.stderr
+    assert not calls(fake, "--bg")
+    r = tool(fake, "run", "s", "--yes", "--attended")
+    assert "warning:" in r.stderr and calls(fake, "--bg")
+
+
+def test_a_zero_byte_server_managed_cache_is_absent_not_a_finding_or_a_warning(fake):
+    # Claude Code's Linux sandbox leaves an empty read-only placeholder at this path.
+    make_suite(fake, {"c": (UNATTENDED, '"real"')})
+    remote_cache(fake, "")
+    r = tool(fake, "run", "s", "--yes")
+    assert "refused" not in r.stderr and "could not be read" not in r.stderr and "warning" not in r.stderr, r.stderr
+    assert calls(fake, "--bg")
+
+
+def test_an_unreadable_server_managed_cache_is_reported_and_the_run_goes_on(fake):
+    make_suite(fake, {"c": (UNATTENDED, '"real"')})
+    remote_cache(fake, "{not json")
+    r = tool(fake, "run", "s", "--yes")
+    assert "server-managed settings cache" in r.stderr and "it was not checked" in r.stderr and calls(fake, "--bg"), r.stderr
+
+
+def user_settings(env, body):
+    (env["cfg"] / "settings.json").write_text(json.dumps(body))
+
+
+def test_the_user_settings_bypass_key_stops_a_real_regime_case_only(fake):
+    make_suite(fake, {"c": (UNATTENDED, '"real"')})
+    user_settings(fake, BYPASS)
+    r = tool(fake, "run", "s", "--yes")
+    assert r.returncode == 2 and "the user settings file" in r.stderr and 'disableBypassPermissionsMode: "disable"' in r.stderr, r.stderr
+    assert not calls(fake, "--bg")
+    # `bare` launches with --setting-sources project: the user's file is not loaded, so it does not count.
+    make_suite(fake, {"c": (UNATTENDED.replace("--regime real", "--regime bare"), '"bare"')}, name="t")
+    r = tool(fake, "run", "t", "--yes")
+    assert "refused" not in r.stderr and calls(fake, "--bg"), r.stderr
+
+
+def test_the_user_settings_cannot_set_allow_managed_rules_only(fake):
+    # That key is honored from managed sources alone, so a user file carrying it is no finding.
+    make_suite(fake, {"c": (UNATTENDED, '"real"')})
+    user_settings(fake, ONLY)
+    r = tool(fake, "run", "s", "--yes")
+    assert "refused" not in r.stderr and calls(fake, "--bg")
+
+
+def test_a_macos_profile_is_read_only_there_and_best_effort(tmp_path, monkeypatch):
+    import plistlib
+    plist = tmp_path / "com.anthropic.claudecode.plist"
+    plist.write_bytes(plistlib.dumps({"allowManagedPermissionRulesOnly": True}))
+    monkeypatch.setattr(sp, "MANAGED_PLISTS", (str(plist), str(tmp_path / "missing.plist")))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.delenv("SEAM_PROBE_MANAGED_SETTINGS_DIR", raising=False)
+    monkeypatch.setattr(sp, "managed_settings_dir", lambda: tmp_path / "no-managed")
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert sp.managed_findings(["real"]) == ([], [])
+    monkeypatch.setattr(sys, "platform", "darwin")
+    found, warnings = sp.managed_findings(["real"])
+    assert len(found) == 1 and "configuration profile" in found[0] and "allowManagedPermissionRulesOnly" in found[0], found
+    plist.write_bytes(b"not a plist")
+    found, warnings = sp.managed_findings(["real"])
+    assert not found and "could not be read" in warnings[0], warnings
 
 
 def test_the_builtin_suite_depends_on_no_setting_a_managed_only_machine_ignores():

@@ -31,6 +31,7 @@ import argparse
 import getpass
 import hashlib
 import json
+import plistlib
 import os
 import re
 import shlex
@@ -85,6 +86,14 @@ from a plain terminal; a case in the `none` regime runs anywhere):
                            key stays the whole version string. A red that is not seen stops it
                            before the run. Unchanged: VERIFIED, a line in SUITE/verified.jsonl,
                            and the run's own exit code
+  --attended               on run, red and verify: a person is at this terminal and answers prompts
+                           with `claude attach <id>`. Policy findings (below) warn instead of
+                           refusing; the case script gets SEAM_PROBE_ATTENDED=1; each session of the
+                           run first read blocked is announced once on the terminal (the session, the
+                           pending command, `claude attach <id>`) and the wait goes on; each wait and
+                           the case-script timeout run SEAM_PROBE_ATTENDED_FACTOR (default 3) times
+                           longer. The ledger, summary.txt and verified.jsonl say it was attended; the
+                           seen-red key does not change
   trust SUITE              print the steps a fixture needs once per machine (trust, approvals); a
                            fixture a first run has not built yet says so
 primitives (called by case scripts, which the tool runs with SEAM_PROBE_RUN set):
@@ -121,7 +130,10 @@ primitives (called by case scripts, which the tool runs with SEAM_PROBE_RUN set)
                            wait for a mark a session writes; prints its path; missing: exit 3, and
                            the line says BLOCKED, naming each session of the run whose state is
                            blocked (a permission prompt nobody answered) and the command it has no
-                           result for, when one is
+                           result for, when one is. Unattended, the wait reads the sessions every
+                           SEAM_PROBE_BLOCKED_POLL seconds (default 15) and ends at once, with that
+                           BLOCKED line and how long it waited, when a session reads blocked on two
+                           reads at least SEAM_PROBE_BLOCKED_GRACE seconds apart (default 30)
   session launch NAME --regime real|bare|candidate --cwd DIR [--add-dir D]... [--settings F]
           [--worktree W] [--allow RULE]... [--model M] [--candidate-source SRC] -- PROMPT
                            `claude --bg`, haiku unless --model, the prompt after `--`; prints the id
@@ -164,14 +176,19 @@ removed at its end and on Ctrl-C (`claude rm`, retried once with the flag values
 its transcript under ${CLAUDE_CONFIG_DIR:-~/.claude}/projects/ removed, only under a project key
 derived from a fixture path. SEAM_PROBE_CLAUDE names the claude binary.
 
-managed settings: `run` and `red` of a case that starts sessions first read the managed settings
-Claude Code reads (managed-settings.json and managed-settings.d/*.json in /etc/claude-code on Linux,
-/Library/Application Support/ClaudeCode on macOS; $SEAM_PROBE_MANAGED_SETTINGS_DIR replaces that
-directory, and an empty one skips the check). Where they set allowManagedPermissionRulesOnly: true or
-permissions.disableBypassPermissionsMode: "disable", they refuse with exit 2 before starting anything:
-the permissions a probe session is launched with are ignored there, so a command the sandbox does not
-auto-allow waits on a prompt nobody answers, and a run can only be attended (attach to each session
-with `claude attach <id>` and answer). A managed file that cannot be read as JSON is reported and not
+managed settings: `run` and `red` of a case that starts sessions first read the settings sources that
+can stop a session from running unattended, and refuse with exit 2 before starting anything where any of
+them sets allowManagedPermissionRulesOnly: true or permissions.disableBypassPermissionsMode: "disable"
+(a session then ignores the permissions it is launched with, so a command the sandbox does not
+auto-allow waits on a prompt nobody answers). Sources: managed-settings.json and managed-settings.d/*.json
+in /etc/claude-code on Linux, /Library/Application Support/ClaudeCode on macOS ($SEAM_PROBE_MANAGED_SETTINGS_DIR
+replaces that directory, for tests, and an empty one skips the macOS profile); the server-managed cache
+remote-settings.json in the Claude config directory (a 0-byte file is absent); on macOS the configuration
+profile com.anthropic.claudecode under /Library/Managed Preferences (best effort, unverified); and, for a
+case in the `real` regime only, the user's settings.json, for the bypass key (honored from any file).
+Any source counts, though Claude Code itself lets the first managed source with a policy key win: a
+wrong pass costs a run of blocked arms, a wrong refusal one `--attended` re-run. With --attended the
+findings are a warning and the run goes on. A file that cannot be read as JSON is reported and not
 checked. A `none`-regime case starts no session and is not checked.
 """
 
@@ -855,12 +872,17 @@ def prim_hook(plugin: str, event: str) -> int:
     return EV_YES if found else EV_NO
 
 
-def blocked_sessions() -> list[str]:
+def blocked_info() -> list[tuple[str, str, str]]:
     """Each session of this run whose listing row reads state=blocked (waiting on a permission
-    prompt), with the command its transcript shows no result for: one text per session."""
+    prompt): (name, id, text), the text naming the command its transcript shows no result for.
+    One listing read serves every session. `waitingFor` (what Claude Code's docs say a waiting row
+    carries: `permission prompt`, `sandbox request`) is optional: a real row read on 2.1.334 had
+    only cwd, id, kind, name, sessionId, startedAt and state, so it is named when present and
+    never needed."""
+    rows = listing(True) or []
     out = []
     for name, e in ledger_sessions(ledger_path()).items():
-        row = find_row(e.get("display"), e.get("id"))
+        row = find_row(e.get("display"), e.get("id"), rows)
         if not row or str(row.get("state", "")).lower() != "blocked":
             continue
         files = transcript_files(e.get("uuid") or row.get("sessionId") or "")
@@ -874,8 +896,37 @@ def blocked_sessions() -> list[str]:
                                    else u.get("name", "?"))
         what = ("no result for " + ", ".join(f"`{c}`" for c in pending)) if pending \
             else "its transcript shows no call without a result"
-        out.append(f"session {name} waits on a permission prompt nobody answered: {what}")
+        waiting_for = row.get("waitingFor")
+        also = f" (waiting for: {waiting_for})" if isinstance(waiting_for, str) and waiting_for else ""
+        out.append((name, str(e.get("id") or row.get("id") or ""),
+                    f"session {name} waits on a permission prompt nobody answered{also}: {what}"))
     return out
+
+
+def blocked_sessions() -> list[str]:
+    """One text per blocked session of this run (see blocked_info)."""
+    return [t for _, _, t in blocked_info()]
+
+
+def attended() -> bool:
+    return os.environ.get("SEAM_PROBE_ATTENDED") == "1"
+
+
+def attended_factor() -> float:
+    return env_seconds("SEAM_PROBE_ATTENDED_FACTOR", 3)
+
+
+def tell_person(text: str) -> None:
+    """Write to the person's terminal (the descriptor `run_one` hands down as SEAM_PROBE_TTY_FD, the
+    channel `manual` uses), else to stderr, which the case's output keeps."""
+    handed = os.environ.get("SEAM_PROBE_TTY_FD", "")
+    if handed.isdigit():
+        try:
+            os.write(int(handed), text.encode())
+            return
+        except OSError:
+            pass
+    print(text, end="", file=sys.stderr, flush=True)
 
 
 def prim_wait_mark(path: str | None, under: str | None, name: str | None, seconds: float,
@@ -883,7 +934,18 @@ def prim_wait_mark(path: str | None, under: str | None, name: str | None, second
     """Wait for a mark the session writes, and print its path. A mark that never appears is
     INCONCLUSIVE (the prompt never ran), never a refusal."""
     poll = env_seconds("SEAM_PROBE_POLL", 2)
+    # Each blocked read launches `claude agents --json`, so it is not made on every poll. Attended,
+    # a person needs time (the wait is longer) and is told of each blocked session, once, and the
+    # wait never ends early on one. Unattended, a session read as blocked on two reads at least
+    # GRACE apart will not be answered, so the wait ends at once rather than at its timeout.
+    people = attended()
+    if people:
+        seconds *= attended_factor()
+    blocked_poll, grace = env_seconds("SEAM_PROBE_BLOCKED_POLL", 15), env_seconds("SEAM_PROBE_BLOCKED_GRACE", 30)
     t0 = time.monotonic()
+    next_read = t0 + blocked_poll
+    first_seen: dict[str, float] = {}
+    told: set[str] = set()
 
     def find() -> Path | None:
         if path:
@@ -912,6 +974,31 @@ def prim_wait_mark(path: str | None, under: str | None, name: str | None, second
             else:
                 print(f"INCONCLUSIVE: no mark {want} after {seconds:g}s (the prompt's command never ran)")
             return EV_UNREAD
+        if time.monotonic() >= next_read:
+            now = time.monotonic()
+            next_read = now + blocked_poll
+            seen = blocked_info()
+            for name, sid, text in seen:
+                if people and name not in told:
+                    told.add(name)
+                    tell_person(f"\n>>> BLOCKED: {text}\n>>> answer it: claude attach {sid}\n>>> (still waiting for {want})\n")
+                    ledger_append({"kind": "attended-notice", "session": name, "id": sid})
+            here = {n for n, _, _ in seen}
+            for n in list(first_seen):
+                if n not in here:
+                    del first_seen[n]
+            for n in here:
+                first_seen.setdefault(n, now)
+            if not people:
+                held = [(n, t) for n, _, t in seen if now - first_seen[n] >= grace]
+                if held:
+                    waited = time.monotonic() - t0
+                    texts = [t for _, t in held]
+                    ledger_append({"kind": "wait", "mark": want, "found": False, "blocked": texts, "early": True,
+                                   "waited_s": round(waited, 1)})
+                    print("BLOCKED: " + "; ".join(texts) + f" (no mark {want} after {waited:.1f}s of the {seconds:g}s "
+                          f"waited for; ended early: read blocked on two reads at least {grace:g}s apart)")
+                    return EV_UNREAD
         time.sleep(poll)
 
 
@@ -1064,8 +1151,8 @@ def ledger_sessions(ledger: Path) -> dict[str, dict]:
     return out
 
 
-def find_row(display: str | None = None, sid: str | None = None) -> dict | None:
-    rows = listing(True) or []
+def find_row(display: str | None = None, sid: str | None = None, rows: list[dict] | None = None) -> dict | None:
+    rows = listing(True) or [] if rows is None else rows
     hits = [r for r in rows if (sid and r.get("id") == sid) or (display and r.get("name") == display)]
     return max(hits, key=lambda r: str(r.get("startedAt", ""))) if hits else None
 
@@ -1755,9 +1842,18 @@ def person_terminal() -> int | None:
     return fd
 
 
+def script_timeout(case: dict, people: bool) -> float:
+    """How long a case script may run. A person answering prompts takes longer than a session that
+    never stops: attended, this and each wait are multiplied by the same factor, so a wait does not
+    outlast the script that holds it."""
+    t = max(120, case["minutes"] * 60 * 2)
+    return t * attended_factor() if people else t
+
+
 def run_one(suite_dir: Path, case: dict, regime: str, plant: str | None, run_dir: Path,
-            fixtures: Path, keep: bool, caller_pwd: str) -> dict:
-    """Run one case script once. Returns its result record (without the seen-red reading)."""
+            fixtures: Path, keep: bool, caller_pwd: str, people: bool = False) -> dict:
+    """Run one case script once. Returns its result record (without the seen-red reading).
+    `people`: a person is at the terminal to answer prompts (--attended)."""
     ledger = run_dir / f"ledger-{case['id']}{'-' + plant if plant else ''}.jsonl"
     env = dict(os.environ)
     env.update({"SEAM_PROBE": str(Path(sys.argv[0]).resolve()), "SEAM_PROBE_RUN": str(ledger),
@@ -1766,7 +1862,12 @@ def run_one(suite_dir: Path, case: dict, regime: str, plant: str | None, run_dir
                 "SEAM_PROBE_SUITE_DIR": str(suite_dir), "SEAM_PROBE_CALLER_PWD": caller_pwd})
     env.pop("CLAUDECODE", None)
     env.pop("SEAM_PROBE_TTY_FD", None)
-    timeout = max(120, case["minutes"] * 60 * 2)
+    env.pop("SEAM_PROBE_ATTENDED", None)
+    timeout = script_timeout(case, people)
+    if people:
+        env["SEAM_PROBE_ATTENDED"] = "1"
+        with open(ledger, "a") as f:
+            f.write(json.dumps({"kind": "attended", "factor": attended_factor()}) + "\n")
     t0 = datetime.now(timezone.utc)
     rc, note = None, ""
     # The script gets its own session, so a timeout can kill its whole process group, and with it
@@ -1788,7 +1889,7 @@ def run_one(suite_dir: Path, case: dict, regime: str, plant: str | None, run_dir
     except subprocess.TimeoutExpired:
         os.killpg(proc.pid, signal.SIGKILL)
         out, _ = proc.communicate()
-        note = f"the case script ran past {timeout}s and was stopped"
+        note = f"the case script ran past {timeout:g}s and was stopped"
     except KeyboardInterrupt:
         os.killpg(proc.pid, signal.SIGKILL)
         proc.communicate()
@@ -1801,7 +1902,7 @@ def run_one(suite_dir: Path, case: dict, regime: str, plant: str | None, run_dir
         verdicts = [{"arm": None, "verdict": "INCONCLUSIVE",
                      "reason": note or f"the case script gave no verdict (exit {rc})"}]
     return {"case": case["id"], "regime": regime, "plant": plant, "start": t0.isoformat(),
-            "end": datetime.now(timezone.utc).isoformat(), "exit": rc,
+            "end": datetime.now(timezone.utc).isoformat(), "exit": rc, "attended": people,
             "arms": [{"arm": v.get("arm"), "verdict": v["verdict"], "reason": v.get("reason", "")}
                      for v in verdicts],
             "cleanup_failed": failed}
@@ -1846,57 +1947,148 @@ def managed_settings_dir() -> Path:
     return Path(env).expanduser() if env is not None else Path(MANAGED_DIRS.get(sys.platform, MANAGED_DIRS["linux"]))
 
 
-def managed_findings() -> tuple[list[str], list[str]]:
-    """What the managed settings files set that makes a probe session unable to run unattended:
-    one line per key, naming the file whose value is the effective one (a later file overrides an
-    earlier), and a warning per file that exists and cannot be read as JSON (it is not checked)."""
+# Every source of a policy key is checked, and a finding in ANY of them counts. Claude Code's own
+# rule is narrower: by default the first managed source that carries a policy key wins and the
+# others are skipped (`managedSourcesBehavior: "merge"` combines them), and this tool does not model
+# it. A wrong pass costs a whole run of blocked arms; a wrong refusal costs one `--attended`
+# re-run, so the preflight is conservative on purpose.
+#
+# The sources, per Claude Code's managed-settings, server-managed-settings and settings-reference
+# pages (read 2026-12-02):
+#   - the managed-settings.json file and managed-settings.d/ (above);
+#   - the server-managed settings cache, remote-settings.json in the config directory, highest
+#     precedence. A 0-byte file is absent: Claude Code's Linux sandbox leaves an empty read-only
+#     placeholder at each protected path, this one included, and it must neither warn nor refuse;
+#   - on macOS, a configuration profile for the preferences domain com.anthropic.claudecode. How
+#     Claude Code reads it is not documented, so the plist paths below are UNVERIFIED best effort:
+#     the system-wide and the per-user file under /Library/Managed Preferences;
+#   - the user's own settings.json, for `permissions.disableBypassPermissionsMode` only: that key is
+#     honored from any settings file, `allowManagedPermissionRulesOnly` only from managed sources.
+#     Only the `real` regime loads the user's settings; `bare` and `candidate` launch with
+#     `--setting-sources project`, whose one project file this tool writes itself.
+MANAGED_PLISTS = ("/Library/Managed Preferences/com.anthropic.claudecode.plist",
+                  "/Library/Managed Preferences/{user}/com.anthropic.claudecode.plist")
+FINDING_ONLY = ("allowManagedPermissionRulesOnly: true, so the permission rules a probe session is launched with "
+                "(--allowedTools, the rules in its --settings file) are ignored")
+FINDING_BYPASS = ('permissions.disableBypassPermissionsMode: "disable", so bypass-permissions mode, the one mode '
+                  "in which nothing prompts, is not available")
+
+
+def read_settings_json(f: Path, warnings: list[str], what: str) -> dict | None:
+    """The JSON object in F, or None: a missing or 0-byte file is absent (no warning), a file that
+    cannot be read as an object is a warning and is not checked."""
+    try:
+        if not f.is_file() or f.stat().st_size == 0:
+            return None
+        data = json.loads(f.read_text())
+        if not isinstance(data, dict):
+            raise ValueError("not a JSON object")
+        return data
+    except (OSError, ValueError) as e:
+        warnings.append(f"{what} {f} could not be read ({e}); it was not checked")
+        return None
+
+
+def read_plist(f: Path, warnings: list[str]) -> dict | None:
+    try:
+        if not f.is_file():
+            return None
+        with open(f, "rb") as fh:
+            data = plistlib.load(fh)
+        if not isinstance(data, dict):
+            raise ValueError("not a dictionary")
+        return data
+    except Exception as e:   # plistlib raises its own and OS errors alike; none may stop the preflight
+        warnings.append(f"managed preferences file {f} could not be read ({e}); it was not checked")
+        return None
+
+
+def policy_keys(data: dict) -> tuple[bool | None, bool | None]:
+    """(allowManagedPermissionRulesOnly is true, disableBypassPermissionsMode is "disable"), each
+    None when the key is not in DATA."""
+    perms = data.get("permissions")
+    only = data["allowManagedPermissionRulesOnly"] is True if "allowManagedPermissionRulesOnly" in data else None
+    bypass = (perms["disableBypassPermissionsMode"] == "disable"
+              if isinstance(perms, dict) and "disableBypassPermissionsMode" in perms else None)
+    return only, bypass
+
+
+def managed_findings(regimes: list[str] | None = None) -> tuple[list[str], list[str]]:
+    """What the settings sources a session of these regimes loads set that makes it unable to run
+    unattended: one line per source and key, and a warning per source that exists and cannot be read
+    (it is not checked). Within managed-settings.json and managed-settings.d/ a later file overrides
+    an earlier, so the value that counts is the last one; across sources any finding counts."""
+    regimes = regimes or []
     d = managed_settings_dir()
-    files = [d / "managed-settings.json", *sorted((d / "managed-settings.d").glob("*.json"))]
+    found, warnings = [], []
+    # The managed-settings files: one source, its files merged in order.
     only: tuple[bool, Path | None] = (False, None)
     bypass: tuple[bool, Path | None] = (False, None)
-    warnings = []
-    for f in files:
-        if not f.is_file():
+    for f in [d / "managed-settings.json", *sorted((d / "managed-settings.d").glob("*.json"))]:
+        data = read_settings_json(f, warnings, "managed settings file")
+        if data is None:
             continue
-        try:
-            data = json.loads(f.read_text())
-            if not isinstance(data, dict):
-                raise ValueError("not a JSON object")
-        except (OSError, ValueError) as e:
-            warnings.append(f"managed settings file {f} could not be read ({e}); it was not checked")
-            continue
-        if "allowManagedPermissionRulesOnly" in data:
-            only = (data["allowManagedPermissionRulesOnly"] is True, f)
-        perms = data.get("permissions")
-        if isinstance(perms, dict) and "disableBypassPermissionsMode" in perms:
-            bypass = (perms["disableBypassPermissionsMode"] == "disable", f)
-    found = []
+        o, b = policy_keys(data)
+        if o is not None:
+            only = (o, f)
+        if b is not None:
+            bypass = (b, f)
     if only[0]:
-        found.append(f"{only[1]} sets allowManagedPermissionRulesOnly: true, so the permission rules a probe "
-                     "session is launched with (--allowedTools, the rules in its --settings file) are ignored")
+        found.append(f"{only[1]} sets {FINDING_ONLY}")
     if bypass[0]:
-        found.append(f'{bypass[1]} sets permissions.disableBypassPermissionsMode: "disable", so bypass-permissions '
-                     "mode, the one mode in which nothing prompts, is not available")
+        found.append(f"{bypass[1]} sets {FINDING_BYPASS}")
+    # Server-managed settings, as Claude Code last cached them (the format of the cache is read as
+    # a settings object; that is the docs' description of it, not something measured).
+    remote = claude_config_dir() / "remote-settings.json"
+    data = read_settings_json(remote, warnings, "server-managed settings cache")
+    if data is not None:
+        o, b = policy_keys(data)
+        if o:
+            found.append(f"the server-managed settings cache {remote} sets {FINDING_ONLY}")
+        if b:
+            found.append(f"the server-managed settings cache {remote} sets {FINDING_BYPASS}")
+    # A macOS configuration profile. UNVERIFIED path and shape; best effort, and only there. The
+    # directory override of the tests also stops it, so a test never reads the machine's profile.
+    if sys.platform == "darwin" and "SEAM_PROBE_MANAGED_SETTINGS_DIR" not in os.environ:
+        for tmpl in MANAGED_PLISTS:
+            f = Path(tmpl.format(user=getpass.getuser()))
+            data = read_plist(f, warnings)
+            if data is not None:
+                o, b = policy_keys(data)
+                if o:
+                    found.append(f"the configuration profile {f} sets {FINDING_ONLY}")
+                if b:
+                    found.append(f"the configuration profile {f} sets {FINDING_BYPASS}")
+    # The user's own settings: honored for the bypass key from any file, loaded by `real` only.
+    if "real" in regimes:
+        user = claude_config_dir() / "settings.json"
+        data = read_settings_json(user, warnings, "user settings file")
+        if data is not None and policy_keys(data)[1]:
+            found.append(f"the user settings file {user} sets {FINDING_BYPASS}")
     return found, warnings
 
 
-def refuse_managed_only(regimes: list[str]) -> None:
-    """A case that starts sessions needs them to run unattended, which managed settings can forbid.
-    Refused before anything starts, rather than after every arm waited out its session."""
+def refuse_managed_only(regimes: list[str], people: bool = False) -> None:
+    """A case that starts sessions needs them to run unattended, which a policy can forbid. Refused
+    before anything starts, rather than after every arm waited out its session; with --attended the
+    findings are a warning and the run goes on, for a person who will answer the prompts."""
     if all(r == "none" for r in regimes):
         return
-    found, warnings = managed_findings()
+    found, warnings = managed_findings(regimes)
     for w in warnings:
         print(f"seam-probe: {w}", file=sys.stderr)
-    if found:
-        raise Usage("refused: managed settings on this machine stop a probe session from running unattended:\n  "
+    if found and people:
+        print("seam-probe: warning: settings on this machine stop a probe session from running unattended; "
+              "--attended, so the run goes on and you answer each prompt with `claude attach <id>`:\n  "
+              + "\n  ".join(found), file=sys.stderr)
+    elif found:
+        raise Usage("refused: settings on this machine stop a probe session from running unattended:\n  "
                     + "\n  ".join(found)
                     + "\nA session then runs in default mode, and a command the sandbox does not auto-allow waits on a "
                     "permission prompt nobody answers: every arm would end INCONCLUSIVE with its session `blocked`. "
-                    "Nothing was started. A person can run it attended instead: point SEAM_PROBE_MANAGED_SETTINGS_DIR "
-                    "at an empty directory (that skips this check), start the run from a plain terminal, and while it "
-                    "waits use `claude agents` to find each session in state blocked, `claude attach <id>`, and answer "
-                    "its prompts. The managed settings are never edited by this tool.")
+                    "Nothing was started. A person can run it attended instead: pass --attended, start the run from a "
+                    "plain terminal, and answer each blocked session's prompts with `claude attach <id>` (the run "
+                    "names each one). The settings are never edited by this tool.")
 
 
 def confirm(lines: list[str], yes: bool) -> None:
@@ -1938,6 +2130,11 @@ def write_outputs(run_dir: Path, suite: str, records: list[dict], vers: dict, fi
                                 "os": sys.platform}) + "\n")
     head = f"seam-probe {suite} ({mode}), claude {vers['claude']}, worktrunk {vers['worktrunk']}, {sys.platform}"
     lines, shown_lines = [head], [head]
+    if any(r.get("attended") for r in records):
+        note = (f"attended: a person answered prompts; waits and the case-script timeout ran {attended_factor():g}x "
+                "longer, and an unanswered blocked session did not end a wait early")
+        lines.append(note)
+        shown_lines.append(note)
     for r in records:
         for a in r["arms"]:
             name = r["case"] + (f"/{a['arm']}" if a["arm"] else "") + (f" [plant {r['plant']}]" if r["plant"] else "")
@@ -2014,7 +2211,7 @@ def cmd_run(args, vers: dict | None = None) -> int:
         chosen.append((c, regime))
         plan.append(f"  {c['id']:<22} {regime:<10} ~{c['minutes']} min{'  heavy' if c.get('heavy') else ''}  {c['question']}")
     refuse_in_session([r for _, r in chosen])
-    refuse_managed_only([r for _, r in chosen])
+    refuse_managed_only([r for _, r in chosen], args.attended)
     if any(r != "none" for _, r in chosen):
         refuse_leftover_sessions(args.suite)
     fixtures = fixture_root(args.suite)
@@ -2033,7 +2230,7 @@ def cmd_run(args, vers: dict | None = None) -> int:
                        "arms": [{"arm": None, "verdict": "SKIPPED",
                                  "reason": f"heavy, and the timing slot is held by {holder or 'another session'}"}]}
             else:
-                rec = run_one(suite_dir, c, regime, None, run_dir, fixtures, args.keep, caller)
+                rec = run_one(suite_dir, c, regime, None, run_dir, fixtures, args.keep, caller, args.attended)
             for a in rec["arms"]:
                 shown = a["verdict"]
                 if shown == "PASS":
@@ -2071,7 +2268,7 @@ def cmd_red(args, vers: dict | None = None) -> int:
     if regime not in c["regimes"]:
         raise Usage(f"case {c['id']} does not run in the {regime} regime")
     refuse_in_session([regime])
-    refuse_managed_only([regime])
+    refuse_managed_only([regime], args.attended)
     if regime != "none":
         refuse_leftover_sessions(args.suite)
     fixtures = fixture_root(args.suite)
@@ -2090,7 +2287,7 @@ def cmd_red(args, vers: dict | None = None) -> int:
     records, codes = [], []
     try:
         for p in plants:
-            rec = run_one(suite_dir, c, regime, p["id"], run_dir, fixtures, args.keep, caller)
+            rec = run_one(suite_dir, c, regime, p["id"], run_dir, fixtures, args.keep, caller, args.attended)
             reading = red_reading(rec, p)
             rec["reading"], rec["plant_arm"] = reading, p.get("arm")
             if reading == "RED":
@@ -2139,7 +2336,7 @@ def cmd_verify(args) -> int:
         return EXIT_UNKNOWN
 
     inner = argparse.Namespace(suite=args.suite, case=args.case, cases=[args.case], regime=args.regime, yes=True,
-                               keep=args.keep, slot_holder=args.slot_holder, plant=None)
+                               keep=args.keep, slot_holder=args.slot_holder, plant=None, attended=args.attended)
     before = versions()
     if before != start:
         return refuse("between starting verify and the red", start, before)
@@ -2160,7 +2357,7 @@ def cmd_verify(args) -> int:
     with open(path, "a") as f:
         f.write(json.dumps({"case": c["id"], "regime": inner.regime or c["regimes"][0],
                             "script_sha256": script_sha(c, suite_dir), "claude": after["claude"],
-                            "worktrunk": after["worktrunk"], "exit": run_code,
+                            "worktrunk": after["worktrunk"], "exit": run_code, "attended": args.attended,
                             "run": run_dir.name if run_dir else None,
                             "at": datetime.now(timezone.utc).isoformat()}) + "\n")
     print(f"seam-probe: VERIFIED: red and run on one build, Claude Code {after['claude']} (run exit {run_code})")
@@ -2258,6 +2455,10 @@ def main(argv: list[str]) -> int:
         p.add_argument("--regime", choices=REGIMES)
         p.add_argument("--yes", action="store_true", help="start without the confirmation prompt")
         p.add_argument("--keep", action="store_true", help="leave fixtures in place")
+        p.add_argument("--attended", action="store_true",
+                       help="a person is at this terminal and answers prompts with `claude attach <id>`: "
+                            "managed-settings findings warn instead of refusing, each blocked session is "
+                            "announced, and waits and the script timeout are longer")
         p.add_argument("--slot-holder", default=os.environ.get("FLEET_SLOT_AS", "seam-probe"))
         if name == "red":
             p.add_argument("--plant", action="append", metavar="ID",

@@ -61,10 +61,54 @@ It prints, for each fixture the suite declares, a `cd PATH && claude` (accept th
 run the case once, then `trust` again. A case that finds its fixture untrusted reads SKIPPED and says
 which command to run.
 
-A machine whose managed settings set `allowManagedPermissionRulesOnly: true` or disable bypass mode
-ignores a session's own permission rules, so its sessions wait on prompts nobody answers. There
-`run` and `red` refuse before starting anything (exit 2), naming the file and key; such a machine is
-measured only attended, a person answering through `claude attach`.
+A machine whose policy sets `allowManagedPermissionRulesOnly: true` or disables bypass mode
+(`permissions.disableBypassPermissionsMode: "disable"`) ignores a session's own permission rules, so
+its sessions wait on prompts nobody answers. Before starting anything, `run` and `red` read every
+source that can carry either key and refuse (exit 2) when any of them does, naming the source and the
+key:
+
+- `managed-settings.json` and `managed-settings.d/*.json` in `/etc/claude-code` on Linux or
+  `/Library/Application Support/ClaudeCode` on macOS (`SEAM_PROBE_MANAGED_SETTINGS_DIR` replaces the
+  directory; it is for the tool's own tests);
+- the server-managed settings cache, `remote-settings.json` in Claude Code's config directory. A
+  0-byte file there is absent: Claude Code's Linux sandbox leaves an empty read-only placeholder at
+  that path, and it neither warns nor refuses;
+- on macOS, the configuration profile for the preferences domain `com.anthropic.claudecode`, read
+  from `/Library/Managed Preferences/com.anthropic.claudecode.plist` or the same file under a
+  per-user directory. **How Claude Code reads a profile is not documented, so these paths are
+  unverified best effort**, tried only on macOS;
+- for a case in the `real` regime only, the user's own `settings.json`, for the bypass key alone:
+  that key is honored from any settings file, `allowManagedPermissionRulesOnly` only from managed
+  sources. `bare` and `candidate` sessions launch with `--setting-sources project` and load none of
+  the user's files.
+
+The check is conservative on purpose. Claude Code lets the first managed source that carries a
+policy key win (`managedSourcesBehavior: "merge"` combines them), and the tool does not model that:
+a wrong pass costs a whole run of blocked arms, a wrong refusal costs one `--attended` re-run. Sources
+read 2026-12-02 from Claude Code's managed-settings, server-managed-settings and settings-reference
+pages.
+
+### Running attended
+
+On such a machine, run from a plain terminal with `--attended` (on `run`, `red` and `verify`): a
+person is at the terminal and answers prompts with `claude attach <id>`. Then:
+
+- the findings above print as a warning and the run goes on;
+- the case script gets `SEAM_PROBE_ATTENDED=1`;
+- when a session of the run first reads `blocked`, the terminal gets one notice for it, naming the
+  session, the command it has no result for and `claude attach <id>`, and the wait goes on (without a
+  terminal, the notice goes to the case's output);
+- each `wait mark` and the case-script timeout run `SEAM_PROBE_ATTENDED_FACTOR` times longer (default
+  3), because a person needs time;
+- the ledger, `summary.txt` and the `verified.jsonl` line say the run was attended. The seen-red
+  record is keyed as before, so an attended red counts for an unattended run of the same build.
+
+Unattended, a wait that finds a session of its run `blocked` does not wait out its timeout: it reads
+the sessions every `SEAM_PROBE_BLOCKED_POLL` seconds (default 15) and ends with the BLOCKED line when
+a session reads blocked on two reads at least `SEAM_PROBE_BLOCKED_GRACE` seconds apart (default 30),
+saying how long it waited. When the listing's row carries `waitingFor` (Claude Code's docs name
+`permission prompt` and `sandbox request`), the line names it; a row read on Claude Code 2.1.334 had
+only `cwd`, `id`, `kind`, `name`, `sessionId`, `startedAt` and `state`, so nothing depends on it.
 
 ## Running a case
 
