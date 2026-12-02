@@ -305,6 +305,8 @@ class Fleet:
             "FLEET_AGENTS_JSON_ALL_CMD": "cat %s" % self.agents,
             "CLAUDE_LOG": self.log, "AGENTS": self.agents,
             "FLEET_CLAUDE_CMD": world / "bin" / "claude-stub",
+            # Every launch first runs `fleet-repo update`; `true` keeps it off any real checkout.
+            "FLEET_REPO_CMD": "true",
             "FLEET_TRUST_CHECK_CMD": world / "bin" / "trust-stub",
             "TRUST_NAMES": self.trust_names, "TRUST_RC": self.trust_rc,
             # The real override reader, not a stub: it reads XDG_STATE_HOME as set above.

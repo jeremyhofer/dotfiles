@@ -32,6 +32,20 @@ Entries are newest first.
 
 ---
 
+## 2026-12-04 (a seat's start updates its checkout; `fleet-repo update --batch`; nothing to do)
+
+Nothing to do. Pull and apply as usual.
+
+`fleet-canonicals` runs `fleet-repo update --batch --project <the seat's project>` before every
+launch, wake and fork, from the seat's launch directory, and shows its lines prefixed `checkout
+<name>`. The update never stops a start: a failure, a timeout (180 s) or a missing `fleet-repo` is
+said and the seat starts anyway. `fleet-repo update --batch` lets nothing prompt: ssh runs with
+`BatchMode=yes` and `ConnectTimeout=15` (added to any `GIT_SSH_COMMAND`, `GIT_SSH` or
+`core.sshCommand` already set), and git's terminal prompt and ssh's askpass are off, so a key that is
+not loaded fails the fetch at once rather than waiting on a dialog.
+
+---
+
 ## 2026-12-02 (pre-apply refuses a worktree whose chezmoi data differs from the checkout's; remove or update it)
 
 **ACTION, only where it fires.** If an apply is refused with "nested chezmoi data would replace the
@@ -110,6 +124,7 @@ extending it, and these three ended at `/usr/bin:/bin`. A Claude Code session th
 launches inherits that PATH, and so does every tool it runs; Playwright failed there on a Mac for
 want of `/usr/sbin`. A login shell got the directories back from `path_helper`, which hid the gap
 from a terminal. `tests/test-mise-path.py` now refuses an agent PATH missing any of the four.
+||||||| parent of ddf21a9 (fleet-canonicals: update the seat's checkout before every start; fleet-repo update --batch)
 
 ---
 

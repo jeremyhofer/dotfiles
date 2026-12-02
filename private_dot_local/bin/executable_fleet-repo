@@ -43,7 +43,7 @@ USAGE = r"""fleet-repo — make each repository on disk match its entry in the f
 
   fleet-repo clone <project> [--filter=<spec>] [--branches=<all|default|a,b,..>]
   fleet-repo clone --url <url> [target] [--filter=<spec>] [--branches=<all|default|a,b,..>]
-  fleet-repo update [--project <name> | --all]
+  fleet-repo update [--project <name> | --all] [--batch]
   fleet-repo check [<project>]
   fleet-repo link [<project>...]
   fleet-repo -h | --help
@@ -167,7 +167,9 @@ WHAT EACH VERB DOES, for a BARE entry
                     report, not a failure. Exit 1 only when something failed: a fetch, a missing
                     worktree or upstream, a fast-forward git refused. `--all`: every repository
                     `check` examines that is cloned on this machine, in turn; one not cloned here
-                    is said and skipped, and one that fails does not stop the rest.
+                    is said and skipped, and one that fails does not stop the rest. `--batch`:
+                    nothing may prompt (ssh BatchMode, no terminal prompt or askpass), for a
+                    timer or a seat's start; a key not loaded fails the fetch at once.
   check [<project>] Drift between declaration and disk, reported and never fixed: no container, a
                     plain clone where a container is declared, fetch refspecs that differ from the
                     declared set, a missing worktree, a missing upstream, a worktrunk default
@@ -1724,6 +1726,21 @@ def update_project(project, every):
     return problems
 
 
+def enter_batch():
+    """--batch: nothing this run starts may prompt, because a timer or a seat's start has no one to
+    answer and a prompt would hang the run or open a dialog on the desktop. git's terminal prompt and
+    ssh's askpass are turned off, and ssh runs with BatchMode, so a key that is not loaded fails the
+    fetch at once. The ssh command already configured (GIT_SSH_COMMAND, GIT_SSH, core.sshCommand) is
+    kept, with the options added to it. ConnectTimeout bounds a forge that does not answer."""
+    os.environ["GIT_TERMINAL_PROMPT"] = "0"
+    os.environ["SSH_ASKPASS_REQUIRE"] = "never"
+    base = os.environ.get("GIT_SSH_COMMAND") or os.environ.get("GIT_SSH") or ""
+    if not base:
+        rc, o = git(["config", "--get", "core.sshCommand"], check=False, capture=True, err_null=True)
+        base = o.strip() if rc == 0 else ""
+    os.environ["GIT_SSH_COMMAND"] = (base or "ssh") + " -o BatchMode=yes -o ConnectTimeout=15"
+
+
 def declared_repositories():
     """The entries `check` and `update --all` examine: every one that declares a container, plus every
     one that declares mani's `branch:` and reads as standard, minus those declaring `sync: false`."""
@@ -1763,8 +1780,10 @@ def cmd_update(args):
             args.pop(0)
         elif a == "--all":
             every = True
+        elif a == "--batch":
+            enter_batch()
         else:
-            die("usage: fleet-repo update [--project <name> | --all]", 2)
+            die("usage: fleet-repo update [--project <name> | --all] [--batch]", 2)
     if every and project:
         die("--all and --project name different sets; give one", 2)
     load_manifest()

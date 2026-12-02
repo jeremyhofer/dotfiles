@@ -143,6 +143,8 @@ printf '%s\n' "$*" >> "$TMPROOT_LAUNCHLOG"
 STUB
 chmod +x "$TMPROOT/claude-stub"
 export FLEET_CLAUDE_CMD="$TMPROOT/claude-stub" TMPROOT_LAUNCHLOG="$TMPROOT/launches.log"
+# Every launch first runs `fleet-repo update`; `true` keeps it off any real checkout.
+export FLEET_REPO_CMD=true
 AU="$TMPROOT/autostart"; mkdir -p "$AU/st"
 for _n in opt plain crit; do mkdir -p "$AU/$_n"; done
 cat > "$AU/rec.yaml" <<YAML

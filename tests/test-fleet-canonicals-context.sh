@@ -140,7 +140,7 @@ unset SANDBOX_RUNTIME
 # FLEET_MANAGERNAME_CMD is set; set empty, the check is off, so a run over SSH (Background) or at
 # the screen gives the same result.
 export FLEET_MANAGERNAME_CMD=
-fc() { FLEET_RECORD="$T/rec.yaml" FLEET_ROOT="$ROOT" FLEET_STATE="$STATE" FLEET_CLAUDE_CMD="$T/claude-stub" \
+fc() { FLEET_RECORD="$T/rec.yaml" FLEET_ROOT="$ROOT" FLEET_STATE="$STATE" FLEET_CLAUDE_CMD="$T/claude-stub" FLEET_REPO_CMD=true \
        FLEET_TMPROOT_PREFIX="$T/tmproots" FLEET_TRANSCRIPT_DIR="$T/transcripts" \
        FLEET_AGENTS_JSON_CMD="$T/agents-cmd" KB_ROOT="${KB_ROOT-$KB}" XDG_CONFIG_HOME="$T/xdg" FLEET_SEAT_SETTINGS_ROOT="${FLEET_SEAT_SETTINGS_ROOT-$SEATSET}" \
        "$TOOL" "$@" 2>&1 }

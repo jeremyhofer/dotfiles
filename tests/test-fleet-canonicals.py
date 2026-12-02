@@ -184,6 +184,11 @@ def world(tmp_path_factory):
     stub = w / "claude-stub"
     stub.write_text("#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$TMPROOT_LAUNCHLOG\"\n")
     stub.chmod(0o755)
+    # Every launch first runs `fleet-repo update`; this one does nothing, so no case reaches a real
+    # checkout or a deployed fleet-repo. The cases about that step name their own.
+    repo = w / "fleet-repo-stub"
+    repo.write_text("#!/bin/sh\nexit 0\n")
+    repo.chmod(0o755)
     (w / "uv-cache").mkdir()
     return w
 
@@ -266,6 +271,7 @@ class Fx:
             "FLEET_SNAPSHOT_FILE": str(T / "sessions.json"), "FLEET_SNAPSHOT_MAX_AGE": "86400",
             "FLEET_TMPROOT_PREFIX": str(T / "tmproots"),
             "FLEET_CLAUDE_CMD": str(w / "claude-stub"), "TMPROOT_LAUNCHLOG": str(self.launchlog),
+            "FLEET_REPO_CMD": str(w / "fleet-repo-stub"),
             "FLEET_AGENTS_JSON_CMD": "cat %s" % (T / "agents.json"),
         })
         # A session snapshot holding no seats, which every case reads: status, up, clean and refresh
@@ -549,7 +555,7 @@ def test_the_entry_points_claude_bin_resolves(fx):
         chk(p.stdout.rstrip("\n") == want, label, "claude_bin gave %r (rc=%s)" % (p.stdout, p.returncode))
 
 
-USAGE_SHA256 = "a5d830babe62faad8abaa671cc82628398dff47e967c35f33a9e259ff4568d45"
+USAGE_SHA256 = "ee23afbcc73a986a05a1c4b72f26bc5b2e75f83fabad2726333bc457ece1ca35"
 
 
 def _help_run(*args):
@@ -569,7 +575,7 @@ def test_help_forms_print_the_usage_on_stdout(fx):
     # The text itself is the interface (callers and people read it), so it is pinned whole: the digest was that
     # of the usage the bash original printed, and a deliberate change to the help updates it with the text.
     digest = hashlib.sha256(first.encode("utf-8")).hexdigest()
-    chk(digest == USAGE_SHA256 and first.count("\n") == 292, "help prints the usage text the bash original printed",
+    chk(digest == USAGE_SHA256 and first.count("\n") == 294, "help prints the usage text the bash original printed",
         "help text differs from the pinned usage: sha256 %s, %d lines" % (digest, first.count("\n")))
     for args in ((), ("",), ("help",), ("-h",), ("--help",), ("help", "up"), ("-h", "--bogus")):
         rc, o, e = _help_run(*args)
@@ -2221,6 +2227,67 @@ def test_resume_applies_the_launch_fragment_to_every_launch(fx, rs):
     r = rs.run("--fork", env=dict(env, SSH_CONNECTION=SSHC, FLEET_OS="Linux"))
     chk(r.rc == 0 and rs.env_of("fork") is not None and probe not in rs.env_of("fork"),
         "resume over SSH on Linux does not read the launch fragment (control)", "the fragment reached a launch over SSH: %s" % r.out)
+
+
+# A seat's start is the one moment no session works in its checkout, so every launch, wake and fork
+# first brings the seat's project up to date: `fleet-repo update --batch --project <project>`, run from
+# the seat's launch directory. It never stops the start: a hold, a failure or a missing tool is said on
+# the tool's own lines and the seat starts anyway, since a stale tree beats no seat.
+STUB_REPO = """#!/bin/sh
+printf 'fleet-repo %s (in %s)\\n' "$*" "$PWD" >> "$LEAKDIR/$REPOLOG"
+echo "stub: held: uncommitted changes to tracked files, 1 behind"
+exit ${REPO_STUB_RC:-0}
+"""
+
+
+def repo_stub(d):
+    p = d / "repostub"
+    p.write_text(STUB_REPO)
+    p.chmod(0o755)
+    return p
+
+
+def test_a_seat_start_updates_its_checkout_first_and_is_never_stopped_by_it(fx, leak):
+    stub = repo_stub(leak.dir)
+    r = leak.up(env={"FLEET_REPO_CMD": stub, "REPOLOG": "args.log"})
+    lines = leak.args_log().split("\n")
+    for n in ("one", "two", "three"):
+        want = "fleet-repo update --batch --project %s (in %s)" % (n, leak.dir / n)
+        i = next((k for k, l in enumerate(lines) if l == want), None)
+        j = next((k for k, l in enumerate(lines) if not l.startswith("fleet-repo ") and (n + "-canonical") in l), None)
+        chk(i is not None and j is not None and i < j,
+            "a seat's start updates its project's checkout, in batch mode from its launch directory, before the launch",
+            "for %s the update (%s) did not come before the launch (%s): %s" % (n, i, j, lines))
+    chk("stub: held: uncommitted changes" in r.out, "a seat's start shows what the update said",
+        "the update's own line was not shown: %s" % r.out)
+    for label, env in (("an update that fails", {"FLEET_REPO_CMD": stub, "REPOLOG": "args.log", "REPO_STUB_RC": "1"}),
+                       ("no fleet-repo to run", {"FLEET_REPO_CMD": leak.dir / "absent"})):
+        (leak.dir / "args.log").write_text("")
+        r = leak.up(env=env)
+        launched = [l for l in leak.args_log().split("\n") if l and not l.startswith("fleet-repo ")]
+        chk(r.rc == 0 and len(launched) == 3 and "launching anyway" in r.out,
+            "a seat starts even when the update of its checkout fails or cannot run, and says so",
+            "with %s the seats did not all start (rc=%s, %d launched): %s" % (label, r.rc, len(launched), r.out))
+
+
+def test_resume_updates_the_checkout_before_the_wake_and_the_fork(fx, rs):
+    stub = repo_stub(rs.d)
+    env = {"FLEET_REPO_CMD": stub, "REPOLOG": "calls.log"}
+    rs.arm(rs.after_wake())
+    r = rs.run(env=env)
+    calls = rs.calls()
+    i = next((k for k, c in enumerate(calls) if c.startswith("fleet-repo update --batch --project one ")), None)
+    j = next((k for k, c in enumerate(calls) if c.startswith("wake: ")), None)
+    chk(r.rc == 0 and i is not None and j is not None and i < j, "resume updates the seat's checkout before it wakes the seat",
+        "no update before the wake (rc=%s): %s / %s" % (r.rc, calls, r.out))
+    rs.stopped()
+    rs.arm(rs.after_fork())
+    r = rs.run("--fork", env=env)
+    calls = rs.calls()
+    i = next((k for k, c in enumerate(calls) if c.startswith("fleet-repo update --batch --project one ")), None)
+    j = next((k for k, c in enumerate(calls) if c.startswith("fork: ")), None)
+    chk(r.rc == 0 and i is not None and j is not None and i < j, "resume updates the seat's checkout before it forks the seat",
+        "no update before the fork (rc=%s): %s / %s" % (r.rc, calls, r.out))
 
 
 def test_the_launchd_domain_hook_decides_where_a_macos_launch_may_run(fx, le):

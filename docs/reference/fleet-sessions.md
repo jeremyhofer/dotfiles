@@ -196,6 +196,17 @@ directory, records the pointer, and with `--up` launches.
 `place` reads only this machine's `$FLEET_STATE`. A canonical on a machine where the hub does not
 run is placed by whoever can write a clone of the handoffs repository there, usually the human.
 
+### The checkout a seat starts on
+
+Every launch, wake and fork first runs `fleet-repo update --batch --project <the seat's project>`
+from the seat's launch directory, so the seat starts on the current tree. A seat's start is the one
+moment no session is working in that checkout. The update holds a tree that is dirty,
+mid-operation, locked, detached, on another branch or diverged, and its lines (prefixed
+`checkout <name>`) say why. `--batch` means nothing can prompt: the request queue's service has no
+one to answer one, so a key that is not loaded fails the fetch at once. The update never stops a
+start: a failure, a timeout (180 s) or a missing `fleet-repo` is said, and the seat starts anyway.
+`FLEET_REPO_CMD` names another program.
+
 ### What the successor reads
 
 A launch resolves the pointer and composes the first prompt from the record: `This session is <name>,

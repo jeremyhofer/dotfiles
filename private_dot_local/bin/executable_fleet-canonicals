@@ -424,6 +424,8 @@ environment:
   FLEET_AGENTS_JSON_ALL_CMD  the same including exited sessions (default: the above --all, or
                           the above unchanged when it was overridden)
   FLEET_CLAUDE_CMD        the claude binary, for launch, rm and resume (default: claude)
+  FLEET_REPO_CMD          the fleet-repo run before every launch, wake and fork to bring the seat's
+                          checkout up to date (`update --batch`; default: fleet-repo)
   FLEET_LAUNCH_ENV        the launch fragment, KEY=VALUE lines exported into every launch, wake and
                           fork when SSH_CONNECTION is unset; a line that is not KEY=VALUE refuses
                           (default ~/.dotlocal/fleet-canonicals/launch.env; absent: nothing)
@@ -3814,14 +3816,15 @@ def claude_bin() -> str:
     return os.environ.get("FLEET_CLAUDE_CMD") or "claude"
 
 
-def run_bounded(secs, argv: list, env=None):
+def run_bounded(secs, argv: list, env=None, cwd=None, with_stderr: bool = False):
     """(exit status, stdout bytes) of ARGV, killed (with anything it started) after SECS: 124 then, as
     GNU `timeout` reports it; 127 when it cannot start. A timeout in this process, not a `timeout`
     program, so it holds on a stock macOS where there is none. ENV is the command's environment (this
-    process's own when None)."""
+    process's own when None); CWD its directory; WITH_STDERR folds its stderr into the bytes."""
     try:
-        p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                             start_new_session=True, env=env)
+        p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT if with_stderr else subprocess.DEVNULL,
+                             start_new_session=True, env=env, cwd=cwd)
     except OSError as e:
         return (126 if isinstance(e, PermissionError) else 127), b""
     try:
@@ -4335,6 +4338,43 @@ def launch_argv(name: str, model: str, ctx_args: list, settings: str, prompt: st
             + (["--resume", resume_uuid] if resume_uuid else []) + ctx_args + ["--settings", settings, prompt])
 
 
+UPDATE_SECS = 180
+
+
+def update_checkout(name: str) -> None:
+    """Bring the seat's checkout up to date before a session starts in it: `fleet-repo update --batch
+    --project <its project>`, from the seat's launch directory (FLEET_REPO_CMD names another program).
+    A seat's start is the one moment no session is working in that checkout, so the seat starts on the
+    current tree, and a dirty tree it left is held and named rather than moved. --batch, because a
+    start from the request queue's service has no one to answer a prompt. It never stops the start:
+    what the update says is shown on its own lines, and a failure, a timeout or a missing tool is said
+    and the seat starts anyway, since a stale tree is better than no seat."""
+    project = ""
+    for line in decl_lines(DECL("--values", "canonical")[1]):
+        k, _, v = line.partition("\t")
+        if v.strip() == name:
+            project = k
+            break
+    if not project:
+        out("checkout %-24s no project declares it; not updated, launching anyway\n" % name)
+        return
+    rc, d = DECL("--canonical", name, "canonicalLaunchDir")
+    cwd = "%s/%s" % (FLEET_ROOT, d.rstrip("\n")) if rc == 0 and d.strip() else ""
+    cmd = os.environ.get("FLEET_REPO_CMD") or "fleet-repo"
+    exe = find_exe(cmd, os.environ.get("PATH"))
+    if not exe or not (os.path.isfile(exe) and os.access(exe, os.X_OK)):
+        out("checkout %-24s %s not found; not updated, launching anyway\n" % (name, cmd))
+        return
+    rc, data = run_bounded(UPDATE_SECS, [exe, "update", "--batch", "--project", project],
+                           cwd=cwd if os.path.isdir(cwd) else None, with_stderr=True)
+    for line in data.decode("utf-8", "replace").splitlines():
+        out("checkout %-24s %s\n" % (name, line))
+    if rc == 124:
+        out("checkout %-24s fleet-repo update did not finish in %ds; launching anyway\n" % (name, UPDATE_SECS))
+    elif rc != 0:
+        out("checkout %-24s fleet-repo update exited %d; launching anyway\n" % (name, rc))
+
+
 def launch_canonical(name: str) -> int:
     """Compose and run the launch from the declaration; its exit status. The prompt is composed here, from
     one template: it describes what the session is and names the handoff as the previous session's record
@@ -4378,6 +4418,7 @@ def launch_canonical(name: str) -> int:
         return 1
     if not record_tmproot(name, root):
         return 1
+    update_checkout(name)
     argv = launch_argv(name, model, ctx.args, settings, prompt)
     cwd = "%s/%s" % (FLEET_ROOT, d)
     env = launch_environ(fragment, cwd)
@@ -5264,6 +5305,7 @@ def cmd_resume(args: list) -> int:
     # invoked it, and cwd is what selects the project: its CLAUDE.md, its memory store, its repo. Forking from
     # the wrong directory brings it up reading another project's context while still holding the right NAME.
     # Stdin is /dev/null for the same reason as in launch_canonical.
+    update_checkout(name)
     argv = launch_argv(name, model, ctx.args, settings, prompt, uuid)
     if src_cwd and os.path.isdir(src_cwd):
         cwd, failed = src_cwd, "resume: launch failed for '%s' (from %s)" % (name, src_cwd)
@@ -5353,6 +5395,7 @@ def wake_in_place(name: str, row_id: str, sid: str, uuid: str, src_cwd: str, pro
     # Taken BEFORE the launch. What was listed or recorded under the name already: a new id is one not in
     # these sets. SINCE is when the launch started: a pid record begun at or after it is the process this
     # wake started.
+    update_checkout(name)
     known = {r.get("id") for r in rows if isinstance(r, dict) and r.get("name") == name}
     known_sids = {d.get("sessionId") for d in fresh_pid_records(name)}
     since_ms = int(time.time() * 1000)

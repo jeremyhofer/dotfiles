@@ -651,6 +651,32 @@ check "update --all: ...the others are still updated" 'at_upstream "$GD/gd" main
 check "update --all: a declared repository not cloned here is said and skipped" 'grep -q "^absent: not cloned here" "$TMP/out"'
 FLEET_RECORD="$GD/mani.yaml" FR update --all --project gd > "$TMP/out" 2>&1; rc=$?
 check "update --all with --project: refused, exit 2" '[ "$rc" = 2 ]'
+
+# --batch: nothing the run starts may prompt, since a timer or a seat's start has no one to answer.
+# A stub ssh records what git ran it with, and the environment it ran in.
+unset GIT_SSH_COMMAND GIT_SSH
+mkdir -p "$TMP/sshstub"
+cat > "$TMP/sshstub/ssh" <<'EOS'
+#!/bin/sh
+printf '%s|%s|%s\n' "${GIT_TERMINAL_PROMPT-unset}" "${SSH_ASKPASS_REQUIRE-unset}" "$*" >> "$SSHLOG"
+exit 255
+EOS
+chmod +x "$TMP/sshstub/ssh"
+cd "$GD" || exit 1
+git -C gd remote set-url origin "ssh://git@forge.invalid/gd.git"
+: > "$TMP/ssh.log"
+SSHLOG="$TMP/ssh.log" PATH="$TMP/sshstub:$PATH" FR update --batch --project gd > "$TMP/out" 2>&1; rc=$?
+check "update --batch: ssh runs with BatchMode=yes, so it never asks for a passphrase" 'grep -q "BatchMode=yes" "$TMP/ssh.log"'
+check "update --batch: ...git's terminal prompt and ssh's askpass are off" 'grep -q "^0|never|" "$TMP/ssh.log"'
+check "update --batch: ...and the failed fetch is said, exit 1" '[ "$rc" = 1 ] && grep -q "^gd: fetch failed" "$TMP/out"'
+: > "$TMP/ssh.log"
+SSHLOG="$TMP/ssh.log" PATH="$TMP/sshstub:$PATH" FR update --project gd > "$TMP/out" 2>&1
+check "update without --batch: ssh runs as configured, no BatchMode added" '[ -s "$TMP/ssh.log" ] && ! grep -q "BatchMode" "$TMP/ssh.log"'
+: > "$TMP/ssh.log"
+SSHLOG="$TMP/ssh.log" GIT_SSH_COMMAND="$TMP/sshstub/ssh -p 2222" FR update --batch --project gd > "$TMP/out" 2>&1
+check "update --batch: a GIT_SSH_COMMAND already set is kept, with BatchMode added to it" \
+  'grep -q -- "-p 2222 -o BatchMode=yes" "$TMP/ssh.log"'
+git -C gd remote set-url origin "$(url gd)"
 cd "$WS" || exit 1
 
 # --- check ---------------------------------------------------------------------------------------
