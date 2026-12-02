@@ -1,4 +1,5 @@
-#!/bin/sh
+#!/usr/bin/env python3
+"exec" "python3" "$0" "$@"
 # git-ai-coauthor — add a Claude co-author trailer to commits made from a Claude Code session.
 #
 # WHY. Attribution of AI-assisted commits should be honest and consistent. Left to the agent,
@@ -29,30 +30,112 @@
 # format is Claude Code's internal one, so if it changes the lookup finds nothing and the trailer
 # falls back to plain `Claude`. Only a value shaped like `claude-<letters, digits, dots, dashes>`
 # is accepted: the same key also appears inside tool calls ("haiku", "sonnet") and must not match.
-set -eu
+#
+# IN PYTHON. Standard library only, loadable on Python 3.9. Line 2 is a shell launcher, so
+# `sh git-ai-coauthor` (an older wiring in ~/.gitconfig) runs the same file. This runs on EVERY
+# commit, and on a managed Mac each process launch costs CPU, so it launches only what no file read
+# answers: `git config` (the opt-out may sit in any config scope, include or conditional include)
+# and `git interpret-trailers` (git owns where a trailer goes in a message). The checks that come
+# first (is this a Claude Code session, is there a trailer already, is the message empty) are done
+# before either, so a commit that needs no trailer launches nothing but this interpreter. The
+# transcript lookup reads the file's tail itself.
+from __future__ import annotations
 
-msg=${1:-}
-[ -n "$msg" ] && [ -f "$msg" ] || exit 0
-[ -n "${CLAUDECODE:-}" ] || exit 0
+import glob
+import os
+import re
+import shutil
+import subprocess
+import sys
 
-enabled=$(git config --type=bool --get ai-coauthor.enabled 2>/dev/null || echo true)
-[ "$enabled" = "false" ] && exit 0
+TRAILER_RE = re.compile(rb"^co-authored-by:.*<noreply@anthropic\.com>", re.I | re.M)
+MODEL_RE = re.compile(rb'"model":"(claude-[a-z0-9.-]*)"')
+SPACE = b" \t\n\r\x0b\x0c"  # [[:space:]] in the C locale
+TAIL_LINES = 500
 
-grep -qiE '^co-authored-by:.*<noreply@anthropic\.com>' "$msg" && exit 0
-grep -v '^#' "$msg" | grep -q '[^[:space:]]' || exit 0
 
-# session_model -- the model of the latest assistant turn in this session's transcript, or nothing.
-session_model() {
-  sid=${CLAUDE_CODE_SESSION_ID:-}
-  case "$sid" in ''|*[!A-Za-z0-9-]*) return 0 ;; esac   # a path component: UUID-shaped only
-  for t in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/projects/*/"$sid".jsonl; do
-    [ -f "$t" ] || continue
-    tail -n 500 "$t" | grep -o '"model":"claude-[a-z0-9.-]*"' | tail -n 1 | sed 's/^"model":"//; s/"$//'
-    return 0
-  done
-}
+def has_content(data: bytes) -> bool:
+    """Some line that does not start with '#' holds a non-space byte (the shell's grep -v '^#' | grep)."""
+    for line in data.split(b"\n"):
+        if not line.startswith(b"#") and line.strip(SPACE):
+            return True
+    return False
 
-model=$(session_model 2>/dev/null || true)
-name=Claude
-[ -n "$model" ] && name="Claude ($model)"
-git interpret-trailers --in-place --trailer "Co-Authored-By: $name <noreply@anthropic.com>" "$msg"
+
+def tail_lines(path: str, count: int) -> bytes:
+    """The last COUNT lines of the file, as `tail -n COUNT` gives them; reads only the end."""
+    with open(path, "rb") as f:
+        f.seek(0, os.SEEK_END)
+        pos = f.tell()
+        data = b""
+        while pos > 0 and data.count(b"\n") <= count:
+            step = min(65536, pos)
+            pos -= step
+            f.seek(pos)
+            data = f.read(step) + data
+    pieces = data.split(b"\n")
+    if pieces and pieces[-1] == b"":
+        pieces.pop()
+    return b"\n".join(pieces[-count:])
+
+
+def session_model() -> str:
+    """The model of the latest assistant turn in this session's transcript, or ''."""
+    sid = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
+    # a path component: UUID-shaped only
+    if not sid or re.search(r"[^A-Za-z0-9-]", sid):
+        return ""
+    base = os.environ.get("CLAUDE_CONFIG_DIR", "")
+    if not base:
+        home = os.environ.get("HOME", "")
+        if not home:
+            return ""
+        base = os.path.join(home, ".claude")
+    pattern = os.path.join(glob.escape(base), "projects", "*", sid + ".jsonl")
+    for t in sorted(glob.glob(pattern)):
+        if not os.path.isfile(t):
+            continue
+        try:
+            found = MODEL_RE.findall(tail_lines(t, TAIL_LINES))
+        except OSError:
+            return ""
+        return found[-1].decode("ascii") if found else ""
+    return ""
+
+
+def main(argv: list[str]) -> int:
+    msg = argv[1] if len(argv) > 1 else ""
+    if not msg or not os.path.isfile(msg):
+        return 0
+    if not os.environ.get("CLAUDECODE"):
+        return 0
+    try:
+        with open(msg, "rb") as f:
+            data = f.read()
+    except OSError:
+        return 0
+    if TRAILER_RE.search(data) or not has_content(data):
+        return 0
+
+    git = shutil.which("git")
+    if git is None:
+        sys.stderr.write("git-ai-coauthor: git: not found\n")
+        return 127
+    cfg = subprocess.run(
+        [git, "config", "--type=bool", "--get", "ai-coauthor.enabled"],
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False,
+    )
+    if cfg.stdout.rstrip(b"\n") == b"false":
+        return 0
+
+    model = session_model()
+    name = "Claude (%s)" % model if model else "Claude"
+    return subprocess.run(
+        [git, "interpret-trailers", "--in-place",
+         "--trailer", "Co-Authored-By: %s <noreply@anthropic.com>" % name, msg],
+        check=False,
+    ).returncode
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

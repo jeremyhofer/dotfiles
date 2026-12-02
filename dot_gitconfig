@@ -45,8 +45,9 @@
 [hook "ai-coauthor"]
     # Adds a Claude co-author trailer to commits made from a Claude Code session, and leaves
     # hand-typed commits alone. Opt a repository out with `git config ai-coauthor.enabled false`.
-    # Configured hooks need git 2.54+; older versions ignore this block silently.
-    command = sh "$HOME/.local/bin/git-ai-coauthor"
+    # Configured hooks need git 2.54+; older versions ignore this block silently. The tool is Python
+    # and runs directly (its first lines make `sh git-ai-coauthor` work too, for an older wiring).
+    command = "$HOME/.local/bin/git-ai-coauthor"
     event = prepare-commit-msg
 [hook "secret-scan"]
     # Refuses a commit whose staged changes contain a plaintext secret, in every repository: a floor

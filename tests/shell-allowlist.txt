@@ -10,7 +10,6 @@ private_dot_local/bin/executable_claude-mask-sweep
 private_dot_local/bin/executable_claude-scratch-hook
 private_dot_local/bin/executable_claude-worklog-hook
 private_dot_local/bin/executable_claude-worktree-hook
-private_dot_local/bin/executable_git-ai-coauthor
 private_dot_local/bin/executable_git-clone-worktree
 private_dot_local/bin/executable_git-merge-diff
 private_dot_local/bin/executable_git-secret-scan

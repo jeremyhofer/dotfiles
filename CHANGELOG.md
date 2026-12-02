@@ -32,6 +32,21 @@ Entries are newest first.
 
 ---
 
+## 2026-12-01 (`git-ai-coauthor` runs in Python; nothing to do)
+
+Nothing to do. Pull and apply as usual.
+
+`git-ai-coauthor`, the `prepare-commit-msg` hook that adds a Claude co-author trailer to commits made from a
+Claude Code session, is now a Python tool (standard library, loads on Python 3.9), and `~/.gitconfig` starts it
+directly (`command = "$HOME/.local/bin/git-ai-coauthor"`, no `sh`); an older wiring that runs
+`sh git-ai-coauthor` keeps working. The message file it leaves, its exit status and its opt-out
+(`ai-coauthor.enabled false`) are the same. It runs on every commit: a call that adds the trailer launched 10
+programs (`grep` 4, `git` 2, `tail` 2, `sed`, `sh`) and now launches 4 (`git` 2, the interpreter and its
+launcher); a commit outside a session, or one with a trailer already, launches only the interpreter. The git
+calls that remain are the opt-out lookup and `git interpret-trailers`, which places the trailer.
+
+---
+
 ## 2026-12-01 (the status line records each session's context window; `fleet-canonicals status` uses it; nothing to do)
 
 Nothing to do. Pull and apply as usual. `statusline-command.sh` now writes the context-window size Claude Code

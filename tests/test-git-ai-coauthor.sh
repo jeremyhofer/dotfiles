@@ -151,5 +151,105 @@ CLAUDECODE=1 CLAUDE_CODE_SESSION_ID=$SID2 commit "$r" "bad model"
 eq "falls back" "$(cotrailer "$r")" "$TRAILER"
 rm -rf "$r"
 
+# ===== cases added with the port to Python (they pass against the shell tool too) =====
+# These call the tool on a message file and compare bytes, which the commit-level cases above cannot:
+# git cleans a message up before it is committed, so comment lines, a missing final newline and
+# CRLF never reach the log. A message file is built, the tool run in a repository, the file read back.
+
+# run_on REPO FILE [ARGS...] -- the tool on a message file, as git runs it, inside a session.
+run_on() { r=$1; f=$2; shift 2; (cd "$r" && CLAUDECODE=1 "$HOOK" "$f" "$@"); }
+# bytes FILE -- the file's bytes as printable text, so an expected value is a literal.
+bytes() { od -An -c "$1" | tr -s ' ' | tr -d '\n'; }
+msgfile() { f=$(mktemp "$CLAUDE_CONFIG_DIR/msg.XXXXXX"); printf "$1" > "$f"; echo "$f"; }
+
+echo "== the file is executable: the gitconfig runs it directly, not through sh =="
+[ -x "$HOOK" ] && ok "tool file has its execute bit" || no "tool file is not executable"
+eq "dot_gitconfig names the file with no interpreter" \
+  "$(grep -c 'command = "$HOME/.local/bin/git-ai-coauthor"$' "$(dirname "$HOOK")/../../dot_gitconfig")" "1"
+r=$(newrepo)
+git -C "$r" config hook.ai-coauthor.command "\"$HOOK\""
+CLAUDECODE=1 commit "$r" "run directly"
+eq "a commit through a directly run hook gets the trailer" "$(cotrailer "$r")" "$TRAILER"
+rm -rf "$r"
+
+echo "== message files: bytes in, bytes out =="
+r=$(newrepo)
+f=$(msgfile 'subject\n\n# Please enter a message\n# more\n')
+run_on "$r" "$f"
+eq "an editor's comment block stays below the trailer" "$(bytes "$f")" \
+  "$(printf 'subject\n\nCo-Authored-By: Claude <noreply@anthropic.com>\n\n# Please enter a message\n# more\n' | od -An -c | tr -s ' ' | tr -d '\n')"
+f=$(msgfile 'subject')
+run_on "$r" "$f"
+eq "no final newline: one is added before the trailer block" "$(cat "$f")" "subject
+
+$TRAILER"
+f=$(msgfile 'Merge branch x\n')
+run_on "$r" "$f" merge abc1234
+eq "a merge message (source and commit id given) gets the trailer" "$(sed -n '$p' "$f")" "$TRAILER"
+f=$(msgfile 'subject\n\nBody\n\nSigned-off-by: A <a@example.invalid>\n')
+run_on "$r" "$f" commit HEAD
+eq "an existing trailer block is extended, not split" "$(sed -n '4,$p' "$f" | sed '/^$/d')" "Signed-off-by: A <a@example.invalid>
+$TRAILER"
+f=$(msgfile 'subj\n\nco-authored-by: X <NOREPLY@Anthropic.com>\n')
+cp "$f" "$f.orig"; run_on "$r" "$f"
+eq "an Anthropic trailer in any case is left as it is, byte for byte" "$(cmp "$f" "$f.orig" && echo same)" "same"
+f=$(msgfile '\n# only comments\n  \n\t\n')
+cp "$f" "$f.orig"; run_on "$r" "$f"
+eq "comments and blanks only: the file is untouched" "$(cmp "$f" "$f.orig" && echo same)" "same"
+f=$(msgfile '')
+run_on "$r" "$f"
+eq "an empty file stays empty" "$(wc -c < "$f" | tr -d '[:space:]')" "0"
+f=$(msgfile 'x\n')
+(cd "$r" && CLAUDECODE= "$HOOK" "$f")
+eq "CLAUDECODE set but empty counts as outside a session" "$(grep -c Co-Authored "$f")" "0"
+(cd "$r" && CLAUDECODE=1 "$HOOK") ; eq "no arguments: exit 0" "$?" "0"
+(cd "$r" && CLAUDECODE=1 "$HOOK" "$_TMP/test-git-ai-coauthor-no-such-file"); eq "a path that is no file: exit 0" "$?" "0"
+f=$(msgfile 'via sh\n')
+(cd "$r" && CLAUDECODE=1 sh "$HOOK" "$f")
+eq "run as 'sh <file>' (the older wiring) still works" "$(sed -n '$p' "$f")" "$TRAILER"
+rm -rf "$r"
+
+echo "== opt-out spellings, and a value git cannot read =="
+for v in no off 0 false; do
+  r=$(newrepo); git -C "$r" config ai-coauthor.enabled "$v"
+  f=$(msgfile 'x\n'); run_on "$r" "$f"
+  eq "ai-coauthor.enabled=$v opts out" "$(grep -c Co-Authored "$f")" "0"; rm -rf "$r"
+done
+r=$(newrepo); git -C "$r" config ai-coauthor.enabled banana
+f=$(msgfile 'x\n'); run_on "$r" "$f"
+eq "an unreadable value is not an opt-out" "$(sed -n '$p' "$f")" "$TRAILER"
+rm -rf "$r"
+
+echo "== the transcript is read from its last 500 lines =="
+SID4=44444444-2222-3333-4444-555555555555
+big="$CLAUDE_CONFIG_DIR/projects/-some-project/$SID4.jsonl"
+mkdir -p "$CLAUDE_CONFIG_DIR/projects/-some-project"
+# the model sits on line 1 (outside the last 500 of 600), and fillers are long enough to cross 64 KB
+fill=$(awk 'BEGIN{for(i=0;i<300;i++)printf "x"}')
+{ echo '{"message":{"model":"claude-old-1"}}'; i=0; while [ $i -lt 599 ]; do echo "{\"f\":\"$fill\"}"; i=$((i+1)); done; } > "$big"
+r=$(newrepo); f=$(msgfile 'x\n')
+(cd "$r" && CLAUDECODE=1 CLAUDE_CODE_SESSION_ID=$SID4 "$HOOK" "$f")
+eq "a model older than 500 lines is not seen" "$(sed -n '$p' "$f")" "$TRAILER"
+# the same file with a model on the 500th line from the end (line 101 of 600): seen
+{ i=0; while [ $i -lt 100 ]; do echo "{\"f\":\"$fill\"}"; i=$((i+1)); done; echo '{"message":{"model":"claude-edge-2"}}'; i=0; while [ $i -lt 499 ]; do echo "{\"f\":\"$fill\"}"; i=$((i+1)); done; } > "$big"
+f=$(msgfile 'x\n')
+(cd "$r" && CLAUDECODE=1 CLAUDE_CODE_SESSION_ID=$SID4 "$HOOK" "$f")
+eq "a model on the 500th line from the end is seen" "$(sed -n '$p' "$f")" "Co-Authored-By: Claude (claude-edge-2) <noreply@anthropic.com>"
+# two models on one line: the last one wins; a final line with no newline still counts
+printf '%s' '{"a":{"model":"claude-first-1"},"b":{"model":"claude-second-2"}}' > "$big"
+f=$(msgfile 'x\n')
+(cd "$r" && CLAUDECODE=1 CLAUDE_CODE_SESSION_ID=$SID4 "$HOOK" "$f")
+eq "the last match on the last line, which has no newline" "$(sed -n '$p' "$f")" "Co-Authored-By: Claude (claude-second-2) <noreply@anthropic.com>"
+rm -rf "$r"
+
+echo "== git's own failure is passed through =="
+if [ "$(id -u)" != 0 ]; then
+  r=$(newrepo); f=$(msgfile 'x\n'); chmod a-w "$f"
+  (cd "$r" && CLAUDECODE=1 "$HOOK" "$f" >/dev/null 2>&1); st=$?
+  if [ "$st" -ne 0 ]; then ok "a message file git cannot rewrite: non-zero exit"; else no "exit 0 although the trailer could not be written"; fi
+  rm -rf "$r"
+fi
+# ===== end of the cases added with the port =====
+
 printf '\npassed %s, failed %s\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
