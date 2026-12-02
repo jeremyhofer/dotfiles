@@ -283,7 +283,7 @@ What `skill-externals-sync` does, per entry:
 
 One failed entry never stops the others or fails the apply. It runs after every base apply; because
 the private layer applies after the base, the overlay also re-runs it when its list changes
-(`run_onchange_after_sync-skill-externals.sh` in the skeleton). Run it by hand with
+(`run_onchange_after_sync-skill-externals.sh.tmpl` in the skeleton). Run it by hand with
 `skill-externals-sync`, and `skill-externals-sync --status` lists what it installed.
 
 ## Tool configuration: `~/.config/<tool>/`

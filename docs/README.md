@@ -21,5 +21,9 @@
   and loading its rules into every session. [`repository-layouts.md`](reference/repository-layouts.md):
   standard clone (the fleet layout) or bare container, declaring each, the files a new worktree is
   given, and changing a container over.
+  [`standard-clone-changeover.md`](reference/standard-clone-changeover.md): the procedure for
+  changing one repository from a bare container to a standard clone: an inventory of what a fresh
+  clone would lack, the changeover, restoring from the inventory, worktrees and IDEs, verifying, and
+  when the old directory may go.
   [`replacing-your-own-tooling.md`](reference/replacing-your-own-tooling.md): mapping a machine's own
   clone, worktree, skill and context scripts onto this setup, and an order to migrate in.

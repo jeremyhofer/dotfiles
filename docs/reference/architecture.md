@@ -62,7 +62,7 @@ generic machine.
 | `fleet-canonicals` (every launch) | `~/.dotlocal/fleet-canonicals/launch.env`: variables exported into each session it starts, read only when not over SSH | launches carry only the environment the tool was run with |
 | `mise-fleet-trust` (at apply, where `miseActive` is set) | `~/.dotlocal/mise/miserc.extra.toml`: the domain's settings that mise reads only from its miserc, copied after the two lists the tool owns | the miserc holds only the two lists |
 | `fleet-decl` and its callers | the repository manifest, `~/Devel/mani.yaml` (or `$FLEET_RECORD`); schema in [`fleet-manifest.md`](fleet-manifest.md) | callers that need it refuse; the others skip their per-repository step |
-| Templates | chezmoi data: `domain`, `overlayRepo`, `skipSkills`, `dpi`, `miseActive` | prompted at `chezmoi init`; `skipSkills` defaults to none, `miseActive` (never prompted) to false |
+| Templates | chezmoi data: `domain`, `overlayRepo`, `dpi` (Linux), `skipSkills`, `machineSnapshot`, `miseActive`, `claudeWorktrees` | the first three are prompted at `chezmoi init`; the other four are never prompted and are set by editing the generated config: `skipSkills` defaults to none, the three switches to false |
 | Many tools | an environment variable with a documented default (`CLAUDE_SETTINGS_FRAGMENT`, `HOOK_DOCTOR_*`, `MEMORY_DOCTOR_*`, `SOPS_KEY_LOADER_*`, …) | the default |
 
 Four kinds, then: a **fragment file** under `~/.dotlocal/`, **chezmoi data**, the **repository
@@ -76,7 +76,8 @@ means picking one of these four, so a domain's layer always knows where to look.
 1. **Before the files** (`run_before_*`): on macOS, `setup/check-required-brew-tools` stops the
    apply if a tool marked REQUIRED in the `Brewfile` is missing. Then `setup/preserve-claude-md`
    copies a hand-kept `~/.claude/CLAUDE.md` aside to `CLAUDE.md.before-base` before the base first
-   replaces it.
+   replaces it, and, where `miseActive` is set and mise is installed, mise's state directory is
+   created at mode 700.
 2. **The files**: plain files are copied, `.tmpl` files rendered with chezmoi data, and
    `dot_claude/modify_settings.json.tmpl` merges into `~/.claude/settings.json` rather than replacing it
    (below). Third-party content (oh-my-zsh, tmux's plugin manager, a pinned agent skill) comes from
@@ -84,9 +85,16 @@ means picking one of these four, so a domain's layer always knows where to look.
    `.chezmoiignore` skips what a machine should not get: the repository's own files, Linux-only
    configuration on macOS, per-domain exclusions, and the skills a machine lists in `skipSkills`.
    `.chezmoiremove` deletes what was retired.
-3. **After the files** (`run_once_after_*`, `run_onchange_after_*`): on first apply, clone and
-   apply the private layer named by `overlayRepo` (skipped when there is none); regenerate
-   worktrunk's configuration when its inputs change; verify the pinned skill.
+3. **After the files** (`run_after_*`, `run_once_after_*`, `run_onchange_after_*`):
+   - on every apply: create each directory the base's sandbox grants name
+     (`.chezmoidata/sandbox-grants.toml`), and install the private layer's pinned skills with
+     `skill-externals-sync`;
+   - once: clone and apply the private layer named by `overlayRepo` (skipped when there is none),
+     and, on any domain but `work`, provision the local-development TLS certificate with `mkcert`;
+   - when their inputs change: regenerate worktrunk's configuration, verify the pinned skill, trust
+     the opted-in mise configurations with `mise-fleet-trust` (where `miseActive` is set and mise
+     is installed), and on macOS reload the `machine-snapshot` LaunchAgent (on the `work` domain,
+     only where `machineSnapshot` is set).
 
 `run_onchange_install-git-hooks.sh.tmpl` also writes this source repository's own `.git/hooks`.
 The pre-commit hook runs the fast tier of the suites through Nx (`tests/apply-suites.py check`; the
