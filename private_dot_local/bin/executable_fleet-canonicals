@@ -5123,7 +5123,8 @@ def cmd_resume(args: list) -> int:
 
     src_cwd = row_field(json_rows, old_id, "cwd")
     if force_fork != 1:
-        return wake_in_place(name, old_id, old_pid, uuid, src_cwd, prompt, dry, fragment, json_rows)
+        sid = row_field(json_rows, old_id, "sessionId") or uuid
+        return wake_in_place(name, old_id, sid, uuid, src_cwd, prompt, dry, fragment, json_rows)
 
     # --- --fork: the deliberate copy. Announced, never silent. ---
     rc, model = DECL("--canonical", name, "canonicalLaunchModel")
@@ -5241,13 +5242,20 @@ def cmd_resume(args: list) -> int:
     return 0
 
 
-def wake_in_place(name: str, row_id: str, row_pid: str, uuid: str, src_cwd: str, prompt: str, dry: int,
+def fresh_pid_records(name: str) -> list:
+    """The parsed pid records (Claude Code's per-process files, removed when the process ends) that name
+    NAME, read afresh: the list rows carry no pid, so a process is seen here."""
+    del _PIDS[:]
+    return [r.qdoc for r in pid_records() if r.is_file and isinstance(r.qdoc, dict) and r.qdoc.get("name") == name]
+
+
+def wake_in_place(name: str, row_id: str, sid: str, uuid: str, src_cwd: str, prompt: str, dry: int,
                   fragment: list, rows: list) -> int:
     """The default `resume`: `claude --bg --resume UUID PROMPT`, no other argument, from the row's recorded
     directory. No scratch root, no --settings, no -n, no Remote Control, no context flag and no model: a flag
     of any kind makes Claude Code start a copy with only that flag, and the session keeps its own saved
-    options (model, settings, added directories) when none is given. Done only when ROW_ID itself is listed
-    with a process again. Nothing is closed here, whatever happens."""
+    options (model, settings, added directories) when none is given. Done only when a pid record for the row's
+    SESSION ID (the listing's rows carry no pid) is alive or began at or after the launch. Nothing is closed here, whatever happens."""
     # Launched from the recorded directory or not at all: the directory selects the project (its CLAUDE.md,
     # its memory store), and a resume from the caller's would bring the seat up reading another project's.
     if not (src_cwd and os.path.isdir(src_cwd)):
@@ -5263,6 +5271,12 @@ def wake_in_place(name: str, row_id: str, row_pid: str, uuid: str, src_cwd: str,
         out("would wake %s id %s in place: claude --bg --resume %s %s from %s\n"
             % (name, row_id, uuid, json.dumps(prompt), src_cwd))
         return 0
+    # Taken BEFORE the launch. What was listed or recorded under the name already: a new id is one not in
+    # these sets. SINCE is when the launch started: a pid record begun at or after it is the process this
+    # wake started.
+    known = {r.get("id") for r in rows if isinstance(r, dict) and r.get("name") == name}
+    known_sids = {d.get("sessionId") for d in fresh_pid_records(name)}
+    since_ms = int(time.time() * 1000)
     out("waking   %-24s id %s in place (same session id and transcript, its saved launch options)\n" % (name, row_id))
     # Stdin is /dev/null for the same reason as in launch_canonical. The launch fragment is exported: a wake
     # can start the daemon.
@@ -5279,22 +5293,25 @@ def wake_in_place(name: str, row_id: str, row_pid: str, uuid: str, src_cwd: str,
     if not ok:
         die("resume: launch failed for '%s' (from %s)" % (name, src_cwd))
 
-    # What was listed under the name before: a new id is one not in this set.
-    known = {r.get("id") for r in rows if isinstance(r, dict) and r.get("name") == name}
     limit = resume_wait(30)
     waited = 0
     while True:
-        now = agents_json()
-        pid = row_field(now, row_id, "pid")
-        # A listed row that was stopped without its process leaving the listing can keep a dead pid: that one
-        # does not count, a new pid or a signalable one does.
-        if pid and (pid != row_pid or signal_pid(pid, 0)):
-            out("up       %-24s id %s pid %s (woken in place, same id)\n" % (name, row_id, pid))
+        # The listing's rows carry no pid, so the wake is seen in the pid records: one for THIS session id
+        # that is alive or began at or after the launch (a record from before it, whose process is gone,
+        # proves nothing). A record for the name under another session id is a copy, as is a new row id.
+        recs = fresh_pid_records(name)
+        mine = [d for d in recs if d.get("sessionId") == sid
+                and (signal_pid(jq_str(d.get("pid")), 0) or (is_number(d.get("startedAt")) and d["startedAt"] >= since_ms))]
+        if mine:
+            out("up       %-24s id %s pid %s (woken in place, same id)\n" % (name, row_id, jq_str(mine[0].get("pid"))))
             return 0
+        now = agents_json()
         fresh = [r.get("id") for r in newest_first(now, name) if r.get("id") not in known] if now else []
-        if fresh:
+        fresh_sids = [d.get("sessionId") for d in recs if d.get("sessionId") != sid and d.get("sessionId") not in known_sids
+                      and is_number(d.get("startedAt")) and d["startedAt"] >= since_ms]
+        if fresh or fresh_sids:
             out("copy     %-24s the wake started a COPY as id %s; id %s did not come back. Nothing was closed: "
-                "decide which to keep (`down` the other)\n" % (name, jq_str(fresh[0]), row_id))
+                "decide which to keep (`down` the other)\n" % (name, jq_str(fresh[0] if fresh else fresh_sids[0]), row_id))
             return 1
         if waited >= limit:
             break

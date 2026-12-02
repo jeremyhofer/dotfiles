@@ -121,16 +121,23 @@ case "$1" in
            # records the directory it was started in. Anything else (a flag) would start a COPY, which
            # the fixture cannot show, so it records the call and changes nothing.
            pwd >> "$CLAUDE_LOG.cwd"
+           rid=$3
+           # A started process leaves Claude Code's pid record, begun now (second precision plus 999, so
+           # never before the launch) with a pid above pid_max, so only its start time can show it live.
+           rec() { printf '{"pid":4999955,"sessionId":"%s","name":"%s","kind":"bg","status":"idle","startedAt":%s}\n' "$1" "$(jq -r --arg i "$rid" '.[] | select(.id == $i) | .name' "$AGENTS")" "$(( $(date +%s) * 1000 + 999 ))" > "$FLEET_PID_RECORD_DIR/stub-$1.json"; }
            if [ "$#" -eq 4 ] && [ "$2" = --resume ]; then
              if [ -n "${WAKE_STARTS_COPY:-}" ]; then
                # Claude Code started a COPY: a new id with a process, the old row left stopped.
-               jq --arg i "$3" '. + [(.[] | select(.id == $i) | .id = "cp-new" | .state = "working" | .live = true | .pid = 4999955 | .startedAt = 9000)]' "$AGENTS" > "$AGENTS.n" && mv "$AGENTS.n" "$AGENTS"
+               jq --arg i "$3" '. + [(.[] | select(.id == $i) | .id = "cp-new" | .sessionId = "cp-new-sid" | .state = "working" | .live = true | .startedAt = 9000)]' "$AGENTS" > "$AGENTS.n" && mv "$AGENTS.n" "$AGENTS"
+               rec cp-new-sid
              elif [ -n "${WAKE_NO_PROCESS:-}" ]; then
                jq --arg i "$3" 'map(if .id == $i then .state = "working" | .live = true else . end)' "$AGENTS" > "$AGENTS.n" && mv "$AGENTS.n" "$AGENTS"
              else
-               jq --arg i "$3" 'map(if .id == $i then .state = "working" | .live = true | .pid = 4999955 else . end)' "$AGENTS" > "$AGENTS.n" && mv "$AGENTS.n" "$AGENTS"
-               # A woken session runs under the daemon, so its roster lists a worker for it.
+               jq --arg i "$3" 'map(if .id == $i then .state = "working" | .live = true else . end)' "$AGENTS" > "$AGENTS.n" && mv "$AGENTS.n" "$AGENTS"
+               # A woken session runs under the daemon, so its roster lists a worker for it, and Claude
+               # Code writes its pid record (the listing's rows carry no pid).
                sid=$(jq -r --arg i "$3" '.[] | select(.id == $i) | .sessionId' "$AGENTS")
+               rec "$sid"
                jq --arg sid "$sid" '.workers[$sid] = {pid: 1, sessionId: $sid}' "$ROSTER" > "$ROSTER.n" && mv "$ROSTER.n" "$ROSTER"
              fi
            fi ;;

@@ -1961,6 +1961,11 @@ for a in "$@"; do [ "$a" = --resume ] && verb=fork; done
 [ "$verb" = fork ] && [ "$#" -eq 4 ] && [ "$1" = --bg ] && [ "$2" = --resume ] && verb=wake
 printf '%s: %s\\n' "$verb" "$*" >> "$LEAKDIR/calls.log"
 if [ "$verb" != rm ]; then { pwd; env; } > "$LEAKDIR/$verb.env"; fi
+# What a started process leaves: Claude Code's pid record (the sessions list's rows carry no pid). The
+# template's @NOW@ is this moment in ms (second precision plus 999, so it is never before the launch).
+if [ -f "$LEAKDIR/after-$verb.rec" ]; then
+  sed "s/@NOW@/$(( $(date +%s) * 1000 + 999 ))/" "$LEAKDIR/after-$verb.rec" > "$PIDDIR/stub-$verb.json"
+fi
 if [ -f "$LEAKDIR/after-$verb.live" ]; then
   cp "$LEAKDIR/after-$verb.live" "$LEAKDIR/live.json"; cp "$LEAKDIR/after-$verb.all" "$LEAKDIR/all.json"
 fi
@@ -1988,9 +1993,23 @@ class ResumeWorld:
         self.frag.write_text("FLEET_T13_PROBE=from the fragment\n")
         self.stopped()
 
-    def row(self, ident, pid, started, cwd=None, name="one-canonical"):
-        return {"pid": pid, "id": ident, "name": name, "sessionId": ident, "startedAt": started,
-                "cwd": str(cwd if cwd is not None else self.src), "state": "done" if pid is None else "running"}
+    def row(self, ident, pid, started, cwd=None, name="one-canonical", running=None, sid=None):
+        """A listing row in the real shape: no `pid` field (Claude Code 2.1.334 rows carry cwd, id, kind,
+        name, sessionId, startedAt, state). A PID, where a case gives one, is a field the real rows lack, put
+        there for the cases that probe how the tool treats a row that carries one. The full session UUID is
+        the sessionId of a1a1a1a1, as the transcript's file name is."""
+        r = {"id": ident, "name": name, "sessionId": sid or (RESUME_UUID if ident == "a1a1a1a1" else ident), "startedAt": started,
+             "cwd": str(cwd if cwd is not None else self.src),
+             "state": "running" if (pid is not None or running) else "done"}
+        if pid is not None:
+            r["pid"] = pid
+        return r
+
+    def pidrec(self, verb, sid, pid=4999955, name="one-canonical"):
+        """What the stand-in leaves in the pid-record directory when it is called as VERB: a record for SID,
+        started at the moment of the call (a pid above pid_max, so only its start time can show it live)."""
+        (self.d / ("after-%s.rec" % verb)).write_text(json.dumps(
+            {"pid": pid, "sessionId": sid, "name": name, "kind": "bg", "status": "idle", "startedAt": "@NOW@"}).replace('"@NOW@"', "@NOW@"))
 
     def listing(self, live, all_=None, after=None):
         """The listings now; AFTER is (verb, live rows, all rows) the stand-in swaps in at that verb."""
@@ -2017,7 +2036,7 @@ class ResumeWorld:
              "FLEET_AGENTS_JSON_CMD": "cat %s" % (self.d / "live.json"),
              "FLEET_AGENTS_JSON_ALL_CMD": "cat %s" % (self.d / "all.json"),
              "FLEET_TRANSCRIPT_DIR": self.fx.ftd, "SSH_CONNECTION": None, "FLEET_LAUNCH_ENV": None,
-             "FLEET_REMOTE_CONTROL": "", "FLEET_RESUME_WAIT": "0"}
+             "FLEET_REMOTE_CONTROL": "", "FLEET_RESUME_WAIT": "0", "PIDDIR": self.fx.pids}
         e.update(env or {})
         (self.d / "calls.log").write_text("")
         for f in self.d.glob("*.env"):
@@ -2033,19 +2052,21 @@ class ResumeWorld:
 
     def after_fork(self, cwd=None):
         """What the listing shows once the fork has started: a new row, newest, running."""
-        new = self.row("c3c3c3c3", 4999955, 9000, cwd)
+        new = self.row("c3c3c3c3", None, 9000, cwd, running=True)
         old = self.row("a1a1a1a1", None, 2000, cwd)
         return ("fork", [new], [new, old])
 
     def after_wake(self):
         """The same id, listed with a process: what a wake in place leaves."""
-        woken = self.row("a1a1a1a1", 4999955, 2000)
+        woken = self.row("a1a1a1a1", None, 2000, running=True)
+        self.pidrec("wake", RESUME_UUID)
         return ("wake", [woken], [woken])
 
     def after_copy(self):
         """A NEW id with a process, the old one still stopped: what a resume that started a copy leaves."""
-        new = self.row("c3c3c3c3", 4999955, 9000)
+        new = self.row("c3c3c3c3", None, 9000, running=True)
         old = self.row("a1a1a1a1", None, 2000)
+        self.pidrec("wake", "c3c3c3c3")
         return ("wake", [new], [new, old])
 
 
@@ -2450,19 +2471,44 @@ def test_a_wake_that_brings_nothing_back_closes_nothing_and_does_not_fork(fx, rs
         "no plain failure (rc=%s): %s / %s" % (r.rc, rs.calls(), r.out))
 
 
-def test_a_dead_pid_left_on_a_listed_row_is_not_a_woken_session(fx, rs):
-    # A listed row whose process is gone can keep its old pid. That pid is not evidence of a wake; a
-    # different pid is. (A fixture pid above pid_max, so it is never a live process.)
-    dead = rs.row("a1a1a1a1", 4999977, 2000)
-    rs.listing([dead], [dead], ("wake", [dead], [dead]))
+def test_a_wake_is_seen_in_the_pid_records_not_in_a_row_pid(fx, rs):
+    # The sessions list's rows carry no pid (Claude Code 2.1.334), so a wake is counted only from a pid
+    # record for the woken session id that is alive or began at or after the launch.
+    # (1) A listed row WITH a stale pid field but no matching record is not a woken session.
+    stale = rs.row("a1a1a1a1", 4999977, 2000)
+    rs.listing([stale], [stale], ("wake", [stale], [stale]))
     r = rs.run()
     chk(r.rc != 0 and "up       " not in r.out and "did not come back" in r.out,
-        "the listed row's own dead pid does not count as the session being back",
-        "a dead pid was taken for a wake (rc=%s): %s" % (r.rc, r.out))
-    rs.listing([dead], [dead], rs.after_wake())
+        "a pid field on the listed row is not evidence of a wake", "a row's pid was taken for a wake (rc=%s): %s" % (r.rc, r.out))
+    # (2) A record for the right session id that began BEFORE the wake and is not alive is not a woken session.
+    old = rs.row("a1a1a1a1", None, 2000)
+    rs.listing([old], [old], ("wake", [old], [old]))
+    (fx.pids / "old.json").write_text(json.dumps({"pid": 4999966, "sessionId": RESUME_UUID, "name": "one-canonical",
+                                                    "startedAt": 1000}))
+    r = rs.run()
+    chk(r.rc != 0 and "up       " not in r.out and "did not come back" in r.out,
+        "a stale pid record for the session is not a woken session", "a stale record was taken for a wake (rc=%s): %s" % (r.rc, r.out))
+    # (3) A record for ANOTHER session id under the name is not this session coming back.
+    rs.stopped()
+    (fx.pids / "old.json").unlink()
+    rs.pidrec("wake", "someone-else")
+    rs.arm(("wake", json.loads((rs.d / "live.json").read_text()), json.loads((rs.d / "all.json").read_text())))
+    r = rs.run()
+    chk(r.rc != 0 and "up       " not in r.out and "COPY as id someone-else" in r.out,
+        "a pid record for another session id is a copy, not the woken session", "another session's record was taken for the wake (rc=%s): %s" % (r.rc, r.out))
+    # (4) Control: the fresh record for the right id is a wake, with no pid field on any row.
+    rs.stopped()
+    rs.arm(rs.after_wake())
     r = rs.run()
     chk(r.rc == 0 and "woken in place, same id" in r.out and "pid 4999955" in r.out,
-        "a new pid on the same id is a wake (control)", "a new pid on the same id was not taken for a wake (rc=%s): %s" % (r.rc, r.out))
+        "a fresh pid record for the same session id is a wake (control)", "the wake was not seen (rc=%s): %s" % (r.rc, r.out))
+    # (5) A live process by an OLD record counts (a sandboxed reader cannot see this arm; the other covers it).
+    rs.stopped()
+    with fx.sleeper() as procs:
+        (fx.pids / "old.json").write_text(json.dumps({"pid": procs[0].pid, "sessionId": RESUME_UUID, "name": "one-canonical", "startedAt": 1000}))
+        r = rs.run()
+        chk(r.rc == 0 and "woken in place, same id" in r.out, "a record whose process is alive is a wake even if it began earlier",
+            "an alive record was not counted (rc=%s): %s" % (r.rc, r.out))
 
 
 def test_resume_fork_is_opt_in_and_carries_the_fork_behaviors(fx, rs):
