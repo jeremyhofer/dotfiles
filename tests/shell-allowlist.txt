@@ -8,7 +8,6 @@ private_dot_local/bin/executable_chezmoi-overlay
 private_dot_local/bin/executable_claude-dispatch-hook
 private_dot_local/bin/executable_claude-mask-sweep
 private_dot_local/bin/executable_claude-scratch-hook
-private_dot_local/bin/executable_claude-trust-check
 private_dot_local/bin/executable_claude-worklog-hook
 private_dot_local/bin/executable_claude-worktree-hook
 private_dot_local/bin/executable_git-ai-coauthor

@@ -32,6 +32,24 @@ Entries are newest first.
 
 ---
 
+## 2026-12-01 (`claude-trust-check` runs in Python; nothing to do)
+
+Nothing to do. Pull and apply as usual.
+
+`claude-trust-check`, which lists the manifest directories whose Claude Code workspace-trust prompt is
+unaccepted (it runs once per apply and `fleet-canonicals request` calls it for `--names-only`), is now a
+Python tool (standard library, loads on Python 3.9). The command line, output, exit
+statuses (0, 1, 2, 3) and the rule that it only reads Claude Code's state are the same; `sh
+claude-trust-check` keeps working. It reads the trust state with `json` instead of `jq`, groups roots in
+process, and finds a directory's trust root from the `.git` file or directory when that answers (a plain
+clone, a worktree, a bare container), asking `git rev-parse` only where it does not (no `.git` at the
+path, a link, another owner's directory, a `GIT_DIR`-style variable). One real call went from 65 tool
+launches to 11; the 31 cases of its suite went from 589 to 297 (git from 40 to 1). It still starts
+`fleet-decl --values` three times, once per key it reads, because that tool takes one key per call. `jq`
+is no longer needed by it, and `--help` no longer names it among the causes of exit 2.
+
+---
+
 ## 2026-12-01 (`fleet-canonicals request`: a hold while a human prompted, and `--message`; both provisional; nothing to do)
 
 Nothing to do. Pull and apply as usual. Both behaviors are provisional, each one self-contained so the

@@ -1,238 +1,414 @@
-#!/bin/sh
+#!/usr/bin/env python3
+"exec" "python3" "$0" "$@"
 # claude-trust-check -- which directories agents will run in still need a Claude Code trust click.
+# Python, standard library only, loadable on Python 3.9. Line 2 is a shell launcher, so
+# `sh claude-trust-check` (an older caller) runs the same file. The text `--help` prints is the HELP
+# constant below; the contract (what is checked, how trust is keyed, where the state and the manifest
+# are, the exit codes) is written there once and not repeated in comments.
 #
-#   claude-trust-check [--names-only]
-#   claude-trust-check -h | --help
-#
-#   exit 0  every checked repository is trusted
-#   exit 1  at least one is untrusted, or a project's path exists but is not a git repository
-#   exit 2  unusable: the manifest cannot be read (or none is found), or jq or git is missing
-#   exit 3  the trust state is UNKNOWN: no Claude Code state file with a `projects` object was
-#           found, so nothing is reported as untrusted (an unknown is not a "no")
-#
-# WHY. Claude Code refuses to start a background session (`claude --bg`) in a directory whose
-# workspace trust has not been accepted, and the only way to grant trust is a person accepting the
-# dialog in an interactive `claude` there. On a new machine that is one click per repository, found
-# one failure at a time. This prints the whole list up front. It only READS Claude Code's state; it
-# never writes it, and it cannot grant trust.
-#
-# WHAT IS CHECKED. Every project in the fleet manifest whose `path` exists, plus every
-# `canonicalLaunchDir`, each resolved against the manifest's directory. A path that does not exist is
-# skipped silently (the project is not cloned on this machine). One that exists but is not inside a
-# git repository is reported as not-a-repo. Results are grouped by trust root, so a project and its
-# launch directory, or several worktrees of one repository, are one line.
-#
-# OPTING A REPOSITORY OUT. `claudeTrust: false` on a project leaves it, and its launch directory, out
-# of the check, for a repository no agent session should run in (a secrets store, a third-party clone
-# kept for reading). The summary counts them, so an opt-out is visible rather than silent. Only a YAML
-# false opts out; any other value, or none, is checked.
-#
-# HOW TRUST IS KEYED (measured on Claude Code 2.1.295). The state holds
-# projects["<absolute path>"].hasTrustDialogAccepted. The key is the repository's git common
-# directory with a trailing /.git removed:
-#   standard clone                       -> the clone's root (its nested .worktrees/* and
-#                                        .claude/worktrees/* too)
-#   bare container, bare repo <c>/.git   -> <c>
-#   old container, bare repo <c>/.bare   -> <c>/.bare itself (not stripped)
-#   any worktree                         -> its repository's key, the same way
-# Trusting a parent directory does NOT extend to a repository nested below it, so an ancestor's entry
-# is never counted: each repository needs its own.
-#
-# WHERE THE STATE IS. ${CLAUDE_CONFIG_DIR:-$HOME/.claude}/.config.json is the live file. An older
-# Claude Code uses $HOME/.claude.json, which a current version leaves behind with stale entries. If
-# the first has a `projects` object it alone decides; else the second if it has one; else UNKNOWN.
-#
-# WHERE THE MANIFEST IS. The same resolution as fleet-repo: $FLEET_RECORD if set; else the nearest
-# of mani's four names (mani.yaml, mani.yml, .mani.yaml, .mani.yml, in that order within a directory)
-# at or above the current directory; else ~/Devel/mani.yaml. It is read only through fleet-decl (a
-# sibling file, else on PATH).
-#
-# --names-only prints just the names of untrusted projects, one per line, with no path anywhere, for
-# a caller that must not print directories.
-set -u
+# HOW IT IS BUILT. The shell version ran about twenty processes per project (`jq` per root, `dirname`,
+# `awk`, `sed`, `mktemp`, `fleet-decl` and the `yq` behind it). On a managed Mac each launch costs CPU,
+# so this version launches only what a file read cannot answer:
+#   - the manifest is read through `fleet-decl --values`, once per key (path, canonicalLaunchDir,
+#     claudeTrust): three launches, each of which is a Python start plus one `yq`. `fleet-decl` takes
+#     one key per call, and a form taking several is its owner's to add. It is NOT imported in
+#     process: it is a separate program with a stable command-line contract so that every caller
+#     reads the record the same way, and reaching into its internals (Record, walk, render) would tie
+#     this tool to names that contract does not promise;
+#   - the trust root of a directory comes from file reads when `.git` is a plain directory or a
+#     gitfile whose answer needs no config, no environment and no ownership exception (see
+#     fast_root); anything else, and any doubt, asks `git rev-parse` as before, one launch per
+#     directory, never one for a directory already answered;
+#   - the trust state is `json` in process, read once; the grouping, the merging of names and the
+#     path arithmetic are plain Python.
+# A repository that `git` would refuse (dubious ownership, an unsupported format) falls to the
+# `git` launch, so its verdict is `git`'s, not a guess.
+from __future__ import annotations
 
-die() { printf 'claude-trust-check: %s\n' "$1" >&2; exit "${2:-2}"; }
-usage() { sed -n '2,/^set /{/^set /d;s/^# \{0,1\}//;p;}' "$0"; }
+import json
+import os
+import subprocess
+import sys
 
-NAMES_ONLY=0
-while [ $# -gt 0 ]; do
-  case "$1" in
-    -h|--help) usage; exit 0 ;;
-    --names-only) NAMES_ONLY=1 ;;
-    *) die "unknown argument: $1 (try --help)" 2 ;;
-  esac
-  shift
-done
+HELP = r"""claude-trust-check -- which directories agents will run in still need a Claude Code trust click.
 
-command -v jq >/dev/null 2>&1 || die "jq is required and was not found" 2
-command -v git >/dev/null 2>&1 || die "git is required and was not found" 2
+  claude-trust-check [--names-only]
+  claude-trust-check -h | --help
 
-# A companion tool: next to this file when run from a source tree or an install directory (the
-# source copy is named executable_<name>), else on PATH.
-here=$(cd "$(dirname "$0")" && pwd)
-FLEET_DECL=""
-for c in "$here/fleet-decl" "$here/executable_fleet-decl"; do
-  if [ -x "$c" ]; then FLEET_DECL=$c; break; fi
-done
-[ -n "$FLEET_DECL" ] || FLEET_DECL=$(command -v fleet-decl 2>/dev/null || true)
-[ -n "$FLEET_DECL" ] || die "fleet-decl is not installed, so the manifest cannot be read" 2
+  exit 0  every checked repository is trusted
+  exit 1  at least one is untrusted, or a project's path exists but is not a git repository
+  exit 2  unusable: the manifest cannot be read (or none is found), or git is missing
+  exit 3  the trust state is UNKNOWN: no Claude Code state file with a `projects` object was
+          found, so nothing is reported as untrusted (an unknown is not a "no")
 
-if [ -n "${FLEET_RECORD:-}" ]; then
-  rec=$FLEET_RECORD
-  [ -f "$rec" ] || die "FLEET_RECORD names $rec, which does not exist" 2
-else
-  rec=""; d=$PWD
-  while :; do
-    for n in mani.yaml mani.yml .mani.yaml .mani.yml; do
-      if [ -f "$d/$n" ]; then rec="$d/$n"; break; fi
-    done
-    [ -n "$rec" ] && break
-    [ "$d" = / ] && break
-    d=$(dirname "$d")
-  done
-  if [ -z "$rec" ] && [ -f "$HOME/Devel/mani.yaml" ]; then rec="$HOME/Devel/mani.yaml"; fi
-  [ -n "$rec" ] || die "no manifest: looked for mani.yaml, mani.yml, .mani.yaml or .mani.yml at or above $PWD, and at ~/Devel/mani.yaml (set FLEET_RECORD to name one)" 2
-fi
-MDIR=$(cd "$(dirname "$rec")" && pwd)
-FLEET_RECORD="$MDIR/$(basename "$rec")"; export FLEET_RECORD
-FLEET_DEVEL_ROOT="${FLEET_DEVEL_ROOT:-$MDIR}"; export FLEET_DEVEL_ROOT
+WHY. Claude Code refuses to start a background session (`claude --bg`) in a directory whose
+workspace trust has not been accepted, and the only way to grant trust is a person accepting the
+dialog in an interactive `claude` there. On a new machine that is one click per repository, found
+one failure at a time. This prints the whole list up front. It only READS Claude Code's state; it
+never writes it, and it cannot grant trust.
 
-_TMP=${TMPDIR:-/tmp}; _TMP=${_TMP%/}
-W=$(mktemp -d "$_TMP/claude-trust-check.XXXXXX") || die "cannot make a scratch directory" 2
-trap 'rm -rf "$W"' EXIT
+WHAT IS CHECKED. Every project in the fleet manifest whose `path` exists, plus every
+`canonicalLaunchDir`, each resolved against the manifest's directory. A path that does not exist is
+skipped silently (the project is not cloned on this machine). One that exists but is not inside a
+git repository is reported as not-a-repo. Results are grouped by trust root, so a project and its
+launch directory, or several worktrees of one repository, are one line.
 
-tilde() { case "$1" in "$HOME") printf '~' ;; "$HOME"/*) printf '~/%s' "${1#"$HOME"/}" ;; *) printf '%s' "$1" ;; esac; }
+OPTING A REPOSITORY OUT. `claudeTrust: false` on a project leaves it, and its launch directory, out
+of the check, for a repository no agent session should run in (a secrets store, a third-party clone
+kept for reading). The summary counts them, so an opt-out is visible rather than silent. Only a YAML
+false opts out; any other value, or none, is checked.
 
-# A path with . and .. collapsed lexically, so a manifest path such as ../.local/share/x prints and
-# compares as one name. Lexical, as the path may not exist.
-lexnorm() {
-  _p=$1; _out=""
-  _rest=${_p#/}
-  while [ -n "$_rest" ]; do
-    case "$_rest" in
-      */*) _seg=${_rest%%/*}; _rest=${_rest#*/} ;;
-      *)   _seg=$_rest; _rest="" ;;
-    esac
-    case "$_seg" in
-      ""|.) ;;
-      ..) _out=${_out%/*} ;;
-      *) _out="$_out/$_seg" ;;
-    esac
-  done
-  printf '%s\n' "${_out:-/}"
-}
+HOW TRUST IS KEYED (measured on Claude Code 2.1.295). The state holds
+projects["<absolute path>"].hasTrustDialogAccepted. The key is the repository's git common
+directory with a trailing /.git removed:
+  standard clone                       -> the clone's root (its nested .worktrees/* and
+                                       .claude/worktrees/* too)
+  bare container, bare repo <c>/.git   -> <c>
+  old container, bare repo <c>/.bare   -> <c>/.bare itself (not stripped)
+  any worktree                         -> its repository's key, the same way
+Trusting a parent directory does NOT extend to a repository nested below it, so an ancestor's entry
+is never counted: each repository needs its own.
 
-# decl <fleet-decl args>: stdout to $W/out. Returns 0 value, 1 none; exits 2 when the record is
-# unreadable. Never `|| true`: that would turn an unreadable record into "nothing declared".
-decl() {
-  _rc=0
-  "$FLEET_DECL" "$@" >"$W/out" 2>"$W/err" || _rc=$?
-  case "$_rc" in
-    0) return 0 ;;
-    1) : >"$W/out"; return 1 ;;
-    *) die "the manifest cannot be read: $(cat "$W/err")" 2 ;;
-  esac
-}
+WHERE THE STATE IS. ${CLAUDE_CONFIG_DIR:-$HOME/.claude}/.config.json is the live file. An older
+Claude Code uses $HOME/.claude.json, which a current version leaves behind with stale entries. If
+the first has a `projects` object it alone decides; else the second if it has one; else UNKNOWN.
 
-# --- enumerate ----------------------------------------------------------------------------------
-# $W/cand: name<TAB>absolute dir<TAB>priority (0 launch dir, 1 project path), in manifest order.
-# Each key is read for every project in ONE fleet-decl call (--values). Reading it project by
-# project re-parsed the whole manifest each time, which took minutes on a manifest of hundreds.
-: >"$W/cand"
-for _kp in "path 1" "canonicalLaunchDir 0"; do
-  _key=${_kp% *}; _pri=${_kp#* }
-  decl --values "$_key" || continue
-  while IFS="$(printf '\t')" read -r n p; do
-    [ -n "$n" ] && [ -n "$p" ] || continue
-    case "$p" in /*) ;; *) p="$MDIR/$p" ;; esac
-    p=$(lexnorm "$p")
-    printf '%s\t%s\t%s\n' "$n" "$p" "$_pri" >>"$W/cand"
-  done <"$W/out"
-done
+WHERE THE MANIFEST IS. The same resolution as fleet-repo: $FLEET_RECORD if set; else the nearest
+of mani's four names (mani.yaml, mani.yml, .mani.yaml, .mani.yml, in that order within a directory)
+at or above the current directory; else ~/Devel/mani.yaml. It is read only through fleet-decl (a
+sibling file, else on PATH).
 
-# Opted out: `claudeTrust: false`.
-: >"$W/optout"
-if decl --values claudeTrust; then
-  awk -F '\t' '$2 == "false" { print $1 }' "$W/out" >"$W/optout"
-fi
-if [ -s "$W/optout" ]; then
-  awk -F '\t' 'NR == FNR { out[$0] = 1; next } !($1 in out)' "$W/optout" "$W/cand" >"$W/cand.in"
-  mv "$W/cand.in" "$W/cand"
-fi
+--names-only prints just the names of untrusted projects, one per line, with no path anywhere, for
+a caller that must not print directories.
+"""
 
-# trust_root <dir>: the key Claude Code stores trust under, or nothing when <dir> is in no repository.
-trust_root() {
-  _r=$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 1
-  [ -n "$_r" ] || return 1
-  case "$_r" in /*) ;; *) _r="$1/$_r" ;; esac
-  case "$_r" in */.git) _r=${_r%/.git} ;; esac
-  printf '%s\n' "$_r"
-}
+MANI_NAMES = ("mani.yaml", "mani.yml", ".mani.yaml", ".mani.yml")
+# Variables that make git answer for somewhere other than the directory it is asked about; with any
+# of them set, the file reads below are not git's answer, so git is asked.
+GIT_REDIRECTS = ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_CEILING_DIRECTORIES", "GIT_NAMESPACE")
 
-# $W/rows: root<TAB>name<TAB>rundir<TAB>priority.  $W/norepo: name<TAB>dir.
-: >"$W/rows"; : >"$W/norepo"
-while IFS="$(printf '\t')" read -r n p pr; do
-  [ -d "$p" ] || continue
-  if root=$(trust_root "$p"); then
-    printf '%s\t%s\t%s\t%s\n' "$root" "$n" "$p" "$pr" >>"$W/rows"
-  else
-    printf '%s\t%s\n' "$n" "$p" >>"$W/norepo"
-  fi
-done <"$W/cand"
-awk '!s[$0]++' "$W/norepo" >"$W/norepo.u"
 
-# --- the trust state ----------------------------------------------------------------------------
-cfg="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/.config.json"
-old="$HOME/.claude.json"
-STATE=""
-for f in "$cfg" "$old"; do
-  if [ -f "$f" ] && jq -e '.projects | type == "object"' "$f" >/dev/null 2>&1; then STATE=$f; break; fi
-done
-if [ -z "$STATE" ]; then
-  msg="trust state unknown: no Claude Code state file with a projects object. Looked for: $(tilde "$cfg"), $(tilde "$old")"
-  if [ "$NAMES_ONLY" -eq 1 ]; then printf 'claude-trust-check: %s\n' "$msg" >&2
-  else printf 'claude-trust-check: %s\n' "$msg"; fi
-  exit 3
-fi
+class Die(Exception):
+    def __init__(self, msg, code=2):
+        Exception.__init__(self, msg)
+        self.msg = msg
+        self.code = code
 
-# --- group by root and judge --------------------------------------------------------------------
-# One line per root, in first-seen order: root<TAB>names (comma-joined)<TAB>rundir. The directory to
-# run `claude` from is the canonical launch dir when the root has one, else the project path.
-awk -F '\t' '
-  !($1 in seen) { seen[$1] = 1; order[++n] = $1 }
-  { key = $1 SUBSEP $2
-    if (!(key in has)) { has[key] = 1; names[$1] = names[$1] (names[$1] == "" ? "" : ",") $2 }
-    if (!($1 in best) || $4 < bestpr[$1]) { best[$1] = $3; bestpr[$1] = $4 } }
-  END { for (i = 1; i <= n; i++) printf "%s\t%s\t%s\n", order[i], names[order[i]], best[order[i]] }
-' "$W/rows" >"$W/roots"
 
-ntrusted=0; nuntrusted=0; nnorepo=0
-: >"$W/untrusted-names"
-while IFS="$(printf '\t')" read -r root names run; do
-  if jq -e --arg p "$root" '.projects[$p].hasTrustDialogAccepted == true' "$STATE" >/dev/null 2>&1; then
-    ntrusted=$((ntrusted + 1))
-    [ "$NAMES_ONLY" -eq 1 ] || printf 'trusted    %s\n' "$(printf '%s' "$names" | sed 's/,/, /g')"
-  else
-    nuntrusted=$((nuntrusted + 1))
-    printf '%s\n' "$names" | tr ',' '\n' >>"$W/untrusted-names"
-    [ "$NAMES_ONLY" -eq 1 ] || printf 'UNTRUSTED  %s: open Claude Code there once and accept the trust prompt: cd %s && claude\n' \
-      "$(printf '%s' "$names" | sed 's/,/, /g')" "$(tilde "$run")"
-  fi
-done <"$W/roots"
+def tilde(p, home):
+    if p == home:
+        return "~"
+    if home and p.startswith(home + "/"):
+        return "~/" + p[len(home) + 1:]
+    return p
 
-while IFS="$(printf '\t')" read -r n p; do
-  [ -n "$n" ] || continue
-  nnorepo=$((nnorepo + 1))
-  [ "$NAMES_ONLY" -eq 1 ] || printf 'not-a-repo %s: %s exists but is not inside a git repository\n' "$n" "$(tilde "$p")"
-done <"$W/norepo.u"
 
-if [ "$NAMES_ONLY" -eq 1 ]; then
-  awk 'NF && !s[$0]++' "$W/untrusted-names"
-else
-  printf '%s trust root(s): %s trusted, %s untrusted, %s not a repository\n' \
-    "$((ntrusted + nuntrusted))" "$ntrusted" "$nuntrusted" "$nnorepo"
-  if [ -s "$W/optout" ]; then
-    printf 'opted out (claudeTrust: false), not checked: %s\n' "$(awk 'NF && !s[$0]++' "$W/optout" | paste -sd, - | sed 's/,/, /g')"
-  fi
-fi
-[ "$nuntrusted" -eq 0 ] && [ "$nnorepo" -eq 0 ]
+def lexnorm(p):
+    """A path with . and .. collapsed lexically, so a manifest path such as ../.local/share/x prints
+    and compares as one name. Lexical, as the path may not exist."""
+    out = []
+    for seg in p.lstrip("/").split("/"):
+        if seg in ("", "."):
+            continue
+        if seg == "..":
+            if out:
+                out.pop()
+        else:
+            out.append(seg)
+    return "/" + "/".join(out)
+
+
+def logical_cwd():
+    """The shell's $PWD: the inherited one when it still names this directory, else the physical one."""
+    pwd = os.environ.get("PWD", "")
+    try:
+        if pwd.startswith("/") and os.path.samefile(pwd, "."):
+            return pwd
+    except OSError:
+        pass
+    return os.getcwd()
+
+
+def find_manifest():
+    rec = os.environ.get("FLEET_RECORD", "")
+    if rec:
+        if not os.path.isfile(rec):
+            raise Die("FLEET_RECORD names %s, which does not exist" % rec)
+        return rec
+    cwd = logical_cwd()
+    d = cwd
+    while True:
+        for n in MANI_NAMES:
+            if os.path.isfile(os.path.join(d, n)):
+                return os.path.join(d, n)
+        if d == "/":
+            break
+        d = os.path.dirname(d)
+    home = os.environ.get("HOME", "")
+    if os.path.isfile(home + "/Devel/mani.yaml"):
+        return home + "/Devel/mani.yaml"
+    raise Die("no manifest: looked for mani.yaml, mani.yml, .mani.yaml or .mani.yml at or above %s, "
+              "and at ~/Devel/mani.yaml (set FLEET_RECORD to name one)" % cwd)
+
+
+def find_on_path(name):
+    for d in os.environ.get("PATH", "").split(":"):
+        c = os.path.join(d or ".", name)
+        if os.path.isfile(c) and os.access(c, os.X_OK):
+            return c
+    return None
+
+
+def find_fleet_decl():
+    here = os.path.dirname(os.path.abspath(sys.argv[0]))
+    for n in ("fleet-decl", "executable_fleet-decl"):
+        c = os.path.join(here, n)
+        if os.path.isfile(c) and os.access(c, os.X_OK):
+            return c
+    c = find_on_path("fleet-decl")
+    if c is None:
+        raise Die("fleet-decl is not installed, so the manifest cannot be read")
+    return c
+
+
+def decl_values(fleet_decl, key):
+    """`fleet-decl --values KEY`: rows of (project, value); [] when none declares it. An unreadable
+    manifest is exit 2, never "nothing declared"."""
+    r = subprocess.run([fleet_decl, "--values", key], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if r.returncode == 0:
+        text = r.stdout.decode("utf-8", "surrogateescape")
+    elif r.returncode == 1:
+        return []
+    else:
+        err = r.stderr.decode("utf-8", "replace").rstrip("\n")
+        raise Die("the manifest cannot be read: %s" % err)
+    rows = []
+    for line in text.split("\n"):
+        # The shell's `IFS=<tab> read -r n p`: runs of tabs between the fields collapse, and tabs at
+        # the ends are dropped. A line with no tab (the rest of a multi-line value) has no value.
+        n, _, p = line.partition("\t")
+        p = p.strip("\t")
+        n = n.lstrip("\t")
+        if n and p:
+            rows.append((n, p))
+    return rows
+
+
+def git_common_dir(d):
+    try:
+        r = subprocess.run(["git", "-C", d, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    except OSError:
+        return None
+    if r.returncode != 0:
+        return None
+    out = r.stdout.decode("utf-8", "surrogateescape").split("\n")[0]
+    if not out:
+        return None
+    return out if out.startswith("/") else d + "/" + out
+
+
+def _mine(path):
+    try:
+        return os.stat(path).st_uid == os.geteuid()
+    except OSError:
+        return False
+
+
+def _first_line(path):
+    try:
+        with open(path, "rb") as f:
+            return f.read(4096).split(b"\n")[0].decode("utf-8", "surrogateescape").rstrip("\r \t")
+    except OSError:
+        return None
+
+
+def fast_root(d):
+    """The git common directory of d answered by file reads, or None when git has to be asked.
+
+    Answered here: d/.git is a real directory (not a link) of this user with HEAD and objects and no
+    `commondir` file, so the common directory is itself; or d/.git is a gitfile ("gitdir: X") whose X
+    is a directory of this user holding HEAD, with its `commondir` (relative to X) or itself as the
+    common directory. Anything else (no .git here, so git searches the parents; a link; another
+    owner, which git's safe.directory check judges; a redirecting variable) is None."""
+    if any(v in os.environ for v in GIT_REDIRECTS):
+        return None
+    g = os.path.join(d, ".git")
+    if os.path.islink(g):
+        return None
+    if os.path.isdir(g):
+        if not (_mine(g) and os.path.isfile(g + "/HEAD") and os.path.isdir(g + "/objects")
+                and not os.path.exists(g + "/commondir")):
+            return None
+        return os.path.realpath(d) + "/.git"
+    if not os.path.isfile(g):
+        return None
+    first = _first_line(g)
+    if first is None or not first.startswith("gitdir:"):
+        return None
+    gd = first[len("gitdir:"):].strip()
+    if not gd:
+        return None
+    gd = os.path.realpath(gd if gd.startswith("/") else os.path.join(d, gd))
+    if not (os.path.isdir(gd) and _mine(gd) and os.path.isfile(gd + "/HEAD")):
+        return None
+    common = gd
+    cfile = gd + "/commondir"
+    if os.path.exists(cfile):
+        c = _first_line(cfile)
+        if not c:
+            return None
+        common = os.path.realpath(c if c.startswith("/") else os.path.join(gd, c))
+        if not (os.path.isdir(common) and os.path.isfile(common + "/HEAD")):
+            return None
+    return common
+
+
+def trust_root(d, cache):
+    """The key Claude Code stores trust under, or None when d is in no repository."""
+    if d in cache:
+        return cache[d]
+    r = fast_root(d)
+    if r is None:
+        r = git_common_dir(d)
+    if r is not None and r.endswith("/.git"):
+        r = r[:-len("/.git")]
+    cache[d] = r
+    return r
+
+
+def load_state(cfg, old):
+    """The first state file with a `projects` object: (path, projects), or (None, None)."""
+    for f in (cfg, old):
+        if not os.path.isfile(f):
+            continue
+        try:
+            with open(f, "rb") as fh:
+                data = json.loads(fh.read().decode("utf-8", "replace"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict) and isinstance(data.get("projects"), dict):
+            return f, data["projects"]
+    return None, None
+
+
+def run(names_only):
+    if find_on_path("git") is None:
+        raise Die("git is required and was not found")
+    home = os.environ.get("HOME", "")
+    fleet_decl = find_fleet_decl()
+    rec = find_manifest()
+    mdir = os.path.dirname(os.path.normpath(os.path.join(logical_cwd(), rec)))
+    os.environ["FLEET_RECORD"] = mdir + "/" + os.path.basename(rec)
+    if not os.environ.get("FLEET_DEVEL_ROOT"):
+        os.environ["FLEET_DEVEL_ROOT"] = mdir
+
+    # --- enumerate: (name, absolute dir, priority 0 launch dir / 1 project path), manifest order.
+    cand = []
+    for key, pri in (("path", 1), ("canonicalLaunchDir", 0)):
+        for n, p in decl_values(fleet_decl, key):
+            if not p.startswith("/"):
+                p = mdir + "/" + p
+            cand.append((n, lexnorm(p), pri))
+    # Opted out: `claudeTrust: false`. The value is the text before the next tab, as awk's $2 was.
+    optout = [n for n, v in decl_values(fleet_decl, "claudeTrust") if v.split("\t")[0] == "false"]
+    if optout:
+        gone = set(optout)
+        cand = [c for c in cand if c[0] not in gone]
+
+    cache = {}
+    rows = []     # (root, name, rundir, priority)
+    norepo = []   # (name, dir), first of each
+    for n, p, pri in cand:
+        if not os.path.isdir(p):
+            continue
+        root = trust_root(p, cache)
+        if root is not None:
+            rows.append((root, n, p, pri))
+        elif (n, p) not in norepo:
+            norepo.append((n, p))
+
+    # --- the trust state
+    cfg = os.environ.get("CLAUDE_CONFIG_DIR") or (home + "/.claude")
+    cfg = cfg + "/.config.json"
+    old = home + "/.claude.json"
+    state, projects = load_state(cfg, old)
+    if state is None:
+        msg = ("trust state unknown: no Claude Code state file with a projects object. Looked for: %s, %s"
+               % (tilde(cfg, home), tilde(old, home)))
+        if names_only:
+            sys.stderr.write("claude-trust-check: %s\n" % msg)
+        else:
+            sys.stdout.write("claude-trust-check: %s\n" % msg)
+        return 3
+
+    # --- group by root and judge. One entry per root, in first-seen order. The directory to run
+    # `claude` from is the canonical launch dir when the root has one, else the project path.
+    order, names, best = [], {}, {}
+    for root, n, p, pri in rows:
+        if root not in names:
+            order.append(root)
+            names[root] = []
+        if n not in names[root]:
+            names[root].append(n)
+        if root not in best or pri < best[root][1]:
+            best[root] = (p, pri)
+
+    out = []
+    ntrusted = nuntrusted = nnorepo = 0
+    untrusted_names = []
+    for root in order:
+        joined = ", ".join(names[root])
+        entry = projects.get(root)
+        if isinstance(entry, dict) and entry.get("hasTrustDialogAccepted") is True:
+            ntrusted += 1
+            if not names_only:
+                out.append("trusted    %s\n" % joined)
+        else:
+            nuntrusted += 1
+            for n in names[root]:
+                if n and n not in untrusted_names:
+                    untrusted_names.append(n)
+            if not names_only:
+                out.append("UNTRUSTED  %s: open Claude Code there once and accept the trust prompt: cd %s && claude\n"
+                           % (joined, tilde(best[root][0], home)))
+    for n, p in norepo:
+        nnorepo += 1
+        if not names_only:
+            out.append("not-a-repo %s: %s exists but is not inside a git repository\n" % (n, tilde(p, home)))
+
+    if names_only:
+        out.extend(n + "\n" for n in untrusted_names)
+    else:
+        out.append("%d trust root(s): %d trusted, %d untrusted, %d not a repository\n"
+                   % (ntrusted + nuntrusted, ntrusted, nuntrusted, nnorepo))
+        if optout:
+            uniq = []
+            for n in optout:
+                if n not in uniq:
+                    uniq.append(n)
+            out.append("opted out (claudeTrust: false), not checked: %s\n" % ", ".join(uniq))
+    sys.stdout.write("".join(out))
+    return 0 if nuntrusted == 0 and nnorepo == 0 else 1
+
+
+def main(argv):
+    names_only = False
+    for a in argv:
+        if a in ("-h", "--help"):
+            sys.stdout.write(HELP)
+            return 0
+        if a == "--names-only":
+            names_only = True
+        else:
+            sys.stderr.write("claude-trust-check: unknown argument: %s (try --help)\n" % a)
+            return 2
+    try:
+        return run(names_only)
+    except Die as e:
+        sys.stderr.write("claude-trust-check: %s\n" % e.msg)
+        return e.code
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
