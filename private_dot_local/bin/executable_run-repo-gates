@@ -117,7 +117,7 @@ fi
 if [ "$event" = pre-commit ]; then
   here=$(dirname "$0")
   for staged_run in "$here/git-staged-run" "$here/executable_git-staged-run" "$(command -v git-staged-run 2>/dev/null || true)"; do
-    [ -n "$staged_run" ] && [ -f "$staged_run" ] && exec sh "$staged_run" "$@"
+    [ -n "$staged_run" ] && [ -x "$staged_run" ] && exec "$staged_run" "$@"
   done
   printf 'run-repo-gates: git-staged-run is not installed, so %s/%s would judge the working tree rather than\n' "$dir" "$event" >&2
   printf '  what is staged; refusing. It ships with the public dotfiles base; apply that.\n' >&2

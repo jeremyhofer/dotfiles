@@ -1,139 +1,379 @@
-#!/bin/sh
-# git-staged-run -- run a command against what is STAGED: the unstaged edits to tracked files are
-# set aside for the command's run and put back afterwards, whatever its result.
+#!/usr/bin/env python3
+"exec" "python3" "$0" "$@"
+# git-staged-run -- run a command against what is STAGED. Python, standard library only, loadable on
+# Python 3.9. Line 2 is a shell launcher, so `sh git-staged-run` (an older caller) runs the same file.
+# The text `--help` prints is the HELP constant below.
 #
-#   git-staged-run <command> [args...]
+# HOW IT IS BUILT. The commit gates that call this run on every commit, and on a managed Mac each
+# process launch costs CPU, so the tool launches git only where a file read cannot answer:
+#   - the repository's top, the merge marker's path, the shared config's directory and the HEAD
+#     state come from ONE `git rev-parse`; the HEAD state after the gate from one more;
+#   - the shared .git/config is compared by its bytes, in process. Only when the bytes differ is
+#     `git config --file F --list` run (on the file, and on a copy of the earlier bytes), because the
+#     report names the lines that differ and the branch.* keys are left out of the comparison;
+#   - the set of index paths is `git ls-files`, once before and once after, as it always was;
+#   - the unstaged edits are `git diff`, put aside and back with `git apply`.
+# A clean tree is five git launches (it was twelve), an unstaged edit seven (it was fourteen); the
+# patch, the temporary names and the comparison of lines are in process.
 #
-#   exit  the command's own status; 1 if the edits could not be put back (both patches are kept
-#         and named); 1 if they could not be set aside, in which case the command did not run.
-#
-# WHY. A commit gate reads files from disk, but a commit is made from the index. Whenever a staged
-# file has further edits on disk, the gate judges the wrong version, and passes or refuses a commit
-# on code it does not contain. Measured 2026-10-12 in a fleet repository: `git mv` staged a register
-# entry's old content into `closed/`, the closing edits stayed on disk, and the register lint passed
-# the finished file while the commit carried the entry still `active`. Every commit gate the fleet
-# runs goes through this one helper: run-repo-gates for a repository's tracked .githooks/, and the
-# gate install-test-gate writes for a chezmoi source.
-#
-# HOW, as the pre-commit framework does: the unstaged edits are saved as a binary patch, reversed off
-# the working tree, and applied again after the command. Untracked files are not touched, so a
-# command that reads one still sees it. During a merge the command runs on the working tree as it
-# is, because a half-resolved merge is no state to patch.
-#
-# If the patch will not go back (the command rewrote a file the edits also touch), the command's
-# rewrite is saved to a second patch and reversed off, then the edits are applied. Everything here
-# writes the working tree only, never the index: inside a commit, git holds the index lock. If even that fails,
-# both patch files are KEPT and named: nothing is discarded without a copy. `git apply --3way` is not
-# used: it also writes the index, which would put the unstaged edits into the commit being made.
-#
-# THE TRIPWIRE. A gate reads the repository; it never changes it. Whatever route a gate (or a test
-# suite it runs) takes to git, if it acts on the REAL repository, which a fixture's `git init` and
-# `git commit` did when a hook's GIT_DIR leaked into them, the outcome shows. Before the command and
-# after it, this takes a fingerprint of: the shared .git/config (by content); this worktree's HEAD
-# (symbolic ref or detached) and the commit the current branch points at; the SET of paths the index
-# lists (names only, in index order, so a gate that formats a staged file and `git add`s it again
-# passes). Other branches' refs, the worktree list, index content and objects are not watched: other
-# sessions move them mid-commit. If any differs, this exits 1 after putting the unstaged edits back,
-# and says which item changed. It repairs nothing. If a fingerprint cannot be taken, the gate fails
-# saying so: it never skips the check. A gate that failed on its own keeps its own status.
-#
-# Run from inside the repository's work tree (any directory in it).
-set -u
-[ $# -ge 1 ] || { printf 'usage: git-staged-run <command> [args...]\n' >&2; exit 2; }
-case "$1" in -h|--help) sed -n '2,/^set -u/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;; esac
+# WHAT IT KEEPS ON PURPOSE. The messages, the exit statuses and the rule that nothing here writes the
+# index. A signal (HUP, INT, TERM) is held until the command ends, then the edits are put back and the
+# exit is 1, as the shell's trap did. If the combined `git rev-parse` fails (an unborn branch, a path
+# with a newline in it), the answers are asked one at a time, as before.
+from __future__ import annotations
 
-top=$(git rev-parse --show-toplevel 2>/dev/null) || { "$@"; exit $?; }
-merging=0; [ -e "$(git rev-parse --git-path MERGE_HEAD)" ] && merging=1
-cd "$top" || exit 1
+import errno
+import os
+import shutil
+import signal
+import subprocess
+import sys
 
-cfgfile=$(cd "$(git rev-parse --git-common-dir)" 2>/dev/null && pwd) && cfgfile=$cfgfile/config || cfgfile=""
-unset s_cfg s_head s_ref s_idx
+HELP = r"""git-staged-run -- run a command against what is STAGED: the unstaged edits to tracked files are
+set aside for the command's run and put back afterwards, whatever its result.
 
-# snap: read the fingerprint into s_cfg s_head s_ref s_idx; non-zero if any part cannot be read.
-snap() {
-  [ -n "$cfgfile" ] || return 1
-  s_cfg=$(git config --file "$cfgfile" --list) || return 1
-  s_cfg=$(printf '%s\n' "$s_cfg" | sed '/^branch\./d')
-  s_head=$(git symbolic-ref -q HEAD); case $? in 0) ;; 1) s_head=detached ;; *) return 1 ;; esac
-  s_ref=$(git rev-parse -q --verify HEAD); case $? in 0) ;; 1) s_ref=unborn ;; *) return 1 ;; esac
-  s_idx=$(git ls-files) || return 1
-}
+  git-staged-run <command> [args...]
 
-snap || { printf 'git-staged-run: could not take the repository fingerprint before the gate; not run -- refusing.\n' >&2; exit 1; }
-b_cfg=$s_cfg; b_head=$s_head; b_ref=$s_ref; b_idx=$s_idx
+  exit  the command's own status; 1 if the edits could not be put back (both patches are kept
+        and named); 1 if they could not be set aside, in which case the command did not run.
 
-# tripwire <status>: compare the fingerprint now with the one before; prints the status to exit with.
-tripwire() {
-  if ! snap; then
-    printf 'git-staged-run: could not take the repository fingerprint after `%s`; the check could not run -- refusing.\n' "$cmdname" >&2
-    return 1
-  fi
-  hit=0
-  tt=${TMPDIR:-/tmp}; tt=${tt%/}
-  td=$(mktemp -d "$tt/git-staged-run-trip.XXXXXX") || td=""
-  note() { [ "$hit" = 0 ] && printf 'git-staged-run: `%s` changed the repository it was gating. A gate may only read it.\n' "$cmdname" >&2; hit=1; }
-  if [ "$s_cfg" != "$b_cfg" ]; then
-    note; printf '  config: %s changed (branch.* keys not compared). Lines that differ (< before, > now):\n' "$cfgfile" >&2
-    if [ -n "$td" ]; then printf '%s\n' "$b_cfg" >"$td/a"; printf '%s\n' "$s_cfg" >"$td/b"; diff "$td/a" "$td/b" | sed -n '/^[<>]/p' | sed -n '1,20p' | sed 's/^/    /' >&2; fi
-    printf '  Repair: put the < lines back (and drop the > lines) in that file.\n' >&2
-  fi
-  if [ "$s_head" != "$b_head" ]; then
-    note; printf '  HEAD: was %s, now %s. Repair: git symbolic-ref HEAD %s (or git checkout the branch).\n' "$b_head" "$s_head" "$b_head" >&2
-  fi
-  if [ "$s_ref" != "$b_ref" ]; then
-    note; printf '  branch ref: the commit HEAD points at was %s, now %s. Repair: git update-ref <branch> %s.\n' "$b_ref" "$s_ref" "$b_ref" >&2
-  fi
-  if [ "$s_idx" != "$b_idx" ]; then
-    note; printf '  index paths: the set of paths the index lists changed. Differing paths (< before, > now):\n' >&2
-    if [ -n "$td" ]; then printf '%s\n' "$b_idx" >"$td/a"; printf '%s\n' "$s_idx" >"$td/b"; diff "$td/a" "$td/b" | sed -n '/^[<>]/p' | sed -n '1,10p' | sed 's/^/    /' >&2; fi
-  fi
-  [ -n "$td" ] && rm -rf "$td"
-  return "$hit"
-}
+WHY. A commit gate reads files from disk, but a commit is made from the index. Whenever a staged
+file has further edits on disk, the gate judges the wrong version, and passes or refuses a commit
+on code it does not contain. Measured 2026-10-12 in a fleet repository: `git mv` staged a register
+entry's old content into `closed/`, the closing edits stayed on disk, and the register lint passed
+the finished file while the commit carried the entry still `active`. Every commit gate the fleet
+runs goes through this one helper: run-repo-gates for a repository's tracked .githooks/, and the
+gate install-test-gate writes for a chezmoi source.
 
-cmdname=$1
-# finish <status>: the tripwire, then the status to exit with (the command's own unless it passed).
-finish() {
-  tripwire || { [ "$1" != 0 ] || set -- 1; }
-  exit "$1"
-}
+HOW, as the pre-commit framework does: the unstaged edits are saved as a binary patch, reversed off
+the working tree, and applied again after the command. Untracked files are not touched, so a
+command that reads one still sees it. During a merge the command runs on the working tree as it
+is, because a half-resolved merge is no state to patch.
 
-if [ "$merging" = 1 ]; then "$@"; rc=$?; finish "$rc"; fi
+If the patch will not go back (the command rewrote a file the edits also touch), the command's
+rewrite is saved to a second patch and reversed off, then the edits are applied. Everything here
+writes the working tree only, never the index: inside a commit, git holds the index lock. If even that fails,
+both patch files are KEPT and named: nothing is discarded without a copy. `git apply --3way` is not
+used: it also writes the index, which would put the unstaged edits into the commit being made.
 
-patch=$(mktemp "${TMPDIR:-/tmp}/git-staged-run-unstaged.XXXXXX") || {
-  printf 'git-staged-run: no temp file for the unstaged edits; not run -- refusing.\n' >&2; exit 1; }
-if ! git diff --binary --no-color --no-ext-diff --ignore-submodules >"$patch"; then
-  rm -f "$patch"
-  printf 'git-staged-run: could not read the unstaged edits; not run -- refusing.\n' >&2
-  exit 1
-fi
-if [ ! -s "$patch" ]; then rm -f "$patch"; "$@"; rc=$?; finish "$rc"; fi
-if ! git apply --reverse --binary --whitespace=nowarn "$patch"; then
-  rm -f "$patch"
-  printf 'git-staged-run: could not set the unstaged edits aside; not run -- refusing.\n' >&2
-  printf '  Stage or stash them, then try again.\n' >&2
-  exit 1
-fi
+THE TRIPWIRE. A gate reads the repository; it never changes it. Whatever route a gate (or a test
+suite it runs) takes to git, if it acts on the REAL repository, which a fixture's `git init` and
+`git commit` did when a hook's GIT_DIR leaked into them, the outcome shows. Before the command and
+after it, this takes a fingerprint of: the shared .git/config (by content); this worktree's HEAD
+(symbolic ref or detached) and the commit the current branch points at; the SET of paths the index
+lists (names only, in index order, so a gate that formats a staged file and `git add`s it again
+passes). Other branches' refs, the worktree list, index content and objects are not watched: other
+sessions move them mid-commit. If any differs, this exits 1 after putting the unstaged edits back,
+and says which item changed. It repairs nothing. If a fingerprint cannot be taken, the gate fails
+saying so: it never skips the check. A gate that failed on its own keeps its own status.
 
-restore() {
-  trap - EXIT HUP INT TERM
-  if git apply --binary --whitespace=nowarn "$patch" 2>/dev/null; then rm -f "$patch"; return 0; fi
-  fix=$(mktemp "${TMPDIR:-/tmp}/git-staged-run-rewrite.XXXXXX") || fix=""
-  if [ -n "$fix" ] && git diff --binary --no-color --no-ext-diff --ignore-submodules >"$fix" \
-     && git apply --reverse --binary --whitespace=nowarn "$fix" \
-     && git apply --binary --whitespace=nowarn "$patch" 2>/dev/null; then
-    rm -f "$patch"
-    printf 'git-staged-run: your unstaged edits are back; what the command rewrote on disk conflicted\n' >&2
-    printf '  with them and was undone. It is kept in %s\n' "$fix" >&2
-    return 0
-  fi
-  printf 'git-staged-run: YOUR UNSTAGED EDITS COULD NOT BE PUT BACK. They are kept in\n  %s\n' "$patch" >&2
-  [ -n "$fix" ] && printf '  and what the command rewrote is kept in %s\n' "$fix" >&2
-  printf '  Reapply them with: git apply %s\n' "$patch" >&2
-  return 1
-}
-trap 'restore; exit 1' HUP INT TERM
-trap restore EXIT
-"$@"; rc=$?
-restore || [ "$rc" != 0 ] || rc=1
-finish "$rc"
+Run from inside the repository's work tree (any directory in it).
+"""
+
+
+# git is looked up once, by reading PATH, so each launch is one exec and not one failed exec per
+# directory ahead of git's (on a Mac each of those is an event the endpoint agent also charges).
+GIT = shutil.which("git") or "git"
+
+
+def err(text):
+    data = text.encode("utf-8", "surrogateescape")
+    while data:
+        data = data[os.write(2, data):]
+
+
+def tmp_dir():
+    return os.environ.get("TMPDIR") or "/tmp"
+
+
+def run_git(*args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL):
+    """(status, stdout bytes); status 127 if git cannot be started."""
+    try:
+        r = subprocess.run([GIT, *args], stdout=stdout, stderr=stderr, close_fds=False)
+    except OSError:
+        return 127, b""
+    return r.returncode, (r.stdout or b"")
+
+
+def text_of(data):
+    """A shell `$(...)`: the output without its trailing newlines."""
+    return data.decode("utf-8", "surrogateescape").rstrip("\n")
+
+
+def run_cmd(argv):
+    """Run the command as the shell did: its own status, 127 if not found, 126 if not runnable."""
+    exe = None if "/" in argv[0] else shutil.which(argv[0])  # one PATH read, not one failed exec per directory
+    try:
+        try:
+            p = subprocess.Popen(argv, executable=exe, close_fds=False)
+        except OSError as e:
+            if e.errno != errno.ENOEXEC:
+                raise
+            p = subprocess.Popen(["sh", *argv], close_fds=False)  # a script with no #! line
+    except FileNotFoundError:
+        err("git-staged-run: %s: command not found\n" % argv[0])
+        return 127
+    except OSError as e:
+        err("git-staged-run: %s: %s\n" % (argv[0], e.strerror or "cannot execute"))
+        return 126
+    rc = p.wait()
+    return rc if rc >= 0 else 128 - rc
+
+
+def head_state():
+    """(head, ref) as the fingerprint holds them, or None when git cannot say."""
+    rc, out = run_git("rev-parse", "HEAD", "--symbolic-full-name", "HEAD")
+    lines = text_of(out).split("\n")
+    if rc == 0 and len(lines) == 2:
+        return ("detached" if lines[1] == "HEAD" else lines[1]), lines[0]
+    rc, out = run_git("symbolic-ref", "-q", "HEAD")
+    if rc == 0:
+        head = text_of(out)
+    elif rc == 1:
+        head = "detached"
+    else:
+        return None
+    rc, out = run_git("rev-parse", "-q", "--verify", "HEAD")
+    if rc == 0:
+        return head, text_of(out)
+    if rc == 1:
+        return head, "unborn"
+    return None
+
+
+def snap(cfgfile, pre=None):
+    """The fingerprint: (config bytes, head, ref, index paths); None if any part cannot be read."""
+    if not cfgfile:
+        return None
+    try:
+        with open(cfgfile, "rb") as f:
+            cfg = f.read()
+    except OSError:
+        return None
+    hr = pre or head_state()
+    if hr is None:
+        return None
+    rc, out = run_git("ls-files")
+    if rc != 0:
+        return None
+    return cfg, hr[0], hr[1], text_of(out)
+
+
+def config_listing(data):
+    """`git config --list` of these bytes, without the branch.* lines; None if git cannot read it."""
+    import tempfile
+    try:
+        fd, path = tempfile.mkstemp(prefix="git-staged-run-config.", dir=tmp_dir())
+    except OSError:
+        return None
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        rc, out = run_git("config", "--file", path, "--list")
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+    if rc != 0:
+        return None
+    lines = text_of(out).split("\n")
+    return "\n".join(x for x in lines if not x.startswith("branch.")).rstrip("\n")
+
+
+def differing(a, b, limit):
+    """What `diff A B | sed -n '/^[<>]/p'` shows for two texts, cut at limit lines, indented."""
+    import difflib
+    al = (a + "\n").split("\n")[:-1]
+    bl = (b + "\n").split("\n")[:-1]
+    out = []
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, al, bl, autojunk=False).get_opcodes():
+        if tag != "equal":
+            out += ["< " + x for x in al[i1:i2]] + ["> " + x for x in bl[j1:j2]]
+    return "".join("    %s\n" % x for x in out[:limit])
+
+
+def tripwire(cmdname, cfgfile, base):
+    """Compare the fingerprint now with the one before; the status to exit with (non-zero on a hit)."""
+    now = snap(cfgfile)
+    cfg_before = cfg_now = None
+    if now is not None and now[0] != base[0]:
+        cfg_before, cfg_now = config_listing(base[0]), config_listing(now[0])
+        if cfg_before is None or cfg_now is None:
+            now = None
+    if now is None:
+        err("git-staged-run: could not take the repository fingerprint after `%s`; the check could not run -- refusing.\n" % cmdname)
+        return 1
+    hit = []
+
+    def note():
+        if not hit:
+            err("git-staged-run: `%s` changed the repository it was gating. A gate may only read it.\n" % cmdname)
+        hit.append(1)
+
+    if cfg_before is not None and cfg_before != cfg_now:
+        note()
+        err("  config: %s changed (branch.* keys not compared). Lines that differ (< before, > now):\n" % cfgfile)
+        err(differing(cfg_before, cfg_now, 20))
+        err("  Repair: put the < lines back (and drop the > lines) in that file.\n")
+    if now[1] != base[1]:
+        note()
+        err("  HEAD: was %s, now %s. Repair: git symbolic-ref HEAD %s (or git checkout the branch).\n" % (base[1], now[1], base[1]))
+    if now[2] != base[2]:
+        note()
+        err("  branch ref: the commit HEAD points at was %s, now %s. Repair: git update-ref <branch> %s.\n" % (base[2], now[2], base[2]))
+    if now[3] != base[3]:
+        note()
+        err("  index paths: the set of paths the index lists changed. Differing paths (< before, > now):\n")
+        err(differing(base[3], now[3], 10))
+    return 1 if hit else 0
+
+
+def restore(patch):
+    """Put the unstaged edits back. True if they are back; otherwise both patches are kept and named."""
+    import tempfile
+    apply_args = ("apply", "--binary", "--whitespace=nowarn")
+    if run_git(*apply_args, patch, stdout=None)[0] == 0:
+        os.unlink(patch)
+        return True
+    fix = None
+    try:
+        fd, fix = tempfile.mkstemp(prefix="git-staged-run-rewrite.", dir=tmp_dir())
+    except OSError:
+        fix = None
+    if fix is not None:
+        try:
+            ok = run_git("diff", "--binary", "--no-color", "--no-ext-diff", "--ignore-submodules",
+                         stdout=fd, stderr=None)[0] == 0
+        finally:
+            os.close(fd)
+        ok = (ok and run_git("apply", "--reverse", "--binary", "--whitespace=nowarn", fix,
+                             stdout=None, stderr=None)[0] == 0
+              and run_git(*apply_args, patch, stdout=None)[0] == 0)
+        if ok:
+            os.unlink(patch)
+            err("git-staged-run: your unstaged edits are back; what the command rewrote on disk conflicted\n")
+            err("  with them and was undone. It is kept in %s\n" % fix)
+            return True
+    err("git-staged-run: YOUR UNSTAGED EDITS COULD NOT BE PUT BACK. They are kept in\n  %s\n" % patch)
+    if fix is not None:
+        err("  and what the command rewrote is kept in %s\n" % fix)
+    err("  Reapply them with: git apply %s\n" % patch)
+    return False
+
+
+def probe():
+    """(top, merge marker path, common git dir, head state), from one git launch where it can.
+    None when this is not a work tree."""
+    rc, out = run_git("rev-parse", "--show-toplevel", "--git-path", "MERGE_HEAD", "--git-common-dir",
+                      "HEAD", "--symbolic-full-name", "HEAD")
+    lines = out.decode("utf-8", "surrogateescape").split("\n")
+    if rc == 0 and len(lines) == 6 and lines[5] == "":
+        return lines[0], lines[1], lines[2], (("detached" if lines[4] == "HEAD" else lines[4]), lines[3])
+    rc, out = run_git("rev-parse", "--show-toplevel")
+    if rc != 0:
+        return None
+    top = text_of(out)
+    rc, out = run_git("rev-parse", "--git-path", "MERGE_HEAD")
+    marker = text_of(out) if rc == 0 else ""
+    rc, out = run_git("rev-parse", "--git-common-dir")
+    return top, marker, (text_of(out) if rc == 0 else ""), None
+
+
+def logical_cwd():
+    """The directory as the shell's `pwd` shows it: $PWD when it is this directory, else the real one."""
+    cwd = os.getcwd()
+    pwd = os.environ.get("PWD")
+    try:
+        if pwd and os.path.isabs(pwd) and os.path.samefile(pwd, cwd):
+            return os.path.normpath(pwd)
+    except OSError:
+        pass
+    return cwd
+
+
+def main(argv):
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    if not argv:
+        err("usage: git-staged-run <command> [args...]\n")
+        return 2
+    if argv[0] in ("-h", "--help"):
+        sys.stdout.write(HELP)
+        sys.stdout.flush()
+        return 0
+
+    found = probe()
+    if found is None:
+        return run_cmd(argv)
+    top, marker, common, pre = found
+    merging = bool(marker) and os.path.exists(marker)
+    cfgfile = ""
+    if common:
+        cdir = os.path.normpath(os.path.join(logical_cwd(), common))
+        if os.path.isdir(cdir):
+            cfgfile = os.path.join(cdir, "config")
+    try:
+        os.chdir(top)
+    except OSError:
+        return 1
+
+    base = snap(cfgfile, pre)
+    if base is None:
+        err("git-staged-run: could not take the repository fingerprint before the gate; not run -- refusing.\n")
+        return 1
+    cmdname = argv[0]
+
+    def finish(status):
+        if tripwire(cmdname, cfgfile, base) != 0 and status == 0:
+            status = 1
+        return status
+
+    if merging:
+        return finish(run_cmd(argv))
+
+    import tempfile
+    try:
+        fd, patch = tempfile.mkstemp(prefix="git-staged-run-unstaged.", dir=tmp_dir())
+    except OSError:
+        err("git-staged-run: no temp file for the unstaged edits; not run -- refusing.\n")
+        return 1
+    try:
+        rc = run_git("diff", "--binary", "--no-color", "--no-ext-diff", "--ignore-submodules",
+                     stdout=fd, stderr=None)[0]
+        size = os.fstat(fd).st_size
+    finally:
+        os.close(fd)
+    if rc != 0:
+        os.unlink(patch)
+        err("git-staged-run: could not read the unstaged edits; not run -- refusing.\n")
+        return 1
+    if size == 0:
+        os.unlink(patch)
+        return finish(run_cmd(argv))
+    if run_git("apply", "--reverse", "--binary", "--whitespace=nowarn", patch,
+               stdout=None, stderr=None)[0] != 0:
+        os.unlink(patch)
+        err("git-staged-run: could not set the unstaged edits aside; not run -- refusing.\n")
+        err("  Stage or stash them, then try again.\n")
+        return 1
+
+    caught = []
+    for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, lambda n, f: caught.append(n))
+    try:
+        rc = run_cmd(argv)
+    except BaseException:
+        restore(patch)
+        raise
+    # The signals are held until the command is done, as the shell's trap held them.
+    if caught:
+        restore(patch)
+        return 1
+    if not restore(patch) and rc == 0:
+        rc = 1
+    return finish(rc)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

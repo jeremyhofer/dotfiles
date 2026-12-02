@@ -148,6 +148,53 @@ def test_unstaged_edits_are_put_back_after_a_passing_gate(rig):
     assert (rig.repo / "b.txt").read_text().splitlines()[-1] == "dirty"
 
 
+# --- set aside, and put back (added with the Python port: the cases above never read the gate's view) ---
+def test_the_gate_sees_the_staged_version_not_the_disk(rig):
+    rig.gate(f'cat a.txt > "{rig.tmp}/seen-a"; cat b.txt > "{rig.tmp}/seen-b"')
+    with open(rig.repo / "a.txt", "a") as f:
+        f.write("on disk only\n")        # a staged file with further edits on disk
+    (rig.repo / "b.txt").write_text("b\nunstaged\n")   # an unstaged edit to a tracked file
+    assert rig.commit() == 0
+    assert (rig.tmp / "seen-a").read_text() == "a\nmore\n"
+    assert (rig.tmp / "seen-b").read_text() == "b\n"
+    assert (rig.repo / "a.txt").read_text() == "a\nmore\non disk only\n"
+    assert (rig.repo / "b.txt").read_text() == "b\nunstaged\n"
+    assert rig.git("show", "HEAD:a.txt").stdout == "a\nmore\n"
+
+
+def test_untracked_files_stay_visible_to_the_gate(rig):
+    rig.gate(f'cat u.txt > "{rig.tmp}/seen-u"')
+    (rig.repo / "u.txt").write_text("untracked\n")
+    assert rig.commit() == 0 and (rig.tmp / "seen-u").read_text() == "untracked\n"
+
+
+def test_a_rewrite_that_conflicts_is_undone_and_named(rig):
+    rig.env["TMPDIR"] = str(rig.tmp)
+    rig.gate("echo rewritten >> b.txt")
+    (rig.repo / "b.txt").write_text("b\ndirty\n")
+    assert rig.direct() == 0
+    assert (rig.repo / "b.txt").read_text() == "b\ndirty\n"
+    assert "your unstaged edits are back" in rig.out and "git-staged-run-rewrite." in rig.out
+    assert "rewritten" in next(rig.tmp.glob("git-staged-run-rewrite.*")).read_text()
+    assert not list(rig.tmp.glob("git-staged-run-unstaged.*"))
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can write into a directory with no write bit")
+def test_edits_that_cannot_go_back_are_kept_named_and_exit_1(rig):
+    rig.env["TMPDIR"] = str(rig.tmp)
+    rig.gate("echo rewritten >> b.txt; chmod a-w .")
+    (rig.repo / "b.txt").write_text("b\ndirty\n")
+    try:
+        rc = rig.direct()
+    finally:
+        rig.repo.chmod(0o755)
+    assert rc == 1
+    assert "YOUR UNSTAGED EDITS COULD NOT BE PUT BACK" in rig.out and "Reapply them with: git apply" in rig.out
+    patch = next(rig.tmp.glob("git-staged-run-unstaged.*"))
+    assert str(patch) in rig.out and "+dirty" in patch.read_text()
+    assert str(next(rig.tmp.glob("git-staged-run-rewrite.*"))) in rig.out
+
+
 # --- each watched item --------------------------------------------------------------------------
 def test_config_change_is_refused_and_named(rig):
     rig.gate("git config core.bare true")

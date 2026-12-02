@@ -32,6 +32,28 @@ Entries are newest first.
 
 ---
 
+## 2026-12-01 (`git-staged-run` runs in Python; nothing to do)
+
+Nothing to do. Pull and apply as usual.
+
+`git-staged-run`, the helper every commit gate runs through, is now a Python tool (standard library,
+loads on Python 3.9). The command line, output text, exit statuses and recovery rules are the same:
+unstaged edits are set aside for the command and put back whatever its result, a patch that cannot be put
+back is kept and named, and the tripwire still refuses a gate that changed the shared config, HEAD, the
+current branch's commit or the set of paths in the index. Its two callers, `run-repo-gates` and
+`install-test-gate`, now start it directly instead of through `sh`; an older caller that still runs
+`sh git-staged-run` keeps working. A call on a clean tree launched 19 programs and now launches 8 (git 5
+times, down from 12; `mktemp`, `rm` and `sed` are gone; the 8 count the interpreter's two and the command
+itself, `true` in the measurement, which the shell ran as a builtin), and with an unstaged edit it went from
+21 to 10. The 21 cases of its suite launched 506 tool processes and now launch 235 (the suite gains four
+cases, which the old script passes too). Differences, at the edges: a command that cannot be found is
+reported as `git-staged-run: NAME: command not found` (exit 127, as before) where the shell named its
+script and a line, and a command that cannot be run says `Permission denied` where the shell said `Is a
+directory`; and the lines the tripwire prints for a changed config come from Python's line diff rather
+than `diff`, which can order a moved line differently.
+
+---
+
 ## 2026-12-01 (`claude-project-settings` runs in Python; nothing to do)
 
 Nothing to do. Pull and apply as usual.
