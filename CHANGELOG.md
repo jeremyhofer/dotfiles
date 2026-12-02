@@ -32,6 +32,28 @@ Entries are newest first.
 
 ---
 
+## 2026-12-02 (pre-apply refuses a worktree whose chezmoi data differs from the checkout's; remove or update it)
+
+**ACTION, only where it fires.** If an apply is refused with "nested chezmoi data would replace the
+checkout's", remove each worktree it names (`wt remove --no-hooks --foreground <branch>` from the
+source checkout; the branch is kept) or bring its branch up to date with `main`, then apply again.
+
+chezmoi reads a `.chezmoidata.<format>` file and every file in a `.chezmoidata/` directory in every
+directory below the source root, not only at the root, and `.chezmoiignore` does not stop it. A file
+read later replaces an earlier one's lists, and a worktree under `.claude/worktrees/` is read after
+the root's own data, because `.claude` sorts after `.chezmoidata`. So an apply run while a worktree
+sat on an older base rendered that worktree's data instead of the checkout's: its sandbox grants
+replaced the checkout's, one row short. Nothing reported it until `test-sandbox-grants.py` happened to
+run because its own inputs had changed.
+
+The pre-apply hook (`tests/apply-suites.py pre`) now walks the source tree before anything else and
+refuses the apply when a nested data file is not byte-identical to the checkout's file at the same
+relative path. A worktree cut from the current `main`, or one whose branch did not touch the data,
+changes nothing and passes. The check runs on every apply and is not cached, because a worktree is
+untracked and no suite's inputs see it appear.
+
+---
+
 ## 2026-12-02 (an apply reloads a changed LaunchAgent itself; on a Mac, read what the apply prints)
 
 Nothing to do on Linux. On a Mac, pull and apply as usual, then read the apply's output.

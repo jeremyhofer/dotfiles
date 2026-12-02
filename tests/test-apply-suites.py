@@ -1116,6 +1116,57 @@ def test_a_dirty_source_is_recorded_dirty(rig):
     assert rig.ledger()[0][2].endswith("-dirty")
 
 
+# chezmoi reads every .chezmoidata file and .chezmoidata/ directory BELOW the source root too, and a
+# later one replaces an earlier one's lists: a worktree under .claude/worktrees on an older base put
+# its sandbox grants in place of the checkout's (2026-12-02). Pre refuses a nested data file that is
+# not byte-identical to the checkout's file at the same relative path.
+
+def nested(rig, rel: str, text: str) -> Path:
+    p = rig.src / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text)
+    return p
+
+
+def root_data(rig):
+    nested(rig, ".chezmoidata.yaml", "a: 1\n")
+    nested(rig, ".chezmoidata/grants.toml", "x = [1, 2]\n")
+
+
+def test_pre_passes_a_nested_worktree_whose_data_matches_the_checkout(rig):
+    root_data(rig)
+    nested(rig, ".claude/worktrees/w/.chezmoidata.yaml", "a: 1\n")
+    nested(rig, ".claude/worktrees/w/.chezmoidata/grants.toml", "x = [1, 2]\n")
+    out = rig.run("pre")
+    assert out.returncode == 0, out.stderr
+    assert len(rig.nx_calls()) == 1
+
+
+@pytest.mark.parametrize("rel,text", [
+    (".claude/worktrees/w/.chezmoidata/grants.toml", "x = [1]\n"),    # a list an older base had
+    (".claude/worktrees/w/.chezmoidata.yaml", "a: 2\n"),              # the root file, changed
+    (".claude/worktrees/w/.chezmoidata/new.toml", "y = 1\n"),         # no counterpart at all
+    ("somewhere/deeper/.chezmoidata/grants.toml", "x = [1]\n"),       # not only under worktrees
+])
+def test_pre_refuses_nested_data_that_would_change_what_the_apply_renders(rig, rel, text):
+    root_data(rig)
+    nested(rig, rel, text)
+    out = rig.run("pre")
+    assert out.returncode == 1
+    assert rig.nx_calls() == [], "the suites ran although the apply was refused"
+    assert rel in out.stderr and "Apply ABORTED" in out.stderr
+    assert rig.events() == ["start", "refused"]
+    assert "nested chezmoi data" in rig.ledger()[1][3] and rel in rig.ledger()[1][3]
+
+
+def test_pre_does_not_look_inside_git_or_node_modules(rig):
+    root_data(rig)
+    nested(rig, "node_modules/pkg/.chezmoidata/grants.toml", "x = [9]\n")
+    nested(rig, ".git/x/.chezmoidata.yaml", "a: 9\n")
+    out = rig.run("pre")
+    assert out.returncode == 0, out.stderr
+
+
 def test_the_skip_switch_records_a_start_and_a_skipped_with_its_reason(rig):
     rig.run("pre", DOTFILES_SKIP_PRE_APPLY="1")
     assert rig.events() == ["start", "skipped"]

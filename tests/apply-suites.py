@@ -888,6 +888,43 @@ def tagged_projects(prefix: list, env: dict, tag: str):
     return found
 
 
+def shadowing_data(src: Path) -> list:
+    """Each chezmoi data file below the source root that would change the data an apply renders,
+    as "<path> (<why>)", relative to src.
+
+    chezmoi reads a `.chezmoidata.<format>` file and every file in a `.chezmoidata/` directory not
+    only at the source root but in every directory below it, .chezmoiignore notwithstanding, and a
+    file read later replaces an earlier one's lists. A worktree under .claude/worktrees is such a
+    directory, read after the root's own `.chezmoidata` (`.claude` sorts after it), so a worktree on
+    an older base deployed its sandbox grants in place of the checkout's (2026-12-02; the suite
+    test-sandbox-grants.py caught it only because its own inputs had changed). A nested file
+    byte-identical to the root's file at the same relative path changes nothing; any other does.
+    .git and node_modules are not walked: chezmoi does not read them as source."""
+    found = []
+    for dirpath, dirnames, filenames in os.walk(src):
+        dirnames[:] = sorted(d for d in dirnames if d not in (".git", "node_modules"))
+        here = Path(dirpath)
+        if here == src:
+            continue
+        files = []
+        if here.name == ".chezmoidata":
+            base = here.parent
+            files = [here / f for f in sorted(filenames)]
+        else:
+            base = here
+            files = [here / f for f in sorted(filenames) if f.startswith(".chezmoidata.")]
+        if base == src:
+            continue
+        for f in files:
+            twin = src / f.relative_to(base)
+            rel = f.relative_to(src)
+            if not twin.is_file():
+                found.append(f"{rel} (the checkout has no {twin.relative_to(src)})")
+            elif f.read_bytes() != twin.read_bytes():
+                found.append(f"{rel} (differs from the checkout's {twin.relative_to(src)})")
+    return found
+
+
 def pre() -> int:
     ledger("start")
     # `post` reports this apply's counts from the pre profile; a pre that skips must leave none.
@@ -896,6 +933,15 @@ def pre() -> int:
         say("pre-apply", "SKIPPED by DOTFILES_SKIP_PRE_APPLY=1; the apply goes ahead untested.")
         ledger("skipped", "DOTFILES_SKIP_PRE_APPLY=1")
         return 0
+    shadows = shadowing_data(SRC)
+    if shadows:
+        say("pre-apply", "chezmoi reads every .chezmoidata below the source root, and these would"
+            " replace this checkout's data with their own:\n  " + "\n  ".join(shadows)
+            + "\n  Remove each worktree that holds one, or bring its branch up to date with main"
+            " (data files identical to the checkout's change nothing). Apply ABORTED, nothing was"
+            " deployed.")
+        refuse("nested chezmoi data would replace the checkout's: " + "; ".join(shadows), None)
+        return 1
     env = hook_env()
     missing = missing_tools(env)
     if missing:
