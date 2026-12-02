@@ -2343,7 +2343,9 @@ def test_a_commit_with_a_git_dash_c_form_blocks_a_managed_only_session_and_the_r
     toml.write_text(toml.read_text().replace("git commit --allow-empty", "git -c commit.gpgsign=false commit --allow-empty"))
     fake["env"]["SEAM_PROBE_SUITES"] = str(tmp_path / "old")
     trust(fake, fake["sandbox"] / BWE)
-    tool(fake, "run", "builtin-worktrees", "enter-exit", "--yes", extra_env=MANAGED_ONLY)
+    # A blocked arm waits out the session wait in full, once per arm: 1 s, as the other no-mark cases use,
+    # rather than the fixture's 10 (45 s of the suite's wall time otherwise).
+    tool(fake, "run", "builtin-worktrees", "enter-exit", "--yes", extra_env=dict(MANAGED_ONLY, SEAM_PROBE_SESSION_WAIT="1"))
     s = bw_summary(fake)
     assert "BLOCKED" in s and "git -c commit.gpgsign=false commit --allow-empty -m" in s, s
 
