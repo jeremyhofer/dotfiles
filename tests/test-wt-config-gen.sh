@@ -24,10 +24,11 @@ command -v chezmoi >/dev/null 2>&1 || { echo "wt-config-gen tests: chezmoi absen
 
 tmp=$(mktemp -d "$_TMP/test-wt-config-gen.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/bin"; cp "$decl" "$tmp/bin/fleet-decl"; chmod +x "$tmp/bin/fleet-decl"
-# `wt config show` runs `claude plugin list --json`, which contacts Anthropic's API and a telemetry
-# intake. A stub that fails keeps this suite off the network; worktrunk treats it as no plugin.
-# Exported, not only in run(): the arms below that call `wt` directly need it too.
-printf '#!/bin/sh\nexit 1\n' > "$tmp/bin/claude"; chmod +x "$tmp/bin/claude"
+# `wt config show` (text output) runs `claude plugin list --json`, which starts Claude Code and contacts
+# Anthropic's API and a telemetry intake. A stub that fails keeps this suite off the network; worktrunk
+# treats it as no plugin. Exported, not only in run(): the arms below that call `wt` directly need it
+# too. The stub records each launch, so case 1 can assert the TOOL never starts it.
+printf '#!/bin/sh\necho x >> "%s/claude-calls"\nexit 1\n' "$tmp" > "$tmp/bin/claude"; chmod +x "$tmp/bin/claude"
 PATH="$tmp/bin:$PATH"; export PATH
 
 base() { printf 'worktree-path = "{{ repo_path }}/.worktrees/{{ branch | sanitize }}"\n\n[list]\njson-schema = 2\n' > "$tmp/base.toml"; }
@@ -63,8 +64,11 @@ ON='    claudeWorktrees = true'; OFF='    claudeWorktrees = false'
 # 1. the happy path: every layer present
 base; frag; record '      layout: bare
       bootstrap: true'; seed
-rc=$(run); c=$(cat "$tmp/config.toml")
+rm -f "$tmp/claude-calls"; rc=$(run); c=$(cat "$tmp/config.toml")
 [ "$rc" = 0 ] && ok "valid layers generate" || bad "valid layers generate" "rc=$rc $(cat "$tmp/err")"
+# The parse check asks worktrunk for JSON, which skips the plugin probe: a text `config show` starts
+# Claude Code (dozens of launches and two network connections) on every real run.
+[ -e "$tmp/claude-calls" ] && bad "the parse check starts claude" "$(wc -l < "$tmp/claude-calls") call(s)" || ok "the parse check does not start claude"
 case "$c" in *'[projects."forge.example:3022/team/alpha"]'*) ok "ssh:// url with port -> host:port/owner/repo";; *) bad "ssh id" "$c";; esac
 case "$c" in *'[projects."code.example.org/group/sub/beta"]'*) ok "scp-style url with subgroups -> id";; *) bad "scp id" "$c";; esac
 case "$c" in *'code.example.org/org/gamma'*) bad "project without a worktrunk block got an entry" "$c";; *) ok "no worktrunk block -> no entry";; esac

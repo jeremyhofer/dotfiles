@@ -32,6 +32,20 @@ Entries are newest first.
 
 ---
 
+## 2026-12-02 (`wt-config-gen`'s parse check no longer starts Claude Code; nothing to do)
+
+Nothing to do. Pull and apply as usual.
+
+`wt-config-gen` checks its result with worktrunk's own parser, `wt config show`, before replacing the
+live config. The text form of that command also probes the installed shells and runs `claude plugin
+list --json`, which starts Claude Code and contacts Anthropic's API and a telemetry intake: 28 process
+launches on worktrunk 0.83.0, and two refused connections inside a sandbox. The check now runs `wt
+config show --format json`, which parses the same file without either probe: 6 launches. On a
+malformed file (a syntax error, two wrong value types) both forms exit 1 with the same message, and
+the suite's "a result worktrunk cannot parse is refused" case passes unchanged. A new case records
+every `claude` launch through the suite's stub and fails if the tool starts one (seen red with the text
+form restored).
+
 ## 2026-12-02 (the suites launch the ported Python tools with `python3`; nothing to do)
 
 Nothing to do. Pull and apply as usual.

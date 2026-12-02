@@ -644,9 +644,12 @@ def run(work, base, frag, dest, wtdir, record):
 
     # `wt config show` parses with worktrunk's own parser and exits 1 on a parse error. It is run
     # from / so the current directory's project config cannot make a valid user config look invalid.
+    # `--format json` because the text form also probes the shells and runs `claude plugin list`,
+    # which starts Claude Code and contacts the network: 28 launches against 6 (worktrunk 0.83.0),
+    # with the same exit status and message on a malformed file.
     import subprocess
     try:
-        p = subprocess.run(["wt", "--config", new, "config", "show"], cwd="/",
+        p = subprocess.run(["wt", "--config", new, "config", "show", "--format", "json"], cwd="/",
                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         status, etext = p.returncode, p.stderr.decode("utf-8", "surrogateescape")
     except OSError as e:
