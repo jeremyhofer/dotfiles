@@ -1,18 +1,23 @@
 #!/usr/bin/env python3
-"""launchagent-status -- which deployed LaunchAgent plists launchd has actually loaded.
+"""launchagent-status -- which deployed LaunchAgent plists launchd has loaded, and whether current.
 
-WHY. On macOS the dotfiles deploy LaunchAgent plists into ~/Library/LaunchAgents. Some are loaded
-by an apply hook, some by a bootstrap script, some once by hand. launchd loads every plist in that
-directory at the NEXT graphical login, not at once, and it does not re-read a plist that changed
-until the agent is reloaded. So a plist can sit deployed and unloaded for days, and nothing
-reports it. This tool compares the directory against launchd's own answer, one agent at a time.
+WHY. On macOS the dotfiles deploy LaunchAgent plists into ~/Library/LaunchAgents. launchd loads every
+plist in that directory at the NEXT graphical login, not at once, and it does not re-read a plist
+that changed until the agent is reloaded (bootout, then bootstrap). So a plist can sit deployed and
+unloaded for days, or loaded and stale, and nothing reports it. This tool compares the directory
+against launchd's own answer, one agent at a time, and reloads an agent so that the plist it runs is
+the one deployed.
 
     launchagent-status [--dir DIR] [--problems] [--json]
+    launchagent-status reload [--dir DIR] [--changed] [--wait SECONDS] <label>...
 
-DIR defaults to $HOME/Library/LaunchAgents. For each *.plist (sorted) it reads the Label, then
-reports:
-    loaded            `launchctl print gui/<uid>/<label>` answers
-    NOT-LOADED        it does not (a problem)
+REPORT. DIR defaults to $HOME/Library/LaunchAgents. For each *.plist (sorted) it reads the Label,
+then reports:
+    loaded            `launchctl print gui/<uid>/<label>` answers, and the plist is the one loaded,
+                      or its load was never recorded (the line says so: current or stale unknown)
+    STALE             loaded, but the plist changed since `reload` loaded it, or `reload --changed`
+                      deferred it (a problem; the line gives the reload command)
+    NOT-LOADED        launchd does not have it (a problem)
     loaded-elsewhere  launchd has the label loaded from a different file than this plist (a
                       problem; both paths are shown). Paths are compared by their real path, so a
                       directory reached through a symlink is the same directory.
@@ -20,39 +25,64 @@ reports:
                       (not a problem: it is meant to be off)
     unreadable        the plist has no readable Label (a problem)
 
-WHAT IT CANNOT TELL. It does not detect a loaded agent that is running a stale copy of a changed
-plist: launchd keeps the definition it read at load time, and this tool only asks whether a label
-is loaded, and from which path. A changed plist needs a reload (bootout, then bootstrap).
+RELOAD. `reload <label>...` loads each agent from DIR/<label>.plist: bootout if loaded, bootstrap,
+enable, then records the plist's sha256 under the state directory. That record is how the report
+tells STALE: launchd keeps no copy of the plist it read that the tool could compare. An agent loaded
+any other way (launchctl by hand, a login) has no record, and the report says it cannot tell.
+  - An agent in the middle of a run (launchd shows a pid) is waited for, up to --wait seconds
+    (default 120), so a reload does not kill a pass half done; still running then, it is skipped
+    and the exit is 1.
+  - A resident agent (KeepAlive true) is a service that is always running, so a reload ends it.
+    The tmux server is the one the base ships: its bootout closes every tmux session. `reload` of it
+    from inside tmux is refused, because the bootout would end the reload itself.
+  - --changed is what the apply runs. It leaves an agent that is not loaded alone (the owner loads
+    each one once) and skips one whose recorded hash matches. A resident agent is reloaded only when
+    idle (the tmux server: no sessions); otherwise it is recorded as deferred, so the report shows
+    it STALE until reloaded, and a line names the command.
 
-CONTEXT. The check needs the user's gui domain, gui/<uid>. From an SSH session this answers while
+CONTEXT. Both verbs need the user's gui domain, gui/<uid>. From an SSH session this answers while
 the user is logged in at the screen. With nobody logged in the domain cannot be read, and the tool
 says it cannot tell rather than reporting every agent as not loaded.
 
-EXIT. 0 no problems; 1 at least one problem; 2 usage error; 3 cannot tell (not macOS, or the gui
-domain cannot be read from here).
+STATE. ${XDG_STATE_HOME:-$HOME/.local/state}/launchagent-status/<label>.sha256: the plist's hash at
+its last reload, or `deferred`. Written by `reload` only (the apply, or the owner at a terminal).
+
+EXIT. Report: 0 no problems; 1 at least one problem; 2 usage error; 3 cannot tell (not macOS, or the
+gui domain cannot be read from here). Reload: 0 every agent reloaded, current, deferred or left
+alone; 1 one failed, was busy, refused, or has no plist; 2 usage error; 3 cannot tell.
 
 Standard library only, and Python 3.9 syntax: macOS's command-line tools ship that python3.
 """
 import argparse
 import glob
+import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
+import time
 
 PROG = "launchagent-status"
-PROBLEM_STATES = ("NOT-LOADED", "unreadable", "loaded-elsewhere")
+PROBLEM_STATES = ("NOT-LOADED", "unreadable", "loaded-elsewhere", "STALE")
+DEFERRED = "deferred"
+TMUX_LABEL = "local.dotfiles.tmux-server"
 
 
 def run(*cmd):
     """(exit status, stdout) of a command; (127, "") when it cannot be started."""
+    rc, out, _ = run3(*cmd)
+    return rc, out
+
+
+def run3(*cmd):
+    """(exit status, stdout, stderr) of a command; (127, "", why) when it cannot be started."""
     try:
         out = subprocess.run(list(cmd), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                             stderr=subprocess.DEVNULL, universal_newlines=True, timeout=30)
-    except (OSError, subprocess.SubprocessError):
-        return 127, ""
-    return out.returncode, out.stdout
+                             stderr=subprocess.PIPE, universal_newlines=True, timeout=30)
+    except (OSError, subprocess.SubprocessError) as e:
+        return 127, "", str(e)
+    return out.returncode, out.stdout, out.stderr
 
 
 def plist_key(plist, key):
@@ -60,39 +90,105 @@ def plist_key(plist, key):
     return out.rstrip("\n") if rc == 0 else None
 
 
-def loaded_path(printed):
-    """The first `path = ...` line of `launchctl print` output; `stdout path = ` does not count."""
+def print_field(printed, name):
+    """The first `<name> = ...` line of `launchctl print` output; `stdout path = ` does not count
+    for `path`, because the name must start the line."""
     for line in printed.splitlines():
-        m = re.match(r"\s*path = (.*)$", line)
+        m = re.match(r"\s*%s = (.*)$" % re.escape(name), line)
         if m:
             return m.group(1)
     return None
+
+
+def loaded_path(printed):
+    return print_field(printed, "path")
 
 
 def same_file(a, b):
     return os.path.realpath(a) == os.path.realpath(b)
 
 
+def digest(path):
+    with open(path, "rb") as fh:
+        return hashlib.sha256(fh.read()).hexdigest()
+
+
+def state_dir():
+    base = os.environ.get("XDG_STATE_HOME") or os.path.join(os.path.expanduser("~"), ".local", "state")
+    return os.path.join(base, PROG)
+
+
+def record_path(label):
+    return os.path.join(state_dir(), label + ".sha256")
+
+
+def read_record(label):
+    try:
+        with open(record_path(label)) as fh:
+            return fh.read().strip() or None
+    except OSError:
+        return None
+
+
+def write_record(label, value):
+    try:
+        os.makedirs(state_dir(), exist_ok=True)
+        with open(record_path(label), "w") as fh:
+            fh.write(value + "\n")
+    except OSError as e:
+        print("%s: %s: could not record its load (%s); the report will not know it is current"
+              % (PROG, label, e), file=sys.stderr)
+
+
 def usage():
     return __doc__.split("\n\n")[0] + """
 
 usage: launchagent-status [--dir DIR] [--problems] [--json]
+       launchagent-status reload [--dir DIR] [--changed] [--wait SECONDS] <label>...
 
-Report which LaunchAgent plists in DIR (default $HOME/Library/LaunchAgents) are loaded in launchd.
+Report which LaunchAgent plists in DIR (default $HOME/Library/LaunchAgents) are loaded in launchd,
+and whether each loaded one runs the plist deployed (STALE when it does not).
   --dir DIR    check DIR instead of the default
   --problems   print only the problem lines and the summary
   --json       print one JSON object instead of text
   -h, --help   this help
 
+reload: bootout, bootstrap and enable each agent from DIR/<label>.plist, waiting out a run in
+progress, and record the plist's hash so the report can tell STALE. A resident (KeepAlive) agent's
+reload ends it; the tmux server's closes every tmux session, so it is refused from inside tmux.
+  --changed        what the apply runs: leave an agent that is not loaded alone, skip one whose
+                   recorded hash matches, and defer a resident one that is not idle (shown STALE)
+  --wait SECONDS   how long to wait for a run in progress (default 120)
+
 Exit: 0 no problems, 1 a problem, 2 usage error, 3 cannot tell (not macOS, gui domain unreadable).
-It does not detect a loaded agent running a stale copy of a changed plist."""
+STALE is known only for an agent this tool loaded: launchd keeps no copy of the plist it read."""
 
 
-def main(argv):
-    class Quiet(argparse.ArgumentParser):
-        def error(self, message):
-            raise ValueError(message)
+class Quiet(argparse.ArgumentParser):
+    def error(self, message):
+        raise ValueError(message)
 
+
+def default_dir():
+    return os.path.join(os.environ.get("HOME", ""), "Library", "LaunchAgents")
+
+
+def gui_domain():
+    """(domain, None) when the gui domain answers, else (None, exit status 3 after the message)."""
+    if run("uname", "-s")[1].strip() != "Darwin":
+        print("%s: not macOS; there are no LaunchAgents to check" % PROG, file=sys.stderr)
+        return None
+    uid = os.getuid()
+    domain = "gui/%d" % uid
+    if run("launchctl", "print", domain)[0] != 0:
+        print("%s: the gui domain for uid %d (%s) cannot be read from here (nobody logged in at the "
+              "screen, or a context that cannot see it), so it cannot tell" % (PROG, uid, domain),
+              file=sys.stderr)
+        return None
+    return domain
+
+
+def report(argv):
     p = Quiet(prog=PROG, add_help=False)
     p.add_argument("--dir", default=None)
     p.add_argument("--problems", action="store_true")
@@ -106,17 +202,9 @@ def main(argv):
     if args.help:
         print(usage())
         return 0
-    directory = args.dir if args.dir is not None else os.path.join(os.environ.get("HOME", ""), "Library", "LaunchAgents")
-
-    if run("uname", "-s")[1].strip() != "Darwin":
-        print("%s: not macOS; there are no LaunchAgents to check" % PROG, file=sys.stderr)
-        return 3
-    uid = os.getuid()
-    domain = "gui/%d" % uid
-    if run("launchctl", "print", domain)[0] != 0:
-        print("%s: the gui domain for uid %d (%s) cannot be read from here (nobody logged in at the "
-              "screen, or a context that cannot see it), so it cannot tell" % (PROG, uid, domain),
-              file=sys.stderr)
+    directory = args.dir if args.dir is not None else default_dir()
+    domain = gui_domain()
+    if domain is None:
         return 3
 
     # One line of launchd's disabled list per label: `"<label>" => disabled` (current macOS) or
@@ -127,9 +215,10 @@ def main(argv):
     for plist in sorted(glob.glob(os.path.join(directory, "*.plist"))):
         label = plist_key(plist, "Label")
         if not label:
-            agents.append({"label": "-", "file": plist, "state": "unreadable", "loaded_path": None})
+            agents.append({"label": "-", "file": plist, "state": "unreadable", "loaded_path": None,
+                           "current": None})
             continue
-        agent = {"label": label, "file": plist, "state": None, "loaded_path": None}
+        agent = {"label": label, "file": plist, "state": None, "loaded_path": None, "current": None}
         agents.append(agent)
         if ('"%s" => disabled' % label in disabled_list or '"%s" => true' % label in disabled_list
                 or plist_key(plist, "Disabled") == "true"):
@@ -141,11 +230,17 @@ def main(argv):
             continue
         lp = loaded_path(printed)
         agent["loaded_path"] = lp
-        agent["state"] = "loaded-elsewhere" if lp and not same_file(lp, plist) else "loaded"
+        if lp and not same_file(lp, plist):
+            agent["state"] = "loaded-elsewhere"
+            continue
+        rec = read_record(label)
+        if rec is not None:
+            agent["current"] = rec == digest(plist)
+        agent["state"] = "STALE" if agent["current"] is False else "loaded"
 
     count = lambda s: sum(1 for a in agents if a["state"] == s)
     n_other = count("unreadable") + count("loaded-elsewhere")
-    n_problems = count("NOT-LOADED") + n_other
+    n_problems = count("NOT-LOADED") + count("STALE") + n_other
 
     if args.json:
         print(json.dumps({"domain": domain, "dir": directory, "agents": agents, "problems": n_problems}))
@@ -158,10 +253,134 @@ def main(argv):
             line = "%s  %s  %s" % (a["state"], a["label"], a["file"])
             if a["state"] == "loaded-elsewhere":
                 line += " (launchd has it from %s)" % a["loaded_path"]
+            elif a["state"] == "STALE":
+                line += " (changed since it was loaded; reload: %s reload %s)" % (PROG, a["label"])
+            elif a["state"] == "loaded" and a["current"] is None:
+                line += " (its load was not recorded, so current or stale is unknown)"
             print(line)
-        print("%d agents: %d loaded, %d disabled, %d not loaded, %d other problems" % (
-            len(agents), count("loaded"), count("disabled"), count("NOT-LOADED"), n_other))
+        print("%d agents: %d loaded, %d disabled, %d not loaded, %d stale, %d other problems" % (
+            len(agents), count("loaded"), count("disabled"), count("NOT-LOADED"), count("STALE"),
+            n_other))
     return 1 if n_problems else 0
+
+
+def running_pid(domain, label):
+    rc, printed = run("launchctl", "print", "%s/%s" % (domain, label))
+    if rc != 0:
+        return None
+    pid = print_field(printed, "pid")
+    return pid if pid and pid.strip().isdigit() else None
+
+
+def tmux_idle():
+    """True only when the tmux server answers and has no sessions. Anything else, including no
+    server found (a resident agent's server should be running, so not finding it means this process
+    looks at another socket) and tmux missing, counts as busy: a wrong idle closes sessions."""
+    rc, out, _ = run3("tmux", "list-sessions", "-F", "#{session_name}")
+    return rc == 0 and out.strip() == ""
+
+
+def bootstrap(domain, plist):
+    """bootstrap, retried briefly: a bootout can return before launchd has let the job go, and the
+    bootstrap straight after it then fails. (exit status, stderr of the last try)."""
+    rc, err = 1, ""
+    for attempt in range(5):
+        rc, _, err = run3("launchctl", "bootstrap", domain, plist)
+        if rc == 0:
+            return 0, ""
+        time.sleep(1)
+    return rc, err.strip()
+
+
+def reload_cmd(argv):
+    p = Quiet(prog=PROG + " reload", add_help=False)
+    p.add_argument("--dir", default=None)
+    p.add_argument("--changed", action="store_true")
+    p.add_argument("--wait", type=float, default=120.0)
+    p.add_argument("-h", "--help", action="store_true")
+    p.add_argument("labels", nargs="*")
+    try:
+        args = p.parse_args(argv)
+    except ValueError as e:
+        print("%s: %s" % (PROG, e), file=sys.stderr)
+        return 2
+    if args.help:
+        print(usage())
+        return 0
+    if not args.labels:
+        print("%s: reload needs at least one label" % PROG, file=sys.stderr)
+        return 2
+    directory = args.dir if args.dir is not None else default_dir()
+    domain = gui_domain()
+    if domain is None:
+        return 3
+
+    rc_all = 0
+    for label in args.labels:
+        plist = os.path.join(directory, label + ".plist")
+        if not os.path.isfile(plist):
+            print("%s: %s: no plist at %s" % (PROG, label, plist), file=sys.stderr)
+            rc_all = 1
+            continue
+        want = digest(plist)
+        loaded = run("launchctl", "print", "%s/%s" % (domain, label))[0] == 0
+        if args.changed:
+            if not loaded:
+                print("not loaded, left alone: %s (its owner loads it once: %s reload %s)"
+                      % (label, PROG, label))
+                continue
+            if read_record(label) == want:
+                print("current: %s" % label)
+                continue
+        resident = plist_key(plist, "KeepAlive") == "true"
+        if loaded and resident:
+            if label == TMUX_LABEL and os.environ.get("TMUX"):
+                if args.changed:
+                    write_record(label, DEFERRED)
+                    print("STALE: %s, deferred: this runs inside tmux, and reloading the server "
+                          "would end it. Reload it from a terminal outside tmux: %s reload %s"
+                          % (label, PROG, label))
+                    continue
+                print("%s: %s: refused from inside tmux: its bootout ends the tmux server, and "
+                      "this command with it. Run it from a terminal outside tmux." % (PROG, label),
+                      file=sys.stderr)
+                rc_all = 1
+                continue
+            if args.changed and not (label == TMUX_LABEL and tmux_idle()):
+                write_record(label, DEFERRED)
+                what = ("it closes every tmux session" if label == TMUX_LABEL
+                        else "it is a resident service, which a reload ends")
+                print("STALE: %s still runs its old plist; not reloaded, because %s. At a "
+                      "convenient time, from a terminal outside it: %s reload %s"
+                      % (label, what, PROG, label))
+                continue
+        if loaded and not resident:
+            deadline = time.time() + args.wait
+            while running_pid(domain, label) and time.time() < deadline:
+                time.sleep(1)
+            if running_pid(domain, label):
+                print("%s: %s: still running after %g s, so not reloaded; run %s reload %s"
+                      % (PROG, label, args.wait, PROG, label), file=sys.stderr)
+                rc_all = 1
+                continue
+        if loaded:
+            run3("launchctl", "bootout", "%s/%s" % (domain, label))
+        rc, err = bootstrap(domain, plist)
+        if rc != 0:
+            print("%s: %s: launchctl bootstrap failed (exit %d): %s" % (PROG, label, rc, err),
+                  file=sys.stderr)
+            rc_all = 1
+            continue
+        run3("launchctl", "enable", "%s/%s" % (domain, label))
+        write_record(label, want)
+        print("%s: %s" % ("reloaded" if loaded else "loaded", label))
+    return rc_all
+
+
+def main(argv):
+    if argv and argv[0] == "reload":
+        return reload_cmd(argv[1:])
+    return report(argv)
 
 
 if __name__ == "__main__":

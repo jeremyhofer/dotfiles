@@ -1,0 +1,40 @@
+{{ if eq .chezmoi.os "darwin" -}}
+#!/bin/sh
+# Reloads each base LaunchAgent the machine's owner has loaded once its deployed plist changes, so
+# an apply that rewrites one takes effect without a manual step: launchd keeps running the
+# definition it read at load until the agent is booted out and bootstrapped again.
+#
+# chezmoi re-runs this script whenever its rendered text changes, and the lines below carry the
+# hash of each plist AS RENDERED (includeTemplate, with this machine's data), so a change of data
+# alone, such as switching miseActive on, re-runs it as surely as an edit to a plist:
+#   fleet-canonicals-requests: {{ includeTemplate "private_Library/LaunchAgents/local.dotfiles.fleet-canonicals-requests.plist.tmpl" . | sha256sum }}
+#   fleet-canonicals-snapshot: {{ includeTemplate "private_Library/LaunchAgents/local.dotfiles.fleet-canonicals-snapshot.plist.tmpl" . | sha256sum }}
+#   tmux-server:               {{ includeTemplate "private_Library/LaunchAgents/local.dotfiles.tmux-server.plist.tmpl" . | sha256sum }}
+#
+# The work is `launchagent-status reload --changed` (its --help has the rules): an agent that is
+# not loaded is left alone, since its owner loads each one once; one whose plist matches the hash
+# recorded at its last reload is skipped; one in the middle of a run is waited for. The tmux server
+# is reloaded only when it has no sessions, because its bootout closes every one; otherwise this
+# prints one line saying it is stale and the command to reload it, and `launchagent-status` (and so
+# `apply-status`) shows it STALE until then.
+#
+# machine-snapshot is not here: run_onchange_after_load-machine-snapshot-agent.sh loads and reloads
+# it, since it is loaded by the base rather than by the owner. Every plist under
+# private_Library/LaunchAgents is named by one of the two scripts (tests/test-launchagent-reload.py).
+#
+# Exit: launchagent-status's. A failure (a bootstrap refused, a run that did not finish, a gui
+# domain nobody is logged in to) fails the apply, and chezmoi runs this again at the next one.
+set -u
+out=$("$HOME/.local/bin/launchagent-status" reload --changed \
+    local.dotfiles.fleet-canonicals-requests local.dotfiles.fleet-canonicals-snapshot)
+rc=$?
+printf '%s\n' "$out"
+case "$out" in
+    *"reloaded: local.dotfiles.fleet-canonicals-requests"*)
+        echo "launchagents: a Claude Code session the request runner started before this keeps the" \
+             "runner's old environment until that session is refreshed" ;;
+esac
+# The tmux server last, so its stale line, if any, is the last thing this prints.
+"$HOME/.local/bin/launchagent-status" reload --changed local.dotfiles.tmux-server || rc=$?
+exit "$rc"
+{{ end -}}

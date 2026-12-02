@@ -55,7 +55,8 @@ prints one stable object; its `post_run` is null, or `{"state": "running" | "unf
 had a `post-start` renders as it always did.
 
 On macOS only, the view ends with an `agents` line from `launchagent-status --json` (15 s limit):
-the LaunchAgent plists that are deployed but not loaded in launchd, or `not checked: <why>` when
+the LaunchAgent plists that are deployed but not loaded in launchd, or loaded and STALE (changed
+since `launchagent-status reload` loaded them), or `not checked: <why>` when
 that tool is missing, cannot tell (exit 3) or times out; `--json` carries an `agents` key, the
 tool's own object or `{"checked": false, "reason": ...}`. It is a report only and changes no exit
 code; on any other system nothing is added.
@@ -526,10 +527,10 @@ def agents_view():
 def agents_line(agents):
     if agents.get("checked") is False:
         return "%-8s not checked: %s" % ("agents", agents.get("reason", "unknown"))
-    bad = [a for a in agents.get("agents", []) if a.get("state") in ("NOT-LOADED", "unreadable", "loaded-elsewhere")]
+    bad = [a for a in agents.get("agents", []) if a.get("state") in ("NOT-LOADED", "unreadable", "loaded-elsewhere", "STALE")]
     n = len(agents.get("agents", []))
     if not bad:
-        return "%-8s %d LaunchAgents, none deployed without being loaded" % ("agents", n)
+        return "%-8s %d LaunchAgents, none unloaded or stale" % ("agents", n)
     return "%-8s %d of %d LaunchAgents with a problem: %s" % (
         "agents", len(bad), n, ", ".join("%s (%s)" % (a.get("label", "?"), a.get("state")) for a in bad))
 

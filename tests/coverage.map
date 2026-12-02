@@ -179,6 +179,7 @@ test-disk-audit.py                  private_dot_local/bin/executable_disk-audit
 test-fleet-wait.py                  private_dot_local/bin/executable_fleet-wait
 test-git-branch-gone.py             private_dot_local/bin/executable_git-branch-gone
 test-launchagent-status.py          private_dot_local/bin/executable_launchagent-status
+test-launchagent-reload.py          private_Library/LaunchAgents/* run_onchange_after_reload-launchagents.sh.tmpl run_onchange_after_load-machine-snapshot-agent.sh.tmpl .chezmoi.toml.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/**
 test-launch-count.py                private_dot_local/bin/executable_launch-count
 test-machine-snapshot.sh            private_dot_local/bin/executable_machine-snapshot
 test-machine-snapshot-darwin.sh     private_dot_local/bin/executable_machine-snapshot

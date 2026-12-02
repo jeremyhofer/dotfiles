@@ -18,9 +18,12 @@
 
   It ends with all four directories of launchd's default PATH (/usr/bin:/bin:/usr/sbin:/sbin),
   because a PATH set here replaces that default, and every process the agent starts inherits it.
-  NOT LOADED BY THE BASE: the machine's owner loads it once, at the machine's screen. A server
-  already running holds the socket, so end it first (this closes its sessions; save their work):
-    tmux kill-server; launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.dotfiles.tmux-server.plist
+  NOT LOADED BY THE BASE: the machine's owner loads it once, at the machine's screen, from a
+  terminal window outside tmux. A server already running holds the socket, so end it first (this
+  closes its sessions; save their work):
+    tmux kill-server; launchagent-status reload local.dotfiles.tmux-server
+  Once loaded, an apply that changes this plist reloads it only while the server has no sessions,
+  since a reload ends the server; otherwise the apply prints that it is stale and this command.
   Check, from a new pane, over SSH or at the screen: `launchctl managername` prints Aqua. A server
   started over SSH prints Background there, which is the red this check was first seen to give.
 {{- if get . "miseActive" }}

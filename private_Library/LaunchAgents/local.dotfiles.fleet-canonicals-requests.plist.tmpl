@@ -5,7 +5,8 @@
   every 60 seconds, the launchd counterpart of the systemd user timer fleet-canonicals-requests.timer
   on Linux (see `fleet-canonicals help`). launchd does not start a second copy while one runs.
   NOT LOADED BY THE BASE: the machine's owner loads it once, from a terminal:
-    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.dotfiles.fleet-canonicals-requests.plist
+    launchagent-status reload local.dotfiles.fleet-canonicals-requests
+  Once loaded, an apply that changes this plist reloads it (run_onchange_after_reload-launchagents).
   PATH is set outright: a LaunchAgent's PATH is launchd's minimal one, and the runner needs bash,
   jq, uv and yq from Homebrew and fleet-canonicals, fleet-decl and claude from ~/.local/bin. A
 {{- if get . "miseActive" }}

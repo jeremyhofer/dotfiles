@@ -646,7 +646,18 @@ def test_on_a_mac_the_status_view_ends_with_the_agents_line(e):
 def test_on_a_mac_with_no_problem_the_agents_line_says_so(e):
     fake_agents(e, AGENTS_OK)
     last = e.run(FAKE_UNAME="Darwin").stdout.splitlines()[-1]
-    assert last == "agents   1 LaunchAgents, none deployed without being loaded"
+    assert last == "agents   1 LaunchAgents, none unloaded or stale"
+
+
+def test_on_a_mac_a_stale_agent_is_on_the_agents_line(e):
+    doc = {"domain": "gui/501", "dir": "/d", "problems": 1, "agents": [
+        {"label": "com.x.a", "file": "/d/a.plist", "state": "loaded", "loaded_path": "/d/a.plist",
+         "current": True},
+        {"label": "com.x.s", "file": "/d/s.plist", "state": "STALE", "loaded_path": "/d/s.plist",
+         "current": False}]}
+    fake_agents(e, doc, rc=1)
+    last = e.run(FAKE_UNAME="Darwin").stdout.splitlines()[-1]
+    assert last == "agents   1 of 2 LaunchAgents with a problem: com.x.s (STALE)"
 
 
 def test_on_a_mac_json_carries_the_tools_object(e):

@@ -220,6 +220,13 @@ reason = "`record` runs from a user timer; a session runs `report` and `history`
 inSession = false
 
 [[sandboxGrants]]
+tool = "launchagent-status"
+kind = "write"
+value = "~/.local/state/launchagent-status"
+reason = "`reload` records each plist's hash at load, run by the apply or the owner at a terminal (launchctl needs the gui domain); a session's report only reads."
+inSession = false
+
+[[sandboxGrants]]
 tool = "machine-snapshot"
 kind = "write"
 value = "~/.local/state/machine-snapshot"

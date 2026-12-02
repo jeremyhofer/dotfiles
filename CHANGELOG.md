@@ -32,7 +32,40 @@ Entries are newest first.
 
 ---
 
+## 2026-12-02 (an apply reloads a changed LaunchAgent itself; on a Mac, read what the apply prints)
+
+Nothing to do on Linux. On a Mac, pull and apply as usual, then read the apply's output.
+
+An apply now reloads each base LaunchAgent whose plist it changed, where before launchd kept the old
+definition until someone reloaded it by hand. `run_onchange_after_reload-launchagents.sh` runs
+`launchagent-status reload --changed` for the request runner, the session snapshot and the tmux
+server, and the machine-snapshot loader goes through the same verb. It carries each plist's hash as
+rendered, so a change of data alone (switching `miseActive` on) reloads the agents too.
+
+- **An agent that is not loaded stays unloaded.** Its owner loads it once, now with
+  `launchagent-status reload <label>`, which also records the load.
+- **The tmux server is reloaded only when it has no sessions**, because a reload ends the server and
+  every session in it. Otherwise the apply ends with a `STALE:` line and the command, to run from a
+  terminal outside tmux at a convenient time.
+- **The first apply after this runs the new script on every Mac**, changed plist or not, since chezmoi
+  has not run it before. It reloads the request runner and the snapshot where they are loaded,
+  waiting out a pass in progress, and records each load. A Claude Code session the request runner
+  started before then keeps the runner's old environment until that session is refreshed.
+
+`launchagent-status` now reports `STALE` for a loaded agent whose plist changed since `reload` loaded
+it, and `apply-status` lists it on its `agents` line. launchd keeps no copy of the plist it read, so
+an agent loaded any other way has no record, and the report says current or stale is unknown; one
+`launchagent-status reload <label>` gives it one. `tests/test-launchagent-reload.py` refuses a base
+LaunchAgent that neither loader reloads.
+
+---
+
 ## 2026-12-02 (the macOS LaunchAgents keep `/usr/sbin` and `/sbin` on PATH; **ACTION** on a Mac: reload the loaded agents)
+
+**Superseded by the entry above for any Mac that applies it**, including one that applied this entry
+first: that apply reloads the request runner and the snapshot itself. Only a tmux server with
+sessions open still needs the reload below, with `launchagent-status reload local.dotfiles.tmux-server`
+from a terminal outside tmux.
 
 **ACTION, macOS only.** The apply rewrites the three agent plists that set their own PATH
 (`local.dotfiles.fleet-canonicals-requests`, `local.dotfiles.fleet-canonicals-snapshot`,

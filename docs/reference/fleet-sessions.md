@@ -539,7 +539,8 @@ earlier one.
     - Linux: `systemctl --user enable --now fleet-canonicals-requests.timer`. Check:
       `systemctl --user list-timers fleet-canonicals-requests.timer` shows a next run within a
       minute, and `journalctl --user -u fleet-canonicals-requests.service` shows a pass.
-    - macOS: `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.dotfiles.fleet-canonicals-requests.plist`.
+    - macOS: `launchagent-status reload local.dotfiles.fleet-canonicals-requests`, which loads it and
+      records the load, so an apply that later changes the plist reloads it.
       Check: `launchctl print gui/$(id -u)/local.dotfiles.fleet-canonicals-requests` shows
       `run interval = 60 seconds`; its output goes to `~/Library/Logs/fleet-canonicals-requests.log`.
     - Where the LaunchAgent cannot be loaded (a managed Mac may refuse it): run
@@ -557,7 +558,8 @@ earlier one.
 11. **Enable the session-state snapshot** ("The session-state snapshot"), from a terminal:
     - Linux: `systemctl --user enable --now fleet-canonicals-snapshot.timer`. Check:
       `jq .takenAtIso ~/.local/state/fleet-canonicals/sessions.json` moves every 15 seconds.
-    - macOS: `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.dotfiles.fleet-canonicals-snapshot.plist`.
+    - macOS: `launchagent-status reload local.dotfiles.fleet-canonicals-snapshot`, which loads it and
+      records the load, so an apply that later changes the plist reloads it.
       Check the same file; output goes to `~/Library/Logs/fleet-canonicals-snapshot.log`.
 
 ### Where hooks or messaging are absent
