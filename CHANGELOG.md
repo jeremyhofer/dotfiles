@@ -32,6 +32,26 @@ Entries are newest first.
 
 ---
 
+## 2026-12-01 (`fleet-canonicals request cancel`, and `follow` withdraws its request when interrupted; nothing to do)
+
+Nothing to do. Pull and apply as usual. Behavior changes:
+
+- New verb `fleet-canonicals request cancel <id|name> [--as REQUESTER]` withdraws a request the runner has not
+  picked up. A name with several queued requests lists their ids and cancels none. Its own requester may cancel,
+  and so may a requester in `request-any`; a request already running or served is refused, naming its state.
+  The request moves to `<id>.cancelled.json`, the result file says `cancelled` (by whom, when) and the audit log
+  gets a line (a cancel does not count against the rate limits). The runner claims a request by renaming it and
+  cancel does the same, so a cancel and a claim can never both succeed; a runner that finds its request withdrawn
+  leaves it alone.
+- `follow`, on SIGINT or SIGTERM while it waits for the result, withdraws the request it queued ("withdrawn:
+  follow was interrupted"), prints one line and exits 128 + the signal. A request the runner had already claimed
+  is left to run, and `follow` says so. A `follow` that finds its request cancelled by someone else reports
+  `cancelled` and exits 1.
+- `dedupe` was reported to exit non-zero when a target has no pid. It does not: an exited session's row has an id
+  and no pid, there is nothing to signal, and the row is closed with exit 0 (a test now pins that).
+
+---
+
 ## 2026-12-01 (`fleet-canonicals` and `wt-config-gen`: seven deferred defects fixed; nothing to do)
 
 Nothing to do. Pull and apply as usual.

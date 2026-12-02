@@ -904,6 +904,212 @@ def test_contract_follow_dry_run_through_the_real_chain(fleet, monkeypatch):
     assert not fleet.queued(), "the dry run queued nothing"
 
 
+# ================================================================= request cancel
+# `request cancel <id|name>` withdraws a request nobody has picked up. The runner claims a request by
+# renaming <id>.request.json to <id>.running.json; cancel claims it by renaming it to
+# <id>.cancelled.json. A rename of a file that is gone fails, so of the two exactly one succeeds.
+
+def _queue_one(fleet, name="gamma-canonical", requester="gamma-canonical", verb="up"):
+    r = fleet.request(verb, name, "--reason", "x", "--as", requester)
+    assert r.status == 0, "(setup) the request is queued: %s" % r.out
+    return _queued_doc(fleet)["id"]
+
+
+def test_cancel_by_id_withdraws_a_queued_request_and_records_who_and_when(fleet):
+    rid = _queue_one(fleet)
+    r = fleet.request("cancel", rid, "--as", "gamma-canonical")
+    assert r.status == 0 and "cancelled" in r.out, "the requester cancels its own request (rc=%s): %s" % (r.status, r.out)
+    assert not fleet.queued() and (fleet.Q / (rid + ".cancelled.json")).is_file(), \
+        "the request leaves the queue for <id>.cancelled.json: %s" % sorted(p.name for p in fleet.Q.iterdir())
+    doc = fleet.result_doc(rid)
+    assert doc.get("outcome") == "cancelled" and doc.get("cancelled_by") == "gamma-canonical" \
+        and doc.get("name") == "gamma-canonical" and doc.get("verb") == "up" and abs(doc.get("at", 0) - time.time()) < 60, \
+        "the result file says cancelled, by whom and when, in the served shape: %s" % doc
+    audit = audit_for(fleet, rid)
+    assert len(audit) == 1 and audit[0].get("outcome") == "cancelled" and audit[0].get("cancelled_by") == "gamma-canonical", \
+        "one audit line says cancelled: %s" % audit
+    fleet.serve()
+    assert fleet.claude_calls() == "" and len(audit_for(fleet, rid)) == 1, \
+        "a pass after the cancel runs nothing and writes nothing more: %s" % fleet.claude_calls()
+
+
+def test_cancel_by_name_withdraws_that_seats_queued_request(fleet):
+    rid = _queue_one(fleet)
+    other = fleet.request("up", "alpha-canonical", "--reason", "x", "--as", "alpha-canonical")
+    assert other.status == 0, "(setup) %s" % other.out
+    r = fleet.request("cancel", "gamma-canonical", "--as", "gamma-canonical")
+    assert r.status == 0 and (fleet.Q / (rid + ".cancelled.json")).is_file(), "cancel by name (rc=%s): %s" % (r.status, r.out)
+    assert len(fleet.queued()) == 1 and "alpha-canonical" in fleet.queued()[0].name, \
+        "another seat's request is left queued (control): %s" % fleet.queued()
+
+
+def test_cancel_by_name_with_several_queued_lists_their_ids_and_cancels_none(fleet):
+    fleet.plant("r-a", "up", "gamma-canonical", "gamma-canonical")
+    fleet.plant("r-b", "down", "gamma-canonical", "gamma-canonical")
+    r = fleet.request("cancel", "gamma-canonical", "--as", "gamma-canonical")
+    assert r.status == 1 and "r-a" in r.out and "r-b" in r.out and len(fleet.queued()) == 2, \
+        "several queued requests for a name are listed, not guessed at (rc=%s): %s" % (r.status, r.out)
+    ok = fleet.request("cancel", "r-b", "--as", "gamma-canonical")
+    assert ok.status == 0 and [p.name for p in fleet.queued()] == ["r-a.request.json"], \
+        "(control) the id picks one: %s" % ok.out
+
+
+def test_cancel_who_may(fleet):
+    rid = _queue_one(fleet)
+    no = fleet.request("cancel", rid, "--as", "beta-canonical")
+    assert no.status == 1 and "request-any" in no.out and len(fleet.queued()) == 1, \
+        "another seat may not cancel it (rc=%s): %s" % (no.status, no.out)
+    unnamed = fleet.request("cancel", rid)
+    assert unnamed.status == 1 and "cannot tell who" in unnamed.out and len(fleet.queued()) == 1, \
+        "a caller that cannot be named may not cancel (rc=%s): %s" % (unnamed.status, unnamed.out)
+    hub = fleet.request("cancel", rid, "--as", HUB)
+    assert hub.status == 0 and (fleet.Q / (rid + ".cancelled.json")).is_file(), \
+        "(control) a request-any requester may (rc=%s): %s" % (hub.status, hub.out)
+    assert fleet.result_doc(rid).get("cancelled_by") == HUB, "and the result names the hub: %s" % fleet.result_doc(rid)
+
+
+def test_cancel_as_cannot_contradict_the_calling_session(fleet, monkeypatch):
+    rid = _queue_one(fleet)
+    _inside_beta(fleet, monkeypatch)
+    r = fleet.request("cancel", rid, "--as", "gamma-canonical")
+    assert r.status == 1 and "running inside 'beta-canonical'" in r.out and len(fleet.queued()) == 1, \
+        "--as cannot name someone other than the calling session (rc=%s): %s" % (r.status, r.out)
+
+
+def test_cancel_refuses_a_running_request_naming_its_state(fleet):
+    fleet.plant("r-run", "refresh", "gamma-canonical", "gamma-canonical")
+    os.replace(fleet.Q / "r-run.request.json", fleet.Q / "r-run.running.json")
+    for target in ("r-run", "gamma-canonical"):
+        r = fleet.request("cancel", target, "--as", "gamma-canonical")
+        assert r.status == 1 and "running" in r.out and (fleet.Q / "r-run.running.json").is_file() \
+            and not (fleet.Q / "r-run.cancelled.json").exists(), \
+            "a running request is refused by %s, naming its state (rc=%s): %s" % (target, r.status, r.out)
+    assert not fleet.result_doc("r-run") and not audit_for(fleet, "r-run"), "refusing writes no result and no audit line"
+
+
+def test_cancel_refuses_what_is_not_queued(fleet):
+    fleet.plant("r-done", "up", "gamma-canonical", "gamma-canonical")
+    fleet.serve()
+    for target, word in (("r-done", "served"), ("r-nosuch", "no request"), ("gamma-canonical", "no queued request")):
+        r = fleet.request("cancel", target, "--as", "gamma-canonical")
+        assert r.status == 1 and word in r.out, "cancel of %s says %r (rc=%s): %s" % (target, word, r.status, r.out)
+    again = _queue_one(fleet)
+    assert fleet.request("cancel", again, "--as", "gamma-canonical").status == 0, "(control) a fresh one cancels"
+    twice = fleet.request("cancel", again, "--as", "gamma-canonical")
+    assert twice.status == 1 and "already cancelled" in twice.out, "a second cancel is refused: %s" % twice.out
+    for bad in ("../x", "a/b", ".hidden", ""):
+        r = fleet.request("cancel", bad, "--as", "gamma-canonical")
+        assert r.status != 0 and "Traceback" not in r.out, "a path-shaped argument is refused (%r): %s" % (bad, r.out)
+
+
+def test_cancel_usage_errors_exit_two(fleet):
+    for argv in (["cancel"], ["cancel", "a", "b"], ["cancel", "a", "--bogus"], ["cancel", "a", "--reason", "x"]):
+        r = fleet.request(*argv)
+        assert r.status == 2 and "request cancel <id|name>" in r.out, "request %s is a usage error that shows the usage (rc=%s): %s" % (argv, r.status, r.out)
+
+
+def test_the_runner_never_claims_a_cancelled_request(fleet):
+    """The runner read its snapshot, then the request was cancelled, then it came to serve it."""
+    rid = _queue_one(fleet)
+    ctx = fleet.q.Pass(fleet.q.config())
+    assert fleet.request("cancel", rid, "--as", "gamma-canonical").status == 0
+    path = fleet.Q / (rid + ".request.json")
+    with contextlib.redirect_stdout(io.StringIO()):
+        fleet.q.serve_one(path, ctx)
+    assert fleet.claude_calls() == "" and not (fleet.Q / (rid + ".running.json")).exists() \
+        and not (fleet.Q / (rid + ".served.json")).exists(), "the runner did not claim or serve it"
+    assert fleet.result_doc(rid).get("outcome") == "cancelled" and len(audit_for(fleet, rid)) == 1, \
+        "its cancelled result stands, with the one audit line: %s" % fleet.result_doc(rid)
+
+
+def test_a_cancel_that_loses_the_claim_race_refuses_and_the_request_runs(fleet, monkeypatch):
+    """The runner claims between cancel's look and cancel's rename: the rename fails, cancel says running."""
+    rid = _queue_one(fleet)
+    real = os.replace
+    def claim_first(src, dst):
+        if str(dst).endswith(".cancelled.json"):
+            real(fleet.Q / (rid + ".request.json"), fleet.Q / (rid + ".running.json"))   # the runner's claim
+        return real(src, dst)
+    monkeypatch.setattr(fleet.q.os, "replace", claim_first)
+    r = fleet.request("cancel", rid, "--as", "gamma-canonical")
+    monkeypatch.setattr(fleet.q.os, "replace", real)
+    assert r.status == 1 and "running" in r.out and not (fleet.Q / (rid + ".cancelled.json")).exists() \
+        and (fleet.Q / (rid + ".running.json")).is_file(), \
+        "cancel and claim never both succeed: the claim stands (rc=%s): %s" % (r.status, r.out)
+    assert not fleet.result_doc(rid) and not audit_for(fleet, rid), "the losing cancel writes nothing"
+
+
+def test_a_follow_waiting_on_a_cancelled_request_reports_it(fleet, monkeypatch):
+    _follow_setup(fleet, monkeypatch, LINE1)
+    _answer(fleet, [{"outcome": "cancelled", "check": None, "detail": "withdrawn by someone"}])
+    r = _follow(fleet, "alpha-canonical", "--as", HUB, "--wait", "15")
+    assert r.status == 1 and "cancelled" in r.out and "Traceback" not in r.out, \
+        "follow reads a cancelled result as an outcome, not a wait (rc=%s): %s" % (r.status, r.out)
+
+
+def test_help_names_the_cancel_verb(fleet):
+    for argv in (["--help"], ["request", "--help"]):
+        r = fleet.fc(*argv)
+        assert r.status == 0 and "request cancel <id|name>" in r.out, "%s names cancel (rc=%s): %s" % (argv, r.status, r.out[:300])
+
+
+# ---- follow withdraws its own request when interrupted
+
+def _follow_process(fleet, monkeypatch):
+    """`fleet-canonicals follow` as a process with no runner at all, so nothing ever serves it."""
+    _follow_setup(fleet, monkeypatch, LINE1)
+    monkeypatch.setenv("FLEET_CANONICALS_BIN", str(fleet.T / "fc-stub"))
+    out, err = open(fleet.T / "follow.out", "w"), open(fleet.T / "follow.err", "w")
+    proc = subprocess.Popen([str(TOOL), "follow", "alpha-canonical", "--as", HUB, "--wait", "120"],
+                            stdin=subprocess.DEVNULL, stdout=out, stderr=err, env=dict(os.environ))
+    assert _waitfor(LOADED_WAIT, lambda: fleet.queued() or proc.poll() is not None), "follow queued its request"
+    assert proc.poll() is None, "follow is waiting: %s %s" % ((fleet.T / "follow.out").read_text(), (fleet.T / "follow.err").read_text())
+    time.sleep(0.5)   # past the print of "queued", into the wait
+    return proc
+
+
+def _finish(proc, fleet):
+    try:
+        rc = proc.wait(timeout=20)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+        rc = 99
+    return rc, (fleet.T / "follow.out").read_text(), (fleet.T / "follow.err").read_text()
+
+
+@pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM])
+def test_contract_follow_interrupted_while_waiting_withdraws_its_request(fleet, monkeypatch, sig):
+    proc = _follow_process(fleet, monkeypatch)
+    rid = _queued_doc(fleet)["id"]
+    proc.send_signal(sig)
+    rc, out, err = _finish(proc, fleet)
+    assert rc == 128 + sig, "follow exits 128 + the signal (got %s): %s %s" % (rc, out, err)
+    assert not fleet.queued() and (fleet.Q / (rid + ".cancelled.json")).is_file(), \
+        "the request is no longer queued: %s" % sorted(p.name for p in fleet.Q.iterdir())
+    doc = fleet.result_doc(rid)
+    assert doc.get("outcome") == "cancelled" and "withdrawn: follow was interrupted" in str(doc.get("detail")) \
+        and doc.get("cancelled_by") == HUB, "the result says why: %s" % doc
+    assert [a.get("outcome") for a in audit_for(fleet, rid)] == ["cancelled"], "the audit line says cancelled"
+    said = [l for l in out.splitlines() if "withdrawn" in l]
+    assert len(said) == 1 and "interrupted" in said[0], "one line says so: %s" % out
+    assert "Traceback" not in err, "no traceback: %s" % err
+    fleet.serve()
+    assert fleet.claude_calls() == "", "a later pass runs nothing"
+
+
+def test_contract_follow_interrupted_after_the_runner_claimed_says_it_is_running(fleet, monkeypatch):
+    proc = _follow_process(fleet, monkeypatch)
+    rid = _queued_doc(fleet)["id"]
+    os.replace(fleet.Q / (rid + ".request.json"), fleet.Q / (rid + ".running.json"))
+    proc.send_signal(signal.SIGTERM)
+    rc, out, err = _finish(proc, fleet)
+    assert rc == 128 + signal.SIGTERM, "follow exits 128 + the signal (got %s): %s %s" % (rc, out, err)
+    assert (fleet.Q / (rid + ".running.json")).is_file() and not (fleet.Q / (rid + ".cancelled.json")).exists(), \
+        "a claimed request is left alone"
+    assert "running" in out and "not withdrawn" in out and "Traceback" not in err, "it says so: %s %s" % (out, err)
+
+
 # ================================================================= serve: the verb and the shape
 
 def test_serve_a_valid_request_runs_its_verb(fleet):
@@ -3410,6 +3616,19 @@ MUTANTS = [
      'extra = ["--up"] if req["verb"] == "init" else []', "extra = []", "test_serve_init"),
     ("runner-path", "a launched session inherits the queue's uv environment",
      "             if d and os.path.realpath(d) != own_bin]", "             if d]", "test_contract_a_launch_inherits_the_callers_path"),
+    # --- request cancel and follow's withdrawal
+    ("cancel-who", "any seat may cancel another's request",
+     "        if who != owner and who not in hubs:", "        if False:", "test_cancel_who_may"),
+    ("cancel-claim", "a cancel that lost the claim still reports the request cancelled",
+     "    except FileNotFoundError:\n        return state_of(rid)\n    req = read_request(cancelled) or {}",
+     "    except FileNotFoundError:\n        pass\n    req = read_request(path) or read_request(QUEUE / f\"{rid}.running.json\") or {}",
+     "test_a_cancel_that_loses_the_claim_race_refuses_and_the_request_runs"),
+    ("follow-sigterm", "follow does not withdraw its request on SIGTERM",
+     "        for sig in (signal.SIGINT, signal.SIGTERM):\n            saved[sig]",
+     "        for sig in (signal.SIGINT,):\n            saved[sig]", "test_contract_follow_interrupted_while_waiting_withdraws_its_request"),
+    ("runner-claim-lost", "the runner raises when a cancel took the request first",
+     "    except FileNotFoundError:\n        print(f\"{'withdrawn':<8} {rid}", "    except FileNotFoundError:\n        raise\n        print(f\"{'withdrawn':<8} {rid}",
+     "test_the_runner_never_claims_a_cancelled_request"),
     # --- request
     ("request-never-touch", "request queues a never-touch canonical",
      '    if name in as_list(cfg["never-touch"]):\n', "    if False:\n", "test_request_never_touch_default"),

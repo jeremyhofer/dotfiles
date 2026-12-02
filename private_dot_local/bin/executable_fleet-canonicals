@@ -290,12 +290,26 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     anything. Refuses --force and --stub, a name not declared for this machine,
                     a never-touch name, and a second request for a canonical already queued.
 
+  request cancel <id|name> [--as REQUESTER]
+                    withdraw a request the runner has not picked up: by request id, or by canonical
+                    name when exactly one is queued for it (several: their ids are listed and
+                    nothing is cancelled). Its own requester may, and so may a requester in
+                    request-any; the requester is the calling session's name when it can be read,
+                    else --as. Writes a "cancelled" result (who, when) and an audit line. A request
+                    the runner already claimed (running) or served is refused, naming its state:
+                    the runner claims by renaming the file and cancel does the same, so exactly one
+                    wins. Exit 0 cancelled, 1 refused, 2 usage.
+
   follow <name> [--dry-run] [--wait SECONDS] [--as REQUESTER]
                     the hub's chain after a seat parks, as one command: read the seat's handoff
                     (first 15 lines) for its "What follows this park: (1|2|3)" line, run `place`,
                     queue refresh for (1) or down for (2) and (3), and wait (default 900 s; 0 =
                     queue and return) for the runner's result. Stops at the first failure: exit 1
-                    for a refusal or a failed result, 2 for a timeout. Only a requester in
+                    for a refusal, a cancelled or a failed result, 2 for a timeout. On SIGINT or
+                    SIGTERM while it waits, it withdraws the request it queued (as `request cancel`
+                    does; "withdrawn: follow was interrupted"), says so in one line and exits
+                    128 + the signal; a request the runner already claimed is left to run, and
+                    that is said. Only a requester in
                     request-any may follow. --dry-run places nothing and queues nothing.
                     The requester is the calling session's name when it can be read, else --as.
   serve-requests [--loop [--interval SECONDS]]

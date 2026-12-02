@@ -25,13 +25,20 @@ FILES, all under $FLEET_STATE (default $XDG_STATE_HOME/fleet-canonicals):
   requests/<id>.request.json   a queued request, written atomically (a temp file, then a rename)
   requests/<id>.running.json   claimed by a runner; its verb is executing
   requests/<id>.served.json    done with, whatever the outcome
+  requests/<id>.cancelled.json withdrawn while still queued, by `request cancel` (or by `follow`
+                               when it is interrupted); the runner never sees it
   requests/<id>.result.json    the outcome: done, failed or refused, the check that refused it, the
                                verb's output; or `waiting` while the request stays queued (below)
   requests/PAUSED              while it exists, every request is refused
   requests-audit.jsonl         one line per served request, appended. Outside requests/ so that a
                                grant to write the queue is not also a grant to rewrite the history
                                the rate limits are counted from.
-Served requests and their results older than seven days are removed by the runner.
+Served and cancelled requests and their results older than seven days are removed by the runner.
+
+CANCEL AND CLAIM ARE ONE RENAME EACH. The runner claims a request by renaming <id>.request.json to
+<id>.running.json; `request cancel` withdraws it by renaming it to <id>.cancelled.json. A rename of a
+file that is no longer there fails, so exactly one of the two wins and the other learns it lost: a
+cancel that loses says the request is running, a runner that loses leaves the request alone.
 
 A REQUEST FOR A BUSY SESSION WAITS. When the only thing refusing a request is that the session it
 would stop is working, the request is left queued and its result file says `waiting`; each pass
@@ -348,6 +355,12 @@ def vet_target(name: str, claimed: str, who: str) -> str:
     ok, why = declared_here(name)
     if not ok:
         die(f"{who}: {why}; refusing to queue it", 1)
+    return who_is_asking(claimed, who)
+
+
+def who_is_asking(claimed: str, who: str) -> str:
+    """The requester: the calling session's name when it can be read (--as cannot contradict it),
+    else --as. The one identity rule, shared by `request`, `follow` and `request cancel`."""
     derived = calling_session_name()
     if derived and claimed and claimed != derived:
         die(f"{who}: this is running inside '{derived}', so the request is from '{derived}', "
@@ -375,7 +388,10 @@ def enqueue(verb: str, name: str, reason: str, requester: str, who: str) -> tupl
 
 
 def cmd_request(argv: list[str]) -> int:
-    usage = "usage: fleet-canonicals request <up|down|refresh|resume|init> <name> --reason <text> [--as <requester>]"
+    usage = ("usage: fleet-canonicals request <up|down|refresh|resume|init> <name> --reason <text> [--as <requester>]\n"
+             "       fleet-canonicals request cancel <id|name> [--as <requester>]")
+    if argv and argv[0] == "cancel":
+        return cmd_cancel(argv[1:], usage)
     pos: list[str] = []
     reason = ""
     claimed = ""
@@ -417,6 +433,114 @@ def cmd_request(argv: list[str]) -> int:
     if (QUEUE / "PAUSED").exists():
         print(f"note     the queue is PAUSED ({QUEUE / 'PAUSED'}): the runner will refuse it")
     return 0
+
+
+# ---- cancel ----------------------------------------------------------------------------------
+
+REQUEST_STATES = ("request", "running", "served", "cancelled")
+ID_SHAPE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+def state_of(rid: str) -> tuple[str, str]:
+    """Where a request id stands now: ('queued'|'running'|'served'|'cancelled', detail), or ('missing', '')."""
+    for state, word in (("request", "queued"), ("running", "running"), ("served", "served"),
+                        ("cancelled", "cancelled")):
+        p = QUEUE / f"{rid}.{state}.json"
+        if p.exists():
+            detail = ""
+            if word in ("served", "cancelled"):
+                detail = str((read_request(QUEUE / f"{rid}.result.json") or {}).get("outcome") or "")
+            return word, detail
+    return "missing", ""
+
+
+def withdraw(rid: str, by: str, why: str) -> tuple[str, str]:
+    """Withdraw a queued request: claim it by renaming it, as the runner claims one, then write the
+    result and the audit line. Returns ('withdrawn', '') or the state it was found in when the claim
+    was already taken. Who may withdraw is the caller's check; this is the one place it is done."""
+    path = QUEUE / f"{rid}.request.json"
+    cancelled = QUEUE / f"{rid}.cancelled.json"
+    try:
+        os.replace(path, cancelled)       # the claim: a missing source means the runner (or another cancel) won
+    except FileNotFoundError:
+        return state_of(rid)
+    req = read_request(cancelled) or {}
+    t = now()
+    result = {"id": rid, "at": t, "verb": req.get("verb"), "name": req.get("name"),
+              "requester": req.get("requester"), "reason": req.get("reason"),
+              "outcome": "cancelled", "check": None, "cancelled_by": by, "detail": why}
+    write_atomic(QUEUE / f"{rid}.result.json", result)
+    append_audit({"at": t, "id": rid, "verb": req.get("verb"), "name": req.get("name"),
+                  "requester": req.get("requester"), "outcome": "cancelled", "check": None,
+                  "cancelled_by": by, "detail": why})
+    return "withdrawn", ""
+
+
+def cmd_cancel(argv: list[str], usage: str) -> int:
+    """`request cancel <id|name>`: withdraw a request the runner has not picked up. Its requester
+    may, and so may a requester in request-any; a request already running is refused."""
+    pos: list[str] = []
+    claimed = ""
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--as":
+            if i + 1 >= len(argv) or not argv[i + 1].strip():
+                die(f"request cancel: {a} needs a value\n{usage}")
+            claimed = argv[i + 1].strip()
+            i += 2
+            continue
+        if a in ("-h", "--help"):
+            print(usage)
+            return 0
+        if a.startswith("-"):
+            die(f"request cancel: unknown option '{a}'\n{usage}")
+        pos.append(a)
+        i += 1
+    if len(pos) != 1:
+        die(f"request cancel: need one request id or canonical name\n{usage}")
+    target = pos[0]
+    if not ID_SHAPE.fullmatch(target):
+        die(f"request cancel: '{target}' is not a request id or a canonical name", 1)
+    who = who_is_asking(claimed, "request cancel")
+
+    rid = target if state_of(target)[0] != "missing" else ""
+    if not rid:
+        mine = [p for p in queued() if (read_request(p) or {}).get("name") == target]
+        if len(mine) > 1:
+            ids = ", ".join(p.name[: -len(".request.json")] for p in mine)
+            die(f"request cancel: {len(mine)} requests are queued for '{target}' ({ids}); name one by id. "
+                "Nothing was cancelled.", 1)
+        if mine:
+            rid = mine[0].name[: -len(".request.json")]
+        else:
+            held = pending_for(target)
+            if held:
+                die(f"request cancel: no queued request for '{target}': {held[0][: -len('.running.json')]} is running, "
+                    "which cannot be withdrawn.", 1)
+            die(f"request cancel: no request with id '{target}' and no queued request for a canonical of that name", 1)
+
+    req = read_request(QUEUE / f"{rid}.request.json")
+    if req is not None or (QUEUE / f"{rid}.request.json").exists():
+        owner = str((req or {}).get("requester") or "")
+        hubs = as_list(config()["request-any"])
+        if who != owner and who not in hubs:
+            die(f"request cancel: '{who}' did not queue {rid} (queued by '{owner or 'unknown'}') and is not in "
+                f"request-any ({', '.join(hubs) or 'empty'}); only its requester or the hub may cancel it.", 1)
+    state, detail = withdraw(rid, who, f"cancelled by {who}")
+    if state == "withdrawn":
+        res = read_request(QUEUE / f"{rid}.result.json") or {}
+        print(f"cancelled {res.get('verb')} {res.get('name')} ({rid}; queued by {res.get('requester')}, "
+              f"cancelled by {who})")
+        return 0
+    if state == "running":
+        die(f"request cancel: {rid} is running: the runner already claimed it, so it cannot be withdrawn. "
+            f"Its result will appear at {QUEUE / (rid + '.result.json')}.", 1)
+    if state in ("served", "cancelled"):
+        die(f"request cancel: {rid} is already {state}" + (f" ({detail})" if detail else "")
+            + "; nothing to cancel.", 1)
+    die(f"request cancel: no request with id '{rid}'", 1)
+    return 1
 
 
 # ---- follow ----------------------------------------------------------------------------------
@@ -531,15 +655,61 @@ def cmd_follow(argv: list[str]) -> int:
         print(f"would request {verb} {name} (the handoff says ({num}))")
         print(line)
         return 0
-    rid, path = enqueue(verb, name, f"follow: {handoff.name} says ({num})", requester, "follow")
-    result = QUEUE / f"{rid}.result.json"
-    print(f"queued   {verb} {name} (from {requester}; the handoff says ({num}))")
-    if wait == 0:
-        print(f"         not waiting; the result will appear at {result}")
-        return 0
+    # Interrupted while the request is queued: withdraw it, or it would fire at a moment nobody
+    # chose. A signal that lands before the request exists is held and acted on once it does.
+    held: list[int] = []
+    armed = [False]
 
-    # 6. Wait for the runner. A `waiting` result is the runner holding the request for a seat that
-    # is still working; it is not an outcome.
+    def on_signal(signum, _frame):
+        if armed[0]:
+            raise FollowInterrupted(signum)
+        held.append(signum)
+
+    saved = {}
+    try:
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            saved[sig] = signal.signal(sig, on_signal)
+    except ValueError:      # not the main thread: no handler, as before
+        saved = {}
+    rid = ""
+    try:
+        rid, path = enqueue(verb, name, f"follow: {handoff.name} says ({num})", requester, "follow")
+        armed[0] = True
+        if held:
+            raise FollowInterrupted(held[0])
+        result = QUEUE / f"{rid}.result.json"
+        print(f"queued   {verb} {name} (from {requester}; the handoff says ({num}))")
+        if wait == 0:
+            print(f"         not waiting; the result will appear at {result}")
+            return 0
+        return follow_wait(verb, name, num, wait, result)
+    except FollowInterrupted as e:
+        armed[0] = False
+        if not rid:
+            return 128 + e.signum
+        state, _ = withdraw(rid, requester, "withdrawn: follow was interrupted")
+        if state == "withdrawn":
+            print(f"withdrawn {verb} {name}: follow was interrupted; request {rid} is cancelled")
+        elif state == "running":
+            print(f"interrupted: request {rid} is running (the runner claimed it), so it was not withdrawn")
+        else:
+            print(f"interrupted: request {rid} is already {state}, so there is nothing to withdraw")
+        return 128 + e.signum
+    finally:
+        armed[0] = False
+        for sig, old in saved.items():
+            signal.signal(sig, old)
+
+
+class FollowInterrupted(Exception):
+    def __init__(self, signum: int) -> None:
+        super().__init__(signum)
+        self.signum = signum
+
+
+def follow_wait(verb: str, name: str, num: str, wait: float, result: Path) -> int:
+    """Wait for the runner. A `waiting` result is the runner holding the request for a seat that
+    is still working; it is not an outcome."""
     deadline = time.monotonic() + wait
     said_waiting = False
     while True:
@@ -553,7 +723,7 @@ def cmd_follow(argv: list[str]) -> int:
                 print(f"waiting  {name} is still working, so the runner holds the request "
                       f"({doc.get('detail') or doc.get('check') or ''})")
                 said_waiting = True
-        elif outcome in ("done", "failed", "refused"):
+        elif outcome in ("done", "failed", "refused", "cancelled"):
             text = str(doc.get("output") if outcome == "done" else (doc.get("detail") or doc.get("output")) or "")
             if outcome == "done":
                 tail = "\n".join(text.splitlines()[-20:])
@@ -1531,14 +1701,19 @@ def serve_one(path: Path, ctx: Pass) -> None:
                 check, detail = cname, why
                 break
     if isinstance(detail, Wait):
-        wait_one(rid, req, check, detail)
+        if path.exists():       # not one withdrawn since the checks began
+            wait_one(rid, req, check, detail)
         return
+    # The claim is a rename. A cancel that got there first took the file, and the rename fails: the
+    # request is withdrawn, so leave it (and its result) alone.
     served = QUEUE / f"{rid}.served.json"
-    if check:
-        os.replace(path, served)
-    else:
-        claimed = QUEUE / f"{rid}.running.json"
-        os.replace(path, claimed)
+    claimed = QUEUE / f"{rid}.running.json"
+    try:
+        os.replace(path, served if check else claimed)
+    except FileNotFoundError:
+        print(f"{'withdrawn':<8} {rid} -- cancelled before the runner claimed it", flush=True)
+        return
+    if not check:
         outcome, detail = execute(req, ctx)
         os.replace(claimed, served)
     result = {"id": rid, "at": now(), "verb": req.get("verb"), "name": req.get("name"),
@@ -1580,7 +1755,7 @@ def wait_one(rid: str, req: dict, check: str, detail: str) -> None:
 
 
 def prune(t: int) -> None:
-    for p in list(QUEUE.glob("*.served.json")) + list(QUEUE.glob("*.result.json")):
+    for p in list(QUEUE.glob("*.served.json")) + list(QUEUE.glob("*.cancelled.json")) + list(QUEUE.glob("*.result.json")):
         try:
             if t - p.stat().st_mtime > RETAIN_SECONDS:
                 p.unlink()

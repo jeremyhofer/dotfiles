@@ -458,6 +458,23 @@ def test_dedupe_never_closes_the_session_it_runs_inside(fx):
         "...and without either it is closed (control)", "the control did not target the older row: %s" % r.out)
 
 
+@pytest.mark.parametrize("dry", [True, False])
+def test_dedupe_of_an_older_row_with_no_pid_exits_zero(fx, dry):
+    # A work machine reported dedupe exiting non-zero when a target has no pid. It does not
+    # reproduce here (an exited session keeps a row, an id, and has no pid; there is nothing to
+    # signal, which is success for that row), so this pins the behavior: the row is named or
+    # deleted and the run exits 0.
+    rows = [{"id": "old1", "name": "beta-canonical", "sessionId": "s-old", "startedAt": 1, "state": "done"},
+            {"pid": P3, "id": "new3", "name": "beta-canonical", "sessionId": "s-new", "startedAt": 9000}]
+    env = dict(rost(fx), FLEET_AGENTS_JSON_CMD=fx.cat(fx.agents("nopid.json", rows)))
+    # The newest row is live and listed by pid P3, a fixture pid no process holds.
+    r = fx.run("dedupe", *(["--dry-run"] if dry else []), "beta-canonical", env=env)
+    chk(r.rc == 0, "dedupe exits 0 when the older row has no pid (dry=%s)" % dry, "rc=%s: %s" % (r.rc, r.out))
+    chk("old1" in r.out and "1 target(s)" in r.out, "the exited row is the target", r.out)
+    if not dry:
+        chk("rm old1" in fx.launches(), "the row is deleted with `claude rm`", fx.launches())
+
+
 def test_dedupe_refuses_what_it_cannot_scope(fx):
     # An unknown name must be REFUSED. Reported as "0 target(s)" it is indistinguishable from a clean
     # fleet, so a typo would read as a completed dedupe.
@@ -532,7 +549,7 @@ def test_the_entry_points_claude_bin_resolves(fx):
         chk(p.stdout.rstrip("\n") == want, label, "claude_bin gave %r (rc=%s)" % (p.stdout, p.returncode))
 
 
-USAGE_SHA256 = "62f26f762bec1764757a2d587a713a8ad330c1173da6ffb7d6e1587d38c0a9f4"
+USAGE_SHA256 = "9d076b3895e83f2efaddd9fc88475ee29d8d277ad3fc60560c75a826b27d9215"
 
 
 def _help_run(*args):
@@ -549,10 +566,10 @@ def test_help_forms_print_the_usage_on_stdout(fx):
     chk(first.startswith("usage: fleet-canonicals <command>\n"), "help starts with the usage line",
         "help began: %r" % first[:60])
     chk(first.endswith('an empty cache is "not cached yet"\n'), "help ends with the last variable's line", "help ended: %r" % first[-80:])
-    # The text itself is the interface (callers and people read it), so it is pinned whole: the digest is that
+    # The text itself is the interface (callers and people read it), so it is pinned whole: the digest was that
     # of the usage the bash original printed, and a deliberate change to the help updates it with the text.
     digest = hashlib.sha256(first.encode("utf-8")).hexdigest()
-    chk(digest == USAGE_SHA256 and first.count("\n") == 259, "help prints the usage text the bash original printed",
+    chk(digest == USAGE_SHA256 and first.count("\n") == 273, "help prints the usage text the bash original printed",
         "help text differs from the pinned usage: sha256 %s, %d lines" % (digest, first.count("\n")))
     for args in ((), ("",), ("help",), ("-h",), ("--help",), ("help", "up"), ("-h", "--bogus")):
         rc, o, e = _help_run(*args)
@@ -4177,6 +4194,7 @@ def test_the_leak_check_names_a_new_root_and_spares_what_it_should():
     after = {w + "/c-alpha-aaaaaa", w + "/c-beta-bbbbbb", w + "/c-gamma-cccccc", w + "/c-test-dddddd"}
     chk(leaked_roots(before, after, live={w + "/c-gamma-cccccc"}) == [w + "/c-beta-bbbbbb"],
         "the end check reports a new root nothing owns, and ignores one that was there before, a running session's, and the scratch-hook suite's")
+
 
 
 if __name__ == "__main__":
