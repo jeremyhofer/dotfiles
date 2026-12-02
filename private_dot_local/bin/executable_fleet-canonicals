@@ -254,6 +254,9 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     gone ($FLEET_TMPROOT_PREFIX/c-<short name>-XXXXXX), for machines with no
                     session-end hook to remove them. Keeps every root a running session may
                     own, every root younger than 10 minutes, and every path of another shape.
+                    It also removes the status line's recorded context windows
+                    ($XDG_STATE_HOME/claude-context-window/<session id>) of sessions that
+                    are gone, with the same 10 minute floor.
                     Exit 2, removing nothing, when the sessions list cannot be read.
   wait-for-reset [--at <time>] [--dry-run]
                     block until <time>, or without --at until the 5-hour usage window
@@ -368,8 +371,10 @@ configuration (file, then the variable that overrides each key):
                                                     the handoffs directory (default false)
   the request queue's keys (no variable overrides them; defaults in brackets):
   snapshot-max-age = <secs>  [45]    a session snapshot older than this is refused (FLEET_SNAPSHOT_MAX_AGE)
-  context-window = <tokens>  [200000]  a seat's context window, unless its launch model ends in [1m]
-                                     (then 1000000); the snapshot's context percent is against it
+  context-window = <tokens>  [200000]  a seat's context window when its status line recorded none (the
+                                     base's status line records the measured window per session, which
+                                     wins) and its launch model does not end in [1m] (then 1000000);
+                                     the snapshot's context percent is against it
   context-watch-pct = <pct>  [50]    status flags a seat CONTEXT-WATCH from this context use
   context-high-pct = <pct>   [65]    ... CONTEXT-HIGH from this
   context-critical-pct = <pct> [80]  ... CONTEXT-CRITICAL from this (FLEET_CONTEXT_WATCH_PCT,
@@ -743,8 +748,10 @@ def snapshot_context(name: str) -> str:
     crit = int(CONTEXT["critical"])
     try:
         if c.get("overWindow") is True:
-            return "  context %sk, more than the %sk window: set context-window" % (
-                jq_str(math.floor(c["tokens"] / 1000)), jq_str(math.floor(c["window"] / 1000)))
+            fix = ("the status line recorded it, so it may be stale: render it again" if c.get("windowSource") == "measured"
+                   else "set context-window")
+            return "  context %sk, more than the %sk window: %s" % (
+                jq_str(math.floor(c["tokens"] / 1000)), jq_str(math.floor(c["window"] / 1000)), fix)
         text = "  context %s%% (%sk of %sk)" % (jq_str(c.get("percent")), jq_str(math.floor(c["tokens"] / 1000)),
                                                 jq_str(math.floor(c["window"] / 1000)))
     except (KeyError, TypeError):
@@ -2374,6 +2381,86 @@ def live_process_names(names: str):
         return None
 
 
+def context_window_dir() -> str:
+    """Where the status line records each session's context window (the queue reads the same
+    place; see its resolve_window)."""
+    return os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.join(HOME, ".local", "state"),
+                        "claude-context-window")
+
+
+def live_session_ids(rows: list):
+    """The session ids a running session may hold: a live pid record's, a listed row's, and a
+    non-dead seat's in the snapshot. None when a pid record could not be read (it could be the one
+    that names a session) or the check cannot run: the caller then removes nothing."""
+    q = queue_module()
+    if q is None:
+        return None
+    ids = set()
+    try:
+        for r in pid_records():
+            if r.qdoc is UNSET or not r.is_file:
+                return None
+            d = r.qdoc
+            if isinstance(d, dict) and isinstance(d.get("pid"), int) and d.get("sessionId") \
+                    and q.pid_alive(d["pid"], str(d.get("procStart") or "")):
+                ids.add(str(d["sessionId"]))
+    except Exception:
+        return None
+    ids.update(str(r["sessionId"]) for r in rows if isinstance(r, dict) and r.get("sessionId"))
+    doc = snapshot_doc()
+    seats = doc.get("seats") if isinstance(doc, dict) else None
+    if isinstance(seats, dict):
+        for v in seats.values():
+            if isinstance(v, dict) and v.get("state") != "dead":
+                ids.update(str(i) for i in (v.get("sessionIds") or []) if isinstance(i, str))
+    return ids
+
+
+def clean_context_windows(rows: list, dry: int) -> int:
+    """Remove the context-window files of sessions that are gone: one file per session id, written
+    by the status line on every render. Kept: any a running session may hold (live_session_ids),
+    and any younger than CLEAN_MIN_AGE (the status line rewrites a changed value, so a live
+    session's file is not old unless the session is idle, and its id is then live anyway).
+    Returns 1 when a removal failed."""
+    d = context_window_dir()
+    try:
+        entries = sorted(os.listdir(d), key=collate_key)
+    except OSError:
+        return 0
+    if not entries:
+        return 0
+    live = live_session_ids(rows)
+    if live is None:
+        err("clean: the live sessions could not be read; leaving the context-window files\n")
+        return 0
+    now = int(time.time())
+    removed = failed = 0
+    for base in entries:
+        path = os.path.join(d, base)
+        sid = base[1:].rsplit(".", 1)[0] if base.startswith(".") else base      # a temp file: .<id>.<pid>
+        if os.path.islink(path) or not os.path.isfile(path):
+            continue
+        if sid in live:
+            continue
+        mt = stat_mtime(path)
+        if mt is None or now - mt < CLEAN_MIN_AGE:
+            continue
+        if dry == 1:
+            out("would remove %s\n" % path)
+            removed += 1
+            continue
+        try:
+            os.unlink(path)
+            out("removed  %s\n" % path)
+            removed += 1
+        except OSError:
+            err("FAILED   %s  (could not remove it)\n" % path)
+            failed = 1
+    if removed or failed:
+        out("%d context-window file(s) %s\n" % (removed, "would be removed" if dry == 1 else "removed"))
+    return failed
+
+
 def cmd_clean(args: list) -> int:
     dry = 0
     for a in args:
@@ -2470,7 +2557,7 @@ def cmd_clean(args: list) -> int:
             err("FAILED   %s  (could not remove it)\n" % d)
             failed = 1
     out("%d root(s) %s\n" % (removed, "would be removed" if dry == 1 else "removed"))
-    return failed
+    return failed or clean_context_windows(rows, dry)
 
 
 # ---- wait-for-reset ----------------------------------------------------------------------------------

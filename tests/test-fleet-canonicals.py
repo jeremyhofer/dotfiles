@@ -549,7 +549,7 @@ def test_the_entry_points_claude_bin_resolves(fx):
         chk(p.stdout.rstrip("\n") == want, label, "claude_bin gave %r (rc=%s)" % (p.stdout, p.returncode))
 
 
-USAGE_SHA256 = "d02bdcaf0864f17cfc54d783809ffd87efd2b9f2d0c7ad1af641746a5b9928dc"
+USAGE_SHA256 = "e518f1453062d4febdd0121af8ca56eacba953b16c5465b7c105dbe8746234e6"
 
 
 def _help_run(*args):
@@ -569,7 +569,7 @@ def test_help_forms_print_the_usage_on_stdout(fx):
     # The text itself is the interface (callers and people read it), so it is pinned whole: the digest was that
     # of the usage the bash original printed, and a deliberate change to the help updates it with the text.
     digest = hashlib.sha256(first.encode("utf-8")).hexdigest()
-    chk(digest == USAGE_SHA256 and first.count("\n") == 280, "help prints the usage text the bash original printed",
+    chk(digest == USAGE_SHA256 and first.count("\n") == 285, "help prints the usage text the bash original printed",
         "help text differs from the pinned usage: sha256 %s, %d lines" % (digest, first.count("\n")))
     for args in ((), ("",), ("help",), ("-h",), ("--help",), ("help", "up"), ("-h", "--bogus")):
         rc, o, e = _help_run(*args)
@@ -3162,6 +3162,40 @@ def test_clean_removes_the_roots_of_gone_sessions_and_only_those(fx):
     chk((c.dir / "target" / "f").is_file(), "clean never follows a symlink of the root's shape", "clean deleted through a symlink")
     chk((c.state / "solo-canonical.tmproot").is_file() and (c.state / "solo2-canonical.tmproot").is_file(),
         "clean leaves the records of running sessions alone", "clean removed a running session's record")
+
+
+def test_clean_removes_the_recorded_context_windows_of_gone_sessions_only(fx):
+    # The status line records each session's window under $XDG_STATE_HOME/claude-context-window/<id>.
+    # clean removes the files of sessions that are gone (no live pid record, no listed row), keeps a
+    # live session's, keeps a young file, and leaves anything that is not a plain file.
+    c = Clean(fx, ["gone-canonical", "ghost-canonical"])
+    xdg = c.dir / "xdg"
+    wd = xdg / "claude-context-window"
+    wd.mkdir(parents=True)
+    for sid in ("gone-sess-1", "live-sess-1", "listed-sess-1", "young-sess-1"):
+        (wd / sid).write_text("1000000\n")
+    (wd / ".gone-sess-2.4242").write_text("1000000\n")                      # a leftover temp file
+    for sid in ("gone-sess-1", "live-sess-1", "listed-sess-1", ".gone-sess-2.4242"):
+        old_mtime(wd / sid)
+    fx.live_holder(93222, "ghost-canonical", "live-sess-1")
+    fx.agents("clean/agents.json", [{"pid": P1, "id": "cl1", "name": "gone-canonical", "sessionId": "listed-sess-1",
+                                     "startedAt": fx.now * 1000}])
+    env = {"XDG_STATE_HOME": xdg}
+    r = c.fc("--dry-run", env=env)
+    chk(r.rc == 0 and (wd / "gone-sess-1").exists() and seq(r.out, "would remove", "gone-sess-1"),
+        "clean --dry-run names a gone session's context-window file and removes nothing",
+        "dry-run (rc=%s): %s" % (r.rc, r.out))
+    r = c.fc(env=env)
+    left = sorted(p.name for p in wd.iterdir())
+    chk(r.rc == 0 and left == ["listed-sess-1", "live-sess-1", "young-sess-1"],
+        "clean removes the context-window files of gone sessions (and a leftover temp file) and keeps live, listed and young ones",
+        "context-window files after clean (rc=%s): %s -- %s" % (r.rc, left, r.out))
+    # the live session's process gone: its file goes too
+    fx.drop_holder(93222)
+    r = c.fc(env=env)
+    left = sorted(p.name for p in wd.iterdir())
+    chk(r.rc == 0 and left == ["listed-sess-1", "young-sess-1"],
+        "with its process gone, a session's context-window file is removed", "after the holder left: %s -- %s" % (left, r.out))
 
 
 def test_clean_fails_closed_and_refuses_unknown_arguments(fx):

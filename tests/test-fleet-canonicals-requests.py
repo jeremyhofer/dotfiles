@@ -3329,6 +3329,54 @@ def test_snapshot_a_1m_model_is_measured_against_a_million_tokens(fleet):
     assert got == [1000000, 14.6], "snapshot: a seat launched on a [1m] model is measured against 1,000,000 tokens: %s" % got
 
 
+def _record_window(fleet, session, text):
+    d = fleet.T / "xdg-state" / "claude-context-window"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / session).write_text(text)
+
+
+def test_snapshot_the_window_the_status_line_recorded_wins_over_the_model_and_the_key(fleet):
+    """The status line records each session's measured window; it beats a `[1m]` suffix and the
+    context-window key, and a missing or malformed file falls back exactly as before."""
+    fleet.live_row("cx000001", "alpha-canonical", "idle", "s-cx"); fleet.roster_worker("s-cx")
+    _ctx_transcript(fleet, "s-cx", 145600)
+    # a recorded 1M window, on a seat whose model has no [1m] and whose key is the 200k default
+    _record_window(fleet, "s-cx", "1000000\n")
+    fleet.snapshot()
+    got = [_ctx(fleet, "alpha-canonical", k) for k in ("window", "percent", "windowSource")]
+    assert got == [1000000, 14.6, "measured"], "snapshot: a recorded window beats the 200k key: %s" % got
+    # a recorded 500k window on a [1m] model: the measured value, not the suffix
+    rec = fleet.T / "rec1m.yaml"
+    rec.write_text((fleet.S / "rec.yaml").read_text().replace("canonicalLaunchModel: opus\n", 'canonicalLaunchModel: "opus[1m]"\n'))
+    fleet.mp.setenv("FLEET_RECORD", str(rec))
+    _record_window(fleet, "s-cx", "500000")
+    fleet.snapshot()
+    got = [_ctx(fleet, "alpha-canonical", k) for k in ("window", "windowSource")]
+    assert got == [500000, "measured"], "snapshot: a recorded window beats a [1m] launch model: %s" % got
+    # garbage falls back to the suffix, then (no suffix) to the key
+    for junk in ("", "abc", "0", "-5", "1.5", "12 34", "1e6"):
+        _record_window(fleet, "s-cx", junk)
+        fleet.snapshot()
+        got = [_ctx(fleet, "alpha-canonical", k) for k in ("window", "windowSource")]
+        assert got == [1000000, "model"], "snapshot: a recorded %r falls back to the [1m] suffix: %s" % (junk, got)
+    fleet.mp.setenv("FLEET_RECORD", str(fleet.S / "rec.yaml"))
+    fleet.snapshot()
+    got = [_ctx(fleet, "alpha-canonical", k) for k in ("window", "windowSource")]
+    assert got == [200000, "config"], "snapshot: a garbage recording and no suffix falls back to the key: %s" % got
+    (fleet.T / "xdg-state" / "claude-context-window" / "s-cx").unlink()
+    fleet.snapshot()
+    got = [_ctx(fleet, "alpha-canonical", k) for k in ("window", "windowSource")]
+    assert got == [200000, "config"], "snapshot: no recording is today's behavior (control): %s" % got
+
+
+def test_status_an_over_window_prompt_with_a_measured_window_does_not_say_to_set_the_key(fleet):
+    fleet.live_row("cx000001", "alpha-canonical", "idle", "s-cx"); fleet.roster_worker("s-cx")
+    _record_window(fleet, "s-cx", "200000")
+    line = _ctx_status(fleet, 291452)
+    assert "more than the 200k window" in line and "set context-window" not in line and "recorded" in line, \
+        "status: a prompt over a MEASURED window does not point at the config key: %s" % line
+
+
 def test_snapshot_a_prompt_larger_than_the_window_names_the_window_as_wrong(fleet):
     """A prompt larger than the assumed window proves the window value wrong, not the seat over 100%.
     Measured 2026-11-10: a seat launched as plain `opus` reached 291k tokens with no compaction, and
@@ -3916,6 +3964,9 @@ MUTANTS = [
     ("context-1m", "a [1m] model is measured against 200k",
      'model.strip().lower().endswith("[1m]")', 'model.strip().lower().endswith("[2m]")',
      "test_snapshot_a_1m_model_is_measured_against_a_million_tokens"),
+    ("context-recorded", "the window the status line recorded is ignored",
+     "    if measured:\n", "    if False:\n",
+     "test_snapshot_the_window_the_status_line_recorded_wins_over_the_model_and_the_key"),
     ("context-over-window", "a prompt larger than the window is reported as over 100%",
      "    if tokens > window:\n", "    if False:\n", "test_snapshot_a_prompt_larger_than_the_window_names_the_window_as_wrong"),
     ("work-since-boundary", "a session with exactly 40 tool calls since its park is refused",

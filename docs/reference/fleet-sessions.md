@@ -312,13 +312,18 @@ reads as `unknown`.
 **Context use.** For each live seat the snapshot also records `context`: the prompt size of the
 seat's last main-thread reply, read from its transcript (`input_tokens` + `cache_read_input_tokens` +
 `cache_creation_input_tokens` of that entry's `message.usage`), against its context window, as
-`tokens`, `window`, `percent`, `sessionId` and `at`. The transcript records only the bare model id,
-so the window comes from the seat's declared `canonicalLaunchModel`: one ending in `[1m]` is
-1,000,000 tokens, any other the config key `context-window` (200,000 by default). The window a
-plain alias gets depends on the plan, so a machine sets `context-window` to its own: on 2026-11-10 a
-seat launched as plain `opus` reached 291k tokens with no compaction. A prompt larger than the window
-proves the setting wrong, so it records no percent and `status` prints
-`context 291k, more than the 200k window: set context-window` rather than a false flag. `status` appends
+`tokens`, `window`, `windowSource`, `percent`, `sessionId` and `at`. The transcript records only the
+bare model id, so the window comes from, in order: the value the session's own status line recorded
+(`windowSource` `measured`: the base's `statusline-command.sh` writes the real window size Claude Code hands
+it to `$XDG_STATE_HOME/claude-context-window/<session id>`, one small file per session); else the seat's
+declared `canonicalLaunchModel`, where one ending in `[1m]` is 1,000,000 tokens (`model`); else the config key
+`context-window`, 200,000 by default (`config`). The last two are the fallback for a seat whose status line
+has not rendered yet or a machine without the base's status line. A plain alias's window depends on the plan
+(on 2026-11-10 a seat launched as plain `opus` reached 291k tokens with no compaction), which is why the
+measured value is preferred. A prompt larger than the window proves the value wrong, so it records no percent
+and `status` prints `context 291k, more than the 200k window: set context-window` (or, when the window was
+measured, `... : the status line recorded it, so it may be stale: render it again`) rather than a false flag.
+`fleet-canonicals clean` also removes the recorded files of sessions that are gone. `status` appends
 `context 72.8% (728k of 1000k)` to a seat's line, `context ?` when no figure can be read, and a
 graded flag: `CONTEXT-WATCH` from `context-watch-pct` (50), `CONTEXT-HIGH` from `context-high-pct`
 (65), `CONTEXT-CRITICAL` from `context-critical-pct` (80). The bands follow Jeremy's rule of

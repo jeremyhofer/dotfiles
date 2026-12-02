@@ -32,6 +32,17 @@ Entries are newest first.
 
 ---
 
+## 2026-12-01 (the status line records each session's context window; `fleet-canonicals status` uses it; nothing to do)
+
+Nothing to do. Pull and apply as usual. `statusline-command.sh` now writes the context-window size Claude Code
+passes it to `$XDG_STATE_HOME/claude-context-window/<session id>` (one small file per session, written only
+when the value changes, so a steady render launches no extra process), and `fleet-canonicals status` measures a
+seat's context against that recorded value first, then a `[1m]` launch model, then the `context-window` key.
+A machine that set `context-window` by hand can keep it: it is now the fallback for a seat whose status line has
+not rendered yet. `fleet-canonicals clean` also removes the recorded files of sessions that are gone.
+
+---
+
 ## 2026-12-01 (`wt-fetch-base` runs in Python; nothing to do)
 
 Nothing to do. Pull and apply as usual.

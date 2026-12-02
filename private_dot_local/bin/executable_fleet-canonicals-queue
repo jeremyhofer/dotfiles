@@ -106,8 +106,9 @@ DEFAULTS = {
     "allow-self-refresh": "false",        # true: a canonical may request its own refresh
     "request-idle-states": "done,idle,waiting",  # agents-listing states that are not working
     "snapshot-max-age": "45",             # seconds before the session snapshot is too old to use
-    "context-window": "200000",           # a seat's context window in tokens, unless its declared
-                                          # launch model ends in [1m] (then 1,000,000)
+    "context-window": "200000",           # a seat's context window in tokens when its status line
+                                          # recorded none and its launch model does not end in [1m]
+                                          # (then 1,000,000)
 }
 
 
@@ -2036,11 +2037,16 @@ def seat_declarations(host: str) -> tuple[list[str], dict[str, str]] | None:
 # watched and seats refreshed proactively above 50%. The figure is the prompt size of the session's
 # last main-thread reply, read from its transcript: input_tokens + cache_read_input_tokens +
 # cache_creation_input_tokens of that entry's message.usage (the director's hand method, 06:50).
-# The window is not in the transcript, which records the bare model id, so it comes from the seat's
-# declared launch model: a `[1m]` suffix is 1,000,000 tokens, anything else the config key
-# context-window (200,000 by default). The window a plain alias gets depends on the plan, so a
-# machine sets context-window to its own: on a plan where plain `opus` has 1M (measured 2026-11-10,
-# a seat at 291k with no compaction), the default flags seats falsely.
+# The window is not in the transcript, which records the bare model id. It comes, in order, from
+# (1) the value the session's own status line recorded (Claude Code passes the status line the
+# window size as .context_window.context_window_size; the base's statusline-command.sh writes it
+# per session under
+# $XDG_STATE_HOME/claude-context-window/<session id>), else (2) the seat's declared launch model:
+# a `[1m]` suffix is 1,000,000 tokens, else (3) the config key context-window (200,000 by default).
+# Steps 2 and 3 are the fallback for a seat whose status line has not rendered yet or whose machine
+# does not run the base's status line. The window a plain alias gets depends on the plan (measured
+# 2026-11-10: plain `opus` had 1M, a seat at 291k with no compaction), so absent a recording a
+# machine sets context-window to its own, or the default flags seats falsely.
 TRANSCRIPT_TAIL = 4 * 1024 * 1024
 
 
@@ -2081,11 +2087,44 @@ def transcript_context(session_id: str) -> tuple[float, int, str] | None:
     return None
 
 
-def context_window(model: str, cfg: dict[str, str]) -> int:
-    """MODEL is the seat's declared canonicalLaunchModel, empty when it declares none."""
+SAFE_SESSION_ID = re.compile(r"[0-9A-Za-z_-]+")
+
+
+def recorded_window_dir() -> Path:
+    """Where the status line records each session's window (read at call time, so a test's
+    XDG_STATE_HOME applies)."""
+    return Path(os.environ.get("XDG_STATE_HOME") or HOME / ".local" / "state") / "claude-context-window"
+
+
+def recorded_window(session_id: str) -> int | None:
+    """The window the session's status line recorded: a positive integer in the file named by the
+    session id, else None (no file, an unsafe id, an unreadable or malformed file)."""
+    if not SAFE_SESSION_ID.fullmatch(session_id or ""):
+        return None
+    try:
+        with open(recorded_window_dir() / session_id, "rb") as fh:
+            text = fh.read(64).decode("ascii", errors="replace").strip()
+    except OSError:
+        return None
+    return int(text) if re.fullmatch(r"[0-9]+", text) and int(text) > 0 else None
+
+
+def resolve_window(model: str, cfg: dict[str, str], session_id: str = "") -> tuple[int, str]:
+    """(window tokens, source): `measured` (recorded by the session's status line), `model` (a
+    `[1m]` launch model) or `config` (the context-window key). MODEL is the seat's declared
+    canonicalLaunchModel, empty when it declares none."""
+    measured = recorded_window(session_id)
+    if measured:
+        return measured, "measured"
     if model.strip().lower().endswith("[1m]"):
-        return 1_000_000
-    return as_int(cfg, "context-window")
+        return 1_000_000, "model"
+    return as_int(cfg, "context-window"), "config"
+
+
+def context_window(model: str, cfg: dict[str, str]) -> int:
+    """The window with no session to measure: the model suffix, else the config key. Kept for
+    callers that have no session id; seat_context uses resolve_window."""
+    return resolve_window(model, cfg)[0]
 
 
 def seat_context(model: str, sids: set[str], cfg: dict[str, str]) -> dict | None:
@@ -2094,16 +2133,16 @@ def seat_context(model: str, sids: set[str], cfg: dict[str, str]) -> dict | None
     if not found:
         return None
     (_m, tokens, at), sid = max(found, key=lambda f: f[0][0])
-    window = context_window(model, cfg)
+    window, source = resolve_window(model, cfg, sid)
     if tokens > window:
         # A prompt cannot exceed its window, so the window value is what is wrong. Measured
         # 2026-11-10: a seat launched as plain `opus` reached 291k tokens with no compaction while
         # the 200,000 default applied, and status flagged it CONTEXT-HIGH at 145.7%. No percent is
         # recorded rather than a false one; status names the window as the thing to fix.
         return {"tokens": tokens, "window": window, "percent": None, "overWindow": True,
-                "sessionId": sid, "at": at}
+                "windowSource": source, "sessionId": sid, "at": at}
     return {"tokens": tokens, "window": window, "percent": round(100 * tokens / window, 1),
-            "sessionId": sid, "at": at}
+            "windowSource": source, "sessionId": sid, "at": at}
 
 
 VERSION_RE = re.compile(r"\b(\d+\.\d+\.\d+)\b")

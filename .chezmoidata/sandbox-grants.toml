@@ -46,6 +46,20 @@ reason = "The request queue behind `fleet-canonicals request`, kept in the same 
 inSession = true
 
 [[sandboxGrants]]
+tool = "fleet-canonicals"
+kind = "write"
+value = "~/.local/state/claude-context-window"
+reason = "`clean` removes the context-window files of gone sessions, which the status line records per session (outside any sandbox); a seat may run `clean` from its session."
+inSession = true
+
+[[sandboxGrants]]
+tool = "fleet-canonicals-queue"
+kind = "write"
+value = "~/.local/state/claude-context-window"
+reason = "Only reads each seat's recorded context window here; it writes nothing, so no grant is needed."
+inSession = false
+
+[[sandboxGrants]]
 tool = "fleet-slot"
 kind = "write"
 value = "~/.local/state/fleet-canonicals"

@@ -77,7 +77,30 @@ fi
 # Context window: pre-computed % + raw token counts
 used_pct=$(echo "$input" | jq -r '.context_window.used_percentage // empty')
 used_tokens=$(echo "$input" | jq -r '.context_window.total_input_tokens // empty')
-max_tokens=$(echo "$input" | jq -r '.context_window.context_window_size // empty')
+# The window size and the session id come from ONE jq read (tab separated), split with parameter
+# expansion: this script runs on every render, and each process launch costs real CPU on a managed Mac.
+ctx_ids=$(echo "$input" | jq -r '[(.context_window.context_window_size // ""), (.session_id // "")] | map(tostring) | join("\t")')
+max_tokens=${ctx_ids%%$'\t'*}
+session_id=${ctx_ids#*$'\t'}
+
+# Record this session's measured context window for tools that read sessions from outside (the
+# window is in no transcript): one small file per session, <state>/claude-context-window/<id>.
+# Nothing here may break or slow a render, so it is silent, always succeeds, and in the steady state
+# (size unchanged) launches NO process: the read is a builtin, and mkdir and mv run only when the
+# value changes. The id is checked as a safe file name first; a size must be a positive integer.
+record_context_window() {
+  local sid=$1 size=$2 dir cur='' tmp
+  case "$sid" in ''|.*|*[!0-9A-Za-z_-]*) return 0 ;; esac
+  case "$size" in ''|*[!0-9]*|0*) return 0 ;; esac
+  dir="${XDG_STATE_HOME:-$HOME/.local/state}/claude-context-window"
+  IFS= read -r cur < "$dir/$sid" 2>/dev/null || true
+  [ "$cur" = "$size" ] && return 0
+  [ -d "$dir" ] || mkdir -p "$dir" || return 0
+  tmp="$dir/.$sid.$$"
+  if printf '%s\n' "$size" > "$tmp"; then mv -f "$tmp" "$dir/$sid" || rm -f "$tmp"; fi
+  return 0
+}
+record_context_window "$session_id" "$max_tokens" >/dev/null 2>&1 || true
 
 # Effort level (reasoning models only)
 effort=$(echo "$input" | jq -r '.effort.level // empty')
