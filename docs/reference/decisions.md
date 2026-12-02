@@ -1,0 +1,432 @@
+# The decisions behind these dotfiles
+
+I've ordered these from the OS up to the AI agents that make most of the changes here now. The
+[README](../../README.md) has the short version.
+
+## 1. Arch on my own machines, macOS where I need it
+
+My personal machines run Arch Linux. I run Arch to learn how the system fits together, and I already
+had a hardened install I understood end to end: full-disk encryption, Secure Boot with my own keys,
+and btrfs snapshots. There are Macs in the mix too, one at home and a managed one at work, so
+everything in this repo has to work on macOS as well.
+
+What else I looked at: CachyOS and the other Arch derivatives, the immutable distributions (Fedora
+Silverblue, openSUSE Aeon and similar), NixOS, and the traditional stable ones like Debian and
+Fedora. The immutable distributions and NixOS each bring their own way of managing the whole system,
+and I didn't want to change how every machine is managed at once. CachyOS mostly offers tuned
+defaults, and I'd rather set those up and own them myself. Nix is still on my list, as an experiment
+on a spare machine and not on the ones I use every day.
+
+System packages sit underneath the dotfiles. On Arch they're declared with konfigkoll in a separate
+system repo, and on macOS the base ships a [`Brewfile`](../../Brewfile) that `bootstrap-mac.sh` runs
+through Homebrew Bundle. I went with one tool per OS. Ansible could cover both, but it's imperative
+and handles the AUR poorly.
+
+What it costs: two package tools to learn. konfigkoll is young, has one maintainer and can't install
+AUR packages, so those go through a small `yay` recipe. I haven't turned on its full apply yet,
+since it removes any package that isn't declared, so for now I install with pacman and add the
+declaration by hand. Keeping konfigkoll long term is still an open question.
+
+## 2. zsh, tmux and Neovim
+
+Neovim is a hard requirement for me, on LazyVim. zsh with oh-my-zsh is the shell, and tmux is where
+my real multiplexing happens. I like keyboard-driven window management, but more than 95% of the
+time my splits are tmux panes, so the window manager is a soft preference.
+
+On Linux the window manager is sway on Wayland, started from the login shell through uwsm with no
+display manager. i3 on X11 stays installed as a break-glass session. I picked sway for i3 muscle
+memory and the same config style I've used for years. niri has better fractional scaling and KDE
+Plasma has the better HDR and accessibility story, so those stay on the list as experiments. The
+terminal is Ghostty, picked over kitty and WezTerm for native Wayland with correct HiDPI and a
+native macOS build. kitty-protocol images don't pass through tmux, so inline images in Neovim only
+work outside it.
+
+Where shell configuration goes took the most thought. zsh reads different files for login,
+interactive and non-interactive shells, and things kept breaking in whichever context skipped the
+file they lived in, `ssh host cmd` and AI agents most of all. So there's a rule:
+
+1. `.zshenv` holds every exported variable, PATH included. Every zsh reads it, so it has to be fast
+   and print nothing.
+2. `.zprofile` is for login actions only, like starting the graphical session.
+3. `.zshrc` is the interactive side: prompt, aliases, completions, history.
+4. `.zlogin` and `.zlogout` are unused on purpose.
+
+Values the desktop session needs too, like `SSH_AUTH_SOCK`, are defined once in chezmoi data and
+rendered into `~/.zshenv` and `~/.config/environment.d/` at apply time. I looked at having `.zshenv`
+parse `environment.d` at runtime (Linux only, and slower on every shell start) and at keeping two
+copies with a lint to catch drift (that only catches drift after the fact). Rendering it at apply
+time needs a little template machinery.
+
+## 3. chezmoi over GNU stow
+
+The repo started in 2020 as plain files, moved to GNU stow in late 2021 and to chezmoi in June 2026.
+stow only makes symlinks. Once I needed one source to render differently per OS and per machine,
+secrets pulled in at apply time and scripts around an apply, I'd outgrown it.
+
+What else I looked at: yadm, dotbot, rcm, vcsh and a bare git repo all cover less of that list. Nix
+home-manager would give me the strongest reproducibility of anything, but Nix isn't allowed on my
+work machine and I wanted one toolset everywhere, so it was out.
+
+The chezmoi features this setup depends on:
+
+1. Templates, so one source renders by OS and machine.
+2. `run_` scripts before and after an apply. The tests and the service reloads hook in there.
+3. `modify_` scripts, which merge into a file an app also writes, like Claude Code's
+   `settings.json`.
+4. Externals fetched as pinned archives (oh-my-zsh, the tmux plugin manager). Archives and not git
+   clones, so a failed fetch or a git URL rewrite can't break an apply halfway through.
+5. A second instance with its own source, config and state. That's the private layer (next section).
+
+What it costs: chezmoi copies files into place, so I edit the source and apply. An edit to a
+deployed file gets overwritten by the next apply. Apps that rewrite their own config need `create_`
+or `modify_`. And an apply rewrites a live machine, which is what the tests in section 6 are for. If
+you want out, `chezmoi purge` removes chezmoi's own state and leaves every deployed file in place.
+
+## 4. A public base and a private layer
+
+I wanted to publish my dotfiles without leaking anything, and to run the same base at home and at
+work. The base has the mechanisms: shell startup, the git hooks, the agent settings merge. My
+signing identity, hosts and project list go in the private layer. There's one private layer per
+domain (home, and one per employer).
+
+A file goes in the base unless it has one of five reasons to be private: it's a secret, an identity,
+infrastructure only that domain has, the domain's internal identifiers, or the domain's own context.
+A mechanism that needs private data gets split. The mechanism lives here and the data reaches it
+through one of four seams:
+
+1. a fragment file under `~/.dotlocal/`, like `~/.dotlocal/gitconfig`, which `~/.gitconfig` includes
+   last so it can override any key
+2. chezmoi data, like the machine's domain
+3. a repository manifest listing my repos and what each one needs
+4. an environment variable with a default
+
+Every base file has to work when the private layer supplies nothing, so a machine with only the base
+is a complete, generic machine. [`private-layer.md`](private-layer.md) documents every seam.
+
+The private layer is a second chezmoi instance, run with the `chezmoi-overlay` wrapper. My first
+version was a private repo cloned into `~/.dotlocal` as a chezmoi external, with a hand-written
+deploy script, no templating and two clones I could edit by mistake. I replaced it in the first week
+on chezmoi. I also ruled out a git submodule, since `.gitmodules` would publish the private repo's
+URL. Keeping two repos means a private file isn't in this tree at all, so it can't be committed here
+by accident.
+
+What it costs:
+
+1. A wrapper, a second config and a second state database, plus the rule that the two layers never
+   manage the same file. `setup/overlay-doctor` reports any file they share.
+2. The base can't push a change into a private layer. When one has to follow, `CHANGELOG.md` says so
+   in an ACTION entry.
+3. Every new domain needs its own layer. `setup/scaffold-overlay` starts one from
+   `overlay-skeleton/` and `overlay-doctor` reports what's still missing. I picked that over a sync
+   tool copying the shared parts into every private layer, which would have brought back the drift I
+   was trying to get rid of.
+
+## 5. Git hooks that run in every repository
+
+The checks I can't afford to skip run as git configured hooks, declared once in
+[`dot_gitconfig`](../../dot_gitconfig). Git 2.54 added these: hooks defined in config that run in
+every repository with no per-clone install. On every commit:
+
+1. a secret scan, gitleaks over the staged changes
+2. a leak guard that refuses my private terms (internal hostnames, project ids, paths into private
+   notes) outside the repos allowed to hold them, on commit and again on push
+3. an American-spelling check on added markdown lines and commit messages, in my own repos only
+4. the repository's own tracked gates, from its `.githooks/` or `.husky/` directory
+
+My first version was a global `core.hooksPath` pointing at a dispatcher script that ran the guard,
+then chained to the repo's own hook. It worked until a repo set its own `core.hooksPath`, which
+quietly replaced mine. In one day I found two repos where the guard had been off for who knows how
+long, and I found both by accident. Git doesn't warn you when `core.hooksPath` points at a directory
+that doesn't exist, it just runs no hooks. I patched in a second route through husky next, then
+measured that husky only runs its init script for hook events the repo defines, so a repo could be
+guarded for one event and unguarded for another. With configured hooks, a repo's own
+`core.hooksPath` doesn't bypass the global hooks, measured on git 2.55.
+
+What else I looked at: lefthook, pre-commit, simple-git-hooks, overcommit, git templates and
+gabyx/githooks. None of them runs regardless of what a project declares, and most install themselves
+as `core.hooksPath` and inherit the same override problem. Server-side scanning only catches a
+secret once it's already in local history.
+
+The secret scan runs gitleaks twice, first with a floor config that is just gitleaks' default rules,
+then with the repo's own config if it has one. The floor is there because a repo config that defines
+its own rules without `useDefault = true` replaces the defaults entirely. I tested it with an age
+private key, which passed under such a config and was refused under the floor. The scan takes about
+30 ms on a 40-file change.
+
+What it costs:
+
+1. Older git ignores configured hooks without a warning. macOS ships an older git, so on a Mac the
+   Homebrew git has to come first on PATH. `hook-doctor` checks each worktree once a day by running
+   every hook against a clean change and a planted one.
+2. One deliberate local setting can switch a hook off. I accepted that, and `hook-doctor`'s probe
+   catches it.
+3. gitleaks and codespell become requirements for committing. If one is missing, the commit is
+   refused.
+
+## 6. Tests gate every apply
+
+An apply rewrites a machine I'm using. A broken `~/.zshrc` breaks every new terminal and a broken
+git hook refuses every commit in every repo. So test suites run before chezmoi writes anything, and
+a failure stops the apply with the live config untouched.
+
+Every tool and script has a suite in [`tests/`](../../tests/), and Nx runs each suite as a cached
+task. Nx is only a test cache here. A suite replays its last pass when none of the files it reads
+has changed, so an apply runs the suites a change can break and replays the rest.
+[`tests/coverage.map`](../../tests/coverage.map) says which files each suite reads, and a tracked
+file no line claims is refused at commit.
+
+| When | What runs |
+| --- | --- |
+| every commit | the fast suites for the staged files |
+| landing on `main` | every suite, cached |
+| before each apply | the fast suites, plus the slow ones a working machine can't do without (the apply itself and launching agent sessions). A failure refuses the apply |
+| after each apply | the other slow suites, uncached, in the background. A failure raises an alert |
+| nightly | every suite uncached, plus mutation tests and an audit of each suite's declared inputs |
+
+Until December 1 every suite ran before every apply and again after it. Over two weeks in late
+November the median wait before an apply was 1.4 minutes on my Linux workstation and 1.8 on my home
+Mac. The cold runs were the problem: 19 minutes at worst on the workstation, and over 50 minutes on
+my managed work Mac catching up about 220 commits, where suites ran 9 to 21 times slower than at
+home. That's not acceptable for something I run several times a day.
+
+Now each machine has a time budget: 2 minutes for a warm run before the apply, 5 for a cold run or
+any run after it, 120 seconds for one suite. Going over budget is logged as a finding, and the fix
+is a faster suite. No test is removed, skipped or weakened to fit the budget, but a slow suite can
+be split, and slow suites nothing depends on right away moved after the apply. On 2026-12-02 a small
+change on my workstation ran 9 suites, replayed 109 and passed the gate in 22 seconds. The run after
+the apply took 119 seconds.
+
+What else I looked at: dropping the check before the apply entirely, but when tools used Python
+syntax my work Mac's Python couldn't load, that check refused every apply there instead of deploying
+them. I also looked at a remote Nx cache shared across machines. That's one more service to run and
+secure, a pass on one machine would stand in for another's run, and my work Mac can't reach home
+services anyway.
+
+What I gave up: a failure in a suite that runs after the apply is found after deploying. A break
+across tools shows up at landing instead of at commit. And a suite that reads a file it didn't
+declare can replay a stale pass until the nightly audit catches it, within a day. I judged that risk
+low.
+
+## 7. mise for runtimes and project environments
+
+mise installs and selects each repo's runtimes and loads its per-project environment. It replaced
+fnm for Node and direnv for environment variables in November 2026.
+
+fnm and direnv both hook an interactive shell's `cd`, and an agent's shell never runs those hooks.
+Claude Code's Bash tool runs from a snapshot of the shell taken at launch. I caught a session
+running Node 26 in a repo pinned to 24. mise works through shims, small launcher stubs on PATH, so
+every context gets the repo's pinned version: terminals, agent sessions, systemd timers, editors. No
+`mise activate` and no shell hook.
+
+Along with it:
+
+1. One Node release across all my active projects, pinned exactly (26.13.0 today) with 26 as the
+   floor, and the projects move together. Before that a full gate ran 23 minutes under the wrong
+   Node and failed on a changed SBOM.
+2. Python has a floor of 3.15 and a pin of 3.15.2. At home mise installs Python too, and uv handles
+   packages and virtualenvs on top of it.
+3. Per-project secrets moved out of `.envrc` files into SOPS-encrypted files mise reads. Two of my
+   three `.envrc` files held plaintext secrets, eight in all.
+4. At home, repos without Nx define mise tasks instead of `just` recipes. In an Nx repo Nx is the
+   only task runner, and mise doesn't wrap it.
+
+What else I looked at: keeping fnm and direnv and giving each repo a pinned PATH in its Claude Code
+settings (a full PATH per repo, rewritten on every pin change, and it covers Claude Code and nothing
+else). mise next to fnm and direnv (two version managers on one PATH, and mise's docs call running
+it with direnv unsupported). asdf or Volta (not what work uses, and Volta is JavaScript only).
+
+What it costs: mise does a lot, has one dominant maintainer and releases every day or two. I don't
+pin mise itself. It follows the package manager, with a minimum version and a test suite at every
+apply. Its trust model needs care, as mise runs a project's `[env]` code: `mise trust` on a file
+trusts its whole directory, so each repo opts in through my manifest instead of me trusting by hand.
+Some settings only take effect from `miserc.toml` even though `mise settings get` reports them from
+a drop-in, and that cost me time. `just` isn't gone yet, a few justfiles still need porting. The
+base also keeps the fnm and direnv hooks as a fallback for a machine that hasn't switched
+(`miseActive` unset in its chezmoi data).
+
+## 8. Python over shell for tools
+
+New tools are Python, standard library only or a single-file `uv run --script` with exact pinned
+dependencies. [`tests/test-no-new-shell.py`](../../tests/test-no-new-shell.py) refuses any new shell
+script, and the allowlist of existing ones only shrinks. It's at 103 today, down from 127 at the end
+of November. Bootstrap steps that run before Python exists and thin wrappers that only exec another
+program stay shell.
+
+Why:
+
+1. Process launches. On my managed work Mac an endpoint-security agent inspects every exec, at about
+   14 ms of its CPU each. A shell tool forks for every `grep`, `sed` and subshell. The tools under
+   test launched about 161,000 programs across my eleven heaviest suites, and about half came from
+   one small shell tool that read my repo manifest. Ported, `fleet-repo check` went from 127
+   launches to 4 and `kb lint` on a 40-record fixture from 1,455 to 2.
+2. Portability. A GNU-only flag errors on a Mac's BSD tools, and `$(...)` turns the error into an
+   empty string. One freshness check of mine refused every input on the Mac while its whole suite
+   passed on Linux.
+3. Correctness. The shell leak guard had silent passes, like invalid UTF-8 making grep treat the
+   input as binary and match nothing. The Python port refuses those cases.
+
+What else I looked at: keeping shell and batching the external calls (the forks were the shell's own
+subshells and pipelines, batching doesn't touch those). A compiled Go or Rust binary: on my work Mac
+a locally built binary paid 55 ms per launch, more than Python's 44, and it needs a toolchain and a
+build on every machine.
+
+What it costs: an interpreter start per call. Tools have to load on Python 3.9 since a fresh Mac's
+`/usr/bin/python3` is Apple's 3.9, and a test refuses newer syntax. A Python git hook needs
+`python3` on git's PATH, so `hook-launcher` falls back to the machine's Python when mise's won't
+start. The no-new-shell test stopped new scripts, but the old ones weren't ported until the work
+Mac's apply ran for 50 minutes.
+
+## 9. Tools instead of runbooks
+
+If I do something a second time, it becomes a tested tool. The first run can follow a written
+procedure, the second one builds the tool. A tool runs the same way on every machine, so no step
+gets skipped or done differently, and it costs an AI agent far fewer tokens than re-reading a README
+and retyping the steps. Until the tool exists, the run is called out as manual.
+
+Three examples:
+
+1. `hook-doctor`. After the guard outages in section 5, the first fix included a manual check. Both
+   outages had already lasted through ordinary daily use, so a step someone has to remember wasn't
+   going to hold. `hook-doctor` runs each guarded hook against a clean change and a planted one, per
+   worktree, once a day.
+2. `fleet-repo` replaced a written runbook for setting up a repo. It makes each repo on disk match
+   its entry in my manifest.
+3. `image-bump` replaced a nine-step, hand-run update of a pinned container image: release notes,
+   digest, scan, migrations, backup, pin, deploy, check. The procedure lives in the tool, and each
+   service has a small descriptor.
+
+What it costs: each tool needs tests that have been seen to fail, and upkeep. The tool gets built
+the second time I do the thing, which makes that run slower. "Second time" is a judgment call, and
+nothing enforces it.
+
+## 10. AI agents work under written standards
+
+Most changes here are made by Claude Code sessions working with me: 808 of the 885 commits since the
+move to chezmoi carry an AI co-author trailer, as of 2026-12-02. So the agent is configured like
+everything else, from versioned files.
+
+Guidance goes in [`dot_claude/CLAUDE.md.tmpl`](../../dot_claude/CLAUDE.md.tmpl) and
+[`dot_claude/standards/`](../../dot_claude/standards/). Agents and subagents can ignore prose, so
+anything that has to be obeyed goes in settings, the sandbox or hooks. Procedures go in skills,
+which load by name when a situation calls for them.
+
+The standards record the incident behind each rule. The first one, verify before asserting, came out
+of thirteen false greens across two of my projects in three weeks: a check counts as evidence only
+after it's been seen to fail on a deliberate defect.
+
+Always-on context costs tokens on every request, so it's on a budget. `context-footprint` measures
+it, and in September a session loaded about 29,400 tokens against a 25,000 budget, so rules moved
+out of the always-on set. A rule only goes always-on if its failure can't be noticed from inside the
+task. Procedures that a situation announces go in skills. A domain's own always-on rules live in a
+knowledge base (`kb`) and are generated into one file every session imports.
+
+What else I looked at: distributing config as Claude Code plugins (not available on my managed work
+machine), copying config into each project (the drift I was trying to fix), and memory databases
+like mem0 or Letta, where the database is the truth. I want plain files in git to be the source of
+truth, with any index built on top of them.
+
+What it costs:
+
+1. Skills aren't reliably used. On a copy of my live config, `fault-isolation` was invoked in 1 of
+   10 trials of a task written for it, and 10 of 10 once three rarely used skills left the listing.
+2. Measuring agent behavior is hard to get right. I ran a benchmark of the always-on rules, and an
+   audit found a grader artifact behind one of its results. Its numbers are withdrawn until I rerun
+   it.
+3. On my managed work machine, user hooks and denies are dropped. Skills still work.
+4. Claude Code changes often, and behavior I rely on has to be checked again after updates. That's
+   what `seam-probe` is for.
+
+## 11. Sandboxes and least privilege for agents
+
+Agents' shell commands run in Claude Code's sandbox, bubblewrap on Linux and Seatbelt on macOS. The
+OS enforces the boundary for every command and its children, so a script an agent writes and then
+runs is bounded the same as a direct command. Each tool gets only the access it needs, and every
+grant is written down with its reason.
+
+I tried inspecting command text first. My `rm` guard denied `rm -rf /etc/x` and allowed `bash
+./cleanup.sh`, `make clean`, `python3 -c 'shutil.rmtree(...)'`, `find -delete` and `git clean -fdx`.
+It had also been broken on macOS for months, three different ways. I kept it as a speed bump and
+moved containment to the sandbox.
+
+The sandbox policy itself comes from the private layer, since it names my paths. What the base ships
+is the grants: [`.chezmoidata/sandbox-grants.toml`](../../.chezmoidata/sandbox-grants.toml) has one
+row per tool and grant (32 rows, 28 tools today), each with a reason. A test refuses a base tool
+that writes under `~/.local/state` or `~/.cache` without a row, and `sandbox-grants check` reports a
+grant a machine is missing or one that has no effect.
+
+A few details from setting it up:
+
+1. The sandbox needs `enabled`, `failIfUnavailable` and `allowUnsandboxedCommands: false` together.
+   With `socat` missing, `enabled: true` alone let a session write outside its directory without any
+   notice.
+2. Allow lists merge across settings scopes, so I put the boundary in deny rules.
+3. Each project declares its live data paths in my manifest, and they're denied to every session,
+   the owning project's included. Only the application, its scheduled jobs or me at a terminal touch
+   them.
+
+What it costs: the sandbox covers shell commands only. Claude Code's file edit tools rest on
+permission rules, which are weaker. On Linux every Unix socket has to be allowed, or the ssh agent
+and every git push fail. Some grants are ignored without an error, like a repo-level grant under an
+admin-required sandbox. And the rules shift between Claude Code builds, so after an upgrade every
+long-lived session gets refreshed.
+
+## 12. A fleet of long-lived agent sessions
+
+I run several long-lived Claude Code sessions, one per project, each with a name declared in my repo
+manifest. A new process can take over the name and its work. When a session parks it writes a dated
+handoff, and its successor starts from that file. A director session coordinates across projects and
+brings me one consolidated set of questions instead of every session asking on its own.
+`fleet-canonicals` runs all of it, see [`fleet-sessions.md`](fleet-sessions.md).
+
+A sandboxed session can't start or stop sessions, so lifecycle changes go through a queue. A session
+writes a request file, and a runner outside the sandbox (a systemd timer on Linux, a LaunchAgent on
+macOS, every minute) checks it and runs it: the session has to be declared for this machine, the
+request is under 10 minutes old, there are hourly limits, a working session is never stopped, and
+starts are refused once weekly usage passes 85%.
+
+I started by writing a scheduled resume for sessions that hit usage limits. Then I looked at a month
+of data: 105 sessions, none ended by a usage limit, none filled its context, and 81% ended when I
+stopped replying. The cost that mattered was cold cache reloads, where 0.6% of cache-write events
+carried 33% of cache-write tokens. I deleted the scheduled resume. Now sessions park at a natural
+break between 35 and 40% of their context and a fresh one picks up from the handoff.
+
+What else I looked at for the queue: a sandbox exclusion for the lifecycle commands, a supervisor
+that keeps sessions up, and me running every start and stop by hand.
+
+What it costs: the queue is new code running outside every sandbox, on every machine, and the runner
+can't authenticate who sent a request. It takes the sender's name from the file. Claude Code stops
+an unattached background session after about an hour idle, so sessions without work go away. Each
+standing session also draws on the same usage window. Some behaviors are still provisional, like how
+the runner decides I'm attached to a session.
+
+## 13. Worktrees for every parallel stream of work
+
+`mani` syncs my repos from an explicit manifest and `worktrunk` (`wt`) manages worktrees. I've used
+a large homegrown CLI that did both, and it grew opaque and hard to remember, so I didn't want to
+build my own. Both are small single binaries with plain git underneath, easy to replace.
+
+Each repo is a standard clone with its worktrees nested at `<repo>/.claude/worktrees/<branch>`, the
+same directory Claude Code uses for its own. The rule for when to use one: isolate when more than
+one writer may touch the checkout at once, or when landing has an outside effect like a deploy.
+Running in the background or not doesn't matter. So a long-lived session edits its own checkout in
+place, and the subagents it starts each get a worktree.
+
+This took three layouts in under three months: a bare container with sibling worktrees, then a
+standard clone with `.worktrees/`, then `.claude/worktrees/`. Most of the churn came from Claude
+Code's sandbox. One release made commits fail in any worktree a session hadn't created or been
+given.
+
+What it costs:
+
+1. Deleting a checkout deletes every worktree nested in it, unpushed work included. Worktrees go
+   through `wt remove`, never `rm`.
+2. The worktree directory has to be in the repo's `.gitignore`, or tools that walk the tree meet a
+   second copy of the repo. Nx fails to load its plugins.
+3. chezmoi reads `.chezmoidata` in every directory under its source root. In this repo that means a
+   worktree on an older base can replace the checkout's data during an apply. It happened on
+   2026-12-02 and the sandbox grants rendered one row short. The check before an apply now refuses
+   it.
+4. On btrfs, `.claude/worktrees` is its own subvolume, so snapshots skip worktrees. The trade is
+   that uncommitted work in a worktree can't be restored from a snapshot, so I commit early.
+5. worktrunk has one maintainer and isn't 1.0 yet, so the version is pinned and I watch it.
+

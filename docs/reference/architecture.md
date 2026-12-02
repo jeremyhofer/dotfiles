@@ -6,7 +6,7 @@ for a domain to plug in.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="architecture-dark.svg">
-  <img src="architecture-light.svg" alt="Two chezmoi sources apply into one home directory. The public base supplies every mechanism: shell, editor, git, Claude Code configuration and tools. A private layer, one per domain and never published, supplies identity, secrets, hosts and its own context through four seams: fragment files under ~/.dotlocal, chezmoi data, the repository manifest and environment variables. System packages are installed first, underneath both, and checks run on every commit and on each machine." width="100%">
+  <img src="architecture-light.svg" alt="Two chezmoi sources apply into one home directory. The public base, published on GitHub, supplies every mechanism: shell, editor, git, Claude Code configuration, command-line tools, the session fleet and background services. Every apply passes a gate first: the fast and critical test suites run through Nx, which replays the suites a change did not touch from its cache, and a failure writes nothing. The other slow suites run after the apply. A private layer, one per domain and never published, supplies identity, secrets, hosts and the domain's own context, including its knowledge base rules, through four seams: fragment files under ~/.dotlocal, chezmoi data, the repository manifest, and environment variables. System packages are installed first, underneath both. Checks run on every commit, before a change lands, around every apply, nightly, and against the machine's own Claude Code build." width="100%">
 </picture>
 
 ## Three layers
@@ -102,10 +102,8 @@ suites `tests/coverage.map` declares `slow` wait for `land`), replaying from
 Nx's cache each suite whose inputs (its paths in `tests/coverage.map`) the commit did not change, and
 the pre-push hook is a floor against pushing a private key or the private layer's address. The
 suites run around an apply through Nx too: the
-generated chezmoi config carries a `hooks.apply.pre` that runs `tests/pre-apply.sh` (every suite,
-replayed from Nx's cache where its inputs did not change; a failure aborts the apply) and a
-`hooks.apply.post` that runs `tests/post-apply.sh` (every suite, uncached, in the background; it
-alerts on a failure). So an apply needs the Node version the repository pins: `[tools] node` in
+generated chezmoi config carries a `hooks.apply.pre` that runs `tests/pre-apply.sh` (the fast tier and the slow suites declared `critical`, replayed from Nx's cache where their inputs did not change; a failure aborts the apply) and a
+`hooks.apply.post` that runs `tests/post-apply.sh` (the other slow suites, uncached, in the background; it alerts on a failure). So an apply needs the Node version the repository pins: `[tools] node` in
 `mise.toml` (a `.nvmrc` beside it, if one is ever added back, must agree). It runs through
 `mise exec` where mise is active (`DOTFILES_MISE_SHIMS` set) and `mise` is on `PATH`, else through
 `fnm exec`, else a `node` on `PATH` of the pin's major; nothing is installed on the apply path.
@@ -201,8 +199,8 @@ stays on `PATH`.
 | Check | When | Covers |
 | --- | --- | --- |
 | `tests/apply-suites.py check` | every commit here, unless only documentation changed | every suite not declared `slow` in `tests/coverage.map`, through Nx on what is staged (`check --all` adds the slow ones, as publish-check does), each replayed from Nx's cache when its inputs did not change; a tracked file no `tests/coverage.map` line claims is refused (`test-coverage-map.py`) |
-| `tests/pre-apply.sh` | every `chezmoi apply` of the base, before anything is written | every suite through Nx, each replayed from Nx's cache when its inputs (its `tests/coverage.map` paths, tool versions, and whether it ran in a sandbox) did not change; a failure, or no usable Node, aborts the apply on every OS, keeps the report in `~/.local/state/dotfiles/pre-apply-<time>.log` (newest 5) and calls the alert hook; skipped, saying so, while the suites' tools are missing; writes `start`, `skipped` and `refused` to the apply ledger |
-| `tests/post-apply.sh` | every `chezmoi apply` of the base, after it, detached | every suite through Nx, uncached; a failure calls the machine's alert hook (`~/.config/dotfiles/alert`) and is written to `~/.local/state/dotfiles/post-apply.last`; writes `deployed` (before it detaches), then `post-pass` or `post-FAIL`, to the apply ledger (`apply-status` reads it) |
+| `tests/pre-apply.sh` | every `chezmoi apply` of the base, before anything is written | the fast tier and the `critical` slow suites through Nx, each replayed from Nx's cache when its inputs (its `tests/coverage.map` paths, tool versions, and whether it ran in a sandbox) did not change; a failure, or no usable Node, aborts the apply on every OS, keeps the report in `~/.local/state/dotfiles/pre-apply-<time>.log` (newest 5) and calls the alert hook; skipped, saying so, while the suites' tools are missing; writes `start`, `skipped` and `refused` to the apply ledger |
+| `tests/post-apply.sh` | every `chezmoi apply` of the base, after it, detached | the slow suites not declared `critical`, through Nx, uncached; a failure calls the machine's alert hook (`~/.config/dotfiles/alert`) and is written to `~/.local/state/dotfiles/post-apply.last`; writes `deployed` (before it detaches), then `post-pass` or `post-FAIL`, to the apply ledger (`apply-status` reads it) |
 | `tests/apply-suites.py land` | `land check`, before a change lands on `main` (`git config land.gate`) | every suite through Nx, each replayed from Nx's cache when its inputs did not change (a tree whose commit hook passed replays in seconds), without the mutant tests; no uncached run and no input audit, which run nightly; Linux only |
 | `tests/apply-suites.py nightly` | nightly at 03:30, on a Linux machine whose owner enabled the user timer `dotfiles-nightly-audit` | in a fresh clone of `main`: every suite uncached with the mutant tests (`RUN_MUTANTS=1`), then `verify-task-io` over every cached suite (all but `test-mise-installed.py`): each run alone under an inotify watch, refusing a read its declared inputs do not cover; blocks nothing; a failing suite, a gap, or a run that could not happen calls the alert hook; result in `~/.local/state/dotfiles/nightly-audit.last` |
 | `secret-scan`, `leak-guard` | every commit and push, in every repository | plaintext secrets; a domain's private terms |
@@ -220,7 +218,7 @@ flowchart LR
   log -- no --> push
   entry --> push["Push"]
   push --> pull["Each machine pulls,<br/>reads the changelog"]
-  pull --> apply["chezmoi-overlay apply<br/>chezmoi apply<br/>(every suite first)"]
+  pull --> apply["chezmoi-overlay apply<br/>chezmoi apply<br/>(the gate first)"]
   apply --> doctor["overlay-doctor<br/>hook-doctor"]
 ```
 
