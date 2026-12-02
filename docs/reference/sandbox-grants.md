@@ -100,7 +100,8 @@ Code sessions, so it runs from a plain terminal: `seam-probe verify shared-repo-
 runs the red of each plant and then the case, and refuses if Claude Code updates between them. A cell
 that fails with a `bwrap` "Can't open source" or "Can't find source path" is a placeholder race between
 sessions, not a refusal, and reads INCONCLUSIVE. Until it has run on a machine, the rule there
-is the documentation's.
+is the documentation's. Running the probe as a machine check, and reading its verdicts, is
+[`seam-probe.md`](seam-probe.md).
 
 ## Checking a machine
 

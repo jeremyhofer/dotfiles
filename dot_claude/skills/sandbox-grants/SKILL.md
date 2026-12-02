@@ -91,6 +91,13 @@ Exit 2 means an input is unreadable; its message names the file. `sh setup/overl
 A passing check proves the settings carry the grants, not that the refused command now works:
 retry the command itself, which is the claim.
 
+**Measure it where the documentation is not enough.** Which layer grants what to which seat, and
+whether Claude Code's own worktree tools work under a machine's policy, are measured by `seam-probe`
+cases run from a plain terminal (`seam-probe verify shared-repo-seats nested-grants`, the
+`builtin-worktrees` suite). Which cases to run on a new or managed machine, the trust prep, the
+verdicts and how to read a FAIL as a missing grant, a policy limit or a Claude Code change:
+`docs/reference/seam-probe.md` in the dotfiles base.
+
 ## 6. After a Claude Code upgrade
 
 Refresh every long-running seat. A running session keeps the build it started on, and builds differ

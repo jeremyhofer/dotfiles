@@ -14,6 +14,9 @@
   [`sandbox-grants.md`](reference/sandbox-grants.md): which settings layers can grant a sandboxed
   session access, the grants the base declares for its own tools, a domain's and one seat's grants,
   and checking a machine with `sandbox-grants check`.
+  [`seam-probe.md`](reference/seam-probe.md): checking what a machine and its Claude Code build
+  actually do at the seams the setup relies on: which `seam-probe` cases to run, the trust prep,
+  `verify`, reading each verdict, and what a gap means.
   [`knowledge-base.md`](reference/knowledge-base.md): standing up and configuring a `kb` knowledge base
   and loading its rules into every session. [`repository-layouts.md`](reference/repository-layouts.md):
   standard clone (the fleet layout) or bare container, declaring each, the files a new worktree is
