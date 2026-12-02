@@ -121,6 +121,13 @@ sandbox-grants list --all
 `sh setup/overlay-doctor` runs it as an advisory tier and prints the count. It reads only the
 machine's managed settings, so a seat made admin-required by its own `--settings` file is not seen.
 
+`claude-project-settings apply`, which writes those repository files, says the same at the moment it
+writes them: on an admin-required machine it warns on stderr, one line per file whose declaration
+holds an `allowWrite` or `excludedCommands` entry, then one line naming the managed setting and where
+the grants belong. It still writes the file and its exit status is unchanged, because the same
+declaration grants on every machine whose sandbox is not admin-required. Both tools read the managed
+settings by the same rule, and a suite holds them to the same answer.
+
 ## After a Claude Code upgrade
 
 Refresh every seat (`fleet-canonicals refresh <name>`). A running seat keeps the build it started on,

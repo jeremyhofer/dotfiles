@@ -103,6 +103,7 @@ test-claude-context-probe-fleet.sh  private_dot_local/bin/executable_claude-cont
 test-claude-dispatch-hook.sh        private_dot_local/bin/executable_claude-dispatch-hook
 test-claude-mask-sweep.sh           private_dot_local/bin/executable_claude-mask-sweep
 test-claude-project-settings.sh     private_dot_local/bin/executable_claude-project-settings private_dot_local/bin/executable_fleet-decl
+test-claude-project-settings-inert.py private_dot_local/bin/executable_claude-project-settings private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_sandbox-grants
 test-claude-scratch-hook.sh         private_dot_local/bin/executable_claude-scratch-hook
 test-claude-trust-check.sh          private_dot_local/bin/executable_claude-trust-check private_dot_local/bin/executable_fleet-decl
 test-claude-usage-report.sh         private_dot_local/bin/executable_claude-usage-report

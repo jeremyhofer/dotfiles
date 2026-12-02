@@ -32,6 +32,21 @@ Entries are newest first.
 
 ---
 
+## 2026-12-02 (`claude-project-settings apply` warns about an inert grant; nothing to do)
+
+Nothing to do. Pull and apply as usual.
+
+On a machine whose managed settings make the sandbox admin-required (`allowUnsandboxedCommands: false`
+or `allowManagedDomainsOnly: true`), Claude Code ignores the sandbox grants in a repository's settings
+files. `claude-project-settings apply`, which a private layer's apply runs, now says so on stderr for
+each file whose declaration holds an `allowWrite` or `excludedCommands` entry, and names where the
+grants belong: the user settings (every seat) or the seat's launch file (one seat). The files are
+still written and the exit status is unchanged. Seeing the warning in an apply means the same
+grants show as `INERT` in `sandbox-grants check`; moving them is the step `docs/reference/sandbox-grants.md`
+describes. A machine without managed settings sees nothing new.
+
+---
+
 ## 2026-12-02 (`.claude/worktrees` becomes a btrfs subvolume; nothing to do)
 
 Nothing to do. Pull and apply as usual. A new tool, `worktrees-subvolume`, and a new worktrunk hook.

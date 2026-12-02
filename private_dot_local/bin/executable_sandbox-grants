@@ -133,6 +133,8 @@ def managed_dir_default():
 
 def admin_required(managed_dir):
     """The managed sources that make the sandbox admin-required, as readable reasons; [] when none."""
+    # claude-project-settings reads the same rule for its warning; test-claude-project-settings-inert.py
+    # holds the two to one answer over the same managed files, so change both together.
     sources = []
     main = os.path.join(managed_dir, "managed-settings.json")
     if os.path.exists(main):

@@ -160,6 +160,22 @@ NEVER CLOBBER. A live file that is not valid JSON is reported and left alone. A 
 a temporary file and a rename. A project whose directory is not on this machine is skipped, so one
 record serves every machine.
 
+UNDER AN ADMIN-REQUIRED SANDBOX, the grants these files carry do nothing. Claude Code calls a
+sandbox admin-required when a managed settings source (managed-settings.json, then each
+managed-settings.d/*.json, in /etc/claude-code on Linux and /Library/Application
+Support/ClaudeCode on macOS; $CLAUDE_PROJECT_SETTINGS_MANAGED_DIR overrides the directory) sets
+sandbox.allowUnsandboxedCommands to false or sandbox.network.allowManagedDomainsOnly to true. It
+then ignores the write and command grants in a repository's .claude/settings.json and
+.claude/settings.local.json; their deny rules still apply. So on such a machine `apply` still
+writes each file, and warns on stderr, under the file's label, when its declaration holds an
+allowWrite or excludedCommands entry, written or already current: a grant every seat needs belongs
+in the user settings, and one a single seat needs in that seat's launch file (the fleet record's
+canonicalLaunchSettings). The warning does not change the exit status: the same record is correct
+on every machine whose sandbox is not admin-required. A managed file it cannot read is said to
+leave the question open. `sandbox-grants check` reports the same grants as INERT, and reads the
+managed settings by the same rule. A seat launched with --settings that closes the escape hatch is
+admin-required too, which no machine-wide file shows.
+
 WHO RUNS IT. Not a sandboxed session: these files are among the paths Claude Code's sandbox
 protects, so a session cannot grant itself access. A private layer runs `apply` when its record or
 its files change, as the person applying it.
@@ -702,6 +718,92 @@ class Config(object):
     wroots = []
     wroots_file = ""
     home = ""
+    managed_dir = ""
+
+
+# --- an admin-required sandbox (UNDER AN ADMIN-REQUIRED SANDBOX in HELP) ------------------------------
+# The same reading as sandbox-grants' admin_required(); test-claude-project-settings-inert.py holds the
+# two to the same answer over the same managed files.
+
+GRANT_KEYS = [["sandbox", "filesystem", "allowWrite"], ["sandbox", "excludedCommands"]]
+
+
+class Managed(object):
+    read = False
+    reasons = []
+    warned = 0
+
+
+def managed_dir_default():
+    if sys.platform == "darwin":
+        return "/Library/Application Support/ClaudeCode"
+    return "/etc/claude-code"
+
+
+def admin_required():
+    """The managed settings that make the sandbox admin-required, as readable reasons, read once per
+    run. [] when none, or when a managed file cannot be read (said once, on stderr)."""
+    if Managed.read:
+        return Managed.reasons
+    Managed.read = True
+    import glob
+    import json
+    d = Config.managed_dir
+    sources = []
+    main_file = os.path.join(d, "managed-settings.json")
+    if os.path.exists(main_file):
+        sources.append(main_file)
+    sources += sorted(glob.glob(os.path.join(d, "managed-settings.d", "*.json")))
+    reasons = []
+    for src in sources:
+        try:
+            with open(src, encoding="utf-8") as fh:
+                data = json.load(fh)
+            if not isinstance(data, dict):
+                raise ValueError("not a JSON object")
+        except (OSError, ValueError) as e:
+            put(2, PREFIX + "warning: cannot read the managed settings file %s (%s); whether Claude Code "
+                "ignores a repository file's grants on this machine is not known\n" % (src, e))
+            return Managed.reasons
+        sb = data.get("sandbox")
+        sb = sb if isinstance(sb, dict) else {}
+        net = sb.get("network")
+        net = net if isinstance(net, dict) else {}
+        if sb.get("allowUnsandboxedCommands") is False:
+            reasons.append("%s sets sandbox.allowUnsandboxedCommands to false" % src)
+        if net.get("allowManagedDomainsOnly") is True:
+            reasons.append("%s sets sandbox.network.allowManagedDomainsOnly to true" % src)
+    Managed.reasons = reasons
+    return reasons
+
+
+def warn_inert(label, declfile, target):
+    """Under `apply`, a declaration's grants that Claude Code ignores on this machine: a warning, not
+    a problem, so the exit status stays what the write made it."""
+    try:
+        decl = one_value(read_bytes(declfile))[0]
+    except (OSError, JqError, ParseError):
+        return
+    held = []
+    for keys in GRANT_KEYS:
+        v = decl
+        for k in keys:
+            v = v.get(k) if isinstance(v, dict) else None
+        if isinstance(v, list) and v:
+            held.append("%s %s" % (".".join(keys), ", ".join(jstr(e) if isinstance(e, str) else tojson(e) for e in v)))
+    if not held or not admin_required():
+        return
+    put(2, PREFIX + "%s: warning: the grants in %s are inert on this machine: %s\n"
+        % (label, target, "; ".join(held)))
+    Managed.warned += 1
+
+
+def inert_summary():
+    if Managed.warned:
+        put(2, PREFIX + "warning: the sandbox here is admin-required (%s), so Claude Code ignores the "
+            "sandbox grants in a repository's settings files; declare a grant every seat needs in the user "
+            "settings, and one a single seat needs in that seat's launch file (canonicalLaunchSettings)\n"
+            % "; ".join(Managed.reasons))
 
 
 def under(n, dirs):
@@ -1143,6 +1245,8 @@ def merge_into(label, declfile, directory, fname, cmd):
         return
     if canon_live(live) == canon_merged(merged):
         say("%s: current" % label)
+        if cmd == "apply":
+            warn_inert(label, declfile, target)
         return
     if cmd == "check":
         say("%s: %s differs from the declaration" % (label, target))
@@ -1178,6 +1282,7 @@ def merge_into(label, declfile, directory, fname, cmd):
         warn("%s: could not write %s" % (label, target))
         return
     say("%s: written" % label)
+    warn_inert(label, declfile, target)
 
 
 def echo_tool(argv, unlink_stdout=False):
@@ -1428,6 +1533,7 @@ def cmd_apply_check(cmd, args):
         for line in dirs.split("\n"):
             d, s = read_tab(line)
             write_dir(p, directory, d, s, cmd)
+    inert_summary()
     return 0 if State.problems == 0 and State.drift == 0 else 1
 
 
@@ -1448,6 +1554,7 @@ def main(argv):
     Config.home = os.environ.get("HOME", "")
     Config.sroot = os.environ.get("CLAUDE_PROJECT_SETTINGS_ROOT") or (Config.home + "/.dotlocal")
     Config.wroots_file = os.environ.get("CLAUDE_PROJECT_SETTINGS_WRITE_ROOTS") or (Config.sroot + "/claude/write-roots")
+    Config.managed_dir = os.environ.get("CLAUDE_PROJECT_SETTINGS_MANAGED_DIR") or managed_dir_default()
     load_write_roots()
     if cmd == "validate":
         return cmd_validate(args)

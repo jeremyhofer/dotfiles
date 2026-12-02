@@ -22,7 +22,10 @@ bad() { printf '  FAIL  %s\n     %s\n' "$1" "$2"; fails=$((fails+1)); }
 root="$tmp/Devel"; sroot="$tmp/dotlocal"; mkdir -p "$sroot/claude/projects"
 mkdir -p "$root/work/a/.claude" "$root/work/fresh" "$root/work/broken/.claude" "$root/work/greedy" "$root/work/plain/.claude"
 FLEET_RECORD="$root/mani.yaml"; FLEET_DEVEL_ROOT=$root; CLAUDE_PROJECT_SETTINGS_ROOT=$sroot
-export FLEET_RECORD FLEET_DEVEL_ROOT CLAUDE_PROJECT_SETTINGS_ROOT
+# No managed settings: this machine's own (an admin-required sandbox at work) would add warnings to
+# the output these cases read. The warning has its own suite, test-claude-project-settings-inert.py.
+CLAUDE_PROJECT_SETTINGS_MANAGED_DIR="$tmp/no-managed-settings"
+export FLEET_RECORD FLEET_DEVEL_ROOT CLAUDE_PROJECT_SETTINGS_ROOT CLAUDE_PROJECT_SETTINGS_MANAGED_DIR
 cat > "$FLEET_RECORD" <<'YAML'
 projects:
   a:
