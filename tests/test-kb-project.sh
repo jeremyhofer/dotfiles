@@ -134,13 +134,16 @@ OPERATIVE-RULE-TEXT: always do the thing.
 
 HISTORICAL-DETAIL: adopted 2026-01-01 after a long incident nobody needs at runtime.
 BODY
+printf 'projection_path_root = "~/kbx"\n' > "$d4/kb.toml"
 KB_ROOT="$d4" kb project >/dev/null
 a4="$d4/index/projections/AGENTS.md"
 grep -q 'OPERATIVE-RULE-TEXT' "$a4" || { echo "FAIL: projection dropped the rule body"; exit 1; }
 grep -q 'HISTORICAL-DETAIL' "$a4" && { echo "FAIL: projection still carries provenance history"; exit 1; }
-grep -q '^### Provenance' "$a4" || { echo "FAIL: projection should keep the Provenance heading as a pointer"; exit 1; }
-grep -q 'standards/prov-rule.md' "$a4" || { echo "FAIL: provenance pointer must name the source record"; exit 1; }
-echo "ok:   projection keeps the rule, replaces provenance with a pointer to the source"
+grep -q '^### Provenance' "$a4" && { echo "FAIL: a topic whose file is named for it should carry no Provenance stub"; exit 1; }
+grep -q '~/kbx/<dir>/<topic>.md' "$a4" || { echo "FAIL: the header must say where each topic's provenance is"; exit 1; }
+[ "$(tail -n 2 "$a4" | head -n 1)" = "OPERATIVE-RULE-TEXT: always do the thing." ] \
+  || { echo "FAIL: the folded section left a blank-line run behind the rule"; exit 1; }
+echo "ok:   projection keeps the rule, and one header line points at every topic's provenance"
 
 # The invariant that actually matters: the projection must not grow when history does. Comparing
 # a projection against its source record would instead measure the projection's own boilerplate,
@@ -156,13 +159,28 @@ after=$(wc -c < "$a4")
 grep -q 'MORE-HISTORY' "$a4" && { echo "FAIL: appended history reached the projection"; exit 1; }
 echo "ok:   projection size is invariant to how much history a record accumulates"
 
-# The pointer that replaces a provenance section is exact text, and the budget is a CEILING:
-# a projection exactly AT it passes, one byte over it is drift.
-grep -qxF '*Omitted here to keep the always-on set lean. Full provenance and amendment history is' "$a4" \
-  || { echo "FAIL: provenance pointer's first line is not exact"; exit 1; }
-grep -qxF 'in the source record: `standards/prov-rule.md`.*' "$a4" \
-  || { echo "FAIL: provenance pointer's second line is not exact"; exit 1; }
-echo "ok:   the provenance pointer is exact text"
+# The header line that stands for every topic's provenance is exact text, and appears once.
+grep -qxF "*Each topic's \`### Provenance\` (its sources and amendment history) is omitted here to keep the" "$a4" \
+  || { echo "FAIL: provenance header's first line is not exact"; exit 1; }
+grep -qxF 'always-on set lean: it is the last section of the topic'"'"'s source record, `~/kbx/<dir>/<topic>.md`' "$a4" \
+  || { echo "FAIL: provenance header's second line is not exact"; exit 1; }
+grep -qxF '(`<dir>`: `standards`).*' "$a4" \
+  || { echo "FAIL: provenance header's third line is not exact"; exit 1; }
+[ "$(grep -c 'is omitted here to keep the' "$a4")" -eq 1 ] || { echo "FAIL: provenance header is not exactly once"; exit 1; }
+echo "ok:   the provenance header is exact text, once"
+
+# A topic whose file is NOT named for it cannot be found from the header's pattern, so it keeps its
+# own pointer, naming its real path.
+mv "$d4/standards/prov-rule.md" "$d4/standards/prov-other-file.md"
+KB_ROOT="$d4" kb project >/dev/null
+grep -q '^### Provenance' "$a4" || { echo "FAIL: a topic in a differently named file lost its own pointer"; exit 1; }
+grep -qxF 'in the source record: `standards/prov-other-file.md`.*' "$a4" \
+  || { echo "FAIL: the per-topic pointer must name the real file"; exit 1; }
+grep -q 'is omitted here to keep the' "$a4" && { echo "FAIL: header written with no topic relying on it"; exit 1; }
+mv "$d4/standards/prov-other-file.md" "$d4/standards/prov-rule.md"
+echo "ok:   a topic whose file is named otherwise keeps its own exact pointer"
+
+# The budget is a CEILING: a projection exactly AT it passes, one byte over it is drift.
 
 d5=$(mktemp -d "$_TMP/kb.XXXXXX"); trap 'rm -rf "$d" "$d2" "$d3" "$d4" "$d5" "$d6"' EXIT
 KB_ROOT="$d5" KB_DATE=2026-07-15 kb new standard budg >/dev/null

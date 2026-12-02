@@ -102,8 +102,8 @@ KB_ROOT="$d" kb lint >/dev/null 2>&1 && rc=0 || rc=$?
 KB_ROOT="$d" kb lint 2>&1 | grep -qi 'name' || { echo "FAIL: reason should mention the invalid name"; exit 1; }
 echo "ok:   non-kebab name caught"
 
-# (g) a section AFTER `### Provenance` is rejected. `kb project` renders a tier-0 body by replacing
-# provenance through end-of-file with a pointer, so a section filed after it silently never reaches
+# (g) a section AFTER `### Provenance` is rejected. `kb project` renders a tier-0 body by dropping
+# provenance through end-of-file (one header line, or a per-topic pointer, says where it is), so a section filed after it silently never reaches
 # any session while looking perfectly correct in the source. Both directions are asserted: the
 # violation is caught, and provenance-as-the-last-section passes.
 d=$(newkb); emit "$d/context/a.md" a 'related: []'
