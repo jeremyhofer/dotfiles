@@ -1,4 +1,5 @@
-#!/bin/sh
+#!/usr/bin/env python3
+"exec" "python3" "$0" "$@"
 # skill-externals-sync -- install the pinned skills a PRIVATE layer declares, fetched with git.
 #
 #   usage: skill-externals-sync          install, update and prune to match the list
@@ -51,162 +52,384 @@
 # has its SKILL.md, is not fetched again, so running this on every apply costs no network. Entries
 # that do need fetching and share a url and ref share one clone, so twenty skills from one
 # repository's release cost one fetch, not twenty.
-set -u
+#
+# HOW IT IS BUILT. Python, standard library only, loadable on Python 3.9; line 2 is a shell launcher,
+# so `sh skill-externals-sync` (an older caller) runs the same file. On a managed Mac each process
+# launch costs CPU, so a launch is made only where a file read cannot answer:
+#   - `yq` twice (its flavor, then the list: no other program reads the YAML); never found by a PATH
+#     search that misses, since `git` and `yq` are looked up once by reading PATH;
+#   - `git clone` once per (url, ref); the commit is read from the clone's HEAD file, and `git
+#     rev-parse HEAD` runs only where that file cannot answer (a branch ref in a layout the reader
+#     does not know);
+#   - `chezmoi source-path` only for --force's adoption check.
+# The record, the list, the frontmatter and the copy are read and made in process.
+from __future__ import annotations
 
-LIST=${SKILL_EXTERNALS_LIST:-$HOME/.dotlocal/skill-externals.yaml}
-SKILLS=${SKILL_EXTERNALS_DIR:-$HOME/.claude/skills}
-STATE_DIR=${SKILL_EXTERNALS_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/skill-externals}
-STATE=$STATE_DIR/installed.tsv
-TAB=$(printf '\t')
-# `read` treats a tab as whitespace and collapses two in a row, so an EMPTY field (a `repo` left
-# out because `url` is given) would shift every later field into the wrong variable. So the list is
-# read with every empty field written as `~`, and `~` is turned back into empty after reading.
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
 
-say() { printf 'skill-externals: %s\n' "$*"; }
-err() { printf 'skill-externals: %s\n' "$*" >&2; }
+LIST = os.environ.get("SKILL_EXTERNALS_LIST") or (os.environ.get("HOME", "") + "/.dotlocal/skill-externals.yaml")
+SKILLS = os.environ.get("SKILL_EXTERNALS_DIR") or (os.environ.get("HOME", "") + "/.claude/skills")
+STATE_DIR = os.environ.get("SKILL_EXTERNALS_STATE") or (
+    (os.environ.get("XDG_STATE_HOME") or (os.environ.get("HOME", "") + "/.local/state")) + "/skill-externals")
+STATE = STATE_DIR + "/installed.tsv"
 
-force=0
-case ${1:-} in
-  ''|--status) ;;
-  --force) force=1 ;;
-  *) err "unknown option '$1' (usage: skill-externals-sync [--force | --status])"; exit 2 ;;
-esac
+NAME_OK = re.compile(r"[a-z0-9_-][a-z0-9._-]*")  # a plain skill name: no leading dot, no other character
 
-if [ "${1:-}" = "--status" ]; then
-  [ -s "$STATE" ] || { say "nothing installed"; exit 0; }
-  while IFS="$TAB" read -r n u r c; do say "$n  $r  ${c%"${c#???????}"}  $u"; done < "$STATE"
-  exit 0
-fi
 
-# Nothing declared now and nothing installed before: nothing to do, and no tools needed.
-[ -e "$LIST" ] || [ -s "$STATE" ] || exit 0
+def _write(stream, text):
+    stream.write(text + "\n")
+    stream.flush()  # unbuffered, as the shell's printf: stdout and stderr keep their order in one file
 
-command -v git >/dev/null 2>&1 || { err "git is not installed"; exit 2; }
-# Two incompatible programs install as `yq`; only the Go implementation reads this syntax.
-yq --version 2>/dev/null | grep -q 'mikefarah' \
-  || { err "needs the Go yq (github.com/mikefarah/yq); the yq on PATH is another program or missing"; exit 2; }
 
-entries=""
-if [ -e "$LIST" ]; then
-  entries=$(yq -r '(.skill_externals // [])[] | [.name, .url, .repo, .ref, .version, .subtree]
-                   | map(. // "" | tostring | sub("^$"; "~")) | @tsv' "$LIST" 2>/dev/null) \
-    || { err "$LIST cannot be read as a skill_externals list; nothing changed"; exit 2; }
-fi
+def say(text):
+    _write(sys.stdout, "skill-externals: " + text)
 
-mkdir -p "$STATE_DIR" "$SKILLS" || { err "cannot create $STATE_DIR or $SKILLS"; exit 2; }
-work=$(mktemp -d "$STATE_DIR/work.XXXXXX") || { err "cannot create a work directory"; exit 2; }
-trap 'rm -rf "$work"' EXIT INT TERM
-touch "$STATE"
-: > "$work/state.new"; : > "$work/fetched"; nfetch=0
-fail=0
 
-recorded() { awk -F'\t' -v n="$1" '$1 == n' "$STATE"; }        # the record's row for a name, if any
-front() {                                                      # a frontmatter field of a SKILL.md
-  awk -v k="$2" 'NR == 1 && $0 != "---" { exit } NR > 1 && $0 == "---" { exit }
-    NR > 1 { if (index($0, k ":") == 1) { v = substr($0, length(k) + 2); gsub(/^[ \t"'\'']+|[ \t"'\'']+$/, "", v); print v; exit } }' "$1"
-}
+def err(text):
+    _write(sys.stderr, "skill-externals: " + text)
 
-if [ -n "$entries" ]; then
-  printf '%s\n' "$entries" > "$work/entries"
-  while IFS="$TAB" read -r name url repo ref version subtree; do
-    for v in name url repo ref version subtree; do eval "[ \"\$$v\" = '~' ] && $v=''"; done
-    case $name in ''|.*|*[!a-z0-9._-]*) err "entry '$name': not a plain skill name; skipped"; fail=1; continue ;; esac
-    [ -n "$url" ] || { [ -n "$repo" ] && url="https://github.com/$repo.git"; }
-    [ -n "$ref" ] || { [ -n "$version" ] && ref="v$version"; }
-    old=$(recorded "$name")
-    if [ -z "$url" ] || [ -z "$ref" ]; then
-      err "$name: needs url or repo, and ref or version; skipped"; fail=1
-      [ -n "$old" ] && printf '%s\n' "$old" >> "$work/state.new"; continue
-    fi
-    case /$subtree/ in */../*) err "$name: subtree '$subtree' leaves the repository; skipped"; fail=1
-      [ -n "$old" ] && printf '%s\n' "$old" >> "$work/state.new"; continue ;; esac
-    subtree=${subtree#/}
-    target=$SKILLS/$name
 
-    adopt=0
-    if [ -z "$old" ] && { [ -e "$target" ] || [ -L "$target" ]; }; then
-      if [ "$force" = 0 ]; then
-        err "$name: $target already exists and was not installed by this tool (a base skill, a public external, or one placed by hand); left alone (--force replaces it)"
-        fail=1; continue
-      fi
-      if { command -v chezmoi >/dev/null 2>&1 && chezmoi source-path "$target" >/dev/null 2>&1; } \
-         || { command -v chezmoi-overlay >/dev/null 2>&1 && chezmoi-overlay source-path "$target" >/dev/null 2>&1; }; then
-        err "$name: $target is managed by chezmoi; not replaced even with --force (drop it from that layer first)"
-        fail=1; continue
-      fi
-      adopt=1
-    fi
-    if [ -n "$old" ] && [ -f "$target/SKILL.md" ] \
-       && [ "$(printf '%s' "$old" | cut -f2)" = "$url" ] && [ "$(printf '%s' "$old" | cut -f3)" = "$ref" ]; then
-      printf '%s\n' "$old" >> "$work/state.new"; continue                   # up to date: no fetch
-    fi
+def read_text(path):
+    with open(path, "rb") as fh:
+        return fh.read().decode("utf-8", "surrogateescape")
 
-    # One clone per (url, ref) per run: entries that share a repository and tag reuse its checkout,
-    # and a failed fetch is not retried for the next entry that names it.
-    src=$(awk -F'\t' -v u="$url" -v r="$ref" '$1 == u && $2 == r { print $3; exit }' "$work/fetched")
-    if [ -z "$src" ]; then
-      nfetch=$((nfetch + 1)); src=$work/src-$nfetch
-      GIT_TERMINAL_PROMPT=0 git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$ref" \
-        "$url" "$src" 2> "$src.err" || rm -rf "$src"
-      printf '%s\t%s\t%s\n' "$url" "$ref" "$src" >> "$work/fetched"
-    fi
-    if [ ! -d "$src" ]; then
-      err "$name: could not fetch $ref from $url: $(tail -1 "$src.err")"; fail=1
-      [ -n "$old" ] && printf '%s\n' "$old" >> "$work/state.new"; continue
-    fi
-    commit=$(git -C "$src" rev-parse HEAD)
-    tree=$src${subtree:+/$subtree}
-    reason=""
-    if [ ! -f "$tree/SKILL.md" ]; then reason="no SKILL.md at '${subtree:-the repository root}'"
-    elif [ "$(front "$tree/SKILL.md" name)" != "$name" ]; then
-      reason="SKILL.md's frontmatter name is '$(front "$tree/SKILL.md" name)', not '$name'"
-    else
-      fv=$(front "$tree/SKILL.md" version)
-      [ -n "$version" ] && [ -n "$fv" ] && [ "$fv" != "$version" ] \
-        && reason="SKILL.md declares version $fv, but $version is pinned"
-    fi
-    if [ -n "$reason" ]; then
-      err "$name: $reason; nothing installed"; fail=1
-      [ -n "$old" ] && printf '%s\n' "$old" >> "$work/state.new"; continue
-    fi
 
-    # Stage beside the target, then swap, so a session never sees a half-copied skill.
-    stage=$work/stage-$name
-    cp -R "$tree" "$stage" && rm -rf "$stage/.git"
-    # What --force adopts is kept: a real directory goes to displaced/, a symlink to the work
-    # directory (removed at exit; what it pointed at is untouched).
-    prev=$work/old-$name
-    if [ "$adopt" = 1 ] && [ ! -L "$target" ]; then
-      prev=$STATE_DIR/displaced/$name.$(date +%Y%m%d%H%M%S)
-      mkdir -p "$STATE_DIR/displaced"
-    fi
-    if [ -e "$target" ] || [ -L "$target" ]; then
-      mv "$target" "$prev" || { err "$name: could not move $target aside; nothing installed"; fail=1
-        [ -n "$old" ] && printf '%s\n' "$old" >> "$work/state.new"; continue; }
-    fi
-    if mv "$stage" "$target"; then
-      say "$name: installed $ref ($(printf '%s' "$commit" | cut -c1-7))"
-      if [ "$adopt" = 1 ]; then
-        if [ -L "$prev" ]; then say "$name: --force replaced a symlink to $(ls -l "$prev" | sed 's/.* -> //')"
-        else say "$name: --force moved the previous copy to $prev"; fi
-      fi
-      printf '%s\t%s\t%s\t%s\n' "$name" "$url" "$ref" "$commit" >> "$work/state.new"
-    else
-      { [ -e "$prev" ] || [ -L "$prev" ]; } && mv "$prev" "$target"
-      err "$name: could not move the new copy into $target; the previous one is kept"; fail=1
-      [ -n "$old" ] && printf '%s\n' "$old" >> "$work/state.new"
-    fi
-  done < "$work/entries"
-fi
+def fields(row):
+    """A record row's fields, split as `read` with a tab for IFS did: runs of tabs are one separator."""
+    return re.split(r"\t+", row.strip("\t"), maxsplit=3)
 
-# Prune what the record holds and the list no longer names. Only recorded, plain names are touched.
-while IFS="$TAB" read -r name _rest; do
-  [ -n "$name" ] || continue
-  awk -F'\t' -v n="$name" '$1 == n { found = 1 } END { exit !found }' "$work/state.new" && continue
-  [ -e "$work/entries" ] && awk -F'\t' -v n="$name" '$1 == n { found = 1 } END { exit !found }' "$work/entries" && continue
-  case $name in ''|.*|*[!a-z0-9._-]*) continue ;; esac
-  rm -rf "${SKILLS:?}/$name" && say "$name: removed (no longer in the list)"
-done < "$STATE"
 
-mv "$work/state.new" "$STATE"
-exit "$fail"
+def front(path, key):
+    """A frontmatter field of a SKILL.md: the first line `key: value` between the opening and closing
+    `---`, with spaces, tabs and quotes trimmed off both ends; empty when there is none."""
+    try:
+        lines = read_text(path).split("\n")
+    except OSError:
+        return ""
+    if not lines or lines[0] != "---":
+        return ""
+    for line in lines[1:]:
+        if line == "---":
+            return ""
+        if line.startswith(key + ":"):
+            return line[len(key) + 1:].strip(" \t\"'")
+    return ""
+
+
+def read_commit(git, src, cache):
+    """The commit a clone's HEAD names. A detached HEAD (a tag) is the hash itself; a branch is the
+    loose ref or the packed-refs line. Anything else (a ref layout this does not read) asks git."""
+    if src in cache:
+        return cache[src]
+    commit = None
+    try:
+        head = read_text(src + "/.git/HEAD").strip()
+        if head.startswith("ref: "):
+            ref = head[5:]
+            try:
+                commit = read_text(src + "/.git/" + ref).strip()
+            except OSError:
+                commit = None
+                for line in read_text(src + "/.git/packed-refs").split("\n"):
+                    if line.endswith(" " + ref):
+                        commit = line.split(" ", 1)[0]
+        else:
+            commit = head
+    except OSError:
+        commit = None
+    if commit is None or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", commit):
+        try:
+            res = subprocess.run([git, "-C", src, "rev-parse", "HEAD"], stdout=subprocess.PIPE, check=False)
+            commit = res.stdout.decode("utf-8", "surrogateescape").rstrip("\n") if res.returncode == 0 else ""
+        except OSError:
+            commit = ""
+    cache[src] = commit
+    return commit
+
+
+def tail1(path):
+    try:
+        data = read_text(path)
+    except OSError:
+        return ""
+    lines = data.split("\n")
+    if data.endswith("\n"):
+        lines.pop()
+    return lines[-1] if lines else ""
+
+
+def managed_by_chezmoi(target):
+    for tool in ("chezmoi", "chezmoi-overlay"):
+        exe = shutil.which(tool)
+        if exe:
+            res = subprocess.run([exe, "source-path", target], stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, check=False)
+            if res.returncode == 0:
+                return True
+    return False
+
+
+def remove_path(path):
+    if os.path.islink(path) or os.path.isfile(path):
+        os.unlink(path)
+    elif os.path.isdir(path):
+        shutil.rmtree(path)
+
+
+def read_entries(yq):
+    """The list's rows (`~` for an empty field), or None when yq cannot read it."""
+    if not os.path.exists(LIST):
+        return []
+    res = subprocess.run(
+        [yq, "-r", '(.skill_externals // [])[] | [.name, .url, .repo, .ref, .version, .subtree]'
+                     ' | map(. // "" | tostring | sub("^$"; "~")) | @tsv', LIST],
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
+    if res.returncode != 0:
+        return None
+    out = res.stdout.decode("utf-8", "surrogateescape").rstrip("\n")
+    return out.split("\n") if out else []
+
+
+def sync(force, work, git, entries):
+    """Install, update and prune. Returns the exit status."""
+    old_rows = [r for r in read_text(STATE).split("\n") if r]
+
+    state_new = []
+    fetched = {}  # (url, ref) -> the clone's directory, or None when the fetch failed
+    commits = {}
+    nfetch = 0
+    fail = 0
+    names = set()
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+
+    for line in entries:
+        parts = (line.split("\t") + [""] * 6)[:6]
+        name, url, repo, ref, version, subtree = ["" if p == "~" else p for p in parts]
+        names.add(name)
+        if not NAME_OK.fullmatch(name):
+            err("entry '%s': not a plain skill name; skipped" % name)
+            fail = 1
+            continue
+        if not url and repo:
+            url = "https://github.com/%s.git" % repo
+        if not ref and version:
+            ref = "v" + version
+        old = [r for r in old_rows if fields(r)[0] == name]
+        if not url or not ref:
+            err("%s: needs url or repo, and ref or version; skipped" % name)
+            fail = 1
+            state_new.extend(old)
+            continue
+        if "/../" in "/" + subtree + "/":
+            err("%s: subtree '%s' leaves the repository; skipped" % (name, subtree))
+            fail = 1
+            state_new.extend(old)
+            continue
+        if subtree.startswith("/"):
+            subtree = subtree[1:]
+        target = SKILLS + "/" + name
+
+        adopt = False
+        if not old and os.path.lexists(target):
+            if not force:
+                err("%s: %s already exists and was not installed by this tool (a base skill, a public "
+                    "external, or one placed by hand); left alone (--force replaces it)" % (name, target))
+                fail = 1
+                continue
+            if managed_by_chezmoi(target):
+                err("%s: %s is managed by chezmoi; not replaced even with --force (drop it from that "
+                    "layer first)" % (name, target))
+                fail = 1
+                continue
+            adopt = True
+        if old and os.path.isfile(target + "/SKILL.md"):
+            f = fields(old[0]) if len(old) == 1 else None
+            if f is not None and len(f) > 2 and f[1] == url and f[2] == ref:
+                state_new.extend(old)  # up to date: no fetch
+                continue
+
+        # One clone per (url, ref) per run: entries that share a repository and tag reuse its checkout,
+        # and a failed fetch is not retried for the next entry that names it.
+        key = (url, ref)
+        if key not in fetched:
+            nfetch += 1
+            src = "%s/src-%d" % (work, nfetch)
+            with open(src + ".err", "wb") as errfile:
+                try:
+                    res = subprocess.run(
+                        [git, "-c", "advice.detachedHead=false", "clone", "--quiet", "--depth", "1",
+                         "--branch", ref, url, src], env=env, stderr=errfile, check=False)
+                    ok = res.returncode == 0
+                except OSError as exc:
+                    errfile.write(("%s\n" % exc).encode("utf-8", "surrogateescape"))
+                    ok = False
+            if not ok:
+                shutil.rmtree(src, ignore_errors=True)
+            fetched[key] = src
+        src = fetched[key]
+        if not os.path.isdir(src):
+            err("%s: could not fetch %s from %s: %s" % (name, ref, url, tail1(src + ".err")))
+            fail = 1
+            state_new.extend(old)
+            continue
+        commit = read_commit(git, src, commits)
+        tree = src + ("/" + subtree if subtree else "")
+        reason = ""
+        skill_md = tree + "/SKILL.md"
+        if not os.path.isfile(skill_md):
+            reason = "no SKILL.md at '%s'" % (subtree or "the repository root")
+        elif front(skill_md, "name") != name:
+            reason = "SKILL.md's frontmatter name is '%s', not '%s'" % (front(skill_md, "name"), name)
+        else:
+            fv = front(skill_md, "version")
+            if version and fv and fv != version:
+                reason = "SKILL.md declares version %s, but %s is pinned" % (fv, version)
+        if reason:
+            err("%s: %s; nothing installed" % (name, reason))
+            fail = 1
+            state_new.extend(old)
+            continue
+
+        # Stage beside the target, then swap, so a session never sees a half-copied skill.
+        stage = work + "/stage-" + name
+        try:
+            shutil.copytree(tree, stage, symlinks=True)
+            shutil.rmtree(stage + "/.git", ignore_errors=True)
+        except (OSError, shutil.Error):
+            # A copy that failed part way is removed, so the swap below fails and the previous copy is
+            # kept. (The shell version moved a partial copy into place; nothing tested that.)
+            shutil.rmtree(stage, ignore_errors=True)
+        # What --force adopts is kept: a real directory goes to displaced/, a symlink to the work
+        # directory (removed at exit; what it pointed at is untouched).
+        prev = work + "/old-" + name
+        if adopt and not os.path.islink(target):
+            prev = "%s/displaced/%s.%s" % (STATE_DIR, name, time.strftime("%Y%m%d%H%M%S"))
+            os.makedirs(STATE_DIR + "/displaced", exist_ok=True)
+        if os.path.lexists(target):
+            try:
+                shutil.move(target, prev)
+            except (OSError, shutil.Error):
+                err("%s: could not move %s aside; nothing installed" % (name, target))
+                fail = 1
+                state_new.extend(old)
+                continue
+        try:
+            shutil.move(stage, target)
+            moved = True
+        except (OSError, shutil.Error):
+            moved = False
+        if moved:
+            say("%s: installed %s (%s)" % (name, ref, commit[:7]))
+            if adopt:
+                if os.path.islink(prev):
+                    say("%s: --force replaced a symlink to %s" % (name, os.readlink(prev)))
+                else:
+                    say("%s: --force moved the previous copy to %s" % (name, prev))
+            state_new.append("\t".join((name, url, ref, commit)))
+        else:
+            if os.path.lexists(prev):
+                try:
+                    shutil.move(prev, target)
+                except (OSError, shutil.Error):
+                    pass
+            err("%s: could not move the new copy into %s; the previous one is kept" % (name, target))
+            fail = 1
+            state_new.extend(old)
+
+    # Prune what the record holds and the list no longer names. Only recorded, plain names are touched.
+    kept = set(fields(r)[0] for r in state_new)
+    for row in old_rows:
+        name = fields(row)[0]
+        if not name or name in kept or name in names:
+            continue
+        if not NAME_OK.fullmatch(name):
+            continue
+        try:
+            remove_path(SKILLS + "/" + name)
+        except OSError as exc:
+            err_text = "rm: cannot remove '%s/%s': %s" % (SKILLS, name, exc.strerror)
+            _write(sys.stderr, err_text)
+            continue
+        say("%s: removed (no longer in the list)" % name)
+
+    new_path = work + "/state.new"
+    with open(new_path, "wb") as fh:
+        fh.write(("".join(r + "\n" for r in state_new)).encode("utf-8", "surrogateescape"))
+    os.replace(new_path, STATE)
+    return fail
+
+
+def main(argv):
+    sys.stdout.reconfigure(errors="surrogateescape")
+    sys.stderr.reconfigure(errors="surrogateescape")
+    arg = argv[1] if len(argv) > 1 else ""
+    if arg not in ("", "--status", "--force"):
+        err("unknown option '%s' (usage: skill-externals-sync [--force | --status])" % arg)
+        return 2
+    force = arg == "--force"
+
+    state_size = os.path.getsize(STATE) if os.path.exists(STATE) else 0
+    if arg == "--status":
+        if not state_size:
+            say("nothing installed")
+            return 0
+        for row in read_text(STATE).split("\n"):
+            if not row:
+                continue
+            f = fields(row) + [""] * 4
+            say("%s  %s  %s  %s" % (f[0], f[2], f[3][:7], f[1]))
+        return 0
+
+    # Nothing declared now and nothing installed before: nothing to do, and no tools needed.
+    if not os.path.exists(LIST) and not state_size:
+        return 0
+
+    git = shutil.which("git")
+    if not git:
+        err("git is not installed")
+        return 2
+    # Two incompatible programs install as `yq`; only the Go implementation reads this syntax.
+    yq = shutil.which("yq")
+    flavor_ok = False
+    if yq:
+        try:
+            res = subprocess.run([yq, "--version"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
+            flavor_ok = b"mikefarah" in res.stdout
+        except OSError:
+            flavor_ok = False
+    if not flavor_ok:
+        err("needs the Go yq (github.com/mikefarah/yq); the yq on PATH is another program or missing")
+        return 2
+
+    entries = read_entries(yq)
+    if entries is None:
+        err(LIST + " cannot be read as a skill_externals list; nothing changed")
+        return 2
+    try:
+        os.makedirs(STATE_DIR, exist_ok=True)
+        os.makedirs(SKILLS, exist_ok=True)
+    except OSError:
+        err("cannot create " + STATE_DIR + " or " + SKILLS)
+        return 2
+    try:
+        work = tempfile.mkdtemp(prefix="work.", dir=STATE_DIR)
+    except OSError:
+        err("cannot create a work directory")
+        return 2
+    signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(128 + signum))
+    try:
+        open(STATE, "a").close()  # touch
+        return sync(force, work, git, entries)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

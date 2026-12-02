@@ -32,6 +32,16 @@ Entries are newest first.
 
 ---
 
+## 2026-12-01 (`skill-externals-sync` is Python now; nothing to do)
+
+Nothing to do. Pull and apply as usual. Same interface, messages and exit statuses; every machine that applies
+has `python3`. The file starts with the same shell launcher line the other ported tools carry, so a caller that
+still runs `sh skill-externals-sync` works. It still needs the Go `yq` to read the list, as before. A run that
+changes nothing went from 13 process launches to 4; installing one skill, from 24 to 10 (the clone's own `git`
+helpers included).
+
+---
+
 ## 2026-12-01 (`claude-trust-check` runs in Python; nothing to do)
 
 Nothing to do. Pull and apply as usual.
