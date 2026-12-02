@@ -24,3 +24,7 @@
 # machine-snapshot's LaunchAgent renamed 2026-10-29 to
 # local.dotfiles.machine-snapshot; the loader boots the old one out. Drop once every Mac has applied.
 Library/LaunchAgents/com.jeremyhofer.machine-snapshot.plist
+
+# fleet-canonicals' bash body removed 2026-12-01: the tool is one Python file now, and the directory
+# held only that script. Nothing else reads the deployed copy; without this line it would linger.
+.local/share/fleet-canonicals

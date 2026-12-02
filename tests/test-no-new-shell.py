@@ -3,9 +3,8 @@
 # requires-python = ">=3.12"
 # dependencies = ["pytest==8.4.2"]
 # ///
-"""No new logic-bearing shell: every shell script under `private_dot_local/bin/`,
-`private_dot_local/share/fleet-canonicals/` (the bash body behind a tool that is partly ported) and
-`tests/` must be on the allowlist `tests/shell-allowlist.txt`, and every allowlist line must name a shell script that
+"""No new logic-bearing shell: every shell script under `private_dot_local/bin/`
+and `tests/` must be on the allowlist `tests/shell-allowlist.txt`, and every allowlist line must name a shell script that
 still exists. Python is the language for new tools and suites; shell stays only where it is already
 written, until it is ported.
 
@@ -50,7 +49,7 @@ import pytest
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 ALLOWLIST = "tests/shell-allowlist.txt"
-SCANNED = ("private_dot_local/bin/", "private_dot_local/share/fleet-canonicals/", "tests/")
+SCANNED = ("private_dot_local/bin/", "tests/")
 SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
 SHELL_SUFFIXES = (".sh", ".bash", ".zsh")
 MARKERS = {"exec-only", "bootstrap"}

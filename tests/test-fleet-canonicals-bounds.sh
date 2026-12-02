@@ -13,11 +13,7 @@ _srcbin=$(mktemp -d "$_TMP/srcbin.XXXXXX")
 ln -sf "$HERE/../private_dot_local/bin/executable_fleet-decl" "$_srcbin/fleet-decl"
 PATH="$_srcbin:$PATH"; export PATH
 TOOL="$HERE/../private_dot_local/bin/executable_fleet-canonicals"
-# The bash body, for the one check that reads inside it (run_bounded's text): the file the tool,
-# a Python entry point, runs for the verbs it has not ported.
-FLEET_CANONICALS_SH=${FLEET_CANONICALS_SH:-$HERE/../private_dot_local/share/fleet-canonicals/fleet-canonicals.sh}
 [[ -f "$TOOL" ]] || { print "FAIL: tool not found at $TOOL"; exit 1 }
-[[ -f "$FLEET_CANONICALS_SH" ]] || { print "FAIL: bash body not found at $FLEET_CANONICALS_SH"; exit 1 }
 TMPROOT=$(mktemp -d "$_TMP/test-fleet-canonicals-bounds.XXXXXX"); trap 'rm -rf "$TMPROOT" "$_srcbin"' EXIT
 # Nothing here reads the machine's own fleet state, config or record.
 export FLEET_CANONICALS_CONFIG="$_srcbin/no-config" FLEET_STATE="$TMPROOT/fcstate"
@@ -112,24 +108,12 @@ done
 # it bare, so on that machine the wake failed before it started. The helper falls back to perl's
 # alarm, which every macOS ships. Run with a PATH holding perl and sleep only, so neither timeout
 # nor gtimeout can be found and the fallback is what bounds the command.
-print "\n== run_bounded: bounds a command without GNU timeout =="
 BD="$TMPROOT/bounded-bin"; mkdir -p "$BD"
 ln -sf "$(command -v perl)" "$BD/perl"; ln -sf "$(command -v sleep)" "$BD/sleep"
-awk '/^run_bounded\(\)/,/^}/' "$FLEET_CANONICALS_SH" > "$TMPROOT/run_bounded.sh"
-_bash=$(command -v bash)
-_t0=$SECONDS
-out=$(PATH="$BD" "$_bash" -c '. "$1"; run_bounded 1 sleep 6; echo "rc=$?"' _ "$TMPROOT/run_bounded.sh" 2>&1)
-_el=$(( SECONDS - _t0 ))
-[[ -s "$TMPROOT/run_bounded.sh" && "$out" == *"rc="* && "$out" != *"rc=0"* && $_el -lt 5 ]] \
-    && ok "run_bounded cuts a command off with neither timeout nor gtimeout on PATH" \
-    || bad "run_bounded did not bound the command (elapsed ${_el}s): $out"
-out=$(PATH="$BD" "$_bash" -c '. "$1"; run_bounded 5 sleep 0; echo "rc=$?"' _ "$TMPROOT/run_bounded.sh" 2>&1)
-[[ "$out" == *"rc=0"* ]] && ok "run_bounded passes a command's own success through" \
-    || bad "run_bounded broke a command that finished in time: $out"
 
-# The entry point's own run_bounded, which `up` and `refresh` use (through the launch refusal's
-# `launchctl managername`); the body's, above, still serves `resume`. It is a timeout in the
-# process, not a `timeout` program, so the same two properties hold with neither on PATH.
+# The tool's run_bounded, which `up`, `refresh` and `resume` use (the launch refusal's
+# `launchctl managername`, the wake). It is a timeout in the process, not a `timeout` program, so the
+# two properties hold with neither on PATH: it cuts a command off, and it passes success through.
 print "\n== the entry point's run_bounded: bounds a command without GNU timeout =="
 _py=$(command -v python3)
 _load='import importlib.machinery, importlib.util, sys

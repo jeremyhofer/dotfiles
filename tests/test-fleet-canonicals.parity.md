@@ -31,8 +31,8 @@ comparison must span the whole run and every xdist worker (see the docstring).
 - The `sleep 300 &` stand-ins for a stopped session are reaped by a thread the moment they exit,
   because under Python a signaled child stays a zombie that still answers `kill -0` until its
   parent waits, which would have made the tool wait out its five-second grace for nothing.
-- The functions sourced out of the tool (`claude_bin`, `rm_tmproot`, the date helpers) are run under
-  `bash`, the tool's own interpreter, where the shell suite used `zsh -c`.
+- The functions the shell suite sourced out of the tool (`claude_bin`, `rm_tmproot`, the date helpers)
+  are loaded by Python out of the tool's file and called, where the shell suite used `zsh -c`.
 - A missing `uv` is a failure, not a `SKIP`: the cases that need it (the queue's `live-holders`,
   which `clean`, `up` and `status` run) are checks the suite owes, and the suite is itself run by `uv`.
 - The fixture `canonical-kickoff.sh` scripts the shell suite wrote under several seats are gone: the
@@ -111,8 +111,8 @@ single test is about 9 s at `-n 2`, which is what bounds the wall time from belo
 | 375 | up refuses loudly for a rostered name that is not declared | `test_up_dry_run_names_the_missing_and_spares_the_running` |
 | 381 | up leaves an already-running session alone | `test_up_dry_run_names_the_missing_and_spares_the_running` |
 | 383 | up leaves a duplicated-but-present name alone | `test_up_dry_run_names_the_missing_and_spares_the_running` |
-| 398 | claude_bin resolves to claude by default | `test_claude_bin_resolves` |
-| 405 | claude_bin honors FLEET_CLAUDE_CMD | `test_claude_bin_resolves` |
+| 398 | claude_bin resolves to claude by default | `test_the_entry_points_claude_bin_resolves` |
+| 405 | claude_bin honors FLEET_CLAUDE_CMD | `test_the_entry_points_claude_bin_resolves` |
 | 412 | resume-at --dry-run does not sleep or launch | `test_resume_at_argument_handling` |
 | 416 | resume-at refuses an unparseable time | `test_resume_at_argument_handling` |
 | 420 | resume-at refuses an unknown argument | `test_resume_at_argument_handling` |

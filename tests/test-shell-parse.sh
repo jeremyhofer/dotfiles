@@ -7,9 +7,8 @@
 # bash, so a script that passed every test on Linux failed to load at all on a Mac. Parsing (`-n`)
 # runs nothing, so this is safe on any file.
 #
-# Checked: files with a `#!/bin/sh`, `#!/usr/bin/env sh` or bash shebang under setup/, tests/,
-# private_dot_local/bin/ and private_dot_local/share/fleet-canonicals/ (the bash body behind the Python
-# tool). Templates (`.tmpl`) are skipped, since their template markup is not shell.
+# Checked: files with a `#!/bin/sh`, `#!/usr/bin/env sh` or bash shebang under setup/, tests/
+# and private_dot_local/bin/. Templates (`.tmpl`) are skipped, since their template markup is not shell.
 set -eu
 
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -17,7 +16,7 @@ command -v bash >/dev/null 2>&1 || { echo "test: bash is required" >&2; exit 1; 
 
 checked=0
 bad=0
-for f in "$here"/setup/* "$here"/tests/*.sh "$here"/private_dot_local/bin/executable_* "$here"/private_dot_local/share/fleet-canonicals/*.sh; do
+for f in "$here"/setup/* "$here"/tests/*.sh "$here"/private_dot_local/bin/executable_*; do
   [ -f "$f" ] || continue
   case "$f" in *.tmpl) continue ;; esac
   first=$(head -n 1 "$f")

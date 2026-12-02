@@ -1,26 +1,22 @@
 #!/usr/bin/env python3
 """fleet-canonicals -- status, bring-up and deduplication for the long-lived named session fleet.
 
-This file is the tool's entry point. Its verbs, their flags and spellings, their exit codes, their
-output text and the FLEET_* variables they read are those of the bash body it fronts
-(private_dot_local/share/fleet-canonicals/fleet-canonicals.sh, where the header comments say what
-each verb is for); `fleet-canonicals help` prints the usage.
+This file is the whole tool, apart from the request queue. It was a bash script, ported to this file
+a group of verbs at a time with every verb's flags and spellings, exit codes, output text, print order and
+FLEET_* variables unchanged; the comments below that speak of "the body" or "the bash original" mean that
+script, which no longer exists. `fleet-canonicals help` prints the usage.
 
-WHAT RUNS HERE AND WHAT DOES NOT. A verb is ported whole or not at all:
-  * in this process: `status`, `list`, the handoff verbs `handoff`, `stage` and `place`, the
-    housekeeping verbs `dedupe`, `clean` and `wait-for-reset`, `down`/`stop` with the handoff gate it
-    runs (also run by the launch verbs below), and the request queue's verbs
-    `request`, `follow`, `serve-requests` and `snapshot` (the queue file, fleet-canonicals-queue, is
-    loaded as a module, so no interpreter starts for them);
+WHAT RUNS WHERE. Every verb runs in this process:
+  * `status`, `list`, the handoff verbs `handoff`, `stage` and `place`, the housekeeping verbs `dedupe`,
+    `clean` and `wait-for-reset`, and `down`/`stop` with the handoff gate it runs (also run by the launch
+    verbs below);
   * the launch path: `up`/`start`, `init` and `refresh`, with the launch's own helpers (the settings, the seat
-    record, the launch fragment, the temp root, Remote Control) and the gate above, and the two verbs that
-    resume a session or wait to launch: `resume` (wake in place, else fork) and `resume-at`;
-  * everything else (help, and an unknown word) is `exec` of bash on the bash body with the arguments
-    unchanged. FLEET_CANONICALS_SH names another body.
-    The body reads FLEET_CANONICALS_ARGV0, set here to the path this tool was invoked as, where it
-    would have read $0.
-  The bash body keeps its own copy of every ported verb and helper until it goes with the last `exec`; no
-  verb that does work runs there any more.
+    record, the launch fragment, the temp root, Remote Control), and the two verbs that resume a session or
+    wait to launch: `resume` (wake in place, else fork) and `resume-at`;
+  * the request queue's verbs `request`, `follow`, `serve-requests` and `snapshot`: the queue file,
+    fleet-canonicals-queue, stays a separate file, loaded here as a module, so no interpreter starts for them;
+  * help (`help`, `-h`, `--help`, no argument or an empty one) prints the usage on stdout and exits 0; any
+    other first word prints it on stderr and exits 2.
 
 WHY IT EXISTS. `status` ran one `jq` per pid record in ~/.claude/sessions for each seat the
 snapshot read as dead (thousands of launches), and every timer pass started bash, then an
@@ -29,10 +25,10 @@ read by the fleet-decl module (one `yq` run per process while the record is unch
 queue runs in the process that was already started.
 
 THE FLEET RECORD IS READ ONLY THROUGH fleet-decl: its reader is imported (when the fleet-decl on PATH
-is the Python one; any other is run as a program, as the bash body ran it). Nothing here parses the
+is the Python one; any other is run as a program, as the bash original ran it). Nothing here parses the
 record.
 
-A QUIRK KEPT ON PURPOSE. When the sessions list cannot be obtained, the bash body's `die` ran in a
+A QUIRK KEPT ON PURPOSE. When the sessions list cannot be obtained, the bash original's `die` ran in a
 command substitution, so it ended only that substitution: the message is printed and `status` goes on
 with an empty list, reporting each seat DUPLICATE with no sessions. That is reproduced exactly here
 (no behavior changes during the port); the intent, an exit of 2, is for after it.
@@ -142,17 +138,272 @@ def config_value(env: str, key: str) -> str:
     return v
 
 
+# ---- the usage text ----------------------------------------------------------------------------
+
+USAGE = """\
+usage: fleet-canonicals <command>
+
+WHERE TO RUN IT. up, down, refresh, dedupe, resume, resume-at and clean are the human's: run them
+from a plain terminal. They create sessions under ~/.claude and signal other sessions' processes,
+and they act on the list of live sessions `claude agents --json` returns. Inside a session's
+sandbox that list can be wrong: on a machine whose sandbox could not reach Claude Code's session
+service, every other session read as stopped, so up would launch a duplicate of each and clean
+would remove live sessions' scratch roots. status, list and handoff are safe to run anywhere, but
+a status taken inside a session is only as good as that list; where it disagrees with a terminal,
+the terminal is right. From inside a sandbox, `request` asks for up, down, refresh or resume
+instead, and `serve-requests`, run outside every sandbox, checks and runs it.
+
+  resume <name> [--dry-run] [--fork] [--prompt TEXT]
+      bring a canonical back FROM ITS OWN TRANSCRIPT, then close the row it forked from.
+      Use when the session was never parked (its handoff predates the work). When it DID
+      park, use `refresh` instead -- that relaunches from the fleet record and reads the
+      handoff. A stopped session is woken in place (`claude attach`); --fork copies its
+      transcript into a new session instead, and then closing the old row is part of this verb.
+
+  list              every canonical the fleet record declares, with what it owns and where it
+                    runs; fleet-wide, so it answers "which peer handles X" from any machine
+  status            one line per expected session: OK, MISSING, DUPLICATE, STARTING (the snapshot
+                    reads it dead but a pid record started after it), UNKNOWN (including, from
+                    a sandbox, a seat the fresh snapshot lacks), LIVE-UNLISTED (a
+                    live process holds the name though `claude agents --json` omits it, so down
+                    and refresh cannot see it either), or `off (on demand)` (down, and its
+                    autostart is false: the intended state, not a gap); exit 0 only if every
+                    one is OK or off. A live seat's line also shows its context use and its
+                    Claude Code build (`claude 2.1.319`), flagged VERSION-DIFFERS when that is
+                    not the build `claude --version` reports (advisory: refresh the seat)
+  up | start [--dry-run] [--stub [reason] | --force [reason]] [--all | name...]
+                    launch MISSING sessions as the fleet record declares them, each behind the
+                    handoff freshness gate below (compared against the seat's most recent
+                    session, listed stopped or not); a seat the gate refuses is reported and
+                    not launched, the others proceed, and the exit status is nonzero. With no names,
+                    every missing canonical that autostarts; with names, only those, whatever
+                    their autostart; --all, every missing canonical. A canonical autostarts
+                    unless its `canonicalAutostart` in the fleet record, or else the config's
+                    `autostart-default`, is false. Nothing that acts on seats without naming
+                    them (a bare `up`, `resume-at`) starts one that does not. An unknown name
+                    is refused rather than treated as "no filter", and so is a name a live
+                    process holds though the sessions list omits it (a second session would
+                    start). Names and --all together are refused.
+  down | stop [--dry-run] [--stub [reason] | --force [reason]] <name>... | --all
+                    stop the named canonical(s) and delete their rows (transcripts kept,
+                    so they stay resumable). Names are required; --all must be explicit.
+                    Ending the session that HOLDS a name requires a handoff recorded after
+                    that session started (see the gate below).
+  refresh [--dry-run] [--stub [reason] | --force [reason]] <name>
+                    stop that canonical and start it again as the fleet record declares it,
+                    verifying BETWEEN the halves that its row really went away. Pre-flights
+                    the declared launch before stopping anything, so a name it cannot start
+                    is a name it will not stop. Refuses when the target is the session you
+                    are running it from. A name that is NOT running is launched rather than
+                    refused -- the handoff gate still applies (run once, here; `up` skips its
+                    own for this call), never a way around it.
+
+  THE TWO ESCAPE HATCHES ARE OPPOSITES. Give at most one, and pick by asking which is wrong:
+    --stub [reason]   the HANDOFF is wrong -- nothing was written for this sitting. REPLACES
+                      the recorded pointer with a generated note telling the successor there
+                      is no orientation to inherit. Destructive if a good handoff exists.
+                      Under --dry-run it writes and records nothing.
+    --force [reason]  the COMPARISON is wrong -- the recorded handoff does describe this
+                      sitting. KEEPS the pointer untouched and skips the freshness check,
+                      printing both timestamps and your reason. The usual cause is a session
+                      that was RESUMED after it was parked (opening it from the agents view
+                      does this), which rewrites its start time. That specific case is now
+                      detected automatically from the transcript, so --force should be rare.
+                      Also the hatch when the gate refuses a session that kept working after
+                      its park (more than 40 main-thread tool calls since the handoff
+                      document's date): a new park is the real answer, --force the override.
+                      Also when that session's transcript cannot be read, so the calls
+                      cannot be counted (the gate refuses; it does not skip the count).
+                      NOT a hatch when no handoff is recorded at all: --force keeps the
+                      pointer, and there is none, so only --stub (or recording one) applies.
+  handoff <name> [--set <path>]
+                    resolve (or record) the handoff a canonical should read next.
+                    Prints the path; FAILS LOUDLY when the pointer or the file it names
+                    is absent, rather than guessing a handoff. A launch reads it through
+                    this pointer rather than a baked-in path, so it never goes stale.
+                    --set also stamps WHEN it was recorded, which is what `refresh` and
+                    `down <name>` compare against the target session's start time: a
+                    handoff older than the session it replaces describes a different
+                    sitting, and a successor would read it as current.
+  stage <name> <content-file> [--kind park|checkpoint]
+                    write a canonical's handoff into staging under the standard dated
+                    name and point the canonical at it. The parking session supplies
+                    WHAT and FOR WHOM; the tool picks WHERE. Refuses content that does
+                    not supersede the canonical's current handoff or that the configured
+                    stage-check refuses, and never overwrites.
+  place [--dry-run] [--accept-broken-chain]
+                    copy staged handoffs into the configured handoffs directory, commit
+                    them there when place-commit is on (never push), then repoint any
+                    canonical whose pointer names a staged copy, keeping its set-at stamp.
+                    Run by the hub, or whichever session can write that directory.
+                    Refuses a handoff whose predecessor resolves nowhere (BROKEN-CHAIN)
+                    and leaves non-handoff drafts for a judgment call (NEEDS-JUDGMENT);
+                    either makes the exit status 1. A staged handoff edited after its
+                    placement is placed again (re-placed) when the placed copy is clean
+                    and its latest commit is a placement; otherwise NEEDS-JUDGMENT. Then removes each staging copy that
+                    is no longer needed: its content is in a commit of its placed copy
+                    and no pointer names it. Every other staging copy stays, counted.
+  dedupe [--dry-run] [<name>]
+                    enforce one session per canonical name, keeping the newest: stop the
+                    older process(es), then delete their rows (transcripts are kept).
+                    With <name>, act on that canonical ONLY -- the rest of the fleet is
+                    left alone. An unknown name is refused rather than reported as
+                    "0 target(s)", which would read as clean.
+  clean [--dry-run]
+                    remove the scratch roots this tool made for launches whose session is
+                    gone ($FLEET_TMPROOT_PREFIX/c-<short name>-XXXXXX), for machines with no
+                    session-end hook to remove them. Keeps every root a running session may
+                    own, every root younger than 10 minutes, and every path of another shape.
+                    Exit 2, removing nothing, when the sessions list cannot be read.
+  wait-for-reset [--at <time>] [--dry-run]
+                    block until <time>, or without --at until the 5-hour usage window
+                    resets, read from the usage cache (below) when this machine records
+                    one; with no cache it says so and asks for --at. On a plan whose only
+                    window is 7-day it refuses, naming the weekly reset. Launches nothing.
+                    THIS IS THE ONE AN AGENT USES: run it via the Bash tool with
+                    run_in_background, and the harness re-invokes the session when it
+                    exits, so the session resumes itself. Prints its own PID so "verify
+                    it is armed" is one check.
+  resume-at [--at <time>] [--dry-run]
+                    same wait, then run `up`. For when no session will be alive to wake.
+                    Run it backgrounded (`fleet-canonicals resume-at &`).
+
+  init [--up] [--dry-run] <name>
+                    for a seat that has NEVER launched: `up` refuses a seat with no handoff,
+                    and a first launch has none to inherit. Requires the seat fully declared
+                    for this machine, with no `fleet-decl --check` finding on its project; refuses a
+                    name that has a handoff pointer or a transcript under its launch directory.
+                    Writes a first-launch handoff from the record, records the pointer, and with
+                    --up launches. --dry-run checks and writes nothing.
+
+  snapshot          write each seat's state (live, dead or unknown), and a live seat's context
+                    use, to $FLEET_STATE/sessions.json, from the sessions list, Claude Code's
+                    pid records, the daemon roster and the transcripts. Run every 15 s OUTSIDE
+                    every sandbox by fleet-canonicals-snapshot.timer (macOS: the
+                    local.dotfiles.fleet-canonicals-snapshot LaunchAgent), which the machine's owner
+                    enables once; refuses inside a sandbox. status, up and clean use a fresh one,
+                    refuse a stale one, and note a missing one.
+
+  request <up|down|refresh|resume|init> <name> --reason TEXT [--as REQUESTER]
+                    ask for a lifecycle action from INSIDE a sandbox, where the verbs above
+                    cannot run. Writes one request into $FLEET_STATE/requests/; never runs
+                    anything. Refuses --force and --stub, a name not declared for this machine,
+                    a never-touch name, and a second request for a canonical already queued.
+
+  follow <name> [--dry-run] [--wait SECONDS] [--as REQUESTER]
+                    the hub's chain after a seat parks, as one command: read the seat's handoff
+                    (first 15 lines) for its "What follows this park: (1|2|3)" line, run `place`,
+                    queue refresh for (1) or down for (2) and (3), and wait (default 900 s; 0 =
+                    queue and return) for the runner's result. Stops at the first failure: exit 1
+                    for a refusal or a failed result, 2 for a timeout. Only a requester in
+                    request-any may follow. --dry-run places nothing and queues nothing.
+                    The requester is the calling session's name when it can be read, else --as.
+  serve-requests [--loop [--interval SECONDS]]
+                    serve the queue once, outside every sandbox (a systemd user timer or a
+                    LaunchAgent runs it every minute). With --loop it serves, then serves
+                    again every SECONDS (default 60) until SIGINT or SIGTERM, which end it
+                    with status 0 between passes; a pass that fails is reported on stderr
+                    and the loop goes on. For a machine that cannot load the LaunchAgent:
+                    run it in a tmux pane. Refuses a request that is stale (10 min),
+                    for a canonical with another request queued or running, from a canonical
+                    acting on another (unless the requester is on request-any), a self-refresh
+                    (unless allow-self-refresh), over the rate limits (3 per canonical, 10 for
+                    the fleet, per hour), while requests/PAUSED exists, up/refresh/resume at 85%
+                    of the 7-day window (unless exempt, or while `claude-usage-override status`
+                    reports an override active), up/resume in an untrusted workspace,
+                    and any verb for a name a live process holds that the sessions list omits.
+                    A stop of a session that is working waits, queued, until it is idle or
+                    stale. A resume of a session still listed, in any state, is served only
+                    when no live pid record holds the name and the daemon roster lists no
+                    worker for it, and is confirmed by a process coming back; else refused.
+                    Otherwise runs the verb above (resume: `claude respawn` on its last
+                    session). A result file per request and a line in
+                    $FLEET_STATE/requests-audit.jsonl; no notification.
+
+  The usage cache is ${XDG_RUNTIME_DIR:-/tmp}/claude-usage/<session>.json, one per session, with
+  five_hour_resets_at and seven_day_resets_at (epoch seconds), written from the status line by a
+  recorder the domain installs, if it has one. Nothing here writes it.
+
+configuration (file, then the variable that overrides each key):
+  $FLEET_CANONICALS_CONFIG, default ${XDG_CONFIG_HOME:-~/.config}/fleet-canonicals/config,
+  written by the domain's private layer. One `key = value` per line, # comment lines,
+  a leading ~/ is the home directory. With no file every key is unset.
+  handoffs = <dir>           FLEET_HANDOFFS_DIR     where `place` puts staged handoffs; unset:
+                                                    `place` refuses and `status` skips its check
+  handoffs-search = <dir>    FLEET_HANDOFFS_SEARCH  tree searched for a staged handoff's placed
+                                                    copy (default: the handoffs directory)
+  hub = <name>               FLEET_HUB              the session that runs `place`, named by `stage`
+  autostart-default = true|false FLEET_AUTOSTART_DEFAULT  whether a bare `up` starts a canonical
+                                                    that sets no `canonicalAutostart` (default
+                                                    true, so a machine that sets nothing starts
+                                                    every one; a value other than true or false
+                                                    is reported and treated as true)
+  remote-control = true|false FLEET_REMOTE_CONTROL  launch, refresh and resume (--fork) with
+                                                    `--remote-control <name>`, so the session is
+                                                    reachable from the Claude app under its name
+                                                    (default false); a canonical's manifest
+                                                    `canonicalRemoteControl` overrides it
+  place-commit = true|false  FLEET_PLACE_COMMIT     commit placed files in the repository holding
+                                                    the handoffs directory (default false)
+  the request queue's keys (no variable overrides them; defaults in brackets):
+  snapshot-max-age = <secs>  [45]    a session snapshot older than this is refused (FLEET_SNAPSHOT_MAX_AGE)
+  context-window = <tokens>  [200000]  a seat's context window, unless its launch model ends in [1m]
+                                     (then 1000000); the snapshot's context percent is against it
+  context-watch-pct = <pct>  [50]    status flags a seat CONTEXT-WATCH from this context use
+  context-high-pct = <pct>   [65]    ... CONTEXT-HIGH from this
+  context-critical-pct = <pct> [80]  ... CONTEXT-CRITICAL from this (FLEET_CONTEXT_WATCH_PCT,
+                                     _HIGH_PCT, _CRITICAL_PCT); advisory, the exit code ignores them
+  request-max-age = <secs>   [600]   a queued request older than this is refused as stale
+  request-limit-canonical = <n> [3]  lifecycle actions per canonical per rolling hour
+  request-limit-fleet = <n>  [auto]  lifecycle actions for the whole fleet per rolling hour; auto
+                                     is max(10, 2 x the seats declared for this machine)
+  request-usage-threshold = <pct> [85]  7-day usage at which up, refresh and resume are refused,
+                                        unless claude-usage-override reports an override active;
+                                        a request-any requester's requests are never refused for it
+  request-usage-exempt = <names>  [none]  canonicals that may still be started above it
+  request-any = <names>      [director-canonical]  requesters who may act on any canonical
+  never-touch = <names>      [director-canonical]  canonicals the queue never acts on, any verb
+  allow-self-refresh = true|false [false]  let a canonical request its own refresh
+  request-idle-states = <states> [done,idle,waiting]  listing states that are not working
+                             (names: space- or comma-separated; an empty value is an empty list)
+  stage-check = <executable> FLEET_STAGE_CHECK      run by `stage` as `<executable> <draft>` before
+                                                    staging; non-zero refuses and prints its output.
+                                                    Set it to the handoffs repository's commit gates,
+                                                    so a draft fails where its author still owns it
+
+environment:
+  CANONICAL_ROSTER        file of expected names, one per line (# comments ok); replaces the
+                          record's list of names, not its declarations
+  FLEET_RECORD            the fleet record, read by fleet-decl (default ~/Devel/mani.yaml)
+  FLEET_DEVEL_ROOT        root the record's scopes are relative to, for fleet-decl (default ~/Devel)
+  FLEET_ROOT              root that each canonicalLaunchDir is relative to (default ~/Devel)
+  KB_ROOT                 KB root that each canonicalContext path is relative to (default: root in
+                          the kb config file, ~/.config/kb/config.toml); a seat that declares
+                          canonicalContext passes the record to claude with
+                          --append-system-prompt-file, and is refused if the record is missing
+  FLEET_STATE             handoff pointers, staging (handoff-staging/), stub handoffs and
+                          per-session temp-root records (<name>.tmproot)
+                          (default $XDG_STATE_HOME/fleet-canonicals, else ~/.local/state/...)
+  FLEET_TMPROOT_PREFIX    directory each launch's scratch root is made in (default /tmp)
+  FLEET_TRANSCRIPT_DIR    session transcripts, read-only (default ~/.claude/projects)
+  FLEET_STAGE_STAMP       the date-time part of a staged handoff's name (default: now)
+  FLEET_AGENTS_JSON_CMD   command producing the sessions JSON (default: claude agents --json)
+  FLEET_AGENTS_JSON_ALL_CMD  the same including exited sessions (default: the above --all, or
+                          the above unchanged when it was overridden)
+  FLEET_CLAUDE_CMD        the claude binary, for launch, rm, attach, fork and respawn (default: claude)
+  FLEET_LAUNCH_ENV        the launch fragment, KEY=VALUE lines exported into every launch, wake and
+                          fork when SSH_CONNECTION is unset; a line that is not KEY=VALUE refuses
+                          (default ~/.dotlocal/fleet-canonicals/launch.env; absent: nothing)
+  FLEET_OS                the operating system, as `uname -s` prints it (default: uname -s). On
+                          Darwin, up, refresh and resume refuse while SSH_CONNECTION is set
+  FLEET_MANAGERNAME_CMD   on Darwin, a command that must print Aqua for a launch to proceed
+                          (default: launchctl managername; set empty, the check is off)
+  FLEET_CANONICALS_QUEUE  the request queue's script (default: fleet-canonicals-queue beside this)
+  USAGE_WINDOW            5h: a 5-hour window is expected, so an empty cache is "not cached yet"
+"""
+
+
 # ---- finding the pieces ------------------------------------------------------------------------
-
-def body_path() -> str:
-    """The bash body: FLEET_CANONICALS_SH, else private_dot_local/share/fleet-canonicals/ in a source
-    tree, ~/.local/share/fleet-canonicals/ once deployed (both are `../share/fleet-canonicals/`)."""
-    given = os.environ.get("FLEET_CANONICALS_SH")
-    if given:
-        return given
-    here = os.path.dirname(os.path.realpath(__file__))
-    return os.path.join(os.path.dirname(here), "share", "fleet-canonicals", "fleet-canonicals.sh")
-
 
 def queue_script():
     """The request queue's file: FLEET_CANONICALS_QUEUE, else beside this tool. None when absent."""
@@ -2803,7 +3054,7 @@ def handoff_gate(name: str, rows: list, stub_set: int, stub_text: str, verb: str
     call, 2026-08-28): it fires when ending a session that HOLDS its canonical name, and not for
     `dedupe`, `down --all` or a superseded row, where the replacement already exists or no successor is
     coming. DRY: the gate judges and refuses as it would, but `--stub` writes nothing and records
-    nothing. The comments of the body's handoff_gate say why each refusal exists."""
+    nothing."""
     started_s = to_secs(holder_field(rows, name, "startedAt"))
 
     # PREFER THE TRANSCRIPT'S START over the listing's: a resume rewrites the listing's.
@@ -4765,22 +5016,10 @@ def cmd_resume_at(args: list) -> int:
     return cmd_up([])
 
 
-def exec_bash(args: list) -> None:
-    """Hand what is not a verb to do (help, an unknown word) to the bash body, arguments unchanged. Python starts with
-    SIGPIPE and SIGXFSZ ignored, and an ignored signal stays ignored across exec, which would change
-    how every pipeline in the body ends."""
-    body = body_path()
-    if not os.path.isfile(body):
-        die("the bash body is not installed at %s" % body)
-    for name in ("SIGPIPE", "SIGXFSZ"):
-        if hasattr(signal, name):
-            signal.signal(getattr(signal, name), signal.SIG_DFL)
-    os.environ["FLEET_CANONICALS_ARGV0"] = ARGV0
-    sys.stdout.flush()
-    try:
-        os.execvp("bash", ["bash", body] + list(args))
-    except OSError:
-        die("bash is required")
+def print_usage(stream) -> None:
+    """The usage text, whole, on the given stream."""
+    stream.write(USAGE)
+    stream.flush()
 
 
 def main(argv: list) -> int:
@@ -4791,7 +5030,7 @@ def main(argv: list) -> int:
                 "up", "start", "init", "refresh", "resume", "resume-at"):
         signal.signal(signal.SIGPIPE, signal.SIG_DFL)
         if verb in ("up", "start", "init", "refresh", "resume", "resume-at") and "UP_GATE_DONE" in os.environ:
-            # The body assigns 0 to the variable that says the gate was run, so an inherited one cannot skip
+            # The bash original assigned 0 to the variable that says the gate was run, so an inherited one cannot skip
             # the gate; where it was exported it stays exported, and what `up` starts sees the 0.
             os.environ["UP_GATE_DONE"] = "0"
         if verb == "status":
@@ -4802,7 +5041,11 @@ def main(argv: list) -> int:
                 "dedupe": cmd_dedupe, "clean": cmd_clean, "wait-for-reset": cmd_wait_for_reset,
                 "down": cmd_down, "stop": cmd_down, "init": cmd_init, "refresh": cmd_refresh,
                 "resume": cmd_resume, "resume-at": cmd_resume_at}[verb](argv[1:])
-    exec_bash(argv)
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    if verb in ("-h", "--help", "help", ""):
+        print_usage(sys.stdout)
+        return 0
+    print_usage(sys.stderr)
     return 2
 
 

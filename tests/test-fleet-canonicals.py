@@ -49,14 +49,14 @@ HERMETIC
 THE TOOL UNDER TEST is private_dot_local/bin/executable_fleet-canonicals. FLEET_CANONICALS_TOOL
 points the suite at a modified COPY of it (a mutant: one defect planted on purpose, to see a case
 fail); a copy must sit beside copies of the queue script it runs, which the tool finds by its own
-path. FLEET_CANONICALS_SH names the bash body the one check that still reads inside it uses (and that the
-tool runs for help and an unknown word); it defaults to private_dot_local/share/fleet-canonicals/.
+path.
 
 PARITY: tests/test-fleet-canonicals.parity.md maps each check of the shell suite this file replaced to
 the test that makes it now. The label of each check is the message of its assertion here.
 """
 import contextlib
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -75,10 +75,6 @@ import pytest
 HERE = Path(__file__).resolve().parent
 BIN = HERE.parent / "private_dot_local" / "bin"
 TOOL = Path(os.environ.get("FLEET_CANONICALS_TOOL") or BIN / "executable_fleet-canonicals")
-# The bash body, for the checks that read INSIDE it (eval or source a function out of it, assert on its
-# text). The tool is a Python entry point in front of it, which runs every verb in process and `exec`s the
-# body only for help and an unknown word; the one check that uses the body goes with it.
-FLEET_CANONICALS_SH = Path(os.environ.get("FLEET_CANONICALS_SH") or BIN.parent / "share" / "fleet-canonicals" / "fleet-canonicals.sh")
 DECL = BIN / "executable_fleet-decl"
 GIT_CONFIG = HERE / "git-isolated.gitconfig"
 # $TMPDIR as the machine gives it, read before anything changes it.
@@ -360,18 +356,6 @@ class Fx:
                            stderr=subprocess.STDOUT, text=True, timeout=timeout, env=e)
         return R(p.returncode, p.stdout.rstrip("\n"))
 
-    def sh(self, script, *args, env=None):
-        """`bash -c script _ args`: for the checks that source one function out of the tool."""
-        e = dict(self.env)
-        for k, v in (env or {}).items():
-            if v is None:
-                e.pop(k, None)
-            else:
-                e[k] = str(v)
-        p = subprocess.run(["bash", "-c", script, "_", *map(str, args)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                           stderr=subprocess.STDOUT, text=True, env=e)
-        return R(p.returncode, p.stdout.rstrip("\n"))
-
     def launches(self):
         return self.launchlog.read_text()
 
@@ -523,23 +507,10 @@ def test_up_dry_run_names_the_missing_and_spares_the_running(fx):
         "up touched a name that already has sessions: %s" % out)
 
 
-CLAUDE_BIN = 'eval "$(sed -n "/^claude_bin()/p" "$1")"; claude_bin'
-
-
-def test_claude_bin_resolves(fx):
-    # REGRESSION GUARD. `claude_bin` was CALLED by cmd_dedupe and DEFINED NOWHERE, so dedupe stopped a
-    # session's process and then died before deleting its row. Every dedupe case runs --dry-run,
-    # which returns before that call, so the helper is asserted to RESOLVE without invoking the path
-    # that signals anything.
-    r = fx.sh(CLAUDE_BIN, FLEET_CANONICALS_SH, env={"FLEET_CLAUDE_CMD": None})
-    chk(r.out == "claude", "claude_bin resolves to claude by default", "claude_bin default: %s" % r.out)
-    # ONE override for the binary: launches, row deletion, attach and fork all go through it.
-    r = fx.sh(CLAUDE_BIN, FLEET_CANONICALS_SH, env={"FLEET_CLAUDE_CMD": "/usr/bin/true"})
-    chk(r.out == "/usr/bin/true", "claude_bin honors FLEET_CLAUDE_CMD", "claude_bin override: %s" % r.out)
-
-
-# The entry point's own claude_bin, the counterpart of the body's: `up`, `init` and `refresh` run in
-# the entry point and `resume` still runs in the body, so both are asserted.
+# claude_bin, loaded out of the tool's file: the one binary every launch, row deletion, wake and fork runs.
+# REGRESSION GUARD. It was once CALLED by cmd_dedupe and DEFINED NOWHERE, so dedupe stopped a session's
+# process and then died before deleting its row. Every dedupe case runs --dry-run, which returns before that
+# call, so the helper is asserted to RESOLVE without invoking the path that signals anything.
 CLAUDE_BIN_PY = """
 import importlib.machinery, importlib.util, sys
 loader = importlib.machinery.SourceFileLoader("fleet_canonicals_entry", sys.argv[1])
@@ -551,7 +522,7 @@ print(mod.claude_bin())
 
 def test_the_entry_points_claude_bin_resolves(fx):
     for given, want, label in ((None, "claude", "claude_bin resolves to claude by default (entry point)"),
-                               ("", "claude", "an empty FLEET_CLAUDE_CMD is the default, as in the body"),
+                               ("", "claude", "an empty FLEET_CLAUDE_CMD is the default, as in the bash original"),
                                ("/usr/bin/true", "/usr/bin/true", "claude_bin honors FLEET_CLAUDE_CMD (entry point)")):
         e = {k: v for k, v in fx.env.items() if k != "FLEET_CLAUDE_CMD"}
         if given is not None:
@@ -559,6 +530,42 @@ def test_the_entry_points_claude_bin_resolves(fx):
         p = subprocess.run([sys.executable, "-c", CLAUDE_BIN_PY, str(TOOL)], stdin=subprocess.DEVNULL,
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=e)
         chk(p.stdout.rstrip("\n") == want, label, "claude_bin gave %r (rc=%s)" % (p.stdout, p.returncode))
+
+
+USAGE_SHA256 = "62f26f762bec1764757a2d587a713a8ad330c1173da6ffb7d6e1587d38c0a9f4"
+
+
+def _help_run(*args):
+    """The tool with these arguments, stdout and stderr kept apart (the suite's `run` merges them)."""
+    p = subprocess.run([str(TOOL), *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                       text=True, env=dict(os.environ, HOME=os.environ.get("TMPDIR") or "/tmp"), timeout=60)
+    return p.returncode, p.stdout, p.stderr
+
+
+def test_help_forms_print_the_usage_on_stdout(fx):
+    # Help is a request, so its text is the output: stdout, nothing on stderr, exit 0. No argument, an empty
+    # one, `help`, `-h` and `--help` are the same request, and anything after the first word is ignored.
+    first = _help_run("help")[1]
+    chk(first.startswith("usage: fleet-canonicals <command>\n"), "help starts with the usage line",
+        "help began: %r" % first[:60])
+    chk(first.endswith('an empty cache is "not cached yet"\n'), "help ends with the last variable's line", "help ended: %r" % first[-80:])
+    # The text itself is the interface (callers and people read it), so it is pinned whole: the digest is that
+    # of the usage the bash original printed, and a deliberate change to the help updates it with the text.
+    digest = hashlib.sha256(first.encode("utf-8")).hexdigest()
+    chk(digest == USAGE_SHA256 and first.count("\n") == 259, "help prints the usage text the bash original printed",
+        "help text differs from the pinned usage: sha256 %s, %d lines" % (digest, first.count("\n")))
+    for args in ((), ("",), ("help",), ("-h",), ("--help",), ("help", "up"), ("-h", "--bogus")):
+        rc, o, e = _help_run(*args)
+        chk(rc == 0 and e == "" and o == first, "help form %r prints the usage on stdout, exit 0" % (args,),
+            "help form %r: rc=%s stderr=%r stdout differs=%s" % (args, rc, e[:80], o != first))
+
+
+def test_an_unknown_word_prints_the_usage_on_stderr_and_exits_2(fx):
+    usage = _help_run("help")[1]
+    for args in (("bogus",), ("--bogus",), ("Help",), ("status-x",), ("bogus", "up")):
+        rc, o, e = _help_run(*args)
+        chk(rc == 2 and o == "" and e == usage, "unknown word %r prints the usage on stderr, exit 2" % (args,),
+            "unknown word %r: rc=%s stdout=%r stderr is usage=%s" % (args, rc, o[:80], e == usage))
 
 
 def test_resume_at_argument_handling(fx):

@@ -70,13 +70,13 @@ slow test-loop-time.py
 critical test-apply-suites.py test-fleet-canonicals.py test-fleet-canonicals-requests.py
 
 # --- whole-tree checks -------------------------------------------------------------------------
-tree test-shell-parse.sh        setup/** tests/*.sh private_dot_local/bin/** private_dot_local/share/fleet-canonicals/*
+tree test-shell-parse.sh        setup/** tests/*.sh private_dot_local/bin/**
 tree test-python39-syntax.sh    private_dot_local/bin/** tests/apply-suites.py tests/seed-uv-cache.py setup/overlay-doctor
-tree test-portability-lint.sh   private_dot_local/bin/** private_dot_local/share/fleet-canonicals/* setup/** tests/*.sh tests/coverage.map
+tree test-portability-lint.sh   private_dot_local/bin/** setup/** tests/*.sh tests/coverage.map
 tree test-tooling-inventory.sh  private_dot_local/bin/**
 tree test-repo-hygiene.sh       **
 tree test-coverage-map.py      **
-tree test-no-new-shell.py       private_dot_local/bin/** private_dot_local/share/fleet-canonicals/* tests/**
+tree test-no-new-shell.py       private_dot_local/bin/** tests/**
 # chezmoi run against the whole source (a scratch copy of it, or the checkout itself) reads every
 # file it does not ignore, so these verdicts can change with any of them (verify-task-io, nightly,
 # measured 376, 376 and 306 of 383 tracked files read on 2026-11-17). All three run in about 6 s
@@ -116,11 +116,11 @@ test-context-footprint.sh           private_dot_local/bin/executable_context-foo
 test-context-lint.sh                private_dot_local/bin/executable_context-lint
 test-doc-lint.sh                    private_dot_local/bin/executable_doc-lint
 test-prose-lint.py                  private_dot_local/bin/executable_prose-lint
-test-fleet-canonicals.py            private_dot_local/bin/executable_fleet-canonicals private_dot_local/share/fleet-canonicals/fleet-canonicals.sh private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_fleet-canonicals-queue
-test-fleet-canonicals-bounds.sh     private_dot_local/bin/executable_fleet-canonicals private_dot_local/share/fleet-canonicals/fleet-canonicals.sh private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_fleet-canonicals-queue
-test-fleet-canonicals-context.sh    private_dot_local/bin/executable_fleet-canonicals private_dot_local/share/fleet-canonicals/fleet-canonicals.sh private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_fleet-canonicals-queue
-test-fleet-canonicals-place.sh      private_dot_local/bin/executable_fleet-canonicals private_dot_local/share/fleet-canonicals/fleet-canonicals.sh
-test-fleet-canonicals-requests.py   private_dot_local/bin/executable_fleet-canonicals private_dot_local/share/fleet-canonicals/fleet-canonicals.sh private_dot_local/bin/executable_fleet-canonicals-queue private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_claude-usage-override
+test-fleet-canonicals.py            private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_fleet-canonicals-queue
+test-fleet-canonicals-bounds.sh     private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_fleet-canonicals-queue
+test-fleet-canonicals-context.sh    private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_fleet-canonicals-queue
+test-fleet-canonicals-place.sh      private_dot_local/bin/executable_fleet-canonicals
+test-fleet-canonicals-requests.py   private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_fleet-canonicals-queue private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_claude-usage-override
 test-fleet-decl.sh                  private_dot_local/bin/executable_fleet-decl
 # fleet-repo runs fleet-decl from beside itself, and git-clone-worktree runs fleet-repo the same way.
 test-fleet-repo.sh                  private_dot_local/bin/executable_fleet-repo private_dot_local/bin/executable_fleet-decl

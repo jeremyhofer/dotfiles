@@ -32,6 +32,20 @@ Entries are newest first.
 
 ---
 
+## 2026-12-01 (`fleet-canonicals` has no bash body any more; `FLEET_CANONICALS_SH` is gone; nothing to do)
+
+Nothing to do. Pull and apply as usual.
+
+`help` (and `-h`, `--help`, no argument, an empty one) and an unknown word now run in the Python entry point
+too, so `~/.local/bin/fleet-canonicals` is the whole tool, apart from the request queue file beside it, which
+it still loads as a module. Help prints the same usage on stdout and exits 0; an unknown word prints it on
+stderr and exits 2; nothing else about any verb moved. The old script is removed from the source, and the
+apply deletes the copy it left on each machine, `~/.local/share/fleet-canonicals/fleet-canonicals.sh` (a
+line in `.chezmoiremove`). `FLEET_CANONICALS_SH`, which named another body, and `FLEET_CANONICALS_ARGV0`,
+which the entry point set for it, no longer mean anything: a script of your own that set either can drop it.
+
+---
+
 ## 2026-12-01 (`fleet-canonicals resume` and `resume-at` run in Python; nothing to do)
 
 Nothing to do. Pull and apply as usual.

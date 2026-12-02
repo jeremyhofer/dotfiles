@@ -178,7 +178,7 @@ echo "ok:   commented-out code is not flagged"
 # latent rather than broken. Errors are gated, because every one of them is a real break. The
 # suites are gated too: on 2026-11-08 twelve of them failed on macOS, never seen by a commit gate
 # that runs on Linux, and the spellings behind most of them are rules here.
-lint --errors-only "$here/../private_dot_local/bin" "$here/../private_dot_local/share/fleet-canonicals" "$here/../setup" "$here" >"$d/out" 2>&1 \
+lint --errors-only "$here/../private_dot_local/bin" "$here/../setup" "$here" >"$d/out" 2>&1 \
   || { echo "FAIL: the base's own tools or suites have portability ERRORS:"; cat "$d/out"; exit 1; }
 echo "ok:   the base's shipped tools and its suites are free of portability errors"
 
