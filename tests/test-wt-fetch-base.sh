@@ -165,7 +165,7 @@ echo "== the dependency install sees the fetched tree, not the stale one =="
 # (which holds fetch-base) has finished. That ordering is what keeps an install off the stale
 # lockfile; this pins it, with a stub install that records the lockfile it saw.
 GEN="$here/../private_dot_local/bin/executable_wt-config-gen"
-grep -qF "printf 'pre-start.bootstrap = \"wt-bootstrap\"\\n'" "$GEN" \
+grep -qF 'pre-start.bootstrap = "wt-bootstrap"\n' "$GEN" \
   && ok "wt-config-gen still emits bootstrap as a per-project pre-start entry" \
   || no "wt-config-gen no longer emits bootstrap as assumed here; re-check the ordering"
 fixture "$T/o"; C="$T/o/clone"

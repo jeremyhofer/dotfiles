@@ -32,6 +32,23 @@ Entries are newest first.
 
 ---
 
+## 2026-12-01 (`wt-config-gen` runs in Python; nothing to do)
+
+Nothing to do. Pull and apply as usual; the apply re-runs the tool, because its source is hashed into the
+regeneration trigger.
+
+`wt-config-gen` is now a Python tool (standard library, loads on Python 3.9) with the same arguments, exit
+statuses, environment variables, messages and generated file, byte for byte; a refusal still leaves the old
+file, and a write is still a rename. It loads `fleet-decl` in process, so the manifest is parsed by one `yq`
+for the whole run, and it starts a process only for worktrunk's own parse of the result. In the test fixture
+of three projects one run launched 84 tool processes and now launches 10 (one is the tool, one `yq`, the
+rest are `wt` and what `wt` starts); with twenty projects, 342 and 10. One difference: where the shell
+version's own utilities (`cp`, `mkdir`, `mktemp`, `sed`) printed a line about a file-system failure, the tool
+prints its own line, and an output path that is a directory is now refused (the shell version moved the file
+inside it and reported success).
+
+---
+
 ## 2026-12-01 (`fleet-canonicals` has no bash body any more; `FLEET_CANONICALS_SH` is gone; nothing to do)
 
 Nothing to do. Pull and apply as usual.

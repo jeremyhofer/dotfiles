@@ -1,298 +1,706 @@
-#!/bin/sh
+#!/usr/bin/env python3
+"exec" "python3" "$0" "$@"
 # wt-config-gen -- write worktrunk's user config from its layered sources.
 #
-#   usage: wt-config-gen
+# The usage text (`wt-config-gen --help`) is HELP below: why the file is generated, the manifest
+# format, the refusal rules and the environment. This header says only how the file is built.
 #
-# WHY THIS EXISTS. worktrunk reads exactly one user config file and has no include directive, but the
-# content comes from three places with different owners:
-#   1. base.toml            generic settings, shipped by this public repo;
-#   2. an optional fragment  private global policy from a private layer (~/.dotlocal/worktrunk.toml);
-#   3. the repo manifest     per-repo conventions, declared as a `worktrunk:` block on each project
-#                            in a mani.yaml and read through fleet-decl.
-# So the file is generated rather than managed: neither dotfiles layer owns it, and hand edits to it
-# are overwritten on the next run.
+# LINE 2 IS A SHELL LAUNCHER. `sh wt-config-gen` execs python3 on this file from that line; Python
+# reads the same line as a string and goes on. Run by path, the shebang starts Python directly, one
+# launch fewer. The test suites start the tool as `sh <file>`, which is why the line is kept.
 #
-# THE MANIFEST FORMAT (per project):
-#     url: <the primary remote>          worktrunk keys projects by <host>[:<port>]/<owner>/<repo>
-#     worktrunk:
-#       layout: bare | nested            bare: worktrees beside the container's branch dirs;
-#                                        nested: under <repo>/<worktree dir>/ (below)
-#       bootstrap: true | false          true: run wt-bootstrap as a BLOCKING pre-start hook, so a new
-#                                        worktree has its dependencies -- and any install-time git
-#                                        hooks -- before anyone uses it
-#       bootstrapDirs: [<dir>, ...]      directories, relative to the repository root, whose own
-#                                        lockfiles are installed after the root's, in order: the hook
-#                                        becomes `wt-bootstrap -C . -C <dir> ...`. DECLARED, never
-#                                        found by searching, because a repository may track lockfiles
-#                                        in test fixtures that must never be installed. Only with
-#                                        bootstrap: true. A directory is plain path characters
-#                                        (letters, digits and `._-/`), no absolute path, no `..`:
-#                                        one with a space or quote is REFUSED by fleet-decl --check,
-#                                        not quoted, so the TOML string never needs escaping.
-# A project without a `worktrunk:` block gets worktrunk's global defaults, which nest worktrees
-# under <repo>/<worktree dir>/: right for a standard (ordinary, non-bare) clone, the fleet's layout. A
-# project that declares a bare container is bare by implication; whether it does is asked of
-# `fleet-decl --layout`, the one reader every fleet tool uses, so this generator and the cloner
-# cannot disagree about an entry. Saying it twice invited forgetting the second, silently (new
-# worktrees nested inside the default branch's checkout). An explicit `worktrunk.layout` still wins.
+# WHY IT IS PYTHON. Every process launch costs on a machine whose endpoint-security agents inspect
+# each one. The shell version started a `fleet-decl` (with a `yq`) for every key it read and `sed`,
+# `awk`, `grep`, `sort`, `cut`, `tr`, `head`, `cp` and `mv` for text and files it could handle itself.
+# This one reads files in process, imports fleet-decl so the manifest is parsed once (one `yq` for the
+# whole run), and starts a process for one fact only: worktrunk's own parse of the result, the final
+# judge of the TOML. No TOML parser is used (the standard library has one only from Python 3.11): the
+# checks below are the line-oriented ones the shell version made, with the same patterns.
 #
-# FAILURE LEAVES THE OLD FILE. The generated file is worktrunk's only user config, so a bad run would
-# not degrade one setting, it would remove all of them. Every refusal below exits before the live
-# file is touched, the result is parsed by worktrunk itself before it replaces the old one, and the
-# replacement is a rename. An UNREADABLE manifest is a refusal, never "no projects": reading it as
-# empty would silently drop every per-repo setting at once.
+# TEXT IS HELD AS BYTES-AS-STR. Files are decoded as UTF-8 with surrogateescape and written back the
+# same way, so whatever bytes a source holds reach the generated file unchanged. Whitespace in the
+# patterns is the ASCII set (space, tab, CR, VT, FF), as the shell version's `[ \t]` and `[[:space:]]`
+# meant for these files.
 #
-# TWO RULES MAKE CONCATENATION SAFE, and both are checked rather than trusted. Only base.toml may
-# hold top-level keys -- a key placed after another source's table would silently land INSIDE that
-# table. And no two sources may open the same table -- TOML forbids it, and the error would name a
-# line in a file nobody edits.
-#
-# ONE EXCEPTION: HOOK TABLES ([pre-start], [post-switch], ...) ARE MERGED. Two layers can each have a
-# reason to run something at the same lifecycle point -- the base copies a worktree's listed files,
-# the private layer checks its commit guard -- and worktrunk has no include directive to let both
-# say so. The merge puts every later source's body into the first source's table; a hook NAME defined
-# twice is still refused, because one of the two would silently not run. Commands in one hook table
-# run concurrently, so a merged table changes no ordering a single source relied on.
-#
-# THE WORKTREE DIRECTORY. Where a standard clone nests its worktrees, relative to its root, is read
-# from ~/.config/worktrunk/worktree-dir: one line, `.worktrees` or `.claude/worktrees`, which the
-# dotfiles render from the per-machine chezmoi data flag claudeWorktrees through the same partial
-# that renders base.toml's own default. A nested project's table uses it, so the two never disagree.
-# It is a file rather than a variable because this tool is also run by hand, and a hand run must give
-# what the apply's run gives. Absent, the directory is `.worktrees`, the flag-off value and the
-# behavior before the file existed. A line that is not a plain relative directory (empty, absolute,
-# a `.` or `..` segment, or a character outside letters, digits and `._-/`) is a refusal.
-#
-# Environment (for tests and unusual layouts): WT_GEN_BASE, WT_GEN_FRAGMENT, WT_GEN_OUT,
-# WT_GEN_WORKTREE_DIR_FILE (the worktree-dir file), and fleet-decl's own FLEET_RECORD /
-# FLEET_DEVEL_ROOT.
+# Must load on Python 3.9 (the interpreter a hook may meet first on macOS): no `match`, no `X | Y`
+# type unions, no parenthesized context managers, no tomllib.
+from __future__ import annotations
+
+import os
+import re
+import signal
+import sys
+
+# Importing fleet-decl would otherwise write a __pycache__ directory beside it.
+sys.dont_write_bytecode = True
+
+HELP = """\
+wt-config-gen -- write worktrunk's user config from its layered sources.
+
+  usage: wt-config-gen
+
+WHY THIS EXISTS. worktrunk reads exactly one user config file and has no include directive, but the
+content comes from three places with different owners:
+  1. base.toml            generic settings, shipped by this public repo;
+  2. an optional fragment  private global policy from a private layer (~/.dotlocal/worktrunk.toml);
+  3. the repo manifest     per-repo conventions, declared as a `worktrunk:` block on each project
+                           in a mani.yaml and read through fleet-decl.
+So the file is generated rather than managed: neither dotfiles layer owns it, and hand edits to it
+are overwritten on the next run.
+
+THE MANIFEST FORMAT (per project):
+    url: <the primary remote>          worktrunk keys projects by <host>[:<port>]/<owner>/<repo>
+    worktrunk:
+      layout: bare | nested            bare: worktrees beside the container's branch dirs;
+                                       nested: under <repo>/<worktree dir>/ (below)
+      bootstrap: true | false          true: run wt-bootstrap as a BLOCKING pre-start hook, so a new
+                                       worktree has its dependencies -- and any install-time git
+                                       hooks -- before anyone uses it
+      bootstrapDirs: [<dir>, ...]      directories, relative to the repository root, whose own
+                                       lockfiles are installed after the root's, in order: the hook
+                                       becomes `wt-bootstrap -C . -C <dir> ...`. DECLARED, never
+                                       found by searching, because a repository may track lockfiles
+                                       in test fixtures that must never be installed. Only with
+                                       bootstrap: true. A directory is plain path characters
+                                       (letters, digits and `._-/`), no absolute path, no `..`:
+                                       one with a space or quote is REFUSED by fleet-decl --check,
+                                       not quoted, so the TOML string never needs escaping.
+A project without a `worktrunk:` block gets worktrunk's global defaults, which nest worktrees
+under <repo>/<worktree dir>/: right for a standard (ordinary, non-bare) clone, the fleet's layout. A
+project that declares a bare container is bare by implication; whether it does is asked of
+`fleet-decl --layout`, the one reader every fleet tool uses, so this generator and the cloner
+cannot disagree about an entry. Saying it twice invited forgetting the second, silently (new
+worktrees nested inside the default branch's checkout). An explicit `worktrunk.layout` still wins.
+
+FAILURE LEAVES THE OLD FILE. The generated file is worktrunk's only user config, so a bad run would
+not degrade one setting, it would remove all of them. Every refusal below exits before the live
+file is touched, the result is parsed by worktrunk itself before it replaces the old one, and the
+replacement is a rename. An UNREADABLE manifest is a refusal, never "no projects": reading it as
+empty would silently drop every per-repo setting at once.
+
+TWO RULES MAKE CONCATENATION SAFE, and both are checked rather than trusted. Only base.toml may
+hold top-level keys -- a key placed after another source's table would silently land INSIDE that
+table. And no two sources may open the same table -- TOML forbids it, and the error would name a
+line in a file nobody edits.
+
+ONE EXCEPTION: HOOK TABLES ([pre-start], [post-switch], ...) ARE MERGED. Two layers can each have a
+reason to run something at the same lifecycle point -- the base copies a worktree's listed files,
+the private layer checks its commit guard -- and worktrunk has no include directive to let both
+say so. The merge puts every later source's body into the first source's table; a hook NAME defined
+twice is still refused, because one of the two would silently not run. Commands in one hook table
+run concurrently, so a merged table changes no ordering a single source relied on.
+
+THE WORKTREE DIRECTORY. Where a standard clone nests its worktrees, relative to its root, is read
+from ~/.config/worktrunk/worktree-dir: one line, `.worktrees` or `.claude/worktrees`, which the
+dotfiles render from the per-machine chezmoi data flag claudeWorktrees through the same partial
+that renders base.toml's own default. A nested project's table uses it, so the two never disagree.
+It is a file rather than a variable because this tool is also run by hand, and a hand run must give
+what the apply's run gives. Absent, the directory is `.worktrees`, the flag-off value and the
+behavior before the file existed. A line that is not a plain relative directory (empty, absolute,
+a `.` or `..` segment, or a character outside letters, digits and `._-/`) is a refusal.
+
+Environment (for tests and unusual layouts): WT_GEN_BASE, WT_GEN_FRAGMENT, WT_GEN_OUT,
+WT_GEN_WORKTREE_DIR_FILE (the worktree-dir file), and fleet-decl's own FLEET_RECORD /
+FLEET_DEVEL_ROOT.
 _TMP=${TMPDIR:-/tmp}; _TMP=${_TMP%/}   # explicit mktemp templates: macOS mktemp ignores TMPDIR
-set -eu
-
-conf_dir="${XDG_CONFIG_HOME:-$HOME/.config}/worktrunk"
-base="${WT_GEN_BASE:-$conf_dir/base.toml}"
-frag="${WT_GEN_FRAGMENT:-$HOME/.dotlocal/worktrunk.toml}"
-out="${WT_GEN_OUT:-$conf_dir/config.toml}"
-wtdir_file="${WT_GEN_WORKTREE_DIR_FILE:-$conf_dir/worktree-dir}"
-record="${FLEET_RECORD:-$HOME/Devel/mani.yaml}"
-
-die() { printf 'wt-config-gen: %s -- the existing config is unchanged\n' "$1" >&2; exit 1; }
-
-# It takes no arguments. Reject any rather than run: `--help` used to fall through to a real
-# regeneration, which is a surprising thing for a help request to do.
-case "${1:-}" in
-  "") ;;
-  -h|--help) sed -n '2,/^set /{/^set /d;s/^# \{0,1\}//;p;}' "$0"; exit 0 ;;
-  *) printf 'wt-config-gen: takes no arguments (got %s)\n' "$1" >&2; exit 2 ;;
-esac
-
-[ -f "$base" ] || die "no base config at $base"
-
-wtdir=.worktrees
-if [ -f "$wtdir_file" ]; then
-  wtdir=$(sed -n '1{s/^[[:space:]]*//;s/[[:space:]]*$//;p;}' "$wtdir_file")
-  case "$wtdir" in
-    ''|/*|*/|*//*|*[!A-Za-z0-9._/-]*|.|..|./*|../*|*/.|*/..|*/./*|*/../*)
-      die "the worktree-dir file $wtdir_file reads '$wtdir'; want a relative directory such as .worktrees" ;;
-  esac
-fi
-command -v wt >/dev/null 2>&1 || die "wt is not installed, so the result cannot be validated"
-
-work=$(mktemp -d "$_TMP/wt-config-gen.XXXXXX") || die "cannot make a temp directory"
-trap 'rm -rf "$work"' EXIT
-
-# Tables a source opens, one header per line, whitespace and trailing comments removed. `[[x]]`
-# (arrays of tables) may legitimately repeat, so only single-bracket headers are collected.
-headers() { sed -n 's/[[:space:]]*#.*$//; s/[[:space:]]//g; /^\[[^[]/p' "$1"; }
+"""
 
 # worktrunk's hook types. A table with one of these names may be opened by more than one source.
-hook_names="pre-switch post-switch pre-start post-start pre-commit post-commit pre-merge post-merge pre-remove post-remove"
+HOOK_NAMES = ("pre-switch", "post-switch", "pre-start", "post-start", "pre-commit", "post-commit",
+              "pre-merge", "post-merge", "pre-remove", "post-remove")
+HOOK_SET = frozenset(HOOK_NAMES)
 
-# Merge repeated top-level hook tables in a joined file: every later occurrence's body moves to the
-# end of the first occurrence, its header dropped. Prints the merged file on stdout; exits 3, naming
-# each <hook>.<name> defined more than once, instead. Bare keys only are compared -- a quoted key
-# that collides is still caught, by worktrunk's own parse of the result.
-merge_hook_tables() {
-  awk -v hooks=" $hook_names " '
-    function hdr(line,   t) { t = line; sub(/[ \t]*#.*$/, "", t); gsub(/[ \t]/, "", t); return t }
-    function hookof(t,   n) {
-      if (t !~ /^\[[^[].*\]$/) return ""
-      n = substr(t, 2, length(t) - 2)
-      return index(hooks, " " n " ") ? n : ""
-    }
-    NR == FNR {
-      t = hdr($0)
-      if (t ~ /^\[/) { cur = hookof(t); occ = (cur == "") ? 0 : ++seen[cur]; next }
-      if (cur == "") next
-      if (occ > 1) extra[cur] = extra[cur] $0 "\n"
-      if ($0 ~ /^[ \t]*[A-Za-z0-9_-]+[ \t]*=/) {
-        k = $0; sub(/^[ \t]*/, "", k); sub(/[ \t]*=.*$/, "", k)
-        if ((cur SUBSEP k) in keys) dups = dups " " cur "." k
-        keys[cur SUBSEP k] = 1
-      }
-      next
-    }
-    FNR == 1 && dups != "" { print "hook name(s) defined by more than one source:" dups > "/dev/stderr"; exit 3 }
-    function flush() {
-      if (open != "" && extra[open] != "") {
-        printf "# (merged here by wt-config-gen from a later source)\n%s", extra[open]
-      }
-      open = ""
-    }
-    {
-      t = hdr($0)
-      if (t ~ /^\[/) {
-        flush(); h = hookof(t); skip = 0
-        if (h != "") { if (++printed[h] == 1) open = h; else { skip = 1; next } }
-      }
-      if (!skip) print
-    }
-    END { if (dups == "") flush() }
-  ' "$1" "$1"
-}
+SPACE = " \t\r\v\f"          # `[[:space:]]` within a line
+BLANK = " \t"                # awk's `[ \t]`
+WTDIR_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._/-")
 
-# A source other than base must open with a table before it holds any key.
-starts_with_table() {
-  first=$(sed -n 's/[[:space:]]*#.*$//; /^[[:space:]]*$/d; p' "$1" | head -n 1)
-  case "$first" in ''|\[*) return 0 ;; *) return 1 ;; esac
-}
 
-# worktrunk's project identifier from a remote URL, which must match the one worktrunk derives or the
-# table applies to nothing, silently: <host>[:<port>]/<owner>/<repo>. A scheme URL (ssh://, https://)
-# keeps its port, as worktrunk 0.82 does (measured 2026-11-22: ssh://git@h:3022/o/r.git ->
-# h:3022/o/r; the forge's URLs all carry one); scp-style user@host:path has none. IPv6 hosts are
-# not handled. Anything else prints nothing, and the caller reports it. The suite asks the installed
-# worktrunk to match a generated key, so a change in how it derives one fails there.
-url_to_id() {
-  case "$1" in
-    *://*) printf '%s\n' "$1" | sed -E \
-             -e 's#^[A-Za-z][A-Za-z0-9+.-]*://##' \
-             -e 's#^[^@/]*@##' ;;
-    *) printf '%s\n' "$1" | sed -E \
-         -e 's#^[^@/]*@##' \
-         -e 's#^([^/:]+):#\1/#' ;;
-  esac | sed -E -e 's#\.git/?$##' -e 's#/+$##' | grep -E '^[^/]+/.+' || true
-}
+class Die(Exception):
+    """A refusal: the message, then `-- the existing config is unchanged`, exit 1."""
 
-# --- 1. per-repo conventions from the manifest --------------------------------------------------
-projects_toml="$work/projects.toml"
-: > "$projects_toml"
-if [ ! -f "$record" ]; then
-  printf 'wt-config-gen: no manifest at %s -- per-repo conventions skipped\n' "$record" >&2
-else
-  # fleet-decl validates every worktrunk key and value. Only THOSE findings refuse here: the rest of
-  # its check enforces other tools' declarations (a leak-guard policy on every project, for one),
-  # and a manifest on a machine that runs no leak guard would never declare them.
-  command -v fleet-decl >/dev/null 2>&1 || die "fleet-decl is not installed, so the manifest cannot be read"
-  wt_findings=$(fleet-decl --check 2>&1 | grep '^\[worktrunk-' || true)
-  [ -z "$wt_findings" ] || die "the manifest's worktrunk declarations are invalid:
-$wt_findings"
-  # The projects to write a table for: those with a worktrunk block, and those that declare a bare
-  # container. A container is only ever declared through a `container:` or `clone:` key, so only
-  # projects with one of those are asked for their layout. Each query's exit 1 means "none", 2
-  # means unreadable.
-  names=""; implied=""
-  for key in worktrunk container clone; do
-    set +e; found=$(fleet-decl --projects-with "$key" 2>"$work/decl.err"); rc=$?; set -e
-    case "$rc" in
-      0) ;;
-      1) found="" ;;
-      *) die "cannot read the manifest at $record: $(cat "$work/decl.err")" ;;
-    esac
-    for name in $found; do
-      if [ "$key" != worktrunk ]; then
-        set +e; lay=$(fleet-decl --layout "$name" 2>"$work/decl.err"); rc=$?; set -e
-        [ "$rc" = 0 ] || die "cannot read the layout of $name from $record: $(cat "$work/decl.err")"
-        [ "$lay" = bare ] || continue
-        implied="$implied $name"
-      fi
-      names="$names $name"
-    done
-  done
-  names=$(printf '%s\n' $names | sort -u)
-  for name in $names; do
-    url=$(fleet-decl --entry "$name" url 2>/dev/null) || url=""
-    id=$(url_to_id "$url")
-    layout=$(fleet-decl --entry "$name" worktrunk.layout 2>/dev/null) || layout=""
-    if [ -z "$id" ]; then
-      # An implied entry with no usable url is skipped rather than fatal: the table only matters
-      # once the repository exists, and one entry must not take every project's config with it.
-      if fleet-decl --entry "$name" worktrunk >/dev/null 2>&1; then
-        die "project $name declares worktrunk settings but has no usable url ('$url')"
-      fi
-      printf 'wt-config-gen: project %s declares a container but has no usable url (%s) -- skipped\n' "$name" "$url" >&2
-      continue
-    fi
-    # A container is bare unless the manifest says otherwise.
-    if [ -z "$layout" ]; then
-      case " $implied " in *" $name "*) layout=bare ;; esac
-    fi
-    bootstrap=$(fleet-decl --entry "$name" worktrunk.bootstrap 2>/dev/null) || bootstrap=""
-    {
-      printf '\n[projects."%s"]   # from the manifest: %s\n' "$id" "$name"
-      case "$layout" in
-        bare)   printf 'worktree-path = "{{ repo_path }}/../{{ branch | sanitize }}"\n' ;;
-        nested) printf 'worktree-path = "{{ repo_path }}/%s/{{ branch | sanitize }}"\n' "$wtdir" ;;
-      esac
-      if [ "$bootstrap" = true ]; then
-        # The declared extra directories follow the root, each as its own -C. fleet-decl --check has
-        # already refused anything but plain relative path characters, so none needs quoting here; a
-        # directory with a space or a quote is refused at the manifest, never escaped.
-        dirs_args=""
-        if dirs=$(fleet-decl --entry-list "$name" worktrunk.bootstrapDirs 2>/dev/null); then
-          for d in $dirs; do dirs_args="$dirs_args -C $d"; done
-        fi
-        if [ -n "$dirs_args" ]; then
-          printf 'pre-start.bootstrap = "wt-bootstrap -C .%s"\n' "$dirs_args"
-        else
-          printf 'pre-start.bootstrap = "wt-bootstrap"\n'
-        fi
-      fi
-    } >> "$projects_toml"
-  done
-fi
 
-# --- 2. structural rules, before anything is joined ------------------------------------------------
-if [ -f "$frag" ] && ! starts_with_table "$frag"; then
-  die "$frag holds a key before its first table; only base.toml may hold top-level keys"
-fi
-for h in $hook_names; do printf '[%s]\n' "$h"; done > "$work/hook-headers"
-: > "$work/headers"
-for src in "$base" "$frag" "$projects_toml"; do
-  [ -f "$src" ] || continue
-  headers "$src" | while IFS= read -r h; do printf '%s\t%s\n' "$h" "$src"; done >> "$work/headers"
-done
-dups=$(cut -f1 "$work/headers" | sort | uniq -d | grep -vxF -f "$work/hook-headers" || true)
-if [ -n "$dups" ]; then
-  where=$(for d in $dups; do grep -F "$d	" "$work/headers" | cut -f2 | tr '\n' ' '; done)
-  die "table(s) opened by more than one source: $(printf '%s' "$dups" | tr '\n' ' ')(in: $where)"
-fi
+class Exit(Exception):
+    def __init__(self, code):
+        Exception.__init__(self, code)
+        self.code = code
 
-# --- 3. join, validate with worktrunk itself, replace atomically -----------------------------------
-new="$work/config.toml"
-{
-  printf '# GENERATED by wt-config-gen -- do not edit; edits are overwritten on the next run.\n'
-  printf '# Sources: %s' "$base"
-  [ -f "$frag" ] && printf ', %s' "$frag"
-  [ -f "$record" ] && printf ', and the worktrunk: blocks in %s' "$record"
-  printf '.\n# After editing the manifest by hand, run wt-config-gen again.\n\n'
-  cat "$base"
-  [ -f "$frag" ] && { printf '\n'; cat "$frag"; }
-  cat "$projects_toml"
-} > "$new"
 
-merge_hook_tables "$new" > "$work/merged.toml" 2>"$work/merge.err" || die "$(cat "$work/merge.err")"
-mv "$work/merged.toml" "$new"
+def write_fd(fd, text):
+    view = memoryview(text.encode("utf-8", "surrogateescape"))
+    while view:
+        view = view[os.write(fd, view):]
 
-# `wt config show` parses with worktrunk's own parser and exits 1 on a parse error. It is run from /
-# so the current directory's project config cannot make a valid user config look invalid.
-if ! (cd / && wt --config "$new" config show) >/dev/null 2>"$work/wt.err"; then
-  die "worktrunk cannot parse the result: $(head -n 8 "$work/wt.err")"
-fi
 
-mkdir -p "$(dirname "$out")"
-# Under `set -e` a failure inside an && list does not stop the script, so test the pair explicitly:
-# otherwise a failed copy (a read-only config directory) went on to report success.
-cp "$new" "$out.tmp.$$" && mv -f "$out.tmp.$$" "$out" \
-  || { rm -f "$out.tmp.$$"; die "could not write $out"; }
-printf 'wt-config-gen: wrote %s\n' "$out" >&2
+def out(text):
+    write_fd(1, text)
+
+
+def err(text):
+    write_fd(2, text)
+
+
+def die(msg):
+    raise Die(msg)
+
+
+def which(name):
+    """`command -v <name>` for a command word: the first executable regular file on PATH."""
+    for d in os.environ.get("PATH", "").split(":"):
+        cand = os.path.join(d or ".", name)
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return None
+
+
+def read_text(path):
+    with open(path, "rb") as f:
+        return f.read().decode("utf-8", "surrogateescape")
+
+
+def lines_of(text):
+    """The lines sed and awk see: split at newlines, a final line without one still counts."""
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    return lines
+
+
+def ifs_split(s):
+    """Word splitting of an unquoted `$var` under the default IFS (space, tab, newline)."""
+    return [w for w in re.split(r"[ \t\n]+", s) if w]
+
+
+_COLLATE = []
+
+
+def collate_key(s):
+    """Sort key matching `sort` in the caller's locale, which the shell version sorted under for
+    names and table headers. Byte order breaks ties, as `sort` does."""
+    if not _COLLATE:
+        import locale
+        try:
+            locale.setlocale(locale.LC_COLLATE, "")
+        except locale.Error:
+            pass
+        _COLLATE.append(locale.strxfrm)
+    return (_COLLATE[0](s), s.encode("utf-8", "surrogateescape"))
+
+
+# --- the manifest, read through fleet-decl ---------------------------------------------------------
+
+class Sink(object):
+    """Stands in for a file object that only collects what is written to it."""
+
+    def __init__(self):
+        self.parts = []
+
+    def write(self, s):
+        self.parts.append(s)
+
+
+class Decl(object):
+    """The fleet's one manifest reader. fleet-decl is Python, so it is loaded as a module and the
+    record is parsed once for the whole run (one `yq`), however many questions are asked of it. A
+    copy on PATH that is not Python (an older shell one) is launched per question instead.
+
+    query(args) answers as the command line would: (exit status, stdout, stderr)."""
+
+    def __init__(self, path):
+        self.path = path
+        self.mod = None
+        first = b""
+        try:
+            with open(path, "rb") as f:
+                first = f.readline()
+        except OSError:
+            pass
+        if b"python" in first:
+            self.mod = self.load_module()
+
+    def load_module(self):
+        import importlib.machinery
+        import importlib.util
+        try:
+            loader = importlib.machinery.SourceFileLoader("fleet_decl", self.path)
+            spec = importlib.util.spec_from_loader("fleet_decl", loader)
+            mod = importlib.util.module_from_spec(spec)
+            loader.exec_module(mod)
+        except Exception:
+            return None
+        original = mod.Record.load
+        cache = {"tree": None, "fail": None}
+
+        def load_once(rec):
+            if cache["fail"] is not None:
+                for text in cache["fail"][1]:
+                    mod.say_err(text)
+                raise mod.Exit(cache["fail"][0])
+            if cache["tree"] is None:
+                seen = Sink()
+                saved = mod.say_err
+                mod.say_err = seen.write
+                failed = None
+                try:
+                    original(rec)
+                except mod.Exit as e:
+                    failed = e.code
+                finally:
+                    mod.say_err = saved
+                for text in seen.parts:
+                    mod.say_err(text)
+                if failed is not None:
+                    cache["fail"] = (failed, seen.parts)
+                    raise mod.Exit(failed)
+                cache["tree"] = (rec.root, rec.projects, rec.projects_is_map)
+            else:
+                rec.root, rec.projects, rec.projects_is_map = cache["tree"]
+            return rec
+
+        mod.Record.load = load_once
+        return mod
+
+    def query(self, args):
+        mod = self.mod
+        if mod is None:
+            return self.launch(args)
+        del mod.OUT[:]
+        sink = Sink()
+        saved = mod.say_err
+        mod.say_err = sink.write
+        try:
+            try:
+                mod.run(list(args))
+                rc = 0
+            except mod.Exit as e:
+                rc = e.code
+            except Exception as e:
+                # What fleet-decl's own main() does: a defect reads as "the record is unusable".
+                del mod.OUT[:]
+                sink.write("fleet-decl: internal error (%s: %s); treat the record as unusable\n"
+                           % (type(e).__name__, e))
+                rc = 2
+        finally:
+            mod.say_err = saved
+        text = "".join(mod.OUT)
+        del mod.OUT[:]
+        return rc, text, "".join(sink.parts)
+
+    def launch(self, args):
+        import subprocess
+        p = subprocess.run([self.path] + list(args), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        return (p.returncode, p.stdout.decode("utf-8", "surrogateescape"),
+                p.stderr.decode("utf-8", "surrogateescape"))
+
+    def check_findings(self):
+        """`fleet-decl --check 2>&1 | grep '^\\[worktrunk-'`: the worktrunk findings only. The rest
+        of its check enforces other tools' declarations, which a machine that runs none never makes."""
+        mod = self.mod
+        saved = getattr(mod, "mise_findings", None)
+        if saved is not None:
+            # Its mise-trust section starts a `git ls-files` per checkout on disk, for findings
+            # that are not read here.
+            mod.mise_findings = lambda rec: []
+        try:
+            rc, text, etext = self.query(["--check"])
+        finally:
+            if saved is not None:
+                mod.mise_findings = saved
+        return [ln for ln in (text + etext).split("\n") if ln.startswith("[worktrunk-")]
+
+
+def first_line_ok(text):
+    """Whether a source other than base opens with a table before it holds any key: its first line
+    that is not blank once a trailing comment is removed starts with `[`."""
+    for line in lines_of(text):
+        line = re.sub("[%s]*#.*$" % SPACE, "", line, count=1)
+        if line.strip(SPACE) == "":
+            continue
+        return line.startswith("[")
+    return True
+
+
+def url_to_id(url):
+    """worktrunk's project identifier from a remote URL, which must match the one worktrunk derives
+    or the table applies to nothing, silently: <host>[:<port>]/<owner>/<repo>. A scheme URL
+    (ssh://, https://) keeps its port, as worktrunk 0.82 does (measured 2026-11-22:
+    ssh://git@h:3022/o/r.git -> h:3022/o/r; the forge's URLs all carry one); scp-style user@host:path
+    has none. IPv6 hosts are not handled. Anything else gives "", and the caller reports it. The
+    suite asks the installed worktrunk to match a generated key, so a change in how it derives one
+    fails there."""
+    scheme = "://" in url
+    found = []
+    for line in url.split("\n"):
+        if scheme:
+            s = re.sub(r"^[A-Za-z][A-Za-z0-9+.-]*://", "", line, count=1)
+            s = re.sub(r"^[^@/]*@", "", s, count=1)
+        else:
+            s = re.sub(r"^[^@/]*@", "", line, count=1)
+            s = re.sub(r"^([^/:]+):", r"\1/", s, count=1)
+        s = re.sub(r"\.git/?$", "", s, count=1)
+        s = re.sub(r"/+$", "", s, count=1)
+        if re.match(r"[^/]+/.+", s):
+            found.append(s)
+    return "\n".join(found).rstrip("\n")
+
+
+def headers(text):
+    """Tables a source opens, one header per line, whitespace and trailing comments removed. `[[x]]`
+    (arrays of tables) may legitimately repeat, so only single-bracket headers are collected."""
+    found = []
+    for line in lines_of(text):
+        s = re.sub("[%s]*#.*$" % SPACE, "", line, count=1)
+        s = re.sub("[%s]" % SPACE, "", s)
+        if re.match(r"\[[^\[]", s):
+            found.append(s)
+    return found
+
+
+def awk_header(line):
+    """The merge program's `hdr`: a trailing comment, then every space and tab, removed."""
+    t = re.sub("[%s]*#.*$" % BLANK, "", line, count=1)
+    return t.replace(" ", "").replace("\t", "")
+
+
+def hook_of(t):
+    """The hook name when t is a single-bracket header of one, else ""."""
+    if not re.match(r"\[[^\[].*\]\Z", t):
+        return ""
+    name = t[1:-1]
+    return name if name in HOOK_SET else ""
+
+
+def merge_hook_tables(text):
+    """Merge repeated top-level hook tables in a joined file: every later occurrence's body moves to
+    the end of the first occurrence, its header dropped. Returns the merged file; refuses, naming each
+    <hook>.<name> defined more than once, instead. Bare keys only are compared -- a quoted key that
+    collides is still caught, by worktrunk's own parse of the result."""
+    lines = lines_of(text)
+    seen = {}
+    extra = {}
+    keys = set()
+    dups = ""
+    cur = ""
+    occ = 0
+    for line in lines:
+        t = awk_header(line)
+        if t.startswith("["):
+            cur = hook_of(t)
+            if cur == "":
+                occ = 0
+            else:
+                seen[cur] = seen.get(cur, 0) + 1
+                occ = seen[cur]
+            continue
+        if cur == "":
+            continue
+        if occ > 1:
+            extra[cur] = extra.get(cur, "") + line + "\n"
+        if re.match(r"[ \t]*[A-Za-z0-9_-]+[ \t]*=", line):
+            k = re.sub(r"^[ \t]*", "", line, count=1)
+            k = re.sub(r"[ \t]*=.*$", "", k, count=1)
+            if (cur, k) in keys:
+                dups += " %s.%s" % (cur, k)
+            keys.add((cur, k))
+    if lines and dups != "":
+        die("hook name(s) defined by more than one source:" + dups)
+    result = []
+    printed = {}
+    opened = ""
+    skip = False
+
+    def flush():
+        if opened != "" and extra.get(opened, "") != "":
+            result.append("# (merged here by wt-config-gen from a later source)\n%s" % extra[opened])
+
+    for line in lines:
+        t = awk_header(line)
+        if t.startswith("["):
+            flush()
+            opened = ""
+            h = hook_of(t)
+            skip = False
+            if h != "":
+                printed[h] = printed.get(h, 0) + 1
+                if printed[h] == 1:
+                    opened = h
+                else:
+                    skip = True
+                    continue
+        if not skip:
+            result.append(line + "\n")
+    flush()
+    return "".join(result)
+
+
+# --- the run -----------------------------------------------------------------------------------------
+
+def worktree_dir(path):
+    """The one line of the worktree-dir file: a plain relative directory, else a refusal."""
+    with open(path, "rb") as f:
+        raw = f.read().decode("utf-8", "surrogateescape")
+    first = raw.split("\n")[0] if raw != "" else ""
+    value = first.strip(SPACE)
+    parts = value.split("/")
+    bad = (value == ""
+           or value.startswith("/") or value.endswith("/") or "//" in value
+           or not set(value) <= WTDIR_CHARS
+           or any(p in (".", "..") for p in parts))
+    if bad:
+        die("the worktree-dir file %s reads '%s'; want a relative directory such as .worktrees"
+            % (path, value))
+    return value
+
+
+def project_tables(decl, record, wtdir):
+    """The per-repo [projects."<id>"] tables from the manifest, as text."""
+    findings = decl.check_findings()
+    if findings:
+        die("the manifest's worktrunk declarations are invalid:\n" + "\n".join(findings))
+    # The projects to write a table for: those with a worktrunk block, and those that declare a bare
+    # container. A container is only ever declared through a `container:` or `clone:` key, so only
+    # projects with one of those are asked for their layout. Each query's exit 1 means "none", 2
+    # means unreadable.
+    names = []
+    implied = []
+    for key in ("worktrunk", "container", "clone"):
+        rc, text, etext = decl.query(["--projects-with", key])
+        if rc == 0:
+            found = text.rstrip("\n")
+        elif rc == 1:
+            found = ""
+        else:
+            die("cannot read the manifest at %s: %s" % (record, etext.rstrip("\n")))
+        for name in ifs_split(found):
+            if key != "worktrunk":
+                rc, text, etext = decl.query(["--layout", name])
+                if rc != 0:
+                    die("cannot read the layout of %s from %s: %s" % (name, record, etext.rstrip("\n")))
+                if text.rstrip("\n") != "bare":
+                    continue
+                implied.append(name)
+            names.append(name)
+    names = sorted(set(names), key=collate_key)
+
+    def entry(name, key):
+        rc, text, _ = decl.query(["--entry", name, key])
+        return text.rstrip("\n") if rc == 0 else ""
+
+    result = []
+    for name in names:
+        url = entry(name, "url")
+        ident = url_to_id(url)
+        layout = entry(name, "worktrunk.layout")
+        if ident == "":
+            # An implied entry with no usable url is skipped rather than fatal: the table only
+            # matters once the repository exists, and one entry must not take every project's
+            # config with it.
+            if decl.query(["--entry", name, "worktrunk"])[0] == 0:
+                die("project %s declares worktrunk settings but has no usable url ('%s')" % (name, url))
+            err("wt-config-gen: project %s declares a container but has no usable url (%s) -- skipped\n"
+                % (name, url))
+            continue
+        # A container is bare unless the manifest says otherwise.
+        if layout == "" and name in implied:
+            layout = "bare"
+        bootstrap = entry(name, "worktrunk.bootstrap")
+        result.append('\n[projects."%s"]   # from the manifest: %s\n' % (ident, name))
+        if layout == "bare":
+            result.append('worktree-path = "{{ repo_path }}/../{{ branch | sanitize }}"\n')
+        elif layout == "nested":
+            result.append('worktree-path = "{{ repo_path }}/%s/{{ branch | sanitize }}"\n' % wtdir)
+        if bootstrap == "true":
+            # The declared extra directories follow the root, each as its own -C. fleet-decl --check
+            # has already refused anything but plain relative path characters, so none needs quoting
+            # here; a directory with a space or a quote is refused at the manifest, never escaped.
+            dirs_args = ""
+            rc, text, _ = decl.query(["--entry-list", name, "worktrunk.bootstrapDirs"])
+            if rc == 0:
+                for d in ifs_split(text.rstrip("\n")):
+                    dirs_args += " -C " + d
+            if dirs_args != "":
+                result.append('pre-start.bootstrap = "wt-bootstrap -C .%s"\n' % dirs_args)
+            else:
+                result.append('pre-start.bootstrap = "wt-bootstrap"\n')
+    return "".join(result)
+
+
+def check_tables(sources, hook_headers):
+    """No two sources may open the same table -- TOML forbids it, and the error would name a line in
+    a file nobody edits. Hook tables are exempt: they are merged."""
+    rows = []
+    for path, text in sources:
+        for h in headers(text):
+            rows.append((h, path))
+    counts = {}
+    for h, _ in rows:
+        counts[h] = counts.get(h, 0) + 1
+    dups = sorted((h for h, n in counts.items() if n > 1 and h not in hook_headers), key=collate_key)
+    if dups:
+        where = ""
+        for d in dups:
+            for h, path in rows:
+                line = h + "\t" + path
+                if (d + "\t") in line:
+                    where += line.split("\t")[1] + " "
+        die("table(s) opened by more than one source: %s(in: %s)" % (" ".join(dups), where))
+
+
+def generate():
+    env = os.environ.get
+    home = env("HOME") or ""
+    conf_dir = (env("XDG_CONFIG_HOME") or home + "/.config") + "/worktrunk"
+    base = env("WT_GEN_BASE") or conf_dir + "/base.toml"
+    frag = env("WT_GEN_FRAGMENT") or home + "/.dotlocal/worktrunk.toml"
+    dest = env("WT_GEN_OUT") or conf_dir + "/config.toml"
+    wtdir_file = env("WT_GEN_WORKTREE_DIR_FILE") or conf_dir + "/worktree-dir"
+    record = env("FLEET_RECORD") or home + "/Devel/mani.yaml"
+    tmp_root = (env("TMPDIR") or "/tmp")
+    if tmp_root.endswith("/"):
+        tmp_root = tmp_root[:-1]
+
+    if not os.path.isfile(base):
+        die("no base config at %s" % base)
+
+    wtdir = ".worktrees"
+    if os.path.isfile(wtdir_file):
+        try:
+            wtdir = worktree_dir(wtdir_file)
+        except OSError as e:
+            # The shell version ended with sed's own status for an unreadable file.
+            err("wt-config-gen: cannot read %s: %s\n" % (wtdir_file, e.strerror))
+            raise Exit(2)
+    if which("wt") is None:
+        die("wt is not installed, so the result cannot be validated")
+
+    work = make_temp_dir(tmp_root)
+    try:
+        run(work, base, frag, dest, wtdir, record)
+    finally:
+        for name in os.listdir(work):
+            try:
+                os.unlink(os.path.join(work, name))
+            except OSError:
+                pass
+        try:
+            os.rmdir(work)
+        except OSError:
+            pass
+
+
+def make_temp_dir(root):
+    """`mktemp -d <root>/wt-config-gen.XXXXXX`, mode 0700."""
+    alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+    for _ in range(100):
+        suffix = "".join(alphabet[b % len(alphabet)] for b in os.urandom(6))
+        path = "%s/wt-config-gen.%s" % (root, suffix)
+        try:
+            os.mkdir(path, 0o700)
+            return path
+        except FileExistsError:
+            continue
+        except OSError:
+            break
+    die("cannot make a temp directory")
+
+
+def run(work, base, frag, dest, wtdir, record):
+    # --- 1. per-repo conventions from the manifest
+    projects = ""
+    if not os.path.isfile(record):
+        err("wt-config-gen: no manifest at %s -- per-repo conventions skipped\n" % record)
+    else:
+        decl_path = which("fleet-decl")
+        if decl_path is None:
+            die("fleet-decl is not installed, so the manifest cannot be read")
+        projects = project_tables(Decl(decl_path), record, wtdir)
+
+    # --- 2. structural rules, before anything is joined
+    frag_text = read_text(frag) if os.path.isfile(frag) else None
+    base_text = read_text(base)
+    if frag_text is not None and not first_line_ok(frag_text):
+        die("%s holds a key before its first table; only base.toml may hold top-level keys" % frag)
+    sources = [(base, base_text)]
+    if frag_text is not None:
+        sources.append((frag, frag_text))
+    sources.append((work + "/projects.toml", projects))
+    check_tables(sources, frozenset("[%s]" % h for h in HOOK_NAMES))
+
+    # --- 3. join, validate with worktrunk itself, replace atomically
+    joined = ["# GENERATED by wt-config-gen -- do not edit; edits are overwritten on the next run.\n"]
+    joined.append("# Sources: %s" % base)
+    if frag_text is not None:
+        joined.append(", %s" % frag)
+    if os.path.isfile(record):
+        joined.append(", and the worktrunk: blocks in %s" % record)
+    joined.append(".\n# After editing the manifest by hand, run wt-config-gen again.\n\n")
+    joined.append(base_text)
+    if frag_text is not None:
+        joined.append("\n" + frag_text)
+    joined.append(projects)
+    merged = merge_hook_tables("".join(joined))
+
+    new = work + "/config.toml"
+    with open(new, "wb") as f:
+        f.write(merged.encode("utf-8", "surrogateescape"))
+
+    # `wt config show` parses with worktrunk's own parser and exits 1 on a parse error. It is run
+    # from / so the current directory's project config cannot make a valid user config look invalid.
+    import subprocess
+    try:
+        p = subprocess.run(["wt", "--config", new, "config", "show"], cwd="/",
+                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        status, etext = p.returncode, p.stderr.decode("utf-8", "surrogateescape")
+    except OSError as e:
+        status, etext = 127, "wt: %s\n" % e.strerror
+    if status != 0:
+        head = "\n".join(etext.split("\n")[:8])
+        die("worktrunk cannot parse the result: %s" % head.rstrip("\n"))
+
+    # Written beside the target and renamed over it, so a reader meets the old file or the new one.
+    # A failure removes the temporary and leaves the old file.
+    try:
+        os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
+    except OSError as e:
+        err("wt-config-gen: cannot create %s: %s\n" % (os.path.dirname(dest) or ".", e.strerror))
+        raise Exit(1)
+    tmp = "%s.tmp.%d" % (dest, os.getpid())
+    try:
+        with open(tmp, "wb") as f:
+            f.write(merged.encode("utf-8", "surrogateescape"))
+        os.replace(tmp, dest)
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        die("could not write %s" % dest)
+    err("wt-config-gen: wrote %s\n" % dest)
+
+
+def main(argv):
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    # It takes no arguments. Reject any rather than run: `--help` used to fall through to a real
+    # regeneration, which is a surprising thing for a help request to do.
+    first = argv[0] if argv else ""
+    if first in ("-h", "--help"):
+        out(HELP)
+        return 0
+    if first != "":
+        err("wt-config-gen: takes no arguments (got %s)\n" % first)
+        return 2
+    try:
+        generate()
+    except Die as e:
+        err("wt-config-gen: %s -- the existing config is unchanged\n" % e)
+        return 1
+    except Exit as e:
+        return e.code
+    except OSError as e:
+        err("wt-config-gen: %s%s -- the existing config is unchanged\n"
+            % (e.strerror or e, ": " + e.filename if e.filename else ""))
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
