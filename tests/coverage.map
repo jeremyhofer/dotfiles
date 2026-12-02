@@ -60,6 +60,12 @@ slow test-overlay-doctor.sh test-claude-context-probe-fleet.sh
 # waits on two of `top`'s samples; 26 s on the workstation, so `nightly` there prints one line
 # saying this declaration measured fast. That line is expected.
 slow test-loop-time.py
+# 61 s in the workstation's nightly of 2026-12-02 03:31 (uncached, with its mutants; 48 s on the commit
+# path the evening before). Not critical: the timing slot gates timing measurements and `land`'s
+# wait, and `land` "never refuses over the slot" (its --help), so a failure stops no commit, launch
+# or apply. Re-judge if the vendored Nx plugin (tools/nx/fleet-slot.js) is listed in nx.json: every
+# Nx run, the commit hook's included, would then claim through fleet-slot.
+slow test-fleet-slot.py
 
 # --- the apply's critical suites: these slow suites stay in pre-apply ------------------------------
 # Decided 2026-12-01: fast and mission-critical suites stay in pre; the other slow suites are
@@ -72,7 +78,7 @@ critical test-apply-suites.py test-fleet-canonicals.py test-fleet-canonicals-req
 # --- whole-tree checks -------------------------------------------------------------------------
 tree test-shell-parse.sh        setup/** tests/*.sh private_dot_local/bin/**
 tree test-python39-syntax.sh    private_dot_local/bin/** tests/apply-suites.py tests/seed-uv-cache.py setup/overlay-doctor
-tree test-portability-lint.sh   private_dot_local/bin/** setup/** tests/*.sh tests/coverage.map
+tree test-portability-lint.sh   private_dot_local/bin/** setup/** tests/*.sh tests/coverage.map tests/fixtures/leak-guard/grep-skips-invalid-utf8
 tree test-tooling-inventory.sh  private_dot_local/bin/**
 tree test-repo-hygiene.sh       **
 tree test-coverage-map.py      **
@@ -193,7 +199,7 @@ test-wt-config-gen.sh               private_dot_local/bin/executable_wt-config-g
 # Its flag-readers arm reads every template in the source, wherever it is, so any edit re-runs it
 # (about 10 s; a template-only glob would need ** mid-pattern, which the plugin refuses).
 tree test-wt-config-gen.sh          **
-test-worktrees-subvolume.py         private_dot_local/bin/executable_worktrees-subvolume dot_config/worktrunk/base.toml.tmpl .chezmoitemplates/worktrunk.worktree-dir tests/git-isolated.gitconfig
+test-worktrees-subvolume.py         private_dot_local/bin/executable_worktrees-subvolume dot_config/worktrunk/base.toml.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/** tests/git-isolated.gitconfig
 test-wt-fetch-base.sh               private_dot_local/bin/executable_wt-fetch-base private_dot_local/bin/executable_wt-config-gen dot_config/worktrunk/base.toml.tmpl .chezmoitemplates/* .chezmoidata.yaml .chezmoidata/*
 
 # --- setup/, run from the checkout -------------------------------------------------------------

@@ -2466,10 +2466,28 @@ def test_child_env_keeps_the_interpreters_directory_outside_a_virtual_environmen
             "print('kept' if kept else 'stripped')\n")
     env = dict(os.environ)
     env.pop("VIRTUAL_ENV", None)
-    p = subprocess.run([str(base), "-I", "-c", code, str(QUEUE_SRC)],
+    # -I ignores PYTHONPYCACHEPREFIX, so without -X the loaded queue's bytecode is written beside it,
+    # into the tree, where Nx cannot hash it (verify-task-io's UNDECLARED-READ, nightly 2026-12-02).
+    prefix = os.environ.get("PYTHONPYCACHEPREFIX") or os.path.join(tempfile.gettempdir(), "suites-pycache")
+    p = subprocess.run([str(base), "-I", "-X", "pycache_prefix=" + prefix, "-c", code, str(QUEUE_SRC)],
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60, env=env)
     assert p.returncode == 0, p.stdout
     assert p.stdout.strip() == "kept", "child_env() stripped the plain interpreter's directory from PATH: " + p.stdout
+
+
+def test_child_env_strips_its_own_environment_inside_a_virtual_environment(monkeypatch):
+    """The other half of the case above: run inside a virtual environment (`uv run --script`, as this
+    suite is), child_env() drops that environment's bin from PATH, so a session the runner launches
+    does not get uv's python3 first. The runner reaches this branch only when it is started that way,
+    which `fleet-canonicals` no longer does (it loads the queue in process on the plain python3), so
+    no end-to-end case exercises it; this one calls it where the branch runs."""
+    if sys.prefix == sys.base_prefix:
+        pytest.skip("not inside a virtual environment, so child_env() has nothing of its own to strip")
+    own = os.path.realpath(os.path.dirname(sys.executable))
+    monkeypatch.setenv("PATH", own + os.pathsep + "/usr/bin")
+    parts = [d for d in load_queue().child_env()["PATH"].split(os.pathsep) if d]
+    assert own not in [os.path.realpath(d) for d in parts], "child_env() kept its own environment's bin: %s" % parts
+    assert "/usr/bin" in parts, "child_env() dropped a directory that is not its own: %s" % parts
 
 
 def test_sibling_runs_the_tool_by_its_path_not_through_an_interpreter(tmp_path, monkeypatch):
@@ -3934,8 +3952,9 @@ MUTANTS = [
      "test_a_message_is_accepted_on_a_resume_and_reaches_the_woken_session_prompt"),
     # --- the original checks' remaining conditions, each on its own: the rows above
     # switch each check off whole, which shows one case of it refused, not every condition in it
-    ("shape-extra-field", "a request with a field beyond the six passes the shape check",
-     "if set(req) != REQUEST_KEYS:", "if not REQUEST_KEYS <= set(req):", "test_serve_refuses_a_malformed_request_or_verb"),
+    ("shape-extra-field", "a request with a field beyond the six and the optional ones passes the shape check",
+     "if not REQUEST_KEYS <= keys or not keys <= REQUEST_KEYS | OPTIONAL_KEYS:", "if not REQUEST_KEYS <= keys:",
+     "test_serve_refuses_a_malformed_request_or_verb"),
     ("shape-blank-field", "a field that is an empty or blank string passes the shape check",
      "if not isinstance(req[k], str) or not req[k].strip():", "if not isinstance(req[k], str):",
      "test_serve_refuses_a_malformed_request_or_verb"),
@@ -3972,7 +3991,8 @@ MUTANTS = [
     ("runner-init", "init does not launch the seat",
      'extra = ["--up"] if req["verb"] == "init" else []', "extra = []", "test_serve_init"),
     ("runner-path", "a launched session inherits the queue's uv environment",
-     "             if d and os.path.realpath(d) != own_bin]", "             if d]", "test_contract_a_launch_inherits_the_callers_path"),
+     "             if d and os.path.realpath(d) != own_bin]", "             if d]",
+     "test_child_env_strips_its_own_environment_inside_a_virtual_environment"),
     # --- request cancel and follow's withdrawal
     ("cancel-who", "any seat may cancel another's request",
      "        if who != owner and who not in hubs:", "        if False:", "test_cancel_who_may"),

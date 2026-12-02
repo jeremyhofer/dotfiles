@@ -526,7 +526,9 @@ done
 # darwin, in a zone west of UTC. Its BSD-shaped branch once read the log's trailing Z as local time, so on
 # a Mac a log exactly 14 days old came out 13 days old.
 md_days() {
-  TZ=America/New_York python3 -I -c '
+  # -I ignores PYTHONPYCACHEPREFIX; -X keeps the loaded tool's bytecode out of the tree, where Nx
+  # cannot hash it (verify-task-io's UNDECLARED-READ, nightly 2026-12-02).
+  TZ=America/New_York python3 -I -X pycache_prefix="${PYTHONPYCACHEPREFIX:-${TMPDIR:-/tmp}/suites-pycache}" -c '
 import sys, time, importlib.machinery, importlib.util
 sys.platform = "darwin"
 ld = importlib.machinery.SourceFileLoader("md", sys.argv[1])
