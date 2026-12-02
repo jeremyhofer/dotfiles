@@ -32,6 +32,19 @@ Entries are newest first.
 
 ---
 
+## 2026-12-01 (`memory-doctor` reads a UTC timestamp as UTC on macOS; nothing to do)
+
+Nothing to do. Pull and apply as usual.
+
+On macOS, `memory-doctor usage` read each read-log timestamp's trailing `Z` as local time, as the shell
+version's BSD `date -j -f` did, so west of Greenwich every log age came out short by the local offset: a log
+exactly 14 days old read as 13, and the observation window's boundary was a day late. A trailing `Z` is now UTC
+on every platform. The suite checks the Mac's branch on any machine (the tool loaded with its platform set to
+darwin, in a zone west of UTC). It surfaced as a refused pre-apply run on a Mac, where the boundary cases the
+port added failed.
+
+---
+
 ## 2026-12-01 (`fleet-canonicals request cancel`, and `follow` withdraws its request when interrupted; nothing to do)
 
 Nothing to do. Pull and apply as usual. Behavior changes:

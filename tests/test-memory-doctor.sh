@@ -522,6 +522,24 @@ for days in 14 13; do
   fi
 done
 
+# The same boundary as a Mac reads it, checked on any machine: the tool loaded with its platform forced to
+# darwin, in a zone west of UTC. Its BSD-shaped branch once read the log's trailing Z as local time, so on
+# a Mac a log exactly 14 days old came out 13 days old.
+md_days() {
+  TZ=America/New_York python3 -I -c '
+import sys, time, importlib.machinery, importlib.util
+sys.platform = "darwin"
+ld = importlib.machinery.SourceFileLoader("md", sys.argv[1])
+md = importlib.util.module_from_spec(importlib.util.spec_from_loader("md", ld)); ld.exec_module(md)
+ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - int(sys.argv[2]) * 86400 - 600))
+print(md.days_since(md.parse_time(ts)))' "$DOC" "$1"
+}
+for days in 14 13; do
+  got=$(md_days "$days")
+  [ "$got" = "$days" ] && ok "a log $days days old reads $days days on a Mac's branch, west of UTC" \
+    || bad "a log $days days old read as '$got' days on a Mac's branch (a Z read as local time?)" ""
+done
+
 # `usage` needs jq and says so before reading anything else. A PATH holding only the interpreters the
 # tool itself starts under (bash or python3, whichever it is written in) has no jq.
 NOJQ="$TMP/nojq-bin"; mkdir -p "$NOJQ"

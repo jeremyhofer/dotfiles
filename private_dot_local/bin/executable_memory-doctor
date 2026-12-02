@@ -433,7 +433,11 @@ def parse_time(at):
                 and hh <= 23 and mi <= 59 and ss <= 59):
             break
         try:
-            if zulu and not darwin:   # GNU reads the Z; BSD `-f` matches it as text, in local time
+            # A trailing Z is UTC on every platform. The shell version's BSD `date -j -f` matched the Z
+            # as text and read the time as local, so on a Mac every read-log timestamp (written in UTC)
+            # was shifted by the local offset: west of Greenwich a log exactly 14 days old read as 13,
+            # and the observation window's boundary came out a day short.
+            if zulu:
                 return calendar.timegm((y, mo, d, hh, mi, ss))
             t = int(time.mktime((y, mo, d, hh, mi, ss, 0, 0, -1)))
             if tuple(time.localtime(t))[:6] == (y, mo, d, hh, mi, ss):
