@@ -51,7 +51,7 @@ mk_mem key-journal    project "Project work on XYZ-0003 is finished."
 printf -- '- [closed](closed-journal.md)\n- [live](live-journal.md)\n- [both](both-journal.md)\n- [pref](a-preference.md)\n- [key](key-journal.md)\n' > "$STORE/MEMORY.md"
 
 printf '\n== stale: resolves status from the per-repo registers ==\n'
-out=$(bash "$DOC" stale 2>&1)
+out=$("$DOC" stale 2>&1)
 has "$out" 'closed-journal' \
   && ok "flags a memory whose only cited row is done" \
   || bad "did not flag closed-journal" "a known-closed item was not found: the registers were not read"
@@ -75,7 +75,7 @@ has "$out" 'a-preference' \
 mk_toplevel() { printf -- '---\nname: %s\ntype: %s\n---\n\n%s\n' "$1" "$2" "$3" > "$STORE/$1.md"; }
 mk_toplevel top-level-journal project "Work on ABC-1 is finished."
 printf -- '- [tl](top-level-journal.md)\n' >> "$STORE/MEMORY.md"
-out=$(bash "$DOC" stale 2>&1)
+out=$("$DOC" stale 2>&1)
 has "$out" 'top-level-journal' \
   && ok "sees a project memory whose type: is at the top level, not under metadata:" \
   || bad "missed a top-level type: memory" "anchoring to two spaces hid 10 project memories fleet-wide"
@@ -86,14 +86,14 @@ has "$out" 'key-journal' \
   || bad "missed a closed XYZ entry" "a register keyed XYZ- must be read, not only the prefixes a fixed list assumed"
 
 printf '\n== stale: refuses rather than reporting clean ==\n'
-out=$(MEMORY_DOCTOR_REGISTERS="$TMP/nope" bash "$DOC" stale 2>&1); rc=$?
+out=$(MEMORY_DOCTOR_REGISTERS="$TMP/nope" "$DOC" stale 2>&1); rc=$?
 [ "$rc" -ne 0 ] && hasi "$out" 'refusing' \
   && ok "exits non-zero when no register can be read" \
   || bad "reported on unreadable registers" "rc=$rc: $(printf '%s' "$out" | head -1)"
 
 # One unreadable register among readable ones: carry on, but SAY which one was not read. A silent
 # skip would report that repo's memories as not stale when they were never checked.
-out=$(MEMORY_DOCTOR_REGISTERS="$TMP/nope:$REG_MOD" bash "$DOC" stale 2>&1); rc=$?
+out=$(MEMORY_DOCTOR_REGISTERS="$TMP/nope:$REG_MOD" "$DOC" stale 2>&1); rc=$?
 [ "$rc" -eq 0 ] && has "$out" 'REGISTER-UNREAD.*nope' \
   && ok "names an unreadable register and still reports from the rest" \
   || bad "an unreadable register was skipped silently or was fatal" "rc=$rc"
@@ -111,7 +111,7 @@ esac
 EOF
 chmod +x "$STUB/fleet-decl"
 git init -q "$TMP/mod-repo"; git init -q "$TMP/key-repo"
-out=$(env -u MEMORY_DOCTOR_REGISTERS MEMORY_DOCTOR_DEVEL="$TMP" PATH="$STUB:$PATH" bash "$DOC" stale 2>&1); rc=$?
+out=$(env -u MEMORY_DOCTOR_REGISTERS MEMORY_DOCTOR_DEVEL="$TMP" PATH="$STUB:$PATH" "$DOC" stale 2>&1); rc=$?
 [ "$rc" -eq 0 ] && has "$out" 'key-journal' \
   && ok "discovers the registers from each canonical's declared launch dir" \
   || bad "register discovery through fleet-decl failed" "rc=$rc: $(printf '%s' "$out" | head -2)"
@@ -129,7 +129,7 @@ case "$1" in
   *) exit 1 ;;
 esac
 EOF2
-out=$(env -u MEMORY_DOCTOR_REGISTERS MEMORY_DOCTOR_DEVEL="$TMP" PATH="$STUB:$PATH" bash "$DOC" stale 2>&1); rc=$?
+out=$(env -u MEMORY_DOCTOR_REGISTERS MEMORY_DOCTOR_DEVEL="$TMP" PATH="$STUB:$PATH" "$DOC" stale 2>&1); rc=$?
 [ "$rc" -eq 0 ] && has "$out" 'closed-journal' && ! hasi "$out" 'multiple statuses' && ! hasi "$out" 'REGISTER-UNREAD' \
   && ok "a seat in a subdirectory reads its repository root's register, and a shared register is read once" \
   || bad "subdirectory or shared-repository discovery failed" "rc=$rc: $(printf '%s' "$out" | head -3)"
@@ -137,20 +137,20 @@ out=$(env -u MEMORY_DOCTOR_REGISTERS MEMORY_DOCTOR_DEVEL="$TMP" PATH="$STUB:$PAT
 # fleet-decl exit 2 means the declaration record is unreadable. Treating that as "no canonicals"
 # would scan nothing and report nothing stale.
 printf '#!/bin/sh\nexit 2\n' > "$STUB/fleet-decl"
-out=$(env -u MEMORY_DOCTOR_REGISTERS PATH="$STUB:$PATH" bash "$DOC" stale 2>&1); rc=$?
+out=$(env -u MEMORY_DOCTOR_REGISTERS PATH="$STUB:$PATH" "$DOC" stale 2>&1); rc=$?
 [ "$rc" -ne 0 ] && hasi "$out" 'fleet record is unreadable' \
   && ok "refuses when the fleet declaration record is unreadable, and says so" \
   || bad "an unreadable fleet record was treated as an empty fleet" "rc=$rc"
 
 printf '\n== usage: the load-bearing safety ==\n'
-out=$(bash "$DOC" usage 2>&1); rc=$?
+out=$("$DOC" usage 2>&1); rc=$?
 [ "$rc" -ne 0 ] && has "$out" 'not wired' \
   && ok "exits non-zero with no read log (never 'everything is unread')" \
   || bad "reported usage with no log" "rc=$rc"
 
 printf '{"ts":"%s","store":"-test","file":"closed-journal.md","tool":"Read","session":"s"}\n' \
   "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$MEMORY_DOCTOR_LOG"
-out=$(bash "$DOC" usage 2>&1)
+out=$("$DOC" usage 2>&1)
 has "$out" 'WINDOW TOO SHORT' \
   && ok "declares the observation window too short" || bad "no short-window warning" ""
 has "$out" 'count only' \
@@ -168,7 +168,7 @@ while [ $i -le 170 ]; do echo "- [m$i](m$i.md) entry" >> "$STORE/MEMORY.md"; i=$
 # Linux (output completes before grep exits) and failed only on darwin -- the shape this suite
 # exists to catch, found in the suite itself. Every other assertion here already captured first;
 # this was the lone inconsistent one, and it was the one that broke.
-out=$(bash "$DOC" budget 2>&1)
+out=$("$DOC" budget 2>&1)
 has "$out" 'OVER-BUDGET' \
   && ok "flags an over-budget index" || bad "did not flag 170 lines" ""
 
@@ -181,7 +181,7 @@ ES="$TMP/estores"; mkdir -p "$ES/-empty/memory" "$ES/-noindex/memory" "$ES/-fine
 echo 'a memory nothing indexes' > "$ES/-noindex/memory/lonely.md"
 printf -- '- [f](f.md) x\n' > "$ES/-fine/memory/MEMORY.md"; echo body > "$ES/-fine/memory/f.md"
 for sub in budget integrity; do
-  out=$(MEMORY_DOCTOR_STORES="$ES" bash "$DOC" "$sub" 2>&1)
+  out=$(MEMORY_DOCTOR_STORES="$ES" "$DOC" "$sub" 2>&1)
   line_has "$out" '-empty' 'ABSENT' \
     && ok "$sub reports an existing-but-empty store as ABSENT" \
     || bad "$sub omitted the empty store" "silence is indistinguishable from health"
@@ -216,7 +216,7 @@ EOF
 printf -- '- [a](alpha_one.md) x\n- [b](beta.md) x\n- [ghost](ghost_gone.md) x\n' > "$A/MEMORY.md"
 echo 'gamma lives in the other store' > "$B/gamma.md"
 printf -- '- [g](gamma.md) x\n' > "$B/MEMORY.md"
-out=$(MEMORY_DOCTOR_STORES="$IS" bash "$DOC" integrity 2>&1)
+out=$(MEMORY_DOCTOR_STORES="$IS" "$DOC" integrity 2>&1)
 
 has "$out" 'DANGLING-WIKILINK.*alpha-one' \
   && bad "called [[alpha-one]] dangling" "hyphen/underscore folding regressed: 66 phantom repairs return" \
@@ -253,7 +253,7 @@ cat > "$N/links.md" <<'EOF'
 [[the-slug-not-the-filename]] targets a name:. [[plain]] targets a filename. [[absent]] is real.
 EOF
 printf -- '- [a](some_file.md) x\n- [b](plain.md) x\n- [c](links.md) x\n' > "$N/MEMORY.md"
-out=$(MEMORY_DOCTOR_STORES="$NS" bash "$DOC" integrity 2>&1)
+out=$(MEMORY_DOCTOR_STORES="$NS" "$DOC" integrity 2>&1)
 
 has "$out" 'DANGLING-WIKILINK.*the-slug-not-the-filename' \
   && bad "called a link dangling that matches the target's name: slug" "46 phantom repairs fleet-wide" \
@@ -268,7 +268,7 @@ has "$out" 'DANGLING-WIKILINK.*\[\[plain\]\]' \
 printf -- '---\nmetadata:\n  name: nested-slug\n---\nbody\n' > "$N/nested_file.md"
 printf -- '[[nested-slug]]\n' >> "$N/links.md"
 printf -- '- [n](nested_file.md) x\n' >> "$N/MEMORY.md"
-out2=$(MEMORY_DOCTOR_STORES="$NS" bash "$DOC" integrity 2>&1)
+out2=$(MEMORY_DOCTOR_STORES="$NS" "$DOC" integrity 2>&1)
 has "$out2" 'DANGLING-WIKILINK.*nested-slug' \
   && bad "a name: nested under metadata: was not read" "the union silently loses its name half" \
   || ok "reads name: at any indentation, not only column 0"
@@ -297,7 +297,7 @@ printf '\n== integrity: a glob index entry indexes the family it names ==\n'
 CS="$TMP/cstores"; C="$CS/-store-c/memory"; mkdir -p "$C"
 : > "$C/arc-one-handoff.md"; : > "$C/arc-two-handoff.md"; : > "$C/indexed-alone.md"; : > "$C/nobody-points-here.md"
 printf -- '- Arc handoffs live in `arc-*-handoff.md` — increment history only\n- [alone](indexed-alone.md) x\n' > "$C/MEMORY.md"
-out=$(MEMORY_DOCTOR_STORES="$CS" bash "$DOC" integrity 2>&1)
+out=$(MEMORY_DOCTOR_STORES="$CS" "$DOC" integrity 2>&1)
 
 has "$out" 'ORPHAN.*arc-one-handoff' \
   && bad "a glob-indexed file was called an orphan" "reported 21 invisible files where 6 were" \
@@ -324,7 +324,7 @@ AS="$TMP/astores"; mkdir -p "$AS/-live/memory" "$AS/-arch/memory"
 printf -- '- [a](a.md)\n' > "$AS/-live/memory/MEMORY.md"; printf 'see [[gone-forever]]\n' > "$AS/-live/memory/a.md"
 printf -- '- [b](b.md)\n' > "$AS/-arch/memory/MEMORY.md"; printf 'see [[also-gone]]\n' > "$AS/-arch/memory/b.md"
 touch "$AS/-arch/memory/.memory-archive"
-out=$(MEMORY_DOCTOR_STORES="$AS" bash "$DOC" integrity 2>&1)
+out=$(MEMORY_DOCTOR_STORES="$AS" "$DOC" integrity 2>&1)
 
 has "$out" 'DANGLING-WIKILINK.*also-gone' \
   && bad "reported a finding against a marked archive" "acting on it would edit a frozen undo copy" \
@@ -349,7 +349,7 @@ has "$out" 'DANGLING-WIKILINK.*gone-forever' \
 # This is the tool's own FAIL LOUD principle applied to the input that feeds EVERY subcommand. It
 # already dies on a missing read log and a missing portfolio for exactly this reason.
 MISSING="$TMP/definitely-not-a-stores-root"
-out=$(MEMORY_DOCTOR_STORES="$MISSING" bash "$DOC" integrity 2>&1); rc=$?
+out=$(MEMORY_DOCTOR_STORES="$MISSING" "$DOC" integrity 2>&1); rc=$?
 [ "$rc" -ne 0 ] \
   && ok "integrity exits non-zero when the stores root does not exist" \
   || bad "integrity reported clean at exit 0 with a nonexistent stores root" \
@@ -358,14 +358,14 @@ hasi "$out" 'stores root' \
   && ok "the message names the stores root as the problem" \
   || bad "died without naming the cause" "the caller cannot tell this from an unrelated failure"
 
-out=$(MEMORY_DOCTOR_STORES="$MISSING" bash "$DOC" budget 2>&1); rc=$?
+out=$(MEMORY_DOCTOR_STORES="$MISSING" "$DOC" budget 2>&1); rc=$?
 [ "$rc" -ne 0 ] \
   && ok "budget also refuses a nonexistent stores root" \
   || bad "budget rendered an empty table at exit 0" "every subcommand reads this root, not just one"
 
 # The subtler half: the root EXISTS but holds no stores. Distinct condition, still not "clean".
 EMPTY="$TMP/empty-stores-root"; mkdir -p "$EMPTY/some-project"   # a project dir with no memory/
-out=$(MEMORY_DOCTOR_STORES="$EMPTY" bash "$DOC" integrity 2>&1); rc=$?
+out=$(MEMORY_DOCTOR_STORES="$EMPTY" "$DOC" integrity 2>&1); rc=$?
 [ "$rc" -ne 0 ] \
   && ok "a root containing zero stores is loud, not silent" \
   || bad "zero stores matched and it reported clean" \
@@ -386,7 +386,7 @@ out=$(MEMORY_DOCTOR_STORES="$EMPTY" bash "$DOC" integrity 2>&1); rc=$?
 # the skip visible by scanning the archive and labeling it.
 printf '\n== budget/stale/usage also report the archive they skipped ==\n'
 for sub in budget stale usage; do
-  out=$(MEMORY_DOCTOR_STORES="$AS" bash "$DOC" "$sub" 2>&1)
+  out=$(MEMORY_DOCTOR_STORES="$AS" "$DOC" "$sub" 2>&1)
   has "$out" 'ARCHIVE-SKIPPED' \
     && ok "$sub reports the archive it skipped" \
     || bad "$sub skipped the archive silently" "a partial fleet must not render as a complete one"
@@ -414,7 +414,7 @@ printf -- '- [cites](cites-old.md)\n- [clean](clean.md)\n' > "$SPM/MEMORY.md"
 printf -- '---\nname: cites-old\n---\nSee old/tree/x for details.\n' > "$SPM/cites-old.md"
 printf -- '---\nname: clean\n---\nNothing retired here.\n' > "$SPM/clean.md"
 printf '# retired trees\n\nold/tree\n' > "$TMP/stale-paths"
-out=$(MEMORY_DOCTOR_STORES="$SP" MEMORY_DOCTOR_STALE_PATHS="$TMP/stale-paths" bash "$DOC" integrity 2>&1); rc_with=$?
+out=$(MEMORY_DOCTOR_STORES="$SP" MEMORY_DOCTOR_STALE_PATHS="$TMP/stale-paths" "$DOC" integrity 2>&1); rc_with=$?
 line_has "$out" 'STALE-PATH' 'cites-old' \
   && ok "reports a memory citing a path listed in the patterns file" \
   || bad "STALE-PATH not reported for a listed pattern" "$out"
@@ -425,7 +425,7 @@ has "$out" 'STALE-PATH.*stale-paths' \
   && ok "names the patterns file in the finding" \
   || bad "finding does not name the patterns file" "$out"
 
-out=$(MEMORY_DOCTOR_STORES="$SP" MEMORY_DOCTOR_STALE_PATHS="$TMP/absent-patterns" bash "$DOC" integrity 2>&1); rc=$?
+out=$(MEMORY_DOCTOR_STORES="$SP" MEMORY_DOCTOR_STALE_PATHS="$TMP/absent-patterns" "$DOC" integrity 2>&1); rc=$?
 hasi "$out" 'stale-path check skipped.*absent-patterns' \
   && ok "a missing patterns file prints one skip line naming where to create it" \
   || bad "missing patterns file was skipped silently" "$out"
@@ -461,7 +461,7 @@ seat_store() { # <launch dir> <memory count>
   i=0; while [ "$i" -lt "$2" ]; do printf -- '---\nname: m%s\n---\n' "$i" > "$d/m$i.md"; i=$((i+1)); done
 }
 seat_store over 21; seat_store shared 25; seat_store exact 20
-seats() { env MEMORY_DOCTOR_STORES="$SS" MEMORY_DOCTOR_DEVEL="$SD" PATH="$SSTUB:$PATH" bash "$DOC" seats "$@" 2>&1; }
+seats() { env MEMORY_DOCTOR_STORES="$SS" MEMORY_DOCTOR_DEVEL="$SD" PATH="$SSTUB:$PATH" "$DOC" seats "$@" 2>&1; }
 out=$(seats); rc=$?
 line_has "$out" 'one-canonical' '21' \
   && ok "a seat store over 20 memories is reported with its count, MEMORY.md not counted" \
@@ -480,6 +480,73 @@ has "$out" 'five-canonical' && bad "a seat with no store was reported" "$out" ||
 printf '#!/bin/sh\nexit 2\n' > "$SSTUB/fleet-decl"
 out=$(seats); rc=$?
 [ "$rc" -eq 2 ] && has "$out" 'unreadable' && ok "an unreadable fleet record is an error, not a clean fleet" || bad "unreadable record exit $rc" "$out"
+
+# ---- the cliff comparisons, one unit either side ------------------------------------------------
+# The write-guard denies at 160 lines / 20480 bytes and the report calls an index "tight" from 87.5%
+# of that (140 lines / 17920 bytes). Each comparison is `>=`, so the value ONE UNIT BELOW each line
+# must read ok and the value ON it must not; a `>` in place of a `>=` moves the line by one.
+printf '\n== budget: each threshold is inclusive, one unit either side ==\n'
+BS="$TMP/bstores"
+mk_index() { # <store> <bytes> <lines>: an index of exactly that many bytes and lines
+  local d="$BS/$1/memory" i=1 body=""; mkdir -p "$d"
+  while [ "$i" -lt "$3" ]; do body="${body}a"$'\n'; i=$((i+1)); done
+  printf '%s%s\n' "$body" "$(head -c $(( $2 - ${#body} - 1 )) /dev/zero | tr '\0' b)" > "$d/MEMORY.md"
+}
+for n in 139 140 159 160; do mk_index "-lines$n" $(( n * 2 + 10 )) "$n"; done
+for n in 17919 17920 20479 20480; do mk_index "-bytes$n" "$n" 10; done
+out=$(MEMORY_DOCTOR_STORES="$BS" "$DOC" budget 2>&1)
+for row in "-lines139 ok" "-lines140 tight" "-lines159 tight" "-lines160 OVER-BUDGET" \
+           "-bytes17919 ok" "-bytes17920 tight" "-bytes20479 tight" "-bytes20480 OVER-BUDGET"; do
+  set -- $row
+  line_has "$out" "$1 " " $2\$" \
+    && ok "$1 reads $2" || bad "$1 did not read $2" "$(grep -- "$1 " <<< "$out")"
+done
+# The two percentage columns are the figures a reader acts on: 160 of 200 lines and 20480 of 25600
+# bytes are both exactly 80%, and 17920 bytes is 70% (integer division, rounded down).
+line_has "$out" '-lines160 ' '  80%  ' && line_has "$out" '-bytes20480 ' ' 80% ' && line_has "$out" '-bytes17920 ' ' 70% ' \
+  && ok "the percentage columns are the integer share of the 200-line and 25600-byte cliffs" \
+  || bad "a percentage column is wrong" "$(grep -E -- '-lines160 |-bytes20480 |-bytes17920 ' <<< "$out")"
+
+# ---- the observation window, one day either side -------------------------------------------------
+# A log exactly MEMORY_DOCTOR_MIN_WINDOW_DAYS old is long enough ("-lt"), one a day younger is not.
+printf '\n== usage: the window is long enough at exactly the minimum ==\n'
+ts_ago() { python3 -c 'import sys,time; print(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - int(sys.argv[1]))))' "$1"; }
+for days in 14 13; do
+  printf '{"ts":"%s","store":"-test","file":"closed-journal.md"}\n' "$(ts_ago $(( days * 86400 + 600 )))" > "$MEMORY_DOCTOR_LOG"
+  out=$(MEMORY_DOCTOR_STORES="$STORES" "$DOC" usage 2>&1)
+  if [ "$days" -eq 14 ]; then
+    has "$out" 'WINDOW TOO SHORT' && bad "a 14-day log was called too short for a 14-day minimum" "" || ok "a log exactly at the minimum is long enough"
+    has "$out" 'NO READ OBSERVED' && ok "and the unobserved files are then listed" || bad "the unobserved list was withheld at the minimum" ""
+  else
+    has "$out" 'WINDOW TOO SHORT (13 of 14' && ok "a log one day under the minimum is too short, and says 13 of 14" || bad "13 days was not too short" "$out"
+  fi
+done
+
+# `usage` needs jq and says so before reading anything else. A PATH holding only the interpreters the
+# tool itself starts under (bash or python3, whichever it is written in) has no jq.
+NOJQ="$TMP/nojq-bin"; mkdir -p "$NOJQ"
+ln -s "$(command -v bash)" "$NOJQ/bash"; ln -s "$(command -v python3)" "$NOJQ/python3"
+out=$(env PATH="$NOJQ" "$DOC" usage 2>&1); rc=$?
+[ "$rc" -eq 2 ] && has "$out" 'jq is required' \
+  && ok "usage refuses, exit 2, when jq is not on PATH" \
+  || bad "usage ran or failed otherwise without jq" "rc=$rc: $(head -1 <<< "$out")"
+
+# ---- stale: dropped counts as closed, blocked does not; two registers claiming one id refuse -----
+printf '\n== stale: every closed status, and the refusal for an id two registers claim ==\n'
+REG_D="$TMP/drop-repo/docs/register"
+mk_entry "$REG_D" DRP-0001 dropped closed; mk_entry "$REG_D" DRP-0002 blocked
+mk_mem dropped-journal project "Dropped work DRP-1."
+mk_mem blocked-journal project "Blocked work DRP-2."
+out=$(MEMORY_DOCTOR_REGISTERS="$REG_D" "$DOC" stale 2>&1)
+has "$out" 'dropped-journal' && ok "a memory citing only a dropped row is flagged" || bad "dropped was not treated as closed" "$out"
+has "$out" 'DRP-1=dropped' && ok "and the status is shown beside the id as cited" || bad "no DRP-1=dropped" "$out"
+has "$out" 'blocked-journal' && bad "a memory citing a blocked row was flagged" "" || ok "a memory citing a blocked row is not"
+REG_DUP="$TMP/dup-repo/docs/register"; mk_entry "$REG_DUP" ABC-0001 done closed
+out=$(MEMORY_DOCTOR_REGISTERS="$REG_MOD:$REG_DUP" "$DOC" stale 2>&1); rc=$?
+[ "$rc" -eq 2 ] && has "$out" 'multiple statuses' \
+  && ok "an id claimed by two registers is refused, exit 2" \
+  || bad "two registers claiming ABC-1 were not refused" "rc=$rc: $(head -1 <<< "$out")"
+rm -f "$STORE/dropped-journal.md" "$STORE/blocked-journal.md"
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

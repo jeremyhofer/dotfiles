@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/usr/bin/env python3
 # memory-doctor — report on the health of the Claude auto-memory stores on this machine.
 #
 # WHY. A memory store has no owner, no history and no backup: it is not in git, nothing expires an
@@ -27,341 +27,940 @@
 # The same applies to the registers: if none can be read, `stale` exits rather than reporting that
 # nothing is stale.
 #
-# Deployed to Linux and darwin, so every spelling here is two-userland safe.
+# THE PORT. This was a bash tool that launched about a thousand `grep`, `awk`, `sed`, `sort` and
+# `stat` children per run on a store of any size; every file is now read and parsed in process, and
+# the only children are the two base tools that own a fact this tool does not: `register list` (once
+# per register) and `fleet-decl` (the canonicals, once, and each one's launch dir). Whatever the bash
+# version did by accident of its userland is kept on purpose and noted where it matters:
+#   * text is handled as the caller's locale would have it: characters in a UTF-8 locale, bytes in
+#     the C locale (that is what bash's printf and gawk pad by);
+#   * sorts and glob orders use the locale's collation (`locale.strxfrm`), as `sort` and the shell's
+#     glob did, so the order a caller saw before is the order they see now;
+#   * an awk `==` between two numeric-looking strings is a numeric comparison (`007` equals `7`);
+#   * `date -d` accepted free-form text, so a timestamp that is not one of the four shapes the BSD
+#     fallback names is still handed to `date -d` once, on a machine that has it.
+#
+# Deployed to Linux and darwin, standard library only, loadable on Python 3.9.
 
-_TMP=${TMPDIR:-/tmp}; _TMP=${_TMP%/}   # explicit mktemp templates: macOS mktemp ignores TMPDIR
-set -uo pipefail
+from __future__ import annotations
 
-STORES_ROOT=${MEMORY_DOCTOR_STORES:-"$HOME/.claude/projects"}
-LOG=${MEMORY_DOCTOR_LOG:-"${XDG_STATE_HOME:-$HOME/.local/state}/claude-memory-usage/reads.jsonl"}
-# Colon-separated register directories. Unset: discovered from each canonical's declared launch
-# dir (see register_dirs), resolved under DEVEL_ROOT.
-REGISTERS=${MEMORY_DOCTOR_REGISTERS:-}
-DEVEL_ROOT=${MEMORY_DOCTOR_DEVEL:-"$HOME/Devel"}
-MIN_WINDOW_DAYS=${MEMORY_DOCTOR_MIN_WINDOW_DAYS:-14}
-# Retired repo paths that memories must no longer cite: one fixed string per line.
-STALE_PATHS=${MEMORY_DOCTOR_STALE_PATHS:-"${XDG_CONFIG_HOME:-$HOME/.config}/memory-doctor/stale-paths"}
+import functools
+import json
+import locale
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import calendar
+from decimal import Decimal
+
+PROG = "memory-doctor"
 
 # The cliff, and the budget the write-guard enforces at 80% of it.
-CLIFF_BYTES=25600; CLIFF_LINES=200
-BUDGET_BYTES=20480; BUDGET_LINES=160
+CLIFF_BYTES = 25600
+CLIFF_LINES = 200
+BUDGET_BYTES = 20480
+BUDGET_LINES = 160
 # A canonical's store is an inbox: more than this many memories means knowledge is piling up
 # instead of moving to its home. `seats --max N` overrides it.
-SEAT_MAX_MEMORIES=20
+SEAT_MAX_MEMORIES = 20
 
-die() { printf 'memory-doctor: %s\n' "$1" >&2; exit "${2:-2}"; }
+SPACE = " \t\n\v\f\r"   # [[:space:]] in the C locale
+AWK_FS = re.compile(r"[ \t\n]+")
 
-# --- two-userland helpers (GNU first, BSD second) -----------------------------------------------
-file_bytes() { stat -c %s "$1" 2>/dev/null || stat -f %z "$1" 2>/dev/null; }
-file_mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null; }
-# BSD `date -j -f` has no free-form mode, so the fallback ENUMERATES the shapes accepted rather
-# than translating. Most-specific first: BSD date parses greedily and will accept a prefix, so a
-# loose format tried early matches part of a fuller string and returns the wrong instant happily.
-parse_time() {
-  local at="$1" f
-  date -d "$at" +%s 2>/dev/null && return 0
-  for f in '%Y-%m-%dT%H:%M:%SZ' '%Y-%m-%dT%H:%M:%S' '%Y-%m-%d %H:%M:%S' '%Y-%m-%d'; do
-    date -j -f "$f" "$at" +%s 2>/dev/null && return 0
-  done
-  return 1
-}
 
-now=$(date +%s)
-days_since() { # <epoch> -> whole days
-  local t="$1"
-  [ -n "$t" ] || { printf '?'; return; }
-  printf '%d' $(( (now - t) / 86400 ))
-}
+# --- text, locale and output ---------------------------------------------------------------------
+# One string is one character in a UTF-8 locale and one byte in the C locale, as it was to the shell
+# tools. Every string in this file is in that domain; E() and D() cross to bytes at the edges.
 
-stores() { # emit each store's memory dir, skipping any marked as an archive
-  # A store may be a deliberate pre-conversion UNDO COPY rather than a live store -- kept by
-  # copying rather than moving. Reporting findings against one is worse than noise: a
-  # canonical acting on them would edit a copy that exists precisely to be frozen, destroying the
-  # undo. Measured 2026-08-30 on a session that had both a live store and an
-  # archive and whose only "dangling wikilink" fleet-wide lives in the archive.
-  #
-  # Opt-in by MARKER FILE rather than by inferring from the path: the tool cannot tell an archive
-  # from a live store by name, and guessing would either miss real stores or silence real ones.
-  # An archive is declared by its owner, who is the only one who knows.
-  local d
-  for d in "$STORES_ROOT"/*/memory; do
-    [ -d "$d" ] || continue
-    [ -e "$d/.memory-archive" ] && continue
-    printf '%s\n' "$d"
-  done
-}
-archived_stores() { # archives, for reporting that they were deliberately skipped
-  local d
-  for d in "$STORES_ROOT"/*/memory; do
-    [ -d "$d" ] || continue
-    [ -e "$d/.memory-archive" ] && printf '%s\n' "$d"
-  done
-}
-store_name() { basename "$(dirname "$1")"; }
+def _locale_name(category):
+    for var in (b"LC_ALL", category.encode(), b"LANG"):
+        v = os.environb.get(var)
+        if v:
+            return v.decode("ascii", "replace")
+    return ""
 
-# Report what was DELIBERATELY not scanned -- from EVERY subcommand, not just `integrity`.
-#
-# The rule is stated one function up: "a silent skip is how a store stops being checked without
-# anyone deciding". Until 2026-09-07 only `integrity` obeyed it, so `budget`, `usage` and `stale`
-# each rendered a PARTIAL fleet as a complete one, at exit 0, with nothing in the output saying how
-# many stores were left out. That is this tool's own headline failure class -- a scan of zero stores
-# must not look like a healthy fleet -- merely scaled down to a subset.
-#
-# `budget` is where it bit hardest, and the reason is specific rather than cosmetic: an archive is
-# frozen by definition, so its index can NEVER be condensed and it will never leave the table by
-# being fixed. A reader diffing this table against a directory listing therefore finds rows missing
-# with no stated cause, and the two available guesses -- "the tool skipped them on purpose" and "the
-# tool did not see them" -- have opposite responses.
-report_archive_skips() {
-  local d
-  while IFS= read -r d; do
-    [ -n "$d" ] || continue
-    printf '  ARCHIVE-SKIPPED   %s  (marked .memory-archive; frozen undo copy, not checked)\n' "$(store_name "$d")"
-  done < <(archived_stores)
-}
 
-# A store with no MEMORY.md, reported rather than skipped. Both subcommands used to do
-# `[ -f MEMORY.md ] || continue`, so a store that exists and is EMPTY rendered exactly like one that
-# was never there: one session ran 18 days and 67 commits with an empty store, and the fleet's
-# only memory instrument showed nothing. Two cases, because they call for different responses:
-#   ABSENT    the store exists and holds no memories. Possibly fine (knowledge went to committed
-#             files), but a decision someone should be able to see.
-#   NO-INDEX  memories exist and nothing indexes them, so none of them loads at session start.
-report_indexless() { # <store dir> <budget|integrity>
-  local d="$1" n f
-  n=0
-  for f in "$d"/*.md; do [ -f "$f" ] && n=$((n + 1)); done
-  if [ "$n" -eq 0 ]; then
-    if [ "$2" = budget ]; then
-      printf '  %-46s %8s %6s %7s %6s  %s\n' "$(store_name "$d")" - - - - 'ABSENT (store exists, no memories)'
-    else
-      printf '  ABSENT            %s  (store exists, holds no memories)\n' "$(store_name "$d")"
-    fi
-  elif [ "$2" = budget ]; then
-    printf '  %-46s %8s %6s %7s %6s  %s\n' "$(store_name "$d")" - - - - "NO-INDEX ($n memories, none load)"
-  else
-    printf '  NO-INDEX          %s  %s memory file(s), no MEMORY.md: none of them loads at session start\n' "$(store_name "$d")" "$n"
-  fi
-}
+def _init_text():
+    name = _locale_name("LC_CTYPE")
+    # Python's own start-up turns an unset C locale into C.UTF-8 by setting LC_CTYPE; that is not
+    # the caller's locale, so it is read back out.
+    coerced = (name == "C.UTF-8" and not os.environb.get(b"LC_ALL")
+               and (os.environb.get(b"LANG") or b"C") in (b"C", b"POSIX"))
+    utf8 = bool(re.search(r"utf-?8", name, re.I)) and not coerced
+    if utf8:
+        try:
+            locale.setlocale(locale.LC_CTYPE, name)
+        except locale.Error:
+            utf8 = False
+    cname = _locale_name("LC_COLLATE")
+    bytewise = cname in ("", "C", "POSIX")
+    if not bytewise:
+        try:
+            locale.setlocale(locale.LC_COLLATE, cname)
+        except locale.Error:
+            bytewise = True
+    return utf8, bytewise
 
-# FAIL LOUD on the input that feeds EVERY subcommand.
-#
-# MEMORY_DOCTOR_STORES is the ROOT that CONTAINS the per-project stores -- it is not one store.
-# Passed a store NAME (a natural mistake, and one that reads correctly), the glob below matches
-# nothing, every command scans zero stores, and the output is byte-indistinguishable from a
-# genuinely clean fleet AT EXIT 0. Reported 2026-08-30 by a session that briefly recorded a
-# store as verified-clean on the strength of such a run, and caught it only because the output
-# looked too terse. That is not a mechanism.
-#
-# This is the same principle the header states and that `usage` and `stale` already enforce for a
-# missing read log and a missing portfolio: a false "nothing found" is wrong in the direction that
-# invites destructive action. The root was the one input not covered.
-#
-# The zero-match case is deliberately a SEPARATE, equally loud condition. A nonexistent root and a
-# root holding no stores currently render identically, and only one of them is a typo -- saying
-# which is the difference between "you passed the wrong path" and "this machine has no stores yet".
-require_stores_root() {
-  [ -d "$STORES_ROOT" ] || die "no stores root at $STORES_ROOT
-  MEMORY_DOCTOR_STORES names the ROOT DIRECTORY CONTAINING the per-project stores (default
-  ~/.claude/projects), not a single store. Refusing rather than reporting a clean fleet."
-  local found=0 d
-  for d in "$STORES_ROOT"/*/memory; do [ -d "$d" ] && { found=1; break; }; done
-  [ "$found" -eq 1 ] || die "stores root $STORES_ROOT contains no */memory directories
-  Nothing was scanned. Reported rather than rendered as clean -- a zero-store scan and a healthy
-  fleet must not look the same."
-}
+
+UTF8, COLLATE_C = _init_text()
+CODEC = "utf-8" if UTF8 else "latin-1"
+
+
+def D(b):
+    return b.decode(CODEC, "surrogateescape")
+
+
+def E(s):
+    return s.encode(CODEC, "surrogateescape")
+
+
+def padb(s, width):
+    """`%-<width>s` as bash's printf does it: the width counts bytes, in every locale."""
+    return s + " " * max(0, width - len(E(s)))
+
+
+def L(s):
+    """A literal that holds non-ASCII text, put into the string domain (an em dash is 3 bytes in C)."""
+    return D(s.encode("utf-8"))
+
+
+EM = L("—")
+
+_outbuf = []
+
+
+def out(s):
+    _outbuf.append(s)
+
+
+def flush():
+    if _outbuf:
+        data = E("".join(_outbuf))
+        del _outbuf[:]
+        view = memoryview(data)
+        while view:
+            n = os.write(1, view)
+            view = view[n:]
+
+
+def err(s):
+    flush()
+    data = E(s)
+    view = memoryview(data)
+    while view:
+        n = os.write(2, view)
+        view = view[n:]
+
+
+class Exit(Exception):
+    def __init__(self, code):
+        Exception.__init__(self, code)
+        self.code = code
+
+
+def die(msg, code=2):
+    err("%s: %s\n" % (PROG, msg))
+    raise Exit(code)
+
+
+def env(name):
+    v = os.environb.get(name.encode())
+    return D(v) if v is not None else None
+
+
+def env_or(name, default):
+    """${NAME:-default}: unset and empty both take the default."""
+    v = env(name)
+    return v if v else default()
+
+
+def home():
+    v = env("HOME")
+    if v is None:
+        err("%s: HOME: unbound variable\n" % PROG)
+        raise Exit(1)
+    return v
+
+
+def ckey(s):
+    if COLLATE_C:
+        return (0, "", E(s))
+    try:
+        return (0, locale.strxfrm(s), E(s))
+    except (UnicodeError, ValueError):
+        return (1, "", E(s))
+
+
+def sort_c(items):
+    return sorted(items, key=ckey)
+
+
+def sort_u(items):
+    """`sort -u`: collation order, lines that collate equal kept once."""
+    res = []
+    last = None
+    for it in sort_c(items):
+        k = ckey(it)[:2] if not COLLATE_C else ckey(it)
+        if res and k == last:
+            continue
+        res.append(it)
+        last = k
+    return res
+
+
+# --- file system, in the string domain -----------------------------------------------------------
+
+def which(name):
+    p = shutil.which(name)
+    return D(os.fsencode(p)) if p else None
+
+
+def isdir(p):
+    return os.path.isdir(E(p))
+
+
+def isfile(p):
+    return os.path.isfile(E(p))
+
+
+def exists(p):
+    return os.path.exists(E(p))
+
+
+def read(p):
+    try:
+        with open(E(p), "rb") as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def listdir(p):
+    try:
+        return [D(n) for n in os.listdir(E(p))]
+    except OSError:
+        return []
+
+
+def file_bytes(p):
+    try:
+        return os.stat(E(p)).st_size
+    except OSError:
+        return None
+
+
+def md_files(d):
+    """`"$d"/*.md` that are regular files, in glob (collation) order. A leading dot is not matched."""
+    names = [n for n in listdir(d) if n.endswith(".md") and not n.startswith(".")]
+    # The shell sorted whole pathnames, and collation is not prefix-stable, so sort them whole.
+    return [n for n in sorted(names, key=lambda n: ckey(d + "/" + n)) if isfile(d + "/" + n)]
+
+
+# --- grep, sed and awk, in process ---------------------------------------------------------------
+
+def split_lines(data):
+    """Lines as grep, sed and awk see them: split on newline, a last line without one still counts."""
+    if not data:
+        return []
+    parts = data.split(b"\n")
+    if parts[-1] == b"":
+        parts.pop()
+    return parts
+
+
+@functools.lru_cache(maxsize=None)
+def _in_range(c, lo, hi):
+    return locale.strcoll(c, lo) >= 0 and locale.strcoll(c, hi) <= 0
+
+
+@functools.lru_cache(maxsize=None)
+def _alnum(c, kind):
+    """Whether a non-ASCII character is inside [A-Za-z0-9] ("any") or [a-z0-9] ("lower") in the
+    caller's locale. In a collating UTF-8 locale a range is a span of the collation order, so
+    accented letters are inside it; in the C locales only ASCII is."""
+    if not UTF8 or COLLATE_C or ord(c) < 128 or "\udc80" <= c <= "\udcff":
+        return False
+    try:
+        if kind == "lower":
+            return (_in_range(c, "a", "z") and c == c.lower()) or _in_range(c, "0", "9")
+        return _in_range(c, "A", "Z") or _in_range(c, "a", "z") or _in_range(c, "0", "9")
+    except (UnicodeError, ValueError):
+        return False
+
+
+def fold_alnum(line, kind):
+    """The line with each non-ASCII character that a class like [A-Za-z0-9] takes in this locale
+    replaced by an ASCII letter of the same width, so one ASCII pattern matches as the locale's did."""
+    if line.isascii():
+        return line
+    return "".join("a" if (ord(c) > 127 and _alnum(c, kind)) else c for c in line)
+
+
+def grep_o(data, rx, kind="any"):
+    """`grep -o`: every match of rx (group 1 when it has one), line by line. A file with a NUL byte is
+    binary and prints nothing; in a UTF-8 locale a match whose own text has an encoding error ends the
+    output there, as GNU grep does."""
+    if b"\0" in data:
+        return []
+    res = []
+    stop = False
+    for raw in split_lines(data):
+        line = D(raw)
+        folded = fold_alnum(line, kind)
+        for m in rx.finditer(folded):
+            if UTF8 and re.search("[\udc80-\udcff]", line[m.start():m.end()]):
+                stop = True
+                break
+            sp = m.span(1) if rx.groups else m.span(0)
+            res.append(line[sp[0]:sp[1]])
+        if stop:
+            break
+    return res
+
+
+def awk_eq(a, b):
+    """awk's ==: two numeric-looking strings compare as numbers, anything else as text."""
+    if _NUM.match(a) and _NUM.match(b):
+        try:
+            return float(a) == float(b)
+        except ValueError:
+            return a == b
+    return a == b
+
+
+_NUM = re.compile(r"[ \t\n]*[-+]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][-+]?[0-9]+)?[ \t\n]*\Z")
+
+_CLASSES = {"alpha": "a-zA-Z", "digit": "0-9", "alnum": "a-zA-Z0-9", "upper": "A-Z", "lower": "a-z",
+            "space": " \\t\\n\\v\\f\\r", "blank": " \\t", "xdigit": "0-9a-fA-F",
+            "punct": "!-/:-@\\[-`{-~"}
+
+
+def shell_pattern(pat):
+    """A shell `case` pattern as a regular expression: * ? [set] [!set] and backslash."""
+    out_ = []
+    i, n = 0, len(pat)
+    while i < n:
+        c = pat[i]
+        if c == "\\":
+            if i + 1 < n:
+                out_.append(re.escape(pat[i + 1]))
+                i += 2
+            else:
+                out_.append(re.escape("\\"))
+                i += 1
+        elif c == "*":
+            out_.append(".*")
+            i += 1
+        elif c == "?":
+            out_.append(".")
+            i += 1
+        elif c == "[":
+            j = i + 1
+            neg = j < n and pat[j] in "!^"
+            if neg:
+                j += 1
+            k = j
+            if k < n and pat[k] == "]":
+                k += 1
+            while k < n and pat[k] != "]":
+                if pat[k] == "[" and k + 1 < n and pat[k + 1] == ":":
+                    e = pat.find(":]", k + 2)
+                    if e != -1:
+                        k = e + 2
+                        continue
+                k += 1
+            if k >= n:
+                out_.append(re.escape("["))
+                i += 1
+                continue
+            body, p = [], j
+            while p < k:
+                if pat[p] == "[" and p + 1 < k and pat[p + 1] == ":" and pat.find(":]", p + 2) != -1:
+                    e = pat.find(":]", p + 2)
+                    body.append(_CLASSES.get(pat[p + 2:e], ""))
+                    p = e + 2
+                elif pat[p] == "\\" and p + 1 < k:
+                    body.append(re.escape(pat[p + 1]))
+                    p += 2
+                elif pat[p] in "[]^\\":
+                    body.append("\\" + pat[p])
+                    p += 1
+                else:
+                    body.append(pat[p])
+                    p += 1
+            out_.append("[" + ("^" if neg else "") + "".join(body) + "]")
+            i = k + 1
+        else:
+            out_.append(re.escape(c))
+            i += 1
+    return re.compile("".join(out_) + r"\Z", re.S)
+
+
+# --- dates ---------------------------------------------------------------------------------------
+# BSD `date -j -f` has no free-form mode, so the bash fallback ENUMERATED the shapes accepted. GNU
+# `date -d` accepted anything. The four shapes are read here; any other text goes to `date -d` once,
+# on a machine whose `date` takes it (a BSD `date -d` is a different option and fails, as it did).
+
+NOW = int(time.time())
+
+_SHAPES = [
+    (re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})Z\Z"), True),
+    (re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})\Z"), False),
+    (re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2}) ([0-9]{2}):([0-9]{2}):([0-9]{2})\Z"), False),
+    (re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})()()()\Z"), False),
+]
+
+
+def parse_time(at):
+    darwin = sys.platform == "darwin"
+    if at == "" and not darwin:
+        # GNU `date -d ""` is midnight today, local time.
+        t = time.localtime(NOW)
+        return int(time.mktime((t.tm_year, t.tm_mon, t.tm_mday, 0, 0, 0, 0, 0, -1)))
+    for rx, zulu in _SHAPES:
+        m = rx.match(at)
+        if not m:
+            continue
+        y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        hh = int(m.group(4) or 0)
+        mi = int(m.group(5) or 0)
+        ss = int(m.group(6) or 0)
+        if not (1970 <= y <= 9999 and 1 <= mo <= 12 and 1 <= d <= calendar.monthrange(y, mo)[1]
+                and hh <= 23 and mi <= 59 and ss <= 59):
+            break
+        try:
+            if zulu and not darwin:   # GNU reads the Z; BSD `-f` matches it as text, in local time
+                return calendar.timegm((y, mo, d, hh, mi, ss))
+            t = int(time.mktime((y, mo, d, hh, mi, ss, 0, 0, -1)))
+            if tuple(time.localtime(t))[:6] == (y, mo, d, hh, mi, ss):
+                return t
+            break   # a local time that does not exist (the hour a clock skips): `date` refuses it
+        except (OverflowError, ValueError):
+            break
+    if darwin:
+        return None
+    exe = which("date")
+    if not exe:
+        return None
+    flush()
+    try:
+        r = subprocess.run([E(exe), b"-d", E(at), b"+%s"], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    except (OSError, ValueError):
+        return None
+    if r.returncode != 0:
+        return None
+    try:
+        return int(r.stdout.decode("ascii", "replace").strip())
+    except ValueError:
+        return None
+
+
+def tdiv(a, b):
+    """Shell arithmetic division: truncates toward zero."""
+    q = abs(a) // b
+    return -q if a < 0 else q
+
+
+def days_since(t):
+    if t is None:
+        return "?"
+    return "%d" % tdiv(NOW - t, 86400)
+
+
+# --- jq, for the read log ------------------------------------------------------------------------
+
+def jq_stream(data):
+    """The JSON values of a stream, up to the first parse error (jq stops there and keeps what it had).
+    A number keeps its written form, canonicalized as jq 1.7 and later print it (1e2 is 1E+2)."""
+    text = data.decode("utf-8", "replace")
+    if text.startswith("\ufeff"):
+        text = text[1:]
+    dec = json.JSONDecoder(parse_float=Decimal, parse_int=Decimal)
+    i, n = 0, len(text)
+    while True:
+        while i < n and text[i] in " \t\n\r":
+            i += 1
+        if i >= n:
+            return
+        try:
+            v, i = dec.raw_decode(text, i)
+        except ValueError:
+            return
+        yield v
+
+
+def jq_dump(v, pretty=False, level=0):
+    """jq's JSON text for a value: compact (as in a string interpolation) or two-space indented (as
+    `jq -r` prints a value that is not a string)."""
+    if v is None:
+        return "null"
+    if v is True:
+        return "true"
+    if v is False:
+        return "false"
+    if isinstance(v, Decimal):
+        return str(v)
+    if isinstance(v, str):
+        return json.dumps(v, ensure_ascii=False)
+    if isinstance(v, list):
+        if not v:
+            return "[]"
+        if pretty:
+            pad = "  " * (level + 1)
+            return "[\n" + ",\n".join(pad + jq_dump(x, True, level + 1) for x in v) + "\n" + "  " * level + "]"
+        return "[" + ",".join(jq_dump(x) for x in v) + "]"
+    if not v:
+        return "{}"
+    if pretty:
+        pad = "  " * (level + 1)
+        return "{\n" + ",\n".join(pad + json.dumps(k, ensure_ascii=False) + ": " + jq_dump(x, True, level + 1)
+                                  for k, x in v.items()) + "\n" + "  " * level + "}"
+    return "{" + ",".join(json.dumps(k, ensure_ascii=False) + ":" + jq_dump(x) for k, x in v.items()) + "}"
+
+
+def jq_text(v):
+    return v if isinstance(v, str) else jq_dump(v)
+
+
+def jq_ts(line):
+    """`jq -r '.ts // empty'` over one line, command-substitution style."""
+    outs = []
+    for v in jq_stream(line):
+        if isinstance(v, dict):
+            t = v.get("ts")
+            if t is not None and t is not False:
+                outs.append(t if isinstance(t, str) else jq_dump(t, True))
+    return D("".join(o + "\n" for o in outs).encode("utf-8")).rstrip("\n")
+
+
+# --- configuration -------------------------------------------------------------------------------
+
+STORES_ROOT = LOG = REGISTERS = DEVEL_ROOT = MIN_WINDOW_DAYS = STALE_PATHS = ""
+
+
+def configure():
+    global STORES_ROOT, LOG, REGISTERS, DEVEL_ROOT, MIN_WINDOW_DAYS, STALE_PATHS
+    STORES_ROOT = env_or("MEMORY_DOCTOR_STORES", lambda: home() + "/.claude/projects")
+    LOG = env_or("MEMORY_DOCTOR_LOG",
+                 lambda: env_or("XDG_STATE_HOME", lambda: home() + "/.local/state")
+                 + "/claude-memory-usage/reads.jsonl")
+    # Colon-separated register directories. Unset: discovered from each canonical's declared launch
+    # dir (see register_dirs), resolved under DEVEL_ROOT.
+    REGISTERS = env("MEMORY_DOCTOR_REGISTERS") or ""
+    DEVEL_ROOT = env_or("MEMORY_DOCTOR_DEVEL", lambda: home() + "/Devel")
+    MIN_WINDOW_DAYS = env_or("MEMORY_DOCTOR_MIN_WINDOW_DAYS", lambda: "14")
+    # Retired repo paths that memories must no longer cite: one fixed string per line.
+    STALE_PATHS = env_or("MEMORY_DOCTOR_STALE_PATHS",
+                         lambda: env_or("XDG_CONFIG_HOME", lambda: home() + "/.config")
+                         + "/memory-doctor/stale-paths")
+
+
+def int_test(s):
+    """A number as `[ ... -lt ... ]` reads it: blanks around, an optional sign, digits. None when not."""
+    m = re.match(r"[ \t\n]*([-+]?[0-9]+)[ \t\n]*\Z", s)
+    if not m:
+        return None
+    v = int(m.group(1))
+    return v if -(1 << 63) <= v < (1 << 63) else None   # `[` reads a 64-bit integer
+
+
+# --- stores --------------------------------------------------------------------------------------
+
+_stores_cache = {}
+
+
+def _scan_stores():
+    if "all" not in _stores_cache:
+        names = [n for n in listdir(STORES_ROOT) if not n.startswith(".")]
+        found = []
+        for n in sorted(names, key=lambda n: ckey(STORES_ROOT + "/" + n + "/memory")):
+            d = STORES_ROOT + "/" + n + "/memory"
+            if isdir(d):
+                found.append((n, d))
+        live = [(n, d) for n, d in found if not exists(d + "/.memory-archive")]
+        arch = [(n, d) for n, d in found if exists(d + "/.memory-archive")]
+        _stores_cache["all"] = (live, arch)
+    return _stores_cache["all"]
+
+
+def stores():
+    """Each store as (name, memory dir), skipping any marked as an archive.
+
+    A store may be a deliberate pre-conversion UNDO COPY rather than a live store -- kept by copying
+    rather than moving. Reporting findings against one is worse than noise: a canonical acting on
+    them would edit a copy that exists precisely to be frozen, destroying the undo. Measured
+    2026-08-30 on a session that had both a live store and an archive and whose only "dangling
+    wikilink" fleet-wide lives in the archive.
+
+    Opt-in by MARKER FILE rather than by inferring from the path: the tool cannot tell an archive
+    from a live store by name, and guessing would either miss real stores or silence real ones. An
+    archive is declared by its owner, who is the only one who knows."""
+    return _scan_stores()[0]
+
+
+def archived_stores():
+    return _scan_stores()[1]
+
+
+def report_archive_skips():
+    """Report what was DELIBERATELY not scanned -- from EVERY subcommand, not just `integrity`.
+
+    The rule is that a silent skip is how a store stops being checked without anyone deciding.
+    Until 2026-09-07 only `integrity` obeyed it, so `budget`, `usage` and `stale` each rendered a
+    PARTIAL fleet as a complete one, at exit 0, with nothing in the output saying how many stores
+    were left out. That is this tool's own headline failure class -- a scan of zero stores must not
+    look like a healthy fleet -- merely scaled down to a subset.
+
+    `budget` is where it bit hardest, and the reason is specific rather than cosmetic: an archive is
+    frozen by definition, so its index can NEVER be condensed and it will never leave the table by
+    being fixed. A reader diffing this table against a directory listing therefore finds rows
+    missing with no stated cause, and the two available guesses -- "the tool skipped them on
+    purpose" and "the tool did not see them" -- have opposite responses."""
+    for name, _d in archived_stores():
+        out("  ARCHIVE-SKIPPED   %s  (marked .memory-archive; frozen undo copy, not checked)\n" % name)
+
+
+def report_indexless(store, which):
+    """A store with no MEMORY.md, reported rather than skipped. Both subcommands used to skip it, so
+    a store that exists and is EMPTY rendered exactly like one that was never there: one session ran
+    18 days and 67 commits with an empty store, and the fleet's only memory instrument showed
+    nothing. Two cases, because they call for different responses:
+      ABSENT    the store exists and holds no memories. Possibly fine (knowledge went to committed
+                files), but a decision someone should be able to see.
+      NO-INDEX  memories exist and nothing indexes them, so none of them loads at session start."""
+    name, d = store
+    n = len(md_files(d))
+    if n == 0:
+        if which == "budget":
+            out("  %s %8s %6s %7s %6s  %s\n" % (padb(name, 46), "-", "-", "-", "-", "ABSENT (store exists, no memories)"))
+        else:
+            out("  ABSENT            %s  (store exists, holds no memories)\n" % name)
+    elif which == "budget":
+        out("  %s %8s %6s %7s %6s  %s\n" % (padb(name, 46), "-", "-", "-", "-", "NO-INDEX (%d memories, none load)" % n))
+    else:
+        out("  NO-INDEX          %s  %d memory file(s), no MEMORY.md: none of them loads at session start\n" % (name, n))
+
+
+def require_stores_root():
+    """FAIL LOUD on the input that feeds EVERY subcommand.
+
+    MEMORY_DOCTOR_STORES is the ROOT that CONTAINS the per-project stores -- it is not one store.
+    Passed a store NAME (a natural mistake, and one that reads correctly), the glob matches nothing,
+    every command scans zero stores, and the output is byte-indistinguishable from a genuinely clean
+    fleet AT EXIT 0. Reported 2026-08-30 by a session that briefly recorded a store as verified-clean
+    on the strength of such a run, and caught it only because the output looked too terse. That is
+    not a mechanism.
+
+    This is the same principle the header states and that `usage` and `stale` already enforce for a
+    missing read log and a missing portfolio: a false "nothing found" is wrong in the direction that
+    invites destructive action. The root was the one input not covered.
+
+    The zero-match case is deliberately a SEPARATE, equally loud condition. A nonexistent root and a
+    root holding no stores currently render identically, and only one of them is a typo -- saying
+    which is the difference between "you passed the wrong path" and "this machine has no stores
+    yet"."""
+    if not isdir(STORES_ROOT):
+        die("no stores root at %s\n"
+            "  MEMORY_DOCTOR_STORES names the ROOT DIRECTORY CONTAINING the per-project stores (default\n"
+            "  ~/.claude/projects), not a single store. Refusing rather than reporting a clean fleet." % STORES_ROOT)
+    if not (stores() or archived_stores()):
+        die("stores root %s contains no */memory directories\n"
+            "  Nothing was scanned. Reported rather than rendered as clean -- a zero-store scan and a healthy\n"
+            "  fleet must not look the same." % STORES_ROOT)
+
 
 # ================================================================================================
-cmd_budget() {
-  require_stores_root
-  local any=0 d idx b l pb pl flag
-  printf 'INDEX BUDGET — the cliff is %s bytes / %s lines, past which entries are dropped silently.\n' \
-    "$CLIFF_BYTES" "$CLIFF_LINES"
-  printf 'The write-guard denies at %s / %s (80%%), leaving room to react.\n\n' "$BUDGET_BYTES" "$BUDGET_LINES"
-  printf '  %-46s %8s %6s %7s %6s  %s\n' STORE BYTES 'OF-25K' LINES 'OF-200' STATUS
-  while IFS= read -r d; do
-    idx="$d/MEMORY.md"
-    if [ ! -f "$idx" ]; then report_indexless "$d" budget; continue; fi
-    b=$(file_bytes "$idx"); l=$(awk 'END{print NR}' "$idx")
-    pb=$(( b * 100 / CLIFF_BYTES )); pl=$(( l * 100 / CLIFF_LINES ))
-    flag=ok
-    if [ "$b" -ge "$BUDGET_BYTES" ] || [ "$l" -ge "$BUDGET_LINES" ]; then flag='OVER-BUDGET'; any=1
-    elif [ "$b" -ge $(( BUDGET_BYTES * 875 / 1000 )) ] || [ "$l" -ge $(( BUDGET_LINES * 875 / 1000 )) ]; then flag=tight; any=1; fi
-    printf '  %-46s %8s %5s%% %7s %5s%%  %s\n' "$(store_name "$d")" "$b" "$pb" "$l" "$pl" "$flag"
-  done < <(stores)
-  report_archive_skips
-  [ "$any" -eq 1 ] && printf '\n  Condense by shortening index lines and moving detail into the topic file each points at.\n'
-  return 0
-}
+def cmd_budget():
+    require_stores_root()
+    anyflag = False
+    out("INDEX BUDGET %s the cliff is %d bytes / %d lines, past which entries are dropped silently.\n"
+        % (EM, CLIFF_BYTES, CLIFF_LINES))
+    out("The write-guard denies at %d / %d (80%%), leaving room to react.\n\n" % (BUDGET_BYTES, BUDGET_LINES))
+    out("  %-46s %8s %6s %7s %6s  %s\n" % ("STORE", "BYTES", "OF-25K", "LINES", "OF-200", "STATUS"))
+    for store in stores():
+        name, d = store
+        idx = d + "/MEMORY.md"
+        if not isfile(idx):
+            report_indexless(store, "budget")
+            continue
+        b = file_bytes(idx)
+        data = read(idx)
+        lines = len(split_lines(data)) if data is not None else 0
+        pb = b * 100 // CLIFF_BYTES
+        pl = lines * 100 // CLIFF_LINES
+        flag = "ok"
+        if b >= BUDGET_BYTES or lines >= BUDGET_LINES:
+            flag = "OVER-BUDGET"
+            anyflag = True
+        elif b >= BUDGET_BYTES * 875 // 1000 or lines >= BUDGET_LINES * 875 // 1000:
+            flag = "tight"
+            anyflag = True
+        out("  %s %8s %5s%% %7s %5s%%  %s\n" % (padb(name, 46), b, pb, lines, pl, flag))
+    report_archive_skips()
+    if anyflag:
+        out("\n  Condense by shortening index lines and moving detail into the topic file each points at.\n")
+
 
 # ================================================================================================
-cmd_usage() {
-  require_stores_root
-  [ -f "$LOG" ] || die "no read log at $LOG -- the memory-usage hook is not wired, or has never fired.
-Refusing to report usage: with no log every memory looks unread, which is the one wrong answer that
-invites deleting the store."
-  command -v jq >/dev/null 2>&1 || die "jq is required for usage"
+def cmd_usage():
+    require_stores_root()
+    if not isfile(LOG):
+        die("no read log at %s -- the memory-usage hook is not wired, or has never fired.\n"
+            "Refusing to report usage: with no log every memory looks unread, which is the one wrong answer that\n"
+            "invites deleting the store." % LOG)
+    if not shutil.which("jq"):
+        die("jq is required for usage")
 
-  local first last fe le win n
-  first=$(head -1 "$LOG" | jq -r '.ts // empty' 2>/dev/null)
-  last=$(tail -1 "$LOG" | jq -r '.ts // empty' 2>/dev/null)
-  fe=$(parse_time "$first" 2>/dev/null || true)
-  le=$(parse_time "$last" 2>/dev/null || true)
-  win=$(days_since "${fe:-}")
-  n=$(awk 'END{print NR}' "$LOG")
+    data = read(LOG) or b""
+    recs = split_lines(data)
+    first = jq_ts(recs[0]) if recs else ""
+    last = jq_ts(recs[-1]) if recs else ""
+    fe = parse_time(first)
+    win = days_since(fe)
+    n = len(recs)
 
-  printf 'READ USAGE — %s records, logging since %s (%s days), last %s\n\n' \
-    "$n" "${first:-?}" "$win" "${last:-?}"
+    out("READ USAGE %s %d records, logging since %s (%s days), last %s\n\n"
+        % (EM, n, first or "?", win, last or "?"))
 
-  if [ "$win" = '?' ] || [ "$win" -lt "$MIN_WINDOW_DAYS" ]; then
-    printf '  *** OBSERVATION WINDOW TOO SHORT (%s of %s days). ***\n' "$win" "$MIN_WINDOW_DAYS"
-    printf '  A memory not seen in this window has NOT been shown to be unused -- the log simply does\n'
-    printf '  not cover its history. Read counts below are real; absences below are not yet evidence.\n\n'
-  fi
+    minwin = int_test(MIN_WINDOW_DAYS)
+    if win == "?":
+        short = True
+    elif minwin is None:
+        # `[ "$win" -lt "$MIN_WINDOW_DAYS" ]` with a non-number is an error, which reads as false.
+        # The shell tested twice (the warning, then the listing), so it said so twice.
+        for ln in (216, 231):
+            err("%s: line %d: [: %s: integer expression expected\n" % (PROG, ln, MIN_WINDOW_DAYS))
+        short = False
+    else:
+        short = int(win) < minwin
+    if short:
+        out("  *** OBSERVATION WINDOW TOO SHORT (%s of %s days). ***\n" % (win, MIN_WINDOW_DAYS))
+        out("  A memory not seen in this window has NOT been shown to be unused -- the log simply does\n")
+        out("  not cover its history. Read counts below are real; absences below are not yet evidence.\n\n")
 
-  printf '  READ AT LEAST ONCE (count, store, file):\n'
-  jq -r '"\(.store)\t\(.file)"' "$LOG" 2>/dev/null | sort | uniq -c | sort -rn \
-    | awk '{printf "    %4d  %-46s %s\n", $1, $2, $3}'
+    out("  READ AT LEAST ONCE (count, store, file):\n")
+    rows = []
+    for v in jq_stream(data):
+        if v is None:
+            rows.append("null\tnull")
+        elif isinstance(v, dict):
+            rows.append(jq_text(v.get("store")) + "\t" + jq_text(v.get("file")))
+    lines = D("\n".join(rows).encode("utf-8")).split("\n") if rows else []
+    counted = []
+    for ln in sort_c(lines):
+        if counted and counted[-1][1] == ln:
+            counted[-1][0] += 1
+        else:
+            counted.append([1, ln])
+    ordered = sorted(counted, key=lambda c: (c[0], ckey("%7d %s" % (c[0], c[1]))), reverse=True)
+    for cnt, ln in ordered:
+        f = AWK_FS.split(ln.strip(" \t\n"))
+        f += [""] * 3
+        out("    %4d  %-46s %s\n" % (cnt, f[0], f[1]))
+    # NB: `uniq -c` puts the count first, so awk's $2 and $3 are the first two fields of the line.
 
-  # When the window is too short, COUNT the unobserved files but do not LIST them. Printing three
-  # hundred filenames under a heading that means "no evidence either way" is an invitation to act
-  # on them, and the list looks identical to a real finding. Withholding it is the difference
-  # between reporting an absence of data and reporting a result.
-  local d f short=0 unobserved=0
-  if [ "$win" = '?' ] || [ "$win" -lt "$MIN_WINDOW_DAYS" ]; then short=1; fi
-  [ "$short" -eq 1 ] && printf '\n  NOT YET OBSERVED (count only — the window is too short for this to be a finding):\n' \
-                     || printf '\n  NO READ OBSERVED in the window above:\n'
-  while IFS= read -r d; do
-    for f in "$d"/*.md; do
-      [ -f "$f" ] || continue
-      case "$(basename "$f")" in MEMORY.md) continue ;; esac
-      grep -qF "\"file\":\"$(basename "$f")\"" "$LOG" 2>/dev/null && continue
-      unobserved=$(( unobserved + 1 ))
-      [ "$short" -eq 1 ] || printf '    %-46s %s\n' "$(store_name "$d")" "$(basename "$f")"
-    done
-  done < <(stores)
-  [ "$short" -eq 1 ] && printf '    %s files, across %s stores. Re-run after %s days of logging.\n' \
-      "$unobserved" "$(stores | wc -l | tr -d ' ')" "$MIN_WINDOW_DAYS"
+    # When the window is too short, COUNT the unobserved files but do not LIST them. Printing three
+    # hundred filenames under a heading that means "no evidence either way" is an invitation to act
+    # on them, and the list looks identical to a real finding. Withholding it is the difference
+    # between reporting an absence of data and reporting a result.
+    unobserved = 0
+    if short:
+        out("\n  NOT YET OBSERVED (count only %s the window is too short for this to be a finding):\n" % EM)
+    else:
+        out("\n  NO READ OBSERVED in the window above:\n")
+    for name, d in stores():
+        for f in md_files(d):
+            if f == "MEMORY.md":
+                continue
+            if E('"file":"%s"' % f) in data:
+                continue
+            unobserved += 1
+            if not short:
+                out("    %s %s\n" % (padb(name, 46), f))
+    if short:
+        out("    %d files, across %d stores. Re-run after %s days of logging.\n"
+            % (unobserved, len(stores()), MIN_WINDOW_DAYS))
 
-  report_archive_skips
+    report_archive_skips()
 
-  printf '\n  These are REVIEW candidates, never delete candidates. Ask in this order:\n'
-  printf '    1. Is the MEMORY.md index line for it any good? An unfindable memory reads as an unused one.\n'
-  printf '    2. Is it procedural rather than factual? Then it is a SKILL, not a memory.\n'
-  printf '    3. Is it a fact with a committed home already? Then it is a pointer, not a copy.\n'
-  return 0
-}
+    out("\n  These are REVIEW candidates, never delete candidates. Ask in this order:\n")
+    out("    1. Is the MEMORY.md index line for it any good? An unfindable memory reads as an unused one.\n")
+    out("    2. Is it procedural rather than factual? Then it is a SKILL, not a memory.\n")
+    out("    3. Is it a fact with a committed home already? Then it is a pointer, not a copy.\n")
+
 
 # ================================================================================================
-# Register directories to read, one per line. MEMORY_DOCTOR_REGISTERS overrides; otherwise the
-# repository root of each canonical's declared launch dir (`fleet-decl`, the base tool that reads
-# mani.yaml) plus `docs/register`, each listed once. Declared, not globbed: a guessed path pattern
-# misses a register silently, and one project's register is keyed with a prefix a hard-coded list
-# did not name. The root, not the launch dir, because a seat may launch in a subdirectory of its
-# repository; once, because two seats in one repository would otherwise read its register twice,
-# and every id in it would then resolve twice and refuse the run.
-register_dirs() {
-  if [ -n "$REGISTERS" ]; then
-    printf '%s\n' "$REGISTERS" | tr ':' '\n'
-    return 0
-  fi
-  command -v fleet-decl >/dev/null 2>&1 || die "fleet-decl not on PATH and MEMORY_DOCTOR_REGISTERS unset -- cannot find the registers"
-  local names name dir root rc
-  names=$(fleet-decl --canonicals); rc=$?
-  # exit 2 is "the declaration record is unreadable". Read as "no canonicals", it would scan nothing
-  # and report nothing stale.
-  [ "$rc" -eq 0 ] || die "fleet-decl --canonicals exited $rc -- the fleet record is unreadable. Refusing to report staleness."
-  while IFS= read -r name; do
-    [ -n "$name" ] || continue
-    dir=$(fleet-decl --canonical "$name" canonicalLaunchDir) || { printf '%s\n' "(no launch dir declared for $name)"; continue; }
-    # A launch dir that is not in a repository (or is missing) keeps its own path, so the read fails
-    # and names it as unread rather than vanishing.
-    root=$(git -C "$DEVEL_ROOT/$dir" rev-parse --show-toplevel 2>/dev/null) || root="$DEVEL_ROOT/$dir"
-    printf '%s\n' "$root/docs/register"
-  done <<< "$names" | awk '!seen[$0]++'
-}
+def _run(argv, merge=False):
+    """Run a child; (status, stdout text with trailing newlines stripped, as `$(...)` does)."""
+    flush()
+    r = subprocess.run([E(a) for a in argv], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                       stderr=subprocess.STDOUT if merge else None)
+    return r.returncode, D(r.stdout).rstrip("\n")
 
-# "ABC-0036" and "ABC-36" are the same entry: ids were zero-padded to four digits in the 2026-09-22
-# migration, and memories written before it cite the short form. Compare on the number.
-norm_id() { printf '%s' "$1" | awk -F- '{ n=$NF; sub(/^0+/, "", n); if (n=="") n="0"; $NF=n; OFS="-"; $1=$1; print }' OFS=-; }
 
-cmd_stale() {
-  command -v register >/dev/null 2>&1 || die "register (the base tool) is not on PATH -- cannot resolve work-item status"
+def repo_root(path):
+    """`git -C <path> rev-parse --show-toplevel`, read from the file system: the nearest enclosing
+    directory holding a `.git` (a repository, or the file a linked worktree has), resolved. None when
+    there is none, or the path is missing."""
+    if not isdir(path):
+        return None
+    cur = D(os.path.realpath(E(path)))
+    while True:
+        g = cur + "/.git"
+        if isfile(g) or (isdir(g) and isfile(g + "/HEAD") and isdir(g + "/objects") and isdir(g + "/refs")):
+            return cur
+        parent = cur.rsplit("/", 1)[0]
+        if cur in ("", "/") or parent == cur:
+            return None
+        cur = parent or "/"
 
-  # id -> status, from every register `register list` can read. An unreadable one is NAMED in the
-  # output and the rest are still read: skipping it silently would report its repo's memories as
-  # not stale when they were never checked. None readable is fatal.
-  local map reg rows unread="" read_any=0 dirs; map=$(mktemp "$_TMP/memory-doctor.XXXXXX") || die "mktemp failed"
-  : > "$map"
-  dirs=$(register_dirs) || { rm -f "$map"; exit 2; }
-  while IFS= read -r reg; do
-    [ -n "$reg" ] || continue
-    case "$reg" in "("*) unread="$unread$reg"$'\n'; continue ;; esac
-    if rows=$(register list --root "$reg" 2>&1); then
-      read_any=1
-      # Normalized in the same pass as norm_id does it, rather than one process per entry.
-      awk '$1 ~ /^[A-Z]+-[0-9]+$/ { p=$1; sub(/-[0-9]+$/, "", p); n=substr($1, length(p) + 2);
-                                    sub(/^0+/, "", n); if (n == "") n = "0"; print p"-"n"\t"$2 }' \
-        <<< "$rows" >> "$map"
-    else
-      unread="$unread$reg: $(head -1 <<< "$rows")"$'\n'
-    fi
-  done <<< "$dirs"
-  [ "$read_any" -eq 1 ] || { rm -f "$map"; die "no register could be read. Refusing to report staleness rather than reporting that nothing is stale.
-$unread"; }
-  [ -s "$map" ] || { rm -f "$map"; die "parsed 0 entries from the registers -- the \`register list\` output format changed."; }
-  # An id resolving to more than one status means two registers claim it; refuse rather than pick.
-  if awk -F'\t' '{c[$1]++} END{for (k in c) if (c[k]>1) exit 1}' "$map"; then :; else
-    rm -f "$map"; die "an id resolved to multiple statuses -- two registers claim one id, refusing to guess."
-  fi
-  # Cite-able prefixes are whatever the registers hold, not a fixed list.
-  local prefixes
-  prefixes=$(cut -f1 "$map" | sed 's/-[0-9]*$//' | sort -u | paste -sd'|' -)
 
-  printf 'CLOSED-OUT JOURNALS — project memories whose every cited work item is done or dropped.\n'
-  printf 'The action is CONVERT THE JOURNAL TO ITS OUTCOME, not delete: the outcome is usually the\n'
-  printf 'only part worth keeping, and it is not recoverable once the file is gone.\n\n'
+def register_dirs():
+    """Register directories to read, in order. MEMORY_DOCTOR_REGISTERS overrides; otherwise the
+    repository root of each canonical's declared launch dir (`fleet-decl`, the base tool that reads
+    mani.yaml) plus `docs/register`, each listed once. Declared, not globbed: a guessed path pattern
+    misses a register silently, and one project's register is keyed with a prefix a hard-coded list
+    did not name. The root, not the launch dir, because a seat may launch in a subdirectory of its
+    repository; once, because two seats in one repository would otherwise read its register twice,
+    and every id in it would then resolve twice and refuse the run."""
+    if REGISTERS:
+        return REGISTERS.split(":")
+    fd = which("fleet-decl")
+    if not fd:
+        die("fleet-decl not on PATH and MEMORY_DOCTOR_REGISTERS unset -- cannot find the registers")
+    rc, names = _run([fd, "--canonicals"])
+    # exit 2 is "the declaration record is unreadable". Read as "no canonicals", it would scan nothing
+    # and report nothing stale.
+    if rc != 0:
+        die("fleet-decl --canonicals exited %d -- the fleet record is unreadable. Refusing to report staleness." % rc)
+    res = []
+    for name in names.split("\n"):
+        if not name:
+            continue
+        rc, dirname = _run([fd, "--canonical", name, "canonicalLaunchDir"])
+        if rc != 0:
+            res.append("(no launch dir declared for %s)" % name)
+            continue
+        # A launch dir that is not in a repository (or is missing) keeps its own path, so the read
+        # fails and names it as unread rather than vanishing.
+        root = repo_root(DEVEL_ROOT + "/" + dirname) or (DEVEL_ROOT + "/" + dirname)
+        res.append(root + "/docs/register")
+    seen = set()
+    uniq = []
+    for r in res:
+        if r not in seen:
+            seen.add(r)
+            uniq.append(r)
+    return uniq
 
-  local d f ids id st all_closed found=0 cited
-  while IFS= read -r d; do
-    for f in "$d"/*.md; do
-      [ -f "$f" ] || continue
-      case "$(basename "$f")" in MEMORY.md) continue ;; esac
-      # `type:` at ANY indentation. It is nested under `metadata:` in the documented schema, but
-      # 30 memories across this fleet declare it at the top level -- an older schema that was never
-      # migrated. Anchoring to two spaces made `stale` silently skip 10 project memories, and
-      # "silently" is the whole problem: this command's output is a list, so files it never
-      # examined are indistinguishable from files it cleared. Measured 2026-08-30, after the same
-      # anchor produced a confidently wrong fleet measurement that one session caught.
-      grep -qE '^[[:space:]]*type:[[:space:]]*project[[:space:]]*$' "$f" 2>/dev/null || continue
-      ids=$(grep -oE "(^|[^A-Za-z0-9-])($prefixes)-[0-9]+" "$f" 2>/dev/null | grep -oE "($prefixes)-[0-9]+" | sort -u)
-      [ -n "$ids" ] || continue
-      all_closed=1; cited=""
-      while IFS= read -r id; do
-        st=$(awk -F'\t' -v k="$(norm_id "$id")" '$1==k{print $2; exit}' "$map")
-        [ -n "$st" ] || { all_closed=0; continue; }   # unknown id: not evidence of closure
-        cited="$cited $id=$st"
-        case "$st" in done|dropped) ;; *) all_closed=0 ;; esac
-      done <<< "$ids"
-      if [ "$all_closed" -eq 1 ] && [ -n "$cited" ]; then
-        found=1
-        # Size is shown because a memory ALREADY converted to a pointer still cites the same closed
-        # row and so still matches -- correctly, but it needs no work. Size is the cheapest way to
-        # tell "still a journal" from "already an outcome" at a glance, and it is shown rather than
-        # applied as a hidden filter so the reader judges it instead of the tool guessing.
-        printf '  %-46s %-42s %6s bytes\n' "$(store_name "$d")" "$(basename "$f")" "$(file_bytes "$f")"
-        printf '        cited:%s\n' "$cited"
-      fi
-    done
-  done < <(stores)
-  rm -f "$map"
-  [ "$found" -eq 0 ] && printf '  none.\n'
-  while IFS= read -r reg; do
-    [ -n "$reg" ] && printf '  REGISTER-UNREAD   %s  (memories citing its ids were not checked)\n' "$reg"
-  done <<< "$unread"
-  report_archive_skips
-  return 0
-}
+
+_ID = re.compile(r"([A-Z]+)-([0-9]+)\Z")
+
+
+def cmd_stale():
+    reg_exe = which("register")
+    if not reg_exe:
+        die("register (the base tool) is not on PATH -- cannot resolve work-item status")
+
+    # id -> status, from every register `register list` can read. An unreadable one is NAMED in the
+    # output and the rest are still read: skipping it silently would report its repo's memories as
+    # not stale when they were never checked. None readable is fatal.
+    entries = []   # (normalized id, status), in the order read
+    unread = []
+    read_any = False
+    for reg in register_dirs():
+        if not reg:
+            continue
+        if reg.startswith("("):
+            unread.append(reg)
+            continue
+        rc, rows = _run([reg_exe, "list", "--root", reg], merge=True)
+        if rc == 0:
+            read_any = True
+            # Normalized as ids are compared: "ABC-0036" and "ABC-36" are the same entry (ids were
+            # zero-padded to four digits in the 2026-09-22 migration, and memories written before it
+            # cite the short form), so compare on the number.
+            for line in rows.split("\n"):
+                f = AWK_FS.split(line.strip(" \t\n"))
+                m = _ID.match(f[0])
+                if m:
+                    entries.append((m.group(1) + "-" + (m.group(2).lstrip("0") or "0"),
+                                    f[1] if len(f) > 1 else ""))
+        else:
+            unread.append("%s: %s" % (reg, rows.split("\n")[0]))
+    unread_text = "".join(u + "\n" for u in unread)
+    if not read_any:
+        die("no register could be read. Refusing to report staleness rather than reporting that nothing is stale.\n"
+            + unread_text)
+    if not entries:
+        die("parsed 0 entries from the registers -- the `register list` output format changed.")
+    # An id resolving to more than one status means two registers claim it; refuse rather than pick.
+    status = {}
+    for k, v in entries:
+        if k in status:
+            die("an id resolved to multiple statuses -- two registers claim one id, refusing to guess.")
+        status[k] = v
+    # Cite-able prefixes are whatever the registers hold, not a fixed list.
+    prefixes = sort_u(sorted({k.rsplit("-", 1)[0] for k in status}))
+    idrx = re.compile(r"(?:^|[^A-Za-z0-9-])((?:%s)-[0-9]+)" % "|".join(prefixes))
+    typerx = re.compile(r"[ \t\n\v\f\r]*type:[ \t\n\v\f\r]*project[ \t\n\v\f\r]*\Z")
+
+    out("CLOSED-OUT JOURNALS %s project memories whose every cited work item is done or dropped.\n" % EM)
+    out("The action is CONVERT THE JOURNAL TO ITS OUTCOME, not delete: the outcome is usually the\n")
+    out("only part worth keeping, and it is not recoverable once the file is gone.\n\n")
+
+    found = False
+    for name, d in stores():
+        for f in md_files(d):
+            if f == "MEMORY.md":
+                continue
+            path = d + "/" + f
+            data = read(path)
+            if data is None:
+                continue
+            # `type:` at ANY indentation. It is nested under `metadata:` in the documented schema,
+            # but 30 memories across this fleet declare it at the top level -- an older schema that
+            # was never migrated. Anchoring to two spaces made `stale` silently skip 10 project
+            # memories, and "silently" is the whole problem: this command's output is a list, so
+            # files it never examined are indistinguishable from files it cleared. Measured
+            # 2026-08-30, after the same anchor produced a confidently wrong fleet measurement that
+            # one session caught.
+            if not any(typerx.match(D(ln)) for ln in split_lines(data)):
+                continue
+            ids = sort_u(set(grep_o(data, idrx)))
+            if not ids:
+                continue
+            all_closed = True
+            cited = ""
+            for ident in ids:
+                m = _ID.match(ident)
+                st = status.get(m.group(1) + "-" + (m.group(2).lstrip("0") or "0"), "")
+                if not st:
+                    all_closed = False   # unknown id: not evidence of closure
+                    continue
+                cited += " %s=%s" % (ident, st)
+                if st not in ("done", "dropped"):
+                    all_closed = False
+            if all_closed and cited:
+                found = True
+                # Size is shown because a memory ALREADY converted to a pointer still cites the same
+                # closed row and so still matches -- correctly, but it needs no work. Size is the
+                # cheapest way to tell "still a journal" from "already an outcome" at a glance, and
+                # it is shown rather than applied as a hidden filter so the reader judges it instead
+                # of the tool guessing.
+                out("  %s %s %6s bytes\n" % (padb(name, 46), padb(f, 42), file_bytes(path)))
+                out("        cited:%s\n" % cited)
+    if not found:
+        out("  none.\n")
+    for reg in unread:
+        out("  REGISTER-UNREAD   %s  (memories citing its ids were not checked)\n" % reg)
+    report_archive_skips()
+
 
 # ================================================================================================
 # Wikilink resolution is fleet-wide and convention-tolerant, for two measured reasons (2026-08-30).
@@ -381,131 +980,158 @@ $unread"; }
 #
 # The scan pattern accepts underscores as well as hyphens. It previously did not, so an underscored
 # wikilink was never even examined -- a check blind to part of its own subject, which reports clean.
-link_key() { printf '%s' "$1" | tr 'A-Z_' 'a-z-'; }
+_FOLD = {ord("_"): "-"}
+_FOLD.update({c: c + 32 for c in range(ord("A"), ord("Z") + 1)})
 
-# ================================================================================================
-cmd_integrity() {
-  require_stores_root
-  local d idx f base found=0 map sn t key local_hit any_hit folded pats
-  printf 'INTEGRITY — index/file agreement, link resolution, and stale repo paths.\n\n'
 
-  # Retired paths to flag, one fixed string per line (# comments and blank lines ignored). Built
-  # once, outside the store loop, so a missing file is said ONCE. A silent skip is how a check
-  # stops running without anyone deciding.
-  pats=$(mktemp "$_TMP/memory-doctor.XXXXXX") || return 1
-  if [ -f "$STALE_PATHS" ]; then
-    grep -v '^[[:space:]]*#' "$STALE_PATHS" | grep -v '^[[:space:]]*$' > "$pats"
-  else
-    printf '  STALE-PATH check skipped: no patterns file at %s (create it, one retired path per line, to enable)\n\n' "$STALE_PATHS"
-    : > "$pats"
-  fi
+def link_key(s):
+    return s.translate(_FOLD)
 
-  # Fleet-wide filename index (<fold-key><TAB><store>), built once: a link is only ever called
-  # dangling after it has failed to resolve in EVERY store, not just its own.
-  map=$(mktemp "$_TMP/memory-doctor.XXXXXX") || return 1
-  while IFS= read -r d; do
-    for f in "$d"/*.md; do
-      [ -f "$f" ] || continue; base=$(basename "$f" .md)
-      case "$base" in MEMORY) continue ;; esac
-      printf '%s\t%s\t%s\n' "$(link_key "$base")" "$(store_name "$d")" "$base" >> "$map"
-      # ...and under its `name:` slug, which is what a wikilink actually targets. Indexing the
-      # FILENAME alone reported a correctly-written link as dangling whenever the two diverge --
-      # 46 memories fleet-wide (2026-08-30: 30 in one store, 16 in another), so every link aimed at
-      # any of them by its documented name was a phantom repair. Measured and reported by
-      # a session running this tool against its own store.
-      #
-      # A UNION, deliberately, not a swap: some links target the filename and some the `name:`,
-      # so resolving on either one ALONE manufactures the mirror image of the bug being fixed.
-      # Indentation-agnostic, matching the `type:` read below. `name:` is top-level in every store
-      # today, so an anchored `^name:` works — and would keep working right up until the schema
-      # nests it the way `type:` already is, at which point the union resolution silently loses its
-      # name half and reverts to the defect fixed this morning, with no error. The anchored form was
-      # correct-by-accident; this one is correct. Flagged 2026-08-30.
-      nm=$(sed -n 's/^[[:space:]]*name:[[:space:]]*//p' "$f" 2>/dev/null | head -1 | sed 's/^["'"'"']//; s/["'"'"']$//')
-      if [ -n "$nm" ] && [ "$(link_key "$nm")" != "$(link_key "$base")" ]; then
-        printf '%s\t%s\t%s\n' "$(link_key "$nm")" "$(store_name "$d")" "$nm" >> "$map"
-      fi
-    done
-  done < <(stores)
 
-  while IFS= read -r d; do
-    idx="$d/MEMORY.md"
-    if [ ! -f "$idx" ]; then report_indexless "$d" integrity; continue; fi
-    sn=$(store_name "$d")
-    # A store may index a whole FAMILY of files with one collective entry carrying a glob --
-    # e.g. "Phase 2-4 handoffs live in `project-phase*-*.md`". Those files are reachable: a
-    # reader of the index sees the pointer. Counting them as orphans reported 21 "invisible" files
-    # in one store when only 6 were, and ORPHAN's whole meaning is "not reachable from the
-    # index" -- so the inflation does not just overstate a number, it makes the number stop
-    # measuring what it is read for. Worse, the inflation is invisible from the count alone.
-    # Measured 2026-08-30 on one store; 15 of its 15 remaining orphans are glob-covered, and
-    # the detection below finds exactly those 15 with no false positives.
-    idx_globs=$(grep -o '`[^`]*\*[^`]*`' "$idx" 2>/dev/null | tr -d '`' | sort -u)
-    collective=0
-    for f in "$d"/*.md; do
-      [ -f "$f" ] || continue; base=$(basename "$f")
-      case "$base" in MEMORY.md) continue ;; esac
-      grep -qF "($base)" "$idx" && continue          # indexed individually
-      covered=
-      while IFS= read -r g; do
-        [ -n "$g" ] || continue
-        # shellcheck disable=SC2254  -- $g is deliberately unquoted: it IS the glob pattern
-        case "$base" in $g) covered=1; break ;; esac
-      done <<< "$idx_globs"
-      if [ -n "$covered" ]; then
-        collective=$((collective + 1))
-      else
-        printf '  ORPHAN            %s  %s (file exists, no index line)\n' "$sn" "$base"; found=1
-      fi
-    done
-    [ "$collective" -gt 0 ] && printf '  COLLECTIVE-INDEX  %s  %s file(s) reachable via a glob index entry, not individually (not orphans)\n' "$sn" "$collective"
-    grep -oE '\]\([a-z0-9_-]+\.md\)' "$idx" 2>/dev/null | tr -d ']()' | sort -u | while IFS= read -r t; do
-      [ -f "$d/$t" ] || printf '  DANGLING-INDEX    %s  %s (index points at a missing file)\n' "$sn" "$t"
-    done
+_NAME = re.compile(r"[ \t\n\v\f\r]*name:[ \t\n\v\f\r]*")
 
-    folded=0
-    # Process substitution, not a pipe: the loop must run in THIS shell or $folded is lost.
-    while IFS= read -r t; do
-      [ -n "$t" ] || continue
-      key=$(link_key "$t")
-      local_hit=$(awk -F'\t' -v k="$key" -v s="$sn" '$1==k && $2==s{print $2; exit}' "$map")
-      any_hit=$(awk -F'\t' -v k="$key" '$1==k{print $2; exit}' "$map")
-      # An EXACT, unfolded match against a `name:` slug in this same store. Checked before the
-      # fold bucket because it is neither a repair nor a convention question -- the link is correct
-      # as written and nothing about it is pending. Without this branch, adding `name:` keys to the
-      # map pushed every such link into FOLD-ONLY (measured on a real store: 66 -> 68, both
-      # additions character-for-character identical to their target's name:). That inflation is
-      # worse than a wrong number: FOLD-ONLY exists to size ONE pending decision -- whether to
-      # settle on hyphens or underscores -- so padding it with items that decision would not touch
-      # makes it stop measuring the thing it is read for.
-      exact_name=$(awk -F'\t' -v t="$t" -v s="$sn" '$3==t && $2==s{print $2; exit}' "$map")
-      if [ -f "$d/$t.md" ]; then
-        :                                              # exact filename hit, nothing to say
-      elif [ -n "$exact_name" ]; then
-        :                                              # exact `name:` slug hit, likewise
-      elif [ -n "$local_hit" ]; then
-        folded=$((folded + 1))
-      elif [ -n "$any_hit" ]; then
-        printf '  XSTORE-WIKILINK   %s  [[%s]] -> %s (legitimate cross-store link; do NOT make a local copy)\n' "$sn" "$t" "$any_hit"
-      else
-        printf '  DANGLING-WIKILINK %s  [[%s]] (resolves in no store)\n' "$sn" "$t"
-      fi
-    done < <(grep -ho '\[\[[A-Za-z0-9_-]*\]\]' "$d"/*.md 2>/dev/null | tr -d '[]' | sort -u)
-    [ "$folded" -gt 0 ] && printf '  FOLD-ONLY         %s  %s wikilink(s) resolve only by folding -/_ (mixed naming convention, not repairs)\n' "$sn" "$folded"
 
-    if [ -s "$pats" ]; then
-      # -F: fixed strings, no regex; -f reads them from the file. Portable to GNU and BSD grep.
-      grep -lF -f "$pats" "$d"/*.md 2>/dev/null | while IFS= read -r t; do
-        printf '  STALE-PATH        %s  %s (cites a retired path listed in %s)\n' "$sn" "$(basename "$t")" "$STALE_PATHS"
-      done
-    fi
-  done < <(stores)
-  rm -f "$map" "$pats"
-  # Say what was skipped. A silent skip is how a store stops being checked without anyone deciding.
-  report_archive_skips
-  [ "$found" -eq 0 ] && printf '  (no orphans; any findings above are link or path issues)\n'
-  return 0
-}
+def name_slug(data):
+    """The first `name:` line's value at any indentation, one quote stripped from each end."""
+    for raw in split_lines(data):
+        line = D(raw)
+        m = _NAME.match(line)
+        if m:
+            nm = line[m.end():]
+            if nm[:1] in ('"', "'"):
+                nm = nm[1:]
+            if nm[-1:] in ('"', "'"):
+                nm = nm[:-1]
+            return nm
+    return ""
+
+
+def cmd_integrity():
+    require_stores_root()
+    out("INTEGRITY %s index/file agreement, link resolution, and stale repo paths.\n\n" % EM)
+
+    # Retired paths to flag, one fixed string per line (# comments and blank lines ignored). Built
+    # once, outside the store loop, so a missing file is said ONCE. A silent skip is how a check
+    # stops running without anyone deciding.
+    pats = []
+    if isfile(STALE_PATHS):
+        for raw in split_lines(read(STALE_PATHS) or b""):
+            if raw.strip(E(SPACE)) == b"" or raw.lstrip(E(SPACE)).startswith(b"#"):
+                continue
+            pats.append(raw)
+    else:
+        out("  STALE-PATH check skipped: no patterns file at %s (create it, one retired path per line, to enable)\n\n"
+            % STALE_PATHS)
+
+    # Fleet-wide filename index (<fold-key>, <store>, <name>), built once: a link is only ever called
+    # dangling after it has failed to resolve in EVERY store, not just its own.
+    keymap = []
+    for name, d in stores():
+        for f in md_files(d):
+            base = f[:-3]
+            if base == "MEMORY":
+                continue
+            keymap.append((link_key(base), name, base))
+            # ...and under its `name:` slug, which is what a wikilink actually targets. Indexing the
+            # FILENAME alone reported a correctly-written link as dangling whenever the two diverge --
+            # 46 memories fleet-wide (2026-08-30: 30 in one store, 16 in another), so every link
+            # aimed at any of them by its documented name was a phantom repair. Measured and
+            # reported by a session running this tool against its own store.
+            #
+            # A UNION, deliberately, not a swap: some links target the filename and some the
+            # `name:`, so resolving on either one ALONE manufactures the mirror image of the bug
+            # being fixed. Indentation-agnostic, matching the `type:` read above. `name:` is
+            # top-level in every store today, so an anchored `^name:` works -- and would keep
+            # working right up until the schema nests it the way `type:` already is, at which point
+            # the union resolution silently loses its name half and reverts to the defect fixed this
+            # morning, with no error. The anchored form was correct-by-accident; this one is
+            # correct. Flagged 2026-08-30.
+            nm = name_slug(read(d + "/" + f) or b"")
+            if nm and link_key(nm) != link_key(base):
+                keymap.append((link_key(nm), name, nm))
+
+    found = False
+    linkrx = re.compile(r"\[\[([A-Za-z0-9_-]*)\]\]")
+    idxrx = re.compile(r"\]\(([a-z0-9_-]+\.md)\)")
+    globrx = re.compile(r"`([^`]*\*[^`]*)`")
+    for store in stores():
+        sn, d = store
+        idx = d + "/MEMORY.md"
+        if not isfile(idx):
+            report_indexless(store, "integrity")
+            continue
+        idxdata = read(idx) or b""
+        # A store may index a whole FAMILY of files with one collective entry carrying a glob --
+        # e.g. "Phase 2-4 handoffs live in `project-phase*-*.md`". Those files are reachable: a
+        # reader of the index sees the pointer. Counting them as orphans reported 21 "invisible"
+        # files in one store when only 6 were, and ORPHAN's whole meaning is "not reachable from the
+        # index" -- so the inflation does not just overstate a number, it makes the number stop
+        # measuring what it is read for. Worse, the inflation is invisible from the count alone.
+        # Measured 2026-08-30 on one store; 15 of its 15 remaining orphans are glob-covered, and
+        # the detection below finds exactly those 15 with no false positives.
+        globs = [shell_pattern(g) for g in sort_u(grep_o(idxdata, globrx)) if g]
+        collective = 0
+        for f in md_files(d):
+            if f == "MEMORY.md":
+                continue
+            if E("(%s)" % f) in idxdata:
+                continue   # indexed individually
+            if any(g.match(f) for g in globs):
+                collective += 1
+            else:
+                out("  ORPHAN            %s  %s (file exists, no index line)\n" % (sn, f))
+                found = True
+        if collective > 0:
+            out("  COLLECTIVE-INDEX  %s  %d file(s) reachable via a glob index entry, not individually (not orphans)\n"
+                % (sn, collective))
+        for t in sort_u(grep_o(idxdata, idxrx, "lower")):
+            if not isfile(d + "/" + t):
+                out("  DANGLING-INDEX    %s  %s (index points at a missing file)\n" % (sn, t))
+
+        folded = 0
+        links = []
+        for f in md_files(d):
+            links.extend(grep_o(read(d + "/" + f) or b"", linkrx))
+        for t in sort_u(links):
+            if not t:
+                continue
+            key = link_key(t)
+            local_hit = any(awk_eq(k, key) and awk_eq(s, sn) for k, s, _n in keymap)
+            any_hit = next((s for k, s, _n in keymap if awk_eq(k, key)), None)
+            # An EXACT, unfolded match against a `name:` slug in this same store. Checked before the
+            # fold bucket because it is neither a repair nor a convention question -- the link is
+            # correct as written and nothing about it is pending. Without this branch, adding
+            # `name:` keys to the map pushed every such link into FOLD-ONLY (measured on a real
+            # store: 66 -> 68, both additions character-for-character identical to their target's
+            # name:). That inflation is worse than a wrong number: FOLD-ONLY exists to size ONE
+            # pending decision -- whether to settle on hyphens or underscores -- so padding it with
+            # items that decision would not touch makes it stop measuring the thing it is read for.
+            exact_name = any(awk_eq(n_, t) and awk_eq(s, sn) for _k, s, n_ in keymap)
+            if isfile(d + "/" + t + ".md"):
+                pass                                   # exact filename hit, nothing to say
+            elif exact_name:
+                pass                                   # exact `name:` slug hit, likewise
+            elif local_hit:
+                folded += 1
+            elif any_hit is not None:
+                out("  XSTORE-WIKILINK   %s  [[%s]] -> %s (legitimate cross-store link; do NOT make a local copy)\n"
+                    % (sn, t, any_hit))
+            else:
+                out("  DANGLING-WIKILINK %s  [[%s]] (resolves in no store)\n" % (sn, t))
+        if folded > 0:
+            out("  FOLD-ONLY         %s  %d wikilink(s) resolve only by folding -/_ (mixed naming convention, not repairs)\n"
+                % (sn, folded))
+
+        if pats:
+            for f in md_files(d):
+                data = read(d + "/" + f)
+                if data is not None and any(p in data for p in pats):
+                    out("  STALE-PATH        %s  %s (cites a retired path listed in %s)\n" % (sn, f, STALE_PATHS))
+    # Say what was skipped. A silent skip is how a store stops being checked without anyone deciding.
+    report_archive_skips()
+    if not found:
+        out("  (no orphans; any findings above are link or path issues)\n")
+
 
 # ================================================================================================
 # seats: each canonical's auto-memory store, reported when it holds more than SEAT_MAX_MEMORIES.
@@ -513,49 +1139,63 @@ cmd_integrity() {
 # digit made `-`), so two seats launched from one directory share ONE store and are reported once,
 # naming both. A seat with no store yet has nothing to report. An unreadable fleet record is an
 # error: read as "no canonicals" it would report a clean fleet.
-cmd_seats() {
-  local max=$SEAT_MAX_MEMORIES names name dir key d n f rc found=0 map seat_count
-  while [ $# -gt 0 ]; do
-    case "$1" in
-      --max) [ -n "${2:-}" ] || die "seats: --max needs a number"; max=$2; shift 2 ;;
-      *) die "seats: unknown option '$1' (usage: seats [--max N])" ;;
-    esac
-  done
-  case "$max" in ''|*[!0-9]*) die "seats: --max must be a whole number, got '$max'" ;; esac
-  command -v fleet-decl >/dev/null 2>&1 || die "fleet-decl not on PATH -- cannot find the canonicals"
-  names=$(fleet-decl --canonicals); rc=$?
-  [ "$rc" -eq 0 ] || die "fleet-decl --canonicals exited $rc -- the fleet record is unreadable. Refusing to report a clean fleet."
-  map=$(mktemp "$_TMP/memory-doctor.XXXXXX") || die "mktemp failed"
-  while IFS= read -r name; do
-    [ -n "$name" ] || continue
-    dir=$(fleet-decl --canonical "$name" canonicalLaunchDir) || continue
-    key=$(printf '%s' "$DEVEL_ROOT/$dir" | sed 's/[^A-Za-z0-9]/-/g')
-    printf '%s\t%s\n' "$key" "$name" >> "$map"
-  done <<< "$names"
-  printf 'seats: canonical memory stores over %s memories\n' "$max"
-  while IFS= read -r key; do
-    d="$STORES_ROOT/$key/memory"
-    [ -d "$d" ] || continue
-    n=0
-    for f in "$d"/*.md; do
-      [ -f "$f" ] || continue
-      case "$(basename "$f")" in MEMORY.md) continue ;; esac
-      n=$((n + 1))
-    done
-    [ "$n" -gt "$max" ] || continue
-    found=1
-    printf '  OVER-LIMIT        %s  %s memories (limit %s); seat(s): %s\n' "$key" "$n" "$max" \
-      "$(awk -F'\t' -v k="$key" '$1==k{print $2}' "$map" | paste -sd, - | sed 's/,/, /g')"
-  done < <(cut -f1 "$map" | awk '!seen[$0]++')
-  rm -f "$map"
-  [ "$found" -eq 0 ] && printf '  (no canonical store over the limit)\n'
-  [ "$found" -eq 0 ] || printf '    Each memory is an inbox item: move its knowledge to its home (seat record, repository docs, KB) and delete it.\n'
-  return 0
-}
+def store_key(path):
+    # One character is one byte in the C locale and one character in UTF-8, as it was to `sed`.
+    return "".join(c if (c.isascii() and c.isalnum()) or (ord(c) > 127 and _alnum(c, "any")) else "-"
+                   for c in path)
 
-usage() {
-  cat <<'USAGE'
-usage: memory-doctor <command>
+
+def cmd_seats(args):
+    mx = str(SEAT_MAX_MEMORIES)
+    args = list(args)
+    while args:
+        if args[0] == "--max":
+            if len(args) < 2 or not args[1]:
+                die("seats: --max needs a number")
+            mx = args[1]
+            args = args[2:]
+        else:
+            die("seats: unknown option '%s' (usage: seats [--max N])" % args[0])
+    if not re.fullmatch(r"[0-9]+", mx):
+        die("seats: --max must be a whole number, got '%s'" % mx)
+    fd = which("fleet-decl")
+    if not fd:
+        die("fleet-decl not on PATH -- cannot find the canonicals")
+    rc, names = _run([fd, "--canonicals"])
+    if rc != 0:
+        die("fleet-decl --canonicals exited %d -- the fleet record is unreadable. Refusing to report a clean fleet." % rc)
+    pairs = []   # (store key, canonical name)
+    for name in names.split("\n"):
+        if not name:
+            continue
+        rc, dirname = _run([fd, "--canonical", name, "canonicalLaunchDir"])
+        if rc != 0:
+            continue
+        pairs.append((store_key(DEVEL_ROOT + "/" + dirname), name))
+    out("seats: canonical memory stores over %s memories\n" % mx)
+    limit = int(mx)
+    seen = []
+    for key, _n in pairs:
+        if not any(k == key for k in seen):
+            seen.append(key)
+    found = False
+    for key in seen:
+        d = STORES_ROOT + "/" + key + "/memory"
+        if not isdir(d):
+            continue
+        n = len([f for f in md_files(d) if f != "MEMORY.md"])
+        if not n > limit:
+            continue
+        found = True
+        who = ",".join(nm for k, nm in pairs if awk_eq(k, key)).replace(",", ", ")
+        out("  OVER-LIMIT        %s  %d memories (limit %s); seat(s): %s\n" % (key, n, mx, who))
+    if not found:
+        out("  (no canonical store over the limit)\n")
+    else:
+        out("    Each memory is an inbox item: move its knowledge to its home (seat record, repository docs, KB) and delete it.\n")
+
+
+USAGE = """usage: memory-doctor <command>
 
   budget      how close each MEMORY.md is to the silent-truncation cliff
   usage       which memories are actually read (needs the memory-usage hook's log)
@@ -571,17 +1211,60 @@ env: MEMORY_DOCTOR_STORES, MEMORY_DOCTOR_LOG, MEMORY_DOCTOR_MIN_WINDOW_DAYS,
      ${XDG_CONFIG_HOME:-~/.config}/memory-doctor/stale-paths),
      MEMORY_DOCTOR_REGISTERS (colon-separated register dirs; default: each canonical's
      declared launch dir + docs/register), MEMORY_DOCTOR_DEVEL (default ~/Devel)
-USAGE
-}
+"""
 
-case "${1:-report}" in
-  budget)    cmd_budget ;;
-  usage)     cmd_usage ;;
-  stale)     cmd_stale ;;
-  integrity) cmd_integrity ;;
-  seats)     shift; cmd_seats "$@" ;;
-  report)    cmd_budget; printf '\n'; cmd_stale; printf '\n'; cmd_integrity; printf '\n'; (cmd_seats) || printf '  (seats unavailable: see above)\n'
-             printf '\n'; cmd_usage || printf '  (usage unavailable: see above)\n' ;;
-  -h|--help|help) usage ;;
-  *)         usage; exit 2 ;;
-esac
+
+def usage():
+    out(USAGE)
+
+
+def cmd_report():
+    cmd_budget()
+    out("\n")
+    cmd_stale()
+    out("\n")
+    cmd_integrity()
+    out("\n")
+    try:
+        cmd_seats([])
+    except Exit:
+        out("  (seats unavailable: see above)\n")
+    out("\n")
+    cmd_usage()
+
+
+def main(argv):
+    cmd = argv[0] if argv and argv[0] else "report"
+    if cmd == "budget":
+        cmd_budget()
+    elif cmd == "usage":
+        cmd_usage()
+    elif cmd == "stale":
+        cmd_stale()
+    elif cmd == "integrity":
+        cmd_integrity()
+    elif cmd == "seats":
+        cmd_seats(argv[1:])
+    elif cmd == "report":
+        cmd_report()
+    elif cmd in ("-h", "--help", "help"):
+        usage()
+    else:
+        usage()
+        raise Exit(2)
+
+
+def run():
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    code = 0
+    try:
+        configure()
+        main([D(os.fsencode(a)) for a in sys.argv[1:]])
+    except Exit as e:
+        code = e.code
+    flush()
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(run())

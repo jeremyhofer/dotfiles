@@ -32,6 +32,20 @@ Entries are newest first.
 
 ---
 
+## 2026-12-01 (`memory-doctor` is a Python tool; nothing to do)
+
+Nothing to do. Pull and apply as usual.
+
+`memory-doctor` now runs as Python (standard library only, loadable on Python 3.9) instead of bash. Its
+subcommands, flags, exit statuses, output and the order of what it prints are the same, and it still writes
+nothing: every file is read in the process rather than through `grep`, `awk`, `sed`, `sort` and `stat`
+children. The only children left are `register list` (once per register) and `fleet-decl` (the canonicals,
+then each one's launch directory), and `date -d` for a timestamp that is not one of the four plain shapes.
+In the test fixture the suite's tool launches fall from 1,358 to 137, and a `report` over a small fixture store from 1,725 to 15. A script that
+ran it as `bash memory-doctor` should run it by path.
+
+---
+
 ## 2026-12-01 (`wt-config-gen` runs in Python; nothing to do)
 
 Nothing to do. Pull and apply as usual; the apply re-runs the tool, because its source is hashed into the
