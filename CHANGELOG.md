@@ -32,6 +32,20 @@ Entries are newest first.
 
 ---
 
+## 2026-12-02 (`verify-task-io` re-traces a read gap; nothing to do)
+
+Nothing to do. Pull and apply as usual.
+
+`verify-task-io` cannot tell which process read a file, so a read by another process during a trace
+(a session's shell in the checkout, a dotfiles apply walking the source) was reported as the traced
+target's undeclared read. A target with a read gap is now traced a second time; a read gap that does
+not recur is reported `UNREPRODUCED` and the run exits 2 (untrusted) instead of 1, unless a confirmed
+gap is also found. So the nightly audit and `land check` can now end untrusted where they used to end
+with a gap: re-audit the named target alone, on a quiet checkout. A target with a read gap takes
+twice as long to audit; a clean one is traced once, as before.
+
+---
+
 ## 2026-12-02 (`claude-project-settings apply` warns about an inert grant; nothing to do)
 
 Nothing to do. Pull and apply as usual.

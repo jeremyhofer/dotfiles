@@ -183,7 +183,9 @@ In a run over several targets, every `uv run` writes `.venv/.lock`, which report
 (accept it in `.verify-task-io.toml` with its reason). Inside an agent sandbox, the session's own
 harness reading the watched tree (placeholder files under `.claude/`, `.mcp.json`, an open source
 file) can surface as one target's undeclared reads, and disappears when that target is traced alone
-(both measured 2026-11-08).
+(both measured 2026-11-08). The tool now re-traces a target with a read gap once and reports a read
+that does not recur as `UNREPRODUCED` (exit 2, untrusted, never ok): re-audit that target alone, on
+a quiet checkout, before acting on it.
 
 **A repeated identical edit times the cache, not the work.** A timing scenario that writes the same
 text each sample replays the first sample's result from the second on (3.6 to 3.9 s against a real

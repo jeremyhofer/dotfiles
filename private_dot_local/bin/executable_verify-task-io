@@ -31,6 +31,16 @@ is listed as noisy, since one extra read of it cannot be attributed. Nx also re-
 whose timestamp changed since its last run, so before each traced run Nx is brought up to date
 unwatched, and a fourth control after the audit must show no read the first three did not.
 
+The same blindness charges a read by ANY process to the target being traced: a session's shell
+whose working directory is the checkout (its prompt hook reads mise.toml), a dotfiles apply walking
+a source tree the checkout sits in. So a target with a read gap is traced a second time, alone, and
+a read gap that does not recur is reported UNREPRODUCED rather than as a gap: the run exits 2
+(untrusted) unless a confirmed gap makes it 1, and is never ok. A target that reads a file only on
+its first run (a cold cache it does not declare) also lands there. Tracing the target's own process
+tree instead (strace -f) was tried and rejected: strace 7.3 crashed with a PTRACE_LISTEN error on
+four of six traced runs of one test suite, with or without --seccomp-bpf (2026-12-02; the cause
+was not read), and a nightly that fails that often is no audit.
+
 ISOLATION. Every Nx process this tool starts runs with NX_DAEMON=false and with
 NX_WORKSPACE_DATA_DIRECTORY and NX_CACHE_DIRECTORY pointed at a scratch directory, and every measured
 run passes --skip-nx-cache. Both variables are needed: Nx keeps the cache's index in the workspace
@@ -135,6 +145,8 @@ WHAT IT CANNOT SEE.
     2026-11-08).
   * Other processes on the machine writing into the workspace during a run (an editor, a second
     session, a file watcher) are attributed to the measured target: run it on a quiet checkout.
+    A foreign READ is caught by the re-trace (ATTRIBUTION) only when it does not recur; one that
+    lands in both traces, or that raises a count Nx's control also reads, is still charged.
   * The inotify watch limit is per user, shared with every other watcher; the tool checks the
     workspace's directory count against the limit, not against what is left of it, and a watch the
     kernel refused is reported only if inotifywait says so.
@@ -181,7 +193,8 @@ exit status:
   0  every audited target's reads and writes are accounted for
   1  at least one gap (or a stale register entry) was found
   2  the measurement could not be trusted: the watch did not start or lost events, the control
-     runs disagreed or drifted, or Nx could not describe the workspace
+     runs disagreed or drifted, Nx could not describe the workspace, or a read gap did not recur
+     when its target was traced again (UNREPRODUCED) and no other gap was found
   3  usage: not an Nx workspace, not a git work tree, no nx:noop control target, a target that
      matched nothing, or a malformed {REGISTER_FILE}
   4  this machine cannot trace: not Linux, or inotifywait (inotify-tools) is missing
@@ -500,6 +513,8 @@ WATCH_ARGS = ["-m", "-r", "-e", "close_nowrite,close_write,create,moved_to,moved
 # their direct entries; .nx is Nx's own state. All five are dropped from what is judged.
 UNJUDGED = re.compile(r"^(\.nx|node_modules|\.git|\.worktrees|\.claude/worktrees)(/|$)")
 WRITE_KINDS = {"CLOSE_WRITE", "CREATE", "MOVED_TO", "MOVED_FROM", "DELETE"}
+# The findings a read by some other process can produce, so the ones a re-trace must confirm.
+READ_GAPS = {"UNDECLARED-READ", "UNORDERED-UPSTREAM-READ", "UNHASHED-UPSTREAM-OUTPUT"}
 
 # Files Nx itself opens while it walks the workspace, which it does again before a run whenever
 # the tree changed since the last walk: every ignore file, to decide what the file map contains.
@@ -667,6 +682,7 @@ class Result:
     findings: dict = field(default_factory=dict)
     summary: dict = field(default_factory=dict)
     text: str = ""
+    unreproduced: dict = field(default_factory=dict)
 
 
 REGISTER_ID = f"register ({REGISTER_FILE})"
@@ -756,6 +772,7 @@ def _audit(root, nx, scratch, requested, static_only, drain, out):
     summary: dict[str, dict] = {}
     opened_by: dict[str, set] = defaultdict(set)
     written_by: dict[str, set] = defaultdict(set)
+    unreproduced: dict[str, list[Finding]] = {}
 
     if not static_only:
         if graph.noop is None:
@@ -802,21 +819,23 @@ def _audit(root, nx, scratch, requested, static_only, drain, out):
               f"path(s) in the workspace; noisy (count varies by run, so one extra read by a task is "
               f"not attributable): {', '.join(sorted(noisy)) or 'none'}.", file=out)
 
-        for t in selected:
-            t0 = time.monotonic()
-            clear_outputs(root, t, git)
-            tr = trace(safe_name(t.id), t.id)
+        def judge(t, tr):
+            """One trace of target t judged: its counts, its findings, and the paths it read and wrote
+            (for the checks across targets), with nothing recorded yet."""
             inputs = inputs_of(t)
             closure = closure_of(t.id)
             own = t.outputs
             counts: Counter = Counter()
+            found: list[Finding] = []
+            read: set = set()
+            wrote: set = set()
 
             for path in sorted(tr.writes):
                 if path in control_writes:
                     continue
                 file = path.removesuffix("/")
                 if not path.endswith("/"):
-                    written_by[file].add(t.id)
+                    wrote.add(file)
                 if any(under_output(file, o) or o.startswith(f"{file}/") for o in own):
                     counts["write:declared-output"] += 1
                 elif register.tool_state_of(file) is not None:
@@ -827,18 +846,18 @@ def _audit(root, nx, scratch, requested, static_only, drain, out):
                     o = owner(file)
                     claimed = [p.id for p in producers_of(file) if p.id != t.id]
                     if o is not None and o != t.project:
-                        findings[t.id].append(Finding("FOREIGN-WRITE", path, f"inside {o}'s root"))
+                        found.append(Finding("FOREIGN-WRITE", path, f"inside {o}'s root"))
                     elif claimed:
-                        findings[t.id].append(Finding(
+                        found.append(Finding(
                             "FOREIGN-WRITE", path, f"inside the declared outputs of {', '.join(claimed)}"))
                     else:
-                        findings[t.id].append(Finding("UNDECLARED-WRITE", path,
+                        found.append(Finding("UNDECLARED-WRITE", path,
                                                       "a cache hit will not restore it"))
 
             for path, n in sorted(tr.opens.items()):
                 if n <= control_opens[path]:
                     continue
-                opened_by[path].add(t.id)
+                read.add(path)
                 if path in inputs.files:
                     counts["read:declared-input"] += 1
                 elif path in inputs.dep_outputs:
@@ -856,14 +875,14 @@ def _audit(root, nx, scratch, requested, static_only, drain, out):
                 else:
                     producers = [p for p in producers_of(path) if p.id != t.id]
                     if not producers:
-                        findings[t.id].append(Finding(
+                        found.append(Finding(
                             "UNDECLARED-READ", path,
                             "an ignored file, which Nx cannot hash; produce it from a task or stop "
                             "reading it" if git.ignored(path) else "no declared input covers it"))
                         continue
                     upstream = [p for p in producers if p.id in closure]
                     if not upstream:
-                        findings[t.id].append(Finding(
+                        found.append(Finding(
                             "UNORDERED-UPSTREAM-READ", path,
                             f"written by {', '.join(p.id for p in producers)}, none of which this "
                             "target depends on"))
@@ -873,14 +892,46 @@ def _audit(root, nx, scratch, requested, static_only, drain, out):
                     if not missing:
                         counts["read:upstream-output-sources-hashed"] += 1
                     else:
-                        findings[t.id].append(Finding(
+                        found.append(Finding(
                             "UNHASHED-UPSTREAM-OUTPUT", path,
                             f"output of {', '.join(p.id for p in upstream)}; {len(missing)} of its "
                             f"input file(s) are not inputs here (e.g. {', '.join(missing[:3])})"))
 
-            summary[t.id] = {"status": tr.status, "seconds": round(time.monotonic() - t0),
+            return counts, found, read, wrote
+
+        for t in selected:
+            t0 = time.monotonic()
+            clear_outputs(root, t, git)
+            tr = trace(safe_name(t.id), t.id)
+            status = tr.status
+            counts, found, read, wrote = judge(t, tr)
+            # RE-TRACE. The watch cannot tell which process read a file (ATTRIBUTION), so a read by any
+            # other process during the trace (a session's shell in the worktree, a dotfiles apply
+            # walking the source) is charged to this target. A target with a read gap is traced once
+            # more, alone; a read gap that does not recur is UNREPRODUCED, which makes the run
+            # untrusted (exit 2), never ok. Only reads are compared: a write the first run makes and
+            # the second need not (an ignored cache directory created once) is judged as before.
+            if status == 0 and any(f.kind in READ_GAPS for f in found):
+                clear_outputs(root, t, git)
+                tr2 = trace(safe_name(t.id) + "-again", t.id)
+                status = tr2.status
+                _c, found2, read2, _w = judge(t, tr2)
+                again = {(f.kind, f.path) for f in found2 if f.kind in READ_GAPS}
+                gone = [f for f in found if f.kind in READ_GAPS and (f.kind, f.path) not in again]
+                if gone:
+                    unreproduced[t.id] = gone
+                    found = [f for f in found if f not in gone]
+                read &= read2
+            for path in read:
+                opened_by[path].add(t.id)
+            for file in wrote:
+                written_by[file].add(t.id)
+            if found:
+                findings[t.id].extend(found)
+
+            summary[t.id] = {"status": status, "seconds": round(time.monotonic() - t0),
                              "counts": dict(counts)}
-            partial = f" (exited {tr.status}: a partial trace)" if tr.status != 0 else ""
+            partial = f" (exited {status}: a partial trace)" if status != 0 else ""
             print(f"measured {t.id}{partial} " + " ".join(f"{k}={v}" for k, v in counts.items()),
                   file=out)
 
@@ -950,14 +1001,15 @@ def _audit(root, nx, scratch, requested, static_only, drain, out):
             s = summary.get(t.id, {})
             gaps = len(findings.get(t.id, []))
             partial = f" (exited {s['status']}: a partial trace)" if s and s["status"] != 0 else ""
-            label = "FAILED" if partial else ("GAP " if gaps else "ok  ")
+            label = "FAILED" if partial else ("GAP " if gaps else ("UNREPRODUCED" if t.id in unreproduced else "ok  "))
             print(f"{label} {t.id}{partial} "
                   + " ".join(f"{k}={v}" for k, v in s.get("counts", {}).items()), file=out)
 
     report = scratch / "report"
     report.mkdir(exist_ok=True)
     (report / "summary.json").write_text(json.dumps(
-        {"summary": summary, "findings": {k: [vars(f) for f in v] for k, v in findings.items()}},
+        {"summary": summary, "findings": {k: [vars(f) for f in v] for k, v in findings.items()},
+         "unreproduced": {k: [vars(f) for f in v] for k, v in unreproduced.items()}},
         indent=2))
 
     # Grouped by kind and explanation, so thirty files from one cause read as one entry;
@@ -982,7 +1034,20 @@ def _audit(root, nx, scratch, requested, static_only, drain, out):
         print(f"\nverify-task-io: {len(failed)} target(s) failed, so their traces are partial and this "
               "run proves nothing about them: " + " ".join(failed), file=out)
         return Result(EXIT_UNTRUSTED, dict(findings), summary)
-    return Result(EXIT_GAPS if total else 0, dict(findings), summary)
+    # A gap that did not recur proves nothing either way: another process may have read the file, or
+    # the target reads it only on a first run. So it is never reported ok, and never as a gap; with
+    # no confirmed gap beside it, it makes the run untrusted.
+    if unreproduced:
+        print(f"\nverify-task-io: {len(unreproduced)} target(s) read a file on the first trace and not on "
+              "a second, so the read cannot be attributed (another process may have made it). Re-audit "
+              "each alone, on a quiet checkout:", file=out)
+        for tid, items in unreproduced.items():
+            print(f"  UNREPRODUCED {tid}: " + ", ".join(sorted({f.path for f in items})), file=out)
+    if total:
+        return Result(EXIT_GAPS, dict(findings), summary, unreproduced=unreproduced)
+    if unreproduced:
+        return Result(EXIT_UNTRUSTED, dict(findings), summary, unreproduced=unreproduced)
+    return Result(0, dict(findings), summary)
 
 
 # ---- cli ---------------------------------------------------------------------------------------

@@ -216,6 +216,52 @@ def test_clean_target_exits_zero(tmp_path):
 
 
 @needs_inotify
+def test_a_read_gap_that_does_not_recur_is_unreproduced_and_untrusted(tmp_path):
+    # Another process reading a file during one trace (a session's shell in the checkout) looks like
+    # the target's read. Stood in for by a read the command makes on its first run only: the re-trace
+    # does not see it, so it is no gap, and the run is untrusted rather than ok.
+    root = tmp_path / "ws"
+    root.mkdir()
+    make_workspace(root)
+    mark = tmp_path / "first-run-done"
+    import io
+    out = io.StringIO()
+    nx = single_nx(root, f"cat libs/a/src/main.txt > /dev/null; [ -e '{mark}' ] || "
+                         f"{{ : > '{mark}'; cat libs/a/secret.txt > /dev/null; }}")
+    r = vti.audit(root, nx, tmp_path / "s", requested=[], static_only=False, drain=DRAIN, out=out,
+                  err=out)
+    text = out.getvalue()
+    assert r.code == vti.EXIT_UNTRUSTED, text
+    assert not r.findings, text
+    assert {f.path for f in r.unreproduced.get("a:build", [])} == {"libs/a/secret.txt"}, text
+    assert "UNREPRODUCED a:build" in text and "ok   a:build" not in text, text
+    assert nx.ran.count("a:build") == 2, nx.ran
+
+
+@needs_inotify
+def test_a_read_gap_that_recurs_stays_a_gap_and_a_clean_target_is_traced_once(tmp_path):
+    root = tmp_path / "ws"
+    root.mkdir()
+    make_workspace(root)
+    import io
+    out = io.StringIO()
+    nx = single_nx(root, "cat libs/a/src/main.txt libs/a/secret.txt > /dev/null")
+    r = vti.audit(root, nx, tmp_path / "s", requested=[], static_only=False, drain=DRAIN, out=out,
+                  err=out)
+    text = out.getvalue()
+    assert r.code == vti.EXIT_GAPS and not r.unreproduced, text
+    assert "libs/a/secret.txt" in paths(r, "a:build", "UNDECLARED-READ"), text
+    assert nx.ran.count("a:build") == 2, nx.ran
+    clean = tmp_path / "ws2"
+    clean.mkdir()
+    make_workspace(clean)
+    nx2 = single_nx(clean, "cat libs/a/src/main.txt > /dev/null; mkdir -p dist/a; echo a > dist/a/o")
+    r2 = vti.audit(clean, nx2, tmp_path / "s2", requested=[], static_only=False, drain=DRAIN,
+                   out=out, err=out)
+    assert r2.code == 0 and nx2.ran.count("a:build") == 1, (nx2.ran, out.getvalue())
+
+
+@needs_inotify
 def test_a_fresh_clones_untrusted_index_is_refreshed_before_anything_is_measured(tmp_path):
     # In a fresh clone git cannot trust the index's stat data for any file (the files and the index
     # were written in the same second), so a target's `git diff HEAD`, which Nx runs to build its
