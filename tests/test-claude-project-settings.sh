@@ -63,7 +63,7 @@ cp "$root/work/plain/.claude/settings.local.json" "$tmp/plain.before"
 echo "== validate: what may be declared"
 v() {  # <name> <json> <expected substring, or "" for valid>
   printf '%s\n' "$2" > "$tmp/v.json"
-  out=$(sh "$tool" validate "$tmp/v.json" 2>&1); rc=$?
+  out=$(python3 "$tool" validate "$tmp/v.json" 2>&1); rc=$?
   if [ -z "$3" ]; then
     [ $rc = 0 ] && ok "valid: $1" || bad "valid: $1" "rc=$rc $out"
   else
@@ -113,7 +113,7 @@ v "unparseable JSON" '{ nope' "not valid JSON"
 echo "== validate --seat: a directory's file may also hold permission rules"
 vs() {  # <name> <json> <expected substring, or "" for valid>: validate as a directory's file
   printf '%s\n' "$2" > "$tmp/v.json"
-  out=$(sh "$tool" validate --seat "$tmp/v.json" 2>&1); rc=$?
+  out=$(python3 "$tool" validate --seat "$tmp/v.json" 2>&1); rc=$?
   if [ -z "$3" ]; then
     [ $rc = 0 ] && ok "seat valid: $1" || bad "seat valid: $1" "rc=$rc $out"
   else
@@ -141,7 +141,7 @@ vs "an empty rule" '{"permissions":{"deny":[" "]}}' "is not a rule"
 vs "a rule that is not a string" '{"permissions":{"ask":[1]}}' "is not a rule"
 vs "another permissions key" '{"permissions":{"defaultMode":"bypassPermissions"}}' "key permissions.defaultMode may not be declared"
 vs "a key outside the allowlist, as for the root" '{"sandbox":{"enabled":false}}' "key sandbox.enabled may not be declared"
-out=$(sh "$tool" validate --seat 2>&1); rc=$?
+out=$(python3 "$tool" validate --seat 2>&1); rc=$?
 [ $rc = 2 ] && ok "validate --seat with no file is a usage error" || bad "validate --seat alone" "rc=$rc $out"
 
 echo "== validate: write roots outside the home directory, declared by the private layer"
@@ -160,7 +160,7 @@ v "home paths still valid beside a roots file" '{"sandbox":{"filesystem":{"allow
 badroot() {  # <name> <root line>: the roots file is refused, failing even a valid declaration
   printf '%s\n' "$2" > "$sroot/claude/write-roots"
   printf '{"sandbox":{"filesystem":{"allowWrite":["~/x"]}}}\n' > "$tmp/v.json"
-  out=$(sh "$tool" validate "$tmp/v.json" 2>&1); rc=$?
+  out=$(python3 "$tool" validate "$tmp/v.json" 2>&1); rc=$?
   { [ $rc = 1 ] && printf '%s' "$out" | grep -q -- "write-roots"; } && ok "refused root: $1" || bad "refused root: $1" "rc=$rc $out"
 }
 badroot "the filesystem root" "/"
@@ -174,17 +174,19 @@ badroot "a .. segment" "$shareroot/../x"
 badroot "a glob" "$shareroot/*"
 rm -f "$sroot/claude/write-roots"
 
-out=$(sh "$tool" validate 2>&1); rc=$?
+out=$(python3 "$tool" validate 2>&1); rc=$?
 { [ $rc = 1 ] && printf '%s' "$out" | grep -q 'greedy: key permissions'; } \
   && ok "validate with no file checks every declared project's file" || bad "validate all" "rc=$rc $out"
 
 echo "== check and apply"
+# This case runs the tool as `sh <file>`: it is the line-2 shell launcher's coverage. Every other case
+# runs it with python3, one process launch where `sh <file>` is two.
 sh "$tool" check > "$tmp/out" 2>&1; rc=$?
 { [ $rc = 1 ] && grep -q 'a:' "$tmp/out"; } && ok "check before apply: drift reported, exit 1" || bad "check before apply" "rc=$rc $(cat "$tmp/out")"
 [ "$(jq -c .sandbox.filesystem.allowWrite "$root/work/a/.claude/settings.local.json")" = '["~/old","~/one"]' ] \
   && ok "check writes nothing" || bad "check wrote" "$(cat "$root/work/a/.claude/settings.local.json")"
 
-sh "$tool" apply > "$tmp/out" 2>&1; rc=$?
+python3 "$tool" apply > "$tmp/out" 2>&1; rc=$?
 a="$root/work/a/.claude/settings.local.json"
 [ "$(jq -c .sandbox.filesystem.allowWrite "$a")" = '["~/one","~/two"]' ] \
   && ok "a declared array REPLACES the live one: an undeclared entry is removed" || bad "array replace" "$(cat "$a")"
@@ -204,16 +206,16 @@ cmp -s "$tmp/plain.before" "$root/work/plain/.claude/settings.local.json" \
   && ok "a project that declares nothing is not touched" || bad "plain touched" "$(cat "$root/work/plain/.claude/settings.local.json")"
 [ $rc = 1 ] && ok "apply exits 1 when a project could not be written" || bad "apply rc" "rc=$rc"
 
-sh "$tool" check a > "$tmp/out" 2>&1; rc=$?
+python3 "$tool" check a > "$tmp/out" 2>&1; rc=$?
 [ $rc = 0 ] && ok "check after apply, one project: current, exit 0" || bad "check after apply" "rc=$rc $(cat "$tmp/out")"
-before=$(cat "$a"); sh "$tool" apply a >/dev/null 2>&1
+before=$(cat "$a"); python3 "$tool" apply a >/dev/null 2>&1
 [ "$(cat "$a")" = "$before" ] && ok "a second apply changes nothing" || bad "idempotent" "$(cat "$a")"
 
 printf '  nofile:\n    path: work/a\n    claudeLocalSettings: claude/projects/missing.json\n' >> "$FLEET_RECORD"
-sh "$tool" apply nofile > "$tmp/out" 2>&1; rc=$?
+python3 "$tool" apply nofile > "$tmp/out" 2>&1; rc=$?
 { [ $rc = 1 ] && grep -q 'does not exist' "$tmp/out"; } && ok "a pointer to a missing file is reported, exit 1" || bad "missing file" "rc=$rc $(cat "$tmp/out")"
 
-FLEET_RECORD="$tmp/nope.yaml" sh "$tool" apply > "$tmp/out" 2>&1; rc=$?
+FLEET_RECORD="$tmp/nope.yaml" python3 "$tool" apply > "$tmp/out" 2>&1; rc=$?
 [ $rc = 2 ] && ok "an unreadable record is exit 2, nothing written" || bad "unreadable record" "rc=$rc $(cat "$tmp/out")"
 
 echo "== directories inside a repository: claudeDirSettings"
@@ -268,13 +270,13 @@ git -C "$root/work/escapes" init -q && git -C "$root/work/escapes" add tracked/.
   || { echo "FAIL: git fixture"; exit 1; }
 cp "$root/work/escapes/tracked/.claude/settings.json" "$tmp/tracked.before"
 
-FLEET_RECORD=$rec2 sh "$tool" check > "$tmp/out" 2>&1; rc=$?
+FLEET_RECORD=$rec2 python3 "$tool" check > "$tmp/out" 2>&1; rc=$?
 { [ $rc = 1 ] && grep -q 'multi:seats/one: .*differs' "$tmp/out"; } \
   && ok "check reports a directory's drift under <project>:<dir>" || bad "dir check drift" "rc=$rc $(cat "$tmp/out")"
 [ "$(jq -c .sandbox.filesystem.allowWrite "$root/work/multi/seats/one/.claude/settings.json")" = '["~/old"]' ] \
   && ok "check writes no directory file" || bad "dir check wrote" "$(cat "$root/work/multi/seats/one/.claude/settings.json")"
 
-FLEET_RECORD=$rec2 sh "$tool" apply > "$tmp/out" 2>&1; rc=$?
+FLEET_RECORD=$rec2 python3 "$tool" apply > "$tmp/out" 2>&1; rc=$?
 one="$root/work/multi/seats/one/.claude/settings.json"
 [ "$(jq -c .sandbox.filesystem.allowWrite "$one" 2>/dev/null)" = '["~/s1","~/shared"]' ] \
   && ok "a directory's declaration is written to <dir>/.claude/settings.json, its array replacing the live one" || bad "dir written" "$(cat "$one")"
@@ -310,12 +312,12 @@ cmp -s "$tmp/tracked.before" "$root/work/escapes/tracked/.claude/settings.json" 
   && ok "a declared directory that does not exist is skipped, not created" || bad "absent dir" "$(cat "$tmp/out")"
 [ $rc = 1 ] && ok "apply exits 1 when a directory could not be written" || bad "dir apply rc" "rc=$rc"
 
-FLEET_RECORD=$rec2 sh "$tool" check multi > "$tmp/out" 2>&1; rc=$?
+FLEET_RECORD=$rec2 python3 "$tool" check multi > "$tmp/out" 2>&1; rc=$?
 { [ $rc = 0 ] && grep -q 'multi:seats/one: current' "$tmp/out"; } \
   && ok "check <project> after apply covers its directories: current, exit 0" || bad "dir check after" "rc=$rc $(cat "$tmp/out")"
-before=$(cat "$one"); FLEET_RECORD=$rec2 sh "$tool" apply multi >/dev/null 2>&1
+before=$(cat "$one"); FLEET_RECORD=$rec2 python3 "$tool" apply multi >/dev/null 2>&1
 [ "$(cat "$one")" = "$before" ] && ok "a second apply changes no directory file" || bad "dir idempotent" "$(cat "$one")"
-out=$(FLEET_RECORD=$rec2 sh "$tool" validate 2>&1); rc=$?
+out=$(FLEET_RECORD=$rec2 python3 "$tool" validate 2>&1); rc=$?
 { [ $rc = 1 ] && printf '%s' "$out" | grep -q 'escapes:greedy: permissions.allow entry Bash allows a whole tool'; } \
   && ok "validate with no file checks every directory's file too, by the directory rules (a bare Bash allow is refused)" \
   || bad "dir validate all" "rc=$rc $out"
@@ -343,7 +345,7 @@ YAML
 printf '{"sandbox":{"filesystem":{"allowWrite":["~/r"]}}}\n' > "$P/seated.json"
 printf '{"sandbox":{"filesystem":{"allowWrite":["~/s1"]}}}\n' > "$P/seated-s1.json"
 for d in seated seatsonly solo; do mkdir -p "$root/work/$d/seats/s1"; done
-FLEET_RECORD=$rec3 sh "$tool" apply > "$tmp/out" 2>&1 || bad "shared: fixture apply" "$(cat "$tmp/out")"
+FLEET_RECORD=$rec3 python3 "$tool" apply > "$tmp/out" 2>&1 || bad "shared: fixture apply" "$(cat "$tmp/out")"
 grant() {  # <project>: an approval saved by a session, as Claude Code writes it
   mkdir -p "$root/work/$1/.claude"; f="$root/work/$1/.claude/settings.local.json"
   [ -s "$f" ] || printf '{}\n' > "$f"
@@ -352,7 +354,7 @@ grant() {  # <project>: an approval saved by a session, as Claude Code writes it
 grant seated; grant seatsonly; grant solo
 cp "$root/work/seated/.claude/settings.local.json" "$tmp/seated.before"
 
-FLEET_RECORD=$rec3 sh "$tool" check seated > "$tmp/out" 2>&1; rc=$?
+FLEET_RECORD=$rec3 python3 "$tool" check seated > "$tmp/out" 2>&1; rc=$?
 { [ $rc = 1 ] && grep -F 'seated: ' "$tmp/out" | grep -F 'permissions.allow' | grep -qF 'Bash(make:*)' \
   && grep -F 'seated: ' "$tmp/out" | grep -F 'permissions.ask' | grep -qF 'Bash(git push:*)'; } \
   && ok "a permission rule in the shared root file of a project with directories is reported, exit 1" \
@@ -361,26 +363,26 @@ FLEET_RECORD=$rec3 sh "$tool" check seated > "$tmp/out" 2>&1; rc=$?
   && ok "the report says what to do: declare it for the seat, or remove it" || bad "shared: what to do" "$(cat "$tmp/out")"
 cmp -s "$tmp/seated.before" "$root/work/seated/.claude/settings.local.json" \
   && ok "check leaves the shared root file as it is" || bad "shared: check wrote" "$(cat "$root/work/seated/.claude/settings.local.json")"
-FLEET_RECORD=$rec3 sh "$tool" check seatsonly > "$tmp/out" 2>&1; rc=$?
+FLEET_RECORD=$rec3 python3 "$tool" check seatsonly > "$tmp/out" 2>&1; rc=$?
 { [ $rc = 1 ] && grep -F 'seatsonly: ' "$tmp/out" | grep -qF 'Bash(make:*)'; } \
   && ok "a project with directories and no root declaration: its root file's rules are reported too" \
   || bad "shared: dirs only" "rc=$rc $(cat "$tmp/out")"
-FLEET_RECORD=$rec3 sh "$tool" check solo > "$tmp/out" 2>&1; rc=$?
+FLEET_RECORD=$rec3 python3 "$tool" check solo > "$tmp/out" 2>&1; rc=$?
 { [ $rc = 0 ] && ! grep -qF 'Bash(make:*)' "$tmp/out"; } \
   && ok "the same rule in a project without directories is not reported, exit 0" \
   || bad "shared: no directories" "rc=$rc $(cat "$tmp/out")"
-FLEET_RECORD=$rec3 sh "$tool" apply seated > "$tmp/out" 2>&1
+FLEET_RECORD=$rec3 python3 "$tool" apply seated > "$tmp/out" 2>&1
 [ "$(jq -c .permissions.allow "$root/work/seated/.claude/settings.local.json")" = '["Bash(make:*)"]' ] \
   && ok "apply removes no rule from the shared root file" || bad "shared: apply pruned" "$(cat "$root/work/seated/.claude/settings.local.json")"
 
 f="$root/work/seated/.claude/settings.local.json"; jq 'del(.permissions)' "$f" > "$f.new" && mv "$f.new" "$f"
 printf '{"permissions":{"allow":["Bash(x:*)"]}}\n' > "$root/work/seated/seats/s1/.claude/settings.local.json"
-FLEET_RECORD=$rec3 sh "$tool" check seated > "$tmp/out" 2>&1; rc=$?
+FLEET_RECORD=$rec3 python3 "$tool" check seated > "$tmp/out" 2>&1; rc=$?
 { [ $rc = 1 ] && grep -F 'seated:seats/s1: ' "$tmp/out" | grep -qF 'settings.local.json'; } \
   && ok "a leftover settings.local.json in a declared directory is reported, exit 1" \
   || bad "shared: leftover directory file" "rc=$rc $(cat "$tmp/out")"
 rm -f "$root/work/seated/seats/s1/.claude/settings.local.json"
-FLEET_RECORD=$rec3 sh "$tool" check seated > "$tmp/out" 2>&1; rc=$?
+FLEET_RECORD=$rec3 python3 "$tool" check seated > "$tmp/out" 2>&1; rc=$?
 [ $rc = 0 ] && ok "once resolved, check is clean, exit 0" || bad "shared: resolved" "rc=$rc $(cat "$tmp/out")"
 
 echo "== what is written, byte for byte"
@@ -392,7 +394,7 @@ printf 'projects:\n  exact:\n    path: work/exact\n    claudeLocalSettings: clau
 printf '{"sandbox":{"filesystem":{"allowWrite":["~/a","~/b"]},"excludedCommands":["ssh *"]}}\n' > "$P/exact.json"
 mkdir -p "$root/work/exact/.claude"
 printf '%s' '{"keep":{"nested":[1,{"x":null}],"e":{},"l":[]},"s":"a\tb\u0001\"\\\u00e9","t":true,"n":0}' > "$root/work/exact/.claude/settings.local.json"
-FLEET_RECORD=$rec5 sh "$tool" apply exact > "$tmp/out" 2>&1; rc=$?
+FLEET_RECORD=$rec5 python3 "$tool" apply exact > "$tmp/out" 2>&1; rc=$?
 {
   printf '{\n  "keep": {\n    "nested": [\n      1,\n      {\n        "x": null\n      }\n    ],\n    "e": {},\n    "l": []\n  },\n'
   printf '  "s": "a\\tb\\u0001\\"\\\\\303\251",\n  "t": true,\n  "n": 0,\n'
@@ -402,13 +404,13 @@ FLEET_RECORD=$rec5 sh "$tool" apply exact > "$tmp/out" 2>&1; rc=$?
   && ok "the written file is exactly what jq prints for the merge" || bad "exact bytes" "rc=$rc $(cat "$root/work/exact/.claude/settings.local.json")"
 [ -n "$(find "$root/work/exact/.claude/settings.local.json" -perm 600 -print 2>/dev/null)" ] \
   && ok "the written file has mode 0600" || bad "written mode" "$(ls -l "$root/work/exact/.claude/settings.local.json")"
-FLEET_RECORD=$rec5 sh "$tool" check exact > "$tmp/out" 2>&1; rc=$?
+FLEET_RECORD=$rec5 python3 "$tool" check exact > "$tmp/out" 2>&1; rc=$?
 [ $rc = 0 ] && ok "check on the written file: current, exit 0" || bad "exact check" "rc=$rc $(cat "$tmp/out")"
 ls -a "$root/work/exact/.claude" | grep -q '^\.settings' && bad "temporary file left" "$(ls -a "$root/work/exact/.claude")" || ok "no temporary file is left beside the written one"
 
 echo "== a deny rule in the shared root file is drift too"
 printf '{"permissions":{"deny":["WebFetch"]}}\n' > "$root/work/seatsonly/.claude/settings.local.json"
-FLEET_RECORD=$rec3 sh "$tool" check seatsonly > "$tmp/out" 2>&1; rc=$?
+FLEET_RECORD=$rec3 python3 "$tool" check seatsonly > "$tmp/out" 2>&1; rc=$?
 { [ $rc = 1 ] && grep -F 'seatsonly: ' "$tmp/out" | grep -F 'permissions.deny' | grep -qF 'WebFetch'; } \
   && ok "a deny rule is reported like an allow or an ask" || bad "shared: deny" "rc=$rc $(cat "$tmp/out")"
 
@@ -425,17 +427,17 @@ YAML
 printf '{"sandbox":{"filesystem":{"allowWrite":["~/r"]}}}\n' > "$P/permroot.json"
 printf '{"permissions":{"allow":["Bash(make:*)"],"deny":["Bash(git push:*)"]},"sandbox":{"filesystem":{"allowWrite":["~/s1"]}}}\n' > "$P/permseat-s1.json"
 mkdir -p "$root/work/permseat/seats/s1"
-FLEET_RECORD=$rec4 sh "$tool" apply permseat > "$tmp/out" 2>&1; rc=$?
+FLEET_RECORD=$rec4 python3 "$tool" apply permseat > "$tmp/out" 2>&1; rc=$?
 s1="$root/work/permseat/seats/s1/.claude/settings.json"
 { [ $rc = 0 ] && [ "$(jq -c .permissions "$s1" 2>/dev/null)" = '{"allow":["Bash(make:*)"],"deny":["Bash(git push:*)"]}' ]; } \
   && ok "a seat's declared permission rules are written into its settings.json" || bad "perm seat apply" "rc=$rc $(cat "$tmp/out") $(cat "$s1" 2>&1)"
 [ "$(jq -c '.permissions // null' "$root/work/permseat/.claude/settings.local.json" 2>/dev/null)" = null ] \
   && ok "...and none reach the shared root file" || bad "perm seat root" "$(cat "$root/work/permseat/.claude/settings.local.json")"
-FLEET_RECORD=$rec4 sh "$tool" check permseat > "$tmp/out" 2>&1; rc=$?
+FLEET_RECORD=$rec4 python3 "$tool" check permseat > "$tmp/out" 2>&1; rc=$?
 [ $rc = 0 ] && ok "check after apply is clean" || bad "perm seat check" "rc=$rc $(cat "$tmp/out")"
 jq '.permissions = {"allow":["Bash(make:*)"]}' "$P/permroot.json" > "$P/permroot.n" && mv "$P/permroot.n" "$P/permroot.json"
 cp "$root/work/permseat/.claude/settings.local.json" "$tmp/permroot.before"
-FLEET_RECORD=$rec4 sh "$tool" apply permseat > "$tmp/out" 2>&1; rc=$?
+FLEET_RECORD=$rec4 python3 "$tool" apply permseat > "$tmp/out" 2>&1; rc=$?
 { [ $rc = 1 ] && grep -qF "permseat: key permissions" "$tmp/out" && grep -qF "only in a directory's file" "$tmp/out" \
   && cmp -s "$tmp/permroot.before" "$root/work/permseat/.claude/settings.local.json"; } \
   && ok "the same rule declared for the root's file is refused, and the root file is not written" \

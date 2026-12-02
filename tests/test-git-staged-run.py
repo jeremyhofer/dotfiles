@@ -253,6 +253,16 @@ def test_outside_a_commit_a_passing_gate_that_changed_config_exits_1(rig):
     assert rig.direct() == 1 and "config:" in rig.out
 
 
+def test_run_as_sh_file_the_line_2_launcher_still_works(rig):
+    # The line-2 shell launcher's coverage: every other case runs the tool as an executable copy
+    # (one process launch); this one runs the file as `sh <file>`, which a caller without the exec bit
+    # meets. The gate changes the config, so a launcher that never reached the tool shows as exit 127.
+    rig.gate("git config core.bare true")
+    r = subprocess.run(["sh", str(TOOL), "sh", str(rig.gate_path)], cwd=rig.repo, env=rig.env,
+                       capture_output=True, text=True)
+    assert r.returncode == 1 and "config:" in r.stdout + r.stderr
+
+
 def test_merge_state_still_gets_the_tripwire(rig):
     rig.gate("git config core.bare true")
     head = rig.git("rev-parse", "HEAD").stdout.strip()

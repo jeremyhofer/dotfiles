@@ -59,7 +59,7 @@ unset FLEET_RECORD FLEET_DEVEL_ROOT XDG_CONFIG_HOME
 
 # The tools under test by their deployed names, for the manifest's `clone:` lines and for mani.
 mkdir -p "$TMP/bin"
-printf '#!/bin/sh\nexec bash "%s" "$@"\n' "$TOOL" > "$TMP/bin/fleet-repo"
+printf '#!/bin/sh\nexec python3 "%s" "$@"\n' "$TOOL" > "$TMP/bin/fleet-repo"
 printf '#!/bin/sh\nexec sh "%s" "$@"\n' "$DECL" > "$TMP/bin/fleet-decl"
 chmod +x "$TMP/bin/fleet-repo" "$TMP/bin/fleet-decl"; export PATH="$TMP/bin:$PATH"
 
@@ -103,7 +103,9 @@ FR() { fleet-repo "$@"; }
 mkdir -p "$TMP/opts"; cd "$TMP/opts" || exit 1
 FR --help > "$TMP/out" 2>&1; rc=$?
 check "--help: exit 0, its own usage, nothing created" '[ "$rc" = 0 ] && grep -q "fleet-repo clone <project>" "$TMP/out" && [ -z "$(ls -A)" ]'
-FR -h > "$TMP/out" 2>&1; rc=$?
+# This case runs the tool as `sh <file>`: it is the line-2 shell launcher's coverage. Every other case
+# runs it with python3 (through the shim above), one process launch where `sh <file>` is two.
+sh "$TOOL" -h > "$TMP/out" 2>&1; rc=$?
 check "-h: the same" '[ "$rc" = 0 ] && grep -q "fleet-repo clone <project>" "$TMP/out"'
 FR clone --help > "$TMP/out" 2>&1; rc=$?
 check "clone --help: the same, nothing created" '[ "$rc" = 0 ] && grep -q "fleet-repo clone <project>" "$TMP/out" && [ -z "$(ls -A)" ]'

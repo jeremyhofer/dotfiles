@@ -24,7 +24,7 @@ repo = "$d/develrepo"
 EOF
 # run kb with the isolated config + a fixed KB_DATE (env prefixes are literal here, so they
 # are honored as assignments and exported to the binary).
-run() { XDG_CONFIG_HOME="$xdg" KB_ROOT="$d" KB_DATE=2026-07-15 sh "$KB" "$@"; }
+run() { XDG_CONFIG_HOME="$xdg" KB_ROOT="$d" KB_DATE=2026-07-15 python3 "$KB" "$@"; }
 
 # a source memory file (real memory shape: frontmatter + prose body with a [[wikilink]])
 src="$d/src-verify.md"

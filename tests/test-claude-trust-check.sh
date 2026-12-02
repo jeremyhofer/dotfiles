@@ -88,7 +88,7 @@ state() {
 }
 nostate() { rm -f "$LIVE" "$OLD"; }
 run() {  # run [args]: OUT and RC
-  OUT=$(FLEET_RECORD="$WS/mani.yaml" sh "$TOOL" "$@" 2>&1); RC=$?
+  OUT=$(FLEET_RECORD="$WS/mani.yaml" python3 "$TOOL" "$@" 2>&1); RC=$?
 }
 line() { printf '%s\n' "$OUT" | grep -E "^(trusted|UNTRUSTED|not-a-repo) +$1(:|,| |\$)" | head -1; }
 verdict() { line "$1" | awk '{print $1}'; }
@@ -161,6 +161,8 @@ echo "manifest"
 state "$LIVE" "$WS/plain"
 printf 'projects: [unclosed\n  : :\n' > "$WS/mani.yaml"; run
 check "an unreadable manifest is exit 2" '[ $RC -eq 2 ]'
+# This case runs the tool as `sh <file>`: it is the line-2 shell launcher's coverage. Every other case
+# runs it with python3, one process launch where `sh <file>` is two.
 OUT=$(FLEET_RECORD="$WS/missing.yaml" sh "$TOOL" 2>&1); RC=$?
 check "a FLEET_RECORD that does not exist is exit 2" '[ $RC -eq 2 ]'
 
@@ -171,7 +173,7 @@ check "--names-only prints exactly the untrusted names, no paths" '[ "$OUT" = "c
 o" ] && ! printf "%s" "$OUT" | grep -q "/"'
 check "--names-only keeps the exit status" '[ $RC -eq 1 ]'
 nostate; run --names-only
-check "--names-only with no state is exit 3 and prints no names on stdout" '[ $RC -eq 3 ] && [ -z "$(FLEET_RECORD="$WS/mani.yaml" sh "$TOOL" --names-only 2>/dev/null)" ]'
+check "--names-only with no state is exit 3 and prints no names on stdout" '[ $RC -eq 3 ] && [ -z "$(FLEET_RECORD="$WS/mani.yaml" python3 "$TOOL" --names-only 2>/dev/null)" ]'
 # --- opting out: claudeTrust: false --------------------------------------------------------------
 echo "claudeTrust: false"
 # An untrusted project opted out is not reported and does not fail the exit; the summary names it.
@@ -202,7 +204,7 @@ echo "manifest named .mani.yml"
 mkdir -p "$TMP/dotman"
 printf 'projects:\n  dm:\n    path: %s\n' "$WS/plain" > "$TMP/dotman/.mani.yml"
 nostate; state "$LIVE" "$WS/plain"
-OUT=$(cd "$TMP/dotman" && sh "$TOOL" 2>&1); RC=$?
+OUT=$(cd "$TMP/dotman" && python3 "$TOOL" 2>&1); RC=$?
 check "a manifest named only .mani.yml is found from its directory" '[ "$(verdict dm)" = trusted ] && [ $RC -eq 0 ]'
 
 run --help

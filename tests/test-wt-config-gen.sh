@@ -46,7 +46,7 @@ run() {  # prints exit status; output in $tmp/out, $tmp/err
   PATH="$tmp/bin:$PATH" WT_GEN_BASE="$tmp/base.toml" WT_GEN_FRAGMENT="$tmp/frag.toml" \
     WT_GEN_OUT="$tmp/config.toml" FLEET_RECORD="$tmp/mani.yaml" FLEET_DEVEL_ROOT="$tmp" \
     WT_GEN_WORKTREE_DIR_FILE="$tmp/worktree-dir" \
-    sh "$tool" >"$tmp/out" 2>"$tmp/err"; echo $?
+    python3 "$tool" >"$tmp/out" 2>"$tmp/err"; echo $?
 }
 seed() { printf '# previous config\n' > "$tmp/config.toml"; }
 # The body of one generated [projects."<id>"] table, from the file named.
@@ -178,7 +178,7 @@ render "$OFF" dot_config/worktrunk/base.toml.tmpl > "$real" 2>"$tmp/render.err" 
   || bad "the shipped base.toml.tmpl renders" "$(cat "$tmp/render.err")"
 rm -f "$tmp/frag.toml"; seed
 rc=$(PATH="$tmp/bin:$PATH" WT_GEN_BASE="$real" WT_GEN_FRAGMENT="$tmp/frag.toml" WT_GEN_OUT="$tmp/config.toml" \
-  FLEET_RECORD="$tmp/none.yaml" WT_GEN_WORKTREE_DIR_FILE="$tmp/worktree-dir" sh "$tool" >"$tmp/out" 2>"$tmp/err"; echo $?)
+  FLEET_RECORD="$tmp/none.yaml" WT_GEN_WORKTREE_DIR_FILE="$tmp/worktree-dir" python3 "$tool" >"$tmp/out" 2>"$tmp/err"; echo $?)
 [ "$rc" = 0 ] && ok "the shipped base.toml generates" || bad "shipped base generates" "rc=$rc $(cat "$tmp/err")"
 c2="$tmp/c2"; mkdir -p "$c2"
 (
@@ -276,7 +276,7 @@ printf '.claude/worktrees\n' > "$tmp/worktree-dir"
 printf 'projects:\n  plain2:\n    path: c/plain2\n    url: https://code.example.org/org/plain2.git\n    worktrunk:\n      layout: nested\n' > "$tmp/mani2.yaml"
 gen() {  # $1 base, $2 output, $3 manifest
   PATH="$tmp/bin:$PATH" WT_GEN_BASE="$1" WT_GEN_FRAGMENT="$tmp/frag.toml" WT_GEN_OUT="$2" \
-    FLEET_RECORD="$3" FLEET_DEVEL_ROOT="$tmp" WT_GEN_WORKTREE_DIR_FILE="$tmp/worktree-dir" sh "$tool" >"$tmp/out" 2>"$tmp/err"; echo $?
+    FLEET_RECORD="$3" FLEET_DEVEL_ROOT="$tmp" WT_GEN_WORKTREE_DIR_FILE="$tmp/worktree-dir" python3 "$tool" >"$tmp/out" 2>"$tmp/err"; echo $?
 }
 rc=$(gen "$tmp/base-on.toml" "$tmp/config-on.toml" "$tmp/none.yaml")
 [ "$rc" = 0 ] && ok "the base rendered with the flag on generates" || bad "flag-on base generates" "rc=$rc $(cat "$tmp/err")"
@@ -396,7 +396,7 @@ seed; rc=$(cd "$tmp/badproj" && run)
 [ "$rc" = 0 ] && ok "the parse check ignores the current directory's project config" || bad "parse check runs from /" "rc=$rc $(cat "$tmp/err")"
 # The output's directory is created when it does not exist.
 rc=$(PATH="$tmp/bin:$PATH" WT_GEN_BASE="$tmp/base.toml" WT_GEN_FRAGMENT="$tmp/frag.toml" WT_GEN_OUT="$tmp/new/deeper/config.toml" \
-  FLEET_RECORD="$tmp/mani.yaml" FLEET_DEVEL_ROOT="$tmp" WT_GEN_WORKTREE_DIR_FILE="$tmp/worktree-dir" sh "$tool" >"$tmp/out" 2>"$tmp/err"; echo $?)
+  FLEET_RECORD="$tmp/mani.yaml" FLEET_DEVEL_ROOT="$tmp" WT_GEN_WORKTREE_DIR_FILE="$tmp/worktree-dir" python3 "$tool" >"$tmp/out" 2>"$tmp/err"; echo $?)
 [ "$rc" = 0 ] && [ -f "$tmp/new/deeper/config.toml" ] && ok "a missing output directory is created" || bad "output directory created" "rc=$rc $(cat "$tmp/err")"
 # A command it needs that is not on PATH is a refusal that leaves the old config: wt (the final
 # parser), and fleet-decl when a manifest is there to read. The PATH here holds the base tools and
@@ -413,7 +413,7 @@ mkpath() {  # $1 = a tool to leave out
 runp() {
   env PATH="$tmp/mp" WT_GEN_BASE="$tmp/base.toml" WT_GEN_FRAGMENT="$tmp/frag.toml" WT_GEN_OUT="$tmp/config.toml" \
     FLEET_RECORD="$tmp/mani.yaml" FLEET_DEVEL_ROOT="$tmp" WT_GEN_WORKTREE_DIR_FILE="$tmp/worktree-dir" \
-    "$(command -v sh)" "$tool" >"$tmp/out" 2>"$tmp/err"; echo $?
+    "$(command -v python3)" "$tool" >"$tmp/out" 2>"$tmp/err"; echo $?
 }
 mkpath none; seed; rc=$(runp)
 [ "$rc" = 0 ] && ok "with only the base tools on PATH the tool generates (the next two arms differ by one tool)" || bad "base tools only" "rc=$rc $(cat "$tmp/err")"
@@ -462,14 +462,14 @@ base
 frag; record ''; mkdir -p "$tmp/ro"; printf '# previous config\n' > "$tmp/ro/config.toml"; chmod 555 "$tmp/ro"
 rc=$(PATH="$tmp/bin:$PATH" WT_GEN_BASE="$tmp/base.toml" WT_GEN_FRAGMENT="$tmp/frag.toml" \
   WT_GEN_OUT="$tmp/ro/config.toml" FLEET_RECORD="$tmp/mani.yaml" FLEET_DEVEL_ROOT="$tmp" \
-  sh "$tool" >"$tmp/out" 2>"$tmp/err"; echo $?)
+  python3 "$tool" >"$tmp/out" 2>"$tmp/err"; echo $?)
 chmod 755 "$tmp/ro"
 if [ "$rc" -ne 0 ] && ! grep -q 'wrote' "$tmp/err" && grep -q '# previous config' "$tmp/ro/config.toml"; then
   ok "an unwritable output fails, says so, and leaves the old config"
 else bad "unwritable output" "rc=$rc $(cat "$tmp/err")"; fi
 
 # --help prints usage and writes nothing (it used to run a real regeneration).
-seed; rc=$(PATH="$tmp/bin:$PATH" WT_GEN_OUT="$tmp/config.toml" sh "$tool" --help >"$tmp/out" 2>"$tmp/err"; echo $?)
+seed; rc=$(PATH="$tmp/bin:$PATH" WT_GEN_OUT="$tmp/config.toml" python3 "$tool" --help >"$tmp/out" 2>"$tmp/err"; echo $?)
 if [ "$rc" -eq 0 ] && grep -q 'usage' "$tmp/out" && grep -q '# previous config' "$tmp/config.toml" \
    && [ "$(sed -n 1p "$tmp/out")" = "wt-config-gen -- write worktrunk's user config from its layered sources." ] \
    && grep -q '^TWO RULES MAKE CONCATENATION SAFE' "$tmp/out" && grep -q '^THE WORKTREE DIRECTORY' "$tmp/out"; then
@@ -480,6 +480,8 @@ else bad "--help" "rc=$rc"; fi
 if ! grep -q '^_TMP=' "$tmp/out" && [ "$(tail -n 1 "$tmp/out")" = "FLEET_DEVEL_ROOT." ]; then
   ok "--help ends at the environment paragraph, with no stray preamble line"
 else bad "--help carries a stray line" "last line: $(tail -n 1 "$tmp/out")"; fi
+# This case runs the tool as `sh <file>`: it is the line-2 shell launcher's coverage. Every other case
+# runs it with python3, one process launch where `sh <file>` is two.
 seed; rc=$(sh "$tool" --bogus >"$tmp/out" 2>"$tmp/err"; echo $?)
 [ "$rc" -eq 2 ] && ok "an unknown argument is refused (exit 2)" || bad "unknown argument" "rc=$rc"
 

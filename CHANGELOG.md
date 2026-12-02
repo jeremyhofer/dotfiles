@@ -32,6 +32,23 @@ Entries are newest first.
 
 ---
 
+## 2026-12-02 (the suites launch the ported Python tools with `python3`; nothing to do)
+
+Nothing to do. Pull and apply as usual.
+
+Eleven tools (`claude-project-settings`, `claude-trust-check`, `context-footprint`, `fleet-repo`,
+`git-ai-coauthor`, `git-staged-run`, `kb`, `skill-externals-sync`, `wt-config-gen`, `wt-fetch-base` and
+`setup/overlay-doctor`) keep a line-2 shell launcher so `sh <file>` still works, and a test suite that
+ran them as `sh <file>` paid two process launches (sh, then python3) where `python3 <file>` pays one.
+On a managed Mac each launch costs about 14 ms of CPU. The suites of those tools now run them with
+`python3`, including through the shim scripts and helper functions that wrapped `sh`, and exactly one
+case per tool still runs it as `sh <file>` and says in a comment that it is the launcher's coverage
+(`test-git-staged-run.py` and `test-wt-fetch-base.sh` gained that case; the other suites turned one
+existing case back into it). Measured with `launch-count` over the 22 suites that launch them,
+the suites' successful execs fell from 15,229 to 14,535 (tool-attributed ones from 6,840 to 6,136; the
+`test-kb-*` suites roughly halve their tool launches, `test-claude-project-settings.sh` goes from 282
+to 155), every suite passing before and after with the same cases plus the two added. No tool changed.
+
 ## 2026-12-02 (`seam-probe --attended`, an early BLOCKED, and more policy sources; nothing to do)
 
 Nothing to do. Pull and apply as usual.

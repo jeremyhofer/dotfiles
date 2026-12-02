@@ -229,6 +229,11 @@ echo "== the port's own reads: usage, a boolean spelled yes, branches in packed-
 "$SCRIPT" bogus >/dev/null 2>"$T/err"; rc=$?
 [ "$rc" = 2 ] && grep -q '^wt-fetch-base: usage: ' "$T/err" \
   && ok "an unknown mode: usage on stderr, exit 2" || no "usage/exit wrong (rc=$rc): $(cat "$T/err")"
+# This case runs the tool as `sh <file>`: it is the line-2 shell launcher's coverage. Every other case
+# runs it through the symlink on PATH (the shebang), as worktrunk's hook does.
+sh "$SCRIPT" bogus >/dev/null 2>"$T/err"; rc=$?
+[ "$rc" = 2 ] && grep -q '^wt-fetch-base: usage: ' "$T/err" \
+  && ok "run as 'sh <file>' (the line-2 launcher): usage on stderr, exit 2" || no "launcher run wrong (rc=$rc): $(cat "$T/err")"
 fixture "$T/y"; C="$T/y/clone"; git -C "$C" config fetch-base.enabled yes
 create "$C" w-yes && [ "$(at "$C" w-yes)" = "$(tip "$T/y/forge.git" main)" ] \
   && ok "fetch-base.enabled = yes counts as opted in (git's boolean spellings)" || no "yes not honored: $(cat "$T/err")"

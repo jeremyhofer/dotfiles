@@ -20,7 +20,7 @@ _TMP=${TMPDIR:-/tmp}; _TMP=${_TMP%/}
 here=$(cd "$(dirname "$0")" && pwd)
 KB="$here/../private_dot_local/bin/executable_kb"
 [ -f "$KB" ] || { echo "FAIL: base does not ship kb"; exit 1; }
-kb() { sh "$KB" "$@"; }
+kb() { python3 "$KB" "$@"; }
 command -v git >/dev/null 2>&1 || { echo "SKIP: git not available"; exit 0; }
 
 # init_repo DIR -- a git repo isolated from any ambient global hooks + signing.
@@ -32,7 +32,7 @@ init_repo() {
   git -C "$1" config commit.gpgsign false
 }
 # make `kb` reachable on PATH for the hook (production: it deploys to ~/.local/bin/kb)
-mk_kb_shim() { mkdir -p "$1"; printf '#!/bin/sh\nexec sh "%s" "$@"\n' "$KB" > "$1/kb"; chmod +x "$1/kb"; }
+mk_kb_shim() { mkdir -p "$1"; printf '#!/bin/sh\nexec python3 "%s" "$@"\n' "$KB" > "$1/kb"; chmod +x "$1/kb"; }
 
 # ---------- KB == repo root, with a non-record README present ----------
 r=$(mktemp -d "$_TMP/kb.XXXXXX"); trap 'rm -rf "$r"' EXIT

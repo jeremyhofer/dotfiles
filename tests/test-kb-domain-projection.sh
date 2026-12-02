@@ -18,7 +18,7 @@ d=$(mktemp -d "$_TMP/kb.XXXXXX"); trap 'rm -rf "$d"' EXIT
 home=$(dirname "$d"); base=$(basename "$d")
 xdg="$d/xdg"; mkdir -p "$xdg/kb"
 printf '[domain.devel]\nrepo = "%s/repo"\n' "$d" > "$xdg/kb/config.toml"
-kbp() { HOME=$home XDG_CONFIG_HOME=$xdg KB_ROOT=$d sh "$KB" "$@"; }
+kbp() { HOME=$home XDG_CONFIG_HOME=$xdg KB_ROOT=$d python3 "$KB" "$@"; }
 set_field() { sedi "s|^$2:.*|$2: $3|" "$1"; }
 mk() { # slug description [sensitivity] [inline]
   KB_DATE=2026-07-15 kbp new context "$1" >/dev/null

@@ -22,7 +22,7 @@ sedi() { _e=$1; _f=$2; sed "$_e" "$_f" > "$_f.sedi.$$" && mv "$_f.sedi.$$" "$_f"
 here=$(cd "$(dirname "$0")" && pwd)
 KB="$here/../private_dot_local/bin/executable_kb"
 [ -f "$KB" ] || { echo "FAIL: base does not ship kb"; exit 1; }
-kb() { sh "$KB" "$@"; }
+kb() { python3 "$KB" "$@"; }
 set_field() { sedi "s|^$2:.*|$2: $3|" "$1"; }
 
 # --- (a) kb new defaults domain to universal ---------------------------------

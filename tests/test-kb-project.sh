@@ -17,7 +17,7 @@ sedi() { _e=$1; _f=$2; sed "$_e" "$_f" > "$_f.sedi.$$" && mv "$_f.sedi.$$" "$_f"
 here=$(cd "$(dirname "$0")" && pwd)
 KB="$here/../private_dot_local/bin/executable_kb"
 [ -f "$KB" ] || { echo "FAIL: base does not ship kb"; exit 1; }
-kb() { sh "$KB" "$@"; }
+kb() { python3 "$KB" "$@"; }
 
 d=$(mktemp -d "$_TMP/kb.XXXXXX"); trap 'rm -rf "$d"' EXIT
 mk() { KB_ROOT="$d" KB_DATE=2026-07-15 kb new "$1" "$2" >/dev/null; }   # type slug

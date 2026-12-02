@@ -15,7 +15,7 @@ export HOME="$tmp/home"; mkdir -p "$HOME/.dotlocal" "$HOME/.claude/skills"
 export GIT_CONFIG_GLOBAL="$tmp/gitconfig"; : > "$GIT_CONFIG_GLOBAL"
 export SKILL_EXTERNALS_STATE="$tmp/state"
 list="$HOME/.dotlocal/skill-externals.yaml"
-run() { sh "$tool" "$@" > "$tmp/out" 2>&1; echo $? > "$tmp/rc"; }
+run() { python3 "$tool" "$@" > "$tmp/out" 2>&1; echo $? > "$tmp/rc"; }
 rc() { cat "$tmp/rc"; }
 
 # A repository with a skill in a subtree, tagged v1.0.0 and v1.1.0.
@@ -33,7 +33,10 @@ mkrepo repo-b beta ""
 mkrepo repo-c gamma skills/gamma
 
 # --- nothing declared, nothing installed: silent no-op -----------------------------------------
-run; check "no list and no record: exit 0" '[ "$(rc)" = 0 ]'
+# This case runs the tool as `sh <file>`: it is the line-2 shell launcher's coverage. Every other case
+# runs it with python3, one process launch where `sh <file>` is two.
+sh "$tool" > "$tmp/out" 2>&1; echo $? > "$tmp/rc"
+check "no list and no record: exit 0" '[ "$(rc)" = 0 ]'
 check "no list and no record: says nothing" '[ ! -s "$tmp/out" ]'
 
 # --- install ---------------------------------------------------------------------------------

@@ -52,27 +52,29 @@ mk() { # build a COMPLETE, compliant fake overlay source at $1
 
 # Case A — complete overlay -> exit 0
 mk "$tmp/ov"
+# This case runs the tool as `sh <file>`: it is the line-2 shell launcher's coverage. Every other case
+# runs it with python3, one process launch where `sh <file>` is two.
 OVERLAY_SRC="$tmp/ov" sh "$script" >/dev/null 2>&1 && rc=0 || rc=$?
 [ "${rc:-0}" -eq 0 ] || { echo "FAIL(A): complete overlay should pass, got ${rc:-0}"; exit 1; }
 echo "ok:   complete overlay passes (exit 0)"
 
 # Case B — missing required (Brewfile.role) -> exit 1, flagged
 mk "$tmp/ov"; rm "$tmp/ov/dot_dotlocal/Brewfile.role"
-out=$(OVERLAY_SRC="$tmp/ov" sh "$script" 2>&1) && rc=0 || rc=$?
+out=$(OVERLAY_SRC="$tmp/ov" python3 "$script" 2>&1) && rc=0 || rc=$?
 [ "${rc:-0}" -eq 1 ] || { echo "FAIL(B): missing required should exit 1, got ${rc:-0}"; echo "$out"; exit 1; }
 echo "$out" | grep -q 'MISSING .*Brewfile.role' || { echo "FAIL(B): not flagged"; echo "$out"; exit 1; }
 echo "ok:   missing required flagged (exit 1)"
 
 # Case C — placeholder sentinel in a required file -> exit 1, flagged PLACEHOLDER
 mk "$tmp/ov"; printf '# FIXME(overlay-doctor): fill me\n' >> "$tmp/ov/dot_dotlocal/ssh/config"
-out=$(OVERLAY_SRC="$tmp/ov" sh "$script" 2>&1) && rc=0 || rc=$?
+out=$(OVERLAY_SRC="$tmp/ov" python3 "$script" 2>&1) && rc=0 || rc=$?
 [ "${rc:-0}" -eq 1 ] || { echo "FAIL(C): placeholder should exit 1, got ${rc:-0}"; echo "$out"; exit 1; }
 echo "$out" | grep -q 'PLACEHOLDER .*ssh/config' || { echo "FAIL(C): placeholder not flagged"; echo "$out"; exit 1; }
 echo "ok:   placeholder flagged (exit 1)"
 
 # Case D — gpgsign=true but no ensure-keys -> exit 1, mentions ensure-keys
 mk "$tmp/ov"; printf '[user]\n\tsigningkey = ~/.ssh/x.pub\n[commit]\n\tgpgsign = true\n' > "$tmp/ov/dot_dotlocal/gitconfig"
-out=$(OVERLAY_SRC="$tmp/ov" sh "$script" 2>&1) && rc=0 || rc=$?
+out=$(OVERLAY_SRC="$tmp/ov" python3 "$script" 2>&1) && rc=0 || rc=$?
 [ "${rc:-0}" -eq 1 ] || { echo "FAIL(D): gpgsign=true needs ensure-keys, got ${rc:-0}"; echo "$out"; exit 1; }
 echo "$out" | grep -q 'ensure-keys' || { echo "FAIL(D): ensure-keys not flagged"; echo "$out"; exit 1; }
 echo "ok:   gpgsign=true requires ensure-keys (exit 1)"
@@ -81,7 +83,7 @@ echo "ok:   gpgsign=true requires ensure-keys (exit 1)"
 # The base re-runs its generators only when ITS inputs change; an input the layer ships reaches the
 # deployed file and never the generated one unless the layer's own run_onchange_ script hashes it.
 tcase() { # tcase <label> <expect-rc> <grep-pattern-or-empty>
-  out=$(OVERLAY_SRC="$tmp/ov" sh "$script" 2>&1) && rc=0 || rc=$?
+  out=$(OVERLAY_SRC="$tmp/ov" python3 "$script" 2>&1) && rc=0 || rc=$?
   [ "${rc:-0}" -eq "$2" ] || { echo "FAIL($1): expected exit $2, got ${rc:-0}"; echo "$out"; exit 1; }
   [ -z "$3" ] || echo "$out" | grep -q "$3" || { echo "FAIL($1): '$3' not reported"; echo "$out"; exit 1; }
   echo "ok:   $1"
@@ -119,7 +121,7 @@ tcase "T14 ...and hashing both passes" 0 ''
 # on, and on nothing else: a commit is judged by the source, never by a missing Tier B piece or the
 # machine's deployed state, which the full audit also reads.
 ttcase() { # ttcase <label> <expect-rc> <grep-pattern-or-empty>
-  out=$(OVERLAY_SRC="$tmp/ov" sh "$script" --triggers 2>&1) && rc=0 || rc=$?
+  out=$(OVERLAY_SRC="$tmp/ov" python3 "$script" --triggers 2>&1) && rc=0 || rc=$?
   [ "${rc:-0}" -eq "$2" ] || { echo "FAIL($1): expected exit $2, got ${rc:-0}"; echo "$out"; exit 1; }
   [ -z "$3" ] || echo "$out" | grep -q "$3" || { echo "FAIL($1): '$3' not reported"; echo "$out"; exit 1; }
   echo "ok:   $1"
@@ -135,10 +137,10 @@ mkdir -p "$tmp/ov/dot_dotlocal/mise"; echo 'x = 1' > "$tmp/ov/dot_dotlocal/mise/
 ttcase "TT3 --triggers fails one input its trigger does not hash" 1 'MISSING .*trust-mise-configs.* does not hash dot_dotlocal/mise/miserc.extra.toml'
 mk "$tmp/ov"; rm "$tmp/ov/run_onchange_after_generate-worktrunk-config.sh.tmpl"
 ttcase "TT4 --triggers fails a missing trigger" 1 'MISSING .*generate-worktrunk-config'
-out=$(OVERLAY_SRC="$tmp/nope" sh "$script" --triggers 2>&1) && rc=0 || rc=$?
+out=$(OVERLAY_SRC="$tmp/nope" python3 "$script" --triggers 2>&1) && rc=0 || rc=$?
 [ "${rc:-0}" -eq 2 ] || { echo "FAIL(TT5): --triggers with no overlay should exit 2, got ${rc:-0}"; echo "$out"; exit 1; }
 echo "ok:   TT5 --triggers with no overlay exits 2"
-out=$(OVERLAY_SRC="$tmp/ov" sh "$script" --no-such-flag 2>&1) && rc=0 || rc=$?
+out=$(OVERLAY_SRC="$tmp/ov" python3 "$script" --no-such-flag 2>&1) && rc=0 || rc=$?
 [ "${rc:-0}" -eq 2 ] || { echo "FAIL(TT6): an unknown argument should exit 2, got ${rc:-0}"; echo "$out"; exit 1; }
 echo "ok:   TT6 an unknown argument exits 2"
 
@@ -146,7 +148,7 @@ echo "ok:   TT6 an unknown argument exits 2"
 # to the base. ADVISORY: it never changes the exit code, so an overlay written before the list existed
 # keeps passing while its report doubles as the list of what to move.
 mk "$tmp/ov"
-out=$(OVERLAY_SRC="$tmp/ov" sh "$script" 2>&1) && rc=0 || rc=$?
+out=$(OVERLAY_SRC="$tmp/ov" python3 "$script" 2>&1) && rc=0 || rc=$?
 [ "${rc:-0}" -eq 0 ] || { echo "FAIL(P1): no reason list must not fail the doctor, got ${rc:-0}"; echo "$out"; exit 1; }
 echo "$out" | grep -q 'Tier P.*no PRIVATE-REASONS' || { echo "FAIL(P1): missing list not reported"; echo "$out"; exit 1; }
 echo "ok:   no reason list is reported, not failed"
@@ -154,7 +156,7 @@ echo "ok:   no reason list is reported, not failed"
 mk "$tmp/ov"
 printf '# target-glob<TAB>reason<TAB>why\n.dotlocal/gitconfig\tidentity\tname and signing key\n.dotlocal/ssh/*\tinfra\thome hosts\n' > "$tmp/ov/PRIVATE-REASONS"
 printf 'PRIVATE-REASONS\n' > "$tmp/ov/.chezmoiignore"
-out=$(OVERLAY_SRC="$tmp/ov" sh "$script" 2>&1) && rc=0 || rc=$?
+out=$(OVERLAY_SRC="$tmp/ov" python3 "$script" 2>&1) && rc=0 || rc=$?
 [ "${rc:-0}" -eq 0 ] || { echo "FAIL(P2): unreasoned files must not fail the doctor, got ${rc:-0}"; echo "$out"; exit 1; }
 echo "$out" | grep -q 'UNREASONED  .dotlocal/Brewfile.role' || { echo "FAIL(P2): unlisted file not reported"; echo "$out"; exit 1; }
 echo "$out" | grep -q 'UNREASONED  .dotlocal/gitconfig' && { echo "FAIL(P2): listed file reported"; echo "$out"; exit 1; }
@@ -163,7 +165,7 @@ echo "$out" | grep -q 'UNREASONED  PRIVATE-REASONS' && { echo "FAIL(P2): the ign
 echo "ok:   unlisted files reported; listed, glob-listed and ignored ones are not"
 
 printf '.dotlocal/Brewfile.role\tpreference\tnot a reason\n' >> "$tmp/ov/PRIVATE-REASONS"
-out=$(OVERLAY_SRC="$tmp/ov" sh "$script" 2>&1) && rc=0 || rc=$?
+out=$(OVERLAY_SRC="$tmp/ov" python3 "$script" 2>&1) && rc=0 || rc=$?
 echo "$out" | grep -q "BADREASON   .dotlocal/Brewfile.role.*preference" || { echo "FAIL(P3): unknown reason not reported"; echo "$out"; exit 1; }
 echo "$out" | grep -q 'UNREASONED  .dotlocal/Brewfile.role' && { echo "FAIL(P3): bad-reason file also counted as unlisted"; echo "$out"; exit 1; }
 echo "ok:   a reason outside the five is reported"
@@ -174,32 +176,32 @@ mk "$tmp/ov"
 printf '.dotlocal/zshenv\tsecrets\tx\n' > "$tmp/ov/PRIVATE-REASONS"
 printf 'PRIVATE-REASONS\n' > "$tmp/ov/.chezmoiignore"
 printf 'node_modules\n' > "$tmp/ov/.gitignore"
-out=$(OVERLAY_SRC="$tmp/ov" sh "$script" 2>&1) || true
+out=$(OVERLAY_SRC="$tmp/ov" python3 "$script" 2>&1) || true
 echo "$out" | grep -q 'UNREASONED  .dotlocal/zshenv' && { echo "FAIL(P4): a .tmpl source not matched by its target"; echo "$out"; exit 1; }
 echo "$out" | grep -q 'UNREASONED  \.gitignore$' && { echo "FAIL(P4): a dot-prefixed source entry counted"; echo "$out"; exit 1; }
 echo "ok:   a .tmpl source is matched by its target; dot-prefixed source entries are not deployed"
 mk "$tmp/ovt"; bst="$tmp/baset"; mkdir -p "$bst/dot_config/demo" "$tmp/ovt/dot_config/demo"
 echo 'base' > "$bst/dot_config/demo/thing.conf"
 echo 'overlay' > "$tmp/ovt/dot_config/demo/thing.conf.tmpl"
-out=$(OVERLAY_SRC="$tmp/ovt" BASE_SRC="$bst" sh "$script" 2>&1) && rc=0 || rc=$?
+out=$(OVERLAY_SRC="$tmp/ovt" BASE_SRC="$bst" python3 "$script" 2>&1) && rc=0 || rc=$?
 echo "$out" | grep -q "co-owned file '.config/demo/thing.conf'" || { echo "FAIL(P5): a plain file and a template of the same target not flagged"; echo "$out"; exit 1; }
 echo "ok:   a plain file in one layer and a template of the same target in the other are a collision"
 
 # --- Machine assessment (advisory): versions, tools and capabilities, never values or private paths.
 fakebin="$tmp/fakebin"; mkdir -p "$fakebin"
 printf '#!/bin/sh\n[ "$1" = "--version" ] && { echo "git version 2.50.1"; exit 0; }\nexec %s "$@"\n' "$(command -v git)" > "$fakebin/git"; chmod +x "$fakebin/git"
-out=$(OVERLAY_SRC="$tmp/nope" sh "$script" --machine 2>&1) && rc=0 || rc=$?
+out=$(OVERLAY_SRC="$tmp/nope" python3 "$script" --machine 2>&1) && rc=0 || rc=$?
 [ "${rc:-0}" -eq 0 ] || { echo "FAIL(M1): --machine must run without an overlay and exit 0, got ${rc:-0}"; echo "$out"; exit 1; }
 echo "$out" | grep -q 'machine assessment' || { echo "FAIL(M1): no assessment section"; echo "$out"; exit 1; }
 echo "ok:   --machine runs with no overlay"
-out=$(PATH="$fakebin:$PATH" OVERLAY_SRC="$tmp/nope" sh "$script" --machine 2>&1) || true
+out=$(PATH="$fakebin:$PATH" OVERLAY_SRC="$tmp/nope" python3 "$script" --machine 2>&1) || true
 echo "$out" | grep -q 'git .*2\.50\.1.*older than 2\.54' || { echo "FAIL(M2): an old git not flagged"; echo "$out"; exit 1; }
 echo "ok:   a git older than 2.54 is flagged (configured hooks skipped)"
 # The boundary itself: 2.54.0 is the first git that runs configured hooks, so 2.53.9 is flagged and
 # 2.54.0 and a later major are not. (2.50.1 above passes a threshold anywhere from 2.51 up.)
 for gver in 2.53.9 2.54.0 3.0.0; do
   printf '#!/bin/sh\n[ "$1" = "--version" ] && { echo "git version %s"; exit 0; }\nexec %s "$@"\n' "$gver" "$(command -v git)" > "$fakebin/git"
-  out=$(PATH="$fakebin:$PATH" OVERLAY_SRC="$tmp/nope" sh "$script" --machine 2>&1) || true
+  out=$(PATH="$fakebin:$PATH" OVERLAY_SRC="$tmp/nope" python3 "$script" --machine 2>&1) || true
   case "$gver" in
     2.53.9) want="  git                   2.53.9 -- older than 2.54: configured hooks (the secret scan, the co-author trailer) are skipped silently" ;;
     2.54.0) want="  git                   2.54.0 (configured hooks supported)" ;;
@@ -209,14 +211,14 @@ for gver in 2.53.9 2.54.0 3.0.0; do
 done
 printf '#!/bin/sh\n[ "$1" = "--version" ] && { echo "git version 2.50.1"; exit 0; }\nexec %s "$@"\n' "$(command -v git)" > "$fakebin/git"
 echo "ok:   the 2.54 boundary: 2.53.9 is flagged, 2.54.0 and 3.0.0 are not"
-out=$(OVERLAY_SRC="$tmp/nope" sh "$script" --machine 2>&1) || true
+out=$(OVERLAY_SRC="$tmp/nope" python3 "$script" --machine 2>&1) || true
 echo "$out" | grep -q 'configured hooks fire *yes' || { echo "FAIL(M3): configured hooks not seen firing on this git"; echo "$out"; exit 1; }
 echo "ok:   configured hooks are seen firing"
-out=$(ASSESS_TOOLS="git no-such-tool-ccx" OVERLAY_SRC="$tmp/nope" sh "$script" --machine 2>&1) || true
+out=$(ASSESS_TOOLS="git no-such-tool-ccx" OVERLAY_SRC="$tmp/nope" python3 "$script" --machine 2>&1) || true
 echo "$out" | grep -q 'missing *no-such-tool-ccx' || { echo "FAIL(M4): a missing tool not reported"; echo "$out"; exit 1; }
 echo "ok:   a missing tool is reported"
 printf '{"permissions":{"deny":["SECRETVALUE-ccx"]},"hooks":{},"env":{"X":"SECRETVALUE-ccx"}}\n' > "$tmp/managed.json"
-out=$(ASSESS_MANAGED_SETTINGS="$tmp/managed.json" OVERLAY_SRC="$tmp/nope" sh "$script" --machine 2>&1) || true
+out=$(ASSESS_MANAGED_SETTINGS="$tmp/managed.json" OVERLAY_SRC="$tmp/nope" python3 "$script" --machine 2>&1) || true
 echo "$out" | grep -q 'managed settings keys *env hooks permissions' || { echo "FAIL(M5): managed key names not listed"; echo "$out"; exit 1; }
 echo "$out" | grep -q 'SECRETVALUE' && { echo "FAIL(M5): a managed value leaked into the report"; echo "$out"; exit 1; }
 echo "ok:   managed settings key names listed, values never"
@@ -224,18 +226,18 @@ echo "ok:   managed settings key names listed, values never"
 # Measured 2026-11-10: run under `fleet-slot wait`, python3 resolved to a uv environment under
 # ~/.cache, and its full path in the report failed M6 below inside publish-check.
 hh="$tmp/hh"; mkdir -p "$hh/bin"; ln -s "$(command -v python3)" "$hh/bin/python3"
-out=$(HOME="$hh" PATH="$hh/bin:$PATH" OVERLAY_SRC="$tmp/nope" sh "$script" --machine 2>&1) || true
+out=$(HOME="$hh" PATH="$hh/bin:$PATH" OVERLAY_SRC="$tmp/nope" python3 "$script" --machine 2>&1) || true
 echo "$out" | grep -q "$hh" && { echo "FAIL(M7): a tool under the home directory is named by its full path"; echo "$out"; exit 1; }
 echo "$out" | grep -q 'python3 .*(~/bin/python3)' || { echo "FAIL(M7): python3 under the home directory not named ~-relative"; echo "$out"; exit 1; }
 echo "ok:   a tool under the home directory is named ~-relative"
-out=$(OVERLAY_SRC="$tmp/ov" sh "$script" 2>&1) || true
-mk "$tmp/ov"; out=$(OVERLAY_SRC="$tmp/ov" sh "$script" 2>&1) || true
+out=$(OVERLAY_SRC="$tmp/ov" python3 "$script" 2>&1) || true
+mk "$tmp/ov"; out=$(OVERLAY_SRC="$tmp/ov" python3 "$script" 2>&1) || true
 echo "$out" | grep -q 'machine assessment' || { echo "FAIL(M6): the full run does not include the assessment"; echo "$out"; exit 1; }
 echo "$out" | grep -q "$HOME" && { echo "FAIL(M6): the home directory appears in the report"; echo "$out"; exit 1; }
 echo "ok:   the full run includes the assessment, with no home-directory paths"
 
 # Case E — no overlay source dir -> exit 2
-out=$(OVERLAY_SRC="$tmp/nope" sh "$script" 2>&1) && rc=0 || rc=$?
+out=$(OVERLAY_SRC="$tmp/nope" python3 "$script" 2>&1) && rc=0 || rc=$?
 [ "${rc:-0}" -eq 2 ] || { echo "FAIL(E): missing overlay dir should exit 2, got ${rc:-0}"; echo "$out"; exit 1; }
 echo "ok:   missing overlay dir -> exit 2"
 
@@ -244,14 +246,14 @@ mkbase() { b="$1"; rm -rf "$b"; mkdir -p "$b/private_dot_local/bin" "$b/dot_conf
 
 # Case F — overlay carries an exact_ directory (a deletion vector) -> exit 1, flagged.
 mk "$tmp/ov"; mkbase "$tmp/base"; mkdir -p "$tmp/ov/exact_dot_somewhere"
-out=$(OVERLAY_SRC="$tmp/ov" BASE_SRC="$tmp/base" sh "$script" 2>&1) && rc=0 || rc=$?
+out=$(OVERLAY_SRC="$tmp/ov" BASE_SRC="$tmp/base" python3 "$script" 2>&1) && rc=0 || rc=$?
 [ "${rc:-0}" -eq 1 ] || { echo "FAIL(F): exact_ should exit 1, got ${rc:-0}"; echo "$out"; exit 1; }
 echo "$out" | grep -qi 'exact_' || { echo "FAIL(F): exact_ not flagged"; echo "$out"; exit 1; }
 echo "ok:   destructive exact_ attribute flagged (exit 1)"
 
 # Case G — base + overlay co-own ~/.local with CONFLICTING attrs (base plain vs overlay private_) -> exit 1.
 mk "$tmp/ov"; b="$tmp/base"; rm -rf "$b"; mkdir -p "$b/dot_local/bin" "$b/dot_config"
-out=$(OVERLAY_SRC="$tmp/ov" BASE_SRC="$b" sh "$script" 2>&1) && rc=0 || rc=$?
+out=$(OVERLAY_SRC="$tmp/ov" BASE_SRC="$b" python3 "$script" 2>&1) && rc=0 || rc=$?
 [ "${rc:-0}" -eq 1 ] || { echo "FAIL(G): attr conflict should exit 1, got ${rc:-0}"; echo "$out"; exit 1; }
 echo "$out" | grep -q "CONFLICT.*'~/.local'" || { echo "FAIL(G): .local conflict not flagged"; echo "$out"; exit 1; }
 echo "$out" | grep -q "^  CONFLICT    directory '~/.local' is managed by both layers with different attributes" \
@@ -267,7 +269,7 @@ mk "$tmp/ov"; b="$tmp/base"; rm -rf "$b"; mkdir -p "$b/private_dot_local/bin" "$
 _par=$(cd "$tmp/ov" && find . -maxdepth 1 -type d -name '*dot_local' | sed 's|^\./||' | head -1)
 [ -n "$_par" ] || { mkdir -p "$tmp/ov/private_dot_local"; _par=private_dot_local; }
 rm -rf "$tmp/ov/$_par"; mkdir -p "$tmp/ov/private_dot_local/private_bin"
-out=$(OVERLAY_SRC="$tmp/ov" BASE_SRC="$b" sh "$script" 2>&1) && rc=0 || rc=$?
+out=$(OVERLAY_SRC="$tmp/ov" BASE_SRC="$b" python3 "$script" 2>&1) && rc=0 || rc=$?
 [ "${rc:-0}" -eq 1 ] || { echo "FAIL(G2): nested attr conflict should exit 1, got ${rc:-0}"; echo "$out"; exit 1; }
 echo "$out" | grep -qF "git mv 'private_dot_local/private_bin' 'private_dot_local/bin'" || { echo "FAIL(G2): nested fix not named"; echo "$out"; exit 1; }
 echo "ok:   nested co-owned dir conflict flagged with the rename of that component only"
@@ -277,7 +279,7 @@ echo "ok:   nested co-owned dir conflict flagged with the rename of that compone
 mk "$tmp/ovr"; mkdir -p "$tmp/ovroot"; rm -rf "$tmp/ovroot/home"; mv "$tmp/ovr" "$tmp/ovroot/home"
 echo home > "$tmp/ovroot/.chezmoiroot"
 b="$tmp/base"; rm -rf "$b"; mkdir -p "$b/dot_local/bin" "$b/dot_config"
-out=$(OVERLAY_SRC="$tmp/ovroot" BASE_SRC="$b" sh "$script" 2>&1) && rc=0 || rc=$?
+out=$(OVERLAY_SRC="$tmp/ovroot" BASE_SRC="$b" python3 "$script" 2>&1) && rc=0 || rc=$?
 echo "$out" | grep -q "moves the source root to home" || { echo "FAIL(R): .chezmoiroot not honored"; echo "$out"; exit 1; }
 echo "$out" | grep -q "CONFLICT.*'~/.local'" || { echo "FAIL(R): conflict under a moved source root not found"; echo "$out"; exit 1; }
 echo "ok:   .chezmoiroot honored; a conflict under the moved root is found"
@@ -288,19 +290,19 @@ echo "ok:   .chezmoiroot honored; a conflict under the moved root is found"
 mk "$tmp/ov"; rm -rf "$tmp/ov/private_dot_local"
 printf '[".local/share/thing"]\n    type = "git-repo"\n    url = "https://example.invalid/r.git"\n' > "$tmp/ov/.chezmoiexternal.toml"
 b="$tmp/base"; rm -rf "$b"; mkdir -p "$b/private_dot_local/bin" "$b/dot_config"
-out=$(OVERLAY_SRC="$tmp/ov" BASE_SRC="$b" sh "$script" 2>&1) && rc=0 || rc=$?
+out=$(OVERLAY_SRC="$tmp/ov" BASE_SRC="$b" python3 "$script" 2>&1) && rc=0 || rc=$?
 [ "${rc:-0}" -eq 1 ] || { echo "FAIL(X): external-parent conflict should exit 1, got ${rc:-0}"; echo "$out"; exit 1; }
 echo "$out" | grep -q "CONFLICT.*'~/.local'.*parent of an external" || { echo "FAIL(X): conflict from an external's parent not found"; echo "$out"; exit 1; }
 echo "$out" | grep -qF "touch 'private_dot_local/.keep'" || { echo "FAIL(X): the .keep fix not named"; echo "$out"; exit 1; }
 mkdir -p "$tmp/ov/private_dot_local"; : > "$tmp/ov/private_dot_local/.keep"
-out=$(OVERLAY_SRC="$tmp/ov" BASE_SRC="$b" sh "$script" 2>&1) && rc=0 || rc=$?
+out=$(OVERLAY_SRC="$tmp/ov" BASE_SRC="$b" python3 "$script" 2>&1) && rc=0 || rc=$?
 echo "$out" | grep -q "CONFLICT.*'~/.local'" && { echo "FAIL(X): the declared directory is still reported"; echo "$out"; exit 1; }
 rm -f "$tmp/ov/.chezmoiexternal.toml"
 echo "ok:   an external's implied parent conflicting with the base is found, with its fix; the fix clears it"
 
 # Case H — clean fake base + complete overlay, agreeing attrs -> exit 0, NO false-positive CONFLICT.
 mk "$tmp/ov"; mkbase "$tmp/base"
-out=$(OVERLAY_SRC="$tmp/ov" BASE_SRC="$tmp/base" sh "$script" 2>&1) && rc=0 || rc=$?
+out=$(OVERLAY_SRC="$tmp/ov" BASE_SRC="$tmp/base" python3 "$script" 2>&1) && rc=0 || rc=$?
 [ "${rc:-0}" -eq 0 ] || { echo "FAIL(H): clean cross-layer should exit 0, got ${rc:-0}"; echo "$out"; exit 1; }
 if echo "$out" | grep -q 'CONFLICT'; then echo "FAIL(H): false-positive CONFLICT"; echo "$out"; exit 1; fi
 echo "ok:   clean cross-layer passes, no false positive (exit 0)"
@@ -313,7 +315,7 @@ echo "ok:   clean cross-layer passes, no false positive (exit 0)"
 mk "$tmp/ovt"
 mv "$tmp/ovt/dot_dotlocal/Brewfile.role" "$tmp/ovt/dot_dotlocal/Brewfile.role.tmpl"
 mv "$tmp/ovt/dot_dotlocal/ssh/config"    "$tmp/ovt/dot_dotlocal/ssh/config.tmpl"
-out=$(OVERLAY_SRC="$tmp/ovt" sh "$script" 2>&1) && rc=0 || rc=$?
+out=$(OVERLAY_SRC="$tmp/ovt" python3 "$script" 2>&1) && rc=0 || rc=$?
 [ "$rc" -eq 0 ] || { echo "FAIL(E): .tmpl-authored overlay reported non-compliant (exit $rc)"; echo "$out"; exit 1; }
 echo "$out" | grep -q 'MISSING' && { echo "FAIL(E): .tmpl pieces flagged MISSING"; echo "$out"; exit 1; }
 echo "ok:   required pieces authored as .tmpl are recognized"
@@ -326,7 +328,7 @@ mk "$tmp/ovf"
 bs="$tmp/basef"; mkdir -p "$bs/dot_config/demo" "$tmp/ovf/dot_config/demo"
 echo 'base version'    > "$bs/dot_config/demo/thing.conf"
 echo 'overlay version' > "$tmp/ovf/dot_config/demo/thing.conf"
-out=$(OVERLAY_SRC="$tmp/ovf" BASE_SRC="$bs" sh "$script" 2>&1) && rc=0 || rc=$?
+out=$(OVERLAY_SRC="$tmp/ovf" BASE_SRC="$bs" python3 "$script" 2>&1) && rc=0 || rc=$?
 [ "${rc:-0}" -eq 1 ] || { echo "FAIL(F): co-owned file not flagged (exit ${rc:-0})"; echo "$out"; exit 1; }
 echo "$out" | grep -q "co-owned" || { echo "FAIL(F): no co-owned file message"; echo "$out"; exit 1; }
 echo "ok:   the same target file owned by both layers is flagged"
@@ -340,7 +342,7 @@ for d in "$bsn" "$tmp/ovn"; do
   echo x > "$d/node_modules/demo/index.js"; echo x > "$d/tools/nx/suites.js"
   echo '{}' > "$d/package.json"; echo '{}' > "$d/package-lock.json"; echo '{}' > "$d/nx.json"
 done
-out=$(OVERLAY_SRC="$tmp/ovn" BASE_SRC="$bsn" sh "$script" 2>&1) && rc=0 || rc=$?
+out=$(OVERLAY_SRC="$tmp/ovn" BASE_SRC="$bsn" python3 "$script" 2>&1) && rc=0 || rc=$?
 echo "$out" | grep -q "co-owned" && { echo "FAIL(F2): the Nx workspace was walked as deployed targets"; echo "$out"; exit 1; }
 [ "${rc:-0}" -eq 0 ] || { echo "FAIL(F2): exit ${rc:-0} on trees that differ only in the Nx workspace"; echo "$out"; exit 1; }
 echo "ok:   the Nx workspace is not a target in either tree"
@@ -348,7 +350,7 @@ echo "ok:   the Nx workspace is not a target in either tree"
 # Case G — chezmoi METADATA present in both trees is not a collision (it is never a target).
 mk "$tmp/ovg"; bs2="$tmp/baseg"; mkdir -p "$bs2"
 printf 'README.md\n' > "$bs2/.chezmoiignore"; printf 'README.md\n' > "$tmp/ovg/.chezmoiignore"
-out=$(OVERLAY_SRC="$tmp/ovg" BASE_SRC="$bs2" sh "$script" 2>&1) && rc=0 || rc=$?
+out=$(OVERLAY_SRC="$tmp/ovg" BASE_SRC="$bs2" python3 "$script" 2>&1) && rc=0 || rc=$?
 echo "$out" | grep -q 'co-owned file' && { echo "FAIL(G): metadata false-positived"; echo "$out"; exit 1; }
 echo "ok:   chezmoi metadata in both trees is not a collision"
 
@@ -358,7 +360,7 @@ echo "ok:   chezmoi metadata in both trees is not a collision"
 mk "$tmp/ovs"; bs4="$tmp/bases"; mkdir -p "$bs4"
 echo '#!/bin/sh' > "$bs4/run_onchange_after_generate-x.sh.tmpl"
 echo '#!/bin/sh' > "$tmp/ovs/run_onchange_after_generate-x.sh.tmpl"
-out=$(OVERLAY_SRC="$tmp/ovs" BASE_SRC="$bs4" sh "$script" 2>&1) && rc=0 || rc=$?
+out=$(OVERLAY_SRC="$tmp/ovs" BASE_SRC="$bs4" python3 "$script" 2>&1) && rc=0 || rc=$?
 echo "$out" | grep -q 'co-owned file' && { echo "FAIL(G2): same-named run_ scripts false-positived"; echo "$out"; exit 1; }
 [ "${rc:-0}" -eq 0 ] || { echo "FAIL(G2): same-named run_ scripts should not fail the doctor, got ${rc:-0}"; echo "$out"; exit 1; }
 echo "ok:   same-named run_ scripts in both trees are not a collision"
@@ -369,7 +371,7 @@ echo "ok:   same-named run_ scripts in both trees are not a collision"
 mk "$tmp/ovh"; bs3="$tmp/baseh"; mkdir -p "$bs3"
 printf 'CLAUDE.md\n' > "$bs3/.chezmoiignore"; printf 'CLAUDE.md\n' > "$tmp/ovh/.chezmoiignore"
 echo 'ctx' > "$bs3/CLAUDE.md"; echo 'ctx' > "$tmp/ovh/CLAUDE.md"
-out=$(OVERLAY_SRC="$tmp/ovh" BASE_SRC="$bs3" sh "$script" 2>&1) && rc=0 || rc=$?
+out=$(OVERLAY_SRC="$tmp/ovh" BASE_SRC="$bs3" python3 "$script" 2>&1) && rc=0 || rc=$?
 echo "$out" | grep -q 'co-owned file' && { echo "FAIL(H): ignored file reported as a collision"; echo "$out"; exit 1; }
 [ "${rc:-0}" -eq 0 ] || { echo "FAIL(H): unexpected non-zero exit ${rc:-0}"; echo "$out"; exit 1; }
 echo "ok:   a file both trees ignore is not a collision"
@@ -379,7 +381,7 @@ echo "ok:   a file both trees ignore is not a collision"
 # if they were paths, in the one summary whose job is to warn before a deletion.
 mk "$tmp/ovi"
 printf '.dotlocal/always\n{{ if not .someFlag }}\n.dotlocal/guarded\n{{ end }}\n' > "$tmp/ovi/.chezmoiremove"
-out=$(OVERLAY_SRC="$tmp/ovi" sh "$script" 2>&1) || true
+out=$(OVERLAY_SRC="$tmp/ovi" python3 "$script" 2>&1) || true
 echo "$out" | grep -q 'removes.*{{' && { echo "FAIL(I): template control line shown as a target"; echo "$out"; exit 1; }
 echo "$out" | grep -q 'removes.*\.dotlocal/always.*ALWAYS' || { echo "FAIL(I): unguarded entry not marked ALWAYS"; echo "$out"; exit 1; }
 echo "$out" | grep -q 'removes.*\.dotlocal/guarded.*ONLY IF' || { echo "FAIL(I): guarded entry not marked conditional"; echo "$out"; exit 1; }
@@ -396,7 +398,7 @@ mkskills() { # $1=base $2=overlay : a base skill pointing at an overlay fragment
 # Case J — a base skill whose fragment the overlay supplies: reported OK, non-gating.
 mk "$tmp/ovj"; bj="$tmp/basej"; mkskills "$bj" "$tmp/ovj"
 echo 'domain half' > "$tmp/ovj/dot_dotlocal/skills/demo.md"
-out=$(OVERLAY_SRC="$tmp/ovj" BASE_SRC="$bj" sh "$script" 2>&1) && rc=0 || rc=$?
+out=$(OVERLAY_SRC="$tmp/ovj" BASE_SRC="$bj" python3 "$script" 2>&1) && rc=0 || rc=$?
 [ "${rc:-0}" -eq 0 ] || { echo "FAIL(J): satisfied fragment should not gate (exit ${rc:-0})"; echo "$out"; exit 1; }
 echo "$out" | grep -q 'Tier S.*demo' || { echo "FAIL(J): skills tier not reported"; echo "$out"; exit 1; }
 echo "ok:   Tier S reports a satisfied hybrid fragment"
@@ -404,7 +406,7 @@ echo "ok:   Tier S reports a satisfied hybrid fragment"
 # Case K — the fragment is MISSING: warned, but not a hard failure (per the ADR: an optional
 # capability's missing fragment is not fatal; the public half still stands alone).
 mk "$tmp/ovk"; bk="$tmp/basek"; mkskills "$bk" "$tmp/ovk"
-out=$(OVERLAY_SRC="$tmp/ovk" BASE_SRC="$bk" sh "$script" 2>&1) && rc=0 || rc=$?
+out=$(OVERLAY_SRC="$tmp/ovk" BASE_SRC="$bk" python3 "$script" 2>&1) && rc=0 || rc=$?
 echo "$out" | grep -q 'WARN.*demo.md' || { echo "FAIL(K): missing fragment not warned"; echo "$out"; exit 1; }
 [ "${rc:-0}" -eq 0 ] || { echo "FAIL(K): missing fragment must warn, not gate (exit ${rc:-0})"; echo "$out"; exit 1; }
 echo "ok:   a missing hybrid fragment warns without gating"
@@ -415,65 +417,65 @@ mk "$tmp/ovl"; bl="$tmp/basel"; mkskills "$bl" "$tmp/ovl"
 echo 'domain half' > "$tmp/ovl/dot_dotlocal/skills/demo.md"
 printf '# vocab\nSEKRITHOST\n' > "$tmp/ovl/dot_dotlocal/git-leak-markers"
 printf 'ssh SEKRITHOST for the thing\n' >> "$bl/dot_claude/skills/demo/SKILL.md"
-out=$(OVERLAY_SRC="$tmp/ovl" BASE_SRC="$bl" sh "$script" 2>&1) && rc=0 || rc=$?
+out=$(OVERLAY_SRC="$tmp/ovl" BASE_SRC="$bl" python3 "$script" 2>&1) && rc=0 || rc=$?
 [ "${rc:-0}" -eq 1 ] || { echo "FAIL(L): private vocab in a public skill must gate (exit ${rc:-0})"; echo "$out"; exit 1; }
 echo "ok:   private vocabulary in a public base skill is a hard failure"
 
 # ---- the manifest's schema, through fleet-decl --check on the deployed record ----
 mk "$tmp/ovm"
 printf 'projects:\n  alpha:\n    scope: internal/alpha\n' > "$tmp/mani-bad.yaml"
-out=$(FLEET_RECORD="$tmp/mani-bad.yaml" OVERLAY_SRC="$tmp/ovm" sh "$script" 2>&1) && rc=0 || rc=$?
+out=$(FLEET_RECORD="$tmp/mani-bad.yaml" OVERLAY_SRC="$tmp/ovm" python3 "$script" 2>&1) && rc=0 || rc=$?
 [ "${rc:-0}" -eq 1 ] || { echo "FAIL(M1): a manifest finding must gate (exit ${rc:-0})"; echo "$out"; exit 1; }
 printf '%s\n' "$out" | grep -q 'policy-missing' || { echo "FAIL(M1): the finding is not named"; echo "$out"; exit 1; }
 printf '%s\n' "$out" | grep -qxF '  MISSING     manifest: [policy-missing] alpha: no leakPolicy declared' \
   || { echo "FAIL(M1): the finding is not reported as an indented MISSING manifest line"; echo "$out"; exit 1; }
 echo "ok:   a manifest schema finding gates, and is named"
-out=$(FLEET_RECORD="$tmp/no-such.yaml" OVERLAY_SRC="$tmp/ovm" sh "$script" 2>&1) && rc=0 || rc=$?
+out=$(FLEET_RECORD="$tmp/no-such.yaml" OVERLAY_SRC="$tmp/ovm" python3 "$script" 2>&1) && rc=0 || rc=$?
 [ "${rc:-0}" -eq 0 ] || { echo "FAIL(M2): an undeployed manifest must not gate (exit ${rc:-0})"; echo "$out"; exit 1; }
 printf '%s\n' "$out" | grep -q 'manifest' || { echo "FAIL(M2): an undeployed manifest must be reported"; echo "$out"; exit 1; }
 echo "ok:   an undeployed manifest is reported, not gated"
 
 # ---- the global gitignore carries every base default (the skeleton's example is the list) ----
 mk "$tmp/ovg2"; grep -vx '.envrc' "$tmp/ovg2/dot_gitignore_global" > "$tmp/gi" && mv "$tmp/gi" "$tmp/ovg2/dot_gitignore_global"
-out=$(OVERLAY_SRC="$tmp/ovg2" sh "$script" 2>&1) && rc=0 || rc=$?
+out=$(OVERLAY_SRC="$tmp/ovg2" python3 "$script" 2>&1) && rc=0 || rc=$?
 [ "${rc:-0}" -eq 1 ] || { echo "FAIL(G1): a missing default ignore must gate (exit ${rc:-0})"; echo "$out"; exit 1; }
 printf '%s\n' "$out" | grep -q '\.envrc' || { echo "FAIL(G1): the missing line is not named"; echo "$out"; exit 1; }
 echo "ok:   a global gitignore missing a base default gates, naming the line"
 # The report must be actionable: it prints the exact lines to append, and appending exactly those
 # brings the overlay to the default set. (The drift went unnoticed when it only named each line.)
 mk "$tmp/ovg4"; grep -vxE '\.envrc|\.worktrees/' "$tmp/ovg4/dot_gitignore_global" > "$tmp/gi" && mv "$tmp/gi" "$tmp/ovg4/dot_gitignore_global"
-out=$(OVERLAY_SRC="$tmp/ovg4" sh "$script" 2>&1) && rc=0 || rc=$?
+out=$(OVERLAY_SRC="$tmp/ovg4" python3 "$script" 2>&1) && rc=0 || rc=$?
 printf '%s\n' "$out" | grep -q 'fix: append these lines to dot_gitignore_global' || { echo "FAIL(G4): no fix is given for missing defaults"; echo "$out"; exit 1; }
 printf '%s\n' "$out" | awk '/fix: append these lines/ {f=1; next} f && /^    [^ ]/ {sub(/^    /, ""); print; next} f {exit}' > "$tmp/append.txt"
 [ "$(wc -l < "$tmp/append.txt" | tr -d ' ')" -eq 2 ] || { echo "FAIL(G4): expected exactly the 2 missing lines to be printed"; cat "$tmp/append.txt"; exit 1; }
 cat "$tmp/append.txt" >> "$tmp/ovg4/dot_gitignore_global"
-out=$(OVERLAY_SRC="$tmp/ovg4" sh "$script" 2>&1) && rc=0 || rc=$?
+out=$(OVERLAY_SRC="$tmp/ovg4" python3 "$script" 2>&1) && rc=0 || rc=$?
 [ "${rc:-0}" -eq 0 ] || { echo "FAIL(G4): appending the printed lines did not satisfy the check (exit ${rc:-0})"; echo "$out"; exit 1; }
 echo "ok:   the missing defaults are printed as lines to append, and appending them satisfies the check"
 mk "$tmp/ovg3"; rm "$tmp/ovg3/dot_gitignore_global"
-out=$(OVERLAY_SRC="$tmp/ovg3" sh "$script" 2>&1) && rc=0 || rc=$?
+out=$(OVERLAY_SRC="$tmp/ovg3" python3 "$script" 2>&1) && rc=0 || rc=$?
 [ "${rc:-0}" -eq 1 ] || { echo "FAIL(G2): no global gitignore must gate (exit ${rc:-0})"; echo "$out"; exit 1; }
 echo "ok:   an overlay with no global gitignore gates"
 # ---- Tier H: the leak-guard is the base's; a domain enables it by supplying its pattern files ----
 mk "$tmp/ovh1"
-out=$(OVERLAY_SRC="$tmp/ovh1" sh "$script" 2>&1) && rc=0 || rc=$?
+out=$(OVERLAY_SRC="$tmp/ovh1" python3 "$script" 2>&1) && rc=0 || rc=$?
 printf '%s\n' "$out" | grep -q 'Tier H: leak-guard not configured' || { echo "FAIL(H1): an overlay with no pattern files is not reported as unconfigured"; echo "$out"; exit 1; }
 echo "ok:   Tier H: no pattern files reads as not configured"
 mk "$tmp/ovh2"; printf '\\bZZP-[0-9]+\n' > "$tmp/ovh2/dot_dotlocal/git-leak-markers"
 printf 'private-url=^/srv/private/\nprobe-marker=ZZP-999\n' > "$tmp/ovh2/dot_dotlocal/git-leak-policy"
-out=$(OVERLAY_SRC="$tmp/ovh2" sh "$script" 2>&1) && rc=0 || rc=$?
+out=$(OVERLAY_SRC="$tmp/ovh2" python3 "$script" 2>&1) && rc=0 || rc=$?
 [ "${rc:-0}" -eq 0 ] || { echo "FAIL(H2): a configured guard must not gate (exit ${rc:-0})"; echo "$out"; exit 1; }
 printf '%s\n' "$out" | grep -q 'OK .*Tier H: leak-guard configured' || { echo "FAIL(H2): a configured guard is not reported"; echo "$out"; exit 1; }
 echo "ok:   Tier H: pattern files read as configured"
 mk "$tmp/ovh3"; printf '\\bZZP-[0-9]+\n' > "$tmp/ovh3/dot_dotlocal/git-leak-markers"
 printf 'private-url=^/srv/private/\n' > "$tmp/ovh3/dot_dotlocal/git-leak-policy"
-out=$(OVERLAY_SRC="$tmp/ovh3" sh "$script" 2>&1) && rc=0 || rc=$?
+out=$(OVERLAY_SRC="$tmp/ovh3" python3 "$script" 2>&1) && rc=0 || rc=$?
 printf '%s\n' "$out" | grep -q 'advisory .*Tier H.*probe-marker' || { echo "FAIL(H3): a configured guard without a probe marker is not flagged"; echo "$out"; exit 1; }
 echo "ok:   Tier H: a configured guard without probe-marker= is flagged"
 # ---- Tier H: a pattern file that exists but holds no pattern refuses every commit once deployed ----
 mk "$tmp/ovh4"; printf '# a scaffold comment\n\n   \n# another\n' > "$tmp/ovh4/dot_dotlocal/git-leak-markers"
 printf 'private-url=^/srv/private/\nprobe-marker=ZZP-999\n' > "$tmp/ovh4/dot_dotlocal/git-leak-policy"
-out=$(OVERLAY_SRC="$tmp/ovh4" sh "$script" 2>&1) && rc=0 || rc=$?
+out=$(OVERLAY_SRC="$tmp/ovh4" python3 "$script" 2>&1) && rc=0 || rc=$?
 printf '%s\n' "$out" | grep -q 'WARN .*Tier H.*git-leak-markers.*no patterns' || { echo "FAIL(H4): a comment-only markers file is not flagged"; echo "$out"; exit 1; }
 printf '%s\n' "$out" | grep -q 'delete it' || { echo "FAIL(H4): the flag does not give the fix"; echo "$out"; exit 1; }
 [ "${rc:-0}" -eq 0 ] || { echo "FAIL(H4): the flag is advisory and must not gate (exit ${rc:-0})"; echo "$out"; exit 1; }
@@ -481,7 +483,7 @@ echo "ok:   Tier H: a comment-only pattern file is flagged with its fix"
 # a zero-byte sensitive file is the same trap; a populated markers file beside it is not flagged
 mk "$tmp/ovh5"; printf '\\bZZP-[0-9]+\n' > "$tmp/ovh5/dot_dotlocal/git-leak-markers"; : > "$tmp/ovh5/dot_dotlocal/git-leak-sensitive"
 printf 'private-url=^/srv/private/\nprobe-marker=ZZP-999\n' > "$tmp/ovh5/dot_dotlocal/git-leak-policy"
-out=$(OVERLAY_SRC="$tmp/ovh5" sh "$script" 2>&1) && rc=0 || rc=$?
+out=$(OVERLAY_SRC="$tmp/ovh5" python3 "$script" 2>&1) && rc=0 || rc=$?
 printf '%s\n' "$out" | grep -q 'WARN .*Tier H.*git-leak-sensitive.*no patterns' || { echo "FAIL(H5): an empty sensitive file is not flagged"; echo "$out"; exit 1; }
 printf '%s\n' "$out" | grep -q 'WARN .*Tier H.*git-leak-markers.*no patterns' && { echo "FAIL(H5): a populated markers file was flagged"; echo "$out"; exit 1; }
 echo "ok:   Tier H: only the patternless file is flagged"
@@ -490,22 +492,22 @@ echo "ok:   Tier H: only the patternless file is flagged"
 # patterns stay narrow. The doctor says so at CONSIDER level and leaves the choice to the machine.
 mk "$tmp/ovd1"; printf '\\bZZP-[0-9]+\n' > "$tmp/ovd1/dot_dotlocal/git-leak-markers"
 printf 'private-url=^/srv/private/\nprobe-marker=ZZP-999\n' > "$tmp/ovd1/dot_dotlocal/git-leak-policy"
-out=$(OVERLAY_SRC="$tmp/ovd1" FLEET_DEVEL_ROOT="$tmp" sh "$script" 2>&1) && rc=0 || rc=$?
+out=$(OVERLAY_SRC="$tmp/ovd1" FLEET_DEVEL_ROOT="$tmp" python3 "$script" 2>&1) && rc=0 || rc=$?
 printf '%s\n' "$out" | grep -q 'CONSIDER .*overlay repository is not declared in the fleet record' || { echo "FAIL(D1): an undeclared overlay is not flagged"; echo "$out"; exit 1; }
 printf '%s\n' "$out" | grep -q 'leakPolicy: internal' || { echo "FAIL(D1): the note does not say how to declare it"; echo "$out"; exit 1; }
 [ "${rc:-0}" -eq 0 ] || { echo "FAIL(D1): the note must not gate (exit ${rc:-0})"; echo "$out"; exit 1; }
 echo "ok:   Tier H: an undeclared overlay repository is a CONSIDER note, not a failure"
 printf 'projects:\n  alpha:\n    scope: internal/alpha\n    leakPolicy: private\n  ovl:\n    scope: ovd1\n    leakPolicy: internal\n' > "$tmp/mani-decl.yaml"
-out=$(FLEET_RECORD="$tmp/mani-decl.yaml" OVERLAY_SRC="$tmp/ovd1" FLEET_DEVEL_ROOT="$tmp" sh "$script" 2>&1) && rc=0 || rc=$?
+out=$(FLEET_RECORD="$tmp/mani-decl.yaml" OVERLAY_SRC="$tmp/ovd1" FLEET_DEVEL_ROOT="$tmp" python3 "$script" 2>&1) && rc=0 || rc=$?
 printf '%s\n' "$out" | grep -q 'CONSIDER .*overlay repository' && { echo "FAIL(D2): a declared overlay is still flagged"; echo "$out"; exit 1; }
 printf '%s\n' "$out" | grep -q 'OK .*overlay repository is declared in the fleet record' || { echo "FAIL(D2): a declared overlay is not confirmed"; echo "$out"; exit 1; }
 echo "ok:   Tier H: a declared overlay repository is not flagged"
 printf 'projects:\n  ovl:\n    scope: ovd1\n' > "$tmp/mani-nopolicy.yaml"
-out=$(FLEET_RECORD="$tmp/mani-nopolicy.yaml" OVERLAY_SRC="$tmp/ovd1" FLEET_DEVEL_ROOT="$tmp" sh "$script" 2>&1) || true
+out=$(FLEET_RECORD="$tmp/mani-nopolicy.yaml" OVERLAY_SRC="$tmp/ovd1" FLEET_DEVEL_ROOT="$tmp" python3 "$script" 2>&1) || true
 printf '%s\n' "$out" | grep -q 'CONSIDER .*declares no leakPolicy' || { echo "FAIL(D3): an entry without leakPolicy is not flagged"; echo "$out"; exit 1; }
 echo "ok:   Tier H: an overlay entry with no leakPolicy is flagged"
 printf 'not: a record\n' > "$tmp/mani-bad.yaml"
-out=$(FLEET_RECORD="$tmp/mani-bad.yaml" OVERLAY_SRC="$tmp/ovd1" FLEET_DEVEL_ROOT="$tmp" sh "$script" 2>&1) || true
+out=$(FLEET_RECORD="$tmp/mani-bad.yaml" OVERLAY_SRC="$tmp/ovd1" FLEET_DEVEL_ROOT="$tmp" python3 "$script" 2>&1) || true
 printf '%s\n' "$out" | grep -q 'WARN .*fleet record is unreadable' || { echo "FAIL(D4): an unreadable record is not reported as such"; echo "$out"; exit 1; }
 printf '%s\n' "$out" | grep -q 'CONSIDER .*not declared' && { echo "FAIL(D4): an unreadable record was reported as undeclared"; echo "$out"; exit 1; }
 echo "ok:   Tier H: an unreadable record is reported, not guessed at"
@@ -520,16 +522,16 @@ cat > "$tmp/gc-hooks" <<'EOF2'
 	command = true
 	event = pre-commit
 EOF2
-out=$(GIT_CONFIG_GLOBAL="$tmp/gc-hooks" OVERLAY_SRC="$tmp/nope" sh "$script" --machine 2>&1) || true
+out=$(GIT_CONFIG_GLOBAL="$tmp/gc-hooks" OVERLAY_SRC="$tmp/nope" python3 "$script" --machine 2>&1) || true
 printf '%s\n' "$out" | grep -q 'global configured hooks.*ai-coauthor' || { echo "FAIL(K1): fixture hooks not listed"; echo "$out"; exit 1; }
 printf '%s\n' "$out" | grep 'global configured hooks' | grep -q 'disabled' && { echo "FAIL(K1): an enabled hook is shown as disabled"; echo "$out"; exit 1; }
 printf '[ai-coauthor]\n\tenabled = false\n' >> "$tmp/gc-hooks"
-out=$(GIT_CONFIG_GLOBAL="$tmp/gc-hooks" OVERLAY_SRC="$tmp/nope" sh "$script" --machine 2>&1) || true
+out=$(GIT_CONFIG_GLOBAL="$tmp/gc-hooks" OVERLAY_SRC="$tmp/nope" python3 "$script" --machine 2>&1) || true
 printf '%s\n' "$out" | grep 'global configured hooks' | grep -q 'ai-coauthor (disabled by ai-coauthor.enabled=false)' || { echo "FAIL(K2): a disabled ai-coauthor is not shown as disabled"; echo "$out"; exit 1; }
 printf '%s\n' "$out" | grep 'global configured hooks' | grep -q 'other-hook' || { echo "FAIL(K2): the other hook vanished from the list"; echo "$out"; exit 1; }
 printf '%s\n' "$out" | grep 'global configured hooks' | grep 'other-hook (' && { echo "FAIL(K2): an unrelated hook was annotated"; echo "$out"; exit 1; }
 printf '[hook "other-hook"]\n\tenabled = false\n' >> "$tmp/gc-hooks"
-out=$(GIT_CONFIG_GLOBAL="$tmp/gc-hooks" OVERLAY_SRC="$tmp/nope" sh "$script" --machine 2>&1) || true
+out=$(GIT_CONFIG_GLOBAL="$tmp/gc-hooks" OVERLAY_SRC="$tmp/nope" python3 "$script" --machine 2>&1) || true
 printf '%s\n' "$out" | grep 'global configured hooks' | grep -q 'other-hook (disabled by hook.other-hook.enabled=false)' || { echo "FAIL(K3): git's own hook.<name>.enabled=false is not shown"; echo "$out"; exit 1; }
 echo "ok:   a configured hook that is switched off is listed as disabled, naming the setting"
 # ---- Tier W: workspace trust is advisory and prints names, never a path -------------------------
@@ -542,32 +544,32 @@ stub_trust() { # $1 exit status, $2 stdout
   chmod +x "$tmp/trbin/claude-trust-check"
 }
 stub_trust 0 ""
-out=$(PATH="$tmp/trbin:$tmp/dombin:$PATH" OVERLAY_SRC="$tmp/ov" sh "$script" 2>&1) && rc=0 || rc=$?
+out=$(PATH="$tmp/trbin:$tmp/dombin:$PATH" OVERLAY_SRC="$tmp/ov" python3 "$script" 2>&1) && rc=0 || rc=$?
 printf '%s\n' "$out" | grep -q 'OK .*Tier W' || { echo "FAIL(W1): all-trusted not reported"; echo "$out"; exit 1; }
 stub_trust 1 "alpha
 beta"
-out=$(PATH="$tmp/trbin:$tmp/dombin:$PATH" OVERLAY_SRC="$tmp/ov" sh "$script" 2>&1) && rc=0 || rc=$?
+out=$(PATH="$tmp/trbin:$tmp/dombin:$PATH" OVERLAY_SRC="$tmp/ov" python3 "$script" 2>&1) && rc=0 || rc=$?
 [ "$rc" -eq 0 ] || { echo "FAIL(W2): untrusted directories changed the exit status to $rc"; echo "$out"; exit 1; }
 printf '%s\n' "$out" | grep -q 'Tier W: 2 project(s) still need.*alpha beta' || { echo "FAIL(W2): count and names not reported"; echo "$out"; exit 1; }
 printf '%s\n' "$out" | grep -q 'accept the trust prompt' || { echo "FAIL(W2): no fix line"; echo "$out"; exit 1; }
 stub_trust 3 ""
-out=$(PATH="$tmp/trbin:$tmp/dombin:$PATH" OVERLAY_SRC="$tmp/ov" sh "$script" 2>&1) && rc=0 || rc=$?
+out=$(PATH="$tmp/trbin:$tmp/dombin:$PATH" OVERLAY_SRC="$tmp/ov" python3 "$script" 2>&1) && rc=0 || rc=$?
 printf '%s\n' "$out" | grep -q 'Tier W: workspace trust is unknown' || { echo "FAIL(W3): unknown not reported"; echo "$out"; exit 1; }
 rm -f "$tmp/trbin/claude-trust-check"
 # Absent by construction: on a machine where the base is applied the real tool is on PATH, so drop
 # every PATH directory that holds one rather than assuming the machine has none.
 notool=$(printf '%s' "$PATH" | tr ':' '\n' | while IFS= read -r d; do [ -x "$d/claude-trust-check" ] || printf '%s:' "$d"; done)
 notool=${notool%:}
-out=$(PATH="$tmp/dombin:$notool" OVERLAY_SRC="$tmp/ov" sh "$script" 2>&1) && rc=0 || rc=$?
+out=$(PATH="$tmp/dombin:$notool" OVERLAY_SRC="$tmp/ov" python3 "$script" 2>&1) && rc=0 || rc=$?
 printf '%s\n' "$out" | grep -q 'Tier W' && { echo "FAIL(W4): reported without the tool on PATH"; echo "$out"; exit 1; }
 # On the work domain (a stand-in chezmoi reports it) the check is skipped, saying how to run it;
 # OVERLAY_DOCTOR_TRUST=1 runs it there.
 stub_trust 0 ""
 printf '#!/bin/sh\n[ "$1" = data ] && { printf "{\\"domain\\":\\"work\\"}\\n"; exit 0; }\nexit 1\n' > "$tmp/trbin/chezmoi"; chmod +x "$tmp/trbin/chezmoi"
-out=$(PATH="$tmp/trbin:$PATH" OVERLAY_SRC="$tmp/ov" sh "$script" 2>&1) && rc=0 || rc=$?
+out=$(PATH="$tmp/trbin:$PATH" OVERLAY_SRC="$tmp/ov" python3 "$script" 2>&1) && rc=0 || rc=$?
 printf '%s\n' "$out" | grep -q 'skipped .*Tier W: .*work domain.*OVERLAY_DOCTOR_TRUST=1' || { echo "FAIL(W5): not skipped on the work domain"; echo "$out"; exit 1; }
 printf '%s\n' "$out" | grep -q 'OK .*Tier W' && { echo "FAIL(W5): the check ran on the work domain"; echo "$out"; exit 1; }
-out=$(PATH="$tmp/trbin:$PATH" OVERLAY_DOCTOR_TRUST=1 OVERLAY_SRC="$tmp/ov" sh "$script" 2>&1) && rc=0 || rc=$?
+out=$(PATH="$tmp/trbin:$PATH" OVERLAY_DOCTOR_TRUST=1 OVERLAY_SRC="$tmp/ov" python3 "$script" 2>&1) && rc=0 || rc=$?
 printf '%s\n' "$out" | grep -q 'OK .*Tier W' || { echo "FAIL(W6): OVERLAY_DOCTOR_TRUST=1 did not run it on the work domain"; echo "$out"; exit 1; }
 rm -f "$tmp/trbin/chezmoi" "$tmp/trbin/claude-trust-check"
 echo "ok:   Tier W: trust reported as advisory (all trusted, names needing a click, unknown, absent tool; skipped on work unless asked)"
@@ -580,7 +582,7 @@ stub_sg() { # $1 exit status, $2 stdout
   printf '#!/bin/sh\n[ "${1:-}" = check ] || exit 9\nprintf "%%s\\n" "%s"\nexit %s\n' "$2" "$1" > "$tmp/sgbin/sandbox-grants"
   chmod +x "$tmp/sgbin/sandbox-grants"
 }
-sgrun() { out=$(PATH="$tmp/sgbin:$tmp/dombin:$PATH" SANDBOX_GRANTS_FILE="$1" OVERLAY_SRC="$tmp/ov" sh "$script" 2>&1) && rc=0 || rc=$?; }
+sgrun() { out=$(PATH="$tmp/sgbin:$tmp/dombin:$PATH" SANDBOX_GRANTS_FILE="$1" OVERLAY_SRC="$tmp/ov" python3 "$script" 2>&1) && rc=0 || rc=$?; }
 stub_sg 0 "sandbox-grants: every in-session grant (3) is in ~/.claude/settings.json"; sgrun "$tmp/sg.json"
 printf '%s\n' "$out" | grep -q 'OK .*Tier G' || { echo "FAIL(G1): clean grants not reported"; echo "$out"; exit 1; }
 stub_sg 1 "MISSING  write grant ~/a (a) is not in x

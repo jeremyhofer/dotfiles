@@ -34,7 +34,7 @@ newrepo() {
   git -C "$r" config user.name Tester
   git -C "$r" config user.email tester@example.invalid
   git -C "$r" config commit.gpgsign false
-  git -C "$r" config hook.ai-coauthor.command "sh '$HOOK'"
+  git -C "$r" config hook.ai-coauthor.command "python3 '$HOOK'"
   git -C "$r" config hook.ai-coauthor.event prepare-commit-msg
   echo "$r"
 }

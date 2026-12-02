@@ -15,7 +15,7 @@ _tmp=${TMPDIR:-/tmp}; _tmp=${_tmp%/}
 d=$(mktemp -d "$_tmp/kb.XXXXXX"); trap 'rm -rf "$d"' EXIT
 # Empty XDG config so the config layer is skipped unless a case sets it explicitly.
 emptyxdg="$d/empty-xdg"; mkdir -p "$emptyxdg"
-kb() { XDG_CONFIG_HOME="$emptyxdg" sh "$KB" "$@"; }
+kb() { XDG_CONFIG_HOME="$emptyxdg" python3 "$KB" "$@"; }
 
 # 1) discovery via kb.toml marker (resolved root = dir holding it)
 mkdir -p "$d/mkb"; : > "$d/mkb/kb.toml"
@@ -46,21 +46,21 @@ root = "$d/cfgpersonal"
 [instance.work]
 root = "$d/cfgwork"
 EOF
-( cd "$d" && XDG_CONFIG_HOME="$xdg" sh "$KB" debug-root ) | grep -qx "$d/cfgdefault" \
+( cd "$d" && XDG_CONFIG_HOME="$xdg" python3 "$KB" debug-root ) | grep -qx "$d/cfgdefault" \
   || { echo "FAIL: config top-level root"; exit 1; }
 echo "ok:   config top-level root resolves"
 
 # 6) config named instance via --instance
-( cd "$d" && XDG_CONFIG_HOME="$xdg" sh "$KB" --instance personal debug-root ) | grep -qx "$d/cfgpersonal" \
+( cd "$d" && XDG_CONFIG_HOME="$xdg" python3 "$KB" --instance personal debug-root ) | grep -qx "$d/cfgpersonal" \
   || { echo "FAIL: config --instance personal"; exit 1; }
-( cd "$d" && XDG_CONFIG_HOME="$xdg" sh "$KB" --instance work debug-root ) | grep -qx "$d/cfgwork" \
+( cd "$d" && XDG_CONFIG_HOME="$xdg" python3 "$KB" --instance work debug-root ) | grep -qx "$d/cfgwork" \
   || { echo "FAIL: config --instance work"; exit 1; }
 echo "ok:   config named instances resolve"
 
 # 7) env overrides config; flag overrides config
-( cd "$d" && KB_ROOT="$d/envkb" XDG_CONFIG_HOME="$xdg" sh "$KB" debug-root ) | grep -qx "$d/envkb" \
+( cd "$d" && KB_ROOT="$d/envkb" XDG_CONFIG_HOME="$xdg" python3 "$KB" debug-root ) | grep -qx "$d/envkb" \
   || { echo "FAIL: env should override config"; exit 1; }
-( cd "$d" && XDG_CONFIG_HOME="$xdg" sh "$KB" --kb-root "$d/flagkb" debug-root ) | grep -qx "$d/flagkb" \
+( cd "$d" && XDG_CONFIG_HOME="$xdg" python3 "$KB" --kb-root "$d/flagkb" debug-root ) | grep -qx "$d/flagkb" \
   || { echo "FAIL: flag should override config"; exit 1; }
 echo "ok:   env and flag override config"
 

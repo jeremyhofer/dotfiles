@@ -6,7 +6,7 @@ set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 KB="$here/../private_dot_local/bin/executable_kb"
 [ -f "$KB" ] || { echo "FAIL: base does not ship kb"; exit 1; }
-kb() { sh "$KB" "$@"; }
+kb() { python3 "$KB" "$@"; }
 
 # --version prints something on stdout.
 kb --version | grep -q . || { echo "FAIL: --version prints nothing"; exit 1; }
@@ -24,5 +24,11 @@ echo "ok:   unknown subcommand reported on stderr"
 kb bogus >/dev/null 2>&1 && rc=0 || rc=$?
 [ "${rc:-0}" -eq 2 ] || { echo "FAIL: unknown should exit 2, got ${rc:-0}"; exit 1; }
 echo "ok:   unknown subcommand exits 2"
+
+# The line-2 shell launcher is covered here and nowhere else: every other case runs the file with
+# python3 (one process launch, not two), and this one runs it as `sh <file>`, which is how a caller
+# without the exec bit meets it.
+sh "$KB" help | grep -q 'usage: kb' || { echo "FAIL: sh <file> (the line-2 launcher) does not run kb"; exit 1; }
+echo "ok:   sh <file> runs kb through its line-2 launcher"
 
 echo "PASS"

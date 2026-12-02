@@ -42,7 +42,7 @@ print -n 'MMMM\n' > "$T/home/.claude/projects/$slug/memory/MEMORY.md"   # 5 byte
 print -n 'x' > "$T/home/.claude/agents"
 
 run() { CONTEXT_FOOTPRINT_HOME="$T/home" CONTEXT_FOOTPRINT_ROOT="$T/proj" \
-        CONTEXT_FOOTPRINT_STATE="$T/state.tsv" bash "$TOOL" "$@" 2>&1 }
+        CONTEXT_FOOTPRINT_STATE="$T/state.tsv" python3 "$TOOL" "$@" 2>&1 }
 
 out=$(run --no-delta)
 # 35 = mid.md (18) + deep.md (17). One hop alone would be 18, so this number distinguishes a
@@ -68,10 +68,10 @@ sk=$(bytes_col "$out" "skill descriptions")
 CONTEXT_BUDGET_TOKENS=1 run --no-delta >/dev/null; rc=$?
 (( rc == 0 )) && ok "over budget still exits 0 by default (reports, never gates)" || bad "default gated: rc=$rc"
 CONTEXT_BUDGET_TOKENS=1 CONTEXT_FOOTPRINT_HOME="$T/home" CONTEXT_FOOTPRINT_ROOT="$T/proj" \
-  CONTEXT_FOOTPRINT_STATE="$T/state.tsv" bash "$TOOL" --check --no-delta >/dev/null; rc=$?
+  CONTEXT_FOOTPRINT_STATE="$T/state.tsv" python3 "$TOOL" --check --no-delta >/dev/null; rc=$?
 (( rc == 1 )) && ok "--check exits 1 when over budget" || bad "--check did not fail over budget: rc=$rc"
 CONTEXT_BUDGET_TOKENS=999999 CONTEXT_FOOTPRINT_HOME="$T/home" CONTEXT_FOOTPRINT_ROOT="$T/proj" \
-  CONTEXT_FOOTPRINT_STATE="$T/state.tsv" bash "$TOOL" --check --no-delta >/dev/null; rc=$?
+  CONTEXT_FOOTPRINT_STATE="$T/state.tsv" python3 "$TOOL" --check --no-delta >/dev/null; rc=$?
 (( rc == 0 )) && ok "--check exits 0 when within budget" || bad "--check failed under budget: rc=$rc"
 
 # Delta needs two runs. The first writes state and has nothing to compare against.
@@ -184,7 +184,7 @@ hb=$(bytes_col "$out" "plugin hook injection")
 
 # Opting out must not report zero. A zero here is a lie shaped like a measurement.
 out=$(CONTEXT_FOOTPRINT_HOME="$T/home" CONTEXT_FOOTPRINT_ROOT="$T/proj" \
-      CONTEXT_FOOTPRINT_STATE="$T/state.tsv" bash "$TOOL" --no-hook-probe --no-delta 2>&1)
+      CONTEXT_FOOTPRINT_STATE="$T/state.tsv" python3 "$TOOL" --no-hook-probe --no-delta 2>&1)
 [[ "$out" == *"plugin hook injection"*"UNREADABLE"* || "$out" == *"not probed"* ]] \
     && ok "--no-hook-probe reports the hook channel UNMEASURED, never 0" \
     || bad "--no-hook-probe reported a hook row as zero/absent: $out"
@@ -228,9 +228,9 @@ rm -f "$T/home/.dotlocal/context-budget"
 # number for number, and a case that only the new code could pass would measure the port, not the tool.
 F="$T/fx2"; mkdir -p "$F/home/.claude" "$F/proj"
 frun() { CONTEXT_FOOTPRINT_HOME="$F/home" CONTEXT_FOOTPRINT_ROOT="$F/proj" \
-         CONTEXT_FOOTPRINT_STATE="$F/state.tsv" bash "$TOOL" "$@" 2>&1 }
+         CONTEXT_FOOTPRINT_STATE="$F/state.tsv" python3 "$TOOL" "$@" 2>&1 }
 frc()  { CONTEXT_FOOTPRINT_HOME="$F/home" CONTEXT_FOOTPRINT_ROOT="$F/proj" \
-         CONTEXT_FOOTPRINT_STATE="$F/state.tsv" bash "$TOOL" "$@" >/dev/null 2>&1; print -r -- $? }
+         CONTEXT_FOOTPRINT_STATE="$F/state.tsv" python3 "$TOOL" "$@" >/dev/null 2>&1; print -r -- $? }
 print -n 'aaaaaaaaa\n' > "$F/home/.claude/CLAUDE.md"           # 10 bytes
 rm -f "$F/state.tsv"
 
@@ -292,12 +292,14 @@ out=$(frun --no-delta)
     && ok "a description continued on the next line counts both lines (4+5=9)" || bad "continued description miscounted: $out"
 
 # The interface: --help, an unknown argument, and an environment that cannot be used.
-out=$(bash "$TOOL" --help 2>&1); rc=$?
+# This case runs the tool as `sh <file>`: it is the line-2 shell launcher's coverage. Every other
+# case runs it with python3, which is one process launch where `sh <file>` is two.
+out=$(sh "$TOOL" --help 2>&1); rc=$?
 [[ $rc == 0 && "$out" == "context-footprint "*" measure the always-on context a Claude session carries before it does any work."* \
    && "$out" == *"IT REPORTS, IT DOES NOT GATE"* && "$out" == *"Usage: context-footprint [--json] [--check] [--no-delta] [--no-hook-probe]"* \
    && "$out" == *"--no-hook-probe  do not execute plugin SessionStart hooks"* ]] \
     && ok "--help prints the header text and the usage, and exits 0" || bad "--help wrong (rc=$rc): $out"
-out=$(bash "$TOOL" --bogus 2>&1); rc=$?
+out=$(python3 "$TOOL" --bogus 2>&1); rc=$?
 [[ $rc == 2 && "$out" == "context-footprint: unknown argument '--bogus' (see --help)" ]] \
     && ok "an unknown argument exits 2 with the one-line message" || bad "unknown argument handled wrong (rc=$rc): $out"
 out=$(frun --json --no-delta)
