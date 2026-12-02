@@ -205,8 +205,8 @@ mutant meta-tests (`test_mutant_*`, one per row of `MUTANTS`) run in the landing
 | 687 | ...naming the roster worker | `test_serve_resume_of_a_listed_row_with_a_roster_worker_is_refused` |
 | 690 | resume is refused when the daemon roster cannot be read (fail closed) | `test_serve_resume_is_refused_when_the_roster_cannot_be_read` |
 | 693 | resume is refused for a listed row with no session id to look up | `test_serve_resume_is_refused_for_a_row_with_no_session_id` |
-| 697 | a respawn that brings no process up fails, though the row was listed all along | `test_serve_a_respawn_that_brings_no_process_up_fails` |
-| 699 | ...saying no process appeared | `test_serve_a_respawn_that_brings_no_process_up_fails` |
+| 697 | a respawn that brings no process up fails, though the row was listed all along | `test_serve_a_wake_that_brings_no_process_up_fails` |
+| 699 | ...saying no process appeared | `test_serve_a_wake_that_brings_no_process_up_fails` |
 | 708 | a second runner does not serve a queue another holds | `test_serve_a_second_runner_leaves_the_queue_to_the_first` |
 | 711 | once the lock is free the request is served | `test_serve_a_second_runner_leaves_the_queue_to_the_first` |
 | 723 | --loop serves the queue on its first pass | `test_contract_loop_serves_each_pass_and_ends_on_sigterm` |

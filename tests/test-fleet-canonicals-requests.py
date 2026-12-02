@@ -30,7 +30,7 @@ HOW THIS RUNS FAST (the shell suite it replaced took two minutes)
   `claude` stub and the real `fleet-canonicals` verbs (up, down, refresh) as processes, exactly as
   the runner does; only the interpreter start of `fleet-canonicals -> python3 -> queue` is skipped.
 * A virtual clock where a case waited for time to pass (a waiting request's `since`), and a
-  respawn wait of 0 where a case waited for a process that never comes.
+  resume wait of 0 where a case waited for a process that never comes.
 
 WHAT IN-PROCESS CANNOT SEE: the layer between the machine and the queue. CONTRACT tests
 (`test_contract_*`) run the real chain `fleet-canonicals -> python3 -> queue` as
@@ -116,11 +116,24 @@ printf '%s\n' "$*" >> "$CLAUDE_LOG"
 printf '%s\n' "$PATH" > "$CLAUDE_LOG.path"
 case "$1" in
   --version) printf '%s (Claude Code)\n' "${CLAUDE_STUB_VERSION:-2.1.332}" ;;
-  respawn) jq --arg i "$2" 'map(if .id == $i then .state = "working" | .live = true else . end)' "$AGENTS" > "$AGENTS.n" && mv "$AGENTS.n" "$AGENTS"
-           # A respawned session runs under the daemon, so its roster lists a worker for it, unless
-           # the fixture says the respawn brought no process up.
-           sid=$(jq -r --arg i "$2" '.[] | select(.id == $i) | .sessionId' "$AGENTS")
-           [ -n "${RESPAWN_NO_PROCESS:-}" ] || { jq --arg sid "$sid" '.workers[$sid] = {pid: 1, sessionId: $sid}' "$ROSTER" > "$ROSTER.n" && mv "$ROSTER.n" "$ROSTER"; } ;;
+  --bg)    # `fleet-canonicals resume`'s wake: exactly `--bg --resume <uuid> <prompt>`. The fixture's
+           # transcript for a row is named by the row's id, so the uuid IS the id. The stand-in also
+           # records the directory it was started in. Anything else (a flag) would start a COPY, which
+           # the fixture cannot show, so it records the call and changes nothing.
+           pwd >> "$CLAUDE_LOG.cwd"
+           if [ "$#" -eq 4 ] && [ "$2" = --resume ]; then
+             if [ -n "${WAKE_STARTS_COPY:-}" ]; then
+               # Claude Code started a COPY: a new id with a process, the old row left stopped.
+               jq --arg i "$3" '. + [(.[] | select(.id == $i) | .id = "cp-new" | .state = "working" | .live = true | .pid = 4999955 | .startedAt = 9000)]' "$AGENTS" > "$AGENTS.n" && mv "$AGENTS.n" "$AGENTS"
+             elif [ -n "${WAKE_NO_PROCESS:-}" ]; then
+               jq --arg i "$3" 'map(if .id == $i then .state = "working" | .live = true else . end)' "$AGENTS" > "$AGENTS.n" && mv "$AGENTS.n" "$AGENTS"
+             else
+               jq --arg i "$3" 'map(if .id == $i then .state = "working" | .live = true | .pid = 4999955 else . end)' "$AGENTS" > "$AGENTS.n" && mv "$AGENTS.n" "$AGENTS"
+               # A woken session runs under the daemon, so its roster lists a worker for it.
+               sid=$(jq -r --arg i "$3" '.[] | select(.id == $i) | .sessionId' "$AGENTS")
+               jq --arg sid "$sid" '.workers[$sid] = {pid: 1, sessionId: $sid}' "$ROSTER" > "$ROSTER.n" && mv "$ROSTER.n" "$ROSTER"
+             fi
+           fi ;;
   rm)      # A slow stop, for the case that reproduces a loaded machine (seconds; default none).
            sleep "${CLAUDE_STUB_RM_DELAY:-0}"
            # The removed session's process exits too: drop its fixture pid records and /proc entries.
@@ -275,7 +288,7 @@ class Fleet:
             "FLEET_STATE": self.state, "FLEET_TMPROOT_PREFIX": T / "tmproots",
             "FLEET_HANDOFFS_SEARCH": world, "FLEET_TRANSCRIPT_DIR": T / "transcripts",
             "XDG_RUNTIME_DIR": T / "run", "FLEET_CANONICALS_CONFIG": self.config,
-            "FLEET_RESPAWN_WAIT": "0",
+            "FLEET_RESUME_WAIT": "0",
             # On macOS a launch also asks `launchctl managername` for its login session unless this is
             # set; empty turns the check off, so a run over SSH (Background) or at the screen agrees.
             "FLEET_MANAGERNAME_CMD": "",
@@ -442,7 +455,7 @@ class Fleet:
     def live_row(self, rid, name, state, session, **extra):
         self.has_run(name)
         rows = self._rows()
-        rows.append(dict({"id": rid, "name": name, "state": state, "sessionId": session, "cwd": "/x",
+        rows.append(dict({"id": rid, "name": name, "state": state, "sessionId": session, "cwd": str(self.T / "home"),
                           "kind": "background", "startedAt": 1000, "live": True}, **extra))
         self.agents.write_text(json.dumps(rows))
 
@@ -450,7 +463,7 @@ class Fleet:
         """A row that is not live: the live listing leaves it out, the full one has it."""
         self.has_run(name)
         rows = self._rows()
-        rows.append({"id": rid, "name": name, "state": "done", "sessionId": session, "cwd": "/x",
+        rows.append({"id": rid, "name": name, "state": "done", "sessionId": session, "cwd": str(self.T / "home"),
                      "kind": "background", "startedAt": 1000})
         self.agents.write_text(json.dumps(rows))
 
@@ -2278,13 +2291,26 @@ def test_serve_resume_still_refuses_a_done_seat_whose_process_lives(fleet):
 
 # ================================================================= serve: resume
 
+# The queue serves a resume by running `fleet-canonicals resume <name>`, the wake in place: exactly
+# `claude --bg --resume <uuid> <prompt>` from the row's recorded directory, done only when the SAME id
+# is listed with a process again. The stand-in `claude` names a row's transcript by the row's id, so the
+# uuid the verb passes is the id.
+RESUME_PROMPT = ("Resumed by fleet-canonicals. Your handoff may be stale -- rely on your own context. Confirm in "
+                 "one line what you were working on before this resume.")
+
+
 def test_serve_resume_of_a_stopped_session(fleet):
-    fleet.stopped_row("eeee5555", "alpha-canonical")
+    fleet.stopped_row("eeee5555", "alpha-canonical"); fleet.transcript("eeee5555", "ended")
     fleet.plant("r-r1", "resume", "alpha-canonical", "alpha-canonical")
     fleet.serve()
     fleet.expect("r-r1", "done", "", "resume of a stopped session runs and the session is live again")
-    assert fleet.claude_calls().strip() == "respawn eeee5555", \
-        "resume runs claude respawn on the canonical's last session: %s" % fleet.claude_calls()
+    assert fleet.claude_calls().strip() == "--bg --resume eeee5555 %s" % RESUME_PROMPT, \
+        "resume wakes the canonical's last session with a flagless resume, not `claude respawn`: %s" % fleet.claude_calls()
+    out = fleet.result("r-r1", "output")
+    assert "fleet-canonicals resume alpha-canonical exited 0" in out and "woken in place, same id" in out, \
+        "...by running `fleet-canonicals resume`: %s" % out
+    assert os.path.realpath((fleet.log.parent / "claude.log.cwd").read_text().strip()) == os.path.realpath(str(fleet.T / "home")), \
+        "...from the row's recorded directory: %s" % (fleet.log.parent / "claude.log.cwd").read_text()
     fleet.plant("r-r2", "resume", "alpha-canonical", "alpha-canonical")
     fleet.serve()
     fleet.expect("r-r2", "refused", "working", "resume is refused while the session is running")
@@ -2294,8 +2320,8 @@ def test_serve_resume_with_no_listed_session_fails(fleet):
     fleet.plant("r-r3", "resume", "alpha-canonical", "alpha-canonical")
     fleet.serve()
     fleet.expect("r-r3", "failed", "", "resume with no listed session fails, naming up")
-    assert "request `up`" in fleet.result("r-r3", "output"), \
-        "...and the failure names up (new in the port): %s" % fleet.result("r-r3", "output")
+    assert "nothing to resume. Use `up`" in fleet.result("r-r3", "output"), \
+        "...and the failure (the verb's own) names up: %s" % fleet.result("r-r3", "output")
 
 
 # resume of a LISTED row whose process is provably gone (measured 2026-11-08): the idle stop leaves
@@ -2304,15 +2330,28 @@ def test_serve_resume_with_no_listed_session_fails(fleet):
 
 @pytest.mark.parametrize("state", ["blocked", "idle", "done"])
 def test_serve_resume_of_a_listed_row_with_no_process(fleet, state):
-    fleet.live_row("gn-" + state, "alpha-canonical", state, "s-gn"); fleet.transcript("s-gn", "ended")
+    fleet.live_row("gn-" + state, "alpha-canonical", state, "s-gn"); fleet.transcript("s-gn", "ended"); fleet.transcript("gn-" + state, "ended")
     fleet.plant("r-gn-" + state, "resume", "alpha-canonical", "director-canonical")
     fleet.serve()
     fleet.expect("r-gn-" + state, "done", "",
                  "resume of a listed '%s' row with no process and no roster worker is served" % state)
     if state == "done":
-        assert fleet.claude_calls().strip() == "respawn gn-done", "...and it respawns the listed row: %s" % fleet.claude_calls()
-        assert "a process holds the session again" in fleet.result("r-gn-done", "output"), \
-            "...and confirms by a process, not by the row it already saw: %s" % fleet.result("r-gn-done", "output")
+        assert fleet.claude_calls().strip() == "--bg --resume gn-done %s" % RESUME_PROMPT, \
+            "...and it wakes the listed row in place: %s" % fleet.claude_calls()
+        assert "woken in place, same id" in fleet.result("r-gn-done", "output"), \
+            "...and `fleet-canonicals resume` confirms by the same id's process, not by the row it already saw: %s" % fleet.result("r-gn-done", "output")
+
+
+def test_serve_resume_of_a_listed_row_the_snapshot_reads_stopped(fleet):
+    # The queue admits a listed row with no process behind it, and the snapshot names exactly that case
+    # `stopped`. The verb the queue runs must pass its own snapshot gate on it, or the two disagree and a
+    # request the queue served would be refused by the verb: this is the agreement.
+    fleet.live_row("sn-blocked", "alpha-canonical", "blocked", "s-sn"); fleet.transcript("s-sn", "ended"); fleet.transcript("sn-blocked", "ended")
+    fleet.write_snapshot(5, "alpha-canonical", "stopped", "listed (blocked), but no live pid record holds the name and the daemon roster lists no worker")
+    fleet.plant("r-sn1", "resume", "alpha-canonical", "director-canonical")
+    fleet.serve()
+    fleet.expect("r-sn1", "done", "", "a listed-but-processless row the snapshot reads stopped is woken, not refused by the verb")
+    assert fleet.claude_calls().strip() == "--bg --resume sn-blocked %s" % RESUME_PROMPT, fleet.claude_calls()
 
 
 def test_serve_resume_of_a_listed_row_with_a_live_pid_record_is_refused(fleet):
@@ -2350,14 +2389,26 @@ def test_serve_resume_is_refused_for_a_row_with_no_session_id(fleet):
     fleet.expect("r-gb4", "refused", "working", "resume is refused for a listed row with no session id to look up")
 
 
-def test_serve_a_respawn_that_brings_no_process_up_fails(fleet):
-    fleet.live_row("gf000001", "alpha-canonical", "blocked", "s-gf"); fleet.transcript("s-gf", "ended")
+def test_serve_a_wake_that_brings_no_process_up_fails(fleet):
+    fleet.live_row("gf000001", "alpha-canonical", "blocked", "s-gf"); fleet.transcript("s-gf", "ended"); fleet.transcript("gf000001", "ended")
     fleet.plant("r-gf1", "resume", "alpha-canonical", "director-canonical")
-    fleet.mp.setenv("RESPAWN_NO_PROCESS", "1")
+    fleet.mp.setenv("WAKE_NO_PROCESS", "1")
     fleet.serve()
-    fleet.expect("r-gf1", "failed", "", "a respawn that brings no process up fails, though the row was listed all along")
-    assert "no process (pid record or daemon roster worker) appeared" in fleet.result("r-gf1", "output"), \
-        "...saying no process appeared: %s" % fleet.result("r-gf1", "output")
+    fleet.expect("r-gf1", "failed", "", "a wake that brings no process up fails, though the row was listed all along")
+    assert "did not come back" in fleet.result("r-gf1", "output"), \
+        "...saying the session did not come back: %s" % fleet.result("r-gf1", "output")
+
+
+def test_serve_a_wake_that_starts_a_copy_fails_and_closes_nothing(fleet):
+    # Claude Code started a copy under a new id: the request is not `done`, and nothing is closed.
+    fleet.stopped_row("cp000001", "alpha-canonical"); fleet.transcript("cp000001", "ended")
+    fleet.mp.setenv("WAKE_STARTS_COPY", "1")
+    fleet.plant("r-cp1", "resume", "alpha-canonical", "director-canonical")
+    fleet.serve()
+    fleet.expect("r-cp1", "failed", "", "a wake that starts a copy is not done")
+    out = fleet.result("r-cp1", "output")
+    assert "COPY as id cp-new" in out and "Nothing was closed" in out and not any("rm" == l.split(" ")[0] for l in fleet.claude_calls().splitlines()), \
+        "...and is reported as a copy, with nothing closed: %s / %s" % (out, fleet.claude_calls())
 
 
 # ================================================================= serve: the runner lock
@@ -2670,7 +2721,7 @@ def test_status_a_snapshot_stopped_seat_missing_from_the_listing_reads_listed_st
 # is the second signal. The row's pid below is not running, so only the snapshot can say live.
 
 def _resume_row(fleet, name, pid):
-    fleet.done_row("rs000001", name, "s-rs")
+    fleet.done_row("rs000001", name, "s-rs"); fleet.transcript("rs000001", "ended")   # the wake names the transcript's uuid
     rows = fleet._rows()
     rows[-1]["pid"] = pid
     fleet.agents.write_text(json.dumps(rows))
@@ -2905,7 +2956,7 @@ def test_status_a_dead_seat_with_an_older_pid_record_still_reads_missing(fleet):
 def test_resume_refuses_a_dead_seat_whose_pid_record_started_after_the_snapshot(fleet):
     fleet.write_snapshot(30, "gamma-canonical", "dead")
     _started_record(fleet, "gamma-canonical", (int(time.time()) - 10) * 1000)
-    fleet.stopped_row("g0000001", "gamma-canonical")   # a stopped row: resume would wake it in place
+    fleet.stopped_row("g0000001", "gamma-canonical"); fleet.transcript("g0000001", "ended")   # a stopped row: resume would wake it in place
     r = fleet.fc("resume", "gamma-canonical", "--dry-run")
     assert r.status != 0 and re.search(r"REFUSED.*gamma-canonical.*started after the snapshot was taken", r.out, re.S), \
         "resume refuses a dead seat whose pid record is newer than the snapshot (rc=%s): %s" % (r.status, r.out)
@@ -2914,7 +2965,7 @@ def test_resume_refuses_a_dead_seat_whose_pid_record_started_after_the_snapshot(
 def test_resume_does_not_refuse_a_dead_seat_whose_pid_record_predates_the_snapshot(fleet):
     fleet.write_snapshot(5, "gamma-canonical", "dead")
     _started_record(fleet, "gamma-canonical", (int(time.time()) - 60) * 1000)
-    fleet.stopped_row("g0000001", "gamma-canonical")   # a stopped row: resume would wake it in place
+    fleet.stopped_row("g0000001", "gamma-canonical"); fleet.transcript("g0000001", "ended")   # a stopped row: resume would wake it in place
     r = fleet.fc("resume", "gamma-canonical", "--dry-run")
     assert r.status == 0 and "would wake" in r.out and "started after the snapshot was taken" not in r.out, \
         "resume is not refused by a record the snapshot already saw (control) (rc=%s): %s" % (r.status, r.out)
@@ -3547,10 +3598,10 @@ def test_message_of_exactly_2000_characters_is_accepted_and_one_more_refused(fle
         "a longer message is refused with exit 2 and a usage line, never truncated: %s" % r
 
 
-@pytest.mark.parametrize("verb", ["up", "down", "init", "resume"])
+@pytest.mark.parametrize("verb", ["up", "down", "init"])
 def test_message_is_refused_on_a_verb_that_cannot_carry_it(fleet, verb):
     r = fleet.request(verb, "alpha-canonical", "--reason", "r", "--message", "hello", "--as", "director-canonical")
-    assert r.status == 2 and "--message" in r.out and "carried only by refresh" in r.out and not fleet.queued(), (verb, r)
+    assert r.status == 2 and "--message" in r.out and "carried only by refresh, resume" in r.out and not fleet.queued(), (verb, r)
 
 
 def test_message_needs_a_value(fleet):
@@ -3578,6 +3629,21 @@ def test_message_reaches_the_prompt_of_the_refreshed_session(fleet):
         "the message follows the kickoff text, delimited: %s" % calls
 
 
+def test_a_message_is_accepted_on_a_resume_and_reaches_the_woken_session_prompt(fleet):
+    # `--message` on a resume: queued, carried in the request, and appended to the wake's prompt the way a
+    # refresh's reaches its kickoff prompt (from the runner only).
+    fleet.stopped_row("mr000001", "beta-canonical"); fleet.transcript("mr000001", "ended")
+    r = fleet.request("resume", "beta-canonical", "--reason", "back to work", "--message", "read the new plan first\nthen proceed",
+                      "--as", "director-canonical")
+    assert r.status == 0 and len(fleet.queued()) == 1, r
+    assert json.loads(fleet.queued()[0].read_text())["message"] == "read the new plan first\nthen proceed"
+    fleet.serve()
+    rid = fleet.queued() == [] and next(iter(sorted(fleet.Q.glob("*.result.json")))).name[:-len(".result.json")]
+    assert fleet.result(rid, "outcome") == "done", fleet.result_doc(rid)
+    assert fleet.claude_calls().strip() == "--bg --resume mr000001 %s\n\nMessage from director-canonical:\nread the new plan first\nthen proceed" % RESUME_PROMPT, \
+        "the message follows the wake's prompt, delimited: %s" % fleet.claude_calls()
+
+
 def test_message_is_in_the_result_and_the_audit_line(fleet):
     _refresh_with(fleet, "mind the gate")
     fleet.serve()
@@ -3596,7 +3662,6 @@ def test_a_refresh_without_a_message_adds_nothing_to_the_prompt(fleet):
 @pytest.mark.parametrize("planted,why", [
     ({"verb": "down"}, "a message on a down"),
     ({"verb": "up"}, "a message on an up"),
-    ({"verb": "resume"}, "a message on a resume"),
     ({"message": "x" * 2001}, "a message over the cap"),
     ({"message": 7}, "a message that is not a string"),
     ({"message": "  "}, "an empty message"),
@@ -3857,8 +3922,9 @@ MUTANTS = [
     ("resume-listed", "resume respawns a listed row whatever runs it",
      "        if gone is None:\n            req[\"_admitted\"] = f\"listed", "        if True:\n            req[\"_admitted\"] = f\"listed",
      "test_serve_resume_of_a_listed_row_with_a_live_pid_record_is_refused"),
-    ("resume-confirmation", "a respawn is confirmed with no process behind it",
-     "            if process_present(name, sid):", "            if True:", "test_serve_a_respawn_that_brings_no_process_up_fails"),
+    ("resume-message", "a resume cannot carry a message",
+     'MESSAGE_VERBS = ("refresh", "resume")', 'MESSAGE_VERBS = ("refresh",)',
+     "test_a_message_is_accepted_on_a_resume_and_reaches_the_woken_session_prompt"),
     # --- the original checks' remaining conditions, each on its own: the rows above
     # switch each check off whole, which shows one case of it refused, not every condition in it
     ("shape-extra-field", "a request with a field beyond the six passes the shape check",

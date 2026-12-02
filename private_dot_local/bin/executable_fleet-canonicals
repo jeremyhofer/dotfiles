@@ -12,7 +12,7 @@ WHAT RUNS WHERE. Every verb runs in this process:
     verbs below);
   * the launch path: `up`/`start`, `init` and `refresh`, with the launch's own helpers (the settings, the seat
     record, the launch fragment, the temp root, Remote Control), and the two verbs that resume a session or
-    wait to launch: `resume` (wake in place, else fork) and `resume-at`;
+    wait to launch: `resume` (wake in place; `--fork` for a copy) and `resume-at`;
   * the request queue's verbs `request`, `follow`, `serve-requests` and `snapshot`: the queue file,
     fleet-canonicals-queue, stays a separate file, loaded here as a module, so no interpreter starts for them;
   * help (`help`, `-h`, `--help`, no argument or an empty one) prints the usage on stdout and exits 0; any
@@ -154,11 +154,18 @@ the terminal is right. From inside a sandbox, `request` asks for up, down, refre
 instead, and `serve-requests`, run outside every sandbox, checks and runs it.
 
   resume <name> [--dry-run] [--fork] [--prompt TEXT]
-      bring a canonical back FROM ITS OWN TRANSCRIPT, then close the row it forked from.
-      Use when the session was never parked (its handoff predates the work). When it DID
-      park, use `refresh` instead -- that relaunches from the fleet record and reads the
-      handoff. A stopped session is woken in place (`claude attach`); --fork copies its
-      transcript into a new session instead, and then closing the old row is part of this verb.
+      bring a canonical back FROM ITS OWN TRANSCRIPT. Use when the session was never parked
+      (its handoff predates the work). When it DID park, use `refresh` instead -- that
+      relaunches from the fleet record and reads the handoff. A stopped session is woken IN
+      PLACE: `claude --bg --resume <uuid> "<prompt>"` with no other flag, from the directory
+      the session recorded, which continues the same session id with its saved launch options
+      (model, settings, added directories). Any flag passed with a resume makes a COPY under a
+      new id that carries only those flags, and so does a resume of a live session; so the wake
+      passes none, a live seat is refused, and a new id coming back instead of the old one is
+      reported as a copy, with nothing closed. --fork is the deliberate copy: a new session
+      id, the transcript copied, carrying every option `up` passes (name, Remote Control, the
+      model, context flags, a new scratch root); closing the old rows is part of --fork.
+      FLEET_RESUME_WAIT (seconds) overrides how long either path waits for the result.
 
   list              every canonical the fleet record declares, with what it owns and where it
                     runs; fleet-wide, so it answers "which peer handles X" from any machine
@@ -292,8 +299,8 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     cannot run. Writes one request into $FLEET_STATE/requests/; never runs
                     anything. Refuses --force and --stub, a name not declared for this machine,
                     a never-touch name, and a second request for a canonical already queued.
-                    --message (refresh only, at most 2000 characters, longer is refused with exit
-                    2, never cut) is appended to the prompt of the session the runner launches
+                    --message (refresh and resume, at most 2000 characters, longer is refused with exit
+                    2, never cut) is appended to the prompt of the session the runner launches or wakes
                     ("Message from <requester>:" then the text) and recorded in the request, its
                     result and its audit line. Provisional.
 
@@ -340,8 +347,8 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     (provisional). A resume of a session still listed, in any state, is served only
                     when no live pid record holds the name and the daemon roster lists no
                     worker for it, and is confirmed by a process coming back; else refused.
-                    Otherwise runs the verb above (resume: `claude respawn` on its last
-                    session). A result file per request and a line in
+                    Otherwise runs the verb above (resume: `fleet-canonicals resume`, the wake in
+                    place; `done` only when the same session id is live again). A result file per request and a line in
                     $FLEET_STATE/requests-audit.jsonl; no notification.
 
   The usage cache is ${XDG_RUNTIME_DIR:-/tmp}/claude-usage/<session>.json, one per session, with
@@ -416,7 +423,7 @@ environment:
   FLEET_AGENTS_JSON_CMD   command producing the sessions JSON (default: claude agents --json)
   FLEET_AGENTS_JSON_ALL_CMD  the same including exited sessions (default: the above --all, or
                           the above unchanged when it was overridden)
-  FLEET_CLAUDE_CMD        the claude binary, for launch, rm, attach, fork and respawn (default: claude)
+  FLEET_CLAUDE_CMD        the claude binary, for launch, rm and resume (default: claude)
   FLEET_LAUNCH_ENV        the launch fragment, KEY=VALUE lines exported into every launch, wake and
                           fork when SSH_CONNECTION is unset; a line that is not KEY=VALUE refuses
                           (default ~/.dotlocal/fleet-canonicals/launch.env; absent: nothing)
@@ -4238,6 +4245,14 @@ def runner_message() -> str:
     return "\n\nMessage from %s:\n%s" % (who, text)
 
 
+def launch_argv(name: str, model: str, ctx_args: list, settings: str, prompt: str, resume_uuid=None) -> list:
+    """The arguments `claude` is started with for a seat, built in the one place both `up` and `resume --fork`
+    use, so a fork cannot drift from a launch: the name, Remote Control, the declared model, (for a fork) the
+    transcript it copies, the context flags, the settings with the launch's own scratch root, the prompt."""
+    return (["--bg", "-n", name] + remote_control_args(name) + ["--model", model]
+            + (["--resume", resume_uuid] if resume_uuid else []) + ctx_args + ["--settings", settings, prompt])
+
+
 def launch_canonical(name: str) -> int:
     """Compose and run the launch from the declaration; its exit status. The prompt is composed here, from
     one template: it describes what the session is and names the handoff as the previous session's record
@@ -4281,8 +4296,7 @@ def launch_canonical(name: str) -> int:
         return 1
     if not record_tmproot(name, root):
         return 1
-    argv = (["--bg", "-n", name] + remote_control_args(name) + ["--model", model] + ctx.args
-            + ["--settings", settings, prompt])
+    argv = launch_argv(name, model, ctx.args, settings, prompt)
     cwd = "%s/%s" % (FLEET_ROOT, d)
     env = launch_environ(fragment, cwd)
     if env is None:
@@ -4968,13 +4982,33 @@ def row_field(rows, ident: str, field: str) -> str:
     return ""
 
 
+RESUME_PROMPT = ("Resumed by fleet-canonicals. Your handoff may be stale -- rely on your own context. Confirm in "
+                 "one line what you were working on before this resume.")
+
+
+def resume_wait(default: int) -> int:
+    """Seconds `resume` polls the sessions list for what its launch should have produced (polled every 2 s).
+    FLEET_RESUME_WAIT overrides both the wake's wait and the fork's; 0 reads the list once, with no wait."""
+    try:
+        return max(0, int(os.environ.get("FLEET_RESUME_WAIT") or default))
+    except ValueError:
+        return default
+
+
 def cmd_resume(args: list) -> int:
-    """Bring a canonical back from its own transcript. WAKING BEATS FORKING: `claude attach <id>` resumes a
-    background session in place (same session id, same transcript), a stopped one too, whereas
-    `claude --bg --resume <uuid>` always FORKS (a new session id, the history copied, the old row left
-    behind). So a live session is never touched (attach to it), a stopped one is woken, and a fork is made
-    only when there is nothing to wake or --fork asks for it, announced, from the source session's own
-    directory, and the rows it forked from are closed only after the new session is seen listed."""
+    """Bring a canonical back from its own transcript.
+
+    DEFAULT, a wake in place: `claude --bg --resume <full uuid> "<prompt>"` with NO other flag, run from the
+    session's recorded directory, continues the SAME session id of a STOPPED background session with the
+    options it was launched with (model, settings, added directories). Any flag passed with it starts a COPY
+    under a new id that carries only those flags, so the wake passes none; and a resume of a LIVE session
+    starts a copy as well, which is why a live seat is refused before anything is run. The wake counts as
+    done only when the same id is listed with a process again; a new id for the name is reported as a copy,
+    and in neither failing case is anything closed.
+
+    --fork, the deliberate copy: a new session id carrying every option `up` passes (launch_argv builds both),
+    from the source session's directory; the rows it copied from are closed only after the new session is
+    seen listed."""
     name, dry, prompt, force_fork = "", 0, "", 0
     i = 0
     while i < len(args):
@@ -4999,7 +5033,8 @@ def cmd_resume(args: list) -> int:
 
     # A sandboxed session's `kill -0` cannot see another session's process, so the snapshot (taken outside
     # every sandbox) is the second liveness signal: either one saying live refuses, before anything is woken
-    # or forked, and --dry-run included.
+    # or forked, and --dry-run included. A seat the snapshot reads `stopped` (listed, but no process behind
+    # it) passes: that is the case the request queue serves, and the wake below confirms by a process.
     snapshot_gate("resume")
     rst, rwhy = snapshot_seat(name)
     if rst == "live":
@@ -5035,83 +5070,42 @@ def cmd_resume(args: list) -> int:
                 "'<why>'\n" % (name, name))
             return 1
 
-    # --- Prefer waking the existing session over forking a copy of it. ---
     # The full listing, so a STOPPED session is visible: those are exactly the ones worth waking, and the
     # default listing drops them. (The body's `die` ended only its command substitution when the listing
     # could not be had: None here, read as an empty one.)
     all_rows = agents_list(agents_all_cmd())
-    rows = all_rows if all_rows is not None else []
-    row_id = newest_id(rows, name)
-    woke, fragment = False, []
-    if row_id:
-        row_pid = first_pid_of(rows, row_id)
-        if row_pid and signal_pid(row_pid, 0):
-            # REFUSED UNCONDITIONALLY, including under --fork. A fork of a LIVE session is seeded from a
-            # transcript that is still being written, so the copy is of an arbitrary mid-write moment and the
-            # two diverge from a point neither of them records. There is a real escape hatch (stop it first,
-            # then fork), so nothing is prevented, only made deliberate.
-            self_now = self_pid_from_rows(rows)
-            if self_now and row_pid == self_now:
-                out("refuse   %-24s that is THIS session (pid %s)\n" % (name, row_pid))
-            else:
-                out("live     %-24s id %s is already running (pid %s)\n" % (name, row_id, row_pid))
-            out("  Nothing to resume. Attach instead -- in place, no copy, nothing lost:\n")
-            out("    claude attach %s\n" % row_id)
-            if force_fork == 1:
-                out("  --fork is REFUSED on a live session: the copy would be seeded from a transcript\n")
-                out("  still being written. To branch deliberately: `fleet-canonicals down %s` first,\n" % name)
-                out("  then `resume %s --fork`.\n" % name)
-                return 1
-            return 0
-        # Waking and forking both start a session, so both pass the launch environment's checks; the live
-        # branch above starts nothing and is left alone.
-        why = launch_preflight()
-        if why is not None:
-            die("resume: %s" % why.rstrip("\n"))
-        fragment = read_launch_env()[0]
-        # Present but stopped: wake it in place. No new session id, no duplicated transcript.
-        if force_fork != 1:
-            if dry == 1:
-                out("would wake %-22s id %s in place (no fork, no row to close)\n" % (name, row_id))
-                return 0
-            out("waking   %-24s id %s (in place -- same session, same transcript)\n" % (name, row_id))
-            # attach opens a TUI. Detaching from it leaves the session running -- documented and measured. A
-            # bounded run is enough to trigger the wake; the terminal side is discarded. The launch fragment
-            # is exported to it: a wake can start the daemon too.
-            env = launch_environ(fragment)
-            run_bounded(20, [find_exe(claude_bin(), env.get("PATH")) or claude_bin(), "attach", row_id], env=env)
-            waited = 0
-            row_pid = ""
-            while waited < 30:
-                time.sleep(2)
-                waited += 2
-                row_pid = row_field(agents_json(), row_id, "pid")
-                if row_pid:
-                    break
-            if row_pid:
-                out("up       %-24s id %s pid %s (woken, NOT forked)\n" % (name, row_id, row_pid))
-                return 0
-            out("note     %-24s wake did not bring it back within %ss -- falling back to a fork\n" % (name, waited))
-            woke = True
-
-    # --- Fall through: fork. Announced, never silent. ---
-    # The full listing again, only when the wake above let time pass or this read gave nothing: the first
-    # read is the same fact otherwise.
-    if all_rows is None or woke:
-        all_rows = agents_list(agents_all_cmd())
     json_rows = all_rows if all_rows is not None else []
-    # Newest row for this name is what we fork from; older ones are what we close afterwards.
+    # The newest row for this name is what is woken or copied; older ones are what a fork closes afterwards.
     old_id = newest_id(json_rows, name)
     if not old_id:
         die("resume: no session listed for '%s' -- nothing to resume. Use `up` to launch it as the fleet "
             "record declares it." % name)
     old_pid = first_pid_of(json_rows, old_id)
-    # Never resume the session this is running inside: the fork would be seeded from a transcript that is
-    # still being written, and closing the original would kill the caller mid-run.
     self_pid = self_pid_from_rows(json_rows)
-    if self_pid and old_pid == self_pid:
-        die("resume: refusing to resume the session this is running inside. Run it from another session or a "
-            "plain terminal.")
+    if old_pid and signal_pid(old_pid, 0):
+        # REFUSED UNCONDITIONALLY, including under --fork, and for the wake too: a resume of a live session
+        # starts a COPY (measured), and a fork of one is seeded from a transcript still being written, so
+        # the two diverge from a point neither records. There is a real escape hatch (stop it first, then
+        # fork), so nothing is prevented, only made deliberate.
+        if self_pid and old_pid == self_pid:
+            out("refuse   %-24s that is THIS session (pid %s)\n" % (name, old_pid))
+        else:
+            out("live     %-24s id %s is already running (pid %s)\n" % (name, old_id, old_pid))
+        out("  Nothing to resume. Attach instead -- in place, no copy, nothing lost:\n")
+        out("    claude attach %s\n" % old_id)
+        if force_fork == 1:
+            out("  --fork is REFUSED on a live session: the copy would be seeded from a transcript\n")
+            out("  still being written. To branch deliberately: `fleet-canonicals down %s` first,\n" % name)
+            out("  then `resume %s --fork`.\n" % name)
+            return 1
+        return 0
+
+    # Waking and forking both start a session, so both pass the launch environment's checks (the wake can
+    # start the daemon); the live branch above starts nothing and is left alone.
+    why = launch_preflight()
+    if why is not None:
+        die("resume: %s" % why.rstrip("\n"))
+    fragment = read_launch_env()[0]
     uuid = transcript_uuid_for(old_id)
     if uuid is None:
         die("resume: no transcript found for '%s' (id %s) -- cannot resume without one." % (name, old_id))
@@ -5127,6 +5121,16 @@ def cmd_resume(args: list) -> int:
             out("note     %-24s handoff is NEWER than the transcript -- this session looks parked; `refresh` "
                 "reads the handoff, `resume` ignores it\n" % name)
 
+    src_cwd = row_field(json_rows, old_id, "cwd")
+    if force_fork != 1:
+        return wake_in_place(name, old_id, old_pid, uuid, src_cwd, prompt, dry, fragment, json_rows)
+
+    # --- --fork: the deliberate copy. Announced, never silent. ---
+    rc, model = DECL("--canonical", name, "canonicalLaunchModel")
+    if rc != 0:
+        die("resume: the fleet record could not give '%s' a canonicalLaunchModel (fleet-decl exit %s); a copy "
+            "carries every option `up` passes, the model among them" % (name, rc))
+    model = model.rstrip("\n")
     ctx, why = prepare_context(name)
     if why is not None:
         die("resume: %s" % why.rstrip("\n"))
@@ -5134,10 +5138,10 @@ def cmd_resume(args: list) -> int:
     if why is not None:
         die("resume: %s" % why.rstrip("\n"))
     if not prompt:
-        prompt = ("Resumed by fleet-canonicals. Your handoff may be stale -- rely on your own context. Confirm in "
-                  "one line what you were working on before this resume.")
+        prompt = RESUME_PROMPT
     if ctx.note:
         prompt = "%s %s" % (prompt, ctx.note)
+    prompt += runner_message()
 
     if dry == 1:
         out("would resume %-20s from %s\n" % (name, uuid))
@@ -5155,7 +5159,7 @@ def cmd_resume(args: list) -> int:
         return 0
 
     out("forking  %-24s from %s -- this creates a NEW session id and copies the transcript;\n" % (name, uuid))
-    out("         the old row is closed below. `claude attach <id>` would have been in-place.\n")
+    out("         the old row is closed below. A flagless `claude --bg --resume <uuid>` (no --fork) wakes it in place.\n")
 
     # This is a real launch too, so it gets its own temp root exactly like launch_canonical's (the flag is
     # --settings rather than an exported TMPDIR: a `claude --bg` session does not inherit the launching
@@ -5172,14 +5176,12 @@ def cmd_resume(args: list) -> int:
         die("resume: %s" % why.rstrip("\n"))
     if not record_tmproot(name, root):
         die("resume: could not record temp root for '%s'" % name)
-    rc_args = remote_control_args(name)
 
     # LAUNCH FROM THE ORIGINAL SESSION'S CWD, not the caller's. A forked session inherits the cwd of whatever
     # invoked it, and cwd is what selects the project: its CLAUDE.md, its memory store, its repo. Forking from
     # the wrong directory brings it up reading another project's context while still holding the right NAME.
     # Stdin is /dev/null for the same reason as in launch_canonical.
-    src_cwd = row_field(json_rows, old_id, "cwd")
-    argv = (["--bg", "-n", name] + rc_args + ["--resume", uuid, "--settings", settings] + ctx.args + [prompt])
+    argv = launch_argv(name, model, ctx.args, settings, prompt, uuid)
     if src_cwd and os.path.isdir(src_cwd):
         cwd, failed = src_cwd, "resume: launch failed for '%s' (from %s)" % (name, src_cwd)
     else:
@@ -5203,14 +5205,15 @@ def cmd_resume(args: list) -> int:
 
     # VERIFY BEFORE CLOSING ANYTHING. A launch that reported success but produced no new session would
     # otherwise be followed by closing the only session there was.
+    limit = resume_wait(40)
     waited = 0
     new_id = ""
-    while waited < 40:
+    while True:
+        new_id = newest_id(agents_json(), name, old_id)
+        if new_id or waited >= limit:
+            break
         time.sleep(2)
         waited += 2
-        new_id = newest_id(agents_json(), name, old_id)
-        if new_id:
-            break
     if not new_id:
         die("resume: launched '%s' but no new session appeared within %ds -- NOT closing the old row."
             % (name, waited))
@@ -5236,6 +5239,70 @@ def cmd_resume(args: list) -> int:
                     continue
                 close_one(name, pid, ident, 0, "close", "closing")
     return 0
+
+
+def wake_in_place(name: str, row_id: str, row_pid: str, uuid: str, src_cwd: str, prompt: str, dry: int,
+                  fragment: list, rows: list) -> int:
+    """The default `resume`: `claude --bg --resume UUID PROMPT`, no other argument, from the row's recorded
+    directory. No scratch root, no --settings, no -n, no Remote Control, no context flag and no model: a flag
+    of any kind makes Claude Code start a copy with only that flag, and the session keeps its own saved
+    options (model, settings, added directories) when none is given. Done only when ROW_ID itself is listed
+    with a process again. Nothing is closed here, whatever happens."""
+    # Launched from the recorded directory or not at all: the directory selects the project (its CLAUDE.md,
+    # its memory store), and a resume from the caller's would bring the seat up reading another project's.
+    if not (src_cwd and os.path.isdir(src_cwd)):
+        err("REFUSED %-24s its recorded directory is %s; a session woken from anywhere else loads another "
+            "project's context, so nothing is woken (`resume %s --fork` copies it instead)\n"
+            % (name, ("%s, which is not a directory" % src_cwd) if src_cwd else "unknown", name))
+        return 1
+    if not prompt:
+        prompt = RESUME_PROMPT
+    prompt += runner_message()
+    argv = ["--bg", "--resume", uuid, prompt]
+    if dry == 1:
+        out("would wake %s id %s in place: claude --bg --resume %s %s from %s\n"
+            % (name, row_id, uuid, json.dumps(prompt), src_cwd))
+        return 0
+    out("waking   %-24s id %s in place (same session id and transcript, its saved launch options)\n" % (name, row_id))
+    # Stdin is /dev/null for the same reason as in launch_canonical. The launch fragment is exported: a wake
+    # can start the daemon.
+    env = launch_environ(fragment, src_cwd, quiet=True)
+    ok = env is not None
+    if ok:
+        exe = find_exe(claude_bin(), env.get("PATH"))
+        env["_"] = exe or claude_bin()
+        try:
+            ok = subprocess.run([exe or claude_bin()] + argv, cwd=src_cwd, env=env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+        except OSError:
+            ok = False
+    if not ok:
+        die("resume: launch failed for '%s' (from %s)" % (name, src_cwd))
+
+    # What was listed under the name before: a new id is one not in this set.
+    known = {r.get("id") for r in rows if isinstance(r, dict) and r.get("name") == name}
+    limit = resume_wait(30)
+    waited = 0
+    while True:
+        now = agents_json()
+        pid = row_field(now, row_id, "pid")
+        # A listed row that was stopped without its process leaving the listing can keep a dead pid: that one
+        # does not count, a new pid or a signalable one does.
+        if pid and (pid != row_pid or signal_pid(pid, 0)):
+            out("up       %-24s id %s pid %s (woken in place, same id)\n" % (name, row_id, pid))
+            return 0
+        fresh = [r.get("id") for r in newest_first(now, name) if r.get("id") not in known] if now else []
+        if fresh:
+            out("copy     %-24s the wake started a COPY as id %s; id %s did not come back. Nothing was closed: "
+                "decide which to keep (`down` the other)\n" % (name, jq_str(fresh[0]), row_id))
+            return 1
+        if waited >= limit:
+            break
+        time.sleep(2)
+        waited += 2
+    out("failed   %-24s id %s did not come back within %ds, and no copy appeared; nothing was closed\n"
+        % (name, row_id, waited))
+    return 1
 
 
 def cmd_resume_at(args: list) -> int:

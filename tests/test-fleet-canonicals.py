@@ -549,7 +549,7 @@ def test_the_entry_points_claude_bin_resolves(fx):
         chk(p.stdout.rstrip("\n") == want, label, "claude_bin gave %r (rc=%s)" % (p.stdout, p.returncode))
 
 
-USAGE_SHA256 = "e518f1453062d4febdd0121af8ca56eacba953b16c5465b7c105dbe8746234e6"
+USAGE_SHA256 = "a5d830babe62faad8abaa671cc82628398dff47e967c35f33a9e259ff4568d45"
 
 
 def _help_run(*args):
@@ -569,7 +569,7 @@ def test_help_forms_print_the_usage_on_stdout(fx):
     # The text itself is the interface (callers and people read it), so it is pinned whole: the digest was that
     # of the usage the bash original printed, and a deliberate change to the help updates it with the text.
     digest = hashlib.sha256(first.encode("utf-8")).hexdigest()
-    chk(digest == USAGE_SHA256 and first.count("\n") == 285, "help prints the usage text the bash original printed",
+    chk(digest == USAGE_SHA256 and first.count("\n") == 292, "help prints the usage text the bash original printed",
         "help text differs from the pinned usage: sha256 %s, %d lines" % (digest, first.count("\n")))
     for args in ((), ("",), ("help",), ("-h",), ("--help",), ("help", "up"), ("-h", "--bogus")):
         rc, o, e = _help_run(*args)
@@ -1948,13 +1948,17 @@ def test_remote_control_follows_the_machine_key_and_the_seats_override(fx, leak)
 
 
 # `resume` wakes or forks a session, so these cases run it against a stand-in `claude` that records each call
-# (`attach`, a fork's `--bg ... --resume`, `rm`), the environment and working directory it was started in,
-# and, when told to, swaps in the sessions listing the real one would show afterwards. Every launch is
-# asserted on what reached the stand-in, which is the interface; none reads the tool's text.
+# (a wake: exactly `--bg --resume <uuid> <prompt>`; a fork: `--resume` with any other argument; `rm`), the
+# environment and working directory it was started in, and, when told to, swaps in the sessions listing the
+# real one would show afterwards. Every launch is asserted on what reached the stand-in, which is the
+# interface; none reads the tool's text. The stand-in tells the two apart by shape alone, as Claude Code does:
+# a resume that passes any flag besides the transcript starts a copy.
 STUB_RESUME = """#!/bin/sh
+# A claude that offers the context flag, for the seat that declares a record (asked with --help, not logged).
+[ "$1" = --help ] && { echo "  --append-system-prompt-file <file>"; exit 0; }
 verb=rm
-case "$1" in attach) verb=attach ;; esac
 for a in "$@"; do [ "$a" = --resume ] && verb=fork; done
+[ "$verb" = fork ] && [ "$#" -eq 4 ] && [ "$1" = --bg ] && [ "$2" = --resume ] && verb=wake
 printf '%s: %s\\n' "$verb" "$*" >> "$LEAKDIR/calls.log"
 if [ "$verb" != rm ]; then { pwd; env; } > "$LEAKDIR/$verb.env"; fi
 if [ -f "$LEAKDIR/after-$verb.live" ]; then
@@ -2013,7 +2017,7 @@ class ResumeWorld:
              "FLEET_AGENTS_JSON_CMD": "cat %s" % (self.d / "live.json"),
              "FLEET_AGENTS_JSON_ALL_CMD": "cat %s" % (self.d / "all.json"),
              "FLEET_TRANSCRIPT_DIR": self.fx.ftd, "SSH_CONNECTION": None, "FLEET_LAUNCH_ENV": None,
-             "FLEET_REMOTE_CONTROL": ""}
+             "FLEET_REMOTE_CONTROL": "", "FLEET_RESUME_WAIT": "0"}
         e.update(env or {})
         (self.d / "calls.log").write_text("")
         for f in self.d.glob("*.env"):
@@ -2034,8 +2038,15 @@ class ResumeWorld:
         return ("fork", [new], [new, old])
 
     def after_wake(self):
+        """The same id, listed with a process: what a wake in place leaves."""
         woken = self.row("a1a1a1a1", 4999955, 2000)
-        return ("attach", [woken], [woken])
+        return ("wake", [woken], [woken])
+
+    def after_copy(self):
+        """A NEW id with a process, the old one still stopped: what a resume that started a copy leaves."""
+        new = self.row("c3c3c3c3", 4999955, 9000)
+        old = self.row("a1a1a1a1", None, 2000)
+        return ("wake", [new], [new, old])
 
 
 @pytest.fixture
@@ -2053,7 +2064,7 @@ def test_resume_forks_carry_the_remote_control_arguments(fx, rs):
             r = rs.run("--fork", env={"FLEET_REMOTE_CONTROL": rc_env})
             forks = [c for c in rs.calls() if c.startswith("fork:")]
             if wanted:
-                chk(r.rc == 0 and len(forks) == 1 and "-n one-canonical --remote-control one-canonical --resume %s" % RESUME_UUID in forks[0],
+                chk(r.rc == 0 and len(forks) == 1 and "-n one-canonical --remote-control one-canonical --model fable --resume %s" % RESUME_UUID in forks[0],
                     "BOTH resume --fork invocations carry the Remote Control arguments",
                     "the fork from %s lacked the Remote Control arguments (rc=%s): %s / %s" % (label, r.rc, forks, r.out))
             else:
@@ -2167,13 +2178,13 @@ def test_refresh_and_resume_refuse_over_ssh_before_acting(fx, le):
 
 
 def test_resume_applies_the_launch_fragment_to_every_launch(fx, rs):
-    # The wake (`claude attach`, which can start the daemon) and BOTH fork launches get the fragment's
-    # variables in the environment they start claude in.
+    # The wake (which can start the daemon) and BOTH fork launches get the fragment's variables in the
+    # environment they start claude in.
     probe = "FLEET_T13_PROBE=from the fragment"
     env = {"FLEET_LAUNCH_ENV": rs.frag}
     rs.arm(rs.after_wake())
     r = rs.run(env=env)
-    chk(r.rc == 0 and any(c.startswith("attach: attach a1a1a1a1") for c in rs.calls()) and probe in (rs.env_of("attach") or []),
+    chk(r.rc == 0 and any(c.startswith("wake: --bg --resume %s" % RESUME_UUID) for c in rs.calls()) and probe in (rs.env_of("wake") or []),
         "resume applies the launch fragment to the wake and to BOTH fork invocations",
         "the wake did not carry the fragment (rc=%s): %s / %s" % (r.rc, rs.calls(), r.out))
     for label, cwd in (("the source directory", None), ("the fallback, source directory gone", rs.d / "gone")):
@@ -2352,31 +2363,115 @@ def test_every_launch_gets_a_temp_root_that_is_recorded_and_passed(fx, leak):
 
 
 # ---------- resume: wake in place, fork only on request ----------
-# `claude attach <id>` resumes a background session IN PLACE, including a STOPPED one. `claude --bg
-# --resume <uuid>` always FORKS: new session id, transcript copied. Source assertions rather than
-# live-session runs: spawning real sessions in a suite is not worth the cost, and these are the
-# properties that regressed or nearly did while authoring.
+# A flagless `claude --bg --resume <uuid> "<prompt>"` from the session's recorded directory continues the SAME
+# session id of a STOPPED background session, with the options it was launched with. Passing ANY flag with it
+# (and resuming a LIVE session) starts a COPY under a new id carrying only those flags (measured, Claude Code
+# 2.1.325). So the default wake passes none, and `--fork` is the deliberate copy, carrying every option `up`
+# passes. Source assertions rather than live-session runs: spawning real sessions in a suite is not worth the
+# cost, and these are the properties that regressed or nearly did while authoring.
 
-def test_resume_prefers_waking_over_forking(fx, rs):
-    # A stopped session is WOKEN: `claude attach` runs, nothing is forked, no row is closed.
+DEFAULT_RESUME_PROMPT = ("Resumed by fleet-canonicals. Your handoff may be stale -- rely on your own context. Confirm in "
+                         "one line what you were working on before this resume.")
+
+
+def test_resume_wakes_a_stopped_session_in_place_with_a_flagless_resume(fx, rs):
+    # The launch is EXACTLY `--bg --resume <full uuid> <prompt>`: no -n, no --model, no --settings, no
+    # --remote-control, no context flag (Remote Control is on here, so a leak of any option would show).
     rs.arm(rs.after_wake())
-    r = rs.run()
-    calls = rs.calls()
-    chk(r.rc == 0 and len(calls) == 1 and calls[0] == "attach: attach a1a1a1a1" and "woken, NOT forked" in r.out,
-        "wakes an existing session via attach rather than forking it",
-        "a stopped session was not woken in place (rc=%s): %s / %s" % (r.rc, calls, r.out))
+    r = rs.run(env={"FLEET_REMOTE_CONTROL": "true"})
+    chk(r.rc == 0 and rs.calls() == ["wake: --bg --resume %s %s" % (RESUME_UUID, DEFAULT_RESUME_PROMPT)]
+        and "woken in place, same id" in r.out,
+        "the default wake is exactly `claude --bg --resume <uuid> <prompt>`, nothing else",
+        "the wake carried more or less than the flagless resume (rc=%s): %s / %s" % (r.rc, rs.calls(), r.out))
+    # It starts from the ROW's recorded directory, not the caller's, and sets up nothing a launch sets up.
+    env = rs.env_of("wake")
+    chk(env is not None and os.path.realpath(env[0]) == os.path.realpath(str(rs.src)),
+        "the wake starts from the row's recorded directory", "the wake started in %s: %s" % (env[0] if env else None, r.out))
+    chk(not (rs.leak.st / "one-canonical.tmproot").exists() and not any(c.startswith("rm:") for c in rs.calls()),
+        "a wake makes no scratch root and closes no row", "the wake recorded a temp root or closed a row: %s" % rs.calls())
+    # --prompt replaces the default prompt, which stays the last argument.
+    rs.stopped()
+    rs.arm(rs.after_wake())
+    r = rs.run("--prompt", "my own words")
+    chk(r.rc == 0 and rs.calls() == ["wake: --bg --resume %s my own words" % RESUME_UUID],
+        "--prompt is the prompt of the wake", "the wake did not carry the given prompt (rc=%s): %s" % (r.rc, rs.calls()))
+    # A message the request runner carries reaches the prompt, but only from the runner (a person's shell
+    # variable must not reach a session's prompt).
+    rs.stopped()
+    rs.arm(rs.after_wake())
+    r = rs.run(env={"FLEET_VERB_FROM_RUNNER": "1", "FLEET_VERB_MESSAGE": "mind the gate", "FLEET_VERB_MESSAGE_FROM": "director-canonical"})
+    log = (rs.d / "calls.log").read_text()
+    chk(r.rc == 0 and DEFAULT_RESUME_PROMPT + "\n\nMessage from director-canonical:\nmind the gate" in log,
+        "a message from the request runner ends the wake's prompt", "the runner's message did not reach the prompt (rc=%s): %s" % (r.rc, log))
+    rs.stopped()
+    rs.arm(rs.after_wake())
+    r = rs.run(env={"FLEET_VERB_MESSAGE": "mind the gate"})
+    chk(r.rc == 0 and "Message from" not in (rs.d / "calls.log").read_text(),
+        "a message in a hand-typed verb's environment is ignored (control)", "a shell variable reached the prompt: %s" % (rs.d / "calls.log").read_text())
     # The dry run says what it would do, and does nothing.
     rs.stopped()
     r = rs.run("--dry-run")
-    chk(r.rc == 0 and "would wake" in r.out and rs.calls() == [], "a dry run of a wake starts nothing",
+    chk(r.rc == 0 and rs.calls() == [] and seq(r.out, "would wake one-canonical id a1a1a1a1 in place: claude --bg --resume", RESUME_UUID, "from %s" % rs.src),
+        "a dry run of a wake starts nothing and names the command and directory",
         "the dry run started something or did not name the wake (rc=%s): %s / %s" % (r.rc, rs.calls(), r.out))
-    # Forking is opt-in: --fork on the same stopped session forks, and the launch is `--bg ... --resume`.
-    rs.stopped()
+
+
+def test_resume_refuses_to_wake_from_a_directory_it_does_not_know(fx, rs):
+    # A wake from the caller's directory would load another project's context under this seat's name, so
+    # with no recorded directory (or one that is gone) nothing is run, dry run included.
+    for label, cwd in (("a directory that is gone", rs.d / "gone"), ("no directory recorded", "")):
+        for extra in ((), ("--dry-run",)):
+            rs.stopped(cwd)
+            rs.arm(rs.after_wake())
+            r = rs.run(*extra)
+            chk(r.rc != 0 and rs.calls() == [] and "REFUSED" in r.out and "recorded directory" in r.out and "would wake" not in r.out,
+                "a wake with no usable recorded directory is refused and starts nothing",
+                "%s %s: the wake ran or was not refused (rc=%s): %s / %s" % (label, extra, r.rc, rs.calls(), r.out))
+
+
+def test_a_wake_that_starts_a_copy_is_reported_and_closes_nothing(fx, rs):
+    # Claude Code started a copy (a new id) instead of continuing the session: the seat is NOT counted
+    # woken, both ids are named, and nothing is closed (which of the two to keep is the operator's call).
+    rs.arm(rs.after_copy())
+    r = rs.run()
+    chk(r.rc != 0 and "up       " not in r.out and seq(r.out, "copy     one-canonical", "COPY as id c3c3c3c3", "id a1a1a1a1 did not come back", "Nothing was closed")
+        and not any(c.startswith(("rm:", "fork:")) for c in rs.calls()) and len(rs.calls()) == 1,
+        "a wake that starts a copy is reported as one, exits non-zero and closes nothing",
+        "the copy was counted woken, or something was closed (rc=%s): %s / %s" % (r.rc, rs.calls(), r.out))
+
+
+def test_a_wake_that_brings_nothing_back_closes_nothing_and_does_not_fork(fx, rs):
+    # The wake ran but no session came back: said plainly, non-zero, nothing closed, and (the old fallback
+    # being gone) nothing forked.
+    r = rs.run()
+    chk(r.rc != 0 and seq(r.out, "failed   one-canonical", "id a1a1a1a1 did not come back", "no copy appeared; nothing was closed")
+        and len(rs.calls()) == 1 and rs.calls()[0].startswith("wake:"),
+        "a wake that brings nothing back fails, closes nothing and does not fall back to a fork",
+        "no plain failure (rc=%s): %s / %s" % (r.rc, rs.calls(), r.out))
+
+
+def test_a_dead_pid_left_on_a_listed_row_is_not_a_woken_session(fx, rs):
+    # A listed row whose process is gone can keep its old pid. That pid is not evidence of a wake; a
+    # different pid is. (A fixture pid above pid_max, so it is never a live process.)
+    dead = rs.row("a1a1a1a1", 4999977, 2000)
+    rs.listing([dead], [dead], ("wake", [dead], [dead]))
+    r = rs.run()
+    chk(r.rc != 0 and "up       " not in r.out and "did not come back" in r.out,
+        "the listed row's own dead pid does not count as the session being back",
+        "a dead pid was taken for a wake (rc=%s): %s" % (r.rc, r.out))
+    rs.listing([dead], [dead], rs.after_wake())
+    r = rs.run()
+    chk(r.rc == 0 and "woken in place, same id" in r.out and "pid 4999955" in r.out,
+        "a new pid on the same id is a wake (control)", "a new pid on the same id was not taken for a wake (rc=%s): %s" % (r.rc, r.out))
+
+
+def test_resume_fork_is_opt_in_and_carries_the_fork_behaviors(fx, rs):
+    # Forking is opt-in: --fork on a stopped session forks, never wakes, and the launch is `--bg ... --resume`.
     rs.arm(rs.after_fork())
     r = rs.run("--fork")
     calls = rs.calls()
     forks = [c for c in calls if c.startswith("fork:")]
-    chk(r.rc == 0 and len(forks) == 1 and not any(c.startswith("attach:") for c in calls),
+    chk(r.rc == 0 and len(forks) == 1 and not any(c.startswith("wake:") for c in calls),
         "forking is opt-in (--fork), not the default", "--fork did not fork, or woke as well (rc=%s): %s / %s" % (r.rc, calls, r.out))
     # The dry run of a fork names EVERY row the real run would close, newest first, the one forked from included.
     rows = [rs.row("a1a1a1a1", None, 2000), rs.row("b2b2b2b2", 4999966, 1000), rs.row("d4d4d4d4", None, 500)]
@@ -2418,20 +2513,86 @@ def test_resume_prefers_waking_over_forking(fx, rs):
     chk(rec.startswith(str(fx.T / "tmproots") + "/c-one-") and os.path.isdir(rec) and ('"CLAUDE_CODE_TMPDIR":"%s"' % rec) in fork,
         "the fork path records its own temp root, same as launch_canonical",
         "the fork's temp root was not recorded or not passed (record %r): %s" % (rec, fork))
-    chk(fork.index("--resume %s --settings " % RESUME_UUID) > 0,
+    chk(("--resume %s " % RESUME_UUID) in fork and "--settings " in fork,
         "BOTH fork invocations (cd-into-src-cwd and the fallback) carry --settings", "the fork lacks --settings: %s" % fork)
     rs.stopped(rs.d / "gone")
     rs.arm(rs.after_fork(rs.d / "gone"))
     r = rs.run("--fork")
     fork = [c for c in rs.calls() if c.startswith("fork:")]
-    chk(r.rc == 0 and len(fork) == 1 and ("--resume %s --settings " % RESUME_UUID) in fork[0] and "source cwd unknown or gone" in r.out,
+    chk(r.rc == 0 and len(fork) == 1 and ("--resume %s " % RESUME_UUID) in fork[0] and "--settings " in fork[0] and "source cwd unknown or gone" in r.out,
         "BOTH fork invocations (cd-into-src-cwd and the fallback) carry --settings",
         "the fallback fork lacks --settings or did not say where it started (rc=%s): %s / %s" % (r.rc, fork, r.out))
 
 
+def _launch_head(line):
+    """A launch's arguments up to and including the --settings value, with the per-launch scratch root
+    and the fork's `--resume <uuid>` taken out: what two launches of one seat must agree on."""
+    toks = line.split(" ")
+    head = toks[:toks.index("--settings") + 2]
+    out = []
+    i = 0
+    while i < len(head):
+        if head[i] == "--resume":
+            i += 2
+            continue
+        out.append(re.sub(r'"CLAUDE_CODE_TMPDIR":"[^"]*"', '"CLAUDE_CODE_TMPDIR":"ROOT"', head[i]))
+        i += 1
+    return out
+
+
+def test_resume_fork_carries_the_context_flags_up_passes(fx, rs):
+    # The seat's record (canonicalContext) reaches a launch as --append-system-prompt-file; a fork is a
+    # launch of the seat, so it carries it too, and a flagless wake (which keeps the session's saved
+    # options) does not.
+    kb = fx.T / "kbroot"
+    kb.mkdir()
+    (kb / "seat.md").write_text("the seat record\n")
+    seats = lambda extra: RECORD_HEAD + "".join(seat_yaml(n, n, n + "-canonical", n, "fable", extra if n == "one" else "") for n in ("one", "two", "three"))
+    rec = fx.T / "rec-ctx.yaml"
+    rec.write_text(seats("    canonicalContext: seat.md\n"))
+    ctxstub = rs.leak.dir / "ctxstub"
+    ctxstub.write_text('#!/bin/sh\n[ "$1" = --help ] && { echo "  --append-system-prompt-file <file>"; exit 0; }\nprintf \'%s\\n\' "$*" >> "$LEAKDIR/args.log"\n')
+    ctxstub.chmod(0o755)
+    empty = fx.agents("leak/agents-empty2.json", [])
+    rs.leak.up("up", "one-canonical", stub="ctxstub", rec=rec, env={"KB_ROOT": kb, "FLEET_AGENTS_JSON_CMD": fx.cat(empty),
+                                                                    "FLEET_AGENTS_JSON_ALL_CMD": fx.cat(empty)})
+    ups = [l for l in rs.leak.args_log().split("\n") if "-n one-canonical " in l]
+    rs.arm(rs.after_fork())
+    r = rs.run("--fork", env={"FLEET_RECORD": rec, "KB_ROOT": kb})
+    forks = [c[len("fork: "):] for c in rs.calls() if c.startswith("fork:")]
+    flag = "--append-system-prompt-file %s/seat.md" % kb
+    chk(r.rc == 0 and len(ups) == 1 and len(forks) == 1 and flag in ups[0] and flag in forks[0] and _launch_head(forks[0]) == _launch_head(ups[0]),
+        "the fork carries the context flag up carries", "up: %s / fork: %s (rc=%s): %s" % (ups, forks, r.rc, r.out))
+    rs.stopped()
+    rs.arm(rs.after_wake())
+    r = rs.run(env={"FLEET_RECORD": rec, "KB_ROOT": kb})
+    chk(r.rc == 0 and len(rs.calls()) == 1 and "--append-system-prompt-file" not in rs.calls()[0],
+        "a wake carries no context flag (control)", "the wake carried a context flag (rc=%s): %s" % (r.rc, rs.calls()))
+
+
+def test_resume_fork_carries_every_option_up_passes(fx, rs):
+    # `--fork` is the deliberate copy of a seat, so it launches the seat as `up` does: the name, Remote
+    # Control, the DECLARED MODEL (which the old fork left out, so a copy ran without the seat's tier), the
+    # context flags and --settings with its own scratch root. Compared against what `up` actually passes.
+    (rs.leak.dir / "args.log").write_text("")
+    empty = fx.agents("leak/agents-empty.json", [])
+    u = rs.leak.up("up", "one-canonical", env={"FLEET_REMOTE_CONTROL": "true", "FLEET_AGENTS_JSON_CMD": fx.cat(empty),
+                                               "FLEET_AGENTS_JSON_ALL_CMD": fx.cat(empty)})
+    ups = [l for l in rs.leak.args_log().split("\n") if "-n one-canonical " in l]
+    rs.arm(rs.after_fork())
+    r = rs.run("--fork", env={"FLEET_REMOTE_CONTROL": "true"})
+    forks = [c[len("fork: "):] for c in rs.calls() if c.startswith("fork:")]
+    chk(len(ups) == 1 and len(forks) == 1 and r.rc == 0, "both launches ran",
+        "up or the fork did not launch (up rc=%s, fork rc=%s): %s / %s / %s" % (u.rc, r.rc, ups, forks, r.out))
+    chk("--model fable" in forks[0] and "--remote-control one-canonical" in forks[0] and "-n one-canonical" in forks[0],
+        "the fork names the seat, carries Remote Control and the declared model", "the fork lacks an option: %s" % forks[0])
+    chk(_launch_head(forks[0]) == _launch_head(ups[0]),
+        "the fork passes every option up passes, in the same order",
+        "the fork and up disagree (up: %s; fork: %s)" % (_launch_head(ups[0]), _launch_head(forks[0])))
+
+
 def test_a_fork_that_produces_no_session_closes_nothing(fx, rs):
     # Nothing is closed before the new session is seen: a launch that produced no new row closes nothing.
-    # (40 seconds of polling.)
     rs.stopped()
     (rs.d / "after-fork.live").unlink(missing_ok=True)
     (rs.d / "after-fork.all").unlink(missing_ok=True)
@@ -2466,17 +2627,6 @@ def test_resume_never_touches_a_live_session(fx, rs):
     chk(r.rc == 0 and rs.calls() == [] and "refuse   one-canonical" in r.out and "that is THIS session (pid %d)" % os.getpid() in r.out,
         "resume names the session it is running inside, and does not touch it",
         "the caller's own session was not recognized (rc=%s): %s / %s" % (r.rc, rs.calls(), r.out))
-
-
-def test_resume_falls_back_to_a_fork_when_the_wake_does_not_take(fx, rs):
-    # `attach` ran but the session never came back: say so, then fork, announced. (30 seconds of polling.)
-    rs.arm(rs.after_fork())
-    r = rs.run()
-    forks = [c for c in rs.calls() if c.startswith("fork:")]
-    chk(r.rc == 0 and rs.calls()[0] == "attach: attach a1a1a1a1" and len(forks) == 1
-        and seq(r.out, "waking", "wake did not bring it back within 30s -- falling back to a fork", "forking", "id c3c3c3c3 (was a1a1a1a1)"),
-        "a wake that does not take falls back to a fork, announced",
-        "no announced fallback (rc=%s): %s / %s" % (r.rc, rs.calls(), r.out))
 
 
 def test_resume_refuses_what_it_cannot_resume(fx, rs):

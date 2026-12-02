@@ -279,13 +279,13 @@ single test is about 9 s at `-n 2`, which is what bounds the wall time from belo
 | 1605 | the recorded root matches the /tmp/c-<short>-XXXXXX shape (under the test prefix) | `test_every_launch_gets_a_temp_root_that_is_recorded_and_passed` |
 | 1609 | the root named in --settings is the SAME root that got recorded | `test_every_launch_gets_a_temp_root_that_is_recorded_and_passed` |
 | 1613 | the launch actually created its temp root as a real directory (not a symlink) | `test_every_launch_gets_a_temp_root_that_is_recorded_and_passed` |
-| 1628 | wakes an existing session via attach rather than forking it | `test_resume_prefers_waking_over_forking` |
-| 1632 | forking is opt-in (--fork), not the default | `test_resume_prefers_waking_over_forking` |
-| 1639 | the fork path reads the --all listing, so a stopped session is visible | `test_resume_prefers_waking_over_forking` |
+| 1628 | wakes an existing session via attach rather than forking it | `test_resume_wakes_a_stopped_session_in_place_with_a_flagless_resume` |
+| 1632 | forking is opt-in (--fork), not the default | `test_resume_fork_is_opt_in_and_carries_the_fork_behaviors` |
+| 1639 | the fork path reads the --all listing, so a stopped session is visible | `test_resume_fork_is_opt_in_and_carries_the_fork_behaviors` |
 | 1652 | --fork on a LIVE session is refused, with stop-then-fork named as the way through | `test_resume_never_touches_a_live_session` |
-| 1656 | the fork launches from the SOURCE session's cwd, not the caller's | `test_resume_prefers_waking_over_forking` |
-| 1666 | the fork path records its own temp root, same as launch_canonical | `test_resume_prefers_waking_over_forking` |
-| 1674 | BOTH fork invocations (cd-into-src-cwd and the fallback) carry --settings | `test_resume_prefers_waking_over_forking` |
+| 1656 | the fork launches from the SOURCE session's cwd, not the caller's | `test_resume_fork_is_opt_in_and_carries_the_fork_behaviors` |
+| 1666 | the fork path records its own temp root, same as launch_canonical | `test_resume_fork_is_opt_in_and_carries_the_fork_behaviors` |
+| 1674 | BOTH fork invocations (cd-into-src-cwd and the fallback) carry --settings | `test_resume_fork_is_opt_in_and_carries_the_fork_behaviors` |
 | 1708 | transcript fixture carries a real timestamp on this platform | `test_the_gate_reads_a_sessions_true_start_from_its_transcript` |
 | 1722 | gate reads the session's TRUE start from its transcript, so a resume does not fake staleness | `test_the_gate_reads_a_sessions_true_start_from_its_transcript` |
 | 1725 | the gate SAYS it substituted the transcript start, naming both times | `test_the_gate_reads_a_sessions_true_start_from_its_transcript` |

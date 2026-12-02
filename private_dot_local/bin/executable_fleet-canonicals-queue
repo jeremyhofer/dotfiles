@@ -54,8 +54,8 @@ for one: while it is younger than HUMAN_RECENT_SECONDS (15 minutes) the request 
 `waiting` result naming the age. A stand-in, to be replaced if an attach signal appears. See
 typed_prompt_text for what counts as typed.
 
-A `refresh` MAY CARRY A MESSAGE (provisional): `request refresh <name> --message <text>` (at most 2,000
-characters, refused above that) is appended to the prompt of the session the runner launches, after a
+A `refresh` or `resume` MAY CARRY A MESSAGE (provisional): `request refresh <name> --message <text>` (at most
+2,000 characters, refused above that) is appended to the prompt of the session the runner launches or wakes, after a
 line naming the requester, and is recorded in the request, its result and its audit line.
 """
 from __future__ import annotations
@@ -79,7 +79,7 @@ STOPPING = ("down", "refresh")                  # verbs that end a running sessi
 STARTING = ("up", "refresh", "resume", "init")  # verbs that spend usage (init runs with --up)
 REQUEST_KEYS = {"id", "time", "verb", "name", "reason", "requester"}
 OPTIONAL_KEYS = {"message"}                     # present only when `request --message` was given
-MESSAGE_VERBS = ("refresh",)                    # the verbs whose launch prompt can carry a message
+MESSAGE_VERBS = ("refresh", "resume")            # the verbs whose launch prompt can carry a message
 MESSAGE_MAX = 2000                              # characters; a longer one is refused, never truncated
 HOLD_VERBS = STOPPING                           # the verbs held while a human prompted recently
 # PROVISIONAL, pending the operator's answer: a `down` or `refresh` is held while the target's
@@ -89,6 +89,7 @@ HOLD_VERBS = STOPPING                           # the verbs held while a human p
 HUMAN_RECENT_SECONDS = 900                      # 15 minutes
 RETAIN_SECONDS = 7 * 24 * 3600
 VERB_TIMEOUT = 600
+RESUME_TIMEOUT = 180                            # a resume waits up to 30 s for the session; nothing else in it is slow
 
 # The configuration keys this file reads, with their defaults. The file is the one
 # `fleet-canonicals` already reads (`key = value` lines, `#` comment lines, the last repeat wins).
@@ -411,7 +412,7 @@ def enqueue(verb: str, name: str, reason: str, requester: str, who: str, message
 
 def cmd_request(argv: list[str]) -> int:
     usage = ("usage: fleet-canonicals request <up|down|refresh|resume|init> <name> --reason <text> [--as <requester>]\n"
-             "                                  [--message <text, at most 2000 characters; refresh only>]\n"
+             "                                  [--message <text, at most 2000 characters; refresh or resume>]\n"
              "       fleet-canonicals request cancel <id|name> [--as <requester>]")
     if argv and argv[0] == "cancel":
         return cmd_cancel(argv[1:], usage)
@@ -452,8 +453,7 @@ def cmd_request(argv: list[str]) -> int:
         die(f"request: --reason is required; it is what the audit log will say this was for\n{usage}")
     if message and verb not in MESSAGE_VERBS:
         die(f"request: --message is carried only by {', '.join(MESSAGE_VERBS)}: it is appended to the prompt of the "
-            f"session the runner launches, and `{verb}` launches none that can take one (`resume` restarts the "
-            f"session with `claude respawn`, which takes no prompt)\n{usage}")
+            f"session the runner launches or wakes, and `{verb}` starts none\n{usage}")
     if len(message) > MESSAGE_MAX:
         die(f"request: --message is {len(message)} characters; the most it carries is {MESSAGE_MAX}. "
             f"Nothing was queued; shorten it, or put the text in the handoff.\n{usage}")
@@ -1255,7 +1255,7 @@ def check_live_process(req: dict, ctx: Pass, path: Path) -> str | None:
     # Measured 2026-11-08: a canonical resumed after the supervisor's idle stop ran, idle, while
     # the sessions list had its job as `done` and left it out of the live listing. Every verb
     # here trusts that listing -- `up` would start a second session under the name, `resume`
-    # would respawn a running one, and the working check below passes a session it cannot see --
+    # would wake a running one (a copy), and the working check below passes a session it cannot see --
     # so when the listing has no live row but a live process holds the name, refuse.
     live = ctx.live()
     if live is None or newest_row(live, req["name"]) is not None:
@@ -1675,6 +1675,9 @@ def check_working(req: dict, ctx: Pass, path: Path) -> str | None:
         # With no process there is no pending prompt or turn to lose, so a listed row is resumed
         # whatever its state once process_gone proves nothing runs it; a live process is still
         # refused, whatever its row says.
+        # `fleet-canonicals resume`, which the runner then runs, agrees: the snapshot reads such a seat
+        # `stopped` (the same two signals), which its gate passes, and its own check of the row's pid
+        # ignores a dead one. It confirms the wake itself, by the SAME id listed with a process again.
         gone = process_gone(req["name"], str(row.get("sessionId") or ""))
         if gone is None:
             req["_admitted"] = f"listed '{row.get('state') or 'none'}' with no process behind it"
@@ -1767,49 +1770,14 @@ def append_audit(entry: dict) -> None:
         fh.write(json.dumps(entry, sort_keys=True) + "\n")
 
 
-def respawn(name: str, ctx: Pass) -> tuple[str, str]:
-    """resume: restart the canonical's newest session from its own transcript with
-    `claude respawn`, then confirm it is live again."""
-    rows = ctx.every()
-    if rows is None:
-        return "failed", "the sessions list (claude agents --json --all) could not be read"
-    row = newest_row(rows, name)
-    if row is None or not row.get("id"):
-        return "failed", f"no session is listed for '{name}', so there is nothing to resume; request `up`"
-    rid = str(row["id"])
-    sid = str(row.get("sessionId") or "")
-    # A row the live listing already showed (the process-gone case in check_working) proves
-    # nothing by showing again, so its confirmation is a process: a live pid record holding the
-    # name, or a roster worker for the session.
-    listed = any(r.get("id") == rid or r.get("name") == name for r in (ctx.live() or []))
-    rc, out = run(claude_cmd() + ["respawn", rid], timeout=120)
-    if rc != 0:
-        return "failed", f"claude respawn {rid} exited {rc}\n{out}"
-    wait = int(os.environ.get("FLEET_RESPAWN_WAIT", "30"))
-    deadline = time.time() + wait
-    while True:
-        ctx.refresh_listing()
-        if listed:
-            if process_present(name, sid):
-                return "done", f"claude respawn {rid}: a process holds the session again\n{out}"
-        elif any(r.get("id") == rid or r.get("name") == name for r in (ctx.live() or [])):
-            return "done", f"claude respawn {rid}: live again\n{out}"
-        if time.time() >= deadline:
-            seen = "no process (pid record or daemon roster worker)" if listed else "no live session"
-            return "failed", f"claude respawn {rid} exited 0 but {seen} appeared within {wait}s\n{out}"
-        time.sleep(2)
-
-
 def execute(req: dict, ctx: Pass) -> tuple[str, str]:
-    if req["verb"] == "resume":
-        return respawn(req["name"], ctx)
     # init is requested to START a never-launched seat, so it runs with --up; `init` alone only
     # records a handoff, which nobody would queue a request for.
     extra = ["--up"] if req["verb"] == "init" else []
     # The message travels in the environment, read only where FLEET_VERB_FROM_RUNNER is set, and is set
     # to empty for a request with none, so a value in the runner's own environment never reaches a launch.
     rc, out = run(sibling("fleet-canonicals", "FLEET_CANONICALS_BIN") + [req["verb"]] + extra + [req["name"]],
-                  timeout=VERB_TIMEOUT,
+                  timeout=RESUME_TIMEOUT if req["verb"] == "resume" else VERB_TIMEOUT,
                   extra_env={"FLEET_VERB_FROM_RUNNER": "1",
                              "FLEET_VERB_MESSAGE": req.get("message") or "",
                              "FLEET_VERB_MESSAGE_FROM": req.get("requester") or ""})

@@ -356,8 +356,9 @@ has no session of its own to ask with.
 `fleet-canonicals serve-requests`, started every minute outside every sandbox by a systemd user
 timer (Linux) or a LaunchAgent (macOS), reads the queue and runs the plain verb, so the verb's own
 pre-flight and handoff gate still apply, and a request is served within about two minutes. It reads
-the sessions list from outside the sandbox, where the list is reliable. `resume` runs `claude
-respawn` on the canonical's last session, the documented restart of a stopped one.
+the sessions list from outside the sandbox, where the list is reliable. `resume` runs
+`fleet-canonicals resume` on the canonical's last session: a flagless `claude --bg --resume <uuid>`
+from the session's recorded directory, which continues the same session id.
 
 The runner cannot tell who wrote a file; a request records who it claims to be from (the calling
 session's name, read from `CLAUDE_CODE_SESSION_ID` and the status-line usage file, else `--as`), so
@@ -401,7 +402,8 @@ No notification is sent. The runner refuses, in this order, a request that:
   while the session is running. For `resume`, running means a process: a live pid record holds the
   name, or the daemon roster lists a worker for the session, or the roster cannot be read. A
   session still listed with no process behind it, in any state (an idle stop often leaves one
-  `blocked`), is resumed, and the result says `done` only once a process holds it again.
+  `blocked`), is resumed, and the result says `done` only once the same session id is listed with a
+  process again (a copy under a new id is `failed`, and nothing is closed).
 
 **A request for a working session waits** rather than being refused: when the only check that
 fails is that the session's listed state is not in `request-idle-states` or its transcript's last

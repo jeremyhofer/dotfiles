@@ -32,6 +32,25 @@ Entries are newest first.
 
 ---
 
+## 2026-12-01 (`fleet-canonicals resume` wakes a stopped session in place and never forks by default; nothing to do)
+
+Nothing to do. Pull and apply as usual.
+
+Measured on Claude Code 2.1.325: `claude --bg --resume <full session UUID> "<prompt>"` with no other flag, run
+from the session's recorded directory, continues the SAME session id of a stopped background session with its
+saved launch options (model, `--settings`, added directories). Any flag passed with it starts a COPY under a new
+id that carries only those flags, and so does a resume of a live session. `fleet-canonicals resume <name>` now
+does exactly that and nothing else: no `claude attach`, no fork fallback. It refuses a seat whose recorded
+directory is unknown or gone, counts the wake done only when the same id is listed with a process again, and
+reports a new id instead as a copy (exit non-zero, nothing closed). `--fork` stays as the deliberate copy and now
+carries every option `up` passes, the declared `--model` included (the old fork left it out, so a copy ran without
+the seat's model); `up` and `--fork` build their arguments in one function. A queued `resume` runs
+`fleet-canonicals resume` instead of `claude respawn`, and `request resume --message TEXT` is accepted and reaches
+the woken session's prompt, as it does for `refresh`. `FLEET_RESUME_WAIT` (seconds, default 30 for a wake, 40 for a
+fork) overrides how long `resume` waits for the session.
+
+---
+
 ## 2026-12-01 (`git-ai-coauthor` runs in Python; nothing to do)
 
 Nothing to do. Pull and apply as usual.

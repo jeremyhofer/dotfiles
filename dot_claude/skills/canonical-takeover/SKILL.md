@@ -158,9 +158,21 @@ machine whose sandbox could not reach the session service, every other session r
   treated as "no filter".
 - `down [--dry-run] <name>... | --all`: stop and delete the rows (transcripts kept, so resumable).
 - `dedupe [--dry-run] [<name>]`: one session per name, keeping the newest.
-- `resume <name> [--dry-run]`: bring a canonical back **from its own transcript** when it was never
-  parked (its handoff predates the work), then close the row it forked from. When it did park, use
-  `refresh`, which reads the handoff.
+- `resume <name> [--dry-run] [--fork] [--prompt TEXT]`: bring a canonical back **from its own
+  transcript** when it was never parked (its handoff predates the work). When it did park, use
+  `refresh`, which reads the handoff. **The wake:** a stopped session is woken in place by a
+  flagless `claude --bg --resume <full session UUID> "<prompt>"`, run from the directory the session
+  recorded (a seat with none, or one that is gone, is refused: another directory loads another
+  project's context). It continues the SAME session id with its saved launch options (model,
+  `--settings`, added directories). **Any flag passed with that command starts a copy** under a new
+  id that carries only the flags passed (a copy without `--model` runs without the seat's model), and
+  so does a resume of a live session; so the wake passes no flag, a live seat is refused, and a new
+  id coming back instead of the old one is reported as a copy and nothing is closed (exit non-zero).
+  The wake is done only when the same id is listed with a process again. **`--fork`** is the
+  deliberate copy: a new id, the transcript copied, carrying every option `up` passes (name, Remote
+  Control, the declared model, context, a new scratch root); it closes the older rows once the copy is
+  seen. A woken seat that was working in a git worktree enters it again with the `EnterWorktree`
+  tool's `path` argument; the wake restores the recording directory, not the tool's worktree state.
 - The scratch directories each launch creates are removed by `down`, `refresh` and `dedupe`; where
   no cleanup hook runs, `fleet-canonicals clean` sweeps the ones whose session is gone (run
   `--dry-run` first; it keeps anything it cannot prove orphaned).
@@ -193,12 +205,15 @@ and runs the plain verb, so the pre-flight and the handoff gate still apply. The
   minutes it is refused as stale, and you resubmit.
 - **No escape hatches.** `--force` and `--stub` are refused; a handoff the gate refuses is fixed by
   parking properly, or by the human from a terminal.
-- **`resume`** runs `claude respawn` on the canonical's last session, for a session that stopped
-  without parking; `up` starts a fresh one from its handoff. A session the list still shows, in
-  any state (an idle stop often leaves one `blocked`), is resumed only when no live pid record
-  holds the name and the daemon roster (`~/.claude/daemon/roster.json`) lists no worker for it,
-  and the result says `done` only once a process holds it again. A live process is refused,
-  whatever its row says.
+- **`resume`** runs `fleet-canonicals resume <name>` (the wake in place, above) on the canonical's
+  last session, for a session that stopped without parking; `up` starts a fresh one from its
+  handoff. `--message` is accepted on it as on `refresh`, and reaches the woken session's prompt.
+  A session the list still shows, in any state (an idle stop often leaves one `blocked`), is
+  resumed only when no live pid record holds the name and the daemon roster
+  (`~/.claude/daemon/roster.json`) lists no worker for it (the snapshot reads such a seat
+  `stopped`, which the verb accepts), and the result says `done` only once the same id is listed
+  with a process again; a copy under a new id is `failed`. A live process is refused, whatever its
+  row says.
 - Also refused: a second request for a canonical already queued, more than three actions per
   canonical (ten for the fleet) an hour, a starting verb at 85% of the 7-day window unless exempt
   or a usage override is active (`claude-usage-override status`),
