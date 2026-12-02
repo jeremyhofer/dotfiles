@@ -32,6 +32,16 @@ Entries are newest first.
 
 ---
 
+## 2026-12-02 (`test-fleet-repo.sh`'s `fleet-decl` stand-in runs Python; nothing to do)
+
+Nothing to do. Pull and apply as usual.
+
+The suite put a `fleet-decl` on `PATH` that ran the tool as `sh <file>`. `fleet-decl` is Python with no
+shell launcher, so that stand-in would run its source as shell, where an `import` line starts
+ImageMagick's screen grabber (`/usr/bin/import`), which waits for a mouse click. No case reaches it
+today (a stand-in that exits 99 left all 178 cases passing), so nothing hung; it now runs `python3`.
+No other suite launches a launcher-less Python tool as `sh <file>`.
+
 ## 2026-12-02 (`wt-config-gen`'s parse check no longer starts Claude Code; nothing to do)
 
 Nothing to do. Pull and apply as usual.

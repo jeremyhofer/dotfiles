@@ -60,7 +60,10 @@ unset FLEET_RECORD FLEET_DEVEL_ROOT XDG_CONFIG_HOME
 # The tools under test by their deployed names, for the manifest's `clone:` lines and for mani.
 mkdir -p "$TMP/bin"
 printf '#!/bin/sh\nexec python3 "%s" "$@"\n' "$TOOL" > "$TMP/bin/fleet-repo"
-printf '#!/bin/sh\nexec sh "%s" "$@"\n' "$DECL" > "$TMP/bin/fleet-decl"
+# fleet-decl is Python with no shell launcher: run by `sh`, its `import` lines start ImageMagick's
+# screen grabber, which waits for a click. No case reaches this shim today (fleet-repo reads the
+# record in process); it is kept correct for one that does.
+printf '#!/bin/sh\nexec python3 "%s" "$@"\n' "$DECL" > "$TMP/bin/fleet-decl"
 chmod +x "$TMP/bin/fleet-repo" "$TMP/bin/fleet-decl"; export PATH="$TMP/bin:$PATH"
 
 WS="$TMP/ws"; mkdir -p "$WS"
