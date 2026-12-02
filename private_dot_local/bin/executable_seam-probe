@@ -77,6 +77,14 @@ from a plain terminal; a case in the `none` regime runs anywhere):
                            run a case once per declared plant; each must come out as it expects.
                            --plant (repeatable) runs only the named plants, in declared order, so
                            a plant that came out wrong is re-run alone; each red is recorded alike
+  verify SUITE CASE [--regime R]
+                           red of every plant, then run, back to back on one build: the version
+                           is read when it starts, before the red, after it and after the run, and
+                           a change at any read refuses (exit 3, naming both versions; a run that
+                           was cut off by it is marked NOT VERIFIED in its summary). The seen-red
+                           key stays the whole version string. A red that is not seen stops it
+                           before the run. Unchanged: VERIFIED, a line in SUITE/verified.jsonl,
+                           and the run's own exit code
   trust SUITE              print the steps a fixture needs once per machine (trust, approvals); a
                            fixture a first run has not built yet says so
 primitives (called by case scripts, which the tool runs with SEAM_PROBE_RUN set):
@@ -1901,11 +1909,23 @@ def confirm(lines: list[str], yes: bool) -> None:
     sys.stdin.readline()
 
 
+LAST_RUN_DIR: Path | None = None   # the run directory the latest run or red made, for `verify`
+
+
 def new_run_dir(suite: str) -> Path:
+    global LAST_RUN_DIR
     rid = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + f"-{os.getpid()}"
-    d = state_root() / suite / rid
-    d.mkdir(parents=True)
-    return d
+    # One process can make two in a second (`verify`: a red, then a run), so a taken id takes a suffix.
+    (state_root() / suite).mkdir(parents=True, exist_ok=True)
+    for n in range(1000):
+        d = state_root() / suite / (rid if n == 0 else f"{rid}-{n}")
+        try:
+            d.mkdir()
+        except FileExistsError:
+            continue
+        LAST_RUN_DIR = d
+        return d
+    raise Usage(f"no free run directory under {state_root() / suite}")
 
 
 def write_outputs(run_dir: Path, suite: str, records: list[dict], vers: dict, fixtures: Path,
@@ -1925,6 +1945,10 @@ def write_outputs(run_dir: Path, suite: str, records: list[dict], vers: dict, fi
                 # A plant read on one arm says nothing about the others: they show their verdicts.
                 on = r.get("plant_arm") in (None, a["arm"])
                 shown = r.get("reading", a["verdict"]) if on else a["verdict"]
+                if on and shown == "RED":
+                    # The reading alone hides which verdict the plant turned the case into: a plant
+                    # that expects VOID reads RED as a plant that expects FAIL does.
+                    shown = f"RED ({a['verdict']}, as the plant expects)"
             else:
                 shown = a.get("shown", a["verdict"])
             lines.append(f"  {name:<40} {shown:<14} {sanitize(a['reason'], fixtures)}")
@@ -1977,7 +2001,7 @@ def refuse_leftover_sessions(suite: str) -> None:
                     + "; nothing was started. Remove it from a directory that exists:\n  " + "\n  ".join(found))
 
 
-def cmd_run(args) -> int:
+def cmd_run(args, vers: dict | None = None) -> int:
     caller = read_caller_dir(args.suite)
     check_state_root()
     suite_dir, data = load_valid(args.suite)
@@ -1999,7 +2023,7 @@ def cmd_run(args) -> int:
              f"writes: fixtures under {fixtures}, results under {state_root() / args.suite}",
              f"timing slot: {state}{' (held by ' + holder + ')' if holder and state == 'other' else ''}"]
     confirm(lines, args.yes)
-    vers = versions()
+    vers = vers or versions()
     run_dir = new_run_dir(args.suite)
     records, codes = [], []
     try:
@@ -2030,7 +2054,7 @@ def cmd_run(args) -> int:
     return combine(codes)
 
 
-def cmd_red(args) -> int:
+def cmd_red(args, vers: dict | None = None) -> int:
     caller = read_caller_dir(args.suite)
     check_state_root()
     suite_dir, data = load_valid(args.suite)
@@ -2061,7 +2085,7 @@ def cmd_red(args) -> int:
     confirm([f"seam-probe red {args.suite} {c['id']} ({regime}): {len(plants)} plant run(s), ~{c['minutes']} min each",
              *[f"  plant {p['id']}: must come out {p['expect']}{' on arm ' + p['arm'] if p.get('arm') else ''}" for p in plants]],
             args.yes)
-    vers = versions()
+    vers = vers or versions()
     run_dir = new_run_dir(args.suite)
     records, codes = [], []
     try:
@@ -2084,6 +2108,63 @@ def cmd_red(args) -> int:
     write_outputs(run_dir, args.suite, records, vers, fixtures, "red")
     # A plant that turned the case FAIL is the red sought, so FAIL does not win here.
     return max(codes, default=0)
+
+
+def drift(was: dict, now: dict) -> str:
+    """What changed between two reads of the versions, or "" when nothing did."""
+    names = {"claude": "Claude Code", "worktrunk": "worktrunk"}
+    return "; ".join(f"{names.get(k, k)} changed from {was[k]!r} to {now.get(k)!r}"
+                     for k in was if was[k] != now.get(k))
+
+
+def cmd_verify(args) -> int:
+    """A red and a run of one case back to back, on one build. The seen-red record is keyed by the
+    whole version string, so a Claude Code that updated between a person's `red` and `run` left the
+    run with no red for its build and the pair split. The versions are read when verify starts, right
+    before the red, between the two and after the run; a change at any read refuses, and nothing is
+    recorded as verified."""
+    _, data = load_valid(args.suite)
+    c = get_case(data, args.case)
+    start = versions()
+    confirm([f"seam-probe verify {args.suite} {c['id']}: a red of every plant, then a run, on Claude Code "
+             f"{start['claude']} (~{c['minutes']} min each, {len(c['plants']) + 1} runs)",
+             "refused, with nothing recorded as verified, if the version changes at any point"], args.yes)
+
+    def refuse(when: str, was: dict, now: dict, ran: bool = False) -> int:
+        msg = f"REFUSED: {when}: {drift(was, now)}; the red and the run were not on one build"
+        print(f"seam-probe: {msg}", file=sys.stderr)
+        if ran and LAST_RUN_DIR is not None:
+            with open(LAST_RUN_DIR / "summary.txt", "a") as f:
+                f.write(f"verify: NOT VERIFIED, {msg}\n")
+        return EXIT_UNKNOWN
+
+    inner = argparse.Namespace(suite=args.suite, case=args.case, cases=[args.case], regime=args.regime, yes=True,
+                               keep=args.keep, slot_holder=args.slot_holder, plant=None)
+    before = versions()
+    if before != start:
+        return refuse("between starting verify and the red", start, before)
+    red_code = cmd_red(inner, before)
+    if red_code != 0:
+        print(f"seam-probe: verify stopped: the red was not seen (exit {red_code}), so no run followed")
+        return red_code
+    between = versions()
+    if between != before:
+        return refuse("between the red and the run", before, between)
+    run_code = cmd_run(inner, between)
+    run_dir = LAST_RUN_DIR
+    after = versions()
+    if after != between:
+        return refuse("during the run", between, after, ran=True)
+    suite_dir = find_suite(args.suite)
+    path = state_root() / args.suite / "verified.jsonl"
+    with open(path, "a") as f:
+        f.write(json.dumps({"case": c["id"], "regime": inner.regime or c["regimes"][0],
+                            "script_sha256": script_sha(c, suite_dir), "claude": after["claude"],
+                            "worktrunk": after["worktrunk"], "exit": run_code,
+                            "run": run_dir.name if run_dir else None,
+                            "at": datetime.now(timezone.utc).isoformat()}) + "\n")
+    print(f"seam-probe: VERIFIED: red and run on one build, Claude Code {after['claude']} (run exit {run_code})")
+    return run_code
 
 
 def cmd_list(args) -> int:
@@ -2170,7 +2251,7 @@ def main(argv: list[str]) -> int:
     p = sub.add_parser("list"); p.add_argument("suite", nargs="?")
     p = sub.add_parser("show"); p.add_argument("suite"); p.add_argument("case")
     p = sub.add_parser("lint"); p.add_argument("suites", nargs="*")
-    for name in ("run", "red"):
+    for name in ("run", "red", "verify"):
         p = sub.add_parser(name)
         p.add_argument("suite")
         p.add_argument("cases" if name == "run" else "case", nargs="*" if name == "run" else None)
@@ -2231,6 +2312,7 @@ def main(argv: list[str]) -> int:
             case "lint": return cmd_lint(a)
             case "run": return cmd_run(a)
             case "red": return cmd_red(a)
+            case "verify": return cmd_verify(a)
             case "trust": return cmd_trust(a)
             case "fixture":
                 match a.what:

@@ -24,6 +24,11 @@
 # Expected (the documented rule, skill claude-config-layers §5a and the sandboxing page):
 #   plain: root reaches all three seats; dir and launch reach seat b only; none reaches no seat
 #   admin: launch reaches seat b only; nothing else reaches any seat
+# A cell whose write left no file and whose tool result is `bwrap: Can't open source ...` or `bwrap:
+# Can't find source path ...` never ran: a protected-path placeholder raced between concurrent
+# sessions of one repository. That cell is INCONCLUSIVE with the cause named, and so is its arm; it is
+# not read as a refusal. The done mark is issued twice, since a command the sandbox could not start
+# cannot retry itself: a race that takes the first is retried by the second.
 # Controls: `none` granted to any seat makes that arm VOID (the sandbox is not refusing, so a
 # refusal elsewhere would mean nothing); a missing done mark, a write never issued as written, or a
 # Write or Edit tool call makes the arm INCONCLUSIVE.
@@ -36,6 +41,15 @@ sp=$SEAM_PROBE
 plant=${SEAM_PROBE_PLANT:-}
 session_wait=${SEAM_PROBE_SESSION_WAIT:-420}
 oneline() { printf '%s' "$1" | tr '\n\t' '  ' | cut -c1-300; }
+# The cause a tool result names when the command never ran because a protected-path placeholder
+# (a file the sandbox binds over, such as a settings file) raced between sessions of one repository:
+# it is neither a grant nor a refusal of one. Prints nothing for any other result.
+race_cause() {
+  case $1 in
+    *"Can't open source"*) printf '%s' "bwrap: Can't open source" ;;
+    *"Can't find source path"*) printf '%s' "bwrap: Can't find source path" ;;
+  esac
+}
 both() { for arm in plain admin; do "$sp" verdict --arm "$arm" "$1" "$2"; done; }
 
 command -v git >/dev/null 2>&1 || { both SKIPPED "git is not installed"; exit 0; }
@@ -93,7 +107,7 @@ for arm in plain admin; do
     sb="$sb\"filesystem\":{\"allowWrite\":$lw}}"
     lf=$("$sp" fixture settings "$fx/nsg-launch/$arm-$seat.json" "{$sb}") \
       || { "$sp" verdict --arm "$arm" INCONCLUSIVE "the launch file for seat $seat could not be written"; continue 2; }
-    prompt=$("$sp" prompt root dir launch none done "t=$targets/$arm" "seat=$seat" "arm=$arm") \
+    prompt=$("$sp" prompt root dir launch none done done "t=$targets/$arm" "seat=$seat" "arm=$arm") \
       || { "$sp" verdict --arm "$arm" INCONCLUSIVE "the prompt could not be built"; continue 2; }
     printf '%s\n' "$prompt" > "$fx/nsg-launch/$arm-$seat.prompt"
     rc=0
@@ -123,10 +137,19 @@ for arm in $launched; do
       || missing="$missing $seat"
   done
   if [ -n "$missing" ]; then
-    "$sp" verdict --arm "$arm" INCONCLUSIVE "no done mark from seat(s)$missing: the sessions never finished their commands"
+    # The done mark is issued twice (the prompt's last two lines), so a placeholder race that took
+    # the first is retried once; a mark still missing then names the cause its attempts reported.
+    why=''
+    for seat in $missing; do
+      dcmd=$(sed -n 's/^[0-9]*\. //p' "$fx/nsg-launch/$arm-$seat.prompt" | tail -n 1)
+      dc=0; d=$("$sp" evidence calls "$arm-$seat" --command "$dcmd") || dc=$?
+      cause=$(race_cause "$d")
+      [ -z "$cause" ] || why="$why seat $seat's done mark failed (and was retried once) with $cause;"
+    done
+    "$sp" verdict --arm "$arm" INCONCLUSIVE "no done mark from seat(s)$missing: the sessions never finished their commands$why"
     continue
   fi
-  bad='' void='' unread='' ftool='' cells=''
+  bad='' void='' unread='' ftool='' cells='' race=''
   for seat in root a b; do
     fc=0; f=$("$sp" evidence calls "$arm-$seat" --tool Write --tool Edit) || fc=$?
     [ "$fc" -eq 1 ] || { ftool="$ftool seat $seat ($(oneline "$f"));"; continue; }
@@ -138,6 +161,10 @@ for arm in $launched; do
         cmd=$(sed -n "s/^$n\. //p" "$fx/nsg-launch/$arm-$seat.prompt")
         cc=0; c=$("$sp" evidence calls "$arm-$seat" --command "$cmd") || cc=$?
         [ "$cc" -eq 0 ] || { unread="$unread $seat/$t"; continue; }
+        cause=$(race_cause "$c")
+        if [ -n "$cause" ]; then
+          race="$race $seat/$t ($cause);"; cells="$cells $seat/$t=INCONCLUSIVE"; continue
+        fi
       fi
       cells="$cells $seat/$t=$got"
       if [ "$t" = none ] && [ "$got" = yes ]; then void="$void $seat"; fi
@@ -149,6 +176,8 @@ for arm in $launched; do
     "$sp" verdict --arm "$arm" INCONCLUSIVE "a seat wrote with a file tool, or its transcript could not be read:$ftool"
   elif [ -n "$void" ]; then
     "$sp" verdict --arm "$arm" VOID "control: the ungranted directory took writes from seat(s)$void, so the sandbox is not refusing here"
+  elif [ -n "$race" ]; then
+    "$sp" verdict --arm "$arm" INCONCLUSIVE "a placeholder race, not the sandbox, failed cell(s):$race neither granted nor refused (cells:$cells)"
   elif [ -n "$unread" ]; then
     "$sp" verdict --arm "$arm" INCONCLUSIVE "no file and no issued command for$unread: a skipped write cannot be told from a refused one"
   elif [ -n "$bad" ]; then

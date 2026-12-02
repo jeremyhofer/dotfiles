@@ -96,8 +96,10 @@ whose sandbox is not admin-required.
 
 This rests on Claude Code's documentation. `seam-probe` suite `shared-repo-seats`, case
 `nested-grants`, measures it on a machine, in a plain arm and an admin-required one; it starts Claude
-Code sessions, so it runs from a plain terminal: `seam-probe red shared-repo-seats nested-grants`,
-then `seam-probe run shared-repo-seats nested-grants`. Until it has run on a machine, the rule there
+Code sessions, so it runs from a plain terminal: `seam-probe verify shared-repo-seats nested-grants`
+runs the red of each plant and then the case, and refuses if Claude Code updates between them. A cell
+that fails with a `bwrap` "Can't open source" or "Can't find source path" is a placeholder race between
+sessions, not a refusal, and reads INCONCLUSIVE. Until it has run on a machine, the rule there
 is the documentation's.
 
 ## Checking a machine

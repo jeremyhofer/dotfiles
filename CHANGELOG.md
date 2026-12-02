@@ -358,6 +358,21 @@ still fails with exit status 1 and still leaves the new record empty, but the me
 
 ---
 
+## 2026-12-02 (`seam-probe verify`; `nested-grants` reads a placeholder race as INCONCLUSIVE; nothing to do)
+
+Nothing to do. Pull and apply as usual.
+
+`seam-probe verify SUITE CASE` runs a case's red and its run back to back and refuses (exit 3, naming both
+versions) when Claude Code or worktrunk changed at any read, which an auto-update between a person's `red` and
+`run` did. `red` now prints the verdict a plant turned the case into, `RED (VOID, as the plant expects)`. In
+`shared-repo-seats` / `nested-grants`, a cell that fails with `bwrap: Can't open source` or `Can't find source
+path` (a protected-path placeholder racing between sessions of one repository) is INCONCLUSIVE with that cause,
+not a refusal, and the done mark is issued twice so one race on it is retried. The case script changed, so its
+seen-red record reads NOT-SEEN-RED until `seam-probe verify shared-repo-seats nested-grants` runs, from a plain
+terminal.
+
+---
+
 ## 2026-12-01 (`seam-probe` on a machine with managed-only permission rules; nothing to do)
 
 Nothing to do. Pull and apply as usual.

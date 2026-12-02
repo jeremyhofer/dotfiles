@@ -16,6 +16,7 @@ fixtures = ["nsg"]
 controls = [
   "ungranted: a path no layer grants must refuse every seat's write in both arms",
   "the seat's own commands: a session whose done mark is missing, or whose write was never issued as written, makes the case INCONCLUSIVE rather than read as refused",
+  "a placeholder race: a cell failed by `bwrap: Can't open source` or `bwrap: Can't find source path` is INCONCLUSIVE with that cause named, not a refusal; the done mark is issued twice so a race that takes it once is retried",
   "file tools: a session that writes with Write or Edit instead of Bash makes the case INCONCLUSIVE, since those follow permission rules, not the sandbox",
 ]
 plants = [

@@ -233,6 +233,93 @@ def test_red_key_includes_versions(env, tmp_path):
     assert tool(env, "run", "s", "--yes", extra_env=path_a).returncode == 4
 
 
+# ---- red prints the verdict it read; verify pairs a red and a run ------------------------------
+
+PLANT_PASS = ('if [ -n "${SEAM_PROBE_PLANT:-}" ]; then "$sp" verdict FAIL planted; '
+              'else "$sp" verdict PASS fine; fi\n')
+
+
+def versioned_claude(env, *versions):
+    """A claude on PATH whose Nth `--version` read answers the Nth version (the last answers every
+    read after it), as a Claude Code that updated between two reads would."""
+    d = env["tmp"] / "versioned-bin"
+    d.mkdir()
+    (d / "versions").write_text("\n".join(versions) + "\n")
+    (d / "claude").write_text(
+        "#!/bin/sh\nf=" + str(d) + "\nn=$(cat $f/n 2>/dev/null || echo 0)\necho $((n + 1)) > $f/n\n"
+        'v=$(sed -n "$((n + 1))p" $f/versions)\n[ -n "$v" ] || v=$(tail -n 1 $f/versions)\n'
+        'echo "$v (Claude Code)"\n')
+    (d / "claude").chmod(0o755)
+    return {"PATH": f"{d}:{os.environ['PATH']}"}
+
+
+@pytest.mark.parametrize("expect,body,shown", [
+    ("FAIL", PLANT_PASS, "RED (FAIL, as the plant expects)"),
+    ("VOID", 'if [ -n "${SEAM_PROBE_PLANT:-}" ]; then "$sp" verdict VOID planted; else "$sp" verdict PASS fine; fi\n',
+     "RED (VOID, as the plant expects)"),
+])
+def test_red_prints_the_underlying_verdict(env, expect, body, shown):
+    d = make_suite(env, {"c": (body, '"none"')})
+    (d / "suite.toml").write_text((d / "suite.toml").read_text().replace('expect = "FAIL"', f'expect = "{expect}"'))
+    r = tool(env, "red", "s", "c", "--yes")
+    assert r.returncode == 0 and shown in r.stdout, r.stdout + r.stderr
+    assert shown in (next((env["state"] / "s").glob("2*")) / "summary.txt").read_text()
+
+
+def verify_results(env):
+    p = env["state"] / "s" / "verified.jsonl"
+    return [json.loads(x) for x in p.read_text().splitlines()] if p.exists() else []
+
+
+def test_verify_passes_and_records_when_the_version_holds(env):
+    make_suite(env, {"c": (PLANT_PASS, '"none"')})
+    extra = versioned_claude(env, "1.2.3")
+    r = tool(env, "verify", "s", "c", "--yes", extra_env=extra)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "RED (FAIL, as the plant expects)" in r.stdout and " PASS " in r.stdout and "VERIFIED" in r.stdout, r.stdout
+    (rec,) = verify_results(env)
+    assert rec["case"] == "c" and rec["claude"] == "1.2.3 (Claude Code)" and rec["exit"] == 0, rec
+    # The red it ran counts for the run: a later plain run of the case is not NOT-SEEN-RED.
+    assert tool(env, "run", "s", "--yes", extra_env=extra).returncode == 0
+
+
+@pytest.mark.parametrize("reads,ran_red,ran_run", [
+    (("1.2.3", "1.2.4"), False, False),              # between verify's start and its red
+    (("1.2.3", "1.2.3", "1.2.4"), True, False),      # between the red and the run
+    (("1.2.3", "1.2.3", "1.2.3", "1.2.4"), True, True),  # during the run
+])
+def test_verify_refuses_when_the_version_changes(env, reads, ran_red, ran_run):
+    make_suite(env, {"c": (PLANT_PASS, '"none"')})
+    r = tool(env, "verify", "s", "c", "--yes", extra_env=versioned_claude(env, *reads))
+    assert r.returncode == 3, r.stdout + r.stderr
+    assert "1.2.3 (Claude Code)" in r.stderr and "1.2.4 (Claude Code)" in r.stderr and "REFUSED" in r.stderr, r.stderr
+    assert not verify_results(env)
+    reds = env["state"] / "s" / "reds.jsonl"
+    assert reds.exists() == ran_red
+    dirs = sorted((env["state"] / "s").glob("2*"))
+    assert len(dirs) == int(ran_red) + int(ran_run)
+    if ran_run:
+        assert "NOT VERIFIED" in (dirs[-1] / "summary.txt").read_text()
+
+
+def test_verify_keeps_the_whole_version_string_as_the_key(env):
+    # A patch release is a different build: the red of 1.2.3 does not stand for 1.2.4.
+    make_suite(env, {"c": (PLANT_PASS, '"none"')})
+    assert tool(env, "verify", "s", "c", "--yes", extra_env=versioned_claude(env, "1.2.3")).returncode == 0
+    d2 = env["tmp"] / "second"
+    d2.mkdir()
+    env2 = dict(env, tmp=d2)
+    r = tool(env, "run", "s", "--yes", extra_env=versioned_claude(env2, "1.2.4"))
+    assert r.returncode == 4 and "NOT-SEEN-RED" in r.stdout, r.stdout
+
+
+def test_verify_stops_when_the_red_is_not_seen(env):
+    make_suite(env, {"c": ('"$sp" verdict PASS blind\n', '"none"')})
+    r = tool(env, "verify", "s", "c", "--yes", extra_env=versioned_claude(env, "1.2.3"))
+    assert r.returncode == 4 and "BLIND" in r.stdout and not verify_results(env), r.stdout + r.stderr
+    assert len(list((env["state"] / "s").glob("2*"))) == 1  # no run followed a red that was not seen
+
+
 def two_plant_suite(env):
     """A case with plants p1 and p2, each FAIL when planted, PASS otherwise; each plant run leaves a
     marker, so a test reads which plants actually ran."""
@@ -918,6 +1005,10 @@ if "--bg" in argv:
     deny = re.compile(os.environ.get("FAKE_CLAUDE_DENY", r"^wt remove( .*)? (-y|--yes|-f|--force|-D|--reap|-C|--config)( |$)"))
     exempt = re.compile(r"^wt remove --no-hooks --foreground [^;&|<>`$()]+$")
     skip = os.environ.get("FAKE_CLAUDE_SKIP")
+    # FAKE_CLAUDE_BWRAP ({"match": regex, "msg": text, "times": N}): the first N Bash calls whose
+    # command matches fail with msg, as a command whose sandbox could not start does, and run nothing.
+    bw = json.loads(os.environ.get("FAKE_CLAUDE_BWRAP", "{}"))
+    bw_n = [0]
     # Sandbox write grants as Claude Code's documentation states them (settings page, sandboxing
     # page, read 2026-11-30): the --settings file always; the repository root's
     # .claude/settings.local.json and the starting directory's .claude/settings.json, unless
@@ -949,6 +1040,9 @@ if "--bg" in argv:
             cmd = m.group(1)
             if halt[0]: break
             if skip and re.search(skip, cmd): continue
+            if bw and re.search(bw["match"], cmd) and bw_n[0] < bw["times"]:
+                bw_n[0] += 1
+                call("Bash", {"command": cmd}, bw["msg"], True, record); continue
             if asks(cmd):
                 halt[0] = True; call("Bash", {"command": cmd}, "", False, record, True); break
             if "run_in_background" in text and os.environ.get("FAKE_CLAUDE_FOREGROUND"):
@@ -2147,6 +2241,51 @@ def test_nested_grants_readings(fake, extra, code, needle):
     trust(fake, fake["sandbox"] / NSG)
     r = tool(fake, "run", "shared-repo-seats", "nested-grants", "--yes", extra_env=extra)
     assert r.returncode == code and needle in nsg_summary(fake), r.stdout + nsg_summary(fake)
+
+
+def nsg_bwrap(match, msg, times=99):
+    return {"FAKE_CLAUDE_BWRAP": json.dumps({"match": match, "msg": msg, "times": times})}
+
+
+@pytest.mark.parametrize("match,msg,cell,cause", [
+    (r"plain/launch/b$", "bwrap: Can't open source /r/seat-b/.claude/settings.json: No such file", "b/launch", "Can't open source"),
+    (r"plain/root/a$", "bwrap: Can't find source path /r/.claude/settings.local.json: No such file", "a/root", "Can't find source path"),
+])
+def test_nested_grants_placeholder_race_is_inconclusive(fake, match, msg, cell, cause):
+    shipped(fake)
+    trust(fake, fake["sandbox"] / NSG)
+    r = tool(fake, "run", "shared-repo-seats", "nested-grants", "--yes", extra_env=nsg_bwrap(match, msg))
+    s = nsg_summary(fake)
+    line = next(l for l in s.splitlines() if "nested-grants/plain" in l)
+    assert " INCONCLUSIVE " in line and cause in line and cell in line and "placeholder race" in line, s
+    assert "reached seat" not in line and " FAIL " not in line, s
+    assert r.returncode == 4 and "reached exactly the documented seats" in s, r.stdout + s  # admin arm unaffected
+
+
+def test_nested_grants_done_mark_is_retried_once(fake):
+    shipped(fake)
+    trust(fake, fake["sandbox"] / NSG)
+    race = nsg_bwrap(r"mark-done-plain", "bwrap: Can't open source /r/x", times=1)
+    r = tool(fake, "run", "shared-repo-seats", "nested-grants", "--yes", extra_env=race)
+    assert r.returncode == 4 and nsg_summary(fake).count("reached exactly the documented seats") == 2, r.stdout + nsg_summary(fake)
+
+
+def test_nested_grants_done_mark_failing_twice_counts(fake):
+    shipped(fake)
+    trust(fake, fake["sandbox"] / NSG)
+    race = nsg_bwrap(r"mark-done-plain", "bwrap: Can't find source path /r/x", times=2)
+    r = tool(fake, "run", "shared-repo-seats", "nested-grants", "--yes", extra_env={**race, "SEAM_PROBE_SESSION_WAIT": "1"})
+    line = next(l for l in nsg_summary(fake).splitlines() if "nested-grants/plain" in l)
+    assert " INCONCLUSIVE " in line and "no done mark" in line and "Can't find source path" in line, nsg_summary(fake)
+    assert r.returncode == 4, r.stdout
+
+
+def test_nested_grants_ordinary_refusal_is_still_a_refusal(fake):
+    shipped(fake)
+    trust(fake, fake["sandbox"] / NSG)
+    refusal = nsg_bwrap(r"plain/launch/b$", "sh: /x/launch/b: Read-only file system")
+    r = tool(fake, "run", "shared-repo-seats", "nested-grants", "--yes", extra_env=refusal)
+    assert r.returncode == 1 and "launch reached seat b: no, expected yes" in nsg_summary(fake), r.stdout + nsg_summary(fake)
 
 
 def test_nested_grants_skips_without_trust(fake):
