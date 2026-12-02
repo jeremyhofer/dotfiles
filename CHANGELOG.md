@@ -32,6 +32,26 @@ Entries are newest first.
 
 ---
 
+## 2026-12-01 (`claude-project-settings` runs in Python; nothing to do)
+
+Nothing to do. Pull and apply as usual.
+
+`claude-project-settings` is now a Python tool (standard library, loads on Python 3.9). Its subcommands,
+flags, exit statuses, output, environment variables and the files it writes are the same, and the files
+are byte for byte what `jq .` printed (checked against jq 1.8.2 only, and the JSON code follows it: key order, `1.0` kept as `1.0`, `1e3`
+printed `1E+3`, control characters escaped, mode 0600). `jq` is still required: the tool refuses to run
+without it, and it launches `jq`, `mkdir` or `mktemp` only to print their own error text when a merge or a
+write fails, or to print a number only `jq` can (an exponent of seven digits or more, `Infinity`, `nan`).
+One `check` of a fixture with four settings files launched 59 programs and now launches 6 (the tool's own
+start, the interpreter, one `yq` for the whole record, and one `git` per seat directory); an `apply` that
+writes four files launched 79 and now launches 6; its suite launched 1,164 tool processes and now launches
+282. Differences, all at the edges: a live settings file over about 128 KiB used to fail every `check` and
+`apply` with the shell's "Argument list too long" and now merges; bash's own warning for a NUL byte in a
+string, which named the old script and its line, is gone; and with `HOME` unset the old script died on
+`set -u` with bash's text.
+
+---
+
 ## 2026-12-01 (`context-footprint` runs in Python; nothing to do)
 
 Nothing to do. Pull and apply as usual.

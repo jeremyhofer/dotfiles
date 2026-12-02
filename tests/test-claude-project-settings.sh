@@ -82,6 +82,22 @@ v "the whole home directory" '{"sandbox":{"filesystem":{"allowWrite":["~/"]}}}' 
 v "a protected directory" '{"sandbox":{"filesystem":{"allowWrite":["~/.ssh"]}}}' "protected"
 v "under a protected directory" '{"sandbox":{"filesystem":{"allowWrite":["~/.claude/settings.json"]}}}' "protected"
 v "a sibling of a protected directory is fine" '{"sandbox":{"filesystem":{"allowWrite":["~/.sshfoo"]}}}' ""
+v "the GPG home" '{"sandbox":{"filesystem":{"allowWrite":["~/.gnupg"]}}}' "protected"
+v "under the GPG home" '{"sandbox":{"filesystem":{"allowWrite":["~/.gnupg/private-keys"]}}}' "protected"
+v "Claude's own directory" '{"sandbox":{"filesystem":{"allowWrite":["~/.claude"]}}}' "protected"
+for c in '*' '?' '[' ']' '{' '}'; do
+  v "the glob character $c" "$(printf '{"sandbox":{"filesystem":{"allowWrite":["~/Devel/a%sb"]}}}' "$c")" "glob"
+done
+v "a . segment" '{"sandbox":{"filesystem":{"allowWrite":["~/Devel/./x"]}}}' ". or .. segment"
+v "a trailing . segment" '{"sandbox":{"filesystem":{"allowWrite":["~/Devel/x/."]}}}' ". or .. segment"
+v "a trailing .. segment" '{"sandbox":{"filesystem":{"allowWrite":["~/Devel/x/.."]}}}' ". or .. segment"
+v "a name that only starts with a dot is fine" '{"sandbox":{"filesystem":{"allowWrite":["~/Devel/.x/..y/z.."]}}}' ""
+v "a doubled slash" '{"sandbox":{"filesystem":{"allowWrite":["~/Devel//x"]}}}' "doubled slash"
+v "an allowWrite entry that is not a string" '{"sandbox":{"filesystem":{"allowWrite":[5]}}}' "is not a path"
+for c in sh bash zsh dash fish ksh env sudo doas su exec eval command xargs nohup timeout nice python python3 node perl ruby npx uv uvx; do
+  v "an excluded $c" "$(printf '{"sandbox":{"excludedCommands":["%s *"]}}' "$c")" "shell, interpreter or wrapper"
+done
+v "an excluded command that only contains a wrapper's name" '{"sandbox":{"excludedCommands":["envsubst *","bashful *"]}}' ""
 v "excludedCommands of the form <command> *" '{"sandbox":{"excludedCommands":["ssh *","mytool *"]}}' ""
 v "excludedCommands beside allowWrite" '{"sandbox":{"excludedCommands":["ssh *"],"filesystem":{"allowWrite":["~/x"]}}}' ""
 v "excludedCommands that is not a list" '{"sandbox":{"excludedCommands":"ssh *"}}' "must be a list"
@@ -115,6 +131,11 @@ vs "an allow of Bash(:*)" '{"permissions":{"allow":["Bash( :* )"]}}' "allows a w
 vs "an allow of Edit()" '{"permissions":{"allow":["Edit()"]}}' "allows a whole tool"
 vs "an allow naming ~/.ssh" '{"permissions":{"allow":["Read(~/.ssh/**)"]}}' "names a protected directory"
 vs "an allow naming the absolute ~/.claude" "{\"permissions\":{\"allow\":[\"Edit($HOME/.claude/settings.json)\"]}}" "names a protected directory"
+vs "an allow naming ~/.gnupg" '{"permissions":{"allow":["Read(~/.gnupg/**)"]}}' "names a protected directory"
+vs "an allow naming the absolute ~/.gnupg" "{\"permissions\":{\"allow\":[\"Read($HOME/.gnupg/pubring.kbx)\"]}}" "names a protected directory"
+vs "an allow naming the absolute ~/.ssh" "{\"permissions\":{\"allow\":[\"Edit($HOME/.ssh/config)\"]}}" "names a protected directory"
+vs "an allow naming ~/.claude" '{"permissions":{"allow":["Edit(~/.claude/settings.json)"]}}' "names a protected directory"
+vs "an ask or deny naming a protected directory only narrows" '{"permissions":{"ask":["Read(~/.ssh/**)"],"deny":["Edit(~/.gnupg/**)"]}}' ""
 vs "a rules list that is not a list" '{"permissions":{"allow":"Bash(make:*)"}}' "permissions.allow must be a list"
 vs "an empty rule" '{"permissions":{"deny":[" "]}}' "is not a rule"
 vs "a rule that is not a string" '{"permissions":{"ask":[1]}}' "is not a rule"
@@ -147,6 +168,8 @@ badroot "the home directory" "$HOME"
 badroot "a parent of the home directory" "$(dirname "$HOME")"
 badroot "a relative path" "share/music"
 badroot "a protected directory" "$HOME/.ssh/keys"
+badroot "the GPG home" "$HOME/.gnupg/keys"
+badroot "Claude's own directory" "$HOME/.claude/projects"
 badroot "a .. segment" "$shareroot/../x"
 badroot "a glob" "$shareroot/*"
 rm -f "$sroot/claude/write-roots"
@@ -359,6 +382,35 @@ FLEET_RECORD=$rec3 sh "$tool" check seated > "$tmp/out" 2>&1; rc=$?
 rm -f "$root/work/seated/seats/s1/.claude/settings.local.json"
 FLEET_RECORD=$rec3 sh "$tool" check seated > "$tmp/out" 2>&1; rc=$?
 [ $rc = 0 ] && ok "once resolved, check is clean, exit 0" || bad "shared: resolved" "rc=$rc $(cat "$tmp/out")"
+
+echo "== what is written, byte for byte"
+# The file a merge leaves is what `jq .` prints: two-space indent, `{}` and `[]` for empty ones, the keys of
+# the live file in their order and the declared ones after them, non-ASCII text raw, control characters
+# escaped, and one newline at the end. Mode 0600, as mktemp makes it.
+rec5="$root/mani-exact.yaml"
+printf 'projects:\n  exact:\n    path: work/exact\n    claudeLocalSettings: claude/projects/exact.json\n' > "$rec5"
+printf '{"sandbox":{"filesystem":{"allowWrite":["~/a","~/b"]},"excludedCommands":["ssh *"]}}\n' > "$P/exact.json"
+mkdir -p "$root/work/exact/.claude"
+printf '%s' '{"keep":{"nested":[1,{"x":null}],"e":{},"l":[]},"s":"a\tb\u0001\"\\\u00e9","t":true,"n":0}' > "$root/work/exact/.claude/settings.local.json"
+FLEET_RECORD=$rec5 sh "$tool" apply exact > "$tmp/out" 2>&1; rc=$?
+{
+  printf '{\n  "keep": {\n    "nested": [\n      1,\n      {\n        "x": null\n      }\n    ],\n    "e": {},\n    "l": []\n  },\n'
+  printf '  "s": "a\\tb\\u0001\\"\\\\\303\251",\n  "t": true,\n  "n": 0,\n'
+  printf '  "sandbox": {\n    "filesystem": {\n      "allowWrite": [\n        "~/a",\n        "~/b"\n      ]\n    },\n    "excludedCommands": [\n      "ssh *"\n    ]\n  }\n}\n'
+} > "$tmp/exact.expected"
+{ [ $rc = 0 ] && cmp -s "$tmp/exact.expected" "$root/work/exact/.claude/settings.local.json"; } \
+  && ok "the written file is exactly what jq prints for the merge" || bad "exact bytes" "rc=$rc $(cat "$root/work/exact/.claude/settings.local.json")"
+[ -n "$(find "$root/work/exact/.claude/settings.local.json" -perm 600 -print 2>/dev/null)" ] \
+  && ok "the written file has mode 0600" || bad "written mode" "$(ls -l "$root/work/exact/.claude/settings.local.json")"
+FLEET_RECORD=$rec5 sh "$tool" check exact > "$tmp/out" 2>&1; rc=$?
+[ $rc = 0 ] && ok "check on the written file: current, exit 0" || bad "exact check" "rc=$rc $(cat "$tmp/out")"
+ls -a "$root/work/exact/.claude" | grep -q '^\.settings' && bad "temporary file left" "$(ls -a "$root/work/exact/.claude")" || ok "no temporary file is left beside the written one"
+
+echo "== a deny rule in the shared root file is drift too"
+printf '{"permissions":{"deny":["WebFetch"]}}\n' > "$root/work/seatsonly/.claude/settings.local.json"
+FLEET_RECORD=$rec3 sh "$tool" check seatsonly > "$tmp/out" 2>&1; rc=$?
+{ [ $rc = 1 ] && grep -F 'seatsonly: ' "$tmp/out" | grep -F 'permissions.deny' | grep -qF 'WebFetch'; } \
+  && ok "a deny rule is reported like an allow or an ask" || bad "shared: deny" "rc=$rc $(cat "$tmp/out")"
 
 echo "== permission rules declared for a seat (claudeDirSettings), and only there"
 rec4="$root/mani-perms.yaml"

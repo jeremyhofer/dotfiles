@@ -1,408 +1,1461 @@
-#!/bin/sh
+#!/usr/bin/env python3
+"exec" "python3" "$0" "$@"
 # claude-project-settings -- write each fleet project's declared Claude Code settings into that
 # project's .claude/settings.local.json, and each declared directory's into that directory's
 # .claude/settings.json, after checking them against what may be declared at all.
 #
-#   claude-project-settings apply [<project>]     validate, then write every declaring project and
-#                                                 its declared directories
-#   claude-project-settings check [<project>]     report drift, and in a project with directories
-#                                                 every permission rule in the shared root file
-#                                                 and every leftover directory settings.local.json;
-#                                                 write nothing
-#   claude-project-settings validate [--seat] [<file>...]
-#                                                 check files against the rules (--seat: a
-#                                                 directory's file, which may hold permission
-#                                                 rules); with no file, every file the record
-#                                                 points at, each by the rules for its place
+# The usage text and the rules (`claude-project-settings --help`) are HELP below. This header says
+# only how the tool is built.
 #
-#   exit 0  done / no drift / valid
-#   exit 1  a project could not be written (an invalid declaration, an unparseable live file), or
-#           drift found, or a file failed validation
-#   exit 2  bad usage, a missing tool, or a fleet record fleet-decl cannot read
+# LINE 2 IS A SHELL LAUNCHER. `sh claude-project-settings` execs python3 on this file from that line;
+# Python reads the same line as a string and goes on. Run by path, the shebang starts Python
+# directly, one launch fewer. The test suites and the private layer's checks start the tool as
+# `sh <file>`, which is why the line is kept.
 #
-# WHY. A project's own Claude settings, such as the extra directories its sessions may write, lived
-# in hand-edited, gitignored files on each machine: nothing recorded them, a new machine had none,
-# and nobody could see which project was granted what. Now a private layer keeps one plain JSON
-# file per project, in settings.json's own shape, and points at it from the project's entry in the
-# fleet record:
+# WHY IT IS PYTHON. Every process launch costs on a machine whose endpoint-security agents inspect
+# each one. The shell version started `jq` for every file it checked or merged (the validation rules
+# were one `jq` program), a `fleet-decl` (with a `yq`) for every question it asked of the record,
+# and `awk`, `cat`, `dirname`, `mktemp` and `mv`. This one reads every file in process, imports
+# fleet-decl so the record is parsed once (one `yq` for the whole run), and starts a process for
+# one fact only: `git`, to know whether a directory's settings.json is tracked, and only where a
+# `.git` exists above that directory.
 #
-#     claudeLocalSettings: claude/projects/notes.json
+# JSON IS READ AND WRITTEN AS `jq` DID. The files this tool writes are byte for byte what `jq .`
+# printed, and what it accepts as JSON is what `jq` accepted, so the JSON code below follows jq 1.8
+# rather than Python's `json` module:
+#   - input is parsed as a stream of values, as `jq FILE` does (an empty file holds none, a file of
+#     two objects holds two), with `jq`'s own leniencies (a BOM, `nan`, `Infinity`, a leading `+`
+#     or `.`, leading zeros, any raw byte above U+001F inside a string, a depth limit of 10000) and
+#     its refusals (a raw control character in a string, a lone high surrogate escape);
+#   - a number is kept as its literal and printed as the decimal-number library jq uses prints it
+#     (`1.0` stays `1.0`, `1e3` prints `1E+3`, `01` prints `1`);
+#   - strings print with `"`, `\`, U+0000-U+001F and U+007F escaped and everything else raw;
+#   - objects keep their keys in the order read, a later duplicate key replacing the value but not
+#     the position, and `*` merges as jq's does;
+#   - invalid UTF-8 becomes U+FFFD by jq's rule for how many bytes one replacement covers.
+# What this does not reproduce is one launch of `jq` for that step, never a difference: a number
+# literal with an exponent of seven or more digits, `Infinity` and `nan` forms print through
+# `jq` (EXOTIC below). Everything the tool is given in practice stays in process.
 #
-# A relative path is resolved against $CLAUDE_PROJECT_SETTINGS_ROOT, by default ~/.dotlocal, where a
-# private layer deploys.
-#
-# WRITE ROOTS OUTSIDE THE HOME DIRECTORY. An allowWrite entry is written ~/... unless the private
-# layer declares, in claude/write-roots under that same root ($CLAUDE_PROJECT_SETTINGS_WRITE_ROOTS
-# overrides the file), the absolute directories a project may also be granted, one per line, `#`
-# comments and blank lines ignored: a network share's mount, for example. An absolute entry is then
-# valid only at or under one of them. A root that is not absolute, carries a glob, a . or ..
-# segment or a doubled slash, is the filesystem root, is the home directory or contains it, or is at
-# or under a protected directory fails every run, before anything is written: a mistaken roots file
-# must not quietly widen what every project may be granted. The files hold settings only; the layer documents each grant beside them.
-#
-# WHAT MAY BE DECLARED, checked by `validate` and again before every write. The rules are closed:
-#   - only the keys listed in ALLOWED_KEYS below, today sandbox.filesystem.allowWrite and
-#     sandbox.excludedCommands, and in a directory's file (DIRECTORIES below) also the permission
-#     rules in SEAT_KEYS: permissions.allow, .ask and .deny. Anything else is refused until it is
-#     added here on purpose, and permission rules are refused in the root's file;
-#   - allowWrite is a list of paths written ~/..., with no glob characters, no `.` or `..`
-#     segments, no doubled slash, not the whole home directory, and nothing at or under a
-#     protected directory (PROTECTED below: keys, the GPG home, and Claude's own configuration);
-#   - excludedCommands, the commands that run OUTSIDE the sandbox in that project, is a list of
-#     entries of exactly the form `<command> *`: one plain command name, a space, a star. Never a
-#     shell, interpreter or wrapper (SHELLISH below), because excluding one would take every
-#     command written through it out of the sandbox, which leaves no boundary at all;
-#   - a permission rule is a non-empty string in a list. An allow rule may not grant a whole tool:
-#     a bare tool name (`Bash`, `Edit`, an MCP tool) or a specifier that matches everything
-#     (`Bash(*)`, `Bash(:*)`, `Bash()`) is refused, and so is an allow rule naming a protected
-#     directory. Ask and deny rules only narrow, so a whole tool is fine there. Declaring a rule is
-#     still a change to that session's permissions, which a person approves rule by rule.
-# A layer's commit gate should run `validate`, so a bad file is refused when it is committed, not
-# when it is applied.
-#
-# WHY settings.local.json AND NOT settings.json, at the repository root. The local file is
-# machine-local and gitignored; settings.json is committed and travels with every clone, the wrong
-# place for a path on one machine.
-#
-# DIRECTORIES: SESSIONS STARTED INSIDE A REPOSITORY. One repository may host several long-running
-# sessions, each started in its own subdirectory. Claude Code's rule, the same on every machine
-# (v2.1.211 and later), is two files per session:
-#   - <repository root>/.claude/settings.local.json is read by EVERY session in the repository,
-#     wherever it started, and is where Claude Code saves a "Yes, and don't ask again" approval from
-#     any of them, so a rule one session saves there applies to all of them;
-#   - <starting directory>/.claude/settings.json is read only by a session started there.
-# So a subdirectory's own settings can only be its .claude/settings.json, and the entry maps each
-# directory, relative to the project's path, to a file of the same shape and rules:
-#
-#     claudeDirSettings:
-#       seats/review: claude/projects/notes-review.json
-#
-# Each file is that directory's complete declaration: nothing is shared between directories or
-# inherited from the root's file by this tool, so a grant every directory needs is written in each.
-# A directory key that is absolute, is the root (`.`, which is claudeLocalSettings), has a `.` or
-# `..` segment or a doubled slash, or resolves through a symlink to outside the repository is
-# refused, as is a .claude that is a symlink. A directory not on this machine is skipped. Because
-# the file is settings.json, a name git commits by default, the hosting repository must ignore it;
-# a settings.json that git TRACKS is refused, never written, so a machine's paths are not committed.
-#
-# THE SHARED ROOT FILE, in a project that declares claudeDirSettings. A directory's grants go only in
-# its own declared file; the root's claudeLocalSettings holds only what every session in the
-# repository may have. `check` reports, as drift, each permission rule (permissions.allow, .ask and
-# .deny entries) in the root's live settings.local.json: such a rule is an approval one session
-# saved, now applying to every session, and nothing declared it. A rule a seat needs every time is
-# declared in that seat's own file (WHAT MAY BE DECLARED); any other is removed from the root file.
-# `apply` never removes one, because that stays a person's decision. Permission rules are not
-# declarable in the root's file at all: Claude Code writes approvals into the same arrays, so a
-# declared array there would replace them, and the root file reaches every session. `check` also reports a
-# settings.local.json in a declared directory: Claude Code still reads one left in a session's
-# starting directory from before v2.1.211, unseen beside the directory's declared file. A project
-# without claudeDirSettings has one session's worth of root file, and none of this applies to it.
-#
-# THE MERGE RULE, the same as the user-level file's (dot_claude/modify_settings.json.tmpl): the declared
-# keys win, merged deeply; every other key in the live file is kept, because Claude Code writes
-# there too (every permission it is granted). A declared ARRAY replaces the live one wholesale, so a
-# declared allowWrite is the complete list, and an entry dropped from the file is removed on the
-# next apply. Removing a project's pointer removes nothing from its live file; declare an empty list
-# to take entries away.
-#
-# NEVER CLOBBER. A live file that is not valid JSON is reported and left alone. A write goes through
-# a temporary file and a rename. A project whose directory is not on this machine is skipped, so one
-# record serves every machine.
-#
-# WHO RUNS IT. Not a sandboxed session: these files are among the paths Claude Code's sandbox
-# protects, so a session cannot grant itself access. A private layer runs `apply` when its record or
-# its files change, as the person applying it.
-set -u
+# Must load on Python 3.9 (the interpreter a hook may meet first on macOS): no `match`, no `X | Y`
+# type unions, no parenthesized context managers, no `zip(strict=)`, no tomllib.
+from __future__ import annotations
 
-ALLOWED_KEYS='[["sandbox","filesystem","allowWrite"],["sandbox","excludedCommands"]]'
-SEAT_KEYS='[["permissions","allow"],["permissions","ask"],["permissions","deny"]]'
-SHELLISH='["sh","bash","zsh","dash","fish","ksh","env","sudo","doas","su","exec","eval","command","xargs","nohup","timeout","nice","python","python3","node","perl","ruby","npx","uv","uvx"]'
-PROTECTED='["~/.ssh","~/.gnupg","~/.claude"]'
+import os
+import re
+import signal
+import sys
 
-say()  { printf 'claude-project-settings: %s\n' "$1"; }
-warn() { printf 'claude-project-settings: %s\n' "$1" >&2; problems=$((problems + 1)); }
-die2() { printf 'claude-project-settings: %s\n' "$1" >&2; exit 2; }
+# Importing fleet-decl would otherwise write a __pycache__ directory beside it.
+sys.dont_write_bytecode = True
 
-cmd=${1:-}
-case "$cmd" in
-  apply|check|validate) shift ;;
-  -h|--help) sed -n '2,/^set -u/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
-  *) die2 "usage: claude-project-settings apply|check [<project>] | validate [--seat] [<file>...]" ;;
-esac
-[ "$cmd" = validate ] || [ $# -le 1 ] || die2 "usage: claude-project-settings $cmd [<project>]"
+HELP = """\
+claude-project-settings -- write each fleet project's declared Claude Code settings into that
+project's .claude/settings.local.json, and each declared directory's into that directory's
+.claude/settings.json, after checking them against what may be declared at all.
 
-command -v jq >/dev/null 2>&1 || die2 "jq is not installed"
-SROOT=${CLAUDE_PROJECT_SETTINGS_ROOT:-$HOME/.dotlocal}
-problems=0; drift=0
+  claude-project-settings apply [<project>]     validate, then write every declaring project and
+                                                its declared directories
+  claude-project-settings check [<project>]     report drift, and in a project with directories
+                                                every permission rule in the shared root file
+                                                and every leftover directory settings.local.json;
+                                                write nothing
+  claude-project-settings validate [--seat] [<file>...]
+                                                check files against the rules (--seat: a
+                                                directory's file, which may hold permission
+                                                rules); with no file, every file the record
+                                                points at, each by the rules for its place
 
-# The declared write roots, as a JSON list; a bad line fails the run (see WRITE ROOTS above).
-WROOTS_FILE=${CLAUDE_PROJECT_SETTINGS_WRITE_ROOTS:-$SROOT/claude/write-roots}
-WROOTS='[]'
-if [ -f "$WROOTS_FILE" ]; then
-  _r=$(jq -R -s --arg home "$HOME" --argjson protected "$PROTECTED" '
-    [split("\n")[] | sub("#.*$"; "") | gsub("^[[:space:]]+|[[:space:]]+$"; "") | select(length > 0)] as $lines
-    | ($protected | map(sub("^~"; $home))) as $prot
-    | {roots: [$lines[] | sub("/+$"; "")],
-       bad: [$lines[] as $l | ($l | sub("/+$"; "")) as $r
-         | if ($l | startswith("/") | not) then "\($l) is not an absolute path"
-           elif ($l | test("[*?\\[\\]{}]")) then "\($l) contains a glob character"
-           elif ($l | test("(^|/)\\.{1,2}(/|$)")) then "\($l) contains a . or .. segment"
-           elif ($l | test("//")) then "\($l) contains a doubled slash"
-           elif $r == "" then "\($l) is the filesystem root"
-           elif ($home == $r or ($home | startswith($r + "/"))) then "\($l) is the home directory or contains it"
-           elif any($prot[] as $p | ($r == $p or ($r | startswith($p + "/"))); .) then "\($l) is at or under a protected directory"
-           else empty end]}' "$WROOTS_FILE" 2>/dev/null) || die2 "$WROOTS_FILE cannot be read"
-  _bad=$(printf '%s' "$_r" | jq -r '.bad[]')
-  if [ -n "$_bad" ]; then
-    printf '%s\n' "$_bad" | while IFS= read -r _l; do
-      printf 'claude-project-settings: write-roots (%s): %s\n' "$WROOTS_FILE" "$_l" >&2
-    done
-    exit 1
-  fi
-  WROOTS=$(printf '%s' "$_r" | jq -c .roots)
-fi
+  exit 0  done / no drift / valid
+  exit 1  a project could not be written (an invalid declaration, an unparseable live file), or
+          drift found, or a file failed validation
+  exit 2  bad usage, a missing tool, or a fleet record fleet-decl cannot read
 
-# Prints one line per rule the JSON file $1 breaks; prints nothing for a valid file. $2 is `seat`
-# for a directory's file, which may also hold permission rules, else the root's rules apply.
-violations() {
-  jq -r --argjson allowed "$ALLOWED_KEYS" --argjson seatkeys "$SEAT_KEYS" --arg kind "${2:-root}" \
-    --argjson protected "$PROTECTED" --argjson shellish "$SHELLISH" \
-    --argjson roots "$WROOTS" --arg rootsfile "$WROOTS_FILE" '
-    def under($dirs): sub("/+$"; "") as $n
-      | any($dirs[] as $d | ($n == $d or ($n | startswith($d + "/"))); .);
-    (if $kind == "seat" then $allowed + $seatkeys else $allowed end) as $keys
-    | if type != "object" then "the file is not a JSON object" else
-      ([paths | map(select(type == "string")) | select(length > 0)] | unique[]
-        | . as $k
-        | select(any($keys[]; .[0:($k | length)] == $k) | not)
-        | if $k[0] == "permissions" and $kind != "seat"
-          then "key \(join(".")) may not be declared here: permission rules may be declared only in a directory'"'"'s file (claudeDirSettings)"
-          else "key \(join(".")) may not be declared" end),
-      (if $kind != "seat" or (.permissions | type) != "object" then empty else
-        .permissions as $p | ["allow", "ask", "deny"][] as $l | $p[$l] as $v
-        | if $v == null then empty
-          elif ($v | type) != "array" then "permissions.\($l) must be a list"
-          else $v[]
-            | if (type != "string") or (gsub("\\s"; "") == "") then "permissions.\($l) entry \(tojson) is not a rule"
-              elif $l != "allow" then empty
-              elif test("^\\s*[A-Za-z0-9_-]+\\s*$") then "permissions.allow entry \(.) allows a whole tool"
-              elif test("^\\s*[A-Za-z0-9_-]+\\(\\s*(\\*+|:\\*+|)\\s*\\)\\s*$") then "permissions.allow entry \(.) allows a whole tool"
-              elif . as $r | any($protected[] | (., sub("^~"; env.HOME)) | gsub("\\."; "\\.");
-                     . as $d | $r | test("(^|[^A-Za-z0-9._-])" + $d + "(/|\\)|\\s|$)"))
-                then "permissions.allow entry \(.) names a protected directory"
-              else empty end
-          end
-      end),
-      (.sandbox.filesystem.allowWrite as $w
-        | if $w == null then empty
-          elif ($w | type) != "array" then "sandbox.filesystem.allowWrite must be a list"
-          else $w[]
-            | if type != "string" then "allowWrite entry \(tojson) is not a path"
-              elif test("[*?\\[\\]{}]") then "allowWrite entry \(.) contains a glob character"
-              elif test("(^|/)\\.{1,2}(/|$)") then "allowWrite entry \(.) contains a . or .. segment"
-              elif test("//") then "allowWrite entry \(.) contains a doubled slash"
-              elif startswith("/") and under($roots) then empty
-              elif (startswith("~/") | not) then "allowWrite entry \(.) must be written ~/..., or be at or under a write root declared in \($rootsfile)"
-              elif sub("/+$"; "") == "~" then "allowWrite entry \(.) is the whole home directory"
-              elif under($protected) then "allowWrite entry \(.) is at or under a protected directory"
-              else empty end
-          end),
-      (.sandbox.excludedCommands as $x
-        | if $x == null then empty
-          elif ($x | type) != "array" then "sandbox.excludedCommands must be a list"
-          else $x[]
-            | if type != "string" then "excludedCommands entry \(tojson) is not a string"
-              elif (test("^[a-z0-9][a-z0-9._-]* \\*$") | not) then "excludedCommands entry \(.) must be one command name followed by \" *\""
-              elif (split(" ")[0]) as $c | any($shellish[]; . == $c) then "excludedCommands entry \(.) names a shell, interpreter or wrapper"
-              else empty end
-          end)
-    end' "$1" 2>/dev/null || echo "the file is not valid JSON"
-}
+WHY. A project's own Claude settings, such as the extra directories its sessions may write, lived
+in hand-edited, gitignored files on each machine: nothing recorded them, a new machine had none,
+and nobody could see which project was granted what. Now a private layer keeps one plain JSON
+file per project, in settings.json's own shape, and points at it from the project's entry in the
+fleet record:
 
-check_file() {  # $1 file, $2 label, $3 `seat` for a directory's file; warns for each violation, returns 1 if any
-  [ -f "$1" ] || { warn "$2: $1 does not exist"; return 1; }
-  _v=$(violations "$1" "${3:-root}")
-  [ -z "$_v" ] && return 0
-  printf '%s\n' "$_v" | while IFS= read -r _l; do printf 'claude-project-settings: %s: %s\n' "$2" "$_l" >&2; done
-  problems=$((problems + 1))
-  return 1
-}
+    claudeLocalSettings: claude/projects/notes.json
 
-resolve() { case "$1" in /*) printf '%s' "$1" ;; *) printf '%s/%s' "$SROOT" "$1" ;; esac; }
+A relative path is resolved against $CLAUDE_PROJECT_SETTINGS_ROOT, by default ~/.dotlocal, where a
+private layer deploys.
 
-KEY=claudeLocalSettings
-DKEY=claudeDirSettings
-need_record() {
-  command -v fleet-decl >/dev/null 2>&1 || die2 "fleet-decl is not installed (it ships with the public dotfiles base)"
-  RECORD=${FLEET_RECORD:-$HOME/Devel/mani.yaml}
-  ROOT=${FLEET_DEVEL_ROOT:-$(dirname "$RECORD")}
-  FLEET_RECORD=$RECORD; FLEET_DEVEL_ROOT=$ROOT; export FLEET_RECORD FLEET_DEVEL_ROOT
-}
-unreadable() { die2 "the fleet record $RECORD could not be read (fleet-decl exit $1)"; }
-# Sets PROJECTS: every project declaring either key, each once, in the record's order. Not called in
-# a command substitution: its die2 must end the script, not a subshell.
-load_projects() {
-  _a=$(fleet-decl --projects-with "$KEY"); _rc=$?
-  case $_rc in 0) ;; 1) _a="" ;; *) unreadable "$_rc" ;; esac
-  _b=$(fleet-decl --projects-with "$DKEY"); _rc=$?
-  case $_rc in 0) ;; 1) _b="" ;; *) unreadable "$_rc" ;; esac
-  PROJECTS=$(printf '%s\n%s\n' "$_a" "$_b" | awk 'NF && !seen[$0]++')
-}
-# Sets SRC to the project's root file, or empty when it declares none. Not in a subshell.
-pointer() {
-  SRC=""
-  _p=$(fleet-decl --entry "$1" "$KEY"); _rc=$?
-  case $_rc in 0) SRC=$(resolve "$_p") ;; 1) ;; *) unreadable "$_rc" ;; esac
-}
-# Sets DIRS to the project's <directory><TAB><file> lines, or empty when it declares none.
-dir_pointers() {
-  DMALFORMED=""
-  DIRS=$(fleet-decl --entry-map "$1" "$DKEY"); _rc=$?
-  case $_rc in 0) ;; 1) DIRS="" ;; *) unreadable "$_rc" ;; esac
-  # Declared but read as no pairs: anything but an empty map is malformed, and is said, not ignored.
-  if [ -z "$DIRS" ] && _v=$(fleet-decl --entry "$1" "$DKEY") && [ "$_v" != "{}" ]; then
-    warn "$1: $DKEY must be a map of <directory>: <settings file>; nothing written for it"
-    DMALFORMED=1
-  fi
-}
-TAB=$(printf '\t')
+WRITE ROOTS OUTSIDE THE HOME DIRECTORY. An allowWrite entry is written ~/... unless the private
+layer declares, in claude/write-roots under that same root ($CLAUDE_PROJECT_SETTINGS_WRITE_ROOTS
+overrides the file), the absolute directories a project may also be granted, one per line, `#`
+comments and blank lines ignored: a network share's mount, for example. An absolute entry is then
+valid only at or under one of them. A root that is not absolute, carries a glob, a . or ..
+segment or a doubled slash, is the filesystem root, is the home directory or contains it, or is at
+or under a protected directory fails every run, before anything is written: a mistaken roots file
+must not quietly widen what every project may be granted. The files hold settings only; the layer documents each grant beside them.
 
-if [ "$cmd" = validate ]; then
-  kind=root
-  if [ "${1:-}" = --seat ]; then
-    kind=seat; shift
-    [ $# -gt 0 ] || die2 "usage: claude-project-settings validate --seat <file>..."
-  fi
-  if [ $# -gt 0 ]; then
-    for f in "$@"; do check_file "$f" "$f" "$kind" || :; done
-  else
-    need_record; load_projects
-    for p in $PROJECTS; do
-      pointer "$p"
-      [ -z "$SRC" ] || check_file "$SRC" "$p" || :
-      dir_pointers "$p"
-      [ -n "$DIRS" ] || continue
-      while IFS=$TAB read -r d s; do
-        check_file "$(resolve "$s")" "$p:${d%/}" seat </dev/null || :
-      done <<EOF
-$DIRS
-EOF
-    done
-  fi
-  [ "$problems" -eq 0 ] && exit 0
-  exit 1
-fi
+WHAT MAY BE DECLARED, checked by `validate` and again before every write. The rules are closed:
+  - only the keys listed in ALLOWED_KEYS below, today sandbox.filesystem.allowWrite and
+    sandbox.excludedCommands, and in a directory's file (DIRECTORIES below) also the permission
+    rules in SEAT_KEYS: permissions.allow, .ask and .deny. Anything else is refused until it is
+    added here on purpose, and permission rules are refused in the root's file;
+  - allowWrite is a list of paths written ~/..., with no glob characters, no `.` or `..`
+    segments, no doubled slash, not the whole home directory, and nothing at or under a
+    protected directory (PROTECTED below: keys, the GPG home, and Claude's own configuration);
+  - excludedCommands, the commands that run OUTSIDE the sandbox in that project, is a list of
+    entries of exactly the form `<command> *`: one plain command name, a space, a star. Never a
+    shell, interpreter or wrapper (SHELLISH below), because excluding one would take every
+    command written through it out of the sandbox, which leaves no boundary at all;
+  - a permission rule is a non-empty string in a list. An allow rule may not grant a whole tool:
+    a bare tool name (`Bash`, `Edit`, an MCP tool) or a specifier that matches everything
+    (`Bash(*)`, `Bash(:*)`, `Bash()`) is refused, and so is an allow rule naming a protected
+    directory. Ask and deny rules only narrow, so a whole tool is fine there. Declaring a rule is
+    still a change to that session's permissions, which a person approves rule by rule.
+A layer's commit gate should run `validate`, so a bad file is refused when it is committed, not
+when it is applied.
 
-# merge_into <label> <declaration file> <directory> <file name>: merge the validated declaration into
-# <directory>/.claude/<file name> by THE MERGE RULE, or report the drift under `check`.
-merge_into() {
-  _decl=$(cat "$2"); _file=$3/.claude/$4
-  if [ -s "$_file" ]; then
-    jq -e . "$_file" >/dev/null 2>&1 || { warn "$1: $_file is not valid JSON; left alone"; return; }
-    _live=$(cat "$_file")
-  else
-    _live='{}'
-  fi
-  _merged=$(jq -n --argjson live "$_live" --argjson decl "$_decl" '$live * $decl') \
-    || { warn "$1: could not merge into $_file"; return; }
-  if [ "$(printf '%s' "$_live" | jq -S -c .)" = "$(printf '%s' "$_merged" | jq -S -c .)" ]; then
-    say "$1: current"; return
-  fi
-  if [ "$cmd" = check ]; then
-    say "$1: $_file differs from the declaration"; drift=$((drift + 1)); return
-  fi
-  mkdir -p "$3/.claude" || { warn "$1: cannot create $3/.claude"; return; }
-  _tmpf=$(mktemp "$3/.claude/.$4.XXXXXX") || { warn "$1: cannot write in $3/.claude"; return; }
-  if printf '%s\n' "$_merged" | jq . > "$_tmpf" && mv -f "$_tmpf" "$_file"; then
-    say "$1: written"
-  else
-    rm -f "$_tmpf"; warn "$1: could not write $_file"
-  fi
-}
+WHY settings.local.json AND NOT settings.json, at the repository root. The local file is
+machine-local and gitignored; settings.json is committed and travels with every clone, the wrong
+place for a path on one machine.
 
-# write_dir <project> <repository directory> <declared directory> <declaration pointer>. The
-# directory must stay inside the repository, textually and once symlinks are resolved, and its
-# settings.json must not be a file git tracks (see DIRECTORIES above).
-write_dir() {
-  _d=$3
-  while :; do case "$_d" in */) _d=${_d%/} ;; *) break ;; esac; done
-  _l="$1:$_d"
-  case "$_d" in
-    ""|.) warn "$_l: the repository root is declared with $KEY, not $DKEY; not written"; return ;;
-  esac
-  case "/$_d/" in
-    //*|*//*|*/./*|*/../*|*"$TAB"*)
-      warn "$_l: a $DKEY key must be a relative path inside the repository, with no . or .. segment or doubled slash; not written"; return ;;
-  esac
-  _src=$(resolve "$4")
-  check_file "$_src" "$_l" seat || { warn "$_l: not written"; return; }
-  _sd=$2/$_d
-  if [ ! -d "$_sd" ]; then say "$_l: $_sd is not on this machine; skipped"; return; fi
-  _rp=$(cd -P -- "$2" && pwd -P); _sp=$(cd -P -- "$_sd" && pwd -P)
-  case "$_sp" in
-    "$_rp"/*) ;;
-    *) warn "$_l: $_sd resolves outside the repository ($_sp); not written"; return ;;
-  esac
-  if [ -L "$_sd/.claude" ]; then warn "$_l: $_sd/.claude is a symlink; not written"; return; fi
-  if git -C "$_sd" ls-files --error-unmatch -- .claude/settings.json >/dev/null 2>&1; then
-    warn "$_l: $_sd/.claude/settings.json is tracked by git; not written"; return
-  fi
-  merge_into "$_l" "$_src" "$_sd" settings.json
-  if [ "$cmd" = check ] && [ -e "$_sd/.claude/settings.local.json" ]; then
-    say "$_l: $_sd/.claude/settings.local.json is left over: Claude Code still reads it for a session started there, beside the declared settings.json; move any sandbox grant it should keep into $_src, then delete it"
-    drift=$((drift + 1))
-  fi
-}
+DIRECTORIES: SESSIONS STARTED INSIDE A REPOSITORY. One repository may host several long-running
+sessions, each started in its own subdirectory. Claude Code's rule, the same on every machine
+(v2.1.211 and later), is two files per session:
+  - <repository root>/.claude/settings.local.json is read by EVERY session in the repository,
+    wherever it started, and is where Claude Code saves a "Yes, and don't ask again" approval from
+    any of them, so a rule one session saves there applies to all of them;
+  - <starting directory>/.claude/settings.json is read only by a session started there.
+So a subdirectory's own settings can only be its .claude/settings.json, and the entry maps each
+directory, relative to the project's path, to a file of the same shape and rules:
 
-# shared_rules <project> <repository directory> <root declaration, or empty>: under `check`, in a
-# project with directories, report each permission rule in the root's settings.local.json (THE
-# SHARED ROOT FILE). An unparseable file is merge_into's to report when the root is declared.
-shared_rules() {
-  _f=$2/.claude/settings.local.json
-  [ -s "$_f" ] || return 0
-  if ! _rules=$(jq -r '(.permissions // {}) as $p | if ($p | type) != "object" then empty else
-        ["allow","ask","deny"][] as $l | ($p[$l] // []) | (if type == "array" then .[] else . end)
-        | "\($l)\t\(if type == "string" then . else tojson end)" end' "$_f" 2>/dev/null); then
-    [ -n "$3" ] || warn "$1: $_f is not valid JSON; its permission rules were not checked"
-    return
-  fi
-  [ -n "$_rules" ] || return 0
-  while IFS=$TAB read -r _k _r; do
-    say "$1: $_f: permissions.$_k rule $_r applies to every session in the repository"
-    drift=$((drift + 1))
-  done <<EOF
-$_rules
-EOF
-  say "$1: a rule one session saved there reaches every session started anywhere in the repository; declare one a seat needs in that seat's own claudeDirSettings file, and remove each from $_f (permission rules are not declarable in the root's file)"
-}
+    claudeDirSettings:
+      seats/review: claude/projects/notes-review.json
 
-need_record
-if [ -n "${1:-}" ]; then projects=$1; else load_projects; projects=$PROJECTS; fi
+Each file is that directory's complete declaration: nothing is shared between directories or
+inherited from the root's file by this tool, so a grant every directory needs is written in each.
+A directory key that is absolute, is the root (`.`, which is claudeLocalSettings), has a `.` or
+`..` segment or a doubled slash, or resolves through a symlink to outside the repository is
+refused, as is a .claude that is a symlink. A directory not on this machine is skipped. Because
+the file is settings.json, a name git commits by default, the hosting repository must ignore it;
+a settings.json that git TRACKS is refused, never written, so a machine's paths are not committed.
 
-for p in $projects; do
-  pointer "$p"; src=$SRC
-  dir_pointers "$p"
-  if [ -z "$src" ] && [ -z "$DIRS" ]; then
-    [ -n "$DMALFORMED" ] || warn "$p: declares no $KEY or $DKEY"
-    continue
-  fi
-  rootok=""
-  if [ -n "$src" ]; then
-    if check_file "$src" "$p"; then rootok=1; else warn "$p: not written"; fi
-  fi
-  path=$(fleet-decl --entry "$p" path) || { warn "$p: declares no path"; continue; }
-  case "$path" in /*) dir=$path ;; *) dir=$ROOT/$path ;; esac
-  if [ ! -d "$dir" ]; then say "$p: $dir is not on this machine; skipped"; continue; fi
+THE SHARED ROOT FILE, in a project that declares claudeDirSettings. A directory's grants go only in
+its own declared file; the root's claudeLocalSettings holds only what every session in the
+repository may have. `check` reports, as drift, each permission rule (permissions.allow, .ask and
+.deny entries) in the root's live settings.local.json: such a rule is an approval one session
+saved, now applying to every session, and nothing declared it. A rule a seat needs every time is
+declared in that seat's own file (WHAT MAY BE DECLARED); any other is removed from the root file.
+`apply` never removes one, because that stays a person's decision. Permission rules are not
+declarable in the root's file at all: Claude Code writes approvals into the same arrays, so a
+declared array there would replace them, and the root file reaches every session. `check` also reports a
+settings.local.json in a declared directory: Claude Code still reads one left in a session's
+starting directory from before v2.1.211, unseen beside the directory's declared file. A project
+without claudeDirSettings has one session's worth of root file, and none of this applies to it.
 
-  [ -z "$rootok" ] || merge_into "$p" "$src" "$dir" settings.local.json
-  [ -n "$DIRS" ] || continue
-  [ "$cmd" != check ] || shared_rules "$p" "$dir" "$src"
-  while IFS=$TAB read -r d s; do
-    write_dir "$p" "$dir" "$d" "$s" </dev/null
-  done <<EOF
-$DIRS
-EOF
-done
+THE MERGE RULE, the same as the user-level file's (dot_claude/modify_settings.json.tmpl): the declared
+keys win, merged deeply; every other key in the live file is kept, because Claude Code writes
+there too (every permission it is granted). A declared ARRAY replaces the live one wholesale, so a
+declared allowWrite is the complete list, and an entry dropped from the file is removed on the
+next apply. Removing a project's pointer removes nothing from its live file; declare an empty list
+to take entries away.
 
-[ "$problems" -eq 0 ] && [ "$drift" -eq 0 ] && exit 0
-exit 1
+NEVER CLOBBER. A live file that is not valid JSON is reported and left alone. A write goes through
+a temporary file and a rename. A project whose directory is not on this machine is skipped, so one
+record serves every machine.
+
+WHO RUNS IT. Not a sandboxed session: these files are among the paths Claude Code's sandbox
+protects, so a session cannot grant itself access. A private layer runs `apply` when its record or
+its files change, as the person applying it.
+"""
+
+# --- what may be declared (the rules are closed; see HELP) -------------------------------------------
+
+ALLOWED_KEYS = [["sandbox", "filesystem", "allowWrite"], ["sandbox", "excludedCommands"]]
+SEAT_KEYS = [["permissions", "allow"], ["permissions", "ask"], ["permissions", "deny"]]
+SHELLISH = ["sh", "bash", "zsh", "dash", "fish", "ksh", "env", "sudo", "doas", "su", "exec", "eval",
+            "command", "xargs", "nohup", "timeout", "nice", "python", "python3", "node", "perl", "ruby",
+            "npx", "uv", "uvx"]
+PROTECTED = ["~/.ssh", "~/.gnupg", "~/.claude"]
+
+KEY = "claudeLocalSettings"
+DKEY = "claudeDirSettings"
+PREFIX = "claude-project-settings: "
+
+# What Oniguruma's \s and [[:space:]] match in a Unicode string (measured over every code point).
+WS = "\t\n\v\f\r \x85\xa0  -     　"
+RE_GLOB = re.compile(r"[*?\[\]{}]")
+RE_DOTSEG = re.compile(r"(^|/)\.{1,2}(/|$)")
+RE_BARE_TOOL = re.compile(r"^[%s]*[A-Za-z0-9_-]+[%s]*$" % (WS, WS))
+RE_WHOLE_TOOL = re.compile(r"^[%s]*[A-Za-z0-9_-]+\([%s]*(\*+|:\*+|)[%s]*\)[%s]*$" % (WS, WS, WS, WS))
+RE_WS = re.compile("[%s]" % WS)
+RE_TRIM = re.compile("^[%s]+|[%s]+$" % (WS, WS))
+RE_EXCLUDED = re.compile(r"^[a-z0-9][a-z0-9._-]* \*$")
+RE_COMMENT = re.compile("#.*$")
+
+
+class Exit(Exception):
+    def __init__(self, code):
+        Exception.__init__(self, code)
+        self.code = code
+
+
+# --- output: one write per message, in the order the shell version printed them -----------------------
+
+def put(fd, text):
+    data = text.encode("utf-8", "surrogateescape")
+    view = memoryview(data)
+    while view:
+        view = view[os.write(fd, view):]
+
+
+class State(object):
+    problems = 0
+    drift = 0
+
+
+def say(text):
+    put(1, PREFIX + text + "\n")
+
+
+def warn(text):
+    put(2, PREFIX + text + "\n")
+    State.problems += 1
+
+
+def die2(text):
+    put(2, PREFIX + text + "\n")
+    raise Exit(2)
+
+
+def which(name):
+    for d in os.environ.get("PATH", "").split(":"):
+        cand = os.path.join(d or ".", name)
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return None
+
+
+def cmdsub(text):
+    """What `$(...)` makes of a command's output: trailing newlines removed."""
+    return text.rstrip("\n")
+
+
+def shell_dirname(p):
+    """dirname(1), which os.path.dirname is not (it returns "" for a bare name)."""
+    s = p.rstrip("/")
+    if s == "":
+        return "/" if p else "."
+    if "/" not in s:
+        return "."
+    s = s[:s.rindex("/")].rstrip("/")
+    return s or "/"
+
+
+def read_tab(line):
+    """`IFS=<TAB> read -r a b`: tab is IFS whitespace, so leading tabs and runs of tabs between fields
+    are dropped, and the last field loses its trailing tabs."""
+    s = line.lstrip("\t")
+    if "\t" not in s:
+        return s, ""
+    a, rest = s.split("\t", 1)
+    return a, rest.lstrip("\t").rstrip("\t")
+
+
+def ifs_split(text):
+    """`for x in $text` with the default IFS: split on space, tab and newline. (The shell also expanded a glob
+    character in a word against the current directory; a project name with one is refused by fleet-decl.)"""
+    return [w for w in re.split("[ \t\n]+", text) if w]
+
+
+# --- the JSON jq reads and writes -------------------------------------------------------------------
+
+class JqError(Exception):
+    """A runtime error in the filter jq would have run (an index into a string, say)."""
+
+
+class ParseError(Exception):
+    pass
+
+
+class Exotic(Exception):
+    """A value whose printed form only jq itself can give (see the header)."""
+
+
+class Num(object):
+    """A number as jq holds it: the literal. `text` is its canonical print, None for the exotic ones."""
+    __slots__ = ("text", "raw")
+
+    def __init__(self, text, raw):
+        self.text = text
+        self.raw = raw
+
+
+MAX_DEPTH = 10000
+_NUM = re.compile(r"^([+-]?)(?:([0-9]+)\.?([0-9]*)|\.([0-9]+))(?:[eE]([+-]?[0-9]+))?$")
+_INF = re.compile(r"^[+-]?(?:[iI][nN][fF]|[iI][nN][fF][iI][nN][iI][tT][yY])$")
+_NAN = re.compile(r"^[+-]?[sS]?[nN][aA][nN]0*$")
+
+
+def number_token(tok):
+    """A token that is not true, false or null: a number, or a refusal (None)."""
+    m = _NUM.match(tok)
+    if m is None:
+        if _INF.match(tok) or _NAN.match(tok):
+            return Num(None, tok)
+        return None
+    sign, ip, fp, fo, ex = m.groups()
+    if ip is None:
+        ip, fp = "", fo
+    if len(tok) > 100000:
+        return Num(None, tok)
+    e = 0
+    if ex is not None:
+        digits = ex.lstrip("+-").lstrip("0")
+        if len(digits) > 6:
+            return Num(None, tok)
+        e = int(ex)
+    digits = ip + fp
+    e -= len(fp)
+    coef = digits.lstrip("0") or "0"
+    # The decimal-number library's to-scientific-string: plain notation unless the exponent is
+    # positive or the adjusted exponent is below -6.
+    adjusted = e + len(coef) - 1
+    if e <= 0 and adjusted >= -6:
+        if e == 0:
+            body = coef
+        elif len(coef) > -e:
+            body = coef[:len(coef) + e] + "." + coef[len(coef) + e:]
+        else:
+            body = "0." + "0" * (-e - len(coef)) + coef
+    else:
+        body = coef[0] + ("." + coef[1:] if len(coef) > 1 else "") + "E" + ("+" if adjusted >= 0 else "-") + str(abs(adjusted))
+    return Num(("-" if sign == "-" else "") + body, tok)
+
+
+def jq_decode(data):
+    """Bytes to text as jq reads them: invalid UTF-8 becomes U+FFFD, one per jq's own step. A
+    multi-byte sequence cut off by the end of `data` becomes one U+FFFD that takes every byte left."""
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    out = []
+    n = len(data)
+    i = 0
+    while i < n:
+        b = data[i]
+        if b < 0x80:
+            out.append(chr(b))
+            i += 1
+            continue
+        if 0xC2 <= b <= 0xDF:
+            length = 2
+        elif 0xE0 <= b <= 0xEF:
+            length = 3
+        elif 0xF0 <= b <= 0xF4:
+            length = 4
+        else:
+            out.append("\ufffd")
+            i += 1
+            continue
+        if i + length > n:
+            out.append("\ufffd")
+            i = n
+            continue
+        cp = b & (0xFF >> (length + 1))
+        used = length
+        for k in range(1, length):
+            c = data[i + k]
+            if (c & 0xC0) != 0x80:
+                used = k
+                cp = -1
+                break
+            cp = (cp << 6) | (c & 0x3F)
+        if cp != -1:
+            if (length == 2 and cp < 0x80) or (length == 3 and cp < 0x800) or (length == 4 and cp < 0x10000) \
+                    or 0xD800 <= cp <= 0xDFFF or cp > 0x10FFFF:
+                cp = -1
+        out.append("\ufffd" if cp == -1 else chr(cp))
+        i += used
+    return "".join(out)
+
+
+_HEX = frozenset(b"0123456789abcdefABCDEF")
+_ESC = {0x22: b'"', 0x5C: b"\\", 0x2F: b"/", 0x62: b"\b", 0x66: b"\f", 0x6E: b"\n", 0x72: b"\r", 0x74: b"\t"}
+_BOUND = frozenset(b' \t\r\n[]{},:"')
+_CLOSERS = frozenset(b"]},:")
+_WSP = frozenset(b" \t\r\n")
+
+
+def parse_string(data, i, n):
+    """The string whose opening quote is at i. Returns (value, index after the closing quote). The
+    bytes are collected first and decoded once, as jq does (see jq_decode on a cut-off sequence)."""
+    j = i + 1
+    out = bytearray()
+    while True:
+        k = j
+        while k < n:
+            c = data[k]
+            if c == 0x22 or c == 0x5C:
+                break
+            if c < 0x20:
+                raise ParseError("control character")
+            k += 1
+        if k >= n:
+            raise ParseError("unfinished string")
+        if k > j:
+            out += data[j:k]
+        if data[k] == 0x22:
+            return jq_decode(bytes(out)), k + 1
+        # a backslash escape
+        if k + 1 >= n:
+            raise ParseError("unfinished string")
+        e = data[k + 1]
+        if e in _ESC:
+            out += _ESC[e]
+            j = k + 2
+        elif e == 0x75:
+            h = data[k + 2:k + 6]
+            if len(h) < 4 or not all(ch in _HEX for ch in h):
+                raise ParseError("bad escape")
+            cp = int(h, 16)
+            j = k + 6
+            if 0xD800 <= cp <= 0xDBFF:
+                if data[j:j + 2] != b"\\u":
+                    raise ParseError("surrogate")
+                h2 = data[j + 2:j + 6]
+                if len(h2) < 4 or not all(ch in _HEX for ch in h2):
+                    raise ParseError("surrogate")
+                lo = int(h2, 16)
+                if not 0xDC00 <= lo <= 0xDFFF:
+                    raise ParseError("surrogate")
+                cp = 0x10000 + (((cp - 0xD800) << 10) | (lo - 0xDC00))
+                j += 6
+            elif 0xDC00 <= cp <= 0xDFFF:
+                cp = 0xFFFD
+            out += chr(cp).encode("utf-8")
+        else:
+            raise ParseError("bad escape")
+
+
+def parse_stream(data):
+    """Every JSON value in `data` (bytes), one by one as jq's reader yields them; raises ParseError at
+    the point jq's would, after the values before it have been yielded."""
+    n = len(data)
+    i = 3 if data.startswith(b"\xef\xbb\xbf") else 0
+    stack = []          # frames: [container, state, pending key]
+    # list state: 0 after '[', 1 after a value, 2 after ','
+    # dict state: 0 after '{', 1 after a key, 2 after ':', 3 after a value, 4 after ','
+    # jq's own stack holds each open container and, while an object waits for a value, its key too
+    # (state 2): depth is that count, and a container may not be opened at MAX_DEPTH.
+    waiting = 0
+    while True:
+        while i < n and data[i] in _WSP:
+            i += 1
+        if i >= n:
+            break
+        c = data[i]
+        if c == 0x5D or c == 0x7D:      # ] }
+            if not stack:
+                raise ParseError("unmatched")
+            fr = stack[-1]
+            if c == 0x5D:
+                if not isinstance(fr[0], list) or fr[1] not in (0, 1):
+                    raise ParseError("bad ]")
+            elif not isinstance(fr[0], dict) or fr[1] not in (0, 3):
+                raise ParseError("bad }")
+            stack.pop()
+            value = fr[0]
+            i += 1
+        elif c == 0x2C:                 # ,
+            if not stack:
+                raise ParseError("bad ,")
+            fr = stack[-1]
+            if isinstance(fr[0], list) and fr[1] == 1:
+                fr[1] = 2
+            elif isinstance(fr[0], dict) and fr[1] == 3:
+                fr[1] = 4
+            else:
+                raise ParseError("bad ,")
+            i += 1
+            continue
+        elif c == 0x3A:                 # :
+            if not stack or not isinstance(stack[-1][0], dict) or stack[-1][1] != 1:
+                raise ParseError("bad :")
+            stack[-1][1] = 2
+            waiting += 1
+            i += 1
+            continue
+        elif c == 0x22:                 # "
+            s, i = parse_string(data, i, n)
+            if stack and isinstance(stack[-1][0], dict) and stack[-1][1] in (0, 4):
+                stack[-1][2] = s
+                stack[-1][1] = 1
+                continue
+            value = s
+        elif c == 0x5B or c == 0x7B:    # [ {
+            if stack:
+                fr = stack[-1]
+                if not ((isinstance(fr[0], list) and fr[1] in (0, 2)) or (isinstance(fr[0], dict) and fr[1] == 2)):
+                    raise ParseError("bad value")
+            if len(stack) + waiting >= MAX_DEPTH:
+                raise ParseError("depth")
+            stack.append([[] if c == 0x5B else {}, 0, None])
+            i += 1
+            continue
+        else:
+            j = i
+            while j < n and data[j] not in _BOUND:
+                j += 1
+            tok = data[i:j]
+            i = j
+            if tok[0] == 0x74:
+                if tok != b"true":
+                    raise ParseError("literal")
+                value = True
+            elif tok[0] == 0x66:
+                if tok != b"false":
+                    raise ParseError("literal")
+                value = False
+            elif tok[0] == 0x27:
+                raise ParseError("quote")
+            elif tok[0] == 0x6E and len(tok) > 1 and tok[1] == 0x75:
+                if tok != b"null":
+                    raise ParseError("literal")
+                value = None
+            else:
+                # jq reads the number from a C string, so a NUL ends the literal
+                value = number_token(tok.split(b"\0", 1)[0].decode("latin-1"))
+                if value is None:
+                    raise ParseError("number")
+            if not stack and i < n and data[i] in _CLOSERS:
+                # a top-level literal is handed over at whitespace, a quote, a bracket or the end; a
+                # closing bracket, comma or colon right behind it is an error that takes it with it
+                raise ParseError("literal then structure")
+        # `value` is complete; it must be allowed here
+        if not stack:
+            yield value
+            continue
+        fr = stack[-1]
+        if isinstance(fr[0], list):
+            if fr[1] not in (0, 2):
+                raise ParseError("separator")
+            fr[0].append(value)
+            fr[1] = 1
+        else:
+            if fr[1] != 2:
+                raise ParseError("separator")
+            fr[0][fr[2]] = value
+            fr[1] = 3
+            waiting -= 1
+    if stack:
+        raise ParseError("unfinished")
+
+
+def parse_all(data):
+    """(values, failed): every value read, and whether a parse error ended the stream."""
+    values = []
+    try:
+        for v in parse_stream(data):
+            values.append(v)
+    except ParseError:
+        return values, True
+    return values, False
+
+
+_ESCAPE = re.compile(r'["\\\x00-\x1f\x7f]')
+_SHORT = {'"': '\\"', "\\": "\\\\", "\n": "\\n", "\t": "\\t", "\r": "\\r", "\b": "\\b", "\f": "\\f"}
+
+
+def _esc(m):
+    c = m.group(0)
+    return _SHORT.get(c) or "\\u%04x" % ord(c)
+
+
+def jstr(s):
+    return '"' + _ESCAPE.sub(_esc, s) + '"'
+
+
+def dump(v, pretty=False, sort=False, raw=False):
+    """`jq .` (pretty), `jq -c .` (compact) or `jq -S -c .`, without the final newline. A number only
+    jq can print raises Exotic, unless `raw`: then its literal is written as read, for a jq to print."""
+    out = []
+    stack = []
+    cur = v
+    while True:
+        if isinstance(cur, dict) and cur:
+            items = list(cur.items())
+            if sort:
+                items.sort(key=lambda kv: kv[0])
+            out.append("{")
+            stack.append([True, iter(items), True])
+        elif isinstance(cur, list) and cur:
+            out.append("[")
+            stack.append([False, iter(cur), True])
+        elif cur is None:
+            out.append("null")
+        elif cur is True:
+            out.append("true")
+        elif cur is False:
+            out.append("false")
+        elif isinstance(cur, str):
+            out.append(jstr(cur))
+        elif isinstance(cur, dict):
+            out.append("{}")
+        elif isinstance(cur, list):
+            out.append("[]")
+        else:
+            if cur.text is None:
+                if not raw:
+                    raise Exotic()
+                out.append(cur.raw)
+            else:
+                out.append(cur.text)
+        while stack:
+            fr = stack[-1]
+            try:
+                nxt = next(fr[1])
+            except StopIteration:
+                stack.pop()
+                if pretty:
+                    out.append("\n" + "  " * len(stack))
+                out.append("}" if fr[0] else "]")
+                continue
+            sep = "" if fr[2] else ","
+            fr[2] = False
+            out.append(sep + ("\n" + "  " * len(stack) if pretty else ""))
+            if fr[0]:
+                out.append(jstr(nxt[0]) + (": " if pretty else ":"))
+                cur = nxt[1]
+            else:
+                cur = nxt
+            break
+        else:
+            return "".join(out)
+
+
+def merge(a, b):
+    """jq's `a * b` for two objects: b's keys win, objects inside both merge, a's keys keep their place."""
+    res = dict(a)
+    for k, v in b.items():
+        if isinstance(v, dict) and isinstance(res.get(k), dict):
+            res[k] = merge(res[k], v)
+        else:
+            res[k] = v
+    return res
+
+
+def index(v, key):
+    """jq's `.key`."""
+    if v is None:
+        return None
+    if isinstance(v, dict):
+        return v.get(key)
+    raise JqError("cannot index")
+
+
+def jq_launch(args, text):
+    """The one launch of jq the exotic numbers need: `text` on its stdin, its stdout back."""
+    import subprocess
+    p = subprocess.run(["jq"] + args, input=text.encode("utf-8", "surrogateescape"),
+                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    return p.stdout.decode("utf-8", "surrogateescape")
+
+
+def tojson(v):
+    try:
+        return dump(v)
+    except Exotic:
+        return jq_launch(["-c", "."], dump(v, raw=True)).rstrip("\n")
+
+
+def canon_live(v):
+    """`jq -S -c .` of the live file's text."""
+    try:
+        return dump(v, sort=True)
+    except Exotic:
+        return jq_launch(["-S", "-c", "."], dump(v, raw=True)).rstrip("\n")
+
+
+def canon_merged(v):
+    """`jq -S -c .` of the merged text, which jq had printed once already (so read again)."""
+    try:
+        return dump(v, sort=True)
+    except Exotic:
+        return jq_launch(["-S", "-c", "tojson|fromjson"], dump(v, raw=True)).rstrip("\n")
+
+
+def written_text(v):
+    """What `jq .` printed to the file: the merge's own print, read and printed again."""
+    try:
+        return dump(v, pretty=True) + "\n"
+    except Exotic:
+        return jq_launch(["tojson|fromjson"], dump(v, raw=True))
+
+
+def read_bytes(path):
+    with open(path, "rb") as f:
+        return f.read()
+
+
+# --- the validation rules -----------------------------------------------------------------------------
+
+class Config(object):
+    sroot = ""
+    wroots = []
+    wroots_file = ""
+    home = ""
+
+
+def under(n, dirs):
+    n = n.rstrip("/")
+    for d in dirs:
+        if n == d or n.startswith(d + "/"):
+            return True
+    return False
+
+
+def string_paths(doc):
+    """`[paths | map(select(type == "string")) | select(length > 0)] | unique`: every path in the
+    document with the array indexes taken out, each once, in sorted order."""
+    found = set()
+    stack = [((), doc)]
+    while stack:
+        path, node = stack.pop()
+        if isinstance(node, dict):
+            for k, v in node.items():
+                p = path + (k,)
+                found.add(p)
+                stack.append((p, v))
+        elif isinstance(node, list):
+            for v in node:
+                stack.append((path, v))
+    return sorted(found)
+
+
+def prefix_allowed(k, keys):
+    n = len(k)
+    for a in keys:
+        if tuple(a[0:n]) == k:
+            return True
+    return False
+
+
+def protected_patterns():
+    """The patterns `any($protected[] | (., sub("^~"; env.HOME)) | gsub("\\."; "\\."))` makes, in its order."""
+    for p in PROTECTED:
+        yield p.replace(".", "\\.")
+        home = os.environ.get("HOME")
+        if home is None:
+            raise JqError("HOME is not set")
+        yield (home + p[1:]).replace(".", "\\.")
+
+
+def violations_of(doc, kind):
+    """The lines `jq -r` printed for one document, as a list, and whether it ended in a runtime error.
+    (A runtime error ends this document's output where it happened.)"""
+    out = []
+    if not isinstance(doc, dict):
+        out.append("the file is not a JSON object")
+        return out, False
+    keys = ALLOWED_KEYS + SEAT_KEYS if kind == "seat" else ALLOWED_KEYS
+    try:
+        for k in string_paths(doc):
+            if prefix_allowed(k, keys):
+                continue
+            if k[0] == "permissions" and kind != "seat":
+                out.append("key %s may not be declared here: permission rules may be declared only in a directory's file (claudeDirSettings)" % ".".join(k))
+            else:
+                out.append("key %s may not be declared" % ".".join(k))
+        perms = doc.get("permissions")
+        if kind == "seat" and isinstance(perms, dict):
+            for lst in ("allow", "ask", "deny"):
+                v = perms.get(lst)
+                if v is None:
+                    continue
+                if not isinstance(v, list):
+                    out.append("permissions.%s must be a list" % lst)
+                    continue
+                for r in v:
+                    if not isinstance(r, str) or RE_WS.sub("", r) == "":
+                        out.append("permissions.%s entry %s is not a rule" % (lst, tojson(r)))
+                    elif lst != "allow":
+                        continue
+                    elif RE_BARE_TOOL.search(r):
+                        out.append("permissions.allow entry %s allows a whole tool" % r)
+                    elif RE_WHOLE_TOOL.search(r):
+                        out.append("permissions.allow entry %s allows a whole tool" % r)
+                    else:
+                        hit = False
+                        for d in protected_patterns():
+                            try:
+                                rx = re.compile("(^|[^A-Za-z0-9._-])" + d + "(/|\\)|[%s]|$)" % WS)
+                            except re.error:
+                                raise JqError("bad regex")
+                            if rx.search(r):
+                                hit = True
+                                break
+                        if hit:
+                            out.append("permissions.allow entry %s names a protected directory" % r)
+        fs = index(index(doc, "sandbox"), "filesystem")
+        w = index(fs, "allowWrite")
+        if w is not None:
+            if not isinstance(w, list):
+                out.append("sandbox.filesystem.allowWrite must be a list")
+            else:
+                for e in w:
+                    if not isinstance(e, str):
+                        out.append("allowWrite entry %s is not a path" % tojson(e))
+                    elif RE_GLOB.search(e):
+                        out.append("allowWrite entry %s contains a glob character" % e)
+                    elif RE_DOTSEG.search(e):
+                        out.append("allowWrite entry %s contains a . or .. segment" % e)
+                    elif "//" in e:
+                        out.append("allowWrite entry %s contains a doubled slash" % e)
+                    elif e.startswith("/") and under(e, Config.wroots):
+                        continue
+                    elif not e.startswith("~/"):
+                        out.append("allowWrite entry %s must be written ~/..., or be at or under a write root declared in %s" % (e, Config.wroots_file))
+                    elif e.rstrip("/") == "~":
+                        out.append("allowWrite entry %s is the whole home directory" % e)
+                    elif under(e, PROTECTED):
+                        out.append("allowWrite entry %s is at or under a protected directory" % e)
+        x = index(index(doc, "sandbox"), "excludedCommands")
+        if x is not None:
+            if not isinstance(x, list):
+                out.append("sandbox.excludedCommands must be a list")
+            else:
+                for e in x:
+                    if not isinstance(e, str):
+                        out.append("excludedCommands entry %s is not a string" % tojson(e))
+                    elif not RE_EXCLUDED.search(e):
+                        out.append("excludedCommands entry %s must be one command name followed by \" *\"" % e)
+                    elif e.split(" ")[0] in SHELLISH:
+                        out.append("excludedCommands entry %s names a shell, interpreter or wrapper" % e)
+    except JqError:
+        return out, True
+    return out, False
+
+
+def violations(path, kind):
+    """The text `violations()` of the shell version printed for the file: jq's lines, then the line it
+    appended when jq's last run ended in an error."""
+    try:
+        data = read_bytes(path)
+    except OSError:
+        return "the file is not valid JSON\n"
+    docs, parse_failed = parse_all(data)
+    text = []
+    last_failed = False
+    for d in docs:
+        lines, last_failed = violations_of(d, kind)
+        for ln in lines:
+            text.append(ln + "\n")
+    if parse_failed or last_failed:
+        text.append("the file is not valid JSON\n")
+    return "".join(text)
+
+
+def check_file(path, label, kind="root"):
+    """Warns for each rule broken; True when the file is valid."""
+    if not os.path.isfile(path):
+        warn("%s: %s does not exist" % (label, path))
+        return False
+    v = cmdsub(violations(path, kind).replace("\0", ""))
+    if v == "":
+        return True
+    for ln in v.split("\n"):
+        put(2, "%s%s: %s\n" % (PREFIX, label, ln))
+    State.problems += 1
+    return False
+
+
+def load_write_roots():
+    """The declared write roots; a bad line fails the run (WRITE ROOTS in HELP)."""
+    Config.wroots = []
+    f = Config.wroots_file
+    if not os.path.isfile(f):
+        return
+    try:
+        text = jq_decode(read_bytes(f))
+    except OSError:
+        die2("%s cannot be read" % f)
+    home = Config.home
+    prot = [home + p[1:] for p in PROTECTED]
+    lines = []
+    for raw in text.split("\n"):
+        ln = RE_TRIM.sub("", RE_COMMENT.sub("", raw, count=1))
+        if ln:
+            lines.append(ln)
+    bad = []
+    roots = []
+    for ln in lines:
+        r = re.sub("/+$", "", ln)
+        roots.append(r)
+        if not ln.startswith("/"):
+            bad.append("%s is not an absolute path" % ln)
+        elif RE_GLOB.search(ln):
+            bad.append("%s contains a glob character" % ln)
+        elif RE_DOTSEG.search(ln):
+            bad.append("%s contains a . or .. segment" % ln)
+        elif "//" in ln:
+            bad.append("%s contains a doubled slash" % ln)
+        elif r == "":
+            bad.append("%s is the filesystem root" % ln)
+        elif home == r or home.startswith(r + "/"):
+            bad.append("%s is the home directory or contains it" % ln)
+        elif any(r == p or r.startswith(p + "/") for p in prot):
+            bad.append("%s is at or under a protected directory" % ln)
+    if bad:
+        for b in bad:
+            put(2, "%swrite-roots (%s): %s\n" % (PREFIX, f, b))
+        raise Exit(1)
+    Config.wroots = roots
+
+
+# --- the fleet record, read through fleet-decl --------------------------------------------------------
+
+class Sink(object):
+    def __init__(self):
+        self.parts = []
+
+    def write(self, s):
+        self.parts.append(s)
+
+
+class Decl(object):
+    """The fleet's one manifest reader. fleet-decl is Python, so it is loaded as a module and the
+    record is parsed once for the whole run (one `yq`), however many questions are asked of it. A
+    copy on PATH that is not Python (an older shell one) is launched per question instead.
+
+    query(args) answers as the command line would, and prints the stderr it wrote: the exit status
+    and stdout come back."""
+
+    def __init__(self, path):
+        self.path = path
+        self.mod = None
+        first = b""
+        try:
+            with open(path, "rb") as f:
+                first = f.readline()
+        except OSError:
+            pass
+        if b"python" in first:
+            self.mod = self.load_module()
+
+    def load_module(self):
+        import importlib.machinery
+        import importlib.util
+        try:
+            loader = importlib.machinery.SourceFileLoader("fleet_decl", self.path)
+            spec = importlib.util.spec_from_loader("fleet_decl", loader)
+            mod = importlib.util.module_from_spec(spec)
+            loader.exec_module(mod)
+        except Exception:
+            return None
+        original = mod.Record.load
+        cache = {"tree": None, "fail": None}
+
+        def load_once(rec):
+            if cache["fail"] is not None:
+                for text in cache["fail"][1]:
+                    mod.say_err(text)
+                raise mod.Exit(cache["fail"][0])
+            if cache["tree"] is None:
+                seen = Sink()
+                saved = mod.say_err
+                mod.say_err = seen.write
+                failed = None
+                try:
+                    original(rec)
+                except mod.Exit as e:
+                    failed = e.code
+                finally:
+                    mod.say_err = saved
+                for text in seen.parts:
+                    mod.say_err(text)
+                if failed is not None:
+                    cache["fail"] = (failed, seen.parts)
+                    raise mod.Exit(failed)
+                cache["tree"] = (rec.root, rec.projects, rec.projects_is_map)
+            else:
+                rec.root, rec.projects, rec.projects_is_map = cache["tree"]
+            return rec
+
+        mod.Record.load = load_once
+        return mod
+
+    def ask(self, args):
+        """(exit status, stdout, stderr), as the command line would give them."""
+        mod = self.mod
+        if mod is None:
+            import subprocess
+            p = subprocess.run([self.path] + list(args), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            return (p.returncode, p.stdout.decode("utf-8", "surrogateescape"),
+                    p.stderr.decode("utf-8", "surrogateescape"))
+        del mod.OUT[:]
+        sink = Sink()
+        saved = mod.say_err
+        mod.say_err = sink.write
+        try:
+            try:
+                mod.run(list(args))
+                rc = 0
+            except mod.Exit as e:
+                rc = e.code
+            except Exception as e:
+                # What fleet-decl's own main() does: a defect reads as "the record is unusable".
+                del mod.OUT[:]
+                sink.write("fleet-decl: internal error (%s: %s); treat the record as unusable\n"
+                           % (type(e).__name__, e))
+                rc = 2
+        finally:
+            mod.say_err = saved
+        text = "".join(mod.OUT)
+        del mod.OUT[:]
+        return rc, text, "".join(sink.parts)
+
+    def query(self, args):
+        rc, out, err = self.ask(args)
+        if err:
+            put(2, err)
+        return rc, cmdsub(out.replace("\0", ""))
+
+
+class Fleet(object):
+    decl = None
+    record = ""
+    root = ""
+    projects = []
+    src = ""
+    dirs = ""
+    dmalformed = False
+
+
+def need_record():
+    if which("fleet-decl") is None:
+        die2("fleet-decl is not installed (it ships with the public dotfiles base)")
+    home = Config.home
+    Fleet.record = os.environ.get("FLEET_RECORD") or (home + "/Devel/mani.yaml")
+    Fleet.root = os.environ.get("FLEET_DEVEL_ROOT") or shell_dirname(Fleet.record)
+    os.environ["FLEET_RECORD"] = Fleet.record
+    os.environ["FLEET_DEVEL_ROOT"] = Fleet.root
+    Fleet.decl = Decl(which("fleet-decl"))
+
+
+def unreadable(rc):
+    die2("the fleet record %s could not be read (fleet-decl exit %d)" % (Fleet.record, rc))
+
+
+def resolve(p):
+    return p if p.startswith("/") else "%s/%s" % (Config.sroot, p)
+
+
+def load_projects():
+    """Fleet.projects: every project declaring either key, each once, in the record's order."""
+    texts = []
+    for k in (KEY, DKEY):
+        rc, out = Fleet.decl.query(["--projects-with", k])
+        if rc == 0:
+            texts.append(out)
+        elif rc == 1:
+            texts.append("")
+        else:
+            unreadable(rc)
+    seen = set()
+    names = []
+    for line in ("%s\n%s\n" % (texts[0], texts[1])).split("\n"):
+        if re.search("[^ \t]", line) and line not in seen:
+            seen.add(line)
+            names.append(line)
+    Fleet.projects = ifs_split("\n".join(names))
+
+
+def pointer(p):
+    Fleet.src = ""
+    rc, out = Fleet.decl.query(["--entry", p, KEY])
+    if rc == 0:
+        Fleet.src = resolve(out)
+    elif rc != 1:
+        unreadable(rc)
+
+
+def dir_pointers(p):
+    Fleet.dmalformed = False
+    rc, out = Fleet.decl.query(["--entry-map", p, DKEY])
+    if rc == 0:
+        Fleet.dirs = out
+    elif rc == 1:
+        Fleet.dirs = ""
+    else:
+        unreadable(rc)
+    # Declared but read as no pairs: anything but an empty map is malformed, and is said, not ignored.
+    if Fleet.dirs == "":
+        rc, out = Fleet.decl.query(["--entry", p, DKEY])
+        if rc == 0 and out != "{}":
+            warn("%s: %s must be a map of <directory>: <settings file>; nothing written for it" % (p, DKEY))
+            Fleet.dmalformed = True
+
+
+# --- merging and writing ------------------------------------------------------------------------------
+
+def nonempty_file(path):
+    try:
+        return os.stat(path).st_size > 0
+    except OSError:
+        return False
+
+
+def merge_into(label, declfile, directory, fname, cmd):
+    """Merge the validated declaration into <directory>/.claude/<fname> by THE MERGE RULE (HELP), or
+    report the drift under `check`."""
+    try:
+        decl_text = read_bytes(declfile)
+    except OSError:
+        decl_text = b""
+    target = "%s/.claude/%s" % (directory, fname)
+    live_data = None
+    if nonempty_file(target):
+        ok = False
+        try:
+            data = read_bytes(target)
+            docs, failed = parse_all(data)
+            # `jq -e .`: no error, and the last value neither false nor null
+            ok = not failed and len(docs) > 0 and docs[-1] is not None and docs[-1] is not False
+        except OSError:
+            pass
+        if not ok:
+            warn("%s: %s is not valid JSON; left alone" % (label, target))
+            return
+        live_data = data
+    live = None
+    merged = None
+    try:
+        # `jq -n --argjson live L --argjson decl D '$live * $decl'`: each one value, both objects
+        live_docs = [{}] if live_data is None else one_value(live_data)
+        decl_docs = one_value(decl_text)
+        live, decl = live_docs[0], decl_docs[0]
+        if not isinstance(live, dict) or not isinstance(decl, dict):
+            raise JqError("cannot multiply")
+        merged = merge(live, decl)
+    except (JqError, ParseError):
+        # The failure's wording is jq's own, printed on stderr: one launch, only on this path.
+        echo_tool([b"jq", b"-n", b"--argjson", b"live", b"{}" if live_data is None else live_data.replace(b"\0", b"").rstrip(b"\n"),
+                   b"--argjson", b"decl", decl_text.replace(b"\0", b"").rstrip(b"\n"), b"$live * $decl"])
+        warn("%s: could not merge into %s" % (label, target))
+        return
+    if canon_live(live) == canon_merged(merged):
+        say("%s: current" % label)
+        return
+    if cmd == "check":
+        say("%s: %s differs from the declaration" % (label, target))
+        State.drift += 1
+        return
+    try:
+        os.makedirs("%s/.claude" % directory, exist_ok=True)
+    except OSError:
+        # mkdir's own words go to stderr, as before: one launch, only on this path.
+        if echo_tool([b"mkdir", b"-p", ("%s/.claude" % directory).encode("utf-8", "surrogateescape")]) != 0:
+            warn("%s: cannot create %s/.claude" % (label, directory))
+            return
+    tmp = make_temp("%s/.claude" % directory, ".%s." % fname)
+    if tmp is None:
+        echo_tool([b"mktemp", ("%s/.claude/.%s.XXXXXX" % (directory, fname)).encode("utf-8", "surrogateescape")], unlink_stdout=True)
+        warn("%s: cannot write in %s/.claude" % (label, directory))
+        return
+    fd, tname = tmp
+    try:
+        view = memoryview(written_text(merged).encode("utf-8", "surrogateescape"))
+        while view:
+            view = view[os.write(fd, view):]
+        os.close(fd)
+        fd = -1
+        os.replace(tname, target)
+    except OSError:
+        if fd >= 0:
+            os.close(fd)
+        try:
+            os.unlink(tname)
+        except OSError:
+            pass
+        warn("%s: could not write %s" % (label, target))
+        return
+    say("%s: written" % label)
+
+
+def echo_tool(argv, unlink_stdout=False):
+    """Run the tool the shell version ran on a path that has failed, so that its diagnostic reaches stderr
+    in its own words (jq's, mkdir's and mktemp's differ by version and machine). Its stdout is dropped.
+    Returns its exit status."""
+    import subprocess
+    try:
+        p = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+    except OSError:
+        return 127
+    if unlink_stdout and p.returncode == 0:
+        try:
+            os.unlink(p.stdout.rstrip(b"\n"))
+        except OSError:
+            pass
+    return p.returncode
+
+
+def one_value(data):
+    """`--argjson`: the text must hold exactly one JSON value."""
+    docs, failed = parse_all(data)
+    if failed or len(docs) != 1:
+        raise ParseError("not one value")
+    return docs
+
+
+def make_temp(directory, prefix):
+    """`mktemp DIR/PREFIXXXXXX`: a new file, mode 0600, six random characters. (fd, path) or None."""
+    import random
+    alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    rng = random.SystemRandom()
+    for _ in range(100):
+        name = "%s/%s%s" % (directory, prefix, "".join(rng.choice(alphabet) for _ in range(6)))
+        try:
+            fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            continue
+        except OSError:
+            return None
+        return fd, name
+    return None
+
+
+def physical(path):
+    """`cd -P -- PATH && pwd -P`: the directory's real path, or "" where the shell could not enter it."""
+    saved = None
+    try:
+        saved = os.open(".", os.O_RDONLY)
+    except OSError:
+        pass
+    try:
+        os.chdir(path)
+        return os.getcwd()
+    except OSError:
+        return ""
+    finally:
+        if saved is not None:
+            try:
+                os.fchdir(saved)
+            except OSError:
+                pass
+            os.close(saved)
+
+
+def git_tracks(directory, rel):
+    """`git -C DIR ls-files --error-unmatch -- REL`: is the file tracked? Asked of git only where a
+    `.git` exists at or above the directory (or GIT_DIR names one): anywhere else git fails and the
+    answer is no."""
+    if "GIT_DIR" not in os.environ:
+        d = os.path.realpath(directory)
+        found = False
+        while True:
+            if os.path.lexists(d + "/.git"):
+                found = True
+                break
+            parent = os.path.dirname(d)
+            if parent == d:
+                break
+            d = parent
+        if not found:
+            return False
+    import subprocess
+    try:
+        p = subprocess.run(["git", "-C", directory, "ls-files", "--error-unmatch", "--", rel],
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        return False
+    return p.returncode == 0
+
+
+def write_dir(proj, repo, declared, ptr, cmd):
+    """One declared directory (DIRECTORIES in HELP): it must stay inside the repository, textually
+    and once symlinks are resolved, and its settings.json must not be a file git tracks."""
+    d = declared
+    while d.endswith("/"):
+        d = d[:-1]
+    label = "%s:%s" % (proj, d)
+    if d == "" or d == ".":
+        warn("%s: the repository root is declared with %s, not %s; not written" % (label, KEY, DKEY))
+        return
+    wrapped = "/%s/" % d
+    if wrapped.startswith("//") or "//" in wrapped or "/./" in wrapped or "/../" in wrapped or "\t" in wrapped:
+        warn("%s: a %s key must be a relative path inside the repository, with no . or .. segment or doubled slash; not written" % (label, DKEY))
+        return
+    src = resolve(ptr)
+    if not check_file(src, label, "seat"):
+        warn("%s: not written" % label)
+        return
+    sd = "%s/%s" % (repo, d)
+    if not os.path.isdir(sd):
+        say("%s: %s is not on this machine; skipped" % (label, sd))
+        return
+    rp = physical(repo)
+    sp = physical(sd)
+    if not sp.startswith(rp + "/"):
+        warn("%s: %s resolves outside the repository (%s); not written" % (label, sd, sp))
+        return
+    if os.path.islink("%s/.claude" % sd):
+        warn("%s: %s/.claude is a symlink; not written" % (label, sd))
+        return
+    if git_tracks(sd, ".claude/settings.json"):
+        warn("%s: %s/.claude/settings.json is tracked by git; not written" % (label, sd))
+        return
+    merge_into(label, src, sd, "settings.json", cmd)
+    if cmd == "check" and os.path.lexists("%s/.claude/settings.local.json" % sd):
+        say("%s: %s/.claude/settings.local.json is left over: Claude Code still reads it for a session started there, beside the declared settings.json; move any sandbox grant it should keep into %s, then delete it" % (label, sd, src))
+        State.drift += 1
+
+
+def shared_rules(proj, repo, rootsrc):
+    """Under `check`, in a project with directories, each permission rule in the root's
+    settings.local.json (THE SHARED ROOT FILE in HELP)."""
+    f = "%s/.claude/settings.local.json" % repo
+    if not nonempty_file(f):
+        return
+    rules = None
+    try:
+        docs, failed = parse_all(read_bytes(f))
+        last_failed = False
+        lines = []
+        for doc in docs:
+            lines_doc, last_failed = shared_lines(doc)
+            lines.extend(lines_doc)
+        if not failed and not last_failed:
+            rules = "".join(ln + "\n" for ln in lines)
+    except OSError:
+        pass
+    if rules is None:
+        if not rootsrc:
+            warn("%s: %s is not valid JSON; its permission rules were not checked" % (proj, f))
+        return
+    rules = cmdsub(rules.replace("\0", ""))
+    if rules == "":
+        return
+    for ln in rules.split("\n"):
+        k, r = read_tab(ln)
+        say("%s: %s: permissions.%s rule %s applies to every session in the repository" % (proj, f, k, r))
+        State.drift += 1
+    say("%s: a rule one session saved there reaches every session started anywhere in the repository; declare one a seat needs in that seat's own claudeDirSettings file, and remove each from %s (permission rules are not declarable in the root's file)" % (proj, f))
+
+
+def shared_lines(doc):
+    """The `<list>TAB<rule>` lines one document yields, and whether it ended in a runtime error."""
+    try:
+        perms = index(doc, "permissions")
+    except JqError:
+        return [], True
+    if perms is None or perms is False:
+        perms = {}
+    if not isinstance(perms, dict):
+        return [], False
+    out = []
+    for lst in ("allow", "ask", "deny"):
+        v = perms.get(lst)
+        if v is None or v is False:
+            v = []
+        items = v if isinstance(v, list) else [v]
+        for it in items:
+            out.append("%s\t%s" % (lst, it if isinstance(it, str) else tojson(it)))
+    return out, False
+
+
+# --- the commands -------------------------------------------------------------------------------------
+
+def cmd_validate(args):
+    kind = "root"
+    if args and args[0] == "--seat":
+        kind = "seat"
+        args = args[1:]
+        if not args:
+            die2("usage: claude-project-settings validate --seat <file>...")
+    if args:
+        for f in args:
+            check_file(f, f, kind)
+    else:
+        need_record()
+        load_projects()
+        for p in Fleet.projects:
+            pointer(p)
+            if Fleet.src:
+                check_file(Fleet.src, p)
+            dir_pointers(p)
+            if not Fleet.dirs:
+                continue
+            for line in Fleet.dirs.split("\n"):
+                d, s = read_tab(line)
+                check_file(resolve(s), "%s:%s" % (p, d[:-1] if d.endswith("/") else d), "seat")
+    return 0 if State.problems == 0 else 1
+
+
+def cmd_apply_check(cmd, args):
+    need_record()
+    if args and args[0]:
+        projects = ifs_split(args[0])
+    else:
+        load_projects()
+        projects = Fleet.projects
+    for p in projects:
+        pointer(p)
+        src = Fleet.src
+        dir_pointers(p)
+        dirs = Fleet.dirs
+        if not src and not dirs:
+            if not Fleet.dmalformed:
+                warn("%s: declares no %s or %s" % (p, KEY, DKEY))
+            continue
+        rootok = False
+        if src:
+            if check_file(src, p):
+                rootok = True
+            else:
+                warn("%s: not written" % p)
+        rc, path = Fleet.decl.query(["--entry", p, "path"])
+        if rc != 0:
+            warn("%s: declares no path" % p)
+            continue
+        directory = path if path.startswith("/") else "%s/%s" % (Fleet.root, path)
+        if not os.path.isdir(directory):
+            say("%s: %s is not on this machine; skipped" % (p, directory))
+            continue
+        if rootok:
+            merge_into(p, src, directory, "settings.local.json", cmd)
+        if not dirs:
+            continue
+        if cmd == "check":
+            shared_rules(p, directory, src)
+        for line in dirs.split("\n"):
+            d, s = read_tab(line)
+            write_dir(p, directory, d, s, cmd)
+    return 0 if State.problems == 0 and State.drift == 0 else 1
+
+
+def main(argv):
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    cmd = argv[0] if argv else ""
+    if cmd in ("apply", "check", "validate"):
+        args = argv[1:]
+    elif cmd in ("-h", "--help"):
+        put(1, HELP)
+        return 0
+    else:
+        die2("usage: claude-project-settings apply|check [<project>] | validate [--seat] [<file>...]")
+    if cmd != "validate" and len(args) > 1:
+        die2("usage: claude-project-settings %s [<project>]" % cmd)
+    if which("jq") is None:
+        die2("jq is not installed")
+    Config.home = os.environ.get("HOME", "")
+    Config.sroot = os.environ.get("CLAUDE_PROJECT_SETTINGS_ROOT") or (Config.home + "/.dotlocal")
+    Config.wroots_file = os.environ.get("CLAUDE_PROJECT_SETTINGS_WRITE_ROOTS") or (Config.sroot + "/claude/write-roots")
+    load_write_roots()
+    if cmd == "validate":
+        return cmd_validate(args)
+    return cmd_apply_check(cmd, args)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except Exit as e:
+        sys.exit(e.code)
