@@ -71,8 +71,13 @@ Where one long-running session owns a repository, and subagents or a person work
   EnterWorktree by path, which is the cheapest fix, or create one with EnterWorktree by name, or hand
   the work to a subagent launched with `isolation: "worktree"`. Measured 2026-11-26 in a sandboxed
   session: a commit in a worktree an earlier session had created was refused with `index.lock`, and
-  the same commit, signed, went through after EnterWorktree by path. Never clone the repository a
-  second time to get around it: a clone is a full copy with nothing tracking it.
+  the same commit, signed, went through after EnterWorktree by path (Linux; the build was not
+  recorded). On macOS, Claude Code 2.1.319, under a sandbox the machine's administrator requires,
+  commits succeeded under both `.worktrees/` and `.claude/worktrees/` (measured 2026-12-01; whether in
+  a worktree Claude Code had given the session was not recorded). Which of platform, build and managed
+  settings makes the difference is not yet separated: try the commit, and on `index.lock` use the fixes
+  above. Never clone the repository a second time to get around it: a clone is a full copy with
+  nothing tracking it.
 - **It pushes before it dispatches.** A subagent's worktree starts from the base as fetched from the
   remote, so commits only in the checkout are not in it. A hook warns at dispatch when the checkout
   has commits on no remote.
@@ -127,7 +132,12 @@ to run or compare an older commit holds no edits and is removed in the sitting t
    the repository it started in:** the sandbox holds that repository's `.git/worktrees` read-only, so
    `wt switch --create` fails with `could not create directory of '.git/worktrees/<name>': Read-only
    file system` after it has already created the branch (delete the branch with `git branch -d`). In
-   another repository the session was granted whole, it works.
+   another repository the session was granted whole, it works. Measured on Linux, Claude Code
+   2.1.334, 2026-12-01: refused as described, and the repository's `.git/config` is read-only too, so
+   the `git branch -d` warned `could not lock config file .git/config` and still deleted the branch.
+   On macOS, Claude Code 2.1.319, under an administrator-required sandbox, the same command succeeded
+   in a session's starting repository (2026-12-01). So it may work; when it is refused, fall back as
+   above.
 
    ```sh
    wt switch --create <branch> --base <base> --no-cd -y --format=json
@@ -376,6 +386,7 @@ machine where Claude Code's hooks are not available, has none of them.
 | A hook refuses `git worktree add` or `move` | worktrunk owns worktree creation here | in a session, the EnterWorktree tool by name; otherwise the `wt` command the refusal names |
 | `could not create directory of '.git/worktrees/<name>': Read-only file system` from `wt switch --create` | a sandboxed session cannot write its own repository's `.git/worktrees`; the branch was created anyway | `git branch -d <name>`, then the EnterWorktree tool by name (and `git switch <branch>` in it for an existing branch); never a second clone |
 | A hook warns on `git worktree remove` | the raw removal is the fallback, not the standard | prefer `wt remove --no-hooks --foreground <branch>` next time |
+| `could not lock config file .git/config` from `git worktree add -b <branch> … origin/<base>` or `git branch -d` | the sandbox holds the repository's `.git/config` read-only, and a branch that tracks a remote branch, or a branch deleted with its configuration, writes there (measured for `git worktree add` on macOS 2.1.319, for `git branch -d` on Linux 2.1.334) | create with `wt switch --create` or the EnterWorktree tool, as above; a `git branch -d` that only warned did delete the branch, and `git config --get-regexp <branch>` shows whether configuration was left |
 | `index.lock: Read-only file system` committing in a worktree by path | Claude Code did not give the session that worktree at `.claude/worktrees/`, so its git data is outside the session's write set | enter that worktree with EnterWorktree by path, then commit (ExitWorktree with `keep` after); or create one (EnterWorktree by name), or hand the commit to a subagent; do not clone the repository again |
 | `wt-fetch-base: refusing to create …: no remote could be reached` | the base could not be fetched from `origin` or any fallback | bring a remote back; do not create from the stale local base |
 | `Read-only file system` after leaving a worktree | the session is not where the layout says to stand | stop; restore any half-written files; give the person the commands |
