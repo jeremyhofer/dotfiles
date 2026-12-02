@@ -32,6 +32,21 @@ Entries are newest first.
 
 ---
 
+## 2026-12-02 (`fleet-repo update` holds a checkout it could change under someone; nothing to do)
+
+Nothing to do. Pull and apply as usual.
+
+`fleet-repo update` no longer moves a checkout or worktree that has uncommitted changes to tracked
+files, an operation in progress, an `index.lock`, a detached HEAD, a branch other than the declared
+one, or commits of its own. Before, a fast-forward-only merge moved a dirty tree whenever its changes
+missed the incoming files. Each held tree gets a line saying why and how far behind it is. A hold is
+not a failure, so a diverged tree now exits 0 where it exited 1; the exit is 1 only when something
+failed (a fetch, a missing worktree or upstream, a fast-forward git refused). `update --all` runs
+every repository `check` examines that is cloned on the machine, and one failure does not stop the
+rest.
+
+---
+
 ## 2026-12-02 (every suite hashes `DOTFILES_SUITE_SESSION`; one cold pre, nothing to do)
 
 Nothing to do. Pull and apply as usual.

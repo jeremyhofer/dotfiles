@@ -131,7 +131,8 @@ branches, drops the refspec and remote-tracking ref of a branch no longer declar
 REPORTS a local branch or worktree for it, since either may hold unpushed work.
 
 `fleet-repo check` compares the declaration with the disk (exit 0 clean, 1 drift, 2 manifest
-unusable) and `fleet-repo update` fast-forwards a repository's worktrees; `fleet-repo --help` has
+unusable) and `fleet-repo update` fast-forwards a repository's worktrees, holding any it could
+change under someone (`--all`: every repository cloned here); `fleet-repo --help` has
 the details. With no project named, `check` examines every bare entry and every standard entry that
 declares `branch:`, so a machine whose manifest declares no standard entries sees no change.
 

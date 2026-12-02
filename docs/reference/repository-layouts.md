@@ -122,7 +122,9 @@ projects:
 sets missing upstreams. A checkout on another branch than the declared one is reported, never
 switched back: the checkout belongs to whoever works in it. A bare container found where a standard
 clone is declared is refused and left exactly as it is ([changing one over](#changing-a-container-over)).
-`fleet-repo update` fast-forwards the checkout and its declared worktrees, and `fleet-repo check`
+`fleet-repo update` fast-forwards the checkout and its declared worktrees, holding (and naming) any
+that is dirty, mid-operation, locked, detached, on another branch or diverged; `--all` does every
+repository cloned on the machine. `fleet-repo check`
 reports drift without fixing it: `no-checkout`, `bare-container`, `not-a-clone`, `checkout-branch`,
 `no-upstream`, `missing-worktree`, and `worktrunk-bare` (the generated worktrunk config still puts
 new worktrees beside the repository; run `wt-config-gen`).

@@ -513,18 +513,145 @@ git -C "$TMP/pusher" commit -q --allow-empty -m three-dev; git -C "$TMP/pusher" 
 git -C "$TMP/pusher" checkout -q main; git -C "$TMP/pusher" commit -q --allow-empty -m three-main; git -C "$TMP/pusher" push -q origin main
 before_dev=$(git -C "$WS/up/develop" rev-parse HEAD)
 FR update --project up > "$TMP/out" 2>&1; rc=$?
-check "update: a worktree that cannot fast-forward is reported by name, and the exit is 1" '[ "$rc" = 1 ] && grep -q "CANNOT fast-forward develop" "$TMP/out"'
+check "update: a diverged worktree is held and named, and a hold is not a failure: exit 0" '[ "$rc" = 0 ] && grep -q "up/develop: develop held: diverged, 1 ahead and 1 behind" "$TMP/out"'
 check "update: ...it is left as it was, and the other worktree still moved" \
   '[ "$(git -C "$WS/up/develop" rev-parse HEAD)" = "$before_dev" ] && [ "$(git -C "$WS/up/main" rev-parse HEAD)" = "$(git -C "$TMP/pusher" rev-parse origin/main)" ]'
 # A worktree on a detached HEAD has no branch to move: said, skipped, and not a failure.
 git -C "$WS/up/develop" checkout -q --detach
 FR update --project up > "$TMP/out" 2>&1; rc=$?
-check "update: a worktree on a detached HEAD is reported and skipped, and the exit stays 0" \
-  '[ "$rc" = 0 ] && grep -q "up/develop: detached HEAD, skipped" "$TMP/out" && grep -q "up/main: main already up to date" "$TMP/out"'
+check "update: a worktree on a detached HEAD is reported and held, and the exit stays 0" \
+  '[ "$rc" = 0 ] && grep -q "up/develop: held: detached HEAD" "$TMP/out" && grep -q "up/main: main already up to date" "$TMP/out"'
 git -C "$WS/up/develop" checkout -q develop
 cd "$TMP/nomani" || exit 1
 FLEET_RECORD="$WS/mani.yaml" FR update > "$TMP/out" 2>&1; rc=$?
 check "update from a directory no entry's scope contains: exit 2, says how to name one" '[ "$rc" = 2 ] && grep -q -- "--project" "$TMP/out"'
+
+# --- update's guard --------------------------------------------------------------------------------
+# update moves a checkout only when nothing in it could be lost or changed under someone: it holds one
+# that is dirty, mid-operation, locked, detached, on a branch other than the declared one, or ahead
+# and behind (diverged), and says why on its line. A hold is a report, never a failure (exit 0).
+# Each condition is planted ALONE on a clean checkout one commit behind, seen to hold it, then
+# removed and seen to let it move, so each case shows that its own condition is what held it.
+GD="$TMP/guard"; mkdir -p "$GD"
+git init -q -b main "$TMP/src-gd"; printf 'one\n' > "$TMP/src-gd/f"
+git -C "$TMP/src-gd" add f; git -C "$TMP/src-gd" commit -q -m one; git -C "$TMP/src-gd" branch develop
+git clone -q --bare "$TMP/src-gd" "$TMP/gd.git"
+cat > "$GD/mani.yaml" <<EOM
+projects:
+  gd:
+    path: gd
+    url: $(url gd)
+    branch: main
+    worktrees:
+      - name: develop
+        path: .worktrees/develop
+EOM
+cd "$GD" || exit 1
+FR clone gd >/dev/null 2>&1
+git clone -q "$TMP/gd.git" "$TMP/pusher-gd"
+gd_push() { git -C "$TMP/pusher-gd" checkout -q "$1" && git -C "$TMP/pusher-gd" commit -q --allow-empty -m "$2" && git -C "$TMP/pusher-gd" push -q origin "$1"; }
+# Against the pusher's branch, never the tree's own @{u}: that moves only on a fetch, so a run that
+# never fetched would read as current.
+at_upstream() { [ "$(git -C "$1" rev-parse HEAD)" = "$(git -C "$TMP/pusher-gd" rev-parse "$2")" ]; }
+gdir=$(git -C gd rev-parse --absolute-git-dir)
+
+gd_push main dirty; before=$(git -C gd rev-parse HEAD); printf 'two\n' > gd/f
+FR update --project gd > "$TMP/out" 2>&1; rc=$?
+check "guard: an uncommitted change to a tracked file holds the checkout: exit 0, not moved, said why" \
+  '[ "$rc" = 0 ] && [ "$(git -C gd rev-parse HEAD)" = "$before" ] && grep -q "/gd: main held: uncommitted changes to tracked files, 1 behind" "$TMP/out"'
+check "guard: ...and the change is still there" '[ "$(cat gd/f)" = two ]'
+git -C gd add f
+FR update --project gd > "$TMP/out" 2>&1; rc=$?
+check "guard: a staged change holds it too" \
+  '[ "$rc" = 0 ] && [ "$(git -C gd rev-parse HEAD)" = "$before" ] && grep -q "/gd: main held: uncommitted changes" "$TMP/out"'
+git -C gd reset -q --hard
+FR update --project gd > "$TMP/out" 2>&1; rc=$?
+check "guard: ...with the change gone, it moves" '[ "$rc" = 0 ] && at_upstream gd main && grep -q "/gd: main fast-forwarded" "$TMP/out"'
+
+# Untracked files are not a reason to hold: git refuses a fast-forward that would overwrite one.
+gd_push main untracked; printf 'x\n' > gd/scratch.txt
+FR update --project gd > "$TMP/out" 2>&1; rc=$?
+check "guard: an untracked file does not hold it: it moves and the file stays" \
+  '[ "$rc" = 0 ] && at_upstream gd main && [ -f gd/scratch.txt ]'
+rm -f gd/scratch.txt
+
+# An operation in progress, each by the state file git leaves in the git directory. Planted as the
+# file alone, so the hold cannot come from the dirty tree a real conflicted merge would also leave.
+for st in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD BISECT_LOG rebase-merge rebase-apply; do
+  gd_push main "op-$st"; before=$(git -C gd rev-parse HEAD)
+  case $st in rebase-*) mkdir "$gdir/$st" ;; *) git -C gd rev-parse HEAD > "$gdir/$st" ;; esac
+  FR update --project gd > "$TMP/out" 2>&1; rc=$?
+  check "guard: $st (an operation in progress) holds it" \
+    '[ "$rc" = 0 ] && [ "$(git -C gd rev-parse HEAD)" = "$before" ] && grep -q "/gd: main held: .* in progress ($st), 1 behind" "$TMP/out"'
+  rm -rf "${gdir:?}/$st"
+  FR update --project gd > "$TMP/out" 2>&1; rc=$?
+  check "guard: ...with $st gone, it moves" '[ "$rc" = 0 ] && at_upstream gd main'
+done
+
+gd_push main lock; before=$(git -C gd rev-parse HEAD); : > "$gdir/index.lock"
+FR update --project gd > "$TMP/out" 2>&1; rc=$?
+check "guard: an index.lock holds it" \
+  '[ "$rc" = 0 ] && [ "$(git -C gd rev-parse HEAD)" = "$before" ] && grep -q "/gd: main held: index.lock present" "$TMP/out"'
+rm -f "$gdir/index.lock"
+FR update --project gd > "$TMP/out" 2>&1; rc=$?
+check "guard: ...with index.lock gone, it moves" '[ "$rc" = 0 ] && at_upstream gd main'
+
+# A branch other than the declared one: the checkout (declared by the entry's branch:) and a
+# worktree (declared by its name), each on a branch that tracks the declared upstream and is behind.
+git -C gd switch -q -c side --track origin/main; gd_push main other; before=$(git -C gd rev-parse HEAD)
+FR update --project gd > "$TMP/out" 2>&1; rc=$?
+check "guard: the checkout on a branch other than the declared one is held" \
+  '[ "$rc" = 0 ] && [ "$(git -C gd rev-parse HEAD)" = "$before" ] && grep -q "/gd: side held: not the declared branch main, 1 behind" "$TMP/out"'
+git -C gd switch -q main; git -C gd branch -q -D side
+FR update --project gd > "$TMP/out" 2>&1; rc=$?
+check "guard: ...back on main, it moves" '[ "$rc" = 0 ] && at_upstream gd main'
+W=gd/.worktrees/develop
+git -C "$W" switch -q -c side-dev --track origin/develop; gd_push develop other-dev; before=$(git -C "$W" rev-parse HEAD)
+FR update --project gd > "$TMP/out" 2>&1; rc=$?
+check "guard: a worktree on a branch other than its declared one is held" \
+  '[ "$rc" = 0 ] && [ "$(git -C "$W" rev-parse HEAD)" = "$before" ] && grep -q "/develop: side-dev held: not the declared branch develop, 1 behind" "$TMP/out"'
+git -C "$W" switch -q develop; git -C "$W" branch -q -D side-dev
+FR update --project gd > "$TMP/out" 2>&1; rc=$?
+check "guard: ...back on develop, it moves" '[ "$rc" = 0 ] && at_upstream "$W" develop'
+
+# Commits of its own: ahead alone is said and left; ahead and behind is held as diverged.
+git -C gd commit -q --allow-empty -m local
+FR update --project gd > "$TMP/out" 2>&1; rc=$?
+check "guard: a checkout ahead and not behind: exit 0, says how far ahead" \
+  '[ "$rc" = 0 ] && grep -q "/gd: main already up to date, 1 ahead of its upstream" "$TMP/out"'
+gd_push main diverge; before=$(git -C gd rev-parse HEAD)
+FR update --project gd > "$TMP/out" 2>&1; rc=$?
+check "guard: ahead and behind is held as diverged" \
+  '[ "$rc" = 0 ] && [ "$(git -C gd rev-parse HEAD)" = "$before" ] && grep -q "/gd: main held: diverged, 1 ahead and 1 behind" "$TMP/out"'
+git -C gd reset -q --hard '@{u}'
+
+# --all: every declared repository cloned on this machine, in turn; one that cannot fetch is named
+# and does not stop the rest (it sorts first, so a pass that stopped at it would leave gd behind),
+# and one not cloned here is said and skipped.
+git init -q -b main "$TMP/src-broken"; git -C "$TMP/src-broken" commit -q --allow-empty -m one
+git clone -q --bare "$TMP/src-broken" "$TMP/broken.git"
+cat >> "$GD/mani.yaml" <<EOM
+  broken:
+    path: broken
+    url: $(url broken)
+    branch: main
+  absent:
+    path: absent
+    url: $(url absent)
+    branch: main
+EOM
+FR clone broken >/dev/null 2>&1
+git -C broken remote set-url origin "file://$TMP/nowhere.git"
+gd_push main all
+cd "$TMP/nomani" || exit 1
+FLEET_RECORD="$GD/mani.yaml" FR update --all > "$TMP/out" 2>&1; rc=$?
+check "update --all: a repository that cannot fetch is named, nothing in it moves, and the exit is 1" \
+  '[ "$rc" = 1 ] && grep -q "^broken: fetch failed" "$TMP/out"'
+check "update --all: ...the others are still updated" 'at_upstream "$GD/gd" main'
+check "update --all: a declared repository not cloned here is said and skipped" 'grep -q "^absent: not cloned here" "$TMP/out"'
+FLEET_RECORD="$GD/mani.yaml" FR update --all --project gd > "$TMP/out" 2>&1; rc=$?
+check "update --all with --project: refused, exit 2" '[ "$rc" = 2 ]'
+cd "$WS" || exit 1
 
 # --- check ---------------------------------------------------------------------------------------
 cd "$WS" || exit 1

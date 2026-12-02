@@ -43,7 +43,7 @@ USAGE = r"""fleet-repo — make each repository on disk match its entry in the f
 
   fleet-repo clone <project> [--filter=<spec>] [--branches=<all|default|a,b,..>]
   fleet-repo clone --url <url> [target] [--filter=<spec>] [--branches=<all|default|a,b,..>]
-  fleet-repo update [--project <name>]
+  fleet-repo update [--project <name> | --all]
   fleet-repo check [<project>]
   fleet-repo link [<project>...]
   fleet-repo -h | --help
@@ -159,8 +159,15 @@ WHAT EACH VERB DOES, for a BARE entry
                     repository not in the manifest, with no declaration, so every branch.
   update            In a repository (or `--project <name>`): ONE fetch for the container, then a
                     fast-forward-only merge of each worktree's upstream, one line per worktree
-                    saying what happened. Exit 1 if any could not move. Across many repositories:
-                    mani exec --all --ignore-non-existing --parallel 'fleet-repo update'
+                    saying what happened. A tree that is behind is HELD, and its line says why,
+                    when it has uncommitted changes to tracked files (staged or not), an
+                    operation in progress (merge, rebase, am, cherry-pick, revert, bisect), an
+                    index.lock, a detached HEAD, a branch other than the declared one, or
+                    commits of its own (diverged); untracked files hold nothing. A hold is a
+                    report, not a failure. Exit 1 only when something failed: a fetch, a missing
+                    worktree or upstream, a fast-forward git refused. `--all`: every repository
+                    `check` examines that is cloned on this machine, in turn; one not cloned here
+                    is said and skipped, and one that fails does not stop the rest.
   check [<project>] Drift between declaration and disk, reported and never fixed: no container, a
                     plain clone where a container is declared, fetch refspecs that differ from the
                     declared set, a missing worktree, a missing upstream, a worktrunk default
@@ -1590,31 +1597,108 @@ def cmd_clone(args):
 
 # ---- update --------------------------------------------------------------------------------------
 
-def cmd_update(args):
-    project = ""
-    args = list(args)
-    while args:
-        a = args.pop(0)
-        if a in ("-h", "--help"):
-            out(usage_text())
-            return 0
-        elif a == "--project":
-            project = args[0] if args else ""
-            if not project:
-                die("--project needs a name", 2)
-            args.pop(0)
-        else:
-            die("usage: fleet-repo update [--project <name>]", 2)
-    load_manifest()
-    if not project:
-        v = decl("--project", logical_pwd())
-        if v is None:
-            die("%s is not inside a repository the manifest declares (no entry's scope contains it); name one "
-                "with --project" % logical_pwd(), 2)
-        project = v
+# The state git leaves in a work tree's own git directory while an operation is unfinished. A
+# fast-forward then would move HEAD under the operation, so update holds the tree instead.
+IN_PROGRESS = (("MERGE_HEAD", "a merge"), ("rebase-merge", "a rebase"), ("rebase-apply", "a rebase or am"),
+               ("CHERRY_PICK_HEAD", "a cherry-pick"), ("REVERT_HEAD", "a revert"), ("BISECT_LOG", "a bisect"))
+
+
+def own_gitdir(d):
+    """The git directory of the work tree at d itself (a linked worktree's, not the common one); ""
+    when git cannot say."""
+    gd = worktree_gitdirs(d)
+    if gd is not None:
+        return gd[0]
+    rc, o = git(["-C", d, "rev-parse", "--absolute-git-dir"], check=False, capture=True, err_null=True)
+    return o.rstrip("\n") if rc == 0 else ""
+
+
+def hold_reason(d):
+    """Why update must not move the work tree at d although it is behind, or "" when nothing holds it.
+    Untracked files are no reason: git refuses a fast-forward that would overwrite one and leaves the
+    rest alone. Tracked changes are, staged or not, because `merge --ff-only` moves a dirty tree
+    whenever the changes miss the incoming files."""
+    g = own_gitdir(d)
+    if not g:
+        return "git cannot say where its git directory is"
+    for name, what in IN_PROGRESS:
+        if os.path.exists(g + "/" + name):
+            return "%s in progress (%s)" % (what, name)
+    if os.path.exists(g + "/index.lock"):
+        return "index.lock present (a git process is running, or one died holding it)"
+    # --no-optional-locks: reading the status must not rewrite the index of a tree someone is using.
+    rc, o = git(["--no-optional-locks", "-C", d, "status", "--porcelain", "--untracked-files=no"], check=False,
+                capture=True, err_null=True)
+    if rc != 0:
+        return "git status failed"
+    if o.strip():
+        return "uncommitted changes to tracked files"
+    return ""
+
+
+def ahead_behind(d):
+    """(commits HEAD has that its upstream lacks, commits the upstream has that HEAD lacks); None when
+    git cannot count them."""
+    rc, o = git(["-C", d, "rev-list", "--left-right", "--count", "HEAD...@{u}"], check=False, capture=True,
+                err_null=True)
+    f = o.split()
+    if rc != 0 or len(f) != 2 or not (f[0].isdigit() and f[1].isdigit()):
+        return None
+    return int(f[0]), int(f[1])
+
+
+def update_tree(d, declared):
+    """Fast-forward one work tree to its upstream unless something holds it. One line says what
+    happened. A hold is a report, not a failure; returns the problems found (0 or 1)."""
+    if not os.path.isdir(d):
+        out("%s: MISSING (run: fleet-repo clone %s)\n" % (d, S.PROJECT))
+        return 1
+    branch = current_branch(d)
+    if not branch:
+        out("%s: held: detached HEAD\n" % d)
+        return 0
+    if not upstream_ok_c(d, branch):
+        out("%s: %s has no upstream, skipped (fleet-repo clone %s repairs it)\n" % (d, branch, S.PROJECT))
+        return 1
+    ab = ahead_behind(d)
+    if ab is None:
+        out("%s: %s: git cannot count it against its upstream\n" % (d, branch))
+        return 1
+    ahead, behind = ab
+    if declared and branch != declared:
+        out("%s: %s held: not the declared branch %s, %d behind\n" % (d, branch, declared, behind))
+        return 0
+    if behind == 0:
+        extra = (", %d ahead of its upstream" % ahead) if ahead else ""
+        out("%s: %s already up to date%s\n" % (d, branch, extra))
+        return 0
+    if ahead:
+        out("%s: %s held: diverged, %d ahead and %d behind\n" % (d, branch, ahead, behind))
+        return 0
+    why = hold_reason(d)
+    if why:
+        out("%s: %s held: %s, %d behind\n" % (d, branch, why, behind))
+        return 0
+    before = head_sha(d)
+    rc, o = git(["-C", d, "merge", "--ff-only", "--quiet", "@{u}"], check=False, capture=True, merge_err=True)
+    if rc != 0:
+        out("%s: CANNOT fast-forward %s: %s\n" % (d, branch, o.rstrip("\n").split("\n")[0]))
+        return 1
+    out("%s: %s fast-forwarded %s..%s\n" % (d, branch, before[:7], head_sha(d)[:7]))
+    return 0
+
+
+def update_project(project, every):
+    """One repository: ONE fetch serves the checkout and every worktree (they share a git directory),
+    then each is moved or held. `every` is the --all pass, where a repository not cloned on this
+    machine is said and skipped rather than refused. Returns the problems found."""
     load_entry(project)
+    S.PROJECT = project
     d0 = S.MDIR + "/" + S.P_PATH
     if not os.path.isdir(d0):
+        if every:
+            out("%s: not cloned here (%s), skipped\n" % (project, d0))
+            return 0
         die("%s is not cloned at %s; run: fleet-repo clone %s" % (project, d0, project))
     # Refused BEFORE the fetch: the manifest says this machine should hold a standard clone, so the
     # container found instead is waiting to be changed over, and is left exactly as it is.
@@ -1626,38 +1710,80 @@ def cmd_update(args):
     link_after(project)
     if S.P_LAYOUT == "standard":
         ensure_worktrees_subvolume(d0)
-    # One fetch serves every worktree: they share the repository's git directory.
     rc, _ = git(["-C", d0, "fetch", "--quiet", "origin"], check=False)
     if rc != 0:
-        die("fetch failed for %s" % project)
-    dirs = [d0] + list(S.WT_DIRS)
-    for d in dirs:
-        if not d:
+        out("%s: fetch failed, nothing moved\n" % project)
+        return 1
+    # The declared branch: the entry's branch: (else the remote's default, as the clone knows it) for
+    # the checkout, and each worktree's name for that worktree.
+    trees = [(d0, S.P_BRANCH or remote_default_branch(d0))] + list(zip(S.WT_DIRS, S.WT_NAMES))
+    problems = 0
+    for d, declared in trees:
+        if d:
+            problems += update_tree(d, declared)
+    return problems
+
+
+def declared_repositories():
+    """The entries `check` and `update --all` examine: every one that declares a container, plus every
+    one that declares mani's `branch:` and reads as standard, minus those declaring `sync: false`."""
+    cands = projects_with("container")
+    clones = projects_with("clone")
+    branches = projects_with("branch")
+    cands = sort_unique((cands + "\n" + clones + "\n" + branches).split("\n"))
+    blines = branches.split("\n")
+    names = []
+    for n in cands:
+        if not n:
             continue
-        if not os.path.isdir(d):
-            out("%s: MISSING (run: fleet-repo clone %s)\n" % (d, project))
-            S.PROBLEMS += 1
+        layout = decl("--layout", n)
+        if layout is None:
             continue
-        branch = current_branch(d)
-        if not branch:
-            out("%s: detached HEAD, skipped\n" % d)
-            continue
-        if not upstream_ok_c(d, branch):
-            out("%s: %s has no upstream, skipped (fleet-repo clone %s repairs it)\n" % (d, branch, project))
-            S.PROBLEMS += 1
-            continue
-        before = head_sha(d)
-        rc, o = git(["-C", d, "merge", "--ff-only", "--quiet", "@{u}"], check=False, capture=True, merge_err=True)
-        if rc != 0:
-            out("%s: CANNOT fast-forward %s: %s\n" % (d, branch, o.rstrip("\n").split("\n")[0]))
-            S.PROBLEMS += 1
-            continue
-        after = head_sha(d)
-        if before == after:
-            out("%s: %s already up to date\n" % (d, branch))
+        if layout == "bare" or n in blines:
+            names.append(n)
+    syncs = projects_with("sync").split("\n")
+    # sync: false means this machine does not keep the repository. fleet-decl reads a YAML false as
+    # "not declared" (exit 1), so a declared key that reads as absent is the false.
+    return [n for n in sort_unique(names) if n and not (n in syncs and decl("--entry", n, "sync") is None)]
+
+
+def cmd_update(args):
+    project = ""
+    every = False
+    args = list(args)
+    while args:
+        a = args.pop(0)
+        if a in ("-h", "--help"):
+            out(usage_text())
+            return 0
+        elif a == "--project":
+            project = args[0] if args else ""
+            if not project:
+                die("--project needs a name", 2)
+            args.pop(0)
+        elif a == "--all":
+            every = True
         else:
-            out("%s: %s fast-forwarded %s..%s\n" % (d, branch, before[:7], after[:7]))
-    return 0 if S.PROBLEMS == 0 else 1
+            die("usage: fleet-repo update [--project <name> | --all]", 2)
+    if every and project:
+        die("--all and --project name different sets; give one", 2)
+    load_manifest()
+    if every:
+        # One repository's failure (a fetch, a refusal) is counted and the pass goes on to the next.
+        problems = 0
+        for n in declared_repositories():
+            try:
+                problems += update_project(n, True)
+            except Exit:
+                problems += 1
+        return 0 if problems == 0 else 1
+    if not project:
+        v = decl("--project", logical_pwd())
+        if v is None:
+            die("%s is not inside a repository the manifest declares (no entry's scope contains it); name one "
+                "with --project" % logical_pwd(), 2)
+        project = v
+    return 0 if update_project(project, False) == 0 else 1
 
 
 # ---- link ----------------------------------------------------------------------------------------
@@ -2059,34 +2185,10 @@ def cmd_check(args):
         check_one(project)
         count = 1
     else:
-        # The entries examined: every one that declares a container, as always, plus every one that
-        # declares mani's `branch:` and reads as standard. Not every standard entry: on a machine
-        # whose manifest has not moved to standard clones, its plain entries were never examined, and
-        # an entry that names its checkout branch is the one that has opted in.
-        cands = projects_with("container")
-        clones = projects_with("clone")
-        branches = projects_with("branch")
-        cands = sort_unique((cands + "\n" + clones + "\n" + branches).split("\n"))
-        blines = branches.split("\n")
-        names = []
-        for n in cands:
-            if not n:
-                continue
-            layout = decl("--layout", n)
-            if layout is None:
-                continue
-            if layout == "bare" or n in blines:
-                names.append(n)
-        names = sort_unique(names)
-        syncs = projects_with("sync").split("\n")
-        for n in names:
-            if not n:
-                continue
-            # sync: false means this machine does not keep the repository, so its absence is not drift.
-            # fleet-decl reads a YAML false as "not declared" (exit 1), so a declared key that reads as
-            # absent is the false.
-            if n in syncs and decl("--entry", n, "sync") is None:
-                continue
+        # The entries examined (declared_repositories says which, and why). Not every standard entry: on
+        # a machine whose manifest has not moved to standard clones, its plain entries were never
+        # examined, and an entry that names its checkout branch is the one that has opted in.
+        for n in declared_repositories():
             load_entry(n)
             check_one(n)
             count += 1
