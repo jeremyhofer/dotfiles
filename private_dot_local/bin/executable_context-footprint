@@ -396,6 +396,11 @@ class Meter(object):
             if f.startswith(self.home + "/"):
                 short = "~" + f[len(self.home):]
             self.add_row("project CLAUDE.md", bytes_of(f), short)
+            # A project file's own @imports load with it (notes' CLAUDE.md is the one line
+            # `@AGENTS.md`), so sizing the file alone undercounted it by everything it imports.
+            pi = self.import_bytes(f, "")
+            if pi > 0:
+                self.add_row("  + its @imports", pi, "resolved transitively, from %s" % short)
 
     def rules_row(self):
         # Enumerated by LISTING the directory, never by a guessed name pattern.

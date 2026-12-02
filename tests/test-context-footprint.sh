@@ -306,5 +306,23 @@ out=$(frun --json --no-delta)
 print -r -- "$out" | jq -e '.total_bytes == 19 and ([.components[].bytes | select(. >= 0)] | add) == 19' >/dev/null 2>&1 \
     && ok "--json total is the sum of the component bytes (10 + 9)" || bad "json total wrong: $out"
 
+# A project CLAUDE.md's own @imports load too (notes' CLAUDE.md is the one line `@AGENTS.md`), so a
+# meter that sized only the file itself read 11 bytes where the session received about 6 KB. The
+# chain is two deep, so a single hop (36) is distinguishable from the transitive sum (36+17=53).
+print -n '@AGENTS.md\n'                        > "$F/proj/CLAUDE.md"   # 11 bytes
+print -n 'XXXXXXXXXXXXXXXXXXXXXXXXXXXXX\n@d.md\n' > "$F/proj/AGENTS.md"   # 36 bytes
+print -n 'DDDDDDDDDDDDDDDD\n'                  > "$F/proj/d.md"        # 17 bytes
+out=$(frun --no-delta)
+pimp=$(print -r -- "$out" | awk '/project CLAUDE.md/ {p=1; next} p && /its @imports/ {for(i=1;i<=NF;i++) if($i ~ /%$/) {print $(i-1); exit}} {p=0}')
+[[ "$pimp" == "53" ]] \
+    && ok "a project CLAUDE.md's @imports are counted, transitively (36+17=53), on the row after it" \
+    || bad "project @imports not counted, got '$pimp': $out"
+[[ "$out" == *"its @imports"*"from ~"*"/proj/CLAUDE.md"* || "$out" == *"its @imports"*"from $F/proj/CLAUDE.md"* ]] \
+    && ok "the project imports row names the file that imports them" || bad "project imports row unnamed: $out"
+out=$(frun --json --no-delta)
+print -r -- "$out" | jq -e '([.components[].bytes | select(. >= 0)] | add) == .total_bytes and any(.components[]; .bytes == 53)' >/dev/null 2>&1 \
+    && ok "--json carries the project's imports as a component, in the total" || bad "json without project imports: $out"
+rm -f "$F/proj/CLAUDE.md" "$F/proj/AGENTS.md" "$F/proj/d.md"
+
 (( fail )) && { print "FAILURES"; exit 1 }
 print "ALL PASS"
