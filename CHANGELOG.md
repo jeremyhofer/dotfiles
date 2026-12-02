@@ -32,6 +32,21 @@ Entries are newest first.
 
 ---
 
+## 2026-12-02 (`fleet-canonicals` finds a listed session's process in the pid records; nothing to do)
+
+Nothing to do. Pull and apply as usual.
+
+Claude Code 2.1.330 and later list each session as `cwd, id, kind, name, sessionId, startedAt, state`: no `pid`.
+`fleet-canonicals` still read one, so `down`, `refresh` and `dedupe` passed no pid to the stop (they deleted the row
+and left the process running), the guards that keep a verb off the session it runs inside found nothing, `down`
+skipped its handoff gate for a listed row, and `resume` could not tell a live session from a stopped one. The
+process behind a row is now the live pid record (`~/.claude/sessions/<pid>.json`) with the row's `sessionId`, taken
+only while the process is the one the record was written for (its start time matches). The session the tool runs
+inside is found by `CLAUDE_SESSION_ID`, or by the pid record of an ancestor process, and its row is left alone
+even when the process cannot be seen. A row that still carries a `pid` (older Claude Code) is read as before.
+
+---
+
 ## 2026-12-01 (`fleet-canonicals resume` wakes a stopped session in place and never forks by default; nothing to do)
 
 Nothing to do. Pull and apply as usual.

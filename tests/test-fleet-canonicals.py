@@ -4293,6 +4293,156 @@ def test_closing_a_row_that_lists_a_pid_below_two_says_it_sent_nothing(fx, pid):
         "the message says why nothing was signaled", res["said"])
 
 
+# ---- rows without a pid: the process behind a listed session is read from the pid records ----------------------
+# Claude Code 2.1.330 and later list rows of cwd, id, kind, name, sessionId, startedAt and state: no `pid`.
+# Every case here lists rows in that shape and leaves the process in a pid record (live_holder), which the
+# tool matches by the row's sessionId.
+
+def real_row(ident, name, sid, started, state="running"):
+    return {"id": ident, "name": name, "sessionId": sid, "startedAt": started, "cwd": "/x", "kind": "background", "state": state}
+
+
+def test_dedupe_stops_the_process_of_a_row_that_lists_no_pid(fx):
+    with fx.sleeper(2) as (old, new):
+        fx.live_holder(old.pid, "beta-canonical", "sess-old")
+        fx.live_holder(new.pid, "beta-canonical", "sess-new")
+        rows = [real_row("old1", "beta-canonical", "sess-old", 1000), real_row("new1", "beta-canonical", "sess-new", 9000)]
+        env = dict(rost(fx), FLEET_AGENTS_JSON_CMD=fx.cat(fx.agents("rp-dd.json", rows)))
+        r = fx.run("dedupe", "beta-canonical", env=env)
+        chk(not alive(old.pid) and alive(new.pid), "dedupe stops the older duplicate's process, found by its session id, and only that one",
+            "dedupe (rc=%s): %s" % (r.rc, r.out))
+        chk("pid %d (id old1)" % old.pid in r.out, "dedupe names the process it stops", r.out)
+
+
+def test_a_pid_record_whose_pid_now_belongs_to_another_process_is_not_signaled(fx):
+    # The record was written for a process that ended; its pid is now a different, live process (its start
+    # time differs from the record's procStart). A row's process is the one the record was written for.
+    with fx.sleeper(2) as (other, new):
+        fx.live_holder(other.pid, "beta-canonical", "sess-old", start="777")
+        (fx.proc / str(other.pid) / "stat").write_text("%d (sleep) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 888 1 1\n" % other.pid)
+        fx.live_holder(new.pid, "beta-canonical", "sess-new")
+        rows = [real_row("old1", "beta-canonical", "sess-old", 1000), real_row("new1", "beta-canonical", "sess-new", 9000)]
+        env = dict(rost(fx), FLEET_AGENTS_JSON_CMD=fx.cat(fx.agents("rp-reuse.json", rows)))
+        r = fx.run("dedupe", "beta-canonical", env=env)
+        chk(alive(other.pid) and alive(new.pid), "dedupe does not signal a pid that a different process now holds", "dedupe (rc=%s): %s" % (r.rc, r.out))
+        chk("pid none (id old1)" in r.out, "dedupe deletes only the row when no live process is its session's", r.out)
+
+
+def test_down_stops_the_process_of_a_row_that_lists_no_pid(fx):
+    with fx.sleeper() as (proc,):
+        fx.live_holder(proc.pid, "beta-canonical", "sess-b")
+        agents = fx.T / "rp-agents.sh"
+        agents.write_text("#!/bin/sh\nif kill -0 %d 2>/dev/null; then\n"
+                          "  printf '[{\"id\":\"bbb2\",\"name\":\"beta-canonical\",\"sessionId\":\"sess-b\",\"startedAt\":1}]'\n"
+                          "else\n  printf '[]'\nfi\n" % proc.pid)
+        agents.chmod(0o755)
+        r = fx.run("down", "--all", env=dict(rost(fx), FLEET_AGENTS_JSON_CMD=agents))
+        chk(not alive(proc.pid), "down stops the process of a listed row that carries no pid", "down (rc=%s): %s" % (r.rc, r.out))
+        chk("pid %d (id bbb2)" % proc.pid in r.out, "down names the process it stops", r.out)
+
+
+def test_down_gates_a_listed_row_whose_process_it_cannot_read(fx, gate):
+    # A row with no pid and no readable pid record is still the name's holder: the handoff gate runs on it.
+    # (It was skipped whenever the row named no pid, which is every row Claude Code now lists.)
+    rows = [real_row("aaa1", "alpha-canonical", "s1", fx.now * 1000)]
+    env = dict(rost(fx), FLEET_STATE=gate.gstate, FLEET_AGENTS_JSON_CMD=fx.cat(fx.agents("rp-gate.json", rows)))
+    r = fx.run("down", "alpha-canonical", "--dry-run", env=env)
+    chk(r.rc != 0 and "no handoff is recorded" in r.out, "down gates a listed row whose process it cannot read",
+        "down skipped the gate for a row with no pid (rc=%s): %s" % (r.rc, r.out))
+
+
+def test_down_names_its_own_session_by_the_pid_record_of_an_ancestor(fx):
+    # This process is an ancestor of the tool; its pid record carries the session id of the listed row.
+    fx.live_holder(os.getpid(), "self-canonical", "sx")
+    p = fx.agents("rp-self.json", [real_row("self", "self-canonical", "sx", 1)])
+    r = fx.run("down", "self-canonical", "--dry-run", env={"FLEET_AGENTS_JSON_CMD": fx.cat(p)})
+    chk("is this session" in r.out and "would stop" not in r.out, "down finds its own session through an ancestor's pid record",
+        "no self-protection for a row with no pid (rc=%s): %s" % (r.rc, r.out))
+
+
+def test_down_names_its_own_session_by_id_when_its_process_cannot_be_seen(fx):
+    # A sandbox hides the process, so no pid record reads live; CLAUDE_SESSION_ID still names the row.
+    p = fx.agents("rp-self-id.json", [real_row("self", "self-canonical", "sx", 1)])
+    r = fx.run("down", "self-canonical", "--dry-run", env={"FLEET_AGENTS_JSON_CMD": fx.cat(p), "CLAUDE_SESSION_ID": "sx"})
+    chk("is this session" in r.out and "would stop" not in r.out, "down leaves its own row alone when it knows only the session id",
+        "down would close its own session (rc=%s): %s" % (r.rc, r.out))
+
+
+def test_dedupe_names_its_own_session_by_the_pid_record_of_an_ancestor(fx):
+    fx.live_holder(os.getpid(), "beta-canonical", "sx")
+    rows = [real_row("me1", "beta-canonical", "sx", 1), real_row("new1", "beta-canonical", "s-new", 9000)]
+    p = fx.agents("rp-dd-self.json", rows)
+    r = fx.run("dedupe", "beta-canonical", "--dry-run", env=dict(rost(fx), FLEET_AGENTS_JSON_CMD=fx.cat(p)))
+    chk("is this session" in r.out and "would close" not in r.out, "dedupe skips its own session's row, found through the pid record",
+        "dedupe would close its own session (rc=%s): %s" % (r.rc, r.out))
+
+
+def test_refresh_refuses_the_session_it_runs_inside_when_the_row_lists_no_pid(fx, gate):
+    fx.live_holder(os.getpid(), "self2-canonical", "sy")
+    me = fx.agents("rp-self2.json", [real_row("self2", "self2-canonical", "sy", fx.now * 1000)])
+    r = gate.zfc("refresh", "self2-canonical", "--dry-run", listing=me)
+    chk(r.rc != 0 and "is the session this is running inside" in r.out, "refresh refuses its own session, found through the pid record",
+        "refresh self-refusal did not fire (rc=%s): %s" % (r.rc, r.out))
+    me2 = fx.agents("rp-self2b.json", [real_row("self2", "self2-canonical", "sy", fx.now * 1000)])
+    fx.drop_holder(os.getpid())
+    r = gate.zfc("refresh", "self2-canonical", "--dry-run", listing=me2, env={"CLAUDE_SESSION_ID": "sy"})
+    chk(r.rc != 0 and "is the session this is running inside" in r.out, "refresh refuses its own row when it knows only the session id",
+        "refresh self-refusal did not fire on the session id (rc=%s): %s" % (r.rc, r.out))
+
+
+def test_refresh_stops_the_process_of_a_row_that_lists_no_pid(fx):
+    # The old session's process is found by its session id, and is gone before the successor starts.
+    alpha_handoff(fx)
+    with fx.sleeper() as (proc,):
+        fx.live_holder(proc.pid, "alpha-canonical", "sess-a")
+        agents = fx.T / "rp-refresh.sh"
+        agents.write_text("#!/bin/sh\nif kill -0 %d 2>/dev/null; then\n"
+                          "  printf '[{\"id\":\"aaa1\",\"name\":\"alpha-canonical\",\"sessionId\":\"sess-a\",\"startedAt\":1}]'\n"
+                          "else\n  printf '[]'\nfi\n" % proc.pid)
+        agents.chmod(0o755)
+        fx.ftd_from(fx.agents("rp-refresh-row.json", [{"sessionId": "sess-a", "startedAt": 1}]))
+        r = fx.run("refresh", "alpha-canonical", env=dict(rost(fx), FLEET_AGENTS_JSON_CMD=agents))
+        chk(not alive(proc.pid), "refresh stops the process of a listed row that carries no pid", "refresh (rc=%s): %s" % (r.rc, r.out))
+
+
+def test_resume_refuses_a_live_session_whose_row_lists_no_pid(fx, rs):
+    with rs.fx.sleeper() as procs:
+        fx.live_holder(procs[0].pid, "one-canonical", RESUME_UUID)
+        live = rs.row("a1a1a1a1", None, 2000, running=True)
+        rs.listing([live], [live], rs.after_fork())
+        r = rs.run()
+        chk(r.rc == 0 and rs.calls() == [] and seq(r.out, "live     one-canonical", "is already running (pid %d)" % procs[0].pid, "claude attach a1a1a1a1"),
+            "resume of a live session whose row lists no pid starts nothing", "a live session was woken (rc=%s): %s / %s" % (r.rc, rs.calls(), r.out))
+        r = rs.run("--fork")
+        chk(r.rc == 1 and rs.calls() == [] and "--fork is REFUSED on a live session" in r.out,
+            "--fork on that live session is refused", "--fork branched a live session (rc=%s): %s / %s" % (r.rc, rs.calls(), r.out))
+
+
+def test_resume_names_the_session_it_runs_inside_when_the_row_lists_no_pid(fx, rs):
+    fx.live_holder(os.getpid(), "one-canonical", RESUME_UUID)
+    me = rs.row("a1a1a1a1", None, 2000, running=True)
+    rs.listing([me], [me], rs.after_fork())
+    r = rs.run()
+    chk(r.rc == 0 and rs.calls() == [] and "that is THIS session (pid %d)" % os.getpid() in r.out,
+        "resume names the session it runs inside, found through the pid record", "(rc=%s): %s / %s" % (r.rc, rs.calls(), r.out))
+
+
+def test_resume_fork_names_and_closes_the_older_rows_processes_by_session_id(fx, rs):
+    with rs.fx.sleeper() as procs:
+        fx.live_holder(procs[0].pid, "one-canonical", "b2b2b2b2")
+        old = rs.row("a1a1a1a1", None, 2000)
+        older = rs.row("b2b2b2b2", None, 1000, running=True)
+        rs.listing([older], [old, older])
+        r = rs.run("--dry-run", "--fork")
+        chk(seq(r.out, "would close id a1a1a1a1 pid none", "would close id b2b2b2b2 pid %d" % procs[0].pid),
+            "the dry run of a fork names the process of a row that lists no pid", "(rc=%s): %s" % (r.rc, r.out))
+        new = rs.row("c3c3c3c3", None, 9000, running=True)
+        rs.listing([older], [old, older], ("fork", [new, older], [new, old, older]))
+        r = rs.run("--fork")
+        chk(r.rc == 0 and not alive(procs[0].pid), "the fork closes the older row's process, found by its session id",
+            "the older row's process was left running (rc=%s): %s" % (r.rc, r.out))
+
+
 # ---- inside a sandbox: the environment variable, and the Linux process -------------------------------------------
 
 SANDBOX_PROBE = "emit(mod.in_sandbox())"

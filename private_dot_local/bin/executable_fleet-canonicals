@@ -2085,7 +2085,8 @@ def self_pid_from_rows(rows) -> str:
     """The pid of the session this command is running inside, if it is listed ("" when not): never
     signaled, because killing it mid-run would look exactly like a crash. The harness's session id
     first (it is not exported into a session's own shell, so this seldom answers); else this
-    process's ancestors, against the listed pids."""
+    process's ancestors, against the listed pids. The sessions list carries no pid (Claude Code
+    2.1.330 and later), so a row's pids are those of the pid records for its session id (row_pid)."""
     sid = os.environ.get("CLAUDE_SESSION_ID") or ""
     if sid:
         printed = []
@@ -2093,17 +2094,20 @@ def self_pid_from_rows(rows) -> str:
             if r is not None and not isinstance(r, dict):
                 err(jq_index_error([r], "sessionId"))
                 break
-            if isinstance(r, dict) and r.get("sessionId") == sid and jq_present(r.get("pid")):
-                printed.append(jq_str(r.get("pid")))
-        if printed and printed[0]:
+            if isinstance(r, dict) and r.get("sessionId") == sid:
+                printed.append(row_pid(r, live=False))
+        printed = [p for p in printed if p]
+        if printed:
             return printed[0]
     listed = set()
     for r in rows:
         if r is not None and not isinstance(r, dict):
             err(jq_index_error([r], "pid"))
             break
-        if isinstance(r, dict) and jq_present(r.get("pid")):
-            listed.add(jq_str(r.get("pid")))
+        if isinstance(r, dict):
+            if jq_present(r.get("pid")):
+                listed.add(jq_str(r.get("pid")))
+            listed.update(pids_for_session(r.get("sessionId"), live=False))
     if not listed:
         return ""
     p = os.getpid()
@@ -2127,6 +2131,74 @@ def signal_pid(pid: str, sig: int) -> bool:
     except (OSError, OverflowError, ValueError):
         return False
     return True
+
+
+def pids_for_session(session_id, live: bool = True) -> list:
+    """The pids (strings) of the pid records whose sessionId is SESSION_ID, in file-name order: the
+    process behind a listed session, which the sessions list's rows no longer name. With LIVE, only a
+    record whose process is running and is the one the record was written for (its procStart against
+    /proc, the queue's own test), so a stale record, or a pid another process now holds, never reads as
+    the session; without it, every record's pid, which is what asking "is this me?" wants. Empty for
+    an empty or non-string id."""
+    if not isinstance(session_id, str) or not session_id:
+        return []
+    q = queue_module() if live else None
+    found = []
+    for r in pid_records():
+        d = r.qdoc
+        if not r.is_file or not isinstance(d, dict) or d.get("sessionId") != session_id:
+            continue
+        pid = d.get("pid")
+        if isinstance(pid, bool) or not isinstance(pid, int) or pid < 2:
+            continue
+        if live:
+            ok = q.pid_alive(pid, str(d.get("procStart") or "")) if q is not None else signal_pid(str(pid), 0)
+            if not ok:
+                continue
+        found.append(str(pid))
+    return found
+
+
+def row_pid(r, live: bool = True) -> str:
+    """The process behind one listed row ("" for none): a `pid` the row carries (Claude Code before
+    2.1.330 listed one), else the first pid record for the row's session id (pids_for_session)."""
+    if not isinstance(r, dict):
+        return ""
+    if jq_present(r.get("pid")):
+        return jq_str(r.get("pid"))
+    ps = pids_for_session(r.get("sessionId"), live)
+    return ps[0] if ps else ""
+
+
+def self_session_id() -> str:
+    """The session id of the session this command runs inside: the harness's CLAUDE_SESSION_ID when it
+    is set (seldom: it is not exported into a session's own shell), else the session id of the pid
+    record of the nearest ancestor process that has one. "" when neither answers."""
+    sid = os.environ.get("CLAUDE_SESSION_ID") or ""
+    if sid:
+        return sid
+    by_pid = {}
+    for r in pid_records():
+        d = r.qdoc
+        if r.is_file and isinstance(d, dict) and isinstance(d.get("pid"), int) and not isinstance(d.get("pid"), bool) \
+                and isinstance(d.get("sessionId"), str) and d["sessionId"]:
+            by_pid[d["pid"]] = d["sessionId"]
+    p = os.getpid()
+    while p is not None and p > 1:
+        if p in by_pid:
+            return by_pid[p]
+        p = parent_pid(p)
+    return ""
+
+
+def self_row_ids(rows) -> set:
+    """The ids of the listed rows that belong to the session this command runs inside. Checked beside
+    the pid: a row whose process cannot be read (a sandbox hides it) is still this session's own row,
+    and deleting it would be deleting the session the tool runs in."""
+    sid = self_session_id()
+    if not sid:
+        return set()
+    return {r.get("id") for r in rows if isinstance(r, dict) and r.get("sessionId") == sid and r.get("id")}
 
 
 def close_one(name: str, pid: str, ident: str, dry: int, verb: str = "close", ving: str = "closing") -> None:
@@ -2250,6 +2322,7 @@ def cmd_dedupe(args: list) -> int:
     if rows is None:
         rows = []           # the body's `die` ended only its command substitution (see the header)
     self_pid = self_pid_from_rows(rows)
+    self_ids = self_row_ids(rows)
     targets = 0
     for name in ([only] if only else names):
         if not name:
@@ -2263,8 +2336,7 @@ def cmd_dedupe(args: list) -> int:
         ordered = newest_first(rows, name)
         if len(ordered) <= 1:
             continue
-        lines = ["%s %s" % (jq_str(r.get("pid")) if jq_present(r.get("pid")) else "-", jq_str(r.get("id")))
-                 for r in ordered[1:]]
+        lines = ["%s %s" % (row_pid(r) or "-", jq_str(r.get("id"))) for r in ordered[1:]]
         text = "\n".join(lines).rstrip("\n")
         if not text:
             continue
@@ -2279,8 +2351,8 @@ def cmd_dedupe(args: list) -> int:
                 continue        # the id, not the pid, is the guard: an exited row has no pid
             if pid == "-":
                 pid = ""
-            if self_pid and pid == self_pid:
-                out("skip     %-24s pid %s is this session\n" % (name, pid))
+            if (self_pid and pid == self_pid) or ident in self_ids:
+                out("skip     %-24s pid %s is this session\n" % (name, pid or "unknown"))
                 continue
             targets += 1
             close_one(name, pid, ident, dry, "close", "closing")
@@ -2834,6 +2906,8 @@ def holder_field(rows, name: str, field: str) -> str:
     ordered.reverse()
     if not ordered:
         return ""
+    if field == "pid":
+        return row_pid(ordered[0])
     v = ordered[0].get(field)
     return jq_str(v) if jq_present(v) else ""
 
@@ -3533,7 +3607,10 @@ def is_self_pid(pid: str) -> bool:
     """Does this command run inside that process? The pid is checked as a one-row listing."""
     if not re.fullmatch(r"[0-9]+", pid):
         return False
-    return self_pid_from_rows([{"pid": int(pid)}]) == pid
+    if self_pid_from_rows([{"pid": int(pid)}]) == pid:
+        return True
+    sid = self_session_id()
+    return bool(sid) and pid in pids_for_session(sid, live=False)
 
 
 def row_listed(rows: list, name: str) -> bool:
@@ -3630,6 +3707,7 @@ def cmd_down(args: list) -> int:
     if rows is None:
         rows = []       # the body's `die` ended only its command substitution (see the header)
     self_pid = self_pid_from_rows(rows)
+    self_ids = self_row_ids(rows)
 
     # Resolve against LIVE sessions rather than the expected roster: a name may be running without a
     # declaration (a renamed session), and stopping it is still legitimate.
@@ -3662,8 +3740,11 @@ def cmd_down(args: list) -> int:
         all_rows = None
         for name in names:
             holder_pid = holder_field(rows, name, "pid")
+            holder_id = holder_field(rows, name, "id")
             gate_rows = rows
-            if not holder_pid:
+            # A listed row is gated whether or not its process can be read from here: the list carries no
+            # pid, and a sandbox cannot see another session's process, but the row is still the holder.
+            if not holder_pid and not holder_id:
                 # No live row: a process whose job went `done` is the session (see cmd_refresh).
                 holder_pid = live_holder_ids(name).split(" ")[0]
                 if not holder_pid:
@@ -3675,7 +3756,7 @@ def cmd_down(args: list) -> int:
                     gate_rows = [] if all_rows is None else all_rows
                 else:
                     gate_rows = all_rows
-            if self_pid and holder_pid == self_pid:
+            if (self_pid and holder_pid == self_pid) or (holder_id and holder_id in self_ids):
                 continue
             handoff_gate(name, gate_rows, stub_set, stub_text, "down", force_set, force_text, dry)
             warn_if_worktree(name, gate_rows)
@@ -3687,7 +3768,7 @@ def cmd_down(args: list) -> int:
             err(bad)
             text = ""
         else:
-            text = "\n".join("%s %s" % (jq_str(r.get("pid")), jq_str(r.get("id")))
+            text = "\n".join("%s %s" % (row_pid(r) or "-", jq_str(r.get("id")))
                              for r in rows if isinstance(r, dict) and r.get("name") == name)
         # Report rather than pass silently: a NAMED canonical that is not running is either a typo or a
         # wrong assumption, and a stop that prints nothing is indistinguishable from one that did nothing.
@@ -3705,12 +3786,12 @@ def cmd_down(args: list) -> int:
         for line in text.split("\n"):
             # `IFS=' ' read -r pid id`: the first field, then the rest with its edge spaces gone.
             parts = line.lstrip(" ").split(" ", 1)
-            pid = parts[0]
+            pid = "" if parts[0] == "-" else parts[0]
             ident = parts[1].strip(" ") if len(parts) > 1 else ""
-            if not pid:
+            if not pid and not ident:
                 continue
-            if (self_pid and pid == self_pid) or (unl == 1 and is_self_pid(pid)):
-                out("skip     %-24s pid %s is this session\n" % (name, pid))
+            if (self_pid and pid == self_pid) or (ident and ident in self_ids) or (unl == 1 and is_self_pid(pid)):
+                out("skip     %-24s pid %s is this session\n" % (name, pid or "unknown"))
                 continue
             targets += 1
             close_one(name, pid, ident, dry, "stop", "stopping")
@@ -3785,21 +3866,22 @@ def count_named(rows, name: str):
 
 
 def named_rows_text(rows, name: str):
-    """`jq -r '[.[]|select(.name==$n)]|.[]|"\\(.pid) \\(.id)"'` joined by newlines, with jq's message
-    apart when an element cannot be indexed."""
+    """`"<pid> <id>"` for each row carrying NAME, joined by newlines (the pid is row_pid's, "-" when the
+    process is not known), with jq's message apart when an element cannot be indexed."""
     if rows is None:
         return "", ""
     bad = jq_index_error(rows, "name")
     if bad:
         return "", bad
-    return "\n".join("%s %s" % (jq_str(r.get("pid")), jq_str(r.get("id")))
+    return "\n".join("%s %s" % (row_pid(r) or "-", jq_str(r.get("id")))
                      for r in rows if isinstance(r, dict) and r.get("name") == name), ""
 
 
 def pid_id(line: str):
-    """`IFS=' ' read -r pid id`: the first field, then the rest with its edge spaces gone."""
+    """`IFS=' ' read -r pid id`: the first field, then the rest with its edge spaces gone. A row whose
+    process is not known is written "-", read back as ""."""
     parts = line.lstrip(" ").split(" ", 1)
-    return parts[0], (parts[1].strip(" ") if len(parts) > 1 else "")
+    return ("" if parts[0] == "-" else parts[0]), (parts[1].strip(" ") if len(parts) > 1 else "")
 
 
 def known_names() -> str:
@@ -4805,24 +4887,25 @@ def cmd_refresh(args: list) -> int:
 
     # (3) Self-refusal runs BEFORE the gate: no point demanding a handoff for an operation about to be refused.
     self_pid = self_pid_from_rows(cur)
-    if self_pid:
+    self_ids = self_row_ids(cur)
+    if self_pid or self_ids:
         for line in rows_text.split("\n"):
             pid, _ident = pid_id(line)
-            if pid != self_pid:
+            if not ((self_pid and pid == self_pid) or (_ident and _ident in self_ids)):
                 continue
             die("refresh: '%s' is the session this is running inside (pid %s).\n"
                 "  Refusing: stopping it would kill the process that has to launch its successor -- MEASURED\n"
                 "  2026-08-29: the verb dies at the stop, the relaunch never runs, and the harness respawns the\n"
                 "  killed worker with --resume, so the SAME session returns with its startedAt rewritten and\n"
                 "  reports OK. Nothing looks wrong, and nothing was refreshed.\n"
-                "  Run it from another session, from the agents view, or from a plain terminal." % (name, self_pid))
+                "  Run it from another session, from the agents view, or from a plain terminal." % (name, pid or "unknown"))
 
     handoff_gate(name, gate_rows, stub_set, stub_text, "refresh", force_set, force_text, dry)
     warn_if_worktree(name, gate_rows)
 
     for line in rows_text.split("\n"):
         pid, ident = pid_id(line)
-        if not pid:
+        if not pid and not ident:
             continue
         close_one(name, pid, ident, dry, "refresh", "stopping")
 
@@ -4938,14 +5021,14 @@ def transcript_uuid_for(prefix: str):
 
 
 def first_pid_of(rows: list, ident: str) -> str:
-    """`.[]|select(.id==$i)|.pid // empty` through `head -n1`: the first listed pid of the row with that id,
+    """The first pid (row_pid: a listed one, else the session's pid record) of the row with that id,
     "" for none. jq stops at an element it cannot index, after what it already gave."""
     for r in rows:
         if r is not None and not isinstance(r, dict):
             err(jq_index_error([r], "id"))
             return ""
-        if isinstance(r, dict) and r.get("id") == ident and jq_present(r.get("pid")):
-            return jq_str(r.get("pid"))
+        if isinstance(r, dict) and r.get("id") == ident and row_pid(r):
+            return row_pid(r)
     return ""
 
 
@@ -5082,13 +5165,13 @@ def cmd_resume(args: list) -> int:
             "record declares it." % name)
     old_pid = first_pid_of(json_rows, old_id)
     self_pid = self_pid_from_rows(json_rows)
-    if old_pid and signal_pid(old_pid, 0):
+    if (old_pid and signal_pid(old_pid, 0)) or old_id in self_row_ids(json_rows):
         # REFUSED UNCONDITIONALLY, including under --fork, and for the wake too: a resume of a live session
         # starts a COPY (measured), and a fork of one is seeded from a transcript still being written, so
         # the two diverge from a point neither records. There is a real escape hatch (stop it first, then
         # fork), so nothing is prevented, only made deliberate.
-        if self_pid and old_pid == self_pid:
-            out("refuse   %-24s that is THIS session (pid %s)\n" % (name, old_pid))
+        if (self_pid and old_pid == self_pid) or old_id in self_row_ids(json_rows):
+            out("refuse   %-24s that is THIS session (pid %s)\n" % (name, old_pid or "unknown"))
         else:
             out("live     %-24s id %s is already running (pid %s)\n" % (name, old_id, old_pid))
         out("  Nothing to resume. Attach instead -- in place, no copy, nothing lost:\n")
@@ -5154,8 +5237,7 @@ def cmd_resume(args: list) -> int:
             err(bad)
         else:
             for r in newest_first(json_rows, name):
-                out("  would close id %s pid %s\n" % (jq_str(r.get("id")),
-                                                       jq_str(r.get("pid")) if jq_present(r.get("pid")) else "none"))
+                out("  would close id %s pid %s\n" % (jq_str(r.get("id")), row_pid(r) or "none"))
         out("  (the resumed session becomes newest; every row above is then closed)\n")
         return 0
 
@@ -5222,21 +5304,18 @@ def cmd_resume(args: list) -> int:
 
     # Close every row for this name except the newest -- the same newest-wins rule dedupe applies.
     rows = agents_list(agents_all_cmd())
+    fork_self_ids = self_row_ids(rows or [])
     if rows is not None:
         bad = jq_index_error(rows, "name")
         if bad:
             err(bad)
         else:
             for r in newest_first(rows, name)[1:]:
-                pid = jq_str(r.get("pid")) if jq_present(r.get("pid")) else "-"
-                line = "%s %s" % (pid, jq_str(r.get("id")))
-                pid, ident = pid_id(line)
+                pid, ident = pid_id("%s %s" % (row_pid(r) or "-", jq_str(r.get("id"))))
                 if not ident:
                     continue
-                if pid == "-":
-                    pid = ""
-                if self_pid and pid == self_pid:
-                    out("skip     %-24s pid %s is this session\n" % (name, pid))
+                if (self_pid and pid == self_pid) or ident in fork_self_ids:
+                    out("skip     %-24s pid %s is this session\n" % (name, pid or "unknown"))
                     continue
                 close_one(name, pid, ident, 0, "close", "closing")
     return 0
