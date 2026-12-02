@@ -32,6 +32,24 @@ Entries are newest first.
 
 ---
 
+## 2026-12-01 (`wt-fetch-base` runs in Python; nothing to do)
+
+Nothing to do. Pull and apply as usual.
+
+`wt-fetch-base`, the pair of worktrunk hooks that start a new worktree from a freshly fetched base, is now a
+Python tool (standard library, loads on Python 3.9). Worktrunk's configuration calls it by name, so nothing
+there changes; the command line, the messages on stderr, the exit statuses and the opt-in (`fetch-base.enabled`,
+`fetch-base.fallback`) are the same, and an older caller that runs `sh wt-fetch-base` keeps working. A creation
+(`pre-switch`, then `pre-start` with the base fetched and the branch moved) launched 46 programs and now
+launches 27: `pre-switch` went from 17 to 11 and `pre-start` from 29 to 16 (the interpreter's own two
+included; git 31 times, down to 17; `date`, `grep`, `sed`, `tail` and the nested `bash` are gone), and a hook on a
+machine that is not opted in launches git once, where it was twice. The 29 cases of its suite launched 612
+tool processes and now launch 405 (the suite gains four cases). Differences,
+at the edges: the short hashes in its messages come from `git log --format=%h`, as `git rev-parse --short` gave
+them; a remote's existence is read from the configuration as `git remote` reads it.
+
+---
+
 ## 2026-12-01 (`skill-externals-sync` is Python now; nothing to do)
 
 Nothing to do. Pull and apply as usual. Same interface, messages and exit statuses; every machine that applies

@@ -1,5 +1,8 @@
-#!/usr/bin/env bash
+#!/usr/bin/env python3
+"exec" "python3" "$0" "$@"
 # wt-fetch-base -- worktrunk hooks that make a new worktree start from a freshly fetched base.
+# Python, standard library only, loadable on Python 3.9. Line 2 is a shell launcher, so
+# `sh wt-fetch-base` (an older caller) runs the same file.
 #
 # WHY. `wt switch --create <branch>` branches from the LOCAL base (the default branch unless
 # `--base` names another) and never fetches. A local base is often stale: a push through a
@@ -40,110 +43,303 @@
 # remote is what other machines and agents see, which is the point of fetching.
 #
 # Wired in worktrunk's user config (`[pre-switch]` and `[pre-start]` in base.toml). Worktrees made
-# with `--no-hooks`, or by tooling that calls git directly, are not covered. Portable: bash 3.2,
-# BSD userland.
-set -u
+# with `--no-hooks`, or by tooling that calls git directly, are not covered.
+#
+# HOW IT IS BUILT. The hooks run on every `wt switch --create`, and on a managed Mac each process
+# launch costs CPU, so git is launched only where a file read cannot answer, and one launch answers
+# several questions:
+#   - one `git config --get-regexp` reads the opt-in, the fallback list and every remote's name
+#     (a remote exists as `git remote` counts it: any `remote.<name>.<key>` line);
+#   - pre-switch: one `git rev-parse --git-common-dir --verify --quiet refs/heads/<branch>` gives the
+#     directory the marker lives in and whether the branch exists (status 0: it does, 1: it does not);
+#   - pre-start: one `git rev-parse` gives the common and git directories and the base's commit; the
+#     new branch's name is read from the worktree's HEAD file and the local-branch test from the ref
+#     files; one `git log --no-walk` gives HEAD, the fetched commit and both abbreviations;
+#   - the timestamp, the marker and the order of the remotes are in process.
+# Launches kept because a read would change an edge case: `ls-remote` (it tells "the branch is not
+# on that remote" from "the remote is unreachable"), `status` (it refreshes stat data a file read
+# would not), `reset`, `rev-list --count` (the commits the new branch lacks), `fetch`, and a
+# `show-ref` where the ref store is not files (reftable) or the name is odd.
+from __future__ import annotations
 
-me=wt-fetch-base
-say() { printf '%s: %s\n' "$me" "$*" >&2; }
-die() { say "$*"; exit 1; }
+import os
+import shutil
+import subprocess
+import sys
+import time
 
-mode=${1:-}
-arg=${2:-}
-case "$mode" in
-  pre-switch | pre-start) ;;
-  *) say "usage: $me pre-switch <branch> | pre-start <base>  (worktrunk hooks)"; exit 2 ;;
-esac
-
-git rev-parse --git-dir >/dev/null 2>&1 || exit 0
-[ "$(git config --bool --get fetch-base.enabled 2>/dev/null)" = true ] || exit 0
-common=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0
-marker="$common/wt-fetch-base.last"
+ME = "wt-fetch-base"
 # How long the remote recorded by pre-switch is trusted by the pre-start of the same creation.
-fresh_secs=600
+FRESH_SECS = 600
+# The fetch both hooks run, named once.
+FETCH = ("fetch", "--quiet")
+# git, found once by looking at PATH (stat calls), so each launch is one exec and not one failed exec
+# per directory ahead of it that Python's own PATH search would try.
+GIT = shutil.which("git") or "git"
 
-# The remotes to try, in order: origin, then the configured fallbacks, each only if it exists.
-candidates() {
-  existing=$(git remote 2>/dev/null)
-  list=""
-  for r in origin $(git config --get-all fetch-base.fallback 2>/dev/null); do
-    case " $list " in *" $r "*) continue ;; esac
-    printf '%s\n' "$existing" | grep -qx -- "$r" || continue
-    list="$list $r"
-  done
-  printf '%s' "${list# }"
-}
 
-short() { git rev-parse --short "$1" 2>/dev/null; }
+def say(msg: str) -> None:
+    sys.stderr.write("%s: %s\n" % (ME, msg))
+    sys.stderr.flush()
 
-if [ "$mode" = pre-switch ]; then
-  [ -n "$arg" ] || exit 0
-  git show-ref --verify --quiet "refs/heads/$arg" && exit 0
-  remotes=$(candidates)
-  [ -n "$remotes" ] || exit 0
-  errs=""
-  for r in $remotes; do
-    if out=$(git fetch --quiet "$r" 2>&1); then
-      printf '%s %s\n' "$r" "$(date +%s)" > "$marker" 2>/dev/null
-      [ "$r" = origin ] || say "origin could not be reached; fetched from $r instead"
-      exit 0
-    fi
-    errs="$errs; $r: $(printf '%s' "$out" | tail -n 1)"
-  done
-  die "refusing to create '$arg': no remote could be reached (tried: $remotes), so its base would be whatever was fetched last${errs}"
-fi
 
-# ---- pre-start: the base is known, and the new worktree is the current directory -------------
-base=$arg
-[ -n "$base" ] || exit 0
-# Where worktrunk created the branch; read before any fetch can move a remote-tracking base.
-expected=$(git rev-parse --verify --quiet "$base^{commit}") || exit 0
-new_branch=$(git symbolic-ref --short HEAD 2>/dev/null) || exit 0
+def die(msg: str) -> None:
+    say(msg)
+    sys.exit(1)
 
-bname=$base
-for r in $(git remote 2>/dev/null); do
-  case "$base" in "$r"/*) bname=${base#"$r"/}; break ;; esac
-done
-if [ "$bname" = "$base" ] && ! git show-ref --verify --quiet "refs/heads/$bname"; then
-  say "base '$base' is not a branch; '$new_branch' starts at it as given"
-  exit 0
-fi
 
-remotes=$(candidates)
-[ -n "$remotes" ] || exit 0
-order=$remotes
-if [ -f "$marker" ]; then
-  read -r mr mt < "$marker" 2>/dev/null || mr=""
-  now=$(date +%s)
-  case " $remotes " in
-    *" ${mr:-.} "*)
-      if [ $((now - ${mt:-0})) -le "$fresh_secs" ] 2>/dev/null; then
-        order="$mr $(printf '%s' " $remotes " | sed "s/ $mr / /")"
-      fi ;;
-  esac
-fi
+def git(*args: str, merge: bool = False, quiet: bool = False):
+    """Run git; return (status, stdout). merge: stderr goes into the stdout text (2>&1);
+    quiet: stderr is discarded; otherwise it passes through."""
+    err = subprocess.STDOUT if merge else (subprocess.DEVNULL if quiet else None)
+    p = subprocess.run(
+        (GIT,) + args, stdout=subprocess.PIPE, stderr=err,
+        encoding="utf-8", errors="surrogateescape")
+    return p.returncode, p.stdout
 
-got=""
-for r in $order; do
-  git ls-remote --exit-code --heads "$r" "refs/heads/$bname" >/dev/null 2>&1
-  case $? in
-    0) if git fetch --quiet "$r" "+refs/heads/$bname:refs/remotes/$r/$bname" 2>/dev/null; then got=$r; break; fi ;;
-    2) say "'$bname' is not on $r; '$new_branch' starts at the local '$base' ($(short "$expected"))"; exit 0 ;;
-  esac
-done
-[ -n "$got" ] || die "could not fetch '$bname' from any remote (tried: $order). '$new_branch' was created at the unfetched '$base' ($(short "$expected")); remove it with \`wt remove --no-hooks --foreground $new_branch\` and create it again once a remote can be reached."
 
-head=$(git rev-parse HEAD)
-[ "$head" = "$expected" ] || die "'$new_branch' is no longer at its base ($(short "$expected")); not moving it."
-[ -z "$(git status --porcelain --untracked-files=no 2>/dev/null)" ] || die "'$new_branch' already has changes to tracked files; not moving it."
+def git_ok_quiet(*args: str) -> int:
+    """Status of a git command whose output nobody reads (>/dev/null 2>&1)."""
+    return subprocess.run((GIT,) + args, stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL).returncode
 
-fetched=$(git rev-parse "refs/remotes/$got/$bname")
-[ "$fetched" = "$head" ] && exit 0
-git reset --hard --quiet "$fetched" || die "could not move '$new_branch' to $got/$bname ($(short "$fetched"))."
-msg="'$new_branch' starts at $got/$bname ($(short "$fetched")), fetched just now; the local '$base' was at $(short "$head")"
-ahead=$(git rev-list --count "$fetched..$head" 2>/dev/null)
-if [ "${ahead:-0}" -gt 0 ] 2>/dev/null; then
-  msg="$msg, with $ahead commit(s) not on $got that '$new_branch' does not have (push them, then rebase onto them)"
-fi
-say "$msg"
-exit 0
+
+def bool_true(value) -> bool:
+    """git's `--bool` for true: yes/on/true (any case), a nonzero integer, or a key with no value."""
+    if value is None:
+        return True
+    v = value.strip().lower()
+    if v in ("true", "yes", "on"):
+        return True
+    try:
+        return int(v, 10) != 0
+    except ValueError:
+        return False
+
+
+def read_config():
+    """(enabled, fallbacks, remotes) from ONE `git config --get-regexp`. The last fetch-base.enabled
+    wins, as `--get` has it; every fetch-base.fallback counts, in order, as `--get-all` has it."""
+    rc, out = git("config", "--get-regexp", "-z", r"^(fetch-base\.|remote\.)", quiet=True)
+    enabled, fallbacks, remotes = False, [], []
+    if rc != 0:
+        return enabled, fallbacks, remotes
+    for rec in out.split("\0"):
+        if not rec:
+            continue
+        key, nl, value = rec.partition("\n")
+        val = value if nl else None
+        if key == "fetch-base.enabled":
+            enabled = bool_true(val)
+        elif key == "fetch-base.fallback":
+            fallbacks.append(val or "")
+        elif key.startswith("remote."):
+            rest = key[len("remote."):]
+            if "." in rest:
+                name = rest[:rest.rindex(".")]
+                if name and name not in remotes:
+                    remotes.append(name)
+    return enabled, fallbacks, remotes
+
+
+def candidates(fallbacks, remotes):
+    """The remotes to try, in order: origin, then the configured fallbacks, each only if it exists.
+    A fallback value is split on whitespace, as the shell's word splitting did."""
+    seen = []
+    words = ["origin"]
+    for f in fallbacks:
+        words.extend(f.split())
+    for r in words:
+        if r in seen or r not in remotes:
+            continue
+        seen.append(r)
+    return seen
+
+
+def short(rev: str) -> str:
+    rc, out = git("rev-parse", "--short", rev, quiet=True)
+    return out.strip() if rc == 0 else ""
+
+
+def local_branch_exists(common: str, name: str) -> bool:
+    """Is refs/heads/<name> a branch? Read from the ref files; where the ref store is not files
+    (reftable) or the name could leave refs/heads, ask git."""
+    parts = name.split("/")
+    if (os.path.isdir(os.path.join(common, "reftable")) or name.startswith("/")
+            or ".." in parts or "" in parts or "\0" in name):
+        return git_ok_quiet("show-ref", "--verify", "--quiet", "refs/heads/" + name) == 0
+    if os.path.isfile(os.path.join(common, "refs", "heads", name)):
+        return True
+    try:
+        with open(os.path.join(common, "packed-refs"), "r", encoding="utf-8",
+                  errors="surrogateescape") as fh:
+            want = " refs/heads/" + name
+            for line in fh:
+                if line.rstrip("\n").endswith(want) and not line.startswith(("#", "^")):
+                    return True
+    except OSError:
+        pass
+    return False
+
+
+def pre_switch(branch: str) -> None:
+    if not branch:
+        return
+    enabled, fallbacks, remotes = read_config()
+    if not enabled:
+        return
+    # One launch for the common directory and for "is it a local branch yet": status 0 means the
+    # branch exists (two lines), 1 means it does not (one line, the directory); anything else is
+    # not a repository, which the shell version also left alone.
+    rc, out = git("rev-parse", "--git-common-dir", "--verify", "--quiet", "refs/heads/" + branch,
+                  quiet=True)
+    lines = out.split("\n")[:-1] if out.endswith("\n") else out.split("\n")
+    if rc != 1 or len(lines) != 1:
+        return
+    common = lines[0]
+    marker = os.path.join(common, "wt-fetch-base.last")
+    order = candidates(fallbacks, remotes)
+    if not order:
+        return
+    errs = ""
+    for r in order:
+        rc, out = git(*FETCH, r, merge=True)
+        if rc == 0:
+            try:
+                with open(marker, "w") as fh:
+                    fh.write("%s %d\n" % (r, int(time.time())))
+            except OSError:
+                pass
+            if r != "origin":
+                say("origin could not be reached; fetched from %s instead" % r)
+            return
+        text = out.rstrip("\n")
+        errs += "; %s: %s" % (r, text.split("\n")[-1])
+    die("refusing to create '%s': no remote could be reached (tried: %s), so its base would be "
+        "whatever was fetched last%s" % (branch, " ".join(order), errs))
+
+
+def pre_start(base: str) -> None:
+    if not base:
+        return
+    enabled, fallbacks, remotes = read_config()
+    if not enabled:
+        return
+    # Where worktrunk created the branch; read before any fetch can move a remote-tracking base.
+    rc, out = git("rev-parse", "--git-common-dir", "--git-dir", "--verify", "--quiet",
+                  base + "^{commit}", quiet=True)
+    lines = out.split("\n")[:-1] if out.endswith("\n") else out.split("\n")
+    if rc != 0 or len(lines) != 3:
+        return
+    common, gitdir, expected = lines
+    # The new branch's name, from the worktree's HEAD (a detached HEAD has none).
+    try:
+        with open(os.path.join(gitdir, "HEAD"), "r", encoding="utf-8",
+                  errors="surrogateescape") as fh:
+            head_line = fh.readline().rstrip("\n")
+    except OSError:
+        return
+    if not head_line.startswith("ref: "):
+        return
+    ref = head_line[len("ref: "):]
+    new_branch = ref[len("refs/heads/"):] if ref.startswith("refs/heads/") else (
+        ref[len("refs/"):] if ref.startswith("refs/") else ref)
+    if not new_branch:
+        return
+
+    bname = base
+    for r in sorted(remotes):
+        if base.startswith(r + "/"):
+            bname = base[len(r) + 1:]
+            break
+    if bname == base and not local_branch_exists(common, bname):
+        say("base '%s' is not a branch; '%s' starts at it as given" % (base, new_branch))
+        return
+
+    order = candidates(fallbacks, remotes)
+    if not order:
+        return
+    marker = os.path.join(common, "wt-fetch-base.last")
+    if os.path.isfile(marker):
+        try:
+            with open(marker, "r", encoding="utf-8", errors="surrogateescape") as fh:
+                first = fh.readline().rstrip("\n")
+        except OSError:
+            first = ""
+        mr, _, mt = first.strip().partition(" ")
+        if mr and mr in order:
+            try:
+                fresh = int(time.time()) - int(mt.strip() or "0") <= FRESH_SECS
+            except ValueError:
+                fresh = False
+            if fresh:
+                order = [mr] + [r for r in order if r != mr]
+
+    got = ""
+    for r in order:
+        rc = git_ok_quiet("ls-remote", "--exit-code", "--heads", r, "refs/heads/" + bname)
+        if rc == 0:
+            if git_ok_quiet(*FETCH, r,
+                            "+refs/heads/%s:refs/remotes/%s/%s" % (bname, r, bname)) == 0:
+                got = r
+                break
+        elif rc == 2:
+            say("'%s' is not on %s; '%s' starts at the local '%s' (%s)"
+                % (bname, r, new_branch, base, short(expected)))
+            return
+    if not got:
+        die("could not fetch '%s' from any remote (tried: %s). '%s' was created at the unfetched "
+            "'%s' (%s); remove it with `wt remove --no-hooks --foreground %s` and create it again "
+            "once a remote can be reached."
+            % (bname, " ".join(order), new_branch, base, short(expected), new_branch))
+
+    # HEAD, the fetched commit and both abbreviations in one launch. --no-walk=unsorted keeps the
+    # argument order and shows a commit once, so a single line means HEAD is the fetched commit.
+    fetched_ref = "refs/remotes/%s/%s" % (got, bname)
+    rc, out = git("log", "--no-walk=unsorted", "--no-show-signature", "--format=%H %h", "HEAD", fetched_ref, "--",
+                  quiet=True)
+    rows = [ln.split(" ") for ln in out.split("\n") if ln] if rc == 0 else []
+    if len(rows) == 1:
+        rows = [rows[0], rows[0]]
+    if len(rows) != 2:
+        head = ""
+        fetched, fetched_short = "", ""
+    else:
+        (head, head_short), (fetched, fetched_short) = rows
+    if head != expected:
+        die("'%s' is no longer at its base (%s); not moving it." % (new_branch, short(expected)))
+    rc, out = git("status", "--porcelain", "--untracked-files=no", quiet=True)
+    if out.strip():
+        die("'%s' already has changes to tracked files; not moving it." % new_branch)
+    if fetched == head:
+        return
+    if git("reset", "--hard", "--quiet", fetched)[0] != 0:
+        die("could not move '%s' to %s/%s (%s)" % (new_branch, got, bname, fetched_short))
+    msg = ("'%s' starts at %s/%s (%s), fetched just now; the local '%s' was at %s"
+           % (new_branch, got, bname, fetched_short, base, head_short))
+    rc, out = git("rev-list", "--count", "%s..%s" % (fetched, head), quiet=True)
+    try:
+        ahead = int(out.strip()) if rc == 0 else 0
+    except ValueError:
+        ahead = 0
+    if ahead > 0:
+        msg += (", with %d commit(s) not on %s that '%s' does not have (push them, then rebase onto "
+                "them)" % (ahead, got, new_branch))
+    say(msg)
+
+
+def main(argv) -> int:
+    mode = argv[1] if len(argv) > 1 else ""
+    arg = argv[2] if len(argv) > 2 else ""
+    if mode == "pre-switch":
+        pre_switch(arg)
+    elif mode == "pre-start":
+        pre_start(arg)
+    else:
+        say("usage: %s pre-switch <branch> | pre-start <base>  (worktrunk hooks)" % ME)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

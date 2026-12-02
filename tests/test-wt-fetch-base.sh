@@ -208,21 +208,35 @@ broken() { # <sed-script> <must-exist-fixed-string>
 
 echo "== RED: each guarantee fails when its code is removed =="
 fixture "$T/r1"; C="$T/r1/clone"
-broken 's/git reset --hard --quiet "\$fetched"/true/' 'git reset --hard --quiet "$fetched"'
+broken 's/git("reset", "--hard", "--quiet", fetched)\[0\] != 0/False/' 'git("reset", "--hard", "--quiet", fetched)[0] != 0'
 create "$C" w --base rel; [ "$(at "$C" w)" != "$(tip "$T/r1/forge.git" rel)" ] \
   && ok "move to the fetched commit removed: the rel base is stale" || no "broken copy still fresh"
 fixture "$T/r2"; C="$T/r2/clone"
-broken 's/git fetch --quiet "\$r"/true/g' 'git fetch --quiet "$r"'
+broken 's/^FETCH = ("fetch", "--quiet")$/FETCH = ("rev-parse", "--git-dir", "--")/' 'FETCH = ("fetch", "--quiet")'
 create "$C" w --base origin/rel; [ "$(at "$C" w)" != "$(tip "$T/r2/forge.git" rel)" ] \
   && ok "fetches removed: the origin/rel base is stale" || no "broken copy still fresh"
 fixture "$T/r3"; C="$T/r3/clone"; mv "$T/r3/forge.git" "$T/r3/forge.down"
-broken 's/for r in origin \$(git config --get-all fetch-base.fallback 2>\/dev\/null); do/for r in origin; do/' 'for r in origin $(git config --get-all fetch-base.fallback 2>/dev/null); do'
+broken 's/^    for f in fallbacks:$/    for f in []:/' '    for f in fallbacks:'
 create "$C" w && no "fallback removed, yet creation succeeded with the forge down" || ok "fallback removed: creation fails with the forge down"
 fixture "$T/r4"; C="$T/r4/clone"; mv "$T/r4/forge.git" "$T/r4/forge.down"; mv "$T/r4/mirror.git" "$T/r4/mirror.down"
-broken 's/^  die "refusing to create.*/  exit 0/' '  die "refusing to create'
+broken 's/^    die("refusing to create/    return; die("refusing to create/' '    die("refusing to create'
 create "$C" w; [ "$(at "$C" w)" = "$(at "$C" main)" ] \
   && ok "refusal removed: created silently from the unfetched base" || no "broken copy did not create stale: $(cat "$T/err")"
 use_script "$SCRIPT"
+
+# ---- ADDED with the Python port: cases for what the port reads itself instead of asking git ----
+echo "== the port's own reads: usage, a boolean spelled yes, branches in packed-refs =="
+"$SCRIPT" bogus >/dev/null 2>"$T/err"; rc=$?
+[ "$rc" = 2 ] && grep -q '^wt-fetch-base: usage: ' "$T/err" \
+  && ok "an unknown mode: usage on stderr, exit 2" || no "usage/exit wrong (rc=$rc): $(cat "$T/err")"
+fixture "$T/y"; C="$T/y/clone"; git -C "$C" config fetch-base.enabled yes
+create "$C" w-yes && [ "$(at "$C" w-yes)" = "$(tip "$T/y/forge.git" main)" ] \
+  && ok "fetch-base.enabled = yes counts as opted in (git's boolean spellings)" || no "yes not honored: $(cat "$T/err")"
+fixture "$T/k"; C="$T/k/clone"; git -C "$C" pack-refs --all --prune
+[ -e "$C/.git/refs/heads/rel" ] && no "pack-refs left a loose rel" || ok "fixture: the local branches are in packed-refs only"
+create "$C" w-packed --base rel && [ "$(at "$C" w-packed)" = "$(tip "$T/k/forge.git" rel)" ] \
+  && ok "a base that is a packed local branch: starts at the forge's rel" || no "packed base mishandled: $(cat "$T/err")"
+# ---- end of the added block ----
 
 printf '\npassed %s, failed %s\n' "$pass" "$fail"
 [ "$fail" -eq 0 ] && echo PASS

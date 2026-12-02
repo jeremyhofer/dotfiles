@@ -25,7 +25,6 @@ private_dot_local/bin/executable_run-repo-gates
 private_dot_local/bin/executable_spell-capture  # exec-only
 private_dot_local/bin/executable_ui-shot
 private_dot_local/bin/executable_wt-bootstrap
-private_dot_local/bin/executable_wt-fetch-base
 tests/git-isolate.sh
 tests/post-apply.sh
 tests/pre-apply.sh
