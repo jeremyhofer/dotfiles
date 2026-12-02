@@ -223,5 +223,86 @@ out=$(CONTEXT_BUDGET_TOKENS=5000 run --no-delta)
     || bad "domain file consulted despite env: $out"
 rm -f "$T/home/.dotlocal/context-budget"
 
+# --- the arithmetic, the guards and the interface, each asserted to the exact number ----------------
+# Added with the Python port. Each case passes against the shell version too: the port had to match it
+# number for number, and a case that only the new code could pass would measure the port, not the tool.
+F="$T/fx2"; mkdir -p "$F/home/.claude" "$F/proj"
+frun() { CONTEXT_FOOTPRINT_HOME="$F/home" CONTEXT_FOOTPRINT_ROOT="$F/proj" \
+         CONTEXT_FOOTPRINT_STATE="$F/state.tsv" bash "$TOOL" "$@" 2>&1 }
+frc()  { CONTEXT_FOOTPRINT_HOME="$F/home" CONTEXT_FOOTPRINT_ROOT="$F/proj" \
+         CONTEXT_FOOTPRINT_STATE="$F/state.tsv" bash "$TOOL" "$@" >/dev/null 2>&1; print -r -- $? }
+print -n 'aaaaaaaaa\n' > "$F/home/.claude/CLAUDE.md"           # 10 bytes
+rm -f "$F/state.tsv"
+
+# Token figures truncate toward zero: 10 bytes at 4 per token is 2, not 3; over by 6 bytes is 1 token.
+out=$(CONTEXT_BUDGET_TOKENS=100 frun --no-delta)
+[[ "$out" == *"est. tokens"*"~2  (estimate at 4 bytes/token)"* ]] \
+    && ok "the token estimate truncates (10 bytes / 4 = 2)" || bad "token estimate not truncated: $out"
+[[ "$(CONTEXT_BUDGET_TOKENS=1 frun --no-delta)" == *"OVER BUDGET by ~1 tokens."* ]] \
+    && ok "the over-budget figure truncates ((10-4)/4 = 1)" || bad "over-budget figure wrong"
+[[ "$(CONTEXT_BUDGET_TOKENS=3 frun --no-delta)" == *"Within budget: ~0 tokens of headroom."* ]] \
+    && ok "the headroom figure truncates ((12-10)/4 = 0)" || bad "headroom figure wrong"
+
+# The boundary of --check: equal to the budget is not over it.
+(( $(CONTEXT_BYTES_PER_TOKEN=1 CONTEXT_BUDGET_TOKENS=10 frc --check --no-delta) == 0 )) \
+    && ok "--check: a total equal to the budget is within it" || bad "--check failed at exactly the budget"
+(( $(CONTEXT_BYTES_PER_TOKEN=1 CONTEXT_BUDGET_TOKENS=9 frc --check --no-delta) == 1 )) \
+    && ok "--check: a total one byte over the budget fails" || bad "--check passed one byte over the budget"
+
+# Shares are whole percents truncated, not rounded: 10 of 30 bytes is 33%, 20 of 30 is 66%.
+print -n 'PPPPPPPPPPPPPPPPPPP\n' > "$F/proj/CLAUDE.md"          # 20 bytes
+out=$(frun --no-delta)
+[[ "$out" == *"global CLAUDE.md"*" 33%"* && "$out" == *"project CLAUDE.md"*" 66%"* ]] \
+    && ok "shares are truncated whole percents (33% and 66%, not 33% and 67%)" || bad "share figures wrong: $out"
+rm -f "$F/proj/CLAUDE.md"
+
+# A delta toward zero truncates: 15 fewer bytes is -3 tokens, not -4.
+print -n 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n' > "$F/home/.claude/CLAUDE.md"                  # 30 bytes
+rm -f "$F/state.tsv"; frun >/dev/null
+print -n 'aaaaaaaaaaaaaa\n' > "$F/home/.claude/CLAUDE.md"                  # 15 bytes
+out=$(frun)
+[[ "$out" == *"Delta since last run: -15 bytes (~-3 tokens)."* ]] \
+    && ok "a negative delta truncates toward zero (-15 bytes is -3 tokens, not -4)" || bad "negative delta wrong: $out"
+
+# An import cycle terminates and counts the files on its path once: mid.md (14) + CLAUDE.md (13) = 27.
+print -n 'AAAA\n@mid.md\n'  > "$F/home/.claude/CLAUDE.md"
+print -n 'BB\n@CLAUDE.md\n' > "$F/home/.claude/mid.md"
+out=$(frun --no-delta)
+[[ "$(bytes_col "$out" "its @imports")" == "27" ]] \
+    && ok "an import cycle stops at the file already on its path (14+13=27)" || bad "cycle miscounted: $out"
+# A file imported from two places is loaded twice, so it counts twice.
+print -n 'AAAA\n@mid.md\n@mid.md\n' > "$F/home/.claude/CLAUDE.md"
+print -n 'BBBBBBBB\n'              > "$F/home/.claude/mid.md"
+out=$(frun --no-delta)
+[[ "$(bytes_col "$out" "its @imports")" == "18" ]] \
+    && ok "a file imported twice counts twice (9+9=18)" || bad "repeat import miscounted: $out"
+
+# Sizes are bytes: two-byte e-acute and three-byte euro sign.
+print -n 'é€\n' > "$F/home/.claude/CLAUDE.md"
+out=$(frun --no-delta)
+[[ "$(bytes_col "$out" "global CLAUDE.md")" == "6" ]] \
+    && ok "a multibyte character is several bytes (e-acute + euro + newline = 6)" || bad "multibyte size wrong: $out"
+
+# A multi-line description counts each continuation line and its newline.
+print -n 'aaaaaaaaa\n' > "$F/home/.claude/CLAUDE.md"
+mkdir -p "$F/home/.claude/skills/multi"
+print -n -- '---\ndescription: ab\n  cd\nnext: x\n---\n' > "$F/home/.claude/skills/multi/SKILL.md"
+out=$(frun --no-delta)
+[[ "$(bytes_col "$out" "skill descriptions")" == "9" ]] \
+    && ok "a description continued on the next line counts both lines (4+5=9)" || bad "continued description miscounted: $out"
+
+# The interface: --help, an unknown argument, and an environment that cannot be used.
+out=$(bash "$TOOL" --help 2>&1); rc=$?
+[[ $rc == 0 && "$out" == "context-footprint "*" measure the always-on context a Claude session carries before it does any work."* \
+   && "$out" == *"IT REPORTS, IT DOES NOT GATE"* && "$out" == *"Usage: context-footprint [--json] [--check] [--no-delta] [--no-hook-probe]"* \
+   && "$out" == *"--no-hook-probe  do not execute plugin SessionStart hooks"* ]] \
+    && ok "--help prints the header text and the usage, and exits 0" || bad "--help wrong (rc=$rc): $out"
+out=$(bash "$TOOL" --bogus 2>&1); rc=$?
+[[ $rc == 2 && "$out" == "context-footprint: unknown argument '--bogus' (see --help)" ]] \
+    && ok "an unknown argument exits 2 with the one-line message" || bad "unknown argument handled wrong (rc=$rc): $out"
+out=$(frun --json --no-delta)
+print -r -- "$out" | jq -e '.total_bytes == 19 and ([.components[].bytes | select(. >= 0)] | add) == 19' >/dev/null 2>&1 \
+    && ok "--json total is the sum of the component bytes (10 + 9)" || bad "json total wrong: $out"
+
 (( fail )) && { print "FAILURES"; exit 1 }
 print "ALL PASS"

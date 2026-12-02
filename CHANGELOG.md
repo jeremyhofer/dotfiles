@@ -32,6 +32,25 @@ Entries are newest first.
 
 ---
 
+## 2026-12-01 (`context-footprint` runs in Python; nothing to do)
+
+Nothing to do. Pull and apply as usual.
+
+`context-footprint` is now a Python tool (standard library, loads on Python 3.9) with the same flags,
+exit statuses, lines of output, environment variables (`CONTEXT_BUDGET_TOKENS`, `CONTEXT_BYTES_PER_TOKEN`,
+`CONTEXT_FOOTPRINT_HOME`, `_ROOT` and `_STATE`) and state file. Every figure is the same: sizes are bytes
+read, token figures and shares truncate toward zero, and `@imports` are followed the way they were. One
+call against a fixture with twenty skills and a plugin hook launched 124 programs and now launches 3
+(the tool's own start, the interpreter, and the plugin's hook, which is run to measure what it injects);
+its suite launched 2,414 tool processes and now launches 132. Differences,
+all at the edges: a `CONTEXT_BUDGET_TOKENS`, `CONTEXT_BYTES_PER_TOKEN` or state-file total that is an
+arithmetic expression (`2+3`) used to be evaluated by the shell and is now refused like any other
+non-integer; the shell's own error lines (its script path and line number, `awk`'s warning for a state file
+that is a directory) are replaced by this tool's one-line messages; a plugin cache path containing `&` no
+longer changes the hook's measured size; and a relative `CONTEXT_FOOTPRINT_ROOT` no longer loops forever.
+
+---
+
 ## 2026-12-01 (`memory-doctor` is a Python tool; nothing to do)
 
 Nothing to do. Pull and apply as usual.

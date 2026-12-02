@@ -1,4 +1,5 @@
-#!/usr/bin/env bash
+#!/usr/bin/env python3
+"exec" "python3" "$0" "$@"
 # context-footprint — measure the always-on context a Claude session carries before it does any work.
 #
 # WHY THIS EXISTS. One imported rules file had a byte ceiling and nothing else did, so a cap bounded
@@ -15,355 +16,832 @@
 # contents, tool output and conversation history for the whole session, and caching does not give
 # that back. A secondary cost is attention: standing rules compete with the task for salience.
 #
-# NOTE ON THE ASSIGNMENTS BELOW. They read oddly for a reason. The obvious `${VAR:-default}` form is
-# refused by the secret-leak-guard, which matches the substring TOKEN in a variable name -- a false
-# positive here, but the two-line form below is the guard's own documented safe alternative rather
-# than a way around it. Keep it; do not "simplify" it back.
-set -uo pipefail
 
-# Bytes per token: a rough divisor for English markdown; tables and code run denser. Every token
-# figure printed is an ESTIMATE and is labeled as one -- this is not a tokenizer.
-BYTES_PER_TOKEN=4
-[ -n "${CONTEXT_BYTES_PER_TOKEN:+x}" ] && BYTES_PER_TOKEN=$CONTEXT_BYTES_PER_TOKEN
-
-# Provisional, and meant to be reviewed. A target to measure against, NOT a derived capacity limit
-# -- no measurement of where always-on context begins to degrade instruction-following exists, and
-# this number does not pretend to be one. Precedence: CONTEXT_BUDGET_TOKENS, then the domain's own
-# value in ~/.dotlocal/context-budget (one positive integer of tokens; blank lines and # comments
-# ignored), then this default. A domain value that is not usable is reported and the default kept.
-BUDGET_TOKENS=25000
-if [ -n "${CONTEXT_BUDGET_TOKENS:+x}" ]; then
-  BUDGET_TOKENS=$CONTEXT_BUDGET_TOKENS
-elif [ -f "${CONTEXT_FOOTPRINT_HOME:-$HOME}/.dotlocal/context-budget" ]; then
-  budget_file=${CONTEXT_FOOTPRINT_HOME:-$HOME}/.dotlocal/context-budget
-  budget_val=$(sed 's/#.*//' "$budget_file" | grep -v '^[[:space:]]*$' | sed -n '1p' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
-  case "$budget_val" in
-    '') printf 'context-footprint: %s has no value; using the default budget %s\n' "$budget_file" "$BUDGET_TOKENS" >&2 ;;
-    *[!0-9]*|0|0[0-9]*) printf 'context-footprint: %s: "%s" is not a positive integer; using the default budget %s\n' "$budget_file" "$budget_val" "$BUDGET_TOKENS" >&2 ;;
-    *) BUDGET_TOKENS=$budget_val ;;
-  esac
-fi
-
-STATE=$HOME/.local/state/context-footprint/last.tsv
-[ -n "${CONTEXT_FOOTPRINT_STATE:+x}" ] && STATE=$CONTEXT_FOOTPRINT_STATE
-ROOT=$PWD
-[ -n "${CONTEXT_FOOTPRINT_ROOT:+x}" ] && ROOT=$CONTEXT_FOOTPRINT_ROOT
-HOME_DIR=$HOME
-[ -n "${CONTEXT_FOOTPRINT_HOME:+x}" ] && HOME_DIR=$CONTEXT_FOOTPRINT_HOME
-
-die() { printf 'context-footprint: %s\n' "$*" >&2; exit 2; }
-
-json_out=0 do_check=0 quiet_delta=0 probe_hooks=1
-while [ $# -gt 0 ]; do
-  case "$1" in
-    --json)           json_out=1; shift ;;
-    --check)          do_check=1; shift ;;
-    --no-delta)       quiet_delta=1; shift ;;
-    --no-hook-probe)  probe_hooks=0; shift ;;
-    -h|--help)  sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
-                printf '\nUsage: context-footprint [--json] [--check] [--no-delta] [--no-hook-probe]\n'
-                printf '  budget (tokens)  CONTEXT_BUDGET_TOKENS, else the one integer in\n'
-                printf '                   ~/.dotlocal/context-budget (a domain'"'"'s own target), else 25000.\n'
-                printf '  --no-hook-probe  do not execute plugin SessionStart hooks to size their\n'
-                printf '                   injected output; that row then reports UNMEASURED.\n'; exit 0 ;;
-    *) die "unknown argument '$1' (see --help)" ;;
-  esac
-done
-
-# --- component collection -------------------------------------------------------------------
-# Rows are "label<TAB>bytes<TAB>detail". A component that cannot be READ emits -1 and is reported
-# as UNREADABLE rather than as zero. That is the whole reason the field is not a plain integer:
-# ~/.claude/agents is a character-device mask under the Bash sandbox, and a masked directory sums
-# naively to 0 -- indistinguishable from "you have no agents".
-rows=()
-add_row() { rows+=("$1"$'\t'"$2"$'\t'"${3:-}"); }
-bytes_of() { if [ -r "$1" ]; then wc -c < "$1" | tr -d ' '; else echo 0; fi; }
-
-# CLAUDE.md files plus their transitive @imports. Resolving imports matters: the global file's real
-# weight can be its own 8 KB plus a 74 KB file it pulls in by reference, and a meter counting only
-# the file would under-report the largest component in the system by an order of magnitude.
-seen_imports=""
-import_bytes() {
-  local f="$1" dir line target total=0
-  case " $seen_imports " in *" $f "*) echo 0; return ;; esac
-  seen_imports="$seen_imports $f"
-  if [ ! -r "$f" ]; then echo 0; return; fi
-  dir=$(dirname "$f")
-  while IFS= read -r line; do
-    target="${line#@}"
-    [ -n "$target" ] || continue
-    case "$target" in
-      /*) : ;;
-      "~"*) target="$HOME_DIR${target#\~}" ;;
-      *) target="$dir/$target" ;;
-    esac
-    [ -r "$target" ] || continue
-    total=$(( total + $(bytes_of "$target") + $(import_bytes "$target") ))
-  done < <(grep '^@' "$f" 2>/dev/null)
-  echo "$total"
-}
-
-g="$HOME_DIR/.claude/CLAUDE.md"
-if [ -r "$g" ]; then
-  gi=$(import_bytes "$g")
-  add_row "global CLAUDE.md" "$(bytes_of "$g")" "~/.claude/CLAUDE.md"
-  [ "$gi" -gt 0 ] && add_row "  + its @imports" "$gi" "resolved transitively"
-else
-  add_row "global CLAUDE.md" -1 "$g unreadable"
-fi
-
-# Project CLAUDE.md chain: cwd walked up to /. Verified behavior -- the walk has no .git boundary.
-d="$ROOT"; chain=()
-while :; do
-  # Prepended, not appended: the walk runs cwd -> root but a session LOADS root -> cwd, and a
-  # table that lists them backwards invites the reader to mis-attribute which file overrides which.
-  if [ -r "$d/CLAUDE.md" ]; then
-    if [ "${#chain[@]}" -gt 0 ]; then chain=("$d/CLAUDE.md" "${chain[@]}"); else chain=("$d/CLAUDE.md"); fi
-  fi
-  [ "$d" = "/" ] && break
-  d=$(dirname "$d")
-done
-if [ "${#chain[@]}" -gt 0 ]; then
-for f in "${chain[@]}"; do
-  [ "$f" = "$g" ] && continue
-  short="$f"
-  case "$f" in "$HOME_DIR"/*) short="~${f#"$HOME_DIR"}" ;; esac
-  add_row "project CLAUDE.md" "$(bytes_of "$f")" "$short"
-done
-fi
-
-# ~/.claude/rules/*.md -- enumerated by LISTING the directory, never by a guessed name pattern.
-rd="$HOME_DIR/.claude/rules"
-if [ -d "$rd" ] && [ -r "$rd" ]; then
-  rb=0; rn=0
-  while IFS= read -r f; do rb=$(( rb + $(bytes_of "$f") )); rn=$((rn+1)); done \
-    < <(find "$rd" -maxdepth 1 -name '*.md' -type f 2>/dev/null)
-  add_row "rules" "$rb" "$rn file(s)"
-elif [ -e "$rd" ]; then
-  add_row "rules" -1 "not readable as a directory"
-fi
-
-# The project's memory index. Loaded whole at session start; entries past the cliff are dropped.
-slug="${ROOT//\//-}"
-mem="$HOME_DIR/.claude/projects/$slug/memory/MEMORY.md"
-[ -r "$mem" ] && add_row "memory index" "$(bytes_of "$mem")" "$(wc -l < "$mem" | tr -d ' ') lines"
-
-# Skill and agent DESCRIPTIONS. Only the frontmatter description is always-on; the body loads on
-# demand. That ratio is the argument for moving a rule out of always-on text into a skill or an agent, and
-# it is why an agent carrying a large body is better leverage than a skill carrying a small one.
-desc_bytes() {
-  awk '
-    NR==1 && $0!="---" { exit }
-    NR>1 && /^---[[:space:]]*$/ { exit }
-    /^description:/ { d=1; n+=length(substr($0,13))+1; next }
-    d && /^[[:space:]]/ { n+=length($0)+1; next }
-    d { d=0 }
-    END { print n+0 }
-  ' "$1" 2>/dev/null
-}
-
-sum_defs() {
-  local label="$1" pat="$2"; shift 2
-  local b=0 n=0 unread=0 d f real seen=""
-  for d in "$@"; do
-    [ -e "$d" ] || continue
-    if [ ! -d "$d" ] || [ ! -r "$d" ]; then unread=$((unread+1)); continue; fi
-    while IFS= read -r f; do
-      real=$(readlink -f "$f" 2>/dev/null || echo "$f")
-      case " $seen " in *" $real "*) continue ;; esac   # never double-count a symlinked definition
-      seen="$seen $real"
-      b=$(( b + $(desc_bytes "$f") )); n=$((n+1))
-    # -L, deliberately: a personal skill may be a SYMLINK to a directory elsewhere (the docs
-    # sanction it; four third-party skills are symlinked into ~/.agents/skills here). Without -L,
-    # find does not descend into a symlinked directory, so those definitions are dropped
-    # SILENTLY -- not reported unreadable, simply absent. Measured 2026-09-19: 31 found without
-    # -L, 35 with. The readlink -f dedupe above is what keeps -L from double-counting.
-    done < <(find -L "$d" -name "$pat" -type f 2>/dev/null)
-  done
-  if [ "$n" -eq 0 ] && [ "$unread" -gt 0 ]; then
-    add_row "$label" -1 "$unread path(s) unreadable (sandbox mask?)"
-  else
-    local detail="$n definition(s)"
-    [ "$unread" -gt 0 ] && detail="$detail, $unread path(s) UNREADABLE"
-    add_row "$label" "$b" "$detail"
-  fi
-}
-
-sum_defs "skill descriptions" "SKILL.md" "$HOME_DIR/.claude/skills" "$ROOT/.claude/skills"
-sum_defs "agent descriptions" "*.md"     "$HOME_DIR/.claude/agents"  "$ROOT/.claude/agents"
-
-# --- plugin-delivered context ------------------------------------------------------------------
-# A plugin ships skills, commands and agents exactly like the personal layer does, and their
-# descriptions load every session identically -- but they live under ~/.claude/plugins/cache,
-# which this meter did not look at until 2026-09-19. The omission was not flagged as unreadable;
-# the channel was simply out of scope, so the TOTAL read as a measurement while missing ~11 KB.
+# HOW IT IS BUILT. Python, standard library only, loadable on Python 3.9. Every file is read and
+# every size taken in this process; the one launch left is a plugin's own SessionStart hook, which
+# is run because its output is computed and cannot be read from a file. Line 2 is a shell launcher,
+# so `sh context-footprint` and `bash context-footprint` run the same file under Python.
 #
-# Only ENABLED plugins are counted. A disabled plugin stays fully cached on disk and costs
-# nothing in context -- `vercel` was 13 KB of cached skills while switched off, which is larger
-# than every enabled plugin put together and would have swamped the number if counted.
+# WHAT IT KEEPS FROM THE SHELL VERSION ON PURPOSE. A size is the number of BYTES read from the file
+# (a multibyte character is several). A skill or agent description is counted in CHARACTERS when the
+# locale is UTF-8 and in bytes otherwise, as the awk it replaced did. Integer arithmetic truncates
+# toward zero, as the shell's does. The "seen" guard on @imports covers a file's ANCESTORS only, so a
+# file imported twice from different places counts twice (it is loaded twice), while a cycle
+# stops at the file already on the current path. Environment values that feed arithmetic
+# (CONTEXT_BYTES_PER_TOKEN, CONTEXT_BUDGET_TOKENS) are read as the shell read them: an integer
+# literal (decimal, leading-zero octal, 0x hex, base#digits), and printed back as written.
+from __future__ import annotations
 
-enabled_plugins() {
-  local settings="$HOME_DIR/.claude/settings.json"
-  [ -r "$settings" ] || return 0
-  # Scoped to the enabledPlugins block rather than grepping the whole file: a bare search for
-  # '"x@y": true' would also match any future setting that happens to look like one.
-  awk '
-    /"enabledPlugins"[[:space:]]*:/ { inblk=1; next }
-    inblk && /^[[:space:]]*\}/     { inblk=0 }
-    inblk && /:[[:space:]]*true/   { if (match($0, /"[^"]+"/)) print substr($0, RSTART+1, RLENGTH-2) }
-  ' "$settings"
-}
+import errno
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
 
-plugin_subdirs() {  # $1 = subdirectory name (skills|commands|agents)
-  local sub="$1" key plug mkt d newest
-  while IFS= read -r key; do
-    [ -n "$key" ] || continue
-    plug=${key%@*}; mkt=${key#*@}
-    newest=""
-    for d in "$HOME_DIR"/.claude/plugins/cache/"$mkt"/"$plug"/*/; do
-      [ -d "$d" ] && newest="$d"          # several versions may be cached; the last sorts newest
-    done
-    [ -n "$newest" ] && [ -d "$newest$sub" ] && printf '%s\n' "$newest$sub"
-  done < <(enabled_plugins)
-}
+sys.setrecursionlimit(20000)
+signal.signal(signal.SIGPIPE, signal.SIG_DFL)
 
-pdirs=(); while IFS= read -r d; do pdirs+=("$d"); done < <(plugin_subdirs skills)
-[ "${#pdirs[@]}" -gt 0 ] && sum_defs "plugin skills" "SKILL.md" "${pdirs[@]}"
+SPACE = " \t\n\v\f\r"          # the POSIX [[:space:]] set, ASCII
+SPACE_RE = "[ \\t\\n\\v\\f\\r]"
 
-pdirs=(); while IFS= read -r d; do pdirs+=("$d"); done < <(plugin_subdirs commands; plugin_subdirs agents)
-[ "${#pdirs[@]}" -gt 0 ] && sum_defs "plugin cmds/agents" "*.md" "${pdirs[@]}"
 
-# --- plugin SessionStart injections --------------------------------------------------------------
-# The channel no description-based accounting can see, and the largest single plugin cost here.
-# A plugin may register a SessionStart hook whose stdout is injected into the prompt verbatim on
-# every startup/clear/compact. `superpowers` does exactly that: its hook emits the whole ~3 KB
-# using-superpowers SKILL.md, which is larger than all 14 of its skill descriptions combined and
-# appeared nowhere in this meter before. Counting descriptions alone therefore ranked the single
-# most expensive plugin third.
-#
-# This is measured by RUNNING the hook, because its output is computed, not declarable. That is
-# not a new exposure -- the hook already runs at every session start -- but it is the one place
-# this tool is not purely read-only, so `--no-hook-probe` turns it off and the row then reports
-# as unmeasured rather than as zero. A zero here would be a lie in the shape of a measurement.
+# --- output ------------------------------------------------------------------------------------
+# One write(2) per message, never buffered, so stdout and stderr interleave as the shell's did.
+def _write(fd, s):
+    b = s.encode("utf-8", "surrogateescape")
+    while b:
+        n = os.write(fd, b)
+        b = b[n:]
 
-_bounded() {  # $1 = seconds, rest = command. macOS has no `timeout`; coreutils installs gtimeout.
-  local secs="$1"; shift
-  if command -v timeout  >/dev/null 2>&1; then timeout  "$secs" "$@"
-  elif command -v gtimeout >/dev/null 2>&1; then gtimeout "$secs" "$@"
-  else "$@"; fi
-}
 
-hook_bytes=0 hook_n=0 hook_skipped=0
-while IFS= read -r key; do
-  [ -n "$key" ] || continue
-  plug=${key%@*}; mkt=${key#*@}
-  root=""
-  for d in "$HOME_DIR"/.claude/plugins/cache/"$mkt"/"$plug"/*/; do [ -d "$d" ] && root="$d"; done
-  [ -n "$root" ] || continue
-  hooks_json="$root/hooks/hooks.json"
-  [ -r "$hooks_json" ] || continue
-  grep -q '"SessionStart"' "$hooks_json" 2>/dev/null || continue
-  hook_n=$((hook_n+1))
-  if [ "$probe_hooks" -eq 0 ]; then hook_skipped=$((hook_skipped+1)); continue; fi
-  cmd=$(sed -n 's/.*"command"[[:space:]]*:[[:space:]]*"\(.*\)".*/\1/p' "$hooks_json" | head -1)
-  cmd=${cmd//\\\"/\"}
-  cmd=${cmd//'${CLAUDE_PLUGIN_ROOT}'/${root%/}}
-  out=$(CLAUDE_PLUGIN_ROOT="${root%/}" _bounded 5 bash -c "$cmd" 2>/dev/null </dev/null)
-  if [ -n "$out" ]; then hook_bytes=$(( hook_bytes + ${#out} )); else hook_skipped=$((hook_skipped+1)); fi
-done < <(enabled_plugins)
+def out(s):
+    _write(1, s)
 
-if [ "$hook_n" -gt 0 ]; then
-  if [ "$hook_bytes" -gt 0 ]; then
-    detail="$hook_n plugin hook(s)"
-    [ "$hook_skipped" -gt 0 ] && detail="$detail, $hook_skipped UNMEASURED"
-    add_row "plugin hook injection" "$hook_bytes" "$detail"
-  else
-    add_row "plugin hook injection" -1 "$hook_n hook(s) present, not probed"
-  fi
-fi
 
-# --- totals ---------------------------------------------------------------------------------
-total=0; unreadable=0
-if [ "${#rows[@]}" -gt 0 ]; then
-for r in "${rows[@]}"; do
-  b=$(printf '%s' "$r" | cut -f2)
-  if [ "$b" -lt 0 ]; then unreadable=$((unreadable+1)); else total=$(( total + b )); fi
-done
-fi
-tokens=$(( total / BYTES_PER_TOKEN ))
-budget_bytes=$(( BUDGET_TOKENS * BYTES_PER_TOKEN ))
+def err(s):
+    _write(2, s)
 
-prev_total=""
-[ -r "$STATE" ] && prev_total=$(awk -F'\t' '$1=="TOTAL"{print $2}' "$STATE" | tail -1)
 
-# Minimal JSON string escaping. Labels and details carry filesystem paths, which may contain a
-# backslash or a quote; emitting them raw produces output that parses nowhere. Found by the test
-# suite, which fed --json to jq and got a parse error from a label containing a lone backslash.
-json_esc() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/\t/ /g'; }
+class Abort(Exception):
+    def __init__(self, code, msg):
+        Exception.__init__(self, msg)
+        self.code = code
+        self.msg = msg
 
-if [ "$json_out" -eq 1 ]; then
-  printf '{"total_bytes":%s,"est_tokens":%s,"budget_tokens":%s,"unreadable_components":%s,' \
-    "$total" "$tokens" "$BUDGET_TOKENS" "$unreadable"
-  [ -n "$prev_total" ] && printf '"prev_total_bytes":%s,' "$prev_total"
-  printf '"components":['
-  sep=""
-  if [ "${#rows[@]}" -gt 0 ]; then
-  for r in "${rows[@]}"; do
-    printf '%s{"label":"%s","bytes":%s,"detail":"%s"}' "$sep" \
-      "$(json_esc "$(printf '%s' "$r" | cut -f1)")" \
-      "$(printf '%s' "$r" | cut -f2)" \
-      "$(json_esc "$(printf '%s' "$r" | cut -f3)")"
-    sep=","
-  done
-  fi
-  printf ']}\n'
-else
-  bar=$(printf '%.0s-' $(seq 1 74))
-  printf '\n  %-26s %10s %7s  %s\n' "COMPONENT" "BYTES" "SHARE" "DETAIL"
-  printf '  %s\n' "$bar"
-  if [ "${#rows[@]}" -gt 0 ]; then
-  for r in "${rows[@]}"; do
-    l=$(printf '%s' "$r" | cut -f1); b=$(printf '%s' "$r" | cut -f2); dt=$(printf '%s' "$r" | cut -f3)
-    if [ "$b" -lt 0 ]; then
-      printf '  %-26s %10s %7s  %s\n' "$l" "UNREADABLE" "-" "$dt"
-    else
-      pct=0; [ "$total" -gt 0 ] && pct=$(( b * 100 / total ))
-      printf '  %-26s %10s %6s%%  %s\n' "$l" "$b" "$pct" "$dt"
-    fi
-  done
-  fi
-  printf '  %s\n' "$bar"
-  printf '  %-26s %10s\n' "TOTAL" "$total"
-  printf '  %-26s %10s  (estimate at %s bytes/token)\n' "est. tokens" "~$tokens" "$BYTES_PER_TOKEN"
-  printf '  %-26s %10s  (~%s bytes)\n' "budget" "$BUDGET_TOKENS" "$budget_bytes"
-  if [ "$total" -gt "$budget_bytes" ]; then
-    printf '\n  OVER BUDGET by ~%s tokens. Reporting only -- nothing is blocked.\n' \
-      "$(( (total - budget_bytes) / BYTES_PER_TOKEN ))"
-  else
-    printf '\n  Within budget: ~%s tokens of headroom.\n' \
-      "$(( (budget_bytes - total) / BYTES_PER_TOKEN ))"
-  fi
-  if [ "$quiet_delta" -eq 0 ] && [ -n "$prev_total" ]; then
-    dd=$(( total - prev_total ))
-    if [ "$dd" -eq 0 ]; then printf '  Unchanged since last run.\n'
-    else printf '  Delta since last run: %+d bytes (~%+d tokens).\n' "$dd" "$(( dd / BYTES_PER_TOKEN ))"
-    fi
-  fi
-  # Repeated at the bottom because a reader scanning for a total would otherwise take it as
-  # measured. With anything unreadable the total is a FLOOR, not a measurement.
-  if [ "$unreadable" -gt 0 ]; then
-    printf '\n  %s component(s) UNREADABLE -- the total above is a LOWER BOUND, not a measurement.\n' \
-      "$unreadable"
-  fi
-  printf '\n'
-fi
 
-if [ "$quiet_delta" -eq 0 ]; then
-  if mkdir -p "$(dirname "$STATE")" 2>/dev/null; then
-    { if [ "${#rows[@]}" -gt 0 ]; then for r in "${rows[@]}"; do printf '%s\n' "$r"; done; fi
-      printf 'TOTAL\t%s\t%s\n' "$total" "$(date +%s)"; } > "$STATE" 2>/dev/null || true
-  fi
-fi
+class ArithError(Exception):
+    """An integer that could not be evaluated. The shell abandoned the line it was on and went on
+    (a NAME was fatal at once: nothing is set under `set -u`); see where each is caught."""
 
-if [ "$do_check" -eq 1 ] && [ "$total" -gt "$budget_bytes" ]; then exit 1; fi
-exit 0
+    def __init__(self, msg, fatal=False):
+        Exception.__init__(self, msg)
+        self.msg = msg
+        self.fatal = fatal
+
+
+def die(msg):
+    err("context-footprint: %s\n" % msg)
+    sys.exit(2)
+
+
+# --- locale ------------------------------------------------------------------------------------
+def _real_utf8_lang(env):
+    lang = env.get("LANG", "").lower()
+    return "utf-8" in lang or "utf8" in lang
+
+
+def _original_env():
+    """The environment the caller passed. Python coerces a C locale to C.UTF-8 in os.environ at
+    startup, which is not the caller's choice; where /proc says what it was, read that."""
+    env = dict(os.environ)
+    if (env.get("LC_CTYPE") == "C.UTF-8" and not env.get("LC_ALL")
+            and not _real_utf8_lang(env)):
+        try:
+            with open("/proc/self/environ", "rb") as fh:
+                for kv in fh.read().split(b"\0"):
+                    if kv.startswith(b"LC_CTYPE="):
+                        env["LC_CTYPE"] = kv[9:].decode("utf-8", "surrogateescape")
+                        return env
+            del env["LC_CTYPE"]
+        except OSError:
+            del env["LC_CTYPE"]         # no /proc: assume the coercion
+    return env
+
+
+def _utf8_locale():
+    env = _original_env()
+    for k in ("LC_ALL", "LC_CTYPE", "LANG"):
+        v = env.get(k, "")
+        if v:
+            return "utf-8" in v.lower() or "utf8" in v.lower()
+    return False
+
+
+UTF8 = _utf8_locale()
+CODEC = "utf-8" if UTF8 else "latin-1"
+
+
+# --- shell arithmetic ----------------------------------------------------------------------------
+# The shell evaluated these values inside $(( )). An integer literal is evaluated; an empty value
+# is 0; anything else is an error (an expression such as 2+3 is not evaluated, which the shell
+# did). What an error does to the run is decided where the value is used.
+_NUM = re.compile(r"^[ \t\n]*([+-]?)[ \t\n]*(?:(0[xX][0-9a-fA-F]*)|(0[0-9]*)|([1-9][0-9]*)|"
+                  r"([0-9]+)#([0-9a-zA-Z@_]+))[ \t\n]*$")
+
+
+def _wrap(n):
+    n &= (1 << 64) - 1
+    return n - (1 << 64) if n >= (1 << 63) else n
+
+
+def arith(s):
+    if s.strip(" \t\n") == "":
+        return 0
+    m = _NUM.match(s)
+    if not m:
+        word = s.strip(" \t\n")
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", word):
+            raise ArithError("%s: unbound variable" % word, fatal=True)
+        raise ArithError("%s: not an integer literal" % word)
+    sign, hexa, octa, dec, base, digits = m.groups()
+    if hexa is not None:
+        v = int(hexa[2:], 16) if len(hexa) > 2 else 0
+    elif octa is not None:
+        if re.search(r"[89]", octa):
+            raise ArithError("%s: value too great for base" % octa)
+        v = int(octa, 8) if octa else 0
+    elif dec is not None:
+        v = int(dec)
+    else:
+        b = int(base)
+        if b < 2 or b > 64:
+            raise ArithError("%s: invalid arithmetic base" % s.strip())
+        v = 0
+        for ch in digits:
+            if ch.isdigit():
+                d = int(ch)
+            elif "a" <= ch <= "z":
+                d = ord(ch) - 97 + 10
+            elif "A" <= ch <= "Z":
+                d = ord(ch) - 65 + (10 if b <= 36 else 36)
+            elif ch == "@":
+                d = 62
+            else:
+                d = 63
+            if d >= b:
+                raise ArithError("%s: value too great for base" % s.strip())
+            v = v * b + d
+    v = _wrap(v)
+    return _wrap(-v) if sign == "-" else v
+
+
+def tdiv(a, b):
+    """Division truncating toward zero, as $(( )) does."""
+    if b == 0:
+        raise ArithError("division by 0")
+    q = abs(a) // abs(b)
+    return _wrap(-q if (a < 0) != (b < 0) else q)
+
+
+# --- small path helpers (the coreutils spellings, in process) --------------------------------------
+def dirname(p):
+    if not p:
+        return "."
+    s = p.rstrip("/")
+    if s == "":
+        return "/"
+    i = s.rfind("/")
+    if i < 0:
+        return "."
+    s = s[:i].rstrip("/")
+    return s if s else "/"
+
+
+def readable(p):
+    try:
+        return os.access(p, os.R_OK)
+    except (OSError, ValueError):
+        return False
+
+
+def isdir(p):
+    try:
+        return os.path.isdir(p)
+    except (OSError, ValueError):
+        return False
+
+
+def exists(p):
+    try:
+        return os.path.exists(p)
+    except (OSError, ValueError):
+        return False
+
+
+_cache = {}
+
+
+def read_bytes(p):
+    """The file's bytes, read once per path. Raises OSError."""
+    b = _cache.get(p)
+    if b is None:
+        with open(p, "rb") as fh:
+            b = fh.read()
+        _cache[p] = b
+    return b
+
+
+def bytes_of(p):
+    """wc -c: the size in bytes, 0 for a file that is not readable."""
+    if not readable(p):
+        return 0
+    try:
+        return len(read_bytes(p))
+    except OSError as e:
+        err("wc: 'standard input': %s\n" % os.strerror(e.errno or errno.EIO))
+        return 0
+
+
+def text_of(b):
+    return b.decode(CODEC, "surrogateescape" if UTF8 else "strict")
+
+
+def lines_of(b):
+    """awk's records: split on newline, no empty record after a final newline."""
+    t = text_of(b)
+    if t == "":
+        return []
+    ls = t.split("\n")
+    if ls[-1] == "":
+        ls.pop()
+    return ls
+
+
+# --- budget and environment ------------------------------------------------------------------------
+def env_set(name):
+    """True when the variable is set and non-empty (${VAR:+x} in the shell)."""
+    return bool(os.environ.get(name))
+
+
+def unbound(name):
+    err("context-footprint: %s: unbound variable\n" % name)
+    sys.exit(1)
+
+
+HELP_LINES = (3, 18)           # this file's lines that carry the --help text (1-based, inclusive)
+
+
+def help_text():
+    with open(os.path.realpath(__file__), "rb") as fh:
+        lines = fh.read().decode("utf-8").split("\n")
+    parts = []
+    for ln in lines[HELP_LINES[0] - 1:HELP_LINES[1]]:
+        if ln.startswith("# "):
+            ln = ln[2:]
+        elif ln.startswith("#"):
+            ln = ln[1:]
+        parts.append(ln + "\n")
+    return "".join(parts)
+
+
+USAGE = (
+    "\nUsage: context-footprint [--json] [--check] [--no-delta] [--no-hook-probe]\n"
+    "  budget (tokens)  CONTEXT_BUDGET_TOKENS, else the one integer in\n"
+    "                   ~/.dotlocal/context-budget (a domain's own target), else 25000.\n"
+    "  --no-hook-probe  do not execute plugin SessionStart hooks to size their\n"
+    "                   injected output; that row then reports UNMEASURED.\n"
+)
+
+
+def domain_budget(budget_file, default):
+    """The first non-blank, non-comment line of the domain file, trimmed; reports a bad one."""
+    try:
+        raw = read_bytes(budget_file)
+    except OSError as e:
+        err("sed: can't read %s: %s\n" % (budget_file, os.strerror(e.errno or errno.EIO)))
+        raw = b""
+    val = ""
+    for ln in lines_of(raw):
+        ln = ln.split("#", 1)[0]
+        if ln.strip(SPACE) == "":
+            continue
+        val = ln.strip(SPACE)
+        break
+    if val == "":
+        err("context-footprint: %s has no value; using the default budget %s\n" % (budget_file, default))
+        return default
+    if not re.fullmatch(r"[1-9][0-9]*", val):
+        err('context-footprint: %s: "%s" is not a positive integer; using the default budget %s\n'
+            % (budget_file, val, default))
+        return default
+    return val
+
+
+# --- component rows ----------------------------------------------------------------------------------
+class Meter(object):
+    def __init__(self, home_dir, root, probe_hooks):
+        self.home = home_dir
+        self.root = root
+        self.probe_hooks = probe_hooks
+        self.rows = []              # (label, bytes, detail)
+        self._enabled = None
+
+    def add_row(self, label, nbytes, detail=""):
+        self.rows.append((label, nbytes, detail))
+
+    # @imports: the "seen" string is the chain of ancestors, as the shell's subshells made it.
+    def import_bytes(self, f, seen):
+        if (" " + f + " ") in (" " + seen + " "):
+            return 0
+        seen = seen + " " + f
+        if not readable(f):
+            return 0
+        d = dirname(f)
+        try:
+            data = read_bytes(f)
+        except OSError:
+            return 0
+        if b"\0" in data:
+            return 0                # grep reports a binary file, not its lines
+        total = 0
+        for line in lines_of(data):
+            if not line.startswith("@"):
+                continue
+            target = line[1:]
+            if not target:
+                continue
+            if target.startswith("/"):
+                pass
+            elif target.startswith("~"):
+                target = self.home + target[1:]
+            else:
+                target = d + "/" + target
+            if not readable(target):
+                continue
+            total += bytes_of(target) + self.import_bytes(target, seen)
+        return total
+
+    def global_row(self):
+        g = self.home + "/.claude/CLAUDE.md"
+        if readable(g):
+            gi = self.import_bytes(g, "")
+            self.add_row("global CLAUDE.md", bytes_of(g), "~/.claude/CLAUDE.md")
+            if gi > 0:
+                self.add_row("  + its @imports", gi, "resolved transitively")
+        else:
+            self.add_row("global CLAUDE.md", -1, "%s unreadable" % g)
+        return g
+
+    def project_rows(self, g):
+        # The walk has no .git boundary. Prepended: it runs cwd -> root but a session LOADS
+        # root -> cwd, and a table that lists them backwards invites mis-attribution.
+        d = self.root
+        chain = []
+        while True:
+            if readable(d + "/CLAUDE.md"):
+                chain.insert(0, d + "/CLAUDE.md")
+            if d == "/":
+                break
+            nd = dirname(d)
+            if nd == d:
+                break               # a relative root: the shell version looped here forever
+            d = nd
+        for f in chain:
+            if f == g:
+                continue
+            short = f
+            if f.startswith(self.home + "/"):
+                short = "~" + f[len(self.home):]
+            self.add_row("project CLAUDE.md", bytes_of(f), short)
+
+    def rules_row(self):
+        # Enumerated by LISTING the directory, never by a guessed name pattern.
+        rd = self.home + "/.claude/rules"
+        if isdir(rd) and readable(rd):
+            rb = rn = 0
+            try:
+                # find does not follow a symlink named on its command line, so a rules directory
+                # that is a symlink lists nothing
+                for e in ([] if os.path.islink(rd) else os.scandir(rd)):
+                    if e.name.endswith(".md") and e.is_file(follow_symlinks=False):
+                        rb += bytes_of(rd + "/" + e.name)
+                        rn += 1
+            except OSError:
+                pass
+            self.add_row("rules", rb, "%d file(s)" % rn)
+        elif exists(rd):
+            self.add_row("rules", -1, "not readable as a directory")
+
+    def memory_row(self):
+        slug = self.root.replace("/", "-")
+        mem = self.home + "/.claude/projects/" + slug + "/memory/MEMORY.md"
+        if readable(mem):
+            nb = bytes_of(mem)
+            try:
+                nl = read_bytes(mem).count(b"\n")
+            except OSError as e:
+                err("wc: 'standard input': %s\n" % os.strerror(e.errno or errno.EIO))
+                nl = 0
+            self.add_row("memory index", nb, "%d lines" % nl)
+
+    # Skill and agent DESCRIPTIONS. Only the frontmatter description is always-on; the body loads
+    # on demand. That ratio is the argument for moving a rule out of always-on text into a skill.
+    def desc_bytes(self, f):
+        try:
+            data = read_bytes(f)
+        except OSError as e:
+            raise ArithError("%s: %s (a definition that cannot be read)" % (f, os.strerror(e.errno or errno.EIO)))
+        n = 0
+        d = False
+        for i, line in enumerate(lines_of(data), 1):
+            if i == 1 and line != "---":
+                break
+            if i > 1 and re.fullmatch("---" + SPACE_RE + "*", line):
+                break
+            if line.startswith("description:"):
+                d = True
+                n += len(line[12:]) + 1
+                continue
+            if d and line[:1] != "" and line[0] in SPACE:
+                n += len(line) + 1
+                continue
+            if d:
+                d = False
+        return n
+
+    @staticmethod
+    def find_files(top, match):
+        """find -L TOP -name PATTERN -type f, without following a loop."""
+        found = []
+
+        def rec(path, ancestors):
+            try:
+                st = os.stat(path)
+            except OSError:
+                return
+            key = (st.st_dev, st.st_ino)
+            if key in ancestors:
+                return
+            ancestors = ancestors | {key}
+            try:
+                entries = list(os.scandir(path))
+            except OSError:
+                return
+            for e in entries:
+                p = path + "/" + e.name
+                try:
+                    if e.is_dir():
+                        rec(p, ancestors)
+                    elif e.is_file() and match(e.name):
+                        found.append(p)
+                except OSError:
+                    continue
+
+        rec(top, frozenset())
+        return found
+
+    def sum_defs(self, label, match, dirs):
+        b = n = unread = 0
+        seen = ""
+        for d in dirs:
+            if not exists(d):
+                continue
+            if not isdir(d) or not readable(d):
+                unread += 1
+                continue
+            for f in self.find_files(d, match):
+                real = os.path.realpath(f)
+                if (" " + real + " ") in (" " + seen + " "):
+                    continue        # never double-count a symlinked definition
+                seen = seen + " " + real
+                try:
+                    b += self.desc_bytes(f)
+                except ArithError as e:
+                    # the shell's `b + ` with nothing to add: the whole component was abandoned,
+                    # the row never added, and the run went on
+                    err("context-footprint: %s\n" % e.msg)
+                    return
+                n += 1
+        if n == 0 and unread > 0:
+            self.add_row(label, -1, "%d path(s) unreadable (sandbox mask?)" % unread)
+        else:
+            detail = "%d definition(s)" % n
+            if unread > 0:
+                detail += ", %d path(s) UNREADABLE" % unread
+            self.add_row(label, b, detail)
+
+    # --- plugin-delivered context ----------------------------------------------------------------------
+    # Only ENABLED plugins are counted. A disabled plugin stays fully cached on disk and costs
+    # nothing in context.
+    def enabled_plugins(self):
+        if self._enabled is not None:
+            return self._enabled
+        keys = []
+        settings = self.home + "/.claude/settings.json"
+        if readable(settings):
+            try:
+                inblk = False
+                for line in lines_of(read_bytes(settings)):
+                    if re.search('"enabledPlugins"' + SPACE_RE + "*:", line):
+                        inblk = True
+                        continue
+                    if inblk and re.match(SPACE_RE + "*\\}", line):
+                        inblk = False
+                    if inblk and re.search(":" + SPACE_RE + "*true", line):
+                        m = re.search('"[^"]+"', line)
+                        if m:
+                            keys.append(m.group(0)[1:-1])
+            except OSError:
+                pass
+        self._enabled = keys
+        return keys
+
+    def newest_dir(self, key):
+        """The last-sorting version directory the plugin has cached, with a trailing slash."""
+        plug = key.rsplit("@", 1)[0] if "@" in key else key
+        mkt = key.split("@", 1)[1] if "@" in key else key
+        base = self.home + "/.claude/plugins/cache/" + mkt + "/" + plug
+        try:
+            names = sorted(os.listdir(base))
+        except OSError:
+            return ""
+        newest = ""
+        for name in names:
+            if name.startswith("."):
+                continue
+            if isdir(base + "/" + name):
+                newest = base + "/" + name + "/"
+        return newest
+
+    def plugin_subdirs(self, sub):
+        res = []
+        for key in self.enabled_plugins():
+            if not key:
+                continue
+            newest = self.newest_dir(key)
+            if newest and isdir(newest + sub):
+                res.append(newest + sub)
+        return res
+
+    def plugin_rows(self):
+        pd = self.plugin_subdirs("skills")
+        if pd:
+            self.sum_defs("plugin skills", lambda n: n == "SKILL.md", pd)
+        pd = self.plugin_subdirs("commands") + self.plugin_subdirs("agents")
+        if pd:
+            self.sum_defs("plugin cmds/agents", lambda n: n.endswith(".md"), pd)
+
+    # The channel no description-based accounting can see. A plugin may register a SessionStart
+    # hook whose stdout is injected into the prompt verbatim on every startup/clear/compact. It is
+    # measured by RUNNING the hook, because its output is computed, not declarable. That is the one
+    # place this tool is not purely read-only, so --no-hook-probe turns it off and the row then
+    # reports as unmeasured rather than as zero. A zero here would be a lie in the shape of a
+    # measurement.
+    def hook_row(self):
+        hook_bytes = hook_n = hook_skipped = 0
+        bounded = bool(shutil.which("timeout") or shutil.which("gtimeout"))
+        for key in self.enabled_plugins():
+            if not key:
+                continue
+            root = self.newest_dir(key)
+            if not root:
+                continue
+            hooks_json = root + "hooks/hooks.json"
+            if not readable(hooks_json):
+                continue
+            try:
+                data = read_bytes(hooks_json)
+            except OSError:
+                continue
+            if b'"SessionStart"' not in data:
+                continue
+            hook_n += 1
+            if not self.probe_hooks:
+                hook_skipped += 1
+                continue
+            cmd = ""
+            for line in lines_of(data):
+                m = re.search('^.*"command"' + SPACE_RE + "*:" + SPACE_RE + '*"(.*)".*$', line)
+                if m:
+                    cmd = m.group(1)
+                    break
+            cmd = cmd.replace('\\"', '"')
+            root_noslash = root[:-1] if root.endswith("/") else root
+            cmd = cmd.replace("${CLAUDE_PLUGIN_ROOT}", root_noslash)
+            env = _original_env()
+            env["CLAUDE_PLUGIN_ROOT"] = root_noslash
+            try:
+                cp = subprocess.run(["bash", "-c", cmd], env=env, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                    timeout=5 if bounded else None)
+                raw = cp.stdout
+            except subprocess.TimeoutExpired as e:
+                raw = e.stdout or b""
+            except OSError:
+                raw = b""
+            if b"\0" in raw:
+                err("context-footprint: warning: command substitution: ignored null byte in input\n")
+            raw = raw.replace(b"\0", b"").rstrip(b"\n")
+            if raw:
+                hook_bytes += len(text_of(raw))
+            else:
+                hook_skipped += 1
+        if hook_n > 0:
+            if hook_bytes > 0:
+                detail = "%d plugin hook(s)" % hook_n
+                if hook_skipped > 0:
+                    detail += ", %d UNMEASURED" % hook_skipped
+                self.add_row("plugin hook injection", hook_bytes, detail)
+            else:
+                self.add_row("plugin hook injection", -1, "%d hook(s) present, not probed" % hook_n)
+
+    def collect(self):
+        g = self.global_row()
+        self.project_rows(g)
+        self.rules_row()
+        self.memory_row()
+        self.sum_defs("skill descriptions", lambda n: n == "SKILL.md",
+                      [self.home + "/.claude/skills", self.root + "/.claude/skills"])
+        self.sum_defs("agent descriptions", lambda n: n.endswith(".md"),
+                      [self.home + "/.claude/agents", self.root + "/.claude/agents"])
+        self.plugin_rows()
+        self.hook_row()
+
+
+# --- reporting -----------------------------------------------------------------------------------------
+def json_esc(s):
+    return s.replace("\\", "\\\\").replace('"', '\\"').replace("\t", " ")
+
+
+def logical_cwd():
+    pwd = os.environ.get("PWD", "")
+    if pwd.startswith("/"):
+        try:
+            if os.path.samestat(os.stat(pwd), os.stat(".")):
+                return pwd
+        except OSError:
+            pass
+    return os.getcwd()
+
+
+def run(argv):
+    # Bytes per token: a rough divisor for English markdown; tables and code run denser. Every
+    # token figure printed is an ESTIMATE and is labeled as one -- this is not a tokenizer.
+    bpt_raw = "4"
+    if env_set("CONTEXT_BYTES_PER_TOKEN"):
+        bpt_raw = os.environ["CONTEXT_BYTES_PER_TOKEN"]
+
+    # Provisional, and meant to be reviewed. A target to measure against, NOT a derived capacity
+    # limit. Precedence: CONTEXT_BUDGET_TOKENS, then the domain's own value in
+    # ~/.dotlocal/context-budget (one positive integer of tokens; blank lines and # comments
+    # ignored), then this default. A domain value that is not usable is reported and the default kept.
+    budget_raw = "25000"
+    if env_set("CONTEXT_BUDGET_TOKENS"):
+        budget_raw = os.environ["CONTEXT_BUDGET_TOKENS"]
+    else:
+        base = os.environ.get("CONTEXT_FOOTPRINT_HOME", "")
+        if not base:
+            if "HOME" not in os.environ:
+                unbound("HOME")
+            base = os.environ["HOME"]
+        budget_file = base + "/.dotlocal/context-budget"
+        if os.path.isfile(budget_file):
+            budget_raw = domain_budget(budget_file, budget_raw)
+
+    if "HOME" not in os.environ:
+        unbound("HOME")
+    home = os.environ["HOME"]
+    state = home + "/.local/state/context-footprint/last.tsv"
+    if env_set("CONTEXT_FOOTPRINT_STATE"):
+        state = os.environ["CONTEXT_FOOTPRINT_STATE"]
+    root = logical_cwd()
+    if env_set("CONTEXT_FOOTPRINT_ROOT"):
+        root = os.environ["CONTEXT_FOOTPRINT_ROOT"]
+    home_dir = home
+    if env_set("CONTEXT_FOOTPRINT_HOME"):
+        home_dir = os.environ["CONTEXT_FOOTPRINT_HOME"]
+
+    json_out = do_check = quiet_delta = False
+    probe_hooks = True
+    for a in argv:
+        if a == "--json":
+            json_out = True
+        elif a == "--check":
+            do_check = True
+        elif a == "--no-delta":
+            quiet_delta = True
+        elif a == "--no-hook-probe":
+            probe_hooks = False
+        elif a in ("-h", "--help"):
+            out(help_text() + USAGE)
+            return 0
+        else:
+            die("unknown argument '%s' (see --help)" % a)
+
+    meter = Meter(home_dir, root, probe_hooks)
+    meter.collect()
+    rows = meter.rows
+
+    total = 0
+    unreadable = 0
+    for _label, b, _detail in rows:
+        if b < 0:
+            unreadable += 1
+        else:
+            total += b
+    # The shell computed each figure on its own line. A value it could not evaluate abandoned that
+    # line and left the variable unset; the first later use of an unset variable stopped the run
+    # (exit 1), and a figure that was never used cost nothing. A NAME in place of a number was
+    # fatal at once. Both are kept: None below is "unset".
+    def figure(fn):
+        try:
+            return fn()
+        except ArithError as e:
+            err("context-footprint: %s\n" % e.msg)
+            if e.fatal:
+                sys.exit(1)
+            return None
+
+    def need(name, v):
+        if v is None:
+            err("context-footprint: %s: unbound variable\n" % name)
+            sys.exit(1)
+        return v
+
+    tokens = figure(lambda: tdiv(total, arith(bpt_raw)))
+    budget_bytes = figure(lambda: _wrap(arith(budget_raw) * arith(bpt_raw)))
+
+    prev_total = ""
+    if readable(state):
+        try:
+            for ln in lines_of(read_bytes(state)):
+                parts = ln.split("\t")
+                if parts[0] == "TOTAL":
+                    prev_total = parts[1] if len(parts) > 1 else ""
+        except OSError:
+            pass
+
+    def det(r):                      # cut -f3: a tab inside a detail ends it
+        return r[2].split("\t")[0]
+
+    if json_out:
+        s = '{"total_bytes":%d,"est_tokens":%d,"budget_tokens":%s,"unreadable_components":%d,' % (
+            total, need("tokens", tokens), budget_raw, unreadable)
+        if prev_total != "":
+            s += '"prev_total_bytes":%s,' % prev_total
+        s += '"components":['
+        s += ",".join('{"label":"%s","bytes":%d,"detail":"%s"}' % (json_esc(r[0]), r[1], json_esc(det(r)))
+                      for r in rows)
+        s += "]}\n"
+        out(s)
+    else:
+        bar = "-" * 74
+        out("\n  %-26s %10s %7s  %s\n" % ("COMPONENT", "BYTES", "SHARE", "DETAIL"))
+        out("  %s\n" % bar)
+        for r in rows:
+            if r[1] < 0:
+                out("  %-26s %10s %7s  %s\n" % (r[0], "UNREADABLE", "-", det(r)))
+            else:
+                pct = r[1] * 100 // total if total > 0 else 0
+                out("  %-26s %10d %6d%%  %s\n" % (r[0], r[1], pct, det(r)))
+        out("  %s\n" % bar)
+        out("  %-26s %10d\n" % ("TOTAL", total))
+        out("  %-26s %10s  (estimate at %s bytes/token)\n"
+            % ("est. tokens", "~%d" % need("tokens", tokens), bpt_raw))
+        out("  %-26s %10s  (~%d bytes)\n" % ("budget", budget_raw, need("budget_bytes", budget_bytes)))
+        if total > budget_bytes:
+            out("\n  OVER BUDGET by ~%d tokens. Reporting only -- nothing is blocked.\n"
+                % tdiv(total - budget_bytes, arith(bpt_raw)))
+        else:
+            out("\n  Within budget: ~%d tokens of headroom.\n" % tdiv(budget_bytes - total, arith(bpt_raw)))
+        complete = True
+        if not quiet_delta and prev_total != "":
+            dd = figure(lambda: _wrap(total - arith(prev_total)))
+            if dd is None:
+                complete = False       # the whole if-block was abandoned, as the shell's was
+            elif dd == 0:
+                out("  Unchanged since last run.\n")
+            else:
+                out("  Delta since last run: %+d bytes (~%+d tokens).\n" % (dd, tdiv(dd, arith(bpt_raw))))
+        # Repeated at the bottom because a reader scanning for a total would otherwise take it as
+        # measured. With anything unreadable the total is a FLOOR, not a measurement.
+        if complete:
+            if unreadable > 0:
+                out("\n  %d component(s) UNREADABLE -- the total above is a LOWER BOUND, not a measurement.\n"
+                    % unreadable)
+            out("\n")
+
+    if not quiet_delta:
+        try:
+            os.makedirs(dirname(state), exist_ok=True)
+            made = True
+        except OSError:
+            made = False
+        if made:
+            body = "".join("%s\t%d\t%s\n" % r for r in rows)
+            body += "TOTAL\t%d\t%d\n" % (total, int(time.time()))
+            try:
+                with open(state, "wb") as fh:
+                    fh.write(body.encode("utf-8", "surrogateescape"))
+            except OSError as e:
+                err("context-footprint: %s: %s\n" % (state, os.strerror(e.errno or errno.EIO)))
+
+    if do_check and total > need("budget_bytes", budget_bytes):
+        return 1
+    return 0
+
+
+def main():
+    try:
+        code = run(sys.argv[1:])
+    except Abort as e:
+        err("context-footprint: %s\n" % e.msg)
+        code = e.code
+    sys.exit(code)
+
+
+if __name__ == "__main__":
+    main()
