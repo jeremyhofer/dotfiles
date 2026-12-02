@@ -123,9 +123,9 @@ test-fleet-canonicals-place.sh      private_dot_local/bin/executable_fleet-canon
 test-fleet-canonicals-requests.py   private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_fleet-canonicals-queue private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_claude-usage-override
 test-fleet-decl.sh                  private_dot_local/bin/executable_fleet-decl
 # fleet-repo runs fleet-decl from beside itself, and git-clone-worktree runs fleet-repo the same way.
-test-fleet-repo.sh                  private_dot_local/bin/executable_fleet-repo private_dot_local/bin/executable_fleet-decl
-test-git-clone-worktree.sh          private_dot_local/bin/executable_git-clone-worktree private_dot_local/bin/executable_fleet-repo private_dot_local/bin/executable_fleet-decl
-test-worktree-post-create.sh        private_dot_local/bin/executable_git-clone-worktree private_dot_local/bin/executable_fleet-repo private_dot_local/bin/executable_fleet-decl
+test-fleet-repo.sh                  private_dot_local/bin/executable_fleet-repo private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_worktrees-subvolume
+test-git-clone-worktree.sh          private_dot_local/bin/executable_git-clone-worktree private_dot_local/bin/executable_fleet-repo private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_worktrees-subvolume
+test-worktree-post-create.sh        private_dot_local/bin/executable_git-clone-worktree private_dot_local/bin/executable_fleet-repo private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_worktrees-subvolume
 test-git-ai-coauthor.sh             private_dot_local/bin/executable_git-ai-coauthor
 test-git-secret-scan.sh             private_dot_local/bin/executable_git-secret-scan dot_config/gitleaks/floor.toml
 test-git-snapshot.sh                private_dot_local/bin/executable_git-snapshot
@@ -192,6 +192,7 @@ test-wt-config-gen.sh               private_dot_local/bin/executable_wt-config-g
 # Its flag-readers arm reads every template in the source, wherever it is, so any edit re-runs it
 # (about 10 s; a template-only glob would need ** mid-pattern, which the plugin refuses).
 tree test-wt-config-gen.sh          **
+test-worktrees-subvolume.py         private_dot_local/bin/executable_worktrees-subvolume dot_config/worktrunk/base.toml.tmpl .chezmoitemplates/worktrunk.worktree-dir tests/git-isolated.gitconfig
 test-wt-fetch-base.sh               private_dot_local/bin/executable_wt-fetch-base private_dot_local/bin/executable_wt-config-gen dot_config/worktrunk/base.toml.tmpl .chezmoitemplates/* .chezmoidata.yaml .chezmoidata/*
 
 # --- setup/, run from the checkout -------------------------------------------------------------

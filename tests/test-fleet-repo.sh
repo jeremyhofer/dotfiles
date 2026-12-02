@@ -65,6 +65,10 @@ printf '#!/bin/sh\nexec python3 "%s" "$@"\n' "$TOOL" > "$TMP/bin/fleet-repo"
 # record in process); it is kept correct for one that does.
 printf '#!/bin/sh\nexec python3 "%s" "$@"\n' "$DECL" > "$TMP/bin/fleet-decl"
 chmod +x "$TMP/bin/fleet-repo" "$TMP/bin/fleet-decl"; export PATH="$TMP/bin:$PATH"
+# clone and update run worktrees-subvolume (from beside fleet-repo) on Linux. A mount table naming no
+# file reads to it as "not Linux", so every case does nothing there whatever filesystem TMPDIR is on;
+# the subvolume arm below gives it a table of its own.
+export WORKTREES_SUBVOLUME_MOUNTINFO="$TMP/no-mount-table"
 
 WS="$TMP/ws"; mkdir -p "$WS"
 
@@ -824,6 +828,37 @@ FR clone ubad > "$TMP/out" 2>&1; rc=$?
 check "a worktree-dir that is not a plain relative directory: exit 2, named, nothing made" \
   '[ "$rc" = 2 ] && grep -q "worktree-dir" "$TMP/out" && [ ! -e dom/ubad ] && [ ! -e dom/outside ]'
 rm -f "$wdfile"
+
+# --- .claude/worktrees as a btrfs subvolume ----------------------------------------------------
+# A mount table calling this suite's directory btrfs, and a stub `btrfs` that logs its arguments,
+# whether the declared worktree existed yet, and makes the directory (a plain one: so the tool
+# reports that the create did not give a subvolume, which fleet-repo must take as a NOTE).
+if [ "$(uname -s)" = Linux ]; then
+  SV="$TMP/subvol"; mkdir -p "$SV/dom" "$SV/bin"; cd "$SV" || exit 1
+  realtmp=$(cd "$TMP" && pwd -P)
+  printf '1 0 0:1 / / rw - tmpfs none rw\n2 1 0:2 / %s rw - btrfs /dev/x rw\n' "$realtmp" > "$SV/mountinfo"
+  printf '#!/bin/sh\nd=$3; w=no; [ -e "$d/feature" ] && w=yes\nprintf "%%s %%s worktree-existed=%%s\\n" "$1" "$d" "$w" >> "%s/btrfs.log"\nmkdir "$d"\n' "$SV" > "$SV/bin/btrfs"
+  chmod +x "$SV/bin/btrfs"
+  printf 'projects:\n  usv:\n    path: dom/usv\n    url: %s\n    branch: main\n    worktrees:\n      - name: feature\n        path: .claude/worktrees/feature\n' "$(url st)" > mani.yaml
+  WORKTREES_SUBVOLUME_MOUNTINFO="$SV/mountinfo" PATH="$SV/bin:$PATH" FR clone usv > "$TMP/out" 2>&1; rc=$?
+  check "clone: .claude/worktrees goes through worktrees-subvolume before the declared worktree is made" \
+    '[ "$rc" = 0 ] && grep -qx "subvolume $realtmp/subvol/dom/usv/.claude/worktrees worktree-existed=no" "$SV/btrfs.log" && [ -d dom/usv/.claude/worktrees/feature ]'
+  check "clone: a create that gave no subvolume is a NOTE, not a failure" \
+    'grep -q "NOTE: .*\.claude/worktrees is not a subvolume" "$TMP/out"'
+  : > "$SV/btrfs.log"
+  WORKTREES_SUBVOLUME_MOUNTINFO="$SV/mountinfo" PATH="$SV/bin:$PATH" FR update --project usv > "$TMP/out" 2>&1; rc=$?
+  check "update: a .claude/worktrees holding a worktree is left alone (no create)" \
+    '[ "$rc" = 0 ] && [ ! -s "$SV/btrfs.log" ] && [ -d dom/usv/.claude/worktrees/feature ]'
+  git -C dom/usv worktree remove dom/usv/.claude/worktrees/feature 2>/dev/null || git -C dom/usv worktree remove "$SV/dom/usv/.claude/worktrees/feature"
+  WORKTREES_SUBVOLUME_MOUNTINFO="$SV/mountinfo" PATH="$SV/bin:$PATH" FR update --project usv > "$TMP/out" 2>&1; rc=$?
+  check "update: an empty .claude/worktrees goes through worktrees-subvolume" \
+    'grep -q "^subvolume .*/dom/usv/.claude/worktrees worktree-existed=no" "$SV/btrfs.log"'
+  FR clone usv > "$TMP/out" 2>&1; rc=$?
+  check "with no btrfs in the mount table nothing is created and nothing said" \
+    '[ "$rc" = 0 ] && ! grep -q "worktrees-subvolume\|NOTE: .*subvolume" "$TMP/out"'
+else
+  echo "SKIP: the .claude/worktrees subvolume arm (fleet-repo starts worktrees-subvolume on Linux only)"
+fi
 
 # --- the post-clone hook ------------------------------------------------------------------------
 # ~/.dotlocal/hooks/post-clone <absolute-repository-path> <project> runs after a manifest entry is

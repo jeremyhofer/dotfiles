@@ -33,7 +33,8 @@ codes, state files, caveats). This file is short on purpose: every session loads
   (read one declaration from the manifest; exit 2 = unreadable) · `mise-fleet-trust` (trust the
   mise configurations the manifest opts in; writes mise's miserc) · `wt-bootstrap` (a fresh
   worktree's frozen install) · `wt-fetch-base` (a new worktree starts from a fetched base) ·
-  `wt-config-gen` (worktrunk's user config).
+  `wt-config-gen` (worktrunk's user config) · `worktrees-subvolume` (a clone's `.claude/worktrees` as
+  a btrfs subvolume, so snapshots skip worktrees).
 - The fleet: `fleet-canonicals` (the long-running named sessions: status, up/down, refresh,
   handoffs, the request queue; skill `canonical-takeover`) · `fleet-canonicals-queue` (behind
   `fleet-canonicals request`) · `fleet-slot` (the timing slot, held only for timing measurements) · `fleet-wait` (a

@@ -120,4 +120,15 @@ copy-files = "if [ -f {{ primary_worktree_path }}/.worktreeinclude ]; then wt st
 fetch-base = "{% if base is defined %}if command -v wt-fetch-base >/dev/null 2>&1; then wt-fetch-base pre-start {{ base }}; elif [ \"$(git config --bool fetch-base.enabled)\" = true ]; then echo 'fetch-base is enabled but wt-fetch-base is not installed' >&2; exit 1; fi{% endif %}"
 
 [pre-switch]
-fetch-base = "if command -v wt-fetch-base >/dev/null 2>&1; then wt-fetch-base pre-switch {{ branch }}; elif [ \"$(git config --bool fetch-base.enabled)\" = true ]; then echo 'fetch-base is enabled but wt-fetch-base is not installed' >&2; exit 1; fi"
+# A STANDARD CLONE'S .claude/worktrees IS A BTRFS SUBVOLUME OF ITS OWN, so snapshots of the directory
+# holding the clone skip the worktrees and their dependency installs (worktrees-subvolume's header has
+# the why and what it gives up). pre-switch is the hook that runs before a new worktree's directory
+# exists, which is when an absent or empty .claude/worktrees can still become a subvolume; one that
+# holds a worktree is left as it is. It runs on every switch, creating or not, and is idempotent.
+# THE OPT-IN IS THE FILESYSTEM: off Linux (no /proc/self/mountinfo, tested without starting a
+# process), off btrfs, or in a bare container's checkout it does nothing; and where the tool is not
+# installed it does nothing. A failure is a warning and never blocks the switch: the worktree works in
+# a plain directory too. Claude Code's own worktrees (EnterWorktree, a subagent's worktree) go in the
+# same directory, so they land in the subvolume once it exists.
+worktrees-subvolume = "if [ -e /proc/self/mountinfo ] && command -v worktrees-subvolume >/dev/null 2>&1; then worktrees-subvolume {{ primary_worktree_path }} || true; fi"
+fetch-base ="if command -v wt-fetch-base >/dev/null 2>&1; then wt-fetch-base pre-switch {{ branch }}; elif [ \"$(git config --bool fetch-base.enabled)\" = true ]; then echo 'fetch-base is enabled but wt-fetch-base is not installed' >&2; exit 1; fi"

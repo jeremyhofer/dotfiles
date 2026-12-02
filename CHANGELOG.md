@@ -32,6 +32,29 @@ Entries are newest first.
 
 ---
 
+## 2026-12-02 (`.claude/worktrees` becomes a btrfs subvolume; nothing to do)
+
+Nothing to do. Pull and apply as usual. A new tool, `worktrees-subvolume`, and a new worktrunk hook.
+
+On btrfs, a standard clone's `.claude/worktrees` is now made a subvolume of its own, so a snapshot
+of the directory holding the clone leaves the worktrees out (it holds an empty directory there).
+Worktrees are created and removed many times a day, each with its own dependency install, and every
+snapshot taken while one was alive kept its space pinned until that snapshot expired. **What that
+gives up:** uncommitted work in a worktree is no longer restorable from those snapshots; commit at
+every checkpoint.
+
+- **worktrunk's `[pre-switch]`** gains a `worktrees-subvolume` entry: before a new worktree exists, an
+  absent or empty `.claude/worktrees` becomes a subvolume. It runs on every switch, does nothing off
+  Linux, off btrfs or in a bare container's checkout, and never blocks the switch.
+- **`fleet-repo clone` and `update`** do the same for a standard clone, before any declared worktree
+  is created; a failure is a NOTE.
+- **A `.claude/worktrees` that holds a worktree is left as it is**: a live worktree is never moved.
+  It converts the first time it is found empty. `worktrees-subvolume --check <repo>...` shows where
+  each repository stands. Claude Code's own worktrees (EnterWorktree, a subagent's) use the same
+  directory, so they land in the subvolume once it exists.
+- Off btrfs (macOS's APFS among them) nothing changes. It needs `btrfs-progs`; without it the hook
+  prints a warning and the worktree is made in a plain directory as before.
+
 ## 2026-12-02 (`test-fleet-repo.sh`'s `fleet-decl` stand-in runs Python; nothing to do)
 
 Nothing to do. Pull and apply as usual.

@@ -1,0 +1,303 @@
+#!/usr/bin/env python3
+"exec" "python3" "$0" "$@"
+# worktrees-subvolume -- make a repository's .claude/worktrees a btrfs subvolume of its own.
+#
+# The usage text (`worktrees-subvolume --help`) is USAGE below. This header says why the tool exists
+# and how it decides.
+#
+# WHY. A btrfs snapshot of a subvolume leaves out every subvolume nested inside it: the snapshot
+# holds an empty directory where the nested one was. Agent worktrees are created and removed many
+# times a day, each with its own dependency install, so a snapshot schedule on the directory that
+# holds the repositories captures every worktree alive at each snapshot, and keeps its space pinned
+# until the last snapshot holding it expires. With .claude/worktrees a subvolume of its own, those
+# snapshots skip it. What that gives up: uncommitted work in a worktree is no longer restorable
+# from those snapshots. Commit at every checkpoint.
+#
+# WHAT IT DOES, per repository root given:
+#   * absent      -> creates .claude (a plain directory) if needed, then .claude/worktrees as a
+#                    subvolume;
+#   * empty       -> removes the plain directory and creates the subvolume in its place;
+#   * holds files -> left exactly as it is. A live worktree is never moved: a session working in it
+#                    holds paths into it and would lose writes made during a copy. It converts the
+#                    first time it is found empty. `--check` reports it.
+#   * already a subvolume, or a symbolic link -> left as it is.
+# It acts only where it can: on Linux (judged by /proc/self/mountinfo existing), on a directory whose
+# filesystem is btrfs, in a standard clone (the root holds a .git DIRECTORY; a linked worktree or a
+# bare container's checkout holds a .git file and is skipped). Anywhere else it does nothing, prints
+# nothing and exits 0, so a caller need not know the filesystem. Only .claude/worktrees: the older
+# .worktrees directory is not converted.
+#
+# HOW IT TELLS. The filesystem type is read from /proc/self/mountinfo (the longest mount point that
+# contains the path), so no process is started to learn it. A directory on btrfs is a subvolume
+# exactly when its inode number is 256, the number btrfs gives every subvolume's root directory and
+# no other directory. `btrfs subvolume create` is the one process it starts, and only to change
+# something. Measured on Linux 7.3 with btrfs-progs: an unprivileged user may create a subvolume in a
+# directory it can write, inside a Claude Code sandbox too, and `rmdir` removes an EMPTY subvolume
+# (since Linux 4.18), so `rm -r` of a repository still works.
+#
+# CALLERS. worktrunk's [pre-switch] hook (dot_config/worktrunk/base.toml.tmpl), before a worktree is
+# made, and `fleet-repo clone` / `update` for a standard clone. Both treat a failure as a warning:
+# the worktree works in a plain directory too, only its snapshots cost more.
+#
+# One caution a caller should know: a hard link cannot cross a subvolume boundary, so a tool that
+# hard-links between the main checkout and a worktree falls back to copying (git itself does not;
+# a worktree shares objects through the main checkout's .git).
+#
+# Must load on Python 3.9 (the interpreter a hook may meet first on macOS): no `match`, no `X | Y`
+# type unions, no parenthesized context managers.
+import os
+import shutil
+import subprocess
+import sys
+
+USAGE = """worktrees-subvolume -- make a repository's .claude/worktrees a btrfs subvolume of its own.
+
+  worktrees-subvolume <repository>...          make it one where that is safe (below)
+  worktrees-subvolume --check <repository>...  report, change nothing
+  worktrees-subvolume -h | --help
+
+<repository> is a standard clone's root: the directory holding its .git directory. Anything else (a
+linked worktree, a bare container's checkout, a path that is not a clone) is skipped silently.
+
+Made a subvolume when .claude/worktrees is absent or empty. A directory holding anything is left as
+it is, because a live worktree is never moved; it converts the first time it is found empty. Off
+Linux, or on a filesystem that is not btrfs, nothing is done and nothing printed.
+
+Output: one line per repository changed ("created" or "converted"), and a WARNING on stderr for one
+that could not be. --check prints one line per repository: subvolume, absent, empty, holds N
+entries, a symbolic link, not btrfs, not Linux or not a standard clone.
+
+  exit 0  done, or nothing to do; for --check, every one is a subvolume or out of scope
+  exit 1  one could not be made (`btrfs` not on PATH, or its create failed); for --check, one is
+          absent, empty, holds entries or is a symbolic link
+  exit 2  bad usage
+
+WORKTREES_SUBVOLUME_MOUNTINFO names the mount table read instead of /proc/self/mountinfo (tests).
+"""
+
+SUBDIR = (".claude", "worktrees")
+SUBVOLUME_ROOT_INODE = 256  # BTRFS_FIRST_FREE_OBJECTID: every subvolume's root directory, and only it
+
+
+def out(text):
+    sys.stdout.write(text)
+    sys.stdout.flush()
+
+
+def warn(text):
+    sys.stderr.write("worktrees-subvolume: WARNING: %s\n" % text)
+    sys.stderr.flush()
+
+
+def mountinfo_path():
+    return os.environ.get("WORKTREES_SUBVOLUME_MOUNTINFO", "/proc/self/mountinfo")
+
+
+def unescape(field):
+    """mountinfo writes space, tab, newline and backslash in a path as a three-digit octal escape."""
+    res = []
+    i = 0
+    while i < len(field):
+        c = field[i]
+        if c == "\\" and i + 4 <= len(field) and field[i + 1:i + 4].isdigit():
+            res.append(chr(int(field[i + 1:i + 4], 8)))
+            i += 4
+            continue
+        res.append(c)
+        i += 1
+    return "".join(res)
+
+
+def read_mounts():
+    """[(mount point, filesystem type)], or None where the table cannot be read (not Linux)."""
+    try:
+        with open(mountinfo_path(), "r", encoding="utf-8", errors="surrogateescape") as f:
+            lines = f.read().split("\n")
+    except OSError:
+        return None
+    mounts = []
+    for line in lines:
+        parts = line.split(" ")
+        # id parent major:minor root mount-point options [optional fields...] - type source super
+        if len(parts) < 7 or "-" not in parts[6:]:
+            continue
+        dash = parts.index("-", 6)
+        if dash + 1 >= len(parts):
+            continue
+        mounts.append((unescape(parts[4]), parts[dash + 1]))
+    return mounts
+
+
+def fstype(mounts, path):
+    """The type of the filesystem holding path (the nearest existing ancestor when it is absent)."""
+    p = os.path.realpath(path)
+    while not os.path.exists(p) and p != "/":
+        p = os.path.dirname(p)
+    best = None
+    best_len = -1
+    for mp, t in mounts:
+        if p == mp or mp == "/" or p.startswith(mp.rstrip("/") + "/"):
+            # The later of two equal mount points is the one on top.
+            if len(mp) >= best_len:
+                best, best_len = t, len(mp)
+    return best
+
+
+def is_subvolume(path):
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    import stat
+    return stat.S_ISDIR(st.st_mode) and st.st_ino == SUBVOLUME_ROOT_INODE
+
+
+def standard_clone(root):
+    g = os.path.join(root, ".git")
+    return os.path.isdir(g) and not os.path.islink(g)
+
+
+def state(root, mounts):
+    """(word, detail) for one repository: what --check prints and what make() acts on."""
+    if mounts is None:
+        return "not-linux", ""
+    if not standard_clone(root):
+        return "not-standard", ""
+    d = os.path.join(root, *SUBDIR)
+    if fstype(mounts, d) != "btrfs":
+        return "not-btrfs", ""
+    if os.path.islink(d):
+        return "symlink", ""
+    if not os.path.exists(d):
+        return "absent", ""
+    if not os.path.isdir(d):
+        return "not-directory", ""
+    if is_subvolume(d):
+        return "subvolume", ""
+    try:
+        n = len(os.listdir(d))
+    except OSError as e:
+        return "unreadable", e.strerror or str(e)
+    return ("empty", "") if n == 0 else ("holds", str(n))
+
+
+def create(d):
+    """Run `btrfs subvolume create d`. Returns an error text, or None once d is a subvolume."""
+    exe = shutil.which("btrfs")
+    if not exe:
+        return "`btrfs` is not on PATH (btrfs-progs), so %s could not be made a subvolume" % d
+    try:
+        r = subprocess.run([exe, "subvolume", "create", d], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           universal_newlines=True)
+    except OSError as e:
+        return "could not run %s: %s" % (exe, e.strerror or e)
+    if r.returncode != 0:
+        return "`btrfs subvolume create %s` failed (exit %d): %s" % (d, r.returncode, r.stdout.strip())
+    if not is_subvolume(d):
+        return "`btrfs subvolume create %s` exited 0, but %s is not a subvolume (its inode is not %d)" % (
+            d, d, SUBVOLUME_ROOT_INODE)
+    return None
+
+
+def make(root, mounts):
+    """Returns 0 when nothing failed, else 1."""
+    word, _ = state(root, mounts)
+    d = os.path.join(root, *SUBDIR)
+    if word == "absent":
+        parent = os.path.dirname(d)
+        made_parent = not os.path.exists(parent)
+        try:
+            os.makedirs(parent, exist_ok=True)
+        except OSError as e:
+            warn("could not create %s: %s" % (parent, e.strerror or e))
+            return 1
+        problem = create(d)
+        if problem:
+            if os.path.isdir(d) and not is_subvolume(d):
+                _rmdir_quietly(d)
+            if made_parent:
+                _rmdir_quietly(parent)
+            warn(problem)
+            return 1
+        out("worktrees-subvolume: %s: created as a subvolume\n" % d)
+        return 0
+    if word == "empty":
+        try:
+            os.rmdir(d)
+        except OSError:
+            return 0  # something arrived since it was read empty: leave it, it converts later
+        problem = create(d)
+        if problem:
+            if not os.path.exists(d):
+                try:
+                    os.mkdir(d)  # put the plain directory back
+                except OSError:
+                    pass
+            warn(problem)
+            return 1
+        out("worktrees-subvolume: %s: converted to a subvolume (it was an empty directory)\n" % d)
+        return 0
+    return 0
+
+
+def _rmdir_quietly(p):
+    try:
+        os.rmdir(p)
+    except OSError:
+        pass
+
+
+CHECK_TEXT = {
+    "not-linux": "not Linux (no mount table); nothing to do",
+    "not-standard": "not a standard clone's root (no .git directory); skipped",
+    "not-btrfs": "not on btrfs; nothing to do",
+    "symlink": "a symbolic link; left as it is",
+    "absent": "absent; made a subvolume when it is next ensured",
+    "not-directory": "not a directory; left as it is",
+    "subvolume": "a subvolume",
+    "empty": "an empty plain directory; converts when it is next ensured",
+}
+CHECK_FAILS = ("symlink", "absent", "not-directory", "empty", "holds", "unreadable")
+
+
+def check(root, mounts):
+    word, detail = state(root, mounts)
+    d = os.path.join(root, *SUBDIR)
+    if word == "holds":
+        text = "a plain directory holding %s %s; converts once it is empty" % (
+            detail, "entry" if detail == "1" else "entries")
+    elif word == "unreadable":
+        text = "unreadable: %s" % detail
+    else:
+        text = CHECK_TEXT[word]
+    out("%s: %s\n" % (d, text))
+    return 1 if word in CHECK_FAILS else 0
+
+
+def main(argv):
+    mode_check = False
+    roots = []
+    for a in argv:
+        if a in ("-h", "--help"):
+            out(USAGE)
+            return 0
+        if a == "--check":
+            mode_check = True
+        elif a.startswith("-"):
+            sys.stderr.write("worktrees-subvolume: unknown option '%s' (see --help)\n" % a)
+            return 2
+        else:
+            roots.append(a)
+    if not roots:
+        sys.stderr.write("worktrees-subvolume: name at least one repository (see --help)\n")
+        return 2
+    mounts = read_mounts()
+    rc = 0
+    for r in roots:
+        r = os.path.abspath(r)
+        rc = max(rc, check(r, mounts) if mode_check else make(r, mounts))
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

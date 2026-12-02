@@ -139,6 +139,9 @@ WHAT EACH VERB DOES, for a STANDARD entry
                     declared one is REPORTED, never switched. A bare container at `path` is refused
                     untouched: changing one over is a documented procedure, never a side effect.
   update            As below, for the checkout and its worktrees; refuses a bare container.
+  Both make the clone's .claude/worktrees a btrfs subvolume of its own when it is absent or empty
+  (`worktrees-subvolume`, a sibling file, else on PATH), before any worktree is created; Linux only,
+  and on any other filesystem the tool does nothing. A failure is a NOTE and fails neither verb.
   check [<project>] Findings: no-checkout, bare-container, not-a-clone, checkout-branch, no-upstream,
                     missing-worktree, worktrunk-bare (the generated worktrunk config would put new
                     worktrees beside the repository). With no project, every entry that declares
@@ -1141,6 +1144,24 @@ def abs_dir(d):
     return d if d.startswith("/") else os.path.normpath(logical_pwd() + "/" + d)
 
 
+def ensure_worktrees_subvolume(root):
+    """A standard clone's .claude/worktrees made a btrfs subvolume of its own, so snapshots of the
+    directory holding the clone skip its worktrees (worktrees-subvolume's header has why, and what is
+    given up). Run before any worktree is created: a directory already holding one is left as it is.
+    Not started off Linux, where the tool would do nothing. A report, never a failure: the worktrees
+    work in a plain directory too."""
+    if not sys.platform.startswith("linux"):
+        return
+    tool = sibling("worktrees-subvolume")
+    path = abs_dir(root)
+    if not tool or not path:
+        return
+    rc, _ = run([tool, path], check=False)
+    if rc != 0:
+        say("NOTE: %s/.claude/worktrees is not a subvolume (worktrees-subvolume exit %d, above); the worktrees "
+            "work without it" % (path, rc))
+
+
 def run_post_worktree_create_hook(path):
     """CONTRACT: ~/.dotlocal/hooks/post-worktree-create <absolute-worktree-path>
     A new worktree is the moment a per-worktree defect is BORN and the cheapest moment to catch it.
@@ -1419,6 +1440,7 @@ def do_clone_standard():
         say("NOTE: %s is on %s; the manifest declares %s. Not switched" % (S.TARGET, cur or "a detached HEAD", S.BRANCH))
 
     pin_worktrunk_default()
+    ensure_worktrees_subvolume(S.TARGET)
 
     # A worktree's branch must be fetched before it can be checked out. A single-branch clone fetches
     # only its own branch, so each worktree branch it lacks gets a refspec of its own; then one fetch
@@ -1602,6 +1624,8 @@ def cmd_update(args):
         return 1
     # The link is a report and never fails the update; it is made first so a failed fetch leaves it.
     link_after(project)
+    if S.P_LAYOUT == "standard":
+        ensure_worktrees_subvolume(d0)
     # One fetch serves every worktree: they share the repository's git directory.
     rc, _ = git(["-C", d0, "fetch", "--quiet", "origin"], check=False)
     if rc != 0:
