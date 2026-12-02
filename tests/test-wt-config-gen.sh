@@ -475,6 +475,11 @@ if [ "$rc" -eq 0 ] && grep -q 'usage' "$tmp/out" && grep -q '# previous config' 
    && grep -q '^TWO RULES MAKE CONCATENATION SAFE' "$tmp/out" && grep -q '^THE WORKTREE DIRECTORY' "$tmp/out"; then
   ok "--help prints usage and does not regenerate"
 else bad "--help" "rc=$rc"; fi
+# The usage text carries nothing from the script's own preamble: the shell version's `sed` range printed the
+# `_TMP=` line that follows the comment block, and the port kept it for parity until now.
+if ! grep -q '^_TMP=' "$tmp/out" && [ "$(tail -n 1 "$tmp/out")" = "FLEET_DEVEL_ROOT." ]; then
+  ok "--help ends at the environment paragraph, with no stray preamble line"
+else bad "--help carries a stray line" "last line: $(tail -n 1 "$tmp/out")"; fi
 seed; rc=$(sh "$tool" --bogus >"$tmp/out" 2>"$tmp/err"; echo $?)
 [ "$rc" -eq 2 ] && ok "an unknown argument is refused (exit 2)" || bad "unknown argument" "rc=$rc"
 

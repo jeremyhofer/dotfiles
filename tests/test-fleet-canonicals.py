@@ -250,7 +250,7 @@ class Fx:
             d.mkdir(parents=True, exist_ok=True)
         self.launchlog.write_text("")
         self.env = {k: v for k, v in os.environ.items()
-                    if not k.startswith(("FLEET_", "CLAUDE_", "XDG_")) and k not in ("SSH_CONNECTION", "CANONICAL_ROSTER")}
+                    if not k.startswith(("FLEET_", "CLAUDE_", "XDG_")) and k not in ("SSH_CONNECTION", "CANONICAL_ROSTER", "SANDBOX_RUNTIME")}
         self.env.update({
             "PATH": str(w / "bin") + os.pathsep + CLEAN_PATH,
             "HOME": str(T / "home"), "XDG_STATE_HOME": str(T / "home" / ".local" / "state"),
@@ -3933,6 +3933,178 @@ def test_the_newer_record_scan_reads_every_pid_record(fx):
     got = line()
     chk("UNKNOWN" in got and "4999003.json" in got, "an unparseable record newer than the snapshot is found after an earlier record that parses",
         "status line: %s" % got)
+
+
+# ============================================================================== deferred fixes
+# Six defects the shell-to-Python port kept for parity (the port changed no behavior), fixed afterwards.
+# Each case below was seen failing on the code before its fix.
+
+PROBE_PY = """
+import importlib.machinery, importlib.util, sys, json, os
+loader = importlib.machinery.SourceFileLoader("fleet_canonicals_entry", sys.argv[1])
+mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(mod)
+exec(sys.argv[2])
+"""
+
+
+def probe(fx, code, env=None):
+    """Run CODE with the tool loaded as `mod`, in the case's environment; returns its stdout. The code
+    prints with `emit(...)` (JSON on one line)."""
+    e = dict(fx.env)
+    for k, v in (env or {}).items():
+        if v is None:
+            e.pop(k, None)
+        else:
+            e[k] = str(v)
+    prelude = "def emit(v):\n    print(json.dumps(v))\n"
+    p = subprocess.run([sys.executable, "-c", PROBE_PY, str(TOOL), prelude + code], stdin=subprocess.DEVNULL,
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=e, timeout=60)
+    assert p.returncode == 0, "probe failed: %s" % p.stdout
+    return json.loads(p.stdout.strip().splitlines()[-1])
+
+
+# ---- a fleet-decl that fails is named as failing, not as an undeclared seat ---------------------------------
+
+def decl_stub_path(fx, exit_code):
+    """A `fleet-decl` ahead of the real one on PATH: names a seat and a machine, and fails every
+    `--canonical` read with EXIT_CODE (a timeout is 124, a missing tool 127)."""
+    d = fx.T / "declbin"
+    d.mkdir(exist_ok=True)
+    stub = d / "fleet-decl"
+    stub.write_text('#!/bin/sh\ncase "$1" in\n  --canonicals) echo alpha-canonical ;;\n'
+                    "  --canonical-list) echo %s ;;\n  --values) printf 'alpha\\talpha-canonical\\n' ;;\n"
+                    "  --check) exit 0 ;;\n  --canonical) exit %d ;;\n  *) exit 1 ;;\nesac\n" % (HOST, exit_code))
+    stub.chmod(0o755)
+    return str(d) + os.pathsep + fx.env["PATH"]
+
+
+FAILING_DECL_VERBS = {
+    # verb -> (arguments, what it must not say instead)
+    "up": (("up", "--dry-run", "alpha-canonical"), "not a canonical declared"),
+    "list": (("list",), "no canonicalIdentity declared"),
+    "refresh": (("refresh", "alpha-canonical"), "not a canonical declared"),
+    "init": (("init", "alpha-canonical"), "not fully declared"),
+}
+
+
+@pytest.mark.parametrize("verb", sorted(FAILING_DECL_VERBS))
+@pytest.mark.parametrize("code", [124, 127])
+def test_a_fleet_decl_failure_is_named_as_the_tool_failing(fx, code, verb):
+    args, instead = FAILING_DECL_VERBS[verb]
+    r = fx.run(*args, env={"PATH": decl_stub_path(fx, code)})
+    want = "fleet-decl failed (exit %d)" % code
+    chk(want in r.out and instead not in r.out,
+        "%s names a failing fleet-decl, not %r" % (verb, instead), "%s (exit %d, rc %s): %s" % (verb, code, r.rc, r.out))
+
+
+def test_a_fleet_decl_exit_one_is_still_an_undeclared_canonical(fx):
+    # The control: the status fleet-decl does give for "not declared" keeps its meaning.
+    path = decl_stub_path(fx, 1)
+    r = fx.run("up", "--dry-run", "alpha-canonical", env={"PATH": path})
+    chk(r.rc != 0 and "not a canonical declared for this machine" in r.out and "fleet-decl failed" not in r.out,
+        "a fleet-decl exit 1 is still an undeclared canonical", "up: %s" % r.out)
+
+
+# ---- a listed pid below 2 is never signaled ---------------------------------------------------------------------
+
+KILL_PROBE = """
+sent = []
+mod.os.kill = lambda pid, sig: sent.append([pid, sig])
+res = {"zero": mod.signal_pid("0", 15), "one": mod.signal_pid("1", 9), "probe0": mod.signal_pid("0", 0),
+       "probe1": mod.signal_pid("1", 0), "two": mod.signal_pid("2", 0)}
+res["sent"] = sent
+emit(res)
+"""
+
+CLOSE_PROBE = """
+sent = []
+mod.os.kill = lambda pid, sig: sent.append([pid, sig])
+mod.time.sleep = lambda n: None
+import io, contextlib
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    mod.close_one("x-canonical", "%s", "", 0)
+emit({"sent": sent, "said": buf.getvalue()})
+"""
+
+
+def test_a_pid_below_two_is_never_signaled(fx):
+    # os.kill is replaced by a recorder in the probe: nothing real is signaled, which is the point.
+    res = probe(fx, KILL_PROBE)
+    chk(res["sent"] == [[2, 0]], "only pid 2 reaches os.kill", "os.kill was called with %s" % res["sent"])
+    chk(res["zero"] is False and res["one"] is False and res["probe0"] is False and res["probe1"] is False,
+        "signal_pid refuses 0 and 1, whatever the signal", "got %s" % res)
+    chk(res["two"] is True, "a pid of 2 or more is signaled as before", "got %s" % res)
+
+
+@pytest.mark.parametrize("pid", ["0", "1"])
+def test_closing_a_row_that_lists_a_pid_below_two_says_it_sent_nothing(fx, pid):
+    res = probe(fx, CLOSE_PROBE % pid)
+    chk(res["sent"] == [], "closing a row with pid %s signals nothing" % pid, "os.kill was called with %s" % res["sent"])
+    chk("not signaling pid %s" % pid in res["said"] and "no signal was sent" in res["said"],
+        "the message says why nothing was signaled", res["said"])
+
+
+# ---- inside a sandbox: the environment variable, and the Linux process -------------------------------------------
+
+SANDBOX_PROBE = "emit(mod.in_sandbox())"
+
+
+def test_in_sandbox_reads_the_sandbox_variable_or_the_bubblewrap_process(fx):
+    proc = fx.proc
+    base = {"SANDBOX_RUNTIME": None, "FLEET_PROC_ROOT": proc}
+    chk(probe(fx, SANDBOX_PROBE, base) is False, "neither the variable nor a bwrap pid 1: not sandboxed", "")
+    chk(probe(fx, SANDBOX_PROBE, dict(base, SANDBOX_RUNTIME="1")) is True,
+        "SANDBOX_RUNTIME set: sandboxed (no /proc entry needed, as on macOS)", "")
+    chk(probe(fx, SANDBOX_PROBE, dict(base, SANDBOX_RUNTIME="")) is True,
+        "only its presence counts: an empty value is still sandboxed", "")
+    (proc / "1").mkdir()
+    (proc / "1" / "comm").write_text("bwrap\n")
+    chk(probe(fx, SANDBOX_PROBE, base) is True, "a bwrap pid 1 alone still reads sandboxed", "")
+
+
+# ---- one unparseable file in the usage cache ----------------------------------------------------------------------
+
+def test_one_unparseable_usage_file_does_not_empty_the_cache(fx):
+    cache = fx.T / "run" / "claude-usage"
+    cache.mkdir()
+    (cache / "a-good.json").write_text(json.dumps({"five_hour_resets_at": 1793466000}))
+    (cache / "b-bad.json").write_text('{"five_hour_resets_at": 17934')        # cut off
+    (cache / "c-good.json").write_text(json.dumps({"five_hour_resets_at": 1793476800}))
+    (cache / "d-array.json").write_text("[1, 2]")                              # valid JSON, not a payload
+    res = probe(fx, 'emit(mod.usage_reset_epoch())', {"XDG_RUNTIME_DIR": fx.T / "run"})
+    chk(res == ["1793476800", True], "the newest valid file still wins when others do not parse", "got %s" % res)
+    r = fx.run("wait-for-reset", "--dry-run", env={"TZ": "UTC"})
+    want = time.strftime("window resets %H:%M UTC", time.gmtime(1793476800))
+    chk(r.rc == 0 and want in r.out, "wait-for-reset reads past an unparseable file", "rc=%s: %s" % (r.rc, r.out))
+
+
+# ---- `--at @N` without GNU date ---------------------------------------------------------------------------------------
+
+AT_PROBE = """
+def refuse(*a, **k):
+    raise AssertionError("date was launched for " + repr(a))
+mod.date_out = refuse
+emit([mod.parse_time(v) for v in json.loads(sys.argv[3])])
+"""
+
+
+def test_an_epoch_at_is_read_in_process_as_gnu_date_reads_it(fx):
+    # The expected values are what GNU `date -d @N +%s` printed for the same words (measured with
+    # coreutils date); the probe makes any `date` launch an error, so it holds on a Mac.
+    cases = {"@0": "0", "@1700000000": "1700000000", "@-5": "-5", "@+7": "7", "@007": "7", "@1.9": "1",
+             "@-1.5": "-2", "@-0.5": "-1", "@-0.0": "0", "@-2.000": "-2", "@1.99999999999": "1"}
+    code = AT_PROBE.replace("json.loads(sys.argv[3])", repr(list(cases)))
+    res = probe(fx, code)
+    chk(res == list(cases.values()), "@N is read as epoch seconds, a fraction taken down to the second below",
+        "got %s, wanted %s" % (res, list(cases.values())))
+
+
+def test_an_epoch_at_reaches_the_waiting_verbs(fx):
+    r = fx.run("wait-for-reset", "--dry-run", "--at", "@1793476800", env={"TZ": "UTC"})
+    want = time.strftime("window resets %H:%M UTC", time.gmtime(1793476800))
+    chk(r.rc == 0 and want in r.out, "wait-for-reset --at @N waits for that second", "rc=%s: %s" % (r.rc, r.out))
 
 
 # ============================================================================== no leak into the real /tmp

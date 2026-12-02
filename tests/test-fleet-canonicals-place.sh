@@ -374,5 +374,80 @@ out=$("$TOOL" place 2>&1); rc=$?
 [ "$rc" -eq 0 ] && has "$out" 'nothing to place' && ! grep -q 'an old draft' "$HO/$E" \
   && ok "a staging copy older than its placement is a stale draft, not an edit" || bad "re-placed a stale draft" "rc=$rc: $out"
 
+# Another session holds the repository's index.lock. Measured: the copy was left uncommitted and the next
+# `place` said "placed nothing". The tool retries for a few seconds, and if the lock outlasts that it takes
+# back exactly what it did, so a later `place` still has the handoff to place.
+# A `git` shim ahead of the real one fails the named subcommand the way a held lock does, a counted number
+# of times (a file holds the count); `real` is the git the shim hands everything else to.
+printf '\n== a held index.lock: retried, and rolled back when it outlasts the retries ==\n'
+REALGIT=$(command -v git)
+lockshim() { # <subcommand> <failures>
+  mkdir -p "$TMP/case/shim"
+  printf '%s\n' "$2" > "$TMP/case/shim/left"
+  cat > "$TMP/case/shim/git" <<SHIM
+#!/bin/sh
+for a in "\$@"; do
+  if [ "\$a" = "$1" ]; then
+    n=\$(cat "$TMP/case/shim/left")
+    if [ "\$n" -gt 0 ]; then
+      printf '%s\n' \$((n - 1)) > "$TMP/case/shim/left"
+      echo "fatal: Unable to create '$R/.git/index.lock': File exists." >&2
+      exit 128
+    fi
+    break
+  fi
+done
+exec "$REALGIT" "\$@"
+SHIM
+  chmod +x "$TMP/case/shim/git"
+}
+L=2026-09-29-1000-alpha-canonical-park.md
+lockcase() { setup; handoff "$STG/$L" 2026-09-01-0900-alpha-canonical-park.md
+  printf '%s\n# set-at 3333333333\n' "$STG/$L" > "$STATE/alpha-canonical.handoff"
+  export FLEET_PLACE_LOCK_STEP=0.01; }
+
+lockcase; lockshim commit 2
+out=$(PATH="$TMP/case/shim:$PATH" "$TOOL" place 2>&1); rc=$?
+[ "$rc" -eq 0 ] && [ -f "$HO/$L" ] && [ "$(commits)" = 2 ] && has "$out" "committed" \
+  && ok "a lock held for two tries is waited out: placed and committed" || bad "did not retry a held lock" "rc=$rc: $out"
+
+lockcase; lockshim commit 99
+before=$(commits)
+out=$(PATH="$TMP/case/shim:$PATH" "$TOOL" place 2>&1); rc=$?
+[ "$rc" -ne 0 ] && has "$out" 'index.lock' && [ ! -e "$HO/$L" ] && [ -f "$STG/$L" ] && [ "$(commits)" = "$before" ] \
+  && ok "a lock that outlasts the retries exits non-zero, names it, and removes the copy it made" \
+  || bad "lock outlasted the retries" "rc=$rc: $out"
+[ -z "$(git -C "$R" diff --cached --name-only)" ] && ok "...and leaves nothing staged" \
+  || bad "left the copy staged" "$(git -C "$R" diff --cached --name-only)"
+[ "$(first_line "$STATE/alpha-canonical.handoff")" = "$STG/$L" ] && ok "...and the pointer where it was" \
+  || bad "moved the pointer of a handoff it rolled back" ""
+out=$("$TOOL" place 2>&1); rc=$?
+[ "$rc" -eq 0 ] && [ -f "$HO/$L" ] && ! has "$out" 'placed nothing' && [ "$(commits)" = $((before + 1)) ] \
+  && ok "a later place, lock gone, places it" || bad "a later place did not place it" "rc=$rc: $out"
+
+# A real lock file, held from the start: git itself refuses the `add`.
+lockcase; : > "$R/.git/index.lock"
+before=$(commits)
+out=$("$TOOL" place 2>&1); rc=$?
+[ "$rc" -ne 0 ] && has "$out" 'index.lock' && [ ! -e "$HO/$L" ] && [ -f "$R/.git/index.lock" ] \
+  && ok "a real held lock: exit non-zero, the copy removed, the other session's lock left alone" \
+  || bad "real held lock" "rc=$rc: $out"
+rm -f "$R/.git/index.lock"
+out=$("$TOOL" place 2>&1); rc=$?
+[ "$rc" -eq 0 ] && [ -f "$HO/$L" ] && [ "$(commits)" = $((before + 1)) ] \
+  && ok "...and a later place places it" || bad "later place after a real lock" "rc=$rc: $out"
+
+# A re-placement that cannot commit restores the committed copy, not just removes the new one.
+lockcase; E2=2026-09-28-1300-alpha-canonical-park.md
+handoff "$STG/$E2" 2026-09-01-0900-alpha-canonical-park.md
+GIT_COMMITTER_DATE=2026-01-01T00:00:00Z GIT_AUTHOR_DATE=2026-01-01T00:00:00Z "$TOOL" place >/dev/null 2>&1
+printf 'edited after placing\n' >> "$STG/$E2"
+lockshim commit 99
+before_text=$(cat "$HO/$E2")
+out=$(PATH="$TMP/case/shim:$PATH" "$TOOL" place 2>&1); rc=$?
+[ "$rc" -ne 0 ] && [ "$(cat "$HO/$E2")" = "$before_text" ] && [ -z "$(git -C "$R" diff --cached --name-only)" ] \
+  && ok "a rolled-back re-placement restores the committed copy" || bad "re-placement rollback" "rc=$rc: $out"
+unset FLEET_PLACE_LOCK_STEP
+
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

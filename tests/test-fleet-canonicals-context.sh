@@ -134,6 +134,8 @@ printf '{"version":1,"takenAt":%s,"seats":{}}\n' "$(date +%s)" > "$FLEET_SNAPSHO
 # No launch fragment, and no SSH_CONNECTION from the session this runs in (on macOS a launch over
 # SSH is refused).
 export FLEET_LAUNCH_ENV="$T/no-launch-env"; unset SSH_CONNECTION
+# A suite run inside a Claude Code sandbox inherits its marker, which would read every launch as sandboxed.
+unset SANDBOX_RUNTIME
 # On macOS a launch also asks `launchctl managername` for its login session unless
 # FLEET_MANAGERNAME_CMD is set; set empty, the check is off, so a run over SSH (Background) or at
 # the screen gives the same result.

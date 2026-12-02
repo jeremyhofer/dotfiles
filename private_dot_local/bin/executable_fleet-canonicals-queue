@@ -223,12 +223,20 @@ def decl(*args: str) -> tuple[int, str]:
 def declared_here(name: str) -> tuple[bool, str]:
     """Is NAME a canonical the fleet record declares for this machine? The same two reads
     `fleet-canonicals` makes: a launch directory, and this host in canonicalMachines."""
+    # fleet-decl: exit 1 is "not declared", 2 is "the record is unreadable". Any other status is the tool
+    # failing (a timeout is 124, a missing tool 127), which says nothing about the seat.
     rc, _ = decl("--canonical", name, "canonicalLaunchDir")
     if rc == 2:
         return False, "the fleet record is unreadable (fleet-decl exit 2)"
+    if rc not in (0, 1):
+        return False, f"fleet-decl failed (exit {rc}) reading canonicalLaunchDir for '{name}'"
     if rc != 0:
         return False, f"'{name}' is not a canonical the fleet record declares"
     rc, machines = decl("--canonical-list", name, "canonicalMachines")
+    if rc == 2:
+        return False, "the fleet record is unreadable (fleet-decl exit 2)"
+    if rc not in (0, 1):
+        return False, f"fleet-decl failed (exit {rc}) reading canonicalMachines for '{name}'"
     host = hostname()
     if rc != 0 or host not in machines.splitlines():
         return False, f"'{name}' is not declared for this machine ({host})"
@@ -885,6 +893,8 @@ def pid_alive(pid: int, proc_start: str) -> bool:
     ticks since boot), so a reused pid or a record left from an earlier boot reads as dead. Where
     /proc is absent (macOS) only existence is checked, so a reused pid reads as alive: a false
     refusal, the safe direction."""
+    if pid < 2:
+        return False        # no session is pid 0 (whose signal would reach our own group) or init
     stat = PROC / str(pid) / "stat"
     if PROC.is_dir():
         try:
@@ -1655,6 +1665,13 @@ SNAPSHOT_VERSION = 1
 
 
 def in_sandbox() -> bool:
+    """Is this process inside a Claude Code sandbox? Either test is enough. Claude Code sets
+    SANDBOX_RUNTIME in the environment of a command it sandboxes; only its presence is tested, never its
+    value. On Linux the sandbox is bubblewrap, whose process is pid 1 of the namespace. The variable is
+    VERIFIED set on Linux; on macOS (no /proc, so it is the only test there) it is UNVERIFIED until read on
+    a Mac. `fleet-canonicals` has the same function."""
+    if "SANDBOX_RUNTIME" in os.environ:
+        return True
     try:
         return (PROC / "1" / "comm").read_text(encoding="utf-8").strip() == "bwrap"
     except OSError:

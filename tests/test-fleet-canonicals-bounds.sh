@@ -24,6 +24,8 @@ export FLEET_HANDOFFS_SEARCH="$TMPROOT" FLEET_TMPROOT_PREFIX="$TMPROOT/tmproots"
 # No launch fragment, and no SSH_CONNECTION from the session this runs in (on macOS a launch over
 # SSH is refused).
 export FLEET_LAUNCH_ENV="$_srcbin/no-launch-env"; unset SSH_CONNECTION
+# A suite run inside a Claude Code sandbox inherits its marker, which would read every launch as sandboxed.
+unset SANDBOX_RUNTIME
 # On macOS a launch also asks `launchctl managername` for its login session unless
 # FLEET_MANAGERNAME_CMD is set; set empty, the check is off, so a run over SSH (Background) or at
 # the screen gives the same result.

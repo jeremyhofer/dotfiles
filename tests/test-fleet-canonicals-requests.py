@@ -266,6 +266,9 @@ class Fleet:
         # On macOS a launch over SSH is refused, so the SSH session a run happens to be in must not
         # reach a case. The launch fragment's default is under HOME, which is the fixture's below.
         monkeypatch.delenv("SSH_CONNECTION", raising=False)
+        # A suite run inside a Claude Code sandbox inherits its marker, which would read every case as
+        # sandboxed; the cases that test it set it themselves.
+        monkeypatch.delenv("SANDBOX_RUNTIME", raising=False)
         env = {
             "HOME": T / "home", "XDG_STATE_HOME": T / "xdg-state", "XDG_CONFIG_HOME": T / "xdg-config",
             "FLEET_RECORD": world / "rec.yaml", "FLEET_DEVEL_ROOT": world, "FLEET_ROOT": world,
@@ -1000,6 +1003,63 @@ def test_serve_declared_for_this_machine(fleet):
     # sends its reader to the wrong key of the record.
     assert "not a canonical the fleet record declares" in fleet.result_doc("r-none").get("detail", ""), \
         "an undeclared name is refused as undeclared, not as declared elsewhere: %s" % fleet.result_doc("r-none")
+
+
+def _decl_stub(fleet, first, second):
+    """A `fleet-decl` that answers `--canonical` with exit FIRST and `--canonical-list` with exit SECOND
+    (the two reads `declared_here` makes), and points the queue at it."""
+    stub = fleet.T / "decl-stub"
+    stub.write_text('#!/bin/sh\ncase "$1" in\n  --canonical) echo "x"; exit %d ;;\n  --canonical-list) echo "%s"; exit %d ;;\nesac\nexit 99\n'
+                    % (first, HOST, second))
+    stub.chmod(0o755)
+    fleet.mp.setenv("FLEET_DECL_CMD", str(stub))
+    fleet.q = load_queue()
+
+
+def test_declared_here_names_a_fleet_decl_failure_as_a_failure(fleet):
+    # fleet-decl's exit 1 means "not declared" and 2 "unreadable"; anything else (a timeout 124, a missing
+    # tool 127) is the tool failing, and reading it as "not a canonical the record declares" sends the
+    # operator to the record instead of the tool.
+    for first, second in ((124, 0), (127, 0), (0, 124), (0, 127)):
+        _decl_stub(fleet, first, second)
+        ok, why = fleet.q.declared_here("alpha-canonical")
+        assert not ok and "fleet-decl failed (exit %d)" % (first or second) in why and "not a canonical" not in why \
+            and "not declared for this machine" not in why, \
+            "a fleet-decl exit of %d is named as the tool failing, not as an undeclared seat: %r" % (first or second, why)
+    # The two meanings fleet-decl does give are kept.
+    _decl_stub(fleet, 1, 0)
+    assert "not a canonical the fleet record declares" in fleet.q.declared_here("alpha-canonical")[1]
+    _decl_stub(fleet, 2, 0)
+    assert "unreadable (fleet-decl exit 2)" in fleet.q.declared_here("alpha-canonical")[1]
+    _decl_stub(fleet, 0, 1)
+    assert "not declared for this machine" in fleet.q.declared_here("alpha-canonical")[1]
+    _decl_stub(fleet, 0, 0)
+    assert fleet.q.declared_here("alpha-canonical") == (True, "")
+
+
+def test_in_sandbox_reads_the_sandbox_variable_or_the_bubblewrap_process(fleet, monkeypatch):
+    # Claude Code sets SANDBOX_RUNTIME in a sandboxed command (verified on Linux; on macOS, where no
+    # /proc shows a bwrap, it is the only test and is unverified until read on a Mac). Presence only.
+    assert fleet.q.in_sandbox() is False, "neither test holds: not sandboxed"
+    monkeypatch.setenv("SANDBOX_RUNTIME", "1")
+    assert fleet.q.in_sandbox() is True, "SANDBOX_RUNTIME set: sandboxed, with no /proc entry (as on a Mac)"
+    monkeypatch.setenv("SANDBOX_RUNTIME", "")
+    assert fleet.q.in_sandbox() is True, "only its presence counts"
+    monkeypatch.delenv("SANDBOX_RUNTIME")
+    (fleet.proc / "1").mkdir()
+    (fleet.proc / "1" / "comm").write_text("bwrap\n")
+    assert fleet.q.in_sandbox() is True, "a bwrap pid 1 alone still reads sandboxed"
+
+
+def test_a_pid_record_naming_pid_below_two_is_never_alive(fleet, monkeypatch):
+    # No /proc, as on a Mac: existence is checked with a signal 0, and a record naming 0 (our own
+    # process group) or 1 (init) must not reach it, nor read as a running session.
+    sent = []
+    monkeypatch.setattr(fleet.q.os, "kill", lambda pid, sig: sent.append((pid, sig)))
+    monkeypatch.setattr(fleet.q, "PROC", fleet.T / "no-proc")
+    assert fleet.q.pid_alive(0, "") is False and fleet.q.pid_alive(1, "") is False
+    assert sent == [], "no signal for a pid below 2: %s" % sent
+    assert fleet.q.pid_alive(2, "") is True and sent == [(2, 0)]
 
 
 def test_serve_requester(fleet):
@@ -3326,6 +3386,15 @@ MUTANTS = [
      "    if rc != 0:\n        return False, f\"'{name}' is not a canonical the fleet record declares\"",
      "    if False:\n        return False, f\"'{name}' is not a canonical the fleet record declares\"",
      "test_serve_declared_for_this_machine"),
+    ("declared-tool-failure", "a fleet-decl timeout is read as an undeclared canonical",
+     "    if rc not in (0, 1):\n        return False, f\"fleet-decl failed (exit {rc}) reading canonicalLaunchDir for '{name}'\"\n",
+     "    if False:\n        return False, ''\n", "test_declared_here_names_a_fleet_decl_failure_as_a_failure"),
+    ("sandbox-variable", "the sandbox variable is not read",
+     '    if "SANDBOX_RUNTIME" in os.environ:\n', "    if False:\n",
+     "test_in_sandbox_reads_the_sandbox_variable_or_the_bubblewrap_process"),
+    ("pid-below-two", "a record naming pid 0 or 1 reads as alive",
+     "    if pid < 2:\n        return False", "    if False:\n        return False",
+     "test_a_pid_record_naming_pid_below_two_is_never_alive"),
     ("requester-own", "a canonical's request for its own action is refused",
      'if req["requester"] == req["name"] or req["requester"] in as_list(ctx.cfg["request-any"]):',
      'if req["requester"] in as_list(ctx.cfg["request-any"]):', "test_serve_requester"),

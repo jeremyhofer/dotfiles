@@ -878,6 +878,13 @@ def live_holder(name: str) -> str:
 
 
 def in_sandbox() -> bool:
+    """Is this process inside a Claude Code sandbox? Two tests, either one enough. Claude Code sets
+    SANDBOX_RUNTIME in the environment of a command it sandboxes; only its presence is tested, never its
+    value. And on Linux the sandbox is bubblewrap, whose process is pid 1 of the namespace. The variable is
+    VERIFIED set on Linux; on macOS (where there is no /proc to show a sandbox, so it is the only test) it
+    is UNVERIFIED until read on a Mac. The queue has the same function."""
+    if "SANDBOX_RUNTIME" in os.environ:
+        return True
     root = os.environ.get("FLEET_PROC_ROOT") or "/proc"
     try:
         with open(os.path.join(root, "1", "comm"), "rb") as fh:
@@ -1329,16 +1336,6 @@ def git_capture(args: list):
     return p.returncode, p.stdout
 
 
-def git_visible(args: list) -> int:
-    """git with its output going where ours does."""
-    sys.stdout.flush()
-    sys.stderr.flush()
-    try:
-        return subprocess.run([git_exe()] + args).returncode
-    except OSError:
-        return 127
-
-
 def history_blobs(dirpath: str, bases: list):
     """{base: set of blob ids that file had in some commit} from ONE `git log` over every name in
     DIRPATH, or None when git could not answer."""
@@ -1463,7 +1460,8 @@ def cmd_list(args: list) -> int:
         if not n:
             continue
         rc, ident = DECL("--canonical", n, "canonicalIdentity")
-        ident = ident.rstrip("\n") if rc == 0 else "(no canonicalIdentity declared)"
+        ident = ident.rstrip("\n") if rc == 0 else "(%s)" % (decl_tool_failure(rc, "reading canonicalIdentity")
+                                                             or "no canonicalIdentity declared")
         machines = ",".join(decl_lines(DECL("--canonical-list", n, "canonicalMachines")[1]))
         rc, ctx = DECL("--canonical", n, "canonicalContext")
         ctx = ctx.rstrip("\n") if rc == 0 else ""
@@ -1644,6 +1642,59 @@ def cmd_handoff(args: list) -> int:
     return 0
 
 
+LOCK_TRIES = 5          # tries at a git command another session's index.lock refuses
+LOCK_STEP = 1.0         # seconds between them (FLEET_PLACE_LOCK_STEP shortens it for the tests)
+
+
+def git_locked_retry(args: list):
+    """(exit status, lock path or ""): git run up to LOCK_TRIES times while another process holds the
+    repository's index.lock, a pause between tries, so a lock held for a moment is waited out. Git's own
+    messages go where ours do, except for a refusal on the lock, which is retried and, if it outlasts
+    the tries, reported once by the caller. The lock path is as git named it."""
+    try:
+        step = float(os.environ.get("FLEET_PLACE_LOCK_STEP") or LOCK_STEP)
+    except ValueError:
+        step = LOCK_STEP
+    rc, lock, said = 0, "", b""
+    for attempt in range(LOCK_TRIES):
+        sys.stdout.flush()
+        sys.stderr.flush()
+        try:
+            p = subprocess.run([git_exe()] + args, stderr=subprocess.PIPE)
+        except OSError:
+            return 127, ""
+        rc, said = p.returncode, p.stderr
+        if rc == 0:
+            sys.stderr.buffer.write(said)
+            return 0, ""
+        m = re.search(rb"Unable to create '([^']*index\.lock)'", said)
+        if not m:
+            sys.stderr.buffer.write(said)
+            sys.stderr.flush()
+            return rc, ""
+        lock = m.group(1).decode("utf-8", "surrogateescape")
+        if attempt + 1 < LOCK_TRIES:
+            time.sleep(step)
+    return rc, lock
+
+
+def place_rollback(saved: dict, repo: str, paths: list) -> None:
+    """Take back what this run's copies did: unstage them, then put each file back as it was (the bytes
+    it held before, or gone where this run made it). A file this run did not touch is never in SAVED."""
+    if repo and paths:
+        git_locked_retry(["-C", repo, "reset", "-q", "--"] + paths)
+    for path, before in saved.items():
+        try:
+            if before is None:
+                os.unlink(path)
+            else:
+                with open(path, "wb") as fh:
+                    fh.write(before)
+        except OSError:
+            pass
+    tree_changed()
+
+
 def cmd_place(args: list) -> int:
     dry = accept = 0
     for a in args:
@@ -1770,8 +1821,18 @@ def cmd_place(args: list) -> int:
         return left
 
     paths = []
+    saved: dict = {}    # each file this run writes, with what it held before (None: it did not exist)
     for base in placing:
-        if not cp_file("%s/%s" % (staging, base), "%s/%s" % (dest, base)):
+        target = "%s/%s" % (dest, base)
+        before = None
+        if os.path.isfile(target) and not os.path.islink(target):
+            try:
+                with open(target, "rb") as fh:
+                    before = fh.read()
+            except OSError:
+                before = None
+        saved[target] = before
+        if not cp_file("%s/%s" % (staging, base), target):
             die("place: could not copy %s into %s" % (base, dest))
         tree_changed()
         paths.append("%s/%s" % (dest, base))
@@ -1780,7 +1841,12 @@ def cmd_place(args: list) -> int:
         else:
             out("placed          %s\n" % base)
     if commit == 1:
-        if git_visible(["-C", repo, "add", "--"] + paths) != 0:
+        rc, lock = git_locked_retry(["-C", repo, "add", "--"] + paths)
+        if lock:
+            place_rollback(saved, repo, paths)
+            die("place: %s is held by another git process, after %d tries; nothing was placed (the copies "
+                "this run made are removed, so a later `place` places them)" % (lock, LOCK_TRIES))
+        if rc != 0:
             die("place: git add failed; the files are copied but not committed")
         # Each subject starts "handoffs: place " or "handoffs: re-place ", which is how a later run
         # knows the placed copy's latest commit was a placement.
@@ -1793,7 +1859,12 @@ def cmd_place(args: list) -> int:
         else:
             subject = "handoffs: re-place %s from staging (edited after placement)" % again[:-1]
         # Paths on the commit line: only these files are committed, whatever else is in the index.
-        if git_visible(["-C", repo, "commit", "-q", "-m", subject, "--"] + paths) != 0:
+        rc, lock = git_locked_retry(["-C", repo, "commit", "-q", "-m", subject, "--"] + paths)
+        if lock:
+            place_rollback(saved, repo, paths)
+            die("place: %s is held by another git process, after %d tries; nothing was placed (the copies "
+                "this run made are removed and unstaged, so a later `place` places them)" % (lock, LOCK_TRIES))
+        if rc != 0:
             die("place: commit failed; the files are copied and staged but NOT committed, and no pointer "
                 "was moved")
         short = git_capture(["-C", repo, "rev-parse", "--short", "HEAD"])[1].decode(
@@ -2009,8 +2080,12 @@ def self_pid_from_rows(rows) -> str:
 
 
 def signal_pid(pid: str, sig: int) -> bool:
-    """`kill -SIG PID`, quietly: True when the signal was sent."""
+    """`kill -SIG PID`, quietly: True when the signal was sent. A pid below 2 is never signaled: 0 would
+    reach the caller's own process group (`kill 0`) and 1 is init, and no session is either, so a row or
+    record naming one is wrong, not a process to stop."""
     if not re.fullmatch(r"[0-9]+", pid or ""):
+        return False
+    if int(pid) < 2:
         return False
     try:
         os.kill(int(pid), sig)
@@ -2028,6 +2103,9 @@ def close_one(name: str, pid: str, ident: str, dry: int, verb: str = "close", vi
         out("would %s %-21s pid %s (id %s)\n" % (verb, name, pid, ident))
         return
     out("%-8s %-24s pid %s (id %s)\n" % (ving, name, pid or "none", ident))
+    if re.fullmatch(r"[0-9]+", pid or "") and int(pid) < 2:
+        out("  not signaling pid %s: the listing names a pid below 2 (0 is this process's own group, 1 is init), "
+            "which is not a session's process; no signal was sent\n" % pid)
     # An exited session has a row but no live process: signaling is a no-op there, and an absent pid
     # must not skip the row's deletion below.
     if pid:
@@ -2434,10 +2512,10 @@ def sort_n_key(line: str):
 
 def usage_reset_epoch(key: str = "five_hour_resets_at"):
     """(text, ok): the newest reset stamp for one window across this machine's cached status-line
-    payloads, read once in process. OK is False where the body's pipeline (`find | xargs jq | sort |
-    tail`, under pipefail) would have failed: no cache directory, a file jq could not open, a payload
-    that does not parse, or a last payload that is neither an object nor null. Then the caller treats
-    the cache as holding nothing, as it did, though the text is still what the pipeline printed."""
+    payloads, each file read on its own, in process. A file that cannot be opened, does not parse, or
+    holds something other than objects is SKIPPED, and the valid files still count: one bad file does not
+    empty the cache. OK is False only where there is no cache directory to read; the text is "" when no
+    valid file carries the key."""
     d = usage_cache_dir()
     if not os.path.isdir(d):
         return "", False
@@ -2445,39 +2523,39 @@ def usage_reset_epoch(key: str = "five_hour_resets_at"):
         names = os.listdir(d)
     except OSError:
         return "", False
-    chunks, ok = [], True
-    for n in names:
+    lines, ok = [], True
+    dec = json.JSONDecoder(parse_float=Decimal, parse_int=Decimal)
+    for n in sorted(names):
         p = "%s/%s" % (d, n)
         try:
             if not n.endswith(".json") or not stat_mod.S_ISREG(os.lstat(p).st_mode):
                 continue
             with open(p, "rb") as fh:
-                chunks.append(fh.read())
+                text = fh.read().decode("utf-8", "replace")
         except OSError:
-            ok = False
-    # jq reads the files as ONE stream, so a document cut off at the end of one runs on into the next.
-    text = b"".join(chunks).decode("utf-8", "replace")
-    dec = json.JSONDecoder(parse_float=Decimal, parse_int=Decimal)
-    lines, i, last_err = [], 0, False
-    while True:
-        while i < len(text) and text[i] in " \t\r\n":
-            i += 1
-        if i >= len(text):
-            break
-        try:
-            doc, i = dec.raw_decode(text, i)
-        except ValueError:
-            ok = False
-            break
-        if isinstance(doc, dict):
-            last_err = False
-            v = doc.get(key)
-            if jq_present(v):
-                lines.extend(jq_lines(v))
-        else:
-            last_err = doc is not None
-    if last_err:
-        ok = False
+            continue    # a file that cannot be opened is skipped; the others still count
+        # One file at a time: a file that does not parse is skipped whole and the valid ones are still
+        # read (jq read them as one stream, so one bad file once emptied the cache for every other).
+        found, i, good = [], 0, True
+        while True:
+            while i < len(text) and text[i] in " \t\r\n":
+                i += 1
+            if i >= len(text):
+                break
+            try:
+                doc, i = dec.raw_decode(text, i)
+            except ValueError:
+                good = False
+                break
+            if isinstance(doc, dict):
+                v = doc.get(key)
+                if jq_present(v):
+                    found.extend(jq_lines(v))
+            elif doc is not None:
+                good = False
+                break
+        if good:
+            lines.extend(found)
     return (max(lines, key=sort_n_key) if lines else ""), ok
 
 
@@ -2493,7 +2571,17 @@ def date_out(args: list):
 
 def parse_time(at: str):
     """A human-written time as epoch seconds, by `date`: GNU's free-form `-d`, else the BSD forms,
-    most specific first (BSD parses greedily and takes a prefix). None when no form takes it."""
+    most specific first (BSD parses greedily and takes a prefix). None when no form takes it.
+    `@N` (epoch seconds) is read here, before any `date` launch, because BSD `date` refuses `-d`: it
+    prints what GNU `date -d @N +%s` prints, a whole second (a fraction goes to the second below it, so
+    `@-1.5` is -2). A value too large for the range GNU accepts is left to `date`."""
+    m = re.fullmatch(r"@([+-]?)([0-9]+)(?:\.([0-9]+))?", at)
+    if m and len(m.group(2)) <= 12:
+        whole = int(m.group(2))
+        if m.group(1) == "-":
+            # -N.f lies below -N, so any nonzero fraction takes it down to -(N+1), as GNU's floor does.
+            whole = -(whole + 1) if m.group(3) and int(m.group(3)) else -whole
+        return str(whole)
     for args in (["-d", at, "+%s"],
                  ["-j", "-f", "%Y-%m-%dT%H:%M:%S", at, "+%s"],
                  ["-j", "-f", "%Y-%m-%d %H:%M:%S", at, "+%s"],
@@ -3604,19 +3692,41 @@ def known_names() -> str:
     return "".join(n + " " for n in expected_names())
 
 
-def canonical_declared(name: str) -> bool:
-    return DECL("--canonical", name, "canonicalLaunchDir")[0] == 0
+def decl_tool_failure(rc: int, what: str = "") -> str:
+    """"" for a status fleet-decl itself gives (0 a value, 1 not declared, 2 the record is unusable:
+    callers read those). Else the words for the tool failing, which says nothing about the record: a
+    timeout is 124, a missing tool 127. Reading such a status as "not declared" sends the operator to
+    the record when the tool is what failed."""
+    if rc in (0, 1, 2):
+        return ""
+    return "fleet-decl failed (exit %d)%s" % (rc, " " + what if what else "")
+
+
+def canonical_declared_rc(name: str) -> int:
+    """fleet-decl's exit status for NAME's launch directory: 0 declared, 1 not, 2 unreadable record."""
+    return DECL("--canonical", name, "canonicalLaunchDir")[0]
+
+
+LAST_LAUNCH_DESC_RC = [0]     # the status of the read that made launch_desc answer None
 
 
 def launch_desc(name: str):
     """Where a launch would land, "<directory> (<model>)"; None when the record does not say."""
     rc, d = DECL("--canonical", name, "canonicalLaunchDir")
     if rc != 0:
+        LAST_LAUNCH_DESC_RC[0] = rc
         return None
     rc, m = DECL("--canonical", name, "canonicalLaunchModel")
     if rc != 0:
+        LAST_LAUNCH_DESC_RC[0] = rc
         return None
     return "%s (%s)" % (d.rstrip("\n"), m.rstrip("\n"))
+
+
+def launch_desc_refusal(default: str) -> str:
+    """Why launch_desc answered None: the tool failing where it did, else DEFAULT (the record does not
+    say)."""
+    return decl_tool_failure(LAST_LAUNCH_DESC_RC[0], "reading the launch declaration") or default
 
 
 def handoff_next_step(name: str) -> str:
@@ -4141,7 +4251,10 @@ def cmd_up(args: list, gate_done: bool = False) -> int:
         else:
             # A NAME, not a filter that silently matches nothing: a typo is refused, because treating an
             # unrecognized word as "no filter" is how `up foo --dry-run` once launched the whole fleet.
-            if not canonical_declared(a):
+            drc = canonical_declared_rc(a)
+            if decl_tool_failure(drc):
+                die("up: %s" % decl_tool_failure(drc, "reading canonicalLaunchDir for '%s'" % a))
+            if drc != 0:
                 die("up: '%s' is not a canonical declared for this machine (known: %s)" % (a, known_names()))
             wanted = wanted + " " + a
         i += 1
@@ -4242,7 +4355,7 @@ def cmd_up(args: list, gate_done: bool = False) -> int:
         if script is None:
             # Refuse rather than synthesize a launch: a guessed launch starts a session that looks right
             # and knows nothing.
-            err("REFUSED %-24s not fully declared in the fleet record\n" % name)
+            err("REFUSED %-24s %s\n" % (name, launch_desc_refusal("not fully declared in the fleet record")))
             refused = 1
             continue
         # The handoff is checked HERE, before the dry-run branch (launch_canonical checks it again).
@@ -4367,7 +4480,7 @@ def write_first_launch_handoff(name: str):
     text += "## What the fleet record declares\n\n"
     for v in ("canonicalIdentity", "canonicalLaunchDir", "canonicalLaunchModel"):
         rc, val = DECL("--canonical", name, v)
-        text += "- %s: %s\n" % (v, val.rstrip("\n") if rc == 0 else "not declared")
+        text += "- %s: %s\n" % (v, val.rstrip("\n") if rc == 0 else decl_tool_failure(rc) or "not declared")
     machines = DECL("--canonical-list", name, "canonicalMachines")[1].replace("\n", " ")
     text += "- canonicalMachines: %s\n\n" % (machines[:-1] if machines.endswith(" ") else machines)
     text += "## What a successor should do\n\n"
@@ -4417,7 +4530,7 @@ def cmd_init(args: list) -> int:
     if mine:
         die("init: '%s' is not completely declared (fleet-decl --check, project %s):\n%s" % (name, proj, mine))
     if launch_desc(name) is None:
-        die("init: '%s' is not fully declared in the fleet record" % name)
+        die("init: %s" % launch_desc_refusal("'%s' is not fully declared in the fleet record" % name))
     ptr = pointer_path(name)
     if os.path.exists(ptr):
         die("init: '%s' already has a handoff pointer (%s), so it is not a first launch.\n"
@@ -4494,8 +4607,9 @@ def cmd_refresh(args: list) -> int:
     # nothing is stopped and the fleet is exactly as it was.
     script = launch_desc(name)
     if script is None:
-        die("refresh: '%s' is not a canonical declared for this machine (known: %s)\n"
-            "  Refusing to stop a session this machine has no way to start again." % (name, known_names()))
+        fail = decl_tool_failure(LAST_LAUNCH_DESC_RC[0], "reading the launch declaration")
+        die("refresh: %s\n  Refusing to stop a session this machine has no way to start again."
+            % (fail or "'%s' is not a canonical declared for this machine (known: %s)" % (name, known_names())))
     # A seat record that cannot be read would refuse the relaunch after the stop; refuse before it.
     why = prepare_context(name)[1]
     if why is not None:

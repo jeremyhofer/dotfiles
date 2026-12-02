@@ -32,6 +32,36 @@ Entries are newest first.
 
 ---
 
+## 2026-12-01 (`fleet-canonicals` and `wt-config-gen`: seven deferred defects fixed; nothing to do)
+
+Nothing to do. Pull and apply as usual.
+
+The shell-to-Python ports of these tools kept seven known defects so that the ports changed no behavior; they
+are fixed now, each with a test that failed before its fix. Behavior changes:
+
+- `fleet-canonicals-queue` and `fleet-canonicals` no longer read a `fleet-decl` that failed (a timeout, exit
+  124, or a missing tool, exit 127) as "not a canonical the fleet record declares" or "no canonicalIdentity
+  declared"; `up`, `list`, `refresh`, `init` and a request's declared-here check say
+  "fleet-decl failed (exit N)". Exit 1 (not declared) and 2 (unreadable record) read as before.
+- `place`, when another process holds the notes repository's `index.lock`, retries the `git add` and `git
+  commit` five times, a second apart. If the lock outlasts that it removes the copies it made (a
+  re-placement gets its committed bytes back), unstages them, names the lock and exits non-zero, so a later
+  `place` places the handoff instead of reporting "placed nothing". `FLEET_PLACE_LOCK_STEP` shortens the pause.
+- A command inside a Claude Code sandbox now reads as sandboxed when `SANDBOX_RUNTIME` is set in its
+  environment, as well as under Linux bubblewrap (pid 1 named `bwrap`). Verified on Linux only; on macOS it is
+  unverified until read on a Mac.
+- A listed pid of 0 or 1 is never signaled (`kill 0` reaches the caller's own process group, and 1 is init):
+  `down`, `dedupe`, `refresh` and the like print that no signal was sent. A pid record naming 0 or 1 never
+  reads as a running session.
+- One unparseable file in the usage cache (`${XDG_RUNTIME_DIR:-/tmp}/claude-usage/`) is skipped, where it
+  used to make the whole cache read as holding nothing (`wait-for-reset` and `resume-at` then found no reset
+  time); the valid files still decide.
+- `wait-for-reset` and `resume-at` accept `--at @N` (epoch seconds, a sign and a fraction allowed, a fraction
+  taken down to the second below as GNU `date` does) without launching `date`, so it works on a Mac.
+- `wt-config-gen --help` no longer ends with a stray `_TMP=` line.
+
+---
+
 ## 2026-12-01 (`git-staged-run` runs in Python; nothing to do)
 
 Nothing to do. Pull and apply as usual.
