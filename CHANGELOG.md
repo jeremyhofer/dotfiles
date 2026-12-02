@@ -32,6 +32,32 @@ Entries are newest first.
 
 ---
 
+## 2026-12-02 (the macOS LaunchAgents keep `/usr/sbin` and `/sbin` on PATH; **ACTION** on a Mac: reload the loaded agents)
+
+**ACTION, macOS only.** The apply rewrites the three agent plists that set their own PATH
+(`local.dotfiles.fleet-canonicals-requests`, `local.dotfiles.fleet-canonicals-snapshot`,
+`local.dotfiles.tmux-server`), but nothing reloads them, and launchd keeps running the old
+definition until it is reloaded. After the apply, for each of the first two that `launchctl list`
+shows as loaded:
+
+```sh
+launchctl bootout gui/$(id -u)/local.dotfiles.fleet-canonicals-requests
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.dotfiles.fleet-canonicals-requests.plist
+```
+
+(and the same with `fleet-canonicals-snapshot`). The tmux server, if loaded, is reloaded the same
+way with `local.dotfiles.tmux-server`, but its `bootout` ends the server and closes every tmux
+session, so save their work first or leave it for a convenient time; until then a new pane still
+gets `/usr/sbin` from the login shell's `path_helper`, and only what tmux runs itself lacks it.
+
+Why: a PATH set in a plist replaces launchd's default (`/usr/bin:/bin:/usr/sbin:/sbin`) rather than
+extending it, and these three ended at `/usr/bin:/bin`. A Claude Code session the request runner
+launches inherits that PATH, and so does every tool it runs; Playwright failed there on a Mac for
+want of `/usr/sbin`. A login shell got the directories back from `path_helper`, which hid the gap
+from a terminal. `tests/test-mise-path.py` now refuses an agent PATH missing any of the four.
+
+---
+
 ## 2026-12-02 (`fleet-repo update` holds a checkout it could change under someone; nothing to do)
 
 Nothing to do. Pull and apply as usual.

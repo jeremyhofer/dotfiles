@@ -24,6 +24,11 @@ What is held, for Linux and for macOS (rendered with the OS overridden in chezmo
   and agents held to this are the ones chezmoi deploys under that data (`chezmoi managed`), so a
   file .chezmoiignore keeps off such a machine, like the Linux SOPS key loader, is not; each one
   skipped is seen to deploy with the flag on.
+* Every LaunchAgent that sets its own PATH keeps all four of macOS's system directories
+  (/usr/bin, /bin, /usr/sbin, /sbin), with the flag on, off or absent. launchd's default PATH has
+  them, a PATH set in a plist replaces it, and a process the agent starts inherits the result: a
+  Claude Code session launched by the request runner, and every tool it runs, would otherwise lack
+  /usr/sbin (Playwright failed there on a work Mac).
 * ~/.zshenv starts no process, with the flag on or off: it is sourced with forking forbidden
   (RLIMIT_NPROC of 1), and a planted command substitution is seen to fail the same probe.
 * The shim directory and the key file name are each written once in the source: no template carries
@@ -324,6 +329,24 @@ def test_every_agent_that_sets_path_starts_it_with_the_shims(tmp_path):
         setters.append(a.name)
         assert p.split(":")[0] == f"{home_dir(tmp_path)}/{SHIMS_REL}", f"{a.name}: PATH={p}"
         assert "fnm" not in p, f"{a.name} still names fnm: PATH={p}"
+    assert setters, "no LaunchAgent sets PATH, so this check saw nothing"
+
+
+MACOS_SYSTEM_DIRS = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+
+
+@pytest.mark.parametrize("flag", list(FLAGS))
+def test_every_agent_that_sets_path_keeps_the_system_directories(tmp_path, flag):
+    """A PATH in a plist replaces launchd's default (/usr/bin:/bin:/usr/sbin:/sbin) rather than
+    extending it, so an agent that sets one must name every system directory itself."""
+    setters = []
+    for a in agents():
+        p = agent_path(render(tmp_path, a, "darwin", flag))
+        if p is None:
+            continue
+        setters.append(a.name)
+        missing = [d for d in MACOS_SYSTEM_DIRS if d not in p.split(":")]
+        assert not missing, f"{a.name} (miseActive {flag}): PATH lacks {missing}: {p}"
     assert setters, "no LaunchAgent sets PATH, so this check saw nothing"
 
 

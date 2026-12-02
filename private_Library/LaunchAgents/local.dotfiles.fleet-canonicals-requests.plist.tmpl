@@ -16,6 +16,8 @@
   session the runner launches inherits this PATH, so it also carries fnm's default Node (node, npm,
   npx), which an interactive shell gets from .zshrc and launchd never reads.
 {{- end }}
+  It ends with all four directories of launchd's default PATH (/usr/bin:/bin:/usr/sbin:/sbin),
+  because a PATH set here replaces that default, and every process the agent starts inherits it.
   ProcessType is Standard, not Background, for the reason the snapshot agent's comment gives:
   a pass makes the same kind of reads, which ran 6 to 30 times slower at Background there (this
   agent was not timed separately), and a queued lifecycle action waits on the pass.
@@ -31,9 +33,9 @@
   <key>EnvironmentVariables</key>
   <dict>
 {{- if get . "miseActive" }}
-    <key>PATH</key><string>{{ .chezmoi.homeDir }}/{{ .mise_shims_dir }}:{{ .chezmoi.homeDir }}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    <key>PATH</key><string>{{ .chezmoi.homeDir }}/{{ .mise_shims_dir }}:{{ .chezmoi.homeDir }}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
 {{- else }}
-    <key>PATH</key><string>{{ .chezmoi.homeDir }}/.local/bin:{{ .chezmoi.homeDir }}/.local/share/fnm/aliases/default/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    <key>PATH</key><string>{{ .chezmoi.homeDir }}/.local/bin:{{ .chezmoi.homeDir }}/.local/share/fnm/aliases/default/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
 {{- end }}
   </dict>
   <key>StartInterval</key><integer>60</integer>

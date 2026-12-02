@@ -16,6 +16,8 @@
   Background server again. LimitLoadToSessionType keeps it out of every session but Aqua. LANG is set
   because launchd provides no locale, and tmux without one draws no UTF-8.
 
+  It ends with all four directories of launchd's default PATH (/usr/bin:/bin:/usr/sbin:/sbin),
+  because a PATH set here replaces that default, and every process the agent starts inherits it.
   NOT LOADED BY THE BASE: the machine's owner loads it once, at the machine's screen. A server
   already running holds the socket, so end it first (this closes its sessions; save their work):
     tmux kill-server; launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.dotfiles.tmux-server.plist
@@ -39,9 +41,9 @@
   <key>EnvironmentVariables</key>
   <dict>
 {{- if get . "miseActive" }}
-    <key>PATH</key><string>{{ .chezmoi.homeDir }}/{{ .mise_shims_dir }}:{{ .chezmoi.homeDir }}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    <key>PATH</key><string>{{ .chezmoi.homeDir }}/{{ .mise_shims_dir }}:{{ .chezmoi.homeDir }}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
 {{- else }}
-    <key>PATH</key><string>{{ .chezmoi.homeDir }}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    <key>PATH</key><string>{{ .chezmoi.homeDir }}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
 {{- end }}
     <key>LANG</key><string>en_US.UTF-8</string>
   </dict>
