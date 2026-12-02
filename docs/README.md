@@ -7,7 +7,9 @@
   `architecture-diagram.py` (run it from the repository root after editing the layout, and commit
   the script and both SVGs together). [`decisions.md`](reference/decisions.md) is the reasoning
   behind the setup: each choice, what else was considered, what it costs, and where it was
-  reversed.
+  reversed. [`questions.md`](reference/questions.md) answers the questions the README leaves
+  open: who the setup is for, what runs where, secrets, agents, the apply tests, trying it safely,
+  upkeep and recovery.
   [`fleet-manifest.md`](reference/fleet-manifest.md) is the schema of `~/Devel/mani.yaml`: every key,
   what reads it, what is required, and how to validate it.
   [`private-layer.md`](reference/private-layer.md) is the how-to for every seam a private layer
