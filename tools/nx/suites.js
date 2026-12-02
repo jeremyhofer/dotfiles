@@ -117,9 +117,12 @@ const EXTRA_RUNTIME = {
 // happen there. Claude Code sets SANDBOX_RUNTIME in a sandboxed command, so hashing the variable
 // keeps a pass recorded in a sandbox from replaying in a terminal, and the reverse. RUN_MUTANTS
 // selects the slow mutant tests a suite ships (the nightly run sets it), so a pass without them
-// never replays for a run that asked for them. Every suite's target carries both, since which suites
-// they change cannot be known in advance.
-const ENV_INPUTS = ['SANDBOX_RUNTIME', 'RUN_MUTANTS'];
+// never replays for a run that asked for them. DOTFILES_SUITE_SESSION names the kind of session a
+// runner records passes from, where that differs from a terminal's: a CI job in a machine's desktop
+// session sets it, and an apply leaves it unset, so a job's passes, recorded in the shared cache,
+// never replay in an apply's run and the reverse. Every suite's target carries all three, since
+// which suites they change cannot be known in advance.
+const ENV_INPUTS = ['SANDBOX_RUNTIME', 'RUN_MUTANTS', 'DOTFILES_SUITE_SESSION'];
 
 // HOW ONE SUITE RUNS. The interpreter comes from the suite's shebang: a zsh suite run through `sh`
 // fails on zsh-only syntax, which reads like a broken test rather than a broken runner, and a PEP

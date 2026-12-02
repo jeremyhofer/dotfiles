@@ -57,7 +57,8 @@ change reaches only through the shared core, is caught at `land`.
 
 ONE PASS CACHE: NX'S. Each suite is an Nx target (tools/nx/suites.js) whose inputs are the paths
 tests/coverage.map says it reads, the shared core, the tool versions it runs through,
-SANDBOX_RUNTIME and RUN_MUTANTS. `pre` and `check` (the fast tier) run `nx run-many -t test`: a suite whose inputs
+SANDBOX_RUNTIME, RUN_MUTANTS and DOTFILES_SUITE_SESSION. `pre` and `check` (the fast tier) run
+`nx run-many -t test`: a suite whose inputs
 did not change since it last passed is replayed from Nx's cache, and every suite whose inputs changed
 runs. So the apply, or the commit, waits on exactly what the change can break. The working tree is
 what Nx hashes, dirty edits and untracked files included, which is also what an apply deploys; under

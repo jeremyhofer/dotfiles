@@ -4,7 +4,7 @@
 #
 # Six assertions. (1) THE GRAPH: Nx lists exactly one project per suite file in tests/; each target
 # runs its suite under the interpreter the suite's shebang names, with git isolated; every target is
-# cached and hashes SANDBOX_RUNTIME and RUN_MUTANTS; a whole-tree check hashes the tracked file list
+# cached and hashes SANDBOX_RUNTIME, RUN_MUTANTS and DOTFILES_SUITE_SESSION; a whole-tree check hashes the tracked file list
 # and a leaf suite does not; a suite marked `# run-all: serial` gets `parallelism: false`, an
 # unmarked one not. All read from one `nx graph`. (2) A TASK REALLY RUNS that way: in a scratch copy
 # of the tree, a probe suite run through Nx sees the isolated git config, bytecode kept outside the
@@ -120,9 +120,9 @@ done
 
 # Every suite is cached but the one no input can describe at all (tools/nx/suites.js, UNCACHED):
 # test-mise-installed.py checks this machine's mise and files under $HOME.
-nenv=$(awk -F '\t' '$5 == "RUN_MUTANTS,SANDBOX_RUNTIME"' "$tmp/targets" | wc -l | tr -d ' ')
-[ "$nenv" = "$nwant" ] && ok "all $nwant suite targets hash SANDBOX_RUNTIME and RUN_MUTANTS" \
-  || bad "suite targets hashing both variables" "$nenv of $nwant"
+nenv=$(awk -F '\t' '$5 == "DOTFILES_SUITE_SESSION,RUN_MUTANTS,SANDBOX_RUNTIME"' "$tmp/targets" | wc -l | tr -d ' ')
+[ "$nenv" = "$nwant" ] && ok "all $nwant suite targets hash SANDBOX_RUNTIME, RUN_MUTANTS and DOTFILES_SUITE_SESSION" \
+  || bad "suite targets hashing all three variables" "$nenv of $nwant"
 [ "$(field suite-mise-installed 3)" = false ] && ok "suite-mise-installed runs every time (cache false)" \
   || bad "suite-mise-installed is cached" "its verdict depends on the machine's mise and files under HOME"
 ncached=$(awk -F '\t' '$3 == "true"' "$tmp/targets" | wc -l | tr -d ' ')

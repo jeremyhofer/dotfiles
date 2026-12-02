@@ -32,6 +32,19 @@ Entries are newest first.
 
 ---
 
+## 2026-12-02 (every suite hashes `DOTFILES_SUITE_SESSION`; one cold pre, nothing to do)
+
+Nothing to do. Pull and apply as usual.
+
+Every suite target now hashes a third variable, `DOTFILES_SUITE_SESSION`, beside `SANDBOX_RUNTIME`
+and `RUN_MUTANTS`. A runner that records passes from a session unlike a terminal's (a CI job in a
+machine's desktop session) sets it, so its passes, written to the cache every checkout of the
+repository shares, never replay in an apply's run, and the reverse. An apply, a commit and a session
+leave it unset. Adding an input changes every suite's hash once: the first pre after this apply runs
+every suite, as on a fresh machine, and is held to the cold budget.
+
+---
+
 ## 2026-12-02 (`verify-task-io` re-traces a read gap; nothing to do)
 
 Nothing to do. Pull and apply as usual.
