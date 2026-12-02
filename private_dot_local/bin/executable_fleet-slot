@@ -101,7 +101,7 @@ usage: fleet-slot <command> [arguments]
               the holder, since when, its expected end and how far overdue; the queue; the
               last slots; the machine's load. A slot granted while the machine was loaded
               says GRANTED-UNDER-LOAD (the load is recorded at every grant, never a refusal)
-  wait [--free] [--load N] [--steady SECONDS] [--timeout SECONDS] [--interval SECONDS]
+  wait [--free | --held] [--load N] [--steady SECONDS] [--timeout SECONDS] [--interval SECONDS]
        [--as NAME] [-- COMMAND...]
               block until the slot is the caller's or free with no grant pending for another
               (--free: free with no grant pending at all; with an arbiter, a free slot with a
@@ -110,7 +110,12 @@ usage: fleet-slot <command> [arguments]
               --load, the 1-minute load average is under N, both holding for --steady seconds;
               then run COMMAND in this process, or print one line and exit 0. --timeout gives
               up with exit 3. For untimed heavy work that must not land on another session's
-              timed sample: it waits, it never takes the slot
+              timed sample: it waits, it never takes the slot.
+              --held: for a TIMED run. Go only once the caller HOLDS the slot (an arbiter's
+              grant, or a first-come take with none); a request that is the whole queue is not
+              enough, since the arbiter may be holding the grant back (a loaded machine). The
+              caller must hold or have requested the slot: neither, at the start or at any
+              point while waiting (a withdrawn request), exits 1
   share [--cores N] [--quiet] [--job KEY] [--timeout SECONDS] [--interval SECONDS] [--as NAME]
         -- COMMAND...
               Run COMMAND as heavy work that claims cores from the machine's budget while it
@@ -829,7 +834,7 @@ def cmd_wait(argv: list[str]) -> int:
         argv, cmd = argv[:i], argv[i + 1:]
         if not cmd:
             raise Usage("wait: nothing after --")
-    pos, opts = parse(argv, {"--free": False, "--load": True, "--steady": True, "--timeout": True,
+    pos, opts = parse(argv, {"--free": False, "--held": False, "--load": True, "--steady": True, "--timeout": True,
                              "--interval": True, "--as": True})
     if pos:
         raise Usage("wait: no positional arguments (a command goes after --)")
@@ -849,14 +854,30 @@ def cmd_wait(argv: list[str]) -> int:
     steady = num("--steady", 0.0) or 0.0
     timeout = num("--timeout", None)
     interval = num("--interval", 15.0) or 0.1
+    held = "--held" in opts
+    if held and "--free" in opts:
+        raise Usage("wait: --held and --free contradict each other")
     me = None if "--free" in opts else (str(opts["--as"]) if "--as" in opts else session_name(listing=True))
+    if held and me is None:
+        raise Usage("wait: --held needs to know who is asking: run it inside a named session, or pass --as")
     start = time.monotonic()
     ok_since: float | None = None
     while True:
         with locked(write=False) as d:
             st = load(d)
         h = st["holder"]
-        slot_ok, slot_why = go_ahead(st, me)
+        if held:
+            # A timed run goes on a grant only (WHY in --help): holding is the one go.
+            mine = bool(h) and h["name"] == me
+            if not mine and me not in [e["name"] for e in st["queue"]]:
+                print(f"fleet-slot: wait: {me} neither holds the slot nor is queued for it; "
+                      f"request the slot first (fleet-slot request {me} ...)", file=sys.stderr)
+                return 1
+            slot_ok = mine
+            slot_why = f"the slot is held by {h['name']}" if h and not mine else \
+                "the slot is not yet granted to " + str(me)
+        else:
+            slot_ok, slot_why = go_ahead(st, me)
         cur = current_load() if limit is not None else None
         load_ok = cur is None or cur < limit
         t = time.monotonic()

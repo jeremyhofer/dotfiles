@@ -1574,3 +1574,53 @@ def test_check_names_a_queued_caller_from_the_agents_listing(isolated):
     assert r.returncode == 0 and "your own" in r.stdout, r.stdout
     assert slot("check", env=inside(isolated, "alpha")).returncode == 0
     assert slot("check").returncode == 1
+
+
+# ---- wait --held: a timed run goes only on a grant ---------------------------------------------
+# `wait` without --held lets a caller whose request is the whole queue go on a free slot, so a
+# commit gate does not wait on its own request. A TIMED run must not: the arbiter may be holding the
+# grant back on purpose (a loaded machine), and a run started then measures that load.
+
+def test_wait_held_holds_a_sole_request_until_the_grant(isolated):
+    queue_up("bravo")
+    assert slot("wait", "--as", "bravo", "--timeout", "1", "--interval", "0.1").returncode == 0  # the control
+    w = wait_bg("--held", "--as", "bravo", "--timeout", "20", "--interval", "0.1", "--", "sh", "-c", "echo ran")
+    time.sleep(0.8)
+    assert w.poll() is None, "wait --held went on a request the arbiter had not granted"
+    assert slot("grant", "bravo", "--as", "director-canonical").returncode == 0
+    out, err = w.communicate(timeout=10)
+    assert w.returncode == 0 and out.strip() == "ran", err
+
+
+def test_wait_held_times_out_while_another_holds_the_slot(isolated):
+    granted("alpha")
+    queue_up("bravo")
+    r = slot("wait", "--held", "--as", "bravo", "--timeout", "0.5", "--interval", "0.1", "--", "sh", "-c", "echo ran")
+    assert r.returncode == 3 and "ran" not in r.stdout and "held by alpha" in r.stderr, r.stderr
+
+
+def test_wait_held_refuses_a_caller_neither_holding_nor_queued(isolated):
+    r = slot("wait", "--held", "--as", "alpha", "--timeout", "5", "--interval", "0.1", "--", "sh", "-c", "echo ran")
+    assert r.returncode == 1 and "ran" not in r.stdout and "request the slot first" in r.stderr, r.stderr
+
+
+def test_wait_held_ends_when_the_request_is_withdrawn(isolated):
+    queue_up("bravo")
+    w = wait_bg("--held", "--as", "bravo", "--timeout", "20", "--interval", "0.1", "--", "sh", "-c", "echo ran")
+    time.sleep(0.6)
+    assert slot("release", "bravo", "--as", "bravo").returncode == 0
+    out, err = w.communicate(timeout=10)
+    assert w.returncode == 1 and "ran" not in out and "request the slot first" in err, err
+
+
+def test_wait_held_with_no_arbiter_goes_once_the_request_takes_the_free_slot(isolated, monkeypatch):
+    monkeypatch.setenv("STUB_DECL", "none")
+    queue_up("bravo")
+    r = slot("wait", "--held", "--as", "bravo", "--timeout", "2", "--interval", "0.1", "--", "sh", "-c", "echo ran")
+    assert r.returncode == 0 and r.stdout.strip() == "ran", r.stderr
+
+
+def test_wait_held_usage_errors(isolated):
+    assert slot("wait", "--held", "--free", "--as", "alpha").returncode == 2
+    r = slot("wait", "--held", "--timeout", "1")   # no name: no --as, no session
+    assert r.returncode == 2 and "--held" in r.stderr, r.stderr
