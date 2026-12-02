@@ -580,16 +580,22 @@ def test_resume_at_argument_handling(fx):
         "resume-at accepted an unknown argument (rc=%s): %s" % (r.rc, r.out))
 
 
+def at_wall_clock(epoch: int) -> str:
+    """An epoch second as the local wall-clock time `--at` takes on every machine. `@N` is GNU `date -d`'s
+    form only: macOS's `date -j -f` forms do not take it, so a test passing `@N` fails there alone."""
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(epoch))
+
+
 def test_resume_at_launches_what_is_missing_once_the_reset_has_passed(fx, leak):
     # A reset in the past is "go now": the delay is the grace (60s) less the time since, never negative. The
     # wait over, it runs `up` bare: every missing seat that autostarts is launched, and the exit status is up's.
-    r = leak.up("resume-at", "--at", "@%d" % (fx.now - 3600))
+    r = leak.up("resume-at", "--at", at_wall_clock(fx.now - 3600))
     started = [l for l in leak.args_log().split("\n") if l]
     chk(r.rc == 0 and seq(r.out, "resume-at: window resets ", "waking 60s after that, in 0m", "resume-at: reset passed at ", "; launching", "started 3")
         and len(started) == 3,
         "resume-at launches every missing seat once the reset has passed", "resume-at did not run up (rc=%s): %s / %s" % (r.rc, started, r.out))
     (leak.dir / "args.log").write_text("")
-    r = leak.up("resume-at", "--at", "@%d" % (fx.now - 3600), "--dry-run")
+    r = leak.up("resume-at", "--at", at_wall_clock(fx.now - 3600), "--dry-run")
     chk(r.rc == 0 and "resume-at: dry run -- not sleeping, not launching" in r.out and leak.args_log() == "",
         "resume-at --dry-run neither sleeps nor launches", "the dry run launched (rc=%s): %s" % (r.rc, r.out))
 
@@ -600,7 +606,7 @@ def test_resume_at_does_not_launch_before_the_reset(fx, leak):
     # seconds, and 60 without it.
     e = dict(fx.env, FLEET_ROOT=str(leak.dir), FLEET_RECORD=str(leak.rec), FLEET_STATE=str(leak.st),
              FLEET_CLAUDE_CMD=str(leak.dir / "argstub"), LEAKDIR=str(leak.dir), FLEET_AGENTS_JSON_CMD=fx.cat(leak.agents))
-    p = subprocess.Popen([str(TOOL), "resume-at", "--at", "@%d" % (fx.now + 3645)], stdin=subprocess.DEVNULL,
+    p = subprocess.Popen([str(TOOL), "resume-at", "--at", at_wall_clock(fx.now + 3645)], stdin=subprocess.DEVNULL,
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=e, start_new_session=True)
     first = ""
     try:
