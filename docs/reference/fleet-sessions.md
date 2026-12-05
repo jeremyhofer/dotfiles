@@ -431,6 +431,21 @@ it again from the start. It is served once the session is idle, or refused as st
 against the rate limits. This is what lets a session request its own refresh: it is working when
 it writes the request, and the runner serves a new request within seconds.
 
+**A `down` or `refresh` of a seat a human prompted recently waits too** (provisional, pending
+Jeremy's keep-or-revert). The session record carries no sign that a human is attached, so the age of
+the seat's last typed prompt in its transcript stands in for one: while that prompt is under 15
+minutes old (`HUMAN_RECENT_SECONDS` in `fleet-canonicals-queue`), the request stays queued with a
+`waiting` result naming the age. A seat's request to stop or refresh itself is never held, since the
+seat has already decided, usually on its human's word to park. A held request goes stale only after
+`request-max-age` plus the hold's 15 minutes, so a hold ends in a late run, not a stale refusal. Where
+the session or its transcript cannot be read, nothing is held on this account. Reverting it means
+removing four things the tool's header names.
+
+**A `refresh` or `resume` may carry a message** (provisional): `fleet-canonicals request refresh
+<name> --message <text>`, at most 2,000 characters (a longer one is refused, never truncated), is
+appended to the prompt of the session the runner launches or wakes, after a line naming the
+requester, and is recorded in the request, its result and its audit line.
+
 **A session listed `blocked` with no `waitingFor` is treated as idle only on evidence that it
 parked.** Claude Code's agent view gives that state to a session whose last turn asked its human
 something, and it keeps a stopped session listed that way after an idle stop. A `down` or `refresh`

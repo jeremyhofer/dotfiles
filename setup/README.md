@@ -48,8 +48,8 @@ checkout **before** anything is applied (they're plain scripts here on purpose).
 Run `bootstrap-mac.sh`; it does step 1, then the guarded apply's gate stops it until the overlay is ready — do
 steps 2–3, then re-run and it proceeds. Steps 2–3 need your judgment (and are where a Claude session helps).
 
-1. **Foundation** — `sh bootstrap-mac.sh` (installs/verifies CLT + Homebrew per domain, runs `brew bundle`, sets a
-   default Node). No `$HOME` config is touched yet.
+1. **Foundation** — `sh bootstrap-mac.sh` (installs/verifies CLT + Homebrew, or only verifies them where
+   the machine sets `installFoundation = false`; runs `brew bundle`, sets a default Node). No `$HOME` config is touched yet.
 2. **Scaffold the overlay** *(only if this domain has no overlay yet)* —
    `sh setup/scaffold-overlay ~/.local/share/chezmoi-overlay`, then fill in the skeleton, `git init` it, add
    **your private overlay remote**, and write its chezmoi config (with the right `domain`). *(If the overlay
