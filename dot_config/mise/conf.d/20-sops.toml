@@ -1,0 +1,12 @@
+# The base's SOPS setting, deployed where mise is switched on (miseActive) and the machine has not
+# switched SOPS off (sopsSecrets = false in the chezmoi data; see docs/reference/private-layer.md).
+# Its presence is also what tests/test-mise-installed.py reads as "SOPS is in use here".
+#
+# mise decrypts a SOPS file with the external `sops` program, not its built-in decrypter (rops).
+# age 1.4.0 makes a post-quantum hybrid key (ML-KEM-768 + X25519, recipient `age1pq1...`) by
+# default, and rops cannot decrypt a file encrypted to one: mise 2026.11.14 reports "failed to
+# parse sops file", 2026.12.2 asks for `sops.rops=false`. sops 3.13.3 encrypts to and decrypts
+# from those keys. The key is found as before: SOPS_AGE_KEY_FILE, or SOPS_AGE_KEY_CMD on macOS.
+# Without `sops` on PATH, a config that loads a SOPS file fails with "sops command not found".
+[settings]
+sops.rops = false

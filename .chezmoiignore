@@ -66,10 +66,11 @@ setup/
 .config/brave-flags.conf
 {{ end }}
 
-{{ if or (ne .chezmoi.os "linux") (not (get . "miseActive")) }}
+{{ if or (ne .chezmoi.os "linux") (not (get . "miseActive")) (and (hasKey . "sopsSecrets") (not .sopsSecrets)) }}
 # The SOPS age key loader, its login unit and the link that enables it: Linux only (the key is a
-# systemd credential there), and only on a machine whose generated config sets miseActive = true,
-# so a machine that has not switched to mise deploys exactly what it did before. The loader's link
+# systemd credential there), and only on a machine whose generated config sets miseActive = true
+# and does not set sopsSecrets = false, so a machine that has not switched to mise deploys exactly
+# what it did before. The loader's link
 # is the only entry in default.target.wants, so the directory is ignored whole: ignoring the link
 # alone still creates the empty directory. Another unit enabled there must change this line.
 .local/bin/sops-key-loader
@@ -94,6 +95,12 @@ Library
 {{ if and (hasKey . "imageBump") (not .imageBump) }}
 # image-bump moves the pinned images of self-hosted services; on unless imageBump = false.
 .local/bin/image-bump
+{{ end }}
+{{ if and (hasKey . "sopsSecrets") (not .sopsSecrets) }}
+# The base's SOPS drop-in (mise decrypts through the external sops); on unless sopsSecrets = false,
+# for a machine whose secrets come from somewhere other than SOPS files. Its absence is what
+# tests/test-mise-installed.py reads as "SOPS is not in use here".
+.config/mise/conf.d/20-sops.toml
 {{ end }}
 {{ if not (get . "devTls") }}
 # Local-development TLS: the one-time step that adds mkcert's CA to the system and browser trust

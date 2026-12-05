@@ -23,9 +23,11 @@
 # that one, which mise cannot refuse. Otherwise it runs `python3 -c ''` with stdin closed. If that starts, it execs the tool untouched. If not, it removes the shim
 # directory from PATH, prints one line naming the fix it matched in mise's error text, and execs the
 # tool, so the tool's exit status is the launcher's. The match: "not trusted" names `mise trust`; a
-# tool not installed names `mise install`; a SOPS file that would not decrypt names loading the key;
-# a config that does not parse gets mise's own error line, since none of those fixes applies;
-# anything else names all three.
+# tool not installed names `mise install`; a SOPS file that would not decrypt names loading the key
+# (mise's built-in decrypter's words or the external `sops`'s); `sops` missing names installing it;
+# the built-in decrypter refusing a post-quantum key names `sops.rops = false`; a config that does
+# not parse gets mise's own error line, since none of those fixes applies; anything else names the
+# first three.
 #
 # The shim directory is the one the base exports as DOTFILES_MISE_SHIMS (~/.zshenv and the user
 # manager's environment.d), which it does only on a machine whose chezmoi data sets miseActive.
@@ -81,7 +83,11 @@ case $err in
     fix="a mise config here is not trusted: read it, then run \`mise trust\` (or \`mise trust --ignore\` to leave it unapplied)" ;;
   *"Tool not installed"* | *"Missing tool version"*)
     fix="a release mise's config names is not installed: run \`mise install\`" ;;
-  *"failed to decrypt sops file"* | *"no data key retrieved"*)
+  *"sops command not found"*)
+    fix="a mise config here loads a SOPS file, and \`sops\` is not installed: install it" ;;
+  *"sops.rops=false"*)
+    fix="mise's built-in SOPS decrypter cannot read this file (a post-quantum age key): set \`sops.rops = false\` (the base's ~/.config/mise/conf.d/20-sops.toml does)" ;;
+  *"failed to decrypt sops file"* | *"no data key retrieved"* | *"Failed to get the data key"*)
     fix="a SOPS file mise loads could not be decrypted: load the SOPS age key" ;;
   *"TOML parse error"* | *"Invalid TOML"*)
     # mise's own report spans several lines; keep its first line that says what failed, and the

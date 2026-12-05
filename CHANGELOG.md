@@ -32,6 +32,29 @@ Entries are newest first.
 
 ---
 
+## 2026-12-05 (mise decrypts SOPS through the external `sops`; `sopsSecrets` switches SOPS off; the base Brewfile drops age and sops; ACTION for a machine with no SOPS: set `sopsSecrets = false`; for a Mac that uses SOPS: install age and sops from the domain's Brewfile)
+
+age 1.4.0 makes a post-quantum hybrid key (recipient `age1pq1...`) by default, and mise's built-in
+SOPS decrypter cannot read a file encrypted to one, so `tests/test-mise-installed.py`, and with it
+the apply, failed wherever age 1.4.0 made the test's key.
+
+- **A new mise drop-in, `~/.config/mise/conf.d/20-sops.toml`**, sets `sops.rops = false`: mise
+  decrypts through the external `sops` (3.13.3 reads and writes post-quantum keys), with the key
+  found as before (`SOPS_AGE_KEY_FILE`, or `SOPS_AGE_KEY_CMD` on macOS). A later drop-in that sets it
+  true fails the suite.
+- **`sopsSecrets`**, a new per-machine switch, absent meaning `true`: `false` leaves out that drop-in
+  and, on Linux, `sops-key-loader`, its unit and `SOPS_AGE_KEY_FILE`, and the suite skips its SOPS
+  checks. **ACTION, on a machine whose secrets come from another store:** add
+  `sopsSecrets = false` under `[data]` in `~/.config/chezmoi/chezmoi.toml` (or run `chezmoi init`,
+  which writes it as `true`, then edit it) before the apply.
+- **The base `Brewfile` no longer installs `age` or `sops`.** **ACTION, on a Mac that uses SOPS:**
+  install them from the domain's `Brewfile.role` before the apply, or the suite fails naming them. A
+  machine that does not use them may remove them (`brew bundle cleanup` offers to).
+- **`hook-launcher`** names a fix for the external `sops`'s missing-key error, for `sops` not
+  installed, and for the built-in decrypter refusing a post-quantum key.
+- **`~/.zshenv` runs `typeset -U` only under zsh**, so a `#!/bin/sh` script that sources it (a git
+  hook reading the private layer's exports) no longer prints `typeset: -U: invalid option`.
+
 ## 2026-12-04 (the request queue: a seat's own stop is never held; a killed cancel is still recorded; a seat knows its own row in a sandbox)
 
 Four behavior changes in `fleet-canonicals`, its request queue and `fleet-wait`; nothing to do.

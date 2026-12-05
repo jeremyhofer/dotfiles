@@ -12,7 +12,10 @@ Run: npx nx run suite-hook-launcher:test
 What is held. Where mise's shim directory comes first on PATH, mise's `python3` fails, with exit 1
 and a `mise ERROR`, in four cases: a never-trusted `mise.toml` in the directory, a trusted one that
 does not parse, the global default naming a Python release that is not installed, and a SOPS file
-a config loads whose age key is missing while `sops.strict` is on (mise's default). In each case:
+a config loads whose age key is missing while `sops.strict` is on (mise's default). The SOPS file is
+encrypted to a post-quantum age key, as age 1.4.0 makes by default, and the scratch config carries
+the base's own SOPS drop-in (`dot_config/mise/conf.d/20-sops.toml`, read from this repository), so
+mise decrypts through the external `sops`, as on a machine. In each case:
 
 * the plant is real: `python3` through the shim fails with that case's mise text, and the same
   directory without the plant runs mise's interpreter (the control);
@@ -25,7 +28,9 @@ a config loads whose age key is missing while `sops.strict` is on (mise's defaul
 
 Also: a planted British spelling still refuses the commit while the launcher falls back; a tool's
 own exit status (3, 1, 0) passes through on both paths; mise's text matching no case names all
-three fixes; a `python3` failure that is not mise's shim prints no launcher line; the shim
+three fixes; mise's words for `sops` missing and for its built-in decrypter refusing a
+post-quantum key each name their own fix; a `python3` failure that is not mise's shim prints no
+launcher line; the shim
 directory is the one DOTFILES_MISE_SHIMS names (the base exports it only where miseActive is on),
 and with it unset or empty the launcher starts no `python3` at all, even with a shim directory on
 PATH, and runs the tool directly; and with another `python3` ahead of the shim directory on
@@ -52,6 +57,7 @@ import pytest
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
+SOPS_DROPIN = ROOT / "dot_config" / "mise" / "conf.d" / "20-sops.toml"
 LAUNCHER = ROOT / "private_dot_local" / "bin" / "executable_hook-launcher"
 LINT = ROOT / "private_dot_local" / "bin" / "executable_us-spelling-lint"
 GITCONFIG = ROOT / "dot_gitconfig"
@@ -60,19 +66,34 @@ MISE_PY = "3.97.0"      # the linked release: a number no real Python has
 ABSENT_PY = "3.98.0"    # a release the global default names but nothing installs
 PREFIX = "hook-launcher:"
 
-# The case each plant must produce in mise's own words (read from mise 2026.11.5), and the fix the
-# launcher's line must name.
+# The case each plant must produce in mise's own words (read from mise 2026.11.5; the missing key in
+# the external sops 3.13.3's, under mise 2026.11.14), and the fix the launcher's line must name.
 CASES = {
     "untrusted": ("are not trusted", "mise trust"),
     "unparseable": ("Invalid TOML", "TOML parse error at line 1"),
     "not-installed": ("Tool not installed for shim: python3", "mise install"),
-    "missing-key": ("no data key retrieved from metadata", "load the SOPS age key"),
+    "missing-key": ("Failed to get the data key", "load the SOPS age key"),
 }
 
 
 def need(tool):
     if shutil.which(tool) is None:
         pytest.skip(f"{tool} not installed")
+
+
+def pq_keygen(key: Path) -> str:
+    """A post-quantum age key at `key`, its recipient returned: age-keygen's default where that is
+    post-quantum (age 1.4.0 on), else asked for with -pq (age 1.3)."""
+    subprocess.run(["age-keygen", "-o", str(key)], check=True, capture_output=True)
+    pub = subprocess.run(["age-keygen", "-y", str(key)], check=True, capture_output=True,
+                         text=True).stdout.strip()
+    if not pub.startswith("age1pq1"):
+        key.unlink()
+        subprocess.run(["age-keygen", "-pq", "-o", str(key)], check=True, capture_output=True)
+        pub = subprocess.run(["age-keygen", "-y", str(key)], check=True, capture_output=True,
+                             text=True).stdout.strip()
+    assert pub.startswith("age1pq1"), "age-keygen made no post-quantum key"
+    return pub
 
 
 def git_has_configured_hooks():
@@ -182,6 +203,7 @@ class World:
         (cfg / "conf.d" / "20-settings.toml").write_text(
             "[settings]\nauto_install = false\nnot_found_system_fallback = false\n"
             "use_versions_host = false\n")
+        (cfg / "conf.d" / "20-sops.toml").write_text(SOPS_DROPIN.read_text())
 
     def env(self, cfg: Path, **extra):
         env = {k: v for k, v in os.environ.items()
@@ -255,10 +277,7 @@ def plant(world: World, case: str, name: str):
         need("age-keygen")
         sops = world.tmp / "sops" / name
         sops.mkdir(parents=True)
-        subprocess.run(["age-keygen", "-o", str(sops / "key.txt")], check=True,
-                       capture_output=True)
-        pub = subprocess.run(["age-keygen", "-y", str(sops / "key.txt")], check=True,
-                             capture_output=True, text=True).stdout.strip()
+        pub = pq_keygen(sops / "key.txt")
         (sops / "plain.json").write_text('{"PLANTED_VALUE": "made-up"}\n')
         enc = subprocess.run(["sops", "encrypt", "--age", pub, "--input-type", "json",
                               "--output-type", "json", str(sops / "plain.json")],
@@ -415,6 +434,31 @@ def test_unknown_mise_text_names_all_three_fixes(world, tmp_path):
     assert len(p.stderr.splitlines()) == 1, p.stderr
     for fix in ("mise trust", "mise install", "load the SOPS age key"):
         assert fix in p.stderr, p.stderr
+
+
+@pytest.mark.parametrize("said, fix", [
+    ("mise ERROR sops command not found", "`sops` is not installed: install it"),
+    ("mise ERROR failed to decrypt sops file: ... Set sops.rops=false to decrypt it with the sops CLI",
+     "set `sops.rops = false`"),
+])
+def test_a_sops_text_names_its_own_fix(world, tmp_path, said, fix):
+    """mise's words for `sops` missing (mise 2026.11.14) and for its built-in decrypter refusing a
+    post-quantum key (2026.12.2, as the work Mac reported it), from a stub shim: neither can be
+    planted for real on every machine (`sops` sits in /usr/bin on Arch; the second needs that mise)."""
+    shims = tmp_path / "share" / "mise" / "shims"
+    shims.mkdir(parents=True)
+    (shims / "python3").write_text(f"#!/bin/sh\necho '{said}' >&2\nexit 1\n")
+    (shims / "python3").chmod(0o755)
+    r = world.repo(f"sops-text-{tmp_path.name}")
+    p = world.run([str(world.bin / "hook-launcher"), str(world.probe)], r, world.config_root,
+                  DOTFILES_MISE_SHIMS=str(shims),
+                  PATH=f"{shims}:{world.stub}:{world.base_path}")
+    assert p.returncode == 0, p.stderr
+    assert p.stdout.strip() == world.machine_mark
+    assert len(p.stderr.splitlines()) == 1, p.stderr
+    assert fix in p.stderr, p.stderr
+    for other in ("mise trust", "mise install", "load the SOPS age key"):
+        assert other not in p.stderr, p.stderr
 
 
 def test_a_failure_outside_the_shim_directory_prints_no_line(world, tmp_path):

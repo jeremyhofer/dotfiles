@@ -34,13 +34,14 @@ file, then apply.
 | `skipSkills` | list of base skill names | those skills are not deployed on this machine (an already-deployed one stays until removed by hand) |
 | `postApplySkip` | list of suite names (`seam-probe` for `tests/test-seam-probe.py`), never prompted; absent is empty | post-apply leaves those suites out on this machine, says so in its log, and shares the CPUs among the suites that run; a name that is not a post-apply suite is said and ignored. Pre-apply, `land` and the nightly run still run them |
 | `dpi` | number, Linux only | X11 `.Xresources` |
-| `miseActive` | `true` or `false`, never prompted; absent is `false` | the base's mise settings drop-in (`~/.config/mise/conf.d/10-base.toml`) deploys, and each apply creates mise's state directory at mode 700 where `mise` is installed; mise's shim directory goes first on `PATH` in `~/.zshenv`, `~/.zprofile` (macOS), `~/.config/environment.d` (Linux) and each base unit and LaunchAgent that sets `PATH`, `SOPS_AGE_KEY_FILE` is set on Linux, and `~/.zshrc` drops the direnv and fnm hooks (see Shell); it switches one machine to mise before another while every apply stays a full one |
+| `miseActive` | `true` or `false`, never prompted; absent is `false` | the base's mise settings drop-in (`~/.config/mise/conf.d/10-base.toml`) deploys, and each apply creates mise's state directory at mode 700 where `mise` is installed; mise's shim directory goes first on `PATH` in `~/.zshenv`, `~/.zprofile` (macOS), `~/.config/environment.d` (Linux) and each base unit and LaunchAgent that sets `PATH`, `SOPS_AGE_KEY_FILE` is set on Linux (unless `sopsSecrets` is `false`), and `~/.zshrc` drops the direnv and fnm hooks (see Shell); it switches one machine to mise before another while every apply stays a full one |
 | `machineSnapshot` | `true` or `false`, never prompted; absent is `false` | the `machine-snapshot` sampler, which records every process every 15 seconds, deploys and is loaded: the macOS LaunchAgent and its loader, or the Linux timer, its unit and the link that enables it |
 | `devTls` | `true` or `false`, never prompted; absent is `false` | the one-time apply step that adds mkcert's CA to the system and browser trust stores and writes a `localhost` certificate deploys |
 | `alacrittyConfig` | `true` or `false`, never prompted; absent is `true` | Alacritty's config (`~/.config/alacritty`) deploys; `false` leaves it out |
 | `imageBump` | `true` or `false`, never prompted; absent is `true` | the `image-bump` tool deploys; `false` leaves it out |
 | `trustCheck` | `true` or `false`, never prompted; absent is `true` | `overlay-doctor` runs Tier W, the list of manifest directories whose Claude Code workspace trust nobody has accepted; `false` skips it unless `OVERLAY_DOCTOR_TRUST=1` is set |
 | `installFoundation` | `true` or `false`, never prompted; absent is `true` | `bootstrap-mac.sh` installs missing Xcode command-line tools and Homebrew; `false` makes it say what is missing and stop, for a managed machine that installs them its own way |
+| `sopsSecrets` | `true` or `false`, never prompted; absent is `true`; acts only where `miseActive` is `true` | mise loads SOPS-encrypted files with an age key: the base's SOPS drop-in (`~/.config/mise/conf.d/20-sops.toml`, which has mise decrypt through the external `sops`) deploys, and on Linux so do `sops-key-loader`, its login unit and `SOPS_AGE_KEY_FILE`. `false`, for a machine whose secrets come from another store, leaves all of them out, and `tests/test-mise-installed.py` skips its SOPS checks there. The base installs neither `age` nor `sops`; a domain that uses them installs them (its `Brewfile.role`, or the system package set) |
 | `claudeWorktrees` | `true` or `false`, never prompted; absent is `false` | where worktrunk nests a standard clone's new worktrees: `<repo>/.claude/worktrees/<branch>` when `true`, else `<repo>/.worktrees/<branch>`. It sets the default in `~/.config/worktrunk/base.toml` and the one-line `~/.config/worktrunk/worktree-dir` that `wt-config-gen` and `fleet-repo` read, and a change to it re-runs `wt-config-gen` at the apply. Off by default; what turning it on involves (each repository's `.gitignore`, the machine's own check, moving existing worktrees) is in [repository-layouts.md](repository-layouts.md#where-the-worktrees-go) |
 
 ```toml
@@ -74,7 +75,7 @@ agent that builds its own `PATH` starts it with `$DOTFILES_MISE_SHIMS` rather th
 a private `zshenv` must not prepend a directory holding `node` or `python3` ahead of it. On macOS
 `~/.zprofile` puts the shims first again after sourcing `~/.dotlocal/zprofile`, so a private
 `eval "$(brew shellenv)"` there cannot put Homebrew's `node` ahead of them; a private `zshenv` gets no
-such correction. On Linux the base also exports `SOPS_AGE_KEY_FILE`, a file inside
+such correction. On Linux, unless `sopsSecrets` is `false`, the base also exports `SOPS_AGE_KEY_FILE`, a file inside
 `$XDG_RUNTIME_DIR`, to shells and, through `~/.config/environment.d`, to user units; on macOS the
 base sets no key variable, and a domain sets its own. Both values are base data (`mise_shims_dir`, `sops_age_key_file` in `.chezmoidata.yaml`),
 not machine data.
@@ -316,7 +317,7 @@ written by the owner (`chmod 600`) and never committed.
 | `~/.config/fleet-machine/profile.toml` (or `$FLEET_MACHINE_PROFILE`) | `loop-time curve` | what is true of this one machine for timing measurements, as TOML with `schema = 1`: `[guards]` (`locks`, directories with a pid file, and `queues`, directories of waiting work, each `{ name, path }`; a held guard keeps a curve's quiet wait going, and one still held at its timeout ends it, exit 4), `[power] keep-awake` (macOS: run under `caffeinate -i`) and `[figures."PROJECT/LOOP"]` (`knee`, `ceiling`, `curve`, `base`: measured figures; `loop-time report --curve ID --profile-stanza` prints the table, to be committed to the layer's source, never written on the machine). Resources such as CPU count are read live, never stored. `loop-time --help` has the schema | `curve` uses the machine's resources alone; a profile with an unknown key or a missing field exits 2 naming it |
 | `~/.config/hc-status/keys` | `hc-status`, `alert-digest` | one `<project label> <read-only API key>` line per Healthchecks project; a secret, owner-written | `hc-status` names the path and format and lists nothing |
 | `~/.config/ntfy-inbox/topics`, `~/.config/ntfy-inbox/token` | `ntfy-inbox`, `alert-digest` | the topics to keep, one per line (an optional `server https://host` line replaces `ntfy.sh`); an optional access token, a secret, refused unless `chmod 600` | `ntfy-inbox` refuses to run, naming the path to create |
-| `~/.config/sops-key-loader/age-key.cred` (or `$SOPS_KEY_LOADER_CREDENTIAL`) | `sops-key-loader`, on Linux where chezmoi data sets `miseActive = true` | the machine's SOPS age key as a `systemd-creds` user credential, made by the owner with `systemd-creds --user --name=sops-age-key encrypt - <path>` (another name goes in `$SOPS_KEY_LOADER_CREDENTIAL_NAME`); a secret, never committed. The key is decrypted to the file `SOPS_AGE_KEY_FILE` names, which must lie inside `$XDG_RUNTIME_DIR`, so that variable must reach both the shell and the systemd user environment | the loader exits 1 naming the path, and no key file exists |
+| `~/.config/sops-key-loader/age-key.cred` (or `$SOPS_KEY_LOADER_CREDENTIAL`) | `sops-key-loader`, on Linux where chezmoi data sets `miseActive = true` and not `sopsSecrets = false` | the machine's SOPS age key as a `systemd-creds` user credential, made by the owner with `systemd-creds --user --name=sops-age-key encrypt - <path>` (another name goes in `$SOPS_KEY_LOADER_CREDENTIAL_NAME`); a secret, never committed. The key is decrypted to the file `SOPS_AGE_KEY_FILE` names, which must lie inside `$XDG_RUNTIME_DIR`, so that variable must reach both the shell and the systemd user environment | the loader exits 1 naming the path, and no key file exists |
 
 `fleet-canonicals` also reads the repository manifest's `canonical*` keys (see "The repository
 manifest" below), which say which sessions exist and which machines run them. Each key of its config
@@ -451,8 +452,9 @@ manifest reader cannot parse is exit 2, naming the line, rather than being attri
 
 Where mise is active (the base's drop-in `~/.config/mise/conf.d/10-base.toml` is deployed, which the
 `miseActive` data value decides), every apply runs `tests/test-mise-installed.py`: the installed mise
-resolves a pin, refuses an untrusted config, ignores a dependency's config and decrypts a SOPS file
-with a throwaway key, and no age key sits at a default key path. A domain whose machines need files
+resolves a pin, refuses an untrusted config and ignores a dependency's config, and no age key sits at
+a default key path. Where the base's SOPS drop-in is also deployed (`sopsSecrets`), mise decrypts
+through the external `sops`, and a SOPS file encrypted to a throwaway post-quantum key decrypts. A domain whose machines need files
 of their own for mise to work (an encrypted file its drop-in loads, say) lists them here, and the
 suite fails, and with it the apply, while one is missing.
 

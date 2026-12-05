@@ -239,7 +239,10 @@ Along with it:
 2. Python has a floor of 3.15 and a pin of 3.15.2. At home mise installs Python too, and uv handles
    packages and virtualenvs on top of it.
 3. Per-project secrets moved out of `.envrc` files into SOPS-encrypted files mise reads. Two of my
-   three `.envrc` files held plaintext secrets, eight in all.
+   three `.envrc` files held plaintext secrets, eight in all. mise decrypts them through the
+   external `sops`, because its built-in decrypter can't read a file encrypted to a post-quantum age
+   key, the kind age 1.4.0 makes by default. A machine whose secrets come from another store turns
+   SOPS off (`sopsSecrets = false`).
 4. At home, repos without Nx define mise tasks instead of `just` recipes. In an Nx repo Nx is the
    only task runner, and mise doesn't wrap it.
 

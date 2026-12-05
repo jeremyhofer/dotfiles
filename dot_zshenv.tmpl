@@ -3,7 +3,10 @@
 # The universal ENV layer: exports only, fast, silent, no TTY assumptions. PATH lives
 # here (not .zprofile/.zshrc) so non-interactive / ssh / GUI-adjacent contexts get it too.
 
-typeset -U path fpath
+# zsh only: a #!/bin/sh script that sources this file (some repositories' git hooks do, for the
+# private layer's exports) would stop on `typeset -U` ("-U: invalid option"). The rest of the file
+# parses under bash's sh, the /bin/sh of macOS and Arch.
+[ -n "${ZSH_VERSION-}" ] && typeset -U path fpath
 path=($path "$HOME/.local/bin" "$HOME/go/bin")
 {{ if eq .chezmoi.os "darwin" -}}
 # Homebrew ahead of the system dirs, so its tools win over the older copies macOS ships (git
@@ -44,7 +47,7 @@ export DEV_TLS_KEY="${DEV_TLS_KEY:-$HOME/.local/share/devcerts/localhost-key.pem
 {{ range .session_env -}}
 export {{ .name }}="{{ .value }}"
 {{ end -}}
-{{ if get . "miseActive" -}}
+{{ if and (get . "miseActive") (or (not (hasKey . "sopsSecrets")) .sopsSecrets) -}}
 # The SOPS age key's file, in the runtime directory, where sops-key-loader writes it at login; the
 # same value ~/.config/environment.d gives the user manager.
 export SOPS_AGE_KEY_FILE="{{ .sops_age_key_file }}"

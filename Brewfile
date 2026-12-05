@@ -43,8 +43,8 @@ brew "fzf"               # fuzzy finder (zsh fzf plugin)
 brew "thefuck"           # command corrector (zsh plugin)
 brew "tree"              # directory tree listing
 brew "just"              # task runner
-brew "age"               # file encryption (generic)
-brew "sops"              # encrypted per-project secret files, which mise decrypts with an age key
+# age and sops are not here: a machine may keep its secrets in another store and switch SOPS off
+# (sopsSecrets = false), so a domain that encrypts secret files with them installs them itself.
 brew "jq"                # JSON processor (scripts / CLI)
 brew "yq"                # YAML processor. REQUIRED, not optional: the publish-boundary git hook
                          # reads the fleet repo manifest through it on every commit and fails

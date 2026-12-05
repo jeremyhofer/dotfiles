@@ -17,9 +17,14 @@ now installed still does what the fleet relies on:
   * an untrusted config is refused: its shim fails and its `[env]` reaches nothing;
   * a dependency's config is ignored: a trusted `node_modules/<dep>/mise.toml` under a path in
     `ignored_config_paths` sets nothing;
-  * a SOPS file decrypts: with `sops.strict` off, the decrypted value reaches a process (asserted in
-    that process, never printed), through mise's built-in decryption with a key file; on macOS a
-    second time through the external `sops`, with `SOPS_AGE_KEY_CMD` printing the key;
+  * where the base's SOPS drop-in is deployed (`<mise config dir>/conf.d/20-sops.toml`, which the
+    `sopsSecrets` data value leaves out when false), mise decrypts through the external `sops`:
+    this machine's settings resolve `sops.rops` to false, since mise's built-in decrypter cannot
+    read a file encrypted to a post-quantum age key, the kind age 1.4.0 makes by default;
+  * there, a SOPS file encrypted to a post-quantum key decrypts: with `sops.strict` off, the
+    decrypted value reaches a process (asserted in that process, never printed), under this
+    machine's settings with a key file; on macOS a second time with `SOPS_AGE_KEY_CMD` printing the
+    key. Without the drop-in both SKIP, naming it: such a machine loads no SOPS file;
   * no age key sits at a default key path, where either decrypter would find it with no variable
     set: `~/.config/mise/age.txt`; on Linux `~/.config/sops/age/keys.txt`, on macOS
     `~/Library/Application Support/sops/age/keys.txt`; on both `$XDG_CONFIG_HOME/sops/age/keys.txt`
@@ -64,11 +69,14 @@ returning the problems it finds. Beside each machine test, a plant test runs the
 scratch world twice: unchanged (it must pass, the control) and with one defect planted between
 setup and probe (it must report that defect): the pinned version's install removed, the system
 fallback forced on, the untrusted fixture trusted, the ignore list dropped, the throwaway key
-removed, a key at each default path, a listed file missing. A check that cannot fail fails its plant.
+removed, a later drop-in turning the built-in decrypter back on, a key at each default path, a
+listed file missing. A check that cannot fail fails its plant. The scratch world's config carries
+this repository's own SOPS drop-in, so the plants check the file the base deploys.
 
-Needs, where active: mise, sops and age-keygen on PATH. The macOS second decrypt is a machine test
-only on macOS (Linux machines decrypt with a key file), but its plant test runs wherever
-sops is installed.
+Needs, where active: mise; where the SOPS drop-in is deployed, sops and age-keygen on PATH. The
+macOS second decrypt is a machine test only on macOS (Linux machines decrypt with a key file), but
+its plant test runs wherever sops is installed; the SOPS plant tests skip where sops or age-keygen
+is not installed and the SOPS drop-in is not deployed, and fail where it is.
 """
 import os
 import platform
@@ -81,6 +89,9 @@ from pathlib import Path
 import pytest
 
 BASE_DROPIN = Path("conf.d") / "10-base.toml"
+SOPS_DROPIN = Path("conf.d") / "20-sops.toml"
+# This repository's copy of it, which the scratch world's config carries.
+SOURCE_SOPS_DROPIN = Path(__file__).resolve().parent.parent / "dot_config" / "mise" / SOPS_DROPIN
 REQUIRED_LIST = Path(".dotlocal") / "mise" / "required-files"
 # Node versions that will never exist, so a probe can never resolve or download a real one.
 PIN = "1999.1.2"
@@ -108,6 +119,10 @@ def base_dropin(env: dict) -> Path:
 ACTIVE = base_dropin(os.environ).is_file()
 pytestmark = pytest.mark.skipif(
     not ACTIVE, reason=f"mise is not active on this machine: {base_dropin(os.environ)} is not deployed")
+SOPS_ACTIVE = (mise_config_dir(os.environ) / SOPS_DROPIN).is_file()
+needs_sops = pytest.mark.skipif(
+    not SOPS_ACTIVE, reason=f"SOPS is not in use on this machine: {mise_config_dir(os.environ) / SOPS_DROPIN} "
+                            "is not deployed (sopsSecrets = false)")
 
 
 # --- the two file checks ----------------------------------------------------------------------------
@@ -321,17 +336,28 @@ def probe_dependency(rig: Rig, fixture: tuple) -> list:
             f"project|dependency values {r.stdout!r}, stderr {r.stderr.strip()[-300:]!r}"]
 
 
+def pq_keygen(key: Path) -> str:
+    """A post-quantum age key at `key`, its recipient returned: age-keygen's default where that is
+    post-quantum (age 1.4.0 on), else asked for with -pq (age 1.3)."""
+    for argv in (["age-keygen", "-o", str(key)], ["age-keygen", "-pq", "-o", str(key)]):
+        key.unlink(missing_ok=True)
+        gen = subprocess.run(argv, capture_output=True, text=True, timeout=TIMEOUT)
+        recipient = next((ln.split(": ", 1)[1].strip() for ln in (gen.stderr + gen.stdout).splitlines()
+                          if ln.startswith("Public key: ")), "")
+        if gen.returncode != 0 or not recipient:
+            raise RuntimeError(f"{' '.join(argv[:-2])} failed (exit {gen.returncode}): {gen.stderr.strip()}")
+        if recipient.startswith("age1pq1"):
+            return recipient
+    raise RuntimeError("age-keygen made no post-quantum key, with or without -pq")
+
+
 def setup_sops(rig: Rig) -> dict:
     """A throwaway age key, and a SOPS file encrypted to it, loaded as a repository loads one: from
     mise.local.toml with `_.file`. Both files are trusted, as paranoid mode's env_files requires."""
     keydir = rig.root / "key"
     keydir.mkdir()
     key = keydir / "age.txt"
-    gen = subprocess.run(["age-keygen", "-o", str(key)], capture_output=True, text=True, timeout=TIMEOUT)
-    recipient = next((ln.split(": ", 1)[1].strip() for ln in (gen.stderr + gen.stdout).splitlines()
-                      if ln.startswith("Public key: ")), "")
-    if gen.returncode != 0 or not recipient:
-        raise RuntimeError(f"age-keygen failed (exit {gen.returncode}): {gen.stderr.strip()}")
+    recipient = pq_keygen(key)
     value = secrets.token_hex(16)
     proj = rig.project("sops", {"mise.local.toml": '[env]\n_.file = ".mise.secrets.sops.json"\n'})
     plain = keydir / "plain.json"
@@ -348,15 +374,26 @@ def setup_sops(rig: Rig) -> dict:
     return {"proj": proj, "key": key, "value": value}
 
 
+def probe_rops_off(rig: Rig) -> list:
+    """The rig's config resolves `sops.rops` to false: mise decrypts through the external sops."""
+    r = rig.run([rig.mise, "settings", "get", "sops.rops"], rig.root / "neutral")
+    if r.returncode == 0 and r.stdout.strip() == "false":
+        return []
+    return [f"mise's settings here leave its built-in SOPS decrypter on (sops.rops: exit {r.returncode}, "
+            f"{r.stdout.strip()!r}), and it cannot read a file encrypted to a post-quantum age key; "
+            f"the base's {SOPS_DROPIN} sets it false, so a later drop-in turned it back on"]
+
+
 def probe_sops(rig: Rig, fx: dict, via: str) -> list:
-    """`rops`: mise's built-in decryption, the key named by SOPS_AGE_KEY_FILE. `sops`: the external
-    program (MISE_SOPS_ROPS=false), the key printed by SOPS_AGE_KEY_CMD, as macOS reads it."""
-    if via == "rops":
+    """Under the rig's own settings (the external sops, where the SOPS drop-in sets it). `file`: the
+    key named by SOPS_AGE_KEY_FILE, as Linux reads it. `cmd`: the key printed by SOPS_AGE_KEY_CMD,
+    as macOS reads it."""
+    if via == "file":
         extra = {"SOPS_AGE_KEY_FILE": str(fx["key"])}
     else:
         if any(c.isspace() for c in str(fx["key"])):
             return [f"the throwaway key's path has a space, which SOPS_AGE_KEY_CMD cannot carry: {fx['key']}"]
-        extra = {"MISE_SOPS_ROPS": "false", "SOPS_AGE_KEY_CMD": f"cat {fx['key']}"}
+        extra = {"SOPS_AGE_KEY_CMD": f"cat {fx['key']}"}
     # The value is compared inside the process and never printed.
     r = rig.run([rig.mise, "x", "--", "sh", "-c", f'[ "${SECRET_VAR}" = "$1" ]', "sh", fx["value"]],
                 fx["proj"], extra)
@@ -403,17 +440,24 @@ def test_a_dependencys_config_is_ignored(rig):
     assert probe_dependency(rig, setup_dependency(rig)) == []
 
 
+@needs_sops
+def test_mise_decrypts_through_the_external_sops(rig):
+    assert probe_rops_off(rig) == []
+
+
+@needs_sops
 def test_a_sops_file_decrypts_with_a_key_file(rig):
     need("sops", "age-keygen")
-    assert probe_sops(rig, setup_sops(rig), "rops") == []
+    assert probe_sops(rig, setup_sops(rig), "file") == []
 
 
+@needs_sops
 @pytest.mark.skipif(platform.system() != "Darwin",
                     reason="macOS only: there the key comes from a command through the external sops; "
                            "Linux reads a key file, checked above (its plant below runs here too)")
 def test_a_sops_file_decrypts_through_sops_with_a_key_command(rig):
     need("sops", "age-keygen")
-    assert probe_sops(rig, setup_sops(rig), "sops") == []
+    assert probe_sops(rig, setup_sops(rig), "cmd") == []
 
 
 def test_no_key_at_a_default_key_path():
@@ -442,6 +486,7 @@ def scratch(tmp_path):
     (cfg / "conf.d").mkdir(parents=True)
     (cfg / "conf.d" / "50-missing-fails.toml").write_text(
         "[settings]\nauto_install = false\nnot_found_system_fallback = false\n")
+    (cfg / SOPS_DROPIN).write_text(SOURCE_SOPS_DROPIN.read_text())
     home = tmp_path / "home"
     home.mkdir()
     # The caller's XDG_CONFIG_HOME would point sops at the machine's default key path.
@@ -490,11 +535,24 @@ def test_plant_dependency_ignore_dropped(scratch):
     assert any("was not ignored" in p for p in probe_dependency(scratch, (fixture[0], {})))
 
 
-@pytest.mark.parametrize("via", ["rops", "sops"])
-def test_plant_throwaway_key_removed(scratch, via):
+def need_sops_tools() -> None:
+    """The SOPS plants need sops and age-keygen: a failure where SOPS is in use, else a skip."""
     for t in ("sops", "age-keygen"):
         if shutil.which(t) is None:
-            pytest.fail(f"{t} is not on PATH")
+            if SOPS_ACTIVE:
+                pytest.fail(f"{t} is not on PATH")
+            pytest.skip(f"{t} is not installed, and SOPS is not in use on this machine")
+
+
+def test_plant_rops_turned_back_on(scratch):
+    assert probe_rops_off(scratch) == []
+    (Path(scratch.env["MISE_CONFIG_DIR"]) / "conf.d" / "90-rops.toml").write_text("[settings]\nsops.rops = true\n")
+    assert any("built-in SOPS decrypter on" in p for p in probe_rops_off(scratch))
+
+
+@pytest.mark.parametrize("via", ["file", "cmd"])
+def test_plant_throwaway_key_removed(scratch, via):
+    need_sops_tools()
     fx = setup_sops(scratch)
     assert probe_sops(scratch, fx, via) == []
     fx["key"].unlink()

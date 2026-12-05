@@ -15,13 +15,17 @@
        (mkcert's CA added to the trust stores) are invasive, so they are off until a machine turns
        them on. alacrittyConfig, imageBump, trustCheck (overlay-doctor's Tier W) and
        installFoundation (bootstrap-mac.sh installs Xcode's tools and Homebrew) are on until a machine
-       turns them off; those read hasKey, because sprig's `default` treats false as empty. */ -}}
+       turns them off; those read hasKey, because sprig's `default` treats false as empty.
+       sopsSecrets (mise decrypts SOPS files with an age key: the base's SOPS drop-in, and on Linux
+       the key loader and SOPS_AGE_KEY_FILE) is on until a machine whose secrets come from elsewhere
+       turns it off; it acts only where miseActive is also on. */ -}}
 {{- $machineSnapshot := get . "machineSnapshot" | default false -}}
 {{- $devTls := get . "devTls" | default false -}}
 {{- $alacrittyConfig := true -}}{{- if hasKey . "alacrittyConfig" -}}{{- $alacrittyConfig = .alacrittyConfig -}}{{- end -}}
 {{- $imageBump := true -}}{{- if hasKey . "imageBump" -}}{{- $imageBump = .imageBump -}}{{- end -}}
 {{- $trustCheck := true -}}{{- if hasKey . "trustCheck" -}}{{- $trustCheck = .trustCheck -}}{{- end -}}
 {{- $installFoundation := true -}}{{- if hasKey . "installFoundation" -}}{{- $installFoundation = .installFoundation -}}{{- end -}}
+{{- $sopsSecrets := true -}}{{- if hasKey . "sopsSecrets" -}}{{- $sopsSecrets = .sopsSecrets -}}{{- end -}}
 {{- /* miseActive is never prompted either: the base's mise settings drop-in and the step creating
        mise's state directory deploy only when it is true (.chezmoiignore). It is how one machine
        switches to mise before another, while every apply stays a full one; set it by editing the
@@ -54,6 +58,7 @@
     imageBump = {{ $imageBump }}
     trustCheck = {{ $trustCheck }}
     installFoundation = {{ $installFoundation }}
+    sopsSecrets = {{ $sopsSecrets }}
     miseActive = {{ $miseActive }}
     claudeWorktrees = {{ $claudeWorktrees }}
 {{- if eq .chezmoi.os "linux" }}

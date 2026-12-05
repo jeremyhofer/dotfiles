@@ -95,9 +95,10 @@ tree test-mise-path.py          **
 test-coverage-map.py   tests/coverage.map tools/nx/suites.js
 test-apply-suites.py   tests/apply-suites.py tests/seed-uv-cache.py tests/pre-apply.sh tests/post-apply.sh .chezmoi.toml.tmpl private_dot_local/bin/executable_apply-status
 test-apply-status.py   private_dot_local/bin/executable_apply-status
-# The installed mise, checked at every apply where mise is active. It reads no source file but itself
-# (it checks the machine), and Nx never caches it (tools/nx/suites.js, UNCACHED).
-test-mise-installed.py tests/test-mise-installed.py
+# The installed mise, checked at every apply where mise is active. It checks the machine, reading no
+# source file but itself and the SOPS drop-in its plants carry, and Nx never caches it
+# (tools/nx/suites.js, UNCACHED).
+test-mise-installed.py tests/test-mise-installed.py dot_config/mise/conf.d/20-sops.toml
 
 # --- tools: private_dot_local/bin --------------------------------------------------------------
 test-adr-lint.sh                    private_dot_local/bin/executable_adr-lint
@@ -143,7 +144,7 @@ test-hook-doctor.sh                 private_dot_local/bin/executable_hook-doctor
 test-hook-doctor.sh                 private_dot_local/bin/executable_leak-guard private_dot_local/bin/executable_run-repo-gates private_dot_local/bin/executable_hook-launcher
 test-hook-doctor.sh                 private_dot_local/bin/executable_git-secret-scan dot_config/gitleaks/floor.toml
 test-hook-doctor-chpwd.sh           .chezmoitemplates/zshrc.guard-check
-test-hook-launcher.py               private_dot_local/bin/executable_hook-launcher private_dot_local/bin/executable_us-spelling-lint dot_gitconfig mise.toml
+test-hook-launcher.py               private_dot_local/bin/executable_hook-launcher private_dot_local/bin/executable_us-spelling-lint dot_gitconfig mise.toml dot_config/mise/conf.d/20-sops.toml
 test-image-bump.py                  private_dot_local/bin/executable_image-bump
 test-install-claude-plugins.sh      private_dot_local/bin/executable_install-claude-plugins
 test-install-test-gate.sh           private_dot_local/bin/executable_install-test-gate
