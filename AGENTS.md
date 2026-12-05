@@ -35,8 +35,8 @@ No task runner beyond Nx; the commands are plain.
   - Every run of the suites is uv-offline: `apply-suites.py` gives Nx `UV_OFFLINE=1` unless the
     caller set it, so a `uv run --script` suite takes its pinned packages from uv's cache and a
     sandbox without network passes. `python3 tests/seed-uv-cache.py` fills that cache (the one step
-    that needs the network; both apply hooks run it first); a uv suite that fails for a missing
-    package gets a line naming it.
+    that may reach the network, and only for a script whose packages the cache lacks; both apply
+    hooks run it first); a uv suite that fails for a missing package gets a line naming it.
   - A new file needs a line in `tests/coverage.map` (a suite's input, or `exempt`): a path no line
     claims re-runs nothing when it changes, so `test-coverage-map.py` refuses it.
 - `chezmoi diff`, then `chezmoi apply`: deploy this source to the machine. The private layer is a

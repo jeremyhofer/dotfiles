@@ -1914,7 +1914,7 @@ def uv_calls(rig):
 
 def test_pre_seeds_uv_s_cache_before_the_suites_and_runs_them_offline(rig):
     assert rig.run("pre").returncode == 0
-    assert uv_calls(rig) == [f"sync --script {rig.src}/tests/test-uv.py"]
+    assert uv_calls(rig) == [f"sync --offline --script {rig.src}/tests/test-uv.py"]  # the stub's cache holds it
     [call] = rig.nx_calls()
     assert call["seeded"] is True
     assert call["env"]["UV_OFFLINE"] == "1"
@@ -1933,7 +1933,7 @@ def test_a_failed_seed_does_not_abort_the_apply(rig):
 
 def test_the_post_run_seeds_uv_s_cache_before_its_suites(rig):
     assert rig.run("post", "--run").returncode == 0
-    assert uv_calls(rig) == [f"sync --script {rig.src}/tests/test-uv.py"]
+    assert uv_calls(rig) == [f"sync --offline --script {rig.src}/tests/test-uv.py"]  # the stub's cache holds it
     [call] = rig.nx_calls()
     assert call["seeded"] is True and call["env"]["UV_OFFLINE"] == "1"
 

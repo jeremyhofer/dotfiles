@@ -101,8 +101,10 @@ missing or unreadable):
 
 UV RUNS OFFLINE. nx_env gives Nx, and so every suite and `nightly`'s audit, UV_OFFLINE=1 (a value the
 caller set stays, whatever it is), so a uv-script suite takes its packages from uv's cache and never
-reaches a registry. Both `pre` and `post --run` first run tests/seed-uv-cache.py, with the network,
-to fill that cache; a seed that fails is logged and the suites go ahead on what is cached. A
+reaches a registry. Both `pre` and `post --run` first run tests/seed-uv-cache.py to fill that cache;
+it syncs each script offline first and reaches the network only for one whose packages the cache
+lacks, so a sandboxed run with a warm cache makes no network request. A seed that fails is logged
+and the suites go ahead on what is cached. A
 uv-script suite that fails on a package missing from that cache (uv says "was not found in the
 cache", "the network was disabled" or "Request failed after") gets one line naming the seed command:
 printed by `pre`, `check` and `land` with the failure, written into `post`'s log. Another failure,
