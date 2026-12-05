@@ -15,7 +15,8 @@
 # TWO LAYERS OF DECLARED KEYS, merged in order, the later winning:
 #
 #   1. The base block below: preferences true on any machine (editor mode, UI, the status line),
-#      and the hooks of the tools this base ships (claude-worktree-hook; see that script's header).
+#      and the hooks of the tools this base ships (claude-worktree-hook, and claude-mise-path-hook
+#      where miseActive is set; see each script's header).
 #   2. The domain's fragment: an executable at ~/.dotlocal/claude/settings-declared (or
 #      $CLAUDE_SETTINGS_FRAGMENT) that prints {"declared": {...}, "retiredHooks": [...]} (and
 #      optionally "ensureAllow" and "retiredEnv", below). A private
@@ -98,6 +99,14 @@
 # (wt-fetch-base). Removing a key from this block does not remove it from a live file; a machine that
 # still carries a value from an earlier apply keeps it until it is deleted there.
 #
+# THE SHIMS-FIRST SESSION HOOK. Where the per-machine switch miseActive is set, the base wires
+# claude-mise-path-hook on SessionStart, with the shim directory rendered from mise_shims_dir. A
+# background session inherits a PATH with mise's install directories ahead of its shims, so its
+# node, npm and python3 skip the directory's pinned version and mise [env]; the hook puts the shims
+# first for every Bash command (that script's header has why and how). Where miseActive is off the
+# base retires the hook itself (base_retired below, joined with the fragment's list), so a machine
+# that turns the switch off loses the entry at its next apply rather than keeping it forever.
+#
 # RETIRED HOOKS. The merge can only add, so a hook dropped from a declaration survives in every live
 # file that already carried it and keeps firing on machines nobody touches. The fragment names each
 # retired hook script once in "retiredHooks"; any hook entry whose command contains one is removed
@@ -139,6 +148,11 @@ base=$(cat <<EOF
   "tui": "fullscreen",
   "wheelScrollAccelerationEnabled": true,
   "hooks": {
+{{- if get . "miseActive" }}
+    "SessionStart": [
+      { "hooks": [ { "command": "${HOME}/.local/bin/claude-mise-path-hook --shims ${HOME}/{{ .mise_shims_dir }}", "type": "command" } ] }
+    ],
+{{- end }}
     "PreToolUse": [
       {
         "matcher": "Bash",
@@ -154,6 +168,13 @@ EOF
 )
 
 retired_env='["NX_SOCKET_DIR"]'
+
+# The base's own retired hooks (header, THE SHIMS-FIRST SESSION HOOK), joined with the fragment's.
+{{ if get . "miseActive" -}}
+base_retired='[]'
+{{- else -}}
+base_retired='["claude-mise-path-hook"]'
+{{- end }}
 
 # The base's sandbox grants (header, SANDBOX GRANTS), rendered by chezmoi from
 # .chezmoidata/sandbox-grants.toml; "null" when that file is absent, which grants nothing.
@@ -215,6 +236,7 @@ if [ -f "$frag_path" ]; then
     printf 'modify_settings.json: settings fragment %s failed or did not print a JSON object; applying the base block only\n' "$frag_path" >&2
   fi
 fi
+retired=$(jq -cn --argjson b "$base_retired" --argjson d "$retired" '$b + $d | unique') || retired=$base_retired
 
 # Every retired key, the base's and the fragment's, less any key a layer still declares.
 retired_env=$(jq -cn --argjson b "$retired_env" --argjson d "$domain_retired_env" \

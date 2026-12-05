@@ -32,6 +32,25 @@ Entries are newest first.
 
 ---
 
+## 2026-12-05 (a Claude Code session on a mise machine runs mise's shims first)
+
+Where `miseActive` is set, the settings merge wires a new SessionStart hook, `claude-mise-path-hook`,
+into `~/.claude/settings.json`. It puts mise's shim directory at the head of `PATH` for every Bash
+command a session runs, through the file Claude Code names in `CLAUDE_ENV_FILE`. Before, a session
+started in the background inherited mise's install directories ahead of the shims, so its `node`,
+`npm` and `python3` skipped the directory's pinned version and mise `[env]`; a first-party npm
+install from the forge registry answered 401 for want of the token that `[env]` binds. Nothing to
+do. A session started before the apply keeps its old `PATH` until it restarts, since the hook runs
+at session start. A machine with `miseActive` off gets no hook, and an apply there removes an entry
+left from when it was on.
+
+**Shims first can shadow a command a privilege tool approves by exact path.** A privilege-management
+tool may approve elevation only for one binary's path (`/usr/bin/keytool` under `sudo`, say); a
+runtime mise installs can bring a shim of the same name (a JDK's `keytool`), which now comes first
+for a session as it already did for a terminal (`~/.zshenv`), and the elevated command is refused.
+Call the system path explicitly (`sudo /usr/bin/keytool ...`), or put the system directory first for
+that one command (`PATH=/usr/bin:$PATH keytool ...`). `docs/reference/private-layer.md`, "Shell".
+
 ## 2026-12-05 (mise decrypts SOPS through the external `sops`; `sopsSecrets` switches SOPS off; the base Brewfile drops age and sops; ACTION for a machine with no SOPS: set `sopsSecrets = false`; for a Mac that uses SOPS: install age and sops from the domain's Brewfile)
 
 age 1.4.0 makes a post-quantum hybrid key (recipient `age1pq1...`) by default, and mise's built-in

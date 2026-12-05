@@ -75,7 +75,20 @@ agent that builds its own `PATH` starts it with `$DOTFILES_MISE_SHIMS` rather th
 a private `zshenv` must not prepend a directory holding `node` or `python3` ahead of it. On macOS
 `~/.zprofile` puts the shims first again after sourcing `~/.dotlocal/zprofile`, so a private
 `eval "$(brew shellenv)"` there cannot put Homebrew's `node` ahead of them; a private `zshenv` gets no
-such correction. On Linux, unless `sopsSecrets` is `false`, the base also exports `SOPS_AGE_KEY_FILE`, a file inside
+such correction. A Claude Code session gets the same order from the base's SessionStart hook,
+`claude-mise-path-hook`, whatever `PATH` it inherited.
+
+**Shims first can shadow a binary a privilege tool approves by exact path.** A privilege-management
+tool may approve elevation only for one binary's path, such as `/usr/bin/keytool` under `sudo`. A
+runtime mise installs can bring a shim of the same name (a JDK brings `keytool`), and with the shims
+first a bare `keytool` is the shim, so the elevated command is refused. Name the system path
+(`sudo /usr/bin/keytool ...`), or put the system directory first for that one command
+(`PATH=/usr/bin:$PATH keytool ...`). Two more consequences of the order: mise's `[env]` reaches only
+a process started through a shim, so a script run directly (`./gradlew`) gets the shims on its
+`PATH` but not the directory's mise environment; and a sandbox or allowlist that matches a command
+by its first word sees `mise exec -- npm`, `npx` and a bare `npm` as three different commands.
+
+On Linux, unless `sopsSecrets` is `false`, the base also exports `SOPS_AGE_KEY_FILE`, a file inside
 `$XDG_RUNTIME_DIR`, to shells and, through `~/.config/environment.d`, to user units; on macOS the
 base sets no key variable, and a domain sets its own. Both values are base data (`mise_shims_dir`, `sops_age_key_file` in `.chezmoidata.yaml`),
 not machine data.

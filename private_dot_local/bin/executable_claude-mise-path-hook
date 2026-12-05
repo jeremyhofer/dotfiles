@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""claude-mise-path-hook -- a Claude Code SessionStart hook that puts mise's shim directory first on
+the PATH of every Bash command the session runs.
+
+USAGE (wired by the base's dot_claude/modify_settings.json.tmpl, only where `miseActive` is set):
+
+  claude-mise-path-hook --shims <absolute shim directory>
+
+The hook's JSON input arrives on stdin and is read and ignored.
+
+WHY. A session started in the background (`claude --bg`, which is how long-running agent sessions
+are started) takes the environment of the process that started it, and on a mise machine that PATH
+can begin with mise's INSTALL directories (node's and python's bin), ahead of the shims: mise
+prepends them for any process it starts through a shim, and a launcher written in Python runs
+through one. The shell Claude Code runs each Bash command in keeps that order. So a session's
+`npm`, `node` or `python3` is an install's binary, never the shim, and the shim's work is skipped:
+the current directory's pinned version and its mise `[env]` (where a private registry's token may be
+bound, so an install of a package from that registry is refused). A terminal does not have this
+problem, because ~/.zshenv puts the shims first.
+
+A COST OF THE ORDER. A privilege-management tool that approves elevation for one binary's exact path
+(/usr/bin/keytool under sudo, say) refuses the same command when a runtime's shim of that name comes
+first. The remedy, the same as in a terminal, is in docs/reference/private-layer.md ("Shell"): name
+the system path, or put the system directory first for that one command.
+
+HOW. Claude Code gives a SessionStart hook the variable CLAUDE_ENV_FILE, naming a file it sources
+before every Bash command of that session. This hook appends one line to it:
+
+  export PATH="<shims>:$PATH"  # claude-mise-path-hook
+
+The $PATH is left for the sourcing shell to expand, so whatever PATH a command starts with, the
+shims go in front of it. The shim directory comes from the command line, rendered from the base's
+chezmoi data (`mise_shims_dir`), not from the environment, which is the thing being corrected.
+
+SAFETY. The file is SOURCED by a shell, so the shim path is written only when it is absolute and
+every character is one of [A-Za-z0-9._/-]; anything else is refused. The line is added once:
+SessionStart fires again on resume, clear and compact, with the same file.
+
+FAIL OPEN. It always exits 0 and prints nothing on stdout (a SessionStart hook's stdout is added to
+the session's context). Where it cannot act it leaves the session's PATH as it was: no
+CLAUDE_ENV_FILE or no --shims (silently: not a mise machine, or not a SessionStart), a shim
+directory that does not exist, an unsafe path or an env file it cannot write (each with one line on
+stderr, which Claude Code keeps out of the context).
+
+Stdlib only, Python 3.9 or later. Tests: tests/test-claude-mise-path-hook.py.
+"""
+import os
+import re
+import sys
+
+NAME = "claude-mise-path-hook"
+SAFE = re.compile(r"/[A-Za-z0-9._/-]*")
+
+
+def warn(msg):
+    print(f"{NAME}: {msg}; PATH left as it was", file=sys.stderr)
+
+
+def shims_arg(argv):
+    shims = ""
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--shims":
+            shims = argv[i + 1] if i + 1 < len(argv) else ""
+            i += 2
+            continue
+        if a.startswith("--shims="):
+            shims = a[len("--shims="):]
+        i += 1
+    return shims
+
+
+def main(argv):
+    try:
+        sys.stdin.read()
+    except (OSError, ValueError):
+        pass
+    shims = shims_arg(argv)
+    env_file = os.environ.get("CLAUDE_ENV_FILE", "")
+    if not shims or not env_file:
+        return
+    if not SAFE.fullmatch(shims):
+        warn(f"refusing shim path {shims!r}: only an absolute path of [A-Za-z0-9._/-] is written to a sourced file")
+        return
+    if not os.path.isdir(shims):
+        warn(f"{shims} is not a directory")
+        return
+    line = f'export PATH="{shims}:$PATH"  # {NAME}'
+    try:
+        with open(env_file, encoding="utf-8", errors="replace") as f:
+            if line in f.read().splitlines():
+                return
+    except FileNotFoundError:
+        pass
+    except OSError:
+        pass
+    try:
+        with open(env_file, "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    except OSError as e:
+        warn(f"cannot write {env_file} ({e.strerror})")
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+    except Exception as e:  # fail open: a SessionStart hook must never be why a session misbehaves
+        print(f"{NAME}: {type(e).__name__}: {e}; PATH left as it was", file=sys.stderr)
+    sys.exit(0)

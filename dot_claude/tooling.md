@@ -51,7 +51,7 @@ codes, state files, caveats). This file is short on purpose: every session loads
   `claude-mask-sweep` (stale sandbox placeholder files) · `install-claude-plugins` ·
   `claude-dispatch-hook` (refuses a dispatch naming no model, or Fable without its opt-in) ·
   `claude-worklog-hook` (dispatch and work-note log) · `claude-worktree-hook` (worktree command
-  guard) · `claude-scratch-hook` (scratch-tree tidying) · `skill-externals-sync` (pinned external
+  guard) · `claude-mise-path-hook` (mise's shims first in a session) · `claude-scratch-hook` (scratch-tree tidying) · `skill-externals-sync` (pinned external
   skills).
 - Alerts and services: `ntfy-inbox` (local copy of ntfy alerts) · `alert-digest` (new alerts since a
   reader last looked) · `hc-status` (Healthchecks.io states) · `bing-webmaster` (Bing search

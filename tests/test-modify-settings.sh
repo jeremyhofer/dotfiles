@@ -271,6 +271,32 @@ for bad in "$(row t write '~/ok' '"yes"')" "$(row t bogus '~/ok' true)" "$(row t
     || { echo "FAIL: malformed row $n must refuse the merge (rc=$rc, stdout '$out', stderr: $(cat "$TMP/err"))"; fail=1; }
 done
 
+# I) the shims-first SessionStart hook (claude-mise-path-hook) is wired only where the per-machine
+# switch miseActive is set, with the shim directory rendered from mise_shims_dir; where it is off, an
+# apply removes the entry a live file still carries from when it was on, and leaves other
+# SessionStart entries alone.
+render_with() { # <toml [data] body> <output script>
+  printf '[data]\n%s\n' "$1" > "$TMP/chezmoi-$$.toml"
+  chezmoi --config "$TMP/chezmoi-$$.toml" --persistent-state "$TMP/chezmoistate-$$.boltdb" --source "$SRC" \
+    --destination "$TMP/home" execute-template < "$SRC/dot_claude/modify_settings.json.tmpl" > "$2"
+}
+runs() { printf '%s' "$2" | CLAUDE_SETTINGS_FRAGMENT="$TMP/absent" CLAUDE_CONTEXT_CAP_FILE="$TMP/no-cap" HOME=/h bash "$1" 2>"$TMP/err"; }
+shims_cmd='/h/.local/bin/claude-mise-path-hook --shims /h/.local/share/mise/shims'
+render_with 'miseActive = true' "$TMP/ms-on" || { echo "FAIL: the template does not render with miseActive = true"; fail=1; }
+render_with 'miseActive = false' "$TMP/ms-off" || { echo "FAIL: the template does not render with miseActive = false"; fail=1; }
+out=$(runs "$TMP/ms-on" '')
+[ "$(cmds "$out" SessionStart)" = "$shims_cmd" ] \
+  || { echo "FAIL: with miseActive the base must wire '$shims_cmd' on SessionStart (got: $(cmds "$out" SessionStart))"; fail=1; }
+cmds "$out" PreToolUse | grep -q 'claude-worktree-hook bash$' || { echo "FAIL: with miseActive the base's other hooks must stay wired"; fail=1; }
+for script in "$TMP/ms-off" "$SCRIPT"; do
+  out=$(runs "$script" '')
+  cmds "$out" SessionStart | grep -q 'claude-mise-path-hook' && { echo "FAIL: without miseActive ($script) the shims hook must not be wired"; fail=1; }
+  live_on=$(printf '{"hooks":{"SessionStart":[{"hooks":[{"command":"%s","type":"command"}]},{"hooks":[{"command":"/x/other-start.sh","type":"command"}]}]}}' "$shims_cmd")
+  out=$(runs "$script" "$live_on")
+  cmds "$out" SessionStart | grep -q 'claude-mise-path-hook' && { echo "FAIL: without miseActive ($script) an apply must remove a live shims hook"; fail=1; }
+  cmds "$out" SessionStart | grep -q '/x/other-start.sh' || { echo "FAIL: without miseActive ($script) another live SessionStart hook must survive"; fail=1; }
+done
+
 # F) no jq on PATH: byte-identical passthrough
 nojq="$TMP/nojq"; mkdir -p "$nojq"
 for t in bash cat printf; do p=$(command -v "$t") && ln -s "$p" "$nojq/$t"; done

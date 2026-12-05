@@ -124,8 +124,10 @@ load-machine-snapshot-agent.sh
 #     false. Until then neither the base's mise settings drop-in, the step creating mise's state
 #     directory, nor the tool that records which mise configurations are trusted and the apply step
 #     that runs it is deployed, so a machine with mise installed keeps mise's own defaults. Turning it
-#     off again stops future deploys only; a drop-in already deployed stays until removed by hand. ---
+#     off again stops future deploys only; a drop-in already deployed stays until removed by hand.
+#     The SessionStart hook that puts mise's shims first in a Claude Code session is mise's too. ---
 .config/mise
+.local/bin/claude-mise-path-hook
 create-mise-state-dir.sh
 .local/bin/mise-fleet-trust
 trust-mise-configs.sh
