@@ -31,6 +31,10 @@
 # turn leaves only its length, a dispatch only its prompt's length, a hand-back only its four
 # labeled lines.
 #
+# NOT RUN UNDER allowManagedHooksOnly. Where managed settings set `allowManagedHooksOnly: true`
+# (a managed work machine can), Claude Code runs only the hooks the managed settings declare, so a
+# private layer's wiring of this hook is ignored and nothing it checks or records happens there.
+#
 # FAIL OPEN. A hook that breaks a session is worse than one that misses a record: without jq, with
 # unreadable or empty input, with an unwritable log directory, or on any internal error, it exits 0
 # and prints nothing. The one exception is the hand-back refusal, which applies whenever the input

@@ -36,6 +36,10 @@
 # forks inherit it. The script check over-matches instead: a script that only mentions Fable in a
 # prompt is refused too, which is loud and is lifted by the opt-in.
 #
+# NOT RUN UNDER allowManagedHooksOnly. Where managed settings set `allowManagedHooksOnly: true`
+# (a managed work machine can), Claude Code runs only the hooks the managed settings declare, so a
+# private layer's wiring of this hook is ignored and nothing it checks or records happens there.
+#
 # FAIL OPEN. A hook that breaks a session is worse than one that misses a case: without jq, with
 # unreadable input, or on any internal error, it exits 0 and prints nothing.
 # Portable: bash 3.2 and BSD userland.

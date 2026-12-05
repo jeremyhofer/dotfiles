@@ -44,6 +44,10 @@
 # (jq missing, a command erroring, malformed input) falls through to a silent `exit 0` rather than
 # a nonzero exit or a stray error on stdout/stderr.
 #
+# NOT RUN UNDER allowManagedHooksOnly. Where managed settings set `allowManagedHooksOnly: true`
+# (a managed work machine can), Claude Code runs only the hooks the managed settings declare, so a
+# private layer's wiring of this hook is ignored and nothing it checks or records happens there.
+#
 # Threshold: $CLAUDE_SCRATCH_HOOK_THRESHOLD_MB, default 500. Portable: no GNU-only `find
 # -printf`, `stat -c`/`stat -f`, or `du -b` -- sizes come from `ls -ln` (field 5 is POSIX on both
 # userlands), batched with `find -exec ... +` (see skill cross-platform-tooling). One exec per file

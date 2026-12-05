@@ -39,6 +39,10 @@
 # remote" means reachable from HEAD and from no remote-tracking ref, which also covers a push
 # through a multi-URL remote that leaves `origin/*` stale. A branch with no upstream is quiet.
 #
+# NOT RUN UNDER allowManagedHooksOnly. Where managed settings set `allowManagedHooksOnly: true`
+# (a managed work machine can), Claude Code runs only the hooks the managed settings declare, so a
+# private layer's wiring of this hook is ignored and nothing it checks or records happens there.
+#
 # FAIL OPEN. A hook that breaks a session is worse than one that misses a case: without jq, with
 # unreadable input, or on any internal error, every subcommand exits 0 and prints nothing.
 # Portable: bash 3.2 and BSD userland; the command scanner is POSIX awk.
