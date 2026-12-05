@@ -204,6 +204,11 @@ be split, and slow suites nothing depends on right away moved after the apply. O
 change on my workstation ran 9 suites, replayed 109 and passed the gate in 22 seconds. The run after
 the apply took 119 seconds.
 
+A machine can also leave a slow suite out of the run after the apply, by listing it under
+`postApplySkip` in its own config, when nothing on that machine needs the suite right away. It's a
+switch like the others in section 4: the base never checks which machine it's on. What runs before
+the apply stays the same on every machine.
+
 What else I looked at: dropping the check before the apply entirely, but when tools used Python
 syntax my work Mac's Python couldn't load, that check refused every apply there instead of deploying
 them. I also looked at a remote Nx cache shared across machines. That's one more service to run and
