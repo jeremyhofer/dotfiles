@@ -245,6 +245,59 @@ assert_clean "hook: no fleet-decl on PATH exits 0 (a machine with no fleet)"
 # A machine whose manifest file does not exist: fleet-decl itself would exit 2 here.
 STUB_PROJECT_RC=2 HOOK_RECORD="$tmp/absent.yaml" hookrun "$r" --hook pre-commit
 assert_clean "hook: no manifest file exits 0 even though fleet-decl would say exit 2"
+# A Python fleet-decl runs IN the hook's process: each launch is a python3 start (about 33 ms on a
+# managed Mac), and the hook asks twice per event, on two events per commit. This stub answers as
+# the shell stub does through fleet-decl's run()/Exit/OUT, and leaves a marker only when it is
+# launched as a program, so the answers prove the reading and the marker's absence proves no launch.
+pystub="$tmp/pystubbin"; mkdir -p "$pystub"
+cat > "$pystub/fleet-decl" <<'STUB'
+#!/usr/bin/env python3
+import os, sys
+class Exit(Exception):
+    def __init__(self, code): self.code = code
+OUT = []
+def say_err(text): sys.stderr.write(text)
+def run(args):
+    if args[0] == "--project":
+        rc = int(os.environ.get("STUB_PROJECT_RC", "0"))
+        if rc: raise Exit(rc)
+        return
+    if len(args) > 1 and args[1] == "tags":
+        if not os.environ.get("STUB_TAGS"): raise Exit(1)
+        OUT.append(os.environ["STUB_TAGS"] + "\n"); return
+    raise Exit(1)
+if __name__ == "__main__":
+    open(os.environ["STUB_LAUNCHED"], "a").write("launched\n")
+    try: run(sys.argv[1:]); rc = 0
+    except Exit as e: rc = e.code
+    sys.stdout.write("".join(OUT)); sys.exit(rc)
+STUB
+chmod +x "$pystub/fleet-decl"
+export STUB_LAUNCHED="$tmp/pystub-launched"
+pyrun() { rm -f "$STUB_LAUNCHED"; _r=$1; shift
+  rc=0; out=$(cd "$_r" && PATH="$pystub:$PATH" FLEET_RECORD="$record" python3 "$lint" "$@" 2>&1) || rc=$?; }
+launched() { if [ -e "$STUB_LAUNCHED" ]; then bad "$1: the Python fleet-decl was launched, not run in process"; else ok "$1: run in process"; fi; }
+STUB_PROJECT_RC=0 STUB_TAGS='[internal]' pyrun "$r" --hook pre-commit
+assert_reported "python fleet-decl: a member repository is checked" "a.md:1: behaviour ==> behavior"
+launched "python fleet-decl, member"
+STUB_PROJECT_RC=1 pyrun "$r" --hook pre-commit
+assert_clean "python fleet-decl: a repository not in the manifest is skipped"
+launched "python fleet-decl, not a member"
+STUB_PROJECT_RC=0 STUB_TAGS='[upstream]' pyrun "$r" --hook pre-commit
+assert_clean "python fleet-decl: an upstream-tagged repository is skipped"
+STUB_PROJECT_RC=2 pyrun "$r" --hook pre-commit
+if [ "$rc" -eq 2 ]; then ok "python fleet-decl: an unreadable manifest still refuses (exit 2)"; else bad "python fleet-decl: an unreadable manifest refuses (exit $rc: $out)"; fi
+# The real fleet-decl, in process, against a record naming this repository.
+realbin="$tmp/realdecl"; mkdir -p "$realbin"
+cp "$(dirname "$lint")/executable_fleet-decl" "$realbin/fleet-decl" 2>/dev/null || cp "$(command -v fleet-decl)" "$realbin/fleet-decl"
+chmod +x "$realbin/fleet-decl"
+realrec="$tmp/real-mani.yaml"
+printf 'projects:\n  hookm:\n    scope: %s\n    tags: [internal]\n' "$r" > "$realrec"
+rc=0; out=$(cd "$r" && PATH="$realbin:$PATH" FLEET_RECORD="$realrec" python3 "$lint" --hook pre-commit 2>&1) || rc=$?
+assert_reported "real fleet-decl in process: a member repository is checked" "a.md:1: behaviour ==> behavior"
+printf 'projects:\n  other:\n    scope: %s/elsewhere\n' "$tmp" > "$realrec"
+rc=0; out=$(cd "$r" && PATH="$realbin:$PATH" FLEET_RECORD="$realrec" python3 "$lint" --hook pre-commit 2>&1) || rc=$?
+assert_clean "real fleet-decl in process: a repository the record does not name is skipped"
 # Non-hook mode ignores membership.
 STUB_PROJECT_RC=1 hookrun "$r"
 assert_reported "outside hook modes membership is not consulted" "behaviour"

@@ -103,6 +103,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import types
 
 # Common British forms the codespell builtin lacks. Only unambiguous words belong here.
 EXTRA_DICTIONARY = """\
@@ -390,20 +391,60 @@ def message_candidates(root: pathlib.Path, msg_file: str) -> list[tuple[str, int
     return found
 
 
+def fleet_decl(fd: str, args: list[str]) -> tuple[int, str]:
+    """-> (exit status, stdout) of `fleet-decl ARGS`. The Python fleet-decl runs IN THIS PROCESS:
+    the hook asks it twice on each of a commit's two events, and each launch is a python3 start
+    (about 33 ms on a managed Mac, measured 2026-12-05). Compiled with exec rather than imported,
+    so no __pycache__ lands beside the installed tool, and with fleet-decl's main()'s exit codes:
+    any defect is 2, the record unusable, never 1 ("not declared"), which would skip the check. Its
+    `yq` still runs, as a child. A fleet-decl that is not Python (no python3 shebang) is launched."""
+    try:
+        src = pathlib.Path(fd).read_bytes()
+    except OSError:
+        return 2, ""
+    first = src.split(b"\n", 1)[0]
+    if not (first.startswith(b"#!") and b"python3" in first):
+        r = subprocess.run([fd, *args], capture_output=True, text=True)
+        return r.returncode, r.stdout
+    global _DECL_MODULE
+    try:
+        if _DECL_MODULE is None:
+            mod = types.ModuleType("fleet_decl")
+            mod.__file__ = fd
+            exec(compile(src, fd, "exec", dont_inherit=True), mod.__dict__)
+            mod.say_err = lambda _text: None
+            _DECL_MODULE = mod
+        mod = _DECL_MODULE
+        mod.OUT[:] = []
+        try:
+            mod.run(list(args))
+            rc = 0
+        except mod.Exit as e:
+            rc = e.code if isinstance(e.code, int) else 2
+    except Exception:   # noqa: BLE001 -- fleet-decl's own main() maps every defect to 2
+        return 2, ""
+    out = "".join(mod.OUT)
+    mod.OUT[:] = []
+    return (rc, out) if rc in (0, 1) else (rc if rc >= 2 else 2, "")
+
+
+_DECL_MODULE = None
+
+
 def applies_here(top: pathlib.Path) -> bool:
     """Whether the hook modes apply to this repository (see RUNNING AS A GIT CONFIGURED HOOK)."""
     fd = shutil.which("fleet-decl")
     record = os.environ.get("FLEET_RECORD") or os.path.expanduser("~/Devel/mani.yaml")
     if fd is None or not os.path.isfile(record):
         return False  # a machine with no fleet: never block its commits
-    r = subprocess.run([fd, "--project", str(top)], capture_output=True)
-    if r.returncode == 1:
+    rc, _ = fleet_decl(fd, ["--project", str(top)])
+    if rc == 1:
         return False
-    if r.returncode != 0:
-        raise Fail(f"the fleet manifest could not be read (fleet-decl exit {r.returncode}); "
+    if rc != 0:
+        raise Fail(f"the fleet manifest could not be read (fleet-decl exit {rc}); "
                    f"the spelling check did not run -- refusing")
-    t = subprocess.run([fd, str(top), "tags"], capture_output=True, text=True)
-    words = re.sub(r"[\[\],]", " ", t.stdout if t.returncode == 0 else "").split()
+    rc, tags = fleet_decl(fd, [str(top), "tags"])
+    words = re.sub(r"[\[\],]", " ", tags if rc == 0 else "").split()
     return "upstream" not in words
 
 
