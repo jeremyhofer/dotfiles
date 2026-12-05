@@ -31,14 +31,17 @@ overwrites it).
 `bootstrap-mac.sh` calls `chezmoi-safe-apply` for you; you can also run the `setup/` scripts directly from this
 checkout **before** anything is applied (they're plain scripts here on purpose).
 
-## Prerequisites (foundation) — domain-gated
+## Prerequisites (foundation) — per-machine switch
 
-`bootstrap-mac.sh`'s foundation step reads `domain` from `~/.config/chezmoi/chezmoi.toml`:
+`bootstrap-mac.sh`'s foundation step reads `installFoundation` from the `[data]` of
+`~/.config/chezmoi/chezmoi.toml`:
 
-- **`personal`** — auto-installs Xcode Command Line Tools and Homebrew via the standard public methods.
-- **`work`** — does **not** install them. If missing, it stops and tells you to install CLT + Homebrew **via the
+- **absent or `true`** (and on a new machine with no config yet) — installs Xcode Command Line Tools and Homebrew
+  via the standard public methods.
+- **`false`** — does **not** install them. If missing, it stops and tells you to install CLT + Homebrew **via the
   managed/bespoke method for that machine**, then re-run. (Managed machines install these their own way; bootstrap
-  only verifies they're present.)
+  only verifies they're present.) On a new managed machine, write the file with `[data]` and
+  `installFoundation = false` before the first run; `chezmoi init` keeps the value.
 
 ## The ordered flow
 

@@ -3,8 +3,9 @@
 # requires-python = ">=3.12"
 # dependencies = ["pytest==8.4.2"]
 # ///
-"""Tests for bootstrap-mac.sh's default-Node stage, the one stage whose choice of tool depends on
-the machine: fnm, or mise on a machine switched to it.
+"""Tests for bootstrap-mac.sh's two stages whose behavior depends on the machine's config: the
+default-Node stage (fnm, or mise on a machine switched to it) and the foundation stage (installs
+Xcode's command-line tools and Homebrew unless `installFoundation = false`).
 
 Run: npx nx run suite-bootstrap-mac:test
  or: uv run --script tests/test-bootstrap-mac.py [-k <pattern>]
@@ -270,6 +271,51 @@ def test_a_mise_toml_pin_the_reader_cannot_take_stops_naming_it(m, text):
     assert r.returncode != 0
     assert "mise.toml" in r.stderr
     assert not [c for c in m.calls("mise") if "node@" in c]
+
+
+# The foundation stage (Xcode's command-line tools, then Homebrew) installs what is missing unless the
+# machine's config sets installFoundation = false, when it says what is missing and stops. A stub
+# xcode-select reports the tools absent, so the stage acts before it ever reaches Homebrew.
+XCODE_ABSENT = """#!/bin/sh
+printf 'xcode-select %s\\n' "$*" >> "$STUB_LOG"
+[ "$1" = -p ] && exit 2
+exit 0
+"""
+
+
+def config(m, lines: str) -> None:
+    cfg = m.home / ".config" / "chezmoi"
+    cfg.mkdir(parents=True, exist_ok=True)
+    (cfg / "chezmoi.toml").write_text("[data]\n" + lines)
+
+
+@pytest.mark.parametrize("lines", [
+    None,
+    '    domain = "personal"\n',
+    '    domain = "work"\n',
+    '    domain = "work"\n    installFoundation = true\n',
+])
+def test_foundation_installs_the_missing_tools_unless_switched_off(m, lines):
+    # No config (a new machine), no key, and either domain: the domain decides nothing.
+    m.stub("xcode-select", XCODE_ABSENT)
+    if lines is not None:
+        config(m, lines)
+    r = m.run("foundation")
+    assert r.returncode == 0, r.stderr
+    assert m.calls("xcode-select") == ["xcode-select -p", "xcode-select --install"]
+
+
+@pytest.mark.parametrize("lines", [
+    '    installFoundation = false\n',
+    '    domain = "personal"\n    installFoundation = false\n',
+])
+def test_foundation_switched_off_says_what_is_missing_and_installs_nothing(m, lines):
+    m.stub("xcode-select", XCODE_ABSENT)
+    config(m, lines)
+    r = m.run("foundation")
+    assert r.returncode != 0
+    assert "installFoundation = false" in r.stderr
+    assert m.calls("xcode-select") == ["xcode-select -p"]
 
 
 def test_an_unknown_stage_is_refused(m):

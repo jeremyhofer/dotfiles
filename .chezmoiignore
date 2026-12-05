@@ -82,24 +82,33 @@ setup/
 Library
 {{ end }}
 
-{{ if eq .domain "work" }}
-# Local-dev TLS cert provisioning is personal-only (home machines); not managed on work.
-setup-dev-tls.sh
-# Alacritty's config is deployed in the personal domain only.
+# --- Per-machine switches, each a key in the [data] of the generated config, never prompted (the
+#     machine-data table in docs/reference/private-layer.md). A machine differs by the values it
+#     sets, never by a test of which machine or domain it is. A default-true switch is read with
+#     hasKey, because sprig's `default` treats false as empty. Ignoring stops future deploys only: a
+#     file already deployed stays until removed by hand. ---
+{{ if and (hasKey . "alacrittyConfig") (not .alacrittyConfig) }}
+# Alacritty's config; on unless alacrittyConfig = false.
 .config/alacritty
-# image-bump moves the pinned images of self-hosted services; it is generic, so it lives in the
-# base, but it is deployed in the personal domain only.
+{{ end }}
+{{ if and (hasKey . "imageBump") (not .imageBump) }}
+# image-bump moves the pinned images of self-hosted services; on unless imageBump = false.
 .local/bin/image-bump
-{{- if not (get . "machineSnapshot") }}
-# The machine-snapshot sampler records every process every 15 seconds; on a work machine it is
-# opt-in (machineSnapshot = true in the generated config), so by default neither the macOS agent and
-# its loader nor the Linux timer, its unit and the link that enables it are deployed.
+{{ end }}
+{{ if not (get . "devTls") }}
+# Local-development TLS: the one-time step that adds mkcert's CA to the system and browser trust
+# stores and writes a localhost certificate. Off unless devTls = true.
+setup-dev-tls.sh
+{{ end }}
+{{ if not (get . "machineSnapshot") }}
+# The machine-snapshot sampler records every process every 15 seconds. Off unless
+# machineSnapshot = true: neither the macOS agent and its loader nor the Linux timer, its unit and
+# the link that enables it are deployed.
 Library/LaunchAgents/local.dotfiles.machine-snapshot.plist
 load-machine-snapshot-agent.sh
 .config/systemd/user/machine-snapshot.service
 .config/systemd/user/machine-snapshot.timer
 .config/systemd/user/timers.target.wants/machine-snapshot.timer
-{{- end }}
 {{ end }}
 
 {{ if not (get . "miseActive") }}

@@ -29,12 +29,18 @@ file, then apply.
 
 | Key | Values | Effect |
 | --- | --- | --- |
-| `domain` | `personal` or `work` | the base's few domain-keyed choices (`.chezmoiignore`: two home-only items are not deployed under `work`) |
+| `domain` | `personal` or `work` | a label, prompted at `chezmoi init`; no base file decides anything by it (`tests/test-repo-hygiene.sh` refuses a template that does) |
 | `overlayRepo` | git URL of the private source | where `chezmoi-overlay` clones it from |
 | `skipSkills` | list of base skill names | those skills are not deployed on this machine (an already-deployed one stays until removed by hand) |
 | `postApplySkip` | list of suite names (`seam-probe` for `tests/test-seam-probe.py`), never prompted; absent is empty | post-apply leaves those suites out on this machine, says so in its log, and shares the CPUs among the suites that run; a name that is not a post-apply suite is said and ignored. Pre-apply, `land` and the nightly run still run them |
 | `dpi` | number, Linux only | X11 `.Xresources` |
 | `miseActive` | `true` or `false`, never prompted; absent is `false` | the base's mise settings drop-in (`~/.config/mise/conf.d/10-base.toml`) deploys, and each apply creates mise's state directory at mode 700 where `mise` is installed; mise's shim directory goes first on `PATH` in `~/.zshenv`, `~/.zprofile` (macOS), `~/.config/environment.d` (Linux) and each base unit and LaunchAgent that sets `PATH`, `SOPS_AGE_KEY_FILE` is set on Linux, and `~/.zshrc` drops the direnv and fnm hooks (see Shell); it switches one machine to mise before another while every apply stays a full one |
+| `machineSnapshot` | `true` or `false`, never prompted; absent is `false` | the `machine-snapshot` sampler, which records every process every 15 seconds, deploys and is loaded: the macOS LaunchAgent and its loader, or the Linux timer, its unit and the link that enables it |
+| `devTls` | `true` or `false`, never prompted; absent is `false` | the one-time apply step that adds mkcert's CA to the system and browser trust stores and writes a `localhost` certificate deploys |
+| `alacrittyConfig` | `true` or `false`, never prompted; absent is `true` | Alacritty's config (`~/.config/alacritty`) deploys; `false` leaves it out |
+| `imageBump` | `true` or `false`, never prompted; absent is `true` | the `image-bump` tool deploys; `false` leaves it out |
+| `trustCheck` | `true` or `false`, never prompted; absent is `true` | `overlay-doctor` runs Tier W, the list of manifest directories whose Claude Code workspace trust nobody has accepted; `false` skips it unless `OVERLAY_DOCTOR_TRUST=1` is set |
+| `installFoundation` | `true` or `false`, never prompted; absent is `true` | `bootstrap-mac.sh` installs missing Xcode command-line tools and Homebrew; `false` makes it say what is missing and stop, for a managed machine that installs them its own way |
 | `claudeWorktrees` | `true` or `false`, never prompted; absent is `false` | where worktrunk nests a standard clone's new worktrees: `<repo>/.claude/worktrees/<branch>` when `true`, else `<repo>/.worktrees/<branch>`. It sets the default in `~/.config/worktrunk/base.toml` and the one-line `~/.config/worktrunk/worktree-dir` that `wt-config-gen` and `fleet-repo` read, and a change to it re-runs `wt-config-gen` at the apply. Off by default; what turning it on involves (each repository's `.gitignore`, the machine's own check, moving existing worktrees) is in [repository-layouts.md](repository-layouts.md#where-the-worktrees-go) |
 
 ```toml
@@ -49,8 +55,8 @@ The key is named for what it does, documented in the table above, and settable o
 `skipSkills`, `postApplySkip` and `miseActive` are. Two reasons: a key says what changes where a
 `domain` test says only that something does, so neither the public source nor its data reveals what
 one domain does differently; and a second machine that wants the same behavior sets the same key
-instead of joining a domain. The few `domain`-keyed choices that remain are to move to keys of their
-own.
+instead of joining a domain. A switch that leaves something out (a default-true one) is read with
+chezmoi's `hasKey`, never sprig's `default`, which treats `false` as empty and would turn it back on.
 
 ## Shell
 

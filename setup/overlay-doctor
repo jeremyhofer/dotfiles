@@ -1247,32 +1247,30 @@ def tier_p():
 # only a person can accept it. claude-trust-check lists the manifest's directories still waiting.
 # Names only, never a path: this report is read aloud or retyped off a machine. Silent when the tool
 # or the deployed manifest is absent (nothing to check yet).
-# Skipped on the work domain unless asked for (OVERLAY_DOCTOR_TRUST=1): there the manifest lists
-# hundreds of repositories, few of them places a background session is launched, so the list is noise
-# and the check is slow. The domain is this machine's chezmoi data; with no chezmoi it runs.
+# Skipped where the machine's config sets trustCheck = false, unless asked for (OVERLAY_DOCTOR_TRUST=1):
+# a machine whose manifest lists hundreds of repositories, few of them places a background session is
+# launched, finds the list noise and the check slow. The switch is this machine's chezmoi data; absent,
+# or with no chezmoi, the check runs.
 
-def machine_domain():
-    # The domain is read from `chezmoi data` as jq's `.domain // empty` read it, and only where jq is
-    # installed (a machine without it has always run Tier W); parsing it here saves the jq launch.
+def trust_check_wanted():
+    # Read from `chezmoi data`, and only where jq is installed, as the shell doctor this was ported
+    # from did (a machine without jq has always run Tier W). Only an explicit false turns it off.
     if not which("jq"):
-        return ""
+        return True
     import json
     rc, text = spawn(["chezmoi", "data", "--format", "json"])
     if rc != 0:
-        return ""
+        return True
     try:
         doc = json.loads(text)
     except ValueError:
-        return ""
-    if isinstance(doc, dict) and isinstance(doc.get("domain"), str):
-        return doc["domain"]
-    return ""
+        return True
+    return not (isinstance(doc, dict) and doc.get("trustCheck") is False)
 
 
 def tier_w():
-    domain = machine_domain()
-    if domain == "work" and os.environ.get("OVERLAY_DOCTOR_TRUST", "0") != "1":
-        note("skipped     Tier W: workspace trust is not checked on the work domain "
+    if not trust_check_wanted() and os.environ.get("OVERLAY_DOCTOR_TRUST", "0") != "1":
+        note("skipped     Tier W: workspace trust is not checked where trustCheck = false "
              "(OVERLAY_DOCTOR_TRUST=1 runs it)")
     elif which("claude-trust-check") and isf(REC):
         env = dict(os.environ)

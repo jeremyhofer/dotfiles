@@ -68,8 +68,8 @@ rest.
 | Background services | systemd user units | LaunchAgents ([`private_Library/`](private_Library/)) |
 | System packages | the distribution's package manager. Developed on Arch, other distributions untested | Homebrew, from the [`Brewfile`](Brewfile) through `bootstrap-mac.sh` |
 
-On a `work` machine, `bootstrap-mac.sh` doesn't install the Xcode command-line tools or Homebrew,
-since a managed machine installs those its own way.
+On a machine whose config sets `installFoundation = false`, `bootstrap-mac.sh` doesn't install the
+Xcode command-line tools or Homebrew, since a managed machine installs those its own way.
 
 ### What does a machine need installed?
 

@@ -62,7 +62,7 @@ generic machine.
 | `fleet-canonicals` (every launch) | `~/.dotlocal/fleet-canonicals/launch.env`: variables exported into each session it starts, read only when not over SSH | launches carry only the environment the tool was run with |
 | `mise-fleet-trust` (at apply, where `miseActive` is set) | `~/.dotlocal/mise/miserc.extra.toml`: the domain's settings that mise reads only from its miserc, copied after the two lists the tool owns | the miserc holds only the two lists |
 | `fleet-decl` and its callers | the repository manifest, `~/Devel/mani.yaml` (or `$FLEET_RECORD`); schema in [`fleet-manifest.md`](fleet-manifest.md) | callers that need it refuse; the others skip their per-repository step |
-| Templates | chezmoi data: `domain`, `overlayRepo`, `dpi` (Linux), `skipSkills`, `machineSnapshot`, `miseActive`, `claudeWorktrees` | the first three are prompted at `chezmoi init`; the other four are never prompted and are set by editing the generated config: `skipSkills` defaults to none, the three switches to false |
+| Templates | chezmoi data: `domain`, `overlayRepo`, `dpi` (Linux), `skipSkills`, `postApplySkip`, and the switches `machineSnapshot`, `devTls`, `miseActive`, `claudeWorktrees`, `alacrittyConfig`, `imageBump`, `trustCheck`, `installFoundation` | the first three are prompted at `chezmoi init` (no template decides anything by `domain`); the rest are never prompted and are set by editing the generated config: the two lists default to empty, the first four switches to false and the last four to true ([private-layer.md](private-layer.md#machine-data-chezmoi-data)) |
 | Many tools | an environment variable with a documented default (`CLAUDE_SETTINGS_FRAGMENT`, `HOOK_DOCTOR_*`, `MEMORY_DOCTOR_*`, `SOPS_KEY_LOADER_*`, …) | the default |
 
 Four kinds, then: a **fragment file** under `~/.dotlocal/`, **chezmoi data**, the **repository
@@ -83,18 +83,18 @@ means picking one of these four, so a domain's layer always knows where to look.
    (below). Third-party content (oh-my-zsh, tmux's plugin manager, a pinned agent skill) comes from
    `.chezmoiexternal.toml.tmpl` as HTTP archives, so a refresh never needs git or a key.
    `.chezmoiignore` skips what a machine should not get: the repository's own files, Linux-only
-   configuration on macOS, per-domain exclusions, and the skills a machine lists in `skipSkills`.
+   configuration on macOS, what a machine's switches leave out, and the skills it lists in `skipSkills`.
    `.chezmoiremove` deletes what was retired.
 3. **After the files** (`run_after_*`, `run_once_after_*`, `run_onchange_after_*`):
    - on every apply: create each directory the base's sandbox grants name
      (`.chezmoidata/sandbox-grants.toml`), and install the private layer's pinned skills with
      `skill-externals-sync`;
    - once: clone and apply the private layer named by `overlayRepo` (skipped when there is none),
-     and, on any domain but `work`, provision the local-development TLS certificate with `mkcert`;
+     and, where `devTls` is set, provision the local-development TLS certificate with `mkcert`;
    - when their inputs change: regenerate worktrunk's configuration, verify the pinned skill, trust
      the opted-in mise configurations with `mise-fleet-trust` (where `miseActive` is set and mise
-     is installed), and on macOS reload the `machine-snapshot` LaunchAgent (on the `work` domain,
-     only where `machineSnapshot` is set).
+     is installed), and on macOS reload the `machine-snapshot` LaunchAgent (only where
+     `machineSnapshot` is set).
 
 `run_onchange_install-git-hooks.sh.tmpl` also writes this source repository's own `.git/hooks`.
 The pre-commit hook runs the fast tier of the suites through Nx (`tests/apply-suites.py check`; the

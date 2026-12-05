@@ -32,6 +32,39 @@ Entries are newest first.
 
 ---
 
+## 2026-12-04 (the domain decides nothing: six per-machine switches replace every `domain` test; ACTION: `chezmoi init`, then set the switches, before the apply)
+
+Every choice the base made by `domain` is now a switch of its own in the `[data]` of the generated
+config, never prompted (the machine-data table in `docs/reference/private-layer.md`), and
+`tests/test-repo-hygiene.sh` refuses a template that tests `domain` again. `domain` stays as a
+prompted label that nothing reads.
+
+| Switch | Absent means | Was |
+| --- | --- | --- |
+| `machineSnapshot` | `false`: the 15-second process sampler is not deployed | deployed under any domain but `work`; under `work` only where `machineSnapshot = true` |
+| `devTls` | `false`: the one-time mkcert step is not deployed | deployed under any domain but `work` |
+| `alacrittyConfig` | `true`: `~/.config/alacritty` deploys | deployed under any domain but `work` |
+| `imageBump` | `true`: `image-bump` deploys | deployed under any domain but `work` |
+| `trustCheck` | `true`: `overlay-doctor` runs Tier W | skipped under `work` |
+| `installFoundation` | `true`: `bootstrap-mac.sh` installs missing Xcode tools and Homebrew | installed only under `personal` |
+
+**ACTION, every machine, after pulling and before applying:** run `chezmoi init` (it keeps every
+answer and writes each switch with its default), then edit `~/.config/chezmoi/chezmoi.toml` so the
+switches keep what the machine had:
+
+- A machine whose `domain` is not `work`: set `machineSnapshot = true` and `devTls = true`.
+- A machine whose `domain` is `work`: set `alacrittyConfig = false`, `imageBump = false`,
+  `trustCheck = false` and `installFoundation = false` (and `machineSnapshot = true` only if it was
+  already set).
+
+Applying before the edit is safe but not silent. A switch that now defaults off stops managing
+files already deployed, and they stay where they are. A switch that now defaults on deploys
+Alacritty's config and `image-bump` once, and turning it off afterward leaves both in place until
+removed by hand. The mkcert step is a `run_once` script that has already run, so setting `devTls`
+on an existing machine does not run it again.
+
+---
+
 ## 2026-12-04 (a machine can leave suites out of its post-apply: `postApplySkip`; ACTION: `chezmoi init` once)
 
 **ACTION, every machine: `chezmoi init` once after the apply.** It keeps every answer and writes

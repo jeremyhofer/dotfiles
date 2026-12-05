@@ -95,4 +95,25 @@ else
   echo "skip: chezmoi not installed, so the Nx deploy check did not run"
 fi
 
+# CHECK 4 -- no template decides anything by the machine's domain.
+#
+# A behavior that differs between machines is a key of its own in the machine's config (the
+# machine-data table in docs/reference/private-layer.md), never a test of `domain`: a key says what
+# differs, a domain test says only that something does, and a second machine wanting the behavior
+# sets the key rather than joining a domain. Templates are where such a test would be written, so
+# every tracked template (.tmpl, .chezmoiignore, .chezmoiremove) is read for the data value
+# `.domain` and, inside a template action, the variable `$domain` (a shell or jq `$domain` outside
+# one is some other domain). The allowed lines are the config template's own, which store the value. The
+# Python and shell readers of `chezmoi data` (overlay-doctor, bootstrap-mac.sh) are held by their
+# own suites.
+found=$(git -C "$root" ls-files -z -- '*.tmpl' '.chezmoiignore' '.chezmoiremove' '**/.chezmoiignore' \
+  | xargs -0 -I{} grep -nH -E '(^|[^A-Za-z0-9_$])\.domain([^A-Za-z0-9_]|$)|\{\{[^}]*\$domain' "$root/{}" 2>/dev/null \
+  | grep -v -E '/\.chezmoi\.toml\.tmpl:[0-9]+:(\{\{- \$domain := promptStringOnce \. "domain"|    domain = \{\{ \$domain \| quote \}\})' || true)
+if [ -n "$found" ]; then
+  echo "FAIL: a template tests the machine's domain; give the behavior a config key of its own:"
+  printf '%s\n' "$found" | sed "s|^$root/|      |"
+  exit 1
+fi
+echo "ok:   no template decides anything by the machine's domain"
+
 echo "PASS"

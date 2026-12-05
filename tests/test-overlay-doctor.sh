@@ -21,9 +21,9 @@ mkdir -p "$BASE_SRC/private_dot_local/bin" "$BASE_SRC/dot_config" "$BASE_SRC/ove
 cp "$here/../private_dot_local/bin/executable_fleet-decl" "$BASE_SRC/private_dot_local/bin/"
 cp "$here/../overlay-skeleton/dot_gitignore_global.example" "$BASE_SRC/overlay-skeleton/"
 export BASE_SRC
-# The doctor reads the machine's domain from `chezmoi data`, which renders the REAL source on this
-# machine, and skips Tier W on the work domain. A stand-in chezmoi reporting a non-work domain, first
-# on PATH for every case, keeps the suite from depending on the machine running it.
+# The doctor reads the machine's trustCheck switch from `chezmoi data`, which renders the REAL
+# source on this machine, and skips Tier W where it is false. A stand-in chezmoi reporting no switch,
+# first on PATH for every case, keeps the suite from depending on the machine running it.
 mkdir -p "$tmp/dombin"
 printf '#!/bin/sh\n[ "$1" = data ] && { printf "{\\"domain\\":\\"home\\"}\\n"; exit 0; }\nexit 1\n' > "$tmp/dombin/chezmoi"; chmod +x "$tmp/dombin/chezmoi"
 PATH="$tmp/dombin:$PATH"; export PATH
@@ -537,8 +537,8 @@ echo "ok:   a configured hook that is switched off is listed as disabled, naming
 # ---- Tier W: workspace trust is advisory and prints names, never a path -------------------------
 # A stub claude-trust-check stands in for the real one: it answers by exit status and prints names.
 mk "$tmp/ov"; mkdir -p "$tmp/trbin"
-# The stand-in chezmoi from the top of this file reports a non-work domain, so W1-W4 run Tier W; W5
-# and W6 put their own work-domain stand-in ahead of it.
+# The stand-in chezmoi from the top of this file reports no trustCheck switch, so W1-W4 run Tier W;
+# W5 to W7 put their own stand-in ahead of it.
 stub_trust() { # $1 exit status, $2 stdout
   printf '#!/bin/sh\n[ "${1:-}" = --names-only ] || exit 9\nprintf "%%s" "%s"\nexit %s\n' "$2" "$1" > "$tmp/trbin/claude-trust-check"
   chmod +x "$tmp/trbin/claude-trust-check"
@@ -562,17 +562,27 @@ notool=$(printf '%s' "$PATH" | tr ':' '\n' | while IFS= read -r d; do [ -x "$d/c
 notool=${notool%:}
 out=$(PATH="$tmp/dombin:$notool" OVERLAY_SRC="$tmp/ov" python3 "$script" 2>&1) && rc=0 || rc=$?
 printf '%s\n' "$out" | grep -q 'Tier W' && { echo "FAIL(W4): reported without the tool on PATH"; echo "$out"; exit 1; }
-# On the work domain (a stand-in chezmoi reports it) the check is skipped, saying how to run it;
-# OVERLAY_DOCTOR_TRUST=1 runs it there.
+# Where the machine's config sets trustCheck = false (a stand-in chezmoi reports it) the check is
+# skipped, saying how to run it; OVERLAY_DOCTOR_TRUST=1 runs it there.
 stub_trust 0 ""
-printf '#!/bin/sh\n[ "$1" = data ] && { printf "{\\"domain\\":\\"work\\"}\\n"; exit 0; }\nexit 1\n' > "$tmp/trbin/chezmoi"; chmod +x "$tmp/trbin/chezmoi"
+stub_data() { # $1 the JSON `chezmoi data` prints
+  printf '#!/bin/sh\n[ "$1" = data ] && { printf "%%s\\n" '"'"'%s'"'"'; exit 0; }\nexit 1\n' "$1" > "$tmp/trbin/chezmoi"; chmod +x "$tmp/trbin/chezmoi"
+}
+stub_data '{"domain":"home","trustCheck":false}'
 out=$(PATH="$tmp/trbin:$PATH" OVERLAY_SRC="$tmp/ov" python3 "$script" 2>&1) && rc=0 || rc=$?
-printf '%s\n' "$out" | grep -q 'skipped .*Tier W: .*work domain.*OVERLAY_DOCTOR_TRUST=1' || { echo "FAIL(W5): not skipped on the work domain"; echo "$out"; exit 1; }
-printf '%s\n' "$out" | grep -q 'OK .*Tier W' && { echo "FAIL(W5): the check ran on the work domain"; echo "$out"; exit 1; }
+printf '%s\n' "$out" | grep -q 'skipped .*Tier W: .*trustCheck = false.*OVERLAY_DOCTOR_TRUST=1' || { echo "FAIL(W5): not skipped where trustCheck = false"; echo "$out"; exit 1; }
+printf '%s\n' "$out" | grep -q 'OK .*Tier W' && { echo "FAIL(W5): the check ran where trustCheck = false"; echo "$out"; exit 1; }
 out=$(PATH="$tmp/trbin:$PATH" OVERLAY_DOCTOR_TRUST=1 OVERLAY_SRC="$tmp/ov" python3 "$script" 2>&1) && rc=0 || rc=$?
-printf '%s\n' "$out" | grep -q 'OK .*Tier W' || { echo "FAIL(W6): OVERLAY_DOCTOR_TRUST=1 did not run it on the work domain"; echo "$out"; exit 1; }
+printf '%s\n' "$out" | grep -q 'OK .*Tier W' || { echo "FAIL(W6): OVERLAY_DOCTOR_TRUST=1 did not run it where trustCheck = false"; echo "$out"; exit 1; }
+# The domain decides nothing: a work domain with no switch runs the check, and so does one with
+# trustCheck = true.
+for data in '{"domain":"work"}' '{"domain":"work","trustCheck":true}'; do
+  stub_data "$data"
+  out=$(PATH="$tmp/trbin:$PATH" OVERLAY_SRC="$tmp/ov" python3 "$script" 2>&1) && rc=0 || rc=$?
+  printf '%s\n' "$out" | grep -q 'OK .*Tier W' || { echo "FAIL(W7): the check did not run for $data"; echo "$out"; exit 1; }
+done
 rm -f "$tmp/trbin/chezmoi" "$tmp/trbin/claude-trust-check"
-echo "ok:   Tier W: trust reported as advisory (all trusted, names needing a click, unknown, absent tool; skipped on work unless asked)"
+echo "ok:   Tier W: trust reported as advisory (all trusted, names needing a click, unknown, absent tool; skipped where trustCheck = false unless asked)"
 
 # ---- Tier G: sandbox grants are advisory and reported as a count -----------------------------------
 # A stub sandbox-grants answers by exit status; SANDBOX_GRANTS_FILE points at a planted grants copy,

@@ -4,9 +4,9 @@
 # the PUBLIC dotfiles base and must contain ZERO personal-infra references (no private mounts,
 # hosts, keys, stores, or machine names) — the publish-boundary invariant.
 #
-# Foundation (Xcode CLT + Homebrew) is domain-gated: on `personal` it auto-installs via the
-# standard public methods; on `work` it checks and instructs instead of installing. Domain
-# is read from ~/.config/chezmoi/chezmoi.toml. Run this from a checkout of the base repo:
+# Foundation (Xcode CLT + Homebrew) installs what is missing by the standard public methods, unless
+# the machine's ~/.config/chezmoi/chezmoi.toml sets installFoundation = false, when it says what is
+# missing and stops instead. Run this from a checkout of the base repo:
 #   sh bootstrap-mac.sh     (chezmoi source = this repo; the overlay is set up by chezmoi).
 #   sh bootstrap-mac.sh node chezmoi    (only the named stages, in the order given; the stages are
 #                                        foundation, bundle, node, chezmoi, bootstrapd)
@@ -15,27 +15,39 @@ set -eu
 log() { printf '\n=== %s ===\n' "$1"; }
 die() { printf 'bootstrap-mac: %s\n' "$1" >&2; exit 1; }
 
-DOMAIN="$(sed -n 's/^[[:space:]]*domain[[:space:]]*=[[:space:]]*"\(.*\)"/\1/p' "$HOME/.config/chezmoi/chezmoi.toml" 2>/dev/null || echo personal)"
 REPO_DIR="$(cd "$(dirname "$0")" && pwd)"
 
-# --- Foundation: Xcode CLT + Homebrew (domain-gated; standard public install = universal, not
-#     a personal specific, so branching here is publish-safe). ---
+# --- Foundation: Xcode CLT + Homebrew, installed by the standard public methods unless the machine
+#     switches that off. installFoundation in the [data] of the generated base chezmoi config, never
+#     prompted; absent or true installs (a new machine has no config yet), only false stops. Read
+#     with builtins, as mise_switched below reads miseActive. ---
+foundation_installs() {
+  cfg="$HOME/.config/chezmoi/chezmoi.toml"
+  [ -f "$cfg" ] || return 0
+  tab=$(printf '\t')
+  while IFS=" $tab=" read -r key value _rest || [ -n "$key" ]; do
+    if [ "$key" = installFoundation ] && [ "$value" = false ]; then return 1; fi
+  done < "$cfg"
+  return 0
+}
+
 ensure_foundation() {
-  log "foundation (CLT + Homebrew) — domain=$DOMAIN"
+  if foundation_installs; then installs=yes; else installs=no; fi
+  log "foundation (CLT + Homebrew) — installs what is missing: $installs"
   if ! xcode-select -p >/dev/null 2>&1; then
-    if [ "$DOMAIN" = personal ]; then
+    if [ "$installs" = yes ]; then
       echo "installing CLT — confirm the GUI prompt, then re-run"; xcode-select --install || true; exit 0
     else
-      die "Xcode CLT missing — this domain installs it outside this script; install it, then re-run"
+      die "Xcode CLT missing — installFoundation = false: install it outside this script, then re-run"
     fi
   fi
   echo "CLT present"
   if [ -x /opt/homebrew/bin/brew ] || command -v brew >/dev/null 2>&1; then
     echo "brew present"
-  elif [ "$DOMAIN" = personal ]; then
+  elif [ "$installs" = yes ]; then
     echo "installing Homebrew"; /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
   else
-    die "Homebrew missing — this domain installs it outside this script; install it, then re-run"
+    die "Homebrew missing — installFoundation = false: install it outside this script, then re-run"
   fi
   [ -x /opt/homebrew/bin/brew ] && eval "$(/opt/homebrew/bin/brew shellenv)"
 }
