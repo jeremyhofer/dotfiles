@@ -8,6 +8,7 @@ under a temp dir, so nothing reads or writes the machine's real slot. fleet-slot
 subprocess, the way a session meets it."""
 import json
 import re
+import socket
 import os
 import subprocess
 import sys
@@ -316,6 +317,34 @@ def test_a_director_declared_only_for_another_machine_is_no_arbiter_here(isolate
     monkeypatch.setenv("STUB_DECL", "elsewhere")
     assert slot("request", "alpha", "--minutes", "5", "--what", "x", "--as", "alpha").returncode == 0
     assert state(isolated)["holder"]["name"] == "alpha"
+
+
+@pytest.mark.parametrize("machine, queued", [("here", True), ("another-host", False)])
+def test_the_real_fleet_decl_run_in_process_decides_the_arbiter(isolated, monkeypatch, machine, queued):
+    # No FLEET_DECL_CMD: the tool finds the Python fleet-decl beside it in this source tree and runs
+    # it in its own process. A record declaring the director for this machine makes it the arbiter,
+    # so a request on a free slot queues; one declaring it for another machine leaves first come.
+    monkeypatch.delenv("FLEET_DECL_CMD")
+    host = socket.gethostname() if machine == "here" else machine
+    rec = isolated / "mani.yaml"
+    rec.write_text("projects:\n  sys:\n    path: sys\n    canonical: director-canonical\n"
+                   f"    canonicalLaunchDir: sys\n    canonicalMachines:\n      - {host}\n")
+    monkeypatch.setenv("FLEET_RECORD", str(rec))
+    r = slot("request", "alpha", "--minutes", "5", "--what", "x", "--as", "alpha")
+    assert r.returncode == 0, r.stderr
+    st = state(isolated)
+    if queued:
+        assert st["holder"] is None and [e["name"] for e in st["queue"]] == ["alpha"]
+    else:
+        assert st["holder"]["name"] == "alpha"
+
+
+def test_the_real_fleet_decl_in_process_keeps_an_unreadable_record_unreadable(isolated, monkeypatch):
+    # Its exit 2 must survive the in-process run: read as 1, the status would say no director is
+    # declared rather than that the record cannot be read.
+    monkeypatch.delenv("FLEET_DECL_CMD")
+    monkeypatch.setenv("FLEET_RECORD", str(isolated / "no-such-record.yaml"))
+    assert "unreadable" in slot("status").stdout
 
 
 def test_an_empty_slot_arbiter_key_means_first_come(isolated):

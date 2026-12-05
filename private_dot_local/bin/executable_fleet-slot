@@ -82,6 +82,7 @@ import socket
 import subprocess
 import sys
 import time
+import types
 from contextlib import contextmanager
 from functools import cache
 from pathlib import Path
@@ -260,14 +261,56 @@ def as_list(v: str) -> list[str]:
     return [x for x in re.split(r"[\s,]+", v) if x]
 
 
+@cache
+def _decl_module(path: str):
+    """The Python fleet-decl at `path`, compiled once and run in this process: `check` runs on every
+    commit and asks it twice, and each launch was a python3 start (about 33 ms on the work Mac,
+    measured 2026-12-05). exec'd rather than imported, so no __pycache__ lands beside the installed
+    tool. None when the file is not Python (no python3 shebang); it is then launched."""
+    src = Path(path).read_bytes()
+    first = src.split(b"\n", 1)[0]
+    if not (first.startswith(b"#!") and b"python3" in first):
+        return None
+    mod = types.ModuleType("fleet_decl")
+    mod.__file__ = path
+    exec(compile(src, path, "exec", dont_inherit=True), mod.__dict__)
+    mod.say_err = lambda _text: None
+    return mod
+
+
+def _decl_in_process(mod, args: tuple[str, ...]) -> tuple[int, str]:
+    """fleet-decl's run() with its main()'s exit codes: any defect is 2, the record unusable."""
+    mod.OUT[:] = []
+    try:
+        mod.run(list(args))
+        rc = 0
+    except mod.Exit as e:
+        rc = e.code if isinstance(e.code, int) else 2
+    except Exception:   # noqa: BLE001 -- fleet-decl's own main() maps every defect to 2
+        return 2, ""
+    out = "".join(mod.OUT)
+    mod.OUT[:] = []
+    return rc, (out.strip() if rc in (0, 1) else "")
+
+
 def decl(*args: str) -> tuple[int, str]:
     """fleet-decl: $FLEET_DECL_CMD, else beside this file (a source tree names it
-    executable_fleet-decl), else on PATH. Not found is exit 2, as an unreadable record is."""
+    executable_fleet-decl), else on PATH. Not found is exit 2, as an unreadable record is. The
+    Python fleet-decl beside this file or on PATH runs in this process; $FLEET_DECL_CMD is always
+    launched, as written."""
     cmd = os.environ.get("FLEET_DECL_CMD", "").split()
     if not cmd:
         here = Path(__file__).resolve().parent
         cand = next((c for c in (here / "fleet-decl", here / "executable_fleet-decl") if c.is_file()), None)
-        cmd = [str(cand)] if cand else [shutil.which("fleet-decl") or "fleet-decl"]
+        path = str(cand) if cand else shutil.which("fleet-decl")
+        if path:
+            try:
+                mod = _decl_module(path)
+            except Exception:   # noqa: BLE001 -- a fleet-decl that will not load is an unreadable record
+                return 2, ""
+            if mod is not None:
+                return _decl_in_process(mod, args)
+        cmd = [path or "fleet-decl"]
     try:
         r = subprocess.run(cmd + list(args), capture_output=True, text=True, timeout=20)
     except (OSError, subprocess.TimeoutExpired):
@@ -276,11 +319,9 @@ def decl(*args: str) -> tuple[int, str]:
 
 
 def hostname() -> str:
-    try:
-        out = subprocess.run(["hostname"], capture_output=True, text=True, timeout=5).stdout.strip()
-    except (OSError, subprocess.TimeoutExpired):
-        out = ""
-    return out or socket.gethostname()
+    """gethostname(2), which is what the `hostname` command prints on Linux and macOS; it was
+    launched for this, one process and a PATH search per `check`."""
+    return socket.gethostname()
 
 
 @cache
