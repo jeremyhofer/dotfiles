@@ -549,7 +549,7 @@ A project's own Claude Code settings, such as the extra directories its sessions
 one plain JSON file per project, in settings.json's own shape, which the project's entry points at:
 `claudeLocalSettings: claude/projects/<project>.json`, relative to `~/.dotlocal`. Document each grant
 beside the files (a README), not in them. `claude-project-settings validate` checks a file against
-closed rules: only two keys may be declared, plus permission rules in a directory's file (below).
+closed rules: only three keys may be declared, plus permission rules in a directory's file (below).
 `sandbox.filesystem.allowWrite` takes `~/...` paths with
 no globs, no `.` or `..` segments, and nothing under `~/.ssh`, `~/.gnupg` or `~/.claude`. A path
 outside the home directory, such as a network share's mount, is accepted only at or under a root
@@ -557,6 +557,18 @@ the layer declares in `claude/write-roots`, relative to `~/.dotlocal`: one absol
 line, `#` comments allowed. A root that is the filesystem root, the home directory or a parent of
 it, under a protected directory, or not a plain absolute path fails every run, so a mistaken file
 cannot widen what every project may be granted.
+`sandbox.filesystem.denyWrite` takes the paths the sandbox may not write even where a grant covers
+them, written `~/...` or absolute, with no globs, no `.` or `..` segments and no doubled slash; the
+home, protected-directory and write-root rules do not apply, because a deny only narrows. Its use:
+Claude Code protects `.git/hooks` and `.git/config` only in the repository a session starts in, so a
+grant to write another repository's `.git` opens both, and the file that grants it denies them:
+
+```json
+{"sandbox": {"filesystem": {"allowWrite": ["~/Devel/other/.git"],
+                            "denyWrite": ["~/Devel/other/.git/hooks", "~/Devel/other/.git/config"]}}}
+```
+
+A deny is a permission change like a grant, made with the same consent.
 `sandbox.excludedCommands`, the commands that run outside the sandbox in that project, takes entries of
 exactly the form `<command> *` (one plain command name, a space, a star), never a shell, interpreter
 or wrapper, since excluding one would take every command written through it out of the sandbox.

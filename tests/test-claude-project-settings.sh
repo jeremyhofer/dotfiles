@@ -48,7 +48,7 @@ projects:
 YAML
 P="$sroot/claude/projects"
 printf '{"sandbox":{"filesystem":{"allowWrite":["~/one","~/two"]}}}\n' > "$P/a.json"
-printf '{"sandbox":{"filesystem":{"allowWrite":["~/three"]},"excludedCommands":["ssh *"]}}\n' > "$P/fresh.json"
+printf '{"sandbox":{"filesystem":{"allowWrite":["~/three"],"denyWrite":["~/three/.git/hooks"]},"excludedCommands":["ssh *"]}}\n' > "$P/fresh.json"
 printf '{"sandbox":{"filesystem":{"allowWrite":["~/x"]}}}\n' > "$P/broken.json"
 printf '{"permissions":{"allow":["Bash(rm:*)"]}}\n' > "$P/greedy.json"
 printf '{"sandbox":{"filesystem":{"allowWrite":["~/y"]}}}\n' > "$P/elsewhere.json"
@@ -97,6 +97,19 @@ v "a trailing .. segment" '{"sandbox":{"filesystem":{"allowWrite":["~/Devel/x/..
 v "a name that only starts with a dot is fine" '{"sandbox":{"filesystem":{"allowWrite":["~/Devel/.x/..y/z.."]}}}' ""
 v "a doubled slash" '{"sandbox":{"filesystem":{"allowWrite":["~/Devel//x"]}}}' "doubled slash"
 v "an allowWrite entry that is not a string" '{"sandbox":{"filesystem":{"allowWrite":[5]}}}' "is not a path"
+# denyWrite only narrows: the path-shape rules hold, the widening guards (home, protected, write roots) do not.
+v "denyWrite closing a granted .git's hooks and config" '{"sandbox":{"filesystem":{"allowWrite":["~/Devel/x/.git"],"denyWrite":["~/Devel/x/.git/hooks","~/Devel/x/.git/config"]}}}' ""
+v "denyWrite of an absolute path outside every write root" '{"sandbox":{"filesystem":{"denyWrite":["/srv/share/x"]}}}' ""
+v "denyWrite of a protected directory (it narrows)" '{"sandbox":{"filesystem":{"denyWrite":["~/.ssh"]}}}' ""
+v "an empty denyWrite" '{"sandbox":{"filesystem":{"denyWrite":[]}}}' ""
+v "denyWrite that is not a list" '{"sandbox":{"filesystem":{"denyWrite":"~/x"}}}' "denyWrite must be a list"
+v "a denyWrite entry that is not a string" '{"sandbox":{"filesystem":{"denyWrite":[5]}}}' "denyWrite entry 5 is not a path"
+v "a denyWrite glob" '{"sandbox":{"filesystem":{"denyWrite":["~/Devel/x/.git/**"]}}}' "denyWrite entry ~/Devel/x/.git/.* contains a glob character"
+v "a denyWrite .. segment" '{"sandbox":{"filesystem":{"denyWrite":["~/Devel/../x"]}}}' "denyWrite entry ~/Devel/../x contains a . or .. segment"
+v "a denyWrite doubled slash" '{"sandbox":{"filesystem":{"denyWrite":["~/Devel//x"]}}}' "denyWrite entry ~/Devel//x contains a doubled slash"
+v "a relative denyWrite" '{"sandbox":{"filesystem":{"denyWrite":["Devel/x/.git/hooks"]}}}' "must be written ~/... or as an absolute path"
+v "a ./ denyWrite" '{"sandbox":{"filesystem":{"denyWrite":["./.git/hooks"]}}}' ". or .. segment"
+v "one bad denyWrite entry among good ones" '{"sandbox":{"filesystem":{"denyWrite":["~/a","b","~/c"]}}}' "denyWrite entry b must be written"
 for c in sh bash zsh dash fish ksh env sudo doas su exec eval command xargs nohup timeout nice python python3 node perl ruby npx uv uvx; do
   v "an excluded $c" "$(printf '{"sandbox":{"excludedCommands":["%s *"]}}' "$c")" "shell, interpreter or wrapper"
 done
@@ -124,6 +137,7 @@ vs() {  # <name> <json> <expected substring, or "" for valid>: validate as a dir
   fi
 }
 vs "allow, ask and deny rules" '{"permissions":{"allow":["Bash(make:*)","Read(~/Devel/**)"],"ask":["Bash(git push:*)"],"deny":["WebFetch"]}}' ""
+vs "denyWrite in a directory's file" '{"sandbox":{"filesystem":{"denyWrite":["~/Devel/x/.git/hooks"]}}}' ""
 vs "permission rules beside sandbox keys" '{"permissions":{"allow":["Bash(make:*)"]},"sandbox":{"filesystem":{"allowWrite":["~/x"]}}}' ""
 vs "a whole tool in ask or deny (they only narrow)" '{"permissions":{"ask":["Bash"],"deny":["Edit(*)"]}}' ""
 vs "a sibling of a protected directory" '{"permissions":{"allow":["Edit(~/.sshfoo/**)"]}}' ""
@@ -197,6 +211,8 @@ a="$root/work/a/.claude/settings.local.json"
   && ok "undeclared live keys, the app's permissions.allow among them, are kept" || bad "live keys kept" "$(cat "$a")"
 [ "$(jq -c .sandbox.filesystem.allowWrite "$root/work/fresh/.claude/settings.local.json" 2>/dev/null)" = '["~/three"]' ] \
   && ok "a project with no .claude/ gets the directory and the file" || bad "fresh project" "$(ls -la "$root/work/fresh")"
+[ "$(jq -c .sandbox.filesystem.denyWrite "$root/work/fresh/.claude/settings.local.json" 2>/dev/null)" = '["~/three/.git/hooks"]' ] \
+  && ok "a declared denyWrite is written beside allowWrite" || bad "denyWrite written" "$(cat "$root/work/fresh/.claude/settings.local.json" 2>/dev/null)"
 [ "$(jq -c .sandbox.excludedCommands "$root/work/fresh/.claude/settings.local.json" 2>/dev/null)" = '["ssh *"]' ] \
   && ok "a declared excludedCommands is written beside allowWrite" || bad "excludedCommands written" "$(cat "$root/work/fresh/.claude/settings.local.json" 2>/dev/null)"
 { [ "$(cat "$root/work/broken/.claude/settings.local.json")" = '{ not json' ] && grep -q 'broken' "$tmp/out"; } \

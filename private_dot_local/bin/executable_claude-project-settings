@@ -92,13 +92,21 @@ or under a protected directory fails every run, before anything is written: a mi
 must not quietly widen what every project may be granted. The files hold settings only; the layer documents each grant beside them.
 
 WHAT MAY BE DECLARED, checked by `validate` and again before every write. The rules are closed:
-  - only the keys listed in ALLOWED_KEYS below, today sandbox.filesystem.allowWrite and
-    sandbox.excludedCommands, and in a directory's file (DIRECTORIES below) also the permission
-    rules in SEAT_KEYS: permissions.allow, .ask and .deny. Anything else is refused until it is
-    added here on purpose, and permission rules are refused in the root's file;
+  - only the keys listed in ALLOWED_KEYS below, today sandbox.filesystem.allowWrite,
+    sandbox.filesystem.denyWrite and sandbox.excludedCommands, and in a directory's file
+    (DIRECTORIES below) also the permission rules in SEAT_KEYS: permissions.allow, .ask and .deny.
+    Anything else is refused until it is added here on purpose, and permission rules are refused
+    in the root's file;
   - allowWrite is a list of paths written ~/..., with no glob characters, no `.` or `..`
     segments, no doubled slash, not the whole home directory, and nothing at or under a
     protected directory (PROTECTED below: keys, the GPG home, and Claude's own configuration);
+  - denyWrite, the paths the sandbox may NOT write even where a grant covers them, is a list of
+    paths written ~/... or absolute, with no glob characters, no `.` or `..` segments and no
+    doubled slash. A relative path is refused because Claude Code anchors it differently in
+    each settings file. The home, protected-directory and write-root refusals are allowWrite's
+    alone: they stop a grant from widening, and a deny can only narrow. Its use: a grant to write
+    another repository's .git also opens that .git's hooks/ and config, which Claude Code
+    protects only in the repository a session starts in, so a file granting one denies both;
   - excludedCommands, the commands that run OUTSIDE the sandbox in that project, is a list of
     entries of exactly the form `<command> *`: one plain command name, a space, a star. Never a
     shell, interpreter or wrapper (SHELLISH below), because excluding one would take every
@@ -183,7 +191,8 @@ its files change, as the person applying it.
 
 # --- what may be declared (the rules are closed; see HELP) -------------------------------------------
 
-ALLOWED_KEYS = [["sandbox", "filesystem", "allowWrite"], ["sandbox", "excludedCommands"]]
+ALLOWED_KEYS = [["sandbox", "filesystem", "allowWrite"], ["sandbox", "filesystem", "denyWrite"],
+                ["sandbox", "excludedCommands"]]
 SEAT_KEYS = [["permissions", "allow"], ["permissions", "ask"], ["permissions", "deny"]]
 SHELLISH = ["sh", "bash", "zsh", "dash", "fish", "ksh", "env", "sudo", "doas", "su", "exec", "eval",
             "command", "xargs", "nohup", "timeout", "nice", "python", "python3", "node", "perl", "ruby",
@@ -725,6 +734,8 @@ class Config(object):
 # The same reading as sandbox-grants' admin_required(); test-claude-project-settings-inert.py holds the
 # two to the same answer over the same managed files.
 
+# denyWrite is not here: Claude Code still applies a repository file's deny entries under an
+# admin-required sandbox (its sandboxing page, "Repository settings under an admin-required sandbox").
 GRANT_KEYS = [["sandbox", "filesystem", "allowWrite"], ["sandbox", "excludedCommands"]]
 
 
@@ -919,6 +930,22 @@ def violations_of(doc, kind):
                         out.append("allowWrite entry %s is the whole home directory" % e)
                     elif under(e, PROTECTED):
                         out.append("allowWrite entry %s is at or under a protected directory" % e)
+        d = index(fs, "denyWrite")
+        if d is not None:
+            if not isinstance(d, list):
+                out.append("sandbox.filesystem.denyWrite must be a list")
+            else:
+                for e in d:
+                    if not isinstance(e, str):
+                        out.append("denyWrite entry %s is not a path" % tojson(e))
+                    elif RE_GLOB.search(e):
+                        out.append("denyWrite entry %s contains a glob character" % e)
+                    elif RE_DOTSEG.search(e):
+                        out.append("denyWrite entry %s contains a . or .. segment" % e)
+                    elif "//" in e:
+                        out.append("denyWrite entry %s contains a doubled slash" % e)
+                    elif not (e.startswith("~/") or e.startswith("/")):
+                        out.append("denyWrite entry %s must be written ~/... or as an absolute path" % e)
         x = index(index(doc, "sandbox"), "excludedCommands")
         if x is not None:
             if not isinstance(x, list):

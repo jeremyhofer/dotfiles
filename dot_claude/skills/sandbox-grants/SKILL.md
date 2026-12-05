@@ -49,6 +49,12 @@ repository settings files grant nothing.
 | one project, on a machine whose sandbox is not admin-required | the project's declared file (`claudeLocalSettings`, written by `claude-project-settings`) | **ignored**; use a row above |
 | a deny rule | any layer, repository files included | applies |
 
+**A write grant to another repository's `.git` also opens its `hooks/` and `config`.** Claude Code
+protects those two only in the repository a session started in (measured 2026-12-05: a seat wrote
+`.git/hooks` in a granted repository and was refused in its own). Where a `.git` is granted, deny
+both in the same place with `sandbox.filesystem.denyWrite`; a project's declared file
+(`claude-project-settings`) accepts it, and a deny is a permission change made with the same consent.
+
 Before adding a row for a base tool, `sandbox-grants list --all` shows whether it is declared: a
 row marked `not in a session` that a session does need is a classification to correct, with the
 evidence, not a second grant somewhere else.

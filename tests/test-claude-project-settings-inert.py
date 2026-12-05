@@ -23,7 +23,9 @@ What is held:
   still writes the file and exits 0, and stderr names the project, each grant, the managed file and
   the setting, and the user settings and launch file as the places that do grant.
 * A declared directory's file (claudeDirSettings) is warned about under its own label; one holding
-  only permission rules, and a root file declaring empty lists, hold no grant and get no warning.
+  only permission rules and a denyWrite, and a root file declaring empty lists, hold no grant and get
+  no warning. A denyWrite beside grants is not named among them: Claude Code still applies a
+  repository file's deny entries under an admin-required sandbox.
 * The warning repeats when the file is already current: the grant is no less inert.
 * `check` writes nothing and does not warn (sandbox-grants check reports the same grants as INERT).
 * An unreadable managed file is said to leave the question open; the write still happens, exit 0.
@@ -48,9 +50,10 @@ SANDBOX_GRANTS = BIN / "executable_sandbox-grants"
 
 pytestmark = pytest.mark.skipif(shutil.which("jq") is None, reason="claude-project-settings needs jq")
 
-ROOT_DECL = {"sandbox": {"filesystem": {"allowWrite": ["~/one", "~/two"]}, "excludedCommands": ["ssh *"]}}
+ROOT_DECL = {"sandbox": {"filesystem": {"allowWrite": ["~/one", "~/two"], "denyWrite": ["~/one/.git/hooks"]},
+                        "excludedCommands": ["ssh *"]}}
 SEAT_DECL = {"sandbox": {"filesystem": {"allowWrite": ["~/seat-only"]}}}
-RULES_ONLY = {"permissions": {"deny": ["Bash(rm:*)"]}}
+RULES_ONLY = {"permissions": {"deny": ["Bash(rm:*)"]}, "sandbox": {"filesystem": {"denyWrite": ["~/x/.git/hooks"]}}}
 EMPTY_LISTS = {"sandbox": {"filesystem": {"allowWrite": []}, "excludedCommands": []}}
 
 ADMIN_MAIN = ("managed-settings.json", {"sandbox": {"allowUnsandboxedCommands": False}})
@@ -143,6 +146,8 @@ def test_admin_required_warns_and_still_writes(tmp_path, managed, setting):
     assert len(root) == 1, r.stderr
     for entry in ('"~/one"', '"~/two"', '"ssh *"', "settings.local.json"):
         assert entry in root[0], (entry, root[0])
+    assert "denyWrite" not in root[0] and ".git/hooks" not in root[0], root[0]
+    assert f.live("a/.claude/settings.local.json")["sandbox"]["filesystem"]["denyWrite"] == ["~/one/.git/hooks"]
     assert str(f.managed / managed[0]) in r.stderr and setting in r.stderr, r.stderr
     assert "user settings" in r.stderr and "launch file" in r.stderr, r.stderr
 
