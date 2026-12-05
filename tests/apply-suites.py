@@ -24,7 +24,9 @@ tests/post-apply.sh (`hooks.apply.post`), both wired in .chezmoi.toml.tmpl. chez
 when a pre hook exits non-zero (measured with chezmoi 2.74: exit 1, no target written). The commit
 hook install-test-gate writes runs `check` under git-staged-run, so it judges what is staged;
 setup/publish-check runs `check --all`. Set the landing gate once per clone, from a terminal:
-`git config land.gate 'python3 tests/apply-suites.py land'`; `land check` then runs `land`.
+`git config land.gate 'python3 tests/apply-suites.py land'`; `land check` then runs `land`. A machine
+whose private layer supplies a macOS job names it in the same line, `git config land.gate
+'DOTFILES_LAND_MACOS_JOB=<command> python3 tests/apply-suites.py land'` (LAND'S FIRST STEP, below).
 
 TWO TIERS. A suite that took over SLOW_SECONDS (60 s) on the workstation is declared in a `slow`
 line of tests/coverage.map, a reviewed list and not a runtime guess; tools/nx/suites.js gives its
