@@ -394,6 +394,40 @@ out=$(FLEET_RECORD="$TMP/vals.yaml" FLEET_DEVEL_ROOT="$ROOT" "$TOOL" --values no
 [ "$rc" -eq 1 ] && [ -z "$out" ] && ok "--values: none declaring is exit 1, empty" || bad "--values none" "rc=$rc out=$out"
 out=$(FLEET_RECORD="$TMP/nope.yaml" FLEET_DEVEL_ROOT="$ROOT" "$TOOL" --values path 2>&1); rc=$?
 [ "$rc" -eq 2 ] && ok "--values: unreadable record is exit 2" || bad "--values unreadable" "rc=$rc"
+# --values-keyed: several keys in one parse. Each line is the key, a tab, and one line of what
+# `--values <key>` prints for it, keys in the order given, so a caller reads several keys with one
+# launch and parses each key's lines exactly as before. Derived from --values itself, so the two
+# cannot drift apart unseen.
+cat >> "$TMP/vals.yaml" <<'YAML'
+  delta:
+    env:
+      A: one
+      B: two
+YAML
+expect_keyed() {  # the expected output: every line of `--values K`, for each K in turn, prefixed K<tab>
+  for k in "$@"; do
+    FLEET_RECORD="$TMP/vals.yaml" FLEET_DEVEL_ROOT="$ROOT" "$TOOL" --values "$k" 2>/dev/null |
+      while IFS= read -r line; do printf '%s\t%s\n' "$k" "$line"; done
+  done
+}
+out=$(FLEET_RECORD="$TMP/vals.yaml" FLEET_DEVEL_ROOT="$ROOT" "$TOOL" --values-keyed path claudeTrust 2>&1); rc=$?
+[ "$rc" -eq 0 ] && [ "$out" = "$(printf 'path\talpha\tinternal/alpha\npath\tbeta\tinternal/beta\nclaudeTrust\talpha\tfalse\nclaudeTrust\tgamma\ttrue')" ] &&
+  ok "--values-keyed: each key's rows in the order given, the key first" || bad "--values-keyed path claudeTrust" "rc=$rc out=$out"
+out=$(FLEET_RECORD="$TMP/vals.yaml" FLEET_DEVEL_ROOT="$ROOT" "$TOOL" --values-keyed claudeTrust nosuchkey path env 2>&1); rc=$?
+exp=$(expect_keyed claudeTrust nosuchkey path env)
+[ "$rc" -eq 0 ] && [ -n "$exp" ] && [ "$out" = "$exp" ] && printf '%s\n' "$out" | grep -q '^env	' &&
+  ok "--values-keyed: equals --values per key, a key nobody declares adds nothing, a map value's every line carries its key" ||
+  bad "--values-keyed vs --values" "rc=$rc out=$out exp=$exp"
+out=$(FLEET_RECORD="$TMP/vals.yaml" FLEET_DEVEL_ROOT="$ROOT" "$TOOL" --values-keyed path 2>&1); rc=$?
+[ "$rc" -eq 0 ] && [ "$out" = "$(expect_keyed path)" ] && ok "--values-keyed: one key works too" || bad "--values-keyed one key" "rc=$rc out=$out"
+out=$(FLEET_RECORD="$TMP/vals.yaml" FLEET_DEVEL_ROOT="$ROOT" "$TOOL" --values-keyed nosuchkey alsonot 2>&1); rc=$?
+[ "$rc" -eq 1 ] && [ -z "$out" ] && ok "--values-keyed: none declaring any key is exit 1, empty" || bad "--values-keyed none" "rc=$rc out=$out"
+out=$(FLEET_RECORD="$TMP/nope.yaml" FLEET_DEVEL_ROOT="$ROOT" "$TOOL" --values-keyed path claudeTrust 2>&1); rc=$?
+[ "$rc" -eq 2 ] && ok "--values-keyed: unreadable record is exit 2" || bad "--values-keyed unreadable" "rc=$rc"
+out=$(FLEET_RECORD="$TMP/vals.yaml" FLEET_DEVEL_ROOT="$ROOT" "$TOOL" --values-keyed path 'bad key' 2>/dev/null); rc=$?
+[ "$rc" -eq 2 ] && [ -z "$out" ] && ok "--values-keyed: one bad key refuses the whole call, printing nothing" || bad "--values-keyed bad key" "rc=$rc out=$out"
+out=$(FLEET_RECORD="$TMP/vals.yaml" FLEET_DEVEL_ROOT="$ROOT" "$TOOL" --values-keyed 2>&1); rc=$?
+[ "$rc" -eq 2 ] && ok "--values-keyed: no key is a usage error" || bad "--values-keyed no key" "rc=$rc"
 # --values-list: one line per item of every project's sequence, flow-style and block-style alike.
 cat > "$TMP/lists.yaml" <<'YAML'
 projects:
@@ -867,6 +901,26 @@ PY
 [ "$rc" -eq 2 ] && [ -z "$out" ] && grep -q 'fleet-decl: internal error' "$TMP/crash.err" &&
   ok "an internal error is exit 2 with nothing on stdout" ||
   bad "internal error" "rc=$rc out=$out err=$(cat "$TMP/crash.err")"
+
+# --help: every form the dispatch accepts is named, and help needs neither the record nor yq. The
+# list of forms is read from the dispatch itself, so a form added without a help line fails here.
+mkdir -p "$TMP/onlypy" && ln -s "$(command -v python3)" "$TMP/onlypy/python3"
+for h in --help -h; do
+  out=$(PATH="$TMP/onlypy" FLEET_RECORD="$TMP/nope.yaml" "$TOOL" "$h" 2>"$TMP/help.err"); rc=$?
+  [ "$rc" -eq 0 ] && [ ! -s "$TMP/help.err" ] && printf '%s\n' "$out" | grep -q 'fleet-decl <repo-path> <key>' &&
+    printf '%s\n' "$out" | grep -q 'exit 2' &&
+    ok "$h: exit 0 on stdout, with no record and no yq" || bad "$h" "rc=$rc err=$(cat "$TMP/help.err") out=$out"
+done
+forms=$(grep -oE '^ *(el)?if a == "--[a-z-]+"' "$TOOL" | grep -oE -- '--[a-z-]+')
+[ "$(printf '%s\n' "$forms" | wc -l)" -ge 16 ] || bad "--help: the dispatch's forms could not be read" "forms=$forms"
+help=$(FLEET_RECORD="$TMP/nope.yaml" "$TOOL" --help 2>/dev/null)
+missing=""
+for f in $forms; do
+  printf '%s\n' "$help" | grep -qE -- "fleet-decl $f( |\$)" || missing="$missing $f"
+done
+[ -z "$missing" ] && ok "--help: names every form the dispatch accepts" || bad "--help: forms missing" "$missing"
+out=$(FLEET_RECORD="$TMP/vals.yaml" "$TOOL" --values 2>&1); rc=$?
+[ "$rc" -eq 2 ] && printf '%s\n' "$out" | grep -q -- '--help' && ok "a usage error points at --help" || bad "usage points at --help" "rc=$rc out=$out"
 
 printf '\nfleet-decl: %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

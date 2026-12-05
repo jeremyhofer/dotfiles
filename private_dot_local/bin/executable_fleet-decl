@@ -12,6 +12,8 @@
          fleet-decl --projects-with <key>      # every project that declares <key>, one per line
          fleet-decl --entry <project> <key>    # a key on the project named <project>
          fleet-decl --values <key>             # <project><TAB><value> for every project declaring <key>
+         fleet-decl --values-keyed <key>...    # <key><TAB> before each line `--values <key>` prints, keys in order:
+                                               # several keys in one launch; exit 1 only when no key has a line
          fleet-decl --values-list <key>        # <project><TAB><item> for each item of every project's <key> sequence
          fleet-decl --entry-list <project> <key> [<item-key>]
                                                # the items of a sequence on <project>, one per line;
@@ -21,6 +23,7 @@
          fleet-decl --layout <project>         # `bare` or `standard`: how <project> is laid out on disk
          fleet-decl --live-data-paths          # every project's liveDataPaths, ~/ expanded, sorted, once each
          fleet-decl --check                    # validate the record; print findings
+         fleet-decl --help                     # this text (also -h); reads neither the record nor yq
 
   exit 0  value printed on stdout (empty output means the key is declared empty)
   exit 1  no declaration -- either the path is not a known repo, or the key is absent
@@ -471,8 +474,14 @@ def norm_path(p):
 
 
 def usage(text):
-    say_err("usage: fleet-decl %s\n" % text)
+    say_err("usage: fleet-decl %s  (fleet-decl --help lists every form)\n" % text)
     raise Exit(2)
+
+
+def help_text():
+    """The usage and exit-code block at the head of this file's docstring: everything before the
+    first WHY essay, which is for a maintainer rather than a caller."""
+    return __doc__.split("\nWHY ", 1)[0].rstrip("\n") + "\n"
 
 
 def valid_key(k):
@@ -632,6 +641,31 @@ def form_values(rec, key):
     if rc != 0 or not raw.rstrip("\n"):
         raise Exit(1)
     emit(raw.rstrip("\n") + "\n")
+    raise Exit(0)
+
+
+def form_values_keyed(rec, keys):
+    # Several keys of every project in ONE launch, for a caller that would otherwise run --values
+    # once per key. Each line is the key, a tab, and one line of exactly what --values prints for
+    # it -- a multi-line value's continuation lines included, so every line says which key it
+    # belongs to and a caller strips the first field and parses the rest as it parses --values.
+    lines = []
+    for key in keys:
+        def gen(key=key):
+            segs = path_segs(key)
+            for k, v in rec.project_items():
+                n = walk(v, segs)
+                if n is not NOMATCH and not eq_null(n):
+                    yield k + "\t" + render(n)
+        expr = ('.projects | to_entries[] | select(.value.%s != null) | .key + "\\t" + (.value.%s | tostring)'
+                % (key, key))
+        rc, raw = rec.q(expr, gen)
+        if rc != 0 or not raw.rstrip("\n"):
+            continue
+        lines.extend(key + "\t" + line for line in raw.rstrip("\n").split("\n"))
+    if not lines:
+        raise Exit(1)
+    emit("\n".join(lines) + "\n")
     raise Exit(0)
 
 
@@ -1247,6 +1281,9 @@ def form_live_data_paths(rec):
 # --- dispatch --------------------------------------------------------------------------------
 
 def run(args):
+    if args and args[0] in ("--help", "-h"):
+        emit(help_text())
+        raise Exit(0)
     yq = which("yq")
     if yq is None:
         die_unusable("yq is not installed; the per-repo record cannot be read")
@@ -1294,6 +1331,12 @@ def run(args):
             usage("--values <key>")
         valid_key(args[1])
         form = lambda rec: form_values(rec, args[1])
+    elif a == "--values-keyed":
+        if n < 2:
+            usage("--values-keyed <key>...")
+        for k in args[1:]:
+            valid_key(k)
+        form = lambda rec: form_values_keyed(rec, args[1:])
     elif a == "--values-list":
         if n != 2:
             usage("--values-list <key>")

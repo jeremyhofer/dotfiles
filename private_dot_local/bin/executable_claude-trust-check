@@ -9,9 +9,8 @@
 # HOW IT IS BUILT. The shell version ran about twenty processes per project (`jq` per root, `dirname`,
 # `awk`, `sed`, `mktemp`, `fleet-decl` and the `yq` behind it). On a managed Mac each launch costs CPU,
 # so this version launches only what a file read cannot answer:
-#   - the manifest is read through `fleet-decl --values`, once per key (path, canonicalLaunchDir,
-#     claudeTrust): three launches, each of which is a Python start plus one `yq`. `fleet-decl` takes
-#     one key per call, and a form taking several is its owner's to add. It is NOT imported in
+#   - the manifest is read through ONE `fleet-decl --values-keyed` of its three keys (path,
+#     canonicalLaunchDir, claudeTrust): a Python start plus one `yq`. It is NOT imported in
 #     process: it is a separate program with a stable command-line contract so that every caller
 #     reads the record the same way, and reaching into its internals (Record, walk, render) would tie
 #     this tool to names that contract does not promise;
@@ -171,26 +170,30 @@ def find_fleet_decl():
     return c
 
 
-def decl_values(fleet_decl, key):
-    """`fleet-decl --values KEY`: rows of (project, value); [] when none declares it. An unreadable
-    manifest is exit 2, never "nothing declared"."""
-    r = subprocess.run([fleet_decl, "--values", key], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+def decl_values(fleet_decl, keys):
+    """`fleet-decl --values-keyed KEY...`: {key: [(project, value), ...]}, every key present, [] for
+    one nobody declares. An unreadable manifest is exit 2, never "nothing declared"."""
+    r = subprocess.run([fleet_decl, "--values-keyed", *keys], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    rows = {k: [] for k in keys}
     if r.returncode == 0:
         text = r.stdout.decode("utf-8", "surrogateescape")
     elif r.returncode == 1:
-        return []
+        return rows
     else:
         err = r.stderr.decode("utf-8", "replace").rstrip("\n")
         raise Die("the manifest cannot be read: %s" % err)
-    rows = []
     for line in text.split("\n"):
-        # The shell's `IFS=<tab> read -r n p`: runs of tabs between the fields collapse, and tabs at
-        # the ends are dropped. A line with no tab (the rest of a multi-line value) has no value.
-        n, _, p = line.partition("\t")
+        key, _, rest = line.partition("\t")
+        if key not in rows:
+            continue
+        # The rest is one line of `--values KEY`, read as the shell's `IFS=<tab> read -r n p` read
+        # it: runs of tabs between the fields collapse, and tabs at the ends are dropped. A line with
+        # no tab (the rest of a multi-line value) has no value.
+        n, _, p = rest.partition("\t")
         p = p.strip("\t")
         n = n.lstrip("\t")
         if n and p:
-            rows.append((n, p))
+            rows[key].append((n, p))
     return rows
 
 
@@ -304,14 +307,15 @@ def run(names_only):
         os.environ["FLEET_DEVEL_ROOT"] = mdir
 
     # --- enumerate: (name, absolute dir, priority 0 launch dir / 1 project path), manifest order.
+    decl = decl_values(fleet_decl, ("path", "canonicalLaunchDir", "claudeTrust"))
     cand = []
     for key, pri in (("path", 1), ("canonicalLaunchDir", 0)):
-        for n, p in decl_values(fleet_decl, key):
+        for n, p in decl[key]:
             if not p.startswith("/"):
                 p = mdir + "/" + p
             cand.append((n, lexnorm(p), pri))
     # Opted out: `claudeTrust: false`. The value is the text before the next tab, as awk's $2 was.
-    optout = [n for n, v in decl_values(fleet_decl, "claudeTrust") if v.split("\t")[0] == "false"]
+    optout = [n for n, v in decl["claudeTrust"] if v.split("\t")[0] == "false"]
     if optout:
         gone = set(optout)
         cand = [c for c in cand if c[0] not in gone]
