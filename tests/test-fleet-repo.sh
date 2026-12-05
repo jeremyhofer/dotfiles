@@ -882,13 +882,25 @@ if command -v wt >/dev/null 2>&1; then
   check "standard: a declared branch equal to the remote's default sets nothing" '[ -z "$(wtdef dom/sfresh)" ]'
   FR clone snob > "$TMP/out" 2>&1; rc=$?
   check "standard: no branch: declared sets nothing" '[ "$rc" = 0 ] && [ -z "$(wtdef dom/snob)" ]'
-  # wt hidden: a PATH holding every tool on this one but wt.
+  # wt hidden: a PATH holding every tool on this one but wt, the first of each name winning as on
+  # PATH. Linked by one python3: a shell loop made one `ln` launch per executable, 3,693 here and
+  # about 30 s on a managed Mac that charges about 8 ms per launch from a system path (2026-12-05).
   mkdir -p "$TMP/nowt"
-  for d in $(printf '%s' "$PATH" | tr ':' ' '); do
-    for f in "$d"/*; do
-      [ -x "$f" ] && [ "${f##*/}" != wt ] && [ ! -e "$TMP/nowt/${f##*/}" ] && ln -s "$f" "$TMP/nowt/${f##*/}"
-    done 2>/dev/null
-  done
+  python3 -I - "$TMP/nowt" <<'NOWT'
+import os, sys
+out = sys.argv[1]
+for d in os.environ.get("PATH", "").split(os.pathsep):
+    try:
+        names = sorted(os.listdir(d)) if d else []
+    except OSError:
+        continue
+    for n in names:
+        f, t = os.path.join(d, n), os.path.join(out, n)
+        if n == "wt" or n.startswith(".") or os.path.lexists(t):
+            continue
+        if os.access(f, os.X_OK):
+            os.symlink(f, t)
+NOWT
   PATH="$TMP/nowt" FR clone snowt > "$TMP/out" 2>&1; rc=$?
   check "standard: wt not installed: the clone still succeeds (exit 0), warns, and sets nothing" \
     '! PATH="$TMP/nowt" command -v wt >/dev/null && [ "$rc" = 0 ] && [ -d dom/snowt/.git ] && grep -qi "wt is not installed" "$TMP/out" && [ -z "$(wtdef dom/snowt)" ]'
