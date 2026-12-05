@@ -130,6 +130,7 @@ class Fake:
                    FAKE_ROOT=str(self.root), HOME=str(self.root))
         env.pop("XDG_STATE_HOME", None)
         env.pop("TMUX", None)
+        env.pop("LAUNCHAGENT_STATUS_BOOTSTRAP_PAUSE", None)
         env.update(extra)
         return subprocess.run([sys.executable, str(TOOL), *args], env=env, capture_output=True, text=True,
                               stdin=subprocess.DEVNULL, timeout=60)
@@ -434,11 +435,27 @@ def test_reload_skips_an_agent_still_running_after_the_wait(f):
 def test_a_failed_bootstrap_is_exit_1_and_records_nothing(f):
     agent(f)
     (f.root / "bootstrap-fail").write_text("")
-    r = f.reload("com.x.a")
+    r = f.reload("com.x.a", LAUNCHAGENT_STATUS_BOOTSTRAP_PAUSE="0.05")
     assert r.returncode == 1
     assert "com.x.a: launchctl bootstrap failed (exit 5): Bootstrap failed: 5: Input/output error" in r.stderr
     assert len(f.acted("bootstrap")) == 5
     assert f.record("com.x.a") is None
+
+
+def test_a_failed_bootstrap_pauses_1_s_between_tries_and_not_after_the_last(f, monkeypatch):
+    """The retry's timing, read without waiting it out: the tool loaded as a module with its
+    launchctl call and its clock replaced."""
+    import importlib.machinery
+    import importlib.util
+    monkeypatch.delenv("LAUNCHAGENT_STATUS_BOOTSTRAP_PAUSE", raising=False)
+    loader = importlib.machinery.SourceFileLoader("launchagent_status_retry", str(TOOL))
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(mod)
+    seen = []
+    monkeypatch.setattr(mod, "run3", lambda *a: seen.append("try") or (5, "", "failed"))
+    monkeypatch.setattr(mod.time, "sleep", lambda s: seen.append(s))
+    assert mod.bootstrap("gui/1", "/p.plist") == (5, "failed")
+    assert seen == ["try", 1.0, "try", 1.0, "try", 1.0, "try", 1.0, "try"]
 
 
 def test_one_failure_does_not_stop_the_other_labels(f):

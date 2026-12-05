@@ -47,6 +47,9 @@ says it cannot tell rather than reporting every agent as not loaded.
 STATE. ${XDG_STATE_HOME:-$HOME/.local/state}/launchagent-status/<label>.sha256: the plist's hash at
 its last reload, or `deferred`. Written by `reload` only (the apply, or the owner at a terminal).
 
+ENVIRONMENT. LAUNCHAGENT_STATUS_BOOTSTRAP_PAUSE (seconds, default 1) is the pause between a failed
+`launchctl bootstrap` and its retry, for tests.
+
 EXIT. Report: 0 no problems; 1 at least one problem; 2 usage error; 3 cannot tell (not macOS, or the
 gui domain cannot be read from here). Reload: 0 every agent reloaded, current, deferred or left
 alone; 1 one failed, was busy, refused, or has no plist; 2 usage error; 3 cannot tell.
@@ -280,15 +283,20 @@ def tmux_idle():
     return rc == 0 and out.strip() == ""
 
 
+BOOTSTRAP_TRIES = 5
+
+
 def bootstrap(domain, plist):
     """bootstrap, retried briefly: a bootout can return before launchd has let the job go, and the
     bootstrap straight after it then fails. (exit status, stderr of the last try)."""
+    pause = float(os.environ.get("LAUNCHAGENT_STATUS_BOOTSTRAP_PAUSE") or 1)
     rc, err = 1, ""
-    for attempt in range(5):
+    for attempt in range(BOOTSTRAP_TRIES):
+        if attempt:
+            time.sleep(pause)
         rc, _, err = run3("launchctl", "bootstrap", domain, plist)
         if rc == 0:
             return 0, ""
-        time.sleep(1)
     return rc, err.strip()
 
 
