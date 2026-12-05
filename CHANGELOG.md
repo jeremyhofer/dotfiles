@@ -32,6 +32,20 @@ Entries are newest first.
 
 ---
 
+## 2026-12-04 (a machine can leave suites out of its post-apply: `postApplySkip`; ACTION: `chezmoi init` once)
+
+**ACTION, every machine: `chezmoi init` once after the apply.** It keeps every answer and writes
+`postApplySkip = []`; until then each apply warns that the config file template has changed. A
+machine that sets nothing runs post-apply as before.
+
+A machine's generated chezmoi config may list suite names under `[data]`, for example
+`postApplySkip = ["seam-probe"]`, and post-apply then leaves those suites out on that machine, says
+so in its log (`left out by postApplySkip`), and shares the CPUs among the suites that run. A name
+that is not a post-apply suite is said and ignored. Pre-apply, `land` and the nightly run are
+unchanged. `chezmoi init` keeps the value, as it keeps `skipSkills`.
+
+---
+
 ## 2026-12-04 (`up` says where each seat's start spent its time; nothing to do)
 
 Nothing to do. Pull and apply as usual.

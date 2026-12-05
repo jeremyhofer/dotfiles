@@ -2013,3 +2013,78 @@ if __name__ == "__main__":
     workers = os.environ.get("DOTFILES_SUITE_WORKERS") or str(min(8, os.cpu_count() or 2))
     sys.exit(pytest.main([__file__, "-q", "-p", "no:cacheprovider", "-n", workers, "--maxschedchunk", "1",
                           *sys.argv[1:]]))
+
+
+# --- postApplySkip: suites a machine's own config leaves out of post-apply -------------------------
+
+def post_with_config(rig, text, posts=("suite-seam-probe", "suite-fleet-repo"), **extra):
+    cfg = rig.root / "machine.toml"
+    if text is not None:
+        cfg.write_text(text)
+    rig.slow_list.write_text(json.dumps(list(posts)))
+    rig.run("post", "--run", NX_PARALLEL="8", CHEZMOI_CONFIG_FILE=str(cfg), **extra)
+    [call] = rig.nx_calls()
+    return call
+
+
+def test_post_leaves_out_the_suites_the_machine_config_names(rig):
+    # A per-machine config option, set in the machine's generated chezmoi config ([data]
+    # postApplySkip), never a test of which machine or domain this is (Jeremy, 2026-12-04).
+    call = post_with_config(rig, '[data]\n    domain = "personal"\n    postApplySkip = ["seam-probe"]\n',
+                            posts=["suite-seam-probe", "s2", "s3", "s4", "s5"])
+    assert "--exclude=suite-seam-probe" in call["argv"]
+    # The CPUs are shared among the four suites that run, not the five tagged.
+    cpus = os.cpu_count() or 4
+    four, five = (str(min(8, max(2, -(-2 * cpus // n)))) for n in (4, 5))
+    assert four != five, "this machine's CPU count cannot tell 4 suites from 5"
+    assert call["env"]["DOTFILES_SUITE_WORKERS"] == four
+
+
+@pytest.mark.parametrize("text", [None, '[data]\n    domain = "personal"\n',
+                                  '[data]\n    postApplySkip = []\n'])
+def test_post_runs_every_post_suite_without_the_option(rig, text):
+    call = post_with_config(rig, text)
+    assert not [a for a in call["argv"] if a.startswith("--exclude")]
+
+
+def test_post_run_by_hand_reads_the_default_config(rig):
+    cfg = rig.root / "cfg" / "chezmoi" / "chezmoi.toml"
+    cfg.parent.mkdir(parents=True)
+    cfg.write_text('[data]\n    postApplySkip = ["seam-probe"]\n')
+    rig.slow_list.write_text(json.dumps(["suite-seam-probe", "suite-fleet-repo"]))
+    rig.run("post", "--run", NX_PARALLEL="8", CHEZMOI_CONFIG_FILE=None)
+    [call] = rig.nx_calls()
+    assert "--exclude=suite-seam-probe" in call["argv"]
+
+
+def test_post_says_what_it_left_out_and_names_an_unknown_suite(rig):
+    post_with_config(rig, '[data]\n    postApplySkip = ["seam-probe", "no-such-suite"]\n')
+    [log] = sorted((rig.root / "state" / "dotfiles").glob("post-apply-*.log"))
+    text = log.read_text()
+    assert "left out by postApplySkip" in text and "seam-probe" in text
+    assert "no-such-suite" in text and "not a post-apply suite" in text
+
+
+@pytest.mark.skipif(shutil.which("chezmoi") is None, reason="chezmoi not installed")
+@pytest.mark.parametrize("old,want", [('    postApplySkip = ["seam-probe"]\n', 'postApplySkip = ["seam-probe"]'),
+                                      ("", "postApplySkip = []")])
+def test_init_keeps_the_machines_postapplyskip(tmp_path, old, want):
+    cfg = tmp_path / "old.toml"
+    cfg.write_text('[data]\n    domain = "personal"\n    overlayRepo = ""\n    dpi = "120"\n' + old)
+    src = Path(__file__).resolve().parent.parent
+    out = subprocess.run(["chezmoi", "--config", str(cfg), "--source", str(src), "--persistent-state",
+                          str(tmp_path / "s.db"), "execute-template", "--init", "--no-tty"],
+                         input=(src / ".chezmoi.toml.tmpl").read_text(), capture_output=True, text=True,
+                         timeout=60)
+    assert out.returncode == 0, out.stderr
+    assert want in out.stdout, out.stdout
+
+
+def test_post_reads_the_option_without_tomllib(rig):
+    # macOS's own python3 is 3.9, which has no tomllib; the generated config's one-line list is read.
+    shadow = rig.root / "no-tomllib"
+    shadow.mkdir()
+    (shadow / "tomllib.py").write_text("raise ImportError('no tomllib under this python')\n")
+    call = post_with_config(rig, '[data]\n    domain = "personal"\n    postApplySkip = ["seam-probe"]\n',
+                            PYTHONPATH=str(shadow))
+    assert "--exclude=suite-seam-probe" in call["argv"]

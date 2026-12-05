@@ -226,7 +226,10 @@ POST: THE SLOW SUITES PRE LEFT, UNCACHED, IN THE BACKGROUND. `post` returns at o
 hook's output pipes as well as its exit. That run is `nx run-many -t test --skip-nx-cache
 --projects=tag:apply:post`: it trusts no recorded pass. The fast tier and the critical suites are not
 run again uncached here; on a machine that never lands a change itself, they are judged by its own
-cache in `pre`, and every suite runs uncached in the workstation's `nightly`. One run at a
+cache in `pre`, and every suite runs uncached in the workstation's `nightly`. A machine leaves suites
+out of its post by listing their names under `postApplySkip` in its own chezmoi config's [data]
+(read from CHEZMOI_CONFIG_FILE, which chezmoi passes its hooks, else the default path): a value the
+machine sets, never a test of which machine it is. One run at a
 time: an atomic mkdir of <git common dir>/post-apply.lock, holding the run's pid; a second run that
 finds a live holder exits without testing, and a lock whose pid is gone is reclaimed. Its results,
 under ${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles/:
@@ -1370,6 +1373,36 @@ def clean_tree(env: dict) -> str:
     return git_out(env, "rev-parse", "HEAD^{tree}") or ""
 
 
+POST_SKIP_KEY = "postApplySkip"   # [data] key in a machine's chezmoi config: suites post leaves out
+
+
+def machine_post_skip() -> tuple:
+    """The suite names this machine's own chezmoi config lists under [data] postApplySkip, and the
+    config file read: the one chezmoi passes its hooks (CHEZMOI_CONFIG_FILE), else the default path,
+    for a run by hand. A machine sets the option by editing its generated config; nothing here asks
+    which machine or domain this is. A missing or unreadable config, or no key, leaves out nothing."""
+    path = os.environ.get("CHEZMOI_CONFIG_FILE") or str(
+        Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "chezmoi" / "chezmoi.toml")
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return [], path
+    try:
+        import tomllib
+    except ImportError:
+        # Python before 3.11: the generated config writes the key on one line, as a list of strings.
+        m = re.search(r"^\s*" + POST_SKIP_KEY + r"\s*=\s*\[([^\]]*)\]", text, re.M)
+        names = re.findall(r'"([^"]+)"', m.group(1)) if m else []
+    else:
+        try:
+            data = tomllib.loads(text).get("data")
+        except ValueError:
+            return [], path
+        names = data.get(POST_SKIP_KEY) if isinstance(data, dict) else None
+        names = [n for n in names if isinstance(n, str) and n] if isinstance(names, list) else []
+    return names, path
+
+
 def post_detach() -> int:
     ledger("deployed", pre_counts(hook_env()))
     if os.environ.get("DOTFILES_SKIP_POST_APPLY") == "1":
@@ -1420,8 +1453,24 @@ def post_body(env: dict, sd: Path) -> int:
             # Post runs only its own suites, usually fewer than Nx's slots: the CPUs are shared
             # among the suites it has (None, when Nx cannot list them, keeps the slots' share).
             posts = tagged_projects(prefix, env, POST_TAG)
-            rc = run_nx(prefix, env, ["--skip-nx-cache", POST_ONLY], log, "post",
-                        len(posts) if posts else None)
+            # The suites this machine's config leaves out (postApplySkip): excluded from the run
+            # and from the count the CPUs are shared among. A name that is not a post suite here is
+            # said and ignored, so a typo does not read as a suite left out.
+            skip, cfgpath = machine_post_skip()
+            left = []
+            for name in skip:
+                if posts is not None and "suite-" + name not in posts:
+                    log.write(f"apply-suites: {POST_SKIP_KEY} in {cfgpath} names {name}, which is not a"
+                              " post-apply suite here; nothing is left out for it\n")
+                elif "suite-" + name not in left:
+                    left.append("suite-" + name)
+            args = ["--skip-nx-cache", POST_ONLY]
+            if left:
+                log.write(f"apply-suites: left out by {POST_SKIP_KEY} in {cfgpath}: "
+                          + ", ".join(n[len("suite-"):] for n in left) + "\n")
+                args.append("--exclude=" + ",".join(left))
+            share = len(posts) - len(left) if posts else None
+            rc = run_nx(prefix, env, args, log, "post", share if share else None)
             refusal = ""
         except Refused as e:
             log.write(f"apply-suites: refused: {e}\n")
