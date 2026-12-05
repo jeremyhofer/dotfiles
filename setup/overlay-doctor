@@ -399,6 +399,36 @@ def managed_keys(path):
     return "(unreadable)"
 
 
+def shims_over_system():
+    """The names of mise's shims that shadow an executable of the same name in a system directory,
+    sorted, each once; None where mise is not active here (DOTFILES_MISE_SHIMS unset or empty, the
+    base's own signal, or its directory absent).
+
+    Why it is reported: wherever the shims come first on PATH (every terminal on a mise machine, and
+    Claude Code sessions through the shims-first SessionStart hook), `sudo keytool` runs the shim. A
+    privilege-management tool that approves elevation for one binary's exact path (/usr/bin/keytool)
+    then refuses it. The remedy is to name the system path; docs/reference/private-layer.md, "Shell".
+    ASSESS_SYSTEM_BIN (space-separated) overrides the system directories, /usr/bin and /bin."""
+    shims = os.environ.get("DOTFILES_MISE_SHIMS", "")
+    if not shims or not os.path.isdir(shims):
+        return None
+    sysdirs = (os.environ.get("ASSESS_SYSTEM_BIN") or "/usr/bin /bin").split()
+    try:
+        names = os.listdir(shims)
+    except OSError:
+        return None
+    over = set()
+    for n in names:
+        if not os.access(os.path.join(shims, n), os.X_OK):
+            continue
+        for d in sysdirs:
+            f = os.path.join(d, n)
+            if os.path.isfile(f) and os.access(f, os.X_OK):
+                over.add(n)
+                break
+    return sorted(over)
+
+
 def assess():
     out("\n")
     out("machine assessment (advisory):\n")
@@ -465,6 +495,13 @@ def assess():
         note("python3               %s (%s)" % (pyver, home_safe(py)))
     else:
         note("python3               missing")
+    over = shims_over_system()
+    if over is not None:
+        if over:
+            note("mise shims over system %s -- an exact-path elevation rule refuses these through the "
+                 "shim; name the system path (sudo /usr/bin/<name>)" % " ".join(over))
+        else:
+            note("mise shims over system none")
     un = os.uname()
     osver = un.release
     if un.sysname == "Darwin":

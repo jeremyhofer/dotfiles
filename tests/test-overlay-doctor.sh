@@ -230,6 +230,23 @@ out=$(HOME="$hh" PATH="$hh/bin:$PATH" OVERLAY_SRC="$tmp/nope" python3 "$script" 
 echo "$out" | grep -q "$hh" && { echo "FAIL(M7): a tool under the home directory is named by its full path"; echo "$out"; exit 1; }
 echo "$out" | grep -q 'python3 .*(~/bin/python3)' || { echo "FAIL(M7): python3 under the home directory not named ~-relative"; echo "$out"; exit 1; }
 echo "ok:   a tool under the home directory is named ~-relative"
+# mise's shims that shadow a system binary: a privilege tool approving one exact path refuses the shim.
+# Names only. A shim-only name, a non-executable system file and a non-executable shim are not
+# listed; a name in two system directories (merged /usr: /bin -> /usr/bin) is listed once, and one
+# only in the second directory is listed.
+sh_s="$tmp/shims"; sh_a="$tmp/sysa"; sh_b="$tmp/sysb"; mkdir -p "$sh_s" "$sh_a" "$sh_b"
+for n in keytool java onlyshim plainsys deadshim inbonly; do printf '#!/bin/sh\n' > "$sh_s/$n"; done
+chmod +x "$sh_s/keytool" "$sh_s/java" "$sh_s/onlyshim" "$sh_s/plainsys" "$sh_s/inbonly"
+for n in keytool java deadshim; do printf '#!/bin/sh\n' > "$sh_a/$n"; chmod +x "$sh_a/$n"; done
+printf 'x\n' > "$sh_a/plainsys"; cp -p "$sh_a/java" "$sh_b/java"; cp -p "$sh_a/java" "$sh_b/inbonly"
+want="  mise shims over system inbonly java keytool -- an exact-path elevation rule refuses these through the shim; name the system path (sudo /usr/bin/<name>)"
+out=$(DOTFILES_MISE_SHIMS="$sh_s" ASSESS_SYSTEM_BIN="$sh_a $sh_b" OVERLAY_SRC="$tmp/nope" python3 "$script" --machine 2>&1) || true
+printf '%s\n' "$out" | grep -qxF "$want" || { echo "FAIL(M8): the shadowing shims are not listed as '$want'"; echo "$out"; exit 1; }
+out=$(DOTFILES_MISE_SHIMS="$sh_s" ASSESS_SYSTEM_BIN="$sh_b/none" OVERLAY_SRC="$tmp/nope" python3 "$script" --machine 2>&1) || true
+printf '%s\n' "$out" | grep -qxF "  mise shims over system none" || { echo "FAIL(M8): no overlap is not reported as none"; echo "$out"; exit 1; }
+out=$(DOTFILES_MISE_SHIMS= ASSESS_SYSTEM_BIN="$sh_a" OVERLAY_SRC="$tmp/nope" python3 "$script" --machine 2>&1) || true
+printf '%s\n' "$out" | grep -q 'mise shims' && { echo "FAIL(M8): a line where mise is not active"; echo "$out"; exit 1; }
+echo "ok:   mise shims shadowing a system binary are listed by name, once; none says none; inactive says nothing"
 out=$(OVERLAY_SRC="$tmp/ov" python3 "$script" 2>&1) || true
 mk "$tmp/ov"; out=$(OVERLAY_SRC="$tmp/ov" python3 "$script" 2>&1) || true
 echo "$out" | grep -q 'machine assessment' || { echo "FAIL(M6): the full run does not include the assessment"; echo "$out"; exit 1; }

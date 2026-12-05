@@ -83,10 +83,12 @@ tool may approve elevation only for one binary's path, such as `/usr/bin/keytool
 runtime mise installs can bring a shim of the same name (a JDK brings `keytool`), and with the shims
 first a bare `keytool` is the shim, so the elevated command is refused. Name the system path
 (`sudo /usr/bin/keytool ...`), or put the system directory first for that one command
-(`PATH=/usr/bin:$PATH keytool ...`). Two more consequences of the order: mise's `[env]` reaches only
-a process started through a shim, so a script run directly (`./gradlew`) gets the shims on its
-`PATH` but not the directory's mise environment; and a sandbox or allowlist that matches a command
-by its first word sees `mise exec -- npm`, `npx` and a bare `npm` as three different commands.
+(`PATH=/usr/bin:$PATH keytool ...`). `overlay-doctor --machine` lists, by name, every shim that
+shadows an executable in `/usr/bin` or `/bin` on the machine it runs on. Two more consequences of
+the order: mise's `[env]` reaches only a process started through a shim, so a script run directly
+(`./gradlew`) gets the shims on its `PATH` but not the directory's mise environment; and a sandbox
+or allowlist that matches a command by its first word sees `mise exec -- npm`, `npx` and a bare
+`npm` as three different commands.
 
 On Linux, unless `sopsSecrets` is `false`, the base also exports `SOPS_AGE_KEY_FILE`, a file inside
 `$XDG_RUNTIME_DIR`, to shells and, through `~/.config/environment.d`, to user units; on macOS the
