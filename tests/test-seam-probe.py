@@ -71,6 +71,17 @@ def _plain_copy():
 
 PLAIN = _plain_copy()
 
+
+def python_shebang(script):
+    """SCRIPT, a fake written as `#!/usr/bin/env python3`, started by this suite's own Python instead.
+    Through env a start is two launches (env, then python3) plus a failed exec for each PATH entry
+    ahead of python3's, and the fake claude and the fake clock are started thousands of times a run
+    (launch-count, 2026-12-04: 3,648 and 1,492 starts). The text keeps the env line, so a fake read on
+    its own still says what it needs; only the copy written to disk names this interpreter."""
+    head, body = script.split("\n", 1)
+    assert head == "#!/usr/bin/env python3", head
+    return f"#!{sys.executable}\n{body}"
+
 CASE = """\
 [[case]]
 id = "{id}"
@@ -98,8 +109,11 @@ def env(tmp_path, monkeypatch):
     # gates, a secret scan and spelling and leak checks among them, on every commit a fixture makes,
     # and a case run makes dozens. A case sets its own identity in each fixture repository (the
     # tool's `fixture repo`), so nothing here reads one from the user.
+    # It is not quite empty: git's automatic maintenance is off. A commit, fetch or push runs
+    # `git maintenance run --auto` as a child of its own, which found nothing to do in a fixture's
+    # handful of objects and was still about 380 of the suite's launches (launch-count, 2026-12-04).
     empty_git = tmp_path / "empty-gitconfig"
-    empty_git.write_text("")
+    empty_git.write_text("[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n")
     e = dict(os.environ, SEAM_PROBE_SUITES=str(suites), SEAM_PROBE_SANDBOX=str(sandbox),
              SEAM_PROBE_STATE=str(state), HOME=os.environ.get("HOME", str(tmp_path)),
              FLEET_SLOT_STATE=str(tmp_path / "fleet-slot"),
@@ -1319,7 +1333,7 @@ def fake(env, tmp_path):
     """env, with a fake claude and wt first on PATH and Claude Code's state in a temp directory."""
     bin_ = tmp_path / "fakebin"
     bin_.mkdir()
-    for n, body in (("claude", FAKE_CLAUDE), ("wt", FAKE_WT), ("wt-bootstrap", FAKE_BOOTSTRAP)):
+    for n, body in (("claude", python_shebang(FAKE_CLAUDE)), ("wt", FAKE_WT), ("wt-bootstrap", FAKE_BOOTSTRAP)):
         (bin_ / n).write_text(body)
         (bin_ / n).chmod(0o755)
     cfg = tmp_path / "claude-config"
@@ -1728,8 +1742,13 @@ def test_prompt_is_built_from_the_declared_commands(fake):
 # ---- evidence ----------------------------------------------------------------------------------
 
 def git_(*a, cwd):
-    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *a],
-                          cwd=cwd, capture_output=True, text=True, check=True).stdout.strip()
+    """git in a test's own repository, with none of the machine's configuration: as the `env`
+    fixture's runs have none, so the user's config-based commit hooks (a secret scan, spelling and
+    leak checks) do not run on each commit, nor git's automatic maintenance after it."""
+    e = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
+                           "-c", "maintenance.auto=false", *a],
+                          cwd=cwd, env=e, capture_output=True, text=True, check=True).stdout.strip()
 
 
 def test_evidence_committed(tmp_path, capsys):
@@ -3121,7 +3140,7 @@ def fake_clock(fake, tmp_path):
     (d / "sup").mkdir(parents=True)
     (d / "t").write_text("%.3f" % time.time())
     exe = tmp_path / "fake-clock-bin"
-    exe.write_text(FAKE_CLOCK)
+    exe.write_text(python_shebang(FAKE_CLOCK))
     exe.chmod(0o755)
     fake["env"].update({"SEAM_PROBE_CLOCK": str(exe), "FAKE_CLOCK_DIR": str(d)})
     return d
@@ -3269,6 +3288,69 @@ def test_idle_lib_reads_and_waits_through_a_clock_command_when_one_is_set(tmp_pa
     assert time.time() - t0 < 5, "nap slept for real"
     # cron_at counts from the clock's time, not the system's.
     assert float(cron.split("|")[1]) == datetime_floor_minute(1120.0), cron
+
+
+# What a case does once a poll round is shell builtins in idle-lib.sh and bw-lib.sh (a launched sed,
+# cut, tr or python3 per call was most of the suite's time on a Mac whose endpoint agent charges each
+# launch). Each builtin is held here to what the command it replaced printed, run side by side.
+BW_LIB = SHIPPED / "builtin-worktrees" / "bw-lib.sh"
+SINCE_PAIRS = [("1000.500", "999.250"), ("5", "7.5"), ("0.05", "0"), ("1764900000.123", "1764899990.9"),
+               ("-1.5", "2"), ("3.", ".25"), ("10", "10.000"), ("0", "-0.001")]
+
+
+def test_idle_lib_since_and_atleast_give_what_float_arithmetic_gave():
+    script = "".join(f'since {a} {b}; atleast {a} {b} && echo yes || echo no\n' for a, b in SINCE_PAIRS)
+    r = lib_shell(script)
+    want = "".join("%.3f\n%s\n" % (float(a) - float(b), "yes" if float(a) >= float(b) else "no")
+                   for a, b in SINCE_PAIRS)
+    assert (r.stdout, r.stderr) == (want, ""), (r.stdout, r.stderr)
+
+
+def test_idle_lib_time_arithmetic_refuses_what_is_not_a_number():
+    # python3's float() refused these and the call failed; a failure must not read as a number.
+    for bad in ("abc", "", "1.2.3", "1e3", "-", "."):
+        r = lib_shell(f'since "{bad}" 1; echo "rc=$?"; atleast 1 "{bad}"; echo "rc=$?"')
+        assert r.stdout == "rc=2\nrc=2\n", (bad, r.stdout, r.stderr)
+    # Digits past the third are dropped, where float arithmetic rounded; no clock or setting writes them.
+    assert lib_shell("since 10.0009 10").stdout == "0.000\n"
+
+
+TEXT = ("1. git -C '/a b' commit -m \"x\\y $HOME\"\n  1. indented\n11. eleven\n1.no-space\n1. \nat: 1764900000.123\n"
+        "at:  two spaces\ntail 1. not at the start\n1. second\tone")
+
+
+def test_idle_lib_prefixed_gives_what_sed_gave():
+    for prefix, sed in (("1. ", r"s/^1\. //p"), ("at: ", "s/^at: //p")):
+        env =dict(os.environ, P=prefix, T=TEXT, SEAM_PROBE_SUITE_DIR=str(SHIPPED / "session-lifecycle"))
+        got = subprocess.run(["bash", "-c", f'. "{IDLE_LIB}"\nprefixed "$P" "$T"'], env=env,
+                             capture_output=True, text=True, check=True).stdout
+        want = subprocess.run(["sed", "-n", sed], input=TEXT + "\n", capture_output=True, text=True, check=True).stdout
+        assert got == want, (prefix, got, want)
+
+
+def test_idle_lib_reply_time_is_the_transcripts_and_the_fallback_only_without_one(tmp_path):
+    # The case suites cannot tell the two apart: under the fake clock the look and the reply share a
+    # time. So the reading is held here, against a seam-probe that answers as `evidence codeword --at`.
+    stub = tmp_path / "sp"
+    stub.write_text('#!/bin/sh\ncase $4 in\n'
+                    '  W1) printf "seen: W1 in t\\nat: 1764900000.123\\n" ;;\n'
+                    '  W2) printf "seen: W2 in t\\n" ;;\n'
+                    '  *) printf "not seen: $4 in t\\n"; exit 1 ;;\nesac\n')
+    stub.chmod(0o755)
+    r = lib_shell(f'sp={stub}\nreply_time a W1 9.000; reply_time a W2 9.000; reply_time a W3 9.000 || echo "rc=$?"')
+    assert (r.stdout, r.stderr) == ("1764900000.123\n9.000\nrc=1\n", ""), (r.stdout, r.stderr)
+
+
+def test_the_libs_oneline_gives_what_tr_and_cut_gave():
+    long = ("word\tnext\n" * 40) + "end"
+    for lib, tr_set in ((IDLE_LIB, "\n"), (BW_LIB, "\n\t")):
+        env = dict(os.environ, T=long, SEAM_PROBE="true", SEAM_PROBE_SUITE_DIR=str(lib.parent))
+        got = subprocess.run(["bash", "-c", f'. "{lib}"\nprintf "%s|" "$(oneline "$T")"'], env=env,
+                             capture_output=True, text=True, check=True).stdout
+        want = subprocess.run(["sh", "-c", 'printf "%s" "$T" | tr "$S" "$R" | cut -c1-300'],
+                              env=dict(env, S=tr_set, R=" " * len(tr_set)), capture_output=True, text=True,
+                              check=True).stdout.rstrip("\n")
+        assert got == want + "|", (lib.name, got, want)
 
 
 def datetime_floor_minute(t):

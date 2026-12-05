@@ -21,12 +21,26 @@
 #     roster, because the agents listing carries no pid and keeps showing a stopped session as done
 #     or blocked.
 #   - Per-arm state lives in variables named <what>_<arm>, read and set through getv and setv.
-#   - Date arithmetic is python3's: no spelling of `date` is common to the GNU and BSD userlands.
+#   - Reading the clock and making a cron expression are python3's: no spelling of `date` is common to
+#     the GNU and BSD userlands. Elapsed time is shell arithmetic on milliseconds (ms, since, atleast).
+#   - What runs once a poll round is shell builtins, never a launched sed, cut, tr or python3: a case
+#     run makes thousands of rounds' worth of these calls, and on a Mac whose endpoint agent charges
+#     each process launch about 14 ms, the launches were most of the suite's time.
+#     Written for bash 3.2, the Mac's /bin/bash, as every case script is.
 
 unavailable='no (matching )?(deferred )?tools?|no such tool|unknown tool|not found|not available|unavailable'
 
 all() { for a in $arms; do "$sp" verdict --arm "$a" "$1" "$2"; done; }
-oneline() { printf '%s' "$1" | tr '\n' ' ' | cut -c1-300; }
+oneline() { local s=${1//$'\n'/ }; printf '%s' "${s:0:300}"; }
+# Each line of TEXT that starts with PREFIX, without it: `sed -n 's/^PREFIX//p'` with PREFIX literal.
+prefixed() { # PREFIX TEXT
+  local l
+  while IFS= read -r l; do
+    case $l in "$1"*) printf '%s\n' "${l#"$1"}" ;; esac
+  done <<EOF
+$2
+EOF
+}
 getv() { eval "printf '%s' \"\${$1:-}\""; }
 setv() { eval "$1=\$2"; }
 
@@ -42,8 +56,29 @@ else
   now() { python3 -c 'import time; print("%.3f" % time.time())'; }
   nap() { sleep "$1"; }
 fi
-since() { python3 -c 'import sys; print("%.3f" % (float(sys.argv[1]) - float(sys.argv[2])))' "$1" "$2"; }
-atleast() { python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) >= float(sys.argv[2]) else 1)' "$1" "$2"; }
+# SECONDS ([-]D[.D...], as the clock and the case's settings write them) in whole milliseconds, digits
+# past the third dropped; exit 2, printing nothing, for anything else, as python3's float() refused it.
+ms() { # SECONDS
+  local v=$1 sign= i f
+  case $v in -*) sign=-; v=${v#-} ;; esac
+  case $v in ''|.|*[!0-9.]*|*.*.*) return 2 ;; esac
+  i=${v%%.*}; f=
+  [ "$i" = "$v" ] || f=${v#*.}
+  f=${f}000
+  echo "$sign$(( 10#${i:-0} * 1000 + 10#${f:0:3} ))"
+}
+since() { # T1 T0: T1 - T0 in seconds, three decimals
+  local a b d
+  a=$(ms "$1") && b=$(ms "$2") || return 2
+  d=$(( a - b )); a=
+  [ "$d" -ge 0 ] || { a=-; d=$(( -d )); }
+  printf '%s%d.%03d\n' "$a" $(( d / 1000 )) $(( d % 1000 ))
+}
+atleast() { # A B: exit 0 when A >= B
+  local a b
+  a=$(ms "$1") && b=$(ms "$2") || return 2
+  [ "$a" -ge "$b" ]
+}
 
 # A one-shot job's local wall-clock cron expression for SECONDS (summed) from now, and the epoch at
 # which it is due, separated by "|". The expression names the minute that instant falls in, so the
@@ -71,7 +106,7 @@ idle_setup() { # FIXTURE
   esac
 }
 
-first_command() { printf '%s\n' "$1" | sed -n 's/^1\. //p'; }
+first_command() { prefixed '1. ' "$1"; }
 
 # The instructions that make one pending one-shot job: CRON is its expression, JOB its prompt.
 cron_steps() { # CRON JOB
@@ -106,7 +141,7 @@ launch() { # NAME PROMPT [RULE...]
 reply_time() { # ARM WORD FALLBACK
   local out t
   out=$("$sp" evidence codeword "$1" "$2" --at) || return 1
-  t=$(printf '%s\n' "$out" | sed -n 's/^at: //p')
+  t=$(prefixed 'at: ' "$out")
   printf '%s\n' "${t:-$3}"
 }
 
@@ -237,12 +272,15 @@ set_unless_ok() { [ "$2" = OK ] || setv res_$1 "$2"; }
 
 # One round's reading of arm A's process, added to the round's record line (rargs). stop_<a> is kept
 # so a stopped arm is not looked at again; the judge derives every other state from the rounds.
+# `session process`'s one line ends "status S" when a pid record names the process (S: busy, idle or
+# waiting); a process seen only in the daemon's roster has no status.
+status_re='status ([A-Za-z]*)$'
 poll_process() { # ARM
   local a=$1 rc=0 out st
   if [ -n "$(getv stop_$a)" ]; then rargs+=(--read "$a=stopped"); return; fi
   out=$("$sp" session process "$a") || rc=$?
   case $rc in
-    0) st=$(printf '%s' "$out" | sed -n 's/.*status \([A-Za-z]*\)$/\1/p'); st=${st:-roster}
+    0) st=; [[ $out =~ $status_re ]] && st=${BASH_REMATCH[1]}; st=${st:-roster}
        rargs+=(--read "$a=running" --status "$a=$st") ;;
     1) setv stop_$a "$t_round"; rargs+=(--read "$a=stopped") ;;
     *) rargs+=(--read "$a=unreadable" --note "$a=$(oneline "$out")") ;;

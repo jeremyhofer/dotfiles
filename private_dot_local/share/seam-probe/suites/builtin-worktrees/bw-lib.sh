@@ -26,7 +26,10 @@
 sp=$SEAM_PROBE
 plant=${SEAM_PROBE_PLANT:-}
 fx=${SEAM_PROBE_FIXTURES:-}
-oneline() { printf '%s' "$1" | tr '\n\t' '  ' | cut -c1-300; }
+# Shell builtins, not a launched tr, cut or sed: these run for every step of every session, and on a
+# Mac whose endpoint agent charges each process launch about 14 ms the launches were most of the
+# suite's time. Written for bash 3.2, the Mac's /bin/bash.
+oneline() { local s=${1//$'\n'/ }; s=${s//$'\t'/ }; printf '%s' "${s:0:300}"; }
 
 bw_setup() {
   command -v git >/dev/null 2>&1 || { bw_all SKIPPED "git is not installed"; return 1; }
@@ -64,7 +67,12 @@ bw_launch_file() {
 }
 
 bw_cmd() {
-  "$sp" prompt "$@" | sed -n 's/^1\. //p'
+  local l
+  while IFS= read -r l; do
+    case $l in "1. "*) printf '%s\n' "${l#1. }" ;; esac
+  done <<EOF
+$("$sp" prompt "$@")
+EOF
 }
 
 bw_controls() {
