@@ -3,6 +3,7 @@
 
     launch-count [--tools DIR]... [--json] [--keep-log PATH] -- CMD [ARGS...]
     launch-count [--tools DIR]... [--json] --log FILE
+    launch-count --cost [--n N] [--json]
 
 WHY IT EXISTS. On a managed Mac an endpoint-security agent charges about 14 ms of CPU to every
 process launch (an execve), so a shell tool that runs a hundred `grep`, `sed` and `git` children costs
@@ -40,6 +41,24 @@ starts a new generation of N, which owns the events from that clone call's first
 earlier process is not given the later one's parent. The report states how many pids were reused.
 A process whose launch the log never shows (a truncated log) is counted as harness and reported as
 an orphan.
+
+WHAT ONE LAUNCH COSTS HERE: --cost. Counting needs strace, so it cannot run on the Mac where the
+cost is; this form runs anywhere, macOS included, and needs nothing but Python. It times, in this one
+process, launches of two kinds, one after another, each started with posix_spawn and waited for:
+  - exec /usr/bin/true, N times: the smallest real launch;
+  - exec python3 -I -S -c pass, N/25 times (at least 5): the python3 first on PATH, as a tool meets
+    it.
+Per launch it prints the wall milliseconds, the children's user and system CPU (getrusage
+RUSAGE_CHILDREN), this process's own CPU spent starting and reaping them (RUSAGE_SELF), and WAITING:
+the wall time left over, when no CPU of these processes ran. Waiting is the reading that separates
+the causes. An agent that must approve each exec before it runs (macOS endpoint security's AUTH
+events) holds the launch while it decides, which is waiting here, and the CPU it burns is billed to
+its own process, which nothing here can read. A kernel that does more per launch shows as the
+children's system CPU instead. Waiting also holds I/O and, on a loaded machine, the run queue, so
+read it beside the load the report prints, and compare machines only by readings taken the same
+way. A fork with no exec is not offered as a control: Python's fork copies the interpreter's page
+tables and posix_spawn does not, so it measured a different mechanism (on the workstation, 1.9 ms
+against 1.1 ms for a whole launch of true). N defaults to 500. --json prints the same as one object.
 
 Exit status: the run form exits with CMD's own status (128 + n if a signal n ended it); a failure of
 launch-count itself (no strace, bad usage, an unusable log) exits 125 with one line on stderr. The
@@ -373,7 +392,97 @@ def run(cmd, tools, as_json, keep_log):
     return 128 - rc if rc < 0 else rc
 
 
+def per_launch(launch, n):
+    """{wall, user, system, own, waiting} in milliseconds per launch, over n launches: the children's
+    user and system CPU, this process's own CPU, and the wall time none of them account for."""
+    import resource
+    import time
+    c0 = resource.getrusage(resource.RUSAGE_CHILDREN)
+    s0 = resource.getrusage(resource.RUSAGE_SELF)
+    t0 = time.perf_counter()
+    for _ in range(n):
+        launch()
+    t1 = time.perf_counter()
+    s1 = resource.getrusage(resource.RUSAGE_SELF)
+    c1 = resource.getrusage(resource.RUSAGE_CHILDREN)
+    ms = 1000.0 / n
+    r = {"wall": (t1 - t0) * ms, "user": (c1.ru_utime - c0.ru_utime) * ms,
+         "system": (c1.ru_stime - c0.ru_stime) * ms,
+         "own": ((s1.ru_utime - s0.ru_utime) + (s1.ru_stime - s0.ru_stime)) * ms}
+    r["waiting"] = max(0.0, r["wall"] - r["user"] - r["system"] - r["own"])
+    return r
+
+
+def spawner(path, argv):
+    def launch():
+        pid = os.posix_spawn(path, argv, os.environ)
+        _, status = os.waitpid(pid, 0)
+        if status != 0:
+            die("%s exited with status %d during the timing"
+                % (home_safe(path), os.waitstatus_to_exitcode(status)))
+    return launch
+
+
+def home_safe(p):
+    home = os.path.expanduser("~")
+    return "~" + p[len(home):] if home and home != "/" and (p == home or p.startswith(home + "/")) else p
+
+
+def cost(argv):
+    n, as_json = 500, False
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--n":
+            if i + 1 >= len(argv) or not re.fullmatch(r"[1-9][0-9]*", argv[i + 1]):
+                die("--n needs a positive whole number")
+            n = int(argv[i + 1])
+            i += 2
+            continue
+        if a == "--json":
+            as_json = True
+        else:
+            die("unknown argument %r (usage: launch-count --cost [--n N] [--json])" % a)
+        i += 1
+    true = "/usr/bin/true" if os.access("/usr/bin/true", os.X_OK) else shutil.which("true")
+    if not true:
+        die("no `true` program to launch")
+    py = shutil.which("python3")
+    pn = max(5, n // 25)
+    rows = [("true", home_safe(true), n, per_launch(spawner(true, [true]), n))]
+    if py:
+        rows.append(("python3 -I -S -c pass", home_safe(py), pn,
+                     per_launch(spawner(py, [py, "-I", "-S", "-c", "pass"]), pn)))
+    try:
+        load = "%.2f %.2f %.2f" % os.getloadavg()
+    except OSError:
+        load = "unknown"
+    if as_json:
+        sys.stdout.write(json.dumps({
+            "platform": sys.platform, "cpus": os.cpu_count(), "load": load,
+            "launches": [dict({"kind": k, "program": prog, "n": cnt},
+                              **{f + "_ms": round(v, 3) for f, v in r.items()})
+                         for k, prog, cnt, r in rows]}, sort_keys=True) + "\n")
+        return 0
+    width = max(len(r[0]) for r in rows)
+    out = ["launch-count --cost: per launch, in milliseconds (%s, %s CPUs, load %s)"
+           % (sys.platform, os.cpu_count(), load),
+           "  %-*s %9s %9s %9s %9s %9s %6s" % (width, "launch", "wall", "user", "system", "own", "waiting", "n")]
+    for k, _, cnt, r in rows:
+        out.append("  %-*s %9.3f %9.3f %9.3f %9.3f %9.3f %6d"
+                   % (width, k, r["wall"], r["user"], r["system"], r["own"], r["waiting"], cnt))
+    out.append("  programs: " + "; ".join("%s = %s" % (k, prog) for k, prog, _, _ in rows))
+    out.append("  user and system: the launched program's CPU; own: this process starting and reaping"
+               " it; waiting: the rest of the wall time (an agent approving the exec, I/O, the run queue)")
+    if not py:
+        out.append("  (no python3 on PATH, so its row is absent)")
+    sys.stdout.write("\n".join(out) + "\n")
+    return 0
+
+
 def main(argv):
+    if argv[:1] == ["--cost"]:
+        return cost(argv[1:])
     tools, as_json, keep_log, log, cmd = parse_args(argv)
     if log is not None:
         report(log, tool_names(tools), as_json)
