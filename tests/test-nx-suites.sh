@@ -258,6 +258,30 @@ rm -f "$ws/tests/test-zz-hang.sh" "$ws/tests/test-zz-quick.sh" "$ws/tests/child.
 grep -vE '^(test-zz-hang.sh|test-zz-quick.sh) ' "$ws/tests/coverage.map" > "$tmp/map.ws" && cp "$tmp/map.ws" "$ws/tests/coverage.map"
 git -C "$ws" add -A
 
+echo "== a suite's wall and CPU seconds are written where SUITE_CPU_DIR names, and are not in its hash"
+# The CPU is spent in a grandchild, so the figure is shown to include what the suite waited for. A
+# second run naming another directory replays from the cache, so it writes nothing there: the
+# variable is not part of the suite's hash.
+cat > "$ws/tests/test-zz-burn.sh" <<'EOF'
+#!/bin/sh
+sh -c 'perl -e "\$i = 0; \$i++ while \$i < 2e7"'
+EOF
+printf 'test-zz-burn.sh tests/git-isolate.sh\n' >> "$ws/tests/coverage.map"
+git -C "$ws" add -A
+cpu1="$tmp/cpu1"; cpu2="$tmp/cpu2"; mkdir -p "$cpu1" "$cpu2"
+if SUITE_CPU_DIR="$cpu1" nxin "$ws" run suite-zz-burn:test --outputStyle=static && [ -s "$cpu1/test-zz-burn.sh" ]; then
+  read -r w u sy < "$cpu1/test-zz-burn.sh"
+  if awk -v w="$w" -v u="$u" -v s="$sy" 'BEGIN { exit !(u + s >= 0.1 && w >= 0.1 && s >= 0) }'; then
+    ok "the suite's line holds its wall and its grandchild's CPU seconds ($w $u $sy)"
+  else bad "the suite's CPU line" "wall $w user $u system $sy"; fi
+else bad "a suite run with SUITE_CPU_DIR writes its line" "$(ls -la "$cpu1") $(errs)"; fi
+if SUITE_CPU_DIR="$cpu2" nxin "$ws" run suite-zz-burn:test --outputStyle=static && grep -q 'cache' "$tmp/out" && [ ! -e "$cpu2/test-zz-burn.sh" ]; then
+  ok "a run naming another directory replays from the cache and writes nothing there"
+else bad "SUITE_CPU_DIR is not in the hash" "$(ls "$cpu2") $(tail -5 "$tmp/out")"; fi
+rm -f "$ws/tests/test-zz-burn.sh"
+grep -vE '^test-zz-burn.sh ' "$ws/tests/coverage.map" > "$tmp/map.ws" && cp "$tmp/map.ws" "$ws/tests/coverage.map"
+git -C "$ws" add -A
+
 echo "== the differential: Nx's reach against the map's own dialect"
 # Chosen to cover each way a path can reach a suite: a leaf tool with one suite (plus the
 # whole-tree checks), a shared-core file, a tool two suites claim, a path only a `tree` glob (and an

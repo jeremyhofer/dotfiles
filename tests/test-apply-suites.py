@@ -188,6 +188,11 @@ if fp:
     if not named or fp in named[0].split(","):
         sys.stdout.write({NX_FAIL!r}.replace("suite-broken", fp))
         sys.exit(1)
+# NX_STUB_CPU: {{suite file: line}}, written into SUITE_CPU_DIR as the suites' wrapper writes them.
+cpu = os.environ.get("NX_STUB_CPU")
+if cpu:
+    for name, line in json.loads(cpu).items():
+        open(os.path.join(os.environ["SUITE_CPU_DIR"], name), "w").write(line)
 prof = os.environ.get("NX_PROFILE")
 if prof and os.path.exists({str(self.nx_profile)!r}):
     full = os.path.join(os.getcwd(), prof.lstrip("/"))
@@ -1021,6 +1026,64 @@ def test_a_copy_that_cannot_be_kept_leaves_the_run_s_result_alone(rig):
     (d / "nx-profiles").write_text("not a directory")
     out = rig.run("pre")
     assert out.returncode == 0 and SLOWEST in out.stderr, out.stderr
+
+
+# --- CPU seconds per suite, written by each suite's wrapper (tools/nx/suites.js) ------------------
+
+CPU = {"test-fast.sh": "2.00 1.50 0.50\n", "test-slow.py": "50.25 120.00 30.00\n", "test-junk.sh": "x y\n"}
+
+
+def post_log(rig):
+    [log] = sorted((rig.root / "state" / "dotfiles").glob("post-apply-*.log"))
+    return log.read_text()
+
+
+def kept_cpu(rig, mode):
+    return sorted((rig.root / "state" / "dotfiles" / "nx-profiles").glob(f"cpu-{mode}-*.json"))
+
+
+def test_the_log_lists_each_suite_s_cpu_longest_first_and_keeps_a_copy(rig):
+    out = rig.run("post", "--run", NX_STUB_CPU=json.dumps(CPU))
+    assert out.returncode == 0, out.stderr
+    lines = [ln for ln in post_log(rig).splitlines() if ln.startswith("apply-suites: ")]
+    i = lines.index("apply-suites: seconds per suite that ran: wall, user CPU, system CPU, system share of CPU")
+    rows = [ln.split() for ln in lines[i + 1:i + 4]]
+    assert rows == [["apply-suites:", "test-slow.py", "50.2", "120.0", "30.0", "20%"],
+                    ["apply-suites:", "test-fast.sh", "2.0", "1.5", "0.5", "25%"],
+                    ["apply-suites:", "total", "CPU", "121.5", "30.5", "20%"]], lines
+    assert not any("test-junk.sh" in ln for ln in lines), "a line that does not parse is skipped"
+    [kept] = kept_cpu(rig, "post")
+    assert re.fullmatch(r"cpu-post-\d{8}T\d{6}Z\.json", kept.name), kept.name
+    assert json.loads(kept.read_text()) == {"mode": "post", "suites": {
+        "test-fast.sh": {"wall": 2.0, "user": 1.5, "system": 0.5},
+        "test-slow.py": {"wall": 50.25, "user": 120.0, "system": 30.0}}}
+    d = rig.nx_calls()[0]["env"]["SUITE_CPU_DIR"]
+    assert d and not os.path.exists(d), "the run's own directory is removed"
+
+
+def test_no_suite_ran_no_cpu_report_and_no_copy(rig):
+    assert rig.run("post", "--run").returncode == 0
+    assert "seconds per suite" not in post_log(rig) and kept_cpu(rig, "post") == []
+    assert rig.nx_calls()[0]["env"].get("SUITE_CPU_DIR"), "the suites are always given a directory"
+
+
+def test_a_cpu_directory_the_caller_set_is_used_and_left(rig):
+    mine = rig.root / "mine-cpu"
+    mine.mkdir()
+    out = rig.run("pre", SUITE_CPU_DIR=str(mine), NX_STUB_CPU=json.dumps(CPU))
+    assert out.returncode == 0, out.stderr
+    assert rig.nx_calls()[0]["env"]["SUITE_CPU_DIR"] == str(mine)
+    assert (mine / "test-slow.py").exists() and len(kept_cpu(rig, "pre")) == 1
+
+
+def test_only_the_newest_cpu_copies_of_each_mode_are_kept(rig):
+    d = rig.root / "state" / "dotfiles" / "nx-profiles"
+    d.mkdir(parents=True)
+    for i in range(KEEP_PROFILES + 3):
+        (d / f"cpu-pre-2020010{i // 10}T0000{i % 10:02d}Z.json").write_text("{}")
+    assert rig.run("pre", NX_STUB_CPU=json.dumps(CPU)).returncode == 0
+    kept = kept_cpu(rig, "pre")
+    assert len(kept) == KEEP_PROFILES and kept[-1].read_text() != "{}", [k.name for k in kept]
 
 
 @pytest.mark.parametrize("rc", ["0", "1"])

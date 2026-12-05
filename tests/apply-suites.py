@@ -124,6 +124,14 @@ profile, pass or fail, is also copied to
 ${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles/nx-profiles/profile-<mode>-<utc time>.json, the
 newest 30 of each mode kept, so a suite's time can be followed across applies.
 
+CPU SECONDS PER SUITE. Each run sets SUITE_CPU_DIR (unless the caller set it) to a new directory
+under $TMPDIR, where each suite's wrapper writes its wall seconds and the user and system CPU seconds
+of the suite and the processes it waited for (tools/nx/suites.js, "CPU SECONDS PER SUITE"). The run
+then writes them into its log, beside Nx's output, one line per suite that ran, longest first, with
+the system share of its CPU, and saves them as cpu-<mode>-<utc time>.json beside the kept profiles
+(the newest 30 of each mode). A suite replayed from the cache did not run and is not listed. A
+system share well above a machine's usual is the mark of a cost per process launch.
+
 THE LEDGER. Every step below also appends a line to the machine's apply ledger,
 ${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles/apply.log, through the SOURCE copy of the
 apply-status tool (private_dot_local/bin/executable_apply-status, run with this Python: the first
@@ -648,26 +656,80 @@ def run_nx(prefix: list, env: dict, extra: list, log, mode: str, width: int | No
         nenv["NX_PROFILE"] = f"{PROFILE_DIR}/profile-{mode}.json"
         # A run that ends before Nx writes its profile must not report the last run's suites.
         profile_file(nenv, mode).unlink(missing_ok=True)
-    rc = subprocess.run(cmd, env=nenv, cwd=str(SRC), stdin=subprocess.DEVNULL,
-                        stdout=log, stderr=subprocess.STDOUT).returncode
-    keep_profile(nenv, mode)
+    own_cpu_dir = not nenv.get("SUITE_CPU_DIR")
+    if own_cpu_dir:
+        nenv["SUITE_CPU_DIR"] = tempfile.mkdtemp(prefix="suite-cpu-")
+    try:
+        rc = subprocess.run(cmd, env=nenv, cwd=str(SRC), stdin=subprocess.DEVNULL,
+                            stdout=log, stderr=subprocess.STDOUT).returncode
+        cpu = read_cpu(Path(nenv["SUITE_CPU_DIR"]))
+    finally:
+        if own_cpu_dir:
+            shutil.rmtree(nenv["SUITE_CPU_DIR"], ignore_errors=True)
+    lines = cpu_lines(cpu)
+    if lines:
+        log.write("".join(ln + "\n" for ln in lines))
+        log.flush()
+    keep_profile(nenv, mode, cpu)
     return rc
 
 
-def keep_profile(env: dict, mode: str) -> None:
+def read_cpu(d: Path) -> dict:
+    """{suite file: (wall, user, system)} from the lines the suites' wrapper wrote into d; a file that
+    does not hold three numbers is skipped. Never raises."""
+    out = {}
+    try:
+        files = sorted(d.iterdir())
+    except OSError:
+        return out
+    for f in files:
+        try:
+            parts = f.read_text().split()
+            if len(parts) == 3:
+                out[f.name] = tuple(float(x) for x in parts)
+        except (OSError, ValueError):
+            continue
+    return out
+
+
+def cpu_lines(cpu: dict) -> list:
+    """The log's CPU report: a heading, one line per suite, longest first, and a total. [] when no
+    suite ran."""
+    if not cpu:
+        return []
+    width = max(len(n) for n in cpu)
+    lines = ["apply-suites: seconds per suite that ran: wall, user CPU, system CPU, system share of CPU"]
+    for name, (w, u, sy) in sorted(cpu.items(), key=lambda kv: (-kv[1][0], kv[0])):
+        share = f"{100 * sy / (u + sy):3.0f}%" if u + sy > 0 else "   -"
+        lines.append(f"apply-suites:   {name:<{width}} {w:8.1f} {u:8.1f} {sy:8.1f} {share}")
+    tu = sum(v[1] for v in cpu.values())
+    ts = sum(v[2] for v in cpu.values())
+    share = f"{100 * ts / (tu + ts):3.0f}%" if tu + ts > 0 else "   -"
+    lines.append(f"apply-suites:   {'total CPU':<{width}} {'':8} {tu:8.1f} {ts:8.1f} {share}")
+    return lines
+
+
+def keep_profile(env: dict, mode: str, cpu: dict | None = None) -> None:
     """Copy this mode's profile into the state directory as profile-<mode>-<utc time>.json, keeping
-    the newest KEEP_PROFILES of that mode: the next run of the mode replaces the one in .nx/. Does
-    nothing when the run wrote none; never raises, so it cannot change a run's result."""
+    the newest KEEP_PROFILES of that mode: the next run of the mode replaces the one in .nx/. Where
+    suites ran, save their CPU seconds beside it as cpu-<mode>-<utc time>.json, kept the same way.
+    Does nothing for a file the run did not make; never raises, so it cannot change a run's result."""
     src = profile_file(env, mode)
     d = state_dir() / "nx-profiles"
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     try:
-        if not src.is_file():
-            return
-        d.mkdir(parents=True, exist_ok=True)
-        stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
-        shutil.copyfile(str(src), str(d / f"profile-{mode}-{stamp}.json"))
-        for old in sorted(d.glob(f"profile-{mode}-*.json"), reverse=True)[KEEP_PROFILES:]:
-            old.unlink()
+        if src.is_file():
+            d.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(str(src), str(d / f"profile-{mode}-{stamp}.json"))
+            for old in sorted(d.glob(f"profile-{mode}-*.json"), reverse=True)[KEEP_PROFILES:]:
+                old.unlink()
+        if cpu:
+            d.mkdir(parents=True, exist_ok=True)
+            doc = {"mode": mode, "suites": {n: {"wall": w, "user": u, "system": sy}
+                                            for n, (w, u, sy) in sorted(cpu.items())}}
+            (d / f"cpu-{mode}-{stamp}.json").write_text(json.dumps(doc, indent=1) + "\n")
+            for old in sorted(d.glob(f"cpu-{mode}-*.json"), reverse=True)[KEEP_PROFILES:]:
+                old.unlink()
     except OSError:
         return
 

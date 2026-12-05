@@ -180,17 +180,29 @@ const SHELLS = ['sh', 'bash', 'zsh'];
 //   suite's cache key: a deadline decides whether a run finishes, never what a finished run
 //   proves, so changing it must not re-run every suite. The default (900 s) is 3.6 times the
 //   slowest suite measured (suite-seam-probe, 250 s under load on 2026-12-01).
+// CPU SECONDS PER SUITE. Where SUITE_CPU_DIR names a directory, the wrapper writes one line to
+// <dir>/<suite file> when the suite exits: its wall seconds, then the user and system CPU seconds of
+// the suite and every descendant it waited for (perl's `times` after `waitpid`, the same on Linux
+// and macOS; a child left running unreaped, as a daemonized one is, is not counted). apply-suites.py
+// sets the directory and reports the lines. A high system share is the sign of a per-launch cost,
+// such as endpoint security inspecting every process on a managed Mac. Like the deadline,
+// SUITE_CPU_DIR is NOT in ENV_INPUTS: where a measurement goes must not re-run every suite. A suite
+// replayed from the cache did not run, so it writes nothing. A suite killed at its deadline writes
+// nothing either. Time::HiRes, a core module, is loaded only when the directory is set.
 const DEADLINE_DEFAULT = 900;
 const DEADLINE_VAR = 'SUITE_DEADLINE_SECONDS';
 const DEADLINE_PERL = [
   'my($n,$s)=splice(@ARGV,0,2);',
   '$s=~/^[1-9][0-9]*$/ or do{print STDERR "suite $n: SUITE_DEADLINE_SECONDS must be a positive integer, not $s\\n";exit 2};',
+  'my $c=$ENV{SUITE_CPU_DIR};my $t0=$c?do{require Time::HiRes;Time::HiRes::time()}:0;',
   'my $p=fork;defined $p or die "fork: $!";',
   '$p or do{setpgrp(0,0);exec{$ARGV[0]}@ARGV;exit 127};',
   'setpgrp($p,$p);',
   '$SIG{ALRM}=sub{kill 9,-$p;print STDERR "suite $n: exceeded its deadline of ${s}s, killed its process group\\n";waitpid $p,0;exit 124};',
   'for my $g(qw(INT TERM HUP)){$SIG{$g}=sub{kill 9,-$p;exit 130}}',
-  'alarm $s;waitpid $p,0;exit($?&127?128+($?&127):$?>>8)',
+  'alarm $s;waitpid $p,0;my $r=$?;alarm 0;',
+  'if($c){my @t=times;if(open my $f,">","$c/$n"){printf $f "%.2f %.2f %.2f\\n",Time::HiRes::time()-$t0,$t[2],$t[3];close $f}}',
+  'exit($r&127?128+($r&127):$r>>8)',
 ].join('');
 
 function suiteCommand(suite, head) {
