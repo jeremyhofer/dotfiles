@@ -53,10 +53,13 @@ directory, so nothing is downloaded. Its `mise reshim` runs with MISE_OFFLINE=1:
 every tool the machine's global config names against the empty scratch cache, which fetched the
 tool's version list (with retries and back-off) on every call, about 12 s of the suite's 13 s.
 
-THE PROBES' ENVIRONMENT. Every MISE_*, __MISE_* and SOPS_* variable of the caller is dropped, then
-only the check's own are set: so a machine key (SOPS_AGE_KEY_FILE, SOPS_AGE_KEY, SOPS_AGE_KEY_CMD) never
-reaches a probe, the decrypt check uses its throwaway key alone, and a caller's
-MISE_TRUSTED_CONFIG_PATHS cannot trust the untrusted fixture. MISE_SOPS_STRICT=false for every
+THE PROBES' ENVIRONMENT. Every MISE_*, __MISE_* and SOPS_* variable of the caller is dropped, and so
+is CI, then only the check's own are set: so a machine key (SOPS_AGE_KEY_FILE, SOPS_AGE_KEY,
+SOPS_AGE_KEY_CMD) never reaches a probe, the decrypt check uses its throwaway key alone, and neither a
+caller's MISE_TRUSTED_CONFIG_PATHS nor its CI can trust the untrusted fixture. CI, set to anything
+but `false` or `0` (empty included), turns mise's `yes` setting on, which answers its trust prompt
+yes, and MISE_YES=false does not turn it back off (mise 2026.11.14; other CI systems' variables, such
+as GITHUB_ACTIONS, leave `yes` off). A CI job runs this suite with CI set. MISE_SOPS_STRICT=false for every
 probe: a domain drop-in may load a SOPS file of its own, which the throwaway key cannot open, and
 strict mode would fail every command on it. The decrypt check asserts the value reached its process,
 which is the property strict mode would otherwise stand in for. Installing is switched off for every
@@ -180,7 +183,9 @@ def probe_env(caller: dict, config_dir: Path, root: Path, home: Path) -> dict:
     # __MISE_DIFF and __MISE_TASK_TOOL_ARGS, and kept, they make every probe resolve the caller's
     # versions instead of the fixture's pin (seen 2026-11-18, once the suite runner ran under
     # `mise exec`).
-    env = {k: v for k, v in caller.items() if not k.startswith(("MISE_", "__MISE_", "SOPS_"))}
+    # CI too: set, it turns mise's `yes` on, which answers the trust prompt yes (the docstring says more).
+    env = {k: v for k, v in caller.items()
+           if k != "CI" and not k.startswith(("MISE_", "__MISE_", "SOPS_"))}
     env.update({
         "HOME": str(home),
         "MISE_CONFIG_DIR": str(config_dir),
@@ -469,10 +474,11 @@ def test_the_domains_required_files_exist():
 
 
 def test_no_probe_sets_the_global_config_file(tmp_path):
-    caller = dict(os.environ, MISE_GLOBAL_CONFIG_FILE=str(tmp_path / "elsewhere.toml"))
+    caller = dict(os.environ, MISE_GLOBAL_CONFIG_FILE=str(tmp_path / "elsewhere.toml"), CI="1")
     env = probe_env(caller, tmp_path / "cfg", tmp_path, tmp_path)
     assert "MISE_GLOBAL_CONFIG_FILE" not in env
     assert not [k for k in env if k.startswith("SOPS_")]
+    assert "CI" not in env
 
 
 # --- each check against a planted defect, in a scratch world --------------------------------------------
@@ -527,6 +533,20 @@ def test_plant_untrusted_fixture_trusted(scratch):
     problems = probe_untrusted(scratch, proj)
     assert any("was not refused" in p for p in problems)
     assert any("[env] reached a process" in p for p in problems)
+
+
+def test_a_callers_ci_does_not_trust_the_untrusted_fixture(scratch, tmp_path):
+    """A CI job calls this suite with CI set: the probes must not inherit it. The control is a rig
+    built from a caller with CI set, which must still refuse the fixture; the plant puts CI back into
+    the probes' environment, which must make mise trust it (so this mise reads CI, and the drop in
+    probe_env is what the control depends on)."""
+    caller = dict(os.environ, CI="true", XDG_CONFIG_HOME=str(scratch.home / ".config"))
+    rig = Rig(tmp_path / "rig-ci", Path(scratch.env["MISE_CONFIG_DIR"]), scratch.home, caller)
+    assert "CI" not in rig.env
+    proj = setup_untrusted(rig)
+    assert probe_untrusted(rig, proj) == []
+    rig.env["CI"] = "true"
+    assert any("was not refused" in p for p in probe_untrusted(rig, proj))
 
 
 def test_plant_dependency_ignore_dropped(scratch):
