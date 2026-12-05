@@ -103,6 +103,17 @@
 [hook "repo-gates-pre-push"]
 	command = sh \"$HOME/.local/bin/run-repo-gates\" pre-push
 	event = pre-push
+# Refuses a commit, and a push, that adds a leftover conflict-marker line, in every repository: git's
+# own `--check` finding, whitespace findings ignored. The push half exists because a rebase commits
+# without running pre-commit, so a marker left in a rebase resolution meets no other hook. A path
+# meant to hold such a line sets `conflict-marker-size=32` in its .gitattributes; the tool's header
+# has the rest. A basic Python tool, run through hook-launcher like the guard below.
+[hook "conflict-markers-pre-commit"]
+	command = \"$HOME/.local/bin/hook-launcher\" \"$HOME/.local/bin/git-conflict-markers\" pre-commit
+	event = pre-commit
+[hook "conflict-markers-pre-push"]
+	command = \"$HOME/.local/bin/hook-launcher\" \"$HOME/.local/bin/git-conflict-markers\" pre-push
+	event = pre-push
 # The private layer is included LAST so it can override anything above: git expands an include where
 # it appears, and for a single-valued key the last value read wins. A domain can therefore change a
 # base default (for example `ai-coauthor.enabled = false`) without editing this file.

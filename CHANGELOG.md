@@ -32,6 +32,20 @@ Entries are newest first.
 
 ---
 
+## 2026-12-05 (every repository refuses a commit or push that adds a leftover conflict marker; nothing to do)
+
+Nothing to do. Pull and apply as usual.
+
+Two new configured hooks in `~/.gitconfig`, `hook.conflict-markers-pre-commit` and
+`hook.conflict-markers-pre-push`, run `git-conflict-markers` in every repository. A commit whose
+staged change adds a conflict-marker line (`<<<<<<<`, `|||||||`, `=======` or `>>>>>>>` at the start
+of a line, git's own `--check` finding) is refused, and so is a push of any commit no remote already
+holds that adds one. The push half is the one that matters after a rebase: `git rebase --continue`
+commits without running pre-commit, which is how a lone `|||||||` line reached this file on
+2026-12-04 and was published. Whitespace findings are ignored. A path meant to hold such a line
+gives itself `conflict-marker-size=32` in its `.gitattributes`; a repository can turn either half off
+with `git config hook.conflict-markers-pre-commit.enabled false` (or `-pre-push`).
+
 ## 2026-12-05 (a Claude Code session on a mise machine runs mise's shims first)
 
 Where `miseActive` is set, the settings merge wires a new SessionStart hook, `claude-mise-path-hook`,

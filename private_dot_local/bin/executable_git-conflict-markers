@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""git-conflict-markers: refuse a commit or a push that adds a leftover conflict-marker line.
+
+usage: git-conflict-markers pre-commit
+       git-conflict-markers pre-push [<remote> <url>]   (the refs on stdin, as git gives them)
+
+WHY. A conflict resolved by hand can leave one marker line behind (`<<<<<<<`, `|||||||`, `=======`
+or `>>>>>>>`, seven characters at the start of a line), and the file still reads, builds and passes
+every suite. Measured: a rebase left a lone `|||||||` base-marker line in a changelog, and it was
+pushed and published, and read by a person days later; no gate on the commit or push path looked
+for it.
+
+WHAT IT CHECKS. Git's own `--check`, which reports a line that looks like a conflict marker (of
+the length the path's `conflict-marker-size` attribute sets, 7 by default) among the lines a
+change ADDS. Only that finding counts: `--check` also reports whitespace errors, which this ignores,
+since markdown uses trailing spaces on purpose.
+
+- pre-commit: the staged change (`git diff --cached --check`).
+- pre-push: every commit being pushed that no remote-tracking ref already holds. This half exists
+  because `git rebase --continue` (and every rebase pick) commits WITHOUT running pre-commit, so a
+  marker left in a rebase resolution reaches the branch untouched; the push is the first hook it
+  meets. A commit is checked against its parent; a merge commit against EACH parent, keeping only
+  a line flagged against all of them, which is a line the resolution itself wrote (a marker-shaped
+  line merged in from the other side belongs to a commit of its own, checked on its own).
+
+WHERE A LINE IS MEANT. A file that holds such a line on purpose (a test fixture, a document about
+merges, a setext heading of exactly seven `=`) gives its path a longer marker size in
+`.gitattributes`: `<path> conflict-marker-size=32`. A repository can turn either half off with
+`git config hook.conflict-markers-pre-commit.enabled false` (or `-pre-push`), git's own switch.
+`--no-verify` skips both, as it does every hook.
+
+It REFUSES when git itself fails (a status other than 0 or 2 from `--check`): a check that did not
+run must not read as a pass. Python 3.9 or later, standard library only; it runs through
+hook-launcher, like the other basic Python tools the global hooks run.
+"""
+from __future__ import annotations
+
+import re
+import subprocess
+import sys
+
+FINDING = re.compile(r"^(?P<path>.+):(?P<line>\d+): leftover conflict marker$")
+ZERO = re.compile(r"^0+$")
+NAME = "git-conflict-markers"
+
+
+class GitFailed(Exception):
+    pass
+
+
+def git(*args: str, ok: tuple = (0,)) -> str:
+    p = subprocess.run(["git", *args], capture_output=True, text=True)
+    if p.returncode not in ok:
+        raise GitFailed(f"git {' '.join(args)} exited {p.returncode}: {p.stderr.strip()}")
+    return p.stdout
+
+
+def markers(*diff_args: str) -> list[tuple[str, int]]:
+    """(path, line) of each conflict-marker line `git diff --check <diff_args>` reports."""
+    out = git("diff", "--check", *diff_args, ok=(0, 2))
+    found = []
+    for line in out.splitlines():
+        m = FINDING.match(line)
+        if m:
+            found.append((m.group("path"), int(m.group("line"))))
+    return found
+
+
+def empty_tree() -> str:
+    p = subprocess.run(["git", "hash-object", "-t", "tree", "--stdin"], input="",
+                       capture_output=True, text=True)
+    if p.returncode != 0:
+        raise GitFailed(f"git hash-object exited {p.returncode}: {p.stderr.strip()}")
+    return p.stdout.strip()
+
+
+def commit_markers(sha: str) -> list[tuple[str, int]]:
+    parents = git("rev-list", "--parents", "-n", "1", sha).split()[1:]
+    if not parents:
+        return markers(empty_tree(), sha)
+    if len(parents) == 1:
+        return markers(parents[0], sha)
+    common = set(markers(parents[0], sha))
+    for p in parents[1:]:
+        common &= set(markers(p, sha))
+    return sorted(common)
+
+
+def pushed_commits(stdin_text: str) -> list[str]:
+    seen: list[str] = []
+    for line in stdin_text.splitlines():
+        parts = line.split()
+        if len(parts) != 4:
+            continue
+        _local_ref, local_sha, _remote_ref, remote_sha = parts
+        if ZERO.match(local_sha):
+            continue  # a deletion pushes no commit
+        args = ["rev-list", local_sha, "--not", "--remotes"]
+        if not ZERO.match(remote_sha):
+            has = subprocess.run(["git", "cat-file", "-e", f"{remote_sha}^{{commit}}"],
+                                 capture_output=True)
+            if has.returncode == 0:
+                args.append(remote_sha)
+        for sha in git(*args).split():
+            if sha not in seen:
+                seen.append(sha)
+    return seen
+
+
+def refuse(what: str, findings: list[str]) -> int:
+    print(f"{NAME}: {what} adds a leftover conflict-marker line; refused:", file=sys.stderr)
+    for f in findings:
+        print(f"  {f}", file=sys.stderr)
+    print("  A resolved merge, rebase or stash left it. Remove the line and commit again (a commit\n"
+          "  already made: amend it, or `git rebase -i` to edit the one named). A line meant to be\n"
+          "  there: give its path `conflict-marker-size=32` in .gitattributes.", file=sys.stderr)
+    return 1
+
+
+def main(argv: list[str]) -> int:
+    if not argv or argv[0] not in ("pre-commit", "pre-push"):
+        print(f"usage: {NAME} pre-commit | pre-push [<remote> <url>]", file=sys.stderr)
+        return 2
+    try:
+        if argv[0] == "pre-commit":
+            found = [f"{p}:{n}" for p, n in markers("--cached")]
+            return refuse("the staged change", found) if found else 0
+        found = []
+        for sha in pushed_commits(sys.stdin.read()):
+            subject = git("log", "-1", "--format=%h %s", sha).strip()
+            found += [f"{p}:{n}  in {subject}" for p, n in commit_markers(sha)]
+        return refuse("a commit being pushed", found) if found else 0
+    except GitFailed as e:
+        print(f"{NAME}: could not check for conflict markers, so refused: {e}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
