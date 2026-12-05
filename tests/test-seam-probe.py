@@ -13,6 +13,7 @@ import json
 import marshal
 import re
 import os
+import shlex
 import shutil
 import signal
 import subprocess
@@ -55,7 +56,8 @@ def _plain_copy():
     is over 2,000 lines, so a start cost about 14 ms of 52 ms, and a builtin-worktrees case makes 75
     starts (measured 2026-12-01). The code is compiled under the tool's own path from the tool's own
     lines, so a traceback names the tool's file and line; it runs in the copy's own `__main__`
-    namespace, as the source would, by the interpreter that compiled it."""
+    namespace, as the source would, by the interpreter that compiled it. It starts with `-S` (QUICK,
+    below)."""
     head, body = TOOL.read_text().split("\n", 1)
     assert head.startswith("#!"), "the tool's first line is its shebang"
     d = Path(tempfile.mkdtemp(prefix="seam-probe-plain-"))
@@ -63,12 +65,17 @@ def _plain_copy():
     code = d / "seam-probe.code"
     code.write_bytes(marshal.dumps(compile("\n" + body, str(TOOL), "exec")))
     exe = d / "seam-probe"
-    exe.write_text(f"#!{sys.executable}\nimport marshal\nwith open({str(code)!r}, 'rb') as f:\n"
+    exe.write_text(f"#!{QUICK}\nimport marshal\nwith open({str(code)!r}, 'rb') as f:\n"
                    "    exec(marshal.load(f))\n")
     exe.chmod(0o755)
     return exe
 
 
+# The interpreter line of everything this suite starts thousands of times (PLAIN and the fakes),
+# which need only the standard library: `-S` skips importing `site`, about a quarter of a bare
+# start's CPU (2026-12-05: 19 ms against 26). `test_the_real_shebang_runs_the_tool` still starts
+# the tool as a machine does.
+QUICK = f"{sys.executable} -S"
 PLAIN = _plain_copy()
 
 
@@ -80,7 +87,7 @@ def python_shebang(script):
     its own still says what it needs; only the copy written to disk names this interpreter."""
     head, body = script.split("\n", 1)
     assert head == "#!/usr/bin/env python3", head
-    return f"#!{sys.executable}\n{body}"
+    return f"#!{QUICK}\n{body}"
 
 
 FAKES_COMPILED = Path(tempfile.mkdtemp(prefix="seam-probe-fakes-"))
@@ -98,7 +105,7 @@ def compiled_fake(script, name):
         tmp = code.with_suffix(f".{os.getpid()}")
         tmp.write_bytes(marshal.dumps(compile("\n" + body, name, "exec")))
         tmp.replace(code)
-    return f"#!{sys.executable}\nimport marshal\nwith open({str(code)!r}, 'rb') as f:\n    exec(marshal.load(f))\n"
+    return f"#!{QUICK}\nimport marshal\nwith open({str(code)!r}, 'rb') as f:\n    exec(marshal.load(f))\n"
 
 CASE = """\
 [[case]]
@@ -3166,11 +3173,41 @@ def fake_clock(fake, tmp_path):
     d = tmp_path / "fake-clock"
     (d / "sup").mkdir(parents=True)
     (d / "t").write_text("%.3f" % time.time())
+    py = tmp_path / "fake-clock.py"
+    py.write_text(python_shebang(FAKE_CLOCK))
+    py.chmod(0o755)
     exe = tmp_path / "fake-clock-bin"
-    exe.write_text(python_shebang(FAKE_CLOCK))
+    exe.write_text(CLOCK_NOW.format(py=shlex.quote(str(py))))
     exe.chmod(0o755)
     fake["env"].update({"SEAM_PROBE_CLOCK": str(exe), "FAKE_CLOCK_DIR": str(d)})
     return d
+
+
+# The clock's command. `now`, most of its calls, is the file's value, read by the shell without
+# starting Python (the file holds what FAKE_CLOCK's `now` prints: every writer writes "%.3f");
+# anything else is FAKE_CLOCK's.
+CLOCK_NOW = """#!/bin/sh
+if [ "$#" -eq 1 ] && [ "$1" = now ]; then
+  IFS= read -r t < "$FAKE_CLOCK_DIR/t" || [ -n "$t" ] || exit 1
+  printf '%s\\n' "$t"
+  exit 0
+fi
+exec {py} "$@"
+"""
+
+
+def test_the_clock_commands_now_is_what_the_python_clock_prints(tmp_path):
+    d = fake_clock({"env": {}}, tmp_path)
+    env = dict(os.environ, FAKE_CLOCK_DIR=str(d))
+    for v in ("%.3f" % time.time(), "1796057134.364", "5.000"):
+        (d / "t").write_text(v)
+        got = subprocess.run([str(tmp_path / "fake-clock-bin"), "now"], env=env, capture_output=True, text=True)
+        assert (got.returncode, got.stdout) == (0, clock_call(d, "now").stdout), (v, got)
+    # Anything but a bare `now` goes to the python clock: its answer to extra words, and its refusal.
+    got = subprocess.run([str(tmp_path / "fake-clock-bin"), "now", "x"], env=env, capture_output=True, text=True)
+    assert (got.returncode, got.stdout) == (0, clock_call(d, "now", "x").stdout), got
+    got = subprocess.run([str(tmp_path / "fake-clock-bin"), "later"], env=env, capture_output=True, text=True)
+    assert got.returncode == 2 and "usage" in got.stderr, got
 
 
 def clock_call(d, *args, barrier="30"):
