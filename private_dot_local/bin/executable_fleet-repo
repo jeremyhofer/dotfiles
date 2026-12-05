@@ -299,10 +299,39 @@ def _subprocess():
     return _sp[0]
 
 
+_FOUND = {}
+
+
+def found(name):
+    """`name`'s path on PATH, looked up once per run. Handed a bare name, subprocess tries execve in
+    every PATH directory until one succeeds, and a mise machine puts several ahead of /usr/bin: seven
+    failed execs per `git` on the workstation, 3,637 in test-fleet-repo.sh (measured 2026-12-05), each
+    an event for a Mac's endpoint agent. The order is the one subprocess searches (os.get_exec_path);
+    a name found nowhere, or not before a relative entry, stays bare, so it fails or resolves exactly
+    as before. Keyed on PATH too."""
+    if "/" in name:
+        return name
+    key = (name, os.environ.get("PATH"))
+    hit = _FOUND.get(key)
+    if hit is None:
+        hit = name
+        for d in os.get_exec_path():
+            if not os.path.isabs(d):
+                break   # a relative entry resolves against the child's cwd; leave it to subprocess
+            p = os.path.join(d, name)
+            if os.path.isfile(p) and os.access(p, os.X_OK):
+                hit = p
+                break
+        _FOUND[key] = hit
+    return hit
+
+
 def run(argv, check=True, capture=False, merge_err=False, quiet=False, stdin_text=None, cwd=None, err_null=False):
     """Run argv. Returns (status, stdout text). With check, a non-zero status ends the tool with that
     status, as an unguarded command did under `set -e`. capture keeps stdout; quiet drops it."""
     sp = _subprocess()
+    if argv:
+        argv = [found(argv[0])] + list(argv[1:])
     sys.stdout.flush()
     sys.stderr.flush()
     kw = {}
