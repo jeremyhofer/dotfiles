@@ -336,7 +336,10 @@ def test_cost_counts_a_busy_launch_as_its_cpu_not_waiting(tmp_path):
     # The CPU is spent in the fake's own child, which it waits for, so it is the launch's.
     burn = shutil.which("perl") + """ -e '$i = 0; $i++ while $i < 3e6'"""
     r = cost_json("--n", "5", path=fake_python(tmp_path, burn))["python3 -I -S -c pass"]
-    assert r["user_ms"] >= 20 and r["user_ms"] + r["system_ms"] > 2 * r["waiting_ms"], r
+    # Its CPU must be booked as CPU; how much of the wall is waiting depends on the machine's load
+    # (a Mac's pre-apply under 120 suites read 35 ms of CPU against 145 ms waiting), so it is not
+    # compared. A launch whose CPU were booked as waiting would read about 0 here, as the held one does.
+    assert r["user_ms"] >= 20, r
 
 
 def test_cost_text_names_every_column_and_the_programs(tmp_path):

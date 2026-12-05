@@ -644,6 +644,16 @@ def test_on_a_mac_the_status_view_ends_with_the_agents_line(e):
     assert "com.x.a" not in last
 
 
+def test_a_slow_uname_is_not_cut_off_by_the_agents_limit(e):
+    # A Mac's pre-apply, 2026-12-05: under load the stub `uname` outlasted a test's 0.5 s agents
+    # limit, which the uname probe shared, and the view dropped the agents line as if not on a Mac.
+    e.tool("uname", '#!/bin/sh\nsleep 1\nprintf "%s\\n" "${FAKE_UNAME:-Linux}"\n')
+    e.tool("launchagent-status", "#!/bin/sh\nexec sleep 60\n")
+    out = e.run(FAKE_UNAME="Darwin", APPLY_STATUS_AGENTS_TIMEOUT="0.5", timeout=45)
+    assert out.returncode == 0
+    assert "not checked: launchagent-status timed out after 0.5s" in out.stdout.splitlines()[-1]
+
+
 def test_on_a_mac_with_no_problem_the_agents_line_says_so(e):
     fake_agents(e, AGENTS_OK)
     last = e.run(FAKE_UNAME="Darwin").stdout.splitlines()[-1]

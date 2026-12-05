@@ -487,6 +487,10 @@ def event_dict(r):
 
 
 AGENTS_TIMEOUT = float(os.environ.get("APPLY_STATUS_AGENTS_TIMEOUT") or 15)
+# `uname -s` has its own limit: a test shortens AGENTS_TIMEOUT to see launchagent-status hang, and a
+# loaded Mac once took longer than that short limit to start the test's stub `uname`, which made the
+# view read as "not macOS" and drop the agents line entirely (a Mac's pre-apply, 2026-12-05).
+UNAME_TIMEOUT = 15
 
 
 def agents_view():
@@ -498,7 +502,7 @@ def agents_view():
 
     try:
         uname = subprocess.run(["uname", "-s"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                               stderr=subprocess.DEVNULL, universal_newlines=True, timeout=AGENTS_TIMEOUT)
+                               stderr=subprocess.DEVNULL, universal_newlines=True, timeout=UNAME_TIMEOUT)
     except (OSError, subprocess.SubprocessError):
         return None
     if uname.stdout.strip() != "Darwin":
