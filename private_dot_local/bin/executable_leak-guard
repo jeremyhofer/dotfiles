@@ -88,10 +88,37 @@ def text(b):
     return b.decode("utf-8", "surrogateescape")
 
 
+_FOUND = {}
+
+
+def found(name):
+    """`name`'s path on PATH, looked up once per run. Handed a bare name, subprocess tries
+    execve in every PATH directory until one succeeds, and git puts its own exec directory first
+    and a mise machine puts several more ahead of /usr/bin: seven failed execs per `grep` or `git`
+    on the workstation (measured 2026-12-05), each an event for a Mac's endpoint agent. The order
+    is the one subprocess itself searches (os.get_exec_path); a name found nowhere stays bare, so
+    a missing tool fails exactly as before. Keyed on PATH as well, since main() can put this
+    script's own directory in front of it, after which a bare name could resolve elsewhere."""
+    if "/" in name:
+        return name
+    key = (name, os.environ.get("PATH"))
+    hit = _FOUND.get(key)
+    if hit is None:
+        hit = name
+        for d in os.get_exec_path():
+            p = os.path.join(d, name)
+            if os.path.isfile(p) and os.access(p, os.X_OK):
+                hit = p
+                break
+        _FOUND[key] = hit
+    return hit
+
+
 def run(cmd, data=None, capture=True, quiet=False):
     """Run a child. stdin is closed unless `data` is given: a hook's own stdin carries git's ref
     lines, and a child that read it would eat them."""
     import subprocess
+    cmd = [found(cmd[0])] + list(cmd[1:])
     kw = {}
     if data is not None:
         kw["input"] = data
@@ -131,28 +158,51 @@ def grep_first_line(cmd):
     return out[0] if out else b""
 
 
+def plain_text(data):
+    """True when grep reads `data` as text in any locale: no NUL byte, and valid UTF-8, so a UTF-8
+    locale finds no encoding error to call binary or (macOS) to match nothing on. ASCII is the
+    simplest case. The domain's real pattern files hold an em dash or two in their comments, so an
+    ASCII-only test sent every guard event to grep four extra times just to find a first line."""
+    if b"\0" in data:
+        return False
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
 def first_re(path):
     """The first line of a pattern file that is not blank or a comment: the shell's
-    `grep -vE '^[[:space:]]*(#|$)' FILE | head -1`. A file holding any byte outside ASCII, or a
-    NUL, is handed to that very grep, because what [[:space:]] covers and whether the file reads as
-    text depend on the locale; every other file is read here, where the rule is exact."""
+    `grep -vE '^[[:space:]]*(#|$)' FILE | head -1`. Read here, where the rule is exact, unless the
+    answer could depend on the locale; then that very grep decides. It could where grep might not
+    read the file as text (plain_text), or where a line's leading run of ASCII whitespace stops at a
+    byte outside ASCII: a UTF-8 locale counts some non-ASCII characters (U+3000, U+2003) as
+    [[:space:]], so whether `#` follows the run is the locale's to say. A run that stops at ASCII,
+    or at the end of the line, means the same in every locale, and the lines after the answer do
+    not change what grep prints first."""
     if not os.path.isfile(path):
         return b""
     data = read_file(path)
-    if (not data.isascii()) or b"\0" in data:
-        return grep_first_line(["grep", "-vE", "^[[:space:]]*(#|$)", path])
-    for line in data.split(b"\n"):
-        s = line.lstrip(b" \t\n\v\f\r")
-        if s == b"" or s.startswith(b"#"):
-            continue
-        return line
-    return b""
+    if plain_text(data):
+        for line in data.split(b"\n"):
+            s = line.lstrip(b" \t\n\v\f\r")
+            if s[:1] >= b"\x80":
+                break
+            if s == b"" or s.startswith(b"#"):
+                continue
+            return line
+        else:
+            return b""
+    return grep_first_line(["grep", "-vE", "^[[:space:]]*(#|$)", path])
 
 
 def policy_value(path, data, key):
-    """The first `key=value` line of the policy file, value only (the shell's grep | head | sed)."""
+    """The first `key=value` line of the policy file, value only (the shell's grep | head | sed).
+    `^key=` is plain ASCII, so in a file grep reads as text it matches the same lines in every
+    locale."""
     prefix = key + b"="
-    if (not data.isascii()) or b"\0" in data:
+    if not plain_text(data):
         first = grep_first_line(["grep", "-E", "^" + text(prefix), path])
         return first[len(prefix):] if first.startswith(prefix) else first
     for line in data.split(b"\n"):

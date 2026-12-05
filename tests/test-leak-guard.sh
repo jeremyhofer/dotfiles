@@ -759,4 +759,82 @@ if REAL_GREP=$(command -v grep) HOME="$tmp" PATH="$_bsd:$PATH" sh -c "cd '$r' &&
   echo "FAIL: a marker on a line with invalid UTF-8 slipped past a grep that skips such lines"; exit 1
 fi
 
+# 28h) WHO READS A PATTERN FILE'S FIRST LINE. A file whose non-ASCII bytes all sit after a comment's
+#      `#` is read by the guard itself: the domain's real files carry an em dash or two in their
+#      comments, and an ASCII-only test sent every guard event to grep four extra times. grep still
+#      decides where the locale could change the answer: a leading whitespace run that stops at a
+#      non-ASCII byte (U+3000 is [[:space:]] in a UTF-8 locale), a NUL, invalid UTF-8. A logging grep
+#      first on PATH shows which reader answered; each case first checks the log saw the matchers,
+#      so an empty log cannot pass for "grep was not asked".
+_lg="$tmp/loggrep"; mkdir -p "$_lg"
+_realgrep=$(command -v grep)
+cat > "$_lg/grep" <<GREPSHIM
+#!/bin/sh
+printf '%s\n' "\$*" >> "\$GREP_LOG"
+exec "$_realgrep" "\$@"
+GREPSHIM
+chmod +x "$_lg/grep"
+uhome() { # <name>: a copy of the fixture domain, under its own HOME
+  mkdir -p "$tmp/$1/.dotlocal"; cp "$tmp/.dotlocal/"git-leak-* "$tmp/$1/.dotlocal/"; echo "$tmp/$1"
+}
+lead() { # <home> <file> <printf-format>: put one line in front of a domain file
+  { printf "$3"; cat "$1/.dotlocal/$2"; } > "$1/.dotlocal/$2.new"; mv "$1/.dotlocal/$2.new" "$1/.dotlocal/$2"
+}
+lgate() { # <home> <repo> <log>: the guard's pre-commit under the logging grep
+  : > "$3"; GREP_LOG="$3" HOME="$1" PATH="$_lg:$PATH" sh -c "cd '$2' && '$guard' pre-commit" 2>/dev/null
+}
+saw_matchers() { # <log> <case>
+  grep -q -- '-a -n -o -E' "$1" || { echo "FAIL: $2: the logging grep never saw the matchers, so this case proves nothing"; exit 1; }
+}
+h=$(uhome home-emdash)
+for f in git-leak-markers git-leak-sensitive git-leak-allow git-leak-policy; do
+  lead "$h" "$f" '# fixture comment \342\200\224 with an em dash\n'
+done
+r=$(newrepo emdash); stage "$r" "see ZZQ-69 here"
+if lgate "$h" "$r" "$tmp/em.log"; then echo "FAIL: 28h: a marker passed under em-dash comments"; exit 1; fi
+saw_matchers "$tmp/em.log" "28h em dash"
+if grep -q -- '^-vE' "$tmp/em.log"; then echo "FAIL: 28h: grep read a first line the guard can read itself: $(cat "$tmp/em.log")"; exit 1; fi
+if grep -q -- '^-E \^private-url=' "$tmp/em.log"; then echo "FAIL: 28h: grep read the policy value the guard can read itself"; exit 1; fi
+# Each fallback, one file at a time, so a fallback that stopped firing is named.
+for c in "markers|\343\200\200# a comment after U+3000\n|git-leak-markers" \
+         "nul|# a comment with a NUL \000 in it\n|git-leak-sensitive" \
+         "badutf8|# caf\351, not UTF-8\n|git-leak-allow"; do
+  name=${c%%|*}; rest=${c#*|}; fmt=${rest%%|*}; f=${rest#*|}
+  h=$(uhome "home-$name"); lead "$h" "$f" "$fmt"
+  r=$(newrepo "fallback-$name"); stage "$r" "see ZZQ-69 here"
+  lgate "$h" "$r" "$tmp/$name.log" || true
+  saw_matchers "$tmp/$name.log" "28h $name"
+  grep -q -- "^-vE .*/$f\$" "$tmp/$name.log" \
+    || { echo "FAIL: 28h $name: $f should have gone to grep: $(cat "$tmp/$name.log")"; exit 1; }
+done
+h=$(uhome home-policy-bad); lead "$h" git-leak-policy '# caf\351, not UTF-8\n'
+r=$(newrepo fallback-policy); stage "$r" "see ZZQ-69 here"
+lgate "$h" "$r" "$tmp/policy.log" || true
+saw_matchers "$tmp/policy.log" "28h policy"
+grep -q -- '^-E \^private-url=' "$tmp/policy.log" \
+  || { echo "FAIL: 28h policy: a policy file with invalid UTF-8 should have gone to grep"; exit 1; }
+
+# 28i) A tool name is looked up on PATH once, and again after PATH changes. When fleet-decl is not
+#      on PATH the guard puts its own directory in front; a `git` there must then answer, as it did
+#      when every launch searched PATH afresh. A logging git beside a copy of the guard shows it.
+_gd="$tmp/guard-dir"; mkdir -p "$_gd"
+cp "$guard" "$_gd/leak-guard"; ln -sf "$base/private_dot_local/bin/executable_fleet-decl" "$_gd/fleet-decl"
+_realgit=$(command -v git)
+cat > "$_gd/git" <<GITSHIM
+#!/bin/sh
+printf '%s\n' "\$1" >> "$tmp/beside-git.log"
+exec "$_realgit" "\$@"
+GITSHIM
+chmod +x "$_gd/git"; : > "$tmp/beside-git.log"
+# PATH without any directory holding a fleet-decl (the source link's, a deployed one), or the guard
+# finds one and never changes PATH.
+_nofd=; _oldifs=$IFS; IFS=:
+for d in $PATH; do [ -x "$d/fleet-decl" ] || _nofd=${_nofd:+$_nofd:}$d; done
+IFS=$_oldifs
+r=$(newrepo besidegit); stage "$r" "clean content"
+HOME="$tmp" PATH="$_nofd" sh -c "cd '$r' && '$_gd/leak-guard' pre-commit" >/dev/null 2>&1 \
+  || { echo "FAIL: 28i: the guard beside its fleet-decl refused a clean commit"; exit 1; }
+grep -qx diff "$tmp/beside-git.log" \
+  || { echo "FAIL: 28i: after PATH gained the guard's directory, its git did not answer: $(cat "$tmp/beside-git.log")"; exit 1; }
+
 echo PASS
