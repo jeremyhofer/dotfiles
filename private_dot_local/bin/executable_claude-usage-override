@@ -15,7 +15,15 @@ THE FILE. ${XDG_STATE_HOME:-~/.local/state}/claude-usage/override, a JSON object
   {"format": 1, "until": "2026-11-23T19:00:00-06:00", "reason": "...",
    "set_by": "...", "set_at": "2026-11-16T20:00:00-06:00"}
 CLAUDE_USAGE_OVERRIDE_FILE names another path (the tests use it). CLAUDE_USAGE_OVERRIDE_NOW, epoch
-seconds, fixes the clock for the tests.
+seconds, fixes the clock for the tests, and CLAUDE_USAGE_OVERRIDE_PROC_ROOT stands in for /proc.
+
+SET IS THE PERSON'S ACT, SO IT REFUSES INSIDE A SANDBOX (exit 1, writing nothing). Lifting every
+throttle is a decision for the person who owns the subscription, never one a session makes for
+itself, and a sandbox grant on the state directory must not quietly make it one. A Claude Code
+sandbox is recognized as the fleet's tools recognize it: SANDBOX_RUNTIME in the environment (its
+presence, whatever its value), or bubblewrap as pid 1 on Linux. On macOS only the variable can show
+it. `status` and `clear` run anywhere: every consumer reads status from inside a session, and clear
+only brings the throttles back.
 
 STATUS is the reader every consumer calls. Exit 0: active, and the line says until when and why.
 Exit 1: not active, because no file exists or because it expired (the line says which, and when).
@@ -197,6 +205,18 @@ def cmd_status(args: list[str]) -> int:
     return {"active": 0, "absent": 1, "expired": 1}.get(st["state"], 3)
 
 
+def in_sandbox() -> bool:
+    """Is this process inside a Claude Code sandbox? Either sign is enough (SET IS THE PERSON'S ACT)."""
+    if "SANDBOX_RUNTIME" in os.environ:
+        return True
+    root = os.environ.get("CLAUDE_USAGE_OVERRIDE_PROC_ROOT") or "/proc"
+    try:
+        with open(os.path.join(root, "1", "comm"), "rb") as fh:
+            return fh.read().decode("utf-8", "replace").rstrip("\n") == "bwrap"
+    except OSError:
+        return False
+
+
 def default_by() -> str:
     try:
         user = getpass.getuser()
@@ -207,6 +227,9 @@ def default_by() -> str:
 
 def cmd_set(args: list[str]) -> int:
     usage = "set --until <ISO 8601 time with zone> --reason <text> [--by <who>]"
+    if in_sandbox():
+        die("set: refused inside a Claude Code sandbox. Lifting the usage throttles is the "
+            "subscription owner's act; run this from a terminal, or ask them to", 1)
     opts: dict[str, str] = {}
     i = 0
     while i < len(args):

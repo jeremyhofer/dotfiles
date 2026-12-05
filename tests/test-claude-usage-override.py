@@ -13,7 +13,11 @@ What is held: `status` is active (exit 0) only for a well-formed file whose `unt
 no file and an expired one are not active (exit 1) and say which; anything malformed is not active
 (exit 3) and says why. `set` writes that file and refuses an expiry in the past, one without a zone,
 an empty reason and an expiry more than 21 days ahead. `clear` removes it. The reader holds the
-21-day bound too, so a hand-edited file cannot stretch an override past it.
+21-day bound too, so a hand-edited file cannot stretch an override past it. `set` refuses inside a
+Claude Code sandbox, by either sign of one, and writes nothing there; `status` and `clear` do not.
+
+The suite itself runs inside a session's sandbox, so every run is given a scratch /proc whose pid 1
+is not bubblewrap (CLAUDE_USAGE_OVERRIDE_PROC_ROOT) and no SANDBOX_RUNTIME, unless a case asks for one.
 
 Everything runs against a scratch file (CLAUDE_USAGE_OVERRIDE_FILE), with the clock fixed by
 CLAUDE_USAGE_OVERRIDE_NOW where a time is asserted.
@@ -46,10 +50,23 @@ class Env:
     def __init__(self, tmp: Path):
         self.file = tmp / "state" / "claude-usage" / "override"
         self.tmp = tmp
+        self.proc = tmp / "proc"
+        self.pid1("systemd")
+
+    def pid1(self, comm):
+        """What the scratch /proc says pid 1 is; None leaves no pid 1 to read, as on macOS."""
+        f = self.proc / "1" / "comm"
+        if comm is None:
+            f.unlink(missing_ok=True)
+            return
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(comm + "\n")
 
     def run(self, *args, now=NOW, env_extra=None):
-        env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE_USAGE_OVERRIDE")}
-        env.update({"CLAUDE_USAGE_OVERRIDE_FILE": str(self.file), "XDG_STATE_HOME": str(self.tmp / "xdg")})
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith("CLAUDE_USAGE_OVERRIDE") and k != "SANDBOX_RUNTIME"}
+        env.update({"CLAUDE_USAGE_OVERRIDE_FILE": str(self.file), "XDG_STATE_HOME": str(self.tmp / "xdg"),
+                    "CLAUDE_USAGE_OVERRIDE_PROC_ROOT": str(self.proc)})
         if now is not None:
             env["CLAUDE_USAGE_OVERRIDE_NOW"] = str(now)
         env.update(env_extra or {})
@@ -255,6 +272,47 @@ def test_set_reports_an_unwritable_directory(e):
         e.file.parent.parent.chmod(0o700)
     assert r.returncode == 1 and "cannot write" in r.stderr, (r.returncode, r.stderr)
 
+
+
+# ---- set is the person's act: refused inside a sandbox -----------------------------------------
+
+@pytest.mark.parametrize("label,comm,extra", [
+    ("the variable", "systemd", {"SANDBOX_RUNTIME": "1"}),
+    ("the variable, empty", "systemd", {"SANDBOX_RUNTIME": ""}),
+    ("bubblewrap as pid 1", "bwrap", {}),
+    ("the variable with no /proc", None, {"SANDBOX_RUNTIME": "1"}),
+])
+def test_set_refuses_inside_a_sandbox_and_writes_nothing(e, label, comm, extra):
+    e.pid1(comm)
+    r = e.run("set", "--until", iso(NOW + DAY), "--reason", "x", env_extra=extra)
+    assert r.returncode == 1 and "sandbox" in r.stderr and "terminal" in r.stderr, (label, r.returncode, r.stderr)
+    assert not e.file.exists() and not e.file.parent.exists(), label
+
+
+def test_set_inside_a_sandbox_leaves_an_existing_override_alone(e):
+    e.write(reason="the person's")
+    before = e.file.read_text()
+    r = e.run("set", "--until", iso(NOW + 2 * DAY), "--reason", "a session's", env_extra={"SANDBOX_RUNTIME": "1"})
+    assert r.returncode == 1, r.stderr
+    assert e.file.read_text() == before
+
+
+def test_set_runs_where_nothing_shows_a_sandbox(e):
+    # macOS: no /proc, and no variable. The refusal must not turn every Mac into a sandbox.
+    e.pid1(None)
+    r = e.run("set", "--until", iso(NOW + DAY), "--reason", "x")
+    assert r.returncode == 0, r.stderr
+
+
+def test_status_and_clear_still_work_inside_a_sandbox(e):
+    # Every consumer reads status from inside a session; clear only brings the throttles back.
+    e.write()
+    sandboxed = {"SANDBOX_RUNTIME": "1"}
+    e.pid1("bwrap")
+    r = e.run("status", env_extra=sandboxed)
+    assert r.returncode == 0 and r.stdout.startswith("active: "), (r.returncode, r.stdout, r.stderr)
+    r = e.run("clear", env_extra=sandboxed)
+    assert r.returncode == 0 and not e.file.exists(), (r.returncode, r.stderr)
 
 # ---- clear and the rest ------------------------------------------------------------------------
 

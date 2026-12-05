@@ -32,6 +32,15 @@ Entries are newest first.
 
 ---
 
+## 2026-12-04 (`claude-usage-override set` refuses inside a Claude Code sandbox)
+
+`set` now refuses (exit 1, writing nothing) when it runs inside a Claude Code sandbox, recognized by
+`SANDBOX_RUNTIME` in the environment or, on Linux, bubblewrap as pid 1. It was documented as a
+terminal act but refused only when the sandbox happened to deny the write, so a session given a
+write grant on `~/.local/state` could lift every usage throttle itself. `status` and `clear` are
+unchanged and run anywhere. Nothing to do; a session that needs an override asks the person who owns
+the subscription.
+
 ## 2026-12-04 (the domain decides nothing: six per-machine switches replace every `domain` test; ACTION: `chezmoi init`, then set the switches, before the apply)
 
 Every choice the base made by `domain` is now a switch of its own in the `[data]` of the generated
