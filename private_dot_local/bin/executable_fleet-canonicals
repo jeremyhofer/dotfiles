@@ -2105,10 +2105,10 @@ def parent_pid(pid: int):
 def self_pid_from_rows(rows) -> str:
     """The pid of the session this command is running inside, if it is listed ("" when not): never
     signaled, because killing it mid-run would look exactly like a crash. The harness's session id
-    first (it is not exported into a session's own shell, so this seldom answers); else this
-    process's ancestors, against the listed pids. The sessions list carries no pid (Claude Code
-    2.1.330 and later), so a row's pids are those of the pid records for its session id (row_pid)."""
-    sid = os.environ.get("CLAUDE_SESSION_ID") or ""
+    first (harness_session_id); else this process's ancestors, against the listed pids. The sessions
+    list carries no pid (Claude Code 2.1.330 and later), so a row's pids are those of the pid records
+    for its session id (row_pid)."""
+    sid = harness_session_id()
     if sid:
         printed = []
         for r in rows:
@@ -2191,11 +2191,19 @@ def row_pid(r, live: bool = True) -> str:
     return ps[0] if ps else ""
 
 
+def harness_session_id() -> str:
+    """The session id Claude Code exports into a session's shell: CLAUDE_CODE_SESSION_ID (read inside a
+    seat on 2.1.337, 2026-12-04, where CLAUDE_SESSION_ID was not set), else CLAUDE_SESSION_ID. Inside a
+    sandbox's pid namespace no pid record matches a process, so this is the only way a seat knows its
+    own row there. "" when neither is set."""
+    return os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CLAUDE_SESSION_ID") or ""
+
+
 def self_session_id() -> str:
-    """The session id of the session this command runs inside: the harness's CLAUDE_SESSION_ID when it
-    is set (seldom: it is not exported into a session's own shell), else the session id of the pid
-    record of the nearest ancestor process that has one. "" when neither answers."""
-    sid = os.environ.get("CLAUDE_SESSION_ID") or ""
+    """The session id of the session this command runs inside: harness_session_id() when it answers,
+    else the session id of the pid record of the nearest ancestor process that has one. "" when
+    neither answers."""
+    sid = harness_session_id()
     if sid:
         return sid
     by_pid = {}

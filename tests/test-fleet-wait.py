@@ -236,6 +236,9 @@ def test_an_unreachable_ci_is_said_at_the_start(fl):
     (fl.tmp / "ci.fail").write_text("")
     p, header = start("--ci", "--heartbeat", "1s", "--interval", "0.2s")
     assert "CI NOT watched: ci-trigger: ssh never reached the node" in header, header
+    # The way a sandboxed seat watches a run instead (the fleet's run-end answer of 2026-11-15): named in
+    # the line, so a seat reading it does not have to find that answer elsewhere.
+    assert "ci-trigger wait <run-id>" in header and "bare" in header, header
     assert finish(p) == (0, "heartbeat 1s")
 
 

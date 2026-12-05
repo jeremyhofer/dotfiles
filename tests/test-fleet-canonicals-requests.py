@@ -1061,6 +1061,33 @@ def test_a_cancel_that_loses_the_claim_race_refuses_and_the_request_runs(fleet, 
     assert not fleet.result_doc(rid) and not audit_for(fleet, rid), "the losing cancel writes nothing"
 
 
+def _killed_mid_withdraw(fleet, rid, audit_written):
+    """The state a withdraw leaves when it is killed after its rename (2026-12-05 02:05Z: Jeremy stopped
+    a director's `follow`, and the request sat renamed `cancelled` under a `waiting` result, with no
+    audit line). The rename is the claim, so the request is withdrawn; only its record is missing."""
+    fleet.plant(rid, "down", "alpha-canonical", HUB)
+    (fleet.Q / (rid + ".result.json")).write_text(json.dumps(
+        {"id": rid, "outcome": "waiting", "check": "human-recent", "detail": "x", "since": int(time.time())}))
+    os.replace(fleet.Q / (rid + ".request.json"), fleet.Q / (rid + ".cancelled.json"))
+    if audit_written:
+        fleet.q.append_audit({"at": int(time.time()), "id": rid, "verb": "down", "name": "alpha-canonical",
+                              "requester": HUB, "outcome": "cancelled", "check": None})
+
+
+@pytest.mark.parametrize("audit_written", [False, True], ids=["before-its-audit-line", "after-its-audit-line"])
+def test_a_withdraw_killed_partway_is_recorded_by_the_next_pass(fleet, audit_written):
+    _killed_mid_withdraw(fleet, "r-kw", audit_written)
+    fleet.serve()
+    doc = fleet.result_doc("r-kw")
+    assert doc.get("outcome") == "cancelled" and doc.get("verb") == "down" and doc.get("name") == "alpha-canonical", \
+        "the runner records the withdrawn request as cancelled: %s" % doc
+    assert [a.get("outcome") for a in audit_for(fleet, "r-kw")] == ["cancelled"], \
+        "exactly one audit line says cancelled: %s" % audit_for(fleet, "r-kw")
+    assert fleet.claude_calls() == "", "nothing ran"
+    fleet.serve()
+    assert len(audit_for(fleet, "r-kw")) == 1, "a later pass records nothing more"
+
+
 def test_a_follow_waiting_on_a_cancelled_request_reports_it(fleet, monkeypatch):
     _follow_setup(fleet, monkeypatch, LINE1)
     _answer(fleet, [{"outcome": "cancelled", "check": None, "detail": "withdrawn by someone"}])
@@ -3591,6 +3618,40 @@ def test_hold_does_not_hold_when_the_transcript_cannot_be_read(fleet):
         "no listed session: the hold does not apply"
 
 
+@pytest.mark.parametrize("verb", ["down", "refresh"])
+def test_hold_never_holds_a_seats_own_request(fleet, verb):
+    # The hold keeps another seat from stopping a session a human is using. A seat that asks to stop
+    # itself has decided, usually because the human just told it to park: holding that request would
+    # delay the refresh the human asked for, or (a prompt under five minutes old) let it go stale.
+    _idle_alpha(fleet, [_typed(60)])
+    ctx = fleet.q.Pass(fleet.q.config())
+    own = fleet.q.check_human_recent({"verb": verb, "name": "alpha-canonical", "requester": "alpha-canonical"}, ctx, Path("x"))
+    assert own is None, "a seat's own %s is not held for a recent prompt: %r" % (verb, own)
+    other = fleet.q.check_human_recent({"verb": verb, "name": "alpha-canonical", "requester": "director-canonical"}, ctx, Path("x"))
+    assert isinstance(other, fleet.q.Wait), "control: another seat's %s is held: %r" % (verb, other)
+
+
+def _aged(fleet, rid, age, check):
+    """A request `age` seconds old whose last pass left it waiting on `check`."""
+    fleet.Q.mkdir(parents=True, exist_ok=True)
+    (fleet.Q / (rid + ".result.json")).write_text(json.dumps(
+        {"id": rid, "outcome": "waiting", "check": check, "detail": "x", "since": int(time.time()) - age}))
+    return {"id": rid, "time": int(time.time()) - age, "verb": "down", "name": "alpha-canonical", "requester": HUB}
+
+
+def test_a_request_held_for_a_human_prompt_lives_until_the_hold_can_end(fleet):
+    # The waiting result promises "held until the prompt is 15 minutes old"; request-max-age (600 s) is
+    # shorter, so a held request went stale before that promise could be kept. While the hold is what
+    # it waits on, it is stale only past request-max-age plus the hold's length.
+    ctx = fleet.q.Pass(fleet.q.config())
+    assert fleet.q.check_age(_aged(fleet, "r-ag1", 660, "human-recent"), ctx, Path("x")) is None, \
+        "a request held 11 minutes for a human prompt is not stale"
+    late = fleet.q.check_age(_aged(fleet, "r-ag2", 600 + 900 + 5, "human-recent"), ctx, Path("x"))
+    assert late and late.startswith("stale"), "past request-max-age plus the hold it is stale: %r" % late
+    busy = fleet.q.check_age(_aged(fleet, "r-ag3", 660, "working"), ctx, Path("x"))
+    assert busy and busy.startswith("stale"), "control: a request waiting on a working seat is stale at 600 s: %r" % busy
+
+
 def test_hold_constant_is_fifteen_minutes(fleet):
     assert fleet.q.HUMAN_RECENT_SECONDS == 900
 
@@ -3999,9 +4060,21 @@ MUTANTS = [
     ("cancel-who", "any seat may cancel another's request",
      "        if who != owner and who not in hubs:", "        if False:", "test_cancel_who_may"),
     ("cancel-claim", "a cancel that lost the claim still reports the request cancelled",
-     "    except FileNotFoundError:\n        return state_of(rid)\n    req = read_request(cancelled) or {}",
-     "    except FileNotFoundError:\n        pass\n    req = read_request(path) or read_request(QUEUE / f\"{rid}.running.json\") or {}",
+     "        except FileNotFoundError:\n            return state_of(rid)\n        record_cancel(rid, read_request(cancelled) or {}, by, why, audit=True)",
+     "        except FileNotFoundError:\n            pass\n        record_cancel(rid, read_request(path) or read_request(QUEUE / f\"{rid}.running.json\") or {}, by, why, audit=True)",
      "test_a_cancel_that_loses_the_claim_race_refuses_and_the_request_runs"),
+    ("unrecorded-cancel", "a withdraw killed after its rename is never recorded",
+     "        record_unrecorded_cancels()\n        ctx = Pass(config())", "        ctx = Pass(config())",
+     "test_a_withdraw_killed_partway_is_recorded_by_the_next_pass[before-its-audit-line]"),
+    ("unrecorded-cancel-twice", "the runner writes a second audit line for a cancel already audited",
+     "audit=not seen)", "audit=True)",
+     "test_a_withdraw_killed_partway_is_recorded_by_the_next_pass[after-its-audit-line]"),
+    ("hold-own-request", "a seat's request to stop itself is held for its human's prompt",
+     '    if req.get("requester") == req.get("name"):\n        # A seat stopping itself', '    if False:\n        # A seat stopping itself',
+     "test_hold_never_holds_a_seats_own_request[refresh]"),
+    ("hold-age", "a request the hold keeps goes stale at request-max-age",
+     "        limit += HUMAN_RECENT_SECONDS\n", "        pass\n",
+     "test_a_request_held_for_a_human_prompt_lives_until_the_hold_can_end"),
     ("follow-sigterm", "follow does not withdraw its request on SIGTERM",
      "        for sig in (signal.SIGINT, signal.SIGTERM):\n            saved[sig]",
      "        for sig in (signal.SIGINT,):\n            saved[sig]", "test_contract_follow_interrupted_while_waiting_withdraws_its_request"),

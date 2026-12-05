@@ -32,6 +32,24 @@ Entries are newest first.
 
 ---
 
+## 2026-12-04 (the request queue: a seat's own stop is never held; a killed cancel is still recorded; a seat knows its own row in a sandbox)
+
+Four behavior changes in `fleet-canonicals`, its request queue and `fleet-wait`; nothing to do.
+
+- **The human-recent hold** (provisional) no longer holds a seat's request to stop or refresh
+  itself, and a request it does hold is stale only after `request-max-age` plus the hold's 15
+  minutes, so a hold ends in a late run instead of a stale refusal.
+- **A cancel killed partway** (a `follow` whose caller stopped it after the rename that withdrew its
+  request) left the request withdrawn with no `cancelled` result and no audit line. Each runner pass
+  now records such a request, writing the audit line only when none exists; a cancel writes its
+  audit line before its result.
+- **A seat recognizes its own row from inside its sandbox.** `down`, `refresh`, `dedupe` and
+  `resume` read `CLAUDE_CODE_SESSION_ID`, which Claude Code exports into a session's shell, before
+  `CLAUDE_SESSION_ID`, which it does not set there. Before, a seat running one of them on its own
+  name did not see that the row was its own.
+- **`fleet-wait --ci`**, when it cannot reach CI (inside a sandbox it usually cannot), names
+  `ci-trigger wait <run-id>`, run bare in the background, as the way to watch a run.
+
 ## 2026-12-04 (`claude-usage-override set` refuses inside a Claude Code sandbox)
 
 `set` now refuses (exit 1, writing nothing) when it runs inside a Claude Code sandbox, recognized by

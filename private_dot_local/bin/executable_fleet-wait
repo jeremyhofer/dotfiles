@@ -36,8 +36,8 @@ record read is made here), and the slot's slot.json ($FLEET_SLOT_STATE, else $FL
 THE CI READ IS OPT-IN, AND IS USUALLY UNAVAILABLE INSIDE A SANDBOX. `ci-trigger` reaches the node by
 ssh, and an agent sandbox lets that through only when `ci-trigger` is the whole command, never as a
 child of this one. With --ci it runs `ci-trigger status` (or $FLEET_WAIT_CI_CMD) at the start; if
-that fails, the first line says CI is not watched and why, and the session reads CI itself, bare,
-on each wake. It is polled every --ci-every (default 2m), not every interval.
+that fails, the first line says CI is not watched and why, and names the way to watch a run instead:
+`ci-trigger wait <run-id>`, run bare as the whole command in the background. It is polled every --ci-every (default 2m), not every interval.
 
 --once checks once, one interval after the start: exit 0 with the events, or exit 1 with none. It
 is for tests and scripts that must not block. SIGTERM or SIGINT ends the wait with "stopped" and
@@ -199,7 +199,9 @@ class Watch:
         self.ci_note = "not watched (no --ci)"
         if ci:
             self.ci, why = ci_read()
-            self.ci_note = f"watched ({self.ci})" if self.ci else f"NOT watched: {why}"
+            self.ci_note = (f"watched ({self.ci})" if self.ci else
+                            f"NOT watched: {why} (to watch a run, run `ci-trigger wait <run-id>` bare, "
+                            f"in the background)")
 
     def header(self, heartbeat: str) -> str:
         if self.seats is None:

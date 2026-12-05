@@ -51,8 +51,10 @@ Only a positive reading of work waits; a listing or transcript that cannot be re
 A `down` OR `refresh` OF A SEAT A HUMAN PROMPTED RECENTLY WAITS TOO (provisional). No signal says a
 human is attached to a session, so the age of the seat's LAST TYPED PROMPT in its transcript stands in
 for one: while it is younger than HUMAN_RECENT_SECONDS (15 minutes) the request stays queued with a
-`waiting` result naming the age. A stand-in, to be replaced if an attach signal appears. See
-typed_prompt_text for what counts as typed.
+`waiting` result naming the age. A seat's request to stop ITSELF is never held: it has decided, usually
+on its human's word to park. A held request is stale only past request-max-age plus the hold's 15
+minutes, so the hold ends in a late run rather than a stale refusal. A stand-in, to be replaced if an
+attach signal appears. See typed_prompt_text for what counts as typed.
 
 A `refresh` or `resume` MAY CARRY A MESSAGE (provisional): `request refresh <name> --message <text>` (at most
 2,000 characters, refused above that) is appended to the prompt of the session the runner launches or wakes, after a
@@ -85,7 +87,8 @@ HOLD_VERBS = STOPPING                           # the verbs held while a human p
 # PROVISIONAL, pending the operator's answer: a `down` or `refresh` is held while the target's
 # last TYPED prompt is younger than this. The age of that prompt is a STAND-IN for "a human is attached
 # to this session", a signal the session record does not carry; replace the check with the real one if
-# one appears. One constant, one check (check_human_recent), its own tests: a revert is those three.
+# one appears. One constant, one check (check_human_recent), check_age's `held` branch, its own tests:
+# a revert is those four.
 HUMAN_RECENT_SECONDS = 900                      # 15 minutes
 RETAIN_SECONDS = 7 * 24 * 3600
 VERB_TIMEOUT = 600
@@ -495,20 +498,49 @@ def withdraw(rid: str, by: str, why: str) -> tuple[str, str]:
     was already taken. Who may withdraw is the caller's check; this is the one place it is done."""
     path = QUEUE / f"{rid}.request.json"
     cancelled = QUEUE / f"{rid}.cancelled.json"
-    try:
-        os.replace(path, cancelled)       # the claim: a missing source means the runner (or another cancel) won
-    except FileNotFoundError:
-        return state_of(rid)
-    req = read_request(cancelled) or {}
-    t = now()
-    result = {"id": rid, "at": t, "verb": req.get("verb"), "name": req.get("name"),
-              "requester": req.get("requester"), "reason": req.get("reason"),
-              "outcome": "cancelled", "check": None, "cancelled_by": by, "detail": why}
-    write_atomic(QUEUE / f"{rid}.result.json", result)
-    append_audit({"at": t, "id": rid, "verb": req.get("verb"), "name": req.get("name"),
-                  "requester": req.get("requester"), "outcome": "cancelled", "check": None,
-                  "cancelled_by": by, "detail": why})
+    with open(QUEUE / ".withdraw.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            os.replace(path, cancelled)   # the claim: a missing source means the runner (or another cancel) won
+        except FileNotFoundError:
+            return state_of(rid)
+        record_cancel(rid, read_request(cancelled) or {}, by, why, audit=True)
     return "withdrawn", ""
+
+
+def record_cancel(rid: str, req: dict, by: str | None, why: str, audit: bool) -> None:
+    """The record of a withdrawn request: its audit line FIRST, then its result. A withdraw killed
+    between the two (a `follow` its caller stopped, 2026-12-05) leaves a result that does not say
+    cancelled, which record_unrecorded_cancels finds; a result that says cancelled always has its line."""
+    t = now()
+    if audit:
+        append_audit({"at": t, "id": rid, "verb": req.get("verb"), "name": req.get("name"),
+                      "requester": req.get("requester"), "outcome": "cancelled", "check": None,
+                      "cancelled_by": by, "detail": why})
+    write_atomic(QUEUE / f"{rid}.result.json",
+                 {"id": rid, "at": t, "verb": req.get("verb"), "name": req.get("name"),
+                  "requester": req.get("requester"), "reason": req.get("reason"),
+                  "outcome": "cancelled", "check": None, "cancelled_by": by, "detail": why})
+
+
+def record_unrecorded_cancels() -> None:
+    """Record every withdrawn request whose result does not say cancelled: its withdraw was killed
+    after the rename that withdrew it, or a runner pass that began before the cancel wrote `waiting`
+    over its result. Under the withdraw lock, so a withdraw in progress is never recorded twice; the
+    audit line is written only when none says this request was cancelled."""
+    with open(QUEUE / ".withdraw.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        audit = None
+        for p in sorted(QUEUE.glob("*.cancelled.json")):
+            rid = p.name[: -len(".cancelled.json")]
+            if (read_request(QUEUE / f"{rid}.result.json") or {}).get("outcome") == "cancelled":
+                continue
+            if audit is None:
+                audit = read_audit()
+            seen = any(a.get("id") == rid and a.get("outcome") == "cancelled" for a in audit)
+            record_cancel(rid, read_request(p) or {}, None,
+                          "withdrawn; the process that withdrew it ended before recording it, so the "
+                          "runner recorded it", audit=not seen)
 
 
 def cmd_cancel(argv: list[str], usage: str) -> int:
@@ -867,9 +899,15 @@ def check_paused(req: dict, ctx: Pass, path: Path) -> str | None:
 def check_age(req: dict, ctx: Pass, path: Path) -> str | None:
     limit = as_int(ctx.cfg, "request-max-age")
     age = ctx.t - req["time"]
+    prior = read_request(QUEUE / f"{req['id']}.result.json") or {} if age > limit else {}
+    held = prior.get("outcome") == "waiting" and prior.get("check") == "human-recent"
+    if held:
+        # PROVISIONAL, with the hold: a request the hold is keeping lives until the hold could have
+        # ended, so "held until the prompt is 15 minutes old" is a promise the runner can keep.
+        limit += HUMAN_RECENT_SECONDS
     if age > limit:
-        why = f"stale: written {age}s ago, more than request-max-age ({limit}s)"
-        prior = read_request(QUEUE / f"{req['id']}.result.json") or {}
+        why = (f"stale: written {age}s ago, more than request-max-age ({limit}s)" if not held else
+               f"stale: written {age}s ago, more than request-max-age plus the hold ({limit}s)")
         if prior.get("outcome") == "waiting":
             why += (f"; it had waited since {stamp(int(prior.get('since') or 0))} because "
                     f"{prior.get('detail')}")
@@ -1140,6 +1178,9 @@ def check_human_recent(req: dict, ctx: Pass, path: Path) -> str | None:
     if one appears. Where the session or its transcript cannot be found or read, nothing is held on
     this account: the working check has already refused what it cannot read."""
     if req["verb"] not in HOLD_VERBS:
+        return None
+    if req.get("requester") == req.get("name"):
+        # A seat stopping itself has decided, usually on its human's word to park: never held.
         return None
     live = ctx.live()
     row = newest_row(live, req["name"]) if live else None
@@ -1874,6 +1915,7 @@ def serve_pass() -> None:
         except OSError:
             print("serve-requests: another runner is serving the queue; leaving it to that one")
             return
+        record_unrecorded_cancels()
         ctx = Pass(config())
         for path, _ in ctx.snapshot:
             if path.exists():

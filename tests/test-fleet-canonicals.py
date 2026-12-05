@@ -932,8 +932,9 @@ def test_down_names_the_session_it_closes(fx):
 
 def test_down_identifies_its_own_session_by_process_ancestry(fx):
     # Must never signal the session it runs in: a self-kill mid-run is indistinguishable from a crash.
-    # CLAUDE_SESSION_ID is NOT exported into the shell a session runs its own commands in, so on the
-    # real path the guard resolves the session by walking process ancestry. This process is an
+    # With no session variable set (the fixture strips CLAUDE_*; a seat's shell carries
+    # CLAUDE_CODE_SESSION_ID, tested below), the guard resolves the session by walking process
+    # ancestry, the path a shell outside Claude Code takes. This process is an
     # ancestor of the tool spawned below, so a fixture naming it is exactly the real shape: a listed
     # session that is an ancestor, and no env var. --dry-run is mandatory: the check runs before the
     # close either way, but a regression without it would TERM this very process.
@@ -4530,6 +4531,24 @@ def test_down_names_its_own_session_by_id_when_its_process_cannot_be_seen(fx):
     r = fx.run("down", "self-canonical", "--dry-run", env={"FLEET_AGENTS_JSON_CMD": fx.cat(p), "CLAUDE_SESSION_ID": "sx"})
     chk("is this session" in r.out and "would stop" not in r.out, "down leaves its own row alone when it knows only the session id",
         "down would close its own session (rc=%s): %s" % (r.rc, r.out))
+
+
+@pytest.mark.parametrize("verb", ["down", "dedupe"])
+def test_a_seat_names_its_own_session_by_the_variable_claude_code_exports(fx, verb):
+    # Claude Code exports CLAUDE_CODE_SESSION_ID into a session's shell (read inside a seat on 2.1.337,
+    # 2026-12-04); CLAUDE_SESSION_ID is not set there. Inside a sandbox the pid records cannot be
+    # matched to a process, so this variable is the only way a seat recognizes its own row.
+    if verb == "down":      # the fixture of the CLAUDE_SESSION_ID case above, which passes the gate
+        rows, name, env = [real_row("self", "self-canonical", "sx", 1)], "self-canonical", {}
+    else:                   # dedupe needs a rostered name and a second row to keep
+        rows = [real_row("self", "beta-canonical", "sx", 1), real_row("new1", "beta-canonical", "s-new", 9000)]
+        name, env = "beta-canonical", rost(fx)
+    p = fx.agents("rp-self-cc-%s.json" % verb, rows)
+    env = dict(env, FLEET_AGENTS_JSON_CMD=fx.cat(p), CLAUDE_CODE_SESSION_ID="sx")
+    r = fx.run(verb, name, "--dry-run", env=env)
+    chk("is this session" in r.out and "would stop" not in r.out and "would close" not in r.out,
+        "%s leaves its own row alone when CLAUDE_CODE_SESSION_ID names it" % verb,
+        "%s would close its own session (rc=%s): %s" % (verb, r.rc, r.out))
 
 
 def test_dedupe_names_its_own_session_by_the_pid_record_of_an_ancestor(fx):
