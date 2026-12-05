@@ -49,8 +49,11 @@ export {{ .name }}="{{ .value }}"
 {{ end -}}
 {{ if and (get . "miseActive") (or (not (hasKey . "sopsSecrets")) .sopsSecrets) -}}
 # The SOPS age key's file, in the runtime directory, where sops-key-loader writes it at login; the
-# same value ~/.config/environment.d gives the user manager.
-export SOPS_AGE_KEY_FILE="{{ .sops_age_key_file }}"
+# same value ~/.config/environment.d gives the user manager. A context with no XDG_RUNTIME_DIR (cron,
+# `su`, a system service run as this user) gets the directory systemd would have given it,
+# /run/user/<uid>, so it reads the key while the user's runtime directory exists, rather than a file
+# at the filesystem root, which never does. $UID is zsh's own, so this starts no process.
+export SOPS_AGE_KEY_FILE="{{ .sops_age_key_file | replace "${XDG_RUNTIME_DIR}" "${XDG_RUNTIME_DIR:-/run/user/$UID}" }}"
 {{ end -}}
 {{- end }}
 

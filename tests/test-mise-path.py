@@ -190,6 +190,17 @@ def test_zshenv_on_puts_the_shims_first_and_exports_the_variables(tmp_path, os_n
 
 
 @needs_zsh
+@pytest.mark.parametrize("runtime", ["unset", "empty"])
+def test_zshenv_on_without_a_runtime_directory_names_the_uids(tmp_path, runtime):
+    """A context with no XDG_RUNTIME_DIR (cron, `su`) gets /run/user/<uid>, not /sops-age-key.txt."""
+    preamble = "unset XDG_RUNTIME_DIR\n" if runtime == "unset" else "XDG_RUNTIME_DIR=\n"
+    out = sourced(tmp_path, [zshenv(tmp_path, "linux", "on")], 'print -r -- "${SOPS_AGE_KEY_FILE-}"\n',
+                  preamble=preamble)
+    assert out.returncode == 0 and not out.stderr, out.stderr
+    assert out.stdout.strip() == f"/run/user/{os.getuid()}/sops-age-key.txt"
+
+
+@needs_zsh
 @pytest.mark.parametrize("os_name", OSES)
 @pytest.mark.parametrize("flag", ["off", "absent"])
 def test_zshenv_off_sets_nothing_of_mise(tmp_path, os_name, flag):
