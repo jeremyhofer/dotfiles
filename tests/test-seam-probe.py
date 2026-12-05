@@ -921,7 +921,10 @@ if argv[:1] == ["--version"]:
 if argv[:1] == ["agents"] and os.environ.get("FAKE_CLAUDE_AGENTS") == "fail":
     print("boom"); sys.exit(1)
 if argv[:1] == ["agents"]:
-    print(json.dumps(rows if "--all" in argv else [r for r in rows if r["state"] != "stopped"])); sys.exit(0)
+    # FAKE_CLAUDE_ACTIVE=all: the active listing also carries a row `--all` reads as stopped, so
+    # only the active read can tell that session is live.
+    keep_all = "--all" in argv or os.environ.get("FAKE_CLAUDE_ACTIVE") == "all"
+    print(json.dumps(rows if keep_all else [r for r in rows if r["state"] != "stopped"])); sys.exit(0)
 if argv[:1] == ["stop"]:
     # The session's process ends: its pid record (when the fake writes one, naming the test's own
     # pid) goes. FAKE_CLAUDE_STOP=ignore: nothing changes; listing-stays: the process ends and its
@@ -1608,6 +1611,27 @@ def test_a_stop_whose_process_stays_is_not_confirmed(fake, tmp_path):
     tool(fake, "run", "s", "--yes", extra_env={**stop_records(fake, tmp_path), "FAKE_CLAUDE_STOP": "ignore"})
     out = (d / "stop.out").read_text()
     assert (d / "stop").read_text().strip() == "3" and "process: process present" in out, out
+
+
+def test_a_session_read_as_live_by_its_row_takes_no_active_listing_read(fake):
+    # Each liveness read once started `claude agents --json` twice, with and without --all; the
+    # active read can only add `live`, so a row whose state already says live needs no second read.
+    # The stop is ignored, so every read of the session, its cleanup's included, finds it working.
+    d = make_suite(fake, {"c": (STOP, '"real"')})
+    tool(fake, "run", "s", "--yes", extra_env={"FAKE_CLAUDE_STOP": "ignore"})
+    assert (d / "stop").read_text().strip() == "3", (d / "stop.out").read_text()
+    reads = [c["argv"] for c in calls(fake, "agents")]
+    assert reads and all("--all" in a for a in reads), reads
+    assert "in the active listing: not read" in (d / "stop.out").read_text()
+
+
+def test_a_session_only_the_active_listing_shows_live_is_not_confirmed_stopped(fake):
+    # The active read is still made for a row that reads stopped: there it alone can say live.
+    d = make_suite(fake, {"c": (STOP, '"real"')})
+    tool(fake, "run", "s", "--yes", extra_env={"FAKE_CLAUDE_ACTIVE": "all"})
+    out = (d / "stop.out").read_text()
+    assert (d / "stop").read_text().strip() == "3" and "state=stopped" in out, out
+    assert "in the active listing: 1" in out, out
 
 
 def test_unconfirmed_stop_is_inconclusive(fake):

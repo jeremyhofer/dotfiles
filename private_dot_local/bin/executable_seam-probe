@@ -1092,18 +1092,25 @@ def pid_alive(pid) -> bool:
 
 def liveness(sid: str) -> tuple[str, str]:
     """gone, stopped, live or unknown, and what was seen. Live when the session is in the active
-    listing, has a live pid, or shows a working state; a row with none of these is stopped."""
-    everything, active = listing(True), listing(False)
-    if everything is None or active is None:
+    listing, has a live pid, or shows a working state; a row with none of these is stopped.
+    Each listing read starts `claude`, so the active listing is read only when the rows alone do
+    not already say live: it can add `live` (a stopped session holding a scheduled job was measured
+    to stay `working` there), never take it away. `--all` is read first, since only it can say gone."""
+    everything = listing(True)
+    if everything is None:
         return "unknown", "the agents listing failed"
     rows = [r for r in everything if r.get("id") == sid]
     if not rows:
         return "gone", f"no row for {sid}"
-    n_active = sum(1 for r in active if r.get("id") == sid)
     seen = "; ".join(f"state={r.get('state', '-')} pid={r.get('pid', '-')}" for r in rows)
-    live = (n_active > 0 or any(pid_alive(r.get("pid")) for r in rows if r.get("pid") is not None)
-            or any(str(r.get("state", "")).lower() in LIVE_STATES for r in rows))
-    return ("live" if live else "stopped"), f"{seen}; in the active listing: {n_active}"
+    if (any(pid_alive(r.get("pid")) for r in rows if r.get("pid") is not None)
+            or any(str(r.get("state", "")).lower() in LIVE_STATES for r in rows)):
+        return "live", f"{seen}; in the active listing: not read"
+    active = listing(False)
+    if active is None:
+        return "unknown", f"{seen}; the active agents listing failed"
+    n_active = sum(1 for r in active if r.get("id") == sid)
+    return ("live" if n_active else "stopped"), f"{seen}; in the active listing: {n_active}"
 
 
 def confirm_stopped(sid: str, seconds: float, uuid: str | None = None) -> tuple[bool, str]:
