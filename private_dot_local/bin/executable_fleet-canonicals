@@ -4394,6 +4394,9 @@ def update_checkout(name: str) -> None:
         out("checkout %-24s fleet-repo update exited %d; launching anyway\n" % (name, rc))
 
 
+LAUNCH_TIMES: dict = {}   # name -> (checkout update seconds, claude launch seconds), for up's report
+
+
 def launch_canonical(name: str) -> int:
     """Compose and run the launch from the declaration; its exit status. The prompt is composed here, from
     one template: it describes what the session is and names the handoff as the previous session's record
@@ -4437,7 +4440,9 @@ def launch_canonical(name: str) -> int:
         return 1
     if not record_tmproot(name, root):
         return 1
+    t_update = time.monotonic()
     update_checkout(name)
+    t_update = time.monotonic() - t_update
     argv = launch_argv(name, model, ctx.args, settings, prompt)
     cwd = "%s/%s" % (FLEET_ROOT, d)
     env = launch_environ(fragment, cwd)
@@ -4446,8 +4451,10 @@ def launch_canonical(name: str) -> int:
     exe = find_exe(claude_bin(), env.get("PATH"))
     sys.stdout.flush()
     sys.stderr.flush()
+    t_claude = time.monotonic()
     try:
         p = subprocess.run([exe or claude_bin()] + argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL)
+        LAUNCH_TIMES[name] = (t_update, time.monotonic() - t_claude)
     except PermissionError:
         err("%s: %s: Permission denied\n" % (ARGV0, claude_bin()))
         return 126
@@ -4559,6 +4566,7 @@ def cmd_up(args: list, gate_done: bool = False) -> int:
         # With names given, consider only those; bare `up` considers every missing seat that autostarts.
         if wanted and (" %s " % name) not in (" %s " % wanted):
             continue
+        t_seat = time.monotonic()
         count, bad = count_named(rows, name)
         if bad:
             err(bad)
@@ -4703,9 +4711,15 @@ def cmd_up(args: list, gate_done: bool = False) -> int:
             refused = 1
             continue
         out("starting %-23s %s\n" % (name, script))
+        t_checks = time.monotonic() - t_seat
         # The launch's EXIT STATUS is the only evidence the session actually started: a failed launch must
         # not print "started 1" and return 0.
         rc = launch_canonical(name)
+        # Where each start's time went, so a slow multi-seat `up` (seen at work, 2026-12-04) says whether
+        # this loop, the checkout update or Claude Code's own launch grew.
+        if name in LAUNCH_TIMES:
+            t_up, t_cl = LAUNCH_TIMES[name]
+            out("launched %-23s checks %.1fs, checkout %.1fs, claude %.1fs\n" % (name, t_checks, t_up, t_cl))
         if rc != 0:
             err("FAILED  %-24s launch exited %s\n" % (name, rc))
             failed = 1

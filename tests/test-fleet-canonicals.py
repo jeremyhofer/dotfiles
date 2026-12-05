@@ -765,6 +765,26 @@ def test_up_launches_when_no_holder_appears(fx):
         "up launches when no holder appears (race control)", "race control did not launch: %s" % out)
 
 
+def test_up_reports_each_seats_check_checkout_and_launch_times(fx):
+    # Jeremy, 2026-12-04, at work: `up` with several seats seemed slower for each seat it had already
+    # started. Its own checks were measured flat (about 24 ms a seat over eight, as live sessions
+    # accumulated), so each start says where its time went, and an ordinary `up` at work reads it.
+    slow = fx.T / "slow-claude"
+    slow.write_text("#!/bin/sh\ncase \" $* \" in *' --help '*) exit 0 ;; esac\nsleep 0.4\n")
+    slow.chmod(0o755)
+    rq = fx.T / "race"
+    rq.mkdir()
+    (rq / "listing.py").write_text(RACE_LISTING)
+    out = fx.run("up", "delta-canonical", env={"RACE_COUNT": rq / "count", "RACE_AT": 99,
+                                               "RACE_LISTING_FILE": fx.T / "agents.json",
+                                               "FLEET_AGENTS_JSON_ALL_CMD": "python3 %s" % (rq / "listing.py"),
+                                               "FLEET_CLAUDE_CMD": slow}).out
+    m = re.search(r"^launched delta-canonical +checks ([0-9.]+)s, checkout ([0-9.]+)s, claude ([0-9.]+)s$", out, re.M)
+    chk(m is not None and float(m.group(3)) >= 0.4 and float(m.group(1)) < 5,
+        "up says how long each seat's checks, checkout update and claude launch took",
+        "no timing line, or the launch's 0.4 s not in its claude figure: %s" % out)
+
+
 def test_up_rechecks_the_holder_just_before_launching(fx):
     out = race_up(fx, 1).out
     chk(seq(out, "REFUSED", "delta-canonical", "took the name while up was checking", "pid 4343")

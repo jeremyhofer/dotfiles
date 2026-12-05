@@ -32,6 +32,18 @@ Entries are newest first.
 
 ---
 
+## 2026-12-04 (`up` says where each seat's start spent its time; nothing to do)
+
+Nothing to do. Pull and apply as usual.
+
+After each seat it starts, `fleet-canonicals up` prints `launched <name> checks <s>, checkout <s>,
+claude <s>`: its own checks for that seat, the checkout update before the launch, and Claude Code's
+`claude --bg` call. An `up` of several seats that slows with each seat started says, from its own
+output, which of the three grew. Measured with eight seats under the test harness, `up`'s checks
+stayed flat at about 24 ms a seat as live sessions accumulated.
+
+---
+
 ## 2026-12-04 (`up` refuses a seat the request queue is about to start; nothing to do)
 
 Nothing to do. Pull and apply as usual.
