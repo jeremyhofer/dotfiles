@@ -3029,3 +3029,213 @@ def test_profile_stanza_needs_a_curve(tmp_path, capsys):
     res.write_text("")
     assert run_main("report", "--results", res, "--profile-stanza") == 2
     assert "--curve" in capsys.readouterr().err
+
+
+# ---- CPU of the whole subtree ------------------------------------------------------------
+
+LINUX = sys.platform.startswith("linux")
+BURN = "import time\nt=time.process_time()\nwhile time.process_time()-t<{s}: pass"
+
+
+@pytest.mark.skipif(not LINUX, reason="the child subreaper is Linux's prctl")
+def test_an_orphans_cpu_is_charged_to_the_sample_that_started_it(tmp_path):
+    """A test suite's fakes detach processes that outlive their parent. Reparented to init they are
+    reaped there, and wait4 never sees their CPU: measured 2026-12-05, such an orphan read 0.0 s."""
+    burn = BURN.format(s=0.5)
+    rc, wall, cpu, info = lt.measure(["sh", "-c", f"python3 -c '{burn}' & exit 0"], tmp_path,
+                                     tmp_path / "o.log")
+    assert rc == 0
+    assert cpu >= 0.4, (cpu, info)
+    assert info == {"cpu_scope": "subtree", "orphans_left": 0}
+
+
+@pytest.mark.skipif(not LINUX, reason="the child subreaper is Linux's prctl")
+def test_an_orphan_is_reaped_when_it_ends_not_when_the_command_does(tmp_path):
+    """Reaping only at the end left each finished orphan a zombie, which `kill -0` still finds:
+    measured 2026-12-05, a suite's teardown waits for its fakes to go and 35 tests failed."""
+    pidfile = tmp_path / "pid"
+    script = f"(sleep 0.2 & echo $! > {pidfile}); sleep 1.5; if kill -0 $(cat {pidfile}) 2>/dev/null; then exit 9; fi"
+    rc, _, _, _ = lt.measure(["sh", "-c", script], tmp_path, tmp_path / "o.log")
+    assert rc == 0
+
+
+@pytest.mark.skipif(not LINUX, reason="the child subreaper is Linux's prctl")
+def test_an_orphan_still_running_after_the_grace_is_counted_and_left_running(tmp_path):
+    pidfile = tmp_path / "pid"
+    t0 = time.monotonic()
+    try:
+        rc, wall, _, info = lt.measure(["sh", "-c", f"(sleep 30 & echo $! > {pidfile}); exit 0"], tmp_path,
+                                       tmp_path / "o.log", orphan_grace=0.3)
+        assert time.monotonic() - t0 < 5
+        assert rc == 0 and info["orphans_left"] == 1
+        os.kill(int(pidfile.read_text()), 0)  # still running: left, not killed
+    finally:
+        if pidfile.exists():
+            try:
+                os.kill(int(pidfile.read_text()), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+
+@pytest.mark.skipif(not LINUX, reason="the child subreaper is Linux's prctl")
+def test_wall_time_ends_when_the_command_does_not_when_its_orphans_do(tmp_path):
+    rc, wall, _, info = lt.measure(["sh", "-c", "sleep 1 & exit 0"], tmp_path, tmp_path / "o.log")
+    assert rc == 0 and info["orphans_left"] == 0
+    assert wall < 0.6, wall
+
+
+@pytest.mark.skipif(not LINUX, reason="the child subreaper is Linux's prctl")
+def test_a_command_killed_by_a_signal_reports_that_signal(tmp_path):
+    assert lt.measure(["sh", "-c", "kill -9 $$"], tmp_path, tmp_path / "o.log")[0] == -9
+
+
+@pytest.mark.skipif(not LINUX, reason="the child subreaper is Linux's prctl")
+def test_the_reapers_own_cpu_is_not_charged_to_the_sample(tmp_path):
+    """The reaper is an interpreter: starting it costs tens of milliseconds of CPU that is not the loop's."""
+    assert lt.measure(["true"], tmp_path, tmp_path / "o.log")[2] < 0.015
+
+def test_without_a_subreaper_the_cpu_is_the_waited_childrens_and_the_record_says_so(tmp_path, monkeypatch):
+    monkeypatch.setattr(lt, "SUBREAPER", False)
+    rc, _, cpu, info = lt.measure(["python3", "-c", BURN.format(s=0.2)], tmp_path, tmp_path / "o.log")
+    assert rc == 0 and cpu >= 0.15
+    assert info == {"cpu_scope": "waited", "orphans_left": None}
+
+
+def test_every_record_names_its_cpu_scope(tmp_path, project):
+    p = write_decl(tmp_path, project, '[[loop]]\nid="t"\ncommand=["true"]\n')
+    res = tmp_path / "r.jsonl"
+    run_main("run", p, "t", "--samples", "1", "--results", res, "--max-load", "9999")
+    r = records(res)[0]
+    assert r["cpu_scope"] == ("subtree" if LINUX else "waited")
+    assert "orphans_left" in r
+
+
+# ---- compare: two commits, A B B A -------------------------------------------------------
+
+@pytest.fixture
+def two_commits(tmp_path):
+    """A repo whose VERSION reads `one` at its first commit and `two` at its second, with an
+    uncommitted edit on top and an ignored node_modules a checkout has and an export does not."""
+    root = tmp_path / "proj"
+    root.mkdir()
+    (root / ".gitignore").write_text("node_modules/\n")
+    (root / "VERSION").write_text("one\n")
+    git(root, "init", "-q")
+    git(root, "add", "-A")
+    git(root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "one")
+    (root / "VERSION").write_text("two\n")
+    git(root, "-c", "commit.gpgsign=false", "commit", "-q", "-am", "two")
+    (root / "VERSION").write_text("dirty\n")
+    (root / "node_modules").mkdir()
+    (root / "node_modules" / "dep").write_text("dep\n")
+    shas = [git(root, "rev-parse", r).strip() for r in ("HEAD~1", "HEAD")]
+    return root, shas
+
+
+def compare_decl(tmp_path, root, command='cat VERSION >> {log}'):
+    log = tmp_path / "order.log"
+    p = write_decl(tmp_path, root, f'[[loop]]\nid="v"\ncommand="{command.format(log=log)}"\n')
+    return p, log
+
+
+def test_compare_runs_the_two_commits_in_a_b_b_a_order(tmp_path, two_commits):
+    root, (one, two) = two_commits
+    p, log = compare_decl(tmp_path, root)
+    res = tmp_path / "r.jsonl"
+    assert run_main("compare", p, "v", "--a", "HEAD~1", "--b", "HEAD", "--results", res, "--max-load", "9999") == 0
+    assert log.read_text().split() == ["one", "two", "two", "one"]
+    recs = records(res)
+    assert [r["side"] for r in recs] == ["A", "B", "B", "A"]
+    assert [r["git_head"] for r in recs] == [one, two, two, one]
+    assert [r["sample"] for r in recs] == [0, 0, 1, 1]
+    assert len({r["compare"] for r in recs}) == 1
+    assert {r["ref"] for r in recs} == {"HEAD~1", "HEAD"}
+
+
+def test_compare_repeats_the_pattern_for_each_round(tmp_path, two_commits):
+    root, _ = two_commits
+    p, log = compare_decl(tmp_path, root)
+    assert run_main("compare", p, "v", "--a", "HEAD~1", "--b", "HEAD", "--rounds", "2",
+                    "--results", tmp_path / "r.jsonl", "--max-load", "9999") == 0
+    assert log.read_text().split() == ["one", "two", "two", "one", "one", "two", "two", "one"]
+
+
+def test_compare_never_touches_the_checkout_and_removes_its_trees(tmp_path, two_commits):
+    root, _ = two_commits
+    p, log = compare_decl(tmp_path, root, command="pwd >> {log}")
+    head = git(root, "rev-parse", "HEAD")
+    assert run_main("compare", p, "v", "--a", "HEAD~1", "--b", "HEAD", "--results", tmp_path / "r.jsonl",
+                    "--max-load", "9999") == 0
+    assert (root / "VERSION").read_text() == "dirty\n"
+    assert git(root, "rev-parse", "HEAD") == head
+    dirs = set(log.read_text().split())
+    assert len(dirs) == 2 and str(root) not in dirs
+    assert not any(Path(d).exists() for d in dirs)
+
+
+def test_compare_links_a_named_path_from_the_checkout_into_each_tree(tmp_path, two_commits):
+    root, _ = two_commits
+    p, log = compare_decl(tmp_path, root, command="cat node_modules/dep >> {log}")
+    assert run_main("compare", p, "v", "--a", "HEAD~1", "--b", "HEAD", "--link", "node_modules",
+                    "--results", tmp_path / "r.jsonl", "--max-load", "9999") == 0
+    assert log.read_text().split() == ["dep"] * 4
+
+
+def test_compare_refuses_a_link_the_checkout_lacks_and_runs_nothing(tmp_path, two_commits, capsys):
+    root, _ = two_commits
+    p, log = compare_decl(tmp_path, root)
+    assert run_main("compare", p, "v", "--a", "HEAD~1", "--b", "HEAD", "--link", "nope",
+                    "--results", tmp_path / "r.jsonl", "--max-load", "9999") == 2
+    assert not log.exists()
+    assert "nope" in capsys.readouterr().err
+
+
+def test_compare_refuses_an_unknown_ref_and_runs_nothing(tmp_path, two_commits, capsys):
+    root, _ = two_commits
+    p, log = compare_decl(tmp_path, root)
+    assert run_main("compare", p, "v", "--a", "no-such-ref", "--b", "HEAD", "--results", tmp_path / "r.jsonl",
+                    "--max-load", "9999") == 2
+    assert not log.exists()
+    assert "no-such-ref" in capsys.readouterr().err
+
+
+def test_compare_refuses_while_another_session_holds_the_slot(tmp_path, two_commits, monkeypatch):
+    root, _ = two_commits
+    p, log = compare_decl(tmp_path, root)
+    stub = tmp_path / "slot"
+    stub.write_text("#!/bin/sh\necho 'held by someone-else'\nexit 1\n")
+    stub.chmod(0o755)
+    monkeypatch.setenv("LOOP_TIME_SLOT_CMD", str(stub))
+    assert run_main("compare", p, "v", "--a", "HEAD~1", "--b", "HEAD", "--results", tmp_path / "r.jsonl",
+                    "--max-load", "9999") == lt.EXIT_SLOT
+    assert not log.exists()
+
+
+def test_compare_summary_gives_each_sides_means_and_b_against_a():
+    recs = [{"compare": "c", "side": s, "ref": ref, "git_head": h, "wall_seconds": w, "cpu_seconds": c,
+             "exit_code": 0, "start": {"load1": 1.0}, "end": {"load1": 2.0}}
+            for s, ref, h, w, c in (("A", "main", "a" * 40, 100.0, 500.0), ("B", "head", "b" * 40, 70.0, 400.0),
+                                    ("B", "head", "b" * 40, 60.0, 300.0), ("A", "main", "a" * 40, 80.0, 400.0))]
+    s = lt.compare_summary(recs)
+    assert s["A"]["wall_mean"] == 90.0 and s["B"]["wall_mean"] == 65.0
+    assert s["A"]["cpu_mean"] == 450.0 and s["B"]["cpu_mean"] == 350.0
+    assert s["wall_change"] == pytest.approx(-25 / 90)
+    assert s["cpu_change"] == pytest.approx(-100 / 450)
+    assert s["failed"] == 0
+
+
+def test_compare_summary_leaves_failed_runs_out_of_the_means_and_counts_them():
+    recs = [{"compare": "c", "side": "A", "wall_seconds": 10.0, "cpu_seconds": 5.0, "exit_code": 0},
+            {"compare": "c", "side": "A", "wall_seconds": 1.0, "cpu_seconds": 1.0, "exit_code": 1},
+            {"compare": "c", "side": "B", "wall_seconds": 20.0, "cpu_seconds": 8.0, "exit_code": 0}]
+    s = lt.compare_summary(recs)
+    assert s["A"]["wall_mean"] == 10.0 and s["failed"] == 1
+
+
+def test_report_keeps_the_two_sides_of_a_compare_apart(tmp_path, two_commits):
+    root, _ = two_commits
+    p, _ = compare_decl(tmp_path, root)
+    res = tmp_path / "r.jsonl"
+    run_main("compare", p, "v", "--a", "HEAD~1", "--b", "HEAD", "--results", res, "--max-load", "9999")
+    groups = lt.summarize(records(res))
+    assert len(groups) == 2 and all(g["samples"] == 2 for g in groups)

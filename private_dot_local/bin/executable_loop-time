@@ -26,10 +26,12 @@ import signal
 import statistics
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
 import tomllib
+import dataclasses
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -102,6 +104,24 @@ A failing member fails the group (exit 1) and the rest are still recorded; a fai
 group; an interrupt kills every member's command. Scenarios and sequences are not offered: members
 would edit the same file. cpu_seconds is each command's own, so concurrent members do not charge
 one another.
+
+compare: `compare <decl> <loop> --a REF --b REF [--rounds N] [--link PATH]` times one loop at two
+commits. Each commit's tracked files are exported with `git archive` into its own tree under the
+project's scratch directory, so the checkout (its HEAD, its uncommitted edits) is never read or
+touched; the declaration's root and every loop's cwd are taken inside each tree. The runs go A B B A,
+repeated --rounds times: A's runs sit at positions 1 and 4 and B's at 2 and 3, so a machine that
+drifts steadily (load rising, a cache warming) moves both sides' means alike, where A A B B would
+charge the drift to B. CPU seconds rise with load as wall time does, so only runs adjacent in time
+compare. What a commit does not carry (node_modules) is linked in from the checkout with --link,
+the same for both sides; each side gets its own {scratch}. Records carry `compare`, `side`, `ref` and
+`git_head` (the commit); the summary gives each side's mean wall and CPU over its passing runs and B
+against A. For a timing to stand, hold the slot: `fleet-slot wait --held -- loop-time compare ...`.
+
+cpu: on Linux each command runs under a reaper that makes itself the subreaper of everything below
+it, reaps each process as it ends, and is subtracted out: cpu_seconds is the whole subtree's, orphans
+included (cpu_scope "subtree"). A process still running 2 s after the command ends is left running
+and counted in `orphans_left`; its later CPU is not charged. Elsewhere cpu_seconds is what wait4
+reports, the descendants that were waited for (cpu_scope "waited"); an orphan's CPU reads as none.
 
 pressure: while each sample's command runs, a thread reads the machine's pressure about once a second
 (--pressure-interval, --no-pressure) and the record's `pressure` gives, per series, peak, median, p90
@@ -958,31 +978,121 @@ def caller_env():
 
 _LIVE_PROCS = set()
 
+# Linux only: prctl(PR_SET_CHILD_SUBREAPER) makes a process the reaper of every orphan below it.
+SUBREAPER = sys.platform.startswith("linux")
+# Seconds the reaper keeps reaping orphans after the command itself has ended. One still running then
+# is left running and counted in the record's orphans_left; its CPU from then on is not charged.
+ORPHAN_GRACE = 2.0
 
-def measure(argv, cwd, out_path, env=None):
-    """Run argv with output captured to out_path. Returns (exit code, wall s, the child's own CPU s).
+# The reaper: a small interpreter between loop-time and the measured command. It declares itself the
+# subreaper, starts the command, and reaps every process below it AS EACH ONE ENDS, so a detached
+# orphan's CPU joins the reaper's children total instead of init's, and a finished orphan never lingers
+# as a zombie that the command's own teardown would see as still alive (reaping only at the end failed
+# 35 of a suite's tests that way, 2026-12-05). When the command ends it writes, on fd STATUS_FD: the
+# command's exit code, the moment it ended (CLOCK_MONOTONIC, comparable with loop-time's own clock), how
+# many orphans were still running when the grace ran out, and its own CPU, which loop-time subtracts;
+# then it leaves by os._exit, since an interpreter's shutdown after that reading would be charged.
+REAPER = r"""
+import ctypes, os, signal, sys, time
+grace, fd, argv = float(sys.argv[1]), int(sys.argv[2]), sys.argv[3:]
+libc = ctypes.CDLL(None, use_errno=True)
+libc.prctl(36, 1, 0, 0, 0)
+me = os.getpid()
+pid = os.fork()
+if pid == 0:
+    os.close(fd)
+    libc.prctl(1, signal.SIGKILL, 0, 0, 0)
+    if os.getppid() != me:
+        os._exit(137)
+    try:
+        os.execvp(argv[0], argv)
+    except OSError as e:
+        os.write(2, f"loop-time: cannot run {argv[0]}: {e}\n".encode())
+        os._exit(127)
+def forward(sig, _frame):
+    try:
+        os.kill(pid, sig)
+    except ProcessLookupError:
+        pass
+for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+    signal.signal(s, forward)
+code, ended, deadline = None, None, None
+while True:
+    try:
+        p, st = os.waitpid(-1, 0 if code is None else os.WNOHANG)
+    except ChildProcessError:
+        break
+    if p == pid:
+        code, ended = os.waitstatus_to_exitcode(st), time.monotonic()
+        deadline = ended + grace
+    elif p == 0:
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(0.02)
+left = 0
+try:
+    for t in os.listdir("/proc/self/task"):
+        with open(f"/proc/self/task/{t}/children") as f:
+            left += len(f.read().split())
+except OSError:
+    left = -1
+u = os.times()
+os.write(fd, f"{code} {ended!r} {left} {u.user + u.system!r}".encode())
+os._exit(0)
+"""
 
-    The CPU is read from wait4 for this child alone. A before/after difference of the process-wide
-    children total would charge a sample with every other sample's CPU when several run at once in
-    one group."""
+
+def measure(argv, cwd, out_path, env=None, orphan_grace=None):
+    """Run argv with output captured to out_path. Returns (exit code, wall s, CPU s, info), where info
+    is {"cpu_scope": ..., "orphans_left": ...}.
+
+    The CPU is this command's own, never the process-wide children total, which would charge a sample
+    with every other sample's CPU when several run at once in one group. On Linux it is the whole
+    subtree's (cpu_scope "subtree"): the command runs under REAPER, so a process it detached is still
+    counted. Elsewhere it is what wait4 reports for the command, which covers only the descendants
+    that were waited for (cpu_scope "waited"): an orphan's CPU goes to init and reads as nothing."""
     env = env if env is not None else caller_env()
     Path(out_path).parent.mkdir(parents=True, exist_ok=True)
+    grace = ORPHAN_GRACE if orphan_grace is None else orphan_grace
+    rfd = wfd = None
+    if SUBREAPER:
+        rfd, wfd = os.pipe()
+        argv = [sys.executable, "-I", "-S", "-c", REAPER, repr(grace), str(wfd), *argv]
     t0 = time.monotonic()
-    cpu = 0.0
-    with open(out_path, "wb") as out:
-        proc = subprocess.Popen(argv, cwd=cwd, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                env=env)
-        _LIVE_PROCS.add(proc)
-        try:
-            _, status, usage = os.wait4(proc.pid, 0)
-            proc.returncode = os.waitstatus_to_exitcode(status)
-            cpu = usage.ru_utime + usage.ru_stime
-        finally:
-            if proc.poll() is None:
-                proc.kill()
-                proc.wait()
-            _LIVE_PROCS.discard(proc)
-    return proc.returncode, time.monotonic() - t0, cpu
+    cpu, report = 0.0, None
+    try:
+        with open(out_path, "wb") as out:
+            proc = subprocess.Popen(argv, cwd=cwd, stdout=out, stderr=subprocess.STDOUT,
+                                    stdin=subprocess.DEVNULL, env=env, pass_fds=(wfd,) if SUBREAPER else ())
+            if wfd is not None:
+                os.close(wfd)
+                wfd = None
+            _LIVE_PROCS.add(proc)
+            try:
+                _, status, usage = os.wait4(proc.pid, 0)
+                proc.returncode = os.waitstatus_to_exitcode(status)
+                cpu = usage.ru_utime + usage.ru_stime
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+                _LIVE_PROCS.discard(proc)
+        wall = time.monotonic() - t0
+        if rfd is not None:
+            with os.fdopen(rfd, "rb") as f:
+                rfd = None
+                report = f.read().decode().split()
+    finally:
+        for fd in (rfd, wfd):
+            if fd is not None:
+                os.close(fd)
+    if not SUBREAPER:
+        return proc.returncode, wall, cpu, {"cpu_scope": "waited", "orphans_left": None}
+    if len(report or ()) != 4 or report[0] == "None":
+        # The reaper itself failed or was killed before the command ended: its exit is the result.
+        return proc.returncode, wall, cpu, {"cpu_scope": "subtree", "orphans_left": None}
+    code, ended, left, own = int(report[0]), float(report[1]), int(report[2]), float(report[3])
+    return code, ended - t0, max(cpu - own, 0.0), {"cpu_scope": "subtree", "orphans_left": None if left < 0 else left}
 
 
 def run_quiet(command, cwd, env=None):
@@ -1259,7 +1369,7 @@ class Session:
                 if self.before_measure:
                     self.before_measure()
                 started_at = time.time()
-                rc, wall, cpu = measure(command_argv(loop.command), cwd, outp, env)
+                rc, wall, cpu, cpu_info = measure(command_argv(loop.command), cwd, outp, env)
             finally:
                 if sampler:
                     sampler.stop()
@@ -1271,7 +1381,7 @@ class Session:
         rec = {"timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                "project": self.decl.project, "loop": loop.id, "mode": mode, "step": step,
                "scenario": scenario, "sample": sample, "exit_code": rc,
-               "wall_seconds": round(wall, 4), "cpu_seconds": round(cpu, 4),
+               "wall_seconds": round(wall, 4), "cpu_seconds": round(cpu, 4), **cpu_info,
                "git_head": self.git[loop.cwd][0], "tree_dirty": self.git[loop.cwd][1], "start": start, "end": end,
                "under_load": under, "slot": slot, "versions": self.versions, "runner": loop.runner,
                "env_keys": env_keys, "output": str(outp), "started_at": round(started_at, 4),
@@ -1452,7 +1562,10 @@ def load_records(path):
 
 def cell_of(r):
     """The cell a record belongs to: the composition of its concurrent group ('a+a+b'), or None for a
-    solo run. Records of the same loops run together pool into one cell, whichever group they came from."""
+    solo run. Records of the same loops run together pool into one cell, whichever group they came from.
+    A compare's record is its side and commit ('A@1a2b3c4d'), so the two commits never pool."""
+    if r.get("compare"):
+        return f"{r.get('side')}@{str(r.get('git_head'))[:8]}"
     loops = r.get("group_loops")
     return "+".join(loops) if r.get("concurrent") and loops else None
 
@@ -2283,6 +2396,169 @@ def cmd_run(args):
     return EXIT_LOOP_FAILED if s.failed else 0
 
 
+# ---- compare: two commits in A B B A order ------------------------------------------------
+
+def repo_top(path):
+    p = subprocess.run(["git", "-C", str(path), "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    return Path(p.stdout.strip()) if p.returncode == 0 else None
+
+
+def resolve_commit(top, ref):
+    p = subprocess.run(["git", "-C", str(top), "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
+                       capture_output=True, text=True)
+    return p.stdout.strip() if p.returncode == 0 else None
+
+
+def export_tree(top, commit, dest):
+    """Write the commit's tracked files into dest with `git archive`: no checkout, no worktree, and
+    the checkout's own state (its HEAD, uncommitted edits, ignored files) is never read or touched."""
+    dest.mkdir(parents=True)
+    p = subprocess.Popen(["git", "-C", str(top), "archive", "--format=tar", commit], stdout=subprocess.PIPE)
+    try:
+        with tarfile.open(fileobj=p.stdout, mode="r|") as tf:
+            tf.extractall(dest, filter="tar")
+    finally:
+        p.stdout.close()
+        rc = p.wait()
+    if rc != 0:
+        raise RuntimeError(f"git archive {commit} failed (exit {rc})")
+
+
+def compare_summary(recs):
+    """Each side's mean wall and CPU over its passing runs, and B's change against A as a fraction."""
+    out = {"failed": 0}
+    for side in ("A", "B"):
+        rs = [r for r in recs if r.get("side") == side]
+        ok = [r for r in rs if r.get("exit_code", 0) == 0]
+        out["failed"] += len(rs) - len(ok)
+        walls = [r["wall_seconds"] for r in ok]
+        cpus = [r["cpu_seconds"] for r in ok if isinstance(r.get("cpu_seconds"), (int, float))]
+        out[side] = {"runs": len(ok), "wall_mean": statistics.fmean(walls) if walls else None,
+                     "cpu_mean": statistics.fmean(cpus) if cpus else None}
+
+    def change(key):
+        a, b = out["A"][key], out["B"][key]
+        return (b - a) / a if a and b is not None else None
+    out["wall_change"], out["cpu_change"] = change("wall_mean"), change("cpu_mean")
+    return out
+
+
+def _fmt(v, unit=" s"):
+    return "-" if v is None else f"{v:.1f}{unit}"
+
+
+def run_compare(decl, loop, sides, rounds, mode, results, max_load, force, wait=120, slot_holder=None,
+                ignore_slot=False, pressure_interval=1.0, links=(), keep=False, set_env=None):
+    """Time `loop` at two commits, each exported to its own tree, in A B B A order `rounds` times.
+    `sides` is [(label, ref, commit)] for A and B. Returns (failed, records)."""
+    top = repo_top(decl.root)
+    rel = decl.root.resolve().relative_to(top.resolve())
+    run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
+    cid = f"{run_id}-c"
+    base = scratch_dir(decl.project) / f"compare-{cid}"
+    sessions, made = {}, []
+    try:
+        for label, ref, commit in sides:
+            tree = base / f"tree-{label.lower()}"
+            export_tree(top, commit, tree)
+            root = tree / rel
+            for link in links:
+                (root / link).parent.mkdir(parents=True, exist_ok=True)
+                (root / link).symlink_to((decl.root / link).resolve())
+            s = Session(dataclasses.replace(decl, root=root), results, max_load, force, wait, slot_holder, ignore_slot,
+                        pressure_interval, set_env=set_env, run_id=run_id,
+                        extra={"compare": cid, "side": label, "ref": ref, "links": list(links)})
+            s.git = {l.cwd: (commit, False) for l in decl.loops}
+            s.tag = f"{label.lower()}-"
+            s.scratch = base / f"scratch-{label.lower()}"
+            sessions[label] = s
+        counts = {"A": 0, "B": 0}
+        for label in "ABBA" * rounds:
+            s = sessions[label]
+            if mode == "cold":
+                s.cold_prep(loop)
+            made.append(s.sample(loop, mode, counts[label]))
+            counts[label] += 1
+    finally:
+        if keep:
+            print(f"loop-time: the trees are kept at {base}", file=sys.stderr)
+        else:
+            shutil.rmtree(base, ignore_errors=True)
+    return any(r["exit_code"] != 0 for r in made), made
+
+
+def print_compare(sides, recs):
+    s = compare_summary(recs)
+    a, b = sides
+    print(f"loop-time compare {recs[0]['compare']}: loop '{recs[0]['loop']}', A = {a[1]} ({a[2][:9]}), "
+          f"B = {b[1]} ({b[2][:9]})")
+    for i, r in enumerate(recs, 1):
+        bad = "" if r["exit_code"] == 0 else f"  FAILED (exit {r['exit_code']}), left out"
+        orphans = f"  {r['orphans_left']} orphan(s) left" if r.get("orphans_left") else ""
+        print(f"  {i:2} {r['side']}  wall {_fmt(r['wall_seconds'])}  cpu {_fmt(r['cpu_seconds'])}  "
+              f"load {r['start']['load1']:.1f} -> {r['end']['load1']:.1f}{orphans}{bad}")
+    for side in "AB":
+        print(f"  {side}: mean wall {_fmt(s[side]['wall_mean'])}, cpu {_fmt(s[side]['cpu_mean'])} "
+              f"({s[side]['runs']} run(s))")
+    pct = lambda v: "-" if v is None else f"{v * 100:+.1f}%"
+    print(f"  B against A: wall {pct(s['wall_change'])}, cpu {pct(s['cpu_change'])}"
+          f"; cpu scope: {recs[0].get('cpu_scope')}")
+
+
+def cmd_compare(args):
+    try:
+        d = load_decl(args.declaration)
+    except DeclError as e:
+        _print_problems(e)
+        return EXIT_INVALID
+    loop = d.loop(args.loop)
+    problems = []
+    if loop is None:
+        problems.append(f"unknown loop '{args.loop}' (declared: {', '.join(l.id for l in d.loops)})")
+    if args.mode not in ("warm", "cold"):
+        problems.append(f"compare takes --mode warm or cold, not '{args.mode}'")
+    if args.rounds < 1:
+        problems.append("--rounds must be at least 1")
+    top = repo_top(d.root)
+    sides = []
+    if top is None:
+        problems.append(f"the declaration's root {d.root} is not in a git repository, so there are no commits to export")
+    else:
+        for label, ref in (("A", args.a), ("B", args.b)):
+            commit = resolve_commit(top, ref)
+            if commit is None:
+                problems.append(f"--{label.lower()} {ref}: not a commit in {top}")
+            sides.append((label, ref, commit))
+    for link in args.link:
+        if Path(link).is_absolute() or ".." in Path(link).parts:
+            problems.append(f"--link {link}: must be a path inside the declaration's root")
+        elif not (d.root / link).exists():
+            problems.append(f"--link {link}: {d.root / link} does not exist in the checkout")
+    if problems:
+        _print_problems(DeclError(problems))
+        return EXIT_INVALID
+    max_load = args.max_load if args.max_load is not None else (os.cpu_count() or 2) / 2
+    results = Path(args.results) if args.results else default_results()
+    if not _results_writable(results):
+        return EXIT_INVALID
+    try:
+        slot_check(args.slot_holder, args.ignore_slot)
+    except SlotError as e:
+        print(f"loop-time: refused: {e}; nothing was run", file=sys.stderr)
+        return EXIT_SLOT
+    _install_signal_handlers()
+    rc, out = _run_errors(lambda: run_compare(d, loop, sides, args.rounds, args.mode, results, max_load, args.force,
+                                              args.load_wait, args.slot_holder, args.ignore_slot,
+                                              _pressure_interval(args), links=args.link, keep=args.keep,
+                                              set_env=dict(args.set_env)))
+    if rc is not None:
+        return rc
+    failed, recs = out
+    print_compare(sides, recs)
+    print(f"loop-time: {len(recs)} record(s) appended to {results}")
+    return EXIT_LOOP_FAILED if failed else 0
+
+
 # ---- cli ---------------------------------------------------------------------------------
 
 def _percent(text):
@@ -2357,6 +2633,27 @@ def build_parser():
     g.add_argument("--slot-holder", default=None)
     _add_pressure_args(g)
     _add_set_env(g)
+    k = sub.add_parser("compare", help="time one loop at two commits, in A B B A order",
+                       formatter_class=argparse.RawDescriptionHelpFormatter, epilog=EPILOG)
+    k.add_argument("declaration")
+    k.add_argument("loop")
+    k.add_argument("--a", required=True, metavar="REF", help="the baseline commit (any git revision)")
+    k.add_argument("--b", required=True, metavar="REF", help="the commit measured against it")
+    k.add_argument("--rounds", type=int, default=1, help="how many times A B B A runs (default 1: four runs)")
+    k.add_argument("--mode", default="warm", help="warm (default) or cold")
+    k.add_argument("--link", action="append", default=[], metavar="PATH",
+                   help="symlink PATH (under the declaration's root, e.g. node_modules) from the checkout into "
+                        "both trees, for what a commit does not carry; repeatable")
+    k.add_argument("--keep", action="store_true", help="keep the exported trees (default: removed at the end)")
+    k.add_argument("--results")
+    k.add_argument("--max-load", type=float, default=None,
+                   help="refuse a sample while the 1-minute load average exceeds this (default: half the CPUs)")
+    k.add_argument("--load-wait", type=int, default=120)
+    k.add_argument("--force", action="store_true", help="measure anyway above --max-load; marks under_load")
+    k.add_argument("--ignore-slot", action="store_true")
+    k.add_argument("--slot-holder", default=None)
+    _add_pressure_args(k)
+    _add_set_env(k)
     c = sub.add_parser("curve", help="run a saturation curve: one loop at several worker counts",
                        formatter_class=argparse.RawDescriptionHelpFormatter, epilog=EPILOG)
     c.add_argument("declaration")
@@ -2421,8 +2718,8 @@ def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     args = build_parser().parse_args(argv)
     args.argv = argv
-    return {"plan": cmd_plan, "run": cmd_run, "run-group": cmd_run_group, "curve": cmd_curve,
-            "report": cmd_report}[args.cmd](args)
+    return {"plan": cmd_plan, "run": cmd_run, "run-group": cmd_run_group, "compare": cmd_compare,
+            "curve": cmd_curve, "report": cmd_report}[args.cmd](args)
 
 
 if __name__ == "__main__":
