@@ -34,8 +34,8 @@
 # external fact is read once: the global git config in one `git config --list`, a worktree's
 # paths, object format and HEAD in one `git rev-parse`, its configured-hook events and own
 # core.hooksPath in one `git config --get-regexp`, its tracked gate files in one `git ls-files`.
-# The fleet record is asked of `fleet-decl` in at most three bulk calls (see FleetRecord) instead of
-# one run per question and worktree. The planted blob and probe commits are written as loose objects here; git still builds
+# The fleet record is asked of `fleet-decl` in one bulk call (see FleetRecord) instead of one run
+# per question and worktree. The planted blob and probe commits are written as loose objects here; git still builds
 # the index and tree, and every probe still runs `git hook run`, so a hook that refuses is proved
 # by really running it.
 #
@@ -311,9 +311,9 @@ def enumerate_worktrees():
 
 
 # --- the fleet record: what the guard asks fleet-decl -------------------------------------------
-# fleet-decl is the fleet record's only reader. At most three bulk calls per process, each made
-# once and only when needed: `--values scope`, `--values leakPolicy`, `--values leakDisable`
-# (one `<project>TAB<value>` line per project declaring the key). Exit 1 is an empty answer;
+# fleet-decl is the fleet record's only reader. One bulk call per process, made once and only when
+# needed: `--values-keyed scope leakPolicy leakDisable` (one `<key>TAB<project>TAB<value>` line per
+# project declaring each key). Exit 1 is an empty answer;
 # exit 2 (an unusable record, or no yq) means the record declares nothing, which leaves a repo
 # unexempt: the safe direction. Project resolution is fleet-decl's `project_for`, in process: the
 # project whose normalized scope is the LONGEST path prefix of the normalized path; a scope
@@ -325,23 +325,31 @@ def _norm(p):
 
 
 class FleetRecord:
+    # Every key this tool reads, asked in ONE `--values-keyed` launch (python3 and yq) the first
+    # time any is needed: three `--values` calls were two to three launches of each per run, and a
+    # launch costs about 33 ms of python3 on the work Mac, measured 2026-12-05.
+    KEYS = ("scope", "leakPolicy", "leakDisable")
+
     def __init__(self):
-        self._vals = {}
+        self._vals = None
         self._lock = threading.Lock()
 
     def values(self, key):
         with self._lock:
-            if key not in self._vals:
-                rows = []
+            if self._vals is None:
+                vals = {k: [] for k in self.KEYS}
                 exe = shutil.which("fleet-decl")
                 if exe:
-                    rc, out, _ = run([exe, "--values", key])
+                    rc, out, _ = run([exe, "--values-keyed"] + list(self.KEYS))
                     if rc == 0:
                         for ln in out.split("\n"):
-                            k, _, v = ln.partition("\t")
+                            kk, sep, rest = ln.partition("\t")
+                            if not sep or kk not in vals:
+                                continue
+                            k, _, v = rest.partition("\t")
                             if k:
-                                rows.append((k, v))
-                self._vals[key] = rows
+                                vals[kk].append((k, v))
+                self._vals = vals
             return self._vals[key]
 
     def project_for(self, path):
