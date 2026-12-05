@@ -81,7 +81,8 @@ def stub():
     Stub.requests = []
     Stub.mode = "ok"
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Stub)
-    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    # shutdown() waits for serve_forever's next poll, every 0.5 s by default: half a second per case.
+    t = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
     t.start()
     yield f"http://127.0.0.1:{srv.server_address[1]}/webmaster/api.svc/json"
     srv.shutdown()
