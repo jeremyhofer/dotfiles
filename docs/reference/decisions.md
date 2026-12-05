@@ -96,9 +96,17 @@ through one of four seams:
 
 1. a fragment file under `~/.dotlocal/`, like `~/.dotlocal/gitconfig`, which `~/.gitconfig` includes
    last so it can override any key
-2. chezmoi data, like the machine's domain
+2. chezmoi data, like a machine's switches
 3. a repository manifest listing my repos and what each one needs
 4. an environment variable with a default
+
+A machine that behaves differently gets a switch named for what changes (`machineSnapshot`,
+`trustCheck`), never a test of which domain it's in. A domain test says only that something
+differs; a switch says what, and a second machine that wants the same thing sets the same switch
+without joining a domain. It also keeps this public source from describing what any one domain does
+differently. A switch for something invasive, like the 15-second process sampler or adding a
+certificate authority to the trust stores, is off until a machine turns it on. An ordinary one is on
+until a machine turns it off.
 
 Every base file has to work when the private layer supplies nothing, so a machine with only the base
 is a complete, generic machine. [`private-layer.md`](private-layer.md) documents every seam.
