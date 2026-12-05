@@ -139,6 +139,8 @@ inside the checkout failed worse: the update was a write a sandbox can refuse, a
 quietly read the previous handoff. The pointer sits outside every repository and is set
 explicitly. Its `set-at` stamp also lets `down` and `refresh` refuse to end a session whose
 recorded handoff is older than the session, since that handoff cannot describe its work.
+`handoff --check <name>` runs that gate alone, read-only and from inside a sandbox, so a seat can
+confirm its handoff passes before calling it ready (skill `parking-and-handoff`).
 
 **A seat that has never launched has no handoff to point at**, so `up` refuses it like any other
 seat without one. `fleet-canonicals init <name>` is the way in: it requires the seat fully declared

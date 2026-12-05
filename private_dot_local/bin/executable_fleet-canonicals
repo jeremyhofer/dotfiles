@@ -232,6 +232,15 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     `down <name>` compare against the target session's start time: a
                     handoff older than the session it replaces describes a different
                     sitting, and a successor would read it as current.
+  handoff --check <name>
+                    run the handoff freshness gate refresh, down and up run, and nothing
+                    else: READY and exit 0 when it passes, NOT READY, the gate's refusal and
+                    nonzero when one of them would refuse. Read-only (no --stub or --force;
+                    nothing written, stopped or started) and runnable from a sandbox: a seat
+                    the listing omits is found through its transcripts. A seat runs it on
+                    itself before calling its handoff ready, and on a peer before handing a
+                    refresh over. An addendum or a re-recorded pointer does not move the
+                    document's stamp, so work after the stamp still counts: a new park does.
   stage <name> <content-file> [--kind park|checkpoint]
                     write a canonical's handoff into staging under the standard dated
                     name and point the canonical at it. The parking session supplies
@@ -1663,8 +1672,29 @@ def handoff_set(name: str, set_to: str) -> str:
     return absp
 
 
+def handoff_check(name: str) -> int:
+    """`handoff --check NAME`: the freshness gate `refresh`, `down` and `up` run, and nothing else. It
+    writes nothing (no --stub, no --force), needs no listing row (from a sandbox, where the listing
+    omits other seats, the seat's last session comes from its transcripts) and stops and starts
+    nothing, so any seat may run it on itself before calling its handoff ready, and on a peer before
+    handing a refresh over. Exit 0 when the gate passes; the gate's own refusal text and nonzero
+    otherwise. The refusal names the hatches of the verbs it stands in for, which is why the gate runs
+    under the verb `refresh`."""
+    out("check    %-24s the handoff freshness gate refresh, down and up run (nothing is written, stopped "
+        "or started)\n" % name)
+    everything = agents_list(agents_all_cmd())
+    try:
+        handoff_gate(name, everything if everything is not None else [], 0, "", "refresh", 0, "", 1)
+    except SystemExit as e:
+        code = e.code if isinstance(e.code, int) and e.code != 0 else 1
+        err("NOT READY %-23s a refresh, down or up of this seat would be refused (above)\n" % name)
+        return code
+    out("READY    %-24s the gate passes\n" % name)
+    return 0
+
+
 def cmd_handoff(args: list) -> int:
-    name, set_to = "", ""
+    name, set_to, check = "", "", 0
     i = 0
     while i < len(args):
         a = args[i]
@@ -1673,6 +1703,9 @@ def cmd_handoff(args: list) -> int:
             if not set_to:
                 die("handoff --set needs a path")
             i += 2
+        elif a == "--check":
+            check = 1
+            i += 1
         elif a.startswith("-"):
             die("handoff: unknown option %s" % a)
         else:
@@ -1682,6 +1715,10 @@ def cmd_handoff(args: list) -> int:
             i += 1
     if not name:
         die("handoff: need a canonical name")
+    if check and set_to:
+        die("handoff: --check and --set are not a pair: --check records nothing. Record with --set, then check.")
+    if check:
+        return handoff_check(name)
     ptr = pointer_path(name)
     if set_to:
         out(handoff_set(name, set_to) + "\n")

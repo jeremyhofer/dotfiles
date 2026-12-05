@@ -139,6 +139,13 @@ are opposites; give at most one:
   detected from the transcript, so this should be rare. It is not the hatch when no handoff is
   recorded at all: with no pointer there is nothing to keep, so `--stub` (or recording one) applies.
 
+**`fleet-canonicals handoff --check <name>` runs this gate alone**: read-only (no hatches; nothing
+written, stopped or started), from any seat's sandbox (a seat the sessions list omits is found
+through its transcripts), `READY` and exit 0 or `NOT READY` with the refusal a refresh would print.
+A sandboxed `refresh --dry-run` cannot stand in for it: it stops at "not in the sessions list here"
+first. Before handing the human a refresh, the hub runs it on that seat and hands over only on
+`READY` (skill `parking-and-handoff`, "Check it before calling it ready").
+
 The gate also refuses a session that **kept working after its park**: more than 40 main-thread tool
 calls in its transcript after the pointer's document date (subagent and sidechain calls do not count).
 A seat that kept working after a park or checkpoint owes a new park; `--force` keeps the recorded one.

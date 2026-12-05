@@ -555,7 +555,7 @@ def test_the_entry_points_claude_bin_resolves(fx):
         chk(p.stdout.rstrip("\n") == want, label, "claude_bin gave %r (rc=%s)" % (p.stdout, p.returncode))
 
 
-USAGE_SHA256 = "ee23afbcc73a986a05a1c4b72f26bc5b2e75f83fabad2726333bc457ece1ca35"
+USAGE_SHA256 = "a3342164eec4ffaafebc054a9e8ea5d6eb4456fbcc2aa8f0255eb6d9fa230b79"
 
 
 def _help_run(*args):
@@ -575,7 +575,7 @@ def test_help_forms_print_the_usage_on_stdout(fx):
     # The text itself is the interface (callers and people read it), so it is pinned whole: the digest was that
     # of the usage the bash original printed, and a deliberate change to the help updates it with the text.
     digest = hashlib.sha256(first.encode("utf-8")).hexdigest()
-    chk(digest == USAGE_SHA256 and first.count("\n") == 294, "help prints the usage text the bash original printed",
+    chk(digest == USAGE_SHA256 and first.count("\n") == 303, "help prints the usage text the bash original printed",
         "help text differs from the pinned usage: sha256 %s, %d lines" % (digest, first.count("\n")))
     for args in ((), ("",), ("help",), ("-h",), ("--help",), ("help", "up"), ("-h", "--bogus")):
         rc, o, e = _help_run(*args)
@@ -4028,6 +4028,104 @@ def test_a_first_launch_handoff_passes_for_a_seat_that_never_ran(fx, ua, nr):
     r = ua.fc("up", "theta-canonical", "--dry-run")
     chk(r.rc != 0 and "would start" not in r.out, "a first-launch-shaped file outside the stub directory does not pass",
         "up passed a look-alike (rc=%s): %s" % (r.rc, r.out))
+
+
+# ---- `handoff --check`: the gate, read-only, runnable from any seat -----------------------------------------
+# A seat said its handoff was ready and the refresh then run was refused (2026-12-05 09:40, 123 tool calls
+# past the document's stamp): nothing let a seat run the gate a refresh runs without running the refresh,
+# and a sandboxed `refresh --dry-run` stops at "not in the sessions list here" before it reaches the gate.
+# `handoff --check` runs the same gate, writes nothing, and needs no listing row: from a sandbox, where the
+# listing omits other seats, the seat's last session comes from its transcripts, as for `up`.
+
+def tree_bytes(*dirs):
+    """Every file under DIRS with its bytes: what a read-only verb must leave exactly as it found it."""
+    got = {}
+    for d in dirs:
+        for p in sorted(Path(d).rglob("*")):
+            if p.is_file():
+                got[str(p)] = p.read_bytes()
+    return got
+
+
+def test_handoff_check_passes_a_fresh_park_and_writes_nothing(fx, ua, nr):
+    doc = ua.start + 600
+    ua.fresh(ua.g.staged(doc))
+    nr.session("sz", ua.start, doc, calls=3)
+    before = tree_bytes(ua.g.gs2, ua.g.gh2, ua.dir)
+    r = ua.fc("handoff", "--check", "zeta-canonical")
+    chk(r.rc == 0 and seq(r.out, "READY", "zeta-canonical") and "NOT READY" not in r.out and "listing has no row" in r.out,
+        "handoff --check passes a fresh park with no listing row, reading the seat's transcripts",
+        "handoff --check refused a fresh park (rc=%s): %s" % (r.rc, r.out))
+    chk(tree_bytes(ua.g.gs2, ua.g.gh2, ua.dir) == before and not (ua.g.gs2 / "stub-handoffs").exists(),
+        "handoff --check writes nothing on a pass", "handoff --check changed the state or handoff trees")
+
+
+def test_handoff_check_refuses_a_park_the_session_worked_past(fx, ua, nr):
+    doc = ua.start + 600
+    ua.fresh(ua.g.staged(doc))
+    nr.session("sz", ua.start, doc, calls=41)
+    before = tree_bytes(ua.g.gs2, ua.g.gh2, ua.dir)
+    r = ua.fc("handoff", "--check", "zeta-canonical")
+    chk(r.rc != 0 and "kept working" in r.out and "41" in r.out and seq(r.out, "NOT READY", "zeta-canonical"),
+        "handoff --check refuses a park with 41 main-thread tool calls after its stamp, as refresh does",
+        "handoff --check passed a park worked past (rc=%s): %s" % (r.rc, r.out))
+    chk("refresh zeta-canonical --force" in r.out and "handoff --check zeta-canonical --force" not in r.out
+        and "handoff zeta-canonical --set" in r.out,
+        "handoff --check's refusal names the hatches of the verbs it stands in for, not hatches it lacks",
+        "handoff --check named a hatch it does not have: %s" % r.out)
+    chk(tree_bytes(ua.g.gs2, ua.g.gh2, ua.dir) == before and not (ua.g.gs2 / "stub-handoffs").exists(),
+        "handoff --check writes nothing on a refusal", "handoff --check changed the state or handoff trees")
+    # control, the boundary: 40 after the stamp passes
+    nr.session("sz", ua.start, doc, calls=40)
+    r = ua.fc("handoff", "--check", "zeta-canonical")
+    chk(r.rc == 0 and "NOT READY" not in r.out, "handoff --check passes exactly 40 tool calls after the stamp",
+        "handoff --check refused 40 calls (rc=%s): %s" % (r.rc, r.out))
+
+
+def test_handoff_check_refuses_a_park_older_than_the_last_session(fx, ua, nr):
+    ua.g.gfresh(ua.stale, ua.start - 100)
+    ua.g.gdoc(ua.stale)
+    nr.session("sz", ua.start)
+    r = ua.fc("handoff", "--check", "zeta-canonical")
+    chk(r.rc != 0 and "PREDATES" in r.out and "NOT READY" in r.out,
+        "handoff --check refuses a pointer recorded before the seat's last session began",
+        "handoff --check passed a stale park (rc=%s): %s" % (r.rc, r.out))
+
+
+def test_handoff_check_reads_a_listed_session_too(fx, ua):
+    # The seat is listed (a check run outside a sandbox): its row's session is the one counted.
+    ua.live_row()
+    doc = ua.start + 600
+    ua.fresh(ua.g.staged(doc))
+    ua.transcript(doc, 41)
+    r = ua.fc("handoff", "--check", "zeta-canonical")
+    chk(r.rc != 0 and "kept working" in r.out and "NOT READY" in r.out,
+        "handoff --check refuses a listed seat that worked past its park",
+        "handoff --check passed a listed seat 41 calls past its park (rc=%s): %s" % (r.rc, r.out))
+    ua.transcript(doc, 3)
+    r = ua.fc("handoff", "--check", "zeta-canonical")
+    chk(r.rc == 0 and "NOT READY" not in r.out, "handoff --check passes a listed seat with a fresh park",
+        "handoff --check refused a listed seat's fresh park (rc=%s): %s" % (r.rc, r.out))
+
+
+def test_handoff_check_refuses_a_missing_pointer_and_its_misuse(fx, ua, nr):
+    ua.g.gs2.mkdir(parents=True, exist_ok=True)
+    nr.session("sz", ua.start)
+    r = ua.fc("handoff", "--check", "zeta-canonical")
+    chk(r.rc != 0 and "no handoff is recorded" in r.out and "NOT READY" in r.out,
+        "handoff --check refuses a seat with no recorded handoff", "no pointer passed (rc=%s): %s" % (r.rc, r.out))
+    doc = ua.g.staged(ua.start + 600)
+    ua.fresh(doc)
+    Path(doc).unlink()
+    r = ua.fc("handoff", "--check", "zeta-canonical")
+    chk(r.rc != 0 and "missing file" in r.out and "NOT READY" in r.out,
+        "handoff --check refuses a pointer whose file is gone", "a dangling pointer passed (rc=%s): %s" % (r.rc, r.out))
+    r = ua.fc("handoff", "--check", "zeta-canonical", "--set", str(doc))
+    chk(r.rc != 0 and "--check" in r.out and "--set" in r.out, "handoff --check with --set is refused (a check records nothing)",
+        "--check --set was accepted (rc=%s): %s" % (r.rc, r.out))
+    r = ua.fc("handoff", "--check")
+    chk(r.rc != 0 and "need a canonical name" in r.out, "handoff --check with no name is refused",
+        "--check with no name (rc=%s): %s" % (r.rc, r.out))
 
 
 def test_the_gate_compares_against_the_seats_newest_session_not_the_first_match(fx, ua, nr):

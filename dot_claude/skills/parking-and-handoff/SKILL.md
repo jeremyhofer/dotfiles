@@ -1,6 +1,6 @@
 ---
 name: parking-and-handoff
-description: Use when a session is stopping, pausing, handing over, or being recycled — on any pause/stop/bedtime signal, when a usage ramp-down warning or gate fires, when writing or refreshing a dated handoff, when staging, placing or recording a canonical's handoff pointer, or when arming a resume for after a usage window resets. Also fires on "park", "wrap up", "checkpoint", "hand over", "recycle this session", `fleet-canonicals stage`, `place`, `handoff --set`, `wait-for-reset`, `resume-at`, `request refresh`. Covers the five park steps and which two are conditional, the audit of subagents and background jobs a park must enumerate and ask about rather than silently kill or silently abandon, the audit of what the session made (worktrees, pushed branches, scratch) and removes once landed, why most pauses are checkpoints rather than parks, where the handoff file goes and how the pointer is recorded, closing the outgoing session, why every turn of a background session ends with a statement rather than a question, what the coordinating seat tells its peers before its own refresh, the timestamp and kickoff-block shape a successor reads, the line every park carries saying what follows it (refresh now, stop until a named time, or stop) and how a seat refreshed when it should have stopped is stopped, why a handoff cites no scratch path for anything its successor needs (the `scratch-ok:` marker), and why a handoff is complete on its own, copying every live item in rather than deferring to an earlier handoff, which it names only on its `Supersedes` line.
+description: Use when a session is stopping, pausing, handing over, or being recycled — on any pause/stop/bedtime signal, when a usage ramp-down warning or gate fires, when writing or refreshing a dated handoff, when staging, placing or recording a canonical's handoff pointer, or when arming a resume for after a usage window resets. Also fires on "park", "wrap up", "checkpoint", "hand over", "recycle this session", `fleet-canonicals stage`, `place`, `handoff --set`, `handoff --check`, `wait-for-reset`, `resume-at`, `request refresh`. Covers the five park steps and which two are conditional, the audit of subagents and background jobs a park must enumerate and ask about rather than silently kill or silently abandon, the audit of what the session made (worktrees, pushed branches, scratch) and removes once landed, why most pauses are checkpoints rather than parks, where the handoff file goes and how the pointer is recorded, the `handoff --check` a seat (and the hub, for every seat) runs before calling a handoff ready, closing the outgoing session, why every turn of a background session ends with a statement rather than a question, what the coordinating seat tells its peers before its own refresh, the timestamp and kickoff-block shape a successor reads, the line every park carries saying what follows it (refresh now, stop until a named time, or stop) and how a seat refreshed when it should have stopped is stopped, why a handoff cites no scratch path for anything its successor needs (the `scratch-ok:` marker), and why a handoff is complete on its own, copying every live item in rather than deferring to an earlier handoff, which it names only on its `Supersedes` line.
 ---
 
 # Parking, checkpointing and handoff
@@ -108,7 +108,8 @@ step 5's closing rule (end on a statement), which holds at every turn of a backg
    first, commit and stop there.
 
 3. **Write or refresh a dated handoff, then record it as the pointer** (when recycling or handing
-   over). See "Where the handoff goes" and "What a handoff contains" below. A pause that ends with
+   over). See "Where the handoff goes" and "What a handoff contains" below; it is not ready until
+   `fleet-canonicals handoff --check <name>` passes ("Check it before calling it ready"). A pause that ends with
    the same session continuing does not need one: the commit preserved the work, a handoff preserves
    only orientation, and writing one spends the context the pause was meant to protect.
 
@@ -228,6 +229,28 @@ stopping anything. Read it back all the same.
   is correct. The gate compares the stamp, not the file, with the session's start, so a handoff
   edited by a session that started after it was recorded still reads as older than that session,
   and the next relaunch is refused.
+
+### Check it before calling it ready
+
+**No seat tells the human or the hub that its handoff is ready until `fleet-canonicals handoff
+--check <own name>` prints `READY`.** The check runs the freshness gate that `refresh`, `down` and
+`up` run, and nothing else: it writes, stops and starts nothing, and it runs from a seat's sandbox,
+where the sessions list omits other seats, by finding the seat's last session through its
+transcripts. `NOT READY` prints the refusal the refresh would print and exits nonzero.
+
+- **Run it as the last step before the message that says ready**, not at staging: the commonest
+  refusal is work done after the park, which a check at staging cannot see. A refusal for work after
+  the park is answered with a new park (a fresh `stage`, so a fresh stamp). An addendum appended to
+  the handoff, or the same file re-recorded with `--set`, does not move the document's stamp, and
+  the gate counts the main-thread tool calls after that stamp (more than 40 refuses).
+- **The hub runs it on every seat before handing the human a refresh**, and hands over only the
+  seats that read `READY`; a seat that does not is told to park again. The hub's own handoff is
+  checked the same way before it says it may be refreshed.
+
+**Why:** on 2026-12-05 a coordinating seat told the human its handoff was ready; the refresh the human
+then ran was refused, 123 tool calls past the document's stamp, which neither its addenda nor a
+re-recorded pointer had moved. Nothing let a seat run the gate short of the refresh itself, and a
+sandboxed `refresh --dry-run` stops at "not in the sessions list here" before the gate.
 
 ## What a handoff contains
 
