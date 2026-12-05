@@ -735,19 +735,28 @@ def main(argv):
         err("  It ships with the public dotfiles base; apply that.\n")
         raise Exit(1)
 
-    # PROBE THE RECORD ONCE, here, before any per-key read, so the refusal happens where the
-    # refusing code is running rather than inside a helper whose exit would end only itself.
-    if run(["fleet-decl", "--project", top], quiet=True).returncode >= 2:
+    # ONE READ OF THE RECORD for every declaration below, which also proves it readable: this runs
+    # on every commit-path event in every repository, and each fleet-decl launch starts python3
+    # and yq (four launches here took four of each). The refusal happens here, where the refusing
+    # code runs. Exit 1 is ordinary: not a fleet repo, or none of the keys declared.
+    p = run(["fleet-decl", "--decls", top, "leakDisable", "leakPolicy", "leakPrefix"], quiet=True)
+    if p.returncode >= 2:
         err("leak-guard: the fleet record is unusable, so this repo cannot be classified.\n")
         err("  Refusing rather than guessing: a wrong classification here is a published leak.\n")
         err("  Run: fleet-decl --check\n")
         raise Exit(1)
+    decls = {}
+    if p.returncode == 0:
+        for line in p.stdout.split(b"\n"):
+            k, sep, v = line.partition(b"\t")
+            if sep:
+                decls[k] = decls[k] + b"\n" + v if k in decls else v
 
-    # With the record proven readable, a per-key read has only two outcomes: declared, or not.
+    # With the record proven readable, a declaration has only two outcomes: declared, or not.
     # "Not" means this is not a fleet repo, or the key is absent, and both take the strictest
     # treatment.
     def decl(key):
-        return run(["fleet-decl", top, key], quiet=True).stdout.rstrip(b"\n")
+        return decls.get(key.encode(), b"")
 
     if text(decl("leakDisable")) == "true":
         return 0

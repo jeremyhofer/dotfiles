@@ -3,6 +3,9 @@
 
   usage: fleet-decl <repo-path> <key>
          fleet-decl --project <repo-path>      # print the record key for that repo
+         fleet-decl --decls <repo-path> <key>...
+                                               # <key><TAB> before each line `<repo-path> <key>` prints, keys in
+                                               # order, the repo resolved once; exit 1 when none is declared
          fleet-decl --fleet <key>              # a FLEET-level (non per-repo) declaration
          fleet-decl --fleet-keys <key>         # the keys of a fleet-level map, one per line
          fleet-decl --fleet-list <key>         # the items of a fleet-level sequence, one per line
@@ -542,6 +545,28 @@ def form_default(rec, repo, key):
     # erasing the difference between "declared empty" and "not declared" that this program's
     # exit codes exist to preserve.
     captured(*rec.q(qpath(proj, key), entry_query(rec, proj, key)))
+
+
+def form_decls(rec, repo, keys):
+    # Several keys of ONE repo in one launch, for a caller on the commit path (leak-guard) that
+    # would otherwise start this program, and so yq, once per key. Each key's value is exactly what
+    # `<repo-path> <key>` prints, with the key and a tab before each of its lines; a key that form
+    # would report as not declared prints nothing. Exit 1 when the repo is in no project or no key
+    # is declared, 2 when the record is unusable, as every form.
+    proj = rec.project_for(repo)
+    if not proj:
+        raise Exit(1)
+    lines = []
+    for key in keys:
+        rc, raw = rec.q(qpath(proj, key), entry_query(rec, proj, key))
+        out = raw.rstrip("\n")
+        if rc != 0 or out == "null":
+            continue
+        lines.extend(key + "\t" + line for line in out.split("\n"))
+    if not lines:
+        raise Exit(1)
+    emit("\n".join(lines) + "\n")
+    raise Exit(0)
 
 
 def form_project(rec, repo):
@@ -1377,6 +1402,12 @@ def run(args):
         if n != 2:
             usage("--project <repo-path>")
         form = lambda rec: form_project(rec, args[1])
+    elif a == "--decls":
+        if n < 3:
+            usage("--decls <repo-path> <key>...")
+        for k in args[2:]:
+            valid_key(k)
+        form = lambda rec: form_decls(rec, args[1], args[2:])
     else:
         if n != 2:
             usage("<repo-path> <key>")

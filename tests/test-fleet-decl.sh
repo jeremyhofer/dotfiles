@@ -428,6 +428,51 @@ out=$(FLEET_RECORD="$TMP/vals.yaml" FLEET_DEVEL_ROOT="$ROOT" "$TOOL" --values-ke
 [ "$rc" -eq 2 ] && [ -z "$out" ] && ok "--values-keyed: one bad key refuses the whole call, printing nothing" || bad "--values-keyed bad key" "rc=$rc out=$out"
 out=$(FLEET_RECORD="$TMP/vals.yaml" FLEET_DEVEL_ROOT="$ROOT" "$TOOL" --values-keyed 2>&1); rc=$?
 [ "$rc" -eq 2 ] && ok "--values-keyed: no key is a usage error" || bad "--values-keyed no key" "rc=$rc"
+# --decls: several keys of ONE repo in one launch, for leak-guard's commit path. Each key's lines
+# are exactly what `<repo-path> <key>` prints, the key and a tab first; the expectation is derived
+# from that form, so the two cannot drift apart unseen.
+expect_decls() {  # <repo-path> <key>...
+  r=$1; shift
+  for k in "$@"; do
+    v=$(run "$r" "$k" 2>/dev/null) || continue
+    printf '%s\n' "$v" | while IFS= read -r l; do printf '%s\t%s\n' "$k" "$l"; done
+  done
+}
+w="$ROOT/internal/alpha/some-worktree"
+out=$(run --decls "$w" leakDisable leakPolicy leakPrefix env nosuchkey 2>&1); rc=$?
+exp=$(expect_decls "$w" leakDisable leakPolicy leakPrefix env nosuchkey)
+[ "$rc" -eq 0 ] && [ -n "$exp" ] && [ "$out" = "$exp" ] && printf '%s\n' "$out" | grep -q '^env	' &&
+  ! printf '%s\n' "$out" | grep -q '^leakDisable' &&
+  ok "--decls: equals the single-key form per key, an undeclared key adds nothing, a map's every line carries its key" ||
+  bad "--decls vs <repo-path> <key>" "rc=$rc out=$out exp=$exp"
+# A value of more than one line (a map of two keys): every line carries its key, as the
+# single-key form's lines are what follows it.
+cat > "$TMP/decls.yaml" <<'YAML'
+projects:
+  multi:
+    path: internal/plain
+    scope: internal/plain
+    leakPolicy: notes
+    env:
+      A: one
+      B: two
+YAML
+out=$(FLEET_RECORD="$TMP/decls.yaml" FLEET_DEVEL_ROOT="$ROOT" "$TOOL" --decls "$ROOT/internal/plain" env leakPolicy 2>&1); rc=$?
+[ "$rc" -eq 0 ] && [ "$out" = "$(printf 'env\tA: one\nenv\tB: two\nleakPolicy\tnotes')" ] &&
+  ok "--decls: each line of a multi-line value carries its key" || bad "--decls multi-line" "rc=$rc out=$out"
+out=$(run --decls "$ROOT/internal/alpha/nested/deeper" leakPolicy leakPrefix 2>&1); rc=$?
+[ "$rc" -eq 0 ] && [ "$out" = "$(printf 'leakPolicy\tstrict')" ] &&
+  ok "--decls: the repo resolves to its longest scope, as the single-key form does" || bad "--decls nested" "rc=$rc out=$out"
+out=$(run --decls "$ROOT/somewhere/unknown" leakPolicy 2>&1); rc=$?
+[ "$rc" -eq 1 ] && [ -z "$out" ] && ok "--decls: a repo in no project is exit 1, empty" || bad "--decls no project" "rc=$rc out=$out"
+out=$(run --decls "$w" nosuchkey alsonot 2>&1); rc=$?
+[ "$rc" -eq 1 ] && [ -z "$out" ] && ok "--decls: no key declared is exit 1, empty" || bad "--decls none declared" "rc=$rc out=$out"
+out=$(FLEET_RECORD="$TMP/nope.yaml" FLEET_DEVEL_ROOT="$ROOT" "$TOOL" --decls "$w" leakPolicy 2>&1); rc=$?
+[ "$rc" -eq 2 ] && ok "--decls: unreadable record is exit 2" || bad "--decls unreadable" "rc=$rc"
+out=$(run --decls "$w" leakPolicy 'bad key' 2>/dev/null); rc=$?
+[ "$rc" -eq 2 ] && [ -z "$out" ] && ok "--decls: one bad key refuses the whole call, printing nothing" || bad "--decls bad key" "rc=$rc out=$out"
+out=$(run --decls "$w" 2>&1); rc=$?
+[ "$rc" -eq 2 ] && ok "--decls: no key is a usage error" || bad "--decls no key" "rc=$rc"
 # --values-list: one line per item of every project's sequence, flow-style and block-style alike.
 cat > "$TMP/lists.yaml" <<'YAML'
 projects:
