@@ -914,6 +914,25 @@ def live_holder(name: str) -> str:
     return found[0][2] if found else ""
 
 
+def queued_start(name: str):
+    """A request that will start this seat, queued or claimed by the runner: (id, verb, 'queued' or
+    'running'), or None. Skipped when the runner itself runs this verb (FLEET_VERB_FROM_RUNNER), which is
+    serving that very request. Nothing without the queue, which then has no requests to run."""
+    if os.environ.get("FLEET_VERB_FROM_RUNNER"):
+        return None
+    q = queue_module()
+    if q is None:
+        return None
+    try:
+        for path, state in [(p, "queued") for p in q.queued()] + [(p, "running") for p in q.running()]:
+            r = q.read_request(path)
+            if r and r.get("name") == name and r.get("verb") in q.STARTING:
+                return (str(r.get("id") or path.name.split(".")[0]), r.get("verb"), state)
+    except Exception:
+        return None
+    return None
+
+
 def in_sandbox() -> bool:
     """Is this process inside a Claude Code sandbox? Two tests, either one enough. Claude Code sets
     SANDBOX_RUNTIME in the environment of a command it sandboxes; only its presence is tested, never its
@@ -4607,6 +4626,14 @@ def cmd_up(args: list, gate_done: bool = False) -> int:
             err("REFUSED %-24s a live process holds the name though the sessions list omits it: %s\n" % (name, holder))
             refused = 1
             continue
+        queued = queued_start(name)
+        if queued:
+            rid, verb, state = queued
+            err("REFUSED %-24s the request queue is about to start it (%s, a %s %s); a start here would run it "
+                "twice. Wait for its result, or withdraw it first: fleet-canonicals request cancel %s\n"
+                % (name, rid, verb, state, rid))
+            refused = 1
+            continue
         # Where this runs, and the launch fragment: before the dry-run branch, so a rehearsal refuses what
         # the real launch would.
         why = launch_preflight()
@@ -4886,6 +4913,12 @@ def cmd_refresh(args: list) -> int:
     # The relaunch (`up`) refuses a missing, unreadable or stale snapshot; refuse on one here, before the
     # stop, rather than stop the seat and then refuse to start it again.
     snapshot_gate("refresh")
+    # The relaunch also refuses a seat the request queue is about to start; refuse here, before the stop.
+    queued = queued_start(name)
+    if queued:
+        die("refresh: the request queue is about to start '%s' (%s, a %s %s); a refresh beside it would run "
+            "the seat twice.\n  Refusing to stop it. Wait for that request's result, or withdraw it first: "
+            "fleet-canonicals request cancel %s" % (name, queued[0], queued[1], queued[2], queued[0]))
 
     rows = agents_json()         # None: the body's `die` ended only its command substitution
     rows_text, bad = named_rows_text(rows, name)

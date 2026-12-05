@@ -32,6 +32,18 @@ Entries are newest first.
 
 ---
 
+## 2026-12-04 (`up` refuses a seat the request queue is about to start; nothing to do)
+
+Nothing to do. Pull and apply as usual.
+
+`fleet-canonicals up` (and `init`, which starts through it) refuses a seat that has an `up`,
+`refresh`, `resume` or `init` request queued or claimed by the runner, naming the request and
+`fleet-canonicals request cancel <id>`; `refresh` refuses the same before it stops the seat. Before, a person's `up` beside such a request started the seat
+twice. A queued `down` does not hold a start, and the runner's own verbs are not refused by the request
+they serve.
+
+---
+
 ## 2026-12-04 (on a Mac with mise, a private `brew shellenv` no longer puts Homebrew's node ahead of mise's; nothing to do)
 
 Nothing to do. Pull and apply as usual; the next login shell has the new order.

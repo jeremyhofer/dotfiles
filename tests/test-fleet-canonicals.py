@@ -773,6 +773,49 @@ def test_up_rechecks_the_holder_just_before_launching(fx):
         "up launched over a holder that appeared after its first check: %s" % out)
 
 
+def queue_request(fx, verb, state="request", name="delta-canonical"):
+    """A request in the queue's directory, as `fleet-canonicals request` writes one (and the runner
+    renames it to .running.json when it claims it)."""
+    rq = fx.state / "requests"
+    rq.mkdir(parents=True, exist_ok=True)
+    rid = "20261204T000000Z-%s-abc123" % name
+    (rq / ("%s.%s.json" % (rid, state))).write_text(json.dumps(
+        {"id": rid, "time": 1, "verb": verb, "name": name, "reason": "test", "requester": "director-canonical"}))
+    return rid
+
+
+@pytest.mark.parametrize("verb,state", [("up", "request"), ("refresh", "request"), ("resume", "running")])
+def test_up_refuses_a_seat_the_request_queue_is_about_to_start(fx, verb, state):
+    # A person's `up` beside a queued or running start of the same seat would start it twice: the
+    # queue's runner launches it too, and neither sees the other's session until both run.
+    rid = queue_request(fx, verb, state)
+    out = race_up(fx, 99).out
+    chk(seq(out, "REFUSED", "delta-canonical", rid, "request cancel") and "delta-canonical" not in fx.launches(),
+        "up refuses a seat a queued %s (%s) is about to start, naming the request" % (verb, state),
+        "up started a seat the queue was starting (%s, %s): %s" % (verb, state, out))
+
+
+def test_up_starts_a_seat_whose_only_queued_request_is_a_down(fx):
+    queue_request(fx, "down")
+    out = race_up(fx, 99).out
+    chk(seq(out, "starting", "delta-canonical") and "delta-canonical" in fx.launches(),
+        "a queued down does not stop up starting the seat", "up refused over a queued down: %s" % out)
+
+
+def test_up_run_by_the_runner_is_not_refused_by_its_own_request(fx):
+    queue_request(fx, "up", "running")
+    rq = fx.T / "race"
+    rq.mkdir()
+    (rq / "listing.py").write_text(RACE_LISTING)
+    out = fx.run("up", "delta-canonical", env={"RACE_COUNT": rq / "count", "RACE_AT": 99,
+                                               "RACE_LISTING_FILE": fx.T / "agents.json",
+                                               "FLEET_AGENTS_JSON_ALL_CMD": "python3 %s" % (rq / "listing.py"),
+                                               "FLEET_VERB_FROM_RUNNER": "1"}).out
+    chk(seq(out, "starting", "delta-canonical") and "delta-canonical" in fx.launches(),
+        "the runner's own up is not refused by the request it is serving",
+        "the runner's up refused its own request: %s" % out)
+
+
 DPID = FAKE_PID
 
 
@@ -3226,6 +3269,40 @@ def test_refresh_stops_the_old_session_before_the_new_one_starts(fx):
             "the old row is deleted once the old process has stopped", "first launcher call: %s" % lines[:1])
         chk(len(lines) == 2 and lines[1].startswith("old-gone --bg -n rf-canonical"),
             "the new session is launched only after the old one has stopped", "second launcher call: %s" % lines[1:])
+
+
+def test_refresh_refuses_before_its_stop_when_the_queue_is_about_to_start_the_seat(fx):
+    # The relaunch would refuse a seat the queue is starting, so a refresh that stopped first would leave
+    # it stopped. It refuses before the stop: the old session lives and the launcher is never called.
+    # The setup is the stop-order case's above, which is this one's control (an empty queue).
+    e2e = fx.T / "refresh-queued"
+    state, prefix = e2e / "state", e2e / "tmproots"
+    for d in (e2e / "dir", state / "requests", prefix):
+        d.mkdir(parents=True)
+    rec = e2e / "rec.yaml"
+    rec.write_text(RECORD_HEAD + seat_yaml("rfp", "rfp", "rf-canonical", "dir", "fable"))
+    (e2e / "handoff.md").write_text("orientation\n")
+    fx.hcommit(e2e, "handoff.md")
+    fx.pointer(state, "rf-canonical", e2e / "handoff.md", fx.now)
+    rid = "20261204T000000Z-rf-canonical-abc123"
+    (state / "requests" / (rid + ".request.json")).write_text(json.dumps(
+        {"id": rid, "time": 1, "verb": "up", "name": "rf-canonical", "reason": "test", "requester": "director-canonical"}))
+    with fx.sleeper() as (old,):
+        agents = e2e / "agents.sh"
+        agents.write_text("#!/bin/sh\nprintf '[{\"pid\":%d,\"id\":\"rfold1\",\"name\":\"rf-canonical\",\"sessionId\":\"rf-old-sess\",\"startedAt\":1}]'\n" % old.pid)
+        agents.chmod(0o755)
+        fx.ftd_from(fx.agents("rf-row.json", [{"sessionId": "rf-old-sess", "startedAt": 1}]))
+        argstub = e2e / "argstub"
+        argstub.write_text("#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$REFRESH_ARGSLOG\"\n")
+        argstub.chmod(0o755)
+        (e2e / "args.log").write_text("")
+        r = fx.run("refresh", "rf-canonical", env={"FLEET_ROOT": e2e, "FLEET_RECORD": rec, "FLEET_STATE": state, "FLEET_TMPROOT_PREFIX": prefix,
+                                                   "FLEET_CLAUDE_CMD": argstub, "REFRESH_ARGSLOG": e2e / "args.log",
+                                                   "FLEET_AGENTS_JSON_CMD": agents})
+        calls = [l for l in (e2e / "args.log").read_text().split("\n") if l and "--help" not in l]
+        chk(r.rc != 0 and seq(r.out, rid, "request cancel") and not calls and old.poll() is None,
+            "refresh refuses before its stop when the queue is about to start the seat",
+            "refresh (rc=%s) with a queued up made calls %s, old alive=%s: %s" % (r.rc, calls, old.poll() is None, r.out))
 
 
 def test_refresh_waits_for_a_lagging_row_to_go_before_it_launches(fx):

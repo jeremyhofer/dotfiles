@@ -320,6 +320,13 @@ direct reads there cannot see other sessions' processes. A stale snapshot makes 
 request runner refuses every request while the snapshot is stale and refuses starting a seat it
 reads as `unknown`.
 
+`up` also refuses a seat the request queue is about to start: an `up`, `refresh`, `resume` or `init`
+request for it that is queued or that the runner has claimed. Its line names the request and the
+`fleet-canonicals request cancel <id>` that withdraws it; otherwise the seat would start twice, once
+from each. `init` starts through `up` and refuses the same way; `refresh` refuses before it stops
+anything, since its relaunch would refuse and leave the seat stopped. The runner's own verbs skip the
+check, since the request they serve is the one it would find.
+
 **Context use.** For each live seat the snapshot also records `context`: the prompt size of the
 seat's last main-thread reply, read from its transcript (`input_tokens` + `cache_read_input_tokens` +
 `cache_creation_input_tokens` of that entry's `message.usage`), against its context window, as
