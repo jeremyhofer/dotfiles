@@ -77,6 +77,15 @@ done < "$tmp/verdicts"
 "$py" "$ms" now > "$tmp/now" 2>&1 && grep -q "memory pressure level" "$tmp/now" && grep -q "gpu device" "$tmp/now" && ok "now prints" || bad "now: $(head -3 "$tmp/now")"
 "$py" "$ms" since 5 > "$tmp/since" 2>&1 && grep -q "pressure (mean" "$tmp/since" && ok "since prints" || bad "since: $(head -3 "$tmp/since")"
 
+# tree-cpu reads the same libproc figures without recording: the parent's line carries the ended
+# child's CPU as reaped centiseconds (macOS's `ps -S` does not), and its live `sleep` follows it.
+tc=$("$py" "$ms" tree-cpu "$parent")
+reaped=$(printf '%s\n' "$tc" | awk -v p="$parent" '$1 == p {print $3}')
+if [ -n "$reaped" ] && [ "$reaped" -ge 150 ] && [ "$reaped" -le 260 ]; then
+  ok "tree-cpu: the ended child's CPU is the parent's reaped figure ($reaped cs)"
+else bad "tree-cpu: parent's reaped figure about 200 cs (got '${reaped}' in: $tc)"; fi
+[ "$(printf '%s\n' "$tc" | wc -l | tr -d ' ')" -ge 2 ] && ok "tree-cpu: lists the parent's live child" || bad "tree-cpu: no child line in: $tc"
+
 kill "$busy" "$parent" 2>/dev/null || true
 echo "passed $pass, failed $fail"
 [ "$fail" = 0 ]

@@ -25,6 +25,10 @@ its per-process figures (MACOS, below).
                                       one JSON object, {"peak_cores": N|null, "samples": n}: the
                                       largest one-minute mean of that session's CPU in the window
                                       (A SESSION'S PEAK, below)
+    machine-snapshot tree-cpu PID     one "pid own reaped" line per live process in PID's tree,
+                                      root first, CPU in centiseconds; reads the process table
+                                      directly and records nothing (`ps` cannot show the reaped
+                                      figure on either platform)
 
 A window summary (`since`, `between`) prints: pressure (mean, max and how many samples crossed a
 threshold, for cpu "some" > 50%, memory "full" > 10% and io "full" > 10%; the first two are the
@@ -1016,6 +1020,31 @@ def cmd_peak(args):
     print(json.dumps({"peak_cores": round(max(means), 3) if means else None, "samples": len(cores)}))
 
 
+def cmd_tree_cpu(args):
+    """One "pid own reaped" line per live process in a tree, root first, in centiseconds.
+
+    Read straight from the process table, so it records nothing and runs anywhere the tree is
+    visible, a sandbox included. It exists for a caller that samples a tree twice and must count a
+    child that started and ended between its samples: that child's CPU appears only as growth in
+    its parent's reaped figure, which `ps` cannot express (procps ignores `S`; macOS's `ps -S`
+    adds nothing)."""
+    if len(args) != 1 or not args[0].isdigit():
+        sys.exit("usage: machine-snapshot tree-cpu PID")
+    procs = scan_darwin() if DARWIN else scan()
+    kids = {}
+    for pid, p in procs.items():
+        kids.setdefault(p["ppid"], []).append(pid)
+    queue, seen = [args[0]], set()
+    while queue:
+        pid = queue.pop(0)
+        if pid in seen or pid not in procs:
+            continue
+        seen.add(pid)
+        p = procs[pid]
+        print(f"{pid} {round(p['cpu'] * 100)} {round(p['ccpu'] * 100)}")
+        queue.extend(sorted(kids.get(pid, []), key=int))
+
+
 def take_io_exclude(args):
     """Split `--io-exclude GLOB` pairs out of args: (the rest, the globs, or None when none given)."""
     rest, globs = [], None
@@ -1052,11 +1081,14 @@ def main(argv):
         cmd_between(argv[2:], io_exclude)
     elif cmd == "peak":
         cmd_peak(argv[2:])
+    elif cmd == "tree-cpu":
+        cmd_tree_cpu(argv[2:])
     elif cmd in ("-h", "--help"):
         print(__doc__)
     else:
         sys.exit("usage: machine-snapshot record | now | since MINUTES | between START END"
-                 "  [--io-exclude GLOB]... | peak --session-pid PID --from EPOCH --to EPOCH [--cap N]")
+                 "  [--io-exclude GLOB]... | peak --session-pid PID --from EPOCH --to EPOCH [--cap N]"
+                 " | tree-cpu PID")
 
 
 if __name__ == "__main__":

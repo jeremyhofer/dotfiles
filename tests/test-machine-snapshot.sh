@@ -531,5 +531,26 @@ err=$(peak --session-pid 12 --from 0 2>&1 >/dev/null); rc=$?
 eq "peak: --to is required" "$rc" 1
 has "peak: and says so" "$err" "usage: machine-snapshot peak"
 
+# tree-cpu PID: one "pid own reaped" line per live process in PID's tree, in centiseconds, read
+# straight from the process table (no state directory, no sample history). A caller that samples a
+# tree twice sees a child that started and ended between its samples as growth in its parent's
+# reaped figure, which `ps` cannot show (procps ignores `S`; macOS's `ps -S` adds nothing).
+reset
+proc 500 1 S "$(t 2)" "$(t 7)" 10 zsh /
+proc 510 500 S "$(t 1)" 0 20 nx /
+proc 520 510 R "$(t 3)" "$(t 1)" 30 node /
+proc 530 1 R "$(t 9)" 0 40 other /
+proc 540 1 S 0 0 50 bwrap /       # tree-cpu reads, it does not record: a sandbox does not refuse it
+tc=$(python3 "$TOOL" tree-cpu 500); rc=$?
+eq "tree-cpu: exit 0" "$rc" 0
+eq "tree-cpu: the root, then its tree breadth-first, own and reaped in centiseconds" \
+  "$(printf '%s\n' "$tc" | tr '\n' ';')" "500 200 700;510 100 0;520 300 100;"
+lacks "tree-cpu: a process outside the tree is not listed" "$tc" "530 "
+eq "tree-cpu: a root that is not running lists nothing, exit 0" \
+  "$(python3 "$TOOL" tree-cpu 999; echo "rc=$?")" "rc=0"
+err=$(python3 "$TOOL" tree-cpu 2>&1 >/dev/null); rc=$?
+eq "tree-cpu: a pid is required" "$rc" 1
+has "tree-cpu: and says so" "$err" "usage: machine-snapshot tree-cpu PID"
+
 echo "passed $pass, failed $fail"
 [ "$fail" -eq 0 ]
