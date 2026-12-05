@@ -10,6 +10,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -94,16 +95,26 @@ def git(root, *args):
     return subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, text=True).stdout
 
 
-@pytest.fixture
-def project(tmp_path):
-    """A scratch repo: lib/a.txt holds OK; check.sh fails when it holds BUG."""
-    root = tmp_path / "proj"
+@pytest.fixture(scope="session")
+def project_template(tmp_path_factory):
+    """The scratch repo, built once: three git launches (and the `git maintenance` a commit
+    starts) per test were about 700 of the suite's launches, about 14 ms each on a managed Mac
+    (2026-12-05). Each test gets a copy (`project`), never this."""
+    root = tmp_path_factory.mktemp("template") / "proj"
     (root / "lib").mkdir(parents=True)
     (root / "lib" / "a.txt").write_text("OK\n")
     (root / "check.sh").write_text("#!/bin/sh\n! grep -q BUG lib/a.txt\n")
     git(root, "init", "-q")
     git(root, "add", "-A")
-    git(root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "init")
+    git(root, "-c", "commit.gpgsign=false", "-c", "maintenance.auto=false", "commit", "-q", "-m", "init")
+    return root
+
+
+@pytest.fixture
+def project(tmp_path, project_template):
+    """A scratch repo of its own: lib/a.txt holds OK; check.sh fails when it holds BUG."""
+    root = tmp_path / "proj"
+    shutil.copytree(project_template, root, symlinks=True)
     return root
 
 
@@ -1252,6 +1263,28 @@ def test_scenario_file_check_still_refuses_a_dirty_file_under_a_plain_root(tmp_p
     rc = run_main("run", p, "c", "--mode", "scenario:leaf", "--samples", "1", "--results", tmp_path / "r.jsonl",
                   "--max-load", "9999")
     assert rc == 2 and "differs from HEAD" in capsys.readouterr().err
+
+
+def test_git_state_reads_head_and_dirt_from_one_status(tmp_path, project):
+    """git_state reads HEAD and the tree's dirt from one `status --porcelain=v2 --branch`: a clean
+    tree, a modified tracked file, a repository with no commit yet, and a directory that is not a
+    repository (status fails, so HEAD is asked of rev-parse alone, as it always was)."""
+    head = git(project, "rev-parse", "HEAD").strip()
+    assert lt.git_state(project) == (head, False)
+    (project / "lib" / "a.txt").write_text("changed\n")
+    assert lt.git_state(project) == (head, True)
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+    git(fresh, "init", "-q")
+    assert lt.git_state(fresh) == (None, False)
+    (fresh / "new.txt").write_text("x\n")
+    assert lt.git_state(fresh) == (None, True)
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    assert lt.git_state(plain) == (None, None)
+    # A corrupt index fails status while HEAD still resolves: HEAD is recorded, the dirt unknown.
+    (project / ".git" / "index").write_bytes(b"not an index")
+    assert lt.git_state(project) == (head, None)
 
 
 def test_git_state_is_read_from_each_loops_own_cwd(tmp_path):

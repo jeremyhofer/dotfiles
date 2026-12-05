@@ -1108,12 +1108,26 @@ def run_quiet(command, cwd, env=None):
 
 
 def git_state(root):
+    """(HEAD's commit or None, whether the tree is dirty or None), from one `git status
+    --porcelain=v2 --branch`: its `# branch.oid` header is HEAD's commit (`(initial)` before the
+    first), and any line that is not a header is an entry `--porcelain` would print. It was two
+    launches (`rev-parse HEAD`, then `status --porcelain`), and a git launch costs about 14 ms on a
+    managed Mac (2026-12-05). Only when status fails is HEAD asked of `rev-parse` alone, so that case
+    reads as it always did."""
     def g(*a):
         return subprocess.run(["git", "-C", str(root), *a], capture_output=True, text=True)
-    head = g("rev-parse", "HEAD")
-    st = g("status", "--porcelain")
-    return (head.stdout.strip() if head.returncode == 0 else None,
-            (bool(st.stdout.strip()) if st.returncode == 0 else None))
+    st = g("status", "--porcelain=v2", "--branch")
+    if st.returncode != 0:
+        head = g("rev-parse", "HEAD")
+        return (head.stdout.strip() if head.returncode == 0 else None), None
+    head, dirty = None, False
+    for line in st.stdout.splitlines():
+        if line.startswith("# branch.oid "):
+            oid = line[len("# branch.oid "):].strip()
+            head = None if oid == "(initial)" else oid
+        elif line and not line.startswith("#"):
+            dirty = True
+    return head, dirty
 
 
 # ---- file edits and their guaranteed restoration -----------------------------------------
