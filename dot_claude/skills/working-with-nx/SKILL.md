@@ -38,6 +38,19 @@ starts warm. Two things switch the sharing off without telling you:
   means the sandbox must grant write access to `~/.nx`; without the grant every checkout is cold and
   nothing says why.
 
+**Cap each workspace's cache in its own `nx.json` (`maxCacheSize`), and set no `NX_MAX_CACHE_SIZE`.**
+Without either, Nx 24.0.6 allows a tenth of the disk per workspace (86.7 GiB on a 867G disk). The
+variable wins over every workspace's `nx.json` (`resolveMaxCacheSize`, `tasks-runner/cache.js`), so
+setting it anywhere silently overrides each repository's own choice. A committed line reaches every
+Nx run on every machine, CI and launchd jobs included. Size it for at least 10 parallel branches,
+each with its own results: 10 times one branch's full run (the largest cached entry per project,
+target and configuration, summed from the `cache_outputs` and `task_details` tables of
+`~/.nx/<id>/databases/*.db`), and no less than `10GB`. `GB` means GiB. Eviction, read from the
+native binary's SQL: entries unused for 7 days go first, then the least recently used, 100 at a
+time, while the total is over the cap. **Nx evicts only what its database lists:** cache
+directories left without a row (2,338 of them, 974 MiB, in one workspace after its database was
+replaced) stay until `nx reset` (measured 2026-12-05).
+
 **Claude Code sessions run Nx with no socket at all: `NX_DAEMON=false` and `NX_ISOLATE_PLUGINS=false`.**
 The dotfiles base sets both in every session's `~/.claude/settings.json` `env` (2026-11-10), and
 retires the `NX_SOCKET_DIR` it set before. With no daemon and plugins loaded in process, Nx opens no

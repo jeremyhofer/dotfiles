@@ -3,5 +3,6 @@
   "plugins": [
     "./tools/nx/suites.js"
   ],
+  "maxCacheSize": "10GB",
   "analytics": false
 }
