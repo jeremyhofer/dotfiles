@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  The dotfiles base's full proof on macOS, once a night: `tests/apply-suites.py nightly` clones the
+  base's integration branch (main) from this machine's chezmoi source into
+  ~/.cache/dotfiles/nightly-audit and runs every suite there uncached with the mutant tests. The
+  launchd counterpart of the Linux user timer dotfiles-nightly-audit, without its second step: the
+  input audit (verify-task-io) traces with inotify, so it runs on Linux only, and the run says so.
+  A failure calls ~/.config/dotfiles/alert; the result is in ~/.local/state/dotfiles/nightly-audit.last.
+  Deployed only where the machine's config sets nightlyAudit = true, and loaded by
+  run_onchange_after_load-nightly-audit-agent.sh, which re-reads it when it changes.
+
+  05:30: after the night's other long jobs on the machine that first ran it; launchd runs a missed
+  start once the Mac wakes. ProcessType is Standard, not Background: macOS throttles a Background
+  job hard (the snapshot agent measured a 5.31 s read at 31 s to 169 s there), and the run fails any
+  suite not declared slow that takes over 60 s, so a throttled run would alert on its own slowness.
+  Nice 10 yields the CPU to anything interactive.
+  PATH is set outright: a LaunchAgent's PATH is launchd's minimal one, and the suites need git, Node,
+  uv and the base's tools.
+{{- if get . "miseActive" }}
+  mise's shims come first, so Node and Python resolve per directory as a terminal does.
+{{- else }}
+  fnm's default Node is on it, which an interactive shell gets from .zshrc and launchd never reads.
+{{- end }}
+  python3 is found on that PATH rather than named, as the apply's own hooks find it: the Command
+  Line Tools' /usr/bin/python3 is the last resort, not the first.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>local.dotfiles.nightly-audit</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/env</string>
+    <string>python3</string>
+    <string>{{ .chezmoi.sourceDir }}/tests/apply-suites.py</string>
+    <string>nightly</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+{{- if get . "miseActive" }}
+    <key>PATH</key><string>{{ .chezmoi.homeDir }}/{{ .mise_shims_dir }}:{{ .chezmoi.homeDir }}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>DOTFILES_MISE_SHIMS</key><string>{{ .chezmoi.homeDir }}/{{ .mise_shims_dir }}</string>
+{{- else }}
+    <key>PATH</key><string>{{ .chezmoi.homeDir }}/.local/bin:{{ .chezmoi.homeDir }}/.local/share/fnm/aliases/default/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+{{- end }}
+  </dict>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key><integer>5</integer>
+    <key>Minute</key><integer>30</integer>
+  </dict>
+  <key>ProcessType</key><string>Standard</string>
+  <key>Nice</key><integer>10</integer>
+  <key>StandardOutPath</key><string>{{ .chezmoi.homeDir }}/Library/Logs/dotfiles-nightly-audit.log</string>
+  <key>StandardErrorPath</key><string>{{ .chezmoi.homeDir }}/Library/Logs/dotfiles-nightly-audit.log</string>
+</dict>
+</plist>

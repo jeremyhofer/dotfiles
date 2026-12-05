@@ -13,8 +13,9 @@
                                                then both tiers, cached, without the mutant tests: the
                                                landing gate (`land.gate`)
     python3 tests/apply-suites.py nightly      every suite uncached with the mutant tests, then the
-                                               input audit of every suite, in a fresh clone of main
-                                               (the user timer dotfiles-nightly-audit)
+                                               input audit of every suite (Linux only), in a fresh
+                                               clone of main (the user timer dotfiles-nightly-audit,
+                                               or the LaunchAgent local.dotfiles.nightly-audit)
     python3 tests/apply-suites.py audit        those two runs in this tree; what `nightly` runs in its clone
     python3 tests/apply-suites.py run SUITE... the named suites, uncached, their whole output here: the
                                                way to run one by hand (`test-x.sh`, `suite-x` or `x`)
@@ -203,7 +204,10 @@ names (`npm ci`), seed uv's cache, then two steps, both run even when the first 
      declares): each suite run alone under an inotify watch, and every file it reads or writes that
      its declared inputs do not cover reported, so a suite that reads a file coverage.map does not
      give it cannot replay a stale pass. test-mise-installed.py is never audited: it checks the
-     machine, so the plugin never caches it. It needs Linux and inotifywait (inotify-tools).
+     machine, so the plugin never caches it. It needs Linux and inotifywait (inotify-tools): on
+     any other system (a Mac) this step is skipped with one line saying it is Linux only, nothing
+     about inotifywait is required, and a pass is recorded with the skip in its detail. The input
+     audit is the Linux machines' alone; every other step runs the same on a Mac.
   The first step also keeps the run's Nx profile (.nx/profile-nightly.json in the clone) and holds
   the `slow` declaration against it, so the list stays honest: a suite NOT declared slow that took over
   SLOW_SECONDS (60 s) fails the run (`nightly_fail`, which alerts), naming the suite, its seconds and
@@ -215,9 +219,12 @@ What it tests is the branch as landed, which no session, worktree or apply touch
 Every outcome but a pass (a failed suite, a gap, an untrusted measurement, a missing tool, a failed
 clone or install) calls the alert
 hook, waiting for it, since systemd stops a service's every process when its main one exits; the
-result is one line in ${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles/nightly-audit.last (time,
-`pass` or `FAIL`, the commit or the cause). The user timer dotfiles-nightly-audit runs it at 03:30
-on a Linux machine whose owner enabled it (the unit's header says how); the base enables it nowhere.
+alert names where the run's output is (the unit's journal, or the agent's log on a Mac). The result
+is one line in ${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles/nightly-audit.last (time, `pass` or
+`FAIL`, the commit or the cause). On Linux the user timer dotfiles-nightly-audit runs it at 03:30 on
+a machine whose owner enabled it (the unit's header says how). On a Mac the LaunchAgent
+local.dotfiles.nightly-audit runs it at 05:30, deployed and loaded only where the machine's config
+sets nightlyAudit = true (docs/reference/private-layer.md, the machine-data table).
 
 SKIPS, loudly and with exit 0, for the apply only:
   * DOTFILES_SKIP_PRE_APPLY=1 (`pre`) or DOTFILES_SKIP_POST_APPLY=1 (`post`): for the apply a suite
@@ -1385,11 +1392,22 @@ def nightly_status(result: str, detail: str) -> None:
         say("nightly", f"the status file was not written ({e})")
 
 
+def traces() -> bool:
+    """Whether this machine runs the input audit: verify-task-io traces with inotify, Linux only."""
+    return sys.platform.startswith("linux")
+
+
+def nightly_log() -> str:
+    """Where the scheduled run's output is: the systemd unit's journal, or the LaunchAgent's log."""
+    if sys.platform == "darwin":
+        return "~/Library/Logs/dotfiles-nightly-audit.log"
+    return "journalctl --user -u dotfiles-nightly-audit"
+
+
 def nightly_fail(what: str) -> int:
     say("nightly", what)
     nightly_status("FAIL", what)
-    alert_hook(f"dotfiles nightly audit: {what}; journalctl --user -u dotfiles-nightly-audit",
-               wait=True)
+    alert_hook(f"dotfiles nightly audit: {what}; {nightly_log()}", wait=True)
     return 1
 
 
@@ -1441,13 +1459,12 @@ def declaration_findings(prefix: list, env: dict, mode: str):
 def audit() -> int:
     """Every suite uncached with the mutant tests, then verify-task-io over every cached suite, in
     this tree, installing what Nx needs first. Both steps run whatever the first one found; every
-    outcome but a pass alerts. Run by `nightly` in its clone."""
+    outcome but a pass alerts. Run by `nightly` in its clone. Off Linux the second step is skipped,
+    saying so, and the pass records the skip."""
     env = hook_env()
     head = git_out(env, "rev-parse", "--short", "HEAD") or "unknown"
-    if not sys.platform.startswith("linux"):
-        return nightly_fail(f"refused on {sys.platform}: verify-task-io traces with inotify, Linux only")
     missing = missing_tools(env)
-    if shutil.which("inotifywait", path=env.get("PATH", "")) is None:
+    if traces() and shutil.which("inotifywait", path=env.get("PATH", "")) is None:
         missing.append("inotifywait (inotify-tools)")
     if missing:
         return nightly_fail("not installed: " + " ".join(missing) + "; the audit did not run")
@@ -1466,16 +1483,24 @@ def audit() -> int:
     for note in notes:
         say("nightly", note)
     failed.extend(bad)
-    say("nightly", f"verify-task-io over every suite at {head}")
-    rc = run_audit(prefix, env, None)
-    if rc != 0:
-        failed.append(f"verify-task-io {AUDIT_EXITS.get(rc, 'failed')} (exit {rc}; its header names"
-                      " each finding)")
+    if traces():
+        say("nightly", f"verify-task-io over every suite at {head}")
+        rc = run_audit(prefix, env, None)
+        if rc != 0:
+            failed.append(f"verify-task-io {AUDIT_EXITS.get(rc, 'failed')} (exit {rc}; its header"
+                          " names each finding)")
+    else:
+        say("nightly", "verify-task-io skipped: it traces with inotify, Linux only")
     if failed:
         return nightly_fail(f"{'; '.join(failed)} at {head}")
-    say("nightly", f"passed: every suite, uncached with the mutant tests, and every suite's inputs"
-        f" declared, at {head}.")
-    nightly_status("pass", head)
+    if traces():
+        say("nightly", f"passed: every suite, uncached with the mutant tests, and every suite's inputs"
+            f" declared, at {head}.")
+        nightly_status("pass", head)
+    else:
+        say("nightly", f"passed: every suite, uncached with the mutant tests, at {head}; the input"
+            " audit is Linux only.")
+        nightly_status("pass", f"{head} verify-task-io skipped (Linux only)")
     return 0
 
 

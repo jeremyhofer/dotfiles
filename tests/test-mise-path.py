@@ -71,12 +71,13 @@ AGENT_DIR = ROOT / "private_Library" / "LaunchAgents"
 
 def chezmoi_argv(tmp: Path, os_name: str, flag: str) -> list[str]:
     """chezmoi run against this source under a scratch config holding the flag, with chezmoi's OS
-    set to os_name. Every off-by-default switch that deploys a unit or agent (machineSnapshot) is
-    on, so the only thing that varies a unit's or agent's deployment between views is miseActive."""
+    set to os_name. Every off-by-default switch that deploys a unit or agent (machineSnapshot,
+    nightlyAudit) is on, so the only thing that varies a unit's or agent's deployment between views
+    is miseActive."""
     tmp.mkdir(parents=True, exist_ok=True)
     cfg = tmp / f"c-{flag}.toml"
     cfg.write_text('[data]\n    domain = "personal"\n    overlayRepo = ""\n    dpi = "120"\n'
-                   '    machineSnapshot = true\n' + FLAGS[flag])
+                   '    machineSnapshot = true\n    nightlyAudit = true\n' + FLAGS[flag])
     return [CHEZMOI, "--config", str(cfg), "--source", str(ROOT), "--refresh-externals=never",
             "--persistent-state", str(tmp / f"s-{flag}.db"),
             "--override-data", '{"chezmoi":{"os":"%s"}}' % os_name]

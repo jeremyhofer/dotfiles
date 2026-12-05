@@ -32,6 +32,24 @@ Entries are newest first.
 
 ---
 
+## 2026-12-05 (a Mac can run the nightly full run: `nightlyAudit`; nothing to do unless a Mac should)
+
+The nightly run of every suite uncached with the mutant tests now runs on macOS too, behind a new
+per-machine switch.
+
+- **`nightlyAudit`** (absent is `false`): where `true`, the LaunchAgent
+  `local.dotfiles.nightly-audit` deploys and is loaded (by
+  `run_onchange_after_load-nightly-audit-agent.sh`), running `tests/apply-suites.py nightly` at
+  05:30. To turn it on: `chezmoi init`, then `nightlyAudit = true` under `[data]`, then apply.
+  A Mac that leaves it unset gets nothing new.
+- **`audit` no longer refuses off Linux.** It runs the suites and the slow-suite declaration check
+  as before and skips `verify-task-io` (inotify, Linux only) with one line; the pass recorded in
+  `nightly-audit.last` says so. On Linux nothing changes, and a missing `inotifywait` still fails.
+- **An alert names where the run's output is:** the unit's journal on Linux, or
+  `~/Library/Logs/dotfiles-nightly-audit.log` on a Mac.
+
+---
+
 ## 2026-12-05 (the request queue's human-recent hold: kept, 5 minutes, and never for a seat that parked after the prompt; nothing to do)
 
 One behavior change in `fleet-canonicals`' request queue; nothing to do.

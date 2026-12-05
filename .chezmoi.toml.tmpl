@@ -11,15 +11,17 @@
 {{- /* The per-machine switches below are never prompted either; each is set by editing the
        generated config, carried forward here across `chezmoi init`, and written out with its
        default when absent. What each does is the machine-data table in
-       docs/reference/private-layer.md. machineSnapshot (the 15-second process sampler) and devTls
-       (mkcert's CA added to the trust stores) are invasive, so they are off until a machine turns
-       them on. alacrittyConfig, imageBump, trustCheck (overlay-doctor's Tier W) and
+       docs/reference/private-layer.md. machineSnapshot (the 15-second process sampler), devTls
+       (mkcert's CA added to the trust stores) and nightlyAudit (the base's suites run uncached
+       each night by a macOS LaunchAgent) are invasive, so they are off until a machine turns them
+       on. alacrittyConfig, imageBump, trustCheck (overlay-doctor's Tier W) and
        installFoundation (bootstrap-mac.sh installs Xcode's tools and Homebrew) are on until a machine
        turns them off; those read hasKey, because sprig's `default` treats false as empty.
        sopsSecrets (mise decrypts SOPS files with an age key: the base's SOPS drop-in, and on Linux
        the key loader and SOPS_AGE_KEY_FILE) is on until a machine whose secrets come from elsewhere
        turns it off; it acts only where miseActive is also on. */ -}}
 {{- $machineSnapshot := get . "machineSnapshot" | default false -}}
+{{- $nightlyAudit := get . "nightlyAudit" | default false -}}
 {{- $devTls := get . "devTls" | default false -}}
 {{- $alacrittyConfig := true -}}{{- if hasKey . "alacrittyConfig" -}}{{- $alacrittyConfig = .alacrittyConfig -}}{{- end -}}
 {{- $imageBump := true -}}{{- if hasKey . "imageBump" -}}{{- $imageBump = .imageBump -}}{{- end -}}
@@ -53,6 +55,7 @@
     skipSkills = [{{ range $i, $s := $skipSkills }}{{ if $i }}, {{ end }}{{ $s | quote }}{{ end }}]
     postApplySkip = [{{ range $i, $s := $postApplySkip }}{{ if $i }}, {{ end }}{{ $s | quote }}{{ end }}]
     machineSnapshot = {{ $machineSnapshot }}
+    nightlyAudit = {{ $nightlyAudit }}
     devTls = {{ $devTls }}
     alacrittyConfig = {{ $alacrittyConfig }}
     imageBump = {{ $imageBump }}

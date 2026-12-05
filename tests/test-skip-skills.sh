@@ -35,6 +35,8 @@ load-machine-snapshot-agent.sh
 .config/systemd/user/machine-snapshot.service
 .config/systemd/user/machine-snapshot.timer
 .config/systemd/user/timers.target.wants/machine-snapshot.timer'
+nightly='Library/LaunchAgents/local.dotfiles.nightly-audit.plist
+load-nightly-audit-agent.sh'
 
 # Absent keys: the ordinary items deploy; the two invasive ones (a CA added to the trust stores, a
 # 15-second process sampler) do not until a machine turns them on.
@@ -43,31 +45,37 @@ deployed '.config/alacritty' "$out" "alacrittyConfig absent"
 deployed '.local/bin/image-bump' "$out" "imageBump absent"
 ignored 'setup-dev-tls.sh' "$out" "devTls absent"
 printf '%s\n' "$snap" | while IFS= read -r p; do ignored "$p" "$out" "machineSnapshot absent"; done
+printf '%s\n' "$nightly" | while IFS= read -r p; do ignored "$p" "$out" "nightlyAudit absent"; done
 
 # Each key, set the other way. A false default-true key must read as false: sprig's `default`
 # treats false as empty, which this case catches.
 out=$(render '    alacrittyConfig = false
     imageBump = false
     devTls = true
-    machineSnapshot = true')
+    machineSnapshot = true
+    nightlyAudit = true')
 ignored '.config/alacritty' "$out" "alacrittyConfig = false"
 ignored '.local/bin/image-bump' "$out" "imageBump = false"
 deployed 'setup-dev-tls.sh' "$out" "devTls = true"
 printf '%s\n' "$snap" | while IFS= read -r p; do deployed "$p" "$out" "machineSnapshot = true"; done
+printf '%s\n' "$nightly" | while IFS= read -r p; do deployed "$p" "$out" "nightlyAudit = true"; done
 out=$(render '    alacrittyConfig = true
     imageBump = true
     devTls = false
-    machineSnapshot = false')
+    machineSnapshot = false
+    nightlyAudit = false')
 deployed '.config/alacritty' "$out" "alacrittyConfig = true"
 deployed '.local/bin/image-bump' "$out" "imageBump = true"
 ignored 'setup-dev-tls.sh' "$out" "devTls = false"
 printf '%s\n' "$snap" | while IFS= read -r p; do ignored "$p" "$out" "machineSnapshot = false"; done
+printf '%s\n' "$nightly" | while IFS= read -r p; do ignored "$p" "$out" "nightlyAudit = false"; done
 
 # The domain decides nothing: the same keys render the same ignore list under either domain.
 for data in '' '    alacrittyConfig = false
     imageBump = false
     devTls = true
-    machineSnapshot = true'; do
+    machineSnapshot = true
+    nightlyAudit = true'; do
   [ "$(render "$data" work)" = "$(render "$data" personal)" ] || { echo "FAIL: the domain changes the ignore list for data: $data"; exit 1; }
 done
 
@@ -84,14 +92,14 @@ printf '%s\n' "$cfg" | grep -q 'skipSkills = \[\]' || { echo "FAIL: init did not
 # The per-machine switches: an old config without them gets each default written out; one that sets
 # each against its default keeps it (a false default-true switch included).
 for kv in 'alacrittyConfig = true' 'imageBump = true' 'devTls = false' 'machineSnapshot = false' \
-          'trustCheck = true' 'installFoundation = true' 'sopsSecrets = true'; do
+          'nightlyAudit = false' 'trustCheck = true' 'installFoundation = true' 'sopsSecrets = true'; do
   printf '%s\n' "$cfg" | grep -qx "    $kv" || { echo "FAIL: init did not write the default $kv; got:"; echo "$cfg"; exit 1; }
 done
-printf '[data]\n    domain = "personal"\n    overlayRepo = ""\n    dpi = "120"\n    alacrittyConfig = false\n    imageBump = false\n    devTls = true\n    machineSnapshot = true\n    trustCheck = false\n    installFoundation = false\n    sopsSecrets = false\n' > "$tmp/old.toml"
+printf '[data]\n    domain = "personal"\n    overlayRepo = ""\n    dpi = "120"\n    alacrittyConfig = false\n    imageBump = false\n    devTls = true\n    machineSnapshot = true\n    nightlyAudit = true\n    trustCheck = false\n    installFoundation = false\n    sopsSecrets = false\n' > "$tmp/old.toml"
 cfg=$(chezmoi --config "$tmp/old.toml" --source "$src" --persistent-state "$tmp/s.db" \
   execute-template --init --no-tty < "$src/.chezmoi.toml.tmpl")
 for kv in 'alacrittyConfig = false' 'imageBump = false' 'devTls = true' 'machineSnapshot = true' \
-          'trustCheck = false' 'installFoundation = false' 'sopsSecrets = false'; do
+          'nightlyAudit = true' 'trustCheck = false' 'installFoundation = false' 'sopsSecrets = false'; do
   printf '%s\n' "$cfg" | grep -qx "    $kv" || { echo "FAIL: init did not keep $kv; got:"; echo "$cfg"; exit 1; }
 done
 

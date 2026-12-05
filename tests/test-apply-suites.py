@@ -1962,6 +1962,57 @@ def test_nightly_alerts_when_the_audit_cannot_run(rig):
     assert "git clone of no-such-branch" in alert.read_text()
 
 
+# --- the audit on macOS: the same suites, without the input audit --------------------------------
+
+def run_on(rig: Rig, platform: str, *args: str, **extra: str) -> subprocess.CompletedProcess:
+    """apply-suites.py as it runs where sys.platform is `platform`: the modules whose import reads
+    the platform are imported first, so only the script's own test of it sees the other value.
+    This runs the macOS half on any machine, where a skip on the platform would leave it unrun."""
+    code = ("import os, runpy, shutil, subprocess, sys, tempfile; sys.platform = %r; "
+            "sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')" % platform)
+    return subprocess.run([sys.executable, "-c", code, str(rig.src / "tests" / "apply-suites.py"),
+                           *args], env=rig.env(**extra), capture_output=True, text=True,
+                          stdin=subprocess.DEVNULL, timeout=60)
+
+
+def test_audit_on_macos_runs_every_suite_uncached_and_says_the_input_audit_is_linux_only(rig):
+    land_rig(rig)
+    (rig.bin / "inotifywait").unlink()   # a Mac has none, and needs none
+    alert = rig.alert_stub()
+    out = run_on(rig, "darwin", "audit", RUN_MUTANTS="0")
+    assert out.returncode == 0, out.stdout + out.stderr
+    [uncached] = run_many_calls(rig)
+    assert uncached["argv"] == ["run-many", "-t", "test", "--skip-nx-cache", "--outputStyle=static"]
+    assert uncached["env"]["RUN_MUTANTS"] == "1"
+    assert audit_calls(rig) == [], "verify-task-io traces with inotify: it does not run on a Mac"
+    assert "verify-task-io skipped: it traces with inotify, Linux only" in out.stderr
+    last = (rig.root / "state" / "dotfiles" / "nightly-audit.last").read_text()
+    assert " pass " in last and "verify-task-io skipped (Linux only)" in last, last
+    assert not alert.exists()
+
+
+def test_audit_on_macos_alerts_a_failing_suite_naming_the_log_file(rig):
+    land_rig(rig)
+    (rig.bin / "inotifywait").unlink()
+    alert = rig.alert_stub()
+    out = run_on(rig, "darwin", "audit", NX_STUB_RC="1")
+    assert out.returncode == 1
+    text = alert.read_text()
+    assert "dotfiles nightly audit: the suites failed uncached with the mutant tests (nx exit 1)" in text
+    assert "~/Library/Logs/dotfiles-nightly-audit.log" in text and "journalctl" not in text, text
+    assert " FAIL " in (rig.root / "state" / "dotfiles" / "nightly-audit.last").read_text()
+
+
+def test_audit_on_macos_holds_the_slow_declaration_too(rig):
+    land_rig(rig)
+    (rig.bin / "inotifywait").unlink()
+    alert = rig.alert_stub()
+    nightly_profile(rig, slow=200, quick=61)
+    out = run_on(rig, "darwin", "audit")
+    assert out.returncode == 1, out.stdout + out.stderr
+    assert "suite-quick took 61s uncached, over 60s" in rig.wait_text(alert)
+
+
 # --- uv offline, and the line a cache miss gets ---------------------------------------------------
 
 # What uv 0.13 prints for a package missing from its cache with the network disabled.

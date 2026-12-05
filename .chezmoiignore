@@ -117,6 +117,13 @@ load-machine-snapshot-agent.sh
 .config/systemd/user/machine-snapshot.timer
 .config/systemd/user/timers.target.wants/machine-snapshot.timer
 {{ end }}
+{{ if not (get . "nightlyAudit") }}
+# The nightly full run of the base's suites (tests/apply-suites.py nightly) on macOS: the
+# LaunchAgent and its loader. Off unless nightlyAudit = true. The Linux timer and its unit are not
+# gated here: they deploy everywhere and run only where the machine's owner enables the timer.
+Library/LaunchAgents/local.dotfiles.nightly-audit.plist
+load-nightly-audit-agent.sh
+{{ end }}
 
 {{ if not (get . "miseActive") }}
 # --- mise, off until this machine switches to it. miseActive is never prompted: it is set by
