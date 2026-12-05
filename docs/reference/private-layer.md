@@ -56,10 +56,12 @@ The base's zsh files source a private file at the end of each stage, if it exist
 Where `miseActive` is true, `~/.zshenv` puts mise's shim directory first on `PATH` and exports
 `DOTFILES_MISE_SHIMS`, its absolute path, before it sources `~/.dotlocal/zshenv`. A private script or
 agent that builds its own `PATH` starts it with `$DOTFILES_MISE_SHIMS` rather than writing the path;
-a private `zshenv` must not prepend a directory holding `node` or `python3` ahead of it. On Linux the
-base also exports `SOPS_AGE_KEY_FILE`, a file inside `$XDG_RUNTIME_DIR`, to shells and, through
-`~/.config/environment.d`, to user units; on macOS the base sets no key variable, and a domain sets
-its own. Both values are base data (`mise_shims_dir`, `sops_age_key_file` in `.chezmoidata.yaml`),
+a private `zshenv` must not prepend a directory holding `node` or `python3` ahead of it. On macOS
+`~/.zprofile` puts the shims first again after sourcing `~/.dotlocal/zprofile`, so a private
+`eval "$(brew shellenv)"` there cannot put Homebrew's `node` ahead of them; a private `zshenv` gets no
+such correction. On Linux the base also exports `SOPS_AGE_KEY_FILE`, a file inside
+`$XDG_RUNTIME_DIR`, to shells and, through `~/.config/environment.d`, to user units; on macOS the
+base sets no key variable, and a domain sets its own. Both values are base data (`mise_shims_dir`, `sops_age_key_file` in `.chezmoidata.yaml`),
 not machine data.
 
 `FLEET_TAG` is the short machine marker at the head of the prompt (`[w]`, or `[ssh:w]` over ssh).

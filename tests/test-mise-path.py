@@ -15,7 +15,7 @@ What is held, for Linux and for macOS (rendered with the OS overridden in chezmo
 * With `miseActive` true, ~/.zshenv, sourced by `zsh -f`, puts the shim directory first on PATH and
   exports DOTFILES_MISE_SHIMS naming it; on Linux it also exports SOPS_AGE_KEY_FILE, a file inside
   $XDG_RUNTIME_DIR. ~/.zprofile on macOS puts the shim directory first again after path_helper has
-  reordered PATH. ~/.config/environment.d (Linux), read by systemd's own generator, gives the user
+  reordered PATH, and again after the private ~/.dotlocal/zprofile (a `brew shellenv` there). ~/.config/environment.d (Linux), read by systemd's own generator, gives the user
   manager the shim directory first and the key file. Every base systemd unit and LaunchAgent that
   sets its own PATH starts it with the shim directory, and none names fnm. ~/.zshrc renders neither
   the direnv nor the fnm hook.
@@ -232,6 +232,24 @@ def test_zprofile_on_macos_puts_the_shims_first_again_after_path_helper(tmp_path
     shim = next(i for i, l in enumerate(lines) if "mise" in l and l.startswith("path="))
     assert shim > brew, "the shim directory is prepended before Homebrew, which then precedes it"
     # path_helper, run by /etc/zprofile between the two files, puts the system directories first.
+    helper = tmp_path / "path_helper"
+    helper.write_text("path=(/usr/bin /bin /usr/sbin /sbin $path)\n")
+    out = sourced(tmp_path, [zshenv(tmp_path, "darwin", "on"), helper, zp],
+                  'print -r -- "$path[1]"\n')
+    assert out.returncode == 0 and not out.stderr, out.stderr
+    assert out.stdout.strip() == str(tmp_path / "home" / SHIMS_REL)
+
+
+@needs_zsh
+def test_zprofile_on_macos_keeps_the_shims_first_after_the_private_zprofile(tmp_path):
+    # A private ~/.dotlocal/zprofile that runs `eval "$(brew shellenv)"` puts Homebrew's directories
+    # first again, and with them Homebrew's node and python3 ahead of mise's (read on a work Mac).
+    # The base re-asserts the shims after sourcing it.
+    zp = tmp_path / "zprofile"
+    zp.write_text(render(tmp_path, ROOT / "dot_zprofile.tmpl", "darwin", "on"))
+    private = tmp_path / "home" / ".dotlocal" / "zprofile"
+    private.parent.mkdir(parents=True)
+    private.write_text("path=(/opt/homebrew/bin /opt/homebrew/sbin $path)\n")
     helper = tmp_path / "path_helper"
     helper.write_text("path=(/usr/bin /bin /usr/sbin /sbin $path)\n")
     out = sourced(tmp_path, [zshenv(tmp_path, "darwin", "on"), helper, zp],

@@ -12,6 +12,11 @@ path=("$HOME/{{ .mise_shims_dir }}" $path)
 {{ end -}}
 {{ end -}}
 [ -f "$HOME/.dotlocal/zprofile" ] && source "$HOME/.dotlocal/zprofile"
+{{- if and (eq .chezmoi.os "darwin") (get . "miseActive") }}
+# And once more after the private layer, whose `eval "$(brew shellenv)"` would put Homebrew's node
+# and python3 ahead of mise's. A private zprofile cannot move a directory ahead of the shims.
+path=("$HOME/{{ .mise_shims_dir }}" $path)
+{{- end }}
 {{- if eq .chezmoi.os "linux" }}
 {{ includeTemplate "zprofile.linux" . -}}
 {{- end }}

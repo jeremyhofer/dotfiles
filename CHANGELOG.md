@@ -32,6 +32,17 @@ Entries are newest first.
 
 ---
 
+## 2026-12-04 (on a Mac with mise, a private `brew shellenv` no longer puts Homebrew's node ahead of mise's; nothing to do)
+
+Nothing to do. Pull and apply as usual; the next login shell has the new order.
+
+On macOS with `miseActive`, `~/.zprofile` put mise's shim directory first and then sourced
+`~/.dotlocal/zprofile`, so an `eval "$(brew shellenv)"` there put `/opt/homebrew/bin` first again,
+and with it Homebrew's `node` and `python3` ahead of the versions mise selects. `~/.zprofile` now puts
+the shims first once more after the private file. Linux, and a Mac without mise, render as before.
+
+---
+
 ## 2026-12-04 (a seat's start updates its checkout; `fleet-repo update --batch`; nothing to do)
 
 Nothing to do. Pull and apply as usual.
