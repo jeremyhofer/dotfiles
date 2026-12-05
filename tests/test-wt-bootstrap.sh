@@ -76,9 +76,9 @@ switch_mise() {
 }
 
 # run -- executes wt-bootstrap against $WD, PATH narrowed to $STUBS only and HOME to the case's
-# own. Sets $out (stdout + stderr merged) and $rc (exit status).
+# own, and no DOTFILES_MISE_SHIMS from the caller. Sets $out (stdout + stderr merged) and $rc.
 run() {
-  out=$( (PATH="$STUBS"; HOME="$HOME_DIR"; export PATH HOME; unset XDG_CONFIG_HOME; "$sh_bin" "$bs" -C "$WD") 2>&1 )
+  out=$( (PATH="$STUBS"; HOME="$HOME_DIR"; export PATH HOME; unset XDG_CONFIG_HOME DOTFILES_MISE_SHIMS; "$sh_bin" "$bs" -C "$WD") 2>&1 )
   rc=$?
 }
 
@@ -221,6 +221,46 @@ case "$out" in
   *) bad "the message names mise (got: $out)" ;;
 esac
 
+# --- mise: a switched machine installs through mise's shims, ahead of the PATH it was given ---
+# A process started through a mise shim hands its children a PATH with mise's install directories
+# AHEAD of the shims, so a plain `npm` skips the shim and with it the project's pinned version and
+# mise's environment (the forge registry's read token among it: a 401). The shim stub records
+# itself as "shim-npm", the plain one as "npm".
+# runs SHIMS -- like run, with DOTFILES_MISE_SHIMS=SHIMS exported.
+runs() {
+  out=$( (PATH="$STUBS"; HOME="$HOME_DIR"; DOTFILES_MISE_SHIMS="$1"; export PATH HOME DOTFILES_MISE_SHIMS
+          unset XDG_CONFIG_HOME; "$sh_bin" "$bs" -C "$WD") 2>&1 )
+  rc=$?
+}
+# stub_shim NAME -- a fake NAME in $SHIMS that records itself as shim-NAME.
+stub_shim() {
+  mkdir -p "$SHIMS"
+  cat > "$SHIMS/$1" <<STUBEOF
+#!/bin/sh
+printf 'shim-%s %s\n' "$1" "\$*" >> "$LOG"
+STUBEOF
+  chmod +x "$SHIMS/$1"
+}
+
+echo "== switched to mise, DOTFILES_MISE_SHIMS set -> the install runs through the shim =="
+new_case; SHIMS="$work/shims$n"; switch_mise true; stub_mise ""; : > "$WD/package-lock.json"
+stub npm; stub_shim npm
+runs "$SHIMS"
+eq "exits 0" "$rc" "0"
+eq "the shim's npm ran, not the plain one" "$(calls | grep -v '^mise')" "shim-npm ci"
+
+echo "== not switched, DOTFILES_MISE_SHIMS set -> PATH as given, as before =="
+new_case; SHIMS="$work/shims$n"; switch_mise false; : > "$WD/package-lock.json"
+stub npm; stub_shim npm
+runs "$SHIMS"
+eq "the plain npm ran" "$(calls)" "npm ci"
+
+echo "== switched, DOTFILES_MISE_SHIMS names no directory -> PATH as given =="
+new_case; switch_mise true; stub_mise ""; : > "$WD/package-lock.json"; stub npm
+runs "$work/no-such-shims$n"
+eq "exits 0" "$rc" "0"
+eq "the plain npm ran" "$(calls | grep -v '^mise')" "npm ci"
+
 # --- several -C directories: each is installed in the order given -------------------------
 # These stubs also record the directory they ran in (its basename), so the order of DIRECTORIES
 # is asserted, not only the order of commands.
@@ -235,7 +275,7 @@ STUBEOF
 }
 # runm ARGS... -- like run, but with the arguments given (-C DIR, repeated).
 runm() {
-  out=$( (PATH="$STUBS"; HOME="$HOME_DIR"; export PATH HOME; unset XDG_CONFIG_HOME
+  out=$( (PATH="$STUBS"; HOME="$HOME_DIR"; export PATH HOME; unset XDG_CONFIG_HOME DOTFILES_MISE_SHIMS
           "$sh_bin" "$bs" "$@") 2>&1 )
   rc=$?
 }
