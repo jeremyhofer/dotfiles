@@ -1,19 +1,19 @@
 ---
 name: naming-build-tasks
-description: Use when adding, renaming or reviewing a runnable task in a build tool — an Nx target, a `just` recipe, a Make target, an npm/pnpm script — or when deciding what to call one, when two repos spell the same job differently, or when a task needs a variant (unit vs e2e, local vs CI). Covers the shared verb categories, the difference between `lint`/`check`/`verify`/`validate`, and why a task name never encodes a machine.
+description: Use when adding, renaming or reviewing a runnable task in a build tool — an Nx target, a mise task, a `just` recipe, a Make target, an npm/pnpm script — or when deciding what to call one, when two repos spell the same job differently, or when a task needs a variant (unit vs e2e, local vs CI). Covers the shared verb categories, the difference between `lint`/`check`/`verify`/`validate`, and why a task name never encodes a machine.
 ---
 
 # Naming build tasks
 
 One vocabulary of **task verbs** across every build tool, so that `test-e2e` means the same thing
-whether it is an Nx target, a `just` recipe, a Make target or an npm script. A reader who has never
+whether it is an Nx target, a mise task, a `just` recipe, a Make target or an npm script. A reader who has never
 opened the repo should be able to predict what a task does from its name alone.
 
 ## The rule in three lines
 
 1. **`verb-qualifier`, hyphen-separated, in every tool.** `test-e2e`, `lint-styles`,
-   `typecheck-scripts`, `check-csp-hashes` — the same spelling as an Nx target, a `just` recipe, a Make
-   target or an npm script. **Never a colon**, even in npm where `:` is the ecosystem habit.
+   `typecheck-scripts`, `check-csp-hashes` — the same spelling as an Nx target, a mise task, a `just`
+   recipe, a Make target or an npm script. **Never a colon**, even in npm where `:` is the ecosystem habit.
 
    One separator everywhere is the point: it is what lets a name be recognized without first working
    out which tool you are looking at. And it costs nothing — npm script names are arbitrary strings, so
@@ -92,6 +92,14 @@ as a thin alias to the standard verb**, never as the real definition.
 
 The test for any such exception: the shorthand must **delegate**, so there is still exactly one
 definition of the job.
+
+**`default` in `just` and mise is the same kind of name.** A bare `mise run` runs the task named
+`default`, and a bare `just` runs the first recipe, by convention also `default`. It is exempt, and it
+should only list the tasks (`just --list`, `mise tasks ls`), never be a job of its own.
+
+**mise makes a colon out of a directory.** A file task at `mise-tasks/test/e2e` is named `test:e2e`,
+so grouping file tasks in subdirectories produces exactly the separator rule 1 refuses. Keep file
+tasks at the top of `mise-tasks/` (`mise-tasks/test-e2e`), or define them in `mise.toml`'s `[tasks]`.
 
 ## `check` vs `verify` vs `validate` — they differ by WHAT THEY READ
 
