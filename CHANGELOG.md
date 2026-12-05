@@ -233,7 +233,6 @@ extending it, and these three ended at `/usr/bin:/bin`. A Claude Code session th
 launches inherits that PATH, and so does every tool it runs; Playwright failed there on a Mac for
 want of `/usr/sbin`. A login shell got the directories back from `path_helper`, which hid the gap
 from a terminal. `tests/test-mise-path.py` now refuses an agent PATH missing any of the four.
-||||||| parent of ddf21a9 (fleet-canonicals: update the seat's checkout before every start; fleet-repo update --batch)
 
 ---
 
@@ -386,6 +385,21 @@ process behind a row is now the live pid record (`~/.claude/sessions/<pid>.json`
 only while the process is the one the record was written for (its start time matches). The session the tool runs
 inside is found by `CLAUDE_SESSION_ID`, or by the pid record of an ancestor process, and its row is left alone
 even when the process cannot be seen. A row that still carries a `pid` (older Claude Code) is read as before.
+
+---
+
+## 2026-12-02 (`seam-probe verify`; `nested-grants` reads a placeholder race as INCONCLUSIVE; nothing to do)
+
+Nothing to do. Pull and apply as usual.
+
+`seam-probe verify SUITE CASE` runs a case's red and its run back to back and refuses (exit 3, naming both
+versions) when Claude Code or worktrunk changed at any read, which an auto-update between a person's `red` and
+`run` did. `red` now prints the verdict a plant turned the case into, `RED (VOID, as the plant expects)`. In
+`shared-repo-seats` / `nested-grants`, a cell that fails with `bwrap: Can't open source` or `Can't find source
+path` (a protected-path placeholder racing between sessions of one repository) is INCONCLUSIVE with that cause,
+not a refusal, and the done mark is issued twice so one race on it is retried. The case script changed, so its
+seen-red record reads NOT-SEEN-RED until `seam-probe verify shared-repo-seats nested-grants` runs, from a plain
+terminal.
 
 ---
 
@@ -757,21 +771,6 @@ arithmetic fault from a `kb.toml` cap written with a leading zero (`08`) or as `
 where bash printed its own; and a `KB_DATE` holding `|` or a newline, used with a `.templates/` override,
 still fails with exit status 1 and still leaves the new record empty, but the message is kb's rather than
 `sed`'s. A `kb` already running keeps the old code until it exits.
-
----
-
-## 2026-12-02 (`seam-probe verify`; `nested-grants` reads a placeholder race as INCONCLUSIVE; nothing to do)
-
-Nothing to do. Pull and apply as usual.
-
-`seam-probe verify SUITE CASE` runs a case's red and its run back to back and refuses (exit 3, naming both
-versions) when Claude Code or worktrunk changed at any read, which an auto-update between a person's `red` and
-`run` did. `red` now prints the verdict a plant turned the case into, `RED (VOID, as the plant expects)`. In
-`shared-repo-seats` / `nested-grants`, a cell that fails with `bwrap: Can't open source` or `Can't find source
-path` (a protected-path placeholder racing between sessions of one repository) is INCONCLUSIVE with that cause,
-not a refusal, and the done mark is issued twice so one race on it is retried. The case script changed, so its
-seen-red record reads NOT-SEEN-RED until `seam-probe verify shared-repo-seats nested-grants` runs, from a plain
-terminal.
 
 ---
 
@@ -1555,6 +1554,30 @@ transcript's own timestamp (`evidence codeword --at`) rather than from the poll 
 report a stop first seen at the first poll as not timed rather than compare it; a loaded pre-apply
 run had read an early stop as a PASS. Nothing to change on a machine.
 
+## 2026-11-21 (seam-probe: attached-stop, and a primitive to stop a session as the fleet does)
+
+The `session-lifecycle` suite gains `attached-stop`: is a background session brought back as a
+crash-respawn when it is stopped the way the fleet's refresh stops one (SIGTERM, SIGKILL after 5 s,
+`claude rm`) while attached, open in a terminal through `claude attach` or selected in the agent
+view with its peek panel open, against an unattached control. A person makes and confirms each
+attachment (`manual` steps), since Claude Code documents no attached field; about 12 minutes, from a
+plain terminal (`SEAM_PROBE_RESPAWN_WATCH`, default 120 s, is each arm's watch). `seam-probe` gains
+`session term NAME`. `manual` now writes its instruction to the terminal itself (a case script's
+output is captured, so the instruction was never shown), and `session process` no longer counts a
+zombie as a running process. Nothing to change on a machine.
+
+## 2026-11-21 (seam-probe: a session-lifecycle suite, and what it needs)
+
+A new suite, `session-lifecycle`, with its first case `idle-holders` (what keeps an idle, unattached
+background session's process running past Claude Code's idle stop: a running background Bash
+command, a pending one-shot CronCreate job, against a control with neither, and whether a session
+whose command ended is stopped about an hour later; about 125 minutes, from a plain terminal,
+SKIPPED with the step until its fixture is trusted once). `seam-probe` gains `session process NAME`
+(whether a session's process is running, from Claude Code's pid records and the daemon roster, since
+the agents listing has no pid; `SEAM_PROBE_PID_RECORDS` and `SEAM_PROBE_DAEMON_ROSTER` name other
+locations), `prompt --background`, and `evidence calls` now marks a background Bash call
+`[background]` and shows any other tool's input as compact JSON. Nothing to change on a machine.
+
 ## 2026-11-21 (`fleet-slot`: a session's own request no longer holds up its own gates)
 
 ### A free slot whose whole queue is the caller's own request is a go for the caller
@@ -1695,30 +1718,6 @@ standard `YYYY-MM-DD-HHMM-<seat>-<kind>.md` by the commit that added it, refuses
 predates the session's start, and refuses a document it cannot date at all (`--force` lifts that).
 It used to fall back to the pointer's own recorded time. Nothing to do; a pointer to a plain-named
 file outside any repository now needs `--force` or a standard-named handoff.
-
-## 2026-11-21 (seam-probe: attached-stop, and a primitive to stop a session as the fleet does)
-
-The `session-lifecycle` suite gains `attached-stop`: is a background session brought back as a
-crash-respawn when it is stopped the way the fleet's refresh stops one (SIGTERM, SIGKILL after 5 s,
-`claude rm`) while attached, open in a terminal through `claude attach` or selected in the agent
-view with its peek panel open, against an unattached control. A person makes and confirms each
-attachment (`manual` steps), since Claude Code documents no attached field; about 12 minutes, from a
-plain terminal (`SEAM_PROBE_RESPAWN_WATCH`, default 120 s, is each arm's watch). `seam-probe` gains
-`session term NAME`. `manual` now writes its instruction to the terminal itself (a case script's
-output is captured, so the instruction was never shown), and `session process` no longer counts a
-zombie as a running process. Nothing to change on a machine.
-
-## 2026-11-21 (seam-probe: a session-lifecycle suite, and what it needs)
-
-A new suite, `session-lifecycle`, with its first case `idle-holders` (what keeps an idle, unattached
-background session's process running past Claude Code's idle stop: a running background Bash
-command, a pending one-shot CronCreate job, against a control with neither, and whether a session
-whose command ended is stopped about an hour later; about 125 minutes, from a plain terminal,
-SKIPPED with the step until its fixture is trusted once). `seam-probe` gains `session process NAME`
-(whether a session's process is running, from Claude Code's pid records and the daemon roster, since
-the agents listing has no pid; `SEAM_PROBE_PID_RECORDS` and `SEAM_PROBE_DAEMON_ROSTER` name other
-locations), `prompt --background`, and `evidence calls` now marks a background Bash call
-`[background]` and shows any other tool's input as compact JSON. Nothing to change on a machine.
 
 ## 2026-11-19 (seam-probe: a kept transcript, a clearer verdict, a longer cleanup)
 
