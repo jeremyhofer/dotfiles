@@ -3090,9 +3090,12 @@ def test_a_command_killed_by_a_signal_reports_that_signal(tmp_path):
 
 
 @pytest.mark.skipif(not LINUX, reason="the child subreaper is Linux's prctl")
-def test_the_reapers_own_cpu_is_not_charged_to_the_sample(tmp_path):
-    """The reaper is an interpreter: starting it costs tens of milliseconds of CPU that is not the loop's."""
-    assert lt.measure(["true"], tmp_path, tmp_path / "o.log")[2] < 0.015
+def test_the_reapers_own_cpu_is_not_charged_to_the_sample(tmp_path, monkeypatch):
+    """The reaper is an interpreter: starting it costs tens of milliseconds of CPU that is not the loop's.
+    An absolute bound on that cost failed under `land`'s load (0.017 s against 0.015 s, 2026-12-05), so
+    the reaper here burns 0.3 s of its own first, and what reaches the sample must be well under that."""
+    monkeypatch.setattr(lt, "REAPER", BURN.format(s=0.3) + "\n" + lt.REAPER)
+    assert lt.measure(["true"], tmp_path, tmp_path / "o.log")[2] < 0.15
 
 def test_without_a_subreaper_the_cpu_is_the_waited_childrens_and_the_record_says_so(tmp_path, monkeypatch):
     monkeypatch.setattr(lt, "SUBREAPER", False)
