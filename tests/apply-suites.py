@@ -9,7 +9,8 @@
     python3 tests/apply-suites.py check        the fast-tier suites the staged files map to, cached:
                                                the commit gate (the whole fast tier when nothing is staged)
     python3 tests/apply-suites.py check --all  both tiers, cached: publish-check
-    python3 tests/apply-suites.py land         both tiers, cached, without the mutant tests: the
+    python3 tests/apply-suites.py land         the macOS job DOTFILES_LAND_MACOS_JOB names, if any,
+                                               then both tiers, cached, without the mutant tests: the
                                                landing gate (`land.gate`)
     python3 tests/apply-suites.py nightly      every suite uncached with the mutant tests, then the
                                                input audit of every suite, in a fresh clone of main
@@ -179,6 +180,16 @@ would show (a suite that reads a file it does not declare and replays a stale pa
 mutant test) surfaces in the next nightly alert instead of at the landing. `land` runs on any
 system and needs no inotifywait: only the nightly audit traces file access.
 
+LAND'S FIRST STEP: A JOB ON ANOTHER SYSTEM, WHEN THE MACHINE NAMES ONE. A machine sets
+DOTFILES_LAND_MACOS_JOB to a command (split as a shell would, no shell run) that runs these suites
+on macOS for a commit. After its install checks and before any suite, `land` runs it with the head
+commit as its last argument, in this tree, without that variable, its output shown as it goes. The
+command must print a line `run-id: <id>`; `land` repeats the id in its verdict, so the landing's
+record can name the run. `land` fails, running no suite, when the command cannot start, exits
+non-zero, or exits 0 having printed no run id. Unset or empty, `land` says so in one line and runs
+this machine's suites only. This base names no CI system: the command is the private layer's, and
+whether a machine sets it is that machine's configuration, never a test of which machine it is.
+
 NIGHTLY: THE FULL PROOF, OFF THE LANDING PATH. `nightly` deletes and re-clones
 ${XDG_CACHE_HOME:-$HOME/.cache}/dotfiles/nightly-audit from this checkout's integration branch (no
 hooks run), then runs that clone's own copy of this script as `audit`: install what package-lock.json
@@ -266,6 +277,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -1259,6 +1271,52 @@ def run_suites(prefix: list, env: dict, who: str, cached: bool, mutants: bool,
     return rc
 
 
+MACOS_JOB_VAR = "DOTFILES_LAND_MACOS_JOB"
+RUN_ID = re.compile(r"^run-id:\s*(\S+)\s*$")
+
+
+def macos_job(env: dict) -> int:
+    """`land`'s first step: the command the machine names in DOTFILES_LAND_MACOS_JOB, run with the
+    head commit as its last argument, its output shown as it goes. It must print a `run-id: <id>`
+    line; the id is repeated in the verdict so the landing's record can name the run. Returns 0 when
+    no job is named or the job passed and named its run, else 1."""
+    value = env.get(MACOS_JOB_VAR, "").strip()
+    if not value:
+        say("land", f"no macOS job named ({MACOS_JOB_VAR} unset); this machine's suites only.")
+        return 0
+    head = git_out(env, "rev-parse", "HEAD")
+    if not head:
+        say("land", "cannot read the head commit, so the macOS job cannot be started.")
+        return 1
+    cmd = shlex.split(value) + [head]
+    say("land", f"the macOS job first: {value} {head[:12]}")
+    job_env = {k: v for k, v in env.items() if k != MACOS_JOB_VAR}
+    try:
+        proc = subprocess.Popen(cmd, env=job_env, cwd=str(SRC), stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                universal_newlines=True, errors="replace")
+    except OSError as e:
+        say("land", f"the macOS job cannot run ({cmd[0]}: {e.strerror}).")
+        return 1
+    run_id = ""
+    for ln in proc.stdout:
+        sys.stdout.write(ln)
+        sys.stdout.flush()
+        m = RUN_ID.match(ANSI.sub("", ln).strip())
+        if m:
+            run_id = m.group(1)
+    rc = proc.wait()
+    if rc != 0:
+        say("land", f"the macOS job failed (exit {rc}, run {run_id or 'not named'}).")
+        return 1
+    if not run_id:
+        say("land", "the macOS job exited 0 but printed no run id (`run-id: <id>`): a pass the"
+            " landing's record cannot name is not counted.")
+        return 1
+    say("land", f"the macOS job passed: run {run_id}.")
+    return 0
+
+
 def land() -> int:
     env = hook_env()
     missing = missing_tools(env)
@@ -1270,6 +1328,8 @@ def land() -> int:
         require_install(prefix)
     except Refused as e:
         say("land", f"{e}.")
+        return 1
+    if macos_job(env) != 0:
         return 1
     say("land", f"every suite through Nx, replaying from its cache what the commit hook already"
         f" passed, without the mutant tests ({node})")

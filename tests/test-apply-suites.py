@@ -1725,6 +1725,93 @@ def test_land_refuses_a_stale_install(rig):
     assert rig.nx_calls() == [] and rig.npm_calls() == []
 
 
+# --- land's first step: the macOS job a machine names in DOTFILES_LAND_MACOS_JOB --------------------
+
+def macos_job(rig: Rig, rc: int = 0, run_id: str | None = "20261205T200000Z-1-2") -> str:
+    """A stand-in job command that records its argv, whether Nx had run before it, and its
+    environment, prints a line of its own and (unless run_id is None) a `run-id:` line, and exits
+    with `rc`. Returns its path, the value DOTFILES_LAND_MACOS_JOB is given."""
+    say_id = f"print('run-id: {run_id}')\n" if run_id is not None else ""
+    path = rig.bin / "macos-job"
+    stub(path, f"""
+with open(os.path.join({str(rig.rec)!r}, "job.calls"), "a") as f:
+    f.write(json.dumps({{"argv": sys.argv[1:], "env": dict(os.environ),
+                        "nx_ran": os.path.exists(os.path.join({str(rig.rec)!r}, "nx.calls"))}}) + "\\n")
+print("job: waiting on the run")
+{say_id}sys.exit({rc})
+""")
+    return str(path)
+
+
+def job_calls(rig: Rig) -> list:
+    f = rig.rec / "job.calls"
+    return [json.loads(line) for line in f.read_text().splitlines()] if f.exists() else []
+
+
+def test_land_without_a_macos_job_says_so_in_one_line_and_runs_the_suites(rig):
+    land_rig(rig)
+    for value in (None, ""):
+        out = rig.run("land", DOTFILES_LAND_MACOS_JOB=value)
+        assert out.returncode == 0, out.stdout + out.stderr
+        lines = [ln for ln in out.stderr.splitlines() if "DOTFILES_LAND_MACOS_JOB" in ln]
+        assert len(lines) == 1 and "no macOS job" in lines[0], out.stderr
+    assert len(run_many_calls(rig)) == 2 and job_calls(rig) == []
+
+
+def test_land_runs_the_macos_job_first_with_the_head_commit_and_names_its_run(rig):
+    land_rig(rig)
+    head = rig.git("rev-parse", "HEAD").strip()
+    out = rig.run("land", DOTFILES_LAND_MACOS_JOB=macos_job(rig))
+    assert out.returncode == 0, out.stdout + out.stderr
+    [call] = job_calls(rig)
+    assert call["argv"] == [head], "the head commit, and nothing else"
+    assert call["nx_ran"] is False, "the job is the first step, before any suite"
+    assert "DOTFILES_LAND_MACOS_JOB" not in call["env"], "a job that runs `land` itself cannot recurse"
+    assert len(run_many_calls(rig)) == 1, "the suites still run after the job passes"
+    assert "job: waiting on the run" in out.stdout, "the job's output is shown as it goes"
+    assert "20261205T200000Z-1-2" in out.stderr and "passed" in out.stderr
+
+
+def test_land_takes_a_job_command_with_arguments(rig):
+    land_rig(rig)
+    head = rig.git("rev-parse", "HEAD").strip()
+    out = rig.run("land", DOTFILES_LAND_MACOS_JOB=macos_job(rig) + " --project dotfiles")
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert job_calls(rig)[0]["argv"] == ["--project", "dotfiles", head]
+
+
+def test_land_fails_when_the_macos_job_fails_and_runs_no_suite(rig):
+    land_rig(rig)
+    out = rig.run("land", DOTFILES_LAND_MACOS_JOB=macos_job(rig, rc=1, run_id="R-FAIL"))
+    assert out.returncode == 1
+    assert "macOS job failed" in out.stderr and "R-FAIL" in out.stderr, out.stderr
+    assert rig.nx_calls() == []
+
+
+def test_land_fails_a_passing_macos_job_that_names_no_run(rig):
+    land_rig(rig)
+    out = rig.run("land", DOTFILES_LAND_MACOS_JOB=macos_job(rig, run_id=None))
+    assert out.returncode == 1
+    assert "no run id" in out.stderr, out.stderr
+    assert rig.nx_calls() == []
+
+
+def test_land_refuses_a_macos_job_that_cannot_run(rig):
+    land_rig(rig)
+    out = rig.run("land", DOTFILES_LAND_MACOS_JOB=str(rig.bin / "no-such-job"))
+    assert out.returncode == 1
+    assert "no-such-job" in out.stderr and "cannot run" in out.stderr, out.stderr
+    assert rig.nx_calls() == []
+
+
+def test_land_refuses_a_stale_install_before_starting_the_macos_job(rig):
+    land_rig(rig)
+    (rig.src / "node_modules" / ".package-lock.json").unlink()
+    out = rig.run("land", DOTFILES_LAND_MACOS_JOB=macos_job(rig))
+    assert out.returncode == 1 and "npm ci" in out.stderr
+    assert job_calls(rig) == [], "a refusal costs seconds, not a job's ten minutes"
+
+
 # --- nightly: the full audit in a fresh clone of main ------------------------------------------------
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the audit runs on Linux only")
