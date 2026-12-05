@@ -82,6 +82,24 @@ def python_shebang(script):
     assert head == "#!/usr/bin/env python3", head
     return f"#!{sys.executable}\n{body}"
 
+
+FAKES_COMPILED = Path(tempfile.mkdtemp(prefix="seam-probe-fakes-"))
+atexit.register(shutil.rmtree, FAKES_COMPILED, ignore_errors=True)
+
+
+def compiled_fake(script, name):
+    """python_shebang's launcher, running SCRIPT compiled once per worker, as PLAIN runs the tool: the
+    fake claude is over 600 lines, compiled again at each of its 3,500 starts a run (2026-12-05: 8 ms
+    of a 70 ms start). The code is compiled under NAME, so a traceback still names the fake."""
+    head, body = script.split("\n", 1)
+    assert head == "#!/usr/bin/env python3", head
+    code = FAKES_COMPILED / f"{name}.code"
+    if not code.exists():
+        tmp = code.with_suffix(f".{os.getpid()}")
+        tmp.write_bytes(marshal.dumps(compile("\n" + body, name, "exec")))
+        tmp.replace(code)
+    return f"#!{sys.executable}\nimport marshal\nwith open({str(code)!r}, 'rb') as f:\n    exec(marshal.load(f))\n"
+
 CASE = """\
 [[case]]
 id = "{id}"
@@ -659,8 +677,17 @@ def test_unwritable_state_directory_is_refused(env, tmp_path):
 # files from its directory up.
 
 FAKE_CLAUDE = r"""#!/usr/bin/env python3
-import json, os, re, secrets, shlex, shutil, signal, subprocess, sys, time, uuid
+import json, os, re, sys, time
 from pathlib import Path
+class Later:
+    # A module imported at its first use. Most of the fake's starts are an `agents --json` read that
+    # needs none of these, and importing them was a third of such a start's CPU (2026-12-05).
+    def __init__(self, name): self.name = name
+    def __getattr__(self, attr):
+        m = __import__(self.name)
+        globals()[self.name] = m
+        return getattr(m, attr)
+secrets, shlex, shutil, signal, subprocess, uuid = map(Later, ("secrets", "shlex", "shutil", "signal", "subprocess", "uuid"))
 st = Path(os.environ["FAKE_CLAUDE_STATE"]); st.mkdir(parents=True, exist_ok=True)
 # Every process the fake starts in a session of its own, which outlives the fake: the test's
 # fixture reads this list and fails a test that leaves one running (SPAWNED_GRACE, outside).
@@ -1333,7 +1360,7 @@ def fake(env, tmp_path):
     """env, with a fake claude and wt first on PATH and Claude Code's state in a temp directory."""
     bin_ = tmp_path / "fakebin"
     bin_.mkdir()
-    for n, body in (("claude", python_shebang(FAKE_CLAUDE)), ("wt", FAKE_WT), ("wt-bootstrap", FAKE_BOOTSTRAP)):
+    for n, body in (("claude", compiled_fake(FAKE_CLAUDE, "fake-claude")), ("wt", FAKE_WT), ("wt-bootstrap", FAKE_BOOTSTRAP)):
         (bin_ / n).write_text(body)
         (bin_ / n).chmod(0o755)
     cfg = tmp_path / "claude-config"

@@ -28,10 +28,7 @@ declares (`helpers`), so that a change to one retires the reds of every case tha
 from __future__ import annotations
 
 import argparse
-import getpass
-import hashlib
 import json
-import plistlib
 import os
 import re
 import shlex
@@ -39,9 +36,10 @@ import shutil
 import signal
 import subprocess
 import sys
-import tempfile
 import time
-import tomllib
+# getpass, hashlib, plistlib, tempfile and tomllib are imported where they are used: most calls are
+# primitives a case makes thousands of times a run, which never touch them, and their imports were
+# about a third of a start's import time (measured 2026-12-05).
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -229,6 +227,7 @@ def check_state_root() -> None:
     root = state_root()
     try:
         root.mkdir(parents=True, exist_ok=True)
+        import tempfile
         with tempfile.NamedTemporaryFile(dir=root, prefix=".write-check-"):
             pass
     except OSError as e:
@@ -289,6 +288,7 @@ def all_suites() -> list[str]:
 def load(suite_dir: Path) -> tuple[dict, list[str]]:
     """The parsed suite and its declaration errors (empty when it is valid)."""
     errs: list[str] = []
+    import tomllib
     try:
         data = tomllib.loads((suite_dir / "suite.toml").read_text())
     except (OSError, tomllib.TOMLDecodeError) as e:
@@ -1037,6 +1037,7 @@ def safe_cwd() -> Path:
         return Path(run).parent
     if CALL_CWD is not None and CALL_CWD.is_dir():
         return CALL_CWD
+    import tempfile
     return Path(tempfile.gettempdir())
 
 
@@ -1211,6 +1212,7 @@ def prim_session_launch(a) -> int:
     if session_entry(name):
         raise Usage(f"a session named {name} was already launched in this run")
     cwd = session_cwd(a.cwd)
+    import hashlib
     display = f"seam-probe-{name}-{hashlib.sha256(str(ledger_path()).encode()).hexdigest()[:6]}"
     args = ["--bg", "-n", display, "--model", a.model or "haiku"]
     args += regime_flags(a.regime, cwd, a.candidate_source)
@@ -1640,6 +1642,7 @@ def versions() -> dict:
 
 
 def sha(path: Path) -> str:
+    import hashlib
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
@@ -1652,6 +1655,7 @@ def script_sha(case: dict, suite_dir: Path) -> str:
     helpers = case.get("helpers") or []
     if not helpers:
         return first
+    import hashlib
     return hashlib.sha256("\n".join([first, *(f"{h} {sha(suite_dir / h)}" for h in helpers)]).encode()).hexdigest()
 
 
@@ -1670,6 +1674,7 @@ def seen_red(suite: str, key: dict) -> bool:
 
 def sanitize(text: str, fixtures: Path) -> str:
     out = text.replace(str(fixtures), "<fixtures>").replace(str(home()), "~")
+    import getpass
     try:
         user = getpass.getuser()
         if len(user) > 2:
@@ -1993,6 +1998,7 @@ def read_plist(f: Path, warnings: list[str]) -> dict | None:
     try:
         if not f.is_file():
             return None
+        import plistlib
         with open(f, "rb") as fh:
             data = plistlib.load(fh)
         if not isinstance(data, dict):
@@ -2050,6 +2056,7 @@ def managed_findings(regimes: list[str] | None = None) -> tuple[list[str], list[
     # A macOS configuration profile. UNVERIFIED path and shape; best effort, and only there. The
     # directory override of the tests also stops it, so a test never reads the machine's profile.
     if sys.platform == "darwin" and "SEAM_PROBE_MANAGED_SETTINGS_DIR" not in os.environ:
+        import getpass
         for tmpl in MANAGED_PLISTS:
             f = Path(tmpl.format(user=getpass.getuser()))
             data = read_plist(f, warnings)
