@@ -103,8 +103,9 @@ No task runner beyond Nx; the commands are plain.
   fragment-reading skill is listed in `private-layer.md`, and the suites pass. A machine that pulls
   from the publish remote reads the entries since its last apply (skill `dotfiles-update`), so a
   change published without its entry reaches that machine unexplained.
-- **Vary by file, not by inline conditional.** Per-domain or per-OS content goes in `.chezmoiignore`
-  or a `<topic>.<scope>` fragment, so a diff shows the scope in the file name.
+- **Vary by file, not by inline conditional.** Per-OS content, or content a named per-machine switch
+  turns on or off, goes in `.chezmoiignore` or a `<topic>.<scope>` fragment, so a diff shows the scope
+  in the file name. Never a test of `domain` (`docs/reference/decisions.md`).
 
 ## Writing here
 

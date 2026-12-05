@@ -57,7 +57,8 @@ steps 2–3, then re-run and it proceeds. Steps 2–3 need your judgment (and ar
 3. **Populate the overlay** — capture each piece of pre-existing, machine/domain-specific or private config into
    the overlay source (generic, shareable config belongs in the base instead — but that's upstream, changed rarely).
    Use `chezmoi --source ~/.local/share/chezmoi-overlay … add <path>` (or your overlay wrapper) to capture a
-   deployed file's **content** into the overlay. Template or domain-gate anything that differs per machine/domain.
+   deployed file's **content** into the overlay. Template anything that differs per machine,
+   on a named switch in that machine's chezmoi config, never a test of `domain`.
    Run `setup/adopt-audit` as you go to see what's still uncaptured.
 4. **Audit** — `sh setup/adopt-audit`. It must pass (nothing uncaptured) before the apply. This is also the gate
    inside step 5, so a clean audit here means the apply won't stop.
