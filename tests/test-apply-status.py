@@ -57,6 +57,7 @@ class Env:
                     "GIT_CONFIG_NOSYSTEM": "1",
                     "PATH": str(self.fakebin) + os.pathsep + os.environ["PATH"]})
         env.pop("APPLY_STATUS_NOW", None)
+        env.pop("APPLY_STATUS_AGENTS_TIMEOUT", None)
         for k in [k for k in env if k.startswith("CHEZMOI")]:
             del env[k]
         env.update(extra)
@@ -388,7 +389,7 @@ def test_wait_ignores_events_before_since(e):
     now = int(time.time())
     e.plant((iso(now - 500), "base", "deployed", h, ""), (iso(now - 500), "overlay", "deployed", h, ""),
             (iso(now - 500), "base", "refused", h, "old"))
-    out = e.run("wait", "--since", str(now - 10), "--timeout", "2s", "--interval", "1s")
+    out = e.run("wait", "--since", str(now - 10), "--timeout", "0.5s", "--interval", "0.1s")
     assert out.returncode == 3, out.stdout
 
 
@@ -406,7 +407,7 @@ def test_wait_times_out_with_exit_3_and_says_what_it_saw(e):
     src = e.repo()
     now = int(time.time())
     e.plant((iso(now), "base", "deployed", e.head(src), ""))
-    out = e.run("wait", "--since", str(now - 5), "--timeout", "2s", "--interval", "1s")
+    out = e.run("wait", "--since", str(now - 5), "--timeout", "0.5s", "--interval", "0.1s")
     assert out.returncode == 3
     assert "timed out" in out.stdout
     assert "overlay" in out.stdout
@@ -414,7 +415,7 @@ def test_wait_times_out_with_exit_3_and_says_what_it_saw(e):
 
 def test_wait_prints_a_poll_line_every_interval(e):
     now = int(time.time())
-    out = e.run("wait", "--since", str(now), "--timeout", "3s", "--interval", "1s")
+    out = e.run("wait", "--since", str(now), "--timeout", "0.5s", "--interval", "0.1s")
     assert out.returncode == 3
     polls = [ln for ln in out.stdout.splitlines() if "waiting" in ln]
     assert len(polls) >= 2, out.stdout
@@ -424,7 +425,7 @@ def test_wait_prints_events_that_land_while_it_runs(e):
     src = e.repo()
     now = int(time.time())
     proc = subprocess.Popen([sys.executable, str(TOOL), "wait", "--since", str(now - 5),
-                             "--timeout", "30s", "--interval", "1s"], env=e.env(),
+                             "--timeout", "30s", "--interval", "0.1s"], env=e.env(),
                             stdout=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL)
     try:
         first = proc.stdout.readline()
@@ -478,7 +479,7 @@ def test_a_zoneless_since_is_refused_naming_the_fix(e):
                                    "2026-11-15T10:09:00.5Z", "2026-13-15T10:09:00Z", "yesterday"])
 def test_only_z_an_hh_mm_offset_or_epoch_is_a_time(e, since):
     ok = since in ("2026-11-15T10:09Z", "2026-11-15T10:09:00.5Z", "2026-11-15 10:09:00Z")
-    out = e.run("wait", "--since", since, "--timeout", "1s", "--interval", "1s")
+    out = e.run("wait", "--since", since, "--timeout", "0.5s", "--interval", "0.1s")
     assert (out.returncode == 3) if ok else (out.returncode == 2), (since, out.stdout, out.stderr)
 
 
@@ -489,7 +490,7 @@ def test_an_offset_since_means_the_same_instant_as_z(e):
     earlier = time.strftime("%Y-%m-%dT%H:%M:%S-05:00", time.gmtime(now - 5 - 5 * 3600))
     later = time.strftime("%Y-%m-%dT%H:%M:%S-05:00", time.gmtime(now + 100 - 5 * 3600))
     assert e.run("wait", "--since", earlier, "--timeout", "5s", "--interval", "1s").returncode == 0
-    assert e.run("wait", "--since", later, "--timeout", "2s", "--interval", "1s").returncode == 3
+    assert e.run("wait", "--since", later, "--timeout", "0.5s", "--interval", "0.1s").returncode == 3
 
 
 def test_wait_for_a_base_only_machine(e):
@@ -498,7 +499,7 @@ def test_wait_for_a_base_only_machine(e):
     e.plant((iso(now), "base", "deployed", h, ""))
     out = e.run("wait", "--since", str(now - 5), "--instances", "base", "--timeout", "5s", "--interval", "1s")
     assert out.returncode == 0, out.stdout
-    assert e.run("wait", "--since", str(now - 5), "--timeout", "2s", "--interval", "1s").returncode == 3
+    assert e.run("wait", "--since", str(now - 5), "--timeout", "0.5s", "--interval", "0.1s").returncode == 3
 
 
 def test_wait_rejects_an_unknown_instance(e):
@@ -583,7 +584,7 @@ def test_a_preview_or_hand_run_is_invisible_to_status_and_wait(e):
             (iso(now), "overlay", "by-hand", h, "deployed: x"))
     assert status(e)["instances"]["base"]["state"] == "none"
     assert status(e)["instances"]["overlay"]["state"] == "none"
-    out = e.run("wait", "--since", str(now - 5), "--timeout", "2s", "--interval", "1s")
+    out = e.run("wait", "--since", str(now - 5), "--timeout", "0.5s", "--interval", "0.1s")
     assert out.returncode == 3, out.stdout
     assert "dry-run" not in out.stdout and "by-hand" not in out.stdout, out.stdout
 
@@ -687,11 +688,27 @@ def test_a_tool_that_cannot_tell_is_not_checked_with_its_reason(e):
 
 def test_a_tool_that_hangs_is_not_checked_after_its_limit(e):
     e.tool("launchagent-status", "#!/bin/sh\nexec sleep 60\n")
-    # The tool's limit is 15 s; the test waits it out once.
-    out = e.run(FAKE_UNAME="Darwin", timeout=45)
+    # The limit is 15 s; APPLY_STATUS_AGENTS_TIMEOUT shortens it so the test does not wait it out.
+    out = e.run(FAKE_UNAME="Darwin", APPLY_STATUS_AGENTS_TIMEOUT="0.5", timeout=45)
     assert out.returncode == 0
-    assert "not checked: launchagent-status timed out" in out.stdout.splitlines()[-1]
+    assert "not checked: launchagent-status timed out after 0.5s" in out.stdout.splitlines()[-1]
 
+
+
+def test_the_launchagent_status_limit_is_15_s_unless_set(monkeypatch):
+    import importlib.machinery
+    import importlib.util
+
+    def limit():
+        loader = importlib.machinery.SourceFileLoader("apply_status_limit", str(TOOL))
+        mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(mod)
+        return mod.AGENTS_TIMEOUT
+
+    monkeypatch.delenv("APPLY_STATUS_AGENTS_TIMEOUT", raising=False)
+    assert limit() == 15
+    monkeypatch.setenv("APPLY_STATUS_AGENTS_TIMEOUT", "0.5")
+    assert limit() == 0.5
 
 def test_a_tool_that_prints_no_json_is_not_checked(e):
     e.tool("launchagent-status", "#!/bin/sh\necho nonsense\nexit 0\n")

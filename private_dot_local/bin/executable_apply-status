@@ -100,7 +100,8 @@ only through a hook (`--hook`), from chezmoi's own command line. A `start` is no
 chezmoi config predates the hooks (it gets them at the next `chezmoi init`) writes nothing. Another machine's ledger is not read here.
 
 ENVIRONMENT. XDG_STATE_HOME moves the ledger. APPLY_STATUS_NOW (epoch seconds) fixes the clock
-`status` ages a start against, for tests.
+`status` ages a start against, and APPLY_STATUS_AGENTS_TIMEOUT (seconds, default 15) the limit on
+`launchagent-status`, for tests.
 
 Standard library only, and Python 3.9 syntax: macOS's command-line tools ship that python3
 (tests/test-python39-syntax.sh checks this file).
@@ -485,7 +486,7 @@ def event_dict(r):
     return {"time": r["time"], "event": r["event"], "head": r["head"], "detail": r["detail"]}
 
 
-AGENTS_TIMEOUT = 15
+AGENTS_TIMEOUT = float(os.environ.get("APPLY_STATUS_AGENTS_TIMEOUT") or 15)
 
 
 def agents_view():
@@ -509,7 +510,7 @@ def agents_view():
     except FileNotFoundError:
         return unchecked("launchagent-status is not installed")
     except subprocess.TimeoutExpired:
-        return unchecked("launchagent-status timed out after %ds" % AGENTS_TIMEOUT)
+        return unchecked("launchagent-status timed out after %gs" % AGENTS_TIMEOUT)
     except (OSError, subprocess.SubprocessError) as e:
         return unchecked("launchagent-status could not run (%s)" % flat(str(e)))
     if out.returncode not in (0, 1):
