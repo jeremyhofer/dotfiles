@@ -166,9 +166,12 @@ def which(name):
 
 
 def spawn(argv, env=None, merge_err=False):
-    """Run argv; return (exit status, stdout bytes). stderr is discarded, or merged into stdout."""
+    """Run argv; return (exit status, stdout bytes). stderr is discarded, or merged into stdout.
+    stdin is /dev/null: leak-guard runs this module in its own process during a push, whose stdin
+    holds git's ref lines, and every query here names its file."""
     r, w = os.pipe()
-    actions = [(os.POSIX_SPAWN_CLOSE, r), (os.POSIX_SPAWN_DUP2, w, 1)]
+    actions = [(os.POSIX_SPAWN_OPEN, 0, os.devnull, os.O_RDONLY, 0),
+               (os.POSIX_SPAWN_CLOSE, r), (os.POSIX_SPAWN_DUP2, w, 1)]
     if merge_err:
         actions.append((os.POSIX_SPAWN_DUP2, w, 2))
     else:

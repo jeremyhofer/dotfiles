@@ -837,4 +837,19 @@ HOME="$tmp" PATH="$_nofd" sh -c "cd '$r' && '$_gd/leak-guard' pre-commit" >/dev/
 grep -qx diff "$tmp/beside-git.log" \
   || { echo "FAIL: 28i: after PATH gained the guard's directory, its git did not answer: $(cat "$tmp/beside-git.log")"; exit 1; }
 
+# 28j) The guard runs the Python fleet-decl in its own process. Two edges of that: a fleet-decl that
+#      is NOT Python is still launched and its answer used (a stub granting `notes` exempts a marker),
+#      and a Python one that crashes reads as an unusable record, a refusal, never as "declares
+#      nothing", which would scan a notes repo strictly at best and exempt nothing it should.
+_fs="$tmp/fd-stub"; mkdir -p "$_fs"
+printf '#!/bin/sh\nprintf "leakPolicy\\tnotes\\n"\n' > "$_fs/fleet-decl"; chmod +x "$_fs/fleet-decl"
+r=$(newrepo stubdecl); stage "$r" "see ZZQ-69"
+PATH="$_fs:$PATH" gate "$r" pre-commit >/dev/null 2>&1 \
+  || { echo "FAIL: 28j: a shell fleet-decl's notes policy was not honored"; exit 1; }
+printf '#!/usr/bin/env python3\nraise ValueError("planted")\n' > "$_fs/fleet-decl"
+r=$(newrepo crashdecl); stage "$r" "clean content"
+out=$(PATH="$_fs:$PATH" gate "$r" pre-commit 2>&1) && { echo "FAIL: 28j: a crashing fleet-decl did not refuse"; exit 1; }
+case "$out" in *"fleet record is unusable"*) : ;;
+  *) echo "FAIL: 28j: a crashing fleet-decl refused for another reason: $out"; exit 1 ;; esac
+
 echo PASS

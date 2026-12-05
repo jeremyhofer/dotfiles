@@ -740,6 +740,44 @@ def find_on_path(name):
     return None
 
 
+def fleet_decls(path, args):
+    """-> (exit status, stdout bytes) of `fleet-decl ARGS`, run IN THIS PROCESS when it is the
+    Python fleet-decl, which saves a python3 launch on every guard event: about 33 ms each on the
+    work Mac, measured 2026-12-05, three or more per commit. Its stderr is
+    discarded, as the launched form's was. Its `yq` still runs, with stdin closed, since this
+    process's stdin carries a push's ref lines.
+
+    THE SAME EXIT CODES. Its own main() turns any defect into exit 2 (the record is unusable), never
+    Python's exit 1 ("declares nothing"), which a guard would take as permission; this does the
+    same. A fleet-decl that is not Python (no python3 shebang) is launched, as before."""
+    try:
+        with open(path, "rb") as fh:
+            src = fh.read()
+    except OSError:
+        return 2, b""
+    first = src.split(b"\n", 1)[0]
+    if not (first.startswith(b"#!") and b"python3" in first):
+        p = run([path] + args, quiet=True)
+        return p.returncode, p.stdout
+    import types
+    mod = types.ModuleType("fleet_decl")
+    mod.__file__ = path
+    try:
+        # exec, not an import: an import would write a __pycache__ beside the installed tool.
+        exec(compile(src, path, "exec"), mod.__dict__)
+        mod.say_err = lambda _text: None
+        try:
+            mod.run(args)
+            rc = 0
+        except mod.Exit as e:
+            rc = e.code
+    except Exception:   # noqa: BLE001 -- fleet-decl's own main() maps every defect to 2
+        return 2, b""
+    if rc not in (0, 1):
+        return rc if isinstance(rc, int) and rc >= 2 else 2, b""
+    return rc, "".join(mod.OUT).encode("utf-8", "surrogateescape")
+
+
 def main(argv):
     mode = argv[1] if len(argv) > 1 else ""
     g = Guard(os.environ["HOME"])
@@ -789,15 +827,15 @@ def main(argv):
     # on every commit-path event in every repository, and each fleet-decl launch starts python3
     # and yq (four launches here took four of each). The refusal happens here, where the refusing
     # code runs. Exit 1 is ordinary: not a fleet repo, or none of the keys declared.
-    p = run(["fleet-decl", "--decls", top, "leakDisable", "leakPolicy", "leakPrefix"], quiet=True)
-    if p.returncode >= 2:
+    rc, out = fleet_decls(find_on_path("fleet-decl"), ["--decls", top, "leakDisable", "leakPolicy", "leakPrefix"])
+    if rc >= 2:
         err("leak-guard: the fleet record is unusable, so this repo cannot be classified.\n")
         err("  Refusing rather than guessing: a wrong classification here is a published leak.\n")
         err("  Run: fleet-decl --check\n")
         raise Exit(1)
     decls = {}
-    if p.returncode == 0:
-        for line in p.stdout.split(b"\n"):
+    if rc == 0:
+        for line in out.split(b"\n"):
             k, sep, v = line.partition(b"\t")
             if sep:
                 decls[k] = decls[k] + b"\n" + v if k in decls else v
