@@ -66,7 +66,9 @@ Where one long-running session owns a repository, and subagents or a person work
   `index.lock: Read-only file system`: the sandbox opens a worktree's git data only to a session
   Claude Code gave that worktree (one it created with EnterWorktree, one it entered with EnterWorktree
   by path, a subagent's own, or one passed at launch with `--add-dir`), and only at
-  `.claude/worktrees/`; a subagent's own worktree under `.worktrees/` is refused the same way. To
+  `.claude/worktrees/`. That a subagent's own worktree under `.worktrees/` is refused the same way was
+  written on 2026-11-19 with no measurement, platform or build recorded: treat it as unverified until
+  `seam-probe verify builtin-worktrees subagent` reads it on the machine in question. To
   commit on another branch where worktrees go to `.claude/worktrees/`, enter that worktree with
   EnterWorktree by path, which is the cheapest fix, or create one with EnterWorktree by name, or hand
   the work to a subagent launched with `isolation: "worktree"`. Measured 2026-11-26 in a sandboxed
@@ -74,9 +76,12 @@ Where one long-running session owns a repository, and subagents or a person work
   the same commit, signed, went through after EnterWorktree by path (Linux; the build was not
   recorded). On macOS, Claude Code 2.1.319, under a sandbox the machine's administrator requires,
   commits succeeded under both `.worktrees/` and `.claude/worktrees/` (measured 2026-12-01; whether in
-  a worktree Claude Code had given the session was not recorded). Which of platform, build and managed
-  settings makes the difference is not yet separated: try the commit, and on `index.lock` use the fixes
-  above. Never clone the repository a second time to get around it: a clone is a full copy with
+  a worktree Claude Code had given the session was not recorded). On Linux, Claude Code 2.1.337, a
+  session committed in a worktree it had made itself with `wt switch --create` from Bash, under
+  `.claude/worktrees/`, with no EnterWorktree (measured 2026-12-04; that session's sandbox could write
+  the whole checkout, its directory being one the session was launched with). Which of platform,
+  build, managed settings and launch directories makes the difference is not yet separated: try the
+  commit, and on `index.lock` use the fixes above. Never clone the repository a second time to get around it: a clone is a full copy with
   nothing tracking it.
 - **It pushes before it dispatches.** A subagent's worktree starts from the base as fetched from the
   remote, so commits only in the checkout are not in it. A hook warns at dispatch when the checkout
