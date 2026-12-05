@@ -26,6 +26,12 @@ bad() { printf '  FAIL %s\n     %s\n' "$1" "${2:-}"; fail=$((fail+1)); }
 
 TMP=$(mktemp -d "$_TMP/test-memory-doctor.XXXXXX") || exit 1
 trap 'rm -rf "$TMP"' EXIT
+# `stale` runs `register` from PATH. This tree's copy goes first, so the suite tests the tool beside
+# it rather than whatever a machine has deployed: the CI bridge's worker has no ~/.local/bin on its
+# PATH, and there every `stale` case failed with "register ... is not on PATH" (2026-12-05).
+mkdir -p "$TMP/srcbin"
+ln -s "$(cd "$(dirname "$0")/.." && pwd)/private_dot_local/bin/executable_register" "$TMP/srcbin/register"
+PATH="$TMP/srcbin:$PATH"; export PATH
 
 STORES="$TMP/projects"; STORE="$STORES/-test/memory"; mkdir -p "$STORE"
 export MEMORY_DOCTOR_STORES="$STORES" MEMORY_DOCTOR_LOG="$TMP/reads.jsonl"
