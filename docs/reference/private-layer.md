@@ -44,6 +44,14 @@ file, then apply.
     skipSkills = ["brew-and-brewfiles"]
 ```
 
+**A behavior that differs between machines gets a key of its own here, never a test of `domain`.**
+The key is named for what it does, documented in the table above, and settable on any machine, as
+`skipSkills`, `postApplySkip` and `miseActive` are. Two reasons: a key says what changes where a
+`domain` test says only that something does, so neither the public source nor its data reveals what
+one domain does differently; and a second machine that wants the same behavior sets the same key
+instead of joining a domain. The few `domain`-keyed choices that remain are to move to keys of their
+own.
+
 ## Shell
 
 The base's zsh files source a private file at the end of each stage, if it exists.
