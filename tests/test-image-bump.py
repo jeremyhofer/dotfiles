@@ -6,7 +6,7 @@
 """Tests for image-bump: its frame and `validate`, `check` for a container image, `deploy`, the
 artifact descriptors that move an image build's pinned inputs, and `latest`.
 
-Run: npx nx run suite-image-bump:test
+Run: python3 tests/apply-suites.py run suite-image-bump
  or: uv run --script tests/test-image-bump.py [-k <pattern>]
 
 TWO KINDS OF TEST, AND WHY BOTH

@@ -5,7 +5,7 @@
 # ///
 """tuicr's deployed config is read the way tuicr reads it.
 
-Run: npx nx run suite-tuicr-config:test
+Run: python3 tests/apply-suites.py run suite-tuicr-config
  or: uv run --script tests/test-tuicr-config.py [-k <pattern>]
 
 Why this exists: TOML puts every key that follows a `[table]` header inside that table. A

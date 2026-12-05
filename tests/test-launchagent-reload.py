@@ -5,7 +5,7 @@
 # ///
 """Every base LaunchAgent has a reload path: an apply that changes its plist reloads it.
 
-Run: npx nx run suite-launchagent-reload:test
+Run: python3 tests/apply-suites.py run suite-launchagent-reload
  or: uv run --script tests/test-launchagent-reload.py [-k <pattern>]
 
 launchd keeps running the definition it read when an agent was loaded, so a plist the apply

@@ -15,6 +15,8 @@
                                                input audit of every suite, in a fresh clone of main
                                                (the user timer dotfiles-nightly-audit)
     python3 tests/apply-suites.py audit        those two runs in this tree; what `nightly` runs in its clone
+    python3 tests/apply-suites.py run SUITE... the named suites, uncached, their whole output here: the
+                                               way to run one by hand (`test-x.sh`, `suite-x` or `x`)
 
 chezmoi reaches `pre` and `post` through tests/pre-apply.sh (`hooks.apply.pre`) and
 tests/post-apply.sh (`hooks.apply.post`), both wired in .chezmoi.toml.tmpl. chezmoi aborts the apply
@@ -890,7 +892,42 @@ def cache_misses(lines: list, failed: list) -> dict:
 
 
 def rerun_hint(project: str) -> str:
-    return f"npx nx run {project}:{TARGET} --skip-nx-cache"
+    return f"python3 tests/apply-suites.py run {project}"
+
+
+def suite_project(name: str) -> str:
+    """The Nx project for a suite named as `tests/test-x.sh`, `test-x.py`, `suite-x` or `x`."""
+    n = name.rsplit("/", 1)[-1]
+    if n.startswith("suite-"):
+        return n
+    if n.startswith("test-"):
+        n = n[len("test-"):]
+    for ext in (".sh", ".py", ".zsh"):
+        if n.endswith(ext):
+            n = n[: -len(ext)]
+            break
+    return "suite-" + n
+
+
+def run_named(names: list) -> int:
+    """`run SUITE...`: the named suites, uncached, through the environment every gate gives them
+    (the pinned Node; mise's resolved directories in place of its shims), their whole output on
+    this terminal. The way to run one suite by hand: `npx nx run` or a bare `sh tests/test-x.sh`
+    takes the caller's PATH, and in a session whose PATH puts mise's shims first a suite that links
+    a tool from PATH into a fixture reaches the shim, which then fails under the fixture's HOME
+    ("mise ERROR sops command not found" in three suites, 2026-12-05)."""
+    env = hook_env()
+    projects = ",".join(dict.fromkeys(suite_project(n) for n in names))
+    try:
+        prefix, node, env = select_node(env)
+        require_install(prefix)
+        say("suites", f"running {projects} through Nx ({node}), uncached...")
+        sys.stdout.flush()
+        rc = run_nx(prefix, env, ["--projects=" + projects, "--skip-nx-cache"], sys.stdout, "run")
+    except Refused as e:
+        say("suites", f"{e}.")
+        return 1
+    return rc
 
 
 def open_log(tag: str):
@@ -1580,7 +1617,10 @@ def main(argv: list) -> int:
         return nightly()
     if argv == ["audit"]:
         return audit()
-    print("usage: apply-suites.py pre | post [--run] | check [--all] | land | nightly | audit", file=sys.stderr)
+    if argv[:1] == ["run"] and len(argv) > 1:
+        return run_named(argv[1:])
+    print("usage: apply-suites.py pre | post [--run] | check [--all] | land | nightly | audit"
+          " | run SUITE...", file=sys.stderr)
     return 2
 
 

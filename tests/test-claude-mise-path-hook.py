@@ -7,7 +7,7 @@
 the PATH of every Bash command a Claude Code session runs (through the file Claude Code names in
 CLAUDE_ENV_FILE and sources before each command).
 
-Run: npx nx run suite-claude-mise-path-hook:test
+Run: python3 tests/apply-suites.py run suite-claude-mise-path-hook
  or: uv run --script tests/test-claude-mise-path-hook.py [-k <pattern>]
 
 What is held:

@@ -7,7 +7,7 @@
 templates that deploy them beside the settings merge (a JSON copy and the directory-creating apply
 step), and `sandbox-grants`, which checks a machine against them.
 
-Run: npx nx run suite-sandbox-grants:test
+Run: python3 tests/apply-suites.py run suite-sandbox-grants
  or: uv run --script tests/test-sandbox-grants.py [-k <pattern>]
 
 What is held:

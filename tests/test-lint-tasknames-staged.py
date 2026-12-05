@@ -9,7 +9,7 @@ reader or usage error, 0 otherwise). Each test builds a temp git repository, sta
 and commits nothing. The machine's global git config is replaced by /dev/null so no global hook or
 signing setting reaches the temp repositories.
 
-Run: npx nx run suite-lint-tasknames-staged:test
+Run: python3 tests/apply-suites.py run suite-lint-tasknames-staged
  or: uv run --script tests/test-lint-tasknames-staged.py [-k <pattern>]
 
 LINT_TASKNAMES_TOOL points the suite at another copy of the tool, so a deliberately broken copy can be

@@ -7,7 +7,7 @@
 default-Node stage (fnm, or mise on a machine switched to it) and the foundation stage (installs
 Xcode's command-line tools and Homebrew unless `installFoundation = false`).
 
-Run: npx nx run suite-bootstrap-mac:test
+Run: python3 tests/apply-suites.py run suite-bootstrap-mac
  or: uv run --script tests/test-bootstrap-mac.py [-k <pattern>]
 
 What is held: a machine is switched to mise only when the [data] of its generated base chezmoi

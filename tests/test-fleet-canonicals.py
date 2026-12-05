@@ -8,7 +8,7 @@ and status verbs, dedupe, the handoff pointer and the freshness gate, `up`, `dow
 `resume`, `clean`, `init`, the per-launch temp roots, the launch environment, and the autostart
 setting. The request queue is tests/test-fleet-canonicals-requests.py's.
 
-Run: npx nx run suite-fleet-canonicals:test
+Run: python3 tests/apply-suites.py run suite-fleet-canonicals
  or: uv run --script tests/test-fleet-canonicals.py [-k <pattern>]
 
 Every case drives the real tool as a process (`fleet-canonicals <verb> ...`, run by its path), the way a user or

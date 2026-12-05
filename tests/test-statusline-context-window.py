@@ -5,7 +5,7 @@
 # ///
 """Tests for the status line's per-session context-window recording (dot_claude/statusline-command.sh).
 
-Run: npx nx run suite-statusline-context-window:test
+Run: python3 tests/apply-suites.py run suite-statusline-context-window
  or: uv run --script tests/test-statusline-context-window.py [-k <pattern>]
 
 Claude Code hands the status-line command a payload that includes the session's real context-window

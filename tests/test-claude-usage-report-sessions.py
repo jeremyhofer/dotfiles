@@ -5,7 +5,7 @@
 # ///
 """Tests for claude-usage-report's per-session view (--sessions).
 
-Run: npx nx run suite-claude-usage-report-sessions:test
+Run: python3 tests/apply-suites.py run suite-claude-usage-report-sessions
  or: uv run --script tests/test-claude-usage-report-sessions.py [-k <pattern>]
 
 What is held: a streamed message, written as several records with one message.id and cumulative

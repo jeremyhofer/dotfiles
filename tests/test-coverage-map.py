@@ -6,7 +6,7 @@
 """tests/coverage.map covers the tracked tree: the check in tools/nx/suites.js, on this tree and on
 a fixture with each finding planted.
 
-Run: npx nx run suite-coverage-map:test
+Run: python3 tests/apply-suites.py run suite-coverage-map
  or: uv run --script tests/test-coverage-map.py [-k <pattern>]
 
 WHY IT MATTERS. Each suite's Nx target hashes the paths its map lines claim, so a tracked file that

@@ -6,7 +6,7 @@
 """Tests for worktrees-subvolume, which makes a repository's .claude/worktrees a btrfs subvolume so
 snapshots of the directory holding the repository skip its worktrees.
 
-Run: npx nx run suite-worktrees-subvolume:test
+Run: python3 tests/apply-suites.py run suite-worktrees-subvolume
  or: uv run --script tests/test-worktrees-subvolume.py
 
 What is held, on a real btrfs filesystem:

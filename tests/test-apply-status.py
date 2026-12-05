@@ -5,7 +5,7 @@
 # ///
 """Tests for apply-status, the tool that owns the apply ledger (apply.log).
 
-Run: npx nx run suite-apply-status:test
+Run: python3 tests/apply-suites.py run suite-apply-status
  or: uv run --script tests/test-apply-status.py [-k <pattern>]
 
 What is held: `append` writes one tab-separated line (time, host, instance, event, source head with

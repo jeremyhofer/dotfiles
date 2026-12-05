@@ -5,7 +5,7 @@
 # ///
 """Tests for claude-project-settings' warning about a grant that is inert on this machine.
 
-Run: npx nx run suite-claude-project-settings-inert:test
+Run: python3 tests/apply-suites.py run suite-claude-project-settings-inert
  or: uv run --script tests/test-claude-project-settings-inert.py [-k <pattern>]
 
 WHY. Under an ADMIN-REQUIRED sandbox (a managed settings source setting

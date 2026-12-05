@@ -5,7 +5,7 @@
 # ///
 """Tests for the base's own gates running uv offline, and for the step that fills uv's cache.
 
-Run: npx nx run suite-hermetic-uv:test
+Run: python3 tests/apply-suites.py run suite-hermetic-uv
  or: uv run --script tests/test-hermetic-uv.py [-k <pattern>]
 
 What is held: tests/apply-suites.py's Nx environment, which every run of the suites goes through

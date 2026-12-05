@@ -5,7 +5,7 @@
 # ///
 """Tests for git-staged-run's tripwire: a commit gate may read the repository and must not change it.
 
-Run: npx nx run suite-git-staged-run:test
+Run: python3 tests/apply-suites.py run suite-git-staged-run
  or: uv run --script tests/test-git-staged-run.py [-k <pattern>]
 
 Every case drives a REAL `git commit` in a scratch repository whose pre-commit hook runs

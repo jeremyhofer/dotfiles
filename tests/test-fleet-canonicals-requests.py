@@ -7,7 +7,7 @@
 queue, and for the session snapshot the same implementation writes (private_dot_local/bin/
 executable_fleet-canonicals-queue, run through executable_fleet-canonicals).
 
-Run: npx nx run suite-fleet-canonicals-requests:test
+Run: python3 tests/apply-suites.py run suite-fleet-canonicals-requests
  or: uv run --script tests/test-fleet-canonicals-requests.py [-k <pattern>]
 
 THE RUNNER'S CHECKS ARE ITS CONTAINMENT. It runs outside every sandbox, on a file anyone with write

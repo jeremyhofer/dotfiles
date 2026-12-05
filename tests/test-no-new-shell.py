@@ -8,7 +8,7 @@ and `tests/` must be on the allowlist `tests/shell-allowlist.txt`, and every all
 still exists. Python is the language for new tools and suites; shell stays only where it is already
 written, until it is ported.
 
-Run: npx nx run suite-no-new-shell:test
+Run: python3 tests/apply-suites.py run suite-no-new-shell
  or: uv run --script tests/test-no-new-shell.py [-k <pattern>]
 
 WHAT COUNTS AS SHELL. A tracked, non-symlink file under one of those directories whose first line

@@ -19,8 +19,12 @@ No task runner beyond Nx; the commands are plain.
     `tests/coverage.map` (those that took over 60 s on the workstation), each replayed from Nx's
     cache when its inputs did not change. The pre-commit hook runs this on what is staged; the slow
     tier waits for `land`. `check --all` runs both tiers, as `setup/publish-check` does.
-  - `npx nx run suite-<name>:test` (add `--skip-nx-cache` to force it): one suite. A suite asserting
-    on CPU time or a wall-clock bound declares `# run-all: serial` among its first lines and runs alone.
+  - `python3 tests/apply-suites.py run <suite>...` (`test-x.sh`, `suite-x` or `x`): one suite or a
+    few, uncached, with their whole output. Not `npx nx run` or a bare `sh tests/test-x.sh`: both
+    take the caller's `PATH`, and where mise's shims come first (every Claude Code session on a
+    machine with `miseActive`), a suite that links a tool from `PATH` into its fixture reaches the
+    shim, which fails under the fixture's `HOME`. A suite asserting on CPU time or a wall-clock bound
+    declares `# run-all: serial` among its first lines and runs alone.
   - Around `chezmoi apply`: every suite before it, cached (`tests/pre-apply.sh`), and uncached after
     it (`tests/post-apply.sh`). Both also append to the apply ledger through `apply-status`
     (`~/.local/state/dotfiles/apply.log`), which a session reads instead of the terminal.

@@ -5,7 +5,7 @@
 # ///
 """Tests for launchagent-status, which reports LaunchAgent plists that are deployed but not loaded.
 
-Run: npx nx run suite-launchagent-status:test
+Run: python3 tests/apply-suites.py run suite-launchagent-status
  or: uv run --script tests/test-launchagent-status.py [-k <pattern>]
 
 The tool is Python for macOS; these tests run it on any machine by putting fake `uname`,

@@ -7,7 +7,7 @@
 commit (`check`) and at landing (`land`), and for its two chezmoi hooks, tests/pre-apply.sh and
 tests/post-apply.sh.
 
-Run: npx nx run suite-apply-suites:test
+Run: python3 tests/apply-suites.py run suite-apply-suites
  or: uv run --script tests/test-apply-suites.py [-k <pattern>]
 
 What is held: `pre` runs `nx run-many -t test --exclude=tag:apply:post` (the fast tier and the
@@ -573,7 +573,7 @@ def test_a_failing_suite_aborts_the_apply_naming_it_and_its_log(rig):
     assert out.returncode == 1
     assert "apply ABORTED, nothing was deployed" in out.stderr
     assert "FAIL   test-broken.sh" in out.stderr
-    assert "npx nx run suite-broken:test --skip-nx-cache" in out.stderr
+    assert "python3 tests/apply-suites.py run suite-broken" in out.stderr
     assert "the reason it failed" not in out.stderr, "the suite's own output stays in the log"
     log = Path(out.stderr.split("why, in full: ")[1].split()[0])
     assert "the reason it failed" in log.read_text()
@@ -1555,9 +1555,48 @@ def test_check_failure_shows_each_failing_suite_s_fail_lines_and_how_to_re_run(r
     assert "| " + "  FAIL  the specific case XYZ" in out.stderr
     assert "a case that passed" not in out.stderr, "only the lines that say FAIL"
     assert "test-good.sh" not in out.stderr.split("why, in full:")[0]
-    assert "npx nx run suite-broken:test --skip-nx-cache" in out.stderr
+    assert "python3 tests/apply-suites.py run suite-broken" in out.stderr
     log = Path(out.stderr.split("why, in full: ")[1].split()[0])
     assert "a case that passed" in log.read_text()
+
+
+@pytest.mark.parametrize("name", ["test-broken.sh", "tests/test-broken.sh", "suite-broken", "broken"])
+def test_run_runs_the_named_suite_uncached_and_prints_its_output(rig, name):
+    # One suite by hand, through the environment the gates give it, its output on the terminal.
+    # `npx nx run` passes the caller's PATH through, so in a session whose PATH puts mise's shims
+    # first a suite reached a shimmed tool the gates never let it reach.
+    rig.nx_out.write_text(NX_FAIL)
+    out = rig.run("run", name)
+    assert out.returncode == 0, out.stderr
+    [call] = rig.nx_calls()
+    assert call["argv"] == ["run-many", "-t", "test", "--outputStyle=static",
+                            "--projects=suite-broken", "--skip-nx-cache"]
+    assert "a case that passed" in out.stdout, "the suite's whole output, not a summary"
+
+
+def test_run_takes_several_suites_and_passes_a_failure_through(rig):
+    out = rig.run("run", "test-broken.sh", "suite-good", NX_STUB_RC="1")
+    assert out.returncode == 1
+    [call] = rig.nx_calls()
+    assert "--projects=suite-broken,suite-good" in call["argv"]
+
+
+def test_run_gives_the_suite_the_tools_mise_resolves_not_its_shims(rig):
+    rig.add_mise()
+    shims = rig.root / "shims"
+    shims.mkdir()
+    out = rig.run("run", "suite-good", DOTFILES_MISE_SHIMS=str(shims), MISE_INSTALLED=PIN,
+                  PATH=str(shims) + os.pathsep + str(rig.bin))
+    assert out.returncode == 0, out.stderr
+    [call] = rig.nx_calls()
+    assert str(shims) not in call["env"]["PATH"].split(os.pathsep)
+
+
+def test_run_with_no_suite_is_a_usage_error(rig):
+    out = rig.run("run")
+    assert out.returncode == 2
+    assert "run SUITE" in out.stderr
+    assert not rig.nx_calls()
 
 
 def test_check_failure_without_fail_lines_shows_the_suite_s_last_lines(rig):
