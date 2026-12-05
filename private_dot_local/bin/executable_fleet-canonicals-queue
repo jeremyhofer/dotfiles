@@ -48,13 +48,15 @@ construction, at the moment it writes the request, and the runner serves a new r
 seconds. A waiting pass writes no audit line, so waiting never counts against the rate limits.
 Only a positive reading of work waits; a listing or transcript that cannot be read refuses at once.
 
-A `down` OR `refresh` OF A SEAT A HUMAN PROMPTED RECENTLY WAITS TOO (provisional). No signal says a
-human is attached to a session, so the age of the seat's LAST TYPED PROMPT in its transcript stands in
-for one: while it is younger than HUMAN_RECENT_SECONDS (15 minutes) the request stays queued with a
-`waiting` result naming the age. A seat's request to stop ITSELF is never held: it has decided, usually
-on its human's word to park. A held request is stale only past request-max-age plus the hold's 15
-minutes, so the hold ends in a late run rather than a stale refusal. A stand-in, to be replaced if an
-attach signal appears. See typed_prompt_text for what counts as typed.
+A `down` OR `refresh` OF A SEAT A HUMAN PROMPTED RECENTLY WAITS TOO. No signal says a human is
+attached to a session, so the age of the seat's LAST TYPED PROMPT in its transcript stands in for one:
+while it is younger than HUMAN_RECENT_SECONDS (5 minutes) the request stays queued with a `waiting`
+result naming the age. Two requests are never held, because the seat has already decided, usually on
+its human's word to park: a seat's request to stop ITSELF, and any request for a seat whose handoff
+pointer was recorded (its `# set-at` stamp) after that last typed prompt, which is how `follow` carries
+out a park. A held request is stale only past request-max-age plus the hold's 5 minutes, so the hold
+ends in a late run rather than a stale refusal. A stand-in, to be replaced if an attach signal appears.
+See typed_prompt_text for what counts as typed.
 
 A `refresh` or `resume` MAY CARRY A MESSAGE (provisional): `request refresh <name> --message <text>` (at most
 2,000 characters, refused above that) is appended to the prompt of the session the runner launches or wakes, after a
@@ -84,12 +86,12 @@ OPTIONAL_KEYS = {"message"}                     # present only when `request --m
 MESSAGE_VERBS = ("refresh", "resume")            # the verbs whose launch prompt can carry a message
 MESSAGE_MAX = 2000                              # characters; a longer one is refused, never truncated
 HOLD_VERBS = STOPPING                           # the verbs held while a human prompted recently
-# PROVISIONAL, pending the operator's answer: a `down` or `refresh` is held while the target's
-# last TYPED prompt is younger than this. The age of that prompt is a STAND-IN for "a human is attached
-# to this session", a signal the session record does not carry; replace the check with the real one if
-# one appears. One constant, one check (check_human_recent), check_age's `held` branch, its own tests:
-# a revert is those four.
-HUMAN_RECENT_SECONDS = 900                      # 15 minutes
+# Kept by the operator (2026-12-05), narrowed: a `down` or `refresh` is held while the target's last
+# TYPED prompt is younger than this, unless the target recorded its handoff after that prompt. The age
+# of that prompt is a STAND-IN for "a human is attached to this session", a signal the session record
+# does not carry; replace the check with the real one if one appears. One constant, one check
+# (check_human_recent), check_age's `held` branch and its own tests.
+HUMAN_RECENT_SECONDS = 300                      # 5 minutes
 RETAIN_SECONDS = 7 * 24 * 3600
 VERB_TIMEOUT = 600
 RESUME_TIMEOUT = 180                            # a resume waits up to 30 s for the session; nothing else in it is slow
@@ -902,8 +904,8 @@ def check_age(req: dict, ctx: Pass, path: Path) -> str | None:
     prior = read_request(QUEUE / f"{req['id']}.result.json") or {} if age > limit else {}
     held = prior.get("outcome") == "waiting" and prior.get("check") == "human-recent"
     if held:
-        # PROVISIONAL, with the hold: a request the hold is keeping lives until the hold could have
-        # ended, so "held until the prompt is 15 minutes old" is a promise the runner can keep.
+        # A request the hold is keeping lives until the hold could have ended, so "held until the
+        # prompt is 5 minutes old" is a promise the runner can keep.
         limit += HUMAN_RECENT_SECONDS
     if age > limit:
         why = (f"stale: written {age}s ago, more than request-max-age ({limit}s)" if not held else
@@ -1172,11 +1174,14 @@ def last_typed_prompt_at(session_id: str) -> int | None:
 
 
 def check_human_recent(req: dict, ctx: Pass, path: Path) -> str | None:
-    """PROVISIONAL. Hold a `down` or `refresh` while a human prompted the target within
-    HUMAN_RECENT_SECONDS. No signal says a human is attached (the session record has no such field),
-    so the age of the session's LAST TYPED PROMPT stands in for one; replace this with the real signal
-    if one appears. Where the session or its transcript cannot be found or read, nothing is held on
-    this account: the working check has already refused what it cannot read."""
+    """Hold a `down` or `refresh` while a human prompted the target within HUMAN_RECENT_SECONDS. No
+    signal says a human is attached (the session record has no such field), so the age of the
+    session's LAST TYPED PROMPT stands in for one; replace this with the real signal if one appears.
+    Where the session or its transcript cannot be found or read, nothing is held on this account: the
+    working check has already refused what it cannot read. Where the target's handoff pointer was
+    recorded after that prompt, nothing is held either: the seat parked on what its human last said, so
+    a stop carrying out that park (`follow`'s) is the human's own decision. A pointer that cannot be
+    read, or whose stamp is not after the prompt, leaves the hold in place."""
     if req["verb"] not in HOLD_VERBS:
         return None
     if req.get("requester") == req.get("name"):
@@ -1188,6 +1193,9 @@ def check_human_recent(req: dict, ctx: Pass, path: Path) -> str | None:
         return None
     at = last_typed_prompt_at(str(row.get("sessionId") or ""))
     if at is None:
+        return None
+    pointer = handoff_set_at(req["name"])
+    if pointer is not None and pointer[1] > at:
         return None
     age = ctx.t - at
     if 0 <= age < HUMAN_RECENT_SECONDS:

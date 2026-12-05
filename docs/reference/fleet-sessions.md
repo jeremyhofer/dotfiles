@@ -433,15 +433,17 @@ it again from the start. It is served once the session is idle, or refused as st
 against the rate limits. This is what lets a session request its own refresh: it is working when
 it writes the request, and the runner serves a new request within seconds.
 
-**A `down` or `refresh` of a seat a human prompted recently waits too** (provisional, pending
-Jeremy's keep-or-revert). The session record carries no sign that a human is attached, so the age of
-the seat's last typed prompt in its transcript stands in for one: while that prompt is under 15
-minutes old (`HUMAN_RECENT_SECONDS` in `fleet-canonicals-queue`), the request stays queued with a
-`waiting` result naming the age. A seat's request to stop or refresh itself is never held, since the
-seat has already decided, usually on its human's word to park. A held request goes stale only after
-`request-max-age` plus the hold's 15 minutes, so a hold ends in a late run, not a stale refusal. Where
-the session or its transcript cannot be read, nothing is held on this account. Reverting it means
-removing four things the tool's header names.
+**A `down` or `refresh` of a seat a human prompted recently waits too** (kept by Jeremy on
+2026-12-05, narrowed, at 5 minutes). The session record carries no sign that a human is attached, so
+the age of the seat's last typed prompt in its transcript stands in for one: while that prompt is
+under 5 minutes old (`HUMAN_RECENT_SECONDS` in `fleet-canonicals-queue`), the request stays queued
+with a `waiting` result naming the age. Two requests are never held, because the seat has already
+decided, usually on its human's word to park: a seat's request to stop or refresh itself, and any
+request for a seat whose handoff pointer was recorded (its `# set-at` stamp) after that last typed
+prompt, which is what `follow` carries out. A pointer that is missing, unstamped, or stamped in or
+before the prompt's second leaves the hold in place. A held request goes stale only after
+`request-max-age` plus the hold's 5 minutes, so a hold ends in a late run, not a stale refusal. Where
+the session or its transcript cannot be read, nothing is held on this account.
 
 **A `refresh` or `resume` may carry a message** (provisional): `fleet-canonicals request refresh
 <name> --message <text>`, at most 2,000 characters (a longer one is refused, never truncated), is

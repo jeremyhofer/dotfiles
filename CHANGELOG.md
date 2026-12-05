@@ -32,6 +32,19 @@ Entries are newest first.
 
 ---
 
+## 2026-12-05 (the request queue's human-recent hold: kept, 5 minutes, and never for a seat that parked after the prompt; nothing to do)
+
+One behavior change in `fleet-canonicals`' request queue; nothing to do.
+
+- **The human-recent hold is kept and narrowed.** A `down` or `refresh` of another seat waits while
+  that seat's last typed prompt is under **5 minutes** old (was 15), and not at all when the seat's
+  handoff pointer was recorded (its `# set-at` stamp) after that prompt: the seat parked on what its
+  human last said, so `follow` carrying out the park is no longer held. A missing or unstamped pointer
+  leaves the hold in place. A held request is stale after `request-max-age` plus the hold's 5 minutes.
+  The help text says both; its pinned digest in the suite moved with it.
+
+---
+
 ## 2026-12-05 (every repository refuses a commit or push that adds a leftover conflict marker; nothing to do)
 
 Nothing to do. Pull and apply as usual.

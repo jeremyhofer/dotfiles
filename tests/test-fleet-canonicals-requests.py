@@ -3502,10 +3502,12 @@ def test_snapshot_a_live_seat_with_no_readable_transcript_shows_a_question_mark(
         "a live seat with no readable transcript shows context ?, not a number: %s" % line
 
 
-# ================================================================= hold while a human prompted (provisional)
+# ================================================================= hold while a human prompted
 # A `down` or `refresh` is held while the target's last TYPED prompt is younger than
 # HUMAN_RECENT_SECONDS: the age of that prompt stands in for "a human is attached", a signal the session
-# record does not carry. Provisional: one check (check_human_recent) and one constant, with these tests.
+# record does not carry. Not held: a seat's request about itself, and a seat whose handoff pointer was
+# recorded after that prompt (kept and narrowed by the operator, 2026-12-05). One check
+# (check_human_recent) and one constant, with these tests.
 
 def _typed(ago, text="please also check the log", **extra):
     return dict({"type": "user", "isSidechain": False, "timestamp": _iso(time.time() - ago),
@@ -3523,35 +3525,49 @@ def _prompted(fleet, session, entries):
     (fleet.transcripts / (session + ".jsonl")).write_text("".join(json.dumps(l) + "\n" for l in lines))
 
 
+def _pointer_set_at(fleet, name, epoch):
+    """Re-stamp the seat's handoff pointer (same target) as recorded at `epoch`."""
+    ptr = fleet.state / (name + ".handoff")
+    target = next(l for l in ptr.read_text().splitlines() if l.strip() and not l.startswith("#"))
+    ptr.write_text("%s\n# set-at %d\n" % (target, epoch))
+
+
 def _idle_alpha(fleet, entries):
+    # The session starts two hours back (an untyped first entry) and its handoff pointer is stamped
+    # after that start, as the handoff gate requires, and before every prompt a case writes (the oldest
+    # is an hour old), so only a case about the pointer exempts the seat from the hold.
+    t = time.time()
     fleet.live_row("hu000001", "alpha-canonical", "idle", "s-hu")
-    _prompted(fleet, "s-hu", entries)
+    _pointer_set_at(fleet, "alpha-canonical", int(t) - 3700)
+    start = {"type": "assistant", "isSidechain": False, "timestamp": _iso(t - 7200),
+             "message": {"role": "assistant", "stop_reason": "end_turn"}}
+    _prompted(fleet, "s-hu", [start] + list(entries))
 
 
 @pytest.mark.parametrize("verb", ["down", "refresh"])
 def test_hold_a_stopping_verb_while_a_human_prompted_recently(fleet, verb):
-    _idle_alpha(fleet, [_typed(300)])
+    _idle_alpha(fleet, [_typed(180)])
     fleet.plant("r-hu1", verb, "alpha-canonical", "director-canonical")
     fleet.serve()
-    fleet.expect("r-hu1", "waiting", "human-recent", "%s waits while the last typed prompt is 5 minutes old" % verb)
+    fleet.expect("r-hu1", "waiting", "human-recent", "%s waits while the last typed prompt is 3 minutes old" % verb)
     detail = fleet.result("r-hu1", "detail")
-    assert "a human prompted 'alpha-canonical' 5m ago; held until the prompt is 15 minutes old" in detail, detail
+    assert "a human prompted 'alpha-canonical' 3m ago; held until the prompt is 5 minutes old" in detail, detail
     assert (fleet.Q / "r-hu1.request.json").is_file() \
         and "rm hu000001" not in fleet.claude_calls(), "the request stays queued and nothing ran"
     assert not any(a.get("outcome") == "waiting" for a in fleet.audit_lines()), "waiting writes no audit line"
 
 
 def test_hold_clears_when_the_prompt_is_old_enough(fleet):
-    _idle_alpha(fleet, [_typed(901)])
+    _idle_alpha(fleet, [_typed(301)])
     fleet.plant("r-hu2", "down", "alpha-canonical", "director-canonical")
     fleet.serve()
-    fleet.expect("r-hu2", "done", "", "a prompt 15 minutes and a second old no longer holds a down")
+    fleet.expect("r-hu2", "done", "", "a prompt 5 minutes and a second old no longer holds a down")
 
 
-def test_hold_still_holds_at_fourteen_minutes(fleet):
-    _idle_alpha(fleet, [_typed(840)])
+def test_hold_still_holds_at_four_minutes(fleet):
+    _idle_alpha(fleet, [_typed(240)])
     got = fleet.q.check_human_recent({"verb": "down", "name": "alpha-canonical"}, fleet.q.Pass(fleet.q.config()), Path("x"))
-    assert isinstance(got, fleet.q.Wait) and "14m ago" in got, got
+    assert isinstance(got, fleet.q.Wait) and "4m ago" in got, got
 
 
 def test_hold_is_not_applied_to_a_session_nobody_prompted(fleet):
@@ -3631,6 +3647,60 @@ def test_hold_never_holds_a_seats_own_request(fleet, verb):
     assert isinstance(other, fleet.q.Wait), "control: another seat's %s is held: %r" % (verb, other)
 
 
+@pytest.mark.parametrize("verb", ["down", "refresh"])
+def test_hold_never_holds_a_seat_that_recorded_its_handoff_after_the_prompt(fleet, verb):
+    # 2026-12-05 17:14: `follow` on a seat that parked on its human's word was held 15 minutes, though
+    # the seat had recorded its handoff after that word. A pointer stamped after the last typed prompt
+    # means the seat decided on what the human last said; the stop carries that out.
+    _idle_alpha(fleet, [_typed(120)])
+    ctx = fleet.q.Pass(fleet.q.config())
+    req = {"verb": verb, "name": "alpha-canonical", "requester": "director-canonical"}
+    _pointer_set_at(fleet, "alpha-canonical", int(time.time()) - 60)
+    assert fleet.q.check_human_recent(req, ctx, Path("x")) is None, \
+        "a handoff recorded after the last typed prompt: %s is not held" % verb
+    _pointer_set_at(fleet, "alpha-canonical", int(time.time()) - 180)
+    held = fleet.q.check_human_recent(req, ctx, Path("x"))
+    assert isinstance(held, fleet.q.Wait), "control: a handoff recorded before the prompt holds the %s: %r" % (verb, held)
+
+
+def test_hold_holds_when_the_handoff_was_recorded_in_the_prompts_second(fleet):
+    # "Newer than" is strict: a pointer stamped in the prompt's own second does not show the seat
+    # decided after it.
+    _idle_alpha(fleet, [_typed(120)])
+    at = fleet.q.last_typed_prompt_at("s-hu")
+    req = {"verb": "down", "name": "alpha-canonical", "requester": "director-canonical"}
+    _pointer_set_at(fleet, "alpha-canonical", at)
+    held = fleet.q.check_human_recent(req, fleet.q.Pass(fleet.q.config()), Path("x"))
+    assert isinstance(held, fleet.q.Wait), "a pointer in the prompt's second holds: %r" % held
+    _pointer_set_at(fleet, "alpha-canonical", at + 1)
+    assert fleet.q.check_human_recent(req, fleet.q.Pass(fleet.q.config()), Path("x")) is None, \
+        "control: a second later it does not"
+
+
+def test_hold_holds_when_the_handoff_pointer_cannot_be_read(fleet):
+    _idle_alpha(fleet, [_typed(120)])
+    req = {"verb": "down", "name": "alpha-canonical", "requester": "director-canonical"}
+    ptr = fleet.state / "alpha-canonical.handoff"
+    target = ptr.read_text().splitlines()[0]
+    for label, text in (("no pointer", None), ("no set-at stamp", target + "\n"),
+                        ("a stamp that is not a number", target + "\n# set-at soon\n")):
+        if text is None:
+            ptr.unlink()
+        else:
+            ptr.write_text(text)
+        got = fleet.q.check_human_recent(req, fleet.q.Pass(fleet.q.config()), Path("x"))
+        assert isinstance(got, fleet.q.Wait), "%s: the hold stays: %r" % (label, got)
+
+
+def test_serve_follows_a_park_recorded_after_the_prompt(fleet):
+    # Through the runner: the same down a director queues after the seat parked is served at once.
+    _idle_alpha(fleet, [_typed(120)])
+    _pointer_set_at(fleet, "alpha-canonical", int(time.time()) - 60)
+    fleet.plant("r-hu4", "down", "alpha-canonical", "director-canonical")
+    fleet.serve()
+    fleet.expect("r-hu4", "done", "", "a down of a seat that parked after its human's last prompt is served")
+
+
 def _aged(fleet, rid, age, check):
     """A request `age` seconds old whose last pass left it waiting on `check`."""
     fleet.Q.mkdir(parents=True, exist_ok=True)
@@ -3640,25 +3710,26 @@ def _aged(fleet, rid, age, check):
 
 
 def test_a_request_held_for_a_human_prompt_lives_until_the_hold_can_end(fleet):
-    # The waiting result promises "held until the prompt is 15 minutes old"; request-max-age (600 s) is
-    # shorter, so a held request went stale before that promise could be kept. While the hold is what
-    # it waits on, it is stale only past request-max-age plus the hold's length.
+    # The waiting result promises "held until the prompt is 5 minutes old"; a request can wait on other
+    # checks first, so its age at the hold's end can pass request-max-age (600 s). While the hold is
+    # what it waits on, it is stale only past request-max-age plus the hold's length.
     ctx = fleet.q.Pass(fleet.q.config())
     assert fleet.q.check_age(_aged(fleet, "r-ag1", 660, "human-recent"), ctx, Path("x")) is None, \
         "a request held 11 minutes for a human prompt is not stale"
-    late = fleet.q.check_age(_aged(fleet, "r-ag2", 600 + 900 + 5, "human-recent"), ctx, Path("x"))
+    late = fleet.q.check_age(_aged(fleet, "r-ag2", 600 + 300 + 5, "human-recent"), ctx, Path("x"))
     assert late and late.startswith("stale"), "past request-max-age plus the hold it is stale: %r" % late
     busy = fleet.q.check_age(_aged(fleet, "r-ag3", 660, "working"), ctx, Path("x"))
     assert busy and busy.startswith("stale"), "control: a request waiting on a working seat is stale at 600 s: %r" % busy
 
 
-def test_hold_constant_is_fifteen_minutes(fleet):
-    assert fleet.q.HUMAN_RECENT_SECONDS == 900
+def test_hold_constant_is_five_minutes(fleet):
+    assert fleet.q.HUMAN_RECENT_SECONDS == 300
 
 
 def test_help_and_header_say_the_hold_is_a_stand_in(fleet):
-    h = fleet.fc("help").out
-    assert "stand-in" in h and "last typed prompt" in h and "15 minutes" in h, "help names the hold and what it stands in for"
+    h = " ".join(fleet.fc("help").out.split())
+    assert "stand-in" in h and "last typed prompt" in h and "within the last 5 minutes" in h \
+        and "recorded its handoff after that prompt" in h, "help names the hold, its length, its exemption and what it stands in for"
 
 
 # ================================================================= a message carried to the resumed session (provisional)
@@ -3842,8 +3913,16 @@ MUTANTS = [
      "HOLD_VERBS = STOPPING ", 'HOLD_VERBS = STOPPING + ("up", "resume") #', "test_hold_applies_to_down_and_refresh_only[up]"),
     ("hold-tag", "a tagged entry (a cross-session message, a notification) counts as a typed prompt",
      'or re.match(r"<[A-Za-z]", text) ', "", "test_hold_ignores_what_a_human_did_not_type[a task notification]"),
-    ("hold-boundary", "a prompt 14 minutes old no longer holds",
-     "if 0 <= age < HUMAN_RECENT_SECONDS:", "if 0 <= age <= HUMAN_RECENT_SECONDS - 301:", "test_hold_still_holds_at_fourteen_minutes"),
+    ("hold-boundary", "a prompt 4 minutes old no longer holds",
+     "if 0 <= age < HUMAN_RECENT_SECONDS:", "if 0 <= age <= HUMAN_RECENT_SECONDS - 61:", "test_hold_still_holds_at_four_minutes"),
+    ("hold-handoff", "a seat that recorded its handoff after the prompt is still held",
+     "    if pointer is not None and pointer[1] > at:\n        return None\n", "",
+     "test_hold_never_holds_a_seat_that_recorded_its_handoff_after_the_prompt[down]"),
+    ("hold-handoff-strict", "a handoff recorded in the prompt's own second exempts the seat",
+     "pointer[1] > at:", "pointer[1] >= at:", "test_hold_holds_when_the_handoff_was_recorded_in_the_prompts_second"),
+    ("hold-handoff-any", "a handoff recorded before the prompt exempts the seat",
+     "pointer[1] > at:", "pointer[1] > 0:",
+     "test_hold_never_holds_a_seat_that_recorded_its_handoff_after_the_prompt[refresh]"),
     ("message-cap", "a message one character over the cap is accepted",
      "if len(message) > MESSAGE_MAX:", "if len(message) > MESSAGE_MAX + 1:",
      "test_message_of_exactly_2000_characters_is_accepted_and_one_more_refused"),

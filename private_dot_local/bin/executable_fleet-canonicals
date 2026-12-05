@@ -351,9 +351,9 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     and any verb for a name a live process holds that the sessions list omits.
                     A stop of a session that is working waits, queued, until it is idle or
                     stale. So does a down or refresh of a session a human prompted within the last
-                    15 minutes: its last typed prompt in the transcript is a stand-in for "a human
-                    is attached", a signal that does not exist; replace it if one appears
-                    (provisional). A resume of a session still listed, in any state, is served only
+                    5 minutes, unless the session recorded its handoff after that prompt: its last
+                    typed prompt in the transcript is a stand-in for "a human is attached", a
+                    signal that does not exist; replace it if one appears. A resume of a session still listed, in any state, is served only
                     when no live pid record holds the name and the daemon roster lists no
                     worker for it, and is confirmed by a process coming back; else refused.
                     Otherwise runs the verb above (resume: `fleet-canonicals resume`, the wake in
