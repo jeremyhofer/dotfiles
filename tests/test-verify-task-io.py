@@ -38,10 +38,6 @@ vti = _load()
 CAN_TRACE = sys.platform.startswith("linux") and shutil.which("inotifywait") is not None
 needs_inotify = pytest.mark.skipif(not CAN_TRACE, reason="tracing needs Linux and inotifywait")
 
-# Long enough for inotifywait to write out the queued events on a loaded machine, short enough
-# that a module's audits stay within seconds.
-DRAIN = 0.5
-
 
 @pytest.fixture(autouse=True)
 def isolated_git(monkeypatch):
@@ -144,7 +140,8 @@ def paths(result, tid, kind):
 
 @pytest.fixture(scope="module")
 def plants(tmp_path_factory):
-    """One audit over every plant, shared by the tests that read it (each trace costs a drain)."""
+    """One audit over every plant, shared by the tests that read it (each audit runs Nx and its
+    watch several times)."""
     mp = pytest.MonkeyPatch()
     for k, v in {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "t",
                  "GIT_AUTHOR_EMAIL": "t@example.invalid", "GIT_COMMITTER_NAME": "t",
@@ -155,7 +152,7 @@ def plants(tmp_path_factory):
     scratch = tmp_path_factory.mktemp("scratch")
     import io
     out = io.StringIO()
-    result = vti.audit(root, plants_nx(root), scratch, requested=[], static_only=False, drain=DRAIN,
+    result = vti.audit(root, plants_nx(root), scratch, requested=[], static_only=False, 
                        out=out, err=out)
     mp.undo()
     result.text = out.getvalue()
@@ -197,6 +194,83 @@ def test_findings_exit_one(plants):
     assert plants.code == 1, plants.text
 
 
+# ---- the end of a trace: the marker, not a fixed wait --------------------------------------------
+
+class _Watcher:
+    """The seam wait_for_marker reads from the watch process: whether it has exited."""
+
+    def __init__(self, code=None):
+        self.code = code
+
+    def poll(self):
+        return self.code
+
+
+MARKER_LINE = f"CLOSE_WRITE,CLOSE\t./{vti.DRAIN_MARKER}\n"
+
+
+def test_the_marker_wait_returns_only_once_the_marker_is_written(tmp_path):
+    import threading
+    events = tmp_path / "e"
+    events.write_text("CREATE\t./a.txt\n")
+
+    def later():
+        time.sleep(0.3)
+        with open(events, "a") as f:
+            f.write(MARKER_LINE)
+
+    threading.Thread(target=later).start()
+    start = time.monotonic()
+    vti.wait_for_marker(events, _Watcher(), "t", timeout=10)
+    assert time.monotonic() - start >= 0.3
+
+
+def test_the_marker_wait_matches_a_marker_split_across_two_reads(tmp_path):
+    import threading
+    events = tmp_path / "e"
+    half = len(MARKER_LINE) // 2
+    events.write_text("CREATE\t./a.txt\n" + MARKER_LINE[:half])
+
+    def later():
+        time.sleep(0.2)
+        with open(events, "a") as f:
+            f.write(MARKER_LINE[half:])
+
+    threading.Thread(target=later).start()
+    vti.wait_for_marker(events, _Watcher(), "t", timeout=10)
+
+
+def test_the_marker_wait_ignores_a_longer_name_ending_in_the_marker(tmp_path):
+    events = tmp_path / "e"
+    events.write_text(f"CREATE\t./x{vti.DRAIN_MARKER}\nCREATE\t./{vti.DRAIN_MARKER}.tmp\n")
+    with pytest.raises(vti.MeasurementError, match="within"):
+        vti.wait_for_marker(events, _Watcher(), "t", timeout=0.2)
+
+
+def test_a_marker_never_reported_refuses_the_trace(tmp_path):
+    events = tmp_path / "e"
+    events.write_text("CREATE\t./a.txt\n")
+    with pytest.raises(vti.MeasurementError, match="within"):
+        vti.wait_for_marker(events, _Watcher(), "t", timeout=0.2)
+
+
+def test_a_watch_that_exits_before_the_marker_refuses_the_trace(tmp_path):
+    with pytest.raises(vti.MeasurementError, match="exited"):
+        vti.wait_for_marker(tmp_path / "e", _Watcher(0), "t", timeout=10)
+
+
+@needs_inotify
+def test_a_trace_neither_reports_nor_leaves_its_marker(tmp_path):
+    root, scratch = tmp_path / "ws", tmp_path / "s"
+    root.mkdir()
+    scratch.mkdir()
+    tr = vti.traced(root, scratch, "t", lambda: subprocess.run(["sh", "-c", "echo x > made.txt"],
+                                                                 cwd=root).returncode)
+    assert "made.txt" in tr.writes
+    assert vti.DRAIN_MARKER not in tr.writes and vti.DRAIN_MARKER not in tr.opens
+    assert not (root / vti.DRAIN_MARKER).exists()
+
+
 def single_nx(root, command, inputs=("libs/a/src/main.txt",)):
     tasks = {t.id: t for t in [task("ws:noop", cache=False), task("a:build", outputs=["dist/a"])]}
     return FakeNx(root, tasks, {}, {"a:build": (list(inputs), [])}, {"a:build": command}, PROJECTS)
@@ -211,7 +285,7 @@ def test_clean_target_exits_zero(tmp_path):
     out = io.StringIO()
     r = vti.audit(root, single_nx(root, "cat libs/a/src/main.txt > /dev/null; mkdir -p dist/a; "
                                         "echo a > dist/a/o"),
-                  tmp_path / "s", requested=[], static_only=False, drain=DRAIN, out=out, err=out)
+                  tmp_path / "s", requested=[], static_only=False, out=out, err=out)
     assert r.code == 0 and not r.findings, out.getvalue()
 
 
@@ -228,7 +302,7 @@ def test_a_read_gap_that_does_not_recur_is_unreproduced_and_untrusted(tmp_path):
     out = io.StringIO()
     nx = single_nx(root, f"cat libs/a/src/main.txt > /dev/null; [ -e '{mark}' ] || "
                          f"{{ : > '{mark}'; cat libs/a/secret.txt > /dev/null; }}")
-    r = vti.audit(root, nx, tmp_path / "s", requested=[], static_only=False, drain=DRAIN, out=out,
+    r = vti.audit(root, nx, tmp_path / "s", requested=[], static_only=False, out=out,
                   err=out)
     text = out.getvalue()
     assert r.code == vti.EXIT_UNTRUSTED, text
@@ -246,7 +320,7 @@ def test_a_read_gap_that_recurs_stays_a_gap_and_a_clean_target_is_traced_once(tm
     import io
     out = io.StringIO()
     nx = single_nx(root, "cat libs/a/src/main.txt libs/a/secret.txt > /dev/null")
-    r = vti.audit(root, nx, tmp_path / "s", requested=[], static_only=False, drain=DRAIN, out=out,
+    r = vti.audit(root, nx, tmp_path / "s", requested=[], static_only=False, out=out,
                   err=out)
     text = out.getvalue()
     assert r.code == vti.EXIT_GAPS and not r.unreproduced, text
@@ -256,7 +330,7 @@ def test_a_read_gap_that_recurs_stays_a_gap_and_a_clean_target_is_traced_once(tm
     clean.mkdir()
     make_workspace(clean)
     nx2 = single_nx(clean, "cat libs/a/src/main.txt > /dev/null; mkdir -p dist/a; echo a > dist/a/o")
-    r2 = vti.audit(clean, nx2, tmp_path / "s2", requested=[], static_only=False, drain=DRAIN,
+    r2 = vti.audit(clean, nx2, tmp_path / "s2", requested=[], static_only=False, 
                    out=out, err=out)
     assert r2.code == 0 and nx2.ran.count("a:build") == 1, (nx2.ran, out.getvalue())
 
@@ -283,7 +357,7 @@ def test_a_fresh_clones_untrusted_index_is_refreshed_before_anything_is_measured
     out = io.StringIO()
     r = vti.audit(root, single_nx(root, "cat libs/a/src/main.txt > /dev/null; git diff --quiet HEAD; "
                                         "mkdir -p dist/a; echo a > dist/a/o"),
-                  tmp_path / "s", requested=[], static_only=False, drain=DRAIN, out=out, err=out)
+                  tmp_path / "s", requested=[], static_only=False, out=out, err=out)
     assert r.code == 0 and not r.findings, out.getvalue()
 
 
@@ -310,7 +384,7 @@ def _drift_audit(tmp_path, drift_file):
     nx = DriftingNx(root, base.tasks, base.deps, base._inputs, base.commands, base.projects,
                     drift_file=drift_file)
     out = io.StringIO()
-    r = vti.audit(root, nx, tmp_path / "s", requested=[], static_only=False, drain=DRAIN,
+    r = vti.audit(root, nx, tmp_path / "s", requested=[], static_only=False, 
                   out=out, err=out)
     return r, out.getvalue()
 
@@ -338,7 +412,7 @@ def test_a_failed_target_makes_the_run_untrustworthy_not_ok(tmp_path):
     import io
     out = io.StringIO()
     r = vti.audit(root, single_nx(root, "cat libs/a/src/main.txt > /dev/null; exit 1"),
-                  tmp_path / "s", requested=[], static_only=False, drain=DRAIN, out=out, err=out)
+                  tmp_path / "s", requested=[], static_only=False, out=out, err=out)
     text = out.getvalue()
     assert r.code == vti.EXIT_UNTRUSTED, text
     assert "FAILED a:build" in text and "ok   a:build" not in text, text
@@ -356,7 +430,7 @@ def test_nested_worktrees_are_not_watched(tmp_path):
     r = vti.audit(root, single_nx(root, "cat libs/a/src/main.txt > /dev/null; mkdir -p dist/a; "
                                         "echo a > dist/a/o; mkdir -p .worktrees/other; "
                                         "echo x > .worktrees/other/f"),
-                  tmp_path / "s", requested=[], static_only=False, drain=DRAIN, out=out, err=out)
+                  tmp_path / "s", requested=[], static_only=False, out=out, err=out)
     assert r.code == 0 and not r.findings, out.getvalue()
 
 
@@ -371,7 +445,7 @@ def test_claude_nested_worktrees_are_not_watched(tmp_path):
     out = io.StringIO()
     r = vti.audit(root, single_nx(root, "cat libs/a/src/main.txt > /dev/null; mkdir -p dist/a; "
                                         "echo a > dist/a/o; echo x > .claude/worktrees/other/f"),
-                  tmp_path / "s", requested=[], static_only=False, drain=DRAIN, out=out, err=out)
+                  tmp_path / "s", requested=[], static_only=False, out=out, err=out)
     assert r.code == 0 and not r.findings, out.getvalue()
 
 
@@ -397,7 +471,7 @@ def test_register_accepts_a_read_and_reports_a_stale_entry(tmp_path):
     import io
     out = io.StringIO()
     r = vti.audit(root, single_nx(root, "cat libs/a/src/main.txt libs/a/secret.txt > /dev/null"),
-                  tmp_path / "s", requested=[], static_only=False, drain=DRAIN, out=out, err=out)
+                  tmp_path / "s", requested=[], static_only=False, out=out, err=out)
     assert "a:build" not in r.findings, out.getvalue()  # the used entry excused the read
     stale = [f for fs in r.findings.values() for f in fs if f.kind == "STALE-ACCEPTANCE"]
     assert [f.path for f in stale] == ["libs/a/never-read.txt"], out.getvalue()
@@ -415,7 +489,7 @@ def test_static_reports_an_eagerly_hashed_dependency_output(tmp_path):
                 {}, PROJECTS)
     import io
     out = io.StringIO()
-    r = vti.audit(root, nx, tmp_path / "s", requested=[], static_only=True, drain=DRAIN, out=out,
+    r = vti.audit(root, nx, tmp_path / "s", requested=[], static_only=True, out=out,
                   err=out)
     assert paths(r, "d:test", "EAGER-HASHED-DEPENDENCY-OUTPUT") == {"dist/b/out.txt"}, out.getvalue()
     assert nx.ran == []  # static mode executes nothing
@@ -453,7 +527,7 @@ def test_unknown_target_is_a_usage_error(tmp_path):
     import io
     out = io.StringIO()
     r = vti.audit(root, single_nx(root, "true"), tmp_path / "s", requested=["nope:build"],
-                  static_only=True, drain=DRAIN, out=out, err=out)
+                  static_only=True, out=out, err=out)
     assert r.code == vti.EXIT_USAGE
 
 

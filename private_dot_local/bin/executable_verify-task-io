@@ -50,6 +50,11 @@ exist only in the scratch directory, and every other checkout computing the same
 hit that restores nothing. Measured on 2026-10-12 with Nx 23.1.0. The workspace's own cache and
 daemon are left as they were.
 
+The one file the tool writes into the workspace is .verify-task-io-drain at its root, after each
+traced run: the watch's report of it marks the end of that run's events, so the trace stops as soon
+as they are all written instead of after a fixed wait. It is never judged and is removed when the
+watch stops, before the next run.
+
 The scratch directory is outside the workspace, because inotifywait writes its event file there and
 would record its own writes inside the watched tree. Nx 24.0.6 refuses a configured directory
 outside the workspace unless every directory above it is owned by you or root, and inside an agent
@@ -513,6 +518,11 @@ WATCH_ARGS = ["-m", "-r", "-e", "close_nowrite,close_write,create,moved_to,moved
 # their direct entries; .nx is Nx's own state. All five are dropped from what is judged.
 UNJUDGED = re.compile(r"^(\.nx|node_modules|\.git|\.worktrees|\.claude/worktrees)(/|$)")
 WRITE_KINDS = {"CLOSE_WRITE", "CREATE", "MOVED_TO", "MOVED_FROM", "DELETE"}
+# Written at the workspace root after each traced run, so the watch's report of it marks the end of
+# the run's events (wait_for_marker); never judged, and removed once the watch stops.
+DRAIN_MARKER = ".verify-task-io-drain"
+# How long the watch may take to start, or to report the marker, before the trace is refused.
+WATCH_TIMEOUT = 60.0
 # The findings a read by some other process can produce, so the ones a re-trace must confirm.
 READ_GAPS = {"UNDECLARED-READ", "UNORDERED-UPSTREAM-READ", "UNHASHED-UPSTREAM-OUTPUT"}
 
@@ -547,7 +557,7 @@ def parse_events(text: str, name: str) -> tuple[Counter, set]:
             raise MeasurementError(f"the kernel event queue overflowed ({name}); events were lost")
         path = line[tab + 1:]
         path = path[2:] if path.startswith("./") else path
-        if path == "" or UNJUDGED.match(path):
+        if path == "" or path == DRAIN_MARKER or UNJUDGED.match(path):
             continue
         is_dir = "ISDIR" in kinds
         # A read is a file closed without having been opened for writing. Counting opens instead
@@ -559,25 +569,53 @@ def parse_events(text: str, name: str) -> tuple[Counter, set]:
     return opens, writes
 
 
-def traced(root: Path, scratch: Path, name: str, run, drain: float) -> Trace:
+def wait_for_marker(events: Path, watcher, name: str, timeout: float = WATCH_TIMEOUT) -> None:
+    """Return once the watch has written the end marker's event to `events`. One inotify
+    descriptor's events form an ordered queue (inotify(7)), and inotifywait writes each as it reads
+    it (4.26.0, measured), so every event of the run is in the file by then. A fixed sleep guessed
+    at that time instead: too long on an idle machine (most of this tool's run time) and possibly
+    too short on a loaded one."""
+    needle = f"\t./{DRAIN_MARKER}\n".encode()
+    pos, tail = 0, b""   # read only what is new each poll; keep enough to match across two reads
+    deadline = time.monotonic() + timeout
+    while True:
+        if events.exists():
+            with open(events, "rb") as f:
+                f.seek(pos)
+                chunk = f.read()
+            pos += len(chunk)
+            if needle in tail + chunk:
+                return
+            tail = (tail + chunk)[-len(needle):]
+        if watcher.poll() is not None:
+            raise MeasurementError(f"inotifywait exited before reporting the end of the run ({name})")
+        if time.monotonic() > deadline:
+            raise MeasurementError(f"the watch did not report the end of the run within {timeout:.0f} s "
+                                   f"({name}); its events may be incomplete")
+        time.sleep(0.01)
+
+
+def traced(root: Path, scratch: Path, name: str, run) -> Trace:
     """Run `run()` under a recursive inotify watch of the workspace and return what it touched."""
     events, wlog = scratch / f"{name}.events", scratch / f"{name}.watch.log"
+    marker = root / DRAIN_MARKER
     with open(wlog, "wb") as errf:
         watcher = subprocess.Popen(["inotifywait", *WATCH_ARGS, "-o", str(events), "."], cwd=root,
                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errf)
     try:
-        deadline = time.monotonic() + 60
+        deadline = time.monotonic() + WATCH_TIMEOUT
         while "Watches established" not in wlog.read_text(errors="replace"):
             if time.monotonic() > deadline or watcher.poll() is not None:
                 raise MeasurementError(f"inotifywait did not start ({name}):\n"
                                        f"{wlog.read_text(errors='replace')}")
             time.sleep(0.05)
         status = run()
-        # The kernel queues events asynchronously; give the watcher time to write them out.
-        time.sleep(drain)
+        marker.write_bytes(b"")
+        wait_for_marker(events, watcher, name)
     finally:
         watcher.terminate()
         watcher.wait()
+        marker.unlink(missing_ok=True)
     log = wlog.read_text(errors="replace")
     if re.search(r"Q_OVERFLOW|upper limit|No space left", log, re.I):
         raise MeasurementError(f"the watch lost events ({name}):\n{log}")
@@ -688,13 +726,13 @@ class Result:
 REGISTER_ID = f"register ({REGISTER_FILE})"
 
 
-def audit(root, nx, scratch, requested, static_only, drain=1.5, out=sys.stdout, err=sys.stderr):
+def audit(root, nx, scratch, requested, static_only, out=sys.stdout, err=sys.stderr):
     """Audit the selected cached targets through the Nx seam `nx`. Returns a Result whose code is
     the exit status."""
     root, scratch = Path(root), Path(scratch)
     scratch.mkdir(parents=True, exist_ok=True)
     try:
-        return _audit(root, nx, scratch, list(requested), static_only, drain, out)
+        return _audit(root, nx, scratch, list(requested), static_only, out)
     except UsageError as e:
         print(f"verify-task-io: {e}", file=err)
         return Result(EXIT_USAGE)
@@ -703,7 +741,7 @@ def audit(root, nx, scratch, requested, static_only, drain=1.5, out=sys.stdout, 
         return Result(EXIT_UNTRUSTED)
 
 
-def _audit(root, nx, scratch, requested, static_only, drain, out):
+def _audit(root, nx, scratch, requested, static_only, out):
     register = load_register(root)
     git = Git(root)
     graph = nx.graph()
@@ -792,7 +830,7 @@ def _audit(root, nx, scratch, requested, static_only, drain, out):
 
         def trace(name, tid):
             nx.refresh()
-            return traced(root, scratch, name, lambda: nx.run(tid, name), drain)
+            return traced(root, scratch, name, lambda: nx.run(tid, name))
 
         # Three control runs. Nx's own open count for a few configuration files varies by one between
         # otherwise identical runs (measured: nx.json 43 vs 44), so the baseline is each file's
