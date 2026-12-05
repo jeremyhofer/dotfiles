@@ -338,15 +338,29 @@ def alive(pid_text: str) -> bool:
     return not (state == "" or state.startswith("Z"))
 
 
+def poll_seconds() -> float:
+    """The interval between polls: 1 s, or CLAUDE_CONTEXT_PROBE_FLEET_POLL when that is a positive
+    number. A test seam: the fleet suite's stub answers at once, so its failure cases waited out whole
+    seconds per poll (about 40 of the suite's 60 s on the workstation, 2026-12-05)."""
+    try:
+        v = float(os.environ.get("CLAUDE_CONTEXT_PROBE_FLEET_POLL") or "1")
+    except ValueError:
+        return 1.0
+    return v if 0 < v < 3600 else 1.0
+
+
 def wait_for(seconds: int, fn) -> bool:
-    """Run fn until it succeeds, once a second; False after `seconds` seconds of failing."""
+    """Run fn until it succeeds, once per poll interval; False after `seconds` seconds of failing.
+    At the default 1 s interval that is `seconds` + 1 tries, one a second, as always."""
+    step = poll_seconds()
+    tries = int(round(seconds / step))
     i = 0
     while True:
         if fn():
             return True
-        if i >= seconds:
+        if i >= tries:
             return False
-        time.sleep(1)
+        time.sleep(step)
         i += 1
 
 

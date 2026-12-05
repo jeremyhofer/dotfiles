@@ -40,29 +40,51 @@ reap_stub() { local p; [ -f "$STATE/rows" ] && while IFS='|' read -r _ _ pid _; 
 cleanup_stub() { reap_stub; rm -rf "$TMP"; }
 trap cleanup_stub EXIT
 
-cat > "$TMP/claude" <<'EOF'
-#!/usr/bin/env bash
+# The stub's shebang names bash by its path, found once here: `#!/usr/bin/env bash` made each of the
+# suite's ~1,000 stub calls two launches (env, then bash) plus a PATH search by execve.
+_bash=$(command -v bash) || { echo "FAIL: no bash on PATH"; exit 1; }
+{ printf '#!%s\n' "$_bash"; cat <<'EOF'
 S=$FAKE_STATE; mode=${FAKE_MODE:-normal}
-mkdir -p "$S"; touch "$S/rows" "$S/log"
+# Builtins wherever one does the job: this stub runs about 900 times a suite, and on a managed Mac
+# each launch from a system path costs about 8 ms of security policy (/bin/mkdir, /usr/bin/touch,
+# mv, wc, ps, 2026-12-05), which made the suite's launches most of its 194 s there.
+[ -d "$S" ] || mkdir -p "$S"; : >> "$S/rows"; : >> "$S/log"
 printf '%s\n' "$*" >> "$S/args"
-alive() { kill -0 "$1" 2>/dev/null && case $(ps -o stat= -p "$1" 2>/dev/null) in Z*|'') return 1 ;; esac; }
+pstate() { # a pid's process state (R, S, Z, ...), empty when it is gone
+  st=
+  if [ -r "/proc/$1/stat" ]; then
+    # Linux: the first field after the parenthesized command name; read, not launched.
+    read -r st < "/proc/$1/stat" 2>/dev/null; st=${st##*) }; st=${st%% *}
+  else st=$(ps -o stat= -p "$1" 2>/dev/null); fi
+}
+alive() { # a listed pid is live when it exists and is not a zombie
+  kill -0 "$1" 2>/dev/null || return 1
+  local st; pstate "$1"
+  case $st in Z*|'') return 1 ;; esac
+}
 spawn() {
   if [ "$mode" = zombie ]; then
     # a child that has exited, under a parent that never waits for it: the child stays a zombie
     local f; f=$(mktemp "$S/z.XXXXXX")
     bash -c 'true & echo $! > "$1"; echo $$ >> "$2"; exec sleep 60' _ "$f" "$S/zparents" </dev/null >/dev/null 2>&1 &
-    while [ ! -s "$f" ]; do sleep 0.05; done
-    sleep 0.2; cat "$f"
+    while [ ! -s "$f" ]; do sleep 0.01; done
+    # Reported once the child has exited, not after a fixed 0.2 s: zombie mode makes one per
+    # listing, so the fixed sleep was most of the suite's zombie section (14 s, 2026-12-05). Exited
+    # reads Z here; under a tracer (launch-count's strace) the child is reaped and reads gone, which
+    # the probe also reads as not live, so either ends the wait.
+    local zp st i=0; read -r zp < "$f"
+    while pstate "$zp"; case $st in Z*|'') false ;; *) [ $i -lt 200 ] ;; esac; do sleep 0.01; i=$((i+1)); done
+    echo "$zp"
   else sleep 300 </dev/null >/dev/null 2>&1 & echo $!; fi
 }
 list_rows() {
-  local out="" first=1 id name pid sid cwd
-  : > "$S/rows.new"
+  local out="" first=1 id name pid sid cwd new="" changed=0
   while IFS='|' read -r id name pid sid cwd; do
     if [ "$mode" != norespawn ] && case $name in *-r) true ;; *) false ;; esac && ! alive "$pid"; then
-      pid=$(spawn)
+      pid=$(spawn); changed=1
     fi
-    printf '%s|%s|%s|%s|%s\n' "$id" "$name" "$pid" "$sid" "$cwd" >> "$S/rows.new"
+    new="$new$id|$name|$pid|$sid|$cwd
+"
     [ $first -eq 1 ] || out="$out,"; first=0
     # The default rows carry exactly the keys measured on Claude Code 2.1.285 (no pid); FAKE_PID=1
     # adds one, for versions that list it.
@@ -70,7 +92,8 @@ list_rows() {
     state=working; [ "$mode" = exited ] && state=exited
     out="$out{\"cwd\":\"$cwd\",\"id\":\"$id\",\"kind\":\"background\",${extra}\"name\":\"$name\",\"sessionId\":\"$sid\",\"startedAt\":\"2026-01-01T00:00:00Z\",\"state\":\"$state\"}"
   done < "$S/rows"
-  mv "$S/rows.new" "$S/rows"
+  # Rewritten (whole, then renamed into place) only when a respawn changed a pid.
+  if [ $changed -eq 1 ]; then printf '%s' "$new" > "$S/rows.new"; mv "$S/rows.new" "$S/rows"; fi
   printf '[%s]\n' "$out"
 }
 case "${1:-}" in
@@ -102,7 +125,7 @@ case "${1:-}" in
       esac
     done
     [ "$mode" = nolist ] && exit 0
-    n=$(( $(wc -l < "$S/log") + 1 ))
+    n=1; while IFS= read -r _; do n=$((n+1)); done < "$S/log"
     id="id$n"; newsid="sid$n"; pid=$(spawn)
     printf '%s|%s|%s|%s|%s\n' "$id" "$name" "$pid" "$newsid" "$PWD" >> "$S/rows"
     printf '%s|%s\n' "$name" "$PWD" >> "$S/cwds"
@@ -139,9 +162,13 @@ case "${1:-}" in
   *) exit 64 ;;
 esac
 EOF
+} > "$TMP/claude"
 chmod +x "$TMP/claude"
 export CLAUDE_CONTEXT_PROBE_CLAUDE="$TMP/claude" FAKE_STATE="$STATE" FAKE_HOME="$FHOME"
-export CLAUDE_CONTEXT_PROBE_FLEET_WAIT=3 CLAUDE_CONTEXT_PROBE_FLEET_ATTACH_WAIT=1
+# The stub answers at once, so a 1 s window polled every 0.1 s finds every row a working stub makes,
+# and a failure case waits 1 s, not 3 polled once a second. No case reads what `attach` does (the
+# verdict asks only whether the row outlives it), so the attach step waits for nothing.
+export CLAUDE_CONTEXT_PROBE_FLEET_WAIT=1 CLAUDE_CONTEXT_PROBE_FLEET_POLL=0.1 CLAUDE_CONTEXT_PROBE_FLEET_ATTACH_WAIT=0
 # Session temp dirs go under the suite's own scratch, which a sandbox can write; the default (/tmp)
 # is checked once, below, where it can be written.
 mkdir -p "$TMP/s"; export CLAUDE_CONTEXT_PROBE_SESSION_TMP_PARENT="$TMP/s"
@@ -258,6 +285,12 @@ out=$(run nolist); rc=$?
 [ "$rc" -ne 0 ] && row "$out" bg-launch yes && row "$out" agents-json no && ok "agents-json no" || bad "nolist" "rc=$rc: $out"
 row "$out" settings-env 'INCONCLUSIVE (' && ok "dependents INCONCLUSIVE" || bad "dependents" "$out"
 grep -q '^rm ccprobe-fleet-' "$STATE/log" && ok "an unlisted session is removed by name" || bad "no rm by name" "$(cat "$STATE/log")"
+# CLAUDE_CONTEXT_PROBE_FLEET_POLL sets how often a window polls; it is counted, not timed. This run
+# listed 74 times at 0.1 s and 20 at the default 1 s (2026-12-05), whatever the load: a window's
+# tries are a count. Over 40 says the interval was honored.
+n_list=$(grep -c '^agents' "$STATE/args")
+[ "$n_list" -gt 40 ] && ok "a 0.1 s poll interval polls ten times a second ($n_list listings)" \
+  || bad "the poll interval was not honored" "$n_list listings, against about 74 at 0.1 s and 20 at 1 s"
 
 printf '\n== the env is not delivered ==\n'
 out=$(run noenv); rc=$?
