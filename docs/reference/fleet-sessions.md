@@ -446,7 +446,7 @@ before the prompt's second leaves the hold in place. A held request goes stale o
 `request-max-age` plus the hold's 5 minutes, so a hold ends in a late run, not a stale refusal. Where
 the session or its transcript cannot be read, nothing is held on this account.
 
-**A `refresh` or `resume` may carry a message** (provisional): `fleet-canonicals request refresh
+**A `refresh` or `resume` may carry a message**: `fleet-canonicals request refresh
 <name> --message <text>`, at most 2,000 characters (a longer one is refused, never truncated), is
 appended to the prompt of the session the runner launches or wakes, after a line naming the
 requester, and is recorded in the request, its result and its audit line.

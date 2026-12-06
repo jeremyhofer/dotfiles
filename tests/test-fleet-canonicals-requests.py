@@ -3828,7 +3828,7 @@ def test_help_and_header_say_the_hold_is_a_stand_in(fleet):
         and "recorded its handoff after that prompt" in h, "help names the hold, its length, its exemption and what it stands in for"
 
 
-# ================================================================= a message carried to the resumed session (provisional)
+# ================================================================= a message carried to the resumed session
 
 def test_message_is_stored_in_the_request_and_echoed(fleet):
     r = fleet.request("refresh", "alpha-canonical", "--reason", "picking up", "--message", "read the new plan first",

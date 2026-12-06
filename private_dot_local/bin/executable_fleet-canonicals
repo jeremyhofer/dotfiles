@@ -312,7 +312,7 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     --message (refresh and resume, at most 2000 characters, longer is refused with exit
                     2, never cut) is appended to the prompt of the session the runner launches or wakes
                     ("Message from <requester>:" then the text) and recorded in the request, its
-                    result and its audit line. Provisional.
+                    result and its audit line.
 
   request cancel <id|name> [--as REQUESTER]
                     withdraw a request the runner has not picked up: by request id, or by canonical
@@ -4446,7 +4446,7 @@ REQUEST_MESSAGE_MAX = 2000      # the queue's cap on `request --message`; re-che
 
 
 def runner_message() -> str:
-    """The message a queued request carried, as the lines that end a launch prompt, or "". PROVISIONAL.
+    """The message a queued request carried, as the lines that end a launch prompt, or "".
     Read only when the request runner started this verb (FLEET_VERB_FROM_RUNNER): a variable a person's
     shell happens to hold must not reach a session's prompt. The runner has already vetted the text
     (non-empty, at most REQUEST_MESSAGE_MAX characters); a longer one here is dropped whole, not cut."""

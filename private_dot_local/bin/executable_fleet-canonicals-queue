@@ -70,7 +70,7 @@ out a park. A held request is stale only past request-max-age plus the hold's 5 
 ends in a late run rather than a stale refusal. A stand-in, to be replaced if an attach signal appears.
 See typed_prompt_text for what counts as typed.
 
-A `refresh` or `resume` MAY CARRY A MESSAGE (provisional): `request refresh <name> --message <text>` (at most
+A `refresh` or `resume` MAY CARRY A MESSAGE: `request refresh <name> --message <text>` (at most
 2,000 characters, refused above that) is appended to the prompt of the session the runner launches or wakes, after a
 line naming the requester, and is recorded in the request, its result and its audit line.
 """
