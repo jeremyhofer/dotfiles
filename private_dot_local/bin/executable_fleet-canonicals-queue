@@ -683,6 +683,7 @@ FOLLOW_POLL = 3            # seconds between looks at the result file; a test sh
 FOLLOW_WAIT = 900          # seconds `follow` waits for the result unless --wait says otherwise
 FOLLOW_LINES = 15          # how far into a handoff the "What follows this park" line may be
 FOLLOWS = re.compile(r"^\*\*What follows this park: \(([123])\)")
+LIVE_WORDS = "working live"  # a line saying the human is working with the seat; followed only on --human-ok
 
 
 def read_follow_line(handoff: Path) -> tuple[str, str]:
@@ -710,9 +711,9 @@ def cmd_follow(argv: list[str]) -> int:
     """Run the chain the hub ran by hand after a seat parked: read the handoff's line, place,
     queue the refresh or down it names, and wait for the runner's result. It stops at the first
     failure; every step before the request is queued is one that leaves the queue untouched."""
-    usage = "usage: fleet-canonicals follow <name> [--dry-run] [--wait SECONDS] [--as <requester>]"
+    usage = "usage: fleet-canonicals follow <name> [--dry-run] [--human-ok] [--wait SECONDS] [--as <requester>]"
     pos: list[str] = []
-    dry, claimed, wait = False, "", float(FOLLOW_WAIT)
+    dry, claimed, wait, human_ok = False, "", float(FOLLOW_WAIT), False
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -732,6 +733,8 @@ def cmd_follow(argv: list[str]) -> int:
             continue
         if a == "--dry-run":
             dry = True
+        elif a == "--human-ok":
+            human_ok = True
         elif a in ("-h", "--help"):
             print(usage)
             return 0
@@ -767,6 +770,10 @@ def cmd_follow(argv: list[str]) -> int:
             "Nothing was placed or queued. The seat records its pointer when it parks.", 1)
     handoff = Path(out.splitlines()[-1])
     num, line = read_follow_line(handoff)
+    if LIVE_WORDS in line.lower() and not human_ok:
+        die(f"follow: '{name}' says its human is working live with it ({line.strip()}); ask the human "
+            "before acting on its park, and on their OK run follow again with --human-ok. Nothing was "
+            "placed or queued.", 1)
 
     # 4. Place. Its exit is 1 when ANY staged file needs judgment, another seat's included, so the
     # exit is not the test: this seat's pointer is.
@@ -1209,8 +1216,9 @@ def typed_prompt_text(e: dict) -> str:
     session-message`, `<task-notification>`, `<command-name>`, `<local-command-stdout>`, `<system-
     reminder>`) or with the prefix a delivered cross-session message carries. A HUMAN WHO TYPES A LINE
     STARTING WITH `<` AND A LETTER (pasted markup) IS NOT COUNTED: the hold is then absent, which is the
-    unsafe direction, taken because no field separates a typed tag from a system one. A launch prompt
-    passed on the command line (a seat's kickoff) is also a typed-looking entry and counts."""
+    unsafe direction, taken because no field separates a typed tag from a system one. A seat's kickoff,
+    the launch prompt `up` and `refresh` compose (LAUNCH_PROMPT), is not counted: nobody typed it, and
+    counting it read every freshly launched seat as one a human had just prompted."""
     if e.get("type") != "user" or e.get("isSidechain") or e.get("isMeta"):
         return ""
     content = (e.get("message") or {}).get("content")
@@ -1225,15 +1233,37 @@ def typed_prompt_text(e: dict) -> str:
     text = text.strip()
     if not text or re.match(r"<[A-Za-z]", text) or text.startswith("Another Claude session sent a message:"):
         return ""
+    if LAUNCH_PROMPT.match(text):
+        return ""
     return text
+
+
+# The opening of the kickoff `fleet-canonicals` composes for `up` and `refresh` (its launch prompt).
+LAUNCH_PROMPT = re.compile(r"This session is [^\s,]+, .*? The previous session's handoff is at ", re.S)
 
 
 def last_typed_prompt_at(session_id: str) -> int | None:
     """Epoch seconds of the session's last typed prompt within the transcript's tail, or None when
     there is none there or the transcript cannot be read."""
     tail = transcript_tail(session_id)
+    return None if tail is None else last_typed_prompt_in(tail)
+
+
+def user_active(session_id: str, now: float) -> str:
+    """`status`'s reading of when a human last prompted the session: "user-active 12m ago",
+    "user-active none" (no typed prompt in the transcript's tail) or "user-active ?" (no transcript to
+    read). The same stand-in the hold uses, shown so the hub can see a seat a human is working with."""
+    tail = transcript_tail(session_id)
     if tail is None:
-        return None
+        return "user-active ?"
+    at = last_typed_prompt_in(tail)
+    if at is None:
+        return "user-active none"
+    age = max(0, int(now) - at) // 60
+    return "user-active %dm ago" % age if age < 120 else "user-active %dh ago" % (age // 60)
+
+
+def last_typed_prompt_in(tail: list[str]) -> int | None:
     for line in reversed(tail):
         try:
             e = json.loads(line)

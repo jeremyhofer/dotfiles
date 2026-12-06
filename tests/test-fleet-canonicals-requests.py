@@ -801,6 +801,26 @@ def test_follow_stop_lines_queue_a_down(fleet, monkeypatch, line, n):
     assert ("request up" in r.out) == (n == "2"), "only (2) reminds the hub of the return: %s" % r.out
 
 
+LINE_LIVE = "**What follows this park: (1) refresh now, held: the human is working live with this seat.**"
+
+
+def test_follow_refuses_a_working_live_line_before_place(fleet, monkeypatch):
+    _follow_setup(fleet, monkeypatch, LINE_LIVE)
+    r = _follow(fleet, "alpha-canonical", "--as", HUB, "--wait", "0.2")
+    assert r.status == 1 and "working live" in r.out and "--human-ok" in r.out, \
+        "a working-live line is refused, naming the flag (rc=%s): %s" % (r.status, r.out)
+    assert not fleet.queued() and fleet.place_log.read_text() == "", "nothing is queued and place did not run"
+
+
+def test_follow_a_working_live_line_on_the_humans_ok_queues_the_refresh(fleet, monkeypatch):
+    _follow_setup(fleet, monkeypatch, LINE_LIVE)
+    _answer(fleet, [DONE])
+    r = _follow(fleet, "alpha-canonical", "--as", HUB, "--human-ok")
+    doc = _queued_doc(fleet)
+    assert r.status == 0 and doc["verb"] == "refresh", \
+        "with --human-ok the line is followed (rc=%s): %s %s" % (r.status, doc, r.out)
+
+
 def test_follow_a_handoff_with_no_line_is_refused_before_place(fleet, monkeypatch):
     _follow_setup(fleet, monkeypatch, line="")
     r = _follow(fleet, "alpha-canonical", "--as", HUB, "--wait", "0.2")
@@ -3695,6 +3715,10 @@ NOT_TYPED = [
     ("a command name", {"type": "user", "isSidechain": False, "message": {"role": "user", "content": "<command-name>/model</command-name>"}}),
     ("a subagent's prompt", {"type": "user", "isSidechain": True, "message": {"role": "user", "content": "search the repo"}}),
     ("an empty text", {"type": "user", "isSidechain": False, "message": {"role": "user", "content": "  "}}),
+    ("a seat's kickoff", {"type": "user", "isSidechain": False, "message": {"role": "user", "content":
+        "This session is alpha-canonical, the alpha seat, owner of a, b and c. The previous session's handoff "
+        "is at /h/2026-12-06-1321-alpha-canonical-park.md: read it first and resume the work it describes. "
+        "Reply with one line confirming you have resumed, then begin."}}),
 ]
 
 
@@ -4394,3 +4418,29 @@ if __name__ == "__main__":
     finally:
         shutil.rmtree(base, ignore_errors=True)
     sys.exit(status)
+
+
+# ================================================================= status's user-active reading
+# `status` shows each live seat's time since a human typed to it, so the hub can see a seat a human is
+# working with (director-canonical's proposal of 2026-12-06 12:32). The same reading the hold uses.
+
+def test_user_active_reads_the_last_typed_prompts_age(fleet):
+    _idle_alpha(fleet, [_typed(3600), _typed(180)])
+    assert fleet.q.user_active("s-hu", time.time()) == "user-active 3m ago"
+
+
+def test_user_active_reads_hours_past_two(fleet):
+    _idle_alpha(fleet, [_typed(3 * 3600 + 60)])
+    assert fleet.q.user_active("s-hu", time.time()) == "user-active 3h ago"
+
+
+def test_user_active_does_not_count_a_seats_kickoff(fleet):
+    kickoff = dict(NOT_TYPED[-1][1], timestamp=_iso(time.time() - 60))
+    _idle_alpha(fleet, [kickoff])
+    assert fleet.q.user_active("s-hu", time.time()) == "user-active none", \
+        "a seat whose only prompt is its kickoff reads none"
+
+
+def test_user_active_with_no_transcript_reads_unknown(fleet):
+    assert fleet.q.user_active("s-nobody", time.time()) == "user-active ?"
+    assert fleet.q.user_active("", time.time()) == "user-active ?"

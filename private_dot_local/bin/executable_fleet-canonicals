@@ -177,7 +177,10 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     autostart is false: the intended state, not a gap); exit 0 only if every
                     one is OK or off. A live seat's line also shows its context use and its
                     Claude Code build (`claude 2.1.319`), flagged VERSION-DIFFERS when that is
-                    not the build `claude --version` reports (advisory: refresh the seat)
+                    not the build `claude --version` reports (advisory: refresh the seat), and
+                    `user-active Nm ago`: the age of the last prompt a human typed to it (`none`
+                    when its transcript's tail holds none, `?` when there is no transcript to read;
+                    a seat's own kickoff is not counted)
   up | start [--dry-run] [--stub [reason] | --force [reason]] [--all | name...]
                     launch MISSING sessions as the fleet record declares them, each behind the
                     handoff freshness gate below (compared against the seat's most recent
@@ -324,7 +327,7 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     the runner claims by renaming the file and cancel does the same, so exactly one
                     wins. Exit 0 cancelled, 1 refused, 2 usage.
 
-  follow <name> [--dry-run] [--wait SECONDS] [--as REQUESTER]
+  follow <name> [--dry-run] [--human-ok] [--wait SECONDS] [--as REQUESTER]
                     the hub's chain after a seat parks, as one command: read the seat's handoff
                     (first 15 lines) for its "What follows this park: (1|2|3)" line, run `place`,
                     queue refresh for (1) or down for (2) and (3), and wait (default 900 s; 0 =
@@ -334,7 +337,9 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     does; "withdrawn: follow was interrupted"), says so in one line and exits
                     128 + the signal; a request the runner already claimed is left to run, and
                     that is said. Only a requester in
-                    request-any may follow. --dry-run places nothing and queues nothing.
+                    request-any may follow. --dry-run places nothing and queues nothing. A line
+                    saying "working live" (the human is working with the seat) is refused,
+                    nothing placed or queued, until --human-ok: pass it only on the human's OK.
                     The requester is the calling session's name when it can be read, else --as.
   serve-requests [--loop [--interval SECONDS]]
                     serve the queue once, outside every sandbox (a systemd user timer or a
@@ -1083,6 +1088,15 @@ def exe_path(name: str) -> str:
     return which(name) or name
 
 
+def user_active_text(row: dict) -> str:
+    """A live seat's time since a human last typed to it, from the queue's reading of its transcript
+    (`user-active 12m ago`, `none`, or `?`), or "" when the queue is not installed."""
+    q = queue_module()
+    if q is None or not hasattr(q, "user_active"):
+        return ""
+    return "  " + q.user_active(str(row.get("sessionId") or ""), time.time())
+
+
 def report_line(name: str, rows) -> str:
     mine = [r for r in (rows or []) if isinstance(r, dict) and r.get("name") == name]
     if rows is None:
@@ -1126,7 +1140,7 @@ def report_line(name: str, rows) -> str:
         row = mine[0]
         return "%-28s OK        (%s, started %s)%s" % (
             name, jq_str(row.get("id")), fmt_started(jq_str(row.get("startedAt"))),
-            snapshot_context(name) + snapshot_version(name))
+            snapshot_context(name) + snapshot_version(name) + user_active_text(row))
     def started(r):
         s = r.get("startedAt")
         return (1, s) if is_number(s) else (0, 0)     # jq sorts null before numbers

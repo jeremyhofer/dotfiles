@@ -414,6 +414,8 @@ def rost(fx):
 def test_status_reports_each_session_state(fx):
     r = fx.run("status", env=rost(fx))
     chk(seq(r.out, "alpha-canonical", "OK"), "single live session reports OK", "alpha: %s" % r.out)
+    alpha = next((l for l in r.out.splitlines() if l.startswith("alpha-canonical")), "")
+    chk("user-active " in alpha, "a live seat's line shows when a human last prompted it", "alpha: %s" % alpha)
     chk(seq(r.out, "beta-canonical", "DUPLICATE"), "two sessions with one name report DUPLICATE", "beta: %s" % r.out)
     chk(seq(r.out, "gamma-canonical", "MISSING"), "rostered but absent reports MISSING", "gamma: %s" % r.out)
     chk(r.rc == 1, "status exits non-zero when the fleet is not healthy", "status exit %s" % r.rc)
@@ -557,7 +559,7 @@ def test_the_entry_points_claude_bin_resolves(fx):
         chk(p.stdout.rstrip("\n") == want, label, "claude_bin gave %r (rc=%s)" % (p.stdout, p.returncode))
 
 
-USAGE_SHA256 = "2c26bf8fad0dfc254e64a04aa6bf7e79e5fcb747f90b3043b17a93c267e06db2"
+USAGE_SHA256 = "48fa6e881811aff8ce395285351684888036b4c5317b465bc4f648e81cf07b8f"
 
 
 def _help_run(*args):
@@ -577,7 +579,7 @@ def test_help_forms_print_the_usage_on_stdout(fx):
     # The text itself is the interface (callers and people read it), so it is pinned whole: the digest was that
     # of the usage the bash original printed, and a deliberate change to the help updates it with the text.
     digest = hashlib.sha256(first.encode("utf-8")).hexdigest()
-    chk(digest == USAGE_SHA256 and first.count("\n") == 305, "help prints the usage text the bash original printed",
+    chk(digest == USAGE_SHA256 and first.count("\n") == 310, "help prints the usage text the bash original printed",
         "help text differs from the pinned usage: sha256 %s, %d lines" % (digest, first.count("\n")))
     for args in ((), ("",), ("help",), ("-h",), ("--help",), ("help", "up"), ("-h", "--bogus")):
         rc, o, e = _help_run(*args)
