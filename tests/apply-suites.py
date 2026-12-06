@@ -215,6 +215,18 @@ names (`npm ci`), seed uv's cache, then two steps, both run even when the first 
   stderr and no failure, so `test-loop-time.py`, declared for the Mac, prints that line on Linux
   (accepted, not exempted). A run with no readable profile or slow list fails: a missing measurement
   is not a pass.
+BESIDE OTHER WORK. A machine whose private layer deploys an executable
+${XDG_CONFIG_HOME:-$HOME/.config}/dotfiles/nightly-busy has `nightly` ask it, with no arguments,
+what else is loading the machine: exit 0 with one line per item of work (busy), 1 (idle), anything
+else, nothing named, no answer in 60 s or no start (cannot tell). Before the clone `nightly` asks
+every 60 s while it answers busy, for at most an hour (DOTFILES_NIGHTLY_BUSY_WAIT, seconds), then
+runs whether or not the machine went idle: a busy machine delays the night, never skips it. During
+the run it asks every 60 s (DOTFILES_NIGHTLY_BUSY_POLL) and keeps each item named. What it saw is
+appended to the status line and the alert, `waited <n> for an idle machine`, `ran beside: <items>`,
+`the busy check could not tell (<why>)`, so a night that ran beside other work reads as contended,
+not as the suites' own time; the slow declaration is still held against it. A hook that cannot tell
+never holds the run. Without the hook `nightly` starts at once and notes nothing. This base names no
+CI system: what counts as busy is the private layer's.
 What it tests is the branch as landed, which no session, worktree or apply touches. It blocks nothing.
 Every outcome but a pass (a failed suite, a gap, an untrusted measurement, a missing tool, a failed
 clone or install) calls the alert
@@ -292,6 +304,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -309,6 +322,9 @@ POST_TAG = "apply:post"   # the slow suites not declared critical in tests/cover
 PRE_EXCLUDE = "--exclude=tag:" + POST_TAG   # pre-apply: the fast tier and the critical slow suites
 POST_ONLY = "--projects=tag:" + POST_TAG    # post-apply: the slow suites pre left to it
 SUITE_BUDGET = 120   # seconds; a post suite longer than this is named in its ledger line
+NIGHTLY_BUSY_WAIT = 3600   # seconds `nightly` waits for the busy hook to answer idle (DOTFILES_NIGHTLY_BUSY_WAIT)
+NIGHTLY_BUSY_POLL = 60     # seconds between its asks, before and during the run (DOTFILES_NIGHTLY_BUSY_POLL)
+NIGHTLY_BUSY_TIMEOUT = 60  # seconds one ask may take (DOTFILES_NIGHTLY_BUSY_TIMEOUT)
 LEDGER_TOOL = SRC / "private_dot_local" / "bin" / "executable_apply-status"
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
@@ -371,14 +387,19 @@ def source_head() -> str:
     return out.stdout.strip() if out.returncode == 0 else ""
 
 
+def config_dir() -> Path:
+    """Where the machine's hooks are: <XDG config>/dotfiles."""
+    base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+    return Path(base) / "dotfiles"
+
+
 def alert_hook(message: str, wait: bool = False) -> None:
     """Start the machine's alert hook with one message, when it is an executable file, and do not
     wait for it: a slow notifier (fleet-notify's retries on a degraded link take about 90 s) must not
     hold up a refused apply or the chain behind it. Detached, no descriptors, its failure ignored.
     `wait` waits for it (up to 5 minutes) instead: `nightly` runs as a systemd service, and systemd
     stops every process a service started when its main process exits, a detached one included."""
-    base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
-    alert = Path(base) / "dotfiles" / "alert"
+    alert = config_dir() / "alert"
     if alert.is_file() and os.access(alert, os.X_OK):
         try:
             proc = subprocess.Popen([str(alert), message], stdin=subprocess.DEVNULL,
@@ -1386,7 +1407,7 @@ def nightly_status(result: str, detail: str) -> None:
         sd.mkdir(parents=True, exist_ok=True)
         now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         tmp = sd / f"nightly-audit.last.{os.getpid()}"
-        tmp.write_text(f"{now} {result} {detail}\n")
+        tmp.write_text(f"{now} {result} {detail}{contention_note()}\n")
         os.replace(tmp, sd / "nightly-audit.last")
     except OSError as e:
         say("nightly", f"the status file was not written ({e})")
@@ -1407,14 +1428,166 @@ def nightly_log() -> str:
 def nightly_fail(what: str) -> int:
     say("nightly", what)
     nightly_status("FAIL", what)
-    alert_hook(f"dotfiles nightly audit: {what}; {nightly_log()}", wait=True)
+    alert_hook(f"dotfiles nightly audit: {what}{contention_note()}; {nightly_log()}", wait=True)
     return 1
+
+
+# The note's file: `nightly` names it in its own environment and so in the clone's `audit`, which
+# reads it when it writes the status line and the alert, at the end of the run.
+CONTENTION_VAR = "DOTFILES_NIGHTLY_CONTENTION"
+
+
+def contention_note() -> str:
+    """"; <what else loaded the machine around this run>", or "" (none, or not run by `nightly`)."""
+    path = os.environ.get(CONTENTION_VAR)
+    if not path:
+        return ""
+    try:
+        text = Path(path).read_text().strip()
+    except OSError:
+        return ""
+    return f"; {text}" if text else ""
+
+
+def env_seconds(name: str, default: float) -> float:
+    try:
+        value = float(os.environ.get(name, ""))
+    except ValueError:
+        return default
+    return value if value >= 0 else default
+
+
+def span(seconds: float) -> str:
+    return f"{seconds:.0f}s" if seconds < 120 else f"{seconds / 60:.0f}m"
+
+
+class Contention:
+    """What else loaded the machine around `nightly`'s run, as the machine's nightly-busy hook names
+    it: a bounded wait for an idle machine before the run, and a watch during it. What it saw is
+    the note contention_note() appends to the status line and the alert, so a night run beside other
+    work reads as contended rather than as the suites' own time."""
+
+    def __init__(self, hook: Path, env: dict, note_file: Path):
+        self.hook, self.env, self.note_file = hook, env, note_file
+        self.poll = env_seconds("DOTFILES_NIGHTLY_BUSY_POLL", NIGHTLY_BUSY_POLL)
+        self.timeout = env_seconds("DOTFILES_NIGHTLY_BUSY_TIMEOUT", NIGHTLY_BUSY_TIMEOUT)
+        self.waited = 0.0
+        self.beside = []
+        self.problem = ""
+        self.stopping = threading.Event()
+        self.thread = None
+
+    def ask(self) -> list:
+        """What the hook names as loading the machine; [] when it answers idle or cannot tell (the
+        first reason it could not is kept, and said)."""
+        why = ""
+        try:
+            out = subprocess.run([str(self.hook)], env=self.env, stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                 universal_newlines=True, timeout=self.timeout)
+        except subprocess.TimeoutExpired:
+            why = f"no answer in {span(self.timeout)}"
+        except OSError as e:
+            why = f"it did not start ({e})"
+        else:
+            items = [line.strip() for line in out.stdout.splitlines() if line.strip()]
+            if out.returncode == 1:
+                return []
+            if out.returncode == 0 and items:
+                return items
+            why = f"exit {out.returncode}" + (", naming nothing" if out.returncode == 0 else "")
+        if not self.problem:
+            self.problem = f"the busy check could not tell ({why})"
+            say("nightly", f"{self.problem}: {self.hook}")
+            self.write()
+        return []
+
+    def note(self) -> str:
+        parts = []
+        if self.waited:
+            parts.append(f"waited {span(self.waited)} for an idle machine")
+        if self.beside:
+            parts.append("ran beside: " + ", ".join(self.beside))
+        if self.problem:
+            parts.append(self.problem)
+        return "; ".join(parts)
+
+    def write(self) -> None:
+        try:
+            tmp = self.note_file.with_name(f"{self.note_file.name}.{os.getpid()}")
+            tmp.write_text(self.note() + "\n")
+            os.replace(tmp, self.note_file)
+        except OSError as e:
+            say("nightly", f"the contention note was not written ({e})")
+
+    def add(self, items: list) -> None:
+        new = [i for i in items if i not in self.beside]
+        if new:
+            self.beside.extend(new)
+            self.write()
+
+    def wait(self, bound: float) -> None:
+        """Ask until the hook answers idle or `bound` seconds pass; then the run starts either way."""
+        start = time.monotonic()
+        items = self.ask()
+        if not items:
+            return
+        say("nightly", f"the machine is busy ({', '.join(items)}); waiting up to {span(bound)} for it"
+            " to be idle")
+        while items:
+            left = bound - (time.monotonic() - start)
+            if left <= 0:
+                self.waited = time.monotonic() - start
+                say("nightly", f"still busy after {span(self.waited)} ({', '.join(items)}); running"
+                    " anyway")
+                self.add(items)
+                self.write()
+                return
+            time.sleep(min(self.poll, left))
+            items = self.ask()
+        self.waited = time.monotonic() - start
+        if self.problem:
+            say("nightly", f"starting after {span(self.waited)}, not knowing whether the machine is idle")
+            self.write()
+            return
+        self.waited = time.monotonic() - start
+        say("nightly", f"idle after {span(self.waited)}; starting")
+        self.write()
+
+    def watch(self) -> None:
+        """Ask every poll until end(), adding what the hook names."""
+        def loop() -> None:
+            while not self.stopping.wait(self.poll):
+                self.add(self.ask())
+        self.thread = threading.Thread(target=loop, daemon=True)
+        self.thread.start()
+
+    def end(self) -> None:
+        self.stopping.set()
+        if self.thread is not None:
+            self.thread.join(timeout=self.timeout + 5)
+        if self.beside:
+            say("nightly", "ran beside: " + ", ".join(self.beside))
 
 
 def nightly() -> int:
     """Clone the integration branch into a fresh scratch directory and run `audit` there, from that
     clone's own copy of this script: what is audited is the branch as landed, untouched by any
     session, worktree or apply."""
+    hook = config_dir() / "nightly-busy"
+    contention = None
+    if hook.is_file() and os.access(hook, os.X_OK):
+        note_file = state_dir() / "nightly-audit.contention"
+        try:
+            note_file.parent.mkdir(parents=True, exist_ok=True)
+            note_file.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            say("nightly", f"the contention note cannot be kept ({e})")
+        os.environ[CONTENTION_VAR] = str(note_file)
+        contention = Contention(hook, hook_env(), note_file)
+        contention.wait(env_seconds("DOTFILES_NIGHTLY_BUSY_WAIT", NIGHTLY_BUSY_WAIT))
     env = hook_env()
     branch = git_out(env, "config", "land.branch") or "main"
     scratch = nightly_dir()
@@ -1429,8 +1602,14 @@ def nightly() -> int:
                         env=env, stdin=subprocess.DEVNULL).returncode
     if rc != 0:
         return nightly_fail(f"git clone of {branch} from {SRC} failed (exit {rc})")
-    return subprocess.run([sys.executable, str(scratch / "tests" / "apply-suites.py"), "audit"],
-                          env=env, cwd=str(scratch), stdin=subprocess.DEVNULL).returncode
+    if contention is not None:
+        contention.watch()
+    try:
+        return subprocess.run([sys.executable, str(scratch / "tests" / "apply-suites.py"), "audit"],
+                              env=env, cwd=str(scratch), stdin=subprocess.DEVNULL).returncode
+    finally:
+        if contention is not None:
+            contention.end()
 
 
 def declaration_findings(prefix: list, env: dict, mode: str):

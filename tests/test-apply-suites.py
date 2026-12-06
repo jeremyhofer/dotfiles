@@ -31,6 +31,9 @@ tests, no verify-task-io, no scope computation.
 `nightly`, in a fresh clone of main, runs every suite uncached with RUN_MUTANTS=1, then
 verify-task-io over every suite, both even when the first fails, and alerts (waiting for the hook)
 on a failing suite, a gap or any reason the run could not happen.
+Where the machine's nightly-busy hook answers busy, `nightly` waits for it, bounded, then runs anyway;
+what it names before and during the run is in the status line and the alert, and a hook that cannot
+tell never holds the run.
 
 Everything runs in a scratch copy: the script beside a stand-in `node_modules/.bin/nx` that records
 how it was called and prints a canned Nx log, and a PATH of stand-ins for fnm, node, npm and the
@@ -1960,6 +1963,105 @@ def test_nightly_alerts_when_the_audit_cannot_run(rig):
     out = rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"))
     assert out.returncode == 1
     assert "git clone of no-such-branch" in alert.read_text()
+
+
+# --- nightly beside other work: the machine's nightly-busy hook ------------------------------------
+
+FAST_BUSY = {"DOTFILES_NIGHTLY_BUSY_POLL": "0.05"}
+
+
+def busy_hook(rig: Rig, body: str) -> Path:
+    """The private layer's nightly-busy hook. Each call logs `before` or `during` (whether the
+    uncached run has started), with `n` the calls before it and `during` the `during` calls before
+    it; `body` then answers."""
+    calls = rig.rec / "busy.calls"
+    stub(rig.root / "cfg" / "dotfiles" / "nightly-busy", f"""
+calls = {str(calls)!r}
+prior = open(calls).read().splitlines() if os.path.exists(calls) else []
+n, during = len(prior), prior.count("during")
+nx_ran = os.path.exists({str(rig.rec / "nx.calls")!r})
+open(calls, "a").write(("during" if nx_ran else "before") + "\\n")
+{body}""")
+    return calls
+
+
+def nightly_last(rig: Rig) -> str:
+    return (rig.root / "state" / "dotfiles" / "nightly-audit.last").read_text()
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the audit runs on Linux only")
+def test_nightly_waits_for_the_busy_hook_to_answer_idle_before_it_runs(rig):
+    land_rig(rig)
+    alert = rig.alert_stub()
+    calls = busy_hook(rig, "if n < 2:\n    print('russ/run-1 deploy')\n    sys.exit(0)\nsys.exit(1)\n")
+    out = rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"), **FAST_BUSY)
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert calls.read_text().splitlines()[:3] == ["before"] * 3, "busy, busy, then idle: then the run"
+    assert len(run_many_calls(rig)) == 1
+    assert "russ/run-1 deploy" in out.stderr and "waiting up to 60m" in out.stderr, out.stderr
+    last = nightly_last(rig)
+    assert " pass " in last and "waited" in last and "ran beside" not in last, last
+    assert not alert.exists()
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the audit runs on Linux only")
+def test_nightly_runs_anyway_at_the_bound_and_records_what_it_ran_beside(rig):
+    land_rig(rig)
+    busy_hook(rig, "print('russ/run-1 deploy')\nsys.exit(0)\n")
+    out = rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"), DOTFILES_NIGHTLY_BUSY_WAIT="0.3",
+                  **FAST_BUSY)
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert len(run_many_calls(rig)) == 1, "a machine that stays busy delays the night, never skips it"
+    assert "still busy" in out.stderr, out.stderr
+    last = nightly_last(rig)
+    assert " pass " in last and "ran beside: russ/run-1 deploy" in last, last
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the audit runs on Linux only")
+def test_nightly_names_work_that_started_during_its_run_in_the_alert_and_the_status(rig):
+    land_rig(rig)
+    alert = rig.alert_stub()
+    # Idle until the uncached run starts; then busy, and on the second busy answer the held
+    # stand-in Nx is released, so the run cannot end before the watch has seen the work.
+    busy_hook(rig, f"""
+if not nx_ran:
+    sys.exit(1)
+if during >= 1:
+    open({str(rig.root / "release")!r}, "w").write("x")
+print("finmodel/run-2 ci")
+sys.exit(0)
+""")
+    out = rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"), NX_STUB_HOLD="1", NX_STUB_RC="1",
+                  **FAST_BUSY)
+    assert out.returncode == 1
+    assert "ran beside: finmodel/run-2 ci" in alert.read_text()
+    last = nightly_last(rig)
+    assert " FAIL " in last and "ran beside: finmodel/run-2 ci" in last, last
+    assert "waited" not in last, "it started at once"
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the audit runs on Linux only")
+@pytest.mark.parametrize("answer", ["sys.exit(2)", "sys.exit(0)", "time.sleep(5)"])
+def test_nightly_runs_at_once_when_the_busy_hook_cannot_tell_and_says_so(rig, answer):
+    land_rig(rig)
+    busy_hook(rig, answer + "\n")
+    out = rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"), DOTFILES_NIGHTLY_BUSY_TIMEOUT="1",
+                  **FAST_BUSY)
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert len(run_many_calls(rig)) == 1
+    assert "could not tell" in out.stderr, out.stderr
+    assert "the busy check could not tell" in nightly_last(rig)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the audit runs on Linux only")
+def test_nightly_without_a_busy_hook_runs_at_once_and_notes_nothing(rig):
+    land_rig(rig)
+    hook = rig.root / "cfg" / "dotfiles" / "nightly-busy"
+    hook.write_text("#!/bin/sh\necho busy\n")   # not executable: no hook
+    out = rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"), **FAST_BUSY)
+    assert out.returncode == 0, out.stdout + out.stderr
+    last = nightly_last(rig)
+    assert " pass " in last and "waited" not in last and "beside" not in last, last
 
 
 # --- the audit on macOS: the same suites, without the input audit --------------------------------
