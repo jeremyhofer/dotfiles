@@ -27,8 +27,9 @@ ${XDG_CONFIG_HOME:-$HOME/.config}/user-tmpfiles.d/claude-scratch.conf, so this r
 cannot disagree: every `d` line with an age is an area. The age field's letters say which times count
 (tmpfiles.d(5)): a file is kept while ANY selected time is newer than the age, so it goes at the
 newest selected time plus the age. For `bmBM` that is the newer of birth and modification time, so
-reading a file does not keep it. Birth time comes from GNU stat's %W; a file system with no birth
-time falls back to the other selected times. The `e` lines (the temporary roots under /tmp, aged at
+reading a file does not keep it. Birth time comes from GNU stat's %W, or from the stat call itself
+where the platform keeps it there (macOS); a file system with no birth time falls back to the other
+selected times. The `e` lines (the temporary roots under /tmp, aged at
 one day) are not areas: everything there is a session's own and short-lived by design.
 
 Linux only, like the rule. Where the rule file is absent (macOS, a machine without the base's
@@ -181,7 +182,14 @@ def due_files(area, seconds, letters, now, within):
             stats.append(os.lstat(p))
         except FileNotFoundError:
             stats.append(None)
-    births = birth_times(paths) if "b" in letters and paths else [None] * len(paths)
+    if "b" not in letters or not paths:
+        births = [None] * len(paths)
+    elif any(st is not None and hasattr(st, "st_birthtime") for st in stats):
+        # macOS and the BSDs put birth time in stat itself; their stat(1) has no --printf.
+        births = [st.st_birthtime if st is not None and getattr(st, "st_birthtime", 0) > 0 else None
+                  for st in stats]
+    else:
+        births = birth_times(paths)
     out = []
     for p, st, birth in zip(paths, stats, births):
         if st is None:
