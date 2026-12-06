@@ -673,6 +673,8 @@ cont_check() {  # $1 = project-level lines (indented under `container:` already)
   } > "$TMP/cont.yaml"
   FLEET_RECORD="$TMP/cont.yaml" FLEET_DEVEL_ROOT="$ROOT" "$TOOL" --check 2>&1
 }
+out=$(cont_check '    commitConvention: own'); rc=$?
+[ "$rc" -eq 0 ] && ok "--check accepts commitConvention: own" || bad "--check commitConvention own" "rc=$rc $out"
 for good in '    container:
       branches: all' '    container:
       branches: default' '    container:
@@ -725,6 +727,10 @@ canonicalAutostart: maybe, a string|    canonicalAutostart: maybe|-|[canonicalAu
 canonicalAutostart: no, a string in YAML 1.2|    canonicalAutostart: no|-|[canonicalAutostart-value] alpha: canonicalAutostart
 a near-miss of canonicalAutostart|    canonicalAutostar: false|-|[unknown-key] alpha: canonicalAutostar
 a near-miss of canonicalRemoteControl|    canonicalRemotecontrol: true|-|[unknown-key] alpha: canonicalRemotecontrol
+a near-miss of commitConvention|    commitConventions: own|-|[unknown-key] alpha: commitConventions
+a lower-case commitConvention|    commitconvention: own|-|[unknown-key] alpha: commitconvention
+a commitConvention value it does not read|    commitConvention: mine|-|[commitConvention-value] alpha: commitConvention
+a commitConvention that is not a string|    commitConvention: [own]|-|[commitConvention-value] alpha: commitConvention
 CASES
 
 # liveDataPaths: directories that hold real, non-reproducible data, which every session's sandbox is

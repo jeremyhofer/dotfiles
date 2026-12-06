@@ -93,6 +93,10 @@ and keeps running commitlint from its lockfile. The hook needs git 2.54 or later
 hook, and applies only where `us-spelling-lint` does: a repository the fleet manifest lists and does not
 tag `upstream`. Nothing to change in the private overlay.
 
+A repository whose owners keep a commit convention of their own opts out on its manifest entry with
+`commitConvention: own` (`docs/reference/fleet-manifest.md`); `fleet-decl --check` refuses any other
+value.
+
 ---
 
 ## 2026-12-06 (seam-probe's tests are two suites; ACTION for a machine whose `postApplySkip` names `seam-probe`: add `seam-probe-lifecycle`)

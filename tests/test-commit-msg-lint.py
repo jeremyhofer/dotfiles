@@ -239,7 +239,12 @@ def fleet(tmp_path):
     (stub / "fleet-decl").write_text(
         "#!/bin/sh\n"
         'if [ "$1" = --project ]; then exit "${STUB_PROJECT_RC:-0}"; fi\n'
-        'if [ "$2" = tags ]; then [ -n "${STUB_TAGS:-}" ] || exit 1; echo "$STUB_TAGS"; exit 0; fi\n'
+        'if [ "$1" = --decls ]; then\n'
+        '  [ -n "${STUB_TAGS:-}${STUB_CONVENTION:-}" ] || exit 1\n'
+        '  [ -z "${STUB_TAGS:-}" ] || printf "tags\\t%s\\n" "$STUB_TAGS"\n'
+        '  [ -z "${STUB_CONVENTION:-}" ] || printf "commitConvention\\t%s\\n" "$STUB_CONVENTION"\n'
+        '  exit 0\n'
+        'fi\n'
         "exit 1\n")
     (stub / "fleet-decl").chmod(0o755)
     record = tmp_path / "mani.yaml"
@@ -271,6 +276,17 @@ def test_hook_is_silent_outside_the_fleet(fleet):
     assert (p.returncode, p.stderr) == (0, ""), "an upstream clone was linted"
     p = fleet.hook({"STUB_PROJECT_RC": "0", "STUB_TAGS": "[upstreamish]"})
     assert p.returncode == 1, "tags must match whole words only"
+
+
+def test_a_repository_keeping_its_own_convention_is_skipped(fleet):
+    """A repository whose owners keep a commit convention of their own declares `commitConvention:
+    own` on its manifest entry, which turns the hook off there, with or without tags beside it."""
+    p = fleet.hook({"STUB_PROJECT_RC": "0", "STUB_TAGS": "[internal, games]", "STUB_CONVENTION": "own"})
+    assert (p.returncode, p.stdout, p.stderr) == (0, "", ""), "commitConvention: own was linted"
+    p = fleet.hook({"STUB_PROJECT_RC": "0", "STUB_CONVENTION": "own"})
+    assert (p.returncode, p.stderr) == (0, ""), "commitConvention: own with no tags was linted"
+    p = fleet.hook({"STUB_PROJECT_RC": "0", "STUB_TAGS": "[internal]", "STUB_CONVENTION": "owner"})
+    assert p.returncode == 1, "only the value own may skip"
 
 
 def test_hook_refuses_when_the_manifest_cannot_be_read(fleet):
@@ -334,6 +350,11 @@ def test_the_python_fleet_decl_runs_in_process(fleet, tmp_path):
     assert fleet.hook(env).returncode == 1
     fleet.record.write_text(f"projects:\n  other:\n    scope: {fleet.tmp}/elsewhere\n")
     assert fleet.hook(env).returncode == 0
+    fleet.record.write_text(f"projects:\n  repo:\n    scope: {fleet.repo}\n    tags: [internal]\n"
+                            "    commitConvention: own\n")
+    assert fleet.hook(env).returncode == 0, "the real fleet-decl's commitConvention: own did not skip"
+    fleet.record.write_text(f"projects:\n  repo:\n    scope: {fleet.repo}\n    tags: [internal, upstream]\n")
+    assert fleet.hook(env).returncode == 0, "the real fleet-decl's upstream tag did not skip"
 
 
 # --- the fixture sample: verdicts commitlint itself gave ------------------------------------------------

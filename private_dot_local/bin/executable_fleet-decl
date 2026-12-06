@@ -1034,8 +1034,10 @@ KNOWN_KEYS = frozenset((
     "canonicalContext",         # read by fleet-canonicals (shape checked below)
     "canonicalLaunchSettings",  # read by fleet-canonicals (shape checked below)
     "miseTrust", "miseIgnore",  # read by the mise trust render (checked below)
+    "commitConvention",         # read by commit-msg-lint: `own` (checked below)
 ))
-TYPO_PREFIXES = ("leak", "canonical", "container", "claude", "Claude", "live", "Live", "kb", "Kb", "mise", "Mise")
+TYPO_PREFIXES = ("leak", "canonical", "container", "claude", "Claude", "live", "Live", "kb", "Kb", "mise", "Mise",
+                 "commit", "Commit")
 
 
 def form_check(rec):
@@ -1175,6 +1177,18 @@ def form_check(rec):
         for p, v in rec.project_items():
             if has(v, key) and tag_of(v[key]) != "!!bool":
                 finding("[%s-value] %s: %s must be true or false, unquoted\n" % (key, p, key))
+                rc = 1
+
+    # commitConvention is read by commit-msg-lint, which skips a repository declaring `own` (its
+    # owners keep a commit convention of their own) and checks every other. A misspelled value
+    # would leave the check on, the safe direction, but a line that reads as an opt-out and is
+    # not one is still a defect, so only the one value is accepted.
+    for p, v in rec.project_items():
+        if has(v, "commitConvention"):
+            n = v["commitConvention"]
+            cv = rec.node_text(n, '.projects."%s".commitConvention | tostring' % p)
+            if tag_of(n) != "!!str" or cv != "own":
+                finding("[commitConvention-value] %s: commitConvention must be own (the only value read)\n" % p)
                 rc = 1
 
     # claudeDirSettings maps a directory inside the repository to its settings file. Its keys

@@ -59,8 +59,10 @@ WHERE IT RUNS
     A configured git hook runs it in every repository (`--hook commit-msg <file>`; see
     dot_gitconfig), so no repository wires it. It applies where us-spelling-lint applies: the
     repository is listed in the fleet manifest (`fleet-decl --project <toplevel>` exits 0) and not
-    tagged `upstream` (a third-party clone follows its own conventions); any other repository exits
-    0 silently. A machine with no fleet (no `fleet-decl` on PATH, or no manifest file) exits 0
+    tagged `upstream` (a third-party clone follows its own conventions), and its entry does not
+    declare `commitConvention: own` (a repository whose owners keep a commit convention of their
+    own); any other repository exits 0 silently. Both keys are read in one
+    `fleet-decl --decls` call. A machine with no fleet (no `fleet-decl` on PATH, or no manifest file) exits 0
     silently, since this tool ships in the public base to machines that never had one. A manifest
     that exists and cannot be read exits 2: treating it as "not found" would quietly switch the
     rule off everywhere.
@@ -430,8 +432,8 @@ def fleet_decl(fd: str, args: list) -> tuple:
 
 
 def applies_here(top: pathlib.Path) -> bool:
-    """Whether the hook applies to this repository: a fleet manifest member not tagged `upstream`,
-    and never on a machine with no fleet."""
+    """Whether the hook applies to this repository: a fleet manifest member not tagged `upstream`
+    and not declaring `commitConvention: own`, and never on a machine with no fleet."""
     fd = shutil.which("fleet-decl")
     record = os.environ.get("FLEET_RECORD") or os.path.expanduser("~/Devel/mani.yaml")
     if fd is None or not os.path.isfile(record):
@@ -442,9 +444,14 @@ def applies_here(top: pathlib.Path) -> bool:
     if rc != 0:
         raise Fail("the fleet manifest could not be read (fleet-decl exit %d); the commit-message "
                    "check did not run -- refusing" % rc)
-    rc, tags = fleet_decl(fd, [str(top), "tags"])
-    words = re.sub(r"[\[\],]", " ", tags if rc == 0 else "").split()
-    return "upstream" not in words
+    rc, out = fleet_decl(fd, ["--decls", str(top), "tags", "commitConvention"])
+    decls = {}
+    for line in (out if rc == 0 else "").splitlines():
+        key, _, value = line.partition("\t")
+        decls[key] = decls.get(key, "") + " " + value
+    if "upstream" in re.sub(r"[\[\],]", " ", decls.get("tags", "")).split():
+        return False
+    return decls.get("commitConvention", "").strip() != "own"
 
 
 def comment_string() -> str:
