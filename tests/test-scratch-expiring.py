@@ -87,6 +87,10 @@ def test_the_window_is_set_by_within(home):
     assert "nothing ages out" in run(home, "--within", "2.5", ahead_days=4).stdout
 
 
+@pytest.mark.skipif(sys.platform == "darwin", reason=(
+    "macOS moves a file's birth time back when its modification time is set earlier, so a new file "
+    "with an old modification time cannot be made there (seen on the CI node 2026-12-06); the tool "
+    "reports nothing on macOS anyway, having no tmpfiles rule"))
 def test_birth_time_newer_than_modification_time_keeps_the_file(home):
     # An old modification time on a new file (a copy keeping its time): the rule counts the newer
     # of birth and modification, so the file has its full 7 days from now.
