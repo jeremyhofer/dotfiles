@@ -38,6 +38,11 @@ measured but not enforced has been found sitting below the bar for months with n
   `// v8 ignore start -- <reason>` … `// v8 ignore stop`, around the smallest range, or a
   statement-level `/* v8 ignore next -- <reason> */` on its own line (measured with Vitest 4.1 and
   Vite 8, 2026-10-11). Check an exception took effect by reading the coverage report, not the code.
+- **Under Angular's unit-test builder (`@angular/build:unit-test`), end every marker with
+  `@preserve`** (`/* v8 ignore next -- <reason> @preserve */`, and both halves of a `start` … `stop`
+  pair), or the build strips the comment and the line still counts. The coverage reads exactly as
+  with no marker at all, so only the report shows it. Plain Vitest needs no `@preserve`. Measured
+  with Angular 22.3, Vitest 5.1.2 and V8 in Chromium, 2026-12-05.
 
 ## 3. A project below the bar ratchets up; it never lowers the floor
 
