@@ -1,0 +1,334 @@
+#!/usr/bin/env python3
+"""scratch-expiring -- the files in the agent scratch areas that are about to age out.
+
+WHY IT EXISTS. The fleet exchange and the agent scratch folder are emptied file by file by the
+per-user systemd-tmpfiles rule that creates them (claude-scratch.conf, below): a file goes once a
+fixed time passes without it being created or written. Nothing announces it, so a draft, a result
+or a hand-off that nobody committed is lost silently, and the seat that made it learns only when a
+later reader finds the path gone. This tool says, before that happens, what is about to go and which
+folder it is in, so the seat that owns the folder can commit what matters or let it go on purpose.
+
+    scratch-expiring [report] [--within DAYS] [--files]
+    scratch-expiring notify [--within DAYS] [--dry-run]
+
+report (the default) prints, for each area, every top-level folder holding a file that ages out
+within DAYS (default 2): how many files, their size and when the first one goes; --files lists each
+file with its time. A file at an area's top level is grouped under "(top level)". A file already
+past its age, which the hourly cleanup has not reached yet, reads "overdue".
+
+notify does the same reading and, only when some file is due within DAYS, runs the domain's alert
+hook, ${XDG_CONFIG_HOME:-$HOME/.config}/dotfiles/alert, with one line beginning `scratch: `. The hook
+decides where the line goes (on the home machines, the fleet's ntfy topic and the desktop). It runs
+daily from a systemd user timer. --dry-run prints the line instead of sending it. Nothing due: no
+alert and no output.
+
+WHERE THE RULE COMES FROM. The areas and their ages are read from the deployed rule file,
+${XDG_CONFIG_HOME:-$HOME/.config}/user-tmpfiles.d/claude-scratch.conf, so this report and the cleanup
+cannot disagree: every `d` line with an age is an area. The age field's letters say which times count
+(tmpfiles.d(5)): a file is kept while ANY selected time is newer than the age, so it goes at the
+newest selected time plus the age. For `bmBM` that is the newer of birth and modification time, so
+reading a file does not keep it. Birth time comes from GNU stat's %W; a file system with no birth
+time falls back to the other selected times. The `e` lines (the temporary roots under /tmp, aged at
+one day) are not areas: everything there is a session's own and short-lived by design.
+
+Linux only, like the rule. Where the rule file is absent (macOS, a machine without the base's
+tmpfiles rule) it says so and exits 0: nothing there ages out.
+
+EXIT. 0 the report was produced (including "nothing due"), or notify finished whatever the hook did;
+1 an area could not be read; 2 a usage error or an age it cannot parse.
+
+ENVIRONMENT (tests). SCRATCH_EXPIRING_NOW (epoch seconds) fixes "now"; SCRATCH_EXPIRING_CONF names
+the rule file; SCRATCH_EXPIRING_ALERT names the alert hook.
+
+Standard library only.
+"""
+import argparse
+import os
+import re
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+DAY = 86400
+UNITS = {
+    "us": 1e-6, "usec": 1e-6, "ms": 1e-3, "msec": 1e-3,
+    "s": 1, "sec": 1, "second": 1, "seconds": 1,
+    "m": 60, "min": 60, "minute": 60, "minutes": 60,
+    "h": 3600, "hr": 3600, "hour": 3600, "hours": 3600,
+    "d": DAY, "day": DAY, "days": DAY,
+    "w": 7 * DAY, "week": 7 * DAY, "weeks": 7 * DAY,
+}
+# tmpfiles.d(5): with no letters before the age, every time is considered.
+DEFAULT_LETTERS = "abcm"
+TIME_FIELDS = "abcm"
+
+
+class UsageError(Exception):
+    pass
+
+
+def config_home():
+    return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+
+
+def parse_span(text):
+    """A systemd time span ("7d", "1d 12h", "36h") in seconds."""
+    total = 0.0
+    pos = 0
+    text = text.strip()
+    for m in re.finditer(r"\s*(\d+(?:\.\d+)?)\s*([a-z]*)", text):
+        if m.start() != pos:
+            raise UsageError(f"cannot read the age {text!r}")
+        unit = m.group(2) or "s"
+        if unit not in UNITS:
+            raise UsageError(f"cannot read the unit {unit!r} in the age {text!r}")
+        total += float(m.group(1)) * UNITS[unit]
+        pos = m.end()
+    if pos != len(text) or not text:
+        raise UsageError(f"cannot read the age {text!r}")
+    return total
+
+
+def expand(path):
+    """The tmpfiles specifiers the rule uses; a line with any other is not an area here."""
+    home = str(Path.home())
+    out = []
+    i = 0
+    while i < len(path):
+        c = path[i]
+        if c == "%" and i + 1 < len(path):
+            spec = path[i + 1]
+            if spec == "h":
+                out.append(home)
+            elif spec == "U":
+                out.append(str(os.getuid()))
+            elif spec == "%":
+                out.append("%")
+            else:
+                return None
+            i += 2
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def read_areas(conf):
+    """Each `d` line with an age: (path, seconds, letters that count for a file, the age as written)."""
+    areas = []
+    for line in conf.read_text().splitlines():
+        fields = line.split()
+        if not fields or fields[0].startswith("#") or fields[0] != "d" or len(fields) < 6:
+            continue
+        age = fields[5]
+        if age == "-":
+            continue
+        letters = DEFAULT_LETTERS
+        span = age
+        if ":" in age:
+            prefix, span = age.split(":", 1)
+            if not re.fullmatch(r"[abcmABCM]+", prefix):
+                raise UsageError(f"cannot read the age {age!r} in {conf}")
+            letters = "".join(sorted(set(prefix) & set(TIME_FIELDS))) or DEFAULT_LETTERS
+        if span.startswith("~"):
+            span = span[1:]
+        path = expand(fields[1])
+        if path is None:
+            continue
+        areas.append((Path(path), parse_span(span), letters, age))
+    return areas
+
+
+def raise_error(exc):
+    raise exc
+
+
+def birth_times(paths):
+    """Each path's birth time in epoch seconds, or None where the file system keeps none.
+
+    GNU stat's %W, in batches. Not find's %B: GNU findutils 4.11 as Arch builds it prints -1 for
+    every file on btrfs and tmpfs, which read as "no birth time" judges a copy with an old
+    modification time by that time alone and reports it overdue (measured 2026-12-05). The output
+    is one number per line, so a newline in a file name cannot shift it."""
+    out = []
+    for i in range(0, len(paths), 500):
+        batch = paths[i:i + 500]
+        proc = subprocess.run(["stat", "--printf", "%W\\n", "--", *batch], capture_output=True, text=True)
+        if proc.returncode != 0:
+            raise OSError(f"stat: {proc.stderr.strip()}")
+        values = proc.stdout.split("\n")[:len(batch)]
+        for raw in values:
+            try:
+                value = float(raw)
+            except ValueError:
+                value = 0
+            out.append(value if value > 0 else None)
+    return out
+
+
+def due_files(area, seconds, letters, now, within):
+    """Every file under area due within `within` seconds: (folder, relpath, size, due epoch)."""
+    if not area.is_dir():
+        return []
+    paths = []
+    for root, _dirs, names in os.walk(area, onerror=raise_error):
+        paths.extend(os.path.join(root, n) for n in names)
+    stats = []
+    for p in paths:
+        try:
+            stats.append(os.lstat(p))
+        except FileNotFoundError:
+            stats.append(None)
+    births = birth_times(paths) if "b" in letters and paths else [None] * len(paths)
+    out = []
+    for p, st, birth in zip(paths, stats, births):
+        if st is None:
+            continue
+        times = {"a": st.st_atime, "c": st.st_ctime, "m": st.st_mtime}
+        if birth is not None:
+            times["b"] = birth
+        considered = [times[x] for x in letters if x in times]
+        if not considered:
+            continue
+        due = max(considered) + seconds
+        if due - now > within:
+            continue
+        rel = os.path.relpath(p, area)
+        folder = rel.split(os.sep, 1)[0] if os.sep in rel else "(top level)"
+        out.append((folder, rel, st.st_size, due))
+    return out
+
+
+def human_size(n):
+    for unit in ("B", "kB", "MB", "GB"):
+        if n < 1000 or unit == "GB":
+            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1000
+    return f"{n} B"
+
+
+def when(due, now):
+    if due <= now:
+        return "overdue"
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(due))
+
+
+def tilde(path):
+    home = str(Path.home())
+    s = str(path)
+    return "~" + s[len(home):] if s == home or s.startswith(home + "/") else s
+
+
+def gather(within_days):
+    conf = Path(os.environ.get("SCRATCH_EXPIRING_CONF")
+                or config_home() / "user-tmpfiles.d" / "claude-scratch.conf")
+    if not conf.is_file():
+        return conf, None
+    now = float(os.environ.get("SCRATCH_EXPIRING_NOW") or time.time())
+    within = within_days * DAY
+    result = []
+    for area, seconds, letters, age in read_areas(conf):
+        result.append((area, age, due_files(area, seconds, letters, now, within)))
+    return conf, (now, result)
+
+
+def summarize(files):
+    """Per folder: count, bytes, first due; folders ordered by first due."""
+    folders = {}
+    for folder, _rel, size, due in files:
+        count, total, first = folders.get(folder, (0, 0, None))
+        folders[folder] = (count + 1, total + size, due if first is None else min(first, due))
+    return sorted(folders.items(), key=lambda kv: (kv[1][2], kv[0]))
+
+
+def cmd_report(args):
+    conf, gathered = gather(args.within)
+    if gathered is None:
+        print(f"scratch-expiring: no aging rule on this machine ({tilde(conf)} is absent); nothing here ages out.")
+        return 0
+    now, areas = gathered
+    total = sum(len(f) for _a, _g, f in areas)
+    span = f"{args.within:g} day" + ("" if args.within == 1 else "s")
+    stamp = time.strftime("%Y-%m-%d %H:%M", time.localtime(now))
+    if total == 0:
+        print(f"scratch-expiring: nothing ages out within {span} (now {stamp}).")
+        return 0
+    print(f"scratch-expiring: {total} file{'s' if total != 1 else ''} age out within {span} (now {stamp}).")
+    for area, age, files in areas:
+        print(f"\n{tilde(area)}  (age {age})")
+        if not files:
+            print(f"  nothing within {span}")
+            continue
+        width = max(len(name) for name, _ in summarize(files))
+        for name, (count, size, first) in summarize(files):
+            noun = "file" if count == 1 else "files"
+            print(f"  {name:<{width}}  {count:>3} {noun:<5}  {human_size(size):>8}  first {when(first, now)}")
+            if args.files:
+                for folder, rel, fsize, due in sorted(files, key=lambda f: (f[3], f[1])):
+                    if folder == name:
+                        print(f"      {when(due, now):<16}  {human_size(fsize):>8}  {rel}")
+    return 0
+
+
+def cmd_notify(args):
+    conf, gathered = gather(args.within)
+    if gathered is None:
+        return 0
+    now, areas = gathered
+    due = [(area, f) for area, _age, files in areas for f in files]
+    if not due:
+        return 0
+    folders = {(tilde(area), f[0]) for area, f in due}
+    first = min(f[3] for _area, f in due)
+    span = f"{args.within:g} day" + ("" if args.within == 1 else "s")
+    names = sorted(name for _area, name in folders)
+    shown = ", ".join(names[:4]) + (f" and {len(names) - 4} more" if len(names) > 4 else "")
+    host = socket.gethostname().split(".")[0]
+    line = (f"scratch: {len(due)} file{'s' if len(due) != 1 else ''} in {len(folders)} "
+            f"folder{'s' if len(folders) != 1 else ''} on {host} age out within {span}, the first "
+            f"{when(first, now)}: {shown}. `scratch-expiring --files` lists them; commit what matters.")
+    if args.dry_run:
+        print(line)
+        return 0
+    hook = Path(os.environ.get("SCRATCH_EXPIRING_ALERT") or config_home() / "dotfiles" / "alert")
+    if hook.is_file() and os.access(hook, os.X_OK):
+        try:
+            subprocess.run([str(hook), line], timeout=120, check=False)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            print(f"scratch-expiring: the alert hook failed: {exc}", file=sys.stderr)
+    else:
+        print(line)
+    return 0
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(prog="scratch-expiring", add_help=True,
+                                     description="The scratch-area files about to age out.")
+    sub = parser.add_subparsers(dest="verb")
+    for name in ("report", "notify"):
+        p = sub.add_parser(name)
+        p.add_argument("--within", type=float, default=2.0, metavar="DAYS")
+        if name == "report":
+            p.add_argument("--files", action="store_true")
+        else:
+            p.add_argument("--dry-run", action="store_true")
+    # The bare form is `report`.
+    if not argv or argv[0].startswith("-") and argv[0] not in ("-h", "--help"):
+        argv = ["report"] + list(argv)
+    args = parser.parse_args(argv)
+    if args.within < 0:
+        parser.error("--within must not be negative")
+    try:
+        return cmd_notify(args) if args.verb == "notify" else cmd_report(args)
+    except UsageError as exc:
+        print(f"scratch-expiring: {exc}", file=sys.stderr)
+        return 2
+    except OSError as exc:
+        print(f"scratch-expiring: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

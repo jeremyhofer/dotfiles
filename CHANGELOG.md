@@ -32,6 +32,22 @@ Entries are newest first.
 
 ---
 
+## 2026-12-05 (scratch-expiring: scratch files about to age out; new user timers now load at the apply; nothing to do)
+
+Nothing to do. A new tool, `scratch-expiring`, lists the files in the fleet exchange and
+`~/.cache/agent-scratch` that the tmpfiles rule (`~/.config/user-tmpfiles.d/claude-scratch.conf`)
+deletes within two days, grouped by top-level folder; it reads the areas and their ages from that
+rule file, so the two cannot disagree. On Linux a daily user timer (`scratch-expiring.timer`, 08:30)
+runs `scratch-expiring notify`, which calls the overlay's alert hook (`~/.config/dotfiles/alert`) with
+one line beginning `scratch: ` only when something is due. The coordinating seat reads the report at
+its park (skill `parking-and-handoff`). macOS has no such rule and gets no timer.
+
+A new apply script, `run_onchange_after_start-user-timers.sh`, runs `systemctl --user daemon-reload`
+and starts each of the base's daily timers that is enabled (`disk-audit`, `machine-snapshot`,
+`scratch-expiring`). Before it, a timer first deployed mid-session stayed unloaded until the next
+login: `disk-audit.timer`, deployed 2026-11-30, had never run on the workstation. The first apply
+carrying this starts it.
+
 ## 2026-12-05 (the request queue moves to one folder per requester; ACTION: relaunch the live seats after the apply)
 
 A seat could write any request and name anyone as its requester. Now the requester is the folder the
@@ -1512,7 +1528,7 @@ the fleet manifest's repositories with its size and merge state; it ends with th
 what needs root, and runs no delete and no `sudo` itself. On Linux a systemd user timer
 (`disk-audit.timer`, daily, idle CPU and I/O priority) runs `disk-audit record`, which keeps a JSON
 record per day under `$XDG_STATE_HOME/disk-audit` (400 days); `disk-audit history` compares two of
-them. The timer is enabled by the symlink the apply creates in `timers.target.wants`; a machine
+them. The timer is enabled by the symlink the apply creates in `timers.target.wants` (corrected 2026-12-05: that link loads it only at the next login; see that day's `scratch-expiring` entry); a machine
 without btrfs or snapper gets the caches and worktrees sections only. macOS has no timer yet.
 
 ## 2026-11-28 (fleet-repo: worktrunk's default branch follows a declared `branch:`)

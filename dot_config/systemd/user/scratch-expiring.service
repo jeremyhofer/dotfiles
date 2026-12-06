@@ -1,0 +1,11 @@
+# Tells the domain's alert hook, once a day, when files in the agent scratch areas are within two
+# days of aging out (the rule is ~/.config/user-tmpfiles.d/claude-scratch.conf). Says nothing when
+# none are. See `scratch-expiring --help`.
+[Unit]
+Description=Report scratch-area files about to age out (scratch-expiring)
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/scratch-expiring notify
+Nice=10
+IOSchedulingClass=idle

@@ -1,0 +1,12 @@
+# Once a day in the morning, so the notice arrives while there is a day left to commit what matters.
+# Persistent=true runs a missed run at the next start.
+[Unit]
+Description=Report scratch-area files about to age out, daily
+
+[Timer]
+OnCalendar=*-*-* 08:30
+RandomizedDelaySec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

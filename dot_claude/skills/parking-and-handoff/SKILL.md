@@ -423,6 +423,13 @@ on nothing, and the sender is not told. So when that seat parks for a refresh:
    each live canonical saying it is back and held messages can be sent. The launch prompt is generic,
    so the handoff's kickoff block names this step.
 
+3. **Read `scratch-expiring` and pass on what it lists.** It names each folder in the agent
+   scratch areas holding a file that ages out within two days. A fleet-exchange folder is named
+   `<sender>-to-<receiver>`: tell both seats, in the same message as the hold, that it is going and
+   when, so whichever needs it commits it before then (a file there is deleted on its own, unread or
+   not). An agent-scratch folder is named for a session's temporary root; name it in the handoff.
+   Where nothing is listed, say nothing. The same report reaches the human once a day (`notify`).
+
 A peer that receives the hold keeps what it would have sent and sends it after the announcement.
 Neither message needs a reply. Where sessions cannot message each other, there is nothing to hold,
 and this does not apply.

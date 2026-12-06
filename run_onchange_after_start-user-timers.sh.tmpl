@@ -1,0 +1,34 @@
+{{ if eq .chezmoi.os "linux" -}}
+#!/bin/sh
+# Loads and starts the base's daily systemd user timers after an apply that adds or changes one.
+#
+# Why: the apply enables a timer by creating its link in ~/.config/systemd/user/timers.target.wants,
+# but the user's systemd manager reads that directory only when it starts (at login) or on
+# `systemctl --user daemon-reload`. So a timer first deployed mid-session sits unloaded until the
+# next login, and nothing says so. Measured 2026-12-05: disk-audit.timer, linked 2026-11-30 08:35 on
+# a machine up since 2026-11-29 20:17, had never run.
+#
+# chezmoi re-runs this script whenever its rendered text changes, and the lines below carry the hash
+# of each unit, so adding or editing one re-runs it:
+#   disk-audit:       {{ include "dot_config/systemd/user/disk-audit.service" | sha256sum }} {{ include "dot_config/systemd/user/disk-audit.timer" | sha256sum }}
+#   machine-snapshot: {{ include "dot_config/systemd/user/machine-snapshot.service" | sha256sum }} {{ include "dot_config/systemd/user/machine-snapshot.timer" | sha256sum }}
+#   scratch-expiring: {{ include "dot_config/systemd/user/scratch-expiring.service" | sha256sum }} {{ include "dot_config/systemd/user/scratch-expiring.timer" | sha256sum }}
+#
+# Only a timer that is enabled is started, so one a machine's config leaves undeployed
+# (machine-snapshot without machineSnapshot = true) stays off. Starting an active timer does
+# nothing. The other user timers (the request runner's, the overlay's) are enabled by hand or by
+# their own repository and are not touched here.
+#
+# Exit 0 always: a manager that cannot be reached (an apply over SSH with no user session) is told
+# in one line, and the timer loads at the next login as before.
+if ! systemctl --user daemon-reload 2>/dev/null; then
+    echo "user timers: the systemd user manager is not reachable; they load at the next login"
+    exit 0
+fi
+for timer in disk-audit.timer machine-snapshot.timer scratch-expiring.timer; do
+    if systemctl --user is-enabled --quiet "$timer" 2>/dev/null; then
+        systemctl --user start "$timer" || echo "user timers: could not start $timer"
+    fi
+done
+exit 0
+{{ end -}}
