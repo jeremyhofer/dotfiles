@@ -1,6 +1,6 @@
 ---
 name: scratch-copies
-description: Use before copying a repository, a build output, an installed dependency tree or any large directory into $TMPDIR or another scratch location — to compare two commits, reproduce something at an older commit, A/B a change (control vs treatment, red vs green), run a check against a clean tree, or keep a before-state. Also use when a task that made scratch copies is finishing, when handing results back to a parent agent, or when tests fail with "Disk quota exceeded", EDQUOT, errno 122, or browser crashes and module-fetch failures that look like code bugs. Covers comparing by commit with a git worktree instead of a copy, copying only the paths a check reads, why sparse worktrees fail inside the Claude Code sandbox, and deleting every copy when its result is recorded.
+description: Use before copying a repository, a build output, an installed dependency tree or any large directory into $TMPDIR or another scratch location — to compare two commits, reproduce something at an older commit, A/B a change (control vs treatment, red vs green), run a check against a clean tree, or keep a before-state. Also use when a task that made scratch copies is finishing, when handing results back to a parent agent, or when tests fail with "Disk quota exceeded", EDQUOT, errno 122, or browser crashes and module-fetch failures that look like code bugs. Covers a tree pinned at one commit as a shared clone (`git clone --shared`) instead of a copy, why work is never committed in one, copying only the paths a check reads, why sparse worktrees fail inside the Claude Code sandbox, and deleting every copy when its result is recorded.
 ---
 
 # Scratch copies: make them small, delete them when done
@@ -9,9 +9,9 @@ description: Use before copying a repository, a build output, an installed depen
 
 1. **Copy only what the check will read.** A test run against `src/` and `tests/` does not need the
    repository's docs, frontend or data directories.
-2. **Get an old commit with git, never with `cp -r` plus `git init`.** A git worktree shares the
-   repository's history instead of duplicating it, and `git archive` extracts just the paths you
-   name.
+2. **Get an old commit with git, never with `cp -r` plus `git init`.** A shared clone
+   (`git clone --shared`) borrows the repository's history instead of duplicating it, and
+   `git archive` extracts just the paths you name.
 3. **Delete every copy once its result is recorded**, and before handing back to a parent agent.
    Anything over about 50 MB, say up front when it will be deleted. When handing back, list what you
    kept and why.
@@ -62,21 +62,39 @@ pinned by every snapshot taken while it existed.
 
 ## Recipes
 
-The worktree, `git archive`, manifest and prune recipes were run and checked; the pnpm row is
+The shared clone (inside a sandboxed session, 2026-12-06), worktree, `git archive`, manifest and
+prune recipes were run and checked; the pnpm row is
 from pnpm's documented design, not measured here. Put each task's scratch in one directory so a single delete
 removes it: `work="$TMPDIR/<task-name>"`.
 
 | You need | Do | Cost |
 | --- | --- | --- |
-| A full checkout of another commit, with git available in it | Outside a session: `git worktree add --detach "$work/wt" <commit>`. In a sandboxed session's own repository that is refused (`.git/worktrees` is read-only there): a subagent launched with `isolation: "worktree"` runs `git switch --detach <commit>` in its worktree, or use `git archive` below when git is not needed. Never a second clone | The checked-out files only; history is shared |
+| A full checkout of one commit, with git available in it, to gate or measure (a timing sample, a control beside a treatment) | A shared clone, detached: `git clone -q --shared --no-checkout "$(git rev-parse --show-toplevel)" "$work/tree" && git -C "$work/tree" checkout -q --detach <commit>`. It works inside a sandboxed session, where `git worktree add` is refused (`.git/worktrees` is read-only there), and it writes nothing into the source repository. Rules below | The checked-out files and about 160 KB of git metadata; history is borrowed |
 | Only some paths at a commit (run a linter or tests on `src/`) | `mkdir -p "$work/tree" && git archive <commit> <path>... \| tar -x -C "$work/tree"` | Only the named paths; no git metadata |
 | To compare two build outputs file by file | Build one arm, record a manifest (`find dist -type f -exec sha256sum {} + \| sort -k2 > "$work/a.sha"`), delete the build, build the other arm, diff the manifests | Two small text files instead of two builds |
 | A tool that needs the complete artifact (a performance audit crawling a whole site, a package installed for real) | Keep the full copy, but one arm at a time where possible. Record the result, delete, then build the next | The honest cost of the proof, once |
 | Two real installs of dependencies | Let both use the package manager's shared cache. pnpm's content-addressed store links files into each install, so a second one costs little | Mostly shared |
 
-**Where a scratch worktree lives:** inside the task's scratch directory (`$work`, under
-`$TMPDIR`), never beside the repository's own worktrees. A scratch worktree next to real ones looks
-like live work, and removing it runs into the rule below.
+**A shared clone is for gating or measuring a tree, never for work.**
+
+- **Never commit there anything that is to land.** Commit it in the repository's checkout or in a
+  worktree made for the work (skill `working-in-worktrees`), and use the clone only to run a check or
+  a timing against an identical tree. The clone's `origin` is the source repository, so a commit made
+  in it is one `git push` from landing outside every gate the real checkout runs.
+- **Pin it only to a commit a branch or tag in the source still references.** The clone reads its
+  objects from the source's object store (its `.git/objects/info/alternates` names that store) and
+  holds none of its own. A `git gc` or automatic `git maintenance` in the source may delete an object
+  no ref reaches, and the clone is then corrupt (`git-clone(1)`, `--shared`).
+- **It lives inside the task's scratch directory** (`$work`, under `$TMPDIR`), or in the tool's own
+  scratch directory where the tool has one, never beside the repository's own worktrees, where it
+  looks like live work.
+- **Delete it once its result is recorded:** `rm -rf "$work"`. Nothing in the source repository
+  records it, so there is nothing to prune.
+
+Outside a session, `git worktree add --detach "$work/wt" <commit>` also works; inside one it is
+refused, and a worktree leaves an entry in the repository that must be pruned (below). A subagent
+launched with `isolation: "worktree"` already has a worktree and can `git switch --detach <commit>`
+in it.
 
 **Do not commit throwaway state just so a plain remove succeeds.** In a repository that requires
 signed commits, that is a signed commit for every experiment. Skipping hooks or signing to make it
