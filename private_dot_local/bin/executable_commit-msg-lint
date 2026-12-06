@@ -1,0 +1,515 @@
+#!/usr/bin/env python3
+"""commit-msg-lint — refuse a commit message that is not a Conventional Commit, with no Node.
+
+WHY THIS EXISTS
+    The fleet writes Conventional Commits: `type(scope): description`. commitlint is the Node tool
+    that checks that, and a repository with a Node lockfile runs it from its own lockfile. A
+    repository without one (notes, a dotfiles instance, an infrastructure repository) cannot, and a
+    message commitlint refuses in one repository must not pass in another: the point of the
+    standard is one verdict everywhere. This tool is the same check, re-implemented in Python from
+    commitlint's own source, and held to the same verdicts by a parity run (see PARITY).
+
+WHAT IT CHECKS: @commitlint/config-conventional 21.2.4, rule for rule
+    Every rule of that configuration (read from node_modules/@commitlint/config-conventional/lib/
+    index.js, 2026-12-06), at its level there:
+      error    header-max-length       the whole first line, at most 100 characters
+      error    header-trim             no whitespace around the header
+      error    type-empty              a type is required
+      error    type-case               the type is lower-case
+      error    type-enum               the type is one of build chore ci docs feat fix perf
+                                       refactor revert style test
+      error    subject-empty           a description is required
+      error    subject-case            never sentence-case, start-case, PascalCase or UPPER CASE
+                                       (so: a description starts with a lower-case letter, or
+                                       with something that is not a letter)
+      error    subject-full-stop       the first line does not end with `.` (a `...` is allowed)
+      error    body-max-line-length    each body line at most 100 characters, unless it has a URL
+      error    footer-max-line-length  each footer line at most 100 characters, unless it has a URL
+      warning  body-leading-blank      a blank line between the header and the body
+      warning  footer-leading-blank    a blank line before the footer
+    A warning is printed and does not fail the commit, as in commitlint. There is no scope rule: any
+    scope text passes. A header `type(scope)!: description` is the breaking-change form.
+
+    The message is read as commitlint's own parser reads it (conventional-commits-parser 7.1.4 with
+    the conventional-changelog-conventionalcommits 10.4.1 options, which the configuration names):
+    the header regex `^(\\w*)(?:\\((.*)\\))?!?: (.*)$`, where `\\w` is ASCII; leading blank lines
+    dropped; the body running to the first footer line (`Token: value`, `Token #value`, or a
+    `BREAKING CHANGE:` note, which takes the rest of the message with it); lengths counted in
+    UTF-16 code units, as JavaScript counts them; JavaScript's own whitespace set for trimming.
+    Git's own text is not part of the message: lines starting with git's comment string
+    (core.commentString or core.commentChar, default `#`) and everything from the
+    `# ------------------------ >8 ------------------------` scissors line on are dropped, as
+    us-spelling-lint drops them, along with `gpg:` lines as the parser does.
+
+WHAT IT DOES NOT CHECK
+    Only the rules above, which is what the configuration declares: no scope list, no body-empty,
+    no signed-off-by. Where commitlint's own behavior has an exotic edge the corpus did not show
+    (a title-case letter such as U+01C5 starting a description; a letter-like character that only
+    case-folds into a letter), this tool follows the rule's evident meaning; see PARITY.
+
+DEFAULT IGNORES, as @commitlint/is-ignored 21.2.4 (the message is tested before its comments are
+    stripped, with trailing whitespace removed): a message starting `Merge pull request`, or with a
+    line `Merge ... into ...`, `Merge branch ...` or `Merge tag ...`; starting `Revert ` or
+    `revert `, `Reapply `, `reapply `, `amend!`, `fixup!` or `squash!`; whose first line is a bare
+    semantic version (`1.2.3`, `chore(release): 1.2.3 [skip ci]`); starting `Merged ... in/into ...`
+    or `Merged PR n: ...`, `Merge remote-tracking branch`, `Automatic merge` or `Auto-merged ... into ...`.
+    An ignored message passes with no check at all.
+
+WHERE IT RUNS
+    A configured git hook runs it in every repository (`--hook commit-msg <file>`; see
+    dot_gitconfig), so no repository wires it. It applies where us-spelling-lint applies: the
+    repository is listed in the fleet manifest (`fleet-decl --project <toplevel>` exits 0) and not
+    tagged `upstream` (a third-party clone follows its own conventions); any other repository exits
+    0 silently. A machine with no fleet (no `fleet-decl` on PATH, or no manifest file) exits 0
+    silently, since this tool ships in the public base to machines that never had one. A manifest
+    that exists and cannot be read exits 2: treating it as "not found" would quietly switch the
+    rule off everywhere.
+    It SKIPS, exit 0 and silent, a repository that declares its own commitlint configuration, which
+    runs commitlint itself from its lockfile: one of the files commitlint's loader searches for
+    (`commitlint.config.{js,cjs,mjs,ts,cts,mts}`, `.commitlintrc` and `.commitlintrc.{json,yaml,
+    yml,js,cjs,mjs,ts,cts,mts}`), a `commitlint` key in the root `package.json`, or a `commitlint:`
+    key in `package.yaml` (@commitlint/load 21.2.4, utils/load-config.js). The check for a
+    declaration comes before the manifest question, so it costs no launch in those repositories.
+
+PARITY, MEASURED (2026-12-06)
+    The checker's verdicts were compared with commitlint 21.2.4 (config-conventional, run from
+    keystone's node_modules in one Node process, the message and a newline, as `commitlint --edit`
+    reads it) over 1,217 converted messages from seven repositories' last 200 non-merge commits,
+    over the same repositories' 1,330 messages as written, and over a generated set of edge cases
+    for each rule; the counts and the method are in the commit that added this tool. A new
+    config-conventional release that changes a rule needs that run again.
+
+USAGE
+    commit-msg-lint --hook commit-msg <message-file>   the git hook: applicability, skip, then lint
+    commit-msg-lint <message-file>                     lint a file (`-` for stdin), in any repository
+    commit-msg-lint -h
+    Output: one line per finding on stderr, `rule: text`, then a hint line. Exit: 0 clean (warnings
+    do not fail), 1 findings, 2 error.
+"""
+from __future__ import annotations  # PEP 604 unions in annotations, on Python 3.9 (macOS's own)
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import types
+
+NAME = "commit-msg-lint"
+
+TYPES = ["build", "chore", "ci", "docs", "feat", "fix", "perf", "refactor", "revert", "style",
+         "test"]
+MAX_LENGTH = 100
+
+# commitlint's config-conventional, as shipped: (rule, level, value). Level 2 error, 1 warning.
+RULES = {
+    "header-max-length": (2, MAX_LENGTH),
+    "header-trim": (2, None),
+    "type-empty": (2, None),
+    "type-case": (2, None),
+    "type-enum": (2, TYPES),
+    "subject-empty": (2, None),
+    "subject-case": (2, None),
+    "subject-full-stop": (2, None),
+    "body-max-line-length": (2, MAX_LENGTH),
+    "footer-max-line-length": (2, MAX_LENGTH),
+    "body-leading-blank": (1, None),
+    "footer-leading-blank": (1, None),
+}
+
+# JavaScript's whitespace (String.prototype.trim, and \s in a regular expression): not Python's,
+# which also counts U+001C to U+001F and U+0085 and does not count U+FEFF.
+JS_WS = ("\t\n\x0b\x0c\r \xa0 " + "".join(chr(c) for c in range(0x2000, 0x200B))
+         + "    　﻿")
+S = "[" + JS_WS + "]"            # \s
+NS = "[^" + JS_WS + "]"          # \S
+DOT = "[^\n\r  ]"      # `.`: not a line terminator, as in JavaScript
+W = "A-Za-z0-9_"                 # \w, ASCII only, as in JavaScript
+LB = "[\n\r  ]"
+BOL = "(?:^|(?<=" + LB + "))"    # ^ with the m flag
+EOL = "(?=" + LB + "|\\Z)"       # $ with the m flag
+FLAGS = re.ASCII | re.IGNORECASE  # JavaScript's `i` without `u` folds ASCII letters only
+
+HEADER_BREAKING = re.compile("^([" + W + "]*)(?:\\((" + DOT + "*)\\))?!: (" + DOT + "*)\\Z")
+HEADER = re.compile("^([" + W + "]*)(?:\\((" + DOT + "*)\\))?!?: (" + DOT + "*)\\Z")
+NOTES = re.compile("^(?:\\*" + S + "+)?(BREAKING CHANGE|BREAKING-CHANGE):" + S + "*(" + DOT + "*)",
+                   FLAGS)
+FOOTER_TOKEN = re.compile("^(?:BREAKING CHANGE|[" + W + "-]+)(?::" + S + "+|" + S + "+(?:#))"
+                          + DOT + "+", FLAGS)
+GPG = re.compile("^" + S + "*gpg:")
+URL = re.compile("(?<![" + W + "])https?://" + NS + "+")
+STARTS_WITH_LETTER = ("Ll", "Lu", "Lt")
+
+# @commitlint/is-ignored/lib/defaults.js, in its order.
+IGNORES = [
+    re.compile(BOL + "(?:(Merge pull request)|(Merge (" + DOT + "*?) into (" + DOT + "*?)|(Merge branch ("
+               + DOT + "*?)))(?:\r?\n)*" + EOL + ")"),
+    re.compile(BOL + "(Merge tag (" + DOT + "*?))(?:\r?\n)*" + EOL),
+    re.compile("^[Rr]evert "),
+    re.compile("^[Rr]eapply "),
+    re.compile("^(amend|fixup|squash)!"),
+    re.compile("^(Merged (" + DOT + "*?)(in|into) (" + DOT + "*)|Merged PR (" + DOT + "*): (" + DOT + "*))"),
+    re.compile("^Merge remote-tracking branch"),
+    re.compile("^Automatic merge"),
+    re.compile("^Auto-merged (" + DOT + "*?) into (" + DOT + "*?)"),
+]
+# semver 7.7.4: the FULL pattern, and a version whose number parts fit a JavaScript safe integer.
+_NUM = "(0|[1-9][0-9]*)"
+_PRE_ID = "(?:[0-9]*[a-zA-Z-][a-zA-Z0-9-]*|0|[1-9][0-9]*)"
+SEMVER = re.compile("^v?" + _NUM + "\\." + _NUM + "\\." + _NUM + "(?:-(" + _PRE_ID + "(?:\\." + _PRE_ID
+                    + ")*))?(?:\\+([a-zA-Z0-9-]+(?:\\.[a-zA-Z0-9-]+)*))?\\Z")
+SEMVER_STRIP = [
+    (re.compile("^chore(\\([^)]+\\))?:"), ""),
+    (re.compile("\\[(skip|ci)(-|" + S + ")(ci|skip)\\]", re.IGNORECASE), ""),
+    (re.compile("\\((skip|ci)(-|" + S + ")(ci|skip)\\)", re.IGNORECASE), ""),
+]
+
+
+class Fail(Exception):
+    """An error that ends the run with exit 2."""
+
+
+def jslen(s: str) -> int:
+    """String length as JavaScript counts it: UTF-16 code units."""
+    return len(s.encode("utf-16-le", "surrogatepass")) // 2
+
+
+def js_trim(s: str) -> str:
+    return s.strip(JS_WS)
+
+
+def js_trim_end(s: str) -> str:
+    return s.rstrip(JS_WS)
+
+
+def is_semver(message: str) -> bool:
+    stripped = message.split("\n", 1)[0]
+    for pat, repl in SEMVER_STRIP:
+        stripped = pat.sub(repl, stripped, count=1)
+    stripped = js_trim(stripped)
+    if len(stripped) > 256:
+        return False
+    m = SEMVER.match(stripped)
+    return bool(m) and all(int(m.group(i)) <= 2 ** 53 - 1 for i in (1, 2, 3))
+
+
+def is_ignored(message: str) -> bool:
+    """@commitlint/is-ignored's default ignores, on the message with trailing whitespace removed."""
+    commit = js_trim_end(message)
+    return any(p.search(commit) for p in IGNORES) or is_semver(commit)
+
+
+# --- conventional-commits-parser, the parts that decide a rule's verdict -------------------------
+
+def trim_newlines(s: str) -> str:
+    return s.strip("\r\n")
+
+
+def append_line(src, line):
+    return (src + "\n" + (line or "")) if src else (line or "")
+
+
+class Parsed:
+    def __init__(self, raw: str):
+        self.raw = raw
+        self.header = self.body = self.footer = None
+        self.type = self.scope = self.subject = None
+
+
+def parse(message: str, comment_char: str) -> Parsed:
+    """The parsed message. The lines are the message less its leading and trailing newlines, cut
+    at git's scissors line, less comment and `gpg:` lines; the first is the header, and the rest
+    run as the parser runs them: body lines until a footer token or a BREAKING CHANGE note, then
+    footer lines (a note keeps every line after it until the next footer token)."""
+    out = Parsed(message)
+    lines = re.split("\r?\n", trim_newlines(message))
+    scissors = comment_char + " ------------------------ >8 ------------------------"
+    if scissors in lines:
+        lines = lines[:lines.index(scissors)]
+    lines = [ln for ln in lines if not ln.startswith(comment_char) and not GPG.match(ln)]
+    header = lines[0] if lines else None
+    pos = 1 if lines else 0
+    if header:
+        out.header = header
+        m = HEADER_BREAKING.match(header) or HEADER.match(header)
+        if m:
+            out.type, out.scope, out.subject = (g or None for g in m.groups())
+    body = footer = None
+    is_body = True
+    while pos < len(lines):
+        # parseNotes: a BREAKING CHANGE line takes itself and the lines after it into the footer
+        # until (and including) the next footer-token line; a note directly after one nests.
+        note_taken, pos, footer = _notes(lines, pos, footer)
+        if note_taken:
+            is_body = False
+        if pos < len(lines):                       # parseBodyAndFooter
+            line = lines[pos]
+            token = bool(FOOTER_TOKEN.match(line))
+            still_body = not token and is_body
+            if still_body:
+                body = append_line(body, line)
+            else:
+                footer = append_line(footer, line)
+            pos += 1
+            if not still_body:
+                is_body = False
+    out.body = trim_newlines(body) if body else body
+    out.footer = trim_newlines(footer) if footer else footer
+    return out
+
+
+def _notes(lines, pos, footer):
+    """(whether a note was taken, the new position, the footer) for parseNotes at POS."""
+    if pos >= len(lines) or not NOTES.match(lines[pos]):
+        return False, pos, footer
+    footer = append_line(footer, lines[pos])
+    pos += 1
+    while pos < len(lines):
+        taken, pos2, footer2 = _notes(lines, pos, footer)
+        if taken:
+            return True, pos2, footer2
+        token = bool(FOOTER_TOKEN.match(lines[pos]))
+        footer = append_line(footer, lines[pos])
+        pos += 1
+        if token:
+            break
+    return True, pos, footer
+
+
+# --- the rules ------------------------------------------------------------------------------------
+
+def first_char_blocks_case(subject: str) -> bool:
+    """subject-case `never` [sentence-case, start-case, pascal-case, upper-case]: does the subject
+    match one of the four? Only a description that begins with a letter is judged (the rule's
+    startsWithLetter test). Text in backticks or quotes is removed and the rest trimmed first, and a
+    match needs the first letter to be unchanged by upper-casing it (sentence-case is exactly that;
+    start-case, PascalCase and UPPER CASE all upper-case the first letter, so none can match a
+    description that sentence-case does not, and a lower-case first letter matches none of them)."""
+    import unicodedata
+    if not subject or unicodedata.category(subject[0]) not in STARTS_WITH_LETTER:
+        return False
+    rest = js_trim(re.sub("`" + DOT + "*?`|\"" + DOT + "*?\"|'" + DOT + "*?'", "", subject))
+    if not rest:
+        return True
+    first = rest[0]
+    if ord(first) > 0xFFFF:       # JavaScript's charAt(0) is half a surrogate pair: unchanged
+        return True
+    return first.upper() == first
+
+
+def check_rules(p: Parsed) -> list:
+    """[(rule, text)] for every rule the message breaks, in config order."""
+    bad = []
+
+    def add(rule, text):
+        bad.append((rule, text))
+
+    header = p.header
+    if header is None or jslen(header) > MAX_LENGTH:
+        add("header-max-length", "header must not be longer than %d characters, current length is %s"
+            % (MAX_LENGTH, "undefined" if header is None else jslen(header)))
+    if header:
+        lead, trail = len(header) > len(header.lstrip(JS_WS)), len(header) > len(js_trim_end(header))
+        if lead or trail:
+            add("header-trim", "header must not %s whitespace" %
+                ("be surrounded by" if lead and trail else "start with" if lead else "end with"))
+    if not p.type:
+        add("type-empty", "type may not be empty")
+    if p.type:
+        if p.type.lower() != p.type and not re.match("[0-9]", p.type.lower()):
+            add("type-case", "type must be lower-case")
+        if p.type not in TYPES:
+            add("type-enum", "type must be one of [%s]" % ", ".join(TYPES))
+    if not p.subject:
+        add("subject-empty", "subject may not be empty")
+    if first_char_blocks_case(p.subject or ""):
+        add("subject-case", "subject must not be sentence-case, start-case, pascal-case, upper-case")
+    if header:
+        colon = header.find(":")
+        if not (colon > 0 and colon == len(header) - 1):
+            stop = header[-1] == "." and header[-3:] != "..."
+            if stop:
+                add("subject-full-stop", "subject may not end with full stop")
+    for rule, text in (("body-max-line-length", p.body), ("footer-max-line-length", p.footer)):
+        if text and not all(URL.search(ln) or jslen(ln) <= MAX_LENGTH for ln in re.split("\r?\n", text)):
+            add(rule, "%s's lines must not be longer than %d characters" % (rule.split("-")[0], MAX_LENGTH))
+    return bad
+
+
+def check_warnings(p: Parsed) -> list:
+    bad = []
+    raw_lines = re.split("\r?\n", p.raw)
+    if p.body:
+        if not (len(raw_lines) > 1 and raw_lines[1] == ""):
+            bad.append(("body-leading-blank", "body must have leading blank line"))
+    if p.footer:
+        first = re.split("\r?\n", p.footer)[0]
+        at = raw_lines.index(first) if first in raw_lines else -1
+        idx = at - 1
+        if idx < 0:                                   # JavaScript's slice(-n) counts from the end
+            idx = max(len(raw_lines) + idx, 0)
+        leading = raw_lines[idx] if idx < len(raw_lines) else None
+        if leading != "":
+            bad.append(("footer-leading-blank", "footer must have leading blank line"))
+    return bad
+
+
+def lint_text(message: str, comment_char: str = "#"):
+    """(errors, warnings) for MESSAGE, which is the text as `commitlint --edit` hands it to lint:
+    the file's text and a newline. An ignored, empty or whitespace-only message has neither."""
+    if message == "" or not js_trim(message) or is_ignored(message):
+        return [], []
+    p = parse(message, comment_char)
+    if p.header is None and p.body is None and p.footer is None:
+        return [], []
+    return check_rules(p), check_warnings(p)
+
+
+# --- the repository the hook runs in --------------------------------------------------------------
+
+CONFIG_FILES = (["commitlint.config." + e for e in ("js", "cjs", "mjs", "ts", "cts", "mts")]
+                + [".commitlintrc"]
+                + [".commitlintrc." + e for e in ("json", "yaml", "yml", "js", "cjs", "mjs", "ts",
+                                                  "cts", "mts")])
+
+
+def declares_commitlint(top: pathlib.Path) -> bool:
+    """Whether the repository root carries a commitlint configuration of its own."""
+    if any((top / f).is_file() for f in CONFIG_FILES):
+        return True
+    try:
+        pkg = json.loads((top / "package.json").read_text(errors="replace"))
+        if isinstance(pkg, dict) and "commitlint" in pkg:
+            return True
+    except (OSError, ValueError):
+        pass
+    try:
+        return re.search(r"^commitlint\s*:", (top / "package.yaml").read_text(errors="replace"),
+                         re.MULTILINE) is not None
+    except OSError:
+        return False
+
+
+_DECL_MODULE = None
+
+
+def fleet_decl(fd: str, args: list) -> tuple:
+    """-> (exit status, stdout) of `fleet-decl ARGS`, run in this process when fleet-decl is Python
+    (as us-spelling-lint runs it, for the same reason: each launch is a python3 start). Compiled with
+    exec so no __pycache__ lands beside the installed tool; any defect is 2, the record unusable,
+    never 1 ("not declared"), which would skip the check."""
+    try:
+        src = pathlib.Path(fd).read_bytes()
+    except OSError:
+        return 2, ""
+    first = src.split(b"\n", 1)[0]
+    if not (first.startswith(b"#!") and b"python3" in first):
+        r = subprocess.run([fd, *args], capture_output=True, text=True)
+        return r.returncode, r.stdout
+    global _DECL_MODULE
+    try:
+        if _DECL_MODULE is None:
+            mod = types.ModuleType("fleet_decl")
+            mod.__file__ = fd
+            exec(compile(src, fd, "exec", dont_inherit=True), mod.__dict__)
+            mod.say_err = lambda _text: None
+            _DECL_MODULE = mod
+        mod = _DECL_MODULE
+        mod.OUT[:] = []
+        try:
+            mod.run(list(args))
+            rc = 0
+        except mod.Exit as e:
+            rc = e.code if isinstance(e.code, int) else 2
+    except Exception:   # noqa: BLE001 -- fleet-decl's own main() maps every defect to 2
+        return 2, ""
+    out = "".join(mod.OUT)
+    mod.OUT[:] = []
+    return (rc, out) if rc in (0, 1) else (rc if rc >= 2 else 2, "")
+
+
+def applies_here(top: pathlib.Path) -> bool:
+    """Whether the hook applies to this repository: a fleet manifest member not tagged `upstream`,
+    and never on a machine with no fleet."""
+    fd = shutil.which("fleet-decl")
+    record = os.environ.get("FLEET_RECORD") or os.path.expanduser("~/Devel/mani.yaml")
+    if fd is None or not os.path.isfile(record):
+        return False
+    rc, _ = fleet_decl(fd, ["--project", str(top)])
+    if rc == 1:
+        return False
+    if rc != 0:
+        raise Fail("the fleet manifest could not be read (fleet-decl exit %d); the commit-message "
+                   "check did not run -- refusing" % rc)
+    rc, tags = fleet_decl(fd, [str(top), "tags"])
+    words = re.sub(r"[\[\],]", " ", tags if rc == 0 else "").split()
+    return "upstream" not in words
+
+
+def comment_string() -> str:
+    """git's comment prefix: core.commentString, else core.commentChar, else `#`. `auto` (git
+    picks one per message) reads as `#`, as us-spelling-lint reads it."""
+    r = subprocess.run(["git", "config", "--get-regexp", r"^core\.comment(char|string)$"],
+                       capture_output=True, text=True)
+    values = {}
+    for line in (r.stdout if r.returncode == 0 else "").splitlines():
+        key, _, value = line.partition(" ")
+        values[key.lower()] = value
+    value = values.get("core.commentstring") or values.get("core.commentchar") or "#"
+    return "#" if value == "auto" else value
+
+
+def read_message(path: str) -> str:
+    try:
+        data = sys.stdin.buffer.read() if path == "-" else pathlib.Path(path).read_bytes()
+    except OSError as e:
+        raise Fail("cannot read commit message %s: %s" % (path, e.strerror))
+    return data.decode("utf-8", errors="replace")
+
+
+def main(argv: list) -> int:
+    hook = False
+    path = None
+    it = iter(argv)
+    for a in it:
+        if a == "--hook":
+            if next(it, None) != "commit-msg":
+                raise Fail("--hook needs commit-msg")
+            hook = True
+        elif a in ("-h", "--help"):
+            print(__doc__)
+            return 0
+        elif path is None and (a == "-" or not a.startswith("-")):
+            path = a
+        else:
+            raise Fail("unknown argument %r" % a)
+    if path is None:
+        raise Fail("needs the commit message file (usage: %s [--hook commit-msg] <file>)" % NAME)
+    if hook:
+        top = pathlib.Path.cwd()   # git runs a hook from the work tree's root
+        if declares_commitlint(top) or not applies_here(top):
+            return 0
+    text = read_message(path)
+    # `commitlint --edit` hands lint the file's text and a newline.
+    errors, warnings = lint_text(text + "\n", comment_string() if hook else "#")
+    for rule, msg in warnings:
+        print("%s: warning %s: %s" % (NAME, rule, msg), file=sys.stderr)
+    if errors:
+        print("%s: the commit message is not a Conventional Commit (commitlint's "
+              "config-conventional):" % NAME, file=sys.stderr)
+        for rule, msg in errors:
+            print("  %s: %s" % (rule, msg), file=sys.stderr)
+        print("hint: write `type(scope): description`, the type one of %s, the description lower-case "
+              "and at most 100 characters on the line, no trailing full stop; a body line is at most "
+              "100 characters." % " ".join(TYPES), file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except Fail as e:
+        print("%s: %s" % (NAME, e), file=sys.stderr)
+        sys.exit(2)

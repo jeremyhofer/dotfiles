@@ -1,0 +1,241 @@
+{
+ "about": "Invented messages shaped like a fleet's commit history, with the verdicts commitlint 21.2.4 (config-conventional) gave each, read from its lint API as `commitlint --edit` calls it: the file's text and a newline.",
+ "messages": [
+  {
+   "name": "id-first scope, short",
+   "message": "docs(ABC-0001): the night feed\n\nCo-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>\n",
+   "valid": true,
+   "errors": [],
+   "warnings": []
+  },
+  {
+   "name": "several ids as the scope",
+   "message": "docs(ABC-0001,ABC-0002): the shared reading list, reworded\n\nCo-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>\n",
+   "valid": true,
+   "errors": [],
+   "warnings": []
+  },
+  {
+   "name": "area scope with a space",
+   "message": "chore(Agenda): next food run due 12-26\n\nCo-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>\n",
+   "valid": true,
+   "errors": [],
+   "warnings": []
+  },
+  {
+   "name": "scope names a tool",
+   "message": "feat(widget-sync): read the manifest once per run\n\nCo-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>\n",
+   "valid": true,
+   "errors": [],
+   "warnings": []
+  },
+  {
+   "name": "breaking change header",
+   "message": "feat(api)!: drop the v1 endpoint\n\nCo-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>\n",
+   "valid": true,
+   "errors": [],
+   "warnings": []
+  },
+  {
+   "name": "breaking change footer",
+   "message": "feat(api): rename the token field\n\nBREAKING CHANGE: clients send `access` now, not `token`.\n\nCo-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>\n",
+   "valid": true,
+   "errors": [],
+   "warnings": []
+  },
+  {
+   "name": "capitalized name starts the description",
+   "message": "docs(ABC-0003): Monday closed\n\nCo-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>\n",
+   "valid": false,
+   "errors": [
+    "subject-case"
+   ],
+   "warnings": []
+  },
+  {
+   "name": "an initialism starts the description",
+   "message": "docs(ABC-0003): WH7 increment 3's timed pair\n\nCo-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>\n",
+   "valid": false,
+   "errors": [
+    "subject-case"
+   ],
+   "warnings": []
+  },
+  {
+   "name": "a code span first: not a letter, so not judged",
+   "message": "docs(ABC-0003): `Widget` index rebuilt\n\nCo-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>\n",
+   "valid": true,
+   "errors": [],
+   "warnings": []
+  },
+  {
+   "name": "a digit starts the description",
+   "message": "chore(deps): 3 packages bumped\n\nCo-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>\n",
+   "valid": true,
+   "errors": [],
+   "warnings": []
+  },
+  {
+   "name": "header at exactly 100 characters",
+   "message": "docs(ABC-0004): aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n\nCo-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>\n",
+   "valid": true,
+   "errors": [],
+   "warnings": []
+  },
+  {
+   "name": "header at 101 characters",
+   "message": "docs(ABC-0004): aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n\nCo-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>\n",
+   "valid": false,
+   "errors": [
+    "header-max-length"
+   ],
+   "warnings": []
+  },
+  {
+   "name": "header over the limit with a result",
+   "message": "docs(ABC-0005): the estate suite from 627-871 s to 272-279 s, with a long clause that runs on and on, past the line limit\n\nCo-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>\n",
+   "valid": false,
+   "errors": [
+    "header-max-length"
+   ],
+   "warnings": []
+  },
+  {
+   "name": "full stop at the end",
+   "message": "fix(parser): reject an empty input.\n\nCo-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>\n",
+   "valid": false,
+   "errors": [
+    "subject-full-stop"
+   ],
+   "warnings": []
+  },
+  {
+   "name": "ellipsis at the end is allowed",
+   "message": "fix(parser): reject an empty input...\n\nCo-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>\n",
+   "valid": true,
+   "errors": [],
+   "warnings": []
+  },
+  {
+   "name": "no type at all",
+   "message": "Add the night feed\n\nCo-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>\n",
+   "valid": false,
+   "errors": [
+    "subject-empty",
+    "type-empty"
+   ],
+   "warnings": []
+  },
+  {
+   "name": "a type outside the list",
+   "message": "wip(parser): half of the parser\n\nCo-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>\n",
+   "valid": false,
+   "errors": [
+    "type-enum"
+   ],
+   "warnings": []
+  },
+  {
+   "name": "a capitalized type",
+   "message": "Fix(parser): reject an empty input\n\nCo-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>\n",
+   "valid": false,
+   "errors": [
+    "type-case",
+    "type-enum"
+   ],
+   "warnings": []
+  },
+  {
+   "name": "a body with a blank line first",
+   "message": "chore(pings): the report archive job\n\nPinged by the pipeline after every run that reaches\nthe share: success, or fail when a report could not be archived.\n\nCo-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>\n",
+   "valid": true,
+   "errors": [],
+   "warnings": []
+  },
+  {
+   "name": "a body line of 101 characters",
+   "message": "chore(tests): a shared mutant helper\n\nbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n\nCo-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>\n",
+   "valid": false,
+   "errors": [
+    "body-max-line-length"
+   ],
+   "warnings": []
+  },
+  {
+   "name": "a body line of 100 characters",
+   "message": "chore(tests): a shared mutant helper\n\nbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n\nCo-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>\n",
+   "valid": true,
+   "errors": [],
+   "warnings": []
+  },
+  {
+   "name": "a long body line carrying a URL",
+   "message": "docs(ABC-0006): the reference list\n\nSee https://example.invalid/pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\n\nCo-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>\n",
+   "valid": true,
+   "errors": [],
+   "warnings": []
+  },
+  {
+   "name": "a footer line of 101 characters",
+   "message": "chore(report-refine): the queue\n\nbody\n\nRefs: ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\n",
+   "valid": false,
+   "errors": [
+    "footer-max-line-length"
+   ],
+   "warnings": []
+  },
+  {
+   "name": "a body that follows the header with no blank line",
+   "message": "chore(queue): a withdraw takes a short lock\nit writes its audit line before it takes the lock\n\nCo-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>\n",
+   "valid": true,
+   "errors": [],
+   "warnings": [
+    "body-leading-blank"
+   ]
+  },
+  {
+   "name": "a footer that follows the body with no blank line",
+   "message": "chore(queue): a withdraw takes a short lock\n\nIt writes its audit line first.\nRefs: #12\n",
+   "valid": true,
+   "errors": [],
+   "warnings": [
+    "footer-leading-blank"
+   ]
+  },
+  {
+   "name": "a merge commit",
+   "message": "Merge branch 'feature' into main\n",
+   "valid": true,
+   "errors": [],
+   "warnings": []
+  },
+  {
+   "name": "a revert",
+   "message": "Revert \"storage: the nightly copies go off-site\"\n\nThis reverts commit 0123456789abcdef.\n",
+   "valid": true,
+   "errors": [],
+   "warnings": []
+  },
+  {
+   "name": "a fixup",
+   "message": "fixup! feat(widget-sync): read the manifest once per run\n",
+   "valid": true,
+   "errors": [],
+   "warnings": []
+  },
+  {
+   "name": "a release version",
+   "message": "chore(release): 1.4.0 [skip ci]\n",
+   "valid": true,
+   "errors": [],
+   "warnings": []
+  },
+  {
+   "name": "a comment line and a scissors line",
+   "message": "chore(queue): a withdraw takes a short lock\n\n# Please enter the commit message for your changes.\n# ------------------------ >8 ------------------------\n# Do not modify or remove the line above.\ndiff --git a/x b/x\n+zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\n",
+   "valid": true,
+   "errors": [],
+   "warnings": []
+  }
+ ]
+}

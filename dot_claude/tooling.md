@@ -23,7 +23,8 @@ codes, state files, caveats). This file is short on purpose: every session loads
 - Git: `land` (the landing gate: `land check`, then `land` moves the integration branch) ·
   `git-branch-gone` (delete a merged, or superseded via `--into`, branch from every remote) ·
   `git-secret-scan` (gitleaks on staged changes) · `git-conflict-markers` (refuses a commit or push
-  adding a leftover conflict marker) · `leak-guard` (refuses a domain's private
+  adding a leftover conflict marker) · `commit-msg-lint` (a commit message against commitlint's
+  config-conventional rules, in Python, where a repository has no commitlint of its own) · `leak-guard` (refuses a domain's private
   vocabulary outside its allowed repos) · `run-repo-gates` (a repo's tracked `.githooks/<event>`) ·
   `git-staged-run` (run a command against what is staged) · `hook-doctor` (is leak-guard live per
   worktree) · `hook-launcher` (runs a basic Python tool from a git hook on a Python that starts) ·
