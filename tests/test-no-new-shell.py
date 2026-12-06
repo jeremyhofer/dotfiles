@@ -19,7 +19,8 @@ Python above all, is not shell and needs no line. The scan reads `git ls-files`,
 gate it judges what is staged.
 
 THE ALLOWLIST. One path per line, relative to the repository root; blank lines and lines starting
-with `#` are ignored. A line may end with a marker, `  # exec-only` or `  # bootstrap`:
+with `#` are ignored. A line may end with a marker, `  # exec-only`, `  # bootstrap` or
+`  # kept: <reason>`:
 
 * exec-only: a script whose only logic is locating and `exec`-ing another program. It may check that
   the target exists and say so on stderr before exiting non-zero; it has no other branching, loop,
@@ -27,9 +28,14 @@ with `#` are ignored. A line may end with a marker, `  # exec-only` or `  # boot
   command line from a file, retries) is logic-bearing and is unmarked until it is ported.
 * bootstrap: a stage that has to run before Python is available on the machine, so it cannot be
   ported to it.
+* kept: logic-bearing shell that was judged, on a measurement of what it launches, to stay shell,
+  with the reason after the colon (a port would keep the same external calls; the external program
+  is the whole job; the tool is frozen to move elsewhere). The reason is required, so the judgment
+  reads from the list itself.
 
 A path with no marker is existing logic-bearing shell, waiting for its port. The marker is a claim
-about the script, and a reviewer checks it; this suite checks only that the marker is one of the two.
+about the script, and a reviewer checks it; this suite checks only that the marker is one of the
+three, and that a `kept` marker gives a reason.
 
 THE LIST ONLY SHRINKS. A new shell script is refused until it is on the list, and the review of that
 line is the point: adding one is a visible decision, not an accident. A listed path that is gone, or
@@ -53,6 +59,7 @@ SCANNED = ("private_dot_local/bin/", "tests/")
 SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
 SHELL_SUFFIXES = (".sh", ".bash", ".zsh")
 MARKERS = {"exec-only", "bootstrap"}
+KEPT = "kept:"
 
 
 def shebang_is_shell(line: bytes) -> bool:
@@ -107,8 +114,13 @@ def read_allowlist(root: Path) -> tuple[dict[str, str], list[str]]:
             continue
         path, _, comment = line.partition("#")
         path, marker = path.strip(), comment.strip()
-        if marker and marker not in MARKERS:
-            findings.append(f"{ALLOWLIST}:{n}: unknown marker {marker!r} (use one of {sorted(MARKERS)})")
+        if marker.startswith("kept"):
+            if not marker.startswith(KEPT) or not marker[len(KEPT):].strip():
+                findings.append(f"{ALLOWLIST}:{n}: a kept marker needs its reason: `# {KEPT} <reason>`")
+        elif marker and marker not in MARKERS:
+            findings.append(
+                f"{ALLOWLIST}:{n}: unknown marker {marker!r} (use one of {sorted(MARKERS)} or `{KEPT} <reason>`)"
+            )
         if path in entries:
             findings.append(f"{ALLOWLIST}:{n}: {path} is listed twice")
         if not path.startswith(SCANNED):
@@ -217,6 +229,18 @@ def test_known_markers_pass(repo):
         "private_dot_local/bin/executable_old\n"
         "private_dot_local/bin/executable_wrap  # exec-only\n")
     assert check(repo) == []
+
+
+def test_kept_marker_with_a_reason_passes(repo):
+    put(repo, ALLOWLIST, "private_dot_local/bin/executable_old  # kept: the installer is the call\n")
+    assert check(repo) == []
+
+
+@pytest.mark.parametrize("marker", ["kept", "kept:", "kept:   ", "kept the installer"])
+def test_kept_marker_without_a_reason_is_refused(repo, marker):
+    put(repo, ALLOWLIST, f"private_dot_local/bin/executable_old  # {marker}\n")
+    findings = check(repo)
+    assert len(findings) == 1 and "needs its reason" in findings[0]
 
 
 def test_duplicate_line_is_refused(repo):
