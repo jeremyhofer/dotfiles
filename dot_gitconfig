@@ -134,6 +134,14 @@
 [hook "lockfile-lint-pre-commit"]
 	command = \"$HOME/.local/bin/hook-launcher\" \"$HOME/.local/bin/git-lockfile-lint\" --hook pre-commit
 	event = pre-commit
+# Holds a commit message to commitlint's config-conventional rules (`type(scope): description`), in
+# Python, for the repositories that have no commitlint of their own: a repository declaring a commitlint
+# configuration is skipped (it runs commitlint from its lockfile), and so is any repository the fleet
+# manifest does not list or tags `upstream`, and a machine with no manifest. Through hook-launcher, like
+# the tools above.
+[hook "commit-msg-lint"]
+	command = \"$HOME/.local/bin/hook-launcher\" \"$HOME/.local/bin/commit-msg-lint\" --hook commit-msg
+	event = commit-msg
 # The private layer is included LAST so it can override anything above: git expands an include where
 # it appears, and for a single-valued key the last value read wins. A domain can therefore change a
 # base default (for example `ai-coauthor.enabled = false`) without editing this file.

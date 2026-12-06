@@ -69,6 +69,26 @@ This base adds lockfile-lint to its own `package.json` and lockfile.
 
 ---
 
+## 2026-12-06 (commit-msg-lint: every fleet repository's commit subjects must be Conventional; ACTION for each fleet repository's commit messages)
+
+A new global commit-msg hook, `commit-msg-lint`, holds every commit message in a fleet repository to
+commitlint's `config-conventional` rules: `type(scope): description`, a type from `build chore ci docs
+feat fix perf refactor revert style test`, a description that does not start with a capital letter and
+does not end in a full stop, a first line of at most 100 characters, body and footer lines of at most
+100. It is the same rule set as commitlint, re-implemented in Python so a repository with no Node
+lockfile gets the same verdict as one that runs commitlint. Merge, revert, `fixup!`, `squash!` and
+version-only messages pass unchecked, as in commitlint.
+
+**ACTION**, for whoever commits in a fleet repository once this is applied: a subject that is not
+Conventional is now refused at commit time. Write `docs(<area>): a description` or `chore(<tool>): a
+description`; the scope is free text. A repository that declares its own commitlint configuration
+(`commitlint.config.*`, `.commitlintrc*`, or a `commitlint` key in its `package.json`) is skipped here
+and keeps running commitlint from its lockfile. The hook needs git 2.54 or later, like every configured
+hook, and applies only where `us-spelling-lint` does: a repository the fleet manifest lists and does not
+tag `upstream`. Nothing to change in the private overlay.
+
+---
+
 ## 2026-12-06 (seam-probe's tests are two suites; ACTION for a machine whose `postApplySkip` names `seam-probe`: add `seam-probe-lifecycle`)
 
 `tests/test-seam-probe.py` ran over the apply's one-suite budget of 120 s on a loaded machine. It is
