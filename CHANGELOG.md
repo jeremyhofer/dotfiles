@@ -50,6 +50,25 @@ reach a machine at its full apply.
 
 ---
 
+## 2026-12-06 (a commit that stages an npm lockfile runs lockfile-lint; ACTION for a repository with an npm lockfile: add lockfile-lint as a devDependency)
+
+A new configured hook in `~/.gitconfig`, `hook.lockfile-lint-pre-commit`, runs `git-lockfile-lint`. In
+a repository the fleet manifest lists (and does not tag `upstream`), a commit that stages a
+`package-lock.json` or `npm-shrinkwrap.json` is checked with lockfile-lint against the STAGED copy:
+every `resolved` URL must be HTTPS and on npm or a registry named in the root, package or user
+`.npmrc`, every integrity hash sha512, every package name matching its URL. A commit that stages no
+lockfile is untouched, and a machine with no fleet manifest is silent.
+
+- **ACTION**, per repository with an npm lockfile: `npm install --save-dev lockfile-lint` in each
+  package that holds one. Where lockfile-lint is not installed, the commit is refused with that
+  command named, because a gate that passes when its engine is missing is no gate. A package's own
+  lockfile-lint configuration governs where it has one. `node` must be on PATH.
+- Turn it off with `git config hook.lockfile-lint-pre-commit.enabled false`.
+
+This base adds lockfile-lint to its own `package.json` and lockfile.
+
+---
+
 ## 2026-12-06 (seam-probe's tests are two suites; ACTION for a machine whose `postApplySkip` names `seam-probe`: add `seam-probe-lifecycle`)
 
 `tests/test-seam-probe.py` ran over the apply's one-suite budget of 120 s on a loaded machine. It is

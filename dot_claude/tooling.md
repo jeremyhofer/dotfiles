@@ -24,8 +24,9 @@ codes, state files, caveats). This file is short on purpose: every session loads
   `git-branch-gone` (delete a merged, or superseded via `--into`, branch from every remote) ·
   `git-secret-scan` (gitleaks on staged changes) · `git-conflict-markers` (refuses a commit or push
   adding a leftover conflict marker) · `git-large-files` (refuses a staged file over the repo's size
-  limit) · `typo-lint` (refuses a common misspelling on an added line) · `leak-guard` (refuses a domain's private
-  vocabulary outside its allowed repos) · `run-repo-gates` (a repo's tracked `.githooks/<event>`) ·
+  limit) · `typo-lint` (refuses a common misspelling on an added line) · `git-lockfile-lint`
+  (refuses a commit staging an npm lockfile that lockfile-lint rejects; refuses where it is not
+  installed) · `leak-guard` (refuses a domain's private vocabulary outside its allowed repos) · `run-repo-gates` (a repo's tracked `.githooks/<event>`) ·
   `git-staged-run` (run a command against what is staged) · `hook-doctor` (is leak-guard live per
   worktree) · `hook-launcher` (runs a basic Python tool from a git hook on a Python that starts) ·
   `git-ai-coauthor` (adds the Claude co-author trailer) · `git-snapshot` (capture uncommitted work

@@ -1,0 +1,301 @@
+#!/usr/bin/env python3
+"""git-lockfile-lint — refuse a commit that stages an npm lockfile lockfile-lint does not accept.
+
+WHY THIS EXISTS
+    A lockfile names, for every package, the URL it is fetched from and the hash it must match.
+    Changing one `resolved` URL to a host nobody expected, dropping an integrity hash, or
+    swapping a package for a lookalike is how a dependency is replaced without touching
+    package.json, and in review a lockfile diff is thousands of lines nobody reads.
+    lockfile-lint (an npm package) checks exactly those properties. This hook runs it at commit
+    time, in every repository the rule applies to, so no repository has to wire the call itself.
+
+WHEN IT RUNS
+    A configured git hook runs it (`--hook pre-commit`), after ONE git read of the staged paths.
+    When no staged path's basename is `package-lock.json` or `npm-shrinkwrap.json` it exits 0
+    at once: nothing else is launched, so an ordinary commit pays one Python start and one git.
+
+WHAT IT CHECKS, per staged lockfile
+    It looks for lockfile-lint at `<lockfile dir>/node_modules/.bin/lockfile-lint`, else at
+    `<repository root>/node_modules/.bin/lockfile-lint`. If neither exists the commit is REFUSED
+    (exit 1) and the message names the devDependency to add (`npm install --save-dev
+    lockfile-lint`, run in that package): a gate that passes when its engine is missing is no
+    gate, the rule us-spelling-lint follows for codespell.
+
+    It checks the STAGED lockfile, not the working tree. `git commit` records the index, so a
+    lockfile edited after `git add` (or only partly staged) would otherwise be judged on bytes
+    the commit does not hold, and a tampered staged copy could pass behind a clean file on disk.
+    The index blob is written to a temporary file and passed to `--path`.
+
+    lockfile-lint is run with the lockfile's directory as its working directory, because that is
+    where it looks for its own configuration (cosmiconfig, search strategy `none`: that one
+    directory, no parents). Where the package has such a configuration, the hook passes only
+    `--path` and `--type npm` and the configuration governs. The names, as lockfile-lint 5 reads
+    them: a `lockfile-lint` key in package.json, `.lockfile-lintrc` (also `.json`, `.yaml`,
+    `.yml`, `.js`, `.cjs`, `.mjs`), and `lockfile-lint.config.js` (also `.cjs`, `.mjs`). The
+    configuration is read from the working tree, as lockfile-lint reads it; a configuration
+    change is itself a staged file, so review sees it.
+
+    Otherwise it passes `--type npm --validate-https --validate-integrity
+    --validate-package-names --allowed-hosts npm <hosts>`. `<hosts>` is the host of every
+    `registry=` and `@scope:registry=` URL in the repository root's `.npmrc`, the package
+    directory's `.npmrc` and the user's npmrc (`$NPM_CONFIG_USERCONFIG`, else `~/.npmrc`), so a
+    private registry configured per machine is allowed without being written into a repository.
+    ONLY those lines are parsed. An npmrc also holds auth tokens: no other line is kept, and
+    neither a URL (it may carry credentials) nor any npmrc text is ever printed.
+
+    A lockfile-lint exit other than 0 refuses the commit, with lockfile-lint's own report above
+    one line naming the lockfile.
+
+WHERE IT APPLIES (with `--hook`), exactly as us-spelling-lint decides
+    The repository must be listed in the fleet manifest (`fleet-decl --project <toplevel>`
+    exits 0) and must not be tagged `upstream`. Any other repository exits 0 silently. fleet-decl
+    exit 2 (manifest unreadable) refuses with exit 2, since treating it as "not found" would
+    switch the rule off everywhere. A machine with no fleet (no `fleet-decl` on PATH, or no
+    manifest file at $FLEET_RECORD, else ~/Devel/mani.yaml) exits 0 silently: this hook ships
+    in the public base to machines that never had a fleet. Without `--hook` it runs anywhere.
+
+    `node` missing from PATH is exit 2 with a message, for a repository the rule applies to and
+    that stages a lockfile (lockfile-lint is a Node program).
+
+USAGE
+    git-lockfile-lint --hook pre-commit      the commit gate
+    git-lockfile-lint                        the same, in any repository
+    Exit: 0 clean or not applicable, 1 refused, 2 error.
+"""
+from __future__ import annotations  # PEP 604 unions in annotations, on Python 3.9 (macOS's own)
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import types
+from urllib.parse import urlparse
+
+SCRIPT = "git-lockfile-lint"
+LOCKFILES = ("package-lock.json", "npm-shrinkwrap.json")
+# lockfile-lint 5's cosmiconfig search places (src/config.js), minus package.json, which counts
+# only when it holds a `lockfile-lint` key.
+CONFIG_FILES = (".lockfile-lintrc", ".lockfile-lintrc.json", ".lockfile-lintrc.yaml",
+                ".lockfile-lintrc.yml", ".lockfile-lintrc.js", ".lockfile-lintrc.cjs",
+                ".lockfile-lintrc.mjs", "lockfile-lint.config.js", "lockfile-lint.config.cjs",
+                "lockfile-lint.config.mjs")
+# A registry line of an npmrc, optionally scoped. Nothing else of the file is read into a value.
+REGISTRY_LINE = re.compile(r"^\s*(?:@[^\s:=]+:)?registry\s*=\s*(.*?)\s*$")
+
+_ENV: dict[str, str] | None = None
+_DECL_MODULE = None
+
+
+class Fail(Exception):
+    """An error that ends the run with exit 2."""
+
+
+def git_env(cwd: pathlib.Path) -> dict[str, str] | None:
+    """Environment for git calls about the repository at CWD. Inside a git hook, git exports
+    GIT_DIR and GIT_INDEX_FILE, which override the working directory; they are kept only when
+    the hook's repository IS the one at CWD (so GIT_INDEX_FILE names the index being
+    committed) and are removed otherwise."""
+    if not os.environ.get("GIT_DIR"):
+        return None
+    clean = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    gd = subprocess.run(["git", "rev-parse", "--absolute-git-dir"], cwd=cwd,
+                        capture_output=True, text=True, env=clean)
+    if gd.returncode == 0 and \
+            pathlib.Path(os.environ["GIT_DIR"]).resolve() == pathlib.Path(gd.stdout.strip()).resolve():
+        return None
+    return clean
+
+
+def git(*args: str, cwd: pathlib.Path) -> bytes:
+    r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, env=_ENV)
+    if r.returncode != 0:
+        raise Fail(f"git {' '.join(args[:2])} failed: {r.stderr.decode(errors='replace').strip()}")
+    return r.stdout
+
+
+def fleet_decl(fd: str, args: list[str]) -> tuple[int, str]:
+    """-> (exit status, stdout) of `fleet-decl ARGS`. The Python fleet-decl runs IN THIS PROCESS,
+    as us-spelling-lint runs it: each launch is a python3 start. Compiled with exec rather than
+    imported, so no __pycache__ lands beside the installed tool, and with fleet-decl's main()'s
+    exit codes: any defect is 2, the record unusable, never 1 ("not declared"), which would skip
+    the check. A fleet-decl that is not Python (no python3 shebang) is launched."""
+    try:
+        src = pathlib.Path(fd).read_bytes()
+    except OSError:
+        return 2, ""
+    first = src.split(b"\n", 1)[0]
+    if not (first.startswith(b"#!") and b"python3" in first):
+        r = subprocess.run([fd, *args], capture_output=True, text=True)
+        return r.returncode, r.stdout
+    global _DECL_MODULE
+    try:
+        if _DECL_MODULE is None:
+            mod = types.ModuleType("fleet_decl")
+            mod.__file__ = fd
+            exec(compile(src, fd, "exec", dont_inherit=True), mod.__dict__)
+            mod.say_err = lambda _text: None
+            _DECL_MODULE = mod
+        mod = _DECL_MODULE
+        mod.OUT[:] = []
+        try:
+            mod.run(list(args))
+            rc = 0
+        except mod.Exit as e:
+            rc = e.code if isinstance(e.code, int) else 2
+    except Exception:   # noqa: BLE001 -- fleet-decl's own main() maps every defect to 2
+        return 2, ""
+    out = "".join(mod.OUT)
+    mod.OUT[:] = []
+    return (rc, out) if rc in (0, 1) else (rc if rc >= 2 else 2, "")
+
+
+def applies_here(top: pathlib.Path) -> bool:
+    """Whether the hook applies to this repository (see WHERE IT APPLIES)."""
+    fd = shutil.which("fleet-decl")
+    record = os.environ.get("FLEET_RECORD") or os.path.expanduser("~/Devel/mani.yaml")
+    if fd is None or not os.path.isfile(record):
+        return False  # a machine with no fleet: never block its commits
+    rc, _ = fleet_decl(fd, ["--project", str(top)])
+    if rc == 1:
+        return False
+    if rc != 0:
+        raise Fail(f"the fleet manifest could not be read (fleet-decl exit {rc}); "
+                   f"the lockfile check did not run -- refusing")
+    rc, tags = fleet_decl(fd, [str(top), "tags"])
+    words = re.sub(r"[\[\],]", " ", tags if rc == 0 else "").split()
+    return "upstream" not in words
+
+
+def registry_hosts(npmrc: pathlib.Path) -> list[str]:
+    """The hosts of the registry URLs in NPMRC. Only `registry=` and `@scope:registry=` lines are
+    looked at, and only a host leaves this function: an npmrc holds auth tokens, and a registry
+    URL may carry credentials, so no line and no URL is returned, kept or printed."""
+    try:
+        text = npmrc.read_text(errors="replace")
+    except OSError:
+        return []
+    hosts = []
+    for line in text.splitlines():
+        m = REGISTRY_LINE.match(line)
+        if not m:
+            continue
+        value = m.group(1).strip("\"'")
+        if "$" in value or not re.match(r"^https?://", value, re.I):
+            continue  # an unexpanded variable, or not a URL: nothing to allow
+        try:
+            u = urlparse(value)
+            host = u.hostname
+            port = u.port
+        except ValueError:
+            continue
+        if host:
+            hosts.append(f"{host}:{port}" if port else host)
+    return hosts
+
+
+def user_npmrc() -> pathlib.Path:
+    return pathlib.Path(os.environ.get("NPM_CONFIG_USERCONFIG") or os.path.expanduser("~/.npmrc"))
+
+
+def allowed_hosts(root: pathlib.Path, pkg: pathlib.Path) -> list[str]:
+    seen: list[str] = []
+    files = [root / ".npmrc"]
+    if pkg != root:
+        files.append(pkg / ".npmrc")
+    files.append(user_npmrc())
+    for f in files:
+        for h in registry_hosts(f):
+            if h not in seen:
+                seen.append(h)
+    return seen
+
+
+def has_own_config(pkg: pathlib.Path) -> bool:
+    """Whether lockfile-lint will find its own configuration when run from PKG."""
+    if any((pkg / n).is_file() for n in CONFIG_FILES):
+        return True
+    try:
+        data = json.loads((pkg / "package.json").read_text(errors="replace"))
+    except (OSError, ValueError):
+        return False  # lockfile-lint ignores a package.json it cannot read, too
+    return isinstance(data, dict) and "lockfile-lint" in data
+
+
+def find_engine(root: pathlib.Path, pkg: pathlib.Path) -> pathlib.Path | None:
+    for base in (pkg, root):
+        cand = base / "node_modules" / ".bin" / "lockfile-lint"
+        if cand.is_file() and os.access(cand, os.X_OK):
+            return cand
+    return None
+
+
+def main(argv: list[str]) -> int:
+    hook = False
+    it = iter(argv)
+    for a in it:
+        if a == "--hook":
+            if next(it, None) != "pre-commit":
+                raise Fail("--hook needs pre-commit")
+            hook = True
+        elif a in ("-h", "--help"):
+            print(__doc__)
+            return 0
+        else:
+            raise Fail(f"unknown argument {a!r}")
+    global _ENV
+    start = pathlib.Path.cwd()
+    _ENV = git_env(start)
+    # The one git read every commit pays. Nothing else starts unless a lockfile is staged.
+    staged = [p for p in git("diff", "--cached", "--name-only", "-z", "--diff-filter=ACMR",
+                             cwd=start).decode(errors="replace").split("\0") if p]
+    lockfiles = [p for p in staged if p.rsplit("/", 1)[-1] in LOCKFILES]
+    if not lockfiles:
+        return 0
+    root = pathlib.Path(git("rev-parse", "--show-toplevel", cwd=start).decode().strip())
+    if hook and not applies_here(root):
+        return 0
+    if shutil.which("node") is None:
+        raise Fail("node is not installed or not on PATH; lockfile-lint cannot run without it")
+    refused = False
+    with tempfile.TemporaryDirectory(prefix=SCRIPT + ".") as tmp:
+        for n, rel in enumerate(lockfiles):
+            pkg = (root / rel).parent
+            engine = find_engine(root, pkg)
+            where = os.path.relpath(pkg, root)
+            if engine is None:
+                print(f"{SCRIPT}: {rel}: lockfile-lint is not installed (looked in "
+                      f"{os.path.join(where, 'node_modules/.bin')} and node_modules/.bin at the "
+                      f"repository root). Add it as a devDependency: run "
+                      f"`npm install --save-dev lockfile-lint` in {where}.", file=sys.stderr)
+                refused = True
+                continue
+            # The index's bytes, not the working tree's: that is what the commit records.
+            copy = pathlib.Path(tmp) / str(n) / os.path.basename(rel)
+            copy.parent.mkdir()
+            copy.write_bytes(git("cat-file", "blob", f":{rel}", cwd=root))
+            cmd = [str(engine), "--path", str(copy), "--type", "npm"]
+            if not has_own_config(pkg):
+                cmd += ["--validate-https", "--validate-integrity", "--validate-package-names",
+                        "--allowed-hosts", "npm", *allowed_hosts(root, pkg)]
+            sys.stdout.flush()
+            sys.stderr.flush()
+            try:
+                r = subprocess.run(cmd, cwd=pkg)
+            except OSError as e:
+                raise Fail(f"cannot run {engine}: {e.strerror}")
+            if r.returncode != 0:
+                print(f"{SCRIPT}: {rel}: lockfile-lint refused the staged lockfile "
+                      f"(exit {r.returncode})", file=sys.stderr)
+                refused = True
+    return 1 if refused else 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except Fail as e:
+        print(f"{SCRIPT}: {e}", file=sys.stderr)
+        sys.exit(2)

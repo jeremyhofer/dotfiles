@@ -125,6 +125,15 @@
 [hook "typo-lint-pre-commit"]
 	command = \"$HOME/.local/bin/hook-launcher\" \"$HOME/.local/bin/typo-lint\" --hook pre-commit
 	event = pre-commit
+# Refuses a commit that stages an npm lockfile (package-lock.json, npm-shrinkwrap.json) that
+# lockfile-lint rejects: a non-HTTPS or unexpected-host `resolved` URL, a weak integrity hash, a
+# package name that does not match its URL. Judges the staged copy, from the package's own
+# node_modules/.bin, else the repository root's; refuses when lockfile-lint is not installed. Same
+# applicability as the spelling hooks (a fleet manifest member not tagged `upstream`, silent with no
+# fleet); a commit staging no lockfile exits after one git call.
+[hook "lockfile-lint-pre-commit"]
+	command = \"$HOME/.local/bin/hook-launcher\" \"$HOME/.local/bin/git-lockfile-lint\" --hook pre-commit
+	event = pre-commit
 # The private layer is included LAST so it can override anything above: git expands an include where
 # it appears, and for a single-valued key the last value read wins. A domain can therefore change a
 # base default (for example `ai-coauthor.enabled = false`) without editing this file.
