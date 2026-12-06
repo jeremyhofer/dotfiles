@@ -32,6 +32,24 @@ Entries are newest first.
 
 ---
 
+## 2026-12-06 (two new commit hooks: file size and typos; ACTION only for a repository that already holds a large file or lets codespell skip paths)
+
+Two configured pre-commit hooks join the global git config: `git-large-files` refuses a staged file
+over a repository's size limit (500 KB by default), and `typo-lint` refuses a common misspelling on
+a line a commit adds (codespell's default dictionaries). Both apply only where `us-spelling-lint`
+does, a repository the fleet manifest lists and does not tag `upstream`, and nowhere on a machine
+with no fleet. `typo-lint` needs `codespell` on the PATH and refuses without it, as `us-spelling-lint`
+does. `hook-doctor check` now also probes both on pre-commit and reports `SIZE-GATED`, `SIZE-DARK`,
+`SIZE-BLOCKED` and `SIZE-OFF`, and the same four for `TYPO-`.
+
+**ACTION**, per repository, when its own commits meet a refusal. A repository that needs a bigger limit
+or a path allowed adds `.large-files` at its root (`limit-kb: <n>`, `allow: <glob>`). A repository that
+checked spelling with its own tool and keeps paths out of it names them in `skip` of a `.codespellrc`
+at its root, and a word its commits legitimately use goes in `ignore-words-list` there. The hooks
+reach a machine at its full apply.
+
+---
+
 ## 2026-12-06 (seam-probe's tests are two suites; ACTION for a machine whose `postApplySkip` names `seam-probe`: add `seam-probe-lifecycle`)
 
 `tests/test-seam-probe.py` ran over the apply's one-suite budget of 120 s on a loaded machine. It is

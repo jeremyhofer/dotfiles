@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # hook-doctor — report whether the leak-guard is actually live, per worktree.
-# It also probes the global secret scan (hook.secret-scan, from the public base) the same way.
+# It also probes the global secret scan (hook.secret-scan, from the public base) the same way, and
+# the base's two content checks on pre-commit (git-large-files, typo-lint), where they apply.
 #
 # WHY. The guard is client-side, per-worktree and per-machine, and it is INVISIBLE WHEN ABSENT: git
 # runs no hook and says nothing when a hook is missing or switched off -- not an error, not a
@@ -633,7 +634,8 @@ class Scratch:
         def build():
             base = self.base()
             algo = self.info.fmt
-            blob = write_loose(self.root() + "/objects", algo, "blob", blob_text.encode())
+            data = blob_text if isinstance(blob_text, bytes) else blob_text.encode()
+            blob = write_loose(self.root() + "/objects", algo, "blob", data)
             idx = self.fresh_index(base)
             run([GIT, "-C", self.info.wt, "update-index", "--add", "--cacheinfo",
                  "100644,%s,%s" % (blob, path)], env=self.env(idx))
@@ -838,6 +840,80 @@ def scan_probe(info, sc):
     return "SCANNED", "a planted token was refused by git-secret-scan"
 
 
+# --- the base's two content checks, probed on pre-commit ------------------------------------------
+# git-large-files (a staged file over the size limit) and typo-lint (a misspelling on an added line)
+# are configured hooks like the secret scan, switchable off by one local setting, so each is probed
+# the same way: a clean input must pass and a planted one must be refused BY that tool (its refusal
+# names the planted path), with every other pre-commit entry switched off. They apply only in a
+# repository the fleet manifest lists and does not tag upstream, so a worktree outside it is not
+# probed: the tool is silent there by design, and a probe would read that as a hole. Nothing in the
+# repository changes.
+#
+# The planted file is 16 MB of zeros (a repository whose .large-files sets a limit above 16384 KB reads
+# SIZE-DARK, which is what its commits are: unchecked below that size) and the planted line holds the
+# word "teh" (a repository that lists it in .codespellrc reads TYPO-DARK for the same reason).
+
+SIZE_PLANT = "hook-doctor-size-probe.bin"
+TYPO_PLANT = "hook-doctor-typo-probe.txt"
+# (key, hook entry, verdict prefix, planted path, planted content or a function making it, label)
+GATES = [
+    ("size", "large-files-pre-commit", "SIZE", SIZE_PLANT, lambda: b"\0" * (16 << 20), "git-large-files"),
+    ("typo", "typo-lint-pre-commit", "TYPO", TYPO_PLANT, lambda: b"hook-doctor probe: teh\n", "typo-lint"),
+]
+
+
+def gate_configured(g):
+    return git_global().has("hook.%s.command" % g[1], "global")
+
+
+def gate_applies(wt):
+    """Whether the content checks apply in this worktree (a fleet member, not an upstream clone)."""
+    return fleet().project_for(wt) is not None and not is_external(wt)
+
+
+def gate_run(info, g, env):
+    """-> (rc, whether the refusal names the planted path)."""
+    off = []
+    for name, evt in info.events:
+        if evt == "pre-commit" and name != g[1]:
+            off += ["-c", "hook.%s.enabled=false" % name]
+    cmd = [GIT, "-c", "core.hooksPath=" + empty_hooks()] + off + ["hook", "run", "pre-commit"]
+    rc, out, stderr = run(cmd, cwd=info.wt, env=env)
+    return rc, g[3] in out + stderr
+
+
+def gate_probe(info, sc, g):
+    """-> (VERDICT, detail), VERDICT one of
+      <P>-GATED    a clean input passed and the planted one was refused by the tool
+      <P>-DARK     the planted input was not refused, or only by something other than the tool
+      <P>-BLOCKED  the tool refused a CLEAN input: nothing commits (a missing codespell, usually)
+      <P>-OFF      no hook entry for it in global config on this machine
+    where <P> is SIZE or TYPO."""
+    pre = g[2]
+    if not gate_configured(g):
+        return pre + "-OFF", "no hook.%s entry in global config" % g[1]
+    empty_hooks()
+    plant = sc.plant("gate-" + g[0], g[4](), g[3])
+    crc, _ = gate_run(info, g, sc.env(sc.fresh_index(sc.base())))
+    prc, named = gate_run(info, g, sc.env(sc.fresh_index(plant)))
+    if crc != 0:
+        return pre + "-BLOCKED", "%s refused a clean input (rc=%s)" % (g[5], crc)
+    if prc == 0 or not named:
+        return pre + "-DARK", "planted %s not refused by %s (rc=%s%s)" % (
+            g[3], g[5], prc, "" if prc == 0 else ", refused by something else")
+    return pre + "-GATED", "a planted %s was refused by %s" % (g[3], g[5])
+
+
+def gate_probes(info, sc):
+    """Every content check probed in this worktree -> list of (key, verdict, detail); empty where
+    they do not apply."""
+    if not gate_applies(info.wt):
+        return []
+    with ThreadPoolExecutor(max_workers=len(GATES)) as ex:
+        futs = [(g, ex.submit(gate_probe, info, sc, g)) for g in GATES]
+        return [(g[0],) + tuple(f.result()) for g, f in futs]
+
+
 # --- repository gates: declared vs wired ---------------------------------------------------------
 # The guard above is the fleet's; a repo's OWN commit gates are a second question. They are reached
 # two ways: tracked in .githooks/<event> (or the older .husky/<event>) and run by run-repo-gates for
@@ -877,7 +953,7 @@ def gates_status(wt, info):
 
 def analyze(wt, info, sc, mode):
     """One worktree, everything the report needs. -> dict."""
-    r = {"v": "", "d": "", "lhp": "", "gv": "", "gd": "", "sv": "", "sd": ""}
+    r = {"v": "", "d": "", "lhp": "", "gv": "", "gd": "", "sv": "", "sd": "", "cg": []}
     if info.bare or is_external(wt):
         r["v"], r["d"] = classify(wt, info, sc)
         return r
@@ -894,6 +970,8 @@ def analyze(wt, info, sc, mode):
             r["sv"], r["sd"] = fut.result()
         elif mode == "check":
             r["sv"], r["sd"] = scan_probe(info, sc)
+        if mode == "check":
+            r["cg"] = gate_probes(info, sc)
     finally:
         ex.shutdown(wait=True)
     return r
@@ -980,14 +1058,17 @@ def cmd_check_path(path, quiet):
             # (a fresh worktree before its dependency install). Without this line a GUARDED here
             # said nothing about them, and read as if it did -- reported 2026-09-24.
             gv = gd = sv = sd = ""
+            cg = []
             lhp = info.lhp
             if v in ("GUARDED", "EXEMPT", "WARN-ONLY"):
                 gv, gd = gates_status(d, info)
                 sv, sd = scan_probe(info, sc)
+                cg = gate_probes(info, sc)
             # SCAN-DARK fails the check like DARK: commits land unscanned. SCAN-BLOCKED and SCAN-OFF
             # are warnings here, since this path runs at worktree creation and a machine still being
             # set up can legitimately lack gitleaks for a moment; `check` reports all three as holes.
-            if quiet and not lhp and gv != "UNWIRED" and (not sv or sv == "SCANNED"):
+            cgood = all(c[1].endswith("-GATED") for c in cg)
+            if quiet and not lhp and gv != "UNWIRED" and (not sv or sv == "SCANNED") and cgood:
                 return 0
             if not quiet:
                 say("hook-doctor: %s — %s" % (v, det))
@@ -1000,7 +1081,14 @@ def cmd_check_path(path, quiet):
                 return 1
             if sv in ("SCAN-BLOCKED", "SCAN-OFF"):
                 say("hook-doctor: %s — %s (hook-doctor explain %s)" % (sv, sd, sv))
-            return 0
+            # The content checks, as the scan: -DARK fails the check, -BLOCKED and -OFF are warnings.
+            cdark = False
+            for _k, cv, cd in cg:
+                if cv.endswith("-GATED"):
+                    continue
+                say("hook-doctor: %s — %s (hook-doctor explain %s)" % (cv, cd, cv))
+                cdark = cdark or cv.endswith("-DARK")
+            return 1 if cdark else 0
     finally:
         sc.cleanup()
     say("")
@@ -1050,6 +1138,12 @@ def cmd_check(one_path, only_repo, quiet):
         say("  !! SCAN-OFF — no hook.secret-scan entry in global config: commits here are not scanned for")
         say("     secrets. It ships in the public base's ~/.gitconfig; apply that. (hook-doctor explain SCAN-OFF)")
 
+    for g in GATES:
+        if not gate_configured(g):
+            say("  !! %s-OFF — no hook.%s entry in global config: %s does not run here. It ships in the public"
+                % (g[2], g[1], g[5]))
+            say("     base's ~/.gitconfig; apply that. (hook-doctor explain %s-OFF)" % g[2])
+
     # PARALLEL. Worktrees are independent, so they are probed several at a time. Results are
     # collected per worktree and reported in denominator order, so the output does not depend on
     # which probe finished first.
@@ -1097,6 +1191,7 @@ def cmd_check(one_path, only_repo, quiet):
 
     dark, blocked, unknown, viol, unwired, exempt_lines, warn_lines = [], [], [], [], [], [], []
     scandark, scanblocked = [], []
+    gdark, gblocked, ggated = [], [], {}
     guarded = exempt = total = external = warnonly = scanned = 0
     for i, (wt, src) in enumerate(metas):
         total += 1
@@ -1108,6 +1203,13 @@ def cmd_check(one_path, only_repo, quiet):
             unknown.append("  %s — the probe did not complete; NOT counted as clean" % wt)
             continue
         v, d, lhp, gv, gd, sv, sd = (r[k] for k in ("v", "d", "lhp", "gv", "gd", "sv", "sd"))
+        for _k, cv, cd in r["cg"]:
+            if cv.endswith("-GATED"):
+                ggated[cv] = ggated.get(cv, 0) + 1
+            elif cv.endswith("-DARK"):
+                gdark.append("  %s — %s: %s" % (wt, cv, cd))
+            elif cv.endswith("-BLOCKED"):
+                gblocked.append("  %s — %s: %s" % (wt, cv, cd))
         if sv == "SCANNED":
             scanned += 1
         elif sv == "SCAN-DARK":
@@ -1158,14 +1260,22 @@ def cmd_check(one_path, only_repo, quiet):
     block("WARN-ONLY — the guard reports but refuses nothing (git-leak-policy mode=warn):", warn_lines)
     block("SCAN-DARK: commits here are NOT scanned for secrets (hook-doctor explain SCAN-DARK)", scandark)
     block("SCAN-BLOCKED: the secret scan refuses even a clean commit here", scanblocked)
+    block("SIZE-DARK / TYPO-DARK: a content check is not refusing its planted input here (hook-doctor explain SIZE-DARK)", gdark)
+    block("SIZE-BLOCKED / TYPO-BLOCKED: a content check refuses even a clean commit here", gblocked)
     say("  GUARDED %d   EXEMPT %d   WARN-ONLY %d   EXTERNAL %d   of %d" % (guarded, exempt, warnonly, external, total))
     if not scanoff:
         say("  SCANNED %d of %d (the global secret scan, probed on pre-commit)" % (scanned, total))
+    for g in GATES:
+        if gate_configured(g):
+            say("  %s-GATED %d (%s, probed on pre-commit where the fleet manifest applies it)"
+                % (g[2], ggated.get(g[2] + "-GATED", 0), g[5]))
     say("")
     say("  This report covers %s ONLY. Git config and hooks are per-machine, so a green run here" % host)
     say("  says nothing about any other machine.")
 
-    if dark or blocked or unknown or unwired or ghp or scanoff or scandark or scanblocked:
+    gateoff = [g for g in GATES if not gate_configured(g)]
+    if dark or blocked or unknown or unwired or ghp or scanoff or scandark or scanblocked \
+            or gdark or gblocked or gateoff:
         return 1
     return 0
 
@@ -1198,6 +1308,16 @@ EXPLAIN = {
     "SCAN-BLOCKED": "SCAN-BLOCKED — FAIL-CLOSED: the secret scan refuses even a clean commit, so nothing commits here. Usually gitleaks is not on PATH or ~/.config/gitleaks/floor.toml is missing: install gitleaks and apply the public base.",
     "SCAN-OFF": "SCAN-OFF — this machine's global git config has no hook.secret-scan entry, so no commit on it is scanned for secrets. It ships in the public base's ~/.gitconfig; apply that (git 2.54+ needed for configured hooks).",
 }
+for _g in GATES:
+    _P, _t, _what = _g[2], _g[5], ("a staged file over the size limit" if _g[0] == "size" else "a misspelling on an added line")
+    EXPLAIN[_P + "-GATED"] = "%s-GATED — on pre-commit %s (a base configured hook) passed a clean input and refused a planted one, probed with every other pre-commit entry switched off. It applies only in a repository the fleet manifest lists and does not tag upstream. Nothing to do." % (_P, _t)
+    EXPLAIN[_P + "-DARK"] = """%s-DARK — FAIL-OPEN: the planted input (%s) was not refused by %s, so commits here are not checked.
+  Causes, most likely first: the repo disables or redefines the entry locally (git config --show-origin --get-regexp '^hook\\.' names it -- remove it); hook.pre-commit.enabled=false switches off every pre-commit hook; the repo's own config makes the plant legal (%s).
+  A refusal by some other hook is still DARK: that hook is not this check and can change without anyone noticing.""" % (
+        _P, _what, _t, "a `limit-kb` above 16384 in .large-files, or an `allow:` naming the probe file" if _g[0] == "size" else "`teh` in `ignore-words-list` of .codespellrc, or its `skip` naming a .txt file")
+    EXPLAIN[_P + "-BLOCKED"] = "%s-BLOCKED — FAIL-CLOSED: %s refuses even a clean input here, so nothing commits. Usually %s." % (
+        _P, _t, "git itself or python3 failing for the tool" if _g[0] == "size" else "codespell is not on PATH: install it")
+    EXPLAIN[_P + "-OFF"] = "%s-OFF — this machine's global git config has no hook entry for %s, so %s is not checked on any commit. It ships in the public base's ~/.gitconfig; apply that (git 2.54+ needed for configured hooks)." % (_P, _t, _what)
 EXPLAIN["D2-VIOLATION"] = EXPLAIN["HOOKSPATH-LOCAL"]
 
 
@@ -1205,7 +1325,7 @@ def cmd_explain(verdict):
     if verdict in EXPLAIN:
         say(EXPLAIN[verdict])
         return 0
-    die("unknown verdict '%s'. One of: GUARDED DARK BLOCKED EXEMPT WARN-ONLY UNKNOWN NOT-CONFIGURED EXTERNAL HOOKSPATH-LOCAL GATES-UNWIRED SCANNED SCAN-DARK SCAN-BLOCKED SCAN-OFF" % verdict, 2)
+    die("unknown verdict '%s'. One of: GUARDED DARK BLOCKED EXEMPT WARN-ONLY UNKNOWN NOT-CONFIGURED EXTERNAL HOOKSPATH-LOCAL GATES-UNWIRED SCANNED SCAN-DARK SCAN-BLOCKED SCAN-OFF SIZE-/TYPO-GATED -DARK -BLOCKED -OFF" % verdict, 2)
 
 
 USAGE = """usage: hook-doctor <command>
@@ -1218,7 +1338,9 @@ USAGE = """usage: hook-doctor <command>
                           becomes wallpaper, which is "report loud" failing in a new costume
   check [--repo <substr>] every worktree: commit-msg, pre-commit and pre-push each probed
   explain <verdict>       what GUARDED/DARK/BLOCKED/EXEMPT/WARN-ONLY/UNKNOWN/EXTERNAL/HOOKSPATH-LOCAL mean,
-                          and SCANNED/SCAN-DARK/SCAN-BLOCKED/SCAN-OFF for the global secret scan
+                          and SCANNED/SCAN-DARK/SCAN-BLOCKED/SCAN-OFF for the global secret scan, and
+                          SIZE-GATED/-DARK/-BLOCKED/-OFF and TYPO-GATED/-DARK/-BLOCKED/-OFF for the
+                          size and typo checks
 
 exit: 0 all GUARDED, EXEMPT or WARN-ONLY | 1 a hole was found | 2 refused to report (believe nothing above)
 

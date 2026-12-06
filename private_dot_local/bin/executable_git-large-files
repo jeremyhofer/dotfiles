@@ -1,0 +1,247 @@
+#!/usr/bin/env python3
+"""git-large-files: refuse a commit that stages a file over the repository's size limit.
+
+usage: git-large-files [--hook pre-commit]
+
+WHY. A binary dropped into a repository by accident (a build output, a recording, an archive)
+lives in its history for good: removing it later rewrites every commit after it. The cheap
+moment to stop it is the commit, before it has an id anyone has seen.
+
+WHAT IT CHECKS. Every staged file that is ADDED, MODIFIED, RENAMED or COPIED, by the size of its
+blob in the index (so a Git LFS pointer, a file of about 130 bytes, passes, and so does a file
+whose attributes send it to LFS). A deleted file is not checked, and neither is a submodule. A
+file is over the limit when its blob is MORE than `limit-kb` x 1024 bytes. The sizes come from
+two git launches for the whole commit (one `git diff --cached --raw -z`, one
+`git cat-file --batch-check`), however many files are staged.
+
+CONFIG. `.large-files` at the repository root, read from the working tree: `key: value` lines,
+`#` starts a comment. A missing file means the defaults. An unknown key, or a limit that is not a
+whole number of at least 1, is an ERROR (exit 2) so a mistyped key cannot silently switch the
+rule off.
+
+    limit-kb: <n>      the limit in kilobytes of 1024 bytes. Default 500 (also pre-commit-hooks'
+                       default).
+    allow: <glob>      repeatable. A path matching the glob is not checked. A glob without a
+                       slash matches the file name at any depth (`*.png`); one with a slash is
+                       matched against the whole path from the repository root, where `*` also
+                       crosses slashes (`assets/*`).
+
+RUNNING AS A GIT CONFIGURED HOOK. `--hook pre-commit` first decides whether the repository is one
+this rule applies to, as us-spelling-lint does: it must be listed in the fleet manifest
+(`fleet-decl --project <toplevel>` exits 0) and must not be tagged `upstream` (a third-party clone
+follows its own conventions). Any other repository exits 0 silently, and so does a machine with no
+fleet (`fleet-decl` not on PATH, or no manifest file), because the tool ships in the public base
+to machines that never had one. A manifest that EXISTS but cannot be read still refuses (exit 2),
+since treating it as "not found" would quietly switch the rule off everywhere. Without `--hook`
+the tool checks the staged change in any repository, whatever the manifest says.
+
+OUTPUT. One line per refused file naming its path, its size and the limit, then one hint line,
+on stderr. Exit 0 clean, 1 refused, 2 error (an unreadable manifest, a bad `.large-files`, git
+failing: a check that did not run must not read as a pass).
+
+WHY THE FLEET-DECL CODE IS COPIED HERE. The base installs each tool as one standalone file that a
+hook runs by itself (leak-guard and us-spelling-lint each carry their own copy of the same
+in-process fleet-decl call), and there is no library directory to import from. A copy keeps this
+tool runnable on its own; the cost is that a fix to the call must be made in each copy. Python 3.9
+or later, standard library only; it runs through hook-launcher like the other basic Python tools
+the global hooks run.
+"""
+from __future__ import annotations  # PEP 604 unions in annotations, on Python 3.9 (macOS's own)
+
+import fnmatch
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import types
+
+SCRIPT = "git-large-files"
+DEFAULT_LIMIT_KB = 500
+KEYS = ("limit-kb", "allow")
+HINT = ("hint: commit large files with Git LFS, or raise `limit-kb:` or add `allow: <glob>` in "
+        ".large-files at the repository root.")
+
+
+class Fail(Exception):
+    """An error that ends the run with exit 2."""
+
+
+def git(*args: str, cwd: pathlib.Path | None = None, stdin: bytes | None = None) -> bytes:
+    r = subprocess.run(["git", *args], cwd=cwd, input=stdin, capture_output=True)
+    if r.returncode != 0:
+        raise Fail(f"git {' '.join(args[:2])} failed: {r.stderr.decode(errors='replace').strip()}")
+    return r.stdout
+
+
+def load_config(root: pathlib.Path) -> tuple[int, list[str]]:
+    """-> (limit in kilobytes, allow globs) from `.large-files`."""
+    limit, allow = DEFAULT_LIMIT_KB, []
+    path = root / ".large-files"
+    if not path.is_file():
+        return limit, allow
+    try:
+        text = path.read_text(errors="replace")
+    except OSError as e:
+        raise Fail(f"cannot read {path}: {e.strerror}")
+    for n, raw in enumerate(text.splitlines(), 1):
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        key, sep, value = line.partition(":")
+        key, value = key.strip(), value.strip()
+        if not sep or key not in KEYS:
+            raise Fail(f"{path.name}:{n}: unknown key {key!r} (known: {', '.join(KEYS)})")
+        if key == "limit-kb":
+            if not value.isdigit() or int(value) < 1:
+                raise Fail(f"{path.name}:{n}: limit-kb needs a whole number of at least 1, "
+                           f"not {value!r}")
+            limit = int(value)
+        elif not value:
+            raise Fail(f"{path.name}:{n}: allow needs a glob")
+        else:
+            allow.append(value)
+    return limit, allow
+
+
+def allowed(rel: str, globs: list[str]) -> bool:
+    base = rel.rsplit("/", 1)[-1]
+    for g in globs:
+        if fnmatch.fnmatchcase(base if "/" not in g else rel, g):
+            return True
+    return False
+
+
+def staged_blobs(root: pathlib.Path) -> list[tuple[str, str]]:
+    """(path, blob id) of every staged added, modified, renamed or copied file, submodules
+    excluded. Renames are not detected, so a renamed file is simply an added one."""
+    out = git("diff", "--cached", "--raw", "-z", "--no-abbrev", "--no-renames",
+              "--diff-filter=ACMR", cwd=root).decode(errors="surrogateescape")
+    fields = [f for f in out.split("\0") if f]
+    found = []
+    # -z --raw: `:<old mode> <new mode> <old id> <new id> <status>`, then the path.
+    for i in range(0, len(fields) - 1, 2):
+        meta = fields[i].lstrip(":").split()
+        if len(meta) == 5 and meta[1] != "160000":
+            found.append((fields[i + 1], meta[3]))
+    return found
+
+
+def blob_sizes(root: pathlib.Path, ids: list[str]) -> dict[str, int]:
+    out = git("cat-file", "--batch-check=%(objectname) %(objectsize)", cwd=root,
+              stdin=("\n".join(ids) + "\n").encode())
+    sizes = {}
+    for line in out.decode().splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[1].isdigit():
+            sizes[parts[0]] = int(parts[1])
+    return sizes
+
+
+def fleet_decl(fd: str, args: list[str]) -> tuple[int, str]:
+    """-> (exit status, stdout) of `fleet-decl ARGS`. The Python fleet-decl runs IN THIS PROCESS:
+    each launch is a python3 start. Compiled with exec rather than imported, so no __pycache__
+    lands beside the installed tool, and with fleet-decl's main()'s exit codes: any defect is 2,
+    the record unusable, never 1 ("not declared"), which would skip the check. A fleet-decl that
+    is not Python (no python3 shebang) is launched. Same call as us-spelling-lint's."""
+    try:
+        src = pathlib.Path(fd).read_bytes()
+    except OSError:
+        return 2, ""
+    first = src.split(b"\n", 1)[0]
+    if not (first.startswith(b"#!") and b"python3" in first):
+        r = subprocess.run([fd, *args], capture_output=True, text=True)
+        return r.returncode, r.stdout
+    global _DECL_MODULE
+    try:
+        if _DECL_MODULE is None:
+            mod = types.ModuleType("fleet_decl")
+            mod.__file__ = fd
+            exec(compile(src, fd, "exec", dont_inherit=True), mod.__dict__)
+            mod.say_err = lambda _text: None
+            _DECL_MODULE = mod
+        mod = _DECL_MODULE
+        mod.OUT[:] = []
+        try:
+            mod.run(list(args))
+            rc = 0
+        except mod.Exit as e:
+            rc = e.code if isinstance(e.code, int) else 2
+    except Exception:   # noqa: BLE001 -- fleet-decl's own main() maps every defect to 2
+        return 2, ""
+    out = "".join(mod.OUT)
+    mod.OUT[:] = []
+    return (rc, out) if rc in (0, 1) else (rc if rc >= 2 else 2, "")
+
+
+_DECL_MODULE = None
+
+
+def applies_here(top: pathlib.Path) -> bool:
+    """Whether the hook applies to this repository (see RUNNING AS A GIT CONFIGURED HOOK)."""
+    fd = shutil.which("fleet-decl")
+    record = os.environ.get("FLEET_RECORD") or os.path.expanduser("~/Devel/mani.yaml")
+    if fd is None or not os.path.isfile(record):
+        return False  # a machine with no fleet: never block its commits
+    rc, _ = fleet_decl(fd, ["--project", str(top)])
+    if rc == 1:
+        return False
+    if rc != 0:
+        raise Fail(f"the fleet manifest could not be read (fleet-decl exit {rc}); "
+                   f"the size check did not run -- refusing")
+    rc, tags = fleet_decl(fd, [str(top), "tags"])
+    words = re.sub(r"[\[\],]", " ", tags if rc == 0 else "").split()
+    return "upstream" not in words
+
+
+def main(argv: list[str]) -> int:
+    hook = False
+    it = iter(argv)
+    for a in it:
+        if a == "--hook":
+            if next(it, None) != "pre-commit":
+                raise Fail("--hook needs pre-commit")
+            hook = True
+        elif a in ("-h", "--help"):
+            print(__doc__)
+            return 0
+        else:
+            raise Fail(f"unknown argument {a!r}")
+    start = pathlib.Path.cwd()
+    r = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=start, capture_output=True,
+                       text=True)
+    if r.returncode != 0:
+        if hook:
+            return 0  # no work tree, nothing to commit
+        raise Fail("not inside a git work tree")
+    root = pathlib.Path(r.stdout.strip())
+    if hook and not applies_here(root):
+        return 0
+    limit_kb, allow = load_config(root)
+    blobs = [(p, b) for p, b in staged_blobs(root) if not allowed(p, allow)]
+    if not blobs:
+        return 0
+    sizes = blob_sizes(root, sorted({b for _, b in blobs}))
+    over = []
+    for path, blob in blobs:
+        size = sizes.get(blob)
+        if size is None:
+            raise Fail(f"cannot read the size of {path} ({blob})")
+        if size > limit_kb * 1024:
+            over.append((path, size))
+    for path, size in over:
+        print(f"{SCRIPT}: {path}: {size / 1024:,.1f} KB is over the {limit_kb} KB limit",
+              file=sys.stderr)
+    if over:
+        print(HINT, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except Fail as e:
+        print(f"{SCRIPT}: {e}", file=sys.stderr)
+        sys.exit(2)

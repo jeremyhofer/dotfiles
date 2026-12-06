@@ -1,0 +1,270 @@
+#!/usr/bin/env python3
+"""typo-lint: refuse a commit whose ADDED lines hold a common misspelling.
+
+usage: typo-lint [--hook pre-commit]
+
+WHY. A typo in a document, a comment or a message is cheap to fix before the commit and costs a
+follow-up commit after it. codespell's default dictionaries hold the unambiguous misspellings
+(`teh`, `recieve`), few enough false positives that a gate over them stays switched on.
+
+WHAT IT CHECKS. Only the lines a commit ADDS (one `git diff --cached -U0` for the whole commit),
+in every staged text file: a binary file (one git calls binary: it has no added lines in the diff)
+and a submodule are skipped, and so is a path the skip rules below name. Text goes to codespell on
+standard input with codespell's DEFAULT dictionaries, and nothing else: not the British-to-American
+one, which is us-spelling-lint's, so the two hooks never report the same word. Because it judges
+only what a commit adds, no repository's existing text fails it on the day it ships; a rewritten
+line counts as added, so touching an old line surfaces its old defects too. Requires `codespell`
+on PATH; without it the tool exits 2 and says so, because a gate whose engine is missing is no
+gate.
+
+CONFIG IS CODESPELL'S OWN. The tool runs codespell from the repository root, so a `.codespellrc`
+there is read by codespell itself: `ignore-words-list`, `ignore-regex`, `dictionary` and the rest
+work as they do by hand. ONE key is the tool's to apply, because lines reach codespell on standard
+input, where codespell's own `skip` never matches a path: the `[codespell]` section's `skip`
+(comma-separated globs, read from the working tree), applied to each staged path before its lines
+are fed. A glob is tried against the whole path from the repository root, against the file name,
+and against each leading directory (so `node_modules` skips everything under it). A built-in
+default skip is always on, for generated lockfiles: `package-lock.json`, `*.lock`,
+`pnpm-lock.yaml`. A `.codespellrc` that cannot be parsed is an error (exit 2). A single occurrence
+is accepted with an inline `codespell:ignore <word>` comment on the line, which codespell handles.
+
+RUNNING AS A GIT CONFIGURED HOOK. `--hook pre-commit` first decides whether the repository is one
+this rule applies to, as us-spelling-lint does: it must be listed in the fleet manifest
+(`fleet-decl --project <toplevel>` exits 0) and must not be tagged `upstream`. Any other
+repository exits 0 silently, and so does a machine with no fleet (`fleet-decl` not on PATH, or no
+manifest file); a manifest that EXISTS but cannot be read refuses (exit 2). Without `--hook` the
+tool checks the staged change in any repository.
+
+OUTPUT. `path:line: <word> ==> <suggestion>` on stdout, then one hint line. Exit 0 clean, 1
+findings, 2 error (codespell missing, an unreadable manifest, a bad `.codespellrc`, git or
+codespell failing).
+
+WHY THE ADDED-LINE AND FLEET-DECL CODE IS NOT SHARED WITH us-spelling-lint. The base installs each
+tool as one standalone file that a hook runs by itself, and no tool imports another (leak-guard
+and us-spelling-lint each carry their own copy of the in-process fleet-decl call), so there is
+no library directory to load from. This tool also needs less than us-spelling-lint's extraction:
+that one reads each staged file and one diff per file to skip markdown fences and code spans,
+which a plain typo check does not do; here one diff gives every added line and its number. The
+copy of the fleet-decl call must be fixed in each tool if it changes. Python 3.9 or later,
+standard library only; it runs through hook-launcher.
+"""
+from __future__ import annotations  # PEP 604 unions in annotations, on Python 3.9 (macOS's own)
+
+import configparser
+import fnmatch
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import types
+
+SCRIPT = "typo-lint"
+DEFAULT_SKIP = ["package-lock.json", "*.lock", "pnpm-lock.yaml"]
+HINT = ("hint: fix the word, or add it to `ignore-words-list` (or a path to `skip`) in "
+        ".codespellrc at the repository root, or end the line with a `codespell:ignore <word>` "
+        "comment.")
+HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+
+
+class Fail(Exception):
+    """An error that ends the run with exit 2."""
+
+
+def skip_globs(root: pathlib.Path) -> list[str]:
+    """The built-in defaults plus the `skip` of the [codespell] section of `.codespellrc`."""
+    globs = list(DEFAULT_SKIP)
+    path = root / ".codespellrc"
+    if not path.is_file():
+        return globs
+    cp = configparser.ConfigParser(interpolation=None, strict=False)
+    try:
+        cp.read_string(path.read_text(errors="replace"))
+    except (OSError, configparser.Error) as e:
+        raise Fail(f"cannot read {path}: {e}")
+    if cp.has_option("codespell", "skip"):
+        globs += [g.strip() for g in cp.get("codespell", "skip").replace("\n", ",").split(",")
+                  if g.strip()]
+    return globs
+
+
+def skipped(rel: str, globs: list[str]) -> bool:
+    parts = rel.split("/")
+    base = parts[-1]
+    prefixes = ["/".join(parts[:i]) for i in range(1, len(parts))]
+    for g in globs:
+        g = g[2:] if g.startswith("./") else g
+        g = g.rstrip("/")
+        if any(fnmatch.fnmatchcase(c, g) for c in [rel, base, *prefixes]):
+            return True
+    return False
+
+
+def unquote(path: str) -> str:
+    """A path as git quotes it in a diff header: C-style escapes inside double quotes."""
+    if not (path.startswith('"') and path.endswith('"')):
+        return path
+    raw = path[1:-1].encode("latin-1", errors="backslashreplace")
+    return re.sub(rb"\\(?:([0-7]{3})|(.))", lambda m: bytes([int(m.group(1), 8)]) if m.group(1)
+                  else {b"n": b"\n", b"t": b"\t", b'"': b'"', b"\\": b"\\"}.get(m.group(2),
+                                                                                 m.group(2)),
+                  raw).decode("utf-8", errors="replace")
+
+
+def added_lines(root: pathlib.Path) -> list[tuple[str, int, str]]:
+    """(path, line number, text) of every line the staged change adds, in one git launch."""
+    r = subprocess.run(["git", "-c", "core.quotePath=false", "diff", "--cached", "-U0", "-M",
+                        "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/",
+                        "--dst-prefix=b/", "--diff-filter=ACMR"],
+                       cwd=root, capture_output=True)
+    if r.returncode != 0:
+        raise Fail(f"git diff failed: {r.stderr.decode(errors='replace').strip()}")
+    found: list[tuple[str, int, str]] = []
+    path: str | None = None
+    in_hunk = gitlink = False
+    line_no = 0
+    for raw in r.stdout.decode(errors="replace").split("\n"):
+        if raw.startswith("diff --git "):
+            path, in_hunk, gitlink = None, False, False
+        elif not in_hunk:
+            # A file's header: its new path, whether it is a submodule, then its first hunk.
+            if raw.startswith("+++ "):
+                name = raw[4:].split("\t", 1)[0]
+                name = unquote(name) if name.startswith('"') else name
+                path = name[2:] if name.startswith("b/") else None  # /dev/null: a deletion
+            elif raw.endswith(" 160000") and raw.startswith(("index ", "new file mode ")):
+                gitlink = True  # a submodule's diff lines are a commit id, not text
+            else:
+                m = HUNK.match(raw)
+                if m and path is not None and not gitlink:
+                    in_hunk, line_no = True, int(m.group(1))
+        else:
+            m = HUNK.match(raw)
+            if m:
+                line_no = int(m.group(1))
+            elif raw.startswith("+"):
+                found.append((path or "", line_no, raw[1:].rstrip("\r").replace("\r", " ")))
+                line_no += 1
+    return found
+
+
+def run_codespell(cs: str, root: pathlib.Path, feed: list[tuple[str, int, str]]):
+    """Findings as (path, line, 'word ==> suggestion'). Run from ROOT so codespell reads the
+    repository's own `.codespellrc`."""
+    r = subprocess.run([cs, "-"], cwd=root, input="\n".join(t for _, _, t in feed) + "\n",
+                       capture_output=True, text=True, errors="replace")
+    if r.returncode not in (0, 65):
+        raise Fail(f"codespell failed (exit {r.returncode}): {r.stderr.strip()}")
+    findings = []
+    cur = None
+    for line in r.stdout.split("\n"):
+        m = re.match(r"^(\d+): ", line)
+        if m:
+            cur = feed[int(m.group(1)) - 1]
+        elif line.startswith("\t") and cur is not None:
+            findings.append((cur[0], cur[1], line.strip()))
+    return findings
+
+
+def fleet_decl(fd: str, args: list[str]) -> tuple[int, str]:
+    """-> (exit status, stdout) of `fleet-decl ARGS`. The Python fleet-decl runs IN THIS PROCESS:
+    each launch is a python3 start. Compiled with exec rather than imported, so no __pycache__
+    lands beside the installed tool, and with fleet-decl's main()'s exit codes: any defect is 2,
+    the record unusable, never 1 ("not declared"), which would skip the check. A fleet-decl that
+    is not Python (no python3 shebang) is launched. Same call as us-spelling-lint's."""
+    try:
+        src = pathlib.Path(fd).read_bytes()
+    except OSError:
+        return 2, ""
+    first = src.split(b"\n", 1)[0]
+    if not (first.startswith(b"#!") and b"python3" in first):
+        r = subprocess.run([fd, *args], capture_output=True, text=True)
+        return r.returncode, r.stdout
+    global _DECL_MODULE
+    try:
+        if _DECL_MODULE is None:
+            mod = types.ModuleType("fleet_decl")
+            mod.__file__ = fd
+            exec(compile(src, fd, "exec", dont_inherit=True), mod.__dict__)
+            mod.say_err = lambda _text: None
+            _DECL_MODULE = mod
+        mod = _DECL_MODULE
+        mod.OUT[:] = []
+        try:
+            mod.run(list(args))
+            rc = 0
+        except mod.Exit as e:
+            rc = e.code if isinstance(e.code, int) else 2
+    except Exception:   # noqa: BLE001 -- fleet-decl's own main() maps every defect to 2
+        return 2, ""
+    out = "".join(mod.OUT)
+    mod.OUT[:] = []
+    return (rc, out) if rc in (0, 1) else (rc if rc >= 2 else 2, "")
+
+
+_DECL_MODULE = None
+
+
+def applies_here(top: pathlib.Path) -> bool:
+    """Whether the hook applies to this repository (see RUNNING AS A GIT CONFIGURED HOOK)."""
+    fd = shutil.which("fleet-decl")
+    record = os.environ.get("FLEET_RECORD") or os.path.expanduser("~/Devel/mani.yaml")
+    if fd is None or not os.path.isfile(record):
+        return False  # a machine with no fleet: never block its commits
+    rc, _ = fleet_decl(fd, ["--project", str(top)])
+    if rc == 1:
+        return False
+    if rc != 0:
+        raise Fail(f"the fleet manifest could not be read (fleet-decl exit {rc}); "
+                   f"the typo check did not run -- refusing")
+    rc, tags = fleet_decl(fd, [str(top), "tags"])
+    words = re.sub(r"[\[\],]", " ", tags if rc == 0 else "").split()
+    return "upstream" not in words
+
+
+def main(argv: list[str]) -> int:
+    hook = False
+    it = iter(argv)
+    for a in it:
+        if a == "--hook":
+            if next(it, None) != "pre-commit":
+                raise Fail("--hook needs pre-commit")
+            hook = True
+        elif a in ("-h", "--help"):
+            print(__doc__)
+            return 0
+        else:
+            raise Fail(f"unknown argument {a!r}")
+    start = pathlib.Path.cwd()
+    r = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=start, capture_output=True,
+                       text=True)
+    if r.returncode != 0:
+        if hook:
+            return 0  # no work tree, nothing to commit
+        raise Fail("not inside a git work tree")
+    root = pathlib.Path(r.stdout.strip())
+    if hook and not applies_here(root):
+        return 0
+    cs = shutil.which("codespell")
+    if cs is None:
+        raise Fail("codespell is not installed or not on PATH; this gate cannot run without it")
+    globs = skip_globs(root)
+    feed = [(p, n, t) for p, n, t in added_lines(root) if t.strip() and not skipped(p, globs)]
+    if not feed:
+        return 0
+    findings = sorted(run_codespell(cs, root, feed), key=lambda f: (f[0], f[1]))
+    for path, n, what in findings:
+        print(f"{path}:{n}: {what}")
+    if findings:
+        print(HINT)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except Fail as e:
+        print(f"{SCRIPT}: {e}", file=sys.stderr)
+        sys.exit(2)

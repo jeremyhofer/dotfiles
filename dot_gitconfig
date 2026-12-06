@@ -114,6 +114,17 @@
 [hook "conflict-markers-pre-push"]
 	command = \"$HOME/.local/bin/hook-launcher\" \"$HOME/.local/bin/git-conflict-markers\" pre-push
 	event = pre-push
+# Refuses a commit that stages a file over the repository's size limit (500 KB; `.large-files` at the
+# repository root changes it or allows a path), and one whose added lines hold a common misspelling
+# (codespell's default dictionaries, settings from the repository's own `.codespellrc`). Both apply
+# only where us-spelling-lint does: a repository the fleet manifest lists and does not tag
+# `upstream`, and never on a machine with no manifest. Basic Python tools, run through hook-launcher.
+[hook "large-files-pre-commit"]
+	command = \"$HOME/.local/bin/hook-launcher\" \"$HOME/.local/bin/git-large-files\" --hook pre-commit
+	event = pre-commit
+[hook "typo-lint-pre-commit"]
+	command = \"$HOME/.local/bin/hook-launcher\" \"$HOME/.local/bin/typo-lint\" --hook pre-commit
+	event = pre-commit
 # The private layer is included LAST so it can override anything above: git expands an include where
 # it appears, and for a single-valued key the last value read wins. A domain can therefore change a
 # base default (for example `ai-coauthor.enabled = false`) without editing this file.

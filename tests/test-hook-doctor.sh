@@ -43,11 +43,12 @@ git_q() { GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c user.email=t@
 mkdir -p "$tmp/srcbin"
 ln -sf "$base/private_dot_local/bin/executable_fleet-decl" "$tmp/srcbin/fleet-decl"
 PATH="$tmp/srcbin:$PATH"; export PATH
+command -v codespell >/dev/null 2>&1 || { bad "codespell on PATH" "typo-lint refuses every commit without it"; exit 1; }
 command -v gitleaks >/dev/null 2>&1 || { bad "gitleaks on PATH" "git-secret-scan refuses every commit without it"; exit 1; }
 
 # --- fixtures -------------------------------------------------------------------------------------
 fh="$tmp/home"; mkdir -p "$fh/.dotlocal" "$fh/.local/bin" "$fh/.config/gitleaks"
-for s in leak-guard run-repo-gates git-secret-scan hook-launcher; do
+for s in leak-guard run-repo-gates git-secret-scan hook-launcher git-large-files typo-lint; do
   cp "$base/private_dot_local/bin/executable_$s" "$fh/.local/bin/$s"; chmod +x "$fh/.local/bin/$s"
 done
 [ -r "$base/dot_config/gitleaks/floor.toml" ] || { bad "the secret scan's floor config" "missing at $base/dot_config/gitleaks/floor.toml"; exit 1; }
@@ -60,10 +61,16 @@ printf 'private-url=private-host\\.example\nprobe-marker=ZZP-9999\n' > "$fh/.dot
 : > "$tmp/gcfg"
 git config --file "$base/dot_gitconfig" --get-regexp '^hook\.(publish-guard|repo-gates)-' > "$tmp/shipped-guard"
 git config --file "$base/dot_gitconfig" --get-regexp '^hook\.secret-scan\.' > "$tmp/shipped-scan"
+git config --file "$base/dot_gitconfig" --get-regexp '^hook\.(large-files|typo-lint)-pre-commit\.' > "$tmp/shipped-gates"
 [ "$(wc -l < "$tmp/shipped-guard" | tr -d ' ')" = 12 ] && [ "$(wc -l < "$tmp/shipped-scan" | tr -d ' ')" = 2 ] \
   || { bad "shipped hook entries" "guard: $(cat "$tmp/shipped-guard") / scan: $(cat "$tmp/shipped-scan")"; exit 1; }
+[ "$(wc -l < "$tmp/shipped-gates" | tr -d ' ')" = 4 ] \
+  || { bad "shipped content-check entries" "$(cat "$tmp/shipped-gates")"; exit 1; }
 while IFS= read -r line; do git config --file "$tmp/gcfg" --add "${line%% *}" "${line#* }"; done < "$tmp/shipped-guard"
 cp "$tmp/gcfg" "$tmp/gcfg-noscan"
+cp "$tmp/gcfg-noscan" "$tmp/gcfg-nogates"
+while IFS= read -r line; do git config --file "$tmp/gcfg" --add "${line%% *}" "${line#* }"; done < "$tmp/shipped-gates"
+while IFS= read -r line; do git config --file "$tmp/gcfg-noscan" --add "${line%% *}" "${line#* }"; done < "$tmp/shipped-gates"
 while IFS= read -r line; do git config --file "$tmp/gcfg" --add "${line%% *}" "${line#* }"; done < "$tmp/shipped-scan"
 : > "$tmp/gcfg-empty"
 devel="$tmp/fleet"; mkdir -p "$devel"
@@ -359,6 +366,55 @@ mv "$fh/.config/gitleaks/floor.toml" "$fh/.config/gitleaks/floor.toml.off"
 s6=$(run "$tmp/gcfg" check)
 want "S6 a scan refusing a clean input -> SCAN-BLOCKED, not SCAN-DARK" "SCAN-BLOCKED" "$s6"
 mv "$fh/.config/gitleaks/floor.toml.off" "$fh/.config/gitleaks/floor.toml"
+
+# --- C1-C8: the content checks (git-large-files, typo-lint), probed on pre-commit ----------------
+# Same shape as the scan: a clean input must pass and a planted one (16 MB of zeros; the word teh)
+# must be refused BY the tool, every other pre-commit entry switched off.
+c1=$(run "$tmp/gcfg" check)
+want "C1 the size check is live -> SIZE-GATED" "SIZE-GATED 1 " "$c1"
+want "C1 the typo check is live -> TYPO-GATED" "TYPO-GATED 1 " "$c1"
+lacks "C1 no content-check finding" "-DARK" "$c1"
+git_q -C "$k" config hook.large-files-pre-commit.enabled false
+c2=$(run "$tmp/gcfg" check)
+want "C2 size check disabled locally -> SIZE-DARK" "SIZE-DARK" "$c2"
+want "C2 names the repo" "work/k — SIZE-DARK" "$c2"
+want "C2 exit 1" " rc=1" "$c2"
+want "C2 the typo check is still GATED" "TYPO-GATED 1 " "$c2"
+c2p=$(run "$tmp/gcfg" check --path "$k")
+want "C2 --path on the same repo -> SIZE-DARK" "SIZE-DARK" "$c2p"
+want "C2 --path exit 1" " rc=1" "$c2p"
+git_q -C "$k" config --unset hook.large-files-pre-commit.enabled
+git_q -C "$k" config hook.typo-lint-pre-commit.command true
+c3=$(run "$tmp/gcfg" check)
+want "C3 typo command replaced -> TYPO-DARK" "TYPO-DARK" "$c3"
+want "C3 the size check is still GATED" "SIZE-GATED 1 " "$c3"
+git_q -C "$k" config --unset hook.typo-lint-pre-commit.command
+# A refusal by something other than the tool is not coverage: the entry is replaced by a command that
+# refuses only a staged path of the probe's kind, and does not name it as the tool does.
+git_q -C "$k" config hook.large-files-pre-commit.command 'git diff --cached --name-only | grep -q size-probe && { echo refused >&2; exit 1; }; exit 0'
+c4=$(run "$tmp/gcfg" check)
+want "C4 a refusal by something else -> SIZE-DARK" "refused by something else" "$c4"
+lacks "C4 not counted as gated" "SIZE-GATED 1 " "$c4"
+git_q -C "$k" config --unset hook.large-files-pre-commit.command
+# A tool that refuses a clean input is BLOCKED, not DARK.
+mv "$fh/.local/bin/typo-lint" "$fh/.local/bin/typo-lint.off"
+c5=$(run "$tmp/gcfg" check)
+want "C5 a tool that cannot run refuses a clean input -> TYPO-BLOCKED" "TYPO-BLOCKED" "$c5"
+mv "$fh/.local/bin/typo-lint.off" "$fh/.local/bin/typo-lint"
+# No entry in global config -> a machine-wide finding.
+c6=$(run "$tmp/gcfg-nogates" check)
+want "C6 no global entries -> SIZE-OFF" "SIZE-OFF" "$c6"
+want "C6 and TYPO-OFF" "TYPO-OFF" "$c6"
+want "C6 exit 1" " rc=1" "$c6"
+# The checks apply only to a fleet member: outside the manifest the tools are silent by design, so
+# the probe must not read that as a hole.
+printf 'projects:\n  other:\n    path: work/zz\n    scope: %s/work/zz\n' "$devel" > "$tmp/mani.yaml"
+c7=$(run "$tmp/gcfg" check --path "$k")
+lacks "C7 a worktree outside the manifest is not probed" "SIZE-" "$c7"
+lacks "C7 nor typo-probed" "TYPO-" "$c7"
+manifest work/k
+c8=$(run "$tmp/gcfg" explain SIZE-DARK)
+want "C8 explain knows the content-check verdicts" "FAIL-OPEN" "$c8"
 
 # --- N1-N3: the probe marker is the DOMAIN's: a probe-marker= line in git-leak-policy -------------
 # The probe plants a token the domain's markers match. Nothing in the tool knows any domain's

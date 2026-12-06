@@ -1,0 +1,278 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = ["pytest==8.4.2"]
+# ///
+"""Tests for git-large-files, the global pre-commit hook that refuses a staged file over the
+repository's size limit.
+
+Run: python3 tests/apply-suites.py run suite-git-large-files
+ or: uv run --script tests/test-git-large-files.py [-k <pattern>]
+
+Most cases make real commits in a scratch HOME whose only git config is the hook entry read from
+this repository's `dot_gitconfig`, run through the real hook-launcher and the real fleet-decl, so
+what is tested is the wiring a machine gets. A fleet manifest names the scratch repository; a case
+about applicability changes or removes it. What is held:
+
+* a file over the limit is refused naming its path, its size and the limit, and the same file under
+  it commits; the boundary is exact (a file of exactly the limit commits, one byte more does not);
+* `.large-files`: `limit-kb` raises and lowers the limit, `allow` skips a path (a glob without a
+  slash at any depth, one with a slash from the root), an unknown key and a bad limit are errors;
+* an added, a modified and a renamed file are each checked, a deleted one is not, and a Git LFS
+  pointer (a small blob) passes;
+* a repository the manifest does not list, one tagged `upstream`, a machine with no manifest and a
+  machine with no fleet-decl all commit untouched, while an unreadable manifest refuses.
+"""
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+BIN = ROOT / "private_dot_local/bin"
+TOOL = BIN / "executable_git-large-files"
+HOOK = "large-files-pre-commit"
+KB = 1024
+
+
+@pytest.fixture
+def env(tmp_path):
+    home = tmp_path / "home"
+    bindir = home / ".local/bin"
+    bindir.mkdir(parents=True)
+    for src, name in ((TOOL, "git-large-files"), (BIN / "executable_hook-launcher", "hook-launcher"),
+                      (BIN / "executable_fleet-decl", "fleet-decl")):
+        shutil.copy(src, bindir / name)
+        (bindir / name).chmod(0o755)
+    cfg = tmp_path / "gitconfig"
+    cfg.write_text("[user]\n\tname = T\n\temail = t@example.invalid\n[commit]\n\tgpgsign = false\n"
+                   "[init]\n\tdefaultBranch = main\n")
+    for key in ("command", "event"):
+        val = subprocess.run(["git", "config", "--file", str(ROOT / "dot_gitconfig"), "--get",
+                              f"hook.{HOOK}.{key}"], capture_output=True, text=True)
+        assert val.returncode == 0, f"dot_gitconfig declares no hook.{HOOK}.{key}"
+        subprocess.run(["git", "config", "--file", str(cfg), f"hook.{HOOK}.{key}",
+                        val.stdout.strip()], check=True)
+    work = tmp_path / "work"
+    record = tmp_path / "mani.yaml"
+    record.write_text(f"projects:\n  work:\n    scope: {work}\n    tags: [internal]\n")
+    e = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    e.pop("DOTFILES_MISE_SHIMS", None)
+    e.update(HOME=str(home), GIT_CONFIG_GLOBAL=str(cfg), GIT_CONFIG_NOSYSTEM="1",
+             XDG_CONFIG_HOME=str(home / ".config"), FLEET_RECORD=str(record),
+             PATH=f"{bindir}{os.pathsep}{os.environ['PATH']}")
+    run(e, tmp_path, "init", "-q", str(work))
+    return work, record, e
+
+
+def run(e, cwd, *args, check=True):
+    p = subprocess.run(["git", *args], cwd=cwd, env=e, capture_output=True, text=True)
+    if check and p.returncode != 0:
+        raise AssertionError(f"git {' '.join(args)} failed ({p.returncode}):\n{p.stderr}")
+    return p
+
+
+def bare_path(e, name="bare-path"):
+    """A PATH holding only the tools a hook needs, so a tool the real PATH has (the machine's own
+    fleet-decl, say) cannot answer for one a case removed."""
+    bare = Path(e["HOME"]) / name
+    bare.mkdir(exist_ok=True)
+    for tool in ("git", "python3", "yq"):
+        found = shutil.which(tool)
+        assert found, f"{tool} is needed on PATH by this suite"
+        if not (bare / tool).exists():
+            (bare / tool).symlink_to(found)
+    return bare
+
+
+def put(w, name, size, fill=b"x"):
+    path = w / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(fill * size)
+
+
+def commit(e, w, *paths):
+    run(e, w, "add", "--", *paths)
+    return run(e, w, "commit", "-qm", "m", check=False)
+
+
+def refused(p, *words):
+    assert p.returncode != 0, "the commit was not refused"
+    assert "git-large-files" in p.stderr, p.stderr
+    for word in words:
+        assert word in p.stderr, f"{word!r} missing from:\n{p.stderr}"
+
+
+def test_over_the_default_limit_is_refused_naming_path_size_and_limit(env):
+    w, _, e = env
+    put(w, "big.bin", 600 * KB)
+    p = commit(e, w, "big.bin")
+    refused(p, "big.bin", "600.0 KB", "500 KB", "hint:")
+
+
+def test_under_the_limit_commits(env):
+    w, _, e = env
+    put(w, "small.bin", 400 * KB)
+    assert commit(e, w, "small.bin").returncode == 0
+
+
+def test_the_limit_is_exact(env):
+    w, _, e = env
+    put(w, "exact.bin", 500 * KB)
+    assert commit(e, w, "exact.bin").returncode == 0, "a file of exactly the limit was refused"
+    put(w, "one-more.bin", 500 * KB + 1)
+    refused(commit(e, w, "one-more.bin"), "one-more.bin")
+
+
+def test_a_refused_commit_names_every_file_not_just_the_first(env):
+    w, _, e = env
+    put(w, "a.bin", 600 * KB)
+    put(w, "b.bin", 700 * KB)
+    put(w, "ok.txt", 10)
+    refused(commit(e, w, "a.bin", "b.bin", "ok.txt"), "a.bin", "b.bin")
+
+
+def test_config_limit_raises_and_lowers(env):
+    w, _, e = env
+    (w / ".large-files").write_text("# a bigger repository\nlimit-kb: 2000  # two megabytes\n")
+    put(w, "big.bin", 600 * KB)
+    assert commit(e, w, ".large-files", "big.bin").returncode == 0
+    (w / ".large-files").write_text("limit-kb: 1\n")
+    put(w, "mid.bin", 2 * KB)
+    refused(commit(e, w, ".large-files", "mid.bin"), "mid.bin", "1 KB")
+
+
+def test_allow_glob_without_slash_matches_at_any_depth(env):
+    w, _, e = env
+    (w / ".large-files").write_text("allow: *.png\n")
+    put(w, "deep/er/pic.png", 600 * KB)
+    assert commit(e, w, ".large-files", "deep/er/pic.png").returncode == 0
+    put(w, "deep/er/pic.bin", 600 * KB)
+    refused(commit(e, w, "deep/er/pic.bin"), "pic.bin")
+
+
+def test_allow_glob_with_slash_matches_from_the_root(env):
+    w, _, e = env
+    (w / ".large-files").write_text("allow: assets/*\n")
+    put(w, "assets/x/big.bin", 600 * KB)
+    assert commit(e, w, ".large-files", "assets/x/big.bin").returncode == 0
+    put(w, "other/assets/big.bin", 600 * KB)
+    refused(commit(e, w, "other/assets/big.bin"), "other/assets/big.bin")
+
+
+@pytest.mark.parametrize("text, fragment", [
+    ("limt-kb: 5\n", "unknown key"),
+    ("limit-kb: lots\n", "limit-kb"),
+    ("limit-kb: 0\n", "limit-kb"),
+    ("allow:\n", "allow"),
+    ("no colon here\n", "unknown key"),
+])
+def test_a_bad_config_is_an_error_not_a_pass(env, text, fragment):
+    w, _, e = env
+    (w / ".large-files").write_text(text)
+    put(w, "small.txt", 10)
+    run(e, w, "add", ".large-files", "small.txt")
+    p = run(e, w, "commit", "-qm", "m", check=False)
+    assert p.returncode != 0, "a bad .large-files let the commit through"
+    assert fragment in p.stderr and ".large-files:1" in p.stderr, p.stderr
+    direct = subprocess.run([sys.executable, str(TOOL)], cwd=w, env=e, capture_output=True, text=True)
+    assert direct.returncode == 2, direct.stderr
+
+
+def test_a_modified_file_is_checked(env):
+    w, _, e = env
+    put(w, "grow.bin", 10)
+    assert commit(e, w, "grow.bin").returncode == 0
+    put(w, "grow.bin", 600 * KB)
+    refused(commit(e, w, "grow.bin"), "grow.bin")
+
+
+def test_a_renamed_file_is_checked(env):
+    w, _, e = env
+    put(w, "old.bin", 600 * KB)
+    run(e, w, "add", "old.bin")
+    run(e, w, "commit", "-qm", "planted", "--no-verify")
+    run(e, w, "mv", "old.bin", "new.bin")
+    refused(run(e, w, "commit", "-qm", "rename", check=False), "new.bin")
+
+
+def test_a_deleted_big_file_commits(env):
+    w, _, e = env
+    put(w, "big.bin", 600 * KB)
+    run(e, w, "add", "big.bin")
+    run(e, w, "commit", "-qm", "planted", "--no-verify")
+    run(e, w, "rm", "-q", "big.bin")
+    assert run(e, w, "commit", "-qm", "remove it", check=False).returncode == 0
+
+
+def test_an_lfs_pointer_passes(env):
+    w, _, e = env
+    pointer = ("version https://git-lfs.github.com/spec/v1\n"
+               "oid sha256:" + "ab" * 32 + "\nsize 734003200\n")
+    (w / "video.mp4").write_text(pointer)
+    (w / ".gitattributes").write_text("*.mp4 filter=lfs diff=lfs merge=lfs -text\n")
+    assert commit(e, w, ".gitattributes", "video.mp4").returncode == 0
+
+
+def test_many_files_are_all_judged(env):
+    w, _, e = env
+    for i in range(40):
+        put(w, f"f{i}.txt", 10)
+    put(w, "zz-big.bin", 600 * KB)
+    refused(commit(e, w, "."), "zz-big.bin")
+
+
+def test_a_repository_the_manifest_does_not_list_is_left_alone(env):
+    w, record, e = env
+    record.write_text(f"projects:\n  other:\n    scope: {w}-elsewhere\n    tags: [internal]\n")
+    put(w, "big.bin", 600 * KB)
+    p = commit(e, w, "big.bin")
+    assert p.returncode == 0 and "git-large-files" not in p.stderr, p.stderr
+
+
+def test_an_upstream_tagged_repository_is_left_alone(env):
+    w, record, e = env
+    record.write_text(f"projects:\n  work:\n    scope: {w}\n    tags: [upstream]\n")
+    put(w, "big.bin", 600 * KB)
+    assert commit(e, w, "big.bin").returncode == 0
+
+
+def test_a_machine_with_no_manifest_file_is_left_alone(env):
+    w, record, e = env
+    record.unlink()
+    put(w, "big.bin", 600 * KB)
+    p = commit(e, w, "big.bin")
+    assert p.returncode == 0 and "git-large-files" not in p.stderr, p.stderr
+
+
+def test_a_machine_with_no_fleet_decl_is_left_alone(env):
+    w, _, e = env
+    e = dict(e, PATH=str(bare_path(e)))   # git, python3 and yq, and no fleet-decl
+    put(w, "big.bin", 600 * KB)
+    assert commit(e, w, "big.bin").returncode == 0
+    e = dict(e, PATH=f"{Path(e['HOME'])}/.local/bin{os.pathsep}{e['PATH']}")
+    assert commit(e, w, "big.bin").returncode != 0, "with fleet-decl on PATH the file was let through"
+
+
+def test_an_unreadable_manifest_refuses(env):
+    w, record, e = env
+    record.write_text("projects: [unclosed\n  - : :\n")
+    put(w, "small.txt", 10)
+    p = commit(e, w, "small.txt")
+    assert p.returncode != 0 and "manifest could not be read" in p.stderr, p.stderr
+
+
+def test_without_the_hook_flag_the_manifest_is_not_consulted(env):
+    w, record, e = env
+    record.unlink()
+    put(w, "big.bin", 600 * KB)
+    run(e, w, "add", "big.bin")
+    p = subprocess.run([sys.executable, str(TOOL)], cwd=w, env=e, capture_output=True, text=True)
+    assert p.returncode == 1 and "big.bin" in p.stderr, p.stderr
+
+
+if __name__ == "__main__":
+    sys.exit(pytest.main([__file__, *sys.argv[1:]]))
