@@ -26,6 +26,11 @@ rule off.
                        matched against the whole path from the repository root, where `*` also
                        crosses slashes (`assets/*`).
 
+A built-in allowance is always on, for generated lockfiles: `package-lock.json`, `*.lock`,
+`pnpm-lock.yaml`, at any depth (typo-lint skips the same three). A lockfile is text the package
+manager writes, routinely over the limit in a JavaScript repository (811 KB in one), so checking it
+refused every dependency change; the risk the rule guards, an accidental binary, is not a lockfile's.
+
 RUNNING AS A GIT CONFIGURED HOOK. `--hook pre-commit` first decides whether the repository is one
 this rule applies to, as us-spelling-lint does: it must be listed in the fleet manifest
 (`fleet-decl --project <toplevel>` exits 0) and must not be tagged `upstream` (a third-party clone
@@ -59,6 +64,7 @@ import types
 
 SCRIPT = "git-large-files"
 DEFAULT_LIMIT_KB = 500
+DEFAULT_ALLOW = ["package-lock.json", "*.lock", "pnpm-lock.yaml"]   # generated lockfiles, as typo-lint's
 KEYS = ("limit-kb", "allow")
 HINT = ("hint: commit large files with Git LFS, or raise `limit-kb:` or add `allow: <glob>` in "
         ".large-files at the repository root.")
@@ -231,7 +237,7 @@ def main(argv: list[str]) -> int:
     if hook and not applies_here(root):
         return 0
     limit_kb, allow = load_config(root)
-    blobs = [(p, b) for p, b in staged_blobs(root) if not allowed(p, allow)]
+    blobs = [(p, b) for p, b in staged_blobs(root) if not allowed(p, DEFAULT_ALLOW + allow)]
     if not blobs:
         return 0
     sizes = blob_sizes(root, sorted({b for _, b in blobs}))

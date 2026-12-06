@@ -42,7 +42,8 @@ with no fleet. `typo-lint` needs `codespell` on the PATH and refuses without it,
 does. `hook-doctor check` now also probes both on pre-commit and reports `SIZE-GATED`, `SIZE-DARK`,
 `SIZE-BLOCKED` and `SIZE-OFF`, and the same four for `TYPO-`. An exact rename of a file already
 over the limit commits, since history already holds its blob; a rename that also changes it is
-judged.
+judged. Generated lockfiles (`package-lock.json`, `*.lock`, `pnpm-lock.yaml`) are allowed at any
+size, so a repository needs no `.large-files` line for its lockfile.
 
 **ACTION**, per repository, when its own commits meet a refusal. A repository that needs a bigger limit
 or a path allowed adds `.large-files` at its root (`limit-kb: <n>`, `allow: <glob>`). A repository that

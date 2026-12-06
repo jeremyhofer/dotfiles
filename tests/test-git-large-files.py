@@ -16,6 +16,9 @@ about applicability changes or removes it. What is held:
 
 * a file over the limit is refused naming its path, its size and the limit, and the same file under
   it commits; the boundary is exact (a file of exactly the limit commits, one byte more does not);
+* a generated lockfile (`package-lock.json`, `*.lock`, `pnpm-lock.yaml`) over the limit commits at
+  any depth with no `.large-files`, while a file merely named like one (`package-lock.json.bak`) is
+  still checked;
 * `.large-files`: `limit-kb` raises and lowers the limit, `allow` skips a path (a glob without a
   slash at any depth, one with a slash from the root), an unknown key and a bad limit are errors;
 * an added, a modified, a copied and a renamed-and-changed file are each checked; an exact rename
@@ -144,6 +147,21 @@ def test_config_limit_raises_and_lowers(env):
     (w / ".large-files").write_text("limit-kb: 1\n")
     put(w, "mid.bin", 2 * KB)
     refused(commit(e, w, ".large-files", "mid.bin"), "mid.bin", "1 KB")
+
+
+@pytest.mark.parametrize("path", ["package-lock.json", "web/package-lock.json", "uv.lock",
+                                  "Cargo.lock", "yarn.lock", "app/pnpm-lock.yaml"])
+def test_a_generated_lockfile_over_the_limit_commits_with_no_config(env, path):
+    w, _, e = env
+    put(w, path, 811 * KB)
+    p = commit(e, w, path)
+    assert p.returncode == 0, f"{path} at 811 KB was refused:\n{p.stderr}"
+
+
+def test_a_file_merely_named_like_a_lockfile_is_checked(env):
+    w, _, e = env
+    put(w, "package-lock.json.bak", 811 * KB)
+    refused(commit(e, w, "package-lock.json.bak"), "package-lock.json.bak")
 
 
 def test_allow_glob_without_slash_matches_at_any_depth(env):
