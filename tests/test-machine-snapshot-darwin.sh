@@ -19,24 +19,30 @@ export MACHINE_SNAPSHOT_DIR="$tmp/state"
 pass=0; fail=0
 ok() { pass=$((pass + 1)); echo "  ok    $1"; }
 bad() { fail=$((fail + 1)); echo "  FAIL  $1"; }
+# A burn spends CPU time, not wall time: under the nightly's nice 10 on a loaded Mac, 3 s of wall
+# time bought 2.34 s of CPU (2026-12-06), so a wall-time loop made the figure depend on the load.
 burn() { "$py" -c "import time
-e = time.time() + $1
-while time.time() < e: pass"; }
+while time.process_time() < $1: pass"; }
 
 "$py" "$ms" record
 mkdir -p "$tmp/work"
-# Own CPU: about 3 s of a busy loop, still alive at the second sample.
+# Own CPU: 3 s of CPU in a busy loop, still alive at the second sample.
 # The marker leads the script: a sample keeps the first 200 characters of a command line, and the
 # Python executable's own path takes about 120 of them on a Mac.
 (cd "$tmp/work" && exec "$py" -c "import time  # ms-darwin-busy-marker
-e = time.time() + 3.0
-while time.time() < e: pass
-time.sleep(30)") &
+while time.process_time() < 3.0: pass
+open('$tmp/busy-done', 'w').close()
+time.sleep(60)") &
 busy=$!
-# Reaped CPU: a parent shell whose child burns about 2 s and ends before the second sample.
-(burn 2.0; sleep 30) &
+# Reaped CPU: a parent shell whose child burns 2 s of CPU and ends before the second sample.
+(burn 2.0; : > "$tmp/child-done"; sleep 60) &
 parent=$!
-sleep 5
+# The second sample waits for both burns to finish (at least 5 s, at most 45), however loaded the
+# machine is; a burn still running at 45 s is a failure the checks below report.
+waited=0
+while [ "$waited" -lt 5 ] || { [ "$waited" -lt 45 ] && ! { [ -e "$tmp/busy-done" ] && [ -e "$tmp/child-done" ]; }; }; do
+  sleep 1; waited=$((waited + 1))
+done
 "$py" "$ms" record
 ps_time=$(ps -o time= -p "$busy" | awk -F'[:.]' '{print $1 * 60 + $2 + $3 / 100}')
 
@@ -46,7 +52,7 @@ s = json.load(open(sys.argv[1]))
 busy, parent, ps_time, work = sys.argv[2], sys.argv[3], float(sys.argv[4]), sys.argv[5]
 p, q = s["procs"].get(busy), s["procs"].get(parent)
 def v(ok, msg): print(("ok " if ok else "BAD ") + msg)
-v(s.get("interval") and 3 < s["interval"] < 15, f"an interval between samples ({s.get('interval')})")
+v(s.get("interval") and 3 < s["interval"] < 60, f"an interval between samples ({s.get('interval')})")
 v(p is not None, "the busy process is in the sample")
 if p:
     v(2.4 <= p["own"] <= 3.6, f"busy process own CPU about 3 s (got {p['own']})")

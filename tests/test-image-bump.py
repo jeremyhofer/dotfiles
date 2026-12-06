@@ -1946,10 +1946,25 @@ def run_one_test(nodeid, tool_path):
     # TMPDIR as this run was given it, not this test's own: the child makes its own directories
     # under it, and a gpg home nested two levels deeper can exceed the length of a socket path.
     env = dict(os.environ, IMAGE_BUMP_TEST_TOOL=str(tool_path), TMPDIR=ORIGINAL_TMP)
-    p = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+    p = subprocess.run([sys.executable, "-m", "pytest", "-q", "-rs", "-p", "no:cacheprovider",
                         "%s::%s" % (Path(__file__).resolve(), nodeid)],
                        env=env, cwd=str(HERE), capture_output=True, text=True)
     return p.returncode, p.stdout + p.stderr
+
+
+
+def judge_mutant(status, output, name, description, test):
+    """The verdict on one mutant from its child run. Status 1 with one failure: caught. A target
+    that skipped on this machine (it needs a program not installed here, say) says nothing about
+    the mutant either way, so the mutant skips with the target's reason rather than failing as
+    uncaught; a machine where the target runs judges it. Anything else fails: a pass is a mutant
+    not caught, and status 2 to 5 is an interrupted, broken or empty run, which says nothing."""
+    if status == 0 and re.search(r"\b1 skipped\b", output) and not re.search(r"\b\d+ passed\b", output):
+        why = re.search(r"^SKIPPED \[\d+\] (.*)$", output, re.M)
+        pytest.skip("mutant %s: its target %s skipped on this machine (%s)"
+                    % (name, test, why.group(1) if why else "no reason printed"))
+    assert status == 1 and re.search(r"\b1 failed\b", output), \
+        "mutant %s (%s) was not caught by %s:\n%s" % (name, description, test, output[-3000:])
 
 
 # (id, what the mutant breaks, find, replace, the test that must fail against it). Each find occurs
@@ -2128,10 +2143,7 @@ MUTANTS = [
 @pytest.mark.parametrize("name,description,find,replace,test", MUTANTS, ids=[m[0] for m in MUTANTS])
 def test_mutant_is_caught(mutant, name, description, find, replace, test):
     status, output = run_one_test(test, mutant(find, replace))
-    # Status 1 is "tests failed"; 2 to 5 would be an interrupted, broken or empty run, which says
-    # nothing about the test.
-    assert status == 1 and re.search(r"\b1 failed\b", output), \
-        "mutant %s (%s) was not caught by %s:\n%s" % (name, description, test, output[-3000:])
+    judge_mutant(status, output, name, description, test)
 
 
 @pytest.mark.mutant

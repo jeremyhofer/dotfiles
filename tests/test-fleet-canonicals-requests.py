@@ -3967,11 +3967,25 @@ def run_one_test(nodeid, queue_path, directory):
     """Run one test of this file in a child pytest, with the queue loaded from `queue_path`."""
     # TMPDIR as this run was given it: the child makes its own directories under it.
     env = dict(os.environ, FLEET_CANONICALS_QUEUE=str(queue_path), TMPDIR=ORIGINAL_TMP)
-    p = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+    p = subprocess.run([sys.executable, "-m", "pytest", "-q", "-rs", "-p", "no:cacheprovider",
                         "-o", "markers=mutant: a mutant meta-test, run in the landing lane only",
                         "%s::%s" % (Path(__file__).resolve(), nodeid)],
                        env=env, cwd=str(HERE), capture_output=True, text=True)
     return p.returncode, p.stdout + p.stderr
+
+
+def judge_mutant(status, output, name, description, test):
+    """The verdict on one mutant from its child run. Status 1 with one failure: caught. A target
+    that skipped on this machine (it needs a program not installed here, say) says nothing about
+    the mutant either way, so the mutant skips with the target's reason rather than failing as
+    uncaught; a machine where the target runs judges it. Anything else fails: a pass is a mutant
+    not caught, and status 2 to 5 is an interrupted, broken or empty run, which says nothing."""
+    if status == 0 and re.search(r"\b1 skipped\b", output) and not re.search(r"\b\d+ passed\b", output):
+        why = re.search(r"^SKIPPED \[\d+\] (.*)$", output, re.M)
+        pytest.skip("mutant %s: its target %s skipped on this machine (%s)"
+                    % (name, test, why.group(1) if why else "no reason printed"))
+    assert status == 1 and re.search(r"\b1 failed\b", output), \
+        "mutant %s (%s) was not caught by %s:\n%s" % (name, description, test, output[-3000:])
 
 
 def _check_off(name):
@@ -4236,14 +4250,15 @@ MUTANTS = [
     ("cancel-who", "any seat may cancel another's request",
      "        if who != owner and who not in hubs:", "        if False:", "test_cancel_who_may"),
     ("cancel-claim", "a cancel that lost the claim still reports the request cancelled",
-     "        except FileNotFoundError:\n            return state_of(rid)\n        record_cancel(rid, read_request(cancelled) or {}, by, why, audit=True)",
-     "        except FileNotFoundError:\n            pass\n        record_cancel(rid, read_request(path) or read_request(QUEUE / f\"{rid}.running.json\") or {}, by, why, audit=True)",
+     "        except FileNotFoundError:\n            return state_of(rid)\n        record_cancel(rid, folder,",
+     "        except FileNotFoundError:\n            pass\n        record_cancel(rid, folder,",
      "test_a_cancel_that_loses_the_claim_race_refuses_and_the_request_runs"),
     ("unrecorded-cancel", "a withdraw killed after its rename is never recorded",
      "        record_unrecorded_cancels()\n        ctx = Pass(config())", "        ctx = Pass(config())",
      "test_a_withdraw_killed_partway_is_recorded_by_the_next_pass[before-its-audit-line]"),
     ("unrecorded-cancel-twice", "the runner writes a second audit line for a cancel already audited",
-     "audit=not seen)", "audit=True)",
+     '                if any(a.get("id") == rid and a.get("outcome") == "cancelled" for a in audit):\n',
+     "                if False:\n",
      "test_a_withdraw_killed_partway_is_recorded_by_the_next_pass[after-its-audit-line]"),
     ("hold-own-request", "a seat's request to stop itself is held for its human's prompt",
      '    if req.get("requester") == req.get("name"):\n        # A seat stopping itself', '    if False:\n        # A seat stopping itself',
@@ -4274,8 +4289,8 @@ MUTANTS = [
     ("request-requester", "request queues with no requester",
      "    if not requester:\n", "    if False:\n", "test_request_without_a_requester_is_refused"),
     ("request-queued", "request queues a second request for one canonical",
-     "    QUEUE.mkdir(parents=True, exist_ok=True)\n    pend = pending_for(name)\n    if pend:\n",
-     "    QUEUE.mkdir(parents=True, exist_ok=True)\n    pend = pending_for(name)\n    if False:\n",
+     "    pend = pending_for(name)\n    if pend:\n        die(f\"{who}: a request for",
+     "    pend = pending_for(name)\n    if False:\n        die(f\"{who}: a request for",
      "test_request_refuses_a_second_request_for_a_queued_canonical"),
     ("follow-queued", "follow runs place and queues for a canonical already queued",
      "    pend = pending_for(name)\n    if pend:\n        die(f\"follow:", "    pend = pending_for(name)\n    if False:\n        die(f\"follow:",
@@ -4344,10 +4359,7 @@ def mutant_dir():
 @pytest.mark.parametrize("name,description,find,replace,test", MUTANTS, ids=[m[0] for m in MUTANTS])
 def test_mutant_is_caught(mutant_dir, name, description, find, replace, test):
     status, output = run_one_test(test, make_mutant(mutant_dir, find, replace), mutant_dir)
-    # Status 1 is "tests failed"; 2 to 5 would be an interrupted, broken or empty run, which says
-    # nothing about the test.
-    assert status == 1 and re.search(r"\b1 failed\b", output), \
-        "mutant %s (%s) was not caught by %s:\n%s" % (name, description, test, output[-3000:])
+    judge_mutant(status, output, name, description, test)
 
 
 @pytest.mark.mutant
