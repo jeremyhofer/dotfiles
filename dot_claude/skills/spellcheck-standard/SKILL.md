@@ -1,14 +1,15 @@
 ---
 name: spellcheck-standard
-description: Use when adding, changing or reviewing a spellchecker in a project (cspell, codespell, typos, Vale), editing `.us-spelling-lint`, `flagWords`, a `cspell.config` or a `codespellrc`, running `us-spelling-lint`, or when a commit is refused for a British spelling. Also fires on "should I add a spell check", "cspell or codespell", and on adding a word to an allow-list to make a check pass. Covers the two different checks (American spelling vs general spelling), why list-based and dictionary-based checkers fail in opposite directions, what may be excluded or allowed and why a name you own is renamed instead, and how to choose and configure a project's general spellchecker.
+description: Use when adding, changing or reviewing a spellchecker in a project (cspell, codespell, typos, Vale), editing `.us-spelling-lint`, `flagWords`, a `cspell.config` or a `codespellrc`, running `us-spelling-lint`, or when a commit is refused for a British spelling. Also fires on "should I add a spell check", "cspell or codespell", and on adding a word to an allow-list to make a check pass. Covers the two different checks (American spelling vs general spelling), why list-based and dictionary-based checkers fail in opposite directions, what may be excluded or allowed and why a name you own is renamed instead, and how the machine's general typo hook (`typo-lint`, codespell) and a repository's cspell split the files between them.
 ---
 
-# Spellcheck: one American-spelling check from the machine, general spelling by project
+# Spellcheck: two checks from the machine, cspell where a repository names it
 
 **Two different checks get called "spellcheck", and mixing them is how a gate gets switched off.**
 The *American-spelling check* refuses a British form (`behaviour`) where an American one exists. It is
-one rule, the same in every repository. *General spelling* catches typos (`recieve`). How much that is
-worth depends on the project, so it is each project's choice.
+one rule, the same in every repository. *General spelling* catches typos (`recieve`). It is also one
+standard everywhere: the machine runs codespell's typo net in every repository, and a repository with
+published prose hands named paths to cspell instead.
 
 ## 1. Why the two kinds of checker matter
 
@@ -74,19 +75,22 @@ Skip the one file, or use the one-line comment instead.
    single place, `allow:` for a name used widely, `exclude:` for a file that is a quotation.
 4. If a British form slipped through, that is a gap in `us-spelling-lint`'s list; report it there.
 
-## 3. General spelling: whether, and with which tool
+## 3. General spelling: codespell everywhere, cspell on the paths a repository names
 
-Optional per project. If the project checks it, use one of two tools, and **one tool per file**
-(a repository running both scopes them to disjoint paths):
+Every repository gets the same general check, and **one tool per file**:
 
-| Choose | When |
-| --- | --- |
-| **cspell** | Published or user-facing prose; the project has a Node toolchain; a word list in the repository is worth keeping. Install from the lockfile. Put raw data, snapshots, generated output and frozen records in `ignorePaths`. |
-| **codespell, default dictionary** | A low-upkeep typo net where a word list is not worth maintaining. |
+- **codespell, default dictionaries, from the machine.** A configured git hook (`typo-lint`) runs it
+  on the lines a commit **adds**, in every repository the fleet record lists, as `us-spelling-lint`
+  does; a repository wires nothing. It is the low-upkeep typo net: a list-based checker, no word list
+  to keep.
+- **cspell, from the repository's own lockfile, on the paths it names.** Only where published or
+  user-facing prose makes a word list worth its upkeep and the repository already has a Node
+  toolchain. The repository names those paths in its `.codespellrc` `skip`, so the machine's hook
+  leaves them to cspell. Put raw data, snapshots, generated output and frozen records in cspell's
+  `ignorePaths`.
 
-Run it on **staged files at commit time**; a whole-tree run in a lint lane is a backstop, never the
-only run (a gate behind a lane goes dark when an earlier step in the lane fails). In a monorepo the
-choice is the repository's, with one configuration at its root.
+Run cspell on **staged files at commit time**; a whole-tree run in a lint lane is a backstop, never
+the only run (a gate behind a lane goes dark when an earlier step in the lane fails).
 
 **Run the checker once, as its own task, through its CLI** (`lint-spelling`, skill `naming-build-tasks`),
 never also as a linter plugin such as `@cspell/spellchecker` in ESLint. The same checker run twice over the
@@ -108,14 +112,14 @@ export default {
 };
 ```
 
-codespell fragment (`.codespellrc` or `[tool.codespell]` in `pyproject.toml`; check `codespell --help`
-for keys, they mirror the long options):
+codespell fragment. The hook reads `.codespellrc` at the repository root, and only that file: it
+applies `skip` itself, and codespell reads the rest. Check `codespell --help` for keys; they mirror
+the long options:
 
-```toml
-[tool.codespell]
-skip = "*.lock,*.svg,node_modules,data"
-ignore-words-list = "acmecalc,wint"
-quiet-level = 2
+```ini
+[codespell]
+skip = frontend/*,*.svg,data/*
+ignore-words-list = acmecalc,wint
 ```
 
 Keep `ignore-words-list` to words with no real-word collision: allowing a short token that is also
@@ -123,8 +127,9 @@ a real misspelling's target hides real typos tree-wide; skip the one file instea
 
 ## 4. Who provides what
 
-The machine provides codespell and the hook. The project provides its general spellchecker (from its
-lockfile) and its configuration. An editor's spell mode and its word lists are advisory and gate
+The machine provides codespell and both hooks (`us-spelling-lint`, `typo-lint`). A repository provides
+its `.codespellrc` where it needs one (cspell's paths in `skip`, its rare false hits in
+`ignore-words-list`) and, where it uses cspell, cspell from its own lockfile with its configuration. An editor's spell mode and its word lists are advisory and gate
 nothing.
 
 If `~/.dotlocal/skills/spellcheck-standard.md` exists, read it: it is this domain's half (which

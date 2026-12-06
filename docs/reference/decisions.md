@@ -139,7 +139,16 @@ every repository with no per-clone install. On every commit:
 2. a leak guard that refuses my private terms (internal hostnames, project ids, paths into private
    notes) outside the repos allowed to hold them, on commit and again on push
 3. an American-spelling check on added markdown lines and commit messages, in my own repos only
-4. the repository's own tracked gates, from its `.githooks/` or `.husky/` directory
+4. a general typo check, codespell's default dictionaries on the lines a commit adds, in my own
+   repos, skipping any paths a repo hands to cspell instead
+5. a size limit on staged files, 500 KB unless the repo sets its own
+6. lockfile-lint on any npm lockfile the commit changes, run from the repo's own install
+7. a refusal of leftover conflict markers, on commit and again on push
+8. the repository's own tracked gates, from its `.githooks/` or `.husky/` directory
+
+Every repo gets the same set, so a check I call standard doesn't depend on whether a repo remembered
+to wire it. The checks that need Node run from the repo's own lockfile, so a repo with no Node never
+needs one for a hook.
 
 My first version was a global `core.hooksPath` pointing at a dispatcher script that ran the guard,
 then chained to the repo's own hook. It worked until a repo set its own `core.hooksPath`, which
@@ -169,7 +178,8 @@ What it costs:
 2. One deliberate local setting can switch a hook off. I accepted that, and `hook-doctor`'s probe
    catches it.
 3. gitleaks and codespell become requirements for committing. If one is missing, the commit is
-   refused.
+   refused. So does lockfile-lint in any repo with an npm lockfile: it has to be one of that repo's
+   dev dependencies, or a commit that changes the lockfile is refused.
 
 ## 6. Tests gate every apply
 
