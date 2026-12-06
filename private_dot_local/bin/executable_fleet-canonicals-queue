@@ -14,25 +14,37 @@ verb's own checks still apply -- the pre-flight that the name can be launched, t
 freshness gate on `up`, `down` and `refresh`, a pointer that resolves -- and the runner adds the checks
 the verbs lack, listed in CHECKS below.
 
-THE TRUST IS COOPERATIVE. Anyone who can write the requests directory can write a request, and the
-runner cannot authenticate who wrote it: a request records who it claims to be from. The checks
-bound the harm instead. Four verbs only, never `--force` or `--stub`, only names the fleet record
-declares for this machine, never a session that is working, never more than a few actions an hour.
-Every request gets a result file and an audit line, so a request outside the rules is refused AND
-visible. Nothing here sends a notification of any kind.
+THE REQUESTER IS THE FOLDER IT WROTE TO. Each requester has a folder of its own, and the runner takes
+the requester from that folder, never from the file: a request whose `requester` field names anyone
+else is refused as forged (check `folder`). The folder is what a writer cannot choose. A seat's
+sandbox grants it its own folder alone (`fleet-canonicals` adds it to the seat's --settings at
+launch, and creates the folder), no seat has a grant for the root or for any other folder, and the
+same --settings deny Claude Code's file tools, which the sandbox does not bind, every other
+requester's folder. So a seat can request only as itself. A requester outside every sandbox (Jeremy
+at a terminal, `--as jeremy`) can write any folder; that is the operator, and is trusted. Before
+2026-12-05 the queue was one directory every seat could write and a request's `requester` was only
+claimed. The checks below still bound what any requester may
+do: five verbs only, never `--force` or `--stub`, only names the fleet record declares for this
+machine, never a session that is working, never more than a few actions an hour. Every request gets
+a result file and an audit line, so a request outside the rules is refused AND visible. Nothing here
+sends a notification of any kind.
 
-FILES, all under $FLEET_STATE (default $XDG_STATE_HOME/fleet-canonicals):
-  requests/<id>.request.json   a queued request, written atomically (a temp file, then a rename)
-  requests/<id>.running.json   claimed by a runner; its verb is executing
-  requests/<id>.served.json    done with, whatever the outcome
-  requests/<id>.cancelled.json withdrawn while still queued, by `request cancel` (or by `follow`
-                               when it is interrupted); the runner never sees it
-  requests/<id>.result.json    the outcome: done, failed or refused, the check that refused it, the
-                               verb's output; or `waiting` while the request stays queued (below)
-  requests/PAUSED              while it exists, every request is refused
-  requests-audit.jsonl         one line per served request, appended. Outside requests/ so that a
-                               grant to write the queue is not also a grant to rewrite the history
-                               the rate limits are counted from.
+FILES, all under $FLEET_REQUESTS (default $XDG_STATE_HOME/fleet-requests), apart from the state
+directory $FLEET_STATE (default $XDG_STATE_HOME/fleet-canonicals) that every seat may write:
+  <requester>/<id>.request.json   a queued request, written atomically (a temp file, then a rename)
+  <requester>/<id>.running.json   claimed by a runner; its verb is executing
+  <requester>/<id>.served.json    done with, whatever the outcome
+  <requester>/<id>.cancelled.json withdrawn while still queued, by `request cancel` (or by `follow`
+                                  when it is interrupted); the runner never sees it
+  <requester>/<id>.result.json    the outcome: done, failed or refused, the check that refused it,
+                                  the verb's output; or `waiting` while the request stays queued
+  PAUSED                          while it exists, every request is refused
+  audit.jsonl                     one line per served or withdrawn request, appended by the runner
+                                  alone. In the root, which no seat may write, so a grant to write a
+                                  request is not a grant to rewrite the history the rate limits are
+                                  counted from. A withdrawal's line is written on the runner's next
+                                  pass (record_unrecorded_cancels). The first pass copies the old
+                                  $FLEET_STATE/requests-audit.jsonl here when this file is absent.
 Served and cancelled requests and their results older than seven days are removed by the runner.
 
 CANCEL AND CLAIM ARE ONE RENAME EACH. The runner claims a request by renaming <id>.request.json to
@@ -128,8 +140,11 @@ def die(msg: str, code: int = 2) -> None:
 HOME = Path.home()
 STATE = Path(os.environ.get("FLEET_STATE") or
              Path(os.environ.get("XDG_STATE_HOME") or HOME / ".local" / "state") / "fleet-canonicals")
-QUEUE = STATE / "requests"
-AUDIT = STATE / "requests-audit.jsonl"
+QUEUE = Path(os.environ.get("FLEET_REQUESTS") or
+             Path(os.environ.get("XDG_STATE_HOME") or HOME / ".local" / "state") / "fleet-requests")
+AUDIT = QUEUE / "audit.jsonl"
+LEGACY_AUDIT = STATE / "requests-audit.jsonl"   # the audit before the per-requester folders
+REQUESTER_SHAPE = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]*")   # a folder name: no leading dot, no slash
 CONFIG = Path(os.environ.get("FLEET_CANONICALS_CONFIG") or
               Path(os.environ.get("XDG_CONFIG_HOME") or HOME / ".config") / "fleet-canonicals" / "config")
 TRANSCRIPTS = Path(os.environ.get("FLEET_TRANSCRIPT_DIR") or HOME / ".claude" / "projects")
@@ -343,12 +358,32 @@ def calling_session_name() -> str | None:
 
 # ---- the queue -------------------------------------------------------------------------------
 
+def in_state(state: str) -> list[Path]:
+    """Every requester folder's files in STATE, oldest id first (an id starts with its UTC time)."""
+    return sorted(QUEUE.glob(f"*/*.{state}.json"), key=lambda p: (p.name, str(p)))
+
+
 def queued() -> list[Path]:
-    return sorted(QUEUE.glob("*.request.json"))
+    return in_state("request")
 
 
 def running() -> list[Path]:
-    return sorted(QUEUE.glob("*.running.json"))
+    return in_state("running")
+
+
+def folder_of(rid: str) -> Path | None:
+    """The requester folder holding request RID in any state, or None. RID is ID_SHAPE, so it holds
+    no glob character."""
+    for p in sorted(QUEUE.glob(f"*/{rid}.*.json")):
+        return p.parent
+    return None
+
+
+def no_grant(who: str, folder: Path, exc: OSError) -> str:
+    return (f"{who}: cannot write {folder} ({exc.strerror or exc}). A seat writes only its own request "
+            "folder, which `fleet-canonicals` grants in the seat's --settings and creates when it launches "
+            "the seat; a session launched before that, or not launched as a seat, has no grant. Its "
+            "operator can request from a terminal with --as.")
 
 
 def read_request(path: Path) -> dict | None:
@@ -395,12 +430,16 @@ def who_is_asking(claimed: str, who: str) -> str:
     if not requester:
         die(f"{who}: cannot tell who is asking -- this is not running inside a named session, so "
             "say who with --as <name>. A request records its requester, and the runner checks it.", 1)
+    if not REQUESTER_SHAPE.fullmatch(requester):
+        die(f"{who}: '{requester}' is not a plain name (letters, digits, . _ -, no leading dot); a "
+            "requester names the folder its requests are written to", 1)
     return requester
 
 
 def enqueue(verb: str, name: str, reason: str, requester: str, who: str, message: str = "") -> tuple[str, Path]:
-    """Write one request, atomically, and return its id and path. The one place a request is made."""
-    QUEUE.mkdir(parents=True, exist_ok=True)
+    """Write one request, atomically, into the requester's own folder, and return its id and path.
+    The one place a request is made. Inside a seat's sandbox only that folder is writable; a session
+    with no grant for it is told so, rather than shown a bare permission error."""
     pend = pending_for(name)
     if pend:
         die(f"{who}: a request for '{name}' is already queued or running ({pend[0]}); the queue "
@@ -410,8 +449,13 @@ def enqueue(verb: str, name: str, reason: str, requester: str, who: str, message
     req = {"id": rid, "time": t, "verb": verb, "name": name, "reason": reason, "requester": requester}
     if message:
         req["message"] = message
-    path = QUEUE / f"{rid}.request.json"
-    write_atomic(path, req)
+    folder = QUEUE / requester
+    path = folder / f"{rid}.request.json"
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        write_atomic(path, req)
+    except OSError as exc:
+        die(no_grant(who, folder, exc), 1)
     return rid, path
 
 
@@ -469,7 +513,7 @@ def cmd_request(argv: list[str]) -> int:
         print(f"message  {message}")
     print(f"         {path}")
     print(f"         the runner checks and serves it within a minute or two; the outcome will be in")
-    print(f"         {QUEUE / (rid + '.result.json')}")
+    print(f"         {path.parent / (rid + '.result.json')}")
     if (QUEUE / "PAUSED").exists():
         print(f"note     the queue is PAUSED ({QUEUE / 'PAUSED'}): the runner will refuse it")
     return 0
@@ -483,66 +527,82 @@ ID_SHAPE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 def state_of(rid: str) -> tuple[str, str]:
     """Where a request id stands now: ('queued'|'running'|'served'|'cancelled', detail), or ('missing', '')."""
+    folder = folder_of(rid)
+    if folder is None:
+        return "missing", ""
     for state, word in (("request", "queued"), ("running", "running"), ("served", "served"),
                         ("cancelled", "cancelled")):
-        p = QUEUE / f"{rid}.{state}.json"
+        p = folder / f"{rid}.{state}.json"
         if p.exists():
             detail = ""
             if word in ("served", "cancelled"):
-                detail = str((read_request(QUEUE / f"{rid}.result.json") or {}).get("outcome") or "")
+                detail = str((read_request(folder / f"{rid}.result.json") or {}).get("outcome") or "")
             return word, detail
     return "missing", ""
 
 
 def withdraw(rid: str, by: str, why: str) -> tuple[str, str]:
     """Withdraw a queued request: claim it by renaming it, as the runner claims one, then write the
-    result and the audit line. Returns ('withdrawn', '') or the state it was found in when the claim
-    was already taken. Who may withdraw is the caller's check; this is the one place it is done."""
-    path = QUEUE / f"{rid}.request.json"
-    cancelled = QUEUE / f"{rid}.cancelled.json"
-    with open(QUEUE / ".withdraw.lock", "w") as lock:
+    result. Returns ('withdrawn', '') or the state it was found in when the claim was already taken.
+    Who may withdraw is the caller's check; this is the one place it is done. The audit line is the
+    runner's, written on its next pass (record_unrecorded_cancels): the audit sits in the root, which
+    a seat cannot write. Inside a sandbox only the caller's own folder is writable, so withdrawing
+    another requester's request fails there with an OSError, which the caller reports."""
+    folder = folder_of(rid)
+    if folder is None:
+        return "missing", ""
+    path = folder / f"{rid}.request.json"
+    cancelled = folder / f"{rid}.cancelled.json"
+    with open(folder / ".withdraw.lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
             os.replace(path, cancelled)   # the claim: a missing source means the runner (or another cancel) won
         except FileNotFoundError:
             return state_of(rid)
-        record_cancel(rid, read_request(cancelled) or {}, by, why, audit=True)
+        record_cancel(rid, folder, read_request(cancelled) or {}, by, why)
     return "withdrawn", ""
 
 
-def record_cancel(rid: str, req: dict, by: str | None, why: str, audit: bool) -> None:
-    """The record of a withdrawn request: its audit line FIRST, then its result. A withdraw killed
-    between the two (a `follow` its caller stopped, 2026-12-05) leaves a result that does not say
-    cancelled, which record_unrecorded_cancels finds; a result that says cancelled always has its line."""
-    t = now()
-    if audit:
-        append_audit({"at": t, "id": rid, "verb": req.get("verb"), "name": req.get("name"),
-                      "requester": req.get("requester"), "outcome": "cancelled", "check": None,
-                      "cancelled_by": by, "detail": why})
-    write_atomic(QUEUE / f"{rid}.result.json",
-                 {"id": rid, "at": t, "verb": req.get("verb"), "name": req.get("name"),
+def record_cancel(rid: str, folder: Path, req: dict, by: str | None, why: str) -> None:
+    """The result of a withdrawn request. Its audit line is the runner's (record_unrecorded_cancels),
+    because the audit is in the root, which no seat can write."""
+    write_atomic(folder / f"{rid}.result.json",
+                 {"id": rid, "at": now(), "verb": req.get("verb"), "name": req.get("name"),
                   "requester": req.get("requester"), "reason": req.get("reason"),
                   "outcome": "cancelled", "check": None, "cancelled_by": by, "detail": why})
 
 
 def record_unrecorded_cancels() -> None:
-    """Record every withdrawn request whose result does not say cancelled: its withdraw was killed
-    after the rename that withdrew it, or a runner pass that began before the cancel wrote `waiting`
-    over its result. Under the withdraw lock, so a withdraw in progress is never recorded twice; the
-    audit line is written only when none says this request was cancelled."""
-    with open(QUEUE / ".withdraw.lock", "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        audit = None
-        for p in sorted(QUEUE.glob("*.cancelled.json")):
-            rid = p.name[: -len(".cancelled.json")]
-            if (read_request(QUEUE / f"{rid}.result.json") or {}).get("outcome") == "cancelled":
-                continue
-            if audit is None:
-                audit = read_audit()
-            seen = any(a.get("id") == rid and a.get("outcome") == "cancelled" for a in audit)
-            record_cancel(rid, read_request(p) or {}, None,
-                          "withdrawn; the process that withdrew it ended before recording it, so the "
-                          "runner recorded it", audit=not seen)
+    """The runner's half of every withdrawal. A withdrawn request whose result does not say cancelled
+    (its withdraw was killed after the rename that withdrew it, or a runner pass that began before the
+    cancel wrote `waiting` over its result) gets that result; every withdrawn request with no audit
+    line saying it was cancelled gets one, carrying who cancelled it and why from its result. Under
+    each folder's withdraw lock, so a withdraw in progress is never recorded twice."""
+    audit = None
+    for folder in sorted(d for d in QUEUE.iterdir() if d.is_dir()) if QUEUE.is_dir() else []:
+        cancelled = sorted(folder.glob("*.cancelled.json"))
+        if not cancelled:
+            continue
+        with open(folder / ".withdraw.lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            for p in cancelled:
+                rid = p.name[: -len(".cancelled.json")]
+                req = read_request(p) or {}
+                res = read_request(folder / f"{rid}.result.json") or {}
+                if res.get("outcome") != "cancelled":
+                    record_cancel(rid, folder, req, None,
+                                  "withdrawn; the process that withdrew it ended before recording it, so "
+                                  "the runner recorded it")
+                    res = read_request(folder / f"{rid}.result.json") or {}
+                if audit is None:
+                    audit = read_audit()
+                if any(a.get("id") == rid and a.get("outcome") == "cancelled" for a in audit):
+                    continue
+                entry = {"at": now(), "id": rid, "verb": req.get("verb"), "name": req.get("name"),
+                         "requester": req.get("requester"), "outcome": "cancelled", "check": None,
+                         "cancelled_by": res.get("cancelled_by"), "detail": res.get("detail")}
+                append_audit(entry)
+                audit.append(entry)
 
 
 def cmd_cancel(argv: list[str], usage: str) -> int:
@@ -589,22 +649,27 @@ def cmd_cancel(argv: list[str], usage: str) -> int:
                     "which cannot be withdrawn.", 1)
             die(f"request cancel: no request with id '{target}' and no queued request for a canonical of that name", 1)
 
-    req = read_request(QUEUE / f"{rid}.request.json")
-    if req is not None or (QUEUE / f"{rid}.request.json").exists():
-        owner = str((req or {}).get("requester") or "")
+    folder = folder_of(rid) or QUEUE
+    if (folder / f"{rid}.request.json").exists():
+        owner = folder.name   # the folder is the requester; a field claiming otherwise is refused as forged
         hubs = as_list(config()["request-any"])
         if who != owner and who not in hubs:
-            die(f"request cancel: '{who}' did not queue {rid} (queued by '{owner or 'unknown'}') and is not in "
+            die(f"request cancel: '{who}' did not queue {rid} (queued by '{owner}') and is not in "
                 f"request-any ({', '.join(hubs) or 'empty'}); only its requester or the hub may cancel it.", 1)
-    state, detail = withdraw(rid, who, f"cancelled by {who}")
+    try:
+        state, detail = withdraw(rid, who, f"cancelled by {who}")
+    except OSError as exc:
+        die(f"request cancel: cannot withdraw {rid} from {folder} ({exc.strerror or exc}). Inside a seat's "
+            "sandbox only the seat's own request folder is writable, so another requester's request is "
+            "withdrawn by that requester, or by its operator from a terminal.", 1)
     if state == "withdrawn":
-        res = read_request(QUEUE / f"{rid}.result.json") or {}
+        res = read_request(folder / f"{rid}.result.json") or {}
         print(f"cancelled {res.get('verb')} {res.get('name')} ({rid}; queued by {res.get('requester')}, "
               f"cancelled by {who})")
         return 0
     if state == "running":
         die(f"request cancel: {rid} is running: the runner already claimed it, so it cannot be withdrawn. "
-            f"Its result will appear at {QUEUE / (rid + '.result.json')}.", 1)
+            f"Its result will appear at {folder / (rid + '.result.json')}.", 1)
     if state in ("served", "cancelled"):
         die(f"request cancel: {rid} is already {state}" + (f" ({detail})" if detail else "")
             + "; nothing to cancel.", 1)
@@ -746,7 +811,7 @@ def cmd_follow(argv: list[str]) -> int:
         armed[0] = True
         if held:
             raise FollowInterrupted(held[0])
-        result = QUEUE / f"{rid}.result.json"
+        result = path.parent / f"{rid}.result.json"
         print(f"queued   {verb} {name} (from {requester}; the handoff says ({num}))")
         if wait == 0:
             print(f"         not waiting; the result will appear at {result}")
@@ -901,7 +966,7 @@ def check_paused(req: dict, ctx: Pass, path: Path) -> str | None:
 def check_age(req: dict, ctx: Pass, path: Path) -> str | None:
     limit = as_int(ctx.cfg, "request-max-age")
     age = ctx.t - req["time"]
-    prior = read_request(QUEUE / f"{req['id']}.result.json") or {} if age > limit else {}
+    prior = read_request(path.parent / f"{req['id']}.result.json") or {} if age > limit else {}
     held = prior.get("outcome") == "waiting" and prior.get("check") == "human-recent"
     if held:
         # A request the hold is keeping lives until the hold could have ended, so "held until the
@@ -916,6 +981,19 @@ def check_age(req: dict, ctx: Pass, path: Path) -> str | None:
         return why
     if age < -60:
         return f"its time is {-age}s in the future"
+    return None
+
+
+def check_folder(req: dict, ctx: Pass, path: Path) -> str | None:
+    """The requester is the folder the request was written to, the one thing its writer could not
+    choose (the header, THE REQUESTER IS THE FOLDER IT WROTE TO). A field naming anyone else is a
+    forgery, or a request copied between folders by hand; either way it is refused, and audited."""
+    folder = path.parent.name
+    if path.parent.parent != QUEUE or not REQUESTER_SHAPE.fullmatch(folder):
+        return f"forged: the request is not in a requester's folder under {QUEUE} ({path.parent})"
+    if req["requester"] != folder:
+        return (f"forged: the request names '{req['requester']}' as its requester but was written to "
+                f"'{folder}/', and a request's requester is the folder it was written to")
     return None
 
 
@@ -1778,6 +1856,7 @@ def check_working(req: dict, ctx: Pass, path: Path) -> str | None:
 
 CHECKS = [
     ("shape", check_shape),
+    ("folder", check_folder),
     ("verb", check_verb),
     ("paused", check_paused),
     ("age", check_age),
@@ -1848,12 +1927,12 @@ def serve_one(path: Path, ctx: Pass) -> None:
                 break
     if isinstance(detail, Wait):
         if path.exists():       # not one withdrawn since the checks began
-            wait_one(rid, req, check, detail)
+            wait_one(path.parent, rid, req, check, detail)
         return
     # The claim is a rename. A cancel that got there first took the file, and the rename fails: the
     # request is withdrawn, so leave it (and its result) alone.
-    served = QUEUE / f"{rid}.served.json"
-    claimed = QUEUE / f"{rid}.running.json"
+    served = path.parent / f"{rid}.served.json"
+    claimed = path.parent / f"{rid}.running.json"
     try:
         os.replace(path, served if check else claimed)
     except FileNotFoundError:
@@ -1876,7 +1955,7 @@ def serve_one(path: Path, ctx: Pass) -> None:
         # result and the journal, so the window it ran into is on record.
         result["usage_override"] = req["_usage_override"]
     result["detail" if check else "output"] = detail
-    write_atomic(QUEUE / f"{rid}.result.json", result)
+    write_atomic(path.parent / f"{rid}.result.json", result)
     entry = {k: result[k] for k in ("at", "id", "verb", "name", "requester", "outcome", "check")}
     if check:
         entry["detail"] = detail
@@ -1890,12 +1969,12 @@ def serve_one(path: Path, ctx: Pass) -> None:
     print(f"{outcome:<8} {who}" + (f" -- {check}: {detail}" if check else ""), flush=True)
 
 
-def wait_one(rid: str, req: dict, check: str, detail: str) -> None:
+def wait_one(folder: Path, rid: str, req: dict, check: str, detail: str) -> None:
     """Leave the request queued and say so in its result file, keeping when the wait began."""
-    prior = read_request(QUEUE / f"{rid}.result.json") or {}
+    prior = read_request(folder / f"{rid}.result.json") or {}
     since = prior.get("since") if prior.get("outcome") == "waiting" else None
     t = now()
-    write_atomic(QUEUE / f"{rid}.result.json",
+    write_atomic(folder / f"{rid}.result.json",
                  {"id": rid, "at": t, "verb": req.get("verb"), "name": req.get("name"),
                   "requester": req.get("requester"), "reason": req.get("reason"),
                   "outcome": "waiting", "check": check, "detail": str(detail),
@@ -1905,7 +1984,7 @@ def wait_one(rid: str, req: dict, check: str, detail: str) -> None:
 
 
 def prune(t: int) -> None:
-    for p in list(QUEUE.glob("*.served.json")) + list(QUEUE.glob("*.cancelled.json")) + list(QUEUE.glob("*.result.json")):
+    for p in in_state("served") + in_state("cancelled") + in_state("result"):
         try:
             if t - p.stat().st_mtime > RETAIN_SECONDS:
                 p.unlink()
@@ -1917,6 +1996,10 @@ def serve_pass() -> None:
     """One pass over the queue. Holds the runner lock for the pass only."""
     if not QUEUE.is_dir():
         return
+    if not AUDIT.exists() and LEGACY_AUDIT.is_file():
+        # The rate limits count from the audit, so the first pass after the move to requester folders
+        # carries the old history over rather than start every limit from nothing.
+        shutil.copy2(LEGACY_AUDIT, AUDIT)
     with open(QUEUE / ".serve.lock", "w") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

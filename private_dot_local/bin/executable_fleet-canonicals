@@ -305,8 +305,9 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
 
   request <up|down|refresh|resume|init> <name> --reason TEXT [--as REQUESTER] [--message TEXT]
                     ask for a lifecycle action from INSIDE a sandbox, where the verbs above
-                    cannot run. Writes one request into $FLEET_STATE/requests/; never runs
-                    anything. Refuses --force and --stub, a name not declared for this machine,
+                    cannot run. Writes one request into the requester's own folder,
+                    $FLEET_REQUESTS/<requester>/ (default ~/.local/state/fleet-requests), the only
+                    one a seat's sandbox may write; never runs anything. Refuses --force and --stub, a name not declared for this machine,
                     a never-touch name, and a second request for a canonical already queued.
                     --message (refresh and resume, at most 2000 characters, longer is refused with exit
                     2, never cut) is appended to the prompt of the session the runner launches or wakes
@@ -345,7 +346,8 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     for a canonical with another request queued or running, from a canonical
                     acting on another (unless the requester is on request-any), a self-refresh
                     (unless allow-self-refresh), over the rate limits (3 per canonical, 10 for
-                    the fleet, per hour), while requests/PAUSED exists, up/refresh/resume at 85%
+                    the fleet, per hour), while $FLEET_REQUESTS/PAUSED exists, a request whose
+                    requester field is not its folder (forged), up/refresh/resume at 85%
                     of the 7-day window (unless exempt, or while `claude-usage-override status`
                     reports an override active), up/resume in an untrusted workspace,
                     and any verb for a name a live process holds that the sessions list omits.
@@ -358,7 +360,7 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     worker for it, and is confirmed by a process coming back; else refused.
                     Otherwise runs the verb above (resume: `fleet-canonicals resume`, the wake in
                     place; `done` only when the same session id is live again). A result file per request and a line in
-                    $FLEET_STATE/requests-audit.jsonl; no notification.
+                    $FLEET_REQUESTS/audit.jsonl; no notification.
 
   The usage cache is ${XDG_RUNTIME_DIR:-/tmp}/claude-usage/<session>.json, one per session, with
   five_hour_resets_at and seven_day_resets_at (epoch seconds), written from the status line by a
@@ -4179,14 +4181,78 @@ def deep_merge(a, b):
     return out_
 
 
+def request_root() -> str:
+    """The request queue's root, as the queue file computes it (its QUEUE), so the two cannot differ."""
+    q = queue_module()
+    if q is not None:
+        return str(q.QUEUE)
+    xdg = os.environ.get("XDG_STATE_HOME") or os.path.join(HOME, ".local", "state")
+    return os.environ.get("FLEET_REQUESTS") or os.path.join(xdg, "fleet-requests")
+
+
+def request_grants(name: str):
+    """(own folder, [deny rules], None) or (None, None, why): what a seat's --settings carry so that it
+    can request only as itself (the queue file's header, THE REQUESTER IS THE FOLDER IT WROTE TO). The
+    sandbox may write the seat's own folder; Claude Code's file tools, which the sandbox does not bind,
+    are denied every other requester's folder (each canonical the fleet record declares, `jeremy`, and
+    every request-any name) and the root's own files. The denies name folders one by one, never the
+    root with a wildcard, because a deny cannot be re-allowed for the seat's own folder. A requester
+    declared after a seat launched is missing from that seat's list until its next launch."""
+    rc, text = all_canonical_names()
+    if rc != 0:
+        return None, None, "the fleet record could not be read for the requester folders to deny (exit %s)" % rc
+    names = {n for n in text.split("\n") if n} | {"jeremy"}
+    q = queue_module()
+    if q is not None:
+        try:
+            names |= set(q.as_list(q.config()["request-any"]))
+        except (Exception, SystemExit):
+            return None, None, "the queue's configuration could not be read for request-any"
+    root = request_root().rstrip("/")
+    own = "%s/%s" % (root, name)
+    denies = ["Edit(/%s/%s/**)" % (root, n) for n in sorted(names - {name})]
+    denies += ["Edit(/%s/%s)" % (root, f) for f in ("audit.jsonl", "PAUSED", ".serve.lock")]
+    return own, denies, None
+
+
+def make_request_folder(name: str) -> None:
+    """Create the seat's request folder before its launch: on Linux a sandbox grant for a path that does
+    not exist has no effect. A failure is reported, not fatal: the seat then cannot request, and says why."""
+    folder = os.path.join(request_root(), name)
+    try:
+        os.makedirs(folder, exist_ok=True)
+    except OSError as e:
+        err("warning: could not create %s (%s); '%s' will not be able to request until it exists\n"
+            % (folder, e.strerror or e, name))
+
+
+def with_request_grants(name: str, seat: dict, root: str):
+    """SEAT (the seat file's settings, or {}) with the launcher's env and the request grants joined
+    in: lists are appended to, never replaced, so the seat file's own grants and denies stand."""
+    own, denies, why = request_grants(name)
+    if why is not None:
+        return None, why
+    merged = deep_merge(seat, {"env": {"CLAUDE_CODE_TMPDIR": root}})
+    sb = merged.get("sandbox", {})
+    fs = sb.get("filesystem", {}) if isinstance(sb, dict) else None
+    perms = merged.get("permissions", {})
+    if (not isinstance(fs, dict) or not isinstance(fs.get("allowWrite", []), list)
+            or not isinstance(perms, dict) or not isinstance(perms.get("deny", []), list)):
+        return None, "the seat settings' sandbox.filesystem.allowWrite or permissions.deny is not a list"
+    merged["sandbox"] = dict(sb, filesystem=dict(fs, allowWrite=list(fs.get("allowWrite", [])) + [own]))
+    merged["permissions"] = dict(perms, deny=list(perms.get("deny", [])) + denies)
+    return jq_compact(merged), None
+
+
 def compose_settings(name: str, root: str):
     """(settings JSON, None) for --settings, or (None, why) when the launch must be refused: the
-    launch's env block alone when the seat declares no `canonicalLaunchSettings`, else that file (a path
-    under ${FLEET_SEAT_SETTINGS_ROOT:-~/.dotlocal}) deep-merged with it, the launcher's CLAUDE_CODE_TMPDIR
-    winning. A seat launched without its sandbox and permissions looks right and is not."""
+    launch's env block and request grants (with_request_grants) alone when the seat declares no
+    `canonicalLaunchSettings`, else that file (a path under ${FLEET_SEAT_SETTINGS_ROOT:-~/.dotlocal})
+    deep-merged with them, the launcher's CLAUDE_CODE_TMPDIR winning. A seat launched without its
+    sandbox and permissions looks right and is not."""
     rc, rel = DECL("--canonical", name, "canonicalLaunchSettings")
     if rc == 1:
-        return '{"env":{"CLAUDE_CODE_TMPDIR":"%s"}}' % root, None
+        return with_request_grants(name, {}, root)
     if rc != 0:
         return None, "the fleet record could not be read for canonicalLaunchSettings (fleet-decl exit %s)" % rc
     rel = rel.rstrip("\n")
@@ -4213,8 +4279,7 @@ def compose_settings(name: str, root: str):
                       "(canonicalLaunchSettings %s)" % (path, rel))
     if not isinstance(docs[0], dict):
         return None, "could not merge the seat settings file %s (canonicalLaunchSettings %s)" % (path, rel)
-    merged = deep_merge(docs[0], {"env": {"CLAUDE_CODE_TMPDIR": root}})
-    return jq_compact(merged), None
+    return with_request_grants(name, docs[0], root)
 
 
 # ---- where a launch may start, and what it carries ----
@@ -4483,6 +4548,7 @@ def launch_canonical(name: str) -> int:
         except OSError:
             pass
         return 1
+    make_request_folder(name)
     if not record_tmproot(name, root):
         return 1
     t_update = time.monotonic()
@@ -5390,6 +5456,7 @@ def cmd_resume(args: list) -> int:
     settings, why = compose_settings(name, root)
     if why is not None:
         die("resume: %s" % why.rstrip("\n"))
+    make_request_folder(name)
     if not record_tmproot(name, root):
         die("resume: could not record temp root for '%s'" % name)
 

@@ -270,6 +270,8 @@ class Fx:
             "FLEET_HANDOFFS_SEARCH": str(T), "FLEET_TRANSCRIPT_DIR": str(self.ftd),
             "FLEET_SNAPSHOT_FILE": str(T / "sessions.json"), "FLEET_SNAPSHOT_MAX_AGE": "86400",
             "FLEET_TMPROOT_PREFIX": str(T / "tmproots"),
+            # The request queue's root: outside HOME, which no case may write (the launch makes each seat's folder).
+            "FLEET_REQUESTS": str(T / "requests"),
             "FLEET_CLAUDE_CMD": str(w / "claude-stub"), "TMPROOT_LAUNCHLOG": str(self.launchlog),
             "FLEET_REPO_CMD": str(w / "fleet-repo-stub"),
             "FLEET_AGENTS_JSON_CMD": "cat %s" % (T / "agents.json"),
@@ -555,7 +557,7 @@ def test_the_entry_points_claude_bin_resolves(fx):
         chk(p.stdout.rstrip("\n") == want, label, "claude_bin gave %r (rc=%s)" % (p.stdout, p.returncode))
 
 
-USAGE_SHA256 = "4e9fc33c39dce381cff9b91dee175aab34b5399dc2f30751fe491e81e557e040"
+USAGE_SHA256 = "683d92d0555327a6f185a41a92a8134d5f78089a3b7dca40a3aa598ff3867e01"
 
 
 def _help_run(*args):
@@ -575,7 +577,7 @@ def test_help_forms_print_the_usage_on_stdout(fx):
     # The text itself is the interface (callers and people read it), so it is pinned whole: the digest was that
     # of the usage the bash original printed, and a deliberate change to the help updates it with the text.
     digest = hashlib.sha256(first.encode("utf-8")).hexdigest()
-    chk(digest == USAGE_SHA256 and first.count("\n") == 303, "help prints the usage text the bash original printed",
+    chk(digest == USAGE_SHA256 and first.count("\n") == 305, "help prints the usage text the bash original printed",
         "help text differs from the pinned usage: sha256 %s, %d lines" % (digest, first.count("\n")))
     for args in ((), ("",), ("help",), ("-h",), ("--help",), ("help", "up"), ("-h", "--bogus")):
         rc, o, e = _help_run(*args)
@@ -796,7 +798,7 @@ def test_up_rechecks_the_holder_just_before_launching(fx):
 def queue_request(fx, verb, state="request", name="delta-canonical"):
     """A request in the queue's directory, as `fleet-canonicals request` writes one (and the runner
     renames it to .running.json when it claims it)."""
-    rq = fx.state / "requests"
+    rq = fx.T / "requests" / "director-canonical"
     rq.mkdir(parents=True, exist_ok=True)
     rid = "20261204T000000Z-%s-abc123" % name
     (rq / ("%s.%s.json" % (rid, state))).write_text(json.dumps(
@@ -2318,7 +2320,7 @@ def test_a_seat_start_updates_its_checkout_first_and_is_never_stopped_by_it(fx, 
     for n in ("one", "two", "three"):
         want = "fleet-repo update --batch --project %s (in %s)" % (n, leak.dir / n)
         i = next((k for k, l in enumerate(lines) if l == want), None)
-        j = next((k for k, l in enumerate(lines) if not l.startswith("fleet-repo ") and (n + "-canonical") in l), None)
+        j = next((k for k, l in enumerate(lines) if not l.startswith("fleet-repo ") and ("-n %s-canonical " % n) in l), None)
         chk(i is not None and j is not None and i < j,
             "a seat's start updates its project's checkout, in batch mode from its launch directory, before the launch",
             "for %s the update (%s) did not come before the launch (%s): %s" % (n, i, j, lines))
@@ -3298,7 +3300,8 @@ def test_refresh_refuses_before_its_stop_when_the_queue_is_about_to_start_the_se
     # The setup is the stop-order case's above, which is this one's control (an empty queue).
     e2e = fx.T / "refresh-queued"
     state, prefix = e2e / "state", e2e / "tmproots"
-    for d in (e2e / "dir", state / "requests", prefix):
+    rq = e2e / "requests" / "director-canonical"
+    for d in (e2e / "dir", rq, prefix):
         d.mkdir(parents=True)
     rec = e2e / "rec.yaml"
     rec.write_text(RECORD_HEAD + seat_yaml("rfp", "rfp", "rf-canonical", "dir", "fable"))
@@ -3306,7 +3309,7 @@ def test_refresh_refuses_before_its_stop_when_the_queue_is_about_to_start_the_se
     fx.hcommit(e2e, "handoff.md")
     fx.pointer(state, "rf-canonical", e2e / "handoff.md", fx.now)
     rid = "20261204T000000Z-rf-canonical-abc123"
-    (state / "requests" / (rid + ".request.json")).write_text(json.dumps(
+    (rq / (rid + ".request.json")).write_text(json.dumps(
         {"id": rid, "time": 1, "verb": "up", "name": "rf-canonical", "reason": "test", "requester": "director-canonical"}))
     with fx.sleeper() as (old,):
         agents = e2e / "agents.sh"
@@ -3317,7 +3320,7 @@ def test_refresh_refuses_before_its_stop_when_the_queue_is_about_to_start_the_se
         argstub.write_text("#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$REFRESH_ARGSLOG\"\n")
         argstub.chmod(0o755)
         (e2e / "args.log").write_text("")
-        r = fx.run("refresh", "rf-canonical", env={"FLEET_ROOT": e2e, "FLEET_RECORD": rec, "FLEET_STATE": state, "FLEET_TMPROOT_PREFIX": prefix,
+        r = fx.run("refresh", "rf-canonical", env={"FLEET_ROOT": e2e, "FLEET_RECORD": rec, "FLEET_STATE": state, "FLEET_TMPROOT_PREFIX": prefix, "FLEET_REQUESTS": e2e / "requests",
                                                    "FLEET_CLAUDE_CMD": argstub, "REFRESH_ARGSLOG": e2e / "args.log",
                                                    "FLEET_AGENTS_JSON_CMD": agents})
         calls = [l for l in (e2e / "args.log").read_text().split("\n") if l and "--help" not in l]
@@ -3384,9 +3387,32 @@ def test_up_hands_claude_the_seats_settings_merged_in_order(fx):
     r = fx.run("up", "delta-canonical", env={"FLEET_SEAT_SETTINGS_ROOT": ss})
     root = fx.state / "delta-canonical.tmproot"
     root = root.read_text().rstrip("\n") if root.exists() else "?"
-    want = '{"permissions":{"allow":["Bash(ls)"]},"env":{"A":"b","CLAUDE_CODE_TMPDIR":"%s"},"n":[1,2],"z":"é"}' % root
-    chk(r.rc == 0 and want in fx.launches(), "the launch's --settings is the seat's file with the launcher's root merged in, byte for byte",
-        "wanted %s in %s (rc=%s: %s)" % (want, fx.launches(), r.rc, r.out))
+    q = fx.T / "requests"
+    others = sorted((set(ALL_NAMES) | {"jeremy", "director-canonical"}) - {"delta-canonical"})
+    deny = ["Edit(/%s/%s/**)" % (q, n) for n in others] + ["Edit(/%s/%s)" % (q, f) for f in ("audit.jsonl", "PAUSED", ".serve.lock")]
+    want = ('{"permissions":{"allow":["Bash(ls)"],"deny":%s},"env":{"A":"b","CLAUDE_CODE_TMPDIR":"%s"},"n":[1,2],"z":"é",'
+            '"sandbox":{"filesystem":{"allowWrite":["%s/delta-canonical"]}}}') % (json.dumps(deny, separators=(",", ":")), root, q)
+    chk(r.rc == 0 and want in fx.launches(), "the launch's --settings is the seat's file with the launcher's root and the "
+        "request grants merged in, byte for byte", "wanted %s in %s (rc=%s: %s)" % (want, fx.launches(), r.rc, r.out))
+
+
+def test_up_grants_a_seat_its_own_request_folder_and_denies_the_others(fx):
+    # The queue guard: a seat may write its own request folder from the shell, and Claude Code's file
+    # tools (which the sandbox does not bind) are denied every other requester's folder, so it can request
+    # only as itself. A seat with no settings file of its own gets the same; the folder exists before launch.
+    r = fx.run("up", "delta-canonical")
+    q = fx.T / "requests"
+    args = fx.launches()
+    chk(r.rc == 0 and '"allowWrite":["%s/delta-canonical"]' % q in args, "the seat's sandbox may write its own request folder",
+        "no own-folder grant (rc=%s): %s / %s" % (r.rc, args, r.out))
+    chk('"Edit(/%s/director-canonical/**)"' % q in args and '"Edit(/%s/jeremy/**)"' % q in args
+        and '"Edit(/%s/alpha-canonical/**)"' % q in args, "the file tools are denied the hub's, the operator's and a peer's folders",
+        "a folder is missing from the denies: %s" % args)
+    chk('"Edit(/%s/delta-canonical/**)"' % q not in args and '"Edit(/%s/**)"' % q not in args,
+        "nothing denies the seat its own folder: no rule names it, and none names the root with a wildcard",
+        "the seat's own folder is denied: %s" % args)
+    chk((q / "delta-canonical").is_dir(), "the launch creates the seat's folder, so the grant has a path to bind",
+        "no folder %s" % (q / "delta-canonical"))
 
 
 # ---- resume: the "handoff is NEWER than the transcript" advisory ------------------------------------

@@ -253,8 +253,8 @@ class Fleet:
         self.T, self.S, self.mp = root, world, monkeypatch
         T = root
         self.state = T / "state"
-        self.Q = self.state / "requests"
-        self.audit = self.state / "requests-audit.jsonl"
+        self.Q = T / "requests"     # $FLEET_REQUESTS: one folder per requester (qp)
+        self.audit = self.Q / "audit.jsonl"
         self.config = T / "config"
         self.agents = T / "agents.json"
         self.log = T / "claude.log"
@@ -292,7 +292,7 @@ class Fleet:
         env = {
             "HOME": T / "home", "XDG_STATE_HOME": T / "xdg-state", "XDG_CONFIG_HOME": T / "xdg-config",
             "FLEET_RECORD": world / "rec.yaml", "FLEET_DEVEL_ROOT": world, "FLEET_ROOT": world,
-            "FLEET_STATE": self.state, "FLEET_TMPROOT_PREFIX": T / "tmproots",
+            "FLEET_STATE": self.state, "FLEET_REQUESTS": self.Q, "FLEET_TMPROOT_PREFIX": T / "tmproots",
             "FLEET_HANDOFFS_SEARCH": world, "FLEET_TRANSCRIPT_DIR": T / "transcripts",
             "XDG_RUNTIME_DIR": T / "run", "FLEET_CANONICALS_CONFIG": self.config,
             "FLEET_RESUME_WAIT": "0",
@@ -412,19 +412,30 @@ class Fleet:
 
     # ---- the queue
     def queued(self):
-        return sorted(self.Q.glob("*.request.json")) if self.Q.is_dir() else []
+        return sorted(self.Q.glob("*/*.request.json")) if self.Q.is_dir() else []
 
-    def plant(self, rid, verb, name, requester, age=0):
+    DEFAULT_FOLDER = "alpha-canonical"
+
+    def qp(self, rid, kind, folder=None):
+        """The path of request RID's KIND file (request, running, served, cancelled, result): in the
+        folder that already holds a file of RID, else FOLDER, else DEFAULT_FOLDER. The folder is made."""
+        if folder is None:
+            hits = sorted(self.Q.glob("*/%s.*.json" % rid)) if self.Q.is_dir() else []
+            folder = hits[0].parent.name if hits else self.DEFAULT_FOLDER
+        (self.Q / folder).mkdir(parents=True, exist_ok=True)
+        return self.Q / folder / ("%s.%s.json" % (rid, kind))
+
+    def plant(self, rid, verb, name, requester, age=0, folder=None):
         """Write a request file directly, as a sandboxed writer could, bypassing every check
-        `request` makes, so only the runner stands between it and the verb."""
-        self.Q.mkdir(parents=True, exist_ok=True)
-        (self.Q / (rid + ".request.json")).write_text(json.dumps(
+        `request` makes, so only the runner stands between it and the verb. It goes into the
+        requester's own folder unless FOLDER names another (a forgery)."""
+        self.qp(rid, "request", folder or requester).write_text(json.dumps(
             {"id": rid, "time": int(time.time()) - age, "verb": verb, "name": name,
              "reason": "test", "requester": requester}))
 
     def result_doc(self, rid):
         try:
-            return json.loads((self.Q / (rid + ".result.json")).read_text())
+            return json.loads(self.qp(rid, "result").read_text())
         except (OSError, ValueError):
             return {}
 
@@ -443,6 +454,7 @@ class Fleet:
         return [json.loads(l) for l in self.audit.read_text().splitlines()] if self.audit.exists() else []
 
     def add_audit(self, **entry):
+        self.Q.mkdir(parents=True, exist_ok=True)
         with open(self.audit, "a") as fh:
             fh.write(json.dumps(entry) + "\n")
 
@@ -566,7 +578,7 @@ def test_request_queues_one_file(fleet):
     assert [doc[k] for k in ("verb", "name", "requester", "reason")] == ["up", "alpha-canonical", "alpha-canonical", "start of day"], \
         "the request records verb, name, requester and reason: %s" % doc
     assert 0 <= time.time() - doc["time"] < 30, "the request records when it was written"
-    assert not list(fleet.Q.glob(".tmp-*")), "request leaves no temp file behind (written then renamed)"
+    assert not list(fleet.Q.glob("*/.tmp-*")), "request leaves no temp file behind (written then renamed)"
 
 
 @pytest.mark.parametrize("verb", ["dedupe", "clean", "place"])
@@ -735,7 +747,7 @@ def _answer(fleet, docs, delay=0.3, poll=0.02, within=ANSWER_WITHIN):
         for d in docs:
             tmp = fleet.Q / (".tmp-" + rid)
             tmp.write_text(json.dumps(dict(d, id=rid)))
-            os.replace(tmp, fleet.Q / (rid + ".result.json"))
+            os.replace(tmp, fleet.qp(rid, "result"))
             time.sleep(delay)
     t = threading.Thread(target=work, daemon=True)
     t.start()
@@ -941,12 +953,14 @@ def test_cancel_by_id_withdraws_a_queued_request_and_records_who_and_when(fleet)
     rid = _queue_one(fleet)
     r = fleet.request("cancel", rid, "--as", "gamma-canonical")
     assert r.status == 0 and "cancelled" in r.out, "the requester cancels its own request (rc=%s): %s" % (r.status, r.out)
-    assert not fleet.queued() and (fleet.Q / (rid + ".cancelled.json")).is_file(), \
+    assert not fleet.queued() and (fleet.qp(rid, "cancelled")).is_file(), \
         "the request leaves the queue for <id>.cancelled.json: %s" % sorted(p.name for p in fleet.Q.iterdir())
     doc = fleet.result_doc(rid)
     assert doc.get("outcome") == "cancelled" and doc.get("cancelled_by") == "gamma-canonical" \
         and doc.get("name") == "gamma-canonical" and doc.get("verb") == "up" and abs(doc.get("at", 0) - time.time()) < 60, \
         "the result file says cancelled, by whom and when, in the served shape: %s" % doc
+    assert audit_for(fleet, rid) == [], "the cancel writes no audit line: the audit is the runner's, in a root no seat can write"
+    fleet.serve()
     audit = audit_for(fleet, rid)
     assert len(audit) == 1 and audit[0].get("outcome") == "cancelled" and audit[0].get("cancelled_by") == "gamma-canonical", \
         "one audit line says cancelled: %s" % audit
@@ -960,7 +974,7 @@ def test_cancel_by_name_withdraws_that_seats_queued_request(fleet):
     other = fleet.request("up", "alpha-canonical", "--reason", "x", "--as", "alpha-canonical")
     assert other.status == 0, "(setup) %s" % other.out
     r = fleet.request("cancel", "gamma-canonical", "--as", "gamma-canonical")
-    assert r.status == 0 and (fleet.Q / (rid + ".cancelled.json")).is_file(), "cancel by name (rc=%s): %s" % (r.status, r.out)
+    assert r.status == 0 and (fleet.qp(rid, "cancelled")).is_file(), "cancel by name (rc=%s): %s" % (r.status, r.out)
     assert len(fleet.queued()) == 1 and "alpha-canonical" in fleet.queued()[0].name, \
         "another seat's request is left queued (control): %s" % fleet.queued()
 
@@ -985,7 +999,7 @@ def test_cancel_who_may(fleet):
     assert unnamed.status == 1 and "cannot tell who" in unnamed.out and len(fleet.queued()) == 1, \
         "a caller that cannot be named may not cancel (rc=%s): %s" % (unnamed.status, unnamed.out)
     hub = fleet.request("cancel", rid, "--as", HUB)
-    assert hub.status == 0 and (fleet.Q / (rid + ".cancelled.json")).is_file(), \
+    assert hub.status == 0 and (fleet.qp(rid, "cancelled")).is_file(), \
         "(control) a request-any requester may (rc=%s): %s" % (hub.status, hub.out)
     assert fleet.result_doc(rid).get("cancelled_by") == HUB, "and the result names the hub: %s" % fleet.result_doc(rid)
 
@@ -1000,11 +1014,11 @@ def test_cancel_as_cannot_contradict_the_calling_session(fleet, monkeypatch):
 
 def test_cancel_refuses_a_running_request_naming_its_state(fleet):
     fleet.plant("r-run", "refresh", "gamma-canonical", "gamma-canonical")
-    os.replace(fleet.Q / "r-run.request.json", fleet.Q / "r-run.running.json")
+    os.replace(fleet.qp("r-run", "request"), fleet.qp("r-run", "running"))
     for target in ("r-run", "gamma-canonical"):
         r = fleet.request("cancel", target, "--as", "gamma-canonical")
-        assert r.status == 1 and "running" in r.out and (fleet.Q / "r-run.running.json").is_file() \
-            and not (fleet.Q / "r-run.cancelled.json").exists(), \
+        assert r.status == 1 and "running" in r.out and (fleet.qp("r-run", "running")).is_file() \
+            and not (fleet.qp("r-run", "cancelled")).exists(), \
             "a running request is refused by %s, naming its state (rc=%s): %s" % (target, r.status, r.out)
     assert not fleet.result_doc("r-run") and not audit_for(fleet, "r-run"), "refusing writes no result and no audit line"
 
@@ -1035,11 +1049,12 @@ def test_the_runner_never_claims_a_cancelled_request(fleet):
     rid = _queue_one(fleet)
     ctx = fleet.q.Pass(fleet.q.config())
     assert fleet.request("cancel", rid, "--as", "gamma-canonical").status == 0
-    path = fleet.Q / (rid + ".request.json")
+    path = fleet.qp(rid, "request")
     with contextlib.redirect_stdout(io.StringIO()):
         fleet.q.serve_one(path, ctx)
-    assert fleet.claude_calls() == "" and not (fleet.Q / (rid + ".running.json")).exists() \
-        and not (fleet.Q / (rid + ".served.json")).exists(), "the runner did not claim or serve it"
+    assert fleet.claude_calls() == "" and not (fleet.qp(rid, "running")).exists() \
+        and not (fleet.qp(rid, "served")).exists(), "the runner did not claim or serve it"
+    fleet.serve()
     assert fleet.result_doc(rid).get("outcome") == "cancelled" and len(audit_for(fleet, rid)) == 1, \
         "its cancelled result stands, with the one audit line: %s" % fleet.result_doc(rid)
 
@@ -1050,13 +1065,13 @@ def test_a_cancel_that_loses_the_claim_race_refuses_and_the_request_runs(fleet, 
     real = os.replace
     def claim_first(src, dst):
         if str(dst).endswith(".cancelled.json"):
-            real(fleet.Q / (rid + ".request.json"), fleet.Q / (rid + ".running.json"))   # the runner's claim
+            real(fleet.qp(rid, "request"), fleet.qp(rid, "running"))   # the runner's claim
         return real(src, dst)
     monkeypatch.setattr(fleet.q.os, "replace", claim_first)
     r = fleet.request("cancel", rid, "--as", "gamma-canonical")
     monkeypatch.setattr(fleet.q.os, "replace", real)
-    assert r.status == 1 and "running" in r.out and not (fleet.Q / (rid + ".cancelled.json")).exists() \
-        and (fleet.Q / (rid + ".running.json")).is_file(), \
+    assert r.status == 1 and "running" in r.out and not (fleet.qp(rid, "cancelled")).exists() \
+        and (fleet.qp(rid, "running")).is_file(), \
         "cancel and claim never both succeed: the claim stands (rc=%s): %s" % (r.status, r.out)
     assert not fleet.result_doc(rid) and not audit_for(fleet, rid), "the losing cancel writes nothing"
 
@@ -1066,9 +1081,9 @@ def _killed_mid_withdraw(fleet, rid, audit_written):
     a director's `follow`, and the request sat renamed `cancelled` under a `waiting` result, with no
     audit line). The rename is the claim, so the request is withdrawn; only its record is missing."""
     fleet.plant(rid, "down", "alpha-canonical", HUB)
-    (fleet.Q / (rid + ".result.json")).write_text(json.dumps(
+    (fleet.qp(rid, "result")).write_text(json.dumps(
         {"id": rid, "outcome": "waiting", "check": "human-recent", "detail": "x", "since": int(time.time())}))
-    os.replace(fleet.Q / (rid + ".request.json"), fleet.Q / (rid + ".cancelled.json"))
+    os.replace(fleet.qp(rid, "request"), fleet.qp(rid, "cancelled"))
     if audit_written:
         fleet.q.append_audit({"at": int(time.time()), "id": rid, "verb": "down", "name": "alpha-canonical",
                               "requester": HUB, "outcome": "cancelled", "check": None})
@@ -1134,12 +1149,13 @@ def test_contract_follow_interrupted_while_waiting_withdraws_its_request(fleet, 
     proc.send_signal(sig)
     rc, out, err = _finish(proc, fleet)
     assert rc == 128 + sig, "follow exits 128 + the signal (got %s): %s %s" % (rc, out, err)
-    assert not fleet.queued() and (fleet.Q / (rid + ".cancelled.json")).is_file(), \
+    assert not fleet.queued() and (fleet.qp(rid, "cancelled")).is_file(), \
         "the request is no longer queued: %s" % sorted(p.name for p in fleet.Q.iterdir())
     doc = fleet.result_doc(rid)
     assert doc.get("outcome") == "cancelled" and "withdrawn: follow was interrupted" in str(doc.get("detail")) \
         and doc.get("cancelled_by") == HUB, "the result says why: %s" % doc
-    assert [a.get("outcome") for a in audit_for(fleet, rid)] == ["cancelled"], "the audit line says cancelled"
+    fleet.serve()
+    assert [a.get("outcome") for a in audit_for(fleet, rid)] == ["cancelled"], "the runner's audit line says cancelled"
     said = [l for l in out.splitlines() if "withdrawn" in l]
     assert len(said) == 1 and "interrupted" in said[0], "one line says so: %s" % out
     assert "Traceback" not in err, "no traceback: %s" % err
@@ -1150,11 +1166,11 @@ def test_contract_follow_interrupted_while_waiting_withdraws_its_request(fleet, 
 def test_contract_follow_interrupted_after_the_runner_claimed_says_it_is_running(fleet, monkeypatch):
     proc = _follow_process(fleet, monkeypatch)
     rid = _queued_doc(fleet)["id"]
-    os.replace(fleet.Q / (rid + ".request.json"), fleet.Q / (rid + ".running.json"))
+    os.replace(fleet.qp(rid, "request"), fleet.qp(rid, "running"))
     proc.send_signal(signal.SIGTERM)
     rc, out, err = _finish(proc, fleet)
     assert rc == 128 + signal.SIGTERM, "follow exits 128 + the signal (got %s): %s %s" % (rc, out, err)
-    assert (fleet.Q / (rid + ".running.json")).is_file() and not (fleet.Q / (rid + ".cancelled.json")).exists(), \
+    assert (fleet.qp(rid, "running")).is_file() and not (fleet.qp(rid, "cancelled")).exists(), \
         "a claimed request is left alone"
     assert "running" in out and "not withdrawn" in out and "Traceback" not in err, "it says so: %s %s" % (out, err)
 
@@ -1167,7 +1183,7 @@ def test_serve_a_valid_request_runs_its_verb(fleet):
     fleet.expect("r-ok", "done", "", "a valid up request is served: the verb runs")
     assert "--bg -n alpha-canonical" in fleet.claude_calls(), \
         "the served up launches through the verb, as declared: %s / %s" % (fleet.claude_calls(), out)
-    assert (fleet.Q / "r-ok.served.json").is_file() and not (fleet.Q / "r-ok.request.json").exists(), \
+    assert (fleet.qp("r-ok", "served")).is_file() and not (fleet.qp("r-ok", "request")).exists(), \
         "a served request leaves the queue"
     assert "fleet-canonicals up alpha-canonical exited 0" in fleet.result("r-ok", "output"), \
         "the result carries the verb's output: %s" % fleet.result("r-ok", "output")
@@ -1178,19 +1194,100 @@ def test_serve_a_valid_request_runs_its_verb(fleet):
     assert len(fleet.audit_lines()) == 1, "a second pass serves nothing twice"
 
 
+# ---- the queue guard: the requester is the folder (since 2026-12-05)
+# A seat's sandbox may write its own folder alone, so the folder is the one thing a writer cannot choose.
+# These are the runner's half; the sandbox and file-tool half is planted from a relaunched seat.
+
+def test_serve_refuses_a_request_naming_another_requester_than_its_folder(fleet):
+    # The forgery a seat CAN write: a file in its own folder that claims to be the hub's, asking to stop a
+    # peer. Its control is the same request written to the hub's own folder, which is served.
+    fleet.plant("r-forged", "up", "beta-canonical", HUB, folder="alpha-canonical")
+    fleet.plant("r-honest", "up", "gamma-canonical", HUB)
+    fleet.serve()
+    fleet.expect("r-forged", "refused", "folder", "a request whose requester field is not its folder is refused as forged")
+    assert "'alpha-canonical/'" in fleet.result(rid="r-forged", key="detail"), fleet.result_doc("r-forged")
+    assert [a.get("check") for a in audit_for(fleet, "r-forged")] == ["folder"], "the forgery is audited"
+    assert "-n beta-canonical" not in fleet.claude_calls(), "nothing was started for the forgery: %s" % fleet.claude_calls()
+    fleet.expect("r-honest", "done", "", "control: the hub's request in the hub's folder is served")
+
+
+def test_serve_never_runs_a_request_outside_every_requester_folder(fleet):
+    # A file in the root is in no requester's folder, and the runner never reads it. A dot folder is no
+    # requester's name, so a request in one is refused as forged, and audited.
+    fleet.Q.mkdir(parents=True, exist_ok=True)
+    doc = {"id": "r-root", "time": int(time.time()), "verb": "up", "name": "alpha-canonical", "reason": "t", "requester": HUB}
+    (fleet.Q / "r-root.request.json").write_text(json.dumps(doc))
+    (fleet.Q / ".hidden").mkdir()
+    (fleet.Q / ".hidden" / "r-dot.request.json").write_text(json.dumps(dict(doc, id="r-dot")))
+    fleet.serve()
+    assert fleet.claude_calls() == "", "neither was served: %s" % fleet.claude_calls()
+    assert (fleet.Q / "r-root.request.json").is_file() and audit_for(fleet, "r-root") == [], "the root file is left as it was, unread"
+    assert [a.get("check") for a in audit_for(fleet, "r-dot")] == ["folder"], "the dot folder's request is refused as forged: %s" % fleet.audit_lines()
+
+
+def test_request_writes_into_the_requesters_own_folder(fleet):
+    r = fleet.request("up", "gamma-canonical", "--reason", "x", "--as", "gamma-canonical")
+    q = fleet.queued()
+    assert r.status == 0 and len(q) == 1 and q[0].parent == fleet.Q / "gamma-canonical", \
+        "the request lands in its requester's folder (rc=%s): %s %s" % (r.status, q, r.out)
+
+
+def test_request_without_a_grant_for_its_folder_says_why(fleet):
+    # Inside a seat launched before the guard, or a session not launched as a seat, the folder cannot be
+    # written. A read-only root stands in for the sandbox; the control is the same request once writable.
+    fleet.Q.mkdir(parents=True, exist_ok=True)
+    fleet.Q.chmod(0o555)
+    try:
+        r = fleet.request("up", "gamma-canonical", "--reason", "x", "--as", "gamma-canonical")
+    finally:
+        fleet.Q.chmod(0o755)
+    assert r.status == 1 and "cannot write" in r.out and "own request folder" in r.out and "Traceback" not in r.out, \
+        "a request with no grant is refused, saying why (rc=%s): %s" % (r.status, r.out)
+    assert fleet.request("up", "gamma-canonical", "--reason", "x", "--as", "gamma-canonical").status == 0, \
+        "control: the same request is queued once the folder can be written"
+
+
+def test_cancel_of_a_request_in_a_folder_it_cannot_write_says_why(fleet):
+    # The hub may cancel any request, but inside a sandbox only its own folder is writable.
+    rid = _queue_one(fleet)
+    folder = fleet.Q / "gamma-canonical"
+    folder.chmod(0o555)
+    try:
+        r = fleet.request("cancel", rid, "--as", HUB)
+    finally:
+        folder.chmod(0o755)
+    assert r.status == 1 and "cannot withdraw" in r.out and "Traceback" not in r.out and fleet.queued(), \
+        "a cancel that cannot write the folder is refused, saying why, and the request stays (rc=%s): %s" % (r.status, r.out)
+    assert fleet.request("cancel", rid, "--as", HUB).status == 0, "control: the hub cancels it once it can write there"
+
+
+def test_serve_carries_the_old_audit_over_once(fleet):
+    # The rate limits count from the audit, so moving it must not reset them: the first pass copies the
+    # old file when the new one is absent, and never again.
+    old = fleet.state / "requests-audit.jsonl"
+    old.write_text(json.dumps({"at": int(time.time()), "id": "r-old", "verb": "up", "name": "alpha-canonical",
+                               "requester": HUB, "outcome": "done", "check": None}) + "\n")
+    fleet.Q.mkdir(parents=True, exist_ok=True)
+    fleet.serve()
+    assert [a.get("id") for a in fleet.audit_lines()] == ["r-old"], "the old history is carried over: %s" % fleet.audit_lines()
+    old.write_text("")
+    fleet.serve()
+    assert [a.get("id") for a in fleet.audit_lines()] == ["r-old"], "and only once: %s" % fleet.audit_lines()
+
+
 def test_serve_refuses_a_malformed_request_or_verb(fleet):
     fleet.plant("r-verb", "dedupe", "alpha-canonical", "alpha-canonical")
     fleet.plant("r-flag", "refresh --force", "alpha-canonical", "alpha-canonical")
     fleet.plant("r-name", "up", "--stub", "alpha-canonical")
     fleet.plant("r-space", "up", "alpha canonical", "alpha-canonical")
-    (fleet.Q / "r-bad.request.json").write_text('{"id":"r-bad","verb":"up"}')
-    (fleet.Q / "r-junk.request.json").write_text("not json")
-    (fleet.Q / "r-time.request.json").write_text(json.dumps(
+    (fleet.qp("r-bad", "request")).write_text('{"id":"r-bad","verb":"up"}')
+    (fleet.qp("r-junk", "request")).write_text("not json")
+    (fleet.qp("r-time", "request")).write_text(json.dumps(
         {"id": "r-time", "time": "yesterday", "verb": "up", "name": "alpha-canonical", "reason": "test", "requester": "alpha-canonical"}))
     good = {"time": int(time.time()), "verb": "up", "name": "alpha-canonical", "reason": "test", "requester": "alpha-canonical"}
-    (fleet.Q / "r-extra.request.json").write_text(json.dumps(dict(good, id="r-extra", force=True)))
-    (fleet.Q / "r-blank.request.json").write_text(json.dumps(dict(good, id="r-blank", reason="  ")))
-    (fleet.Q / "r-misnamed.request.json").write_text(json.dumps(dict(good, id="r-other-id")))
+    (fleet.qp("r-extra", "request")).write_text(json.dumps(dict(good, id="r-extra", force=True)))
+    (fleet.qp("r-blank", "request")).write_text(json.dumps(dict(good, id="r-blank", reason="  ")))
+    (fleet.qp("r-misnamed", "request")).write_text(json.dumps(dict(good, id="r-other-id")))
     fleet.serve()
     fleet.expect("r-verb", "refused", "verb", "the runner refuses a verb outside the four")
     fleet.expect("r-flag", "refused", "verb", "the runner refuses --force smuggled into a verb")
@@ -1374,7 +1471,7 @@ def test_serve_one_per_canonical_queued(fleet):
 
 def test_serve_one_per_canonical_running(fleet):
     fleet.plant("r-run", "up", "alpha-canonical", "alpha-canonical")
-    (fleet.Q / "r-run.request.json").rename(fleet.Q / "r-run.running.json")
+    (fleet.qp("r-run", "request")).rename(fleet.qp("r-run", "running"))
     fleet.plant("r-b", "up", "alpha-canonical", "alpha-canonical")
     fleet.plant("r-c", "up", "beta-canonical", "beta-canonical")
     fleet.serve()
@@ -1647,8 +1744,8 @@ def test_serve_working_waits_until_the_session_is_idle(fleet):
     fleet.serve()
     fleet.expect("r-w1", "waiting", "working", "down waits while the listing reports the session working")
     fleet.expect("r-w2", "waiting", "working", "refresh waits while the transcript's last turn has not ended")
-    assert (fleet.Q / "r-w1.request.json").is_file() and (fleet.Q / "r-w2.request.json").is_file() \
-        and not (fleet.Q / "r-w1.served.json").exists(), "a waiting request stays queued: %s" % sorted(p.name for p in fleet.Q.iterdir())
+    assert (fleet.qp("r-w1", "request")).is_file() and (fleet.qp("r-w2", "request")).is_file() \
+        and not (fleet.qp("r-w1", "served")).exists(), "a waiting request stays queued: %s" % sorted(p.name for p in fleet.Q.iterdir())
     fleet.expect("r-w3", "done", "", "down of an idle session whose turn ended runs")
     assert fleet.result("r-w3", "admitted") == "listed 'done'; its last turn ended", \
         "...its result names the listed state that admitted it: %s" % fleet.result("r-w3", "admitted")
@@ -1687,7 +1784,7 @@ def test_serve_a_waiting_request_past_max_age_is_refused_stale(fleet):
     fleet.serve()
     fleet.expect("r-w6", "refused", "age", "a waiting request past request-max-age is refused stale")
     detail = fleet.result("r-w6", "detail")
-    assert "had waited since" in detail and "is working" in detail and not (fleet.Q / "r-w6.request.json").exists(), \
+    assert "had waited since" in detail and "is working" in detail and not (fleet.qp("r-w6", "request")).exists(), \
         "the stale refusal names the wait and consumes the request: %s" % detail
 
 
@@ -2463,7 +2560,7 @@ def test_serve_a_second_runner_leaves_the_queue_to_the_first(fleet):
             time.sleep(0.1)
         assert ready.exists(), "the lock holder did not start"
         out = fleet.serve()
-        assert (fleet.Q / "r-l.request.json").is_file() and "another runner" in out, \
+        assert (fleet.qp("r-l", "request")).is_file() and "another runner" in out, \
             "a second runner does not serve a queue another holds: %s" % out
     finally:
         holder.kill()
@@ -2592,7 +2689,7 @@ def test_contract_loop_serves_each_pass_and_ends_on_sigterm(fleet):
     proc = _start_loop(fleet)
     try:
         def served(rid):
-            return (fleet.Q / (rid + ".result.json")).is_file()
+            return (fleet.qp(rid, "result")).is_file()
         debug = lambda: (fleet.T / "loop.out").read_text() + (fleet.T / "loop.err").read_text()
         assert _waitfor(LOADED_WAIT, lambda: served("l-1")), "--loop serves the queue on its first pass: %s" % debug()
         fleet.plant("l-2", "up", "beta-canonical", "beta-canonical")
@@ -2617,7 +2714,7 @@ def test_contract_loop_survives_a_failed_pass(fleet):
         assert _waitfor(LOADED_WAIT, lambda: "pass failed" in err.read_text()), "a failing pass is reported on stderr: %s" % err.read_text()
         assert proc.poll() is None, "the loop is still running after a failed pass"
         (fleet.Q / ".serve.lock").rmdir()
-        assert _waitfor(LOADED_WAIT, lambda: (fleet.Q / "l-3.result.json").is_file()), "a later pass serves once the fault clears: %s" % err.read_text()
+        assert _waitfor(LOADED_WAIT, lambda: (fleet.qp("l-3", "result")).is_file()), "a later pass serves once the fault clears: %s" % err.read_text()
     finally:
         rc = _stop_loop(proc)
     assert rc == 0, "SIGTERM after a failed pass still ends the loop with status 0 (got %s)" % rc
@@ -3552,7 +3649,7 @@ def test_hold_a_stopping_verb_while_a_human_prompted_recently(fleet, verb):
     fleet.expect("r-hu1", "waiting", "human-recent", "%s waits while the last typed prompt is 3 minutes old" % verb)
     detail = fleet.result("r-hu1", "detail")
     assert "a human prompted 'alpha-canonical' 3m ago; held until the prompt is 5 minutes old" in detail, detail
-    assert (fleet.Q / "r-hu1.request.json").is_file() \
+    assert (fleet.qp("r-hu1", "request")).is_file() \
         and "rm hu000001" not in fleet.claude_calls(), "the request stays queued and nothing ran"
     assert not any(a.get("outcome") == "waiting" for a in fleet.audit_lines()), "waiting writes no audit line"
 
@@ -3703,8 +3800,7 @@ def test_serve_follows_a_park_recorded_after_the_prompt(fleet):
 
 def _aged(fleet, rid, age, check):
     """A request `age` seconds old whose last pass left it waiting on `check`."""
-    fleet.Q.mkdir(parents=True, exist_ok=True)
-    (fleet.Q / (rid + ".result.json")).write_text(json.dumps(
+    (fleet.qp(rid, "result", HUB)).write_text(json.dumps(
         {"id": rid, "outcome": "waiting", "check": check, "detail": "x", "since": int(time.time()) - age}))
     return {"id": rid, "time": int(time.time()) - age, "verb": "down", "name": "alpha-canonical", "requester": HUB}
 
@@ -3714,11 +3810,11 @@ def test_a_request_held_for_a_human_prompt_lives_until_the_hold_can_end(fleet):
     # checks first, so its age at the hold's end can pass request-max-age (600 s). While the hold is
     # what it waits on, it is stale only past request-max-age plus the hold's length.
     ctx = fleet.q.Pass(fleet.q.config())
-    assert fleet.q.check_age(_aged(fleet, "r-ag1", 660, "human-recent"), ctx, Path("x")) is None, \
+    assert fleet.q.check_age(_aged(fleet, "r-ag1", 660, "human-recent"), ctx, fleet.qp("r-ag1", "request")) is None, \
         "a request held 11 minutes for a human prompt is not stale"
-    late = fleet.q.check_age(_aged(fleet, "r-ag2", 600 + 300 + 5, "human-recent"), ctx, Path("x"))
+    late = fleet.q.check_age(_aged(fleet, "r-ag2", 600 + 300 + 5, "human-recent"), ctx, fleet.qp("r-ag2", "request"))
     assert late and late.startswith("stale"), "past request-max-age plus the hold it is stale: %r" % late
-    busy = fleet.q.check_age(_aged(fleet, "r-ag3", 660, "working"), ctx, Path("x"))
+    busy = fleet.q.check_age(_aged(fleet, "r-ag3", 660, "working"), ctx, fleet.qp("r-ag3", "request"))
     assert busy and busy.startswith("stale"), "control: a request waiting on a working seat is stale at 600 s: %r" % busy
 
 
@@ -3774,8 +3870,7 @@ def _refresh_with(fleet, message, rid="r-m1", requester="director-canonical", na
     if message is not None:
         doc["message"] = message
     doc.update(extra)
-    fleet.Q.mkdir(parents=True, exist_ok=True)
-    (fleet.Q / (rid + ".request.json")).write_text(json.dumps(doc))
+    fleet.qp(rid, "request", requester).write_text(json.dumps(doc))
 
 
 def test_message_reaches_the_prompt_of_the_refreshed_session(fleet):
@@ -3797,7 +3892,7 @@ def test_a_message_is_accepted_on_a_resume_and_reaches_the_woken_session_prompt(
     assert r.status == 0 and len(fleet.queued()) == 1, r
     assert json.loads(fleet.queued()[0].read_text())["message"] == "read the new plan first\nthen proceed"
     fleet.serve()
-    rid = fleet.queued() == [] and next(iter(sorted(fleet.Q.glob("*.result.json")))).name[:-len(".result.json")]
+    rid = fleet.queued() == [] and next(iter(sorted(fleet.Q.glob("*/*.result.json")))).name[:-len(".result.json")]
     assert fleet.result(rid, "outcome") == "done", fleet.result_doc(rid)
     assert fleet.claude_calls().strip() == "--bg --resume mr000001 %s\n\nMessage from director-canonical:\nread the new plan first\nthen proceed" % RESUME_PROMPT, \
         "the message follows the wake's prompt, delimited: %s" % fleet.claude_calls()
@@ -3827,9 +3922,9 @@ def test_a_refresh_without_a_message_adds_nothing_to_the_prompt(fleet):
 ])
 def test_the_runner_refuses_a_malformed_message(fleet, planted, why):
     _refresh_with(fleet, "fine")
-    doc = json.loads((fleet.Q / "r-m1.request.json").read_text())
+    doc = json.loads((fleet.qp("r-m1", "request")).read_text())
     doc.update(planted)
-    (fleet.Q / "r-m1.request.json").write_text(json.dumps(doc))
+    (fleet.qp("r-m1", "request")).write_text(json.dumps(doc))
     fleet.serve()
     fleet.expect("r-m1", "refused", "shape", why + " is refused by the shape check")
 
@@ -3893,6 +3988,8 @@ def _off(check, description, test):
 MUTANTS = [
     # --- the runner's checks, each switched off whole (CHECKS in the queue, in its order)
     _off("shape", "a request missing its fields is served", "test_serve_refuses_a_malformed_request_or_verb"),
+    _off("folder", "a request whose requester field is not its folder (a forgery) is served",
+         "test_serve_refuses_a_request_naming_another_requester_than_its_folder"),
     _off("verb", "a verb outside the four, or an option smuggled in a verb or name, is served", "test_serve_refuses_a_malformed_request_or_verb"),
     _off("paused", "a PAUSED queue is served", "test_serve_paused"),
     _off("age", "a stale request is served", "test_serve_age"),

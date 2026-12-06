@@ -91,11 +91,11 @@ that should start only when someone asks sets `canonicalAutostart: false` in its
 | `$FLEET_STATE/<name>.handoff` | `handoff --set`, `stage`, `place`, `--stub` | the pointer: the handoff's absolute path, then `# set-at <epoch seconds>` | no |
 | `$FLEET_STATE/handoff-staging/YYYY-MM-DD-HHMM-<name>-park.md` (or `-checkpoint.md`) | `stage` | staged handoffs; `place` removes one only when its content is in a commit of the placed copy and no pointer names it | no |
 | `$FLEET_STATE/stub-handoffs/YYYY-MM-DD-HHMMSS-<name>-stub.md` | `down`/`refresh --stub` | a generated "nothing to inherit" handoff; never placed | no |
-| `$FLEET_STATE/requests/<id>.request.json` | `request` (written to a temp file, then renamed) | a queued lifecycle request: `id`, `time` (epoch seconds), `verb`, `name`, `reason`, `requester` | no |
-| `$FLEET_STATE/requests/<id>.running.json`, `<id>.served.json` | `serve-requests` | the same request, while its verb runs and once it is done with; removed after seven days | no |
-| `$FLEET_STATE/requests/<id>.result.json` | `serve-requests` | the outcome (`done`, `failed` or `refused`), the check that refused it, the verb's output; or `waiting`, with the time the wait began, while a request for a working session stays queued; removed after seven days | no |
-| `$FLEET_STATE/requests/PAUSED` | the human | while it exists, the runner refuses every request | no |
-| `$FLEET_STATE/requests-audit.jsonl` | `serve-requests` | one line per served request; the rate limits are counted from it. Outside `requests/`, so a grant to write the queue is not one to rewrite its history | no |
+| `$FLEET_REQUESTS/<requester>/<id>.request.json` (default `~/.local/state/fleet-requests`) | `request` (written to a temp file, then renamed) | a queued lifecycle request: `id`, `time` (epoch seconds), `verb`, `name`, `reason`, `requester`. The folder is the requester: a seat may write only its own (its `--settings`, at launch), and a `requester` field naming anyone else is refused as forged | no |
+| `$FLEET_REQUESTS/<requester>/<id>.running.json`, `<id>.served.json`, `<id>.cancelled.json` | `serve-requests`; `request cancel` | the same request, while its verb runs, once it is done with, or once withdrawn; removed after seven days | no |
+| `$FLEET_REQUESTS/<requester>/<id>.result.json` | `serve-requests`; `request cancel` | the outcome (`done`, `failed`, `refused` or `cancelled`), the check that refused it, the verb's output; or `waiting`, with the time the wait began, while a request for a working session stays queued; removed after seven days | no |
+| `$FLEET_REQUESTS/PAUSED` | the human | while it exists, the runner refuses every request | no |
+| `$FLEET_REQUESTS/audit.jsonl` | `serve-requests` | one line per served or withdrawn request; the rate limits are counted from it. In the root, which no seat may write, so a grant to write a request is not one to rewrite the history. Until 2026-12-05 it was `$FLEET_STATE/requests-audit.jsonl`, which the first pass copies here | no |
 | `$FLEET_STATE/<name>.tmproot` | each launch | the path of that launch's scratch root | no |
 | `/tmp/c-<short>-XXXXXX` (`$FLEET_TMPROOT_PREFIX`) | each launch | the session's scratch root, passed as `CLAUDE_CODE_TMPDIR`; the session's `$TMPDIR` is `<root>/claude-<uid>`. `<short>` is the name without `-canonical`, cut to 8 characters, because a longer root is silently replaced by the shared default | no |
 | the `handoffs` directory | the hub, `place` | committed handoffs | with its repository |
@@ -371,8 +371,9 @@ arrives, `refresh` refuses, names the timer, and leaves the seat stopped for `up
 **A session requests `up`, `down`, `refresh`, `resume` or `init` instead of running it.** A
 requested `init` runs `init --up`, and only a `request-any` requester can ask for it, since the seat
 has no session of its own to ask with.
-`fleet-canonicals request <verb> <name> --reason <text>` writes one file into
-`$FLEET_STATE/requests/`, which a canonical can already write (the table above); it runs nothing.
+`fleet-canonicals request <verb> <name> --reason <text>` writes one file into the requester's own
+folder, `$FLEET_REQUESTS/<requester>/`, the one folder of the queue a seat may write (the table
+above); it runs nothing.
 `fleet-canonicals serve-requests`, started every minute outside every sandbox by a systemd user
 timer (Linux) or a LaunchAgent (macOS), reads the queue and runs the plain verb, so the verb's own
 pre-flight and handoff gate still apply, and a request is served within about two minutes. It reads
@@ -569,9 +570,9 @@ earlier one.
    sandboxed `up` (see "Sandbox and permissions"). Check: `fleet-canonicals status`
    shows `OK (<id>, started <time>)` for each, and each session's first reply confirms takeover.
 10. **Optionally, enable the request runner** ("Requesting a lifecycle action"), from a terminal; it
-    needs `uv` on `PATH`. Its requests directory is inside `~/.local/state/fleet-canonicals`, which
-    step 4 granted; a machine that granted only part of that directory adds
-    `~/.local/state/fleet-canonicals/requests`. Its canonicals must be declared in a fleet record
+    needs `uv` on `PATH`. Its queue is `~/.local/state/fleet-requests`, which no settings layer
+    grants: `fleet-canonicals` grants each seat its own folder in the seat's `--settings` when it
+    launches the seat, so a seat started some other way cannot request. Its canonicals must be declared in a fleet record
     for this machine (step 2): the runner acts on nothing else. Then:
     - Linux: `systemctl --user enable --now fleet-canonicals-requests.timer`. Check:
       `systemctl --user list-timers fleet-canonicals-requests.timer` shows a next run within a
@@ -589,7 +590,7 @@ earlier one.
     Then prove a refusal from inside a session: `fleet-canonicals request up <a name declared for
     another machine> --reason probe --as <name>` must exit 1 naming the machine, and a request for
     a canonical that is running and working must come back refused with check `working` in its
-    result file. Pause the runner with `touch ~/.local/state/fleet-canonicals/requests/PAUSED`;
+    result file. Pause the runner with `touch ~/.local/state/fleet-requests/PAUSED`;
     disable it with `systemctl --user disable --now fleet-canonicals-requests.timer` or `launchctl
     bootout gui/$(id -u)/local.dotfiles.fleet-canonicals-requests`.
 11. **Enable the session-state snapshot** ("The session-state snapshot"), from a terminal:

@@ -32,6 +32,25 @@ Entries are newest first.
 
 ---
 
+## 2026-12-05 (the request queue moves to one folder per requester; ACTION: relaunch the live seats after the apply)
+
+A seat could write any request and name anyone as its requester. Now the requester is the folder the
+request was written to, and a seat may write only its own.
+
+- **The queue is `~/.local/state/fleet-requests/<requester>/`** (`$FLEET_REQUESTS`), no longer
+  `~/.local/state/fleet-canonicals/requests/`. The audit is `fleet-requests/audit.jsonl`; the first
+  runner pass copies `fleet-canonicals/requests-audit.jsonl` there, so the rate limits keep their
+  history. `PAUSED` is `fleet-requests/PAUSED`. The old `requests/` directory is read by nothing; its
+  files may be deleted once no request in it is still queued.
+- **`fleet-canonicals` grants each seat its own folder** in the seat's `--settings` at launch, and
+  denies Claude Code's file tools every other requester's folder. No settings layer grants the root.
+  The runner refuses a request whose `requester` field is not its folder (check `folder`).
+- **ACTION:** a seat launched before the apply has no grant for its folder, so its `request` and
+  `follow` fail, saying so, until it is relaunched. After the full apply, relaunch every live seat
+  from a terminal (`fleet-canonicals refresh <name>` for each, or `down` and `up`), the hub included.
+- **Withdrawals:** a withdrawn request's audit line is written by the runner on its next pass. Inside
+  a sandbox the hub can no longer withdraw another requester's request.
+
 ## 2026-12-05 (a Mac can run the nightly full run: `nightlyAudit`; nothing to do unless a Mac should)
 
 The nightly run of every suite uncached with the mutant tests now runs on macOS too, behind a new

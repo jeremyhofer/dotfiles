@@ -197,7 +197,8 @@ fleet-canonicals request <up|down|refresh|resume> <name> --reason '<why, for the
 
 It writes one file and runs nothing; the runner, outside every sandbox, checks it within a minute
 and runs the plain verb, so the pre-flight and the handoff gate still apply. The outcome is in
-`~/.local/state/fleet-canonicals/requests/<id>.result.json`; read it rather than assuming success.
+`~/.local/state/fleet-requests/<requester>/<id>.result.json` (the path `request` prints); read it
+rather than assuming success. A seat writes only its own folder there, so it requests only as itself.
 
 - **A canonical requests only its own actions.** A request naming another canonical is refused
   unless the requester is on the config's `request-any` list (by default the director seat). The

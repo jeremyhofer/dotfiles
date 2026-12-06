@@ -29,7 +29,7 @@ The first line printed, before it waits, says what is watched and what is not, s
 read as "nothing happened" only for what was actually watched.
 
 WHAT IT READS, all files other tools already write, so a poll starts no process except the CI read:
-$FLEET_STATE/requests/*.result.json, $FLEET_STATE/handoff-staging/, $FLEET_STATE/sessions.json (the
+$FLEET_REQUESTS/<requester>/*.result.json (default ~/.local/state/fleet-requests), $FLEET_STATE/handoff-staging/, $FLEET_STATE/sessions.json (the
 snapshot `fleet-canonicals snapshot` writes from its timer; seats are named from it, so no fleet
 record read is made here), and the slot's slot.json ($FLEET_SLOT_STATE, else $FLEET_STATE/slot).
 
@@ -85,7 +85,8 @@ HOME = Path.home()
 STATE = Path(os.environ.get("FLEET_STATE") or
              Path(os.environ.get("XDG_STATE_HOME") or HOME / ".local" / "state") / "fleet-canonicals")
 SLOT = Path(os.environ.get("FLEET_SLOT_STATE") or STATE / "slot") / "slot.json"
-REQUESTS = STATE / "requests"
+REQUESTS = Path(os.environ.get("FLEET_REQUESTS") or
+                Path(os.environ.get("XDG_STATE_HOME") or HOME / ".local" / "state") / "fleet-requests")
 STAGING = STATE / "handoff-staging"
 SNAPSHOT = STATE / "sessions.json"
 CONFIG = Path(os.environ.get("FLEET_CANONICALS_CONFIG") or
@@ -136,7 +137,7 @@ def results() -> dict[str, str]:
     every runner pass) is no change; a new id or a new outcome is."""
     out: dict[str, str] = {}
     try:
-        files = list(REQUESTS.glob("*.result.json"))
+        files = list(REQUESTS.glob("*/*.result.json"))
     except OSError:
         return out
     for f in files:

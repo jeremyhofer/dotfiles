@@ -44,18 +44,19 @@ class Fleet:
             {"holder": holder, "queue": [{"name": n, "at": 0, "minutes": 5, "what": "x", "by": n} for n in queue]}))
 
     def result(self, rid, outcome):
-        (self.state / "requests" / f"{rid}.result.json").write_text(json.dumps({"id": rid, "outcome": outcome}))
+        (self.tmp / "requests" / "alpha-canonical").mkdir(parents=True, exist_ok=True)
+        (self.tmp / "requests" / "alpha-canonical" / f"{rid}.result.json").write_text(json.dumps({"id": rid, "outcome": outcome}))
 
 
 @pytest.fixture
 def fl(tmp_path, monkeypatch):
     f = Fleet(tmp_path)
-    for d in ("requests", "handoff-staging", "slot"):
+    for d in ("handoff-staging", "slot"):
         (f.state / d).mkdir(parents=True)
     stub = tmp_path / "ci-stub"
     stub.write_text(CI_STUB)
     stub.chmod(0o755)
-    env = {"FLEET_STATE": str(f.state), "FLEET_SLOT_STATE": str(f.state / "slot"),
+    env = {"FLEET_STATE": str(f.state), "FLEET_REQUESTS": str(tmp_path / "requests"), "FLEET_SLOT_STATE": str(f.state / "slot"),
            "FLEET_CANONICALS_CONFIG": str(tmp_path / "config"), "FLEET_WAIT_CI_CMD": str(stub),
            "CI_OUT": str(tmp_path / "ci.out"), "CI_FAIL": str(tmp_path / "ci.fail")}
     for k, v in env.items():

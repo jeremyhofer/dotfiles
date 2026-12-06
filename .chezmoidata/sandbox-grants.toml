@@ -35,15 +35,15 @@
 tool = "fleet-canonicals"
 kind = "write"
 value = "~/.local/state/fleet-canonicals"
-reason = "A seat runs `request`, `stage` and `handoff --set` from its session; each writes the request queue, the handoff staging area or the handoff pointers here."
+reason = "A seat runs `stage` and `handoff --set` from its session; each writes the handoff staging area or the handoff pointers here. Its `request` writes the request queue, granted per seat (the fleet-canonicals-queue row)."
 inSession = true
 
 [[sandboxGrants]]
 tool = "fleet-canonicals-queue"
 kind = "write"
-value = "~/.local/state/fleet-canonicals"
-reason = "The request queue behind `fleet-canonicals request`, kept in the same state directory."
-inSession = true
+value = "~/.local/state/fleet-requests"
+reason = "The request queue behind `fleet-canonicals request`, one folder per requester. No session is granted it here: `fleet-canonicals` grants each seat its own folder alone in the seat's --settings at launch, and denies the file tools every other folder, so a seat can request only as itself (the queue file's header, THE REQUESTER IS THE FOLDER IT WROTE TO). The runner, outside every sandbox, writes the rest."
+inSession = false
 
 [[sandboxGrants]]
 tool = "fleet-canonicals"

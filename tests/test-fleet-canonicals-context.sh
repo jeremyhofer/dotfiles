@@ -127,6 +127,8 @@ print '{"type":"user"}' > "$T/transcripts/proj/old1.jsonl"
 export LAUNCHLOG="$T/launches.log" FORK_CWD="$ROOT/alpha"
 export FLEET_CANONICALS_CONFIG="$T/no-config" FLEET_PID_RECORD_DIR="$T/pids" FLEET_PROC_ROOT="$T/proc"
 export FLEET_HANDOFFS_SEARCH="$T"
+# The request queue's root, so a launch makes each seat's folder here and never under the real HOME.
+export FLEET_REQUESTS="$T/requests"
 # A session snapshot holding no seats: up, status, clean and refresh refuse without one (since
 # 2026-11-17). Why it is shaped this way: tests/test-fleet-canonicals.py (class Fx), where the same fixture is set up.
 export FLEET_SNAPSHOT_FILE="$T/sessions.json" FLEET_SNAPSHOT_MAX_AGE=86400
@@ -244,16 +246,20 @@ out=$(fc list)
 
 
 # ---- canonicalLaunchSettings ----------------------------------------------------------------------
-# The settings JSON passed with --settings: env-only when nothing is declared (byte-identical to
-# before), else the declared file with the launcher's CLAUDE_CODE_TMPDIR merged in. A declared file
-# that cannot be used refuses the launch.
+# The settings JSON passed with --settings: the launcher's env and the request grants (the seat's own
+# request folder, file-tool denies for the others) when nothing is declared, else the declared file
+# with those merged in. A declared file that cannot be used refuses the launch.
 setting_of() { grep -o -- '--settings [^ ]*' "$1" | head -n1 | sed 's/^--settings //' }
 reset
 out=$(fc up beta-canonical)
 s=$(setting_of $LAUNCHLOG); r=$(print -r -- "$s" | jq -r '.env.CLAUDE_CODE_TMPDIR')
-[[ -n $r && "$r" == "$T/tmproots"* && "$s" == "$(printf '{"env":{"CLAUDE_CODE_TMPDIR":"%s"}}' "$r")" ]] \
-  && ok "no canonicalLaunchSettings: --settings is the env-only JSON, byte-identical" \
-  || bad "env-only settings changed: [$s] / $out"
+[[ -n $r && "$r" == "$T/tmproots"* \
+   && "$(print -r -- "$s" | jq -c '[keys, (.env | keys), .sandbox.filesystem.allowWrite]')" == "[[\"env\",\"permissions\",\"sandbox\"],[\"CLAUDE_CODE_TMPDIR\"],[\"$T/requests/beta-canonical\"]]" \
+   && "$(print -r -- "$s" | jq -r '.permissions.deny | map(select(endswith("/beta-canonical/**)"))) | length')" == 0 \
+   && "$(print -r -- "$s" | jq -r '.permissions.deny | index("Edit(/'"$T"'/requests/alpha-canonical/**)") != null')" == true \
+   && -d "$T/requests/beta-canonical" ]] \
+  && ok "no canonicalLaunchSettings: --settings is the env, the seat's own request folder and denies for the others" \
+  || bad "launcher-only settings wrong: [$s] / $out"
 
 reset
 out=$(fc up alpha-canonical)
