@@ -18,8 +18,9 @@ about applicability changes or removes it. What is held:
   it commits; the boundary is exact (a file of exactly the limit commits, one byte more does not);
 * `.large-files`: `limit-kb` raises and lowers the limit, `allow` skips a path (a glob without a
   slash at any depth, one with a slash from the root), an unknown key and a bad limit are errors;
-* an added, a modified and a renamed file are each checked, a deleted one is not, and a Git LFS
-  pointer (a small blob) passes;
+* an added, a modified, a copied and a renamed-and-changed file are each checked; an exact rename
+  (the blob already in history) and a deleted file are not, and a Git LFS pointer (a small blob)
+  passes;
 * a repository the manifest does not list, one tagged `upstream`, a machine with no manifest and a
   machine with no fleet-decl all commit untouched, while an unreadable manifest refuses.
 """
@@ -190,13 +191,37 @@ def test_a_modified_file_is_checked(env):
     refused(commit(e, w, "grow.bin"), "grow.bin")
 
 
-def test_a_renamed_file_is_checked(env):
+def test_an_exact_rename_of_a_big_file_commits(env):
+    """Moving a file already in history adds no byte to it, so the move is not refused."""
+    w, _, e = env
+    put(w, "old.bin", 600 * KB)
+    run(e, w, "add", "old.bin")
+    run(e, w, "commit", "-qm", "planted", "--no-verify")
+    (w / "moved").mkdir()
+    run(e, w, "mv", "old.bin", "moved/new.bin")
+    p = run(e, w, "commit", "-qm", "rename", check=False)
+    assert p.returncode == 0, p.stderr
+
+
+def test_a_renamed_and_changed_big_file_is_checked(env):
     w, _, e = env
     put(w, "old.bin", 600 * KB)
     run(e, w, "add", "old.bin")
     run(e, w, "commit", "-qm", "planted", "--no-verify")
     run(e, w, "mv", "old.bin", "new.bin")
-    refused(run(e, w, "commit", "-qm", "rename", check=False), "new.bin")
+    put(w, "new.bin", 600 * KB, fill=b"y")
+    refused(commit(e, w, "new.bin"), "new.bin")
+
+
+def test_a_copy_of_a_big_file_is_checked_even_under_copy_detection(env):
+    """A user config asking for copy detection must not hide a new path holding a big blob."""
+    w, _, e = env
+    put(w, "old.bin", 600 * KB)
+    run(e, w, "add", "old.bin")
+    run(e, w, "commit", "-qm", "planted", "--no-verify")
+    run(e, w, "config", "diff.renames", "copies")
+    (w / "copy.bin").write_bytes((w / "old.bin").read_bytes())
+    refused(commit(e, w, "copy.bin"), "copy.bin")
 
 
 def test_a_deleted_big_file_commits(env):

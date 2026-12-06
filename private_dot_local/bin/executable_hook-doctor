@@ -862,6 +862,17 @@ GATES = [
 ]
 
 
+# git-lockfile-lint (a staged npm lockfile lockfile-lint rejects) is CONFIGURED-checked only, not
+# probed: a planted lockfile is refused just as readily where lockfile-lint is not installed in the
+# repository, so a refusal cannot tell a live check from a missing engine, and a probe would read
+# GATED either way. Its entry's presence in global config is the one machine-wide fact worth saying.
+LOCK_HOOK = "lockfile-lint-pre-commit"
+
+
+def lock_configured():
+    return git_global().has("hook.%s.command" % LOCK_HOOK, "global")
+
+
 def gate_configured(g):
     return git_global().has("hook.%s.command" % g[1], "global")
 
@@ -1143,6 +1154,9 @@ def cmd_check(one_path, only_repo, quiet):
             say("  !! %s-OFF — no hook.%s entry in global config: %s does not run here. It ships in the public"
                 % (g[2], g[1], g[5]))
             say("     base's ~/.gitconfig; apply that. (hook-doctor explain %s-OFF)" % g[2])
+    if not lock_configured():
+        say("  !! LOCK-OFF — no hook.%s entry in global config: a staged npm lockfile is not checked by" % LOCK_HOOK)
+        say("     git-lockfile-lint here. It ships in the public base's ~/.gitconfig; apply that. (hook-doctor explain LOCK-OFF)")
 
     # PARALLEL. Worktrees are independent, so they are probed several at a time. Results are
     # collected per worktree and reported in denominator order, so the output does not depend on
@@ -1269,11 +1283,14 @@ def cmd_check(one_path, only_repo, quiet):
         if gate_configured(g):
             say("  %s-GATED %d (%s, probed on pre-commit where the fleet manifest applies it)"
                 % (g[2], ggated.get(g[2] + "-GATED", 0), g[5]))
+    if lock_configured():
+        say("  LOCK configured (git-lockfile-lint; not probed, since a refusal cannot tell a live check from")
+        say("  a repository without lockfile-lint installed)")
     say("")
     say("  This report covers %s ONLY. Git config and hooks are per-machine, so a green run here" % host)
     say("  says nothing about any other machine.")
 
-    gateoff = [g for g in GATES if not gate_configured(g)]
+    gateoff = [g for g in GATES if not gate_configured(g)] + ([] if lock_configured() else ["lock"])
     if dark or blocked or unknown or unwired or ghp or scanoff or scandark or scanblocked \
             or gdark or gblocked or gateoff:
         return 1
@@ -1318,6 +1335,7 @@ for _g in GATES:
     EXPLAIN[_P + "-BLOCKED"] = "%s-BLOCKED — FAIL-CLOSED: %s refuses even a clean input here, so nothing commits. Usually %s." % (
         _P, _t, "git itself or python3 failing for the tool" if _g[0] == "size" else "codespell is not on PATH: install it")
     EXPLAIN[_P + "-OFF"] = "%s-OFF — this machine's global git config has no hook entry for %s, so %s is not checked on any commit. It ships in the public base's ~/.gitconfig; apply that (git 2.54+ needed for configured hooks)." % (_P, _t, _what)
+EXPLAIN["LOCK-OFF"] = "LOCK-OFF — this machine's global git config has no hook.%s entry, so git-lockfile-lint does not check a staged npm lockfile on any commit. It ships in the public base's ~/.gitconfig; apply that (git 2.54+ needed for configured hooks). The check is reported as configured, never probed: a planted lockfile is refused equally where lockfile-lint is not installed, so a refusal proves nothing." % LOCK_HOOK
 EXPLAIN["D2-VIOLATION"] = EXPLAIN["HOOKSPATH-LOCAL"]
 
 
@@ -1325,7 +1343,7 @@ def cmd_explain(verdict):
     if verdict in EXPLAIN:
         say(EXPLAIN[verdict])
         return 0
-    die("unknown verdict '%s'. One of: GUARDED DARK BLOCKED EXEMPT WARN-ONLY UNKNOWN NOT-CONFIGURED EXTERNAL HOOKSPATH-LOCAL GATES-UNWIRED SCANNED SCAN-DARK SCAN-BLOCKED SCAN-OFF SIZE-/TYPO-GATED -DARK -BLOCKED -OFF" % verdict, 2)
+    die("unknown verdict '%s'. One of: GUARDED DARK BLOCKED EXEMPT WARN-ONLY UNKNOWN NOT-CONFIGURED EXTERNAL HOOKSPATH-LOCAL GATES-UNWIRED SCANNED SCAN-DARK SCAN-BLOCKED SCAN-OFF SIZE-/TYPO-GATED -DARK -BLOCKED -OFF LOCK-OFF" % verdict, 2)
 
 
 USAGE = """usage: hook-doctor <command>
@@ -1340,7 +1358,7 @@ USAGE = """usage: hook-doctor <command>
   explain <verdict>       what GUARDED/DARK/BLOCKED/EXEMPT/WARN-ONLY/UNKNOWN/EXTERNAL/HOOKSPATH-LOCAL mean,
                           and SCANNED/SCAN-DARK/SCAN-BLOCKED/SCAN-OFF for the global secret scan, and
                           SIZE-GATED/-DARK/-BLOCKED/-OFF and TYPO-GATED/-DARK/-BLOCKED/-OFF for the
-                          size and typo checks
+                          size and typo checks, and LOCK-OFF for the lockfile check
 
 exit: 0 all GUARDED, EXEMPT or WARN-ONLY | 1 a hole was found | 2 refused to report (believe nothing above)
 

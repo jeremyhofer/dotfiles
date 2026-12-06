@@ -40,7 +40,9 @@ a line a commit adds (codespell's default dictionaries). Both apply only where `
 does, a repository the fleet manifest lists and does not tag `upstream`, and nowhere on a machine
 with no fleet. `typo-lint` needs `codespell` on the PATH and refuses without it, as `us-spelling-lint`
 does. `hook-doctor check` now also probes both on pre-commit and reports `SIZE-GATED`, `SIZE-DARK`,
-`SIZE-BLOCKED` and `SIZE-OFF`, and the same four for `TYPO-`.
+`SIZE-BLOCKED` and `SIZE-OFF`, and the same four for `TYPO-`. An exact rename of a file already
+over the limit commits, since history already holds its blob; a rename that also changes it is
+judged.
 
 **ACTION**, per repository, when its own commits meet a refusal. A repository that needs a bigger limit
 or a path allowed adds `.large-files` at its root (`limit-kb: <n>`, `allow: <glob>`). A repository that
@@ -64,6 +66,9 @@ lockfile is untouched, and a machine with no fleet manifest is silent.
   command named, because a gate that passes when its engine is missing is no gate. A package's own
   lockfile-lint configuration governs where it has one. `node` must be on PATH.
 - Turn it off with `git config hook.lockfile-lint-pre-commit.enabled false`.
+- `hook-doctor check` reports `LOCK-OFF` when the entry is missing and otherwise says it is
+  configured; it does not probe the check, since a refusal cannot tell a live check from a
+  repository without lockfile-lint installed.
 
 This base adds lockfile-lint to its own `package.json` and lockfile.
 

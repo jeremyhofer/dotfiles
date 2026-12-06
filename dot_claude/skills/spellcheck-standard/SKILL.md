@@ -80,8 +80,9 @@ Skip the one file, or use the one-line comment instead.
 Every repository gets the same general check, and **one tool per file**:
 
 - **codespell, default dictionaries, from the machine.** A configured git hook (`typo-lint`) runs it
-  on the lines a commit **adds**, in every repository the fleet record lists, as `us-spelling-lint`
-  does; a repository wires nothing. It is the low-upkeep typo net: a list-based checker, no word list
+  on the lines a commit **adds**, in every repository the fleet record lists and does not tag
+  `upstream`, as `us-spelling-lint` does; a repository wires nothing. It always skips generated
+  lockfiles (`package-lock.json`, `*.lock`, `pnpm-lock.yaml`). It is the low-upkeep typo net: a list-based checker, no word list
   to keep.
 - **cspell, from the repository's own lockfile, on the paths it names.** Only where published or
   user-facing prose makes a word list worth its upkeep and the repository already has a Node

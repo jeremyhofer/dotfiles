@@ -48,7 +48,7 @@ command -v gitleaks >/dev/null 2>&1 || { bad "gitleaks on PATH" "git-secret-scan
 
 # --- fixtures -------------------------------------------------------------------------------------
 fh="$tmp/home"; mkdir -p "$fh/.dotlocal" "$fh/.local/bin" "$fh/.config/gitleaks"
-for s in leak-guard run-repo-gates git-secret-scan hook-launcher git-large-files typo-lint; do
+for s in leak-guard run-repo-gates git-secret-scan hook-launcher git-large-files typo-lint git-lockfile-lint; do
   cp "$base/private_dot_local/bin/executable_$s" "$fh/.local/bin/$s"; chmod +x "$fh/.local/bin/$s"
 done
 [ -r "$base/dot_config/gitleaks/floor.toml" ] || { bad "the secret scan's floor config" "missing at $base/dot_config/gitleaks/floor.toml"; exit 1; }
@@ -61,10 +61,10 @@ printf 'private-url=private-host\\.example\nprobe-marker=ZZP-9999\n' > "$fh/.dot
 : > "$tmp/gcfg"
 git config --file "$base/dot_gitconfig" --get-regexp '^hook\.(publish-guard|repo-gates)-' > "$tmp/shipped-guard"
 git config --file "$base/dot_gitconfig" --get-regexp '^hook\.secret-scan\.' > "$tmp/shipped-scan"
-git config --file "$base/dot_gitconfig" --get-regexp '^hook\.(large-files|typo-lint)-pre-commit\.' > "$tmp/shipped-gates"
+git config --file "$base/dot_gitconfig" --get-regexp '^hook\.(large-files|typo-lint|lockfile-lint)-pre-commit\.' > "$tmp/shipped-gates"
 [ "$(wc -l < "$tmp/shipped-guard" | tr -d ' ')" = 12 ] && [ "$(wc -l < "$tmp/shipped-scan" | tr -d ' ')" = 2 ] \
   || { bad "shipped hook entries" "guard: $(cat "$tmp/shipped-guard") / scan: $(cat "$tmp/shipped-scan")"; exit 1; }
-[ "$(wc -l < "$tmp/shipped-gates" | tr -d ' ')" = 4 ] \
+[ "$(wc -l < "$tmp/shipped-gates" | tr -d ' ')" = 6 ] \
   || { bad "shipped content-check entries" "$(cat "$tmp/shipped-gates")"; exit 1; }
 while IFS= read -r line; do git config --file "$tmp/gcfg" --add "${line%% *}" "${line#* }"; done < "$tmp/shipped-guard"
 cp "$tmp/gcfg" "$tmp/gcfg-noscan"
@@ -406,6 +406,10 @@ c6=$(run "$tmp/gcfg-nogates" check)
 want "C6 no global entries -> SIZE-OFF" "SIZE-OFF" "$c6"
 want "C6 and TYPO-OFF" "TYPO-OFF" "$c6"
 want "C6 exit 1" " rc=1" "$c6"
+want "C6 and LOCK-OFF (the lockfile check is configured-checked, not probed)" "LOCK-OFF" "$c6"
+lacks "C1 the lockfile entry is present -> no LOCK-OFF" "LOCK-OFF" "$c1"
+want "C1 the lockfile check is reported as configured" "LOCK configured" "$c1"
+want "C8 explain knows LOCK-OFF" "never probed" "$(run "$tmp/gcfg" explain LOCK-OFF)"
 # The checks apply only to a fleet member: outside the manifest the tools are silent by design, so
 # the probe must not read that as a hole.
 printf 'projects:\n  other:\n    path: work/zz\n    scope: %s/work/zz\n' "$devel" > "$tmp/mani.yaml"

@@ -115,16 +115,28 @@ def allowed(rel: str, globs: list[str]) -> bool:
 
 def staged_blobs(root: pathlib.Path) -> list[tuple[str, str]]:
     """(path, blob id) of every staged added, modified, renamed or copied file, submodules
-    excluded. Renames are not detected, so a renamed file is simply an added one."""
-    out = git("diff", "--cached", "--raw", "-z", "--no-abbrev", "--no-renames",
+    excluded. Only EXACT renames are detected (`--find-renames=100%`): the blob is already in
+    history, so moving it adds no byte and it is skipped. A rename that also changes the content is
+    not detected as one, so it is an added file and judged. A copy (from a user's
+    `diff.renames=copies`) is judged: its new path holds the blob."""
+    out = git("diff", "--cached", "--raw", "-z", "--no-abbrev", "--find-renames=100%",
               "--diff-filter=ACMR", cwd=root).decode(errors="surrogateescape")
     fields = [f for f in out.split("\0") if f]
     found = []
-    # -z --raw: `:<old mode> <new mode> <old id> <new id> <status>`, then the path.
-    for i in range(0, len(fields) - 1, 2):
+    # -z --raw: `:<old mode> <new mode> <old id> <new id> <status>`, then the path; a rename or a
+    # copy (status R<n> or C<n>) carries two paths, the source and then the destination.
+    i = 0
+    while i < len(fields):
         meta = fields[i].lstrip(":").split()
-        if len(meta) == 5 and meta[1] != "160000":
-            found.append((fields[i + 1], meta[3]))
+        status = meta[4] if len(meta) == 5 else ""
+        two = status[:1] in ("R", "C")
+        path = fields[i + 2] if two and i + 2 < len(fields) else fields[i + 1] if i + 1 < len(fields) else ""
+        i += 3 if two else 2
+        if len(meta) != 5 or not path or meta[1] == "160000":
+            continue
+        if status[:1] == "R" and meta[2] == meta[3]:
+            continue
+        found.append((path, meta[3]))
     return found
 
 
