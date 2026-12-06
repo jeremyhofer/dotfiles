@@ -6,6 +6,7 @@
     "node": ">=26.0.0 <27.0.0"
   },
   "devDependencies": {
+    "lockfile-lint": "5.1.1",
     "nx": "24.0.6"
   }
 }

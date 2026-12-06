@@ -144,6 +144,7 @@ test-git-clone-worktree.sh          private_dot_local/bin/executable_git-clone-w
 test-worktree-post-create.sh        private_dot_local/bin/executable_git-clone-worktree private_dot_local/bin/executable_fleet-repo private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_worktrees-subvolume
 test-git-ai-coauthor.sh             private_dot_local/bin/executable_git-ai-coauthor
 test-git-conflict-markers.py        private_dot_local/bin/executable_git-conflict-markers private_dot_local/bin/executable_hook-launcher dot_gitconfig
+test-git-lockfile-lint.py           private_dot_local/bin/executable_git-lockfile-lint private_dot_local/bin/executable_hook-launcher dot_gitconfig
 test-git-secret-scan.sh             private_dot_local/bin/executable_git-secret-scan dot_config/gitleaks/floor.toml
 test-git-snapshot.sh                private_dot_local/bin/executable_git-snapshot
 test-git-staged-run.py             private_dot_local/bin/executable_git-staged-run
