@@ -11,6 +11,7 @@ no message text, no file contents, no subagent descriptions. It only reads; it w
     claude-usage-report [--days N | --since YYYY-MM-DD] [--until YYYY-MM-DD] [--json]
     claude-usage-report --sessions [--seat PATTERN]... [window flags] [--json]
     claude-usage-report --read --from TIME --to TIME [--weekly-reset TIME] [--starts-after TIME]
+    claude-usage-report --join --from TIME --to TIME [--weekly-reset TIME] [--detail]
 
 The window is the last 7 days by default, judged by each record's own timestamp. `--since` starts
 at local midnight of that date; `--until` ends at the close of that local date. `--json` prints the
@@ -119,6 +120,66 @@ DOUBLE COUNTING). Seat names come from the per-session view. A missing limit his
 one line and leaves the curve out. Nothing but counts, times, model names, seat names and session
 id prefixes is printed.
 
+JOIN (--join). Token counts alone do not say what the usage bought. This mode sets each project's
+tokens beside the work it produced, per local day, so "this share of the weekly limit" can be read
+against commits, register entries and the agents' own accounts of their work. `--from`, `--to` and
+`--weekly-reset` take TIME exactly as --read does, and the window is [--from, --to). `--days`,
+`--since`, `--until`, `--json`, `--sessions`, `--seat`, `--starts-after` and `--read` do not apply.
+
+  Output      A header (window, hours, requests), then one section per local calendar day the
+              window touches (a window edge cuts a day, and the section says "partial day"), then a
+              window-total section. Each section opens with the weekly limit: the running maximum of
+              seven_day_pct since the weekly reset at the section's start and end, and the points
+              gained (as in --read). Then one row per project with any activity that day, most
+              expensive first by the priced proxy (see WINDOW READ), and a TOTAL row. In the window
+              total, a subagent that worked on two days counts once.
+  Columns     project   the repository root (see PROJECT).
+              cacheR_M, out_M   cache read and output tokens in millions, main and subagents together.
+              proxy%    the project's share of that section's priced proxy.
+              reqs      main-session requests (subagent requests are in cacheR_M and out_M only).
+              subs(o/s/h)   subagents that had a request that day, by tier: opus/sonnet/haiku, by
+                        the subagent's meta.json model, else the family of most of its requests.
+              human     turns a person started (work-log turns with source "human"; turns started
+                        by a peer session, a subagent, a task notification or anything else are not
+                        counted).
+              disp      subagent dispatches the work log recorded.
+              notes(r/o/u/x/m)   the agents' work notes by their model-fit text, classed by its first
+                        word: r right, o over, u under, x any other text, m missing (the agent never
+                        wrote a note).
+              commits   commits whose author time falls in the section, from `git log --all
+                        --no-merges` in each project root, once per window, deduplicated by hash (a
+                        clone of the same repository does not count the commits twice; the first
+                        project in name order owns them). "-" when the root is not a git repository
+                        or git failed; one line above the tables says which.
+              register  History headings in the project's docs/register/*.md and
+                        docs/register/closed/*.md: a line starting `### YYYY-MM-DD`, read as local
+                        time. The time is taken from the first HH:MM right after the date, in any
+                        of the shapes registers use: `(HH:MM)`, `(HH:MM EDT)`, `- HH:MM, title`,
+                        `- HH:MM to HH:MM, title`, `, HH:MM - title`, ` HH:MM - title`. A heading with
+                        no time (`### YYYY-MM-DD - filed`) counts on its date when that day overlaps
+                        the window, and --detail shows its time as `--:--`. A register that writes
+                        each entry as a paragraph instead (`YYYY-MM-DD HH:MM - text`) is read the
+                        same way: inside its `## History` section, a line after a blank line that
+                        opens with a date is an entry.
+  --detail    After each day's table, per project: each commit (HH:MM, short hash, subject), each
+              register History heading (HH:MM, the entry's id from its `id:` frontmatter or else its
+              file name, the heading's title), and each work note (HH:MM, agent type, the note
+              text cut to 200 characters, its model-fit text cut to 80). Without --detail no
+              subject, title or note text is printed: counts only. Note text is what an agent
+              wrote for the work log, never transcript content.
+  Join key    PROJECT and local day. A session's cwd, a work-log record's cwd and a commit's
+              repository all reduce to a repository root by the PROJECT rule, so a session running
+              in <repo>/.claude/worktrees/<name>/sub is <repo>. Two sessions in one repository merge
+              their work into one row. Work-log records and commits are attributed by directory, not
+              by session, and commits by author time: a commit made on another day than the work it
+              finishes lands on the day it was made.
+  Sources     The work log is $CLAUDE_WORKLOG_DIR/worklog.jsonl (default
+              ~/.local/state/claude-worklog/worklog.jsonl), the file the claude-worklog-hook tool
+              writes: JSON lines with ts, kind (turn, dispatch, start, note), cwd, session_id. A
+              malformed line is skipped; a missing file costs one line. A missing limit history file
+              also costs one line. Git runs with core.fsmonitor=false and a 30 second timeout; its
+              date filter is widened by a day and the author-time cut is made here.
+
 DATA SOURCE. Transcripts under $CLAUDE_PROJECTS_DIR (default ~/.claude/projects):
 
     <project-key>/<session-id>.jsonl                          the main session
@@ -155,6 +216,15 @@ BLIND SPOTS.
     other accounts, are absent. A message appearing in several files is counted once.
   - A subagent whose meta.json is missing has type "unknown".
   - Day boundaries are the machine's local time.
+  - --join sees commits and register entries only in repositories where a session ran in the
+    window's days; work in a repository no session or work-log record touched is absent.
+  - --join attributes work-log records and commits to a project by directory, not to a session or
+    seat, and cannot tell which of two concurrent sessions in one repository did the work.
+  - --join counts only what the work log recorded: turns and notes from before the hook was
+    installed, or from machines or accounts without it, are absent, and a note is the agent's own
+    unchecked account of its model fit.
+  - Commit counts are not effort: a large change and an empty one count the same, and work that is
+    uncommitted, squashed or rebased away after the window is invisible or moved.
 
 LIMIT HISTORY. If $CLAUDE_USAGE_HISTORY (default ~/.local/state/claude-usage/history.jsonl)
 exists, each line {"ts": epoch seconds, "five_hour_pct", "seven_day_pct", ...} is folded into a
@@ -172,9 +242,10 @@ import json
 import os
 import re
 import statistics
+import subprocess
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 KINDS = ("messages", "output", "cache_creation", "cache_read", "input")
 USAGE_FIELDS = (("output_tokens", "output"), ("cache_creation_input_tokens", "cache_creation"),
@@ -1017,6 +1088,354 @@ def window_read(root, home, sdir, hist, t0, t1, wr, starts_after):
     return o
 
 
+# ---- JOIN (--join) ----
+
+JOIN_HEAD = ["project", "cacheR_M", "out_M", "proxy%", "reqs", "subs(o/s/h)", "human", "disp",
+             "notes(r/o/u/x/m)", "commits", "register"]
+# A History heading is "### YYYY-MM-DD" and then, in the shapes registers actually use, an optional
+# time: "(HH:MM)", "(HH:MM EDT)", "— HH:MM, title", "— HH:MM to HH:MM, title", ", HH:MM — title",
+# " HH:MM — title". Many headings carry no time ("### YYYY-MM-DD — filed"); those are kept, untimed.
+HISTORY_RE = re.compile(r"^### (\d{4}-\d{2}-\d{2})(?![\d-])(.*)$")
+# Some registers write each History entry as a paragraph instead ("YYYY-MM-DD HH:MM — text"): a
+# line opening with a date, after a blank line, inside the "## History" section.
+HISTORY_PARA_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})(?![\d-])(.*)$")
+HISTORY_TIME_RE = re.compile(r"^[\s,(]*(?:[—–-]\s*)?(\d{1,2}):(\d{2})(?!\d)")
+GIT_TIMEOUT = 30
+NOTE_CAP, FIT_CAP = 200, 80
+
+
+def day_start(ts):
+    """Local midnight at or before ts."""
+    t = time.localtime(ts)
+    return time.mktime((t.tm_year, t.tm_mon, t.tm_mday, 0, 0, 0, 0, 0, -1))
+
+
+def next_midnight(ts):
+    t = time.localtime(ts)
+    return time.mktime((t.tm_year, t.tm_mon, t.tm_mday + 1, 0, 0, 0, 0, 0, -1))
+
+
+def hhmm(ts):
+    return time.strftime("%H:%M", time.localtime(ts))
+
+
+def fit_class(fit):
+    """right / over / under by the first word of a model-fit text, else other."""
+    words = fit.split() if isinstance(fit, str) else []
+    w = words[0].strip(".,:;!?-()[]*_—").lower() if words else ""
+    return w if w in ("right", "over", "under") else "other"
+
+
+def one_line(s, cap):
+    return " ".join(str(s).split())[:cap]
+
+
+def worklog_path():
+    d = os.environ.get("CLAUDE_WORKLOG_DIR") or os.path.join(
+        os.path.expanduser("~"), ".local", "state", "claude-worklog")
+    return os.path.join(d, "worklog.jsonl")
+
+
+def read_worklog(path, t0, t1, home):
+    """Work-log records in [t0, t1) as (ts, project, record) tuples, or None when the file is absent."""
+    try:
+        fh = open(path, encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    out = []
+    with fh:
+        for ln in fh:
+            try:
+                r = json.loads(ln)
+            except ValueError:
+                continue
+            if not isinstance(r, dict):
+                continue
+            ts = parse_ts(r.get("ts"))
+            if ts is None or not (t0 <= ts < t1):
+                continue
+            out.append((ts, project_of(r.get("cwd"), "(no cwd)", home), r))
+    return out
+
+
+def project_dir(project, home):
+    return home + project[1:] if project == "~" or project.startswith("~/") else project
+
+
+def git_commits(root, t0, t1):
+    """(commits, problem): commits are (hash, author ts, subject) in [t0, t1), by author time."""
+    cmd = ["git", "-c", "core.fsmonitor=false", "-C", root, "log", "--all", "--no-merges",
+           "--since=%d" % (t0 - 86400), "--until=%d" % (t1 + 86400),   # committer dates; cut below by author time
+           "--format=%H%x1f%at%x1f%s"]
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=GIT_TIMEOUT, errors="replace")
+    except (OSError, subprocess.SubprocessError) as e:
+        return [], type(e).__name__
+    if p.returncode != 0:
+        return [], "exit %d" % p.returncode
+    found = []
+    for ln in p.stdout.splitlines():
+        h, _, rest = ln.partition("\x1f")
+        at, _, subj = rest.partition("\x1f")
+        try:
+            ts = int(at)
+        except ValueError:
+            continue
+        if t0 <= ts < t1:
+            found.append((h, ts, subj))
+    return found, None
+
+
+def register_entries(root, t0, t1):
+    """(ts, entry id, title) for each register History heading in [t0, t1)."""
+    found = []
+    for sub in ("", "closed"):
+        d = os.path.join(root, "docs", "register", sub)
+        try:
+            names = sorted(n for n in os.listdir(d) if n.endswith(".md"))
+        except OSError:
+            continue
+        for n in names:
+            try:
+                with open(os.path.join(d, n), encoding="utf-8", errors="replace") as fh:
+                    lines = fh.read().splitlines()
+            except OSError:
+                continue
+            eid = n[:-3]
+            if lines and lines[0].strip() == "---":
+                for ln in lines[1:]:
+                    if ln.strip() == "---":
+                        break
+                    m = re.match(r"^id:\s*(\S+)\s*$", ln)
+                    if m:
+                        eid = m.group(1).strip("'\"")
+                        break
+            in_history = False
+            for i, ln in enumerate(lines):
+                if ln.startswith("## "):
+                    in_history = ln.strip() == "## History"
+                m = HISTORY_RE.match(ln.rstrip())
+                if not m and in_history and (i == 0 or not lines[i - 1].strip()):
+                    m = HISTORY_PARA_RE.match(ln.rstrip())
+                if not m:
+                    continue
+                hit = history_heading(m.group(1), m.group(2), t0, t1)
+                if hit:
+                    found.append((hit[0], eid, hit[2], hit[1]))
+    return found
+
+
+def history_title(rest):
+    """A heading's title: what follows its date and time, without the separators."""
+    rest = re.sub(r"^[\s,]*\([^)]*\)", "", rest)
+    rest = re.sub(r"^[\s,]*(?:[—–:-]\s*)?", "", rest)
+    rest = re.sub(r"^\d{1,2}:\d{2}(?:\s+(?:to|and)\s+\d{1,2}:\d{2})?\s*(?:[—–-]\s*|,\s*)?", "", rest)
+    return rest.strip()
+
+
+def history_heading(date, rest, t0, t1):
+    """(ts, timed, title) for a History heading in [t0, t1), else None.
+
+    A timed heading counts when its local time is in the window. An untimed one counts when its
+    date's local day overlaps the window, and is placed at the later of that day's start and t0.
+    """
+    try:
+        dt = datetime.strptime(date, "%Y-%m-%d")
+    except ValueError:
+        return None
+    m = HISTORY_TIME_RE.match(rest)
+    if m and int(m.group(1)) < 24 and int(m.group(2)) < 60:
+        ts = time.mktime(dt.replace(hour=int(m.group(1)), minute=int(m.group(2))).timetuple())
+        return (ts, True, history_title(rest)) if t0 <= ts < t1 else None
+    start = time.mktime(dt.timetuple())
+    end = time.mktime((dt + timedelta(days=1)).timetuple())
+    if start < t1 and end > t0:
+        return (max(start, t0), False, history_title(rest))
+    return None
+
+
+def join_report(root, home, hist, wlpath, t0, t1, wr, detail):
+    """The lines of the --join output (see JOIN)."""
+    o = []
+    out = o.append
+    msgs = [m for m in read_messages(root, t0, home) if m["ts"] < t1]
+    wl = read_worklog(wlpath, t0, t1, home)
+    days = collections.OrderedDict()           # day -> project -> bucket
+
+    def bucket(ts, project):
+        d = days.setdefault(day_of(ts), {})
+        return d.setdefault(project, {
+            "cr": 0, "out": 0, "proxy": 0.0, "reqs": 0, "agents": {}, "human": 0, "disp": 0,
+            "notes": collections.Counter(), "commits": [], "register": [], "notelist": []})
+
+    mcache = {}
+    for m in msgs:
+        b = bucket(m["ts"], m["project"])
+        b["cr"] += m["cache_read"]
+        b["out"] += m["output"]
+        b["proxy"] += m["cache_read"] * 0.05 + m["cache_creation"] * (1.25 if m["side"] else 2) + m["output"] * 5
+        if m["side"]:
+            a = b["agents"].setdefault(m["file"], {"msg": m, "fam": collections.Counter()})
+            a["fam"][family(m["model"])] += 1
+        else:
+            b["reqs"] += 1
+    for ts, project, r in wl or ():
+        kind = r.get("kind")
+        if kind not in ("turn", "dispatch", "note"):
+            continue
+        b = bucket(ts, project)
+        if kind == "turn":
+            b["human"] += r.get("source") == "human"
+        elif kind == "dispatch":
+            b["disp"] += 1
+        else:
+            cls = "missing" if r.get("missing") else fit_class(r.get("model_fit"))
+            b["notes"][cls] += 1
+            b["notelist"].append((ts, r))
+    projects = sorted({p for d in days.values() for p in d})
+
+    # commits: once per repository per window, never per day
+    problems, seen_hash = [], set()
+    git_ok = {}
+    for p in projects:
+        pdir = project_dir(p, home)
+        for ts, eid, title, timed in register_entries(pdir, t0, t1):
+            bucket(ts, p)["register"].append((ts, eid, title, timed))
+        if not os.path.exists(os.path.join(pdir, ".git")):
+            git_ok[p] = False
+            problems.append("commits: %s is not a git repository, so its commits are not shown." % p)
+            continue
+        found, why = git_commits(pdir, t0, t1)
+        if why:
+            git_ok[p] = False
+            problems.append("commits: git log failed for %s (%s), so its commits are not shown." % (p, why))
+            continue
+        git_ok[p] = True
+        for h, ts, subj in found:
+            if h in seen_hash:
+                continue
+            seen_hash.add(h)
+            bucket(ts, p)["commits"].append((ts, h, subj))
+    days = collections.OrderedDict(sorted(days.items()))
+
+    def agent_tiers(b):
+        tiers = collections.Counter()
+        for key, a in b["agents"].items():
+            mm = meta_model(root, a["msg"], mcache)
+            tiers[family(mm) if mm else (a["fam"].most_common(1)[0][0] if a["fam"] else "other")] += 1
+        return tiers
+
+    def cells(name, b, tiers, share, git):
+        n = b["notes"]
+        return [name, mtok(b["cr"]), mtok(b["out"]), "%.1f" % share, b["reqs"],
+                "%d/%d/%d" % (tiers["opus"], tiers["sonnet"], tiers["haiku"]), b["human"], b["disp"],
+                "%d/%d/%d/%d/%d" % (n["right"], n["over"], n["under"], n["other"], n["missing"]),
+                len(b["commits"]) if git else "-", len(b["register"])]
+
+    def merged(bs):
+        t = {"cr": 0, "out": 0, "proxy": 0.0, "reqs": 0, "human": 0, "disp": 0,
+             "notes": collections.Counter(), "commits": [], "register": []}
+        for b in bs:
+            for k in ("cr", "out", "proxy", "reqs", "human", "disp"):
+                t[k] += b[k]
+            t["notes"].update(b["notes"])
+            t["commits"] += b["commits"]
+            t["register"] += b["register"]
+        return t
+
+    def table_for(per_project):
+        total = merged(per_project.values())
+        rows = []
+        for p, b in sorted(per_project.items(), key=lambda kv: (-kv[1]["proxy"], kv[0])):
+            rows.append(cells(p, b, agent_tiers(b), 100 * b["proxy"] / total["proxy"] if total["proxy"] else 0,
+                              git_ok[p]))
+        # a subagent counts once in the total, even when it ran on two days
+        every = {}
+        for b in per_project.values():
+            for key, a in b["agents"].items():
+                every.setdefault(key, {"msg": a["msg"], "fam": collections.Counter()})["fam"].update(a["fam"])
+        rows.append(cells("TOTAL", total, agent_tiers({"agents": every}),
+                          100.0 if total["proxy"] else 0, any(git_ok[p] for p in per_project)))
+        return table(JOIN_HEAD, rows)
+
+    hours = (t1 - t0) / 3600
+    out("WINDOW %s to %s (%.2f h), epoch %d to %d" % (clock(t0), clock(t1), hours, t0, t1))
+    out("requests in window: %d" % len(msgs))
+    if wl is None:
+        out("work log: no work log file found at %s, so turns, dispatches and notes are not shown." % wlpath)
+    pts = history_points(hist, wr, t1)
+    if pts is None:
+        out("history: no usage history file found, so the weekly-limit curve is not shown.")
+    for pr in problems:
+        out(pr)
+
+    def detail_lines(per_project):
+        for p, b in sorted(per_project.items(), key=lambda kv: (-kv[1]["proxy"], kv[0])):
+            ev = [(ts, 0, "commit %s %s %s" % (hhmm(ts), h[:7], one_line(s, 10 ** 6))) for ts, h, s in b["commits"]]
+            ev += [(ts, 1, ("register %s %s %s" % (hhmm(ts) if timed else "--:--", eid,
+                                                    one_line(t, 10 ** 6))).rstrip())
+                   for ts, eid, t, timed in b["register"]]
+            for ts, r in b["notelist"]:
+                text = "(no note written)" if r.get("missing") else one_line(r.get("note") or "", NOTE_CAP)
+                fit = one_line(r.get("model_fit") or "", FIT_CAP)
+                ev.append((ts, 2, "note %s %s: %s | fit: %s" % (
+                    hhmm(ts), one_line(r.get("agent_type") or "?", 60), text, fit)))
+            if ev:
+                out("  " + p)
+                for _, _, s in sorted(ev):
+                    out("    " + s)
+
+    for d, per_project in days.items():
+        tm = time.mktime(time.strptime(d, "%Y-%m-%d"))
+        ds, de = max(t0, tm), min(t1, next_midnight(tm))
+        label = "== %s" % d
+        if ds > tm or de < next_midnight(tm):
+            label += " (partial day: %s to %s)" % (hhmm(ds), "24:00" if de >= next_midnight(tm) else hhmm(de))
+        out("\n" + label + " ==")
+        if pts is not None:
+            p0 = pct_at(pts, ds) if ds > wr else 0
+            p1 = pct_at(pts, de)
+            ok = p0 is not None and p1 is not None
+            out("weekly limit (running max of seven_day_pct since %s): %s at start, %s at end -> %s points"
+                % (clock(wr), p0, p1, (p1 - p0) if ok else "?"))
+        for ln in table_for(per_project):
+            out(ln)
+        if detail:
+            detail_lines(per_project)
+    allp = {}
+    for per_project in days.values():
+        for p, b in per_project.items():
+            if p in allp:
+                x = allp[p]
+                for k in ("cr", "out", "proxy", "reqs", "human", "disp"):
+                    x[k] += b[k]
+                x["notes"].update(b["notes"])
+                x["commits"] += b["commits"]
+                x["register"] += b["register"]
+                for key, a in b["agents"].items():
+                    if key in x["agents"]:
+                        x["agents"][key]["fam"].update(a["fam"])
+                    else:
+                        x["agents"][key] = {"msg": a["msg"], "fam": collections.Counter(a["fam"])}
+            else:
+                allp[p] = {**b, "notes": collections.Counter(b["notes"]), "commits": list(b["commits"]),
+                           "register": list(b["register"]),
+                           "agents": {k: {"msg": a["msg"], "fam": collections.Counter(a["fam"])}
+                                      for k, a in b["agents"].items()}}
+    out("\n== Window total ==")
+    if pts is not None:
+        p0 = pct_at(pts, t0) if t0 > wr else 0
+        p1 = pct_at(pts, t1)
+        ok = p0 is not None and p1 is not None
+        out("weekly limit (running max of seven_day_pct since %s): %s at start, %s at end -> %s points"
+            % (clock(wr), p0, p1, (p1 - p0) if ok else "?"))
+    for ln in table_for(allp):
+        out(ln)
+    out("\nBlind spots: commits are read only from repositories where a session ran; work-log records and "
+        "commits are attributed by directory, not by session. `claude-usage-report --help` has the full list.")
+    return o
+
+
 def local_midnight(ap, flag, v):
     try:
         return time.mktime(time.strptime(v, "%Y-%m-%d"))
@@ -1036,13 +1455,33 @@ def main(argv):
                     help="with --sessions: only seats matching this shell-style pattern; repeatable")
     ap.add_argument("--json", action="store_true", help="emit one JSON object")
     ap.add_argument("--read", action="store_true", help="a window read of where usage went (see WINDOW READ)")
-    ap.add_argument("--from", dest="from_", metavar="TIME", help="with --read: window start, local 'YYYY-MM-DD HH:MM[:SS]' or epoch")
-    ap.add_argument("--to", metavar="TIME", help="with --read: window end (exclusive)")
-    ap.add_argument("--weekly-reset", metavar="TIME", help="with --read: when the weekly limit reset (default --from)")
+    ap.add_argument("--join", action="store_true", help="per local day, usage joined to the work done (see JOIN)")
+    ap.add_argument("--detail", action="store_true", help="with --join: list each commit, register entry and work note")
+    ap.add_argument("--from", dest="from_", metavar="TIME", help="with --read or --join: window start, local 'YYYY-MM-DD HH:MM[:SS]' or epoch")
+    ap.add_argument("--to", metavar="TIME", help="with --read or --join: window end (exclusive)")
+    ap.add_argument("--weekly-reset", metavar="TIME", help="with --read or --join: when the weekly limit reset (default --from)")
     ap.add_argument("--starts-after", metavar="TIME", help="with --read: add section 5, sessions first seen at or after TIME")
     a = ap.parse_args(argv)
-    if not a.read and (a.from_ or a.to or a.weekly_reset or a.starts_after):
-        ap.error("--from, --to, --weekly-reset and --starts-after need --read")
+    if a.read and a.join:
+        ap.error("--read and --join are separate modes")
+    if a.detail and not a.join:
+        ap.error("--detail needs --join")
+    if not (a.read or a.join) and (a.from_ or a.to or a.weekly_reset or a.starts_after):
+        ap.error("--from, --to, --weekly-reset and --starts-after need --read or --join")
+    if a.join:
+        if not (a.from_ and a.to):
+            ap.error("--join needs --from and --to")
+        if a.sessions or a.json or a.days is not None or a.since or a.until or a.seat or a.starts_after:
+            ap.error("--join takes only --from, --to, --weekly-reset and --detail")
+        t0, t1 = parse_when(ap, "--from", a.from_), parse_when(ap, "--to", a.to)
+        if t1 <= t0:
+            ap.error("--to must be after --from")
+        wr = parse_when(ap, "--weekly-reset", a.weekly_reset) if a.weekly_reset else t0
+        home = os.path.expanduser("~")
+        root = os.environ.get("CLAUDE_PROJECTS_DIR") or os.path.join(home, ".claude", "projects")
+        hist = os.environ.get("CLAUDE_USAGE_HISTORY") or os.path.join(home, ".local", "state", "claude-usage", "history.jsonl")
+        print("\n".join(join_report(root, home, hist, worklog_path(), t0, t1, wr, a.detail)))
+        return 0
     if a.read:
         if not (a.from_ and a.to):
             ap.error("--read needs --from and --to")
