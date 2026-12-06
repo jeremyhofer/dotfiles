@@ -146,15 +146,39 @@ def test_the_slot_coming_free_with_a_queue_is_an_event(fl):
     assert finish(p) == (0, "event slot-queued beta-canonical")
 
 
-def test_the_same_queue_returning_after_a_grant_and_a_release_is_an_event(fl):
-    """Armed while a request waited on a free slot: the grant, the release, and the same holder
-    queuing again leave the slot as it was at the start, yet it is a new request nobody has seen.
-    Compared against the start alone it read as no change, and the request waited unseen until the
-    heartbeat (measured 2026-11-15, 18:42 to 19:12)."""
-    fl.slot(None, ["beta-canonical"])
-    p, _ = start(*FAST)
-    time.sleep(0.5)
+def test_a_request_already_queued_against_a_free_slot_is_an_event_at_once(fl):
+    """A request queued before the wait starts is one nobody has seen. Compared only with the queue
+    as found at the start, it raised nothing until the queue changed: finmodel-canonical's request
+    of 2026-12-06 05:42 sat through a 15-minute heartbeat armed at 05:46 against a free slot. It is
+    reported before the first interval, so a long interval proves the wait did not poll for it."""
+    fl.slot(None, ["finmodel-canonical"])
+    t = time.monotonic()
+    p, _ = start("--heartbeat", "20s", "--interval", "10s")
+    assert finish(p) == (0, "event slot-queued finmodel-canonical")
+    assert time.monotonic() - t < 5
+
+
+def test_a_request_already_queued_is_an_event_under_once(fl):
+    fl.slot(None, ["finmodel-canonical"])
+    t = time.monotonic()
+    assert run("--heartbeat", "30m", "--interval", "10s", "--once", timeout=8) == (
+        0, "fleet-wait: watching request results, the slot queue, handoff staging, seats watched (2 live); "
+        "CI not watched (no --ci); heartbeat 30m\nevent slot-queued finmodel-canonical")
+    assert time.monotonic() - t < 5
+
+
+def test_a_queue_behind_a_holder_at_the_start_is_not_an_event(fl):
+    fl.slot("alpha-canonical", ["beta-canonical"])
+    rc, out = run("--heartbeat", "0.6s", "--interval", "0.1s")
+    assert rc == 0 and out.splitlines()[-1] == "heartbeat 0.6s", (rc, out)
+
+
+def test_the_same_holder_queuing_again_after_a_release_is_an_event(fl):
+    """Armed while beta held the slot: the release, then beta queuing again. The queue it ends with
+    is one nobody has seen, whatever the queue was earlier (measured 2026-11-15, 18:42 to 19:12, when
+    a comparison with the start alone hid such a request until the heartbeat)."""
     fl.slot("beta-canonical", [])
+    p, _ = start(*FAST)
     time.sleep(0.5)
     fl.slot(None, [])
     time.sleep(0.5)

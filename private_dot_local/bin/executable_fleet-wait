@@ -14,11 +14,12 @@ context instead of reading it, so a longer heartbeat is refused (exit 2). The se
 through its Bash tool's background mode; a background command that exits wakes its session, even
 an idle one. On each wake the session sweeps, then arms the next wait.
 
-It exits 0 at the earliest of the heartbeat deadline or a change since it started, and prints one
-line per reason:
+It exits 0 at the earliest of the heartbeat deadline, a change since it started, or a slot request
+already waiting at its start, and prints one line per reason:
 
   event request-result <id> <outcome>   a lifecycle request result appeared, or its outcome changed
-  event slot-queued <name>[,<name>...]  a timing-slot request is queued while the slot is free
+  event slot-queued <name>[,<name>...]  a timing-slot request is queued while the slot is free,
+                                        including one already queued when the wait starts
   event staged <file>                   a new file in handoff staging
   event seat-missing <name> <state>     a seat the snapshot showed live is now dead, unknown or gone
   event snapshot-stale <age>s           the session snapshot is older than snapshot-max-age
@@ -27,6 +28,11 @@ line per reason:
 
 The first line printed, before it waits, says what is watched and what is not, so a wake can be
 read as "nothing happened" only for what was actually watched.
+
+A REQUEST ALREADY QUEUED AGAINST A FREE SLOT IS AN EVENT AT ONCE, before the first interval: nobody
+has seen it, so comparing with the queue at the start would hide it until the queue changed. A
+session that leaves such a request queued on purpose therefore wakes on every re-arm, until the slot
+is granted or the request is dropped.
 
 WHAT IT READS, all files other tools already write, so a poll starts no process except the CI read:
 $FLEET_REQUESTS/<requester>/*.result.json (default ~/.local/state/fleet-requests), $FLEET_STATE/handoff-staging/, $FLEET_STATE/sessions.json (the
@@ -192,7 +198,6 @@ class Watch:
         self.max_age = snapshot_max_age()
         self.results = results()
         self.staged = staged()
-        self.waiting = slot_waiting()
         self.seats, age = snapshot()
         self.live = {n for n, s in (self.seats or {}).items() if s == "live"}
         self.stale_at_start = age is None or age > self.max_age
@@ -215,17 +220,23 @@ class Watch:
         return (f"fleet-wait: watching request results, the slot queue, handoff staging, {seats}; "
                 f"CI {self.ci_note}; heartbeat {heartbeat}")
 
+    def at_start(self) -> list[str]:
+        """What is already waiting on this session when the wait starts. Only the slot queue: every
+        other watched source is a change, and its state at the start is the baseline."""
+        waiting = slot_waiting()
+        return ["event slot-queued " + ",".join(waiting)] if waiting else []
+
     def changes(self, with_ci: bool) -> list[str]:
         out: list[str] = []
         for rid, outcome in sorted(results().items()):
             if self.results.get(rid) != outcome:
                 out.append(f"event request-result {rid} {outcome}")
-        # Compared with the previous poll, not the start: a request granted, released and queued
-        # again by the same holder ends where the start was, and is still a request nobody has seen.
+        # Any queue against a free slot, not a queue that differs from the start's: a queue present
+        # at the start was already reported by at_start(), and a request granted, released and
+        # queued again ends where an earlier poll was, yet is still one nobody has seen.
         now_waiting = slot_waiting()
-        if now_waiting and now_waiting != self.waiting:
+        if now_waiting:
             out.append("event slot-queued " + ",".join(now_waiting))
-        self.waiting = now_waiting
         for f in sorted(staged() - self.staged):
             out.append(f"event staged {f}")
         if self.seats is not None and not self.stale_at_start:
@@ -502,6 +513,10 @@ def wait(w_args, stop, hb) -> int:
     start = time.monotonic()
     w = Watch(ci)
     print(w.header(hb_text), flush=True)
+    events = w.at_start()
+    if events:
+        print("\n".join(events), flush=True)
+        return 0
     next_ci = start + ci_every
     while True:
         if hb:
