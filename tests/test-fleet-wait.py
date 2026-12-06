@@ -72,19 +72,34 @@ def fl(tmp_path, monkeypatch):
     return f
 
 
+def launch(args, env):
+    """Start the tool and read its header line, leaving every later line in the pipe for finish().
+
+    The header is read a byte at a time from the pipe itself. A readline() on Popen's buffered
+    stream pulls in any line the tool has already written after the header, and communicate()
+    then reads the pipe directly and never sees it: a test process slower than the 0.3 s heartbeat
+    got (0, '') where the tool had printed its heartbeat (a Mac's pre-apply run, 2026-12-06)."""
+    p = subprocess.Popen([str(TOOL), *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+    raw = b""
+    while not raw.endswith(b"\n"):
+        byte = os.read(p.stdout.fileno(), 1)
+        if not byte:
+            break
+        raw += byte
+    return p, raw.decode()
+
+
 def start(*args):
     # stdout alone: what the tool prints there is the contract. stderr may carry the runner's own
     # warnings (uv warned of a deprecated variable on a work Mac and failed every comparison).
-    p = subprocess.Popen([str(TOOL), *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                         env=dict(os.environ))
-    header = p.stdout.readline()
+    p, header = launch(args, dict(os.environ))
     assert header.startswith("fleet-wait: watching"), header
     return p, header
 
 
 def finish(p, timeout=8):
     out, _err = p.communicate(timeout=timeout)
-    return p.returncode, out.strip()
+    return p.returncode, out.decode().strip()
 
 
 def run(*args, timeout=30):
@@ -359,8 +374,8 @@ def holder_pid(path):
 
 def arm_as(holder, *args):
     env = dict(os.environ, FLEET_SLOT_AS=holder)
-    p = subprocess.Popen([str(TOOL), *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
-    assert p.stdout.readline().startswith("fleet-wait: watching")
+    p, header = launch(args, env)
+    assert header.startswith("fleet-wait: watching"), header
     return p
 
 
