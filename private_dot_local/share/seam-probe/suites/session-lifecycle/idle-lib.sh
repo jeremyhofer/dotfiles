@@ -47,7 +47,7 @@ setv() { eval "$1=\$2"; }
 command -v python3 >/dev/null 2>&1 || { all SKIPPED "python3 is not installed (this case's time arithmetic needs it)"; exit 0; }
 # The clock. A real run reads the system clock and waits with sleep. SEAM_PROBE_CLOCK names a command
 # answering `now` (epoch seconds) and `sleep SECONDS`, which the suite's tests set so that a cap or an
-# idle time is an event rather than a wait (tests/test-seam-probe.py, the fake clock); the record's
+# idle time is an event rather than a wait (tests/test-seam-probe-lifecycle.py, the fake clock); the record's
 # header then carries clock=test, so a verdict judged from it cannot pass for a real measurement.
 if [ -n "${SEAM_PROBE_CLOCK:-}" ]; then
   now() { "$SEAM_PROBE_CLOCK" now; }

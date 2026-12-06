@@ -48,8 +48,13 @@ core run_onchange_install-git-hooks.sh.tmpl
 # The workstation's uncached post run of 2026-12-01 08:20 (121 suites, 1,547 s of suite time): the
 # seven over 60 s. The rest sum to 668 s, about 85 s over Nx's 8 lanes, which is what a cold commit
 # now costs.
-# 258 s, 159 s
-slow test-seam-probe.py test-fleet-repo.sh
+# 159 s (fleet-repo, the run above)
+slow test-fleet-repo.sh
+# seam-probe, split in two on 2026-12-06 (one suite was 83 to 131 s in the workstation's post runs of
+# 2026-12-05): alone at 8 workers, 70 s and 42 s; run together at 5 workers each, as post runs them,
+# 124 s and 118 s under another seat's load. The lifecycle half is declared slow on the loaded figure,
+# so `nightly` may print that it measured fast alone.
+slow test-seam-probe.py test-seam-probe-lifecycle.py
 # 107 s
 slow test-apply-suites.py
 # 100 s, 97 s
@@ -176,7 +181,8 @@ test-lint-tasknames-mise.py        private_dot_local/bin/executable_lint-tasknam
 test-lint-tasknames-staged.py      private_dot_local/bin/executable_lint-tasknames
 test-loop-time.py                   private_dot_local/bin/executable_loop-time private_dot_local/bin/executable_fleet-slot
 test-loop-declarations.py           private_dot_local/bin/executable_loop-time loops/*.toml tests/test-* tools/nx/suites.js
-test-seam-probe.py                  private_dot_local/bin/executable_seam-probe private_dot_local/share/seam-probe/**
+test-seam-probe.py                  private_dot_local/bin/executable_seam-probe private_dot_local/share/seam-probe/** tests/seam_probe_lib.py
+test-seam-probe-lifecycle.py        private_dot_local/bin/executable_seam-probe private_dot_local/share/seam-probe/** tests/seam_probe_lib.py
 test-seam-probe-classify.py         private_dot_local/share/seam-probe/suites/session-lifecycle/classify.py
 test-fleet-slot.py                  private_dot_local/bin/executable_fleet-slot private_dot_local/bin/executable_fleet-decl
 # disk-audit reads the repository's own fleet-manifest rule only through its documentation, and its daily timer unit is a deployed file the suite does not render.

@@ -32,6 +32,19 @@ Entries are newest first.
 
 ---
 
+## 2026-12-06 (seam-probe's tests are two suites; ACTION for a machine whose `postApplySkip` names `seam-probe`: add `seam-probe-lifecycle`)
+
+`tests/test-seam-probe.py` ran over the apply's one-suite budget of 120 s on a loaded machine. It is
+now two suites, which run in parallel lanes. `test-seam-probe.py` keeps the declarations, verdicts,
+sessions and the worktree and grant cases. `test-seam-probe-lifecycle.py` takes bootstrap-timeout,
+`session term`, the session-lifecycle cases, completion-hold and attached-stop. What both use is in
+`tests/seam_probe_lib.py`. Every test is kept, with the same ids, 202 and 71 of the 273.
+
+**ACTION**, only for a machine that leaves seam-probe out of its post-apply run: `postApplySkip`
+matches suite names exactly, so `["seam-probe"]` now leaves out only the first half. Run
+`chezmoi init` and list both: `postApplySkip = ["seam-probe", "seam-probe-lifecycle"]` under
+`[data]`. Until then, that machine's post runs the lifecycle half.
+
 ## 2026-12-05 (scratch-expiring: scratch files about to age out; new user timers now load at the apply; nothing to do)
 
 Nothing to do. A new tool, `scratch-expiring`, lists the files in the fleet exchange and
