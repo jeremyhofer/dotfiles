@@ -10,6 +10,7 @@ no message text, no file contents, no subagent descriptions. It only reads; it w
 
     claude-usage-report [--days N | --since YYYY-MM-DD] [--until YYYY-MM-DD] [--json]
     claude-usage-report --sessions [--seat PATTERN]... [window flags] [--json]
+    claude-usage-report --read --from TIME --to TIME [--weekly-reset TIME] [--starts-after TIME]
 
 The window is the last 7 days by default, judged by each record's own timestamp. `--since` starts
 at local midnight of that date; `--until` ends at the close of that local date. `--json` prints the
@@ -62,6 +63,62 @@ recorded time, so a reused process id does not count. Records only cover session
 A session that was resumed or forked carries the earlier messages in its own transcript, so its
 row includes them, and summing rows across such sessions counts them twice.
 
+WINDOW READ (--read). A day-end read of one exact time window, as text: where the window's usage
+went, in five sections. `--from` and `--to` bound it (TIME is local "YYYY-MM-DD HH:MM[:SS]", or a
+bare epoch; a request at `--to` exactly is outside). `--weekly-reset` is when the weekly limit last
+reset (default: `--from`); give it whenever `--from` is a sub-window, or the percentage curve
+restarts at the sub-window. `--starts-after` adds section 5. `--days`, `--since`, `--until`, `--json`
+and `--sessions` do not apply (`--since`/`--until` mean whole local days). Terms: "main" is a session's
+own transcript, "sub" its subagents; "M" is millions of tokens, "k" thousands; the context of a
+request is its cache read + cache write + plain input tokens.
+
+  Header      the window, its length in hours, and the number of requests in it. "Cross-file
+              duplicate ids" counts records whose message id was first seen in another transcript
+              (a resumed or forked session repeats earlier messages); such a message is counted once.
+  1. Where the window went
+              Totals of cache read, cache write and output. Then the weekly-limit curve from the
+              limit history: the running maximum of seven_day_pct (the highest value seen since the
+              weekly reset, so a dip never counts) at the window's start and end, the points gained,
+              points per hour, and cache read per hour; and cache read per percentage point gained.
+              The per-seat table: main M and sub M are cache read in millions; total M their sum;
+              share is the seat's part of all cache read; req m+s is main + subagent requests; out M
+              output in millions; proxy is the seat's share of the priced proxy. The priced proxy
+              weighs token kinds in input-token equivalents (an uncached input token = 1): cache
+              read 0.05, cache write 2 for main and 1.25 for subagents, output 5, plain input
+              tokens not counted. It is a rough stand-in for the plan's price weights, which the
+              transcripts do not carry; compare windows with it, do not convert it to percent of the
+              limit. The proxy line gives the total, per hour, per million output tokens, and main
+              requests per hour; the next line splits cache read, cache write and output between
+              main and subagents. The hourly table gives, per local clock hour: pct (running
+              maximum at the hour's end), chg (its change since the previous hour), cache read,
+              requests, and the three seats that read most.
+  2. Context size
+              How much of the cache read happened at small versus large contexts (<100k, 100-200k,
+              200-400k, >400k), for main and for subagents; then per seat (main sessions): requests,
+              average context, and the share of the seat's cache read at contexts over 200k, 300k
+              and 400k; peak/1M is the largest context as a percent of 1M tokens.
+  3. Subagent tiering
+              Subagents with requests in the window, by seat and model family (their meta.json
+              model, else the family of most of their requests): counts of opus, sonnet and haiku
+              agents, their cache read, and the opus share of it; then how much subagent cache read
+              came from agents with 150+, 100+ and under 100 requests, and the largest and median
+              subagent peak context.
+  4. Always-on prefix
+              The first-request context of each transcript that began in the window (the fixed
+              startup cost: system prompt, always-on rules), and the prefix reads: for each request,
+              the smaller of its transcript's first-request context and its own cache read, summed.
+              That is the cache read spent re-reading the always-on prefix.
+  5. Sessions started after TIME (only with --starts-after)
+              Main sessions whose first request is at or after TIME and before `--to`: one row each
+              (start, seat, session id prefix, startup context, peak context, minutes, requests),
+              then per seat and overall medians of startup, peak, minutes and work tokens (peak
+              minus startup).
+
+The window reads the same transcripts, with the same message merge, as every other view here (see
+DOUBLE COUNTING). Seat names come from the per-session view. A missing limit history file prints
+one line and leaves the curve out. Nothing but counts, times, model names, seat names and session
+id prefixes is printed.
+
 DATA SOURCE. Transcripts under $CLAUDE_PROJECTS_DIR (default ~/.claude/projects):
 
     <project-key>/<session-id>.jsonl                          the main session
@@ -109,10 +166,12 @@ process's pid namespace (the `pid:[N]` link) for the live check. Python 3 stdlib
 """
 import argparse
 import calendar
+import collections
 import fnmatch
 import json
 import os
 import re
+import statistics
 import sys
 import time
 from datetime import datetime, timezone
@@ -172,8 +231,12 @@ def project_of(cwd, key, home):
     return cwd
 
 
-def read_messages(root, cutoff, home):
-    """Merge assistant records by message.id. Returns a list of per-message dicts."""
+def read_messages(root, cutoff, home, keep_all=False, stats=None):
+    """Merge assistant records by message.id. Returns a list of per-message dicts.
+
+    Messages older than cutoff are dropped, unless keep_all (the window read needs a transcript's
+    first request even when it precedes the window). stats, a dict, gets "cross_file": records whose
+    id was first seen in another file."""
     msgs = {}
     anon = 0
     try:
@@ -224,13 +287,15 @@ def read_messages(root, cutoff, home):
                         msgs[mid] = cur = {
                             "ts": ts, "iso": r.get("timestamp"), "model": model, "side": side,
                             "agent": aid if side else "", "session": session or r.get("sessionId") or "?",
-                            "project": project_of(r.get("cwd"), key, home), "key": key, **vals}
+                            "project": project_of(r.get("cwd"), key, home), "key": key, "file": path, **vals}
                     else:
+                        if stats is not None and cur["file"] != path:
+                            stats["cross_file"] = stats.get("cross_file", 0) + 1
                         for k, v in vals.items():
                             cur[k] = max(cur[k], v)
                         if ts < cur["ts"]:
                             cur["ts"], cur["iso"] = ts, r.get("timestamp")
-    return [m for m in msgs.values() if m["ts"] >= cutoff]
+    return [m for m in msgs.values() if keep_all or m["ts"] >= cutoff]
 
 
 def transcript_files(kdir):
@@ -672,6 +737,286 @@ def human(rep, window):
     return "\n".join(o)
 
 
+def family(model):
+    m = (model or "").lower()
+    for k in ("opus", "sonnet", "haiku"):
+        if k in m:
+            return k
+    return "other"
+
+
+def median(x):
+    return statistics.median(x) if x else 0
+
+
+def mtok(x):
+    return "%.1f" % (x / 1e6)
+
+
+def ktok(x):
+    return "%.0fk" % (x / 1e3)
+
+
+def clock(t):
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t))
+
+
+def parse_when(ap, flag, s):
+    """Local "YYYY-MM-DD HH:MM[:SS]" or a bare epoch, to epoch seconds."""
+    s = s.strip()
+    if s.isdigit():
+        return int(s)
+    for f in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
+        try:
+            return int(time.mktime(time.strptime(s, f)))
+        except ValueError:
+            pass
+    ap.error("%s wants 'YYYY-MM-DD HH:MM[:SS]' or an epoch" % flag)
+
+
+def history_points(path, t0, t1):
+    """(ts, seven_day_pct) samples with t0 <= ts <= t1 + 1, sorted; None when the file is absent."""
+    try:
+        fh = open(path, encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    pts = []
+    with fh:
+        for line in fh:
+            try:
+                r = json.loads(line)
+                ts, pct = float(r["ts"]), r.get("seven_day_pct")
+            except (ValueError, KeyError, TypeError, AttributeError):
+                continue
+            if isinstance(pct, (int, float)) and not isinstance(pct, bool) and t0 <= ts <= t1 + 1:
+                pts.append((r["ts"], pct))
+    pts.sort()
+    return pts
+
+
+def pct_at(pts, t):
+    """The running maximum of the samples at or before t, or None."""
+    best = None
+    for ts, p in pts:
+        if ts <= t:
+            best = p if best is None else max(best, p)
+    return best
+
+
+def seat_names(root, home, sdir, wr):
+    """Session id -> seat, from the per-session view over the local day of the weekly reset on."""
+    day = time.strftime("%Y-%m-%d", time.localtime(wr))
+    rows = build_sessions(root, time.mktime(time.strptime(day, "%Y-%m-%d")), float("inf"), home, [], sdir)
+    return {r["session"]: r["seat"] for r in rows}
+
+
+def meta_model(root, msg, cache):
+    """The model a subagent's meta.json names, or None."""
+    p = os.path.join(root, msg["key"], msg["session"], "subagents", "agent-%s.meta.json" % msg["agent"])
+    if p not in cache:
+        try:
+            with open(p, encoding="utf-8") as fh:
+                v = json.load(fh).get("model")
+            cache[p] = v if isinstance(v, str) and v else None
+        except (OSError, ValueError, AttributeError):
+            cache[p] = None
+    return cache[p]
+
+
+def window_read(root, home, sdir, hist, t0, t1, wr, starts_after):
+    """The lines of the --read output (see WINDOW READ)."""
+    o = []
+    out = o.append
+    hours = (t1 - t0) / 3600
+    out("WINDOW %s to %s (%.2f h), epoch %d to %d" % (clock(t0), clock(t1), hours, t0, t1))
+    stats = {}
+    allm = read_messages(root, t0, home, keep_all=True, stats=stats)
+    seatof = seat_names(root, home, sdir, wr)
+    inw = [r for r in allm if t0 <= r["ts"] < t1]
+    for r in inw:
+        r["seat"] = seatof.get(r["session"], "(unnamed)")
+    out("requests in window: %d (cross-file duplicate ids merged: %d)" % (len(inw), stats.get("cross_file", 0)))
+
+    out("\n== 1. Where the window went ==")
+    tot = collections.Counter()
+    for r in inw:
+        tot["cr"] += r["cache_read"]; tot["cw"] += r["cache_creation"]; tot["out"] += r["output"]
+    out("cache read %sM, cache write %sM, output %sM, requests %d"
+        % (mtok(tot["cr"]), mtok(tot["cw"]), mtok(tot["out"]), len(inw)))
+    pts = history_points(hist, wr, t1)
+    p0 = p1 = None
+    if pts is None:
+        out("history: no usage history file found, so the weekly-limit curve is not shown.")
+        pts = []
+    else:
+        p0 = pct_at(pts, t0) if t0 > wr else 0
+        p1 = pct_at(pts, t1)
+        ok = p0 is not None and p1 is not None
+        out("history running max of seven_day_pct (since %s): %s at start, %s at end -> %s points, %.2f points/h; cache read %.1fM/h"
+            % (clock(wr), p0, p1, (p1 - p0) if ok else "?", ((p1 - p0) / hours) if ok else float("nan"),
+               tot["cr"] / 1e6 / hours))
+        if p1:
+            out("cache read per percentage point since weekly reset: n/a for sub-windows; for the window: %s M/point"
+                % (mtok(tot["cr"] / (p1 - p0)) if p1 > p0 else "n/a"))
+    by = collections.defaultdict(collections.Counter)
+    for r in inw:
+        k = by[r["seat"]]
+        s = "s" if r["side"] else "m"
+        k[s + "cr"] += r["cache_read"]; k[s + "n"] += 1; k["out"] += r["output"]
+        k["w" + s] += r["cache_creation"]
+
+    def proxy(k):
+        return (k["mcr"] + k["scr"]) * 0.05 + k["wm"] * 2 + k["ws"] * 1.25 + k["out"] * 5
+    ptot = sum(proxy(k) for k in by.values())
+    allc = tot["cr"]
+    out("%-28s %8s %8s %8s %6s %14s %7s %7s" % ("seat", "main M", "sub M", "total M", "share", "req m+s", "out M", "proxy"))
+    for s, k in sorted(by.items(), key=lambda kv: -(kv[1]["mcr"] + kv[1]["scr"])):
+        out("%-28s %8s %8s %8s %5.1f%% %14s %7s %6.1f%%"
+            % (s, mtok(k["mcr"]), mtok(k["scr"]), mtok(k["mcr"] + k["scr"]),
+               100 * (k["mcr"] + k["scr"]) / allc if allc else 0, "%d + %d" % (k["mn"], k["sn"]),
+               mtok(k["out"]).rjust(5), 100 * proxy(k) / ptot if ptot else 0))
+    out("priced proxy (input-token equivalents: cache read 0.05, write 2 main / 1.25 subagent, output 5): %.1fM = %.1fM/h; per M output token %.1fM; main requests/h %.0f"
+        % (ptot / 1e6, ptot / 1e6 / hours, ptot / max(1, tot["out"]), sum(k["mn"] for k in by.values()) / hours))
+    mcr = sum(k["mcr"] for k in by.values())
+    scr = sum(k["scr"] for k in by.values())
+    out("main %sM (%.1f%%), subagents %sM (%.1f%%); subagent share of cache write %.0f%%, of output %.0f%%"
+        % (mtok(mcr), 100 * mcr / allc if allc else 0, mtok(scr), 100 * scr / allc if allc else 0,
+           100 * sum(k["ws"] for k in by.values()) / max(1, tot["cw"]),
+           100 * sum(r["output"] for r in inw if r["side"]) / max(1, tot["out"])))
+    out("\nhourly (local clock hour; pct is the running max at the hour's end):")
+    hb = collections.defaultdict(lambda: [0, 0, collections.Counter()])
+    for r in inw:
+        h = time.strftime("%Y-%m-%d %H", time.localtime(r["ts"]))
+        hb[h][0] += r["cache_read"]; hb[h][1] += 1; hb[h][2][r["seat"]] += r["cache_read"]
+    prev = p0
+    for h in sorted(hb):
+        he = min(t1, int(time.mktime(time.strptime(h + ":00", "%Y-%m-%d %H:%M"))) + 3600)
+        pe = pct_at(pts, he)
+        top = ", ".join("%s %s" % (s.replace("-canonical", ""), mtok(v).split(".")[0]) for s, v in hb[h][2].most_common(3))
+        out("  %s  pct %-4s chg %-4s cr %6sM req %5d  %s"
+            % (h, "?" if pe is None else pe, ("%+d" % (pe - prev)) if pe is not None and prev is not None else "?",
+               mtok(hb[h][0]), hb[h][1], top))
+        prev = pe if pe is not None else prev
+
+    out("\n== 2. Context size (context = cache read + cache creation + input per request) ==")
+    bounds = [100e3, 200e3, 400e3, 1e12]
+    for side in (False, True):
+        cb = [0] * 4
+        ct = 0
+        for r in inw:
+            if r["side"] != side:
+                continue
+            cx = r["cache_read"] + r["cache_creation"] + r["input"]
+            for i, b in enumerate(bounds):
+                if cx < b:
+                    cb[i] += r["cache_read"]
+                    break
+            ct += r["cache_read"]
+        out("%s cache read by request context: <100k %.0f%%, 100-200k %.0f%%, 200-400k %.0f%%, >400k %.0f%%"
+            % ("subagent" if side else "main    ", *(100 * x / ct if ct else 0 for x in cb)))
+    out("%-28s %6s %8s %7s %7s %7s %8s" % ("main sessions by seat", "req", "avg ctx", ">200k", ">300k", ">400k", "peak/1M"))
+    ms = collections.defaultdict(list)
+    for r in inw:
+        if not r["side"]:
+            ms[r["seat"]].append(r)
+    for s, L in sorted(ms.items(), key=lambda kv: -len(kv[1])):
+        cx = [r["cache_read"] + r["cache_creation"] + r["input"] for r in L]
+        cr = sum(r["cache_read"] for r in L)
+        share = lambda th: 100 * sum(r["cache_read"] for r, c in zip(L, cx) if c > th) / cr if cr else 0
+        out("%-28s %6d %8s %6.0f%% %6.0f%% %6.0f%% %7.1f%%"
+            % (s, len(L), ktok(sum(cx) / len(cx)), share(200e3), share(300e3), share(400e3), max(cx) / 1e4))
+
+    out("\n== 3. Subagent tiering ==")
+    ag = collections.defaultdict(lambda: {"n": 0, "cr": 0, "mod": collections.Counter(), "seat": None, "msg": None})
+    for r in inw:
+        if r["side"]:
+            g = ag[r["file"]]
+            g["n"] += 1; g["cr"] += r["cache_read"]; g["seat"] = r["seat"]; g["mod"][family(r["model"])] += 1
+            g["msg"] = r
+    tb = collections.defaultdict(collections.Counter)
+    mcache = {}
+    for f, g in ag.items():
+        mm = meta_model(root, g["msg"], mcache)
+        f2 = family(mm) if mm else (g["mod"].most_common(1)[0][0] if g["mod"] else "other")
+        tb[g["seat"]][f2] += 1; tb[g["seat"]][f2 + "_cr"] += g["cr"]; tb[g["seat"]]["cr"] += g["cr"]
+    out("%d subagents with requests in the window" % len(ag))
+    out("%-28s %5s %6s %5s %10s %10s" % ("seat", "opus", "sonnet", "haiku", "sub cr M", "opus share"))
+    for s, k in sorted(tb.items(), key=lambda kv: -kv[1]["cr"]):
+        out("%-28s %5d %6d %5d %10s %9.0f%%" % (s, k["opus"], k["sonnet"], k["haiku"], mtok(k["cr"]),
+                                                100 * k["opus_cr"] / k["cr"] if k["cr"] else 0))
+    scr_all = sum(g["cr"] for g in ag.values())
+    for lo, label in ((150, "150+ requests"), (100, "100+ requests")):
+        L = [g for g in ag.values() if g["n"] >= lo]
+        out("  %-14s %3d agents, %sM = %.0f%% of subagent cache read"
+            % (label, len(L), mtok(sum(g["cr"] for g in L)), 100 * sum(g["cr"] for g in L) / scr_all if scr_all else 0))
+    L = [g for g in ag.values() if g["n"] < 100]
+    out("  under 100       %3d agents, %sM = %.0f%%"
+        % (len(L), mtok(sum(g["cr"] for g in L)), 100 * sum(g["cr"] for g in L) / scr_all if scr_all else 0))
+    mxs = collections.defaultdict(int)
+    for r in inw:
+        if r["side"]:
+            mxs[r["file"]] = max(mxs[r["file"]], r["cache_read"] + r["cache_creation"] + r["input"])
+    out("  largest subagent context: %s; median subagent peak: %s"
+        % (ktok(max(mxs.values())) if mxs else "-", ktok(median(list(mxs.values())))))
+
+    out("\n== 4. Always-on prefix ==")
+    first = {}
+    for r in sorted(allm, key=lambda r: r["ts"]):
+        first.setdefault(r["file"], r)
+    fm, fs = [], []
+    for f, r in first.items():
+        if t0 <= r["ts"] < t1:
+            (fs if r["side"] else fm).append(r["cache_read"] + r["cache_creation"] + r["input"])
+    out("first-request context of transcripts that began in the window: main median %s (%s to %s, %d sessions); subagent median %s (%s to %s, %d)"
+        % (ktok(median(fm)), ktok(min(fm)) if fm else "-", ktok(max(fm)) if fm else "-", len(fm),
+           ktok(median(fs)), ktok(min(fs)) if fs else "-", ktok(max(fs)) if fs else "-", len(fs)))
+    pm = ps = 0
+    for r in inw:
+        f = r["file"]
+        if f in first:
+            v = min(first[f]["cache_read"] + first[f]["cache_creation"] + first[f]["input"], r["cache_read"])
+            if r["side"]:
+                ps += v
+            else:
+                pm += v
+    out("prefix reads (min of the transcript's first-request context and each request's cache read): main %sM (%.0f%% of main cache read), subagent %sM (%.0f%%), all %sM = %.0f%% of cache read"
+        % (mtok(pm), 100 * pm / mcr if mcr else 0, mtok(ps), 100 * ps / scr if scr else 0,
+           mtok(pm + ps), 100 * (pm + ps) / allc if allc else 0))
+
+    if starts_after is not None:
+        out("\n== 5. Main sessions that started at or after %s (to %s) ==" % (clock(starts_after), clock(t1)))
+        bysess = collections.defaultdict(list)
+        for r in allm:
+            if not r["side"]:
+                bysess[r["session"]].append(r)
+        rows = []
+        for sid, L in bysess.items():
+            L.sort(key=lambda r: r["ts"])
+            if L[0]["ts"] < starts_after or L[0]["ts"] >= t1:
+                continue
+            Lw = [r for r in L if r["ts"] < t1]
+            cx = [r["cache_read"] + r["cache_creation"] + r["input"] for r in Lw]
+            rows.append({"seat": seatof.get(sid, "(unnamed)"), "sid": sid, "start": L[0]["ts"], "startup": cx[0],
+                         "peak": max(cx), "min": (Lw[-1]["ts"] - Lw[0]["ts"]) / 60, "n": len(Lw)})
+        for x in sorted(rows, key=lambda x: x["start"]):
+            out("  %s %-26s %s startup %5s peak %5s %6.0f min %4d req"
+                % (time.strftime("%H:%M", time.localtime(x["start"])), x["seat"], x["sid"][:8],
+                   ktok(x["startup"]), ktok(x["peak"]), x["min"], x["n"]))
+        out("\n%-28s %4s %9s %9s %9s %12s" % ("seat", "sess", "med start", "med peak", "med min", "med work tok"))
+        sb = collections.defaultdict(list)
+        for x in rows:
+            sb[x["seat"]].append(x)
+        for s, L in sorted(sb.items(), key=lambda kv: -len(kv[1])):
+            out("%-28s %4d %9s %9s %9.0f %12s" % (s, len(L), ktok(median([x["startup"] for x in L])),
+                ktok(median([x["peak"] for x in L])), median([x["min"] for x in L]),
+                ktok(median([x["peak"] - x["startup"] for x in L]))))
+        if rows:
+            out("%-28s %4d %9s %9s %9.0f %12s" % ("ALL", len(rows), ktok(median([x["startup"] for x in rows])),
+                ktok(median([x["peak"] for x in rows])), median([x["min"] for x in rows]),
+                ktok(median([x["peak"] - x["startup"] for x in rows]))))
+    return o
+
+
 def local_midnight(ap, flag, v):
     try:
         return time.mktime(time.strptime(v, "%Y-%m-%d"))
@@ -690,7 +1035,30 @@ def main(argv):
     ap.add_argument("--seat", action="append", default=[], metavar="PATTERN",
                     help="with --sessions: only seats matching this shell-style pattern; repeatable")
     ap.add_argument("--json", action="store_true", help="emit one JSON object")
+    ap.add_argument("--read", action="store_true", help="a window read of where usage went (see WINDOW READ)")
+    ap.add_argument("--from", dest="from_", metavar="TIME", help="with --read: window start, local 'YYYY-MM-DD HH:MM[:SS]' or epoch")
+    ap.add_argument("--to", metavar="TIME", help="with --read: window end (exclusive)")
+    ap.add_argument("--weekly-reset", metavar="TIME", help="with --read: when the weekly limit reset (default --from)")
+    ap.add_argument("--starts-after", metavar="TIME", help="with --read: add section 5, sessions first seen at or after TIME")
     a = ap.parse_args(argv)
+    if not a.read and (a.from_ or a.to or a.weekly_reset or a.starts_after):
+        ap.error("--from, --to, --weekly-reset and --starts-after need --read")
+    if a.read:
+        if not (a.from_ and a.to):
+            ap.error("--read needs --from and --to")
+        if a.sessions or a.json or a.days is not None or a.since or a.until or a.seat:
+            ap.error("--read takes only --from, --to, --weekly-reset and --starts-after")
+        t0, t1 = parse_when(ap, "--from", a.from_), parse_when(ap, "--to", a.to)
+        if t1 <= t0:
+            ap.error("--to must be after --from")
+        wr = parse_when(ap, "--weekly-reset", a.weekly_reset) if a.weekly_reset else t0
+        sa = parse_when(ap, "--starts-after", a.starts_after) if a.starts_after else None
+        home = os.path.expanduser("~")
+        root = os.environ.get("CLAUDE_PROJECTS_DIR") or os.path.join(home, ".claude", "projects")
+        sdir = os.environ.get("CLAUDE_SESSIONS_DIR") or os.path.join(home, ".claude", "sessions")
+        hist = os.environ.get("CLAUDE_USAGE_HISTORY") or os.path.join(home, ".local", "state", "claude-usage", "history.jsonl")
+        print("\n".join(window_read(root, home, sdir, hist, t0, t1, wr, sa)))
+        return 0
     if a.seat and not a.sessions:
         ap.error("--seat needs --sessions")
     now = now_epoch()
