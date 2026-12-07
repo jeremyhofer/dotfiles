@@ -79,7 +79,28 @@ HEALTH REPORTS, each advisory. Besides the folder and cadence reports above, `he
     It does not WRITE entries. Creating, editing and closing them is hand work against a
     contract each register states in its own README, and a tool that generated entries would
     be generating the closure conditions and resolutions that are the whole point of writing
-    them by hand.
+    them by hand. The one exception, `roll-history`, authors nothing an entry says: it MOVES
+    History an entry already holds, verbatim, and writes only the pointers to where it went.
+
+ROLL-HISTORY. `roll-history <id>` moves an entry's older History out once the entry passes
+    `--limit-kb` (default 250, half the 500 KB a commit gate refuses), into
+    `reference/history-<first>-to-<last>.md` files in the entry's initiative folder (its `folder:`
+    artifact, required), each under the limit. It moves the fewest whole days, from the top of the
+    History, that bring the entry to `--keep-kb` (default 125) or under, so it does not pass the
+    limit again at once; it always keeps the most recent day. It cuts only where EVERY date moved
+    precedes every date kept, so no day is split even in a History whose early blocks are out of
+    order (one register's are); a History with no such cut is refused, not reordered. Relative
+    links in the moved text are re-based to the new folder (not inside code). The entry's History
+    then opens with the list of its files and their date ranges (regenerated on a later roll), and
+    the folder README's `## Reference` section lists each new file.
+
+    Then it READS BACK what it wrote and undoes every write if any check fails: each moved file
+    under the limit, its body with every link resolved equal to the moved text with every link
+    resolved, the entry's kept History byte for byte what it was, every listed file present. Why
+    a read-back rather than trusting the writer: the one-off script this replaced was checked by
+    hand, and a move that silently drops or reorders a block loses history nobody will look for.
+    `--dry-run` prints the plan and writes nothing. Exit 0 when moved or nothing to move, 1 when
+    refused.
 """
 
 import argparse
@@ -657,9 +678,374 @@ def cmd_next(entries, args):
     return 0
 
 
+# --- roll-history ----------------------------------------------------------------------------------
+
+HISTORY_LIMIT_KB = 250   # the register README's rule: half the 500 KB a commit gate refuses
+HISTORY_KEEP_KB = 125    # what a roll leaves at most, so the entry does not pass the limit at once
+HEADING_DATE = re.compile(r"### +(\d{4}-\d{2}-\d{2})\b")
+POINTER_HEAD = re.compile(r"\*\*History from \d{4}-\d{2}-\d{2} to \d{4}-\d{2}-\d{2} is in this "
+                          r"entry's initiative folder\*\*")
+HISTORY_FILE = re.compile(r"history-(\d{4}-\d{2}-\d{2})-to-(\d{4}-\d{2}-\d{2})\.md")
+FENCE = re.compile(r"\s*(```|~~~)")
+INLINE_LINK = re.compile(r"(\]\()([^)\s]+)((?:\s+\"[^\"]*\")?\))")
+REF_DEF = re.compile(r"(\s{0,3}\[[^\]]+\]:\s*)(\S+)")
+SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:")
+RULE = "its README, \"Long History moves to the initiative folder\""
+
+
+class Refusal(Exception):
+    pass
+
+
+def kb(n):
+    return "%.0f KB" % (n / 1024)
+
+
+def nbytes(text):
+    return len(text.encode("utf-8"))
+
+
+def split_history(text):
+    """-> (head, preamble, blocks, tail): the text up to and including the `## History` line, the
+    History's text before its first `### ` heading, the `### ` blocks in file order (each from its
+    heading to the next), and the text from the next `## ` heading on. Lines inside a code fence
+    are never headings."""
+    lines = text.splitlines(keepends=True)
+    fence, start, end, heads = False, None, len(lines), []
+    for n, line in enumerate(lines):
+        if FENCE.match(line):
+            fence = not fence
+            continue
+        if fence:
+            continue
+        if start is None:
+            if re.match(r"## History\s*$", line):
+                start = n + 1
+        elif line.startswith("## "):
+            end = n
+            break
+        elif line.startswith("### "):
+            heads.append(n)
+    if start is None:
+        raise Refusal("no `## History` section")
+    join = "".join
+    first = heads[0] if heads else end
+    blocks = [join(lines[a:b]) for a, b in zip(heads, heads[1:] + [end])]
+    for b in blocks:
+        if not HEADING_DATE.match(b):
+            raise Refusal("a History heading with no leading date: %s" % b.splitlines()[0][:90])
+    return join(lines[:start]), join(lines[start:first]), blocks, join(lines[end:])
+
+
+def block_date(block):
+    return HEADING_DATE.match(block).group(1)
+
+
+def cuts(dates):
+    """The indexes k at which dates[:k] can move and dates[k:] stay: every date before k earlier
+    than every date from k on, so no day is on both sides, whatever the order within each side."""
+    pre, top = [], ""
+    for d in dates:
+        top = max(top, d)
+        pre.append(top)
+    suf, low = [None] * len(dates), "9999-99-99"
+    for k in range(len(dates) - 1, -1, -1):
+        low = min(low, dates[k])
+        suf[k] = low
+    return [k for k in range(1, len(dates)) if pre[k - 1] < suf[k]]
+
+
+def rebase_target(target, src, dst):
+    """A link target written relative to directory `src`, rewritten relative to `dst`. Anchors,
+    absolute paths, `<...>` targets and URLs are not paths here and pass unchanged."""
+    if not target or target.startswith(("#", "/", "<")) or SCHEME.match(target):
+        return target
+    path, hash_, frag = target.partition("#")
+    if not path:
+        return target
+    new = os.path.relpath(os.path.normpath(os.path.join(src, path)), dst)
+    if path.endswith("/") and not new.endswith("/"):
+        new += "/"
+    return new + hash_ + frag
+
+
+def map_links(text, fn):
+    """-> (text, changed): `fn` applied to every inline link target and reference definition
+    outside code fences and inline code spans."""
+    out, fence, changed = [], False, 0
+
+    def sub(m):
+        nonlocal changed
+        new = fn(m.group(2))
+        changed += new != m.group(2)
+        return m.group(1) + new + (m.group(3) if m.lastindex >= 3 else "")
+
+    for line in text.splitlines(keepends=True):
+        if FENCE.match(line):
+            fence = not fence
+        elif not fence:
+            if REF_DEF.match(line):
+                line = REF_DEF.sub(sub, line, count=1)
+            else:
+                parts = re.split(r"(`[^`]*`)", line)
+                parts[0::2] = [INLINE_LINK.sub(sub, p) for p in parts[0::2]]
+                line = "".join(parts)
+        out.append(line)
+    return "".join(out), changed
+
+
+def resolved(text, src):
+    """`text` with every relative link resolved to a path from the filesystem root: the form in
+    which a moved copy and its original must agree."""
+    return map_links(text, lambda t: rebase_target(t, src, "/"))[0]
+
+
+def wrap(text):
+    import textwrap
+    return textwrap.fill(text, width=100, break_long_words=False, break_on_hyphens=False)
+
+
+def history_files(ref_dir):
+    """[(first, last, name)] of the History files already in a folder's reference/, oldest first."""
+    if not ref_dir.is_dir():
+        return []
+    return sorted((m.group(1), m.group(2), p.name) for p in ref_dir.iterdir()
+                  for m in [HISTORY_FILE.fullmatch(p.name)] if m)
+
+
+def pointer_preamble(eid, files, entry_dir, ref_dir):
+    lines = ["- %s to %s: [`%s`](%s)" % (a, b, name, os.path.relpath(ref_dir / name, entry_dir))
+             for a, b, name in files]
+    intro = ("**History from %s to %s is in this entry's initiative folder**, moved there whole days "
+             "at a time and otherwise verbatim (the register's README, \"Long History moves to the "
+             "initiative folder\"). A citation \"%s History <date> (<time>)\" dated in one of these "
+             "ranges resolves to that heading in its file:" % (files[0][0], files[-1][1], eid))
+    return "\n%s\n\n%s\n\n" % (wrap(intro), "\n".join(lines))
+
+
+def check_preamble(preamble):
+    """Refuse a History preamble this verb would lose: only empty, or a pointer list it wrote."""
+    body = preamble.strip()
+    if not body:
+        return
+    paras = body.split("\n\n")
+    if POINTER_HEAD.match(paras[0]) and all(
+            line.startswith("- ") for p in paras[1:] for line in p.splitlines() if line.strip()):
+        return
+    raise Refusal("the History has text before its first dated heading that is not a pointer list "
+                  "this verb wrote; move it into a dated block or out of the History first")
+
+
+def readme_with(readme, names):
+    """The initiative README with a line per new History file: after its existing History lines,
+    else at the end of its `## Reference` section, else in a new `## Reference` section."""
+    new = "".join("- [`%s`](reference/%s)\n" % (n, n) for n in names)
+    lines = readme.splitlines(keepends=True)
+    last = [i for i, l in enumerate(lines) if re.match(r"- \[`history-.*\]\(reference/history-", l)]
+    if last:
+        i = last[-1] + 1
+        return "".join(lines[:i]) + new + "".join(lines[i:])
+    para = wrap("The entry's older History, moved out of the register entry when it passed the "
+                "register's size limit for an entry; frozen, each file holding whole days in "
+                "order:") + "\n\n" + new
+    ref = [i for i, l in enumerate(lines) if re.match(r"## Reference\s*$", l)]
+    if ref:
+        end = next((i for i in range(ref[0] + 1, len(lines)) if lines[i].startswith("## ")),
+                   len(lines))
+        body = "".join(lines[:end]).rstrip("\n") + "\n\n" + para
+        return body + ("\n" + "".join(lines[end:]) if end < len(lines) else "")
+    return readme.rstrip("\n") + "\n\n## Reference\n\n" + para
+
+
+def plan_roll(e, base, limit, keep, today):
+    """-> the roll as data (nothing written), or None when the entry is under the limit."""
+    text = e.path.read_text(encoding="utf-8")
+    size = nbytes(text)
+    if size <= limit:
+        return None
+    if not e.folder:
+        raise Refusal("%s has no `folder:` artifact; give it its initiative folder first" % e.id)
+    folder = base / e.folder
+    readme_path = folder / "README.md"
+    if not readme_path.is_file():
+        raise Refusal("%s's folder has no README.md (%s)" % (e.id, readme_path))
+    head, preamble, blocks, tail = split_history(text)
+    if head + preamble + "".join(blocks) + tail != text:
+        raise Refusal("%s's History does not parse back to its own text" % e.id)
+    check_preamble(preamble)
+    dates = [block_date(b) for b in blocks]
+    ok = cuts(dates)
+    if not ok:
+        raise Refusal("no cut in %s's History moves whole days and keeps its newest: a date is out "
+                      "of order across every boundary" % e.id)
+    entry_dir, ref_dir = str(e.path.parent.resolve()), (folder / "reference").resolve()
+    existing = history_files(ref_dir)
+    sizes = [nbytes(b) for b in blocks]
+
+    # The cut: the fewest blocks that bring the entry to `keep`, allowing for the pointer list it
+    # gains (4 KB, less at a small limit); else every day but the newest (the last cut).
+    rest = nbytes(head) + nbytes(tail)
+    allowance = min(4096, keep // 8)
+    k = next((c for c in ok if rest + sum(sizes[c:]) + allowance <= keep), ok[-1])
+
+    # The files: as few as fit, of about even size (greedy packing left one register a 9 KB tail
+    # file), each ending at a cut. A file takes the first cut reaching its share of what is left,
+    # else the most that fits; a fit is confirmed by rendering, since re-based links and the header
+    # add a little.
+    local = cuts(dates[:k]) + [k]
+    count = max(1, -(-sum(sizes[:k]) // (limit - min(8192, limit // 16))))
+    files, s = [], 0
+    while s < k:
+        rendered = None
+        fits = [c for c in local if c > s and sum(sizes[s:c]) <= limit]
+        share = sum(sizes[s:k]) / max(1, count - len(files))
+        reach = [c for c in fits if sum(sizes[s:c]) >= share]
+        for c in reach[:1] + list(reversed(fits)):
+            r = render_history_file(e, blocks[s:c], dates[s:c], entry_dir, ref_dir, today, limit)
+            if nbytes(r[1]) <= limit:
+                rendered = (c, r)
+                break
+        if rendered is None:
+            raise Refusal("%s's History from %s holds more than %s between two cuts; it cannot be "
+                          "moved in whole days" % (e.id, dates[s], kb(limit)))
+        files.append(rendered[1])
+        s = rendered[0]
+    listed = sorted(existing + [(a, b, n) for n, _, a, b in files])
+    new_text = head + pointer_preamble(e.id, listed, entry_dir, ref_dir) + "".join(blocks[k:]) + tail
+    if nbytes(new_text) > limit:
+        raise Refusal("moving every day but the newest leaves %s at %s, over %s"
+                      % (e.id, kb(nbytes(new_text)), kb(limit)))
+    clash = [n for n, *_ in files if (ref_dir / n).exists()]
+    if clash:
+        raise Refusal("already present in %s: %s" % (ref_dir, ", ".join(clash)))
+    readme = readme_path.read_text(encoding="utf-8")
+    return dict(entry=e.path, text=text, new_text=new_text, blocks=blocks, k=k, files=files,
+                ref_dir=ref_dir, entry_dir=entry_dir, readme_path=readme_path, readme=readme,
+                new_readme=readme_with(readme, [n for n, *_ in files]), limit=limit)
+
+
+def render_history_file(e, blocks, dates, entry_dir, ref_dir, today, limit):
+    """-> (name, text, first, last) of one moved file."""
+    first, last = min(dates), max(dates)
+    body, changed = map_links("".join(blocks).rstrip("\n") + "\n",
+                              lambda t: rebase_target(t, entry_dir, str(ref_dir)))
+    intro = ("The History entries of register entry [%s](%s) dated %s to %s, moved here verbatim "
+             "and in order on %s%s, when the entry passed %s (%s). Frozen: nothing is added here; "
+             "new History goes in the entry. A citation \"%s History <date> (<time>)\" dated in "
+             "this range resolves to that heading below."
+             % (e.id, os.path.relpath(e.path.resolve(), ref_dir), first, last, today,
+                " (relative links re-based to this folder)" if changed else "", kb(limit), RULE,
+                e.id))
+    text = "# %s History, %s to %s\n\n%s\n\n## History\n\n%s" % (e.id, first, last, wrap(intro), body)
+    return "history-%s-to-%s.md" % (first, last), text, first, last
+
+
+def read_back(plan):
+    """-> a list of problems with what is on disk now, empty when the roll is whole."""
+    problems, limit = [], plan["limit"]
+    moved = plan["blocks"][:plan["k"]]
+    s = 0
+    for name, _, first, last in plan["files"]:
+        path = plan["ref_dir"] / name
+        if not path.is_file():
+            problems.append("%s was not written" % name)
+            continue
+        disk = path.read_text(encoding="utf-8")
+        if nbytes(disk) > limit:
+            problems.append("%s is %s, over %s" % (name, kb(nbytes(disk)), kb(limit)))
+        head, preamble, blocks, tail = split_history(disk)
+        want = [b for b in moved[s:] if first <= block_date(b) <= last]
+        s += len(want)
+        got = resolved("".join(blocks).rstrip("\n"), str(plan["ref_dir"]))
+        if got != resolved("".join(want).rstrip("\n"), plan["entry_dir"]):
+            problems.append("%s does not hold the moved History verbatim" % name)
+    if s != len(moved):
+        problems.append("%d of %d moved blocks are in no file" % (len(moved) - s, len(moved)))
+    entry = plan["entry"].read_text(encoding="utf-8")
+    head, preamble, blocks, tail = split_history(entry)
+    if blocks != plan["blocks"][plan["k"]:]:
+        problems.append("the entry's kept History is not what it held")
+    if nbytes(entry) > limit:
+        problems.append("the entry is still %s" % kb(nbytes(entry)))
+    for target in re.findall(r"\]\(([^)]+)\)", preamble):
+        if not (pathlib.Path(plan["entry_dir"]) / target).is_file():
+            problems.append("the entry lists %s, which is not there" % target)
+    readme = plan["readme_path"].read_text(encoding="utf-8")
+    for name, *_ in plan["files"]:
+        if "](reference/%s)" % name not in readme:
+            problems.append("the folder README does not list %s" % name)
+    return problems
+
+
+def cmd_roll_history(entries, args):
+    hits = [e for e in entries if e.id == args.words[0]]
+    if not hits:
+        print("no entry with id %r" % args.words[0], file=sys.stderr)
+        return 1
+    e = hits[0]
+    base = repo_root(pathlib.Path(args.root))
+    if base is None:
+        print("register: no repository above %s" % args.root, file=sys.stderr)
+        return 1
+    limit, keep = args.limit_kb * 1024, args.keep_kb * 1024
+    try:
+        plan = plan_roll(e, base, limit, keep, datetime.date.today().isoformat())
+    except (Refusal, UnicodeDecodeError) as exc:
+        print("register roll-history: refused: %s" % exc, file=sys.stderr)
+        return 1
+    if plan is None:
+        print("%s is %s, not over %s: nothing to move"
+              % (e.id, kb(nbytes(e.path.read_text(encoding="utf-8"))), kb(limit)))
+        return 0
+    verb = "would move" if args.dry_run else "moved"
+    print("%s: %s %d History blocks; the entry %s -> %s" % (e.id, verb, plan["k"],
+          kb(nbytes(plan["text"])), kb(nbytes(plan["new_text"]))))
+    for name, text, first, last in plan["files"]:
+        print("  %s  %s" % (plan["ref_dir"] / name, kb(nbytes(text))))
+    if args.dry_run:
+        return 0
+    made_dir = not plan["ref_dir"].exists()
+    written, replaced = [], []   # new files to remove, and (path, old text) to put back, on undo
+    try:
+        plan["ref_dir"].mkdir(parents=True, exist_ok=True)
+        for name, text, *_ in plan["files"]:
+            written.append(plan["ref_dir"] / name)
+            written[-1].write_text(text, encoding="utf-8")
+        for path, old, new in ((plan["entry"], plan["text"], plan["new_text"]),
+                               (plan["readme_path"], plan["readme"], plan["new_readme"])):
+            replaced.append((path, old))
+            path.write_text(new, encoding="utf-8")
+        problems = read_back(plan)
+    except (OSError, Refusal) as exc:
+        problems = ["writing failed: %s" % exc]
+    if problems:
+        # A file is put back only where it differs from what it held: a write refused at open left
+        # it untouched, and rewriting it would fail the same way. One cut short by a failure part
+        # way through differs, and is put back.
+        for p in written:
+            p.unlink(missing_ok=True)
+        for path, old in replaced:
+            try:
+                if path.read_text(encoding="utf-8") != old:
+                    path.write_text(old, encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                problems.append("could not put back %s: %s" % (path, exc))
+        if made_dir and plan["ref_dir"].is_dir() and not any(plan["ref_dir"].iterdir()):
+            plan["ref_dir"].rmdir()
+        for p in problems:
+            print("register roll-history: read-back: %s" % p, file=sys.stderr)
+        print("register roll-history: every write undone", file=sys.stderr)
+        return 1
+    if keep < nbytes(plan["new_text"]):
+        print("  note: the entry is over --keep-kb; only its newest day is left to keep",
+              file=sys.stderr)
+    return 0
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description="Read a work register.")
-    p.add_argument("command", choices=("list", "stats", "show", "index", "next", "health", "related"))
+    p.add_argument("command", choices=("list", "stats", "show", "index", "next", "health", "related",
+                                       "roll-history"))
     p.add_argument("words", nargs="*", help="an entry id for `show`; the words for `related`")
     p.add_argument("--root", default="docs/register", help="the register directory")
     p.add_argument("--status", help="comma-separated statuses to include")
@@ -670,6 +1056,11 @@ def main(argv=None):
     p.add_argument("--long", action="store_true", help="include the gate, for `list`")
     p.add_argument("--write", help="write to this path, for `index`")
     p.add_argument("--link-base", default="", help="path prefix for links, for `index`")
+    p.add_argument("--dry-run", action="store_true", help="print the plan only, for `roll-history`")
+    p.add_argument("--limit-kb", type=int, default=HISTORY_LIMIT_KB,
+                   help="an entry over this moves History out, for `roll-history` (default 250)")
+    p.add_argument("--keep-kb", type=int, default=HISTORY_KEEP_KB,
+                   help="what the entry is brought to, for `roll-history` (default 125)")
     a = p.parse_args(argv)
 
     root = pathlib.Path(a.root)
@@ -693,6 +1084,11 @@ def main(argv=None):
             return 1
         # Over EVERY entry: a closed entry is the likeliest duplicate.
         return cmd_related(entries, a)
+    if a.command == "roll-history":
+        if len(a.words) != 1:
+            print("register roll-history needs one id", file=sys.stderr)
+            return 1
+        return cmd_roll_history(entries, a)
     if a.command == "next":
         # Over EVERY entry: filters would hide the closed ids that must never be reused.
         return cmd_next(entries, a)

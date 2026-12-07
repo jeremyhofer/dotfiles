@@ -217,6 +217,7 @@ test-sops-key-loader.py             private_dot_local/bin/executable_sops-key-lo
 test-portability-lint.sh            private_dot_local/bin/executable_portability-lint
 test-register.sh                    private_dot_local/bin/executable_register private_dot_local/bin/executable_fleet-decl
 test-register-lint.sh               private_dot_local/bin/executable_register-lint private_dot_local/bin/executable_register
+test-register-roll-history.py       private_dot_local/bin/executable_register
 test-run-repo-gates.sh              private_dot_local/bin/executable_run-repo-gates private_dot_local/bin/executable_leak-guard private_dot_local/bin/executable_hook-launcher private_dot_local/bin/executable_fleet-decl
 test-skill-externals-sync.sh        private_dot_local/bin/executable_skill-externals-sync
 test-spell-capture.sh               private_dot_local/bin/executable_spell-capture

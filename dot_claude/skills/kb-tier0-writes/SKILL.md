@@ -82,7 +82,7 @@ Either way the originator ends up knowing where the information lives, which kee
 
 ### Writes are atomic and tracked
 
-One logical Tier-0 change is one commit, made at write time, with a standard message carrying the envelope's provenance (`kb: <kind> <topic>, from <agent>`, evidence pointer in the body). Git history is the quality log for the no-messaging case, which is what makes the format load-bearing.
+One logical Tier-0 change is one commit, made at write time, with a standard message carrying the envelope's provenance (`docs(kb): <kind> <topic>, from <agent>`, evidence pointer in the body). The subject is a Conventional Commits one, `docs` with the scope `kb`, because a repository whose commit gate runs config-conventional (`commit-msg-lint`) refuses the older bare `kb: ...` form: `kb` is not one of its types. Git history is the quality log for the no-messaging case, which is what makes the format load-bearing.
 
 When an immediate commit is impossible (signing unavailable, mid-batch), the writer journals the pending file states and flushes them to commits before its sitting ends, so a parked writer never strands uncommitted Tier-0 state.
 
