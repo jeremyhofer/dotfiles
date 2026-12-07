@@ -981,6 +981,22 @@ def test_follow_wait_zero_queues_and_returns_without_polling(fleet, monkeypatch)
         "--wait 0 queues, exits 0 and says where the result will appear (rc=%s): %s" % (r.status, r.out)
 
 
+@pytest.mark.parametrize("wait", [None, "0.5"])
+def test_follow_of_the_callers_own_seat_queues_and_returns_without_waiting(fleet, monkeypatch, wait):
+    # Waiting on its own request keeps the calling session `working`, which the runner never serves,
+    # so the request goes stale (director-canonical, 2026-12-07 13:14). The default wait is shrunk so a
+    # follow that does wait fails with its timeout instead of hanging the case.
+    fleet.set_config("never-touch =")
+    monkeypatch.setattr(fleet.q, "FOLLOW_WAIT", 0.5)
+    _follow_setup(fleet, monkeypatch, LINE1, name=HUB)
+    r = _follow(fleet, HUB, "--as", HUB, *(("--wait", wait) if wait else ()))
+    doc = _queued_doc(fleet)
+    assert r.status == 0 and [doc[k] for k in ("verb", "name", "requester")] == ["refresh", HUB, HUB], \
+        "a seat following its own park queues and exits 0 at once (rc=%s): %s %s" % (r.status, doc, r.out)
+    assert doc["id"] + ".result.json" in r.out and "end this turn on a statement" in r.out, \
+        "it says where the result will appear and how the turn must end: %s" % r.out
+
+
 def test_contract_follow_dry_run_through_the_real_chain(fleet, monkeypatch):
     """fleet-canonicals -> python3 -> queue -> the real `handoff` and `place --dry-run`."""
     _follow_setup(fleet, monkeypatch, LINE1)

@@ -334,7 +334,11 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     the hub's chain after a seat parks, as one command: read the seat's handoff
                     (first 15 lines) for its "What follows this park: (1|2|3)" line, run `place`,
                     queue refresh for (1) or down for (2) and (3), and wait (default 900 s; 0 =
-                    queue and return) for the runner's result. Stops at the first failure: exit 1
+                    queue and return) for the runner's result. A seat following its OWN park
+                    never waits, whatever --wait says: waiting keeps it working, which the runner
+                    does not act on, so the request would go stale; it queues, exits 0, and the
+                    session ends its turn on a statement (a question reads as blocked). Stops at
+                    the first failure: exit 1
                     for a refusal, a cancelled or a failed result, 2 for a timeout. On SIGINT or
                     SIGTERM while it waits, it withdraws the request it queued (as `request cancel`
                     does; "withdrawn: follow was interrupted"), says so in one line and exits

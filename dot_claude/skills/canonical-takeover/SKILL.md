@@ -107,7 +107,8 @@ one. Prefer an alias (`opus`, `sonnet`, a context-qualified form such as `opus[1
    session back, start time rewritten, reporting OK, having refreshed nothing. So the outgoing
    canonical cannot refresh itself. A request for its own refresh is refused too, until the domain
    sets `allow-self-refresh = true` after measuring that the runner's refresh replaces the session
-   rather than racing the harness's crash-respawn.
+   rather than racing the harness's crash-respawn. Where it is set, the request is queued and the
+   turn ended at once, on a statement (below, "Requesting your own refresh or stop").
 3. **Names resolve newest-wins**, so the new session takes over the address and inherits anything
    queued to it.
 4. **The new session verifies it holds the name before acting under it**: `ListAgents` where
@@ -211,6 +212,12 @@ rather than assuming success. A seat writes only its own folder there, so it req
   working, or whose last transcript turn has not ended, stays queued (its result file says
   `waiting`) and is served once the turn ends, so a park's own request waits for it; after ten
   minutes it is refused as stale, and you resubmit.
+- **Requesting your own refresh or stop: queue it, then end the turn on a statement.** Never wait
+  on your own request: waiting keeps your session working, so the request is never served and goes
+  stale. `request` returns at once, and so does `follow <your own name>`, whatever `--wait` says.
+  Then end the turn without asking anything: a turn that ends on a question leaves the session
+  listed `blocked`, which is not among `request-idle-states` by default, so the request waits until
+  it is stale. Both failures were measured on one self-refresh (2026-12-07).
 - **No escape hatches.** `--force` and `--stub` are refused; a handoff the gate refuses is fixed by
   parking properly, or by the human from a terminal.
 - **`resume`** runs `fleet-canonicals resume <name>` (the wake in place, above) on the canonical's

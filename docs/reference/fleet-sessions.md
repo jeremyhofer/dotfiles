@@ -432,7 +432,13 @@ turn has not ended, the request stays queued, its result file says `waiting`, an
 it again from the start. It is served once the session is idle, or refused as stale at
 `request-max-age`, naming the wait. A waiting pass writes no audit line, so it does not count
 against the rate limits. This is what lets a session request its own refresh: it is working when
-it writes the request, and the runner serves a new request within seconds.
+it writes the request, and the runner serves a new request within seconds of the session going
+idle. So the session must go idle: it ends its turn right after queueing, and on a statement, since
+a turn that ends on a question leaves it listed `blocked`, which is not among
+`request-idle-states`' defaults, and the request waits until it is stale. For the same reason a
+session never waits on its own request: `follow` of the calling session's own name queues and
+returns, whatever `--wait` says, because a follow waiting on the result keeps its session working
+until the request is refused as stale (both measured on one self-refresh, 2026-12-07).
 
 **A `down` or `refresh` of a seat a human prompted recently waits too** (kept by Jeremy on
 2026-12-05, narrowed, at 5 minutes). The session record carries no sign that a human is attached, so

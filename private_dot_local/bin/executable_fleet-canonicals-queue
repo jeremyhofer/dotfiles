@@ -842,6 +842,15 @@ def cmd_follow(argv: list[str]) -> int:
             raise FollowInterrupted(held[0])
         result = path.parent / f"{rid}.result.json"
         print(f"queued   {verb} {name} (from {requester}; the handoff says ({num}))")
+        if name == requester:
+            # A seat following its own park: waiting would keep this session `working`, which the
+            # runner never acts on, so the request would go stale unserved (2026-12-07). So it never
+            # waits, whatever --wait says, and the turn must end without asking anything: a session
+            # whose turn ends on a question reads as blocked, which the runner does not serve either.
+            print(f"         not waiting: the request is for this session, which the runner acts on only "
+                  f"once it is idle; the result will appear at {result}")
+            print("         end this turn on a statement, not a question, or the runner reads it as blocked")
+            return 0
         if wait == 0:
             print(f"         not waiting; the result will appear at {result}")
             return 0

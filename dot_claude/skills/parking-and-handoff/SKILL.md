@@ -359,7 +359,9 @@ that the human was working with it, and was refreshed mid-session with them.
 The seat that acts on the line (the hub, or the human where no hub runs) reads it rather than
 inferring from the prose. The hub does that with `fleet-canonicals follow <name>`: it reads the
 line from the seat's recorded handoff, places the handoff, requests the refresh or the stop the line
-names, and waits for the result. It refuses a handoff without the line, so the line's exact opening,
+names, and waits for the result; following its own park, it queues and returns, and the hub ends
+its turn on a statement (skill `canonical-takeover`, "Requesting your own refresh or stop"). It
+refuses a handoff without the line, so the line's exact opening,
 `**What follows this park: (N)`, within the first 15 lines, is what makes a park followable.
 **A refresh is for a seat that will keep working now.** A park at the end
 of the day, or at the human's word to stop, is (2) or (3), never (1): a refresh then launches a
