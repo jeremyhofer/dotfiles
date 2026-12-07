@@ -397,10 +397,30 @@ os.execvp(args[3], args[3:])
         return self.rec / "alert"
 
     def slow_alert(self) -> None:
-        """An alert hook that does not return until the test releases it (or 15 s pass)."""
+        """An alert hook that marks its start, then does not return until the test releases it
+        (the fixture does, at teardown; 600 s is only a backstop). A caller that waits for it
+        therefore runs into run()'s 60 s timeout instead of returning a little late: the old
+        15 s hook against an 8 s bound could not tell a wait from a loaded machine (the Mac CI
+        node's night of 2026-12-07 ran this case in 19 s beside an encode, nothing waiting)."""
         alert = self.root / "cfg" / "dotfiles" / "alert"
-        stub(alert, f"for _ in range(300):\n    if os.path.exists({str(self.root / 'release')!r}): break\n"
-                    f"    time.sleep(0.05)\n")
+        stub(alert, f"open({str(self.alert_started)!r}, 'w').close()\n"
+                    f"for _ in range(12000):\n"
+                    f"    if os.path.exists({str(self.root / 'release')!r}): break\n"
+                    f"    time.sleep(0.05)\n"
+                    f"open({str(self.alert_finished)!r}, 'w').close()\n")
+
+    @property
+    def alert_started(self) -> Path:
+        return self.root / "alert-started"
+
+    @property
+    def alert_finished(self) -> Path:
+        return self.root / "alert-finished"
+
+    def assert_alert_still_held(self, what: str) -> None:
+        """The slow hook was started and was still blocked when `what` returned."""
+        assert self.wait_for(self.alert_started), "the alert hook was never started"
+        assert not self.alert_finished.exists(), f"{what} waited on the alert hook"
 
     def wait_text(self, path: Path, seconds: float = 20) -> str:
         end = time.monotonic() + seconds
@@ -1380,22 +1400,25 @@ def test_a_second_run_that_finds_the_lock_held_records_nothing(rig):
 
 # --- review fixes ----------------------------------------------------------------------------------
 
+# The two cases below read no clock: the hook blocks until teardown, so a caller that waits for it
+# fails on run()'s 60 s timeout, and one that returns finds the hook still held, however loaded the
+# machine. Their resolution: a wait that gives up in under 60 s is not caught; the code's one
+# waiting form, alert_hook(wait=True), waits up to 300 s and is.
+
 def test_a_slow_alert_hook_does_not_hold_up_a_refusal(rig):
     rig.nx_out.write_text(NX_FAIL)
     rig.slow_alert()
-    started = time.monotonic()
     out = rig.run("pre", NX_STUB_RC="1")
     assert out.returncode == 1
-    assert time.monotonic() - started < 8, "the refusal waited on the alert hook"
+    rig.assert_alert_still_held("the refusal")
     assert rig.events() == ["start", "refused"]
 
 
 def test_a_slow_alert_hook_does_not_hold_up_post_run(rig):
     rig.nx_out.write_text(NX_FAIL)
     rig.slow_alert()
-    started = time.monotonic()
     assert rig.run("post", "--run", NX_STUB_RC="1").returncode == 1
-    assert time.monotonic() - started < 8, "post --run waited on the alert hook"
+    rig.assert_alert_still_held("post --run")
 
 
 @pytest.mark.parametrize("args", ["chezmoi apply --dry-run", "chezmoi apply -n", "chezmoi apply -vn"])
