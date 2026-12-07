@@ -56,7 +56,21 @@ THE REPORT, in sections
    tagged `upstream` are skipped), every linked git worktree: path, branch, size, last commit date
    and whether its branch is merged into the repository's default branch. Grouped by repository,
    largest first, with a total each.
-6. Root block. One fenced block of read-only commands for the parts that need sudo, to run in one
+6. Holders. The size of each depth-1 entry of $HOME, files and directories alike, and on macOS of each
+   depth-1 entry of ~/Library, largest first: the answer to "which directory grew" when nothing above
+   names it. Method: `du -sk -x` per entry (one filesystem, so a mounted volume below it is not
+   counted), unprivileged and read-only, at most four at a time. Each entry has a time limit
+   (DISK_AUDIT_HOLDER_TIMEOUT seconds, default 300); one that hits it is listed as not sized with the
+   reason, and the run goes on. An entry du could only partly read (a permission error) keeps the
+   total of what it read and is marked "partly unreadable"; the report never stops on one.
+   macOS privacy folders are NOT read: ~/Desktop, ~/Documents, ~/Downloads, ~/Library/Mail,
+   ~/Library/Messages, ~/Library/Safari and ~/Library/Containers/com.apple.* are listed as "not sized
+   (macOS privacy-protected)", because reading them from a background job can raise a consent dialog
+   on the owner's screen. ~/Library/Containers is sized without its com.apple.* children, and the
+   ~/Library entry of $HOME is left to its own list rather than counted twice. Anything else under
+   $HOME is read, ~/lesson-inbox included. A full run walks the whole home directory, so on a large
+   one it takes minutes.
+7. Root block. One fenced block of read-only commands for the parts that need sudo, to run in one
    sitting: `btrfs filesystem usage -T` and `btrfs subvolume list` per btrfs filesystem, the
    listing of each snapper config this user cannot read, and for each config's oldest snapshot,
    each config's snapshots all together (listable or not), and each --pin PATH the two
@@ -73,11 +87,14 @@ THE REPORT, in sections
 written under a temporary name and renamed into place, so a reader never sees half a file, and a
 failed write leaves the earlier file whole. Files older than $DISK_AUDIT_KEEP_DAYS (default 400)
 are deleted after a successful write. A systemd user timer runs it daily at idle CPU and I/O
-priority. Per-snapshot pins are not in the record: they need root.
+priority; on macOS a LaunchAgent does, once a day. The holders are in the record too. Per-snapshot
+pins are not in the record: they need root.
 
 `history` compares the newest record with the one nearest N days (default 7) before it and prints
-the change per filesystem (used), per cache, per repository's worktree total and per snapper
-config (snapshot count). With fewer than two records it says so and exits 0.
+the change per filesystem (used), per cache, per repository's worktree total, per snapper
+config (snapshot count) and per holder (largest growth first; a holder new since the older record
+is "new", one gone is "gone"; one not sized in either record is named, not compared; an older
+record from before holders existed is said to be not comparable). With fewer than two records it says so and exits 0.
 
 --json prints the report as one JSON object with the same content, for a program to read.
 
@@ -88,23 +105,26 @@ WHERE THE MANIFEST IS. $FLEET_RECORD if set; else the nearest of mani's four fil
 mani.yml, .mani.yaml, .mani.yml) at or above the current directory; else ~/Devel/mani.yaml. A machine
 with none reports no repositories.
 
-macOS has no btrfs or snapper: those sections print one line saying so, and the caches and
-worktrees sections run.
+macOS has no btrfs or snapper: those sections print one line saying so, and the caches, worktrees
+and holders sections run.
 
 For the test suite only: DISK_AUDIT_NOW (a fixed clock), DISK_AUDIT_PLATFORM, DISK_AUDIT_SNAPPER_CONFIGS
 (the directory of snapper config files), DISK_AUDIT_PACMAN_CACHE, DISK_AUDIT_FAKE_INODES (a JSON map
 of path to inode number, so a scratch directory can stand in for a subvolume root) and
-DISK_AUDIT_DIE_MID_WRITE (make `record` fail halfway through its write).
+DISK_AUDIT_DIE_MID_WRITE (make `record` fail halfway through its write). DISK_AUDIT_HOLDER_TIMEOUT
+also works outside the tests: the per-entry time limit of section 6, in seconds.
 """
 import argparse
 import concurrent.futures
 import datetime
+import fnmatch
 import json
 import os
 import re
 import shlex
 import subprocess
 import sys
+import time
 
 VERSION = 1
 NESTED_DEPTH = 3
@@ -114,6 +134,12 @@ LOCAL_FS = {"btrfs", "ext2", "ext3", "ext4", "xfs", "f2fs", "vfat", "exfat", "nt
             "jfs", "reiserfs"}
 MANIFEST_NAMES = ("mani.yaml", "mani.yml", ".mani.yaml", ".mani.yml")
 RECORD_NAME = re.compile(r"^(\d{4}-\d{2}-\d{2})\.json$")
+HOLDER_TIMEOUT = 300
+# Paths below $HOME that macOS guards with its privacy prompts (TCC). Reading one from a LaunchAgent
+# can raise a consent dialog on the owner's screen, so on macOS they are listed, never read. Each is
+# a path relative to $HOME; `*` matches within one path segment.
+MACOS_PROTECTED = ("Desktop", "Documents", "Downloads", "Library/Mail", "Library/Messages",
+                   "Library/Safari", "Library/Containers/com.apple.*")
 NOT_RUN = [
     "npm cache verify: despite its name it garbage-collects the cache, so it changes what it measures",
     "uv cache prune: uv has no dry run for it, so what it would remove cannot be seen first",
@@ -653,6 +679,110 @@ def worktrees_section(notes):
     return {"manifest": manifest, "repositories": repos}
 
 
+# ---- holders -----------------------------------------------------------------------------------------------
+def holder_timeout():
+    explicit = os.environ.get("DISK_AUDIT_HOLDER_TIMEOUT")
+    return float(explicit) if explicit else float(HOLDER_TIMEOUT)
+
+
+def is_protected(rel):
+    return any(fnmatch.fnmatchcase(rel, pat) for pat in MACOS_PROTECTED)
+
+
+def has_protected_below(rel):
+    return any(pat.startswith(rel + "/") for pat in MACOS_PROTECTED)
+
+
+def size_one(path, timeout):
+    """{"bytes", "partial", "error"} for one path by `du -sk -x`; never raises.
+
+    A tree with unreadable parts makes du exit non-zero yet still print a total for what it read: that
+    total is kept and the entry is marked partial. No total at all (a timeout, du missing, a path
+    du cannot open) leaves bytes None and the reason in error."""
+    if timeout <= 0:
+        return {"bytes": None, "partial": False, "error": "timed out: the entry's time ran out"}
+    rc, out, err = run(["du", "-sk", "-x", path], timeout=timeout)
+    m = re.match(r"\s*(\d+)", out)
+    first = next((ln.strip() for ln in err.splitlines() if ln.strip()), "")
+    if rc == 124:
+        return {"bytes": None, "partial": False, "error": f"timed out after {timeout:g}s"}
+    if m:
+        return {"bytes": int(m.group(1)) * 1024, "partial": rc != 0,
+                "error": (first[:120] or f"du exited {rc}") if rc != 0 else None}
+    return {"bytes": None, "partial": False, "error": first[:120] or f"du exited {rc}"}
+
+
+def size_holder(path, rel, guard, timeout):
+    """One holder's figure. Where `guard` (macOS) and a protected path lies below this entry, the entry
+    is sized child by child, skipping the protected ones, which are returned as skipped."""
+    kind = "link" if os.path.islink(path) else "dir" if os.path.isdir(path) else "file"
+    skipped = []
+    if guard and kind == "dir" and has_protected_below(rel):
+        deadline = time.monotonic() + timeout
+        total, partial, errors = 0, False, []
+        try:
+            children = sorted(os.listdir(path))
+        except OSError as e:
+            return {"kind": kind, "bytes": None, "partial": False, "error": f"cannot list: {e.strerror}",
+                    "skipped": skipped}
+        for c in children:
+            crel = f"{rel}/{c}"
+            if is_protected(crel):
+                skipped.append(crel)
+                continue
+            r = size_one(os.path.join(path, c), deadline - time.monotonic())
+            if r["bytes"] is None:
+                partial = True
+                errors.append(f"{c}: {r['error']}")
+            else:
+                total += r["bytes"]
+                partial = partial or r["partial"]
+                if r["partial"]:
+                    errors.append(f"{c}: {r['error']}")
+        return {"kind": kind, "bytes": total, "partial": partial or bool(skipped),
+                "error": "; ".join(errors)[:200] or None, "skipped": skipped}
+    r = size_one(path, timeout)
+    return dict(r, kind=kind, skipped=skipped)
+
+
+def holders_section(notes):
+    """The size of each depth-1 entry of $HOME, and on macOS of ~/Library, largest first."""
+    guard = platform() == "darwin"
+    timeout = holder_timeout()
+    root = home()
+    jobs, not_sized = [], []
+    scopes = [("home", root, "")]
+    if guard:
+        scopes.append(("library", os.path.join(root, "Library"), "Library"))
+    for scope, base, prefix in scopes:
+        try:
+            names = sorted(os.listdir(base))
+        except OSError as e:
+            notes.append(f"holders: cannot list {base} ({e.strerror})")
+            continue
+        for n in names:
+            rel = f"{prefix}/{n}" if prefix else n
+            if guard and is_protected(rel):
+                not_sized.append({"name": f"~/{rel}", "reason": "macOS privacy-protected"})
+            elif guard and rel == "Library":
+                continue                      # its depth-1 entries are the library scope
+            else:
+                jobs.append((scope, rel, os.path.join(base, n)))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        sized = list(pool.map(lambda j: size_holder(j[2], j[1], guard, timeout), jobs))
+    out = {"home": [], "library": [] if guard else None}
+    for (scope, rel, path), r in zip(jobs, sized):
+        for s in r.pop("skipped"):
+            not_sized.append({"name": f"~/{s}", "reason": "macOS privacy-protected"})
+        out[scope].append(dict(r, name=f"~/{rel}", path=path, scope=scope))
+    for scope in ("home", "library"):
+        if out[scope]:
+            out[scope].sort(key=lambda e: (e["bytes"] is None, -(e["bytes"] or 0), e["name"]))
+    not_sized.sort(key=lambda e: e["name"])
+    return {"method": "du -sk -x", "timeout_seconds": timeout, "home": root, "scopes": out,
+            "not_sized": not_sized}
+
+
 # ---- the root block ----------------------------------------------------------------------------------------
 def q(path):
     return shlex.quote(path)
@@ -732,6 +862,7 @@ def build_report(pins):
         report["snapshots"] = None
     report["caches"] = caches_section(mounts, snapshots, is_linux, notes)
     report["worktrees"] = worktrees_section(notes)
+    report["holders"] = holders_section(notes)
     report["root_block"] = root_block(report["filesystems"], snapshots, mounts, pins) if is_linux else []
     return report
 
@@ -839,6 +970,29 @@ def render(report):
     if idle:
         add(f"No linked worktrees: {', '.join(idle)}")
     add("")
+    add("== Holders ==")
+    hd = report["holders"]
+    add(f"Size of each depth-1 entry of {hd['home']}" + (", then of ~/Library" if hd["scopes"]["library"] is not None else "")
+        + f", largest first  [{hd['method']}: one filesystem, unprivileged, read-only; "
+        f"{hd['timeout_seconds']:g}s limit per entry].")
+    for scope, title in (("home", "Entries of $HOME"), ("library", "Entries of ~/Library")):
+        entries = hd["scopes"][scope]
+        if entries is None:
+            continue
+        add(f"{title}:")
+        for e in entries:
+            if e["bytes"] is None:
+                add(f"    not sized  {e['name']}  ({e['error']})")
+            else:
+                note = f"  (partly unreadable: {e['error']})" if e["partial"] and e["error"] else ""
+                add(f"    {human(e['bytes'])}  {e['name']}{note}")
+        if not entries:
+            add("    (none)")
+    if hd["not_sized"]:
+        add("Not sized (macOS privacy-protected; reading them from a background job can raise a consent dialog):")
+        for e in hd["not_sized"]:
+            add(f"    {e['name']}")
+    add("")
     add("== Root block ==")
     if report["root_block"]:
         add("```")
@@ -903,10 +1057,14 @@ def signed(n):
     return ("+" if n >= 0 else "-") + human(abs(n))
 
 
-def changes(old, new):
-    """[(name, before, after)] for names in either mapping, largest absolute change first."""
+def changes(old, new, by_growth=False):
+    """[(name, before, after)] for names in either mapping, largest absolute change first, or with
+    by_growth the largest increase first (a new name counts as its whole size, a vanished one as a loss)."""
     rows = [(k, old.get(k), new.get(k)) for k in sorted(set(old) | set(new))]
-    rows.sort(key=lambda r: -abs((r[2] or 0) - (r[1] or 0)))
+    if by_growth:
+        rows.sort(key=lambda r: -((r[2] or 0) - (r[1] or 0)))
+    else:
+        rows.sort(key=lambda r: -abs((r[2] or 0) - (r[1] or 0)))
     return rows
 
 
@@ -930,10 +1088,10 @@ def cmd_history(args):
         new = json.load(f)
     print(f"Changes {old_date} -> {new_date} (asked for {args.days} days)")
 
-    def section(title, o, n, fmt, unit_is_size=True):
+    def section(title, o, n, fmt, unit_is_size=True, by_growth=False):
         print(f"\n== {title} ==")
         shown = False
-        for name, before, after in changes(o, n):
+        for name, before, after in changes(o, n, by_growth):
             if before == after:
                 continue
             shown = True
@@ -961,10 +1119,28 @@ def cmd_history(args):
         return {c["config"]: c["count"] for c in ((r.get("snapshots") or {}).get("configs") or [])
                 if c.get("count") is not None}
 
+    def holders(r):
+        h = r.get("holders")
+        if not h:
+            return None
+        rows = [e for k in ("home", "library") for e in (h["scopes"].get(k) or [])]
+        return ({e["name"]: e["bytes"] for e in rows if e["bytes"] is not None},
+                {e["name"] for e in rows if e["bytes"] is None})
+
     section("Filesystems", fs(old), fs(new), human)
     section("Caches", caches(old), caches(new), human)
     section("Worktrees", repos(old), repos(new), human)
     section("Snapshots", snaps(old), snaps(new), str, unit_is_size=False)
+    ho, hn = holders(old), holders(new)
+    if ho is None or hn is None:
+        print("\n== Holders ==")
+        print(f"not compared: the {old_date if ho is None else new_date} record has no holders section")
+    else:
+        unsized = ho[1] | hn[1]
+        section("Holders", {k: v for k, v in ho[0].items() if k not in unsized},
+                {k: v for k, v in hn[0].items() if k not in unsized}, human, by_growth=True)
+        if unsized:
+            print("not compared (not sized in one of the two records): " + ", ".join(sorted(unsized)))
     return 0
 
 

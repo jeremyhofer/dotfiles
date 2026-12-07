@@ -32,6 +32,21 @@ Entries are newest first.
 
 ---
 
+## 2026-12-07 (disk-audit lists what holds the disk, by directory, and a macOS agent records it daily; nothing to do)
+
+`disk-audit report` gains a "Holders" section: the size of each depth-1 entry of `$HOME`, and on macOS
+of `~/Library`, largest first (`du -sk -x`, a time limit per entry, a permission error marked
+"partly unreadable"). On macOS it lists, and never reads, the privacy-protected folders (`~/Desktop`,
+`~/Documents`, `~/Downloads`, `~/Library/Mail`, `~/Library/Messages`, `~/Library/Safari`,
+`~/Library/Containers/com.apple.*`), so a background run raises no consent dialog. The holders are in
+`record`'s JSON, and `history` names each holder's change, largest growth first, with new and
+vanished ones. A new LaunchAgent, `local.dotfiles.disk-audit`, runs `disk-audit record` at 06:20 on
+every Mac, loaded by `run_onchange_after_load-disk-audit-agent.sh`, as the Linux user timer does
+daily; its log is `~/Library/Logs/disk-audit.log`. Records written before this have no holders, and
+`history` says so rather than comparing.
+
+---
+
 ## 2026-12-06 (two new commit hooks: file size and typos; ACTION only for a repository that already holds a large file or lets codespell skip paths)
 
 Two configured pre-commit hooks join the global git config: `git-large-files` refuses a staged file

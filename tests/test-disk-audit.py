@@ -54,6 +54,15 @@ sys.stderr.write(hit.get("err", ""))
 sys.exit(hit.get("rc", 0))
 """
 
+# `du` is the one command the tool runs for real: this shim records each call, then runs the real one.
+DU_SHIM = f"""#!{sys.executable}
+import json, os, sys
+d = os.environ["DA_STUB_DIR"]
+with open(os.path.join(d, "calls.jsonl"), "a") as f:
+    f.write(json.dumps({{"cmd": "du", "args": sys.argv[1:], "matched": True}}) + "\\n")
+os.execv(os.environ["DA_REAL_DU"], ["du"] + sys.argv[1:])
+"""
+
 STUBBED = ("findmnt", "df", "btrfs", "snapper", "paccache", "uv", "git", "sudo", "npm", "compsize")
 
 BTRFS_DF = """Data, single: total=469.00GiB, used=416.03GiB
@@ -102,6 +111,9 @@ def forbidden(call):
         if args[:1] == ["-C"]:
             sub = [args[2]]
         return None if sub and sub[0] in read and "remove" not in args and "prune" not in args else f"git {args}"
+    if cmd == "du":
+        flags = [a for a in args if a.startswith("-")]
+        return None if flags in (["-sk"], ["-sk", "-x"]) else f"du {args}"
     if cmd in ("findmnt", "df"):
         return None
     return f"unknown command {cmd}"
@@ -141,6 +153,9 @@ class World:
             d.mkdir(parents=True, exist_ok=True)
         self.fixtures = {}
         self.real_git = shutil.which("git")
+        self.real_du = shutil.which("du")
+        (self.stubs / "du").write_text(DU_SHIM)
+        (self.stubs / "du").chmod(0o755)
         script = self.stubs / "stub"
         script.write_text(STUB)
         script.chmod(0o755)
@@ -237,7 +252,7 @@ class World:
     def env(self, **over):
         path = f"{self.stubs}{os.pathsep}{os.environ['PATH']}"
         e = {"PATH": path, "HOME": str(self.home), "XDG_STATE_HOME": str(self.state / "xdg"),
-             "DA_STUB_DIR": str(self.stubs), "DA_REAL_GIT": self.real_git,
+             "DA_STUB_DIR": str(self.stubs), "DA_REAL_GIT": self.real_git, "DA_REAL_DU": self.real_du,
              "FLEET_RECORD": str(self.manifest), "DISK_AUDIT_SNAPPER_CONFIGS": str(self.snapper_cfg),
              "DISK_AUDIT_PACMAN_CACHE": str(self.pacman), "DISK_AUDIT_FAKE_INODES": str(self.root / "inodes.json"),
              "DISK_AUDIT_PLATFORM": "linux", "DISK_AUDIT_DIR": str(self.state / "records"),
@@ -293,7 +308,8 @@ def test_help_teaches_the_terms(world):
     assert r.returncode == 0
     h = r.stdout.lower()
     for term in ("subvolume", "snapper config", "cleanup algorithm", "pins", "upper bound", "compsize",
-                 "npm cache verify", "uv cache prune", "never runs sudo", "disk_audit_keep_days"):
+                 "npm cache verify", "uv cache prune", "never runs sudo", "disk_audit_keep_days",
+                 "holders", "du -sk -x", "disk_audit_holder_timeout", "macos privacy-protected", "partly unreadable"):
         assert term in h, term
 
 
@@ -305,7 +321,7 @@ def test_usage_errors_exit_2(world, args):
 
 def test_report_sections_in_order(text):
     heads = ["== Filesystems ==", "== Layout ==", "== Snapshots ==", "== Caches ==", "== Worktrees ==",
-             "== Root block =="]
+             "== Holders ==", "== Root block =="]
     pos = [text.index(h) for h in heads]
     assert pos == sorted(pos)
 
@@ -470,17 +486,159 @@ def test_root_block_pins_every_snapshot_of_each_config(rep, world):
         assert f"sudo sh -c 'compsize -x \"$0\" \"$0\"/.snapshots/*/snapshot' {live}" in block
 
 
+# ---- holders -----------------------------------------------------------------------------------
+def fake_home(tmp_path, name="h"):
+    """A scratch HOME with known sizes: big 3 MiB, small 1 MiB, a 2 MiB file, lesson-inbox 4 MiB."""
+    h = tmp_path / name
+    for d, mib in (("big", 3), ("small", 1), ("lesson-inbox", 4)):
+        (h / d).mkdir(parents=True)
+        (h / d / "blob").write_bytes(b"\0" * (mib * MiB))
+    (h / "file.bin").write_bytes(b"\0" * (2 * MiB))
+    (h / ".hidden").mkdir()
+    (h / ".hidden" / "blob").write_bytes(b"\0" * (MiB // 2))
+    return h
+
+
+def holder_rows(rep, scope="home"):
+    return {e["name"]: e for e in rep["holders"]["scopes"][scope]}
+
+
+def holders_of(world, home, *extra, **over):
+    r = world.run("report", "--json", *extra, HOME=home, **over)
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)
+
+
+def test_holders_sizes_each_depth_one_entry_of_home_largest_first(world, tmp_path):
+    h = fake_home(tmp_path)
+    rep = holders_of(world, h)
+    rows = rep["holders"]["scopes"]["home"]
+    sizes = {e["name"]: e["bytes"] for e in rows}
+    for name, mib in (("~/lesson-inbox", 4), ("~/big", 3), ("~/file.bin", 2), ("~/small", 1)):
+        assert mib * MiB <= sizes[name] < mib * MiB + 64 * 1024, name   # a directory adds its own blocks
+    assert sizes["~/.hidden"] > 0                                         # hidden entries count
+    assert [e["bytes"] for e in rows] == sorted((e["bytes"] for e in rows), reverse=True)
+    assert [e["name"] for e in rows][:2] == ["~/lesson-inbox", "~/big"]
+    assert {e["name"]: e["kind"] for e in rows}["~/file.bin"] == "file"
+    assert rep["holders"]["method"] == "du -sk -x" and rep["holders"]["scopes"]["library"] is None
+    assert rep["holders"]["not_sized"] == []
+
+
+def test_holders_text_section_names_method_and_lists_entries(world, tmp_path):
+    h = fake_home(tmp_path)
+    t = world.run("report", HOME=h).stdout
+    sec = t.split("== Holders ==")[1].split("== Root block ==")[0]
+    assert "du -sk -x" in sec and "one filesystem" in sec and "300s limit per entry" in sec
+    assert sec.index("~/lesson-inbox") < sec.index("~/big") < sec.index("~/file.bin") < sec.index("~/small")
+
+
+def test_holders_are_in_the_record(world, tmp_path):
+    h = fake_home(tmp_path)
+    d = tmp_path / "rec"
+    assert world.run("record", HOME=h, DISK_AUDIT_DIR=d).returncode == 0
+    rec = json.loads((d / "2026-11-29.json").read_text())
+    assert "~/lesson-inbox" in holder_rows(rec)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads an unreadable directory")
+def test_unreadable_part_marks_the_entry_partly_unreadable_and_does_not_crash(world, tmp_path):
+    h = fake_home(tmp_path)
+    locked = h / "big" / "locked"
+    locked.mkdir()
+    (locked / "x").write_bytes(b"x")
+    locked.chmod(0)
+    try:
+        rep = holders_of(world, h)
+        text = world.run("report", HOME=h).stdout
+    finally:
+        locked.chmod(0o700)
+    big = holder_rows(rep)["~/big"]
+    assert big["partial"] is True and big["bytes"] >= 3 * MiB and big["error"]
+    assert holder_rows(rep)["~/small"]["partial"] is False
+    assert "partly unreadable" in text
+
+
+def test_holder_that_hits_its_time_limit_is_reported_and_the_run_goes_on(world, tmp_path):
+    h = fake_home(tmp_path)
+    rep = holders_of(world, h, DISK_AUDIT_HOLDER_TIMEOUT="0.0001")
+    rows = holder_rows(rep)
+    assert rows and all(e["bytes"] is None and "timed out" in e["error"] for e in rows.values())
+    t = world.run("report", HOME=h, DISK_AUDIT_HOLDER_TIMEOUT="0.0001").stdout
+    assert "not sized  ~/big  (timed out after 0.0001s)" in t
+
+
+def darwin_home(tmp_path):
+    h = fake_home(tmp_path, "mac")
+    for d in ("Desktop", "Documents", "Downloads", "Library/Mail", "Library/Messages", "Library/Safari",
+              "Library/Containers/com.apple.Notes", "Library/Containers/org.example.App",
+              "Library/Caches/thing", "Library/Application Support/other"):
+        (h / d).mkdir(parents=True)
+        (h / d / "blob").write_bytes(b"\0" * MiB)
+    (h / "Library" / "Caches" / "thing" / "blob").write_bytes(b"\0" * (5 * MiB))
+    return h
+
+
+def test_darwin_never_reads_the_privacy_protected_folders(world, tmp_path):
+    h = darwin_home(tmp_path)
+    world.clear_calls()
+    rep = holders_of(world, h, DISK_AUDIT_PLATFORM="darwin")
+    protected = ("Desktop", "Documents", "Downloads", "Library/Mail", "Library/Messages",
+                 "Library/Safari", "Library/Containers/com.apple.Notes")
+    touched = [a for c in world.calls() if c["cmd"] == "du" for a in c["args"] if not a.startswith("-")]
+    assert touched                                                       # the shim saw the du calls
+    for p in protected:
+        assert not any(t == str(h / p) or t.startswith(str(h / p) + "/") for t in touched), p
+    listed = {e["name"]: e["reason"] for e in rep["holders"]["not_sized"]}
+    assert set(listed) == {f"~/{p}" for p in protected}
+    assert set(listed.values()) == {"macOS privacy-protected"}
+    home_names = set(holder_rows(rep))
+    assert {"~/Desktop", "~/Documents", "~/Downloads", "~/Library"}.isdisjoint(home_names)
+    assert "~/lesson-inbox" in home_names                                # not protected: sized
+    t = world.run("report", HOME=h, DISK_AUDIT_PLATFORM="darwin").stdout
+    assert "Not sized (macOS privacy-protected" in t
+    assert "~/Desktop" in t.split("Not sized (macOS privacy-protected")[1]
+
+
+def test_darwin_lists_library_entries_and_sizes_containers_without_the_apple_ones(world, tmp_path):
+    h = darwin_home(tmp_path)
+    rep = holders_of(world, h, DISK_AUDIT_PLATFORM="darwin")
+    lib = holder_rows(rep, "library")
+    assert [e["name"] for e in rep["holders"]["scopes"]["library"]][0] == "~/Library/Caches"
+    assert 5 * MiB <= lib["~/Library/Caches"]["bytes"] < 6 * MiB
+    assert {"~/Library/Mail", "~/Library/Messages", "~/Library/Safari"}.isdisjoint(lib)
+    cont = lib["~/Library/Containers"]
+    assert MiB <= cont["bytes"] < 2 * MiB                                # org.example.App only
+    assert cont["partial"] is True
+
+
+def test_linux_does_not_list_library_or_withhold_anything(world, tmp_path):
+    h = darwin_home(tmp_path)
+    rep = holders_of(world, h)                                            # platform linux
+    names = holder_rows(rep)
+    assert "~/Desktop" in names and "~/Library" in names and rep["holders"]["not_sized"] == []
+
+
+def test_holders_leave_no_forbidden_du_call(world, tmp_path):
+    h = darwin_home(tmp_path)
+    world.clear_calls()
+    holders_of(world, h, DISK_AUDIT_PLATFORM="darwin")
+    du_calls = [c for c in world.calls() if c["cmd"] == "du"]
+    assert du_calls and all(forbidden(c) is None for c in du_calls)
+    assert all(c["args"][:2] == ["-sk", "-x"] for c in du_calls if c["args"][-1].startswith(str(h)))
+
+
 # ---- never changes anything --------------------------------------------------------------------
 def test_forbidden_predicate_can_fail():
     bad = [("sudo", ["btrfs", "filesystem", "usage", "/"]), ("npm", ["cache", "verify"]),
            ("uv", ["cache", "prune"]), ("paccache", ["-r"]), ("paccache", ["-d", "-r"]),
            ("paccache", ["-m"]), ("snapper", ["-c", "home", "delete", "3"]),
            ("snapper", ["-c", "home", "modify", "-c", "number", "3"]), ("btrfs", ["subvolume", "delete", "x"]),
-           ("git", ["worktree", "remove", "x"]), ("git", ["-C", "x", "branch", "-D", "y"]), ("compsize", ["-x", "/"])]
+           ("du", ["-sk", "-L", "x"]), ("du", ["-a", "x"]), ("git", ["worktree", "remove", "x"]), ("git", ["-C", "x", "branch", "-D", "y"]), ("compsize", ["-x", "/"])]
     for cmd, args in bad:
         assert forbidden({"cmd": cmd, "args": args}), (cmd, args)
     for cmd, args in [("uv", ["cache", "size"]), ("paccache", ["-d"]), ("paccache", ["-d", "-u", "-k0"]),
                       ("snapper", ["--jsonout", "-c", "home", "list"]), ("btrfs", ["filesystem", "df", "/"]),
+                      ("du", ["-sk", "-x", "x"]), ("du", ["-sk", "x"]),
                       ("git", ["-C", "x", "worktree", "list", "--porcelain"])]:
         assert forbidden({"cmd": cmd, "args": args}) is None, (cmd, args)
 
@@ -607,6 +765,54 @@ def test_history_with_fewer_than_two_records_says_so_and_exits_0(world, tmp_path
     assert world.run("record", DISK_AUDIT_DIR=d).returncode == 0
     r = world.run("history", DISK_AUDIT_DIR=d)
     assert r.returncode == 0 and "fewer than two records" in r.stdout
+
+
+def write_record(d, day, holders, scopes_library=None):
+    rows = [{"name": n, "bytes": b, "partial": False, "error": None, "kind": "dir", "path": "/x", "scope": "home"}
+            for n, b in holders.items()]
+    rec = {"version": 1, "generated": f"{day}T03:00:00", "filesystems": [], "caches": {"entries": []},
+           "worktrees": {"repositories": []}, "snapshots": None,
+           "holders": {"method": "du -sk -x", "scopes": {"home": rows, "library": scopes_library}}}
+    Path(d).mkdir(parents=True, exist_ok=True)
+    (Path(d) / f"{day}.json").write_text(json.dumps(rec))
+
+
+def test_history_names_holder_growth_largest_first_with_new_and_gone(world, tmp_path):
+    d = tmp_path / "hh"
+    write_record(d, "2026-11-22", {"~/a": 10 * GiB, "~/b": 5 * GiB, "~/gone": 2 * GiB, "~/same": GiB, "~/shrank": 9 * GiB})
+    write_record(d, "2026-11-29", {"~/a": 12 * GiB, "~/b": 25 * GiB, "~/new": 6 * GiB, "~/same": GiB, "~/shrank": 3 * GiB})
+    r = world.run("history", DISK_AUDIT_DIR=d)
+    assert r.returncode == 0, r.stderr
+    sec = r.stdout.split("== Holders ==")[1]
+    order = [sec.index(x) for x in ("~/b:", "~/new:", "~/a:", "~/same", "~/gone:", "~/shrank:")[:3]]
+    assert order == sorted(order)                                         # +20, +6, +2
+    assert "~/b: 5.0 GiB -> 25.0 GiB (+20.0 GiB)" in sec
+    assert "~/new: new, 6.0 GiB" in sec and "~/gone: gone, was 2.0 GiB" in sec
+    assert sec.index("~/a:") < sec.index("~/gone:") < sec.index("~/shrank:")   # growth first, losses last
+    assert "~/same" not in sec
+
+
+def test_history_does_not_call_a_holder_gone_when_it_was_only_not_sized(world, tmp_path):
+    d = tmp_path / "hu"
+    write_record(d, "2026-11-22", {"~/a": GiB})
+    write_record(d, "2026-11-29", {"~/b": GiB})
+    rec = json.loads((d / "2026-11-29.json").read_text())
+    rec["holders"]["scopes"]["home"].append({"name": "~/a", "bytes": None, "error": "timed out"})
+    (d / "2026-11-29.json").write_text(json.dumps(rec))
+    sec = world.run("history", DISK_AUDIT_DIR=d).stdout.split("== Holders ==")[1]
+    assert "~/a: gone" not in sec and "not compared (not sized in one of the two records): ~/a" in sec
+    assert "~/b: new" in sec
+
+
+def test_history_says_when_an_older_record_predates_holders(world, tmp_path):
+    d = tmp_path / "ho"
+    write_record(d, "2026-11-22", {"~/a": GiB})
+    old = json.loads((d / "2026-11-22.json").read_text())
+    del old["holders"]
+    (d / "2026-11-22.json").write_text(json.dumps(old))
+    write_record(d, "2026-11-29", {"~/a": 2 * GiB})
+    r = world.run("history", DISK_AUDIT_DIR=d)
+    assert r.returncode == 0 and "not compared: the 2026-11-22 record has no holders section" in r.stdout
 
 
 # ---- a flag does not change the exit status -----------------------------------------------------

@@ -45,7 +45,7 @@ codes, state files, caveats). This file is short on purpose: every session loads
   handoffs, the request queue; skill `canonical-takeover`) · `fleet-canonicals-queue` (behind
   `fleet-canonicals request`) · `fleet-slot` (the timing slot, held only for timing measurements) · `fleet-wait` (a
   coordinating session's heartbeat, at most 55m) · `machine-snapshot` (what is loading the machine)
-  · `disk-audit` (read-only: where the disk is going; `report`, `record`, `history`)
+  · `disk-audit` (read-only: where the disk is going, down to the size of each home directory; `report`, `record`, `history`)
   · `scratch-expiring` (scratch-area files about to age out, by folder; `notify` daily)
   · `apply-status` (the dotfiles apply ledger; `wait --since T`) · `launchagent-status` (macOS:
   agents not loaded or stale; `reload`) · `chezmoi-overlay` (runs the private chezmoi instance).

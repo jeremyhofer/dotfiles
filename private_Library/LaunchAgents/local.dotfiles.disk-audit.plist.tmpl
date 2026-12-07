@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  `disk-audit record` once a day: the launchd counterpart of the Linux user timer disk-audit.timer
+  and disk-audit.service. It writes one JSON record a day under ~/.local/state/disk-audit, which
+  `disk-audit history` compares to show what grew (the size of each directory of $HOME and
+  ~/Library included). Loaded by run_onchange_after_load-disk-audit-agent.sh, which re-reads it when
+  it changes. The result of a run is the day's record; the log below holds anything it printed.
+
+  06:20: after the 04:00 backups and the 05:30 nightly audit have finished on the machine that runs
+  both, and before the owner is usually up; launchd runs a missed start once the Mac wakes, as the
+  Linux timer's Persistent=true does. ProcessType is Standard, not Background: macOS throttles a
+  Background job hard (the snapshot agent measured a 5.31 s read at 31 s to 169 s there), and the
+  audit's per-entry time limit would then report its own throttling as slow entries. Nice 10 and
+  LowPriorityIO keep it behind anything interactive, as the Linux unit's Nice=10 and idle I/O class do.
+  The audit reads only what macOS does not guard: it lists, and does not read, the privacy-protected
+  folders (~/Desktop, ~/Documents, ~/Downloads, ~/Library/Mail, Messages, Safari), so the agent
+  raises no consent dialog.
+  PATH is set outright: a LaunchAgent's PATH is launchd's minimal one, and the audit runs git (the
+  fleet's worktrees) and uv (its cache size), which Homebrew provides. python3 is found on that PATH
+  rather than named.
+{{- if get . "miseActive" }}
+  mise's shims come first, so uv and Python resolve per directory as a terminal does.
+{{- end }}
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>local.dotfiles.disk-audit</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/env</string>
+    <string>python3</string>
+    <string>{{ .chezmoi.homeDir }}/.local/bin/disk-audit</string>
+    <string>record</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+{{- if get . "miseActive" }}
+    <key>PATH</key><string>{{ .chezmoi.homeDir }}/{{ .mise_shims_dir }}:{{ .chezmoi.homeDir }}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>DOTFILES_MISE_SHIMS</key><string>{{ .chezmoi.homeDir }}/{{ .mise_shims_dir }}</string>
+{{- else }}
+    <key>PATH</key><string>{{ .chezmoi.homeDir }}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+{{- end }}
+  </dict>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key><integer>6</integer>
+    <key>Minute</key><integer>20</integer>
+  </dict>
+  <key>ProcessType</key><string>Standard</string>
+  <key>LowPriorityIO</key><true/>
+  <key>Nice</key><integer>10</integer>
+  <key>StandardOutPath</key><string>{{ .chezmoi.homeDir }}/Library/Logs/disk-audit.log</string>
+  <key>StandardErrorPath</key><string>{{ .chezmoi.homeDir }}/Library/Logs/disk-audit.log</string>
+</dict>
+</plist>

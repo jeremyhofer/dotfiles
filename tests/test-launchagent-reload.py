@@ -9,8 +9,9 @@ Run: python3 tests/apply-suites.py run suite-launchagent-reload
  or: uv run --script tests/test-launchagent-reload.py [-k <pattern>]
 
 launchd keeps running the definition it read when an agent was loaded, so a plist the apply
-rewrites changes nothing until the agent is booted out and bootstrapped again. Three apply scripts do
-that: run_onchange_after_load-machine-snapshot-agent.sh.tmpl and
+rewrites changes nothing until the agent is booted out and bootstrapped again. Four apply scripts do
+that: run_onchange_after_load-disk-audit-agent.sh.tmpl,
+run_onchange_after_load-machine-snapshot-agent.sh.tmpl and
 run_onchange_after_load-nightly-audit-agent.sh.tmpl (the agents the base loads itself), and
 run_onchange_after_reload-launchagents.sh.tmpl (the agents a machine's owner loads once). chezmoi
 re-runs a run_onchange script only when its rendered text changes, so each must carry the hash of
@@ -31,7 +32,8 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 AGENT_DIR = ROOT / "private_Library" / "LaunchAgents"
-LOADERS = [ROOT / "run_onchange_after_load-machine-snapshot-agent.sh.tmpl",
+LOADERS = [ROOT / "run_onchange_after_load-disk-audit-agent.sh.tmpl",
+           ROOT / "run_onchange_after_load-machine-snapshot-agent.sh.tmpl",
            ROOT / "run_onchange_after_load-nightly-audit-agent.sh.tmpl",
            ROOT / "run_onchange_after_reload-launchagents.sh.tmpl"]
 CHEZMOI = shutil.which("chezmoi")

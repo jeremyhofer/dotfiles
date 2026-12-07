@@ -95,7 +95,7 @@ means picking one of these four, so a domain's layer always knows where to look.
      the opted-in mise configurations with `mise-fleet-trust` (where `miseActive` is set and mise
      is installed), and on macOS reload the `machine-snapshot` LaunchAgent (only where
      `machineSnapshot` is set) and the nightly audit's LaunchAgent (only where `nightlyAudit` is
-     set).
+     set), and load the daily `disk-audit` LaunchAgent (on every Mac).
 
 `run_onchange_install-git-hooks.sh.tmpl` also writes this source repository's own `.git/hooks`.
 The pre-commit hook runs the fast tier of the suites through Nx (`tests/apply-suites.py check`; the
