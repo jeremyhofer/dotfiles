@@ -135,7 +135,7 @@ test-prose-lint.py                  private_dot_local/bin/executable_prose-lint
 test-fleet-canonicals.py            private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_fleet-canonicals-queue
 test-fleet-canonicals-bounds.sh     private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_fleet-canonicals-queue
 test-fleet-canonicals-context.sh    private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_fleet-canonicals-queue
-test-fleet-canonicals-place.sh      private_dot_local/bin/executable_fleet-canonicals
+test-fleet-canonicals-place.sh      private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_commit-msg-lint
 test-fleet-canonicals-requests.py   private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_fleet-canonicals-queue private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_claude-usage-override
 test-fleet-decl.sh                  private_dot_local/bin/executable_fleet-decl
 # fleet-repo runs fleet-decl from beside itself, and git-clone-worktree runs fleet-repo the same way.

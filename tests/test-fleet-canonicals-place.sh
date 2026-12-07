@@ -15,6 +15,10 @@ set -uo pipefail
 . "$(dirname "$0")/git-isolate.sh"
 
 TOOL="$(cd "$(dirname "$0")/.." && pwd)/private_dot_local/bin/executable_fleet-canonicals"
+# The fleet's Conventional Commit check: a repository whose commit path runs it refused the
+# placement commit's old subject, `handoffs: place ...` (2026-12-06), so every placement commit is
+# held to it here.
+LINT="$(cd "$(dirname "$0")/.." && pwd)/private_dot_local/bin/executable_commit-msg-lint"
 pass=0; fail=0
 # Assertions test captured strings through herestrings, never a pipeline into grep -q: under
 # pipefail the pipeline's status can report a successful match as a failure, depending on timing.
@@ -49,6 +53,9 @@ handoff() { # <file> <supersedes or ''>
   { printf '# Park\n\n'; [ -n "$2" ] && printf '**Parked.** Supersedes `%s`.\n' "$2"; printf '\nbody\n'; } > "$1"
 }
 commits() { git -C "$R" rev-list --count HEAD; }
+lint_head() { # the latest commit's message passes commit-msg-lint; its findings go to $lint_out
+  lint_out=$(git -C "$R" log -1 --format=%B | python3 "$LINT" - 2>&1)
+}
 first_line() { head -n 1 "$1"; }
 
 printf '\n== places a handoff whose predecessor is committed, and repoints with the ORIGINAL stamp ==\n'
@@ -63,6 +70,8 @@ out=$("$TOOL" place 2>&1); rc=$?
   && ok "copies the staged file into handoffs/ verbatim" || bad "not placed" "rc=$rc: $out"
 git -C "$R" ls-files --error-unmatch "program/handoffs/$A" >/dev/null 2>&1 && [ "$(commits)" = 2 ] \
   && ok "commits the placed file" || bad "no commit of the placed file" "$out"
+lint_head && ok "the placement commit is a Conventional Commit" \
+  || bad "the placement commit fails commit-msg-lint" "$(git -C "$R" log -1 --format=%s): $lint_out"
 names=$(git -C "$R" show --name-only --format= HEAD)
 has "$names" other.md \
   && bad "committed unrelated staged work" "the placement commit must hold only placed handoffs" \
@@ -83,6 +92,20 @@ handoff "$STG/$B" "$C"
 out=$("$TOOL" place 2>&1); rc=$?
 [ "$rc" -eq 0 ] && [ -f "$HO/$B" ] && [ -f "$HO/$C" ] \
   && ok "a predecessor placed in the same run resolves the chain" || bad "chain not placed" "rc=$rc: $out"
+
+printf '\n== a placement of many handoffs keeps its first line within the limit ==\n'
+# Every placed name in the first line passes 100 characters at three canonical handoffs; the names
+# then go in the body, where each has a line of its own.
+setup
+handoff "$STG/2026-09-27-1200-alpha-canonical-park.md" 2026-09-01-0900-alpha-canonical-park.md
+handoff "$STG/2026-09-27-1300-alpha-canonical-park.md" 2026-09-27-1200-alpha-canonical-park.md
+handoff "$STG/2026-09-27-1400-alpha-canonical-park.md" 2026-09-27-1300-alpha-canonical-park.md
+out=$("$TOOL" place 2>&1); rc=$?
+body=$(git -C "$R" log -1 --format=%B)
+[ "$rc" -eq 0 ] && lint_head && has "$body" '2026-09-27-1200-alpha-canonical-park.md' \
+  && has "$body" '2026-09-27-1400-alpha-canonical-park.md' \
+  && ok "the commit passes commit-msg-lint and still names every placed file" \
+  || bad "a many-file placement commit is refused or loses names" "rc=$rc: $lint_out: $body"
 
 printf '\n== refuses a broken chain ==\n'
 setup
@@ -352,6 +375,17 @@ out=$("$TOOL" place 2>&1); rc=$?
   && ok "re-places a staged copy edited after its placement, in one commit" || bad "not re-placed" "rc=$rc: $out"
 [ "$(first_line "$STATE/alpha-canonical.handoff")" = "$HO/$E" ] && has "$(cat "$STATE/alpha-canonical.handoff")" 'set-at 1222222222' \
   && ok "repoints a pointer naming the staging copy, keeping its set-at" || bad "pointer not repointed" "$(cat "$STATE/alpha-canonical.handoff")"
+# A placement committed before 2026-12-06 has the old subject, `handoffs: place ...`; it is still
+# a placement, so its staged copy edited since is re-placed, not left for a hand merge.
+setup
+placed_at "2026-01-01T00:00:00Z"
+GIT_COMMITTER_DATE="2026-01-01T00:00:00Z" git -C "$R" commit -q --amend -m "handoffs: place $E from staging"
+printf 'edited after placing\n' >> "$STG/$E"
+out=$("$TOOL" place 2>&1); rc=$?
+[ "$rc" -eq 0 ] && grep -q 'edited after placing' "$HO/$E" \
+  && ok "a placement under the old subject still counts as a placement" || bad "old-subject placement not recognized" "rc=$rc: $out"
+lint_head && ok "the re-placement commit is a Conventional Commit" \
+  || bad "the re-placement commit fails commit-msg-lint" "$(git -C "$R" log -1 --format=%s): $lint_out"
 setup
 placed_at "2026-01-01T00:00:00Z"
 printf '\n> amended in the repository\n' >> "$HO/$E"; GIT_COMMITTER_DATE=2026-01-02T00:00:00Z git -C "$R" commit -q -am "amend the placed copy"

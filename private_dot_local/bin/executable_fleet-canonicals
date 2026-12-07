@@ -1804,6 +1804,39 @@ def place_rollback(saved: dict, repo: str, paths: list) -> None:
     tree_changed()
 
 
+# A placement commit's subject starts with one of these, which is how a later run knows a placed
+# copy's latest commit was a placement. The first two are the Conventional Commit form a repository
+# whose commit path runs commit-msg-lint accepts (the bare `handoffs:` type was refused there,
+# 2026-12-06); the last two are the subjects placements were committed under before that.
+PLACE_SUBJECTS = ("docs(handoffs): place ", "docs(handoffs): re-place ",
+                  "handoffs: place ", "handoffs: re-place ")
+PLACE_HEADER_MAX = 100   # commitlint config-conventional's header-max-length
+
+
+def place_message(fresh: list, again: list) -> str:
+    """The commit message for placing FRESH and re-placing AGAIN (lists of file names).
+
+    The subject names the files while it fits in PLACE_HEADER_MAX characters, and counts them when
+    it does not; the body always names each file on a line of its own.
+    """
+    def noun(n: int) -> str:
+        return "%d handoff%s" % (n, "" if n == 1 else "s")
+    if fresh and again:
+        subject = "docs(handoffs): place %s and re-place %s from staging" % (" ".join(fresh), " ".join(again))
+        short = "docs(handoffs): place %d and re-place %s from staging" % (len(fresh), noun(len(again)))
+    elif fresh:
+        subject = "docs(handoffs): place %s from staging" % " ".join(fresh)
+        short = "docs(handoffs): place %s from staging" % noun(len(fresh))
+    else:
+        subject = "docs(handoffs): re-place %s from staging" % " ".join(again)
+        short = "docs(handoffs): re-place %s from staging" % noun(len(again))
+    if len(subject) > PLACE_HEADER_MAX:
+        subject = short
+    body = ["placed: %s" % b for b in fresh]
+    body += ["re-placed: %s (edited in staging after its placement)" % b for b in again]
+    return subject + "\n\n" + "\n".join(body) + "\n"
+
+
 def cmd_place(args: list) -> int:
     dry = accept = 0
     for a in args:
@@ -1871,7 +1904,7 @@ def cmd_place(args: list) -> int:
                 raw = git_capture(["-C", repo, "log", "-1", "--format=%h %s", "--", placed])[1]
                 subj = raw.decode("utf-8", "surrogateescape").rstrip("\n")
                 rest = subj.split(" ", 1)[1] if " " in subj else subj
-                if rest.startswith("handoffs: place ") or rest.startswith("handoffs: re-place "):
+                if rest.startswith(PLACE_SUBJECTS):
                     replacing.append(base)
                 else:
                     out("NEEDS-JUDGMENT  %s  (edited in staging after placement, and the placed copy was "
@@ -1957,18 +1990,10 @@ def cmd_place(args: list) -> int:
                 "this run made are removed, so a later `place` places them)" % (lock, LOCK_TRIES))
         if rc != 0:
             die("place: git add failed; the files are copied but not committed")
-        # Each subject starts "handoffs: place " or "handoffs: re-place ", which is how a later run
-        # knows the placed copy's latest commit was a placement.
-        fresh = "".join(b + " " for b in placing if b not in replacing)
-        again = "".join(b + " " for b in placing if b in replacing)
-        if fresh and again:
-            subject = "handoffs: place %s and re-place %s from staging" % (fresh[:-1], again[:-1])
-        elif fresh:
-            subject = "handoffs: place %s from staging" % fresh[:-1]
-        else:
-            subject = "handoffs: re-place %s from staging (edited after placement)" % again[:-1]
+        message = place_message([b for b in placing if b not in replacing],
+                                [b for b in placing if b in replacing])
         # Paths on the commit line: only these files are committed, whatever else is in the index.
-        rc, lock = git_locked_retry(["-C", repo, "commit", "-q", "-m", subject, "--"] + paths)
+        rc, lock = git_locked_retry(["-C", repo, "commit", "-q", "-m", message, "--"] + paths)
         if lock:
             place_rollback(saved, repo, paths)
             die("place: %s is held by another git process, after %d tries; nothing was placed (the copies "
