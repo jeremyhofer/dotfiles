@@ -40,7 +40,8 @@ WHAT IT CHECKS — blocking
                        a real store and reached a generated index before anyone noticed.
     yaml-invalid       an unquoted value a strict YAML parser rejects: one opening with a reserved
                        indicator (a backtick, `@`, `&`, `*`, `!`, a bracket, a quote it does not
-                       close), or a scalar holding ': '. This tool reads frontmatter without a
+                       close), a scalar holding ': ', or a quoted value a quote inside closes
+                       early (`'Jo's hold'`; double it, `''`). This tool reads frontmatter without a
                        YAML parser, so without this check it passed files every parser refuses.
     artifact-path      a path-shaped artifact pointer that does not resolve from the repository
                        root. A pointer the reader cannot follow is worse than no pointer,
@@ -495,6 +496,22 @@ def check(entries, closed_dir, root=None, today=None):
                     continue
                 kind, value = "scalar %r" % key.strip(), rest.strip()
             if value.startswith(("'", '"')) and value.endswith(value[0]) and len(value) > 1:
+                # Quoted, but a quote INSIDE can close it early, leaving text after the close that
+                # a parser rejects. Single quotes escape by doubling (`''`); double quotes by a
+                # backslash. Found 2026-12-07: seven `gate: 'Name's hold ...'` values passed
+                # this lint, and a strict parser refused every one.
+                inner = value[1:-1]
+                if value[0] == "'":
+                    early = "'" in inner.replace("''", "")
+                    fix = "double it ('')"
+                else:
+                    early = re.search(r'(?<!\\)(?:\\\\)*"', inner) is not None
+                    fix = 'escape it (\\")'
+                if early:
+                    fail("yaml-invalid", e,
+                         "%s value %r holds a %s that closes the quote early -- a strict YAML "
+                         "parser rejects the file. %s."
+                         % (kind, value, value[0], fix[0].upper() + fix[1:]))
                 continue
             # Values a real YAML parser REJECTS rather than truncates. A plain scalar may not open
             # with a reserved indicator, and a SCALAR may not hold a mapping indicator (': ', or a

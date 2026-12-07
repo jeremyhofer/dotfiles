@@ -274,6 +274,24 @@ r="$tmp/yamlquoted"; mkdir -p "$r/closed"
 entry "$r" "ABC-01" "held" "gate: '\`parseToSrgb\` stops clamping: then decide'" "The thing is measurably finished."
 assert_lacks "a QUOTED value with both is accepted" "[yaml-invalid]" "$(run "$r")"
 
+# A quote inside a quoted value closes it early; a parser then rejects the text after it. Found
+# 2026-12-07: seven gates of the shape below passed this lint.
+r="$tmp/yamlsq"; mkdir -p "$r/closed"
+entry "$r" "ABC-01" "held" "gate: 'Jo's hold, no revival condition'" "The thing is measurably finished."
+assert_has "a lone quote inside a single-quoted value is reported" "[yaml-invalid]" "$(run "$r")"
+
+r="$tmp/yamlsqok"; mkdir -p "$r/closed"
+entry "$r" "ABC-01" "held" "gate: 'Jo''s hold, no revival condition'" "The thing is measurably finished."
+assert_lacks "a doubled quote inside a single-quoted value is accepted" "[yaml-invalid]" "$(run "$r")"
+
+r="$tmp/yamldq"; mkdir -p "$r/closed"
+entry "$r" "ABC-01" "held" 'gate: "the "real" hold"' "The thing is measurably finished."
+assert_has "a bare double quote inside a double-quoted value is reported" "[yaml-invalid]" "$(run "$r")"
+
+r="$tmp/yamldqok"; mkdir -p "$r/closed"
+entry "$r" "ABC-01" "held" 'gate: "the \"real\" hold"' "The thing is measurably finished."
+assert_lacks "an escaped double quote inside a double-quoted value is accepted" "[yaml-invalid]" "$(run "$r")"
+
 r="$tmp/yamlurl"; mkdir -p "$r/closed"
 entry "$r" "ABC-01" "held" "gate: the release at 12:30 on https://example.invalid/x lands" "The thing is measurably finished."
 assert_lacks "a colon with no space after it is NOT reported" "[yaml-invalid]" "$(run "$r")"
