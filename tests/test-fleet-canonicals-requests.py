@@ -4479,3 +4479,33 @@ def test_user_active_does_not_count_a_seats_kickoff(fleet):
 def test_user_active_with_no_transcript_reads_unknown(fleet):
     assert fleet.q.user_active("s-nobody", time.time()) == "user-active ?"
     assert fleet.q.user_active("", time.time()) == "user-active ?"
+
+
+def _tool_output(ago, kb):
+    """A tool result of about `kb` kilobytes: what a seat reviewing pull requests writes between prompts."""
+    return {"type": "user", "isSidechain": False, "timestamp": _iso(time.time() - ago),
+            "message": {"role": "user", "content": [{"type": "tool_result", "content": "x" * (kb * 1024)}]}}
+
+
+# 2026-12-06 18:27 to 19:06: `status` read a seat its human was working with as `user-active none`,
+# because about 500 KB of pull-request output followed each prompt within two minutes and the reading
+# looked only at the transcript's last 512 KB. The reading goes back as far as the last typed prompt.
+def test_user_active_finds_a_prompt_behind_more_than_the_tail_of_tool_output(fleet):
+    _idle_alpha(fleet, [_typed(180)] + [_tool_output(170 - i, 100) for i in range(8)])
+    assert fleet.q.user_active("s-hu", time.time()) == "user-active 3m ago", \
+        "a prompt with 800 KB of tool output after it is still found"
+
+
+@pytest.mark.parametrize("verb", ["down", "refresh"])
+def test_hold_holds_a_prompt_behind_more_than_the_tail_of_tool_output(fleet, verb):
+    _idle_alpha(fleet, [_typed(180)] + [_tool_output(170 - i, 100) for i in range(8)])
+    req = {"verb": verb, "name": "alpha-canonical", "requester": "director-canonical"}
+    held = fleet.q.check_human_recent(req, fleet.q.Pass(fleet.q.config()), Path("x"))
+    assert isinstance(held, fleet.q.Wait), "a recent prompt behind 800 KB of tool output holds the %s: %r" % (verb, held)
+
+
+def test_transcript_lines_backward_rejoins_lines_cut_by_a_chunk(fleet):
+    # Chunks of 7 bytes cut nearly every line; each must come back whole, newest first.
+    _idle_alpha(fleet, [_typed(180), _tool_output(170, 1)])
+    want = (fleet.transcripts / "s-hu.jsonl").read_bytes().split(b"\n")[::-1]
+    assert list(fleet.q.transcript_lines_backward("s-hu", chunk=7)) == want

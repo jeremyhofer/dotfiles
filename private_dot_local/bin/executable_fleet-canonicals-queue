@@ -1264,21 +1264,64 @@ def typed_prompt_text(e: dict) -> str:
 LAUNCH_PROMPT = re.compile(r"This session is [^\s,]+, .*? The previous session's handoff is at ", re.S)
 
 
+def transcript_lines_backward(session_id: str, chunk: int = 512 * 1024):
+    """The session's transcript lines, newest first, read from the end a chunk at a time, or None when
+    it cannot be found or read. Unlike `transcript_tail`, nothing is out of reach: a seat reviewing
+    pull requests wrote about 500 KB of tool output within two minutes of its human's prompt
+    (2026-12-06 18:58), so a fixed tail lost the prompt while the human was still there."""
+    if not session_id:
+        return None
+    hits = list(TRANSCRIPTS.glob(f"*/{session_id}.jsonl")) + list(TRANSCRIPTS.glob(f"{session_id}.jsonl"))
+    if not hits:
+        return None
+    try:
+        fh = open(hits[0], "rb")
+    except OSError:
+        return None
+
+    def gen():
+        with fh:
+            fh.seek(0, os.SEEK_END)
+            pos, rest = fh.tell(), b""
+            while pos > 0:
+                step = min(chunk, pos)
+                pos -= step
+                fh.seek(pos)
+                parts = (fh.read(step) + rest).split(b"\n")
+                rest = parts.pop(0)   # may be cut mid-line: carried into the next, older chunk
+                for raw in reversed(parts):
+                    yield raw
+            yield rest
+    return gen()
+
+
 def last_typed_prompt_at(session_id: str) -> int | None:
-    """Epoch seconds of the session's last typed prompt within the transcript's tail, or None when
-    there is none there or the transcript cannot be read."""
-    tail = transcript_tail(session_id)
-    return None if tail is None else last_typed_prompt_in(tail)
+    """Epoch seconds of the session's last typed prompt, however far back, or None when the
+    transcript holds none or cannot be read."""
+    lines = transcript_lines_backward(session_id)
+    return None if lines is None else last_typed_prompt_in_raw(lines)
+
+
+def last_typed_prompt_in_raw(lines) -> int | None:
+    """last_typed_prompt_in over raw lines, newest first. A line without the word "user" cannot be a
+    prompt and is not parsed, so a long transcript costs a byte scan, not a JSON parse per line."""
+    for raw in lines:
+        if b'"user"' not in raw:
+            continue
+        at = last_typed_prompt_in([raw.decode("utf-8", errors="replace")])
+        if at is not None:
+            return at
+    return None
 
 
 def user_active(session_id: str, now: float) -> str:
     """`status`'s reading of when a human last prompted the session: "user-active 12m ago",
-    "user-active none" (no typed prompt in the transcript's tail) or "user-active ?" (no transcript to
+    "user-active none" (no typed prompt in the transcript) or "user-active ?" (no transcript to
     read). The same stand-in the hold uses, shown so the hub can see a seat a human is working with."""
-    tail = transcript_tail(session_id)
-    if tail is None:
+    lines = transcript_lines_backward(session_id)
+    if lines is None:
         return "user-active ?"
-    at = last_typed_prompt_in(tail)
+    at = last_typed_prompt_in_raw(lines)
     if at is None:
         return "user-active none"
     age = max(0, int(now) - at) // 60

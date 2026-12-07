@@ -179,7 +179,7 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     Claude Code build (`claude 2.1.319`), flagged VERSION-DIFFERS when that is
                     not the build `claude --version` reports (advisory: refresh the seat), and
                     `user-active Nm ago`: the age of the last prompt a human typed to it (`none`
-                    when its transcript's tail holds none, `?` when there is no transcript to read;
+                    when its transcript holds none, `?` when there is no transcript to read;
                     a seat's own kickoff is not counted)
   up | start [--dry-run] [--stub [reason] | --force [reason]] [--all | name...]
                     launch MISSING sessions as the fleet record declares them, each behind the
