@@ -348,8 +348,9 @@ For example: `**What follows this park: (2) stop, brought back up tomorrow morni
 
 **A seat the human is working with live says so on the line**, and in every report to the hub:
 `**What follows this park: (1) refresh now, held: the human is working live with this seat.**` The
-hub then asks the human before acting on the park, and `follow` refuses a line saying "working live"
-until it is passed `--human-ok`, which the hub passes only on the human's OK. A prose note further
+hub then asks the human before acting on the park, and `follow` refuses a line carrying `held:` or
+saying "working live" in a clause that does not negate it ("Jeremy is not working live with this
+seat" is followed) until it is passed `--human-ok`, which the hub passes only on the human's OK. A prose note further
 down is not enough: the hub follows the line. `fleet-canonicals status` shows each live seat's
 `user-active` age (the last prompt a human typed to it) for a seat that has not said. Measured: a seat
 idle between its human's messages parked at the hub's word with "(1) refresh now" and a prose note

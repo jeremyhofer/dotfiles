@@ -338,7 +338,7 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     128 + the signal; a request the runner already claimed is left to run, and
                     that is said. Only a requester in
                     request-any may follow. --dry-run places nothing and queues nothing. A line
-                    saying "working live" (the human is working with the seat) is refused,
+                    holding the seat ("held:", or "working live" not negated) is refused,
                     nothing placed or queued, until --human-ok: pass it only on the human's OK.
                     The requester is the calling session's name when it can be read, else --as.
   serve-requests [--loop [--interval SECONDS]]

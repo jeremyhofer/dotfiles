@@ -821,6 +821,41 @@ def test_follow_a_working_live_line_on_the_humans_ok_queues_the_refresh(fleet, m
         "with --human-ok the line is followed (rc=%s): %s %s" % (r.status, doc, r.out)
 
 
+# A line that says the human is NOT working with the seat is followed: the hold reads an affirmative
+# statement or the skill's `held:` marker, never the two words alone (director-canonical, 2026-12-06
+# 20:27: a park saying "Jeremy is not working live with this seat" was refused).
+LINES_NOT_LIVE = [
+    "**What follows this park: (1) refresh now.** Jeremy is not working live with this seat (no message",
+    "**What follows this park: (1) refresh now.** The human isn't working live with it tonight.",
+    "**What follows this park: (1) refresh now.** Jeremy is no longer working live with this seat.",
+]
+# Held either way: the marker alone, an affirmative after a negated clause, and the plain statement.
+LINES_LIVE = [
+    "**What follows this park: (1) refresh now, held: the human is with this seat.**",
+    "**What follows this park: (1) refresh now.** Not idle; Jeremy is working live with this seat.",
+    "**What follows this park: (1) refresh now.** Jeremy is working live with this seat.",
+]
+
+
+@pytest.mark.parametrize("line", LINES_NOT_LIVE)
+def test_follow_a_line_saying_the_human_is_not_working_live_is_followed(fleet, monkeypatch, line):
+    _follow_setup(fleet, monkeypatch, line)
+    _answer(fleet, [DONE])
+    r = _follow(fleet, "alpha-canonical", "--as", HUB)
+    doc = _queued_doc(fleet)
+    assert r.status == 0 and doc["verb"] == "refresh", \
+        "a negated working-live line is followed without --human-ok (rc=%s): %s %s" % (r.status, doc, r.out)
+
+
+@pytest.mark.parametrize("line", LINES_LIVE)
+def test_follow_a_held_or_affirmative_live_line_is_refused(fleet, monkeypatch, line):
+    _follow_setup(fleet, monkeypatch, line)
+    r = _follow(fleet, "alpha-canonical", "--as", HUB, "--wait", "0.2")
+    assert r.status == 1 and "--human-ok" in r.out, \
+        "a held or affirmative live line is refused (rc=%s): %s" % (r.status, r.out)
+    assert not fleet.queued() and fleet.place_log.read_text() == "", "nothing is queued and place did not run"
+
+
 def test_follow_a_handoff_with_no_line_is_refused_before_place(fleet, monkeypatch):
     _follow_setup(fleet, monkeypatch, line="")
     r = _follow(fleet, "alpha-canonical", "--as", HUB, "--wait", "0.2")
