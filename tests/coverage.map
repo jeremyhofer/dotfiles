@@ -71,6 +71,12 @@ slow test-loop-time.py
 # or apply. Re-judge if the vendored Nx plugin (tools/nx/fleet-slot.js) is listed in nx.json: every
 # Nx run, the commit hook's included, would then claim through fleet-slot.
 slow test-fleet-slot.py
+# 76 s in the workstation's nightly of 2026-12-07 03:32 and 65 s in the home Mac's of 2026-12-06, both
+# uncached among the night's other suites, after the content checks (git-large-files, typo-lint,
+# git-lockfile-lint) joined it; 38 s alone at rest on the workstation (2026-12-07 04:32, the timing
+# slot held), so `nightly` may print that it measured fast alone. Declared on the loaded figure, as
+# seam-probe's lifecycle half is. Critical: see below.
+slow test-hook-doctor.sh
 
 # --- the apply's critical suites: these slow suites stay in pre-apply ------------------------------
 # Decided 2026-12-01: fast and mission-critical suites stay in pre; the other slow suites are
@@ -79,6 +85,9 @@ slow test-fleet-slot.py
 # recycled before their context cap. seam-probe, fleet-repo, overlay-doctor,
 # claude-context-probe-fleet and loop-time run in post.
 critical test-apply-suites.py test-fleet-canonicals.py test-fleet-canonicals-requests.py
+# hook-doctor's suite (2026-12-07) builds a home from dot_gitconfig's shipped hook entries and commits
+# through them: a fault it alone would catch refuses every commit on every machine.
+critical test-hook-doctor.sh
 
 # --- whole-tree checks -------------------------------------------------------------------------
 tree test-shell-parse.sh        setup/** tests/*.sh private_dot_local/bin/**
@@ -151,10 +160,12 @@ test-git-secret-scan.sh             private_dot_local/bin/executable_git-secret-
 test-git-snapshot.sh                private_dot_local/bin/executable_git-snapshot
 test-git-staged-run.py             private_dot_local/bin/executable_git-staged-run
 test-hc-status.sh                   private_dot_local/bin/executable_hc-status tests/stub-hc-server.py
-# hook-doctor's suite installs leak-guard, run-repo-gates, git-secret-scan, hook-launcher from here.
+# hook-doctor's suite installs leak-guard, run-repo-gates, git-secret-scan, hook-launcher,
+# git-large-files, typo-lint and git-lockfile-lint from here.
 test-hook-doctor.sh                 private_dot_local/bin/executable_hook-doctor private_dot_local/bin/executable_fleet-decl
 test-hook-doctor.sh                 private_dot_local/bin/executable_leak-guard private_dot_local/bin/executable_run-repo-gates private_dot_local/bin/executable_hook-launcher
 test-hook-doctor.sh                 private_dot_local/bin/executable_git-secret-scan dot_config/gitleaks/floor.toml
+test-hook-doctor.sh                 private_dot_local/bin/executable_git-large-files private_dot_local/bin/executable_typo-lint private_dot_local/bin/executable_git-lockfile-lint
 test-hook-doctor-chpwd.sh           .chezmoitemplates/zshrc.guard-check
 test-hook-launcher.py               private_dot_local/bin/executable_hook-launcher private_dot_local/bin/executable_us-spelling-lint dot_gitconfig mise.toml dot_config/mise/conf.d/20-sops.toml
 test-image-bump.py                  private_dot_local/bin/executable_image-bump
