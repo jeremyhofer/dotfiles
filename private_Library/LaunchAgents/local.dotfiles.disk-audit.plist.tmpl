@@ -14,8 +14,8 @@
   audit's per-entry time limit would then report its own throttling as slow entries. Nice 10 and
   LowPriorityIO keep it behind anything interactive, as the Linux unit's Nice=10 and idle I/O class do.
   The audit reads only what macOS does not guard: it lists, and does not read, the privacy-protected
-  folders (~/Desktop, ~/Documents, ~/Downloads, ~/Library/Mail, Messages, Safari), so the agent
-  raises no consent dialog.
+  folders (~/Desktop, ~/Documents, ~/Downloads, ~/Library/Mail, Messages, Safari, and the other
+  apps' data in ~/Library/Containers and Group Containers), so that it raises no consent dialog.
   PATH is set outright: a LaunchAgent's PATH is launchd's minimal one, and the audit runs git (the
   fleet's worktrees) and uv (its cache size), which Homebrew provides. python3 is found on that PATH
   rather than named.

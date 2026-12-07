@@ -64,10 +64,10 @@ THE REPORT, in sections
    reason, and the run goes on. An entry du could only partly read (a permission error) keeps the
    total of what it read and is marked "partly unreadable"; the report never stops on one.
    macOS privacy folders are NOT read: ~/Desktop, ~/Documents, ~/Downloads, ~/Library/Mail,
-   ~/Library/Messages, ~/Library/Safari and ~/Library/Containers/com.apple.* are listed as "not sized
-   (macOS privacy-protected)", because reading them from a background job can raise a consent dialog
-   on the owner's screen. ~/Library/Containers is sized without its com.apple.* children, and the
-   ~/Library entry of $HOME is left to its own list rather than counted twice. Anything else under
+   ~/Library/Messages, ~/Library/Safari, ~/Library/Containers and ~/Library/Group Containers are
+   listed as "not sized (macOS privacy-protected)", because reading them from a background job can
+   raise a consent dialog on the owner's screen (the last two hold other apps' data, which macOS
+   guards per app). The ~/Library entry of $HOME is left to its own list rather than counted twice. Anything else under
    $HOME is read, ~/lesson-inbox included. A full run walks the whole home directory, so on a large
    one it takes minutes.
 7. Root block. One fenced block of read-only commands for the parts that need sudo, to run in one
@@ -117,14 +117,12 @@ also works outside the tests: the per-entry time limit of section 6, in seconds.
 import argparse
 import concurrent.futures
 import datetime
-import fnmatch
 import json
 import os
 import re
 import shlex
 import subprocess
 import sys
-import time
 
 VERSION = 1
 NESTED_DEPTH = 3
@@ -137,9 +135,9 @@ RECORD_NAME = re.compile(r"^(\d{4}-\d{2}-\d{2})\.json$")
 HOLDER_TIMEOUT = 300
 # Paths below $HOME that macOS guards with its privacy prompts (TCC). Reading one from a LaunchAgent
 # can raise a consent dialog on the owner's screen, so on macOS they are listed, never read. Each is
-# a path relative to $HOME; `*` matches within one path segment.
+# a depth-1 entry of $HOME or of ~/Library, relative to $HOME.
 MACOS_PROTECTED = ("Desktop", "Documents", "Downloads", "Library/Mail", "Library/Messages",
-                   "Library/Safari", "Library/Containers/com.apple.*")
+                   "Library/Safari", "Library/Containers", "Library/Group Containers")
 NOT_RUN = [
     "npm cache verify: despite its name it garbage-collects the cache, so it changes what it measures",
     "uv cache prune: uv has no dry run for it, so what it would remove cannot be seen first",
@@ -686,11 +684,7 @@ def holder_timeout():
 
 
 def is_protected(rel):
-    return any(fnmatch.fnmatchcase(rel, pat) for pat in MACOS_PROTECTED)
-
-
-def has_protected_below(rel):
-    return any(pat.startswith(rel + "/") for pat in MACOS_PROTECTED)
+    return rel in MACOS_PROTECTED
 
 
 def size_one(path, timeout):
@@ -712,37 +706,10 @@ def size_one(path, timeout):
     return {"bytes": None, "partial": False, "error": first[:120] or f"du exited {rc}"}
 
 
-def size_holder(path, rel, guard, timeout):
-    """One holder's figure. Where `guard` (macOS) and a protected path lies below this entry, the entry
-    is sized child by child, skipping the protected ones, which are returned as skipped."""
+def size_holder(path, timeout):
+    """One holder's figure: size_one's, with the entry's kind."""
     kind = "link" if os.path.islink(path) else "dir" if os.path.isdir(path) else "file"
-    skipped = []
-    if guard and kind == "dir" and has_protected_below(rel):
-        deadline = time.monotonic() + timeout
-        total, partial, errors = 0, False, []
-        try:
-            children = sorted(os.listdir(path))
-        except OSError as e:
-            return {"kind": kind, "bytes": None, "partial": False, "error": f"cannot list: {e.strerror}",
-                    "skipped": skipped}
-        for c in children:
-            crel = f"{rel}/{c}"
-            if is_protected(crel):
-                skipped.append(crel)
-                continue
-            r = size_one(os.path.join(path, c), deadline - time.monotonic())
-            if r["bytes"] is None:
-                partial = True
-                errors.append(f"{c}: {r['error']}")
-            else:
-                total += r["bytes"]
-                partial = partial or r["partial"]
-                if r["partial"]:
-                    errors.append(f"{c}: {r['error']}")
-        return {"kind": kind, "bytes": total, "partial": partial or bool(skipped),
-                "error": "; ".join(errors)[:200] or None, "skipped": skipped}
-    r = size_one(path, timeout)
-    return dict(r, kind=kind, skipped=skipped)
+    return dict(size_one(path, timeout), kind=kind)
 
 
 def holders_section(notes):
@@ -769,11 +736,9 @@ def holders_section(notes):
             else:
                 jobs.append((scope, rel, os.path.join(base, n)))
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-        sized = list(pool.map(lambda j: size_holder(j[2], j[1], guard, timeout), jobs))
+        sized = list(pool.map(lambda j: size_holder(j[2], timeout), jobs))
     out = {"home": [], "library": [] if guard else None}
     for (scope, rel, path), r in zip(jobs, sized):
-        for s in r.pop("skipped"):
-            not_sized.append({"name": f"~/{s}", "reason": "macOS privacy-protected"})
         out[scope].append(dict(r, name=f"~/{rel}", path=path, scope=scope))
     for scope in ("home", "library"):
         if out[scope]:

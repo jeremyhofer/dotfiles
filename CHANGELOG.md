@@ -38,7 +38,7 @@ Entries are newest first.
 of `~/Library`, largest first (`du -sk -x`, a time limit per entry, a permission error marked
 "partly unreadable"). On macOS it lists, and never reads, the privacy-protected folders (`~/Desktop`,
 `~/Documents`, `~/Downloads`, `~/Library/Mail`, `~/Library/Messages`, `~/Library/Safari`,
-`~/Library/Containers/com.apple.*`), so a background run raises no consent dialog. The holders are in
+`~/Library/Containers`, `~/Library/Group Containers`), so a background run raises no consent dialog. The holders are in
 `record`'s JSON, and `history` names each holder's change, largest growth first, with new and
 vanished ones. A new LaunchAgent, `local.dotfiles.disk-audit`, runs `disk-audit record` at 06:20 on
 every Mac, loaded by `run_onchange_after_load-disk-audit-agent.sh`, as the Linux user timer does

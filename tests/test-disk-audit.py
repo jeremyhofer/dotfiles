@@ -571,6 +571,7 @@ def darwin_home(tmp_path):
     h = fake_home(tmp_path, "mac")
     for d in ("Desktop", "Documents", "Downloads", "Library/Mail", "Library/Messages", "Library/Safari",
               "Library/Containers/com.apple.Notes", "Library/Containers/org.example.App",
+              "Library/Group Containers/group.org.example",
               "Library/Caches/thing", "Library/Application Support/other"):
         (h / d).mkdir(parents=True)
         (h / d / "blob").write_bytes(b"\0" * MiB)
@@ -583,7 +584,7 @@ def test_darwin_never_reads_the_privacy_protected_folders(world, tmp_path):
     world.clear_calls()
     rep = holders_of(world, h, DISK_AUDIT_PLATFORM="darwin")
     protected = ("Desktop", "Documents", "Downloads", "Library/Mail", "Library/Messages",
-                 "Library/Safari", "Library/Containers/com.apple.Notes")
+                 "Library/Safari", "Library/Containers", "Library/Group Containers")
     touched = [a for c in world.calls() if c["cmd"] == "du" for a in c["args"] if not a.startswith("-")]
     assert touched                                                       # the shim saw the du calls
     for p in protected:
@@ -599,16 +600,15 @@ def test_darwin_never_reads_the_privacy_protected_folders(world, tmp_path):
     assert "~/Desktop" in t.split("Not sized (macOS privacy-protected")[1]
 
 
-def test_darwin_lists_library_entries_and_sizes_containers_without_the_apple_ones(world, tmp_path):
+def test_darwin_lists_library_entries_and_withholds_other_apps_data(world, tmp_path):
     h = darwin_home(tmp_path)
     rep = holders_of(world, h, DISK_AUDIT_PLATFORM="darwin")
     lib = holder_rows(rep, "library")
     assert [e["name"] for e in rep["holders"]["scopes"]["library"]][0] == "~/Library/Caches"
     assert 5 * MiB <= lib["~/Library/Caches"]["bytes"] < 6 * MiB
-    assert {"~/Library/Mail", "~/Library/Messages", "~/Library/Safari"}.isdisjoint(lib)
-    cont = lib["~/Library/Containers"]
-    assert MiB <= cont["bytes"] < 2 * MiB                                # org.example.App only
-    assert cont["partial"] is True
+    assert MiB <= lib["~/Library/Application Support"]["bytes"] < 2 * MiB
+    assert {"~/Library/Mail", "~/Library/Messages", "~/Library/Safari", "~/Library/Containers",
+            "~/Library/Group Containers"}.isdisjoint(lib)
 
 
 def test_linux_does_not_list_library_or_withhold_anything(world, tmp_path):
