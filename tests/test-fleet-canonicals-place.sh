@@ -93,19 +93,86 @@ out=$("$TOOL" place 2>&1); rc=$?
 [ "$rc" -eq 0 ] && [ -f "$HO/$B" ] && [ -f "$HO/$C" ] \
   && ok "a predecessor placed in the same run resolves the chain" || bad "chain not placed" "rc=$rc: $out"
 
-printf '\n== a placement of many handoffs keeps its first line within the limit ==\n'
-# Every placed name in the first line passes 100 characters at three canonical handoffs; the names
-# then go in the body, where each has a line of its own.
+printf '\n== a placement of many handoffs commits each on its own, oldest first ==\n'
+# One commit per file, so a repository's commit gate refusing one file cannot block the others (the
+# next case); each commit passes commit-msg-lint and names its file.
 setup
 handoff "$STG/2026-09-27-1200-alpha-canonical-park.md" 2026-09-01-0900-alpha-canonical-park.md
 handoff "$STG/2026-09-27-1300-alpha-canonical-park.md" 2026-09-27-1200-alpha-canonical-park.md
 handoff "$STG/2026-09-27-1400-alpha-canonical-park.md" 2026-09-27-1300-alpha-canonical-park.md
+before=$(commits)
 out=$("$TOOL" place 2>&1); rc=$?
-body=$(git -C "$R" log -1 --format=%B)
-[ "$rc" -eq 0 ] && lint_head && has "$body" '2026-09-27-1200-alpha-canonical-park.md' \
-  && has "$body" '2026-09-27-1400-alpha-canonical-park.md' \
-  && ok "the commit passes commit-msg-lint and still names every placed file" \
-  || bad "a many-file placement commit is refused or loses names" "rc=$rc: $lint_out: $body"
+subjects=$(git -C "$R" log -3 --reverse --format=%s)
+expect=$(printf 'docs(handoffs): place %s from staging\n' 2026-09-27-1200-alpha-canonical-park.md \
+  2026-09-27-1300-alpha-canonical-park.md 2026-09-27-1400-alpha-canonical-park.md)
+[ "$rc" -eq 0 ] && [ "$(commits)" = $((before + 3)) ] && [ "$subjects" = "$expect" ] \
+  && ok "three handoffs, three commits, oldest first, each naming its file" \
+  || bad "a many-file placement is not one commit per file in order" "rc=$rc: $subjects"
+lint_ok=1
+for i in 0 1 2; do
+  git -C "$R" log -1 --skip="$i" --format=%B | python3 "$LINT" - >/dev/null 2>&1 || lint_ok=0
+done
+[ "$lint_ok" = 1 ] && ok "each placement commit passes commit-msg-lint" \
+  || bad "a placement commit fails commit-msg-lint" "$subjects"
+names=$(git -C "$R" show --name-only --format= HEAD)
+[ "$names" = "program/handoffs/2026-09-27-1400-alpha-canonical-park.md" ] \
+  && ok "each commit holds only its own file" || bad "a placement commit holds other files" "$names"
+
+printf '\n== a commit the repository refuses for one handoff places the others ==\n'
+# 2026-12-06 22:59: the notes repository's codespell gate refused one seat's handoff, and the single
+# commit for the whole run blocked another seat's placement with it. A pre-commit hook here refuses
+# any commit staging a file that holds REFUSE-ME.
+setup
+cat > "$TMP/case/nohooks/pre-commit" <<'HOOK'
+#!/bin/sh
+for f in $(git diff --cached --name-only); do
+  if grep -q REFUSE-ME "$f" 2>/dev/null; then echo "test gate: $f holds REFUSE-ME" >&2; exit 1; fi
+done
+HOOK
+chmod +x "$TMP/case/nohooks/pre-commit"
+A=2026-09-27-1200-alpha-canonical-park.md; B=2026-09-27-1300-beta-canonical-park.md
+handoff "$STG/$A" 2026-09-01-0900-alpha-canonical-park.md; printf 'REFUSE-ME\n' >> "$STG/$A"
+handoff "$STG/$B" ''
+printf '%s\n# set-at 1111111111\n' "$STG/$A" > "$STATE/alpha-canonical.handoff"
+printf '%s\n# set-at 2222222222\n' "$STG/$B" > "$STATE/beta-canonical.handoff"
+before=$(commits)
+out=$("$TOOL" place 2>&1); rc=$?
+[ "$rc" -eq 1 ] && [ -f "$HO/$B" ] && [ "$(commits)" = $((before + 1)) ] \
+  && git -C "$R" ls-files --error-unmatch "program/handoffs/$B" >/dev/null 2>&1 \
+  && ok "the other seat's handoff is placed and committed; exit 1" || bad "a refused file blocked the other" "rc=$rc: $out"
+[ ! -e "$HO/$A" ] && [ -f "$STG/$A" ] && [ -z "$(git -C "$R" diff --cached --name-only)" ] \
+  && has "$out" "NOT-PLACED.*$A" && has "$out" 'test gate' \
+  && ok "the refused handoff is taken back, unstaged, left in staging, and named with git's reason" \
+  || bad "the refused handoff was not taken back cleanly" "rc=$rc: $out; index: $(git -C "$R" diff --cached --name-only)"
+[ "$(first_line "$STATE/beta-canonical.handoff")" = "$HO/$B" ] \
+  && [ "$(first_line "$STATE/alpha-canonical.handoff")" = "$STG/$A" ] \
+  && ok "only the placed handoff's pointer moves" \
+  || bad "pointers" "alpha: $(first_line "$STATE/alpha-canonical.handoff"); beta: $(first_line "$STATE/beta-canonical.handoff")"
+# The gate's cause fixed, a later place places it.
+sed -i.bak '/REFUSE-ME/d' "$STG/$A"; rm -f "$STG/$A.bak"
+out=$("$TOOL" place 2>&1); rc=$?
+[ "$rc" -eq 0 ] && [ -f "$HO/$A" ] && [ "$(first_line "$STATE/alpha-canonical.handoff")" = "$HO/$A" ] \
+  && ok "...and once fixed, a later place places it" || bad "later place after a refusal" "rc=$rc: $out"
+
+printf '\n== a successor of a handoff whose commit was refused stays in staging too ==\n'
+# Placing it would commit a handoff whose predecessor resolves nowhere: a broken chain.
+setup
+cat > "$TMP/case/nohooks/pre-commit" <<'HOOK'
+#!/bin/sh
+for f in $(git diff --cached --name-only); do
+  if grep -q REFUSE-ME "$f" 2>/dev/null; then echo "test gate: $f holds REFUSE-ME" >&2; exit 1; fi
+done
+HOOK
+chmod +x "$TMP/case/nohooks/pre-commit"
+C=2026-09-27-1200-alpha-canonical-park.md; D=2026-09-27-1300-alpha-canonical-park.md
+handoff "$STG/$C" 2026-09-01-0900-alpha-canonical-park.md; printf 'REFUSE-ME\n' >> "$STG/$C"
+handoff "$STG/$D" "$C"
+before=$(commits)
+out=$("$TOOL" place 2>&1); rc=$?
+[ "$rc" -eq 1 ] && [ ! -e "$HO/$C" ] && [ ! -e "$HO/$D" ] && [ -f "$STG/$D" ] && [ "$(commits)" = "$before" ] \
+  && has "$out" "NOT-PLACED.*$D.*supersedes $C" \
+  && ok "the successor is not placed, and says which predecessor held it back" \
+  || bad "a successor of a refused handoff was placed" "rc=$rc: $out"
 
 printf '\n== refuses a broken chain ==\n'
 setup

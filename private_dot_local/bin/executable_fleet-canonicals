@@ -252,12 +252,15 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     stage-check refuses, and never overwrites.
   place [--dry-run] [--accept-broken-chain]
                     copy staged handoffs into the configured handoffs directory, commit
-                    them there when place-commit is on (never push), then repoint any
-                    canonical whose pointer names a staged copy, keeping its set-at stamp.
-                    Run by the hub, or whichever session can write that directory.
+                    each on its own there, oldest first, when place-commit is on (never
+                    push), then repoint any canonical whose pointer names a copy placed,
+                    keeping its set-at stamp. Run by the hub, or whichever session can
+                    write that directory. A handoff the repository refuses to commit (a
+                    commit gate) is taken back and stays in staging, with any successor
+                    staged beside it (NOT-PLACED); the others are placed.
                     Refuses a handoff whose predecessor resolves nowhere (BROKEN-CHAIN)
                     and leaves non-handoff drafts for a judgment call (NEEDS-JUDGMENT);
-                    either makes the exit status 1. A staged handoff edited after its
+                    any of the three makes the exit status 1. A staged handoff edited after its
                     placement is placed again (re-placed) when the placed copy is clean
                     and its latest commit is a placement; otherwise NEEDS-JUDGMENT. Then removes each staging copy that
                     is no longer needed: its content is in a commit of its placed copy
@@ -1962,49 +1965,69 @@ def cmd_place(args: list) -> int:
         prune_staging(dry)
         return left
 
-    paths = []
-    saved: dict = {}    # each file this run writes, with what it held before (None: it did not exist)
-    for base in placing:
+    # One commit per placed file, oldest name first, so a predecessor is committed before the
+    # successor that names it. A file whose copy, add or commit fails is taken back (unstaged, and the
+    # placed copy restored to what it held) and stays in staging, and so does every successor in this
+    # run that names it; the others are placed. A single commit for the whole run let one file a
+    # repository's commit gate refused block every other seat's placement (2026-12-06 22:59: codespell
+    # on a song title in one handoff).
+    done: list = []      # placed (and committed, where place-commit is on)
+    refused: list = []   # left in staging this run
+    lock_msg = ""
+    for base in sorted(placing):
+        gone = [p for p in preds.get(base, []) if p in refused]
+        if gone:
+            out("NOT-PLACED      %s  (supersedes %s, which was not placed; it stays in staging)\n"
+                % (base, " ".join(gone)))
+            refused.append(base)
+            left = 1
+            continue
         target = "%s/%s" % (dest, base)
-        before = None
+        before = None    # what the target held before this run (None: it did not exist)
         if os.path.isfile(target) and not os.path.islink(target):
             try:
                 with open(target, "rb") as fh:
                     before = fh.read()
             except OSError:
                 before = None
-        saved[target] = before
+        saved = {target: before}
         if not cp_file("%s/%s" % (staging, base), target):
-            die("place: could not copy %s into %s" % (base, dest))
+            place_rollback(saved, "", [])
+            out("NOT-PLACED      %s  (could not copy it into %s; it stays in staging)\n" % (base, dest))
+            refused.append(base)
+            left = 1
+            continue
         tree_changed()
-        paths.append("%s/%s" % (dest, base))
-        if base in replacing:
+        again = base in replacing
+        if commit == 1:
+            rc, lock = git_locked_retry(["-C", repo, "add", "--", target])
+            if not lock and rc == 0:
+                message = place_message([] if again else [base], [base] if again else [])
+                # The path on the commit line: only this file is committed, whatever else is in the index.
+                rc, lock = git_locked_retry(["-C", repo, "commit", "-q", "-m", message, "--", target])
+            if lock:
+                place_rollback(saved, repo, [target])
+                lock_msg = ("place: %s is held by another git process, after %d tries; %s and every handoff "
+                            "after it were not placed (this run's copy is removed and unstaged, so a later "
+                            "`place` places them)" % (lock, LOCK_TRIES, base))
+                break
+            if rc != 0:
+                place_rollback(saved, repo, [target])
+                out("NOT-PLACED      %s  (git refused its add or commit, its message above; the copy is "
+                    "taken back and it stays in staging, so a later `place` tries it again)\n" % base)
+                refused.append(base)
+                left = 1
+                continue
+        if again:
             out("re-placed       %s  (edited in staging after placement)\n" % base)
         else:
             out("placed          %s\n" % base)
-    if commit == 1:
-        rc, lock = git_locked_retry(["-C", repo, "add", "--"] + paths)
-        if lock:
-            place_rollback(saved, repo, paths)
-            die("place: %s is held by another git process, after %d tries; nothing was placed (the copies "
-                "this run made are removed, so a later `place` places them)" % (lock, LOCK_TRIES))
-        if rc != 0:
-            die("place: git add failed; the files are copied but not committed")
-        message = place_message([b for b in placing if b not in replacing],
-                                [b for b in placing if b in replacing])
-        # Paths on the commit line: only these files are committed, whatever else is in the index.
-        rc, lock = git_locked_retry(["-C", repo, "commit", "-q", "-m", message, "--"] + paths)
-        if lock:
-            place_rollback(saved, repo, paths)
-            die("place: %s is held by another git process, after %d tries; nothing was placed (the copies "
-                "this run made are removed and unstaged, so a later `place` places them)" % (lock, LOCK_TRIES))
-        if rc != 0:
-            die("place: commit failed; the files are copied and staged but NOT committed, and no pointer "
-                "was moved")
-        short = git_capture(["-C", repo, "rev-parse", "--short", "HEAD"])[1].decode(
-            "utf-8", "surrogateescape").rstrip("\n")
-        out("committed       %s in %s (not pushed)\n" % (short, repo))
-    else:
+        if commit == 1:
+            short = git_capture(["-C", repo, "rev-parse", "--short", "HEAD"])[1].decode(
+                "utf-8", "surrogateescape").rstrip("\n")
+            out("committed       %s in %s (not pushed)\n" % (short, repo))
+        done.append(base)
+    if commit != 1:
         out("not committed   place-commit is off; committing %s is up to whoever owns it\n" % dest)
 
     for ptr in pointer_files():
@@ -2013,7 +2036,7 @@ def cmd_place(args: list) -> int:
         if not target:
             continue
         base = basename(target)
-        if base not in placing:
+        if base not in done:
             continue
         if cd_pwd_p(dirname(target)) != staging_abs:
             continue
@@ -2023,6 +2046,8 @@ def cmd_place(args: list) -> int:
         if not ok or not stamp:
             die("place: could not rewrite the pointer %s" % ptr)
         out("repointed       %s -> %s/%s (set-at kept)\n" % (pname, dest, base))
+    if lock_msg:
+        die(lock_msg)
     prune_staging(dry)
     return left
 
