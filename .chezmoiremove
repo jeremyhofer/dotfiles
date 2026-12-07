@@ -28,3 +28,10 @@ Library/LaunchAgents/com.jeremyhofer.machine-snapshot.plist
 # fleet-canonicals' bash body removed 2026-12-01: the tool is one Python file now, and the directory
 # held only that script. Nothing else reads the deployed copy; without this line it would linger.
 .local/share/fleet-canonicals
+
+# scratch-expiring's daily notice retired 2026-12-07: the owner wants no notice of scratch cleanup;
+# the report stays for the hub's park step. run_onchange_after_start-user-timers.sh stops the timer
+# if a manager still has it loaded.
+.config/systemd/user/scratch-expiring.service
+.config/systemd/user/scratch-expiring.timer
+.config/systemd/user/timers.target.wants/scratch-expiring.timer

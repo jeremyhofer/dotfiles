@@ -32,6 +32,17 @@ Entries are newest first.
 
 ---
 
+## 2026-12-07 (scratch-expiring's daily notice removed; nothing to do)
+
+Nothing to do. `scratch-expiring notify` and its daily user timer (`scratch-expiring.timer`, 08:30,
+Linux) are gone: the owner wants no notice of scratch cleanup. The apply removes the two unit files
+and the timer's link (`.chezmoiremove`), and `run_onchange_after_start-user-timers.sh` stops the
+timer if the user manager still has it loaded. `scratch-expiring report` is unchanged, and the hub's
+park step still reads it. A machine that keeps an old copy of the service gets a usage error from
+the tool (exit 2), not a notice.
+
+---
+
 ## 2026-12-07 (disk-audit lists what holds the disk, by directory, and a macOS agent records it daily; nothing to do)
 
 `disk-audit report` gains a "Holders" section: the size of each depth-1 entry of `$HOME`, and on macOS

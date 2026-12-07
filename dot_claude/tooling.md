@@ -46,7 +46,7 @@ codes, state files, caveats). This file is short on purpose: every session loads
   `fleet-canonicals request`) · `fleet-slot` (the timing slot, held only for timing measurements) · `fleet-wait` (a
   coordinating session's heartbeat, at most 55m) · `machine-snapshot` (what is loading the machine)
   · `disk-audit` (read-only: where the disk is going, down to the size of each home directory; `report`, `record`, `history`)
-  · `scratch-expiring` (scratch-area files about to age out, by folder; `notify` daily)
+  · `scratch-expiring` (scratch-area files about to age out, by folder)
   · `apply-status` (the dotfiles apply ledger; `wait --since T`) · `launchagent-status` (macOS:
   agents not loaded or stale; `reload`) · `chezmoi-overlay` (runs the private chezmoi instance).
 - Claude Code: `claude-usage-report` (where tokens went; `--sessions` per session) ·

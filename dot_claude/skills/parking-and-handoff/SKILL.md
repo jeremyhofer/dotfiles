@@ -440,7 +440,7 @@ on nothing, and the sender is not told. So when that seat parks for a refresh:
    `<sender>-to-<receiver>`: tell both seats, in the same message as the hold, that it is going and
    when, so whichever needs it commits it before then (a file there is deleted on its own, unread or
    not). An agent-scratch folder is named for a session's temporary root; name it in the handoff.
-   Where nothing is listed, say nothing. The same report reaches the human once a day (`notify`).
+   Where nothing is listed, say nothing. Nothing else sends this report: this step is its only reader.
 
 A peer that receives the hold keeps what it would have sent and sends it after the announcement.
 Neither message needs a reply. Where sessions cannot message each other, there is nothing to hold,

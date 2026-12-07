@@ -203,7 +203,7 @@ test-fleet-slot.py                  private_dot_local/bin/executable_fleet-slot 
 test-disk-audit.py                  private_dot_local/bin/executable_disk-audit
 test-fleet-wait.py                  private_dot_local/bin/executable_fleet-wait
 test-scratch-expiring.py            private_dot_local/bin/executable_scratch-expiring
-test-start-user-timers.py           run_onchange_after_start-user-timers.sh.tmpl dot_config/systemd/user/*.timer dot_config/systemd/user/disk-audit.service dot_config/systemd/user/machine-snapshot.service dot_config/systemd/user/scratch-expiring.service dot_config/systemd/user/timers.target.wants/* .chezmoi.toml.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/**
+test-start-user-timers.py           run_onchange_after_start-user-timers.sh.tmpl dot_config/systemd/user/*.timer dot_config/systemd/user/disk-audit.service dot_config/systemd/user/machine-snapshot.service dot_config/systemd/user/timers.target.wants/* .chezmoi.toml.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/**
 test-git-branch-gone.py             private_dot_local/bin/executable_git-branch-gone
 test-launchagent-status.py          private_dot_local/bin/executable_launchagent-status
 test-launchagent-reload.py          private_Library/LaunchAgents/* run_onchange_after_reload-launchagents.sh.tmpl run_onchange_after_load-disk-audit-agent.sh.tmpl run_onchange_after_load-machine-snapshot-agent.sh.tmpl run_onchange_after_load-nightly-audit-agent.sh.tmpl private_dot_local/bin/executable_machine-snapshot .chezmoi.toml.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/**

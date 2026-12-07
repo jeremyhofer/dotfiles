@@ -49,7 +49,7 @@ def plant(path, size=10, mtime=None):
     return path
 
 
-def run(home, *args, ahead_days=0.0, rule=None, hook=None):
+def run(home, *args, ahead_days=0.0, rule=None):
     env = dict(os.environ)
     env.update({
         "HOME": str(home),
@@ -57,17 +57,8 @@ def run(home, *args, ahead_days=0.0, rule=None, hook=None):
         "SCRATCH_EXPIRING_NOW": str(time.time() + ahead_days * DAY),
         "SCRATCH_EXPIRING_CONF": str(rule or home.parent / "rule.conf"),
     })
-    if hook is not None:
-        env["SCRATCH_EXPIRING_ALERT"] = str(hook)
     return subprocess.run([sys.executable, str(TOOL), *args], capture_output=True, text=True, env=env)
 
-
-def stub_hook(tmp_path):
-    log = tmp_path / "hook.log"
-    hook = tmp_path / "alert"
-    hook.write_text(f"#!{sys.executable}\nimport sys\nopen({str(log)!r}, 'a').write(sys.argv[1] + '\\n')\n")
-    hook.chmod(0o755)
-    return hook, log
 
 
 def test_a_file_inside_the_window_is_reported_and_one_outside_is_not(home):
@@ -150,8 +141,6 @@ def test_a_missing_area_is_nothing_due(home):
 def test_no_rule_file_means_nothing_ages_out(home, tmp_path):
     r = run(home, rule=tmp_path / "absent.conf")
     assert r.returncode == 0 and "no aging rule on this machine" in r.stdout
-    n = run(home, "notify", rule=tmp_path / "absent.conf")
-    assert n.returncode == 0 and n.stdout == ""
 
 
 def test_an_unreadable_age_is_a_usage_error(home, tmp_path):
@@ -161,31 +150,12 @@ def test_an_unreadable_age_is_a_usage_error(home, tmp_path):
     assert r.returncode == 2 and "cannot read" in r.stderr
 
 
-def test_notify_sends_one_line_only_when_something_is_due(home, tmp_path):
-    hook, log = stub_hook(tmp_path)
-    plant(home / "exchange" / "seat-a-to-seat-b" / "draft.md")
-    quiet = run(home, "notify", hook=hook)
-    assert quiet.returncode == 0 and quiet.stdout == "" and not log.exists()
-    sent = run(home, "notify", ahead_days=6, hook=hook)
-    assert sent.returncode == 0
-    lines = log.read_text().splitlines()
-    assert len(lines) == 1 and lines[0].startswith("scratch: 1 file in 1 folder on ")
-    assert "seat-a-to-seat-b" in lines[0]
-
-
-def test_notify_dry_run_prints_and_sends_nothing(home, tmp_path):
-    hook, log = stub_hook(tmp_path)
+def test_the_retired_notify_verb_is_refused(home):
+    # The daily notice was removed on 2026-12-07; a unit left on a machine that still calls it
+    # fails visibly rather than sending anything.
     plant(home / "exchange" / "f" / "x")
-    r = run(home, "notify", "--dry-run", ahead_days=6, hook=hook)
-    assert r.returncode == 0 and r.stdout.startswith("scratch: ") and not log.exists()
-
-
-def test_notify_survives_a_failing_hook(home, tmp_path):
-    hook = tmp_path / "alert"
-    hook.write_text("#!/bin/sh\nexit 3\n")
-    hook.chmod(0o755)
-    plant(home / "exchange" / "f" / "x")
-    assert run(home, "notify", ahead_days=6, hook=hook).returncode == 0
+    r = run(home, "notify", ahead_days=6)
+    assert r.returncode == 2 and "scratch: " not in r.stdout
 
 
 if __name__ == "__main__":

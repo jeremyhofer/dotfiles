@@ -12,7 +12,11 @@
 # of each unit, so adding or editing one re-runs it:
 #   disk-audit:       {{ include "dot_config/systemd/user/disk-audit.service" | sha256sum }} {{ include "dot_config/systemd/user/disk-audit.timer" | sha256sum }}
 #   machine-snapshot: {{ include "dot_config/systemd/user/machine-snapshot.service" | sha256sum }} {{ include "dot_config/systemd/user/machine-snapshot.timer" | sha256sum }}
-#   scratch-expiring: {{ include "dot_config/systemd/user/scratch-expiring.service" | sha256sum }} {{ include "dot_config/systemd/user/scratch-expiring.timer" | sha256sum }}
+#   retired:          scratch-expiring.timer (2026-12-07)
+#
+# A retired timer is stopped: .chezmoiremove deletes its unit files, but a timer the manager has
+# already loaded stays active after the reload, unit file or not, and would keep firing until the
+# next login. Stopping one that is not loaded does nothing.
 #
 # Only a timer that is enabled is started, so one a machine's config leaves undeployed
 # (machine-snapshot without machineSnapshot = true) stays off. Starting an active timer does
@@ -25,7 +29,10 @@ if ! systemctl --user daemon-reload 2>/dev/null; then
     echo "user timers: the systemd user manager is not reachable; they load at the next login"
     exit 0
 fi
-for timer in disk-audit.timer machine-snapshot.timer scratch-expiring.timer; do
+for retired in scratch-expiring.timer; do
+    systemctl --user stop "$retired" 2>/dev/null || true
+done
+for timer in disk-audit.timer machine-snapshot.timer; do
     if systemctl --user is-enabled --quiet "$timer" 2>/dev/null; then
         systemctl --user start "$timer" || echo "user timers: could not start $timer"
     fi

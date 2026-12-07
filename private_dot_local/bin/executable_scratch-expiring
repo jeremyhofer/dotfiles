@@ -9,18 +9,15 @@ later reader finds the path gone. This tool says, before that happens, what is a
 folder it is in, so the seat that owns the folder can commit what matters or let it go on purpose.
 
     scratch-expiring [report] [--within DAYS] [--files]
-    scratch-expiring notify [--within DAYS] [--dry-run]
 
 report (the default) prints, for each area, every top-level folder holding a file that ages out
 within DAYS (default 2): how many files, their size and when the first one goes; --files lists each
 file with its time. A file at an area's top level is grouped under "(top level)". A file already
 past its age, which the hourly cleanup has not reached yet, reads "overdue".
 
-notify does the same reading and, only when some file is due within DAYS, runs the domain's alert
-hook, ${XDG_CONFIG_HOME:-$HOME/.config}/dotfiles/alert, with one line beginning `scratch: `. The hook
-decides where the line goes (on the home machines, the fleet's ntfy topic and the desktop). It runs
-daily from a systemd user timer. --dry-run prints the line instead of sending it. Nothing due: no
-alert and no output.
+Nothing sends this report on a schedule: the hub's park step reads it (skill parking-and-handoff).
+A daily `notify` verb and its systemd user timer were removed on 2026-12-07, when the owner chose no
+notice at all for scratch cleanup.
 
 WHERE THE RULE COMES FROM. The areas and their ages are read from the deployed rule file,
 ${XDG_CONFIG_HOME:-$HOME/.config}/user-tmpfiles.d/claude-scratch.conf, so this report and the cleanup
@@ -35,18 +32,16 @@ one day) are not areas: everything there is a session's own and short-lived by d
 Linux only, like the rule. Where the rule file is absent (macOS, a machine without the base's
 tmpfiles rule) it says so and exits 0: nothing there ages out.
 
-EXIT. 0 the report was produced (including "nothing due"), or notify finished whatever the hook did;
-1 an area could not be read; 2 a usage error or an age it cannot parse.
+EXIT. 0 the report was produced (including "nothing due"); 1 an area could not be read; 2 a usage error or an age it cannot parse.
 
 ENVIRONMENT (tests). SCRATCH_EXPIRING_NOW (epoch seconds) fixes "now"; SCRATCH_EXPIRING_CONF names
-the rule file; SCRATCH_EXPIRING_ALERT names the alert hook.
+the rule file.
 
 Standard library only.
 """
 import argparse
 import os
 import re
-import socket
 import subprocess
 import sys
 import time
@@ -280,48 +275,14 @@ def cmd_report(args):
     return 0
 
 
-def cmd_notify(args):
-    conf, gathered = gather(args.within)
-    if gathered is None:
-        return 0
-    now, areas = gathered
-    due = [(area, f) for area, _age, files in areas for f in files]
-    if not due:
-        return 0
-    folders = {(tilde(area), f[0]) for area, f in due}
-    first = min(f[3] for _area, f in due)
-    span = f"{args.within:g} day" + ("" if args.within == 1 else "s")
-    names = sorted(name for _area, name in folders)
-    shown = ", ".join(names[:4]) + (f" and {len(names) - 4} more" if len(names) > 4 else "")
-    host = socket.gethostname().split(".")[0]
-    line = (f"scratch: {len(due)} file{'s' if len(due) != 1 else ''} in {len(folders)} "
-            f"folder{'s' if len(folders) != 1 else ''} on {host} age out within {span}, the first "
-            f"{when(first, now)}: {shown}. `scratch-expiring --files` lists them; commit what matters.")
-    if args.dry_run:
-        print(line)
-        return 0
-    hook = Path(os.environ.get("SCRATCH_EXPIRING_ALERT") or config_home() / "dotfiles" / "alert")
-    if hook.is_file() and os.access(hook, os.X_OK):
-        try:
-            subprocess.run([str(hook), line], timeout=120, check=False)
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            print(f"scratch-expiring: the alert hook failed: {exc}", file=sys.stderr)
-    else:
-        print(line)
-    return 0
-
 
 def main(argv):
     parser = argparse.ArgumentParser(prog="scratch-expiring", add_help=True,
                                      description="The scratch-area files about to age out.")
     sub = parser.add_subparsers(dest="verb")
-    for name in ("report", "notify"):
-        p = sub.add_parser(name)
-        p.add_argument("--within", type=float, default=2.0, metavar="DAYS")
-        if name == "report":
-            p.add_argument("--files", action="store_true")
-        else:
-            p.add_argument("--dry-run", action="store_true")
+    p = sub.add_parser("report")
+    p.add_argument("--within", type=float, default=2.0, metavar="DAYS")
+    p.add_argument("--files", action="store_true")
     # The bare form is `report`.
     if not argv or argv[0].startswith("-") and argv[0] not in ("-h", "--help"):
         argv = ["report"] + list(argv)
@@ -329,7 +290,7 @@ def main(argv):
     if args.within < 0:
         parser.error("--within must not be negative")
     try:
-        return cmd_notify(args) if args.verb == "notify" else cmd_report(args)
+        return cmd_report(args)
     except UsageError as exc:
         print(f"scratch-expiring: {exc}", file=sys.stderr)
         return 2

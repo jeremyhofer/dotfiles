@@ -76,11 +76,21 @@ def test_it_renders_nothing_on_macos(tmp_path):
 
 @needs_chezmoi
 def test_it_reloads_then_starts_only_the_enabled_timers(tmp_path):
-    r, calls = run(tmp_path, "disk-audit.timer scratch-expiring.timer")
+    r, calls = run(tmp_path, "disk-audit.timer")
     assert r.returncode == 0, r.stderr
     assert calls[0] == "--user daemon-reload"
     starts = [c for c in calls if c.startswith("--user start")]
-    assert starts == ["--user start disk-audit.timer", "--user start scratch-expiring.timer"]
+    assert starts == ["--user start disk-audit.timer"]
+
+
+@needs_chezmoi
+def test_a_retired_timer_is_stopped_after_the_reload(tmp_path):
+    # A loaded timer stays active after its unit file is removed, until it is stopped.
+    r, calls = run(tmp_path, "")
+    assert r.returncode == 0, r.stderr
+    assert calls[0] == "--user daemon-reload"
+    assert "--user stop scratch-expiring.timer" in calls[1:]
+    assert not [c for c in calls if c.startswith("--user start scratch-expiring")]
 
 
 @needs_chezmoi
@@ -101,6 +111,20 @@ def test_every_timer_the_base_links_is_named_in_the_script():
     for timer in named:
         unit = timer.removesuffix(".timer")
         assert f'include "dot_config/systemd/user/{unit}.timer"' in text, f"{unit}: no hash line"
+
+
+def test_every_retired_timer_is_unlinked_and_removed_by_chezmoiremove():
+    text = SCRIPT.read_text()
+    loop = re.search(r"^for retired in (.*); do$", text, re.M)
+    assert loop, "the script's retired-timer loop was not found"
+    retired = set(loop.group(1).split())
+    linked = {p.name.removeprefix("symlink_") for p in WANTS.iterdir()}
+    assert not retired & linked, f"retired but still linked: {sorted(retired & linked)}"
+    removed = (ROOT / ".chezmoiremove").read_text().splitlines()
+    for timer in retired:
+        for target in (f".config/systemd/user/{timer}",
+                       f".config/systemd/user/timers.target.wants/{timer}"):
+            assert target in removed, f".chezmoiremove does not remove {target}"
 
 
 if __name__ == "__main__":
