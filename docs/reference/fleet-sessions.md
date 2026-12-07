@@ -394,8 +394,9 @@ No notification is sent. The runner refuses, in this order, a request that:
 - names a canonical other than its requester, from a requester not on `request-any`;
 - asks a canonical's own `refresh`, unless `allow-self-refresh = true`. A session that runs
   `refresh` on itself is killed at the stop, and the harness crash-respawns the same session with
-  `--resume`, reporting OK and refreshed nothing (measured 2026-08-29). Whether a runner outside the
-  session wins that race is unmeasured; the key is how the measurement is run on purpose;
+  `--resume`, reporting OK and refreshed nothing (measured 2026-08-29). A runner outside the
+  session does win that race: its refresh replaced the session twice on 2026-12-07, on Claude Code
+  2.1.337 (below, "Letting a coordinating seat refresh itself");
 - shares its canonical with an older request in the same pass or one marked running (a runner that
   died mid-verb leaves one; remove it by hand);
 - would exceed `request-limit-canonical` or `request-limit-fleet` in the past hour;
@@ -439,6 +440,18 @@ a turn that ends on a question leaves it listed `blocked`, which is not among
 session never waits on its own request: `follow` of the calling session's own name queues and
 returns, whatever `--wait` says, because a follow waiting on the result keeps its session working
 until the request is refused as stale (both measured on one self-refresh, 2026-12-07).
+
+**Letting a coordinating seat refresh itself.** The defaults refuse it twice over: `never-touch`
+names the default hub seat, so the queue never acts on it, and `allow-self-refresh` is `false`, so
+no seat's request for its own refresh is served. A domain that wants its hub to manage its own
+refresh sets both in `~/.config/fleet-canonicals/config`: `never-touch =` with the seat left out
+(empty, if nothing else belongs there), and `allow-self-refresh = true`. The guard that keeps this
+to the seat itself is the queue's per-seat folders: a seat's sandbox may write only its own folder,
+and the runner takes the requester from the folder. What makes it safe was measured on 2026-12-07,
+on Claude Code 2.1.337: the runner, outside the session, stopped it and launched a successor that
+read its handoff, twice, rather than losing to the harness's crash-respawn of the same session. The
+seat then parks, runs `fleet-canonicals follow <its own name>` (or `request refresh <its own name>
+--reason <text>`), and ends its turn on a statement.
 
 **A `down` or `refresh` of a seat a human prompted recently waits too** (kept by Jeremy on
 2026-12-05, narrowed, at 5 minutes). The session record carries no sign that a human is attached, so
