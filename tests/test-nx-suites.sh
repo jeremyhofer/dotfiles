@@ -218,8 +218,10 @@ else bad "the probe suite through Nx" "$(grep '^probe:' "$tmp/out") $(grep -v '^
 
 echo "== a suite past its deadline is killed with its whole process group"
 # A suite that sleeps forever and leaves a background child that sleeps too (which holds Nx's output
-# pipe open). Under a 3 s deadline the run must fail within seconds, name the suite and the deadline,
-# and leave neither process alive. The control is a quick suite under the same deadline: it passes.
+# pipe open). Under a 10 s deadline the run must fail long before the suite's own 3000 s, name the
+# suite and the deadline, and leave neither process alive. The control is a quick suite under the same
+# deadline: it passes. The deadline and the bounds are generous because the elapsed time includes Nx's
+# own start, which load stretches (a 3 s deadline failed under load on the work machine).
 cat > "$ws/tests/test-zz-hang.sh" <<'EOF'
 #!/bin/sh
 here=$(cd "$(dirname "$0")" && pwd)
@@ -231,22 +233,22 @@ EOF
 printf '#!/bin/sh\nexit 0\n' > "$ws/tests/test-zz-quick.sh"
 printf 'test-zz-hang.sh tests/git-isolate.sh\ntest-zz-quick.sh tests/git-isolate.sh\n' >> "$ws/tests/coverage.map"
 git -C "$ws" add -A
-if ( SUITE_DEADLINE_SECONDS=3 nxin "$ws" run suite-zz-quick:test --skip-nx-cache --outputStyle=static ); then
-  ok "a quick suite passes under a 3 s deadline (control)"
-else bad "a quick suite under a 3 s deadline" "$(errs)"; fi
-# Run in the background under a 40 s watchdog, so a deadline that does not fire fails this check
+if ( SUITE_DEADLINE_SECONDS=10 nxin "$ws" run suite-zz-quick:test --skip-nx-cache --outputStyle=static ); then
+  ok "a quick suite passes under a 10 s deadline (control)"
+else bad "a quick suite under a 10 s deadline" "$(errs)"; fi
+# Run in the background under a 90 s watchdog, so a deadline that does not fire fails this check
 # instead of hanging the suite.
 t0=$(date +%s)
-( SUITE_DEADLINE_SECONDS=3 nxin "$ws" run suite-zz-hang:test --skip-nx-cache --outputStyle=static ) &
+( SUITE_DEADLINE_SECONDS=10 nxin "$ws" run suite-zz-hang:test --skip-nx-cache --outputStyle=static ) &
 nxpid=$!
 n=0
-while kill -0 "$nxpid" 2>/dev/null && [ "$n" -lt 40 ]; do sleep 1; n=$((n + 1)); done
+while kill -0 "$nxpid" 2>/dev/null && [ "$n" -lt 90 ]; do sleep 1; n=$((n + 1)); done
 if kill -0 "$nxpid" 2>/dev/null; then kill "$nxpid" 2>/dev/null; wait "$nxpid" 2>/dev/null; rc=0; echo "the watchdog stopped the run: the deadline did not fire" >> "$tmp/err"
 else wait "$nxpid"; rc=$?; fi
 el=$(( $(date +%s) - t0 ))
-[ "$rc" -ne 0 ] && [ "$el" -lt 30 ] && ok "a hanging suite fails within its deadline (rc $rc, ${el}s)" \
+[ "$rc" -ne 0 ] && [ "$el" -lt 60 ] && ok "a hanging suite fails within its deadline (rc $rc, ${el}s)" \
   || bad "a hanging suite fails within its deadline" "rc=$rc after ${el}s: $(errs)"
-grep -qF 'suite test-zz-hang.sh: exceeded its deadline of 3s' "$tmp/out" "$tmp/err" \
+grep -qF 'suite test-zz-hang.sh: exceeded its deadline of 10s' "$tmp/out" "$tmp/err" \
   && ok "the failure names the suite and the deadline" || bad "the failure names the suite and the deadline" "$(tail -5 "$tmp/out")"
 alive=""
 for f in child leader; do

@@ -293,13 +293,17 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     same wait, then run `up`. For when no session will be alive to wake.
                     Run it backgrounded (`fleet-canonicals resume-at &`).
 
-  init [--up] [--dry-run] <name>
+  init [--up] [--dry-run] [--handoff <kickoff>] <name>
                     for a seat that has NEVER launched: `up` refuses a seat with no handoff,
                     and a first launch has none to inherit. Requires the seat fully declared
                     for this machine, with no `fleet-decl --check` finding on its project; refuses a
                     name that has a handoff pointer or a transcript under its launch directory.
                     Writes a first-launch handoff from the record, records the pointer, and with
                     --up launches. --dry-run checks and writes nothing.
+                    --handoff: the seat was set up from a written kickoff (a file a launch could
+                    name: inside a handoff tree, committed where it is in git). The first-launch
+                    handoff points at it, and a pointer already naming that same file is accepted
+                    rather than refused; a pointer naming any other file is still refused.
 
   snapshot          write each seat's state (live, dead or unknown), and a live seat's context
                     use, to $FLEET_STATE/sessions.json, from the sessions list, Claude Code's
@@ -310,6 +314,7 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     refuse a stale one, and note a missing one.
 
   request <up|down|refresh|resume|init> <name> --reason TEXT [--as REQUESTER] [--message TEXT]
+          [--handoff KICKOFF]
                     ask for a lifecycle action from INSIDE a sandbox, where the verbs above
                     cannot run. Writes one request into the requester's own folder,
                     $FLEET_REQUESTS/<requester>/ (default ~/.local/state/fleet-requests), the only
@@ -318,7 +323,9 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     --message (refresh and resume, at most 2000 characters, longer is refused with exit
                     2, never cut) is appended to the prompt of the session the runner launches or wakes
                     ("Message from <requester>:" then the text) and recorded in the request, its
-                    result and its audit line.
+                    result and its audit line. --handoff (init only) is stored as an absolute path
+                    and run as `init --up --handoff <path>`, which makes its own checks on the file;
+                    it too is recorded in the request, its result and its audit line.
 
   request cancel <id|name> [--as REQUESTER]
                     withdraw a request the runner has not picked up: by request id, or by canonical
@@ -3569,14 +3576,19 @@ def handoff_gate(name: str, rows: list, stub_set: int, stub_text: str, verb: str
                     "      looked for         a transcript recording \"agentName\":\"%s\" in %s\n"
                     "      recorded handoff   %s\n"
                     "  A seat that never ran passes only on the first-launch handoff 'fleet-canonicals init' writes, and\n"
-                    "  the recorded one is not that. If the seat HAS run, its transcripts are missing or elsewhere.\n"
+                    "  the recorded one is not that. If the seat HAS NEVER RUN and the recorded handoff is its kickoff,\n"
+                    "  wrap it in a first-launch handoff (from a terminal, or `request init %s --handoff <path>`):\n"
+                    "      fleet-canonicals init --handoff %s %s\n"
+                    "  If the seat HAS run, its transcripts are missing or elsewhere.\n"
                     "  Park properly, then retry once the session can be found:\n"
                     "      fleet-canonicals handoff %s --set <path-to-handoff>\n"
-                    "  Or, if the RECORDED HANDOFF IS GOOD and the comparison cannot be made, keep the pointer and say so:\n"
+                    "  Or, if the RECORDED HANDOFF IS GOOD and the comparison cannot be made, keep the pointer and say so\n"
+                    "  (--force works only from a terminal: the request queue refuses it):\n"
                     "      fleet-canonicals %s %s --force 'why the recorded handoff still describes this sitting'\n"
                     "  Only if there is genuinely nothing to hand over, REPLACING the recorded handoff with a stub:\n"
                     "      fleet-canonicals %s %s --stub 'why there is nothing to hand over'"
-                    % (verb, name, name, tdir, ptr_target or "none", name, verb, name, verb, name))
+                    % (verb, name, name, tdir, ptr_target or "none", name, ptr_target or "<path>", name, name,
+                       verb, name, verb, name))
 
     # A row exists but gave no start, and no transcript was found either.
     if started_s is None and holder_field(rows, name, "name"):
@@ -4947,10 +4959,11 @@ def transcript_under_launch_dir(name: str) -> str:
     return ""
 
 
-def write_first_launch_handoff(name: str):
+def write_first_launch_handoff(name: str, kickoff: str = ""):
     """A dated handoff for a seat's FIRST launch, written where stubs go (so the handoff gate accepts its
     location), built from the record alone: its path, None after the message the body printed. It says
-    outright that there is nothing to inherit, as a stub does."""
+    outright that there is nothing to inherit from an earlier session, as a stub does; with KICKOFF (an
+    absolute path), it points the successor at that written kickoff before anything else."""
     d = stub_dir()
     try:
         os.makedirs(d, exist_ok=True)
@@ -4962,6 +4975,10 @@ def write_first_launch_handoff(name: str):
     text = "# Handoff -- %s, FIRST LAUNCH (%s)\n\n" % (name, time.strftime("%Y-%m-%d %H:%M %Z", now))
     text += ("Generated by `fleet-canonicals init`. **This seat has never run: there is nothing to\n"
              "inherit**, and no earlier session or handoff describes work it did.\n\n")
+    if kickoff:
+        text += ("## The kickoff\n\n"
+                 "The seat was set up from a written kickoff: **read it first**, and take its direction over\n"
+                 "the generic advice at the end of this file.\n\n- %s\n\n" % kickoff)
     text += "## What the fleet record declares\n\n"
     for v in ("canonicalIdentity", "canonicalLaunchDir", "canonicalLaunchModel"):
         rc, val = DECL("--canonical", name, v)
@@ -4982,18 +4999,27 @@ def cmd_init(args: list) -> int:
     seat that has run and wrong for one that never has: there is no park to point at. This writes the one
     handoff a first launch can honestly have, from the record, and refuses wherever the seat may have run
     before, since a generated handoff would then hide the real one."""
-    name, up, dry = "", 0, 0
-    for a in args:
+    name, up, dry, kickoff = "", 0, 0, ""
+    usage = "(usage: init [--up] [--dry-run] [--handoff <kickoff>] <name>)"
+    i = 0
+    while i < len(args):
+        a = args[i]
         if a == "--up":
             up = 1
         elif a == "--dry-run":
             dry = 1
+        elif a == "--handoff":
+            if i + 1 >= len(args) or not args[i + 1]:
+                die("init: --handoff needs the path of the seat's written kickoff %s" % usage)
+            kickoff = args[i + 1]
+            i += 1
         elif a.startswith("-"):
-            die("init: unknown option '%s' (usage: init [--up] [--dry-run] <name>)" % a)
+            die("init: unknown option '%s' %s" % (a, usage))
         else:
             if name:
                 die("init: one name at a time")
             name = a
+        i += 1
     if not name:
         die("init: need a canonical name")
     if name not in expected_names():
@@ -5016,11 +5042,36 @@ def cmd_init(args: list) -> int:
         die("init: '%s' is not completely declared (fleet-decl --check, project %s):\n%s" % (name, proj, mine))
     if launch_desc(name) is None:
         die("init: %s" % launch_desc_refusal("'%s' is not fully declared in the fleet record" % name))
+    # THE KICKOFF must be a file a launch could name (location, and committed where it sits in git), so
+    # the first-launch handoff never points a successor at something the gate itself would refuse.
+    kick_abs = ""
+    if kickoff:
+        if not os.path.isfile(kickoff):
+            die("init: --handoff: no such file: %s" % kickoff)
+        why = handoff_problem(kickoff)
+        if why is not None:
+            die("init: --handoff: the kickoff %s" % why)
+        kd = cd_pwd(dirname(kickoff))
+        if kd is None:
+            die("init: --handoff: cannot resolve %s" % kickoff)
+        kick_abs = "%s/%s" % (kd, basename(kickoff))
     ptr = pointer_path(name)
     if os.path.exists(ptr):
-        die("init: '%s' already has a handoff pointer (%s), so it is not a first launch.\n"
-            "  Use: fleet-canonicals up %s   (or record its handoff with: fleet-canonicals handoff %s --set <path>)"
-            % (name, ptr, name, name))
+        # A pointer means the seat may have a real handoff, which a generated one would hide. The one
+        # exception: the pointer already names the kickoff given, which the generated handoff points at.
+        cur = read_pointer(name)
+        if not kick_abs:
+            die("init: '%s' already has a handoff pointer (%s), so it is not a first launch.\n"
+                "  If the seat has NEVER RUN and the pointer names its written kickoff, wrap that kickoff:\n"
+                "      fleet-canonicals init --handoff %s %s\n"
+                "  Otherwise: fleet-canonicals up %s   (or record its handoff with: fleet-canonicals handoff %s --set <path>)"
+                % (name, ptr, cur or "<path>", name, name, name))
+        if not cur or not os.path.exists(cur) or os.path.realpath(cur) != os.path.realpath(kick_abs):
+            die("init: '%s''s pointer names a different handoff than --handoff, which this would hide:\n"
+                "      recorded   %s\n"
+                "      --handoff  %s\n"
+                "  Record the kickoff first if it is the right one: fleet-canonicals handoff %s --set %s"
+                % (name, cur or "(unreadable)", kick_abs, name, kick_abs))
     t = transcript_under_launch_dir(name)
     if t:
         die("init: '%s' has a session transcript, so it has run before: %s\n"
@@ -5030,7 +5081,7 @@ def cmd_init(args: list) -> int:
         if up != 0:
             out("would start %-20s %s\n" % (name, launch_desc(name)))
         return 0
-    fp = write_first_launch_handoff(name)
+    fp = write_first_launch_handoff(name, kick_abs)
     if fp is None:
         die("init: could not write the first-launch handoff")
     import io

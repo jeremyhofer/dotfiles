@@ -559,7 +559,7 @@ def test_the_entry_points_claude_bin_resolves(fx):
         chk(p.stdout.rstrip("\n") == want, label, "claude_bin gave %r (rc=%s)" % (p.stdout, p.returncode))
 
 
-USAGE_SHA256 = "27f705b53d7aacbfbde91b2bf11d5336a8467710e8f47ce00e28fcc7c563e2ba"
+USAGE_SHA256 = "c6a30678e554f73067b7b85c2f53948c2dbd95bee2aeec21f97d6bd18dd9113f"
 
 
 def _help_run(*args):
@@ -579,7 +579,7 @@ def test_help_forms_print_the_usage_on_stdout(fx):
     # The text itself is the interface (callers and people read it), so it is pinned whole: the digest was that
     # of the usage the bash original printed, and a deliberate change to the help updates it with the text.
     digest = hashlib.sha256(first.encode("utf-8")).hexdigest()
-    chk(digest == USAGE_SHA256 and first.count("\n") == 317, "help prints the usage text the bash original printed",
+    chk(digest == USAGE_SHA256 and first.count("\n") == 324, "help prints the usage text the bash original printed",
         "help text differs from the pinned usage: sha256 %s, %d lines" % (digest, first.count("\n")))
     for args in ((), ("",), ("help",), ("-h",), ("--help",), ("help", "up"), ("-h", "--bogus")):
         rc, o, e = _help_run(*args)
@@ -1142,6 +1142,73 @@ def test_init_writes_a_first_launch_handoff_for_a_never_launched_seat(fx, gate):
     r = initfc("init", "--up", "theta-canonical")
     chk(r.rc == 0 and seq(r.out, "starting", "theta-canonical") and "theta-canonical" in fx.launches(),
         "init --up launches the seat", "init --up (rc=%s): %s" % (r.rc, r.out))
+
+
+def test_init_handoff_starts_a_seat_whose_committed_kickoff_is_already_recorded(fx, gate):
+    # A seat set up from a written kickoff, recorded with `handoff --set` and never launched: `init`
+    # refuses it (it has a pointer) and the launch gate passes a seat with no transcript only on init's
+    # first-launch file, so before `init --handoff` it started only by `up --force` from a terminal.
+    itd = fx.T / "inith-transcripts"
+    itd.mkdir()
+    ptr = gate.gstate / "theta-canonical.handoff"
+    stage = gate.gstate / "handoff-staging"
+    stage.mkdir(parents=True, exist_ok=True)
+    kick = stage / "theta-kickoff.md"
+    kick.write_text("# theta kickoff\n\nread the project's register first\n")
+    other = stage / "theta-other.md"
+    other.write_text("# another handoff\n")
+    stray = fx.T / "stray-kickoff.md"
+    stray.write_text("# not in any handoff tree\n")
+
+    def initfc(*args, env=None):
+        return gate.zfc(*args, listing=gate.empty, env=dict({"FLEET_TRANSCRIPT_DIR": itd}, **(env or {})))
+
+    r = initfc("handoff", "theta-canonical", "--set", kick)
+    chk(r.rc == 0, "the kickoff is recorded", "handoff --set (rc=%s): %s" % (r.rc, r.out))
+    r = initfc("up", "theta-canonical", "--dry-run")
+    chk(r.rc != 0 and "works only from a terminal" in r.out and "init --handoff" in r.out,
+        "the launch gate's refusal says --force is a terminal's and names init --handoff",
+        "up over a recorded kickoff (rc=%s): %s" % (r.rc, r.out))
+    r = initfc("init", "theta-canonical")
+    chk(r.rc != 0 and "already has a handoff pointer" in r.out and "init --handoff" in r.out,
+        "plain init still refuses a seat with a pointer, and names --handoff", "plain init (rc=%s): %s" % (r.rc, r.out))
+    r = initfc("init", "--handoff", other, "theta-canonical")
+    chk(r.rc != 0 and "names a different handoff" in r.out and initfc("handoff", "theta-canonical").out.strip() == str(kick),
+        "init --handoff refuses when the recorded pointer names another file, and leaves it",
+        "init --handoff over another pointer (rc=%s): %s" % (r.rc, r.out))
+    ptr.unlink()
+    # The fixture searches the whole temp root for placed handoffs; narrowed, the stray file is outside.
+    r = initfc("init", "--handoff", stray, "theta-canonical", env={"FLEET_HANDOFFS_SEARCH": fx.T / "no-tree", "FLEET_HANDOFFS_DIR": ""})
+    chk(r.rc != 0 and "outside the handoff directories" in r.out and not ptr.exists(),
+        "init --handoff refuses a kickoff a launch could not name", "init --handoff, stray file (rc=%s): %s" % (r.rc, r.out))
+    r = initfc("init", "--handoff", fx.T / "missing.md", "theta-canonical")
+    chk(r.rc != 0 and "no such file" in r.out and not ptr.exists(),
+        "init --handoff refuses a missing file", "init --handoff, missing file (rc=%s): %s" % (r.rc, r.out))
+    initfc("handoff", "theta-canonical", "--set", kick)
+    ikey = re.sub(r"[^A-Za-z0-9]", "-", str(fx.T / "theta"))
+    (itd / ikey).mkdir()
+    (itd / ikey / "s1.jsonl").write_text('{"type":"agent-name","agentName":"theta-canonical","sessionId":"s1"}\n')
+    r = initfc("init", "--handoff", kick, "theta-canonical")
+    chk(r.rc != 0 and "has a session transcript" in r.out, "init --handoff still refuses a seat that has run",
+        "init --handoff over a seat that has run (rc=%s): %s" % (r.rc, r.out))
+    shutil.rmtree(itd / ikey)
+    r = initfc("init", "--dry-run", "--handoff", kick, "theta-canonical")
+    chk(r.rc == 0 and "would init" in r.out and initfc("handoff", "theta-canonical").out.strip() == str(kick),
+        "init --handoff --dry-run checks and writes nothing", "dry run (rc=%s): %s" % (r.rc, r.out))
+    r = initfc("init", "--handoff", kick, "theta-canonical")
+    ih = initfc("handoff", "theta-canonical").out.strip()
+    body = Path(ih).read_text() if Path(ih).is_file() else ""
+    chk(r.rc == 0 and ih.endswith("theta-canonical-first-launch.md") and str(kick) in body and "read it first" in body,
+        "init --handoff writes a first-launch handoff naming the kickoff and records it",
+        "init --handoff (rc=%s): %s / pointer %s / body %s" % (r.rc, r.out, ih, body))
+    r = initfc("up", "theta-canonical", "--dry-run")
+    chk(r.rc == 0 and seq(r.out, "would start", "theta-canonical"), "after init --handoff, up accepts the seat",
+        "up after init --handoff (rc=%s): %s" % (r.rc, r.out))
+    # With no pointer at all, --handoff works the same way.
+    ptr.unlink()
+    r = initfc("init", "--handoff", kick, "theta-canonical")
+    chk(r.rc == 0 and str(kick) in Path(initfc("handoff", "theta-canonical").out.strip()).read_text(),
+        "init --handoff works on a seat with no pointer", "init --handoff, no pointer (rc=%s): %s" % (r.rc, r.out))
 
 
 def test_the_transcript_directory_follows_a_launch_directory_with_dot_dot_and_links(fx, gate):

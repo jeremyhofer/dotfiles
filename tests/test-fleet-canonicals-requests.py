@@ -1644,6 +1644,67 @@ def test_serve_init(fleet):
         "the served init writes the first-launch handoff and launches the seat: %s / %s" % (fleet.claude_calls(), pointer)
 
 
+def _init_with(fleet, rid, handoff=None):
+    """gamma never ran, and its pointer names its written kickoff (committed in the world, a handoff
+    tree): the seat the first-launch deadlock was about."""
+    shutil.copy(fleet.S / "state-template" / "gamma-canonical.handoff", fleet.state / "gamma-canonical.handoff")
+    doc = {"id": rid, "time": int(time.time()), "verb": "init", "name": "gamma-canonical", "reason": "test",
+           "requester": "director-canonical"}
+    if handoff is not None:
+        doc["handoff"] = handoff
+    fleet.qp(rid, "request", "director-canonical").write_text(json.dumps(doc))
+
+
+def test_serve_init_with_a_handoff_starts_a_seat_whose_kickoff_is_recorded(fleet):
+    """A never-launched seat whose kickoff is recorded: a plain init fails (it has a pointer), and
+    `request init --handoff <kickoff>` reaches `init --handoff`, which wraps the kickoff and launches."""
+    kick = str(fleet.S / "gamma.handoff.md")
+    _init_with(fleet, "r-ih1")
+    fleet.serve()
+    fleet.expect("r-ih1", "failed", "", "control: a plain init over a recorded kickoff fails")
+    assert "already has a handoff pointer" in fleet.result("r-ih1", "output"), fleet.result_doc("r-ih1")
+    _init_with(fleet, "r-ih2", kick)
+    fleet.serve()
+    fleet.expect("r-ih2", "done", "", "an init request carrying the kickoff is served")
+    pointer = fleet.fc("handoff", "gamma-canonical").out.strip()
+    assert "--bg -n gamma-canonical" in fleet.claude_calls() and pointer.endswith("first-launch.md") \
+        and kick in Path(pointer).read_text(), (fleet.claude_calls(), pointer)
+    assert fleet.result("r-ih2", "handoff") == kick and fleet.audit_lines()[-1].get("handoff") == kick, \
+        "the result and the audit line name the kickoff: %s" % fleet.audit_lines()[-1]
+
+
+@pytest.mark.parametrize("handoff,why", [("relative/kickoff.md", "absolute"), ("", "non-empty"), (7, "non-empty")])
+def test_serve_refuses_a_malformed_handoff(fleet, handoff, why):
+    _init_with(fleet, "r-ih3", handoff)
+    fleet.serve()
+    fleet.expect("r-ih3", "refused", "shape", "a malformed handoff is refused")
+    assert why in fleet.result("r-ih3", "detail"), fleet.result_doc("r-ih3")
+
+
+def test_serve_refuses_a_handoff_on_a_verb_other_than_init(fleet):
+    fleet.qp("r-ih4", "request", "director-canonical").write_text(json.dumps(
+        {"id": "r-ih4", "time": int(time.time()), "verb": "up", "name": "gamma-canonical", "reason": "test",
+         "requester": "director-canonical", "handoff": str(fleet.S / "gamma.handoff.md")}))
+    fleet.serve()
+    fleet.expect("r-ih4", "refused", "shape", "a handoff on an up request is refused")
+
+
+def test_request_init_handoff_is_stored_absolute(fleet, monkeypatch):
+    monkeypatch.chdir(fleet.S)
+    r = fleet.request("init", "gamma-canonical", "--reason", "first launch", "--handoff", "gamma.handoff.md",
+                      "--as", "director-canonical")
+    assert r.status == 0, r
+    doc = json.loads(fleet.queued()[0].read_text())
+    # Absolute, and the same file: on macOS the working directory reads back physical (/private/var).
+    assert doc["handoff"].startswith("/") and os.path.samefile(doc["handoff"], fleet.S / "gamma.handoff.md"), doc
+
+
+@pytest.mark.parametrize("verb", ["up", "down", "refresh", "resume"])
+def test_request_handoff_is_refused_on_a_verb_other_than_init(fleet, verb):
+    r = fleet.request(verb, "gamma-canonical", "--reason", "r", "--handoff", "/x.md", "--as", "director-canonical")
+    assert r.status == 2 and "--handoff" in r.out and not fleet.queued(), (verb, r)
+
+
 # ================================================================= serve: usage and trust
 
 def _usage_files(fleet, first, second, resets_first, resets_second, written=None):
@@ -4318,6 +4379,12 @@ MUTANTS = [
      "    append_audit(entry)\n    ctx.audit.append(entry)\n", "    ctx.audit.append(entry)\n", "test_serve_a_valid_request_runs_its_verb"),
     ("runner-init", "init does not launch the seat",
      'extra = ["--up"] if req["verb"] == "init" else []', "extra = []", "test_serve_init"),
+    ("runner-init-handoff", "init does not pass the requested kickoff",
+     '    if req.get("handoff"):\n        extra += ["--handoff", req["handoff"]]', "    if False:\n        pass",
+     "test_serve_init_with_a_handoff_starts_a_seat_whose_kickoff_is_recorded"),
+    ("shape-handoff-verb", "a handoff is accepted on a verb other than init",
+     "        if req[\"verb\"] != \"init\":\n            return f\"malformed: a '{req['verb']}' request carries no handoff (only init does)\"",
+     "        pass", "test_serve_refuses_a_handoff_on_a_verb_other_than_init"),
     ("runner-path", "a launched session inherits the queue's uv environment",
      "             if d and os.path.realpath(d) != own_bin]", "             if d]",
      "test_child_env_strips_its_own_environment_inside_a_virtual_environment"),

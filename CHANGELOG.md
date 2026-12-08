@@ -42,6 +42,20 @@ or one no longer refuses what it should. Without the key nothing deploys and the
 checks skip. Before turning it on, install every version the machine's projects pin and approve each
 file they load with `_.file`: `docs/reference/private-layer.md`, "mise's strict setup".
 
+---
+
+## 2026-12-08 (`fleet-canonicals init --handoff`: a first launch from a written kickoff; nothing to do)
+
+Nothing to do. A seat whose written kickoff was recorded with `handoff --set` before it ever ran
+could start only by `up --force` from a terminal: `init` refused it for having a pointer, and the
+launch gate passes a seat with no transcript only on `init`'s first-launch handoff. `init --handoff
+<kickoff> <name>` now wraps that kickoff in a first-launch handoff and records it, accepting a
+pointer that already names the same file and refusing one that names another. `request init <name>
+--handoff <kickoff>` carries it through the queue. The gate's refusal names both, and says `--force`
+works only from a terminal (`docs/reference/fleet-sessions.md`).
+
+---
+
 ## 2026-12-08 (`image-bump` moves an image built from source; nothing to do)
 
 Nothing to do. A descriptor with a `built` field (the tool's BUILT IMAGES section, `image-bump
@@ -65,10 +79,12 @@ starts that has the key sets the variable back to false itself. Each agent reloa
 
 ---
 
-## 2026-12-08 (a repository's kind for fleet-readout, `readoutKind`; declare it in the manifest)
+## 2026-12-08 (a repository's kind for fleet-readout, `readoutKind`; optional, nothing to do)
 
-**ACTION** (the private overlay's manifest): declare `readoutKind: product` or `readoutKind: tooling`
-on each manifest repository whose work the weekly readout should split. `fleet-readout week`'s
+Nothing to do unless your domain reads the weekly readout (`fleet-readout week`) and wants its
+points split. The key is optional, and a machine that never declares it loses nothing. Such a domain
+may declare `readoutKind: product` or `readoutKind: tooling` in its manifest on each repository
+whose work the weekly readout should split. `fleet-readout week`'s
 "what it bought" table gains two columns, feature points and tooling points, both a model like the
 points beside them: a `tooling` repository's points are all tooling; a `product` repository's split
 between feature and tooling in proportion to its feat+fix and tooling commit counts, with docs and
