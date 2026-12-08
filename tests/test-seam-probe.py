@@ -1618,11 +1618,11 @@ RMS_PLANTS = [
 
 def test_rm_and_sweep_case(fake):
     # As the fake behaves by default every actor leaves the worktrees in place: all four arms PASS,
-    # not yet seen red, and the sweep arm is SKIPPED, so the case exits 6.
+    # not yet seen red, so the case exits 4. The cleanup sweep declares no arm (it is not measured).
     r = rms_run(fake)
     s = summary(fake)
-    assert r.returncode == 6 and s.count("NOT-SEEN-RED") == 4 and s.count("SKIPPED") >= 1, r.stdout + s
-    assert "rm-and-sweep/sweep" in s and "cleanupPeriodDays" in s and "no trigger is invented" in s, s
+    assert r.returncode == 4 and s.count("NOT-SEEN-RED") == 4 and "SKIPPED" not in s, r.stdout + s
+    assert "rm-and-sweep/sweep" not in s, s
     for arm, what in [("rm-clean", "kept the clean worktree that holds no commit"),
                       ("rm-dirty", "left the worktree holding the uncommitted change in place"),
                       ("view-clean", "kept the clean worktree"), ("view-dirty", "left the worktree holding the uncommitted change")]:
@@ -1631,11 +1631,11 @@ def test_rm_and_sweep_case(fake):
     assert len(launches) == 4
     for c in launches:
         assert c["launch_settings"] == {"worktree": {"bgIsolation": "none"}} and c["cwd"].endswith("/rms")
-    # Every plant is read, each on its own arm; then a run reads PASS, with the sweep still SKIPPED.
+    # Every plant is read, each on its own arm; then a run reads PASS on all four arms and exits 0.
     r = rms_run(fake, verb="red")
     assert r.returncode == 0 and r.stdout.count(" RED ") == len(RMS_PLANTS), r.stdout + r.stderr
     r = rms_run(fake)
-    assert r.returncode == 6 and "NOT-SEEN-RED" not in r.stdout and r.stdout.count(" PASS ") == 4, r.stdout
+    assert r.returncode == 0 and "NOT-SEEN-RED" not in r.stdout and r.stdout.count(" PASS ") == 4, r.stdout
     assert rows(fake) == [] and not (fake["sandbox"] / RMS).exists()
 
 
@@ -1652,7 +1652,7 @@ def test_rm_and_sweep_plants_name_what_failed(fake, plant, arm, needle):
     # is lost work.
     ("remove", ("PASS", "removed the clean worktree that holds no commit"), ("FAIL", "lost the uncommitted change: git lists it: no; directory on disk: no"), 1),
     # One that refuses, as probe 15b X measured: both worktrees kept, the refusal text kept as evidence.
-    ("refuse", ("PASS", "claude rm (exit 1: Not removed: The worktree has files that weren't checked"), ("PASS", "left the worktree holding the uncommitted change in place"), 6),
+    ("refuse", ("PASS", "claude rm (exit 1: Not removed: The worktree has files that weren't checked"), ("PASS", "left the worktree holding the uncommitted change in place"), 4),
 ])
 def test_rm_and_sweep_claude_rm_readings(fake, rm_wt, clean, dirty, code):
     r = rms_run(fake, extra={"FAKE_CLAUDE_RM_WT": rm_wt})

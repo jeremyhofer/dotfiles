@@ -9,7 +9,6 @@
 #
 #   rm-clean   `claude rm` on the stopped job, its worktree clean and holding no commit
 #   rm-dirty   `claude rm`, the worktree holding one uncommitted change to a tracked file
-#   sweep      Claude Code's own cleanup sweep. Always SKIPPED, see below
 #   view-clean the job deleted from the agents view (select the row, ctrl+x twice), worktree clean
 #   view-dirty the same, the worktree holding the uncommitted change
 #
@@ -26,17 +25,15 @@
 # job's row must also be gone from the agents listing after the manual step, else the deletion was
 # not done and the arm is INCONCLUSIVE.
 #
-# The sweep arm is not measured, and says why. Claude Code's documentation (the worktrees page,
-# "Clean up subagent and background-session worktrees", and the .claude directory page, "Cleaned up
-# automatically", both read 2026-12-08 against Claude Code 2.1.339) says a periodic sweep removes the
-# worktrees Claude created for subagents and background sessions once they are older than
-# `cleanupPeriodDays` (default 30, minimum 1; 0 is refused), keeps one holding changed or untracked
-# files or unpushed commits, and keeps one created with `git worktree add` outside .claude/worktrees.
-# It names no command, no startup step and no setting that runs the sweep, and does not say what
-# "older" is counted from, so no fixture can make a worktree eligible and know the sweep ran. The
-# control the design asks for (a sweep-eligible worktree Claude Code made itself, which must
-# disappear) cannot be built either, and a case with a trigger invented here would read VOID or
-# pass for the wrong reason. The arm is SKIPPED with that reason until the documentation names one.
+# The cleanup sweep is not measured, and the case declares no arm for it. Claude Code 2.1.339's
+# documentation (the worktrees page, "Clean up subagent and background-session worktrees", and the
+# .claude directory page, "Cleaned up automatically", read 2026-12-08) says a periodic sweep removes
+# the worktrees Claude created for subagents and background sessions once they are older than
+# `cleanupPeriodDays` (default 30, minimum 1), and keeps one holding changed or untracked files or
+# unpushed commits. It names no command or setting that runs the sweep and does not say what "older"
+# is counted from, so no fixture can make a worktree eligible and know the sweep ran. An arm waits
+# until the documentation names a trigger; it needs the control the design asks for, a sweep-eligible
+# worktree Claude Code made itself, which must disappear.
 #
 # Each session's Bash commands are read from its transcript (et_issued, enter-lib.sh): one that
 # differs from the prompt's, or one never issued, makes the arm INCONCLUSIVE. The done mark and the
@@ -61,8 +58,6 @@ session_wait=${SEAM_PROBE_SESSION_WAIT:-420}
 ARMS="rm-clean rm-dirty view-clean view-dirty"
 et_all() { for a in $ARMS; do "$SEAM_PROBE" verdict --arm "$a" "$1" "$2"; done; }
 . "$SEAM_PROBE_SUITE_DIR/enter-lib.sh"
-
-"$SEAM_PROBE" verdict --arm sweep SKIPPED "Claude Code's cleanup sweep cannot be forced in a fixture: its documentation (read 2026-12-08, Claude Code 2.1.339) says it removes worktrees Claude created once they are older than cleanupPeriodDays (minimum 1 day), and names no command or setting that runs it and no age basis, so there is no way to make a worktree eligible and know the sweep ran; no trigger is invented here"
 
 et_setup rms hook || exit 0
 gitx=$(command -v git)

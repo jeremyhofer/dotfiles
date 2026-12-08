@@ -36,8 +36,9 @@ Entries are newest first.
 
 A new case measures what `claude rm` and an agents-view deletion do to a worktree that worktrunk's
 plugin made through `EnterWorktree` by name, holding no commit or an uncommitted change. The agents
-view arms use a manual step. The `sweep` arm is always SKIPPED, since Claude Code documents no way to
-run its cleanup sweep. The tool gains `seam-probe evidence listed SESSION` (is the job's row still in
+view arms use a manual step. The cleanup sweep is not measured: Claude Code 2.1.339's docs (worktrees
+page, read 2026-12-08) name no command or setting that triggers it and no age basis, so an arm
+waits until one is documented. The tool gains `seam-probe evidence listed SESSION` (is the job's row still in
 the agents listing) and, for its tests, `SEAM_PROBE_MANUAL_AUTO_RUN`. The case needs its own fixture
 trusted once (`seam-probe trust worktree-takeover`) and its worktrunk hook approved, and reads
 NOT-SEEN-RED until `seam-probe verify worktree-takeover rm-and-sweep` runs from a plain terminal.

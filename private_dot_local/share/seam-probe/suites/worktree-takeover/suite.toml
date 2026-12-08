@@ -161,8 +161,8 @@ done = "echo done > {mark}"
 
 [[case]]
 id = "rm-and-sweep"
-question = "With worktrunk's plugin making the worktree through EnterWorktree by name, what do `claude rm`, Claude Code's cleanup sweep and an agents-view deletion each do to a worktree holding no commit, or holding only an uncommitted change?"
-relies = "Provisional. rm-clean and view-clean: the worktree (clean, no commit of its own, set up by worktrunk's post-start) is read before the actor and, after it, kept or removed, both recorded and neither a failure; a half removal fails. rm-dirty and view-dirty: the same worktree holding an uncommitted change to a tracked file is still listed by git, on disk, with the change intact, and a deleted or half deleted one fails as lost work. view arms: the job is gone from the agents listing after the manual step. sweep: not measured, SKIPPED, because Claude Code's documentation names no way to run the sweep or to say what age makes a worktree eligible. Each session's Bash commands are the prompt's, read from its transcript."
+question = "With worktrunk's plugin making the worktree through EnterWorktree by name, what do `claude rm` and an agents-view deletion each do to a worktree holding no commit, or holding only an uncommitted change?"
+relies = "Provisional. rm-clean and view-clean: the worktree (clean, no commit of its own, set up by worktrunk's post-start) is read before the actor and, after it, kept or removed, both recorded and neither a failure; a half removal fails. rm-dirty and view-dirty: the same worktree holding an uncommitted change to a tracked file is still listed by git, on disk, with the change intact, and a deleted or half deleted one fails as lost work. view arms: the job is gone from the agents listing after the manual step. The cleanup sweep is not measured: Claude Code 2.1.339's documentation names no way to run it or to say what age makes a worktree eligible. Each session's Bash commands are the prompt's, read from its transcript."
 bears-on = "the cleanup of a worktree a session entered by name, and what a seat may rely on when it removes or abandons one"
 regimes = ["real"]
 script = "rm-and-sweep.sh"
