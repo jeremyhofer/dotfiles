@@ -1,13 +1,15 @@
-"""What both seam-probe suites share: the tool loaded and started (a plain, precompiled copy), the
-case-directory fixture `env`, the fake `claude` with its fixture `fake`, and the few helpers both use.
+"""What the seam-probe suites share: the tool loaded and started (a plain, precompiled copy), the
+case-directory fixture `env`, the fake `claude` with its fixture `fake`, and the few helpers more than one uses.
 
 The seam-probe tests were one suite until it ran over the apply's one-suite budget of 120 s
 (`docs/reference/decisions.md`), measured on the workstation 2026-12-05 at 83 to 131 s with the
 same cases. They are now two suites, which Nx runs in parallel lanes: `test-seam-probe.py` (the
 declarations, verdicts, sessions, the worktree and grant cases) and `test-seam-probe-lifecycle.py`
 (bootstrap-timeout, session term, the session-lifecycle cases, completion-hold and attached-stop).
-This file holds no tests; each suite imports what it uses by name, so a reader sees where each
-name comes from. Both suites' lines in `tests/coverage.map` claim it.
+On 2026-12-08 the first was over the budget again on the home Mac's 3 workers (115 s wall against
+335 s of summed test time), and its enter-name, enter-path and rm-and-sweep cases became a third,
+`test-seam-probe-takeover.py`. This file holds no tests; each suite imports what it uses by name,
+so a reader sees where each name comes from. All three suites' lines in `tests/coverage.map` claim it.
 """
 import atexit
 import importlib.machinery

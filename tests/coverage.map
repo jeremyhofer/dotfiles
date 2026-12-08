@@ -53,8 +53,10 @@ slow test-fleet-repo.sh
 # seam-probe, split in two on 2026-12-06 (one suite was 83 to 131 s in the workstation's post runs of
 # 2026-12-05): alone at 8 workers, 70 s and 42 s; run together at 5 workers each, as post runs them,
 # 124 s and 118 s under another seat's load. The lifecycle half is declared slow on the loaded figure,
-# so `nightly` may print that it measured fast alone.
-slow test-seam-probe.py test-seam-probe-lifecycle.py
+# so `nightly` may print that it measured fast alone. Split again on 2026-12-08, the first half's
+# enter-name, enter-path and rm-and-sweep cases (151 of its 335 case-seconds) becoming the takeover
+# half: at 3 workers, as the home Mac runs it, the first half was 115 s wall on the workstation.
+slow test-seam-probe.py test-seam-probe-lifecycle.py test-seam-probe-takeover.py
 # 107 s
 slow test-apply-suites.py
 # 100 s, 97 s
@@ -202,6 +204,7 @@ test-loop-time.py                   private_dot_local/bin/executable_loop-time p
 test-loop-declarations.py           private_dot_local/bin/executable_loop-time loops/*.toml tests/test-* tools/nx/suites.js
 test-seam-probe.py                  private_dot_local/bin/executable_seam-probe private_dot_local/share/seam-probe/** tests/seam_probe_lib.py
 test-seam-probe-lifecycle.py        private_dot_local/bin/executable_seam-probe private_dot_local/share/seam-probe/** tests/seam_probe_lib.py
+test-seam-probe-takeover.py         private_dot_local/bin/executable_seam-probe private_dot_local/share/seam-probe/** tests/seam_probe_lib.py
 test-seam-probe-classify.py         private_dot_local/share/seam-probe/suites/session-lifecycle/classify.py
 test-fleet-slot.py                  private_dot_local/bin/executable_fleet-slot private_dot_local/bin/executable_fleet-decl
 # disk-audit reads the repository's own fleet-manifest rule only through its documentation, and its daily timer unit is a deployed file the suite does not render.

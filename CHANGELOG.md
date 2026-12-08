@@ -32,6 +32,23 @@ Entries are newest first.
 
 ---
 
+## 2026-12-08 (seam-probe's tests are three suites; ACTION for a machine whose `postApplySkip` names the seam-probe suites: add `seam-probe-takeover`)
+
+`tests/test-seam-probe.py` was over the one-suite budget of 120 s again on the home Mac, which runs
+it on 3 workers: 115 s wall on the workstation at 3 workers, against 335 s of summed test time. It
+is now three suites, which run in parallel lanes. `test-seam-probe-takeover.py` takes the
+enter-name, enter-path and rm-and-sweep cases (151 of the 335 seconds). `test-seam-probe.py` and
+`test-seam-probe-lifecycle.py` keep the rest, and what they share stays in `tests/seam_probe_lib.py`.
+Every test is kept, with the same ids: the first half's 240 are now 203 and 37, and the lifecycle
+suite's 71 are unchanged.
+
+**ACTION**, only for a machine that leaves seam-probe out of its post-apply run: `postApplySkip`
+matches suite names exactly, so a list naming the first two now leaves out only those. Run
+`chezmoi init` and list all three: `postApplySkip = ["seam-probe", "seam-probe-lifecycle",
+"seam-probe-takeover"]` under `[data]`. Until then, that machine's post runs the takeover suite.
+
+---
+
 ## 2026-12-08 (seam-probe: `rm-and-sweep` in `worktree-takeover`; nothing to do)
 
 A new case measures what `claude rm` and an agents-view deletion do to a worktree that worktrunk's

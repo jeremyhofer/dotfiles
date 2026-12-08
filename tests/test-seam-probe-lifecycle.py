@@ -3,7 +3,7 @@
 # requires-python = ">=3.12"
 # dependencies = ["pytest==8.4.2", "pytest-xdist==3.8.0"]
 # ///
-"""Tests for seam-probe, its second suite: bootstrap-timeout, `session term`, the session-lifecycle
+"""Tests for seam-probe, one of its three suites: bootstrap-timeout, `session term`, the session-lifecycle
 cases (idle-holders and its kin, on a fake clock), completion-hold and attached-stop, each end to end
 against the fake `claude`. Split from `test-seam-probe.py` to keep each suite under the apply's
 one-suite budget (the split and what is shared: `seam_probe_lib.py`'s docstring). As there, every
