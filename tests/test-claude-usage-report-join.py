@@ -383,6 +383,29 @@ def test_history_paragraph_entries(tree):
         assert outside not in out
 
 
+def test_history_list_item_entries(tree):
+    """A register may write each History entry as a list item opening with its date in bold; one
+    counts only in a History with no dated heading."""
+    reg = tree["a"] / "docs" / "register"
+    (reg / "ABC-0005.md").write_text(
+        "---\nid: ABC-0005\n---\n\n## Body\n\n- **2026-10-16 (10:31):** body item, not history\n\n"
+        "## History\n\n"
+        "- **2026-10-16 (10:32):** item timed\n"
+        "- **2026-10-16**, item untimed\n"
+        "- 2026-10-16 10:33 — not bold, not an entry\n"
+        "- **2026-10-16 (12:30):** item after window\n")
+    (reg / "ABC-0006.md").write_text(
+        "---\nid: ABC-0006\n---\n\n## History\n\n### 2026-10-01 — lessons\n\n"
+        "- **2026-10-16**, a lesson under a heading, not an entry\n")
+    a = row(section(join(tree), "2026-10-16"), "~/repo-a")
+    assert a["register"] == "4"                  # the fixture's 2 and two list entries
+    out = join(tree, "--detail")
+    for want in ("10:32 ABC-0005 item timed", "--:-- ABC-0005 item untimed"):
+        assert "register " + want in out, want
+    for outside in ("not history", "not an entry", "item after window"):
+        assert outside not in out
+
+
 def test_without_detail_no_subject_title_or_note_text(tree):
     out = join(tree)
     for text in ("subject-in-window", "side branch work", "unmerged side", "opened the thing",

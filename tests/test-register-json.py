@@ -11,7 +11,8 @@ Run: python3 tests/apply-suites.py run suite-register-json
 What is held: `list --json` prints one JSON array with one object per selected entry (`--open`,
 `--status` and `--match` select as the text list does; an empty selection is `[]`), each with the
 keys id, status, owner, title, folder, tasks_open, tasks_total (counted inside `### Tasks` only),
-last_history, bytes, over_rolloff (past the roll-history limit), done (the first sentence of the
+last_history (the newest date among History's `### YYYY-MM-DD` headings, `- **YYYY-MM-DD` list
+items (only in a History with no dated heading) and paragraphs opening with a date), bytes, over_rolloff (past the roll-history limit), done (the first sentence of the
 Definition of done) and next (the first Next action paragraph). `health --json` prints an array of
 {id, kind, text} whose `text` values are exactly the lines the text report prints, in order, and
 whose kinds name the finding. `stats --json` prints one object of status -> count (a status with no entries is absent) plus
@@ -119,6 +120,39 @@ def test_last_history_is_the_last_dated_heading(root):
     out = listing(root)
     assert out[0]["last_history"] == "2026-11-05"
     assert out[1]["last_history"] == ""
+
+
+PARAGRAPHS = ("### 2026-10-01 — an early heading\n\nx\n\n"
+              "2026-11-20 12:45 — a dated paragraph,\nwrapped onto a second line.\n\n"
+              "2026-11-23 09:00 — the newest.\n\n"
+              "A paragraph that cites 2026-12-01 mid-line.\n"
+              "2026-12-02 opens a line inside a paragraph, so it dates nothing.\n\n"
+              "```\n\n2026-12-03 inside a fence\n```\n")
+
+
+@pytest.mark.parametrize("history,want", [
+    (PARAGRAPHS, "2026-11-23"),
+    ("2026-11-04 10:00 — the only entry, as a paragraph\n", "2026-11-04"),
+    ("- **2026-12-02 (15:46):** filed\n- **2026-12-03 (06:31):** next item\n", "2026-12-03"),
+    ("### 2026-11-01 — x\n\n- a plain list item\n- 2026-12-05 not bold, so not an entry\n",
+     "2026-11-01"),
+    ("### 2026-11-01 — lessons\n\n- **2026-12-06**, a lesson listed under a heading\n", "2026-11-01"),
+    ("2026-11-01 10:00 — a paragraph\n\n- **2026-12-06**, a list item beside it\n", "2026-12-06"),
+    ("### 2026-11-09 — newer, but first\n\nx\n\n### 2026-11-02 — older\n\ny\n", "2026-11-09"),
+    ("### Notes\n\nno date\n\n### 2026-11-07 — dated\n", "2026-11-07"),
+])
+def test_last_history_reads_headings_and_dated_paragraphs(tmp_path, history, want):
+    r = tmp_path / "docs" / "register"
+    (tmp_path / ".git").mkdir()
+    entry(r, "ABC-0001", history=history)
+    assert listing(r)[0]["last_history"] == want
+
+
+def test_a_date_after_the_history_section_is_not_history(tmp_path):
+    r = tmp_path / "docs" / "register"
+    (tmp_path / ".git").mkdir()
+    entry(r, "ABC-0001", history="### 2026-11-02 — x\n\n## Appendix\n\n2026-12-09 not History\n")
+    assert listing(r)[0]["last_history"] == "2026-11-02"
 
 
 def test_over_rolloff_counts_bytes_past_the_roll_history_limit(root):

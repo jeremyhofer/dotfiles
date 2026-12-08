@@ -166,7 +166,10 @@ the same data as one JSON object (schema "claude-usage-report.join/1": a `days` 
                         the window, and --detail shows its time as `--:--`. A register that writes
                         each entry as a paragraph instead (`YYYY-MM-DD HH:MM - text`) is read the
                         same way: inside its `## History` section, a line after a blank line that
-                        opens with a date is an entry.
+                        opens with a date is an entry. So is a list item opening with the date in
+                        bold (`- **YYYY-MM-DD (HH:MM):** text`), but only in a History with no
+                        `### YYYY-MM-DD` heading: under a heading, such a list is that entry's
+                        content.
   --detail    After each day's table, per project: each commit (HH:MM, short hash, subject), each
               register History heading (HH:MM, the entry's id from its `id:` frontmatter or else its
               file name, the heading's title), and each work note (HH:MM, agent type, the note
@@ -1227,8 +1230,12 @@ JOIN_HEAD = ["project", "cacheR_M", "out_M", "proxy%", "reqs", "subs(o/s/h)", "h
 # " HH:MM — title". Many headings carry no time ("### YYYY-MM-DD — filed"); those are kept, untimed.
 HISTORY_RE = re.compile(r"^### (\d{4}-\d{2}-\d{2})(?![\d-])(.*)$")
 # Some registers write each History entry as a paragraph instead ("YYYY-MM-DD HH:MM — text"): a
-# line opening with a date, after a blank line, inside the "## History" section.
+# line opening with a date, after a blank line, inside the "## History" section. Others write a list
+# item opening with the date in bold ("- **YYYY-MM-DD (HH:MM):** text"); one counts only in a History
+# with no dated heading, since under a heading a bold-dated list is that entry's content (one
+# register lists each lesson by its date there). `register` reads the same three shapes.
 HISTORY_PARA_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})(?![\d-])(.*)$")
+HISTORY_ITEM_RE = re.compile(r"^- \*\*(\d{4}-\d{2}-\d{2})(?![\d-])(.*)$")
 HISTORY_TIME_RE = re.compile(r"^[\s,(]*(?:[—–-]\s*)?(\d{1,2}):(\d{2})(?!\d)")
 GIT_TIMEOUT = 30
 NOTE_CAP, FIT_CAP = 200, 80
@@ -1341,16 +1348,25 @@ def register_entries(root, t0, t1):
                     if m:
                         eid = m.group(1).strip("'\"")
                         break
-            in_history = False
+            in_history, history = False, set()
             for i, ln in enumerate(lines):
                 if ln.startswith("## "):
                     in_history = ln.strip() == "## History"
-                m = HISTORY_RE.match(ln.rstrip())
-                if not m and in_history and (i == 0 or not lines[i - 1].strip()):
-                    m = HISTORY_PARA_RE.match(ln.rstrip())
+                elif in_history:
+                    history.add(i)
+            items = not any(HISTORY_RE.match(lines[i].rstrip()) for i in history)
+            for i, ln in enumerate(lines):
+                ln = ln.rstrip()
+                m = HISTORY_RE.match(ln)
+                if not m and i in history and not lines[i - 1].strip():
+                    m = HISTORY_PARA_RE.match(ln)
+                if not m and items and i in history:
+                    m = HISTORY_ITEM_RE.match(ln)
                 if not m:
                     continue
-                hit = history_heading(m.group(1), m.group(2), t0, t1)
+                # A list item's closing bold ("(HH:MM):**") is not part of its title.
+                rest = m.group(2).replace("**", "", 1) if m.re is HISTORY_ITEM_RE else m.group(2)
+                hit = history_heading(m.group(1), rest, t0, t1)
                 if hit:
                     found.append((hit[0], eid, hit[2], hit[1]))
     return found

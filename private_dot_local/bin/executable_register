@@ -77,8 +77,9 @@ HEALTH REPORTS, each advisory. Besides the folder and cadence reports above, `he
     is what that field exempts from the register lint's blocking staleness check).
 
 JSON. `list --json` prints one array, an object per selected entry (id, status, owner, title, folder,
-    tasks_open and tasks_total from the `### Tasks` subsection, last_history, bytes, over_rolloff,
-    done, next); `health --json` prints an array of {id, kind, text}, where text is the line the
+    tasks_open and tasks_total from the `### Tasks` subsection, last_history (the newest date
+    among History's entries, each dated by a `### YYYY-MM-DD` heading, a `- **YYYY-MM-DD` list
+    item or a paragraph opening with the date), bytes, over_rolloff, done, next);`health --json` prints an array of {id, kind, text}, where text is the line the
     text report prints; `stats --json` prints one object of status -> count over the selected
     entries, plus `total` (a status with no entries is absent). The text output is unchanged
     without the flag.
@@ -413,13 +414,38 @@ def first_sentence(text):
     return m.group(1) if m else text
 
 
+# A History entry is dated in one of three shapes registers use: a heading ("### YYYY-MM-DD ..."),
+# a paragraph whose first line opens with the date ("YYYY-MM-DD HH:MM — text"), or a list item
+# opening with the date in bold ("- **YYYY-MM-DD (HH:MM):** text"). A list item counts only in a
+# History with no dated heading: under a heading, a bold-dated list is that entry's content (one
+# register lists each lesson by its date there). claude-usage-report's JOIN reads the same way.
+HISTORY_ENTRY_DATE = re.compile(r"(### +|- \*\*)?(\d{4}-\d{2}-\d{2})(?![\d-])")
+
+
 def last_history_date(e):
-    """The date of the last dated heading in `## History`, or ""."""
-    try:
-        _, _, blocks, _ = split_history(e.text)
-    except Refusal:
-        return ""
-    return block_date(blocks[-1]) if blocks else ""
+    """The newest date among `## History`'s dated entries (any of the three shapes), or "".
+    Lines inside a code fence are not entries."""
+    dates, items, headed, inside, fence, blank = [], [], False, False, False, True
+    for line in e.text.splitlines():
+        if FENCE.match(line):
+            fence = not fence
+            blank = False
+            continue
+        if fence:
+            continue
+        if line.startswith("## "):
+            inside = re.match(r"## History\s*$", line) is not None
+        elif inside:
+            m = HISTORY_ENTRY_DATE.match(line)
+            if m and m.group(1) == "- **":
+                items.append(m.group(2))
+            elif m and (m.group(1) or blank):
+                dates.append(m.group(2))
+                headed = headed or bool(m.group(1))
+        blank = not line.strip()
+    if not headed:
+        dates += items
+    return max(dates) if dates else ""
 
 
 def entry_json(e):
