@@ -94,7 +94,7 @@ VERBS = ("up", "down", "refresh", "resume", "init")
 STOPPING = ("down", "refresh")                  # verbs that end a running session
 STARTING = ("up", "refresh", "resume", "init")  # verbs that spend usage (init runs with --up)
 REQUEST_KEYS = {"id", "time", "verb", "name", "reason", "requester"}
-OPTIONAL_KEYS = {"message"}                     # present only when `request --message` was given
+OPTIONAL_KEYS = {"message", "handoff"}         # present only when `request --message`/`--handoff` was given
 MESSAGE_VERBS = ("refresh", "resume")            # the verbs whose launch prompt can carry a message
 MESSAGE_MAX = 2000                              # characters; a longer one is refused, never truncated
 HOLD_VERBS = STOPPING                           # the verbs held while a human prompted recently
@@ -436,7 +436,8 @@ def who_is_asking(claimed: str, who: str) -> str:
     return requester
 
 
-def enqueue(verb: str, name: str, reason: str, requester: str, who: str, message: str = "") -> tuple[str, Path]:
+def enqueue(verb: str, name: str, reason: str, requester: str, who: str, message: str = "",
+            handoff: str = "") -> tuple[str, Path]:
     """Write one request, atomically, into the requester's own folder, and return its id and path.
     The one place a request is made. Inside a seat's sandbox only that folder is writable; a session
     with no grant for it is told so, rather than shown a bare permission error."""
@@ -449,6 +450,8 @@ def enqueue(verb: str, name: str, reason: str, requester: str, who: str, message
     req = {"id": rid, "time": t, "verb": verb, "name": name, "reason": reason, "requester": requester}
     if message:
         req["message"] = message
+    if handoff:
+        req["handoff"] = handoff
     folder = QUEUE / requester
     path = folder / f"{rid}.request.json"
     try:
@@ -462,6 +465,7 @@ def enqueue(verb: str, name: str, reason: str, requester: str, who: str, message
 def cmd_request(argv: list[str]) -> int:
     usage = ("usage: fleet-canonicals request <up|down|refresh|resume|init> <name> --reason <text> [--as <requester>]\n"
              "                                  [--message <text, at most 2000 characters; refresh or resume>]\n"
+             "                                  [--handoff <the seat's written kickoff; init only>]\n"
              "       fleet-canonicals request cancel <id|name> [--as <requester>]")
     if argv and argv[0] == "cancel":
         return cmd_cancel(argv[1:], usage)
@@ -469,16 +473,20 @@ def cmd_request(argv: list[str]) -> int:
     reason = ""
     claimed = ""
     message = ""
+    handoff = ""
     i = 0
     while i < len(argv):
         a = argv[i]
-        if a in ("--reason", "--as", "--message"):
+        if a in ("--reason", "--as", "--message", "--handoff"):
             if i + 1 >= len(argv) or not argv[i + 1].strip():
                 die(f"request: {a} needs a value\n{usage}")
             if a == "--reason":
                 reason = argv[i + 1].strip()
             elif a == "--message":
                 message = argv[i + 1].strip()
+            elif a == "--handoff":
+                # Absolute now: the runner does not run in the requester's directory.
+                handoff = os.path.abspath(argv[i + 1].strip())
             else:
                 claimed = argv[i + 1].strip()
             i += 2
@@ -506,11 +514,16 @@ def cmd_request(argv: list[str]) -> int:
     if len(message) > MESSAGE_MAX:
         die(f"request: --message is {len(message)} characters; the most it carries is {MESSAGE_MAX}. "
             f"Nothing was queued; shorten it, or put the text in the handoff.\n{usage}")
+    if handoff and verb != "init":
+        die(f"request: --handoff is carried only by init (`init --handoff`: a never-launched seat's written "
+            f"kickoff), and `{verb}` takes none\n{usage}")
     requester = vet_target(name, claimed, "request")
-    rid, path = enqueue(verb, name, reason, requester, "request", message)
+    rid, path = enqueue(verb, name, reason, requester, "request", message, handoff)
     print(f"queued   {verb} {name} (from {requester})")
     if message:
         print(f"message  {message}")
+    if handoff:
+        print(f"handoff  {handoff}")
     print(f"         {path}")
     print(f"         the runner checks and serves it within a minute or two; the outcome will be in")
     print(f"         {path.parent / (rid + '.result.json')}")
@@ -982,6 +995,15 @@ def check_shape(req: dict, ctx: Pass, path: Path) -> str | None:
             return f"malformed: 'message' is {len(msg)} characters, over the {MESSAGE_MAX} a request carries"
         if req["verb"] not in MESSAGE_VERBS:
             return f"malformed: a '{req['verb']}' request carries no message (only {', '.join(MESSAGE_VERBS)} does)"
+    if "handoff" in req:
+        # Only the shape here; `init --handoff` itself refuses a file a launch could not name.
+        h = req["handoff"]
+        if not isinstance(h, str) or not h.strip():
+            return "malformed: 'handoff' is not a non-empty string"
+        if not h.startswith("/"):
+            return f"malformed: 'handoff' is not an absolute path: {h}"
+        if req["verb"] != "init":
+            return f"malformed: a '{req['verb']}' request carries no handoff (only init does)"
     return None
 
 
@@ -2006,6 +2028,8 @@ def execute(req: dict, ctx: Pass) -> tuple[str, str]:
     # init is requested to START a never-launched seat, so it runs with --up; `init` alone only
     # records a handoff, which nobody would queue a request for.
     extra = ["--up"] if req["verb"] == "init" else []
+    if req.get("handoff"):
+        extra += ["--handoff", req["handoff"]]
     # The message travels in the environment, read only where FLEET_VERB_FROM_RUNNER is set, and is set
     # to empty for a request with none, so a value in the runner's own environment never reaches a launch.
     rc, out = run(sibling("fleet-canonicals", "FLEET_CANONICALS_BIN") + [req["verb"]] + extra + [req["name"]],
@@ -2050,6 +2074,8 @@ def serve_one(path: Path, ctx: Pass) -> None:
               "outcome": outcome, "check": check or None}
     if req.get("message"):
         result["message"] = req["message"]
+    if req.get("handoff"):
+        result["handoff"] = req["handoff"]
     if not check and req.get("_admitted"):
         # Which idle path let a stopping verb through, so a served request can be told apart from
         # the stuck-row and unlisted-process cases afterwards; the journal names only the outcome.
@@ -2065,6 +2091,8 @@ def serve_one(path: Path, ctx: Pass) -> None:
         entry["detail"] = detail
     if "message" in result:
         entry["message"] = result["message"]
+    if "handoff" in result:
+        entry["handoff"] = result["handoff"]
     if "usage_override" in result:
         entry["usage_override"] = result["usage_override"]
     append_audit(entry)

@@ -32,6 +32,18 @@ Entries are newest first.
 
 ---
 
+## 2026-12-08 (`fleet-canonicals init --handoff`: a first launch from a written kickoff; nothing to do)
+
+Nothing to do. A seat whose written kickoff was recorded with `handoff --set` before it ever ran
+could start only by `up --force` from a terminal: `init` refused it for having a pointer, and the
+launch gate passes a seat with no transcript only on `init`'s first-launch handoff. `init --handoff
+<kickoff> <name>` now wraps that kickoff in a first-launch handoff and records it, accepting a
+pointer that already names the same file and refusing one that names another. `request init <name>
+--handoff <kickoff>` carries it through the queue. The gate's refusal names both, and says `--force`
+works only from a terminal (`docs/reference/fleet-sessions.md`).
+
+---
+
 ## 2026-12-08 (`image-bump` moves an image built from source; nothing to do)
 
 Nothing to do. A descriptor with a `built` field (the tool's BUILT IMAGES section, `image-bump

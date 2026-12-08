@@ -149,6 +149,15 @@ transcript under its launch directory (a seat that has run has a real handoff so
 generated one would hide it), then writes a first-launch handoff from the record into the stub
 directory, records the pointer, and with `--up` launches.
 
+A seat set up from a written kickoff, recorded with `handoff --set` before its first launch, has a
+pointer, so plain `init` refuses it, and the launch gate passes a seat with no transcript only on
+the first-launch handoff `init` writes. `init --handoff <kickoff> <name>` is the way in for that
+seat: the kickoff must be a file a launch could name (inside a handoff tree, and committed where it
+sits in git), a pointer already naming that same file is accepted, and the first-launch handoff
+tells the successor to read the kickoff first. A pointer naming any other file is still refused.
+From inside a sandbox, `request init <name> --handoff <kickoff>` carries the path to the runner;
+`up --force` would also start the seat, but only from a terminal, since the queue refuses it.
+
 ### The hub's own handoff
 
 1. Read the current pointer: `fleet-canonicals handoff <hub>` prints the file the hub started from.
