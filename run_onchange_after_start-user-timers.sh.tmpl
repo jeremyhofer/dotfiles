@@ -14,9 +14,12 @@
 #   machine-snapshot: {{ include "dot_config/systemd/user/machine-snapshot.service" | sha256sum }} {{ include "dot_config/systemd/user/machine-snapshot.timer" | sha256sum }}
 #   retired:          scratch-expiring.timer (2026-12-07)
 #
-# A retired timer is stopped: .chezmoiremove deletes its unit files, but a timer the manager has
-# already loaded stays active after the reload, unit file or not, and would keep firing until the
-# next login. Stopping one that is not loaded does nothing.
+# A retired timer is stopped BEFORE the reload, then its failed state reset after it. By the time this
+# script runs, .chezmoiremove has deleted the timer's unit files, and the manager still has it loaded.
+# Reloaded first, the timer fails ("Unit to trigger vanished") and stays loaded as a failed unit, which
+# a later stop does not clear (measured 2026-12-07 20:17); a failed unit is a false lead in any later
+# `systemctl --failed` read. Stopped first, it is unloaded by the reload. The reset-failed clears one an
+# earlier apply left failed. Stopping or resetting a timer that is not loaded does nothing.
 #
 # Only a timer that is enabled is started, so one a machine's config leaves undeployed
 # (machine-snapshot without machineSnapshot = true) stays off. Starting an active timer does
@@ -25,12 +28,15 @@
 #
 # Exit 0 always: a manager that cannot be reached (an apply over SSH with no user session) is told
 # in one line, and the timer loads at the next login as before.
+for retired in scratch-expiring.timer; do
+    systemctl --user stop "$retired" 2>/dev/null || true
+done
 if ! systemctl --user daemon-reload 2>/dev/null; then
     echo "user timers: the systemd user manager is not reachable; they load at the next login"
     exit 0
 fi
 for retired in scratch-expiring.timer; do
-    systemctl --user stop "$retired" 2>/dev/null || true
+    systemctl --user reset-failed "$retired" 2>/dev/null || true
 done
 for timer in disk-audit.timer machine-snapshot.timer; do
     if systemctl --user is-enabled --quiet "$timer" 2>/dev/null; then

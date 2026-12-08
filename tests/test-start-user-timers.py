@@ -78,18 +78,22 @@ def test_it_renders_nothing_on_macos(tmp_path):
 def test_it_reloads_then_starts_only_the_enabled_timers(tmp_path):
     r, calls = run(tmp_path, "disk-audit.timer")
     assert r.returncode == 0, r.stderr
-    assert calls[0] == "--user daemon-reload"
+    reload = calls.index("--user daemon-reload")
     starts = [c for c in calls if c.startswith("--user start")]
     assert starts == ["--user start disk-audit.timer"]
+    assert calls.index(starts[0]) > reload
 
 
 @needs_chezmoi
-def test_a_retired_timer_is_stopped_after_the_reload(tmp_path):
-    # A loaded timer stays active after its unit file is removed, until it is stopped.
+def test_a_retired_timer_is_stopped_before_the_reload_and_reset_after_it(tmp_path):
+    # Reloading first fails a loaded timer whose unit to trigger is gone ("Unit to trigger
+    # vanished"), and a stop then leaves it loaded as a failed unit (measured 2026-12-07 20:17).
+    # Stopped first, it is unloaded by the reload; reset-failed clears one an earlier apply failed.
     r, calls = run(tmp_path, "")
     assert r.returncode == 0, r.stderr
-    assert calls[0] == "--user daemon-reload"
-    assert "--user stop scratch-expiring.timer" in calls[1:]
+    reload = calls.index("--user daemon-reload")
+    assert calls.index("--user stop scratch-expiring.timer") < reload
+    assert calls.index("--user reset-failed scratch-expiring.timer") > reload
     assert not [c for c in calls if c.startswith("--user start scratch-expiring")]
 
 
@@ -98,7 +102,8 @@ def test_an_unreachable_manager_starts_nothing_and_does_not_fail_the_apply(tmp_p
     r, calls = run(tmp_path, "disk-audit.timer", reload_rc=1)
     assert r.returncode == 0
     assert "not reachable" in r.stdout
-    assert calls == ["--user daemon-reload"]
+    assert calls[-1] == "--user daemon-reload"
+    assert not [c for c in calls if c.startswith(("--user start", "--user reset-failed"))]
 
 
 def test_every_timer_the_base_links_is_named_in_the_script():
@@ -115,9 +120,11 @@ def test_every_timer_the_base_links_is_named_in_the_script():
 
 def test_every_retired_timer_is_unlinked_and_removed_by_chezmoiremove():
     text = SCRIPT.read_text()
-    loop = re.search(r"^for retired in (.*); do$", text, re.M)
-    assert loop, "the script's retired-timer loop was not found"
-    retired = set(loop.group(1).split())
+    loops = re.findall(r"^for retired in (.*); do$", text, re.M)
+    assert len(loops) == 2, "the script's two retired-timer loops (stop, reset-failed) were not found"
+    stopped, reset = (set(names.split()) for names in loops)
+    assert stopped == reset, f"stopped but not reset, or reset but not stopped: {sorted(stopped ^ reset)}"
+    retired = stopped
     linked = {p.name.removeprefix("symlink_") for p in WANTS.iterdir()}
     assert not retired & linked, f"retired but still linked: {sorted(retired & linked)}"
     removed = (ROOT / ".chezmoiremove").read_text().splitlines()
