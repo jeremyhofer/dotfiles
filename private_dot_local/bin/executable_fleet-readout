@@ -12,7 +12,7 @@ slot. `lint` then checks the finished readout against its skeleton.
     fleet-readout <verb> --from-json FILE [--json]    verb: week | usage | fleet | closure
     fleet-readout closure [--register PREFIX] [--human NAME]... [--now ISO] [--json]
     fleet-readout usage [--from ISO] [--to ISO] [--now ISO] [--json]
-    fleet-readout week [--from ISO] [--to ISO] [--now ISO] [--human NAME]... [--json]
+    fleet-readout week [--from ISO] [--to ISO] [--now ISO] [--human NAME]... [--apply FILE]... [--json]
     fleet-readout fleet [--now ISO] [--alerts FILE] [--apply FILE]... [--node FILE]... [--json]
     fleet-readout lint READOUT.md
 
@@ -85,8 +85,11 @@ time that is not ISO 8601 exits 2), and --human as `closure` does. The sources, 
 --from E --to E --weekly-reset E` (bare epochs, the same window and week start; its `schema` must be
 `claude-usage-report.join/1`); `apply-status --json` (as `fleet`); `fleet-decl --values path` and
 `--values commitConvention` for the manifest; and `register --root DIR list --open --json` for each
-manifest repository with a `docs/register` (as `closure`). A source that fails makes only the parts that
-need it print `unreadable: <what>: <why>`; the readout still prints. The sections:
+manifest repository with a `docs/register` (as `closure`). Only a window error (exit 2, as `usage`)
+stops the readout: every source failure, a tool missing from PATH included (`fleet-decl` makes the manifest
+unreadable and leaves the humans alone as candidates for a next actor), is contained to the parts that
+need it, which print `unreadable: <what>: <why>`. --apply FILE (repeatable) is another machine's
+`apply-status --json`, produced by the caller, as in `fleet`. The sections:
 
   share       `usage`'s share section, unchanged.
   bought      a text block saying the points by project are modeled, then one table, a row per project
@@ -103,22 +106,29 @@ need it print `unreadable: <what>: <why>`; the readout still prints. The section
               project whose path is an apply-ledger instance's `source`: `n / m`, n the project's
               window commits reachable from that instance's `deployed_head` by one `git -C <source>
               rev-list <deployed_head>` and m the rest; `unreadable` for a `-dirty` or missing
-              deployed head, a failed git call or an unreadable ledger; `-` for any other project);
+              deployed head, a failed git call or an unreadable ledger; `-` for any other project; this machine's
+              ledger only, whatever --apply names);
               for Jeremy (the number of the project's open register entries whose next actor, by
               `next_actor` over the Next action text with the names `closure` builds, humans first
-              then seats, is a human and whose last History is in the window (see waits); `-` with no register, `unreadable` when it fails); History and
-              human turns (the join's `register_entries` and `human_turns`); what it bought (a
+              then seats, is a human and whose last History is in the window (see waits); `-` with no register, `unreadable` when it fails); History entries
+              and human turns (the join's `register_entries` and `human_turns`); what it bought (a
               judged cell). A project is matched to a manifest repository by comparing absolute
               paths with `~` expanded; one that matches none is classified normally.
   projects    one judged paragraph per project row of `bought`, or one for the week when there is none;
               a slot is required here.
   drivers     `usage`'s drivers section, then `Dispatches recorded: <n>` from the join's
               `window_total.total.dispatches`, which says the work log records no model tier.
-  waits       first the apply state from the ledger: one line `The next full apply: <instance> <source
-              head> (deployed <deployed head>).` for each instance whose deployed head disagrees with
-              its source head (`_same_head`; a missing deployed head disagrees, a missing source head
-              is unreadable), else `Apply: every instance deployed at its source head.`; then a table
-              of every open entry in every manifest register whose next actor is a human and whose last History
+  waits       first the apply state from this machine's ledger and each --apply file: one line `The
+              next full apply: <instance> <source head> (deployed <deployed head>).` for each
+              instance whose deployed head disagrees with THIS machine's source head for it
+              (`_same_head`; a missing deployed head disagrees, a missing source head is unreadable),
+              else `Apply: every instance deployed at its source head.`; with --apply files each
+              line ends `on <machine>` (the ledger's `host`, else the file's basename) before the
+              period, and the agreeing line ends `on <machine>, <machine>` (the machines read, in
+              order); an unreadable file adds `unreadable: apply <basename>: <why>` and the rest
+              prints. Then a table
+              of every open entry (not `held`, which waits on an event or a revival, not on him) in every
+              manifest register whose next actor is a human and whose last History
               date is on or after the window start's local date and on or before the window end's
               local date (no History never counts; the same rule gives `for Jeremy`) (entry,
               project, status, last History, and the first sentence of its Next action holding that
@@ -1529,7 +1539,8 @@ class WeekSources(object):
     """What `week` reads besides the usage tool: the manifest, each repository's open register
     entries and the apply ledger. Each part is read once, and holds its CollectError when it failed."""
 
-    def __init__(self, humans, dates):
+    def __init__(self, humans, dates, apply_files=()):
+        self.apply_files = list(apply_files)
         self.humans = list(humans)
         self.dates = dates          # (first, last) local calendar dates of the window, "YYYY-MM-DD"
         try:
@@ -1542,7 +1553,11 @@ class WeekSources(object):
             self.own_err = None
         except CollectError as exc:
             self.own, self.own_err = set(), exc
-        self.names = self.humans + [n for n in seat_names() if n not in self.humans]
+        try:
+            seats = seat_names()
+        except CollectError:
+            seats = []              # the humans alone remain candidates for the next actor
+        self.names = self.humans + [n for n in seats if n not in self.humans]
         self.registers = []         # (project, repo, reg_dir, entries or CollectError)
         for proj, repo in self.repos:
             reg_dir = os.path.join(repo, "docs", "register")
@@ -1551,6 +1566,8 @@ class WeekSources(object):
                     es = _register_json(reg_dir, ["list", "--open", "--json"])
                     for e in es:
                         e["id"], e["status"], e["next"], e["last_history"], e["title"]
+                        for k in ("status", "next", "title"):      # register can emit null
+                            e[k] = e[k] or ""
                     es = sorted(es, key=lambda e: _id_key(e["id"]))
                 except (CollectError, KeyError, TypeError) as exc:
                     es = exc if isinstance(exc, CollectError) else CollectError(
@@ -1575,7 +1592,7 @@ class WeekSources(object):
         """The entries that count for a human, for every section: the next actor is a human and the
         last History date is within the window's local dates, ends included. No History never counts."""
         first, last = self.dates
-        return [e for e in es if next_actor(e["next"], self.names) in self.humans
+        return [e for e in es if e["status"] != "held" and next_actor(e["next"], self.names) in self.humans
                 and first <= (e["last_history"] or "") <= last and e["last_history"]]
 
     def for_human(self, project):
@@ -1672,7 +1689,7 @@ def _bought_blocks(join, src):
             {"slot": "%s: in use, for Jeremy, built not in use, one short line each" % _slot_safe(name)}])
     blocks.append({"kind": "table",
                    "columns": ["project", "points", "commits", "feat+fix", "tooling", "docs", "other",
-                               "in use / built", "for Jeremy", "History", "human turns", "what it bought"],
+                               "in use / built", "for Jeremy", "History entries", "human turns", "what it bought"],
                    "rows": rows})
     return blocks
 
@@ -1698,19 +1715,43 @@ def _apply_line(src):
     def build():
         if src.ledger is None:
             raise src.ledger_err
-        lines = []
+        heads = {}
         for name, i in src.ledger["instances"].items():
             if not isinstance(i, dict) or not i.get("source"):
                 continue
             here = _source_head(i["source"])
             if not here:
                 raise CollectError("no source head for %s" % name)
-            dep = i.get("deployed_head")
-            if not dep or not _same_head(str(dep), here):
-                lines.append("The next full apply: %s %s (deployed %s)." % (_clean(name), _clean(here),
-                                                                           _clean(str(dep or "none"))))
-        return [{"kind": "text", "text": "\n".join(lines) if lines
-                 else "Apply: every instance deployed at its source head."}]
+            heads[name] = here
+        machines = [(str(src.ledger.get("host") or "this machine"), src.ledger)]
+        bad = []
+        for f in src.apply_files:
+            base = os.path.basename(f)
+            try:
+                d = _read_json_file(f, base)
+                if not isinstance(d, dict) or not isinstance(d.get("instances"), dict):
+                    raise CollectError("%s: no instances" % base)
+                machines.append((str(d.get("host") or base), d))
+            except (CollectError, TypeError, ValueError, AttributeError) as exc:
+                bad.append(_unreadable("apply " + base, exc))
+        several = bool(src.apply_files)
+        lines = []
+        for machine, d in machines:
+            for name, here in heads.items():
+                i = d["instances"].get(name)
+                dep = i.get("deployed_head") if isinstance(i, dict) else None
+                if not dep or not _same_head(str(dep), here):
+                    lines.append("The next full apply: %s %s (deployed %s%s)." % (
+                        _clean(name), _clean(here), _clean(str(dep or "none")),
+                        " on " + _clean(machine) if several else ""))
+        if lines:
+            text = "\n".join(lines)
+        elif several:
+            text = "Apply: every instance deployed at its source head on %s." % ", ".join(
+                _clean(m) for m, _d in machines)
+        else:
+            text = "Apply: every instance deployed at its source head."
+        return [{"kind": "text", "text": text}] + bad
     return _guard("apply-status", build)
 
 
@@ -1739,7 +1780,7 @@ def _waits_blocks(src):
     return blocks + bad
 
 
-def collect_week(frm, to, now_dt, humans):
+def collect_week(frm, to, now_dt, humans, apply_files=()):
     """The week readout's data: the usage read, the usage join, the apply ledger and the registers."""
     frm, to, t0, t1, week = _resolve_window(frm, to, now_dt)
     wr = int(week) if week is not None else t0
@@ -1752,7 +1793,7 @@ def collect_week(frm, to, now_dt, humans):
     except CollectError as exc:
         join, jerr = None, exc
     local = lambda t: datetime.datetime.fromtimestamp(t).astimezone().strftime("%Y-%m-%d")
-    src = WeekSources(humans, (local(t0), local(t1)))
+    src = WeekSources(humans, (local(t0), local(t1)), apply_files)
     share = [_unreadable("usage read", rerr)] if rerr else _guard("usage read", lambda: sec_share(read))
     drivers = [_unreadable("usage read", rerr)] if rerr else _guard("usage read", lambda: sec_drivers(read))
     if jerr:
@@ -1802,6 +1843,8 @@ def main(argv):
             sp.add_argument("--human", action="append", metavar="NAME",
                             help="a person a Next action may name (repeatable; default: the first "
                                  "word of git's user.name)")
+            sp.add_argument("--apply", action="append", metavar="FILE", default=[],
+                            help="another machine's `apply-status --json` output (repeatable)")
         if v == "fleet":
             sp.add_argument("--now", metavar="ISO", help="the generation time; the window is the 24 "
                             "hours ending then (default: now, UTC)")
@@ -1833,7 +1876,7 @@ def main(argv):
                       ).replace(microsecond=0)
             humans = a.human if a.human is not None else default_humans()
             data = validate(collect_week(_parse_iso(a.from_) if a.from_ else None,
-                                         _parse_iso(a.to) if a.to else None, now_dt, humans), "week")
+                                         _parse_iso(a.to) if a.to else None, now_dt, humans, a.apply), "week")
         elif a.cmd == "fleet":
             now = a.now or datetime.datetime.now(datetime.timezone.utc).strftime(ISO_FMT)
             skip = tuple(a.skip_tag) if a.skip_tag is not None else ("external",)

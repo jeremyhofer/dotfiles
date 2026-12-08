@@ -1810,7 +1810,7 @@ def bought(d):
 
 
 BOUGHT_COLUMNS = ["project", "points", "commits", "feat+fix", "tooling", "docs", "other", "in use / built",
-                  "for Jeremy", "History", "human turns", "what it bought"]
+                  "for Jeremy", "History entries", "human turns", "what it bought"]
 
 
 @needs_yq
@@ -1850,7 +1850,7 @@ def test_week_bought_columns_and_points_model(wk):
     assert t["columns"] == BOUGHT_COLUMNS
     assert [r[0] for r in t["rows"]] == ["~/devel/alpha", "~/devel/beta", "~/devel/gamma"]    # the join's order
     assert [r["points"] for r in rows.values()] == ["21.6", "10.8", "3.6"]    # 36 * share / 100
-    assert rows["~/devel/alpha"]["History"] == "3" and rows["~/devel/alpha"]["human turns"] == "5"
+    assert rows["~/devel/alpha"]["History entries"] == "3" and rows["~/devel/alpha"]["human turns"] == "5"
     assert rows["~/devel/alpha"]["what it bought"] == {
         "slot": "~/devel/alpha: in use, for Jeremy, built not in use, one short line each"}
     first = [b for b in sec(wk.wdata(), "bought")][0]
@@ -2197,3 +2197,83 @@ def test_fleet_apply_heads_compare_by_prefix(ff):
     d["instances"]["base"]["deployed_head"] = "9f89f1d"
     ff.put_json("apply.json", d)
     assert table(ff.data(), "apply")["rows"][0][5] == "apply pending"
+
+
+# -- week review fixes ----------------------------------------------------------------------------
+
+@needs_yq
+def test_week_without_fleet_decl_on_path_still_prints(wk):
+    d = wk.wdata(drop=["fleet-decl"])
+    waits = sec(d, "waits")
+    assert any(t.startswith("unreadable: manifest") for t in unreadable(waits))
+    assert waits[-1]["kind"] == "slot"
+    assert sec(d, "share") and [b for b in sec(d, "bought") if b["kind"] == "table"]
+    assert unreadable(sec(d, "bought"))[0].startswith("unreadable: manifest")
+
+
+@needs_yq
+def test_week_an_open_entry_with_a_null_status_keeps_section_5(wk):
+    real = BIN / "executable_register"
+    row = {"id": "ABC-0020", "status": None, "title": "No status", "next": "Jeremy decides.",
+           "last_history": "2026-12-06", "owner": None}
+    (wk.bin / "register").unlink()
+    write_script(wk.bin, "register",
+                 'case "$2" in *alpha*) echo \'%s\';; *) exec %s "$@";; esac\n' % (json.dumps([row]), real))
+    d = wk.wdata()
+    waits = sec(d, "waits")
+    assert not [t for t in unreadable(waits) if t.startswith("unreadable: registers")]
+    rows = [r for b in waits if b["kind"] == "table" for r in b["rows"]]
+    assert [r[2] for r in rows if r[0].startswith("ABC-0020")] == ["-"]
+
+
+@needs_yq
+def test_week_a_held_entry_does_not_wait_on_the_human(wk):
+    entry(wk.devel / "alpha/docs/register", "ABC-0030", "held", "Held", history=["2026-12-06"],
+          next_="Jeremy decides.")
+    d = wk.wdata()
+    ids = [r[0].split(":")[0] for b in sec(d, "waits") if b["kind"] == "table" for r in b["rows"]]
+    assert ids == ["ABC-0002", "ABC-0010"]
+    assert bought(d)[1]["~/devel/alpha"]["for Jeremy"] == "2"
+
+
+def _other_apply(wk, name, base_head, host="other"):
+    d = {"instances": {"base": {"deployed_head": base_head, "deployed_at": "t", "source": "/x"},
+                       "overlay": {"deployed_head": "bbb2222", "deployed_at": "t", "source": "/y"}}}
+    if host:
+        d["host"] = host
+    p = wk.tmp / name
+    p.write_text(json.dumps(d))
+    return p
+
+
+@needs_yq
+def test_week_apply_files_add_a_line_per_machine_behind(wk):
+    f = _other_apply(wk, "o.json", "a" * 40)
+    d = wk.wdata("--apply", str(f))
+    texts = [b["text"] for b in sec(d, "waits") if b["kind"] == "text"]
+    assert texts[0] == ("The next full apply: base %s (deployed %s on here).\n"
+                        "The next full apply: base %s (deployed %s on other)."
+                        % (wk.shas[2][:9], wk.shas[1], wk.shas[2][:9], "a" * 40))
+
+
+@needs_yq
+def test_week_apply_files_all_agreeing_name_the_machines_read(wk):
+    wk.put("head-alpha", wk.shas[1][:9] + "\n")
+    wk.put_json("apply.json", {"host": "here", "instances": {
+        "base": {"deployed_head": wk.shas[1], "deployed_at": "t", "source": str(wk.devel / "alpha")},
+        "overlay": {"deployed_head": "bbb2222", "deployed_at": "t", "source": "/src/overlay"}}})
+    f = _other_apply(wk, "nohost.json", wk.shas[1], host=None)
+    d = wk.wdata("--apply", str(f))
+    assert sec(d, "waits")[0] == {"kind": "text", "text":
+            "Apply: every instance deployed at its source head on here, nohost.json."}
+
+
+@needs_yq
+def test_week_an_unreadable_apply_file_adds_a_block_and_the_rest_prints(wk):
+    junk = wk.tmp / "junk.json"
+    junk.write_text("not json")
+    d = wk.wdata("--apply", str(junk))
+    bad = [t for t in unreadable(sec(d, "waits")) if t.startswith("unreadable: apply ")]
+    assert len(bad) == 1 and bad[0].startswith("unreadable: apply junk.json: ")
+    assert sec(d, "waits")[0]["text"].startswith("The next full apply: base")
+    assert [b for b in sec(d, "waits") if b["kind"] == "table"]

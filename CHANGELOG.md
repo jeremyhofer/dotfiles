@@ -40,10 +40,11 @@ read and the usage join (`claude-usage-report --join --detail`), the apply ledge
 register, and prints the share, what the week bought per project (points by project modeled from the
 priced proxy, commits by Conventional Commit type, how many of them are deployed, and the open register
 entries waiting on a human), a judged paragraph per project, what drives the usage, and what waits on
-the human, with the next full apply. An open entry counts as waiting on a human only when its next
+the human, with the next full apply (for this machine, and for each other machine whose
+`apply-status --json` output is passed with `--apply FILE`; an entry held on an event waits on no one). An open entry counts as waiting on a human only when its next
 actor is a human and its last History date falls within the window's local dates (no History never
-counts), so months-old entries that merely quote a person stay out. A source that fails prints an `unreadable:` line in the parts that
-need it and the readout goes on. The `projects` and `waits` sections now each require a judged
+counts), so months-old entries that merely quote a person stay out. A source that fails, a missing tool included, prints an `unreadable:` line in the parts that
+need it and the readout goes on; only a window error stops it. The `projects` and `waits` sections now each require a judged
 paragraph. No network, no file written.
 
 ---

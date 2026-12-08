@@ -23,7 +23,7 @@ Modeled points split the window's points by each seat's share of the priced prox
 
 Points by project are modeled: the window's points split by each project's share of the priced proxy.
 
-| project | points | commits | feat+fix | tooling | docs | other | in use / built | for Jeremy | History | human turns | what it bought |
+| project | points | commits | feat+fix | tooling | docs | other | in use / built | for Jeremy | History entries | human turns | what it bought |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | ~/devel/alpha | 21.6 | 3 | 2 | 0 | 0 | 1 | 2 / 1 | 2 | 3 | 5 | [judge: ~/devel/alpha: in use, for Jeremy, built not in use, one short line each] |
 | ~/devel/beta | 10.8 | 1 | own convention | own convention | own convention | own convention | - | 0 | 1 | 2 | [judge: ~/devel/beta: in use, for Jeremy, built not in use, one short line each] |
