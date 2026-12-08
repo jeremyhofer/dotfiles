@@ -562,7 +562,7 @@ def _row(e, findings, names):
         _clean(e["done"]) or "-",
         next_actor(e["next"], names),
         "; ".join(hints) or "-",
-        {"slot": "verdict: close it, keep it open, or re-scope it, and why"},
+        {"slot": "verdict: close it, keep it open, or re-scope it, and why; correct the next actor if misread"},
     ]
 
 
