@@ -32,6 +32,18 @@ Entries are newest first.
 
 ---
 
+## 2026-12-08 (`image-bump` moves an image built from source; nothing to do)
+
+Nothing to do. A descriptor with a `built` field (the tool's BUILT IMAGES section, `image-bump
+--help` in the file) describes an image built from a Containerfile rather than pulled: its
+release's version and source SHA-256 as `ARG` defaults, and its base images pinned by index digest.
+`check` verifies the release's checksums file against a pinned OpenPGP key, moves those pins (a base
+to the newest patch of its pinned minor, or to its branch tag's current digest), runs the
+descriptor's build command, and gates the built image by comparing its CycloneDX SBOM, kept beside
+the scan records, with the current pin's, both scanned on one trivy database. It refuses at once,
+before fetching or writing anything, on a machine without the programs the build needs. Install is
+manual, as for a container whose `install` kind is `manual`. Existing descriptors are unaffected.
+
 ## 2026-12-08 (macOS LaunchAgents that put mise's shims first decrypt silently without a key; nothing to do)
 
 Nothing to do. Where `miseActive` is set, the five base LaunchAgents whose PATH starts with mise's

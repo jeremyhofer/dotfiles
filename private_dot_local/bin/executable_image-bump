@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""image-bump -- move a service's pinned container image, or an image build's pinned inputs, to a
-newer release, with a gate.
+"""image-bump -- move a service's pinned container image, an image build's pinned inputs, or the
+pinned inputs of an image built from source, to a newer release, with a gate.
 
 WHY THIS EXISTS
 ===============
@@ -29,7 +29,8 @@ VERBS
 LATEST
 ======
 `latest` asks the release host (`release_api.host`: Codeberg or GitHub) whether a release newer
-than the pinned version exists; it never reads the registry. The current version is the pin
+than the pinned version exists; it never reads the registry (a built descriptor's bases excepted:
+BUILT IMAGES). The current version is the pin
 file's tag with `tag_suffix` and a leading "v" removed, or --pin VERSION when given (so a live
 run can pretend the pin is older and see an alert; nothing is ever written). Versions compare as
 tuples of integers. A tag that does not map back through `git_tag` to a purely numeric dotted
@@ -185,6 +186,79 @@ that ends before the length the server announced is an environment error (2), no
 --no-write it continues; if the release now serves a different hash for a version already
 pinned, it is refused either way).
 
+BUILT IMAGES
+============
+An image built from source, rather than pulled, is pinned by its build's inputs: a Containerfile
+whose ARG defaults pin a release's version and the SHA-256 of its source tarball, and whose FROM
+lines pin each base image by the digest of its multi-platform index. A descriptor with a `built`
+field is a BUILT descriptor; `check` moves those inputs, runs the build, and gates what it built.
+
+  built       dict  {"kind": "containerfile", "containerfile": "<path>",
+                     "version_arg": "<ARG name>", "sha256_arg": "<ARG name>",
+                     "source": "<release asset name holding {version}>",
+                     "bases": {"<image>": "patch-of-pinned-minor" | "branch-tag", ...},
+                     "command": ["<build program>", "<argument>", ...],
+                     "requires": ["<program>", ...], "out_dir": "<directory>"}
+                    Each named ARG has exactly one `ARG <name>=<default>` line. Every FROM is
+                    <image>:<tag>@sha256:<digest> of an image `bases` names (or an earlier stage),
+                    and every image in `bases` has exactly one FROM.
+                    patch-of-pinned-minor: the tag is <major>.<minor>.<patch><suffix> and moves to
+                    the newest tag the registry lists with the same major, minor and suffix
+                    (1.26.9-alpine to 1.26.10-alpine, never 1.27.0-alpine, 1.26.10-alpine3.22 or
+                    an older patch). branch-tag: the tag stays and its digest moves.
+                    `command` runs with {out} (required in some argument) replaced by a new
+                    directory under `out_dir`, in which the build must leave exactly one image
+                    tar. `requires` names the programs the build needs.
+  verify      dict  {"kind": "signed-checksums", "checksums": "<name>", "signature": "<name>",
+                     "fingerprint": "<40 hex>", "key_file": "<public key file>"}
+                    the release's checksums file and its detached OpenPGP signature.
+  install     dict  {"kind": "manual", "steps": [...]}, the only kind: `deploy` prints the steps
+                    and refuses (4).
+  release_line, release_api, git_tag, scan_dir, gate, checklist
+                    as for a container; `release_api.host` must be github.
+Paths (`containerfile`, `out_dir`, `key_file`, `scan_dir`, and the command's program when it holds
+a "/" or starts with "~") are taken from the descriptor's directory, "~" expanded; a bare program
+name is found on PATH. No other container or artifact field may be present.
+
+`check <service> <version>`, the version being the release's, in order:
+  1. stops (2), having fetched and written nothing, unless every program in `requires`, gpg, gpgv,
+     skopeo and trivy is on PATH and the build program exists: the build runs on one kind of
+     machine, and half a run elsewhere would leave a Containerfile nothing was built from;
+  2. reads the Containerfile's pins, refused as `validate` refuses them;
+  3. fetches <checksums> and <signature> from <github>/<repo>/releases/download/<git tag>/
+     ({version} replaced), checks them with gpgv against a keyring holding only the pinned key
+     (proved as for apt-release), and takes the `source` asset's SHA-256 from that file: a
+     signature that does not verify, or a file that does not list the asset, is refused (4). The
+     build checks the tarball it downloads against this hash;
+  4. resolves every base by its line (`skopeo list-tags`, `skopeo inspect --raw`); a tag served as
+     a single-platform manifest rather than an index is refused (4);
+  5. refuses (4) when nothing moves (the version, its hash and every base already current; a new
+     base patch or a rebuilt base alone is a move, with or without a release), and a pinned
+     version whose hash changed. --no-write prints the new pins and stops here, because the build
+     reads the Containerfile in place;
+  6. finds the BASELINE, the SBOM of the current pin: the one named by the newest scan record
+     whose `pins` header is the Containerfile's current pins, refused (4) when it no longer hashes
+     to what that record says. Then fetches the trivy database once;
+  7. rewrites the ARG defaults and the FROM references, nothing else, and runs `command`. A
+     non-zero exit, or a directory without exactly one tar, is an environment error (2);
+  8. makes a CycloneDX SBOM of the tar (`trivy image --format cyclonedx --input <tar>`), scans it
+     and the baseline with `trivy sbom` on that one database, and applies the gate. With no
+     baseline (a pin made before SBOMs were kept), the gate runs as for a first pin: no fixable
+     finding passes, any fixable finding is an exception (3), never a refusal. An SBOM in which
+     trivy detected no package is NO COVERAGE, an exception (3), as for artifacts;
+  9. writes <scan_dir>/<tar name>.cdx.json and the scan record <scan_dir>/<tar name>-<date>.txt:
+     header lines built, pins, replaces, verify, tar, sbom (each name and sha256), baseline,
+     scanner, database, scanned, gate, verdict, packages, coverage; then the findings tables.
+     Neither file is ever overwritten.
+A refusal or failure from step 7 on writes the Containerfile back and puts every regular file
+directly in <scan_dir> back as it was, so records a build copies there itself are removed with the
+rest; the tar stays in its directory under <out_dir>, which is what the manual install takes.
+
+`latest` reads the version from the Containerfile (or --pin), asks the release host as for a
+container, and asks the registry for a newer tag of each patch-of-pinned-minor base. Either is
+newer (7), reported on one line: `newer <service> <current> -> <newest> (<git tag>); base <image>
+<tag> -> <tag>`, or `newer <service> <current> (no newer release); base ...`.
+
 ROOTS
 =====
 The descriptor of a service is <root>/<service>/image_bump.py. --root names the directory that
@@ -196,6 +270,7 @@ DESCRIPTOR
 ==========
 A Python module holding ASSIGNMENTS ONLY (the system Python on some machines is 3.9, so no
 TOML reader is assumed), loaded by path. Every field below is required unless marked optional.
+This is a container descriptor; ARTIFACTS and BUILT IMAGES give the other two kinds.
 
   image         str   image name without tag, e.g. "registry.example/acme/widget"
   release_line  str   "patch-of-pinned-major" or "github-latest-stable"
@@ -240,12 +315,12 @@ EXIT STATUSES
      only with the operator's
      approval
   4  refused (validate: a malformed descriptor; deploy: an artifact descriptor, or
-                    a container installed by hand, whose steps it prints)
+                    a container or built image installed by hand, whose steps it prints)
 Status 1 is never used on purpose: an uncaught Python exception exits 1, so main() turns one
 into a one-line message and status 2.
 
 External commands are run without a shell: skopeo, trivy and podman for containers; for
-artifacts cosign (cosign-bundle; it needs the sigstore trust root, which it fetches itself, so a
+built images skopeo, gpg, gpgv, trivy and the descriptor's build command; for artifacts cosign (cosign-bundle; it needs the sigstore trust root, which it fetches itself, so a
 sandbox must let it write its TUF cache, named by TUF_ROOT), gpg and gpgv (apt-release).
 
 Targets Python 3.9, standard library only.
@@ -410,6 +485,8 @@ def _release_problems(module):
 
 def descriptor_problems(module, directory):
     """Every problem of a loaded descriptor, one string each; empty means valid."""
+    if is_built(module):
+        return built_problems(module, directory)
     if is_artifact(module):
         return artifact_problems(module, directory)
     problems = []
@@ -667,7 +744,7 @@ def render_record(name, header, new, cur):
 
 def read_record(path):
     """The header of a scan record as a dict: the `key: value` lines before the first blank."""
-    with open(path) as fh:
+    with open(path, encoding="utf-8", errors="replace") as fh:
         lines = fh.read().splitlines()
     header = {}
     for line in lines[1:]:
@@ -780,6 +857,8 @@ def dotted(version):
 
 
 def latest_service(args, desc, directory):
+    if is_built(desc):
+        return latest_built(args, desc, directory)
     if is_artifact(desc):
         text = args.pin if args.pin is not None else pinned_version(desc)
         if text is None:
@@ -796,6 +875,19 @@ def latest_service(args, desc, directory):
     if current is None:
         raise EnvError("the %s version %r is not a numeric dotted version"
                        % ("--pin" if args.pin is not None else "pinned", text))
+    newest = newest_release(desc, current)
+    shown = dotted(current)
+    if newest is None:
+        print("up to date %s %s" % (args.service, shown))
+        return OK
+    print("newer %s %s -> %s (%s)" % (args.service, shown, dotted(newest),
+                                      git_tag_for(desc.git_tag, dotted(newest))))
+    return NEWER
+
+
+def newest_release(desc, current):
+    """The newest release newer than `current` (a version tuple) by the descriptor's release line,
+    as a version tuple, or None when there is none."""
     host = desc.release_api["host"]
     env, default = RELEASE_APIS[host]
     base = (os.environ.get(env) or default).rstrip("/")
@@ -829,13 +921,7 @@ def latest_service(args, desc, directory):
                 continue
             if newest is None or found > newest:
                 newest = found
-    shown = dotted(current)
-    if newest is None:
-        print("up to date %s %s" % (args.service, shown))
-        return OK
-    print("newer %s %s -> %s (%s)" % (args.service, shown, dotted(newest),
-                                      git_tag_for(template, dotted(newest))))
-    return NEWER
+    return newest
 
 
 def cmd_latest(args):
@@ -847,7 +933,8 @@ def cmd_check(args):
 
 
 def check_dispatch(args, desc, directory):
-    work = check_artifact if is_artifact(desc) else check_service
+    work = (check_built if is_built(desc) else check_artifact if is_artifact(desc)
+            else check_service)
     return work(args, desc, directory)
 
 
@@ -1537,6 +1624,549 @@ def check_artifact(args, desc, directory):
               % (name, args.version, art["kind"], reason))
         return APPROVAL
     return OK
+
+
+# ---------------------------------------------------------------- built images
+# A built descriptor moves the pinned inputs of an image the operator builds from source: the
+# release's version and source SHA-256 (ARG lines of a Containerfile) and each base image's index
+# digest (its FROM lines). The source hash is trusted only from a checksums file whose signature
+# verifies against a pinned key. The image is then built, an SBOM of it is kept beside the scan
+# records, and the gate compares it with the SBOM of the current pin, both scanned with one
+# database. A refusal or a failure after the Containerfile was rewritten puts the Containerfile and
+# the scan directory back as they were.
+
+BUILT_KINDS = ("containerfile",)
+BASE_LINES = ("patch-of-pinned-minor", "branch-tag")
+BUILT_REQUIRED = ("built", "verify", "release_line", "release_api", "git_tag", "scan_dir", "gate",
+                  "install", "checklist")
+# Programs `check` itself runs for a built descriptor; the descriptor's `requires` adds the build's.
+BUILT_PROGRAMS = ("gpg", "gpgv", "skopeo", "trivy")
+ARG_LINE = r"^ARG[ \t]+%s=(?P<value>\S*)[ \t]*$"
+FROM_RE = re.compile(r"^(?P<head>FROM[ \t]+(?:--platform=\S+[ \t]+)?)(?P<ref>[^\s-]\S*)"
+                     r"(?P<tail>(?:[ \t]+AS[ \t]+(?P<stage>\S+))?[ \t]*)$", re.I)
+PATCH_TAG_RE = re.compile(r"^(?P<major>[0-9]+)\.(?P<minor>[0-9]+)\.(?P<patch>[0-9]+)(?P<suffix>.*)$")
+
+
+def is_built(module):
+    return hasattr(module, "built")
+
+
+def built_problems(module, directory):
+    """Every problem of a built descriptor, one string each; empty means valid."""
+    problems = []
+    get = lambda n: getattr(module, n, None)
+    for name in BUILT_REQUIRED:
+        if not hasattr(module, name):
+            problems.append("%s: missing" % name)
+    for name in CONTAINER_FIELDS + ARTIFACT_FIELDS:
+        if name not in ("install", "verify") and hasattr(module, name):
+            problems.append("%s: not used by a built descriptor" % name)
+    problems += _release_problems(module)
+    api = get("release_api")
+    if isinstance(api, dict) and api.get("host") in RELEASE_HOSTS and api["host"] != "github":
+        # The checksums file is fetched from GitHub's release download URL.
+        problems.append("release_api: a built descriptor's release host must be github")
+    if hasattr(module, "scan_dir") and not _is_str(get("scan_dir")):
+        problems.append("scan_dir: expected a non-empty str, got %r" % get("scan_dir"))
+    if hasattr(module, "gate"):
+        problems += _kind_problems("gate", get("gate"), GATE_KINDS, {})
+    if hasattr(module, "checklist"):
+        cl = get("checklist")
+        if not isinstance(cl, list) or not all(_is_str(x) for x in cl):
+            problems.append("checklist: expected a list of non-empty str")
+    install = get("install")
+    if hasattr(module, "install"):
+        steps = install.get("steps") if isinstance(install, dict) else None
+        if not isinstance(install, dict) or install.get("kind") != "manual":
+            problems.append("install: a built image is installed by hand: its kind must be manual")
+        elif not (isinstance(steps, list) and steps and all(_is_str(x) for x in steps)):
+            problems.append("install: kind manual needs a non-empty list of non-empty strings in "
+                            "'steps'")
+
+    b = get("built")
+    if hasattr(module, "built"):
+        if not isinstance(b, dict) or b.get("kind") not in BUILT_KINDS:
+            problems.append("built: kind must be one of %s" % ", ".join(BUILT_KINDS))
+        else:
+            problems += _str_key_problems("built", b, (
+                "containerfile", "version_arg", "sha256_arg", "source", "out_dir"))
+            if _is_str(b.get("source")) and "{version}" not in b["source"]:
+                problems.append("built: 'source' must contain {version}")
+            bases = b.get("bases")
+            if not isinstance(bases, dict) or not bases or not all(_is_str(k) for k in bases):
+                problems.append("built: bases: expected a non-empty dict of image -> line")
+            else:
+                for image, line in sorted(bases.items()):
+                    if line not in BASE_LINES:
+                        problems.append("built: bases: unknown line %r for %s (known: %s)"
+                                        % (line, image, ", ".join(BASE_LINES)))
+            cmd = b.get("command")
+            if not (isinstance(cmd, list) and cmd and all(_is_str(a) for a in cmd)
+                    and any("{out}" in a for a in cmd[1:])):
+                problems.append("built: 'command' must be a non-empty list of non-empty strings, "
+                                "one holding {out}")
+            req = b.get("requires")
+            if not (isinstance(req, list) and all(_is_str(p) for p in req)):
+                problems.append("built: 'requires' must be a list of program names")
+
+    v = get("verify")
+    if hasattr(module, "verify"):
+        if not isinstance(v, dict) or v.get("kind") != "signed-checksums":
+            problems.append("verify: kind must be signed-checksums for a built descriptor")
+        else:
+            problems += _str_key_problems("verify", v, ("checksums", "signature", "fingerprint",
+                                                        "key_file"))
+            pinned = v.get("fingerprint")
+            if _is_str(pinned) and not FINGERPRINT_RE.match(pinned.replace(" ", "").upper()):
+                problems.append("verify: 'fingerprint' must be 40 hex digits")
+            if _is_str(v.get("key_file")) and not os.path.isfile(
+                    resolve_path(v["key_file"], directory)):
+                problems.append("verify: key_file %s does not exist" % v["key_file"])
+
+    if not problems:
+        try:
+            read_containerfile(resolve_path(b["containerfile"], directory), b)
+        except (Refusal, EnvError) as exc:
+            problems.append("built.containerfile: %s" % exc)
+    return problems
+
+
+def read_containerfile(path, built):
+    """The pins of a Containerfile: {'path', 'lines', <version_arg>: (line, value), <sha256_arg>:
+    (line, value), 'bases': {image: {'line', 'tag', 'digest'}}}. Refused unless each ARG has
+    exactly one line with a default, every FROM is a digest-pinned image the descriptor names (or
+    an earlier stage), and every image the descriptor names has exactly one FROM."""
+    try:
+        with open(path) as fh:
+            lines = fh.read().splitlines(True)
+    except OSError as exc:
+        raise EnvError("cannot read the Containerfile %s: %s" % (path, exc.strerror))
+    state = {"path": path, "lines": lines, "bases": {}}
+    for key in ("version_arg", "sha256_arg"):
+        rx = re.compile(ARG_LINE % re.escape(built[key]))
+        found = [(i, m.group("value")) for i, ln in enumerate(lines)
+                 for m in [rx.match(ln.rstrip("\r\n"))] if m]
+        if len(found) != 1:
+            raise Refusal("%s has %d `ARG %s=` lines, expected exactly one"
+                          % (path, len(found), built[key]))
+        state[key] = found[0]
+    if not VERSION_RE.match(state["version_arg"][1]):
+        raise Refusal("ARG %s=%s is not a dotted numeric version"
+                      % (built["version_arg"], state["version_arg"][1]))
+    if not SHA256_RE.match(state["sha256_arg"][1]):
+        raise Refusal("ARG %s is not a sha256 in hex" % built["sha256_arg"])
+    stages = set()
+    for i, ln in enumerate(lines):
+        text = ln.rstrip("\r\n")
+        m = FROM_RE.match(text)
+        if not m:
+            if text.lstrip().upper().startswith("FROM"):
+                raise Refusal("line %d: a FROM line this tool cannot read: %s" % (i + 1, text))
+            continue
+        ref = m.group("ref")
+        if ref not in stages:
+            pin = PIN_RE.match(ref)
+            if not pin:
+                raise Refusal("line %d: FROM %s is not pinned as <image>:<tag>@sha256:<digest>"
+                              % (i + 1, ref))
+            image = pin.group("image")
+            if image not in built["bases"]:
+                raise Refusal("line %d: FROM %s has no line in built.bases" % (i + 1, image))
+            if image in state["bases"]:
+                raise Refusal("line %d: more than one FROM of %s" % (i + 1, image))
+            state["bases"][image] = {"line": i, "tag": pin.group("tag"),
+                                     "digest": "sha256:" + pin.group("digest")}
+        if m.group("stage"):
+            stages.add(m.group("stage"))
+    for image in sorted(set(built["bases"]) - set(state["bases"])):
+        raise Refusal("built.bases names %s, which no FROM uses" % image)
+    for image, line in sorted(built["bases"].items()):
+        if line == "patch-of-pinned-minor" and not PATCH_TAG_RE.match(state["bases"][image]["tag"]):
+            raise Refusal("%s: patch-of-pinned-minor needs a <major>.<minor>.<patch> tag, the "
+                          "FROM has %r" % (image, state["bases"][image]["tag"]))
+    return state
+
+
+def base_order(state):
+    return sorted(state["bases"], key=lambda image: state["bases"][image]["line"])
+
+
+def pins_line(built, version, source_sha, bases, order):
+    """The pins of a build as one line: the two ARGs, then every base as image:tag@digest. A scan
+    record's `pins` header holds it, and the current pin's SBOM is found by it."""
+    return " ".join(["%s=%s" % (built["version_arg"], version),
+                     "%s=%s" % (built["sha256_arg"], source_sha)]
+                    + ["%s:%s@%s" % (image, bases[image][0], bases[image][1]) for image in order])
+
+
+def rewrite_containerfile(state, built, version, source_sha, bases):
+    """The Containerfile's text with the ARG defaults and FROM references replaced; every other
+    line, comments included, is left as it was."""
+    lines = list(state["lines"])
+    for key, value in (("version_arg", version), ("sha256_arg", source_sha)):
+        i = state[key][0]
+        ending = lines[i][len(lines[i].rstrip("\r\n")):]
+        lines[i] = "ARG %s=%s%s" % (built[key], value, ending)
+    for image, (tag, digest) in bases.items():
+        i = state["bases"][image]["line"]
+        ending = lines[i][len(lines[i].rstrip("\r\n")):]
+        m = FROM_RE.match(lines[i].rstrip("\r\n"))
+        lines[i] = "%s%s:%s@%s%s%s" % (m.group("head"), image, tag, digest, m.group("tail"), ending)
+    return "".join(lines)
+
+
+def verify_signed_checksums(desc, directory, version, work):
+    """The source tarball's SHA-256, taken only from a checksums file whose detached signature
+    verifies against the pinned key. Returns (hex, the `verify:` record line)."""
+    v, built = desc.verify, desc.built
+    ring, pinned_key = pinned_keyring(resolve_path(v["key_file"], directory), v["fingerprint"], work)
+    base = release_base(desc, version)
+    names, files = {}, {}
+    for what in ("checksums", "signature"):
+        names[what] = v[what].replace("{version}", version)
+        files[what] = os.path.join(work, what)
+        download(base + urllib.parse.quote(names[what]), files[what])
+    status, out, err = run_status(["gpgv", "--keyring", ring, "--status-fd", "1",
+                                   files["signature"], files["checksums"]])
+    signers = [ln.split()[-1].upper() for ln in out.decode("utf-8", "replace").splitlines()
+               if ln.startswith("[GNUPG:] VALIDSIG ")]
+    if status != 0 or pinned_key not in signers:  # guard: checksums-pinned_key
+        raise Refusal("%s is not signed by the pinned key %s (gpgv status %d): %s"
+                      % (names["checksums"], pinned_key, status, err))
+    print("verified %s by key %s" % (names["checksums"], pinned_key))
+    with open(files["checksums"], encoding="utf-8", errors="replace") as fh:
+        sums = parse_checksums(fh.read())
+    source = built["source"].replace("{version}", version)
+    want = sums.get(source)
+    if want is None:  # guard: source-listed
+        raise Refusal("%s %s" % (names["checksums"], "lists %s twice with different hashes" % source
+                                 if source in sums else "does not list %s" % source))
+    print("%s sha256:%s" % (source, want))
+    note = "signed-checksums: %s of %s signed by key %s; %s is its line" % (
+        names["checksums"], git_tag_for(desc.git_tag, version), pinned_key, source)
+    return want, note
+
+
+def list_tags(image):
+    doc = parse_json(run_cmd(["skopeo", "list-tags", "docker://" + image]), "skopeo list-tags")
+    tags = doc.get("Tags") if isinstance(doc, dict) else None
+    if not isinstance(tags, list):
+        raise EnvError("skopeo list-tags %s: no list of tags" % image)
+    return [t for t in tags if isinstance(t, str)]
+
+
+def newest_patch(image, tag):
+    """The newest tag of `image` in the pinned tag's major.minor, with the same suffix (so
+    1.26.10-alpine for 1.26.9-alpine, never 1.27.0-alpine or 1.26.10-alpine3.22); never older than
+    the pinned tag."""
+    cur = PATCH_TAG_RE.match(tag)
+    best, best_tag = int(cur.group("patch")), tag
+    for t in list_tags(image):
+        m = PATCH_TAG_RE.match(t)
+        if not m or m.group("suffix") != cur.group("suffix"):
+            continue
+        if (m.group("major"), m.group("minor")) != (cur.group("major"), cur.group("minor")):  # guard: pinned-minor
+            continue
+        if int(m.group("patch")) > best:
+            best, best_tag = int(m.group("patch")), t
+    return best_tag
+
+
+def index_digest(image, tag):
+    """The digest of image:tag's multi-platform index: the sha256 of the bytes the registry serves.
+    A single-platform manifest is refused: the Containerfile pins indexes, and the build picks the
+    platform of each stage from it."""
+    raw = run_cmd(["skopeo", "inspect", "--raw", "docker://%s:%s" % (image, tag)])
+    doc = parse_json(raw, "skopeo inspect --raw")
+    if not isinstance(doc, dict) or not isinstance(doc.get("manifests"), list):  # guard: base-is-index
+        raise Refusal("%s:%s is not a multi-platform index" % (image, tag))
+    return "sha256:" + hashlib.sha256(raw).hexdigest()
+
+
+def resolve_bases(built, state):
+    """{image: (tag, index digest)} for every base, by its line: patch-of-pinned-minor moves to the
+    newest patch of the pinned minor; branch-tag keeps the tag. Either way the digest is the
+    tag's current one."""
+    out = {}
+    for image in base_order(state):
+        cur = state["bases"][image]
+        tag = cur["tag"]
+        if built["bases"][image] == "patch-of-pinned-minor":
+            tag = newest_patch(image, tag)
+        out[image] = (tag, index_digest(image, tag))
+        if tag != cur["tag"]:
+            print("base %s %s -> %s" % (image, cur["tag"], tag))
+        elif out[image][1] != cur["digest"]:
+            print("base %s %s: new digest %s" % (image, tag, out[image][1]))
+        else:
+            print("base %s %s: unchanged" % (image, tag))
+    return out
+
+
+def built_preflight(desc, directory):
+    """Stop before anything is fetched or written when a program check or the build needs is not
+    here: the build runs on one kind of machine, and half a run elsewhere leaves a rewritten
+    Containerfile with nothing built from it."""
+    missing = sorted(set(p for p in tuple(desc.built["requires"]) + BUILT_PROGRAMS
+                         if shutil.which(p) is None))
+    argv0 = build_argv(desc, directory, "")[0]
+    if os.sep in argv0:
+        if not (os.path.isfile(argv0) and os.access(argv0, os.X_OK)):
+            missing.append(argv0)
+    elif shutil.which(argv0) is None:
+        missing.append(argv0)
+    if missing:  # guard: build-prerequisites
+        raise EnvError("cannot build on this machine: %s not found; nothing was changed"
+                       % ", ".join(missing))
+
+
+def build_argv(desc, directory, out):
+    cmd = desc.built["command"]
+    head = cmd[0]
+    if os.sep in head or head.startswith("~"):
+        head = resolve_path(head, directory)
+    return [head] + [a.replace("{out}", out) for a in cmd[1:]]
+
+
+def snapshot_dir(path):
+    """{name: bytes} of the regular files directly in `path`."""
+    snap = {}
+    for name in os.listdir(path):
+        full = os.path.join(path, name)
+        if os.path.isfile(full) and not os.path.islink(full):
+            with open(full, "rb") as fh:
+                snap[name] = fh.read()
+    return snap
+
+
+def restore_dir(path, snap):
+    """Put the regular files directly in `path` back to `snap`: a file added since is removed, a
+    changed or removed one is written back."""
+    for name in os.listdir(path):
+        full = os.path.join(path, name)
+        if name not in snap and os.path.isfile(full) and not os.path.islink(full):
+            os.remove(full)
+    for name, data in snap.items():
+        full = os.path.join(path, name)
+        try:
+            with open(full, "rb") as fh:
+                same = fh.read() == data
+        except OSError:
+            same = False
+        if not same:
+            with open(full, "wb") as fh:
+                fh.write(data)
+
+
+def write_atomic(path, text):
+    with open(path + ".tmp", "w") as fh:
+        fh.write(text)
+    os.replace(path + ".tmp", path)
+
+
+def file_sha256(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def find_baseline(scan_dir, pins):
+    """The SBOM of the build whose pins are `pins`: named by the newest scan record in `scan_dir`
+    whose `pins` header equals them. None when no record has them (a pin made before this tool
+    kept SBOMs). The SBOM must still hash to what its record says."""
+    try:
+        names = sorted(n for n in os.listdir(scan_dir) if n.endswith(".txt"))
+    except FileNotFoundError:
+        return None
+    for name in reversed(names):
+        head = read_record(os.path.join(scan_dir, name))
+        if head.get("pins") != pins or not head.get("sbom"):
+            continue
+        sbom_name, _, digest = head["sbom"].partition(" sha256:")
+        path = os.path.join(scan_dir, sbom_name)
+        if not os.path.isfile(path):
+            raise Refusal("the record %s names the SBOM %s, which is missing" % (name, sbom_name))
+        if file_sha256(path) != digest:  # guard: baseline-hash
+            raise Refusal("the SBOM %s does not match the hash its record gives (%s)"
+                          % (sbom_name, name))
+        return path
+    return None
+
+
+def scan_sbom(path):
+    """Scan an SBOM with the database already fetched; return (findings, packages detected)."""
+    out = run_cmd(["trivy", "sbom", "--quiet", "--skip-db-update", "--scanners", "vuln",
+                   "--severity", SEVERITIES, "--format", "json", "--list-all-pkgs", path])
+    doc = parse_json(out, "trivy sbom")
+    found = findings_of(doc)
+    packages = sum(len(r.get("Packages") or []) for r in doc.get("Results") or [])
+    return found, max(packages, len(found))
+
+
+def render_built_record(stem, header, new, cur, baseline):
+    lines = ["%s built image CVE scan record" % stem]
+    lines += ["%s: %s" % kv for kv in header]
+    lines.append("")
+    for title, fs in (("New image findings (%s)" % stem, new),
+                      ("Current pin findings (%s)" % (baseline or "no baseline"), cur)):
+        lines.append("%s: %d total, %d fixable" % (title, len(fs), len(fixable(fs))))
+        lines.append(table(fs))
+        lines.append("")
+    return "\n".join(lines)
+
+
+def check_built(args, desc, directory):
+    built = desc.built
+    if not VERSION_RE.match(args.version):
+        raise Refusal("%r is not a dotted numeric version" % args.version)
+    built_preflight(desc, directory)
+    path = resolve_path(built["containerfile"], directory)
+    state = read_containerfile(path, built)
+    order = base_order(state)
+    old_version, old_sha = state["version_arg"][1], state["sha256_arg"][1]
+    old_bases = dict((image, (state["bases"][image]["tag"], state["bases"][image]["digest"]))
+                     for image in order)
+    old_pins = pins_line(built, old_version, old_sha, old_bases, order)
+    with tempfile.TemporaryDirectory(prefix="image-bump-") as work:
+        source_sha, note = verify_signed_checksums(desc, directory, args.version, work)
+    if args.version == old_version and source_sha != old_sha:
+        raise Refusal("version %s is already pinned, but with a different source hash than the "
+                      "signed checksums give now: a re-published release needs a person"
+                      % old_version)
+    bases = resolve_bases(built, state)
+    new_pins = pins_line(built, args.version, source_sha, bases, order)
+    if new_pins == old_pins and not args.no_write:  # guard: nothing-to-move
+        raise Refusal("nothing to move: %s is pinned and every base is current" % args.version)
+    print("pins: %s" % new_pins)
+    if args.no_write:
+        print("not built (--no-write): the build reads the Containerfile in place, so it is "
+              "neither rewritten nor built")
+        return OK
+
+    scan_dir = resolve_path(desc.scan_dir, directory)
+    os.makedirs(scan_dir, exist_ok=True)
+    baseline = find_baseline(scan_dir, old_pins)
+    if baseline:
+        print("baseline: %s" % os.path.basename(baseline))
+    else:
+        print("NO BASELINE: no scan record in %s names an SBOM of the current pin; the gate treats "
+              "this as a first pin" % scan_dir)
+    scanner, database = trivy_database()
+
+    now = datetime.datetime.now().astimezone()
+    out_parent = resolve_path(built["out_dir"], directory)
+    out = os.path.join(out_parent, "%s-%s-%s" % (args.service, args.version,
+                                                 now.strftime("%Y%m%d-%H%M%S")))
+    with open(path) as fh:
+        original = fh.read()
+    snap = snapshot_dir(scan_dir)
+    try:
+        os.makedirs(out)
+        write_atomic(path, rewrite_containerfile(state, built, args.version, source_sha, bases))  # step: rewrite
+        argv = build_argv(desc, directory, out)
+        print("building: %s" % " ".join(argv))
+        sys.stdout.flush()
+        try:
+            rc = subprocess.run(argv, cwd=os.path.dirname(path)).returncode
+        except OSError as exc:
+            raise EnvError("cannot run the build %s: %s" % (argv[0], exc.strerror))
+        if rc != 0:
+            raise EnvError("the build exited %d; its output is above" % rc)
+        tars = sorted(n for n in os.listdir(out) if n.endswith(".tar"))
+        if len(tars) != 1:  # guard: one-tar
+            raise EnvError("expected exactly one image tar, found %d in %s" % (len(tars), out))
+        tar = os.path.join(out, tars[0])
+        stem = tars[0][:-len(".tar")]
+        sbom_name = stem + ".cdx.json"
+        record = os.path.join(scan_dir, "%s-%s.txt" % (stem, now.strftime("%Y-%m-%d")))
+        for target in (os.path.join(scan_dir, sbom_name), record):
+            if os.path.exists(target):
+                raise Refusal("%s exists; records are never overwritten" % target)
+        print("built %s" % tar)
+
+        with tempfile.TemporaryDirectory(prefix="image-bump-") as work:
+            sbom = os.path.join(work, sbom_name)
+            with open(sbom, "wb") as fh:
+                fh.write(run_cmd(["trivy", "image", "--quiet", "--skip-db-update",
+                                  "--format", "cyclonedx", "--input", tar]))
+            new, packages = scan_sbom(sbom)
+            cur = scan_sbom(baseline)[0] if baseline else []
+            verdict, why = apply_gate(desc.gate["kind"], new, cur, first=baseline is None)
+            print("gate %s: %s: %s" % (desc.gate["kind"], verdict, why))
+            if verdict == "refused":  # guard: built-gate
+                raise Refusal("gate %s: %s" % (desc.gate["kind"], why))
+            if packages == 0:  # guard: built-coverage
+                print("NO COVERAGE: trivy detected no package in the SBOM of %s; its scan says "
+                      "nothing about it" % stem)
+                verdict = "exception"
+            shutil.copyfile(sbom, os.path.join(scan_dir, sbom_name))
+
+        header = [("built", stem), ("pins", new_pins), ("replaces", old_pins), ("verify", note),
+                  ("tar", "%s sha256:%s" % (tars[0], file_sha256(tar))),
+                  ("sbom", "%s sha256:%s" % (sbom_name,
+                                             file_sha256(os.path.join(scan_dir, sbom_name)))),
+                  ("baseline", os.path.basename(baseline) if baseline else
+                   "none (no SBOM of the current pin; gated as a first pin)"),
+                  ("scanner", scanner), ("database", database),
+                  ("scanned", "%s %s" % (now.isoformat(timespec="seconds"), socket.gethostname())),
+                  ("gate", desc.gate["kind"]), ("verdict", verdict), ("packages", str(packages)),
+                  ("coverage", "yes" if packages else "none")]
+        with open(record, "w") as fh:
+            fh.write(render_built_record(stem, header, new, cur,
+                                         os.path.basename(baseline) if baseline else None))
+    except BaseException:
+        write_atomic(path, original)
+        restore_dir(scan_dir, snap)  # step: restore
+        sys.stderr.write("image-bump: restored %s and %s as they were; the build's output, if any, "
+                         "stays in %s\n" % (path, scan_dir, out))
+        raise
+    print("wrote %s, %s and %s; the image is %s" % (path, os.path.join(scan_dir, sbom_name), record, tar))
+    for line in desc.checklist:
+        print("checklist: %s" % line)
+    if verdict == "exception":
+        if packages == 0:
+            reason = "trivy detected no package in its SBOM, so there is no coverage"
+        elif baseline is None:
+            reason = ("%d fixable HIGH/CRITICAL findings (%d in all), and no SBOM of the current "
+                      "pin to compare" % (len(fixable(new)), len(new)))
+        else:
+            reason = ("%d fixable HIGH/CRITICAL findings (%d in all) against the current pin's "
+                      "%d (%d in all)" % (len(fixable(new)), len(new), len(fixable(cur)), len(cur)))
+        print("APPROVAL: %s: %s. This needs the operator's explicit approval." % (stem, reason))
+        return APPROVAL
+    return OK
+
+
+def latest_built(args, desc, directory):
+    """A newer release, a newer patch of a patch-of-pinned-minor base, or both, on one line."""
+    built = desc.built
+    try:
+        state = read_containerfile(resolve_path(built["containerfile"], directory), built)
+    except Refusal as exc:
+        raise EnvError(str(exc))
+    text = args.pin if args.pin is not None else state["version_arg"][1]
+    current = numeric_version(text)
+    if current is None:
+        raise EnvError("the %s version %r is not a numeric dotted version"
+                       % ("--pin" if args.pin is not None else "pinned", text))
+    newest = newest_release(desc, current)
+    moves = []
+    for image in base_order(state):
+        if built["bases"][image] == "patch-of-pinned-minor":
+            tag = state["bases"][image]["tag"]
+            newer = newest_patch(image, tag)
+            if newer != tag:
+                moves.append("base %s %s -> %s" % (image, tag, newer))
+    shown = dotted(current)
+    if newest is None and not moves:
+        print("up to date %s %s" % (args.service, shown))
+        return OK
+    head = ("%s -> %s (%s)" % (shown, dotted(newest), git_tag_for(desc.git_tag, dotted(newest)))
+            if newest else "%s (no newer release)" % shown)
+    print("newer %s %s" % (args.service, "; ".join([head] + moves)))
+    return NEWER
 
 
 # ---------------------------------------------------------------- deploy

@@ -1110,6 +1110,10 @@ class Key:
     def __init__(self, home, public, fpr):
         self.home, self.public, self.fpr = home, public, fpr
 
+    @property
+    def fingerprint(self):
+        return self.fpr  # codespell:ignore fpr
+
 
 @pytest.fixture(scope="session")
 def keys():
@@ -1686,6 +1690,541 @@ def test_estate_validate_refuses_http_to_a_lookalike_of_the_loopback(estate, hos
            label="validate: http to %s is not the loopback, and is refused" % host)
 
 
+# ================================================================= built images
+
+# A built descriptor moves the pinned inputs of an image the operator builds from source: a
+# Containerfile whose ARGs pin a release's version and source tarball SHA-256, and whose FROM lines
+# pin base images by index digest. The world below is such a repository under HOME (`~/ps/image`),
+# a release host serving a signed SHA256SUMS per version, a registry fake (skopeo) serving the base
+# images' tags and indexes, a build fake that writes an image tar named from the Containerfile it
+# reads, and a trivy fake whose SBOM of a tar carries the tar's text, so a scan of that SBOM can be
+# answered per image.
+
+GOLANG, ALPINE = "registry.invalid/library/golang", "registry.invalid/library/alpine"
+SRC = dict((v, sha(("backup %s source" % v).encode())) for v in ("0.19.1", "0.19.2", "0.19.3"))
+# Tags the registry lists for the Go builder. Only 1.26.10-alpine is a newer patch of the pinned
+# 1.26 minor with the pinned suffix; the rest are another minor, another major, another suffix, a
+# floating tag or a release candidate, each newer by some reading and none a move the tool may make.
+# 1.25.14 and 1.27.11 carry a higher patch number than 1.26.10, so a choice by patch number that
+# ignored the minor would pick one of them.
+GO_TAGS = ["1.26.9-alpine", "1.26.10-alpine", "1.25.14-alpine", "1.27.11-alpine", "1.27.1-alpine",
+           "2.0.0-alpine", "1.26.11-alpine3.22", "1.26-alpine", "1.26.12rc1-alpine", "latest"]
+CUR_STEM, NEW_STEM = "backup-built-0.19.1-go1.26.9", "backup-built-0.19.2-go1.26.10"
+
+
+def index(image, tag, rev=0):
+    """The raw bytes of a multi-platform index for image:tag; `rev` stands for a rebuild of the tag."""
+    return json.dumps({"schemaVersion": 2, "mediaType": "application/vnd.oci.image.index.v1+json",
+                       "manifests": [{"digest": "sha256:" + sha(("%s:%s %d" % (image, tag, rev)).encode()),
+                                      "platform": {"os": "linux", "architecture": "amd64"}}]}).encode()
+
+
+def index_digest(image, tag, rev=0):
+    return "sha256:" + sha(index(image, tag, rev))
+
+
+def containerfile(version, go_tag, go_rev=0, alpine_rev=0):
+    return ("# The backup tool, rebuilt from its signed source.\n"
+            "ARG BACKUP_VERSION=%s\n"
+            "ARG BACKUP_SHA256=%s\n"
+            "\n"
+            "# The Go builder, by index digest.\n"
+            "FROM --platform=$BUILDPLATFORM %s:%s@%s AS build\n"
+            "ARG BACKUP_VERSION\n"
+            "ARG BACKUP_SHA256\n"
+            "RUN go build -o /out/backup\n"
+            "\n"
+            "FROM --platform=linux/amd64 %s:3.24@%s\n"
+            "COPY --from=build /out/backup /usr/bin/backup\n") % (
+        version, SRC[version], GOLANG, go_tag, index_digest(GOLANG, go_tag, go_rev),
+        ALPINE, index_digest(ALPINE, "3.24", alpine_rev))
+
+
+BUILT = '''release_line = "github-latest-stable"
+release_api = {"host": "github", "repo": "acme/backup"}
+git_tag = "v{version}"
+scan_dir = "~/ps/image/scans"
+gate = {"kind": "fixable-count-floor"}
+built = {"kind": "containerfile", "containerfile": "~/ps/image/Containerfile",
+         "version_arg": "BACKUP_VERSION", "sha256_arg": "BACKUP_SHA256",
+         "source": "backup-{version}.tar.gz",
+         "bases": {"registry.invalid/library/golang": "patch-of-pinned-minor",
+                   "registry.invalid/library/alpine": "branch-tag"},
+         "command": ["~/ps/image/build", "{out}"], "requires": ["podman", "trivy"],
+         "out_dir": "~/backup-image"}
+verify = {"kind": "signed-checksums", "checksums": "SHA256SUMS", "signature": "SHA256SUMS.asc",
+          "fingerprint": "%s", "key_file": "~/ps/image/release-key.asc"}
+install = {"kind": "manual", "steps": ["stage the tar on the host", "load it there as root"]}
+checklist = ["read the release notes"]
+'''
+
+
+class BuiltTrivy:
+    """The trivy fake for built images. `image --download-db-only` and `version` as Trivy's; any
+    other call without --skip-db-update fails. `image ... --format cyclonedx --input <tar>` answers
+    an SBOM carrying the tar's text; `sbom ... <file>` answers `reports[that text]`, by default a
+    clean report with 9 packages."""
+
+    def __init__(self):
+        self.version = {"Version": "0.99.0", "VulnerabilityDB": {"UpdatedAt": "2026-12-08T06:00:00Z"}}
+        self.reports = {}
+
+    def __call__(self, argv):
+        a = argv[1:]
+        if a[:2] == ["image", "--download-db-only"]:
+            return 0, b"", b""
+        if a[:2] == ["version", "--format"]:
+            return 0, json.dumps(self.version).encode(), b""
+        if "--skip-db-update" not in a:
+            return 1, b"", b"stub trivy: a scan would download the database"
+        if a[0] == "image" and "--input" in a:
+            if a[a.index("--format") + 1] != "cyclonedx":
+                return 2, b"", b"stub trivy: only an SBOM is made of a tar"
+            image = Path(a[a.index("--input") + 1]).read_text()
+            return 0, json.dumps({"bomFormat": "CycloneDX", "image": image}).encode(), b""
+        if a[0] == "sbom":
+            doc = json.loads(Path(argv[-1]).read_text())
+            return 0, json.dumps(self.reports.get(doc["image"], findings(packages=9))).encode(), b""
+        return 2, b"", ("stub trivy: unexpected %r" % a).encode()
+
+
+class BuiltWorld:
+    """The current pin is 0.19.1 built with golang 1.26.9-alpine (rev 0) on alpine 3.24 (rev 0); the
+    registry serves alpine 3.24 at rev 1 (it was rebuilt) and the GO_TAGS. Knobs: signer (who signs
+    every SHA256SUMS), keyfile (whose public key the descriptor's key file holds)."""
+
+    def __init__(self, work, web, cmds, tool, keys, monkeypatch, signer="good", keyfile="good"):
+        self.web, self._tool, self.keys, self.cmds = web, tool, keys, cmds
+        self.image = work / "home" / "ps" / "image"
+        self.scans = self.image / "scans"
+        self.out = work / "home" / "backup-image"
+        self.root = work / "root"
+        self.go_tags = list(GO_TAGS)
+        self.revs = {(ALPINE, "3.24"): 1}
+        self.single = set()           # (image, tag) served as a single manifest, not an index
+        self.build_status, self.tars, self.built = 0, 1, []
+        self.trivy = BuiltTrivy()
+        self.build_path = str(self.image / "build")
+        cmds.fakes.update({"skopeo": self._skopeo, "trivy": self.trivy, self.build_path: self._build})
+        # check looks its programs up on PATH before anything else; podman is not on every machine
+        # this suite runs on, so a stub stands in for the lookup (the build fake never runs it).
+        self.stubs = work / "stubs"
+        self.stubs.mkdir()
+        for prog in ("podman", "skopeo", "trivy"):
+            (self.stubs / prog).write_text("#!/bin/sh\nexit 99\n")
+            (self.stubs / prog).chmod(0o755)
+        monkeypatch.setenv("PATH", "%s%s%s" % (self.stubs, os.pathsep, os.environ.get("PATH", "")))
+        monkeypatch.setenv("IMAGE_BUMP_GITHUB_DOWNLOAD", web.url)
+        monkeypatch.setenv("IMAGE_BUMP_GITHUB_API", web.url)
+        for version in SRC:
+            self.release(version, signer)
+        web.put("repos/acme/backup/releases/latest", json.dumps({"tag_name": "v0.19.2"}))
+        self.scans.mkdir(parents=True)
+        self.containerfile.write_text(containerfile("0.19.1", "1.26.9-alpine"))
+        (self.image / "build").write_text("#!/bin/sh\nexit 99\n")
+        (self.image / "build").chmod(0o755)
+        (self.image / "release-key.asc").write_bytes(keys[keyfile].public)
+        # What the build left for the current pin: its own scan and record, and no SBOM.
+        (self.scans / (CUR_STEM + ".scan.txt")).write_text("trivy table of %s\n" % CUR_STEM)
+        (self.scans / (CUR_STEM + ".record.txt")).write_text("image:   localhost/backup-built:%s\n" % CUR_STEM)
+        (self.root / "backup").mkdir(parents=True)
+        self.descriptor.write_text(BUILT % keys["good"].fingerprint)
+
+    def release(self, version, signer="good", sums=None):
+        """Publish SHA256SUMS for `version`, signed by `signer`; `sums` replaces its text."""
+        text = sums if sums is not None else (
+            "%s  backup-%s.tar.gz\n%s  backup_%s_linux_amd64.bz2\n" % (SRC[version], version, "ab" * 32, version))
+        base = "acme/backup/releases/download/v%s/" % version
+        p = self.web.put(base + "SHA256SUMS", text)
+        sig = subprocess.run(["gpg", "--homedir", str(self.keys[signer].home), "--batch", "--yes",
+                              "--pinentry-mode", "loopback", "--passphrase", "", "--armor",
+                              "--detach-sign", "-o", "-", str(p)], check=True, capture_output=True).stdout
+        self.web.put(base + "SHA256SUMS.asc", sig)
+        return p
+
+    def _skopeo(self, argv):
+        a = argv[1:]
+        if a[0] == "list-tags":
+            if a[-1] != "docker://" + GOLANG:
+                return 1, b"", b"stub skopeo: no tag list for " + a[-1].encode()
+            return 0, json.dumps({"Repository": GOLANG, "Tags": self.go_tags}).encode(), b""
+        if a[:2] == ["inspect", "--raw"]:
+            image, _, tag = a[-1][len("docker://"):].rpartition(":")
+            if (image, tag) in self.single:
+                return 0, json.dumps({"schemaVersion": 2, "config": {}, "layers": []}).encode(), b""
+            return 0, index(image, tag, self.revs.get((image, tag), 0)), b""
+        return 2, b"", ("stub skopeo: unexpected %r" % a).encode()
+
+    def _build(self, argv):
+        """Like the real build: names the image from the Containerfile as it reads it NOW, writes the
+        tar into the directory it is given, and copies its scan and record into scans/."""
+        text = self.containerfile.read_text()
+        version = re.search(r"^ARG BACKUP_VERSION=(\S+)$", text, re.M).group(1)
+        gover = re.search(r"^FROM .*golang:([0-9.]+)-alpine@", text, re.M).group(1)
+        stem = "backup-built-%s-go%s" % (version, gover)
+        self.built.append(stem)
+        out = Path(argv[1])
+        for n in range(self.tars):
+            (out / ("%s%s.tar" % (stem, "-%d" % n if n else ""))).write_text("image " + stem)
+        (self.scans / (stem + ".scan.txt")).write_text("trivy table of %s\n" % stem)
+        (self.scans / (stem + ".record.txt")).write_text("image:   localhost/backup-built:%s\n" % stem)
+        return self.build_status, b"", b""
+
+    def report(self, stem, *vulns, packages=9):
+        """The scan of the SBOM of the image `stem`."""
+        self.trivy.reports["image " + stem] = findings(*vulns, packages=packages)
+
+    @property
+    def containerfile(self):
+        return self.image / "Containerfile"
+
+    @property
+    def descriptor(self):
+        return self.root / "backup" / "image_bump.py"
+
+    def state(self):
+        """Everything a refused check must leave as it was: the Containerfile and scans/."""
+        return self.containerfile.read_text(), sorted((p.name, p.read_bytes()) for p in self.scans.iterdir())
+
+    def record(self, stem):
+        found = sorted(self.scans.glob("%s-2*.txt" % stem))
+        return found[-1].read_text() if found else None
+
+    def ran(self, prog):
+        return [a for a in self.cmds.log if a[0] == prog]
+
+    def go(self, *args):
+        return self._tool(*args, "--root", self.root)
+
+
+@pytest.fixture
+def built(work, web, cmds, tool, keys, monkeypatch):
+    return lambda **knobs: BuiltWorld(work, web, cmds, tool, keys, monkeypatch, **knobs)
+
+
+def test_built_check_moves_every_input_builds_and_passes(built, keys):
+    w = built()
+    r = w.go("check", "backup", "0.19.2")
+    expect(r, 0, "gate fixable-count-floor: pass", label="a clean build passes")
+    for text in ("verified SHA256SUMS by key %s" % keys["good"].fingerprint,
+                 "backup-0.19.2.tar.gz sha256:%s" % SRC["0.19.2"],
+                 "%s 1.26.9-alpine -> 1.26.10-alpine" % GOLANG,
+                 "NO BASELINE"):
+        assert text in r.out, "printed %r\n%r" % (text, r)
+    cf = w.containerfile.read_text()
+    assert cf == containerfile("0.19.2", "1.26.10-alpine", alpine_rev=1), "every pin moved, nothing else:\n" + cf
+    assert w.built == [NEW_STEM], "the build read the rewritten Containerfile"
+    build = [a for a in w.cmds.log if a[0] == w.build_path]
+    assert len(build) == 1 and build[0][1].startswith(str(w.out) + os.sep), "the build was given a fresh directory in out_dir"
+    assert list(Path(build[0][1]).glob("*.tar")), "the image tar stays where the build wrote it"
+    sbom = w.scans / (NEW_STEM + ".cdx.json")
+    assert json.loads(sbom.read_text())["image"] == "image " + NEW_STEM, "the SBOM of the new image is kept in scans/"
+    rec = w.record(NEW_STEM)
+    assert rec is not None, "a scan record was written"
+    for line in ("pins: BACKUP_VERSION=0.19.2 BACKUP_SHA256=%s %s:1.26.10-alpine@%s %s:3.24@%s" % (
+                     SRC["0.19.2"], GOLANG, index_digest(GOLANG, "1.26.10-alpine"), ALPINE,
+                     index_digest(ALPINE, "3.24", 1)),
+                 "replaces: BACKUP_VERSION=0.19.1 BACKUP_SHA256=%s" % SRC["0.19.1"],
+                 "sbom: %s.cdx.json sha256:%s" % (NEW_STEM, sha(sbom.read_bytes())),
+                 "baseline: none", "verdict: pass", "coverage: yes"):
+        assert line in rec, "record has %r\n%s" % (line, rec)
+    trivy = [" ".join(a[1:3]) for a in w.ran("trivy")]
+    assert trivy.count("image --download-db-only") == 1, "the database was fetched once"
+    order = [a[0] for a in w.cmds.log]
+    assert order.index("trivy") < order.index(w.build_path), "the database is fetched before the build"
+    expect(w.go("deploy", "backup"), 4, "stage the tar on the host", label="deploy prints the manual steps")
+
+
+def test_built_a_tampered_checksums_file_is_refused(built, keys):
+    w = built()
+    sums = w.web.root / "acme/backup/releases/download/v0.19.2/SHA256SUMS"
+    sums.write_text(sums.read_text().replace(SRC["0.19.2"], "f" * 64))
+    before = w.state()
+    expect(w.go("check", "backup", "0.19.2"), 4, "SHA256SUMS is not signed by the pinned key " + keys["good"].fingerprint,
+           label="a SHA256SUMS changed after it was signed is refused")
+    assert w.state() == before and w.built == [], "nothing written, nothing built"
+
+
+def test_built_a_checksums_file_signed_by_another_key_is_refused(built, keys):
+    w = built(signer="evil")
+    before = w.state()
+    expect(w.go("check", "backup", "0.19.2"), 4, "SHA256SUMS is not signed by the pinned key " + keys["good"].fingerprint,
+           label="a SHA256SUMS signed by another key is refused")
+    assert w.state() == before and w.built == [] and w.ran("skopeo") == [], "refused before any base is resolved"
+
+
+def test_built_a_key_file_that_is_not_the_pinned_key_is_refused(built, keys):
+    w = built(keyfile="evil", signer="evil")
+    expect(w.go("check", "backup", "0.19.2"), 4, "not exactly the pinned " + keys["good"].fingerprint,
+           label="a key file holding another key is refused")
+
+
+def test_built_a_source_the_signed_checksums_do_not_list_is_refused(built):
+    w = built()
+    w.release("0.19.2", sums="%s  backup_0.19.2_linux_amd64.bz2\n" % ("ab" * 32))
+    expect(w.go("check", "backup", "0.19.2"), 4, "SHA256SUMS does not list backup-0.19.2.tar.gz",
+           label="a source tarball missing from the signed checksums is refused")
+
+
+def test_built_the_go_builder_never_leaves_its_pinned_minor(built):
+    w = built()
+    expect(w.go("check", "backup", "0.19.2"), 0, label="moves the builder")
+    cf = w.containerfile.read_text()
+    assert "golang:1.26.10-alpine@" in cf, "the newest 1.26 patch with the -alpine suffix is chosen"
+    for tag in GO_TAGS[2:]:
+        assert "golang:%s@" % tag not in cf, "%s is outside the pinned minor or suffix" % tag
+
+
+def test_built_the_go_builder_never_moves_back(built):
+    w = built()
+    w.go_tags = ["1.26.8-alpine"]
+    expect(w.go("check", "backup", "0.19.2"), 0, label="no newer patch keeps the pinned tag")
+    assert "golang:1.26.9-alpine@" in w.containerfile.read_text(), "an older patch is never chosen"
+
+
+def test_built_a_base_that_is_not_a_multi_platform_index_is_refused(built):
+    w = built()
+    w.single.add((ALPINE, "3.24"))
+    before = w.state()
+    expect(w.go("check", "backup", "0.19.2"), 4, "%s:3.24 is not a multi-platform index" % ALPINE,
+           label="a base served as a single manifest is refused")
+    assert w.state() == before and w.built == [], "nothing written, nothing built"
+
+
+def test_built_a_go_patch_alone_is_moved_without_a_release(built):
+    w = built()
+    w.revs[(ALPINE, "3.24")] = 0
+    r = w.go("check", "backup", "0.19.1")
+    expect(r, 0, "gate fixable-count-floor: pass", label="a Go patch is a reason to rebuild on its own")
+    assert w.built == ["backup-built-0.19.1-go1.26.10"], "rebuilt the same release with the new Go"
+    assert "ARG BACKUP_VERSION=0.19.1\n" in w.containerfile.read_text(), "the release did not move"
+
+
+def test_built_nothing_to_move_is_refused(built):
+    w = built()
+    w.revs[(ALPINE, "3.24")] = 0
+    w.go_tags = ["1.26.9-alpine"]
+    before = w.state()
+    expect(w.go("check", "backup", "0.19.1"), 4, "nothing to move", label="every input already current is refused")
+    assert w.state() == before and w.built == [], "nothing written, nothing built"
+
+
+def test_built_a_republished_release_is_refused(built):
+    w = built()
+    w.release("0.19.1", sums="%s  backup-0.19.1.tar.gz\n" % ("cd" * 32))
+    expect(w.go("check", "backup", "0.19.1"), 4, "a re-published release needs a person",
+           label="the pinned version with another source hash is refused")
+
+
+def test_built_no_write_resolves_and_builds_nothing(built):
+    w = built()
+    before = w.state()
+    r = w.go("check", "backup", "0.19.2", "--no-write")
+    expect(r, 0, "not built (--no-write)", label="--no-write stops before the build")
+    assert "%s 1.26.9-alpine -> 1.26.10-alpine" % GOLANG in r.out, "and reports what would move"
+    assert w.state() == before and w.built == [], "nothing written, nothing built"
+
+
+def test_built_a_missing_build_prerequisite_stops_before_anything(built, monkeypatch):
+    w = built()
+    (w.stubs / "podman").unlink()
+    for prog in ("gpg", "gpgv"):
+        (w.stubs / prog).write_text("#!/bin/sh\nexit 99\n")
+        (w.stubs / prog).chmod(0o755)
+    monkeypatch.setenv("PATH", str(w.stubs))
+    before = w.state()
+    r = w.go("check", "backup", "0.19.2")
+    expect(r, 2, "cannot build on this machine: podman not found", label="no podman: stopped at once")
+    assert "nothing was changed" in r.err, "and says so"
+    assert w.web.log == [] and w.cmds.log == [] and w.state() == before, "nothing fetched, run or written"
+
+
+def test_built_a_missing_build_command_stops_before_anything(built):
+    w = built()
+    (w.image / "build").unlink()
+    r = w.go("check", "backup", "0.19.2")
+    expect(r, 2, "%s not found" % w.build_path, label="no build command: stopped at once")
+    assert w.web.log == [] and w.cmds.log == [], "nothing fetched or run"
+
+
+def test_built_a_failed_build_restores_everything(built):
+    w = built()
+    w.build_status = 1
+    before = w.state()
+    r = w.go("check", "backup", "0.19.2")
+    expect(r, 2, "the build exited 1", label="a failed build is an environment error")
+    assert "restored" in r.out + r.err, "and says the repository was restored"
+    assert w.state() == before, "the Containerfile and scans/ are as they were"
+
+
+@pytest.mark.parametrize("tars", [0, 2])
+def test_built_a_build_without_exactly_one_tar_restores_everything(built, tars):
+    w = built()
+    w.tars = tars
+    before = w.state()
+    expect(w.go("check", "backup", "0.19.2"), 2, "expected exactly one image tar, found %d" % tars,
+           label="%d tars is not one" % tars)
+    assert w.state() == before, "the Containerfile and scans/ are as they were"
+
+
+def test_built_an_existing_sbom_is_never_overwritten(built):
+    w = built()
+    (w.scans / (NEW_STEM + ".cdx.json")).write_text("kept")
+    before = w.state()
+    expect(w.go("check", "backup", "0.19.2"), 4, "records are never overwritten",
+           label="an SBOM already in scans/ is refused")
+    assert w.state() == before, "and left as it was, with the Containerfile"
+
+
+def test_built_no_baseline_with_a_fixable_finding_is_an_exception(built):
+    w = built()
+    w.report(NEW_STEM, "CVE-1:busybox:1.1")
+    r = w.go("check", "backup", "0.19.2")
+    expect(r, 3, "NO BASELINE", label="no SBOM of the current pin: a fixable finding needs approval")
+    assert "APPROVAL" in r.out, "the approval line is printed"
+    assert "verdict: exception" in w.record(NEW_STEM), "and recorded"
+
+
+def test_built_no_coverage_is_an_exception(built):
+    w = built()
+    w.report(NEW_STEM, packages=0)
+    r = w.go("check", "backup", "0.19.2")
+    expect(r, 3, "NO COVERAGE", label="an SBOM trivy found no package in is never a pass")
+    assert "coverage: none" in w.record(NEW_STEM), "recorded"
+
+
+def _second_check(w, first, second):
+    """Check 0.19.2 with `first` findings, then 0.19.3 with `second`; the first's SBOM is the
+    second's baseline. Returns the second run and the state before it."""
+    w.report(NEW_STEM, *first)
+    assert w.go("check", "backup", "0.19.2").status in (0, 3), "the first check went through"
+    w.report("backup-built-0.19.3-go1.26.10", *second)
+    before = w.state()
+    return w.go("check", "backup", "0.19.3"), before
+
+
+BUILT_FLOOR = [
+    pytest.param(("CVE-1:musl:1.1",), ("CVE-1:musl:1.1", "CVE-2:ssh:2.1"), 4,
+                 "2 fixable findings, not fewer than the current pin's 1", id="more-refused"),
+    pytest.param(("CVE-1:musl:1.1",), ("CVE-2:ssh:2.1",), 4,
+                 "1 fixable findings, not fewer than the current pin's 1", id="equal-refused"),
+    pytest.param(("CVE-1:musl:1.1", "CVE-2:ssh:2.1"), ("CVE-2:ssh:2.1",), 3,
+                 "fewer than the current pin's 2", id="fewer-exception"),
+    pytest.param(("CVE-1:musl:1.1",), ("CVE-3:go:",), 0, "no fixable finding (current pin: 1)", id="unfixed-pass"),
+]
+
+
+@pytest.mark.parametrize("first,second,status,text", BUILT_FLOOR)
+def test_built_the_gate_measures_against_the_current_pins_sbom(built, first, second, status, text):
+    w = built()
+    r, before = _second_check(w, first, second)
+    expect(r, status, text, label="the floor against the baseline SBOM")
+    assert "baseline: %s.cdx.json" % NEW_STEM in r.out, "the first check's SBOM was the baseline"
+    sboms = [a[-1] for a in w.ran("trivy") if a[1] == "sbom"]
+    assert len(sboms) == 3 and sboms[-1].endswith(NEW_STEM + ".cdx.json"), "the baseline was rescanned"
+    if status == 4:
+        assert w.state() == before, "a refusal restores the Containerfile and scans/"
+        assert "restored" in r.out + r.err, "and says so"
+
+
+def test_built_a_baseline_sbom_changed_after_its_record_is_refused(built):
+    w = built()
+    w.go("check", "backup", "0.19.2")
+    (w.scans / (NEW_STEM + ".cdx.json")).write_text('{"bomFormat": "CycloneDX", "image": "edited"}')
+    expect(w.go("check", "backup", "0.19.3"), 4, "does not match the hash its record gives",
+           label="an edited baseline SBOM is refused")
+
+
+def test_built_latest(built, monkeypatch):
+    w = built()
+    expect(w.go("latest", "backup"), 7, "newer backup 0.19.1 -> 0.19.2 (v0.19.2); base %s 1.26.9-alpine -> "
+           "1.26.10-alpine" % GOLANG, label="a newer release and a newer Go patch, on one line")
+    assert len(w.go("latest", "backup").out.splitlines()) == 1, "one line, which the release watch reads"
+    expect(w.go("latest", "backup", "--pin", "0.19.2"), 7,
+           "newer backup 0.19.2 (no newer release); base %s 1.26.9-alpine -> 1.26.10-alpine" % GOLANG,
+           label="a newer Go patch alone is newer")
+    w.go_tags = ["1.26.9-alpine", "1.27.0-alpine", "1.26.10-alpine3.22"]
+    expect(w.go("latest", "backup", "--pin", "0.19.2"), 0, "up to date backup 0.19.2",
+           label="a Go tag outside the pinned minor or suffix is not newer")
+    expect(w.go("latest", "backup"), 7, "newer backup 0.19.1 -> 0.19.2 (v0.19.2)",
+           label="a newer release alone is newer")
+
+
+def _built_edit(find, replace):
+    def edit(w):
+        text = w.descriptor.read_text()
+        assert find in text, "the edit's text %r is not in the descriptor" % find
+        w.descriptor.write_text(text.replace(find, replace))
+    return edit
+
+
+def _containerfile_edit(find, replace):
+    def edit(w):
+        text = w.containerfile.read_text()
+        assert find in text, "the edit's text %r is not in the Containerfile" % find
+        w.containerfile.write_text(text.replace(find, replace))
+    return edit
+
+
+BUILT_DESCRIPTORS = [
+    pytest.param("an unknown built kind", _built_edit('"kind": "containerfile"', '"kind": "nixfile"'),
+                 "built: kind must be one of containerfile", id="unknown-kind"),
+    pytest.param("a command with no {out}", _built_edit('"{out}"', '"/tmp/out"'),
+                 "built: 'command' must be a non-empty list of non-empty strings, one holding {out}", id="no-out"),
+    pytest.param("a source without {version}", _built_edit('"backup-{version}.tar.gz"', '"backup.tar.gz"'),
+                 "built: 'source' must contain {version}", id="source-without-version"),
+    pytest.param("an unknown base line", _built_edit('"branch-tag"', '"newest-anything"'),
+                 "built: bases: unknown line 'newest-anything'", id="unknown-base-line"),
+    pytest.param("a verify kind for artifacts", _built_edit('"kind": "signed-checksums"', '"kind": "apt-release"'),
+                 "verify: kind must be signed-checksums", id="verify-kind"),
+    pytest.param("a fingerprint that is not 40 hex digits", _built_edit('"fingerprint": "', '"fingerprint": "XY'),
+                 "verify: 'fingerprint' must be 40 hex digits", id="fingerprint"),
+    pytest.param("a key file that does not exist", _built_edit("release-key.asc", "absent.asc"),
+                 "verify: key_file ~/ps/image/absent.asc does not exist", id="key-file-missing"),
+    pytest.param("an install that is not manual",
+                 _built_edit('install = {"kind": "manual", "steps": ["stage the tar on the host", "load it there as root"]}',
+                             'install = {"kind": "script", "path": "/tmp/x"}'),
+                 "install: a built image is installed by hand", id="install-not-manual"),
+    pytest.param("a container field", lambda w: w.descriptor.write_text(w.descriptor.read_text() + 'image = "x/y"\n'),
+                 "image: not used by a built descriptor", id="container-field"),
+    pytest.param("an artifact field", lambda w: w.descriptor.write_text(w.descriptor.read_text() + 'arches = {"x": "y"}\n'),
+                 "arches: not used by a built descriptor", id="artifact-field"),
+    pytest.param("a release host other than GitHub", _built_edit('"host": "github"', '"host": "codeberg"'),
+                 "release_api: a built descriptor's release host must be github", id="codeberg"),
+    pytest.param("a FROM that is not digest-pinned",
+                 _containerfile_edit("%s:3.24@%s" % (ALPINE, index_digest(ALPINE, "3.24")), "%s:3.24" % ALPINE),
+                 "FROM %s:3.24 is not pinned as <image>:<tag>@sha256:<digest>" % ALPINE, id="from-unpinned"),
+    pytest.param("a FROM of an image the descriptor does not name",
+                 _containerfile_edit("FROM --platform=linux/amd64 %s:" % ALPINE,
+                                     "FROM --platform=linux/amd64 registry.invalid/library/debian:"),
+                 "FROM registry.invalid/library/debian has no line in built.bases", id="from-unnamed"),
+    pytest.param("a FROM this tool cannot read",
+                 _containerfile_edit("FROM --platform=linux/amd64 ", "FROM --platform=linux/amd64 --pull=always "),
+                 "a FROM line this tool cannot read", id="from-unreadable"),
+    pytest.param("a base FROM twice", _containerfile_edit("FROM --platform=$BUILDPLATFORM %s:" % GOLANG,
+                                                            "FROM --platform=$BUILDPLATFORM %s:" % ALPINE),
+                 "more than one FROM of %s" % ALPINE, id="base-twice"),
+    pytest.param("a base with no FROM",
+                 _built_edit('"registry.invalid/library/alpine": "branch-tag"',
+                             '"registry.invalid/library/alpine": "branch-tag", "registry.invalid/library/debian": "branch-tag"'),
+                 "built.bases names registry.invalid/library/debian, which no FROM uses", id="base-without-from"),
+    pytest.param("two version ARGs", _containerfile_edit("ARG BACKUP_VERSION=0.19.1\n",
+                                                         "ARG BACKUP_VERSION=0.19.1\nARG BACKUP_VERSION=0.19.0\n"),
+                 "has 2 `ARG BACKUP_VERSION=` lines, expected exactly one", id="two-version-args"),
+    pytest.param("a patch line on a tag that is not major.minor.patch",
+                 _containerfile_edit("golang:1.26.9-alpine@", "golang:1.26-alpine@"),
+                 "patch-of-pinned-minor needs a <major>.<minor>.<patch> tag", id="patch-tag-shape"),
+]
+
+
+@pytest.mark.parametrize("label,edit,text", BUILT_DESCRIPTORS)
+def test_built_validate_refuses(built, label, edit, text):
+    w = built()
+    expect(w.go("validate", "backup"), 0, "ok backup", label="the good descriptor validates")
+    edit(w)
+    expect(w.go("validate", "backup"), 4, text, label=label, stream="err")
+
+
 # ================================================================= `latest` for a container image
 
 RELEASES = "repos/acme/widget/releases"
@@ -2107,6 +2646,69 @@ MUTANTS = [
     ("url-https", "a plain-http repository is accepted",
      'return parts.scheme == "http" and parts.hostname == "127.0.0.1"',
      'return parts.scheme == "http"', "test_estate_validate_refuses_a_plain_http_repository"),
+    # --- built images
+    ("built-signer", "a checksums file whose signature does not verify is used",
+     "if status != 0 or pinned_key not in signers:  # guard: checksums-signer", "if False:  # guard: checksums-signer",
+     "test_built_a_tampered_checksums_file_is_refused"),
+    ("built-signer-other-key", "a checksums file signed by another key is used",
+     "if status != 0 or pinned_key not in signers:  # guard: checksums-signer", "if False:  # guard: checksums-signer",
+     "test_built_a_checksums_file_signed_by_another_key_is_refused"),
+    ("built-source-listed", "a source the signed checksums do not list is pinned",
+     "if want is None:  # guard: source-listed", "if False:  # guard: source-listed",
+     "test_built_a_source_the_signed_checksums_do_not_list_is_refused"),
+    ("built-pinned-minor", "the Go builder moves to another minor",
+     'if (m.group("major"), m.group("minor")) != (cur.group("major"), cur.group("minor")):  # guard: pinned-minor',
+     "if False:  # guard: pinned-minor", "test_built_the_go_builder_never_leaves_its_pinned_minor"),
+    ("built-never-back", "the Go builder moves to an older patch",
+     'best, best_tag = int(cur.group("patch")), tag', "best, best_tag = -1, tag",
+     "test_built_the_go_builder_never_moves_back"),
+    ("built-base-is-index", "a base served as a single manifest is pinned",
+     'if not isinstance(doc, dict) or not isinstance(doc.get("manifests"), list):  # guard: base-is-index',
+     "if False:  # guard: base-is-index", "test_built_a_base_that_is_not_a_multi_platform_index_is_refused"),
+    ("built-nothing-to-move", "a check with nothing to move builds anyway",
+     "if new_pins == old_pins and not args.no_write:  # guard: nothing-to-move", "if False:  # guard: nothing-to-move",
+     "test_built_nothing_to_move_is_refused"),
+    ("built-republished", "a pinned version with another source hash is rebuilt",
+     "if args.version == old_version and source_sha != old_sha:", "if False:",
+     "test_built_a_republished_release_is_refused"),
+    ("built-prerequisites", "a machine without the build's programs half-runs the check",
+     "if missing:  # guard: build-prerequisites", "if False:  # guard: build-prerequisites",
+     "test_built_a_missing_build_prerequisite_stops_before_anything"),
+    ("built-rewrite-first", "the build runs on the Containerfile as it was",
+     "write_atomic(path, rewrite_containerfile(state, built, args.version, source_sha, bases))  # step: rewrite",
+     "pass  # step: rewrite", "test_built_check_moves_every_input_builds_and_passes"),
+    ("built-one-tar", "a build that wrote two tars is scanned by its first",
+     "if len(tars) != 1:  # guard: one-tar", "if False:  # guard: one-tar",
+     "test_built_a_build_without_exactly_one_tar_restores_everything[2]"),
+    ("built-gate", "a build the floor refuses is pinned",
+     'if verdict == "refused":  # guard: built-gate', "if False:  # guard: built-gate",
+     "test_built_the_gate_measures_against_the_current_pins_sbom[equal-refused]"),
+    ("built-same-database", "the SBOMs are scanned with a database fetched again",
+     '["trivy", "sbom", "--quiet", "--skip-db-update",', '["trivy", "sbom", "--quiet",',
+     "test_built_the_gate_measures_against_the_current_pins_sbom[unfixed-pass]"),
+    ("built-first-pin", "no baseline with a fixable finding is refused instead of an exception",
+     "cur, first=baseline is None)", "cur, first=False)",
+     "test_built_no_baseline_with_a_fixable_finding_is_an_exception"),
+    ("built-coverage", "an SBOM with no package passes",
+     "if packages == 0:  # guard: built-coverage", "if False:  # guard: built-coverage",
+     "test_built_no_coverage_is_an_exception"),
+    ("built-baseline-hash", "a baseline SBOM edited after its record is used",
+     "if file_sha256(path) != digest:  # guard: baseline-hash", "if False:  # guard: baseline-hash",
+     "test_built_a_baseline_sbom_changed_after_its_record_is_refused"),
+    ("built-overwrite", "an SBOM already in scans/ is overwritten",
+     "            if os.path.exists(target):\n", "            if False:\n",
+     "test_built_an_existing_sbom_is_never_overwritten"),
+    ("built-restore-scans", "a failed build leaves its files in scans/",
+     "restore_dir(scan_dir, snap)  # step: restore", "pass  # step: restore",
+     "test_built_a_failed_build_restores_everything"),
+    ("built-restore-containerfile", "a failed build leaves the Containerfile rewritten",
+     "        write_atomic(path, original)\n", "        pass\n",
+     "test_built_a_failed_build_restores_everything"),
+    ("built-no-write", "--no-write builds",
+     "    if args.no_write:\n        print(\"not built", "    if False:\n        print(\"not built",
+     "test_built_no_write_resolves_and_builds_nothing"),
+    ("built-latest-base", "latest does not report a newer Go patch",
+     "            if newer != tag:\n", "            if False:\n", "test_built_latest"),
     # --- latest
     ("latest-prerelease", "a pre-release counts as a release",
      'if rel.get("draft") or rel.get("prerelease"):', 'if rel.get("draft"):',

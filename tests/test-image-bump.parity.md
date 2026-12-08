@@ -32,6 +32,12 @@ the table was written. No check was removed: 294 checks, 294 rows (two added on 
 **New in the port, with no shell counterpart:** the contract tests (`test_contract_*`), the mutant
 meta-tests (`test_mutant_*`, one per row of `MUTANTS`), and `test_check_floor[more-fixable-refused]`.
 
+**Added after the port, with no shell counterpart:** the built-image descriptor kind (`built`, the
+tool's BUILT IMAGES section) arrived with its own tests, `test_built_*`, and one `MUTANTS` row per
+guard it added, each named `built-*`. Every such row was seen to fail its target test against the
+mutated tool before it was added, and to pass against the unchanged one. They are outside the
+tables below, which record the shell suites' checks only.
+
 ## test-image-bump.sh (34 checks)
 
 | Line | Label | pytest id |
