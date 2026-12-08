@@ -1,0 +1,28 @@
+# The base's strict mise setup, deployed only where the chezmoi data sets miseStrict = true (and
+# miseActive, which deploys mise's configuration at all). The base recommends it and turns it on
+# nowhere: each domain decides for its own machines. What each setting does, what to do before
+# turning it on, and how to check it: docs/reference/private-layer.md, "mise's strict setup".
+# tests/test-mise-strict.py reads this file's presence as "this machine runs strict", and fails, and
+# with it the apply, while any of the settings below is off or does not behave.
+#
+# It loads after 10-base.toml and 20-sops.toml and before a domain's own drop-ins (50 and up), so a
+# domain drop-in that sets one of these again wins, and the suite then reports it.
+
+[settings]
+# A version is installed only by an explicit `mise install`, never as a side effect of running a
+# command.
+auto_install = false
+# A pinned version that is not installed fails the command, rather than running whatever program of
+# the same name comes next on PATH.
+not_found_system_fallback = false
+
+# Paranoid mode, three of its four categories. It is read only from global configuration: a file in
+# this directory counts, a project's mise.toml does not.
+#   plugins     refuses to install a community plugin named by its short name
+#   provenance  re-verifies a tool's provenance at every install instead of trusting mise.lock's
+#               record, and fails an install it cannot verify
+#   env_files   a file that `_.file` or `_.source` loads into the environment must be approved
+#               (`mise trust <file>`), and the approval is tied to its contents: an edit undoes it
+# The fourth, `config`, approves every configuration file by content and stays off: trust is
+# granted per project, as exact files.
+paranoid = ["plugins", "provenance", "env_files"]

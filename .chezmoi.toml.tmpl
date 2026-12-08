@@ -34,6 +34,13 @@
        generated config. Templates read it with `get`, so a config generated before it existed
        reads as false. */ -}}
 {{- $miseActive := get . "miseActive" | default false -}}
+{{- /* miseStrict is never prompted either: true deploys the base's strict mise setup
+       (~/.config/mise/conf.d/30-strict.toml: a missing version fails, no system fallback, three
+       paranoid categories), and tests/test-mise-strict.py then checks it at every apply. It acts
+       only where miseActive is also true. The base recommends it and turns it on nowhere; each
+       domain decides (docs/reference/private-layer.md, "mise's strict setup"). Templates read it
+       with `get`, so a config generated before it existed reads as false. */ -}}
+{{- $miseStrict := get . "miseStrict" | default false -}}
 {{- /* claudeWorktrees is never prompted either: true moves where worktrunk nests a standard clone's
        new worktrees from <repo>/.worktrees/<branch> to <repo>/.claude/worktrees/<branch>, through
        the one partial .chezmoitemplates/worktrunk.worktree-dir (worktrunk's base.toml default, and
@@ -63,6 +70,7 @@
     installFoundation = {{ $installFoundation }}
     sopsSecrets = {{ $sopsSecrets }}
     miseActive = {{ $miseActive }}
+    miseStrict = {{ $miseStrict }}
     claudeWorktrees = {{ $claudeWorktrees }}
 {{- if eq .chezmoi.os "linux" }}
     dpi = {{ .dpi | quote }}

@@ -309,6 +309,7 @@ function parseMap(mapPath, suites) {
 // reason here.
 const UNCACHED = {
   'test-mise-installed.py': "checks this machine's mise, its mise configuration and files under $HOME, which no input names",
+  'test-mise-strict.py': "checks this machine's mise and the drop-ins its strict setup deploys, which no input names",
 };
 
 const SERIAL_MARK = '# run-all: serial';

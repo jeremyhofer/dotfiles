@@ -43,6 +43,7 @@ file, then apply.
 | `trustCheck` | `true` or `false`, never prompted; absent is `true` | `overlay-doctor` runs Tier W, the list of manifest directories whose Claude Code workspace trust nobody has accepted; `false` skips it unless `OVERLAY_DOCTOR_TRUST=1` is set |
 | `installFoundation` | `true` or `false`, never prompted; absent is `true` | `bootstrap-mac.sh` installs missing Xcode command-line tools and Homebrew; `false` makes it say what is missing and stop, for a managed machine that installs them its own way |
 | `sopsSecrets` | `true` or `false`, never prompted; absent is `true`; acts only where `miseActive` is `true` | mise loads SOPS-encrypted files with an age key: the base's SOPS drop-in (`~/.config/mise/conf.d/20-sops.toml`, which has mise decrypt through the external `sops`) deploys, and on Linux so do `sops-key-loader`, its login unit and `SOPS_AGE_KEY_FILE`. `false`, for a machine whose secrets come from another store, leaves all of them out, and `tests/test-mise-installed.py` skips its SOPS checks there. The base installs neither `age` nor `sops`; a domain that uses them installs them (its `Brewfile.role`, or the system package set) |
+| `miseStrict` | `true` or `false`, never prompted; absent is `false`; acts only where `miseActive` is `true` | the base's strict mise setup (`~/.config/mise/conf.d/30-strict.toml`: a missing version fails, no system fallback, three paranoid categories) deploys, and `tests/test-mise-strict.py` checks at every apply that it is on and behaves. The base recommends it and turns it on nowhere; see [mise's strict setup](#mises-strict-setup) |
 | `claudeWorktrees` | `true` or `false`, never prompted; absent is `false` | where worktrunk nests a standard clone's new worktrees: `<repo>/.claude/worktrees/<branch>` when `true`, else `<repo>/.worktrees/<branch>`. It sets the default in `~/.config/worktrunk/base.toml` and the one-line `~/.config/worktrunk/worktree-dir` that `wt-config-gen` and `fleet-repo` read, and a change to it re-runs `wt-config-gen` at the apply. Off by default; what turning it on involves (each repository's `.gitignore`, the machine's own check, moving existing worktrees) is in [repository-layouts.md](repository-layouts.md#where-the-worktrees-go) |
 
 ```toml
@@ -486,6 +487,40 @@ ignored.
 A listed path that is missing or not a regular file fails the suite, naming the line; so does a
 relative path, which names no one file. Without the file nothing is required. Where mise is not
 active the whole suite is skipped, the list included.
+
+## mise's strict setup
+
+The base recommends five mise settings and turns none of them on: each domain decides for its own
+machines, because each one makes something fail that otherwise works. A domain turns all five on
+with one chezmoi data value, `miseStrict = true` (with `miseActive`), which deploys the base's drop-in
+`~/.config/mise/conf.d/30-strict.toml`. Each setting, what it refuses, and why it is worth the
+friction:
+
+| Setting | With it on | Without it |
+| --- | --- | --- |
+| `auto_install = false` | a version is installed only by an explicit `mise install` | running a command whose pinned version is missing downloads and installs it, as a side effect, from wherever the tool's backend points |
+| `not_found_system_fallback = false` | a pinned version that is not installed fails the command, naming the version | the command runs the next program of that name on `PATH`, a different version, silently |
+| `paranoid`: `plugins` | installing a community plugin (`asdf:<name>`) is refused | community plugins, which run their own install scripts, install like vetted ones |
+| `paranoid`: `provenance` | each install re-runs the backend's provenance checks (attestations, signatures) instead of trusting `mise.lock`'s record, and an install it cannot verify fails | an install mise cannot verify goes unchecked |
+| `paranoid`: `env_files` | a file that `_.file` or `_.source` loads into the environment must be approved (`mise trust <file>`), and the approval is tied to its contents, so an edit undoes it | trusting a project's `mise.toml` trusts whatever its loaded files say, now and after any later edit |
+
+`paranoid` is read only from global configuration (a file in mise's configuration directory counts;
+a project's `mise.toml` does not, and mise warns that it ignores it there). Its fourth category,
+`config`, which approves every configuration file by its contents, stays off: trust is granted per
+project, as exact files.
+
+**Before turning it on**, on each machine: run `mise install` in every project that pins a tool, so
+nothing the projects need is missing on the first run; and approve each file a project loads with
+`_.file` (`mise trust <file>`), in the same step as whatever writes that file. A tool that writes
+such a file approves it in the same run, or every command in that project fails until someone does.
+
+**The check.** Where the drop-in is deployed, every apply runs `tests/test-mise-strict.py`, and it
+fails, and with it the apply, when a later drop-in of the domain's has set one of the five back, or
+when one no longer behaves: a missing version must fail without falling back, an unapproved or edited
+env file must be refused, and a community plugin must be refused. `provenance` is checked as a value
+only, since it acts during a networked install. Each check runs beside a plant that must make it
+fail. Run it by hand with `python3 tests/apply-suites.py run suite-mise-strict`. A domain that wants
+fewer than all five does not turn `miseStrict` on, and sets the ones it wants in its own drop-in.
 
 ## Worktrees
 

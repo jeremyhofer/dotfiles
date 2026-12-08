@@ -113,6 +113,10 @@ test-apply-status.py   private_dot_local/bin/executable_apply-status
 # source file but itself and the SOPS drop-in its plants carry, and Nx never caches it
 # (tools/nx/suites.js, UNCACHED).
 test-mise-installed.py tests/test-mise-installed.py dot_config/mise/conf.d/20-sops.toml
+# mise's strict setup, checked at every apply where a domain turned it on (miseStrict). Like the
+# suite above it checks the machine and is never cached; its plants carry the strict drop-in, and it
+# runs its probes through the suite above's scratch world.
+test-mise-strict.py    tests/test-mise-installed.py dot_config/mise/conf.d/30-strict.toml
 
 # --- tools: private_dot_local/bin --------------------------------------------------------------
 test-adr-lint.sh                    private_dot_local/bin/executable_adr-lint
@@ -272,6 +276,7 @@ refs test-pre-commit-trigger.sh     dot_claude/modify_settings.json.tmpl setup/o
 refs test-apply-suites.py           private_dot_local/bin/executable_verify-task-io tools/nx/suites.js
 refs test-publish-check.sh          dot_claude/tooling.md docs/reference/private-layer.md
 refs test-mise-installed.py        docs/reference/private-layer.md
+refs test-mise-strict.py           docs/reference/private-layer.md
 refs test-context-lint.sh           docs/README.md
 refs test-register.sh               docs/README.md
 refs test-nx-suites.sh              setup/chezmoi-safe-apply private_dot_local/bin/executable_hc-status private_dot_local/bin/executable_git-clone-worktree private_dot_local/bin/executable_kb

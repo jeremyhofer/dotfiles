@@ -32,6 +32,16 @@ Entries are newest first.
 
 ---
 
+## 2026-12-08 (mise's strict setup, recommended and off: `miseStrict`; nothing to do)
+
+The base now ships the five strict mise settings as a drop-in that deploys only where the chezmoi
+data sets `miseStrict = true` (with `miseActive`): `auto_install` and `not_found_system_fallback`
+false, and `paranoid` with `plugins`, `provenance` and `env_files`. Where it is deployed, every apply
+runs the new `tests/test-mise-strict.py`, which fails while a later drop-in has set one of them back
+or one no longer refuses what it should. Without the key nothing deploys and the suite's machine
+checks skip. Before turning it on, install every version the machine's projects pin and approve each
+file they load with `_.file`: `docs/reference/private-layer.md`, "mise's strict setup".
+
 ## 2026-12-08 (`image-bump` moves an image built from source; nothing to do)
 
 Nothing to do. A descriptor with a `built` field (the tool's BUILT IMAGES section, `image-bump

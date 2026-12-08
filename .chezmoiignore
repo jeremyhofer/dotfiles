@@ -102,6 +102,11 @@ Library
 # tests/test-mise-installed.py reads as "SOPS is not in use here".
 .config/mise/conf.d/20-sops.toml
 {{ end }}
+{{ if not (get . "miseStrict") }}
+# The base's strict mise setup; off unless miseStrict = true. Its presence is what
+# tests/test-mise-strict.py reads as "this machine runs strict".
+.config/mise/conf.d/30-strict.toml
+{{ end }}
 {{ if not (get . "devTls") }}
 # Local-development TLS: the one-time step that adds mkcert's CA to the system and browser trust
 # stores and writes a localhost certificate. Off unless devTls = true.
