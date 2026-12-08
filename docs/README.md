@@ -20,6 +20,8 @@
   [`sandbox-grants.md`](reference/sandbox-grants.md): which settings layers can grant a sandboxed
   session access, the grants the base declares for its own tools, a domain's and one seat's grants,
   and checking a machine with `sandbox-grants check`.
+  [`project-secrets.md`](reference/project-secrets.md): one pattern for a project's secrets through
+  mise, from an encrypted file or the operating system's keychain.
   [`seam-probe.md`](reference/seam-probe.md): checking what a machine and its Claude Code build
   actually do at the seams the setup relies on: which `seam-probe` cases to run, the trust prep,
   `verify`, reading each verdict, and what a gap means.

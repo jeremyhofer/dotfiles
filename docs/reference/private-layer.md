@@ -522,6 +522,9 @@ only, since it acts during a networked install. Each check runs beside a plant t
 fail. Run it by hand with `python3 tests/apply-suites.py run suite-mise-strict`. A domain that wants
 fewer than all five does not turn `miseStrict` on, and sets the ones it wants in its own drop-in.
 
+How a project's secrets reach its commands through mise, from either store a domain keeps them in:
+[project-secrets.md](project-secrets.md).
+
 ## Worktrees
 
 ### `~/.dotlocal/worktrunk.toml`
