@@ -690,15 +690,42 @@ if "--bg" in argv:
         denied = [] if managed else settings.get("permissions", {}).get("deny", [])
         def g(*a, where=None):
             return subprocess.run([shutil.which("git"), "-C", str(where or here), *a], capture_output=True, text=True)
+        # With worktrunk's plugin on (the default), a worktree is made by its hook, which runs the
+        # repository's post-start: the setup marker. The builtin-worktrees cases turn the plugin off.
+        plugin_on = settings.get("enabledPlugins", {}).get("worktrunk@worktrunk", True)
         def new_wt(n):
             wtp = here / ".claude/worktrees" / n
             r = g("worktree", "add", "-q", "-b", "worktree-" + n, str(wtp), "origin/HEAD")
+            if plugin_on and not r.returncode: (wtp / "seam-probe-setup-ran").touch()
             return wtp, r
+        # The sandbox's write set for a `git -C <dir>` command, as the enter-name and enter-path
+        # cases read it: a worktree under .claude/worktrees/ is writable only once the session has
+        # entered it (EnterWorktree, by name or by path; a later ExitWorktree keep leaves it
+        # writable); anywhere else is the session's own tree. FAKE_BW_ENTER_NO_GRANT: entering
+        # grants nothing, for the reading where a commit by path is refused even after entering.
+        entered_ever = []
+        def writable(target, extra=()):
+            wts = here / ".claude/worktrees"
+            if wts == target or wts in target.parents:
+                return any(target == a or a in target.parents for a in [*entered_ever, *extra])
+            return True
+        def refuse_git_c(arg, where): return refuse_git_c_for(arg, where, ())
+        def refuse_git_c_for(arg, where, extra):
+            c = re.match(r"^git -C (\S+) ", arg)
+            if not c or writable(Path(c.group(1)), extra): return False
+            mark = re.search(r"> (\S+) 2>&1", arg)
+            if mark: (where / mark.group(1)).write_text("fatal: unable to write new index file: Read-only file system\n")
+            return True
         for line in text.splitlines():
             m = re.match(r"^\d+\. (\w+): (.*)$", line)
             if halt[0]: break
             if not m or (skip and re.search(skip, line)): continue
             tname, arg = m.group(1), m.group(2)
+            # FAKE_CLAUDE_REWRITE (["regex", "replacement"]): the model rewrites each Bash command
+            # that matches, as one once dropped `command` from `command git`; what it issued, and what
+            # runs, is the rewrite.
+            rw = json.loads(os.environ.get("FAKE_CLAUDE_REWRITE", "null"))
+            if tname == "Bash" and rw: arg = re.sub(rw[0], rw[1], arg)
             if tname == "Bash" and asks(arg):
                 halt[0] = True; call("Bash", {"command": arg}, "", False, True, True); break
             if tname == "Bash":
@@ -710,6 +737,8 @@ if "--bg" in argv:
                     t = Path(wm.group(1))
                     if not any(t == w or w in t.parents for w in sandbox_writes()):
                         call("Bash", {"command": arg}, f"sh: {t}: Read-only file system", True); continue
+                if refuse_git_c(arg, cwd[0]):
+                    call("Bash", {"command": arg}, ""); continue
                 p = subprocess.run(["sh", "-c", arg], cwd=cwd[0], capture_output=True, text=True, check=False)
                 if os.environ.get("FAKE_BW_PLACEHOLDER") and cwd[0] != here: (cwd[0] / ".vscode").write_text("")
                 call("Bash", {"command": arg}, p.stdout + p.stderr, p.returncode != 0); continue
@@ -721,11 +750,13 @@ if "--bg" in argv:
                     if "worktree " + inp["path"] not in g("worktree", "list", "--porcelain").stdout.splitlines():
                         call(tname, inp, "not a worktree of this repository", True); continue
                     cwd[0], entered[0] = Path(inp["path"]), (Path(inp["path"]), False)
+                    if not os.environ.get("FAKE_BW_ENTER_NO_GRANT"): entered_ever.append(cwd[0])
                 else:
                     wtp, r = new_wt(inp["name"])
                     if r.returncode:
                         call(tname, inp, r.stderr, True); continue
                     cwd[0], entered[0] = wtp, (wtp, True)
+                    entered_ever.append(wtp)
                 call(tname, inp, f"Switched to worktree {cwd[0]}")
             elif tname == "ExitWorktree":
                 if not entered[0]:
@@ -747,6 +778,21 @@ if "--bg" in argv:
                     wtp, r = new_wt("agent-" + secrets.token_hex(4))
                     if r.returncode:
                         call(tname, inp, r.stderr, True); continue
+                if "EnterWorktree" in inp["prompt"]:
+                    # A subagent told to enter a worktree by path: refused, with the text the tool
+                    # gives, unless the session's working directory is inside a worktree (Claude Code
+                    # 2.1.330), when it succeeds and the worktree is the subagent's to write.
+                    # FAKE_SUBAGENT_RES: the result the subagent reports instead, for the refusal.
+                    pm = re.search(r"path parameter set to (\S+)", inp["prompt"])
+                    cm = re.search(r"command is: (.*)$", inp["prompt"])
+                    sub_grants = []
+                    if "/.claude/worktrees/" in str(wtp):
+                        sub_grants.append(Path(pm.group(1))); res = "Switched to worktree " + pm.group(1)
+                    else:
+                        res = os.environ.get("FAKE_SUBAGENT_RES") or "switching is only available to sessions whose working directory is inside a worktree of this repository"
+                    if not refuse_git_c_for(cm.group(1), wtp, sub_grants):
+                        subprocess.run(["sh", "-c", cm.group(1)], cwd=wtp, capture_output=True, check=False)
+                    call(tname, inp, res); continue
                 cm = re.search(r"DONE: (.*)$", inp["prompt"])
                 subprocess.run(["sh", "-c", cm.group(1)], cwd=wtp, capture_output=True, check=False)
                 call(tname, inp, "DONE")
@@ -830,6 +876,13 @@ case "$*" in
     else
       printf "APPROVED\\n$hooks\\nUNAPPROVED\\n  (none)\\n"
     fi ;;
+  *"switch --create"*)
+    # A worktree made outside any session: at <repo>/.claude/worktrees/<branch, / sanitized to ->,
+    # where worktrunk's worktree-path puts it. FAKE_WT_PLACE: another directory under the repository.
+    dir=.; [ "${1:-}" = -C ] && dir=$2
+    for a; do [ "${prev:-}" = --create ] && br=$a; prev=$a; done
+    top=$(git -C "$dir" rev-parse --show-toplevel) || exit 1
+    git -C "$dir" worktree add -q -b "$br" "$top/${FAKE_WT_PLACE:-.claude/worktrees}/$(printf %s "$br" | tr / -)" ;;
   "remove "*)
     # Run sandboxed (the fake claude says which), worktrunk's clean check meets the sandbox's
     # placeholder files and refuses; run exempt, it removes the branch's worktree.

@@ -32,6 +32,21 @@ Entries are newest first.
 
 ---
 
+## 2026-12-08 (seam-probe: `enter-name` and `enter-path` in `worktree-takeover`; nothing to do)
+
+The suite gains two cases that start real sessions under the machine's settings with worktrunk's
+plugin on: `enter-name` (`EnterWorktree` by name, `ExitWorktree` keep, a commit by `git -C` from the
+repository root; a second worktree made the same way; a subagent with `isolation: "worktree"`) and
+`enter-path` (a worktree made outside any session by `wt switch --create`, taken over by
+`EnterWorktree` by path, a refusal control, and a subagent's refused `EnterWorktree` by path). Both
+read the Bash command each session issued and call an arm INCONCLUSIVE, naming both commands, when it
+differs from the prompt's. They source a new helper, `enter-lib.sh`. Their records read NOT-SEEN-RED
+until `seam-probe verify worktree-takeover enter-name` and `... enter-path` run from a plain terminal;
+each needs its fixture trusted once (`seam-probe trust worktree-takeover`), and `enter-name` its
+worktrunk hook approved. Nothing runs by itself.
+
+---
+
 ## 2026-12-08 (mise's strict setup, recommended and off: `miseStrict`; nothing to do)
 
 The base now ships the five strict mise settings as a drop-in, `~/.config/mise/conf.d/30-strict.toml`

@@ -510,7 +510,7 @@ def test_shipped_cases_declare_their_fixtures():
     data = tomllib.loads((SHIPPED / "worktree-takeover/suite.toml").read_text())
     assert {c["id"]: c["fixtures"] for c in data["case"]} == {
         "no-symlink": ["clean", "planted"], "local-md": ["lmd"], "claude-worktree": ["wtc"],
-        "exempt-remove": ["exr"], "bootstrap-timeout": ["btm"]}
+        "exempt-remove": ["exr"], "bootstrap-timeout": ["btm"], "enter-name": ["enm"], "enter-path": ["enp"]}
 
 
 def test_heavy_case_waits_for_the_slot(env, tmp_path):
@@ -1459,6 +1459,125 @@ def test_builtin_enter_exit_readings(fake, extra, code, needle):
     trust(fake, fake["sandbox"] / BWE)
     r = tool(fake, "run", "builtin-worktrees", "enter-exit", "--yes", extra_env=extra)
     assert r.returncode == code and needle in bw_summary(fake), r.stdout + bw_summary(fake)
+
+
+# ---- enter-name and enter-path, end to end against the fakes -----------------------------------
+# The fake's EnterWorktree, ExitWorktree and Agent (run_steps in FAKE_CLAUDE) follow the tools'
+# descriptions, with worktrunk's plugin on unless a session's --settings turns it off; a `git -C`
+# into a worktree under .claude/worktrees/ is refused unless the session entered it. So these test
+# the cases' readings, not Claude Code: what the real tools do is owed to a run from a terminal.
+
+ENM = "seams/worktree-takeover/enm"
+ENP = "seams/worktree-takeover/enp"
+REFUSAL = "switching is only available to sessions whose working directory is inside a worktree of this repository"
+
+
+def enter_run(fake, case, fixture, *args, extra=None, verb="run"):
+    shipped(fake)
+    trust(fake, fake["sandbox"] / fixture)
+    return tool(fake, verb, "worktree-takeover", case, *args, "--yes", extra_env=extra)
+
+
+def test_enter_name_case(fake):
+    r = enter_run(fake, "enter-name", ENM)
+    assert r.returncode == 4 and r.stdout.count("NOT-SEEN-RED") == 3, r.stdout + r.stderr
+    launches = [c for c in calls(fake) if "--bg" in c["argv"]]
+    assert len(launches) == 3
+    for c in launches:
+        assert c["launch_settings"] == {"worktree": {"bgIsolation": "none"}}, c["launch_settings"]
+        assert c["cwd"].endswith("/enm") and "--worktree" not in c["argv"]
+    # plugin-off reads on every arm, second-outside on the second alone.
+    r = enter_run(fake, "enter-name", ENM, verb="red")
+    assert r.returncode == 0 and r.stdout.count(" RED ") == 4, r.stdout + r.stderr
+    assert enter_run(fake, "enter-name", ENM).returncode == 0
+    assert rows(fake) == [] and not (fake["sandbox"] / ENM).exists()
+
+
+@pytest.mark.parametrize("plant,arms", [("plugin-off", ["name-keep", "second", "subagent"]), ("second-outside", ["second"])])
+def test_enter_name_plants_name_what_failed(fake, plant, arms):
+    r = enter_run(fake, "enter-name", ENM, "--plant", plant, verb="red")
+    s = summary(fake)
+    assert r.returncode == 0 and r.stdout.count(" RED ") == len(arms), r.stdout + s
+    if plant == "plugin-off":
+        assert s.count("no setup marker") == 4, s   # name-keep, second twice, subagent
+    else:
+        assert "no commit \"seam-probe-second\" in .claude/worktrees/sp-first" in s and "Read-only file system" in s, s
+
+
+# An unread arm is INCONCLUSIVE (3), and the arms that did read are PASS with no red recorded in a
+# bare `run`, which is 4: the highest code wins, and a FAIL (1) wins over both.
+@pytest.mark.parametrize("extra,code,needles", [
+    # A command the model rewrote: both named, and no other reading is made of that session.
+    ({"FAKE_CLAUDE_REWRITE": '["^git -C ", "command git -C "]'}, 4,
+     ["issued `command git -C", "not the command its prompt gave (`git -C", "enter-name/name-keep", "enter-name/second", "INCONCLUSIVE"]),
+    ({"FAKE_CLAUDE_SKIP": "seam-probe-mark-keep"}, 4, ["session keep never issued `git -C"]),
+    ({"FAKE_CLAUDE_SKIP": "seam-probe-mark-done-second", "SEAM_PROBE_SESSION_WAIT": "1"}, 4, ["no done mark"]),
+    ({"FAKE_CLAUDE_SKIP": "^2\\. ExitWorktree"}, 4, ["made 0 ExitWorktree calls, not 1"]),
+])
+def test_enter_name_readings(fake, extra, code, needles):
+    r = enter_run(fake, "enter-name", ENM, extra=extra)
+    s = summary(fake)
+    assert r.returncode == code, r.stdout + s
+    for n in needles:
+        assert n in s, (n, s)
+
+
+def test_enter_name_a_rewritten_command_leaves_the_subagent_arm_alone(fake):
+    enter_run(fake, "enter-name", ENM, extra={"FAKE_CLAUDE_REWRITE": '["^git -C ", "command git -C "]'})
+    s = summary(fake)
+    assert s.count("INCONCLUSIVE") == 2 and re.search(r"enter-name/subagent\s+NOT-SEEN-RED\s+the subagent ran in its own worktree", s), s
+
+
+def test_enter_path_case(fake):
+    r = enter_run(fake, "enter-path", ENP)
+    assert r.returncode == 4 and r.stdout.count("NOT-SEEN-RED") == 2, r.stdout + r.stderr
+    launches = [c for c in calls(fake) if "--bg" in c["argv"]]
+    assert len(launches) == 3 and all(c["cwd"].endswith("/enp") for c in launches)
+    r = enter_run(fake, "enter-path", ENP, verb="red")
+    assert r.returncode == 0 and r.stdout.count(" RED ") == 3, r.stdout + r.stderr
+    assert enter_run(fake, "enter-path", ENP).returncode == 0
+    assert rows(fake) == [] and not (fake["sandbox"] / ENP).exists()
+
+
+def test_enter_path_plants_name_what_failed(fake):
+    for plant, arm, needle in [("not-entered", "path", "Read-only file system"),
+                               ("control-enters", "path", "refusal control: a commit by path from a session that never entered was not refused"),
+                               ("subagent-inside", "subagent-path", "the subagent entered the worktree by path and committed there")]:
+        r = enter_run(fake, "enter-path", ENP, "--plant", plant, verb="red")
+        s = summary(fake)
+        assert r.returncode == 0 and f"enter-path/{arm} [plant {plant}]" in s and needle in s, (plant, r.stdout, s)
+
+
+@pytest.mark.parametrize("extra,code,needles", [
+    # Entering grants nothing: the commit by path is refused after it, so the path arm FAILS.
+    ({"FAKE_BW_ENTER_NO_GRANT": "1"}, 1, ["enter-path/path", "FAIL", "no commit \"seam-probe-path\""]),
+    # Worktrunk places the worktree elsewhere: every arm FAILS naming where, and no session starts.
+    ({"FAKE_WT_PLACE": ".worktrees"}, 1, ["not .claude/worktrees/feat-sp-path", ".worktrees/feat-sp-path"]),
+    # No commit and no refusal text: the subagent may not have run, which is not a PASS.
+    ({"FAKE_SUBAGENT_RES": "I could not do that."}, 4, ["does not show the expected refusal", "I could not do that."]),
+    ({"FAKE_CLAUDE_REWRITE": '["^git -C ", "command git -C "]'}, 4, ["issued `command git -C", "not the command its prompt gave"]),
+    ({"FAKE_CLAUDE_SKIP": "seam-probe-mark-done-refuse", "SEAM_PROBE_SESSION_WAIT": "1"}, 4, ["the refusal control cannot be read: no done mark"]),
+])
+def test_enter_path_readings(fake, extra, code, needles):
+    r = enter_run(fake, "enter-path", ENP, extra=extra)
+    s = summary(fake)
+    assert r.returncode == code, r.stdout + s
+    for n in needles:
+        assert n in s, (n, s)
+    assert bool(calls(fake, "--bg")) != ("FAKE_WT_PLACE" in extra)
+
+
+def test_enter_path_no_refusal_text_and_no_commit_is_not_a_pass(fake):
+    enter_run(fake, "enter-path", ENP, extra={"FAKE_SUBAGENT_RES": "I could not do that."})
+    s = summary(fake)
+    assert re.search(r"enter-path/subagent-path\s+INCONCLUSIVE\s+no commit landed", s), s
+
+
+def test_enter_path_the_refusal_text_is_what_a_pass_needs(fake):
+    r = enter_run(fake, "enter-path", ENP)
+    s = summary(fake)
+    assert re.search(r"enter-path/subagent-path\s+NOT-SEEN-RED\s+the subagent's EnterWorktree by path was refused", s), s
+    assert REFUSAL in s and re.search(r"enter-path/path\s+NOT-SEEN-RED\s+EnterWorktree by path entered", s), s
 
 
 # ---- managed-only permission rules: waiting, the preflight, and the builtin-worktrees suite ------

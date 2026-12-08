@@ -40,7 +40,15 @@ running on a new or managed machine:
 | `worktree-takeover no-symlink` | whether any component of `<repo>/.claude/worktrees/` is a symlink, for each declared repository | any machine; starts no session |
 | `worktree-takeover exempt-remove` | whether a session's `wt remove --no-hooks --foreground <name>` removes a worktree under the sandbox exemption | a machine whose settings carry that exemption |
 | `worktree-takeover claude-worktree`, `local-md`, `bootstrap-timeout` | worktrunk's path: where `claude --bg --worktree` puts a worktree, whether a worktree session sees the root's `CLAUDE.local.md`, whether the bootstrap finishes inside the hook's timeout | a machine that uses worktrunk |
+| `worktree-takeover enter-name` | with worktrunk's plugin on: whether `EnterWorktree` by name makes a worktree at `<repo>/.claude/worktrees/<name>` where worktrunk's setup runs and a commit by `git -C` lands after `ExitWorktree` keep, whether a second worktree made the same way leaves the first writable, and whether a subagent with `isolation: "worktree"` commits in a set-up worktree of its own | a machine that uses worktrunk, after a Claude Code or worktrunk update |
+| `worktree-takeover enter-path` | whether `EnterWorktree` by path takes over a worktree that worktrunk made outside any session (`.claude/worktrees/feat-sp-path`), whether a commit there by path without entering is refused, and whether a subagent's `EnterWorktree` by path from the repository root is refused | the same; its `subagent-path` arm bears on the skill's text, not on a build |
 | `session-lifecycle idle-holders`, `completion-hold`, `attached-stop` | what keeps a background session running past the supervisor's idle stop, and whether an attached session is brought back after a stop | before relying on long-lived background sessions; `attached-stop` has manual steps |
+
+`enter-name` and `enter-path` read the Bash command each session actually issued, from its transcript,
+and read an arm as INCONCLUSIVE, naming both commands, when a session issued one other than its
+prompt's: a model once dropped `command` from `command git`, which made a probe fail on the shell's
+git wrapper and say nothing about the worktree. A subagent's own commands are not in its session's
+transcript, so its arm reads the commit from git, and a missing commit is INCONCLUSIVE.
 
 Every case but `no-symlink` starts Claude Code sessions, so it is refused inside one: run it from a
 plain terminal. Each takes the minutes its `minutes` key declares; `bootstrap-timeout` is `heavy` and

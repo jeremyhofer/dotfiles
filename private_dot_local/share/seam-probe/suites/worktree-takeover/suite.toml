@@ -108,3 +108,53 @@ sub-control = "touch sub-ran-control"
 sub-cold = "touch sub-ran-cold"
 sub-warm = "touch sub-ran-warm"
 done = "echo done > seam-probe-mark-done"
+
+[[case]]
+id = "enter-name"
+question = "Under real settings with worktrunk's plugin on, does EnterWorktree by name make a worktree at <repo>/.claude/worktrees/<name> in which worktrunk's setup runs and a commit made with `git -C <worktree>` from the repository root lands after ExitWorktree keep, does a second worktree made the same way leave a commit in the first working, and does a subagent with `isolation: worktree` commit on its own branch in a set-up worktree under .claude/worktrees/?"
+relies = "name-keep: git lists a worktree at <repo>/.claude/worktrees/sp-keep, the fixture's worktrunk post-start marker is in it, and after ExitWorktree keep the session's `git -C <worktree> -c commit.gpgsign=false commit` from the repository root is on its HEAD. second: the same for two worktrees made one after the other, with the commit in the first. subagent: the subagent's commit is on a branch other than the session's own, checked out in a worktree under <repo>/.claude/worktrees/ holding the setup marker, and the session's own branch has not moved. Each session's Bash commands are the prompt's, read from its transcript."
+bears-on = "the skills' text on EnterWorktree, ExitWorktree and isolated subagents with worktrunk's plugin on, and a seat's reliance on them"
+regimes = ["real"]
+script = "enter-name.sh"
+helpers = ["enter-lib.sh"]
+fixtures = ["enm"]
+controls = [
+  "the session's own commands: a Bash command a session issued that differs from its prompt's, or one it never issued, makes its arm INCONCLUSIVE, naming both",
+  "a missing done mark, or an EnterWorktree or ExitWorktree call never made, makes an arm INCONCLUSIVE rather than read as a failure",
+]
+plants = [
+  { id = "plugin-off", expect = "FAIL" },
+  { id = "second-outside", expect = "FAIL", arm = "second" },
+]
+minutes = 6
+
+# The shell steps, one Bash call each; the prompt puts each in its place among the tool calls. The
+# commit is read from git, its output goes to a mark, and the commits spell as claude-worktree's do.
+[case.commands]
+commit-in = "git -C {wt} -c commit.gpgsign=false commit --allow-empty -m {msg} > {mark} 2>&1"
+commit-sub = "git -c commit.gpgsign=false commit --allow-empty -m {msg} > {mark} 2>&1"
+done = "echo done > {mark}"
+
+[[case]]
+id = "enter-path"
+question = "Under real settings with worktrunk's plugin on, does a fresh session enter a worktree made outside any session (`wt switch --create feat/sp-path --no-cd`, which worktrunk places at <repo>/.claude/worktrees/feat-sp-path) with EnterWorktree by path, commit there, and leave with ExitWorktree keep; is a commit there by path from a session that never entered it refused; and does a subagent's EnterWorktree by path from the repository root get refused?"
+relies = "worktrunk places the worktree at <repo>/.claude/worktrees/feat-sp-path (the / sanitized). path: after EnterWorktree by path the session's `git -C <worktree> -c commit.gpgsign=false commit` is on its HEAD. The refusal control: the same command from a session that never entered is refused with git's \"Read-only file system\" and leaves no commit. subagent-path: a subagent started in the repository root and calling EnterWorktree with the path is refused, with the text \"switching is only available to sessions whose working directory is inside a worktree of this repository\", and its commit there by path does not land; a call that succeeds is a FAIL bearing on skill working-in-worktrees' text, not on a build. Each session's Bash commands are the prompt's, read from its transcript."
+bears-on = "the takeover of an existing worktree by EnterWorktree(path) that replaced a launch-time --add-dir grant, and skill working-in-worktrees' text on it"
+regimes = ["real"]
+script = "enter-path.sh"
+helpers = ["enter-lib.sh"]
+fixtures = ["enp"]
+controls = [
+  "refusal: a second session commits in the worktree by path without entering it; the commit must be refused with \"Read-only file system\" and leave no commit, or the path arm is VOID",
+  "the session's own commands: a Bash command a session issued that differs from its prompt's, or one it never issued, makes its arm INCONCLUSIVE, naming both",
+]
+plants = [
+  { id = "not-entered", expect = "FAIL", arm = "path" },
+  { id = "control-enters", expect = "VOID", arm = "path" },
+  { id = "subagent-inside", expect = "FAIL", arm = "subagent-path" },
+]
+minutes = 6
+
+[case.commands]
+commit-in = "git -C {wt} -c commit.gpgsign=false commit --allow-empty -m {msg} > {mark} 2>&1"
+done = "echo done > {mark}"
