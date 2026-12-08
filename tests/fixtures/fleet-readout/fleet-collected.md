@@ -31,10 +31,10 @@ Sessions per seat: alpha-canonical 2, beta-canonical 1
 
 ## Registers
 
-| register | project | active | ready | blocked | held | standing | scoped | idea | done | dropped | total | over roll-off |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| ABC | alpha | 1 | 0 | 1 | 0 | 0 | 0 | 0 | 1 | 0 | 3 | 1 |
-| XYZ | beta | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 1 | 0 |
+| register | project | active | ready | blocked | held | standing | scoped | idea | done | dropped | other | total | over roll-off |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| ABC | alpha | 1 | 0 | 1 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 3 | 1 |
+| XYZ | beta | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 0 | 1 | 0 |
 
 ## The timing slot
 

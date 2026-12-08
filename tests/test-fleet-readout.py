@@ -697,7 +697,8 @@ FAKES = {
                         '  status) cat "$FAKE/status.txt"; exit "$(cat "$FAKE/status.rc")";;\n'
                         '  handoff) if [ -f "$FAKE/handoff-$2" ]; then cat "$FAKE/handoff-$2"; else exit 1; fi;;\n'
                         'esac\n',
-    "claude-usage-report": 'cat "$FAKE/sessions.json"\n',
+    "claude-usage-report": 'echo "$*" > "$FAKE/usage-args.txt"\necho "${CLAUDE_USAGE_NOW-unset}" > "$FAKE/usage-now.txt"\n'
+                           'cat "$FAKE/sessions.json"\n',
     "fleet-slot": 'cat "$FAKE/slot.json"\n',
     "apply-status": 'case "$1" in\n  head) cat "$FAKE/head-$(basename "$2")" || exit 1;;\n'
                     '  *) cat "$FAKE/apply.json";;\nesac\n',
@@ -891,19 +892,24 @@ def test_fleet_seat_without_a_status_line_reads_dash(ff):
     assert table(ff.data(), "seats", 0)["rows"][0][1] == "-"
 
 
+NOFLIGHT = "no In flight heading"
+
+
 def test_fleet_handoff_parsing_variants():
     parse = load_tool().parse_handoff
-    assert parse("**What follows this park: (1) refresh now.** More.\n") == ("(1) refresh now.", "-")
-    assert parse("**What follows.** Stop until noon. Then more.\n") == ("Stop until noon.", "-")
-    assert parse("**What follows**\n") == ("What follows", "-")
-    assert parse("**What follows: stop**\nsecond line\n\nother\n") == ("stop", "-")
-    assert parse("a **What follows: x** mid line\n") == ("-", "-")          # not at line start
-    assert parse("## Done\n- x\n") == ("-", "-")
+    assert parse("**What follows this park: (1) refresh now.** More.\n") == ("(1) refresh now.", NOFLIGHT)
+    assert parse("**What follows.** Stop until noon. Then more.\n") == ("Stop until noon.", NOFLIGHT)
+    assert parse("**What follows**\n") == ("What follows", NOFLIGHT)
+    assert parse("**What follows: stop**\nsecond line\n\nother\n") == ("stop", NOFLIGHT)
+    assert parse("a **What follows: x** mid line\n") == ("-", NOFLIGHT)          # not at line start
+    assert parse("## Done\n- x\n") == ("-", NOFLIGHT)
     t = "## What is In Flight now\n\n- plain item. Then more\n- **b**\n\n## Next\n- **no**\n"
     assert parse(t) == ("-", "plain item.")
     assert parse("## in flight\n\n2) **Paren item** text\n") == ("-", "Paren item")
     assert parse("## In flight\n\nnothing listed\n\n## Later\n- **x**\n") == ("-", "-")
-    assert parse("## Other\n- **x**\n") == ("-", "-")
+    assert parse("## Other\n- **x**\n") == ("-", NOFLIGHT)
+    assert parse("## In flight\n") == ("-", "-")          # heading present, no item: a dash
+    assert parse("") == ("-", NOFLIGHT)                    # no heading: said so
 
 
 @needs_yq
@@ -1029,9 +1035,9 @@ def test_fleet_no_unmerged_branches_prints_the_count_and_no_table(ff):
 def test_fleet_register_row(ff):
     t = table(ff.data(), "registers")
     assert t["columns"] == ["register", "project", "active", "ready", "blocked", "held", "standing",
-                            "scoped", "idea", "done", "dropped", "total", "over roll-off"]
-    assert t["rows"] == [["ABC", "alpha", "1", "0", "1", "0", "0", "0", "0", "1", "0", "3", "1"],
-                         ["XYZ", "beta", "0", "0", "0", "0", "0", "0", "1", "0", "0", "1", "0"]]
+                            "scoped", "idea", "done", "dropped", "other", "total", "over roll-off"]
+    assert t["rows"] == [["ABC", "alpha", "1", "0", "1", "0", "0", "0", "0", "1", "0", "0", "3", "1"],
+                         ["XYZ", "beta", "0", "0", "0", "0", "0", "0", "1", "0", "0", "0", "1", "0"]]
 
 
 @needs_yq
@@ -1266,7 +1272,8 @@ def test_fleet_collection_writes_no_file(ff):
 
     def state():
         return {str(p): p.stat().st_mtime_ns for p in ff.tmp.rglob("*")
-                if p.is_file() and p != ff.manifest and ".git" not in p.parts}
+                if p.is_file() and p != ff.manifest and ".git" not in p.parts
+                and not p.name.startswith("usage-")}      # the fake usage tool's own call record
     before = state()
     assert ff.frun(*fargs(ff)).returncode == 0
     assert state() == before
@@ -1325,3 +1332,50 @@ def test_fleet_first_in_flight_joins_a_wrapped_item():
             "   applied yet):** read the report first.\n2. **Second.**\n")
     assert tool.parse_handoff(text)[1] == "The inbox tool, after the next apply (base `abc`; not applied yet):"
 
+
+
+# -- the five fixes -------------------------------------------------------------------------------
+
+@needs_yq
+def test_fleet_sessions_run_with_the_readout_clock_and_drop_later_starts(ff):
+    ff.data()
+    assert (ff.fake / "usage-args.txt").read_text().split() == ["--sessions", "--days", "1", "--json"]
+    now = int(datetime.datetime(2026, 12, 1, 10, 0, tzinfo=datetime.timezone.utc).timestamp())
+    assert (ff.fake / "usage-now.txt").read_text().strip() == str(now)
+    d = ff.data(now="2026-11-30T12:30:00Z")       # a past --now: the day ends there, not at the real clock
+    past = int(datetime.datetime(2026, 11, 30, 12, 30, tzinfo=datetime.timezone.utc).timestamp())
+    assert (ff.fake / "usage-now.txt").read_text().strip() == str(past)
+    rows = table(d, "seats", 1)["rows"]
+    assert [r[2] for r in rows] == ["2026-11-30T11:00Z", "2026-11-30T12:00Z"]    # the 20:00 start is after --now
+
+
+@needs_yq
+def test_fleet_register_status_outside_the_columns_counts_under_other(ff):
+    reg_dir = ff.devel / "beta" / "docs" / "register"
+    (reg_dir / "XYZ-0099.md").write_text(
+        "---\nid: XYZ-0099\ntitle: odd\nstatus: weird\nowner: bob\n---\n\n# XYZ-0099\n\n## Next action\n\nx\n")
+    t = table(ff.data(), "registers")
+    cols = t["columns"]
+    assert cols[-3:] == ["other", "total", "over roll-off"]
+    row = [r for r in t["rows"] if r[1] == "beta"][0]
+    assert row[cols.index("other")] == "1"
+    assert sum(int(x) for x in row[2:cols.index("total")]) == int(row[cols.index("total")]) == 2
+
+
+@needs_yq
+def test_fleet_apply_heads_compare_by_prefix(ff):
+    d = json.loads(json.dumps(APPLY_HERE))
+    d["instances"]["base"]["deployed_head"] = "9f89f1c"
+    ff.put_json("apply.json", d)
+    ff.put("head-base", "9f89f1c4a\n")
+    assert table(ff.data(), "apply")["rows"][0][5] == "current"
+    d["instances"]["base"]["deployed_head"] = "9f89f1c-dirty"
+    ff.put_json("apply.json", d)
+    assert table(ff.data(), "apply")["rows"][0][5] == "apply pending"
+    ff.put("head-base", "9f89f1c4a\n")
+    d["instances"]["base"]["deployed_head"] = "9f89f1c4a-dirty"      # a prefix match must not hide it
+    ff.put_json("apply.json", d)
+    assert table(ff.data(), "apply")["rows"][0][5] == "apply pending"
+    d["instances"]["base"]["deployed_head"] = "9f89f1d"
+    ff.put_json("apply.json", d)
+    assert table(ff.data(), "apply")["rows"][0][5] == "apply pending"

@@ -243,3 +243,14 @@ def test_stats_text_output_is_byte_identical(root):
     expected = "active       1\nready        1\ndone         1\ntotal        3\n"
     assert reg(root, "stats").stdout == expected
     assert reg(root, "stats", "--open").stdout == "active       1\nready        1\ntotal        2\n"
+
+
+def test_stats_json_counts_an_entry_with_no_status_as_the_text_does(root):
+    # no `status:` line: the text output counts it under the empty label, so the JSON must too
+    (root / "ABC-0009.md").write_text("---\nid: ABC-0009\ntitle: No status\nowner: bob\n---\n\n"
+                                      "# ABC-0009\n\n## Next action\n\nx\n")
+    p = reg(root, "stats", "--json")
+    assert p.returncode == 0, p.stderr
+    assert json.loads(p.stdout) == {"": 1, "active": 1, "ready": 1, "done": 1, "total": 4}
+    text = reg(root, "stats").stdout
+    assert "  (outside the vocabulary)" in text and text.splitlines()[-2].split() == ["1", "(outside", "the", "vocabulary)"]
