@@ -198,7 +198,7 @@ def test_verify_refuses_when_the_version_changes(env, reads, ran_red, ran_run):
     assert not verify_results(env)
     reds = env["state"] / "s" / "reds.jsonl"
     assert reds.exists() == ran_red
-    dirs = sorted((env["state"] / "s").glob("2*"))
+    dirs = sorted((env["state"] / "s").glob("2*"), key=lambda p: p.stat().st_mtime_ns)
     assert len(dirs) == int(ran_red) + int(ran_run)
     if ran_run:
         assert "NOT VERIFIED" in (dirs[-1] / "summary.txt").read_text()
@@ -1316,7 +1316,7 @@ NSG = "seams/shared-repo-seats/nsg"
 
 
 def nsg_summary(env):
-    run_dir = max((env["state"] / "shared-repo-seats").glob("2*"), key=lambda p: p.name)
+    run_dir = max((env["state"] / "shared-repo-seats").glob("2*"), key=lambda p: p.stat().st_mtime_ns)
     return (run_dir / "summary.txt").read_text()
 
 
@@ -1417,7 +1417,7 @@ BWS = "seams/builtin-worktrees/bws"
 
 
 def bw_summary(env):
-    run_dir = max((env["state"] / "builtin-worktrees").glob("2*"), key=lambda p: p.name)
+    run_dir = max((env["state"] / "builtin-worktrees").glob("2*"), key=lambda p: p.stat().st_mtime_ns)
     return (run_dir / "summary.txt").read_text()
 
 
@@ -1741,7 +1741,7 @@ BLOCKED_CASE = (LAUNCH + '"$sp" session launch s1 --regime real --cwd "$repo" --
 
 
 def case_summary(env, suite="s"):
-    run_dir = max((env["state"] / suite).glob("2*"), key=lambda p: p.name)
+    run_dir = max((env["state"] / suite).glob("2*"), key=lambda p: p.stat().st_mtime_ns)
     return (run_dir / "summary.txt").read_text()
 
 

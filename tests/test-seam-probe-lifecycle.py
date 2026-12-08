@@ -687,7 +687,7 @@ def idle_run(fake, verb="run", extra_env=None, case="idle-holders"):
 
 def idle_arms(fake, plant=None, case=None):
     """The arms of the newest run's record for PLANT, of CASE when named (a run holds one case)."""
-    run_dir = max((fake["state"] / "session-lifecycle").glob("2*"), key=lambda p: p.name)
+    run_dir = max((fake["state"] / "session-lifecycle").glob("2*"), key=lambda p: p.stat().st_mtime_ns)
     for line in (run_dir / "results.jsonl").read_text().splitlines():
         rec = json.loads(line)
         if rec["plant"] == plant and case in (None, rec["case"]):

@@ -1030,7 +1030,7 @@ def shipped(env):
 
 
 def summary(env):
-    run_dir = max((env["state"] / "worktree-takeover").glob("2*"), key=lambda p: p.name)
+    run_dir = max((env["state"] / "worktree-takeover").glob("2*"), key=lambda p: p.stat().st_mtime_ns)
     return (run_dir / "summary.txt").read_text()
 
 
