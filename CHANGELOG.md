@@ -32,6 +32,16 @@ Entries are newest first.
 
 ---
 
+## 2026-12-07 (fleet-readout: one format for the recurring readouts; nothing to do)
+
+Nothing to do. A new tool, `fleet-readout`, prints a readout (`week`, `usage`, `fleet`, `closure`)
+as a skeleton: mechanical values filled, judged values left as `[judge: ...]` slots for the reader
+to fill. `fleet-readout lint <file>` checks a filled readout against the data embedded in it. This
+first step renders from `--from-json` only; each verb's data collection comes later. Python, stdlib
+only; it makes no network call and writes no file.
+
+---
+
 ## 2026-12-07 (scratch-expiring's daily notice removed; nothing to do)
 
 Nothing to do. `scratch-expiring notify` and its daily user timer (`scratch-expiring.timer`, 08:30,
