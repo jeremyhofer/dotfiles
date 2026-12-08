@@ -32,6 +32,17 @@ Entries are newest first.
 
 ---
 
+## 2026-12-08 (macOS LaunchAgents that put mise's shims first decrypt silently without a key; nothing to do)
+
+Nothing to do. Where `miseActive` is set, the five base LaunchAgents whose PATH starts with mise's
+shims (nightly-audit, disk-audit, both fleet-canonicals agents and tmux-server) also set
+`MISE_SOPS_ROPS` to `true`. An agent gets no SOPS key, and under the base's `sops.rops = false` every
+shimmed command it ran printed the external sops's 22-line "Failed to get the data key" block before
+going on. mise's built-in decrypter skips the file without a word. A shell or session the agent
+starts that has the key sets the variable back to false itself. Each agent reloads at the apply.
+
+---
+
 ## 2026-12-08 (a repository's kind for fleet-readout, `readoutKind`; declare it in the manifest)
 
 **ACTION** (the private overlay's manifest): declare `readoutKind: product` or `readoutKind: tooling`

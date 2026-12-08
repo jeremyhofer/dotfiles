@@ -363,6 +363,31 @@ def test_every_agent_that_sets_path_starts_it_with_the_shims(tmp_path):
     assert setters, "no LaunchAgent sets PATH, so this check saw nothing"
 
 
+def agent_env(text: str) -> dict:
+    return plistlib.loads(text.encode()).get("EnvironmentVariables", {})
+
+
+def test_every_agent_with_the_shims_first_decrypts_without_the_key_silently(tmp_path):
+    """An agent gets no SOPS key. With the base's sops.rops = false a shimmed command there runs the
+    external sops, which prints its "Failed to get the data key" block on every call; MISE_SOPS_ROPS
+    true selects mise's built-in decrypter, which skips the file without a word. So every agent that
+    puts the shims first sets it true."""
+    setters = []
+    for a in agents():
+        env = agent_env(render(tmp_path, a, "darwin", "on"))
+        if not str(env.get("PATH", "")).startswith(f"{home_dir(tmp_path)}/{SHIMS_REL}:"):
+            continue
+        setters.append(a.name)
+        assert env.get("MISE_SOPS_ROPS") == "true", f"{a.name}: MISE_SOPS_ROPS={env.get('MISE_SOPS_ROPS')!r}"
+    assert len(setters) >= 5, f"only {setters} put the shims first, so this check saw too little"
+
+
+@pytest.mark.parametrize("flag", ["off", "absent"])
+def test_no_agent_sets_the_decrypter_without_mise(tmp_path, flag):
+    for a in agents():
+        assert "MISE_SOPS_ROPS" not in agent_env(render(tmp_path, a, "darwin", flag)), a.name
+
+
 MACOS_SYSTEM_DIRS = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
 
 

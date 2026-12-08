@@ -31,6 +31,13 @@
   runs itself (run-shell, if-shell, its plugins), so a Node or Python tool reached from tmux
   resolves through the shims even where no ~/.zshenv is read.
 {{- end }}
+{{- if get . "miseActive" }}
+  MISE_SOPS_ROPS is true where mise is active: an agent gets no SOPS key, and without one mise's
+  built-in decrypter skips a SOPS file it cannot open without a word, where the base's
+  sops.rops = false would run the external sops and print its 22-line "Failed to get the data key"
+  block on every shimmed command. A shell or session started from here that has the key sets it
+  false again.
+{{- end }}
 -->
 <plist version="1.0">
 <dict>
@@ -45,6 +52,7 @@
   <dict>
 {{- if get . "miseActive" }}
     <key>PATH</key><string>{{ .chezmoi.homeDir }}/{{ .mise_shims_dir }}:{{ .chezmoi.homeDir }}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>MISE_SOPS_ROPS</key><string>true</string>
 {{- else }}
     <key>PATH</key><string>{{ .chezmoi.homeDir }}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
 {{- end }}
