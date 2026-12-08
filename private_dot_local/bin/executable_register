@@ -79,7 +79,9 @@ HEALTH REPORTS, each advisory. Besides the folder and cadence reports above, `he
 JSON. `list --json` prints one array, an object per selected entry (id, status, owner, title, folder,
     tasks_open and tasks_total from the `### Tasks` subsection, last_history, bytes, over_rolloff,
     done, next); `health --json` prints an array of {id, kind, text}, where text is the line the
-    text report prints. The text output is unchanged without the flag.
+    text report prints; `stats --json` prints one object of status -> count over the selected
+    entries, plus `total` (a status with no entries is absent). The text output is unchanged
+    without the flag.
 
     It does not WRITE entries. Creating, editing and closing them is hand work against a
     contract each register states in its own README, and a tool that generated entries would
@@ -473,6 +475,9 @@ def cmd_related(entries, args):
 def cmd_stats(entries, args):
     by = collections.Counter(e.get("status") for e in entries)
     total = sum(by.values())
+    if args.json:
+        print(json.dumps(dict(by, total=total), sort_keys=True))
+        return 0
     for status in ORDER:
         if by.get(status):
             print("%-9s %4d" % (status, by[status]))
@@ -1133,7 +1138,7 @@ def main(argv=None):
     p.add_argument("--closed", action="store_true", help="finished entries only")
     p.add_argument("--match", help="regex over id and title")
     p.add_argument("--mentions", action="store_true", help="list untyped mentions, for `health`")
-    p.add_argument("--json", action="store_true", help="JSON output, for `list` and `health`")
+    p.add_argument("--json", action="store_true", help="JSON output, for `list`, `stats` and `health`")
     p.add_argument("--long", action="store_true", help="include the gate, for `list`")
     p.add_argument("--write", help="write to this path, for `index`")
     p.add_argument("--link-base", default="", help="path prefix for links, for `index`")

@@ -3,7 +3,7 @@
 # requires-python = ">=3.12"
 # dependencies = ["pytest==8.4.2"]
 # ///
-"""Tests for `register list --json` and `register health --json`.
+"""Tests for `register list --json`, `register stats --json` and `register health --json`.
 
 Run: python3 tests/apply-suites.py run suite-register-json
  or: uv run --script tests/test-register-json.py [-k <pattern>]
@@ -14,7 +14,8 @@ keys id, status, owner, title, folder, tasks_open, tasks_total (counted inside `
 last_history, bytes, over_rolloff (past the roll-history limit), done (the first sentence of the
 Definition of done) and next (the first Next action paragraph). `health --json` prints an array of
 {id, kind, text} whose `text` values are exactly the lines the text report prints, in order, and
-whose kinds name the finding. The text output of both verbs is unchanged by the flag.
+whose kinds name the finding. `stats --json` prints one object of status -> count (a status with no entries is absent) plus
+`total`. The text output of each verb is unchanged by the flag.
 
 Each case runs against a scratch repository; register runs as a subprocess."""
 import json
@@ -223,3 +224,22 @@ def test_health_json_names_each_relation_kind(stale):
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q", *sys.argv[1:]]))
+
+
+# --- stats --json -------------------------------------------------------------------------------
+
+def test_stats_json_is_status_counts_plus_total(root):
+    p = reg(root, "stats", "--json")
+    assert p.returncode == 0, p.stderr
+    assert json.loads(p.stdout) == {"active": 1, "ready": 1, "done": 1, "total": 3}
+
+
+def test_stats_json_counts_what_the_selection_selects(root):
+    p = reg(root, "stats", "--json", "--open")
+    assert json.loads(p.stdout) == {"active": 1, "ready": 1, "total": 2}
+
+
+def test_stats_text_output_is_byte_identical(root):
+    expected = "active       1\nready        1\ndone         1\ntotal        3\n"
+    assert reg(root, "stats").stdout == expected
+    assert reg(root, "stats", "--open").stdout == "active       1\nready        1\ntotal        2\n"

@@ -199,6 +199,13 @@ reason = "Reads the usage history there and writes nothing."
 inSession = false
 
 [[sandboxGrants]]
+tool = "fleet-readout"
+kind = "write"
+value = "~/.local/state/claude-usage"
+reason = "`fleet` reads the usage limit history there for the usage window and writes nothing."
+inSession = false
+
+[[sandboxGrants]]
 tool = "claude-scratch-hook"
 kind = "write"
 value = "~/.cache"

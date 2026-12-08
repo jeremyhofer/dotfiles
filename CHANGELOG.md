@@ -32,6 +32,19 @@ Entries are newest first.
 
 ---
 
+## 2026-12-08 (fleet-readout fleet collects its data; register stats gains --json; nothing to do)
+
+Nothing to do. `fleet-readout fleet` now collects its own data: the seats (state, handoff, what
+follows, first in flight) and their sessions in the last 24 hours, unmerged branches per repository,
+register counts by status, the timing slot, apply state, and the weekly usage window. The branches
+section leaves out repositories tagged `external` in the manifest (`--skip-tag` changes that). What needs the
+network or another machine is a file the caller passes in (`--alerts`, `--apply`, `--node`); a source
+that is missing or unreadable prints an `unreadable:` line in its section and the readout goes on.
+`register stats --json` prints the status counts and a total as JSON; its text output is unchanged.
+No network, no file written.
+
+---
+
 ## 2026-12-08 (fleet-readout closure collects its data; register list and health gain --json; nothing to do)
 
 Nothing to do. `fleet-readout closure` now collects its own data: it reads every repository the fleet

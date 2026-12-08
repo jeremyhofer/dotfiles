@@ -12,8 +12,8 @@ What is held: each verb renders its fixture data (tests/fixtures/fleet-readout/<
 byte-for-byte expected markdown (<verb>.md); the output is the same on a second run; `--json` prints
 the validated data; data that is wrong (the wrong verb, a missing or reordered section, an unknown
 block kind or key, a required slot dropped) exits 2 with a message on stderr; a verb without
---from-json (week, usage, fleet) exits 2 and says collection is not built; `closure` collects its
-data, which the closure-collection cases below hold. `lint` passes a readout whose every slot is
+--from-json (week, usage) exits 2 and says collection is not built; `closure` and `fleet` collect
+their data, which the closure-collection and fleet-collection cases below hold. `lint` passes a readout whose every slot is
 filled (a slot paragraph by one or more lines, an inline slot by text in place), and refuses, with
 a finding naming the line, each of: an unfilled slot, a slot filled with nothing (paragraph and
 inline), one changed table cell, a renamed section heading, swapped sections, a deleted row, an
@@ -118,7 +118,7 @@ def test_arrow_in_data_cannot_close_the_comment(tmp_path):
     assert lint(tmp_path, fill(out))[0] == 0
 
 
-@pytest.mark.parametrize("verb", ["week", "usage", "fleet"])
+@pytest.mark.parametrize("verb", ["week", "usage"])
 def test_verb_without_data_says_collection_is_not_built(verb):
     p = run(verb)
     assert p.returncode == 2
@@ -640,6 +640,670 @@ def test_golden_closure_markdown(tmp_path):
     assert body == (FIX / "closure-collected.md").read_text(encoding="utf-8")
 
 
+# --- fleet collection ---------------------------------------------------------------------------
+# A scratch fleet whose PATH holds THIS tree's `register` and `fleet-decl`, a `python3` for them, and
+# fake sh scripts for every other source (reading their answers from the $FAKE directory); git is
+# the real one. Everything else on the real PATH is hidden, so a deployed tool cannot answer.
+
+import datetime
+import importlib.machinery
+import importlib.util
+
+FNOW = "2026-12-01T10:00:00Z"
+FNOW_EPOCH = int(datetime.datetime(2026, 12, 1, 10, 0, tzinfo=datetime.timezone.utc).timestamp())
+FETCH_EPOCH = int(datetime.datetime(2026, 11, 30, 12, 34, tzinfo=datetime.timezone.utc).timestamp())
+
+
+def load_tool():
+    loader = importlib.machinery.SourceFileLoader("fleet_readout_tool", str(TOOL))
+    spec = importlib.util.spec_from_loader("fleet_readout_tool", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def git(repo, *args, date="2026-11-20T12:00:00+0000"):
+    env = {**os.environ, **GITENV, "GIT_AUTHOR_DATE": date, "GIT_COMMITTER_DATE": date}
+    env = {k: v for k, v in env.items() if not k.startswith("GIT_DIR")}
+    p = subprocess.run(["git", "-c", "commit.gpgsign=false", *args], cwd=repo, env=env,
+                       capture_output=True, text=True)
+    assert p.returncode == 0, p.stderr
+    return p.stdout.strip()
+
+
+def commit(repo, name, date="2026-11-20T12:00:00+0000"):
+    (repo / name).write_text(name + "\n")
+    git(repo, "add", name)
+    git(repo, "commit", "-qm", name, date=date)
+    return git(repo, "rev-parse", "HEAD")
+
+
+def make_repo(path, integration="main"):
+    path.mkdir(parents=True, exist_ok=True)
+    git(path, "init", "-q", "-b", integration)
+    return commit(path, "base")
+
+
+def write_script(bin_dir, name, body):
+    f = bin_dir / name
+    if f.is_symlink() or f.exists():
+        f.unlink()
+    f.write_text("#!/bin/sh\n" + body)
+    f.chmod(0o755)
+
+
+FAKES = {
+    "fleet-canonicals": 'case "$1" in\n'
+                        '  status) cat "$FAKE/status.txt"; exit "$(cat "$FAKE/status.rc")";;\n'
+                        '  handoff) if [ -f "$FAKE/handoff-$2" ]; then cat "$FAKE/handoff-$2"; else exit 1; fi;;\n'
+                        'esac\n',
+    "claude-usage-report": 'cat "$FAKE/sessions.json"\n',
+    "fleet-slot": 'cat "$FAKE/slot.json"\n',
+    "apply-status": 'case "$1" in\n  head) cat "$FAKE/head-$(basename "$2")" || exit 1;;\n'
+                    '  *) cat "$FAKE/apply.json";;\nesac\n',
+}
+
+
+class FFleet(Fleet):
+    """A Fleet that also runs `fleet`, with fakes installed and the manifest's branch: keys."""
+
+    def __init__(self, tmp):
+        super().__init__(tmp)
+        self.tmp = tmp
+        self.fake = tmp / "fake"
+        self.fake.mkdir()
+        self.branches = {}
+        self.tags = {}
+        (self.bin / "python3").symlink_to(sys.executable)
+        for name, body in FAKES.items():
+            write_script(self.bin, name, body)
+        (self.fake / "status.rc").write_text("0")
+        self.history = tmp / "history.jsonl"
+
+    def write_manifest(self):
+        lines = ["projects:"]
+        for name, canon in self.projects:
+            lines += ["  %s:" % name, "    path: %s" % name]
+            if canon:
+                lines.append("    canonical: %s" % canon)
+            if name in self.branches:
+                lines.append("    branch: %s" % self.branches[name])
+            if name in getattr(self, "tags", {}):
+                lines.append("    tags: [%s]" % ", ".join(self.tags[name]))
+        self.manifest.write_text("\n".join(lines) + "\n")
+
+    def put(self, name, content):
+        (self.fake / name).write_text(content)
+
+    def put_json(self, name, obj):
+        self.put(name, json.dumps(obj))
+
+    def frun(self, *args, drop=(), now=FNOW, history=True):
+        for name in drop:
+            (self.bin / name).unlink()
+        self.write_manifest()
+        sysdirs = []
+        for exe in ("git", "yq", "sh", "cat", "env", "basename"):
+            d = os.path.dirname(shutil.which(exe) or "")
+            if d and d not in sysdirs:
+                sysdirs.append(d)
+        env = {**os.environ, **GITENV, "FLEET_RECORD": str(self.manifest),
+               "FLEET_DEVEL_ROOT": str(self.devel), "FAKE": str(self.fake),
+               "PATH": os.pathsep.join([str(self.bin)] + sysdirs), "HOME": str(self.tmp / "home")}
+        if history:
+            env["CLAUDE_USAGE_HISTORY"] = str(self.history)
+        env = {k: v for k, v in env.items() if not k.startswith("GIT_DIR")}
+        return subprocess.run([sys.executable, str(TOOL), "fleet", "--now", now, *args],
+                              capture_output=True, text=True, env=env)
+
+    def data(self, *args, **kw):
+        p = self.frun("--json", *args, **kw)
+        assert p.returncode == 0, p.stderr
+        return json.loads(p.stdout)
+
+
+def sec(data, sid):
+    return [s for s in data["sections"] if s["id"] == sid][0]["blocks"]
+
+
+def texts(data, sid):
+    return [b["text"] for b in sec(data, sid) if b["kind"] == "text"]
+
+
+def table(data, sid, which=0):
+    return [b for b in sec(data, sid) if b["kind"] == "table"][which]
+
+
+SESSIONS = {"window": {}, "sessions": [
+    {"seat": "beta-canonical", "session": "bbbbbbbb-2222", "start": "2026-11-30T12:00:00+00:00",
+     "end": "2026-11-30T13:30:45.5+00:00", "context": {"first": 80000, "last": 120000}},
+    {"seat": "alpha-canonical", "session": "aaaaaaaa-2222", "start": "2026-11-30T20:00:00+00:00",
+     "end": "2026-11-30T21:00:00+00:00", "context": {"first": 81000, "last": 150000}},
+    {"seat": "alpha-canonical", "session": "aaaaaaaa-1111", "start": "2026-11-30T11:00:00+00:00",
+     "end": "2026-11-30T12:00:00+00:00", "context": {"first": 82000, "last": None}},
+    {"seat": "stranger", "session": "zzzzzzzz-0000", "start": "2026-11-30T11:00:00+00:00",
+     "end": "2026-11-30T12:00:00+00:00", "context": {"first": 1, "last": 2}}]}
+
+HANDOFF_A = """# Park
+
+**What follows this park: (1) refresh now.** Jeremy wants more.
+
+## What is in flight
+
+1. **Land the thing**, then more words.
+2. **Second**
+
+## Other
+"""
+
+APPLY_HERE = {"host": "here", "instances": {
+    "base": {"deployed_head": "aaa1111", "deployed_at": "2026-11-30T01:00:00Z", "source": "/src/base"},
+    "overlay": {"deployed_head": "bbb2222", "deployed_at": "2026-11-30T01:00:05Z",
+                "source": "/src/overlay"}}}
+
+
+@pytest.fixture
+def ff(tmp_path):
+    f = FFleet(tmp_path)
+    a = f.project("alpha", "alpha-canonical")
+    base = make_repo(a)
+    git(a, "branch", "merged", base)
+    git(a, "checkout", "-q", "-b", "feat")
+    commit(a, "feat-file", date="2026-11-25T12:00:00+0000")
+    git(a, "checkout", "-q", "main")
+    git(a, "checkout", "-q", "-b", "tmp-ahead")
+    ahead = commit(a, "ahead-file")
+    git(a, "checkout", "-q", "main")
+    git(a, "branch", "-D", "tmp-ahead")
+    git(a, "update-ref", "refs/remotes/origin/main", ahead)      # origin/main is ahead of local main
+    git(a, "update-ref", "refs/remotes/origin/feat-r", git(a, "rev-parse", "feat"))
+    git(a, "update-ref", "refs/remotes/origin/merged-r", base)
+    # origin/HEAD points at an unmerged tip here, so only its explicit exclusion keeps it out
+    git(a, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/feat-r")
+    (a / ".git" / "FETCH_HEAD").write_text("x\n")
+    os.utime(a / ".git" / "FETCH_HEAD", (FETCH_EPOCH, FETCH_EPOCH))
+    entry(a / "docs/register", "ABC-0001", "active", "One")
+    entry(a / "docs/register", "ABC-0002", "blocked", "Two", padding=260 * 1024)
+    entry(a / "docs/register", "ABC-0003", "done", "Three", closed=True)
+    b = f.project("beta", "beta-canonical")
+    f.branches["beta"] = "trunk"
+    make_repo(b, "trunk")
+    git(b, "checkout", "-q", "-b", "side")
+    commit(b, "side-file")
+    git(b, "checkout", "-q", "trunk")
+    entry(b / "docs/register", "XYZ-0001", "idea", "Idea")
+    g = f.project("gamma")
+    g.rmdir()               # declared, but not on disk
+    f.put("status.txt", "alpha-canonical   LIVE (working) [judge: x]  context 20%\n"
+                        "beta-canonical    MISSING\nstranger  LIVE\n")
+    f.put("status.rc", "1")
+    hd = tmp_path / "handoffs"
+    hd.mkdir()
+    (hd / "2026-12-01-0900-alpha-park.md").write_text(HANDOFF_A)
+    f.put("handoff-alpha-canonical", str(hd / "2026-12-01-0900-alpha-park.md") + "\n")
+    f.put_json("sessions.json", SESSIONS)
+    f.put_json("slot.json", {"holder": None, "queue": []})
+    f.put_json("apply.json", APPLY_HERE)
+    f.put("head-base", "aaa1111\n")
+    f.put("head-overlay", "ccc3333\n")
+    hist = [{"ts": FNOW_EPOCH - 4 * 86400 - 1000, "seven_day_pct": 99, "seven_day_resets_at": FNOW_EPOCH + 3 * 86400},
+            {"ts": FNOW_EPOCH - 3 * 86400, "seven_day_pct": 20, "seven_day_resets_at": FNOW_EPOCH + 3 * 86400},
+            {"ts": FNOW_EPOCH - 86400, "seven_day_pct": 55, "seven_day_resets_at": FNOW_EPOCH + 3 * 86400},
+            {"ts": FNOW_EPOCH - 3600, "seven_day_pct": 40, "seven_day_resets_at": FNOW_EPOCH + 3 * 86400},
+            {"ts": FNOW_EPOCH + 100, "seven_day_pct": 98, "seven_day_resets_at": FNOW_EPOCH + 3 * 86400}]
+    f.history.write_text("\n".join(json.dumps(h) for h in hist) + "\nnot json\n")
+    f.alerts = tmp_path / "alerts.json"
+    f.alerts.write_text(json.dumps({"checks": [{"project": "fleet", "name": "backup", "status": "down",
+                                                "last_ping": "2026-11-29T03:00:00+00:00"}],
+                                    "errors": []}))
+    f.node = tmp_path / "node-status.txt"
+    f.node.write_text("uptime 3 days\n\n  link   ok  \n")
+    f.other = tmp_path / "other-apply.json"
+    f.other.write_text(json.dumps({"host": "other", "instances": {
+        "base": {"deployed_head": "aaa1111", "deployed_at": "2026-11-30T02:00:00Z"},
+        "overlay": {"deployed_head": "zzz9999", "deployed_at": "2026-11-30T02:00:05Z"}}}))
+    return f
+
+
+def fargs(f):
+    return ["--alerts", str(f.alerts), "--apply", str(f.other), "--node", str(f.node)]
+
+
+def unreadable(blocks):
+    return [b["text"] for b in blocks if b["kind"] == "text" and b["text"].startswith("unreadable:")]
+
+
+# -- seats --
+
+@needs_yq
+def test_fleet_seat_table_state_handoff_and_dash(ff):
+    t = table(ff.data(*fargs(ff)), "seats", 0)
+    assert t["columns"] == ["seat", "state", "handoff", "what follows", "first in flight"]
+    a, b = t["rows"]
+    assert a == ["alpha-canonical", "LIVE (working) [judge x] context 20%", "2026-12-01-0900-alpha-park.md",
+                 "(1) refresh now.", "Land the thing"]
+    assert b == ["beta-canonical", "MISSING", "-", "-", "-"]          # no handoff: dashes, not a failure
+
+
+@needs_yq
+def test_fleet_seat_without_a_status_line_reads_dash(ff):
+    ff.put("status.txt", "beta-canonical MISSING\n")
+    assert table(ff.data(), "seats", 0)["rows"][0][1] == "-"
+
+
+def test_fleet_handoff_parsing_variants():
+    parse = load_tool().parse_handoff
+    assert parse("**What follows this park: (1) refresh now.** More.\n") == ("(1) refresh now.", "-")
+    assert parse("**What follows.** Stop until noon. Then more.\n") == ("Stop until noon.", "-")
+    assert parse("**What follows**\n") == ("What follows", "-")
+    assert parse("**What follows: stop**\nsecond line\n\nother\n") == ("stop", "-")
+    assert parse("a **What follows: x** mid line\n") == ("-", "-")          # not at line start
+    assert parse("## Done\n- x\n") == ("-", "-")
+    t = "## What is In Flight now\n\n- plain item. Then more\n- **b**\n\n## Next\n- **no**\n"
+    assert parse(t) == ("-", "plain item.")
+    assert parse("## in flight\n\n2) **Paren item** text\n") == ("-", "Paren item")
+    assert parse("## In flight\n\nnothing listed\n\n## Later\n- **x**\n") == ("-", "-")
+    assert parse("## Other\n- **x**\n") == ("-", "-")
+
+
+@needs_yq
+def test_fleet_unreadable_handoff_file_keeps_the_row(ff):
+    ff.put("handoff-beta-canonical", "/nonexistent/h-beta.md\n")
+    r = table(ff.data(), "seats", 0)["rows"][1]
+    assert r == ["beta-canonical", "MISSING", "h-beta.md", "-", "-"]
+
+
+@needs_yq
+def test_fleet_sessions_in_the_window(ff):
+    d = ff.data()
+    assert texts(d, "seats") == ["3 sessions in the window",
+                                 "Sessions per seat: alpha-canonical 2, beta-canonical 1"]
+    t = table(d, "seats", 1)
+    assert t["columns"] == ["seat", "session", "start", "end", "ctx@1", "ctx@end"]
+    assert t["rows"] == [
+        ["alpha-canonical", "aaaaaaaa", "2026-11-30T11:00Z", "2026-11-30T12:00Z", "82000", "-"],
+        ["alpha-canonical", "aaaaaaaa", "2026-11-30T20:00Z", "2026-11-30T21:00Z", "81000", "150000"],
+        ["beta-canonical", "bbbbbbbb", "2026-11-30T12:00Z", "2026-11-30T13:30Z", "80000", "120000"]]
+
+
+@needs_yq
+def test_fleet_no_sessions_prints_zero_and_none(ff):
+    ff.put_json("sessions.json", {"sessions": []})
+    d = ff.data()
+    assert texts(d, "seats") == ["0 sessions in the window", "Sessions per seat: none"]
+    assert len([b for b in sec(d, "seats") if b["kind"] == "table"]) == 1
+
+
+@needs_yq
+def test_fleet_missing_fleet_canonicals_makes_the_section_one_unreadable_block(ff):
+    d = ff.data(drop=["fleet-canonicals"])
+    assert [b["text"] for b in sec(d, "seats")] == ["unreadable: fleet-canonicals: fleet-canonicals is not on PATH"]
+    assert table(d, "branches")        # the readout goes on
+
+
+@needs_yq
+def test_fleet_status_that_fails_with_no_output_is_unreadable(ff):
+    ff.put("status.txt", "")
+    d = ff.data()
+    assert unreadable(sec(d, "seats"))[0].startswith("unreadable: fleet-canonicals: ")
+
+
+@needs_yq
+def test_fleet_sessions_part_unreadable_on_missing_tool_or_bad_json(ff):
+    d = ff.data(drop=["claude-usage-report"])
+    assert table(d, "seats", 0)["rows"]          # the seat table stays
+    assert unreadable(sec(d, "seats")) == ["unreadable: sessions: claude-usage-report is not on PATH"]
+    write_script(ff.bin, "claude-usage-report", FAKES["claude-usage-report"])
+    ff.put("sessions.json", "not json")
+    assert unreadable(sec(ff.data(), "seats")) == [
+        "unreadable: sessions: claude-usage-report --sessions printed unparsable JSON"]
+    ff.put_json("sessions.json", {"nope": 1})
+    assert unreadable(sec(ff.data(), "seats"))[0].startswith("unreadable: sessions: unexpected data")
+
+
+# -- branches --
+
+@needs_yq
+def test_fleet_unmerged_branches_filter(ff):
+    d = ff.data()
+    t = table(d, "branches")
+    assert t["columns"] == ["repository", "branch", "tip date", "last fetch"]
+    got = {(r[0], r[1]) for r in t["rows"]}
+    # merged into main: absent; unmerged local and origin/*: present; origin/HEAD, origin/main absent
+    assert got == {("alpha", "feat"), ("alpha", "origin/feat-r"), ("beta", "side")}   # not origin/main either
+    assert texts(d, "branches")[0] == "3 unmerged branches in 2 repositories"
+    assert all(len(r[2]) == 10 for r in t["rows"])
+
+
+@needs_yq
+def test_fleet_branches_skip_the_tagged_repositories(ff):
+    ff.tags["beta"] = ["external", "upstream"]
+    ff.tags["alpha"] = ["internal"]
+    d = ff.data()
+    assert {r[0] for r in table(d, "branches")["rows"]} == {"alpha"}
+    assert texts(d, "branches")[:2] == ["2 unmerged branches in 1 repositories",
+                                        "1 repositories skipped, tagged external in the manifest"]
+    d = ff.data("--skip-tag", "internal")        # the option replaces the default
+    assert {r[0] for r in table(d, "branches")["rows"]} == {"beta"}
+
+
+@needs_yq
+def test_fleet_last_fetch_is_the_fetch_head_mtime_or_never(ff):
+    rows = {r[0]: r[3] for r in table(ff.data(), "branches")["rows"]}
+    assert rows == {"alpha": "2026-11-30T12:34Z", "beta": "never"}
+
+
+@needs_yq
+def test_fleet_integration_branch_comes_from_the_manifest(ff):
+    ff.branches["beta"] = "side"        # now `side` is the integration branch and `trunk` is behind it
+    d = ff.data()
+    assert unreadable(sec(d, "branches")) == []         # `side` was found, not the default `main`
+    got = {(r[0], r[1]) for r in table(d, "branches")["rows"]}
+    assert not any(r[0] == "beta" for r in got) and ("alpha", "feat") in got   # alpha keeps `main`
+
+
+@needs_yq
+def test_fleet_a_repository_where_git_fails_is_one_unreadable_block(ff):
+    ff.branches["beta"] = "no-such-branch"
+    d = ff.data()
+    bad = unreadable(sec(d, "branches"))
+    assert len(bad) == 1 and "beta" in bad[0] and "no-such-branch" in bad[0]
+    assert {r[0] for r in table(d, "branches")["rows"]} == {"alpha"}
+    assert texts(d, "branches")[0] == "2 unmerged branches in 1 repositories"
+
+
+@needs_yq
+def test_fleet_no_unmerged_branches_prints_the_count_and_no_table(ff):
+    ff.branches["beta"] = "trunk"
+    git(ff.devel / "alpha", "branch", "-D", "feat")
+    git(ff.devel / "alpha", "update-ref", "-d", "refs/remotes/origin/feat-r")
+    git(ff.devel / "beta", "branch", "-D", "side")
+    d = ff.data()
+    assert [b["kind"] for b in sec(d, "branches")] == ["text"]
+    assert texts(d, "branches") == ["0 unmerged branches in 0 repositories"]
+
+
+# -- registers --
+
+@needs_yq
+def test_fleet_register_row(ff):
+    t = table(ff.data(), "registers")
+    assert t["columns"] == ["register", "project", "active", "ready", "blocked", "held", "standing",
+                            "scoped", "idea", "done", "dropped", "total", "over roll-off"]
+    assert t["rows"] == [["ABC", "alpha", "1", "0", "1", "0", "0", "0", "0", "1", "0", "3", "1"],
+                         ["XYZ", "beta", "0", "0", "0", "0", "0", "0", "1", "0", "0", "1", "0"]]
+
+
+@needs_yq
+def test_fleet_failing_register_is_unreadable_after_the_table(ff):
+    (ff.devel / "gamma").mkdir()
+    (ff.devel / "gamma/docs/register").mkdir(parents=True)
+    blocks = sec(ff.data(), "registers")
+    assert blocks[0]["kind"] == "table" and len(blocks[0]["rows"]) == 2
+    assert blocks[1]["text"].startswith("unreadable: %s: " % (ff.devel / "gamma/docs/register"))
+    assert "holds no entries" in blocks[1]["text"]
+
+
+@needs_yq
+def test_fleet_register_missing_is_one_unreadable_block(ff):
+    d = ff.data(drop=["register"])
+    assert unreadable(sec(d, "registers")) == ["unreadable: register: register is not on PATH"]
+
+
+@needs_yq
+def test_fleet_register_printing_bad_json_is_unreadable(ff):
+    write_script(ff.bin, "register", "echo 'not json'\n")
+    bad = unreadable(sec(ff.data(), "registers"))
+    assert len(bad) == 2 and all("unparsable JSON" in b for b in bad)
+
+
+# -- slot --
+
+@needs_yq
+def test_fleet_slot_free_and_held(ff):
+    assert sec(ff.data(), "slot") == [{"kind": "list", "items": ["Holder: free", "Queue: empty"]}]
+    ff.put_json("slot.json", {"holder": {"name": "alpha-canonical", "what": "a timing", "since_iso": "S",
+                                         "expected_end": "E", "overdue_minutes": 12},
+                              "queue": [{"name": "beta-canonical"}, {"name": "gamma"}]})
+    assert sec(ff.data(), "slot")[0]["items"] == [
+        "Holder: alpha-canonical (a timing)", "Since: S", "Expected end: E", "Overdue: 12 minutes",
+        "Queue: beta-canonical, gamma"]
+    ff.put_json("slot.json", {"holder": {"name": "x", "since_iso": "S", "expected_end": "E",
+                                         "overdue_minutes": 0}, "queue": []})
+    assert "Overdue" not in " ".join(sec(ff.data(), "slot")[0]["items"])
+
+
+@needs_yq
+def test_fleet_slot_unreadable_cases(ff):
+    assert texts(ff.data(drop=["fleet-slot"]), "slot") == ["unreadable: fleet-slot: fleet-slot is not on PATH"]
+    write_script(ff.bin, "fleet-slot", FAKES["fleet-slot"])
+    ff.put("slot.json", "nope")
+    assert texts(ff.data(), "slot") == ["unreadable: fleet-slot: fleet-slot status printed unparsable JSON"]
+    ff.put_json("slot.json", {"queue": []})
+    assert texts(ff.data(), "slot")[0].startswith("unreadable: fleet-slot: unexpected data")
+
+
+# -- alerts --
+
+@needs_yq
+def test_fleet_alerts_table_and_empty(ff):
+    t = table(ff.data(*fargs(ff)), "alerts")
+    assert t["columns"] == ["check", "status", "last ping"]
+    assert t["rows"] == [["fleet: backup", "down", "2026-11-29T03:00:00+00:00"]]
+    ff.alerts.write_text('{"checks": [], "errors": []}')
+    assert texts(ff.data(*fargs(ff)), "alerts") == ["no problems"]
+    ff.alerts.write_text("[]")
+    assert texts(ff.data(*fargs(ff)), "alerts") == ["no problems"]
+
+
+@needs_yq
+def test_fleet_alerts_unreadable_cases(ff):
+    assert texts(ff.data(), "alerts") == ["unreadable: alerts: no --alerts file given "
+                                          "(run hc-status --problems --json and pass its output)"]
+    ff.alerts.write_text("{not json")
+    assert texts(ff.data("--alerts", str(ff.alerts)), "alerts") == ["unreadable: alerts: alerts: unparsable JSON"]
+    assert texts(ff.data("--alerts", str(ff.tmp / "none.json")), "alerts")[0].startswith(
+        "unreadable: alerts: alerts: cannot read")
+    ff.alerts.write_text('{"nothing": 1}')
+    assert texts(ff.data("--alerts", str(ff.alerts)), "alerts")[0].startswith("unreadable: alerts: unexpected data")
+
+
+@needs_yq
+def test_fleet_alerts_check_errors_are_unreadable_blocks(ff):
+    ff.alerts.write_text(json.dumps({"checks": [], "errors": [{"project": "cloud", "error": "URLError: no"}]}))
+    assert texts(ff.data("--alerts", str(ff.alerts)), "alerts") == ["unreadable: alerts: cloud: URLError: no"]
+
+
+# -- apply --
+
+@needs_yq
+def test_fleet_apply_states(ff):
+    t = table(ff.data(*fargs(ff)), "apply")
+    assert t["columns"] == ["machine", "instance", "deployed head", "deployed at", "source head here", "state"]
+    assert t["rows"] == [
+        ["here", "base", "aaa1111", "2026-11-30T01:00:00Z", "aaa1111", "current"],
+        ["here", "overlay", "bbb2222", "2026-11-30T01:00:05Z", "ccc3333", "apply pending"],
+        ["other", "base", "aaa1111", "2026-11-30T02:00:00Z", "aaa1111", "current"],
+        ["other", "overlay", "zzz9999", "2026-11-30T02:00:05Z", "ccc3333", "apply pending"]]
+
+
+@needs_yq
+def test_fleet_apply_unknown_when_a_head_is_missing(ff):
+    (ff.fake / "head-overlay").unlink()          # no source head recoverable for the overlay
+    rows = table(ff.data(*fargs(ff)), "apply")["rows"]
+    assert [r[5] for r in rows] == ["current", "unknown", "current", "unknown"]
+    assert rows[1][4] == "-"
+    d = json.loads(json.dumps(APPLY_HERE))
+    d["instances"]["base"]["deployed_head"] = None
+    ff.put_json("apply.json", d)
+    assert table(ff.data(), "apply")["rows"][0][2:6:3] == ["-", "unknown"]
+
+
+@needs_yq
+def test_fleet_bad_apply_file_is_unreadable_and_the_rest_continues(ff):
+    junk = ff.tmp / "junk.json"
+    junk.write_text("nope")
+    d = ff.data("--apply", str(junk), "--apply", str(ff.other))
+    assert unreadable(sec(d, "apply")) == ["unreadable: apply junk.json: junk.json: unparsable JSON"]
+    assert len(table(d, "apply")["rows"]) == 4
+    junk.write_text('{"host": "h"}')
+    assert unreadable(sec(ff.data("--apply", str(junk)), "apply"))[0].startswith("unreadable: apply junk.json")
+
+
+@needs_yq
+def test_fleet_apply_status_missing_is_unreadable_not_empty(ff):
+    d = ff.data("--apply", str(ff.other), drop=["apply-status"])
+    assert unreadable(sec(d, "apply")) == ["unreadable: apply-status: apply-status is not on PATH"]
+    assert [r[5] for r in table(d, "apply")["rows"]] == ["unknown", "unknown"]    # the other machine, no heads
+
+
+# -- window --
+
+@needs_yq
+def test_fleet_window_arithmetic_running_maximum_and_old_lines(ff):
+    d = ff.data()
+    # reset at now+3d, so the week began 4d ago: 4/7 = 57% elapsed. Spent is the MAX in the week (55;
+    # the later 40 is a dip, the 99 before the week and the 98 after now are not counted).
+    assert d["window"] == {"start": "2026-11-30T10:00:00Z", "end": FNOW}
+    assert texts(d, "window") == ["55% of the weekly limit spent, 57% of the week elapsed "
+                                  "(resets 2026-12-04T10:00:00Z)"]
+
+
+@needs_yq
+def test_fleet_window_elapsed_is_clamped_and_rounded(ff):
+    line = {"ts": FNOW_EPOCH - 60, "seven_day_pct": 12.5, "seven_day_resets_at": FNOW_EPOCH - 3600}
+    ff.history.write_text(json.dumps(line) + "\n")
+    assert texts(ff.data(), "window")[0].startswith("13% of the weekly limit spent, 100% of the week")
+    line["seven_day_resets_at"] = FNOW_EPOCH + 7 * 86400 - 60      # the week began a minute ago; the one reading is older
+    ff.history.write_text(json.dumps(dict(line, ts=FNOW_EPOCH - 120)) + "\n")
+    assert texts(ff.data(), "window")[0].startswith("unreadable: window: no reading")
+
+
+@needs_yq
+def test_fleet_window_unreadable_cases(ff):
+    ff.history.unlink()
+    assert texts(ff.data(), "window")[0].startswith("unreadable: window: cannot read ")
+    ff.history.write_text('{"ts": 1, "seven_day_pct": 5}\nnot json\n')
+    assert texts(ff.data(), "window")[0].startswith("unreadable: window: no usable line")
+    ff.history.write_text("")
+    assert texts(ff.data(), "window")[0].startswith("unreadable: window: no usable line")
+
+
+@needs_yq
+def test_fleet_window_default_path_is_under_home(ff):
+    p = ff.tmp / "home/.local/state/claude-usage/history.jsonl"
+    p.parent.mkdir(parents=True)
+    p.write_text(ff.history.read_text())
+    assert texts(ff.data(history=False), "window")[0].startswith("55% of the weekly limit spent")
+
+
+# -- node --
+
+@needs_yq
+def test_fleet_node_files_lines_and_the_closing_slot(ff):
+    blocks = sec(ff.data(*fargs(ff)), "node")
+    assert blocks[0] == {"kind": "text", "text": "node-status.txt:"}
+    assert blocks[1] == {"kind": "list", "items": ["uptime 3 days", "link ok"]}
+    assert blocks[-1] == {"kind": "slot", "prompt": 'node holds announced by the coordinating seat, or "none known"'}
+    assert len(blocks) == 3
+
+
+@needs_yq
+def test_fleet_node_line_cap(ff):
+    ff.node.write_text("".join("line %d\n" % i for i in range(47)))
+    items = sec(ff.data(*fargs(ff)), "node")[1]["items"]
+    assert len(items) == 41 and items[39] == "line 39" and items[40] == "… 7 more lines"
+    ff.node.write_text("".join("line %d\n" % i for i in range(40)))
+    assert len(sec(ff.data(*fargs(ff)), "node")[1]["items"]) == 40          # exactly the cap: no tail line
+
+
+@needs_yq
+def test_fleet_node_unreadable_cases_keep_the_slot(ff):
+    d = ff.data()
+    assert sec(d, "node")[0] == {"kind": "text", "text": "unreadable: node: no --node file given"}
+    assert sec(d, "node")[-1]["kind"] == "slot"
+    d = ff.data("--node", str(ff.tmp / "gone.txt"), "--node", str(ff.node))
+    assert unreadable(sec(d, "node"))[0].startswith("unreadable: gone.txt: ")
+    assert any(b.get("text") == "node-status.txt:" for b in sec(d, "node"))
+    ff.node.write_text("\n  \n")
+    assert unreadable(sec(ff.data("--node", str(ff.node)), "node")) == ["unreadable: node-status.txt: no lines"]
+
+
+# -- the whole readout --
+
+@needs_yq
+def test_fleet_fatal_cases_exit_2(ff):
+    p = ff.frun(drop=["fleet-decl"])
+    assert p.returncode == 2 and "fleet-decl is not on PATH" in p.stderr and p.stdout == ""
+    write_script(ff.bin, "fleet-decl", "echo 'manifest broken' >&2\nexit 2\n")
+    p = ff.frun()
+    assert p.returncode == 2 and "fleet-decl --values path failed (exit 2)" in p.stderr and p.stdout == ""
+
+
+@needs_yq
+def test_fleet_bad_now_exits_2(ff):
+    p = ff.frun(now="yesterday")
+    assert p.returncode == 2 and "not an ISO 8601 time" in p.stderr
+
+
+@needs_yq
+def test_fleet_window_is_the_24_hours_ending_at_now(ff):
+    d = ff.data(now="2026-12-01T10:00:00+00:00")
+    assert d["window"]["end"] == "2026-12-01T10:00:00+00:00" == d["generated"]
+    assert d["window"]["start"] == "2026-11-30T10:00:00Z"
+
+
+@needs_yq
+def test_fleet_every_section_is_present_and_never_empty(ff):
+    d = ff.data()
+    assert [s["id"] for s in d["sections"]] == [i for i, _ in load_tool().VERBS["fleet"]["sections"]]
+    assert all(s["blocks"] for s in d["sections"])
+
+
+@needs_yq
+def test_fleet_collection_writes_no_file(ff):
+    ff.write_manifest()
+
+    def state():
+        return {str(p): p.stat().st_mtime_ns for p in ff.tmp.rglob("*")
+                if p.is_file() and p != ff.manifest and ".git" not in p.parts}
+    before = state()
+    assert ff.frun(*fargs(ff)).returncode == 0
+    assert state() == before
+
+
+@needs_yq
+def test_fleet_tool_text_cannot_carry_a_slot_marker(ff):
+    p = ff.frun(*fargs(ff))
+    assert p.returncode == 0
+    assert "[judge x]" in p.stdout and "[judge: x]" not in p.stdout
+
+
+@needs_yq
+def test_fleet_skeleton_lints_once_the_slots_are_filled(ff, tmp_path):
+    p = ff.frun(*fargs(ff))
+    assert p.returncode == 0, p.stderr
+    rc, out, err = lint(tmp_path, fill(p.stdout))
+    assert (rc, out) == (0, ""), out + err
+    assert lint(tmp_path, p.stdout)[0] == 1
+
+
+@needs_yq
+def test_fleet_from_json_still_works_beside_collection(ff):
+    p = ff.frun("--from-json", str(FIX / "fleet.json"))
+    assert p.returncode == 0 and p.stdout == (FIX / "fleet.md").read_text(encoding="utf-8")
+
+
+@needs_yq
+def test_golden_fleet_collected_markdown(ff):
+    p = ff.frun(*fargs(ff))
+    assert p.returncode == 0, p.stderr
+    body = p.stdout.partition(OPEN)[0].replace(str(ff.tmp), "<TMP>")
+    if os.environ.get("FLEET_READOUT_REGEN"):          # FLEET_READOUT_REGEN=1 rewrites the golden
+        (FIX / "fleet-collected.md").write_text(body, encoding="utf-8")
+    assert body == (FIX / "fleet-collected.md").read_text(encoding="utf-8")
+
+
 # --- usage errors -------------------------------------------------------------------------------
 
 def test_lint_of_a_missing_file_exits_2(tmp_path):
@@ -653,3 +1317,11 @@ def test_lint_without_a_file_exits_2():
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q", *sys.argv[1:]]))
+
+
+def test_fleet_first_in_flight_joins_a_wrapped_item():
+    tool = load_tool()
+    text = ("# park\n\n## In flight at park\n\n1. **The inbox tool, after the next apply (base `abc`; not\n"
+            "   applied yet):** read the report first.\n2. **Second.**\n")
+    assert tool.parse_handoff(text)[1] == "The inbox tool, after the next apply (base `abc`; not applied yet):"
+

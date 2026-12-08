@@ -11,11 +11,12 @@ slot. `lint` then checks the finished readout against its skeleton.
 
     fleet-readout <verb> --from-json FILE [--json]    verb: week | usage | fleet | closure
     fleet-readout closure [--register PREFIX] [--human NAME]... [--now ISO] [--json]
+    fleet-readout fleet [--now ISO] [--alerts FILE] [--apply FILE]... [--node FILE]... [--json]
     fleet-readout lint READOUT.md
 
-STATE OF THE BUILD. Each verb renders from a JSON data file (--from-json). `closure` also collects
-its own data (below); `week`, `usage` and `fleet` do not yet, so without --from-json they exit 2 and
-say so.
+STATE OF THE BUILD. Each verb renders from a JSON data file (--from-json). `closure` and `fleet`
+also collect their own data (below); `week` and `usage` do not yet, so without --from-json they exit
+2 and say so.
 
 CLOSURE COLLECTION. Without --from-json, `closure` reads every repository the fleet manifest
 declares (`fleet-decl --values path`; a relative path is relative to $FLEET_DEVEL_ROOT, else
@@ -35,6 +36,54 @@ and none is open), `stale: <health line>` for each quiet-folder or standing find
 entry, `over the roll-off size`. Text taken from an entry has its whitespace collapsed and any
 `[judge:` defused, so it cannot break the data rules. --now ISO fixes the generation time (the
 window's start and end too). No network is used and no file is written.
+
+FLEET COLLECTION. Without --from-json, `fleet` makes no network call and writes no file. What needs
+the network or another machine is a FILE the caller produced and passes in. A section whose input is
+missing, unreadable or unparsable prints the text block `unreadable: <what>: <why>` and the readout
+goes on; no section is ever empty. Fatal (exit 2, message on stderr): `fleet-decl` not on PATH, or
+`fleet-decl --values path` (or `branch`) failing, since the manifest is then unusable; and a --now
+that is not an ISO time. The window is the 24 hours ending at --now (default: now, UTC);
+`window.start` is --now minus 24 h and `window.end` and `generated` are --now. Text taken from a
+tool or a file is cleaned as in closure. The sources, by section:
+
+  seats       `fleet-canonicals status` (once; each seat's line, the rest of it being the state,
+              `-` for a seat with no line) and `fleet-canonicals handoff <seat>` (the path of the
+              current handoff). From that markdown: the paragraph beginning `**What follows`, as the
+              text after the first colon of its bold span (else the paragraph's first sentence), and
+              the first list item under the first `## ` heading holding `In flight`, as its leading
+              bold span (else its first sentence), a wrapped item read whole. Seats are
+              `fleet-decl --canonicals`, in order.
+              A second table, one row per main session of those seats, from `claude-usage-report
+              --sessions --days 1 --json`, ordered by seat then start, with the counts before it.
+              When `fleet-canonicals` is missing or fails, the section is one unreadable block.
+  branches    Per manifest repository that exists and carries no --skip-tag tag (default
+              `external`, from `fleet-decl --values-list tags`; a count line says how many were
+              skipped): the local and `origin/*` branches (not
+              `origin/HEAD`, not the integration branch itself) that `git for-each-ref --no-merged`
+              says are not merged into its integration branch (`fleet-decl --values branch`,
+              default `main`; the local branch, else `origin/<branch>`), with the tip's date and
+              the mtime of FETCH_HEAD in the repository's common git directory (`never` if absent).
+  registers   Per manifest repository with a `docs/register`: `register stats --json` and `register
+              list --json` (every entry, closed ones included, to count those over the roll-off
+              size). Columns follow the register's status order, `blocked` included so a row adds up
+              to its total. A register that fails is an unreadable block after the table.
+  slot        `fleet-slot status --json`: holder or `free`, since, expected end, minutes overdue,
+              the queue.
+  alerts      --alerts FILE, the JSON `hc-status --problems --json` printed (its `checks`; each of its
+              `errors` is an unreadable block). No problem prints `no problems`.
+  apply       This machine: `apply-status --json`; each other machine: --apply FILE, that machine's
+              `apply-status --json`. Source heads are this machine's: `apply-status head <dir>` for
+              each instance's `source` as this machine's ledger records it. State: `current` when
+              the deployed head equals the source head here, `apply pending` when not, `unknown`
+              when either is missing.
+  window      $CLAUDE_USAGE_HISTORY (default ~/.local/state/claude-usage/history.jsonl), JSON lines
+              of ts, seven_day_pct and seven_day_resets_at. The newest usable line gives the reset R;
+              spent is the MAXIMUM seven_day_pct among lines from R - 7 days to --now (a dip never
+              lowers it; older lines are ignored); elapsed is the share of those 7 days gone.
+  node        --node FILE (repeatable): text the caller captured from the CI node's status commands,
+              each as its basename and a list of its lines (40 at most, then `… <k> more lines`),
+              and a slot for the holds the coordinating seat announced.
+  for-jeremy, usage-plan   one slot each.
 
 THE DATA (schema "fleet-readout.data/1"):
 
@@ -516,7 +565,7 @@ def default_humans():
     return words[:1]
 
 
-def _register_json(reg_dir, verb_args):
+def _register_json(reg_dir, verb_args, want=list):
     r = _run([_tool("register"), "--root", reg_dir] + verb_args)
     if r.returncode != 0:
         tail = r.stderr.strip().splitlines()
@@ -526,8 +575,9 @@ def _register_json(reg_dir, verb_args):
         data = json.loads(r.stdout)
     except ValueError:
         raise CollectError("register %s printed unparsable JSON" % " ".join(verb_args))
-    if not isinstance(data, list):
-        raise CollectError("register %s printed JSON that is not a list" % " ".join(verb_args))
+    if not isinstance(data, want):
+        raise CollectError("register %s printed JSON that is not %s"
+                           % (" ".join(verb_args), "a list" if want is list else "an object"))
     return data
 
 
@@ -603,6 +653,497 @@ def collect_closure(humans, only, now):
             "sections": [{"id": "registers", "title": "Open entries, by register", "blocks": blocks}]}
 
 
+# --- fleet collection --------------------------------------------------------------------------
+
+ISO_FMT = "%Y-%m-%dT%H:%M:%SZ"
+MIN_FMT = "%Y-%m-%dT%H:%MZ"
+STATUS_COLUMNS = ["active", "ready", "blocked", "held", "standing", "scoped", "idea", "done",
+                  "dropped"]
+NODE_LINE_CAP = 40
+
+
+def _parse_iso(text):
+    """A UTC datetime from an ISO 8601 string (a trailing Z, or an offset; naive counts as UTC)."""
+    t = text.strip()
+    if t.endswith("Z"):
+        t = t[:-1] + "+00:00"
+    t = re.sub(r"\.(\d+)", lambda m: "." + (m.group(1) + "000000")[:6], t)    # 3.9 wants 6 digits
+    try:
+        d = datetime.datetime.fromisoformat(t)
+    except ValueError:
+        raise CollectError("%r is not an ISO 8601 time" % text)
+    if d.tzinfo is None:
+        d = d.replace(tzinfo=datetime.timezone.utc)
+    return d.astimezone(datetime.timezone.utc)
+
+
+def _epoch_iso(epoch):
+    return datetime.datetime.fromtimestamp(epoch, datetime.timezone.utc).strftime(ISO_FMT)
+
+
+def _minutes(text):
+    """An ISO time cut to the minute, or the cleaned text when it does not parse."""
+    try:
+        return _parse_iso(text).strftime(MIN_FMT)
+    except (CollectError, AttributeError):
+        return _clean(str(text)) or "-"
+
+
+def _unreadable(what, why):
+    return {"kind": "text", "text": _clean("unreadable: %s: %s" % (what, why))}
+
+
+def _guard(what, fn):
+    """The blocks fn() builds, or one unreadable block when its source is missing or wrong."""
+    try:
+        return fn()
+    except CollectError as exc:
+        return [_unreadable(what, exc)]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        return [_unreadable(what, "unexpected data (%r)" % (exc,))]
+
+
+def _json_out(argv, label):
+    """The parsed JSON a tool prints; CollectError when it is missing, fails or prints no JSON."""
+    r = _run([_tool(argv[0])] + argv[1:])
+    if r.returncode != 0:
+        tail = r.stderr.strip().splitlines()
+        raise CollectError("%s exited %d%s" % (label, r.returncode, ": " + _clean(tail[-1]) if tail else ""))
+    try:
+        return json.loads(r.stdout)
+    except ValueError:
+        raise CollectError("%s printed unparsable JSON" % label)
+
+
+def _first_sentence(text):
+    m = re.match(r"(.+?[.!?])(?:\s|$)", text.strip())
+    return (m.group(1) if m else text).strip()
+
+
+def parse_handoff(text):
+    """(what follows, first in flight) from a handoff's markdown; "-" for each that is absent."""
+    lines = text.splitlines()
+    follows = "-"
+    for i, ln in enumerate(lines):
+        if ln.startswith("**What follows"):
+            para = []
+            for x in lines[i:]:
+                if not x.strip():
+                    break
+                para.append(x.strip())
+            para = " ".join(para)
+            m = re.match(r"\*\*(.*?)\*\*(.*)$", para)
+            if m and ":" in m.group(1):
+                follows = m.group(1).partition(":")[2].strip()
+            elif m:
+                follows = _first_sentence(m.group(2)) or m.group(1).strip()
+            else:
+                follows = _first_sentence(para)
+            break
+    flight = "-"
+    start = None
+    for i, ln in enumerate(lines):
+        if ln.startswith("## ") and "in flight" in ln.lower():
+            start = i + 1
+            break
+    if start is not None:
+        marker = r"\s*(?:\d+[.)]|[-*+])\s+(.*)$"
+        body = lines[start:]
+        for j, ln in enumerate(body):
+            if ln.startswith("## "):
+                break
+            m = re.match(marker, ln)
+            if m:
+                item = [m.group(1).strip()]
+                for x in body[j + 1:]:      # a wrapped item: its continuation lines, up to a blank
+                    if not x.strip() or x.startswith("#") or re.match(marker, x):
+                        break
+                    item.append(x.strip())
+                item = " ".join(item)
+                b = re.match(r"\*\*(.+?)\*\*", item)
+                flight = b.group(1).strip() if b else _first_sentence(item)
+                break
+    return _clean(follows) or "-", _clean(flight) or "-"
+
+
+def _seat_row(name, status_lines, fc):
+    state = _clean(status_lines.get(name, "")) or "-"
+    handoff, follows, flight = "-", "-", "-"
+    r = _run([fc, "handoff", name])
+    path = next((ln.strip() for ln in r.stdout.splitlines() if ln.strip()), "") if r.returncode == 0 else ""
+    if path:
+        handoff = _clean(os.path.basename(path)) or "-"
+        try:
+            with open(path, encoding="utf-8") as fh:
+                follows, flight = parse_handoff(fh.read())
+        except (OSError, UnicodeDecodeError):
+            pass
+    return [name, state, handoff, follows, flight]
+
+
+def _sessions_blocks(names):
+    data = _json_out(["claude-usage-report", "--sessions", "--days", "1", "--json"],
+                     "claude-usage-report --sessions")
+    sessions = data["sessions"]
+    if not isinstance(sessions, list):
+        raise CollectError("claude-usage-report printed sessions that are not a list")
+    mine = [x for x in sessions if isinstance(x, dict) and x.get("seat") in names]
+    mine.sort(key=lambda x: (names.index(x["seat"]), str(x.get("start", ""))))
+
+    def ctx(x, key):
+        v = (x.get("context") or {}).get(key)
+        return str(v) if isinstance(v, int) else "-"
+    counts = [(n, sum(1 for x in mine if x["seat"] == n)) for n in names]
+    per = ", ".join("%s %d" % (n, c) for n, c in counts if c) or "none"
+    blocks = [{"kind": "text", "text": "%d sessions in the window" % len(mine)},
+              {"kind": "text", "text": _clean("Sessions per seat: " + per)}]
+    if mine:
+        blocks.append({"kind": "table",
+                       "columns": ["seat", "session", "start", "end", "ctx@1", "ctx@end"],
+                       "rows": [[x["seat"], _clean(str(x.get("session", "")))[:8] or "-",
+                                 _minutes(x.get("start", "")), _minutes(x.get("end", "")),
+                                 ctx(x, "first"), ctx(x, "last")] for x in mine]})
+    return blocks
+
+
+def sec_seats(names):
+    def seats():
+        fc = _tool("fleet-canonicals")
+        r = _run([fc, "status"])
+        if r.returncode != 0 and not r.stdout.strip():
+            # a nonzero exit with lines printed means a seat is not live; that is state, not failure
+            raise CollectError("fleet-canonicals status exited %d with no output" % r.returncode)
+        status_lines = {}
+        for ln in r.stdout.splitlines():
+            parts = ln.split(None, 1)
+            if parts:
+                status_lines.setdefault(parts[0], parts[1] if len(parts) > 1 else "")
+        rows = [_seat_row(n, status_lines, fc) for n in names]
+        if not rows:
+            return [{"kind": "text", "text": "no canonical sessions declared"}]
+        return [{"kind": "table",
+                 "columns": ["seat", "state", "handoff", "what follows", "first in flight"],
+                 "rows": rows}]
+    blocks = _guard("fleet-canonicals", seats)
+    if blocks and blocks[0]["kind"] == "text" and blocks[0]["text"].startswith("unreadable:"):
+        return blocks
+    return blocks + _guard("sessions", lambda: _sessions_blocks(names))
+
+
+def _fetch_time(repo):
+    r = _run(["git", "-C", repo, "rev-parse", "--git-common-dir"])
+    if r.returncode != 0 or not r.stdout.strip():
+        return "never"
+    common = r.stdout.strip().splitlines()[0]
+    if not os.path.isabs(common):
+        common = os.path.join(repo, common)
+    try:
+        return datetime.datetime.fromtimestamp(os.stat(os.path.join(common, "FETCH_HEAD")).st_mtime,
+                                               datetime.timezone.utc).strftime(MIN_FMT)
+    except OSError:
+        return "never"
+
+
+def _unmerged(repo, integration):
+    """[(short name, tip date)] of the branches not merged into the integration branch."""
+    for base in ("refs/heads/" + integration, "refs/remotes/origin/" + integration):
+        if _run(["git", "-C", repo, "rev-parse", "--verify", "--quiet", base]).returncode == 0:
+            break
+    else:
+        raise CollectError("%s: integration branch %s not found" % (repo, integration))
+    r = _run(["git", "-C", repo, "for-each-ref", "--no-merged=" + base,
+              "--format=%(refname)\t%(committerdate:short)\t%(refname:short)",
+              "refs/heads", "refs/remotes/origin"])
+    if r.returncode != 0:
+        tail = r.stderr.strip().splitlines()
+        raise CollectError("%s: git for-each-ref exited %d%s"
+                           % (repo, r.returncode, ": " + tail[-1] if tail else ""))
+    skip = {"refs/remotes/origin/HEAD", "refs/heads/" + integration,
+            "refs/remotes/origin/" + integration}
+    out = []
+    for ln in r.stdout.splitlines():
+        ref, _, rest = ln.partition("\t")
+        date, _, short = rest.partition("\t")
+        if ref not in skip and short:
+            out.append((short, date))
+    return out
+
+
+def manifest_branches():
+    r = _run([_tool("fleet-decl"), "--values", "branch"])
+    if r.returncode == 1:
+        return {}
+    if r.returncode != 0:
+        raise CollectError("fleet-decl --values branch failed (exit %d)" % r.returncode)
+    out = {}
+    for line in r.stdout.splitlines():
+        proj, sep, val = line.partition("\t")
+        if sep and val.strip():
+            out[proj] = val.strip()
+    return out
+
+
+def manifest_tagged(tags):
+    """The projects whose manifest `tags:` hold any of `tags` (`fleet-decl --values-list tags`)."""
+    if not tags:
+        return set()
+    r = _run([_tool("fleet-decl"), "--values-list", "tags"])
+    if r.returncode == 1:
+        return set()
+    if r.returncode != 0:
+        raise CollectError("fleet-decl --values-list tags failed (exit %d)" % r.returncode)
+    out = set()
+    for line in r.stdout.splitlines():
+        proj, sep, tag = line.partition("\t")
+        if sep and tag.strip() in tags:
+            out.add(proj)
+    return out
+
+
+def sec_branches(repos, branches, skipped=frozenset(), skip_tags=()):
+    def build():
+        _tool("git")
+        rows, bad, nrepos, nskip = [], [], 0, 0
+        for proj, repo in repos:
+            if not os.path.isdir(repo):
+                continue
+            if proj in skipped:
+                nskip += 1
+                continue
+            try:
+                found = _unmerged(repo, branches.get(proj, "main"))
+            except CollectError as exc:
+                bad.append(_unreadable("branches", exc))
+                continue
+            if found:
+                nrepos += 1
+                fetch = _fetch_time(repo)
+                rows += [[proj, _clean(b), d or "-", fetch] for b, d in found]
+        blocks = [{"kind": "text", "text": "%d unmerged branches in %d repositories" % (len(rows), nrepos)}]
+        if nskip:
+            blocks.append({"kind": "text", "text": _clean("%d repositories skipped, tagged %s in the manifest"
+                                                          % (nskip, " or ".join(skip_tags)))})
+        if rows:
+            blocks.append({"kind": "table", "columns": ["repository", "branch", "tip date", "last fetch"],
+                           "rows": rows})
+        return blocks + bad
+    return _guard("git", build)
+
+
+def sec_registers(repos):
+    def build():
+        _tool("register")
+        rows, bad = [], []
+        for proj, repo in repos:
+            reg_dir = os.path.join(repo, "docs", "register")
+            if not os.path.isdir(reg_dir):
+                continue
+            try:
+                stats = _register_json(reg_dir, ["stats", "--json"], dict)
+                entries = _register_json(reg_dir, ["list", "--json"])
+                m = re.match(r"(.*?)-\d+$", entries[0]["id"]) if entries else None
+                prefix = m.group(1) if m else proj
+                over = sum(1 for e in entries if e["over_rolloff"] > 0)
+                rows.append([prefix, proj] + [str(int(stats.get(s, 0))) for s in STATUS_COLUMNS]
+                            + [str(int(stats["total"])), str(over)])
+            except (CollectError, KeyError, TypeError, ValueError) as exc:
+                bad.append(_unreadable(reg_dir, exc if isinstance(exc, CollectError)
+                                       else "unexpected data (%r)" % (exc,)))
+        blocks = []
+        if rows:
+            blocks.append({"kind": "table", "columns": ["register", "project"] + STATUS_COLUMNS
+                           + ["total", "over roll-off"], "rows": rows})
+        blocks += bad
+        return blocks or [{"kind": "text", "text": "no registers found"}]
+    return _guard("register", build)
+
+
+def sec_slot():
+    def build():
+        d = _json_out(["fleet-slot", "status", "--json"], "fleet-slot status")
+        h = d["holder"]
+        items = []
+        if h:
+            items.append(_clean("Holder: %s (%s)" % (h["name"], h.get("what", "")) if h.get("what")
+                                else "Holder: %s" % h["name"]))
+            items.append(_clean("Since: %s" % h["since_iso"]))
+            items.append(_clean("Expected end: %s" % h["expected_end"]))
+            if h.get("overdue_minutes"):
+                items.append("Overdue: %d minutes" % h["overdue_minutes"])
+        else:
+            items.append("Holder: free")
+        q = [_clean(str(e["name"])) for e in d["queue"]]
+        items.append("Queue: " + (", ".join(q) if q else "empty"))
+        return [{"kind": "list", "items": items}]
+    return _guard("fleet-slot", build)
+
+
+def _read_json_file(path, what):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, UnicodeDecodeError) as exc:
+        raise CollectError("%s: cannot read: %s" % (what, exc.strerror or exc))
+    except ValueError:
+        raise CollectError("%s: unparsable JSON" % what)
+
+
+def sec_alerts(path):
+    def build():
+        if not path:
+            raise CollectError("no --alerts file given (run hc-status --problems --json and pass its output)")
+        d = _read_json_file(path, "alerts")
+        checks = d if isinstance(d, list) else d["checks"]
+        errors = [] if isinstance(d, list) else d.get("errors", [])
+        blocks = []
+        if checks:
+            blocks.append({"kind": "table", "columns": ["check", "status", "last ping"],
+                           "rows": [[_clean("%s: %s" % (c["project"], c["name"]) if c.get("project")
+                                            else str(c["name"])) or "-",
+                                     _clean(str(c["status"])) or "-",
+                                     _clean(str(c.get("last_ping") or "")) or "-"] for c in checks]})
+        for e in errors:
+            blocks.append(_unreadable("alerts", "%s: %s" % (e.get("project", "?"), e.get("error", "?"))))
+        return blocks or [{"kind": "text", "text": "no problems"}]
+    return _guard("alerts", build)
+
+
+def _local_apply():
+    d = _json_out(["apply-status", "--json"], "apply-status --json")
+    if not isinstance(d, dict) or not isinstance(d.get("instances"), dict):
+        raise CollectError("apply-status --json has no instances")
+    return d
+
+
+def _source_head(src):
+    r = _run([_tool("apply-status"), "head", src])
+    if r.returncode != 0 or not r.stdout.strip():
+        r = _run([_tool("git"), "-C", src, "rev-parse", "--short", "HEAD"])
+    return r.stdout.strip().splitlines()[0] if r.returncode == 0 and r.stdout.strip() else None
+
+
+def _apply_rows(machine, d, heads):
+    rows = []
+    for inst in ("base", "overlay"):
+        i = (d.get("instances") or {}).get(inst) or {}
+        dep = i.get("deployed_head")
+        here = heads.get(inst)
+        state = "unknown" if not dep or not here else ("current" if dep == here else "apply pending")
+        rows.append([_clean(str(machine)) or "-", inst, _clean(str(dep or "")) or "-",
+                     _clean(str(i.get("deployed_at") or "")) or "-", _clean(here or "") or "-", state])
+    return rows
+
+
+def sec_apply(files):
+    rows, bad, heads = [], [], {}
+    try:
+        local = _local_apply()
+        for inst, i in local["instances"].items():
+            if isinstance(i, dict) and i.get("source"):
+                heads[inst] = _source_head(i["source"])
+        rows += _apply_rows(local.get("host", "this machine"), local, heads)
+    except (CollectError, OSError, TypeError, ValueError) as exc:
+        bad.append(_unreadable("apply-status", exc))
+    for f in files:
+        try:
+            d = _read_json_file(f, os.path.basename(f))
+            if not isinstance(d, dict) or not isinstance(d.get("instances"), dict):
+                raise CollectError("%s: no instances" % os.path.basename(f))
+            rows += _apply_rows(d.get("host") or os.path.basename(f), d, heads)
+        except (CollectError, TypeError, ValueError, AttributeError) as exc:
+            bad.append(_unreadable("apply " + os.path.basename(f), exc))
+    blocks = []
+    if rows:
+        blocks.append({"kind": "table", "columns": ["machine", "instance", "deployed head", "deployed at",
+                                                    "source head here", "state"], "rows": rows})
+    return blocks + bad
+
+
+def sec_window(now_dt):
+    def build():
+        path = os.environ.get("CLAUDE_USAGE_HISTORY") or os.path.join(
+            os.environ.get("HOME", ""), ".local", "state", "claude-usage", "history.jsonl")
+        try:
+            with open(path, encoding="utf-8") as fh:
+                raw = fh.read().splitlines()
+        except (OSError, UnicodeDecodeError) as exc:
+            raise CollectError("cannot read %s: %s" % (path, getattr(exc, "strerror", None) or exc))
+        recs = []
+        for ln in raw:
+            try:
+                r = json.loads(ln)
+            except ValueError:
+                continue
+            if isinstance(r, dict) and isinstance(r.get("ts"), (int, float)):
+                recs.append(r)
+        usable = [r for r in recs if isinstance(r.get("seven_day_resets_at"), (int, float))
+                  and not isinstance(r.get("seven_day_resets_at"), bool)]
+        if not usable:
+            raise CollectError("no usable line in %s" % path)
+        reset = usable[-1]["seven_day_resets_at"]
+        week = 7 * 86400
+        now = now_dt.timestamp()
+        pcts = [r["seven_day_pct"] for r in recs
+                if reset - week <= r["ts"] <= now and isinstance(r.get("seven_day_pct"), (int, float))]
+        if not pcts:
+            raise CollectError("no reading in %s since the week began" % path)
+        spent = max(pcts)
+        elapsed = min(100.0, max(0.0, (now - (reset - week)) / week * 100))
+        return [{"kind": "text", "text": "%d%% of the weekly limit spent, %d%% of the week elapsed (resets %s)"
+                 % (int(spent + 0.5), int(elapsed + 0.5), _epoch_iso(reset))}]
+    return _guard("window", build)
+
+
+def sec_node(files):
+    if not files:
+        blocks = [_unreadable("node", "no --node file given")]
+    else:
+        blocks = []
+        for f in files:
+            base = os.path.basename(f)
+            try:
+                with open(f, encoding="utf-8") as fh:
+                    lines = [c for c in (_clean(x) for x in fh.read().splitlines()) if c]
+            except (OSError, UnicodeDecodeError) as exc:
+                blocks.append(_unreadable(base, getattr(exc, "strerror", None) or exc))
+                continue
+            if not lines:
+                blocks.append(_unreadable(base, "no lines"))
+                continue
+            blocks.append({"kind": "text", "text": _clean(base) + ":"})
+            shown = lines[:NODE_LINE_CAP]
+            if len(lines) > NODE_LINE_CAP:
+                shown.append("… %d more lines" % (len(lines) - NODE_LINE_CAP))
+            blocks.append({"kind": "list", "items": shown})
+    blocks.append({"kind": "slot", "prompt": 'node holds announced by the coordinating seat, or "none known"'})
+    return blocks
+
+
+def collect_fleet(now, alerts, applies, nodes, skip_tags=("external",)):
+    now_dt = _parse_iso(now)
+    repos = manifest_repos()        # fatal: fleet-decl missing, or the manifest unusable
+    branches = manifest_branches()
+    skipped = manifest_tagged(skip_tags)
+    names = seat_names()
+    start = (now_dt - datetime.timedelta(hours=24)).strftime(ISO_FMT)
+    blocks = {
+        "seats": sec_seats(names),
+        "branches": sec_branches(repos, branches, skipped, skip_tags),
+        "registers": sec_registers(repos),
+        "slot": sec_slot(),
+        "alerts": sec_alerts(alerts),
+        "apply": sec_apply(applies),
+        "window": sec_window(now_dt),
+        "node": sec_node(nodes),
+        "for-jeremy": [{"kind": "slot", "prompt": "each action item for the human, in order: what, when it "
+                        "is due (now or after a named event), and the record holding the recommendation"}],
+        "usage-plan": [{"kind": "slot", "prompt": "which seats run to the reset, which stop, and why"}],
+    }
+    return {"schema": SCHEMA, "verb": "fleet", "window": {"start": start, "end": now}, "generated": now,
+            "sections": [{"id": sid, "title": title, "blocks": blocks[sid]}
+                         for sid, title in VERBS["fleet"]["sections"]]}
+
+
 # --- command line -------------------------------------------------------------------------------
 
 def main(argv):
@@ -620,18 +1161,34 @@ def main(argv):
                             help="a person a Next action may name (repeatable; default: the first "
                                  "word of git's user.name)")
             sp.add_argument("--now", metavar="ISO", help="the generation time (default: now, UTC)")
+        if v == "fleet":
+            sp.add_argument("--now", metavar="ISO", help="the generation time; the window is the 24 "
+                            "hours ending then (default: now, UTC)")
+            sp.add_argument("--alerts", metavar="FILE", help="the JSON `hc-status --problems --json` "
+                            "printed, produced by the caller")
+            sp.add_argument("--apply", action="append", metavar="FILE", default=[],
+                            help="another machine's `apply-status --json` output (repeatable)")
+            sp.add_argument("--node", action="append", metavar="FILE", default=[],
+                            help="text the caller captured from the CI node's status commands (repeatable)")
+            sp.add_argument("--skip-tag", action="append", metavar="TAG",
+                            help="leave repositories with this manifest tag out of the branches "
+                                 "section (repeatable; default: external, the third-party clones)")
     lp = sub.add_parser("lint", help="check a finished readout against its embedded skeleton")
     lp.add_argument("readout", metavar="READOUT.md")
     a = ap.parse_args(argv)
     if a.cmd == "lint":
         return run_lint(a.readout)
-    if not a.from_json and a.cmd != "closure":
+    if not a.from_json and a.cmd not in ("closure", "fleet"):
         sys.stderr.write("fleet-readout: data collection for %s is not built yet; pass --from-json\n" % a.cmd)
         return 2
     try:
         if a.from_json:
             with open(a.from_json, encoding="utf-8") as fh:
                 data = validate(json.load(fh), a.cmd)
+        elif a.cmd == "fleet":
+            now = a.now or datetime.datetime.now(datetime.timezone.utc).strftime(ISO_FMT)
+            skip = tuple(a.skip_tag) if a.skip_tag is not None else ("external",)
+            data = validate(collect_fleet(now, a.alerts, a.apply, a.node, skip), "fleet")
         else:
             now = a.now or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
             humans = a.human if a.human is not None else default_humans()
