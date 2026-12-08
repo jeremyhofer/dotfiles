@@ -10,11 +10,31 @@ to fill. A SKELETON is a readout with every mechanical value filled and every ju
 slot. `lint` then checks the finished readout against its skeleton.
 
     fleet-readout <verb> --from-json FILE [--json]    verb: week | usage | fleet | closure
+    fleet-readout closure [--register PREFIX] [--human NAME]... [--now ISO] [--json]
     fleet-readout lint READOUT.md
 
-STATE OF THE BUILD. This is the framework. Each verb renders from a JSON data file (--from-json);
-collecting that data from the real sources is not built yet, so a verb without --from-json exits 2
-and says so.
+STATE OF THE BUILD. Each verb renders from a JSON data file (--from-json). `closure` also collects
+its own data (below); `week`, `usage` and `fleet` do not yet, so without --from-json they exit 2 and
+say so.
+
+CLOSURE COLLECTION. Without --from-json, `closure` reads every repository the fleet manifest
+declares (`fleet-decl --values path`; a relative path is relative to $FLEET_DEVEL_ROOT, else
+$HOME/Devel, as fleet-decl resolves it) that has a `docs/register`, and runs `register --root DIR
+list --open --json` and `register --root DIR health --json` on each. Both tools must be on PATH.
+Registers are grouped in manifest order and named by their entries' id prefix; --register PREFIX
+keeps the registers with that prefix (exit 2 when none has it). A register whose command fails or
+prints unparsable JSON becomes the text block `unreadable: <dir>: <reason>`, and the readout goes
+on (such a register has no known prefix, so --register drops it). Each register is a text block
+`<PREFIX> (<project>): <n> open` and, when it has open entries, a table of one row per entry:
+entry, status, owner, tasks (`<open> of <total>` or `-`), last History, size, closes when (the
+first sentence of its Definition of done), next actor, hint, verdict (a judged slot). The next
+actor is the name, among every --human (default: the first word of `git config user.name`) and
+every seat from `fleet-decl --canonicals`, that occurs EARLIEST, as a whole word and ignoring case,
+in the entry's Next action paragraph. The hint joins with `; `: `closure review due` (it has tasks
+and none is open), `stale: <health line>` for each quiet-folder or standing finding about the
+entry, `over the roll-off size`. Text taken from an entry has its whitespace collapsed and any
+`[judge:` defused, so it cannot break the data rules. --now ISO fixes the generation time (the
+window's start and end too). No network is used and no file is written.
 
 THE DATA (schema "fleet-readout.data/1"):
 
@@ -69,9 +89,13 @@ of the body; a run of consecutive slot paragraphs needs at least that many lines
 lines is "slot filled with nothing".
 """
 import argparse
+import datetime
 import hashlib
 import json
+import os
 import re
+import shutil
+import subprocess
 import sys
 
 SCHEMA = "fleet-readout.data/1"
@@ -436,6 +460,149 @@ def run_lint(path):
     return 1 if findings else 0
 
 
+# --- closure collection ------------------------------------------------------------------------
+
+class CollectError(Exception):
+    pass
+
+
+def _tool(name):
+    exe = shutil.which(name)
+    if not exe:
+        raise CollectError("%s is not on PATH" % name)
+    return exe
+
+
+def _run(argv):
+    return subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          universal_newlines=True)
+
+
+def _clean(text):
+    """One line, whitespace collapsed, and no slot marker: text an entry wrote, made safe for a
+    mechanical cell."""
+    return " ".join(text.replace("[judge:", "[judge ").split())
+
+
+def manifest_repos():
+    """[(project, absolute path)] in manifest order, from `fleet-decl --values path`."""
+    r = _run([_tool("fleet-decl"), "--values", "path"])
+    if r.returncode == 1:
+        return []
+    if r.returncode != 0:
+        raise CollectError("fleet-decl --values path failed (exit %d): %s"
+                           % (r.returncode, r.stderr.strip().splitlines()[-1:] or ["no message"]))
+    root = os.environ.get("FLEET_DEVEL_ROOT") or os.path.join(os.environ.get("HOME", ""), "Devel")
+    out = []
+    for line in r.stdout.splitlines():
+        proj, sep, rel = line.partition("\t")
+        if sep and rel.strip():
+            rel = os.path.expanduser(rel.strip())
+            out.append((proj, rel if os.path.isabs(rel) else os.path.join(root, rel)))
+    return out
+
+
+def seat_names():
+    r = _run([_tool("fleet-decl"), "--canonicals"])
+    return [ln.strip() for ln in r.stdout.splitlines() if ln.strip()] if r.returncode == 0 else []
+
+
+def default_humans():
+    try:
+        r = _run(["git", "config", "user.name"])
+    except OSError:
+        return []
+    words = r.stdout.split() if r.returncode == 0 else []
+    return words[:1]
+
+
+def _register_json(reg_dir, verb_args):
+    r = _run([_tool("register"), "--root", reg_dir] + verb_args)
+    if r.returncode != 0:
+        tail = r.stderr.strip().splitlines()
+        raise CollectError("register %s exited %d%s" % (" ".join(verb_args), r.returncode,
+                                                        ": " + _clean(tail[-1]) if tail else ""))
+    try:
+        data = json.loads(r.stdout)
+    except ValueError:
+        raise CollectError("register %s printed unparsable JSON" % " ".join(verb_args))
+    if not isinstance(data, list):
+        raise CollectError("register %s printed JSON that is not a list" % " ".join(verb_args))
+    return data
+
+
+def next_actor(text, names):
+    """The name occurring earliest in `text` as a whole word, ignoring case; first in `names`
+    on a tie; "-" if none."""
+    best = None
+    for n, name in enumerate(names):
+        m = re.search(r"(?<![\w-])%s(?![\w-])" % re.escape(name), text, re.I)
+        if m and (best is None or (m.start(), n) < best[:2]):
+            best = (m.start(), n, name)
+    return best[2] if best else "-"
+
+
+def _row(e, findings, names):
+    hints = []
+    if e["tasks_total"] > 0 and e["tasks_open"] == 0:
+        hints.append("closure review due")
+    for f in findings:
+        if f.get("id") == e["id"] and f.get("kind") in ("quiet-folder", "standing", "standing-overdue"):
+            hints.append("stale: " + _clean(f["text"]))
+    if e["over_rolloff"] > 0:
+        hints.append("over the roll-off size")
+    total = e["tasks_total"]
+    return [
+        _clean("%s: %s" % (e["id"], e["title"])),
+        _clean(e["status"]) or "-",
+        _clean(e["owner"]) or "-",
+        "%d of %d" % (e["tasks_open"], total) if total else "-",
+        e["last_history"] or "-",
+        "%.1f KB" % (e["bytes"] / 1024.0),
+        _clean(e["done"]) or "-",
+        next_actor(e["next"], names),
+        "; ".join(hints) or "-",
+        {"slot": "verdict: close it, keep it open, or re-scope it, and why"},
+    ]
+
+
+def collect_closure(humans, only, now):
+    _tool("register")           # a missing tool stops the readout; a bad register does not
+    names = list(humans) + [n for n in seat_names() if n not in humans]
+    found = []          # (prefix or None, project, block list)
+    for proj, repo in manifest_repos():
+        reg_dir = os.path.join(repo, "docs", "register")
+        if not os.path.isdir(reg_dir):
+            continue
+        try:
+            entries = _register_json(reg_dir, ["list", "--open", "--json"])
+            findings = _register_json(reg_dir, ["health", "--json"])
+            sample = entries or _register_json(reg_dir, ["list", "--json"])
+            m = re.match(r"(.*?)-\d+$", sample[0]["id"]) if sample else None
+            prefix = m.group(1) if m else proj
+            rows = [_row(e, findings, names) for e in entries]
+        except (CollectError, KeyError, TypeError) as exc:
+            found.append((None, proj, [{"kind": "text", "text": _clean(
+                "unreadable: %s: %s" % (reg_dir, exc if isinstance(exc, CollectError)
+                                        else "unexpected data (%r)" % (exc,)))}]))
+            continue
+        blocks = [{"kind": "text", "text": _clean("%s (%s): %d open" % (prefix, proj, len(rows)))}]
+        if rows:
+            blocks.append({"kind": "table",
+                           "columns": ["entry", "status", "owner", "tasks", "last History", "size",
+                                       "closes when", "next actor", "hint", "verdict"],
+                           "rows": rows})
+        found.append((prefix, proj, blocks))
+    if only:
+        found = [f for f in found if f[0] is not None and f[0].upper() == only.upper()]
+        if not found:
+            raise CollectError("no register has the prefix %s" % only)
+    blocks = [b for f in found for b in f[2]] or [{"kind": "text", "text": "no registers found"}]
+    return {"schema": SCHEMA, "verb": "closure", "window": {"start": now, "end": now},
+            "generated": now,
+            "sections": [{"id": "registers", "title": "Open entries, by register", "blocks": blocks}]}
+
+
 # --- command line -------------------------------------------------------------------------------
 
 def main(argv):
@@ -447,19 +614,33 @@ def main(argv):
         sp = sub.add_parser(v, help="render the %s skeleton" % v)
         sp.add_argument("--from-json", metavar="FILE", help="the readout's data (see THE DATA)")
         sp.add_argument("--json", action="store_true", help="print the validated data as JSON")
+        if v == "closure":
+            sp.add_argument("--register", metavar="PREFIX", help="only the registers with this prefix")
+            sp.add_argument("--human", action="append", metavar="NAME",
+                            help="a person a Next action may name (repeatable; default: the first "
+                                 "word of git's user.name)")
+            sp.add_argument("--now", metavar="ISO", help="the generation time (default: now, UTC)")
     lp = sub.add_parser("lint", help="check a finished readout against its embedded skeleton")
     lp.add_argument("readout", metavar="READOUT.md")
     a = ap.parse_args(argv)
     if a.cmd == "lint":
         return run_lint(a.readout)
-    if not a.from_json:
+    if not a.from_json and a.cmd != "closure":
         sys.stderr.write("fleet-readout: data collection for %s is not built yet; pass --from-json\n" % a.cmd)
         return 2
     try:
-        with open(a.from_json, encoding="utf-8") as fh:
-            data = validate(json.load(fh), a.cmd)
+        if a.from_json:
+            with open(a.from_json, encoding="utf-8") as fh:
+                data = validate(json.load(fh), a.cmd)
+        else:
+            now = a.now or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            humans = a.human if a.human is not None else default_humans()
+            data = validate(collect_closure(humans, a.register, now), "closure")
+    except CollectError as exc:
+        sys.stderr.write("fleet-readout: %s\n" % exc)
+        return 2
     except (OSError, ValueError, DataError) as exc:
-        sys.stderr.write("fleet-readout: %s: %s\n" % (a.from_json, exc))
+        sys.stderr.write("fleet-readout: %s: %s\n" % (a.from_json or "collected data", exc))
         return 2
     if a.json:
         sys.stdout.write(json.dumps(data, sort_keys=True, indent=1) + "\n")

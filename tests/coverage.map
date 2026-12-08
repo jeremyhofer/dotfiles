@@ -149,7 +149,7 @@ test-fleet-canonicals-requests.py   private_dot_local/bin/executable_fleet-canon
 test-fleet-decl.sh                  private_dot_local/bin/executable_fleet-decl
 # fleet-repo runs fleet-decl from beside itself, and git-clone-worktree runs fleet-repo the same way.
 test-fleet-repo.sh                  private_dot_local/bin/executable_fleet-repo private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_worktrees-subvolume
-test-fleet-readout.py                private_dot_local/bin/executable_fleet-readout tests/fixtures/fleet-readout/*
+test-fleet-readout.py                private_dot_local/bin/executable_fleet-readout private_dot_local/bin/executable_register private_dot_local/bin/executable_fleet-decl tests/fixtures/fleet-readout/*
 test-git-clone-worktree.sh          private_dot_local/bin/executable_git-clone-worktree private_dot_local/bin/executable_fleet-repo private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_worktrees-subvolume
 test-worktree-post-create.sh        private_dot_local/bin/executable_git-clone-worktree private_dot_local/bin/executable_fleet-repo private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_worktrees-subvolume
 test-git-ai-coauthor.sh             private_dot_local/bin/executable_git-ai-coauthor
@@ -219,6 +219,7 @@ test-portability-lint.sh            private_dot_local/bin/executable_portability
 test-register.sh                    private_dot_local/bin/executable_register private_dot_local/bin/executable_fleet-decl
 test-register-lint.sh               private_dot_local/bin/executable_register-lint private_dot_local/bin/executable_register
 test-register-roll-history.py       private_dot_local/bin/executable_register
+test-register-json.py               private_dot_local/bin/executable_register
 test-run-repo-gates.sh              private_dot_local/bin/executable_run-repo-gates private_dot_local/bin/executable_leak-guard private_dot_local/bin/executable_hook-launcher private_dot_local/bin/executable_fleet-decl
 test-skill-externals-sync.sh        private_dot_local/bin/executable_skill-externals-sync
 test-spell-capture.sh               private_dot_local/bin/executable_spell-capture

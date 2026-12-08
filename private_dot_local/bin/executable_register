@@ -76,6 +76,11 @@ HEALTH REPORTS, each advisory. Besides the folder and cadence reports above, `he
     `standing-overdue` (a `standing` entry carrying `overdue: report`, past its cadence, which
     is what that field exempts from the register lint's blocking staleness check).
 
+JSON. `list --json` prints one array, an object per selected entry (id, status, owner, title, folder,
+    tasks_open and tasks_total from the `### Tasks` subsection, last_history, bytes, over_rolloff,
+    done, next); `health --json` prints an array of {id, kind, text}, where text is the line the
+    text report prints. The text output is unchanged without the flag.
+
     It does not WRITE entries. Creating, editing and closing them is hand work against a
     contract each register states in its own README, and a tool that generated entries would
     be generating the closure conditions and resolutions that are the whole point of writing
@@ -106,6 +111,7 @@ ROLL-HISTORY. `roll-history <id>` moves an entry's older History out once the en
 import argparse
 import collections
 import datetime
+import json
 import os
 import pathlib
 import re
@@ -370,7 +376,66 @@ def show_relations(e, entries, res):
         print("  %-13s %-10s %s" % (label, token, detail))
 
 
+def tasks_counts(e):
+    """(open, total) of the `- [ ]` and `- [x]` lines inside the entry's `### Tasks` subsection
+    only; a task list elsewhere in the entry is not this entry's task list."""
+    m = re.search(r"^###\s+Tasks\s*$(.*?)(?=^#{1,3}\s|\Z)", e.text, re.M | re.S)
+    if not m:
+        return 0, 0
+    boxes = re.findall(r"^\s*[-*]\s+\[([ xX])\]", m.group(1), re.M)
+    return boxes.count(" "), len(boxes)
+
+
+def first_paragraph(text):
+    """The first blank-line-separated paragraph of `text`, whitespace collapsed ("" if none)."""
+    for para in re.split(r"\n\s*\n", text.strip()):
+        if para.strip():
+            return " ".join(para.split())
+    return ""
+
+
+def subsection(e, heading):
+    """The text under the `heading` heading, up to the next heading of any level, or ""."""
+    m = re.search(r"^#{1,6}\s+%s\s*$(.*?)(?=^#{1,6}\s|\Z)" % re.escape(heading), e.text,
+                  re.M | re.S)
+    if not m:
+        return ""
+    # An HTML comment is template scaffolding (the "<!-- NOT WRITTEN. ... -->" placeholder), not
+    # content, and a stray `<!--` in a rendered table would hide the rest of the document.
+    text = re.sub(r"<!--.*?-->", "", m.group(1), flags=re.S)
+    return text.split("<!--", 1)[0]
+
+
+def first_sentence(text):
+    m = re.match(r"(.*?[.!?])(?=\s|$)", text)
+    return m.group(1) if m else text
+
+
+def last_history_date(e):
+    """The date of the last dated heading in `## History`, or ""."""
+    try:
+        _, _, blocks, _ = split_history(e.text)
+    except Refusal:
+        return ""
+    return block_date(blocks[-1]) if blocks else ""
+
+
+def entry_json(e):
+    size = nbytes(e.text)
+    done = first_paragraph(subsection(e, "Definition of done"))
+    opened, total = tasks_counts(e)
+    return {"id": e.id, "status": e.get("status"), "owner": e.get("owner"), "title": e.get("title"),
+            "folder": e.folder, "tasks_open": opened, "tasks_total": total,
+            "last_history": last_history_date(e), "bytes": size,
+            "over_rolloff": max(0, size - HISTORY_LIMIT_KB * 1024),
+            "done": first_sentence(done),
+            "next": first_paragraph(subsection(e, "Next action"))}
+
+
 def cmd_list(entries, args):
+    if args.json:
+        print(json.dumps([entry_json(e) for e in entries], sort_keys=True))
+        return 0
     if not entries:
         print("no entries match", file=sys.stderr)
         return 0
@@ -497,7 +562,8 @@ def dir_named_in(name, text):
 
 
 def cmd_health(entries, args):
-    """Advisory report of what has gone quiet or unowned. Always exits 0."""
+    """Advisory report of what has gone quiet or unowned. Always exits 0. Each finding is made once
+    as (entry id or None, kind slug, text); the text report prints the text, `--json` all three."""
     base = repo_root(pathlib.Path(args.root))
     findings = []
     now = datetime.datetime.now(datetime.timezone.utc).timestamp()
@@ -509,24 +575,31 @@ def cmd_health(entries, args):
             out = git_out(base, "log", "-1", "--format=%ct", "--", e.folder)
             last = out.strip() if out is not None else ""
             if not last:
-                findings.append("%s: active, and its folder %s has no commit" % (e.id, e.folder))
+                findings.append((e.id, "quiet-folder",
+                                 "%s: active, and its folder %s has no commit" % (e.id, e.folder)))
             elif now - int(last) > QUIET_DAYS * 86400:
-                findings.append("%s: active, and its folder %s has no commit in %d days"
-                                % (e.id, e.folder, QUIET_DAYS))
+                findings.append((e.id, "quiet-folder",
+                                 "%s: active, and its folder %s has no commit in %d days"
+                                 % (e.id, e.folder, QUIET_DAYS)))
         if e.get("status") == "standing":
             cadence, verified = e.get("cadence"), e.get("verified")
             if cadence in CADENCE_DAYS and re.match(r"^\d{4}-\d{2}-\d{2}$", verified):
                 age = (datetime.date.today() - datetime.date.fromisoformat(verified)).days
                 if age > CADENCE_DAYS[cadence]:
                     label = "standing-overdue" if e.get("overdue") == "report" else "standing"
-                    findings.append("%s: %s, last verified %s, %dd ago, past its %s cadence"
-                                    % (e.id, label, verified, age, cadence))
+                    findings.append((e.id, label,
+                                     "%s: %s, last verified %s, %dd ago, past its %s cadence"
+                                     % (e.id, label, verified, age, cadence)))
     findings += relation_findings(entries, args)
     if base is not None:
         findings += unclaimed_documents(base, entries)
+    if args.json:
+        print(json.dumps([{"id": i, "kind": k, "text": t} for i, k, t in findings],
+                         sort_keys=True))
+        return 0
     if not findings:
         print("health: nothing to report")
-    for line in findings:
+    for _, _, line in findings:
         print(line)
     return 0
 
@@ -551,11 +624,13 @@ def relation_findings(entries, args):
                 mentions.append((e, other))
     if mentions:
         if args.mentions:
-            out += ["[untyped-mention] %s mentions %s, with no typed relation between them"
-                    % (e.id, o.id) for e, o in mentions]
+            out += [(e.id, "untyped-mention",
+                     "[untyped-mention] %s mentions %s, with no typed relation between them"
+                     % (e.id, o.id)) for e, o in mentions]
         else:
-            out.append("[untyped-mention] %d body mentions of another entry with no typed relation "
-                       "(list them with --mentions)" % len(mentions))
+            out.append((None, "untyped-mention",
+                        "[untyped-mention] %d body mentions of another entry with no typed "
+                        "relation (list them with --mentions)" % len(mentions)))
     foreign = collections.defaultdict(set)
     for e in entries:
         if e.get("status") in ("blocked", "held"):
@@ -564,17 +639,19 @@ def relation_findings(entries, args):
                 if kind != "own" or gated is None or gated is e:
                     continue
                 if is_closed(gated):
-                    out.append("[gate-closed] %s: %s, gated on %s, which is %s"
-                               % (e.id, e.get("status"), gated.id, gated.get("status")))
+                    out.append((e.id, "gate-closed", "[gate-closed] %s: %s, gated on %s, which is %s"
+                                % (e.id, e.get("status"), gated.id, gated.get("status"))))
                 if key_of(e.id) not in {key_of(t) for t in gated.relations().get("blocks", [])}:
-                    out.append("[gate-untyped] %s: gated on %s, which does not list it under blocks"
-                               % (e.id, gated.id))
+                    out.append((e.id, "gate-untyped",
+                                "[gate-untyped] %s: gated on %s, which does not list it under blocks"
+                                % (e.id, gated.id)))
         if not is_closed(e):
             for t in e.relations().get("part-of", []):
                 kind, parent = res.resolve(t)
                 if kind == "own" and parent is not None and is_closed(parent):
-                    out.append("[child-of-closed] %s: open, part-of %s, which is %s"
-                               % (e.id, parent.id, parent.get("status")))
+                    out.append((e.id, "child-of-closed",
+                                "[child-of-closed] %s: open, part-of %s, which is %s"
+                                % (e.id, parent.id, parent.get("status"))))
         tokens = [t for ts in e.relations().values() for t in ts]
         tokens += [m.group(0) for m in ID_TOKEN.finditer(e.get("gate"))]
         for t in tokens:
@@ -582,8 +659,9 @@ def relation_findings(entries, args):
             if kind == "foreign" and other is None:
                 foreign[key_of(t)[0].rstrip("-")].add(t)
     for prefix in sorted(foreign):
-        out.append("[unresolved-foreign] %s: %d ids this machine cannot resolve (%s)"
-                   % (prefix, len(foreign[prefix]), ", ".join(sorted(foreign[prefix]))))
+        out.append((None, "unresolved-foreign",
+                    "[unresolved-foreign] %s: %d ids this machine cannot resolve (%s)"
+                    % (prefix, len(foreign[prefix]), ", ".join(sorted(foreign[prefix])))))
     return out
 
 
@@ -641,10 +719,12 @@ def unclaimed_documents(base, entries):
                     if named_in(f.name, text) or any(dir_named_in(d, text) for d in dirs)]
             initiatives = sorted({i for i, _ in hits if i})
             if not hits:
-                out.append("%s: named by nothing -- no entry, decision record or README" % rel)
+                out.append((None, "unclaimed-document",
+                            "%s: named by nothing -- no entry, decision record or README" % rel))
             elif len(initiatives) == 1 and all(i for i, _ in hits):
-                out.append("%s: named by one initiative (%s) only -- a candidate to move into its "
-                           "folder" % (rel, initiatives[0]))
+                out.append((initiatives[0], "single-initiative-document",
+                            "%s: named by one initiative (%s) only -- a candidate to move into its "
+                            "folder" % (rel, initiatives[0])))
     return out
 
 
@@ -1053,6 +1133,7 @@ def main(argv=None):
     p.add_argument("--closed", action="store_true", help="finished entries only")
     p.add_argument("--match", help="regex over id and title")
     p.add_argument("--mentions", action="store_true", help="list untyped mentions, for `health`")
+    p.add_argument("--json", action="store_true", help="JSON output, for `list` and `health`")
     p.add_argument("--long", action="store_true", help="include the gate, for `list`")
     p.add_argument("--write", help="write to this path, for `index`")
     p.add_argument("--link-base", default="", help="path prefix for links, for `index`")

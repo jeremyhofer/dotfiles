@@ -12,7 +12,8 @@ What is held: each verb renders its fixture data (tests/fixtures/fleet-readout/<
 byte-for-byte expected markdown (<verb>.md); the output is the same on a second run; `--json` prints
 the validated data; data that is wrong (the wrong verb, a missing or reordered section, an unknown
 block kind or key, a required slot dropped) exits 2 with a message on stderr; a verb without
---from-json exits 2 and says collection is not built. `lint` passes a readout whose every slot is
+--from-json (week, usage, fleet) exits 2 and says collection is not built; `closure` collects its
+data, which the closure-collection cases below hold. `lint` passes a readout whose every slot is
 filled (a slot paragraph by one or more lines, an inline slot by text in place), and refuses, with
 a finding naming the line, each of: an unfilled slot, a slot filled with nothing (paragraph and
 inline), one changed table cell, a renamed section heading, swapped sections, a deleted row, an
@@ -24,7 +25,9 @@ Each case is one deliberate defect planted in an otherwise passing readout, whic
 shown to be able to fail. fleet-readout runs as a subprocess, the way a user meets it."""
 import hashlib
 import json
+import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -115,7 +118,7 @@ def test_arrow_in_data_cannot_close_the_comment(tmp_path):
     assert lint(tmp_path, fill(out))[0] == 0
 
 
-@pytest.mark.parametrize("verb", VERBS)
+@pytest.mark.parametrize("verb", ["week", "usage", "fleet"])
 def test_verb_without_data_says_collection_is_not_built(verb):
     p = run(verb)
     assert p.returncode == 2
@@ -309,6 +312,332 @@ def test_text_changed_by_the_reader_is_a_finding(tmp_path, week):
     rc, out, _ = lint(tmp_path, body.replace("The week used 41% of", "The week used 14% of") + sep + rest)
     assert rc == 1
     finds(out, "line: expected The week used 41% of the weekly limit.")
+
+
+# --- closure collection -------------------------------------------------------------------------
+# A scratch fleet: a manifest (FLEET_RECORD) of five projects under FLEET_DEVEL_ROOT, and a bin
+# directory first on PATH whose `register` and `fleet-decl` are THIS tree's executables.
+
+BIN = HERE.parent / "private_dot_local" / "bin"
+GITENV = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
+          "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+          "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
+NOW = "2026-12-01T10:00:00Z"
+needs_yq = pytest.mark.skipif(shutil.which("yq") is None, reason="fleet-decl needs yq")
+
+
+def entry(reg, eid, status="ready", title="Thing", owner="bob", extra="", next_="Nothing named.",
+          done="Closes when the thing ships. More.", tasks="- [ ] a\n- [ ] b\n", padding=0,
+          closed=False):
+    d = reg / "closed" if closed else reg
+    d.mkdir(parents=True, exist_ok=True)
+    dod = "### Definition of done\n\n%s\n\n" % done if done else ""
+    hist = "### 2026-11-20 (09:00) — start\n\nx\n\n### 2026-11-28 (10:00) — latest\n\ny\n"
+    (d / (eid + ".md")).write_text(
+        "---\nid: %s\ntitle: %s\nstatus: %s\n%s%s---\n\n# %s — %s\n\n## Next action\n\n%s\n\n"
+        "## Body\n\n%s### Tasks\n\n%s\n## History\n\n%s%s"
+        % (eid, title, status, "owner: %s\n" % owner if owner else "", extra, eid, title, next_,
+           dod, tasks, hist, "z" * padding))
+
+
+def git_commit_old(repo, folder, date="2020-01-01T00:00:00"):
+    (repo / folder).mkdir(parents=True, exist_ok=True)
+    (repo / folder / "f.md").write_text("x\n")
+    env = {**os.environ, **GITENV, "GIT_AUTHOR_DATE": date, "GIT_COMMITTER_DATE": date}
+    subprocess.run(["git", "init", "-q"], cwd=repo, env=env, check=True)
+    subprocess.run(["git", "add", "."], cwd=repo, env=env, check=True)
+    subprocess.run(["git", "-c", "commit.gpgsign=false", "commit", "-qm", "x"], cwd=repo, env=env,
+                   check=True)
+
+
+class Fleet(object):
+    def __init__(self, tmp):
+        self.devel = tmp / "devel"
+        self.bin = tmp / "bin"
+        self.bin.mkdir()
+        for name, src in (("register", "executable_register"), ("fleet-decl", "executable_fleet-decl")):
+            (self.bin / name).symlink_to(BIN / src)
+        self.manifest = tmp / "mani.yaml"
+        self.projects = []
+
+    def project(self, name, canonical=None):
+        self.projects.append((name, canonical))
+        d = self.devel / name
+        d.mkdir(parents=True)
+        return d
+
+    def write_manifest(self):
+        lines = ["projects:"]
+        for name, canon in self.projects:
+            lines += ["  %s:" % name, "    path: %s" % name]
+            if canon:
+                lines.append("    canonical: %s" % canon)
+        self.manifest.write_text("\n".join(lines) + "\n")
+
+    def run(self, *args, human=("Jeremy",), path_extra=None):
+        self.write_manifest()
+        env = {**os.environ, **GITENV, "FLEET_RECORD": str(self.manifest),
+               "FLEET_DEVEL_ROOT": str(self.devel),
+               "PATH": str(self.bin) + os.pathsep + os.environ["PATH"]}
+        env = {k: v for k, v in env.items() if not k.startswith("GIT_DIR")}
+        hum = [a for h in human for a in ("--human", h)]
+        return subprocess.run([sys.executable, str(TOOL), "closure", "--now", NOW, *hum, *args],
+                              capture_output=True, text=True, env=env)
+
+
+@pytest.fixture
+def fleet(tmp_path):
+    f = Fleet(tmp_path)
+    a = f.project("alpha", "alpha-canonical")
+    reg = a / "docs/register"
+    git_commit_old(a, "docs/initiatives/ABC-0001-quiet")
+    entry(reg, "ABC-0001", "active", "Quiet one", extra="artifacts:\n  - folder:docs/initiatives/ABC-0001-quiet/\n",
+          tasks="- [x] a\n- [X] b\n\n### Notes\n\n- [ ] outside\n",
+          next_="Waiting on alpha-canonical first, then Jeremy.")
+    entry(reg, "ABC-0002", "ready", "No tasks, no done", done="", tasks="",
+          next_="Jeremy decides; beta-canonical after.", owner="")
+    entry(reg, "ABC-0003", "standing", "Overdue", extra="cadence: weekly\nverified: 2020-01-01\n",
+          next_="Re-verify.")
+    entry(reg, "ABC-0004", "standing", "Overdue reported",
+          extra="cadence: weekly\nverified: 2020-01-01\noverdue: report\n", next_="ALPHA-CANONICAL-X is not a seat.")
+    entry(reg, "ABC-0005", "active", "Big", padding=260 * 1024, next_="jeremy to review")
+    entry(reg, "ABC-0006", "done", "Finished", closed=True)
+    b = f.project("beta", "beta-canonical")
+    entry(b / "docs/register", "XYZ-0003", "active", "Beta entry |pipe| [judge: x]",
+          next_="Line one\nthen beta-canonical.", done="Done when it is [judge: tricky] done.")
+    g = f.project("gamma")
+    entry(g / "docs/register", "QRS-0001", "done", "Only closed")
+    f.project("delta")          # no register
+    e = f.project("epsilon")
+    (e / "docs/register").mkdir(parents=True)     # a register directory holding no entries
+    return f
+
+
+def collected(fleet, *args, **kw):
+    p = fleet.run("--json", *args, **kw)
+    assert p.returncode == 0, p.stderr
+    return json.loads(p.stdout)
+
+
+def blocks(data):
+    return data["sections"][0]["blocks"]
+
+
+def table_rows(data, prefix):
+    bl = blocks(data)
+    for i, b in enumerate(bl):
+        if b.get("kind") == "text" and b["text"].startswith(prefix + " ("):
+            nxt = bl[i + 1] if i + 1 < len(bl) else {}
+            return nxt.get("rows", []) if nxt.get("kind") == "table" else []
+    raise AssertionError("no register block for %s in %s" % (prefix, [b.get("text") for b in bl]))
+
+
+def row(data, eid):
+    for b in blocks(data):
+        for r in b.get("rows", []):
+            if r[0].startswith(eid + ":"):
+                return dict(zip(["entry", "status", "owner", "tasks", "hist", "size", "closes",
+                                 "actor", "hint", "verdict"], r))
+    raise AssertionError(eid)
+
+
+@needs_yq
+def test_closure_groups_by_register_in_manifest_order_and_skips_what_has_none(fleet):
+    texts = [b["text"] for b in blocks(collected(fleet)) if b["kind"] == "text"]
+    assert texts[0] == "ABC (alpha): 5 open"
+    assert texts[1] == "XYZ (beta): 1 open"
+    assert texts[2] == "QRS (gamma): 0 open"
+    assert texts[3].startswith("unreadable: %s: " % (fleet.devel / "epsilon/docs/register"))
+    assert len(texts) == 4          # delta has no register, silently skipped
+
+
+@needs_yq
+def test_a_register_with_no_open_entries_has_a_block_and_no_table(fleet):
+    bl = blocks(collected(fleet))
+    i = [n for n, b in enumerate(bl) if b.get("text") == "QRS (gamma): 0 open"][0]
+    assert bl[i + 1]["kind"] == "text"      # the next block is epsilon's, not a table
+
+
+@needs_yq
+def test_closure_row_columns_and_verdict_slot(fleet):
+    d = collected(fleet)
+    tbl = [b for b in blocks(d) if b["kind"] == "table"][0]
+    assert tbl["columns"] == ["entry", "status", "owner", "tasks", "last History", "size",
+                              "closes when", "next actor", "hint", "verdict"]
+    assert all(isinstance(r[-1], dict) and set(r[-1]) == {"slot"} for r in tbl["rows"])
+    r = row(d, "ABC-0001")
+    assert (r["entry"], r["status"], r["owner"]) == ("ABC-0001: Quiet one", "active", "bob")
+    assert r["hist"] == "2026-11-28"
+    assert r["closes"] == "Closes when the thing ships."
+    assert re.fullmatch(r"\d+\.\d KB", r["size"])
+    assert (d["window"], d["generated"]) == ({"start": NOW, "end": NOW}, NOW)
+
+
+@needs_yq
+def test_tasks_count_is_scoped_to_the_tasks_subsection(fleet):
+    d = collected(fleet)
+    assert row(d, "ABC-0001")["tasks"] == "0 of 2"      # the `- [ ]` under ### Notes is not counted
+    assert row(d, "ABC-0005")["tasks"] == "2 of 2"
+    assert row(d, "ABC-0002")["tasks"] == "-"
+
+
+@needs_yq
+def test_empty_cells_are_a_dash(fleet):
+    r = row(collected(fleet), "ABC-0002")
+    assert (r["owner"], r["closes"], r["hint"]) == ("-", "-", "-")
+
+
+@needs_yq
+def test_next_actor_is_the_earliest_name_as_a_whole_word(fleet):
+    d = collected(fleet)
+    assert row(d, "ABC-0001")["actor"] == "alpha-canonical"     # seat before the human
+    assert row(d, "ABC-0002")["actor"] == "Jeremy"              # human before the seat
+    assert row(d, "ABC-0005")["actor"] == "Jeremy"              # case-insensitive, as listed
+    assert row(d, "ABC-0003")["actor"] == "-"
+    assert row(d, "ABC-0004")["actor"] == "-"                   # a longer word is not the seat
+    assert row(d, "XYZ-0003")["actor"] == "beta-canonical"
+
+
+@needs_yq
+def test_default_human_is_the_first_word_of_git_user_name(fleet, tmp_path):
+    cfg = tmp_path / "gitcfg"
+    cfg.write_text("[user]\n\tname = Jeremy Q Public\n")
+    fleet.write_manifest()
+    env = {**os.environ, "FLEET_RECORD": str(fleet.manifest), "FLEET_DEVEL_ROOT": str(fleet.devel),
+           "PATH": str(fleet.bin) + os.pathsep + os.environ["PATH"], "GIT_CONFIG_GLOBAL": str(cfg),
+           "GIT_CONFIG_NOSYSTEM": "1"}
+    p = subprocess.run([sys.executable, str(TOOL), "closure", "--now", NOW, "--json"],
+                       capture_output=True, text=True, env=env)
+    assert row(json.loads(p.stdout), "ABC-0002")["actor"] == "Jeremy"
+    none = subprocess.run([sys.executable, str(TOOL), "closure", "--now", NOW, "--json"],
+                          capture_output=True, text=True, env={**env, "GIT_CONFIG_GLOBAL": "/dev/null"})
+    assert row(json.loads(none.stdout), "ABC-0002")["actor"] == "beta-canonical"
+
+
+@needs_yq
+def test_hint_closure_review_due(fleet):
+    d = collected(fleet)
+    assert "closure review due" in row(d, "ABC-0001")["hint"]
+    assert "closure review due" not in row(d, "ABC-0005")["hint"]       # open tasks
+    assert "closure review due" not in row(d, "ABC-0002")["hint"]       # no tasks at all
+
+
+@needs_yq
+def test_hint_stale_carries_the_health_text(fleet):
+    d = collected(fleet)
+    assert "stale: ABC-0001: active, and its folder docs/initiatives/ABC-0001-quiet/ has no commit in 30 days" \
+        in row(d, "ABC-0001")["hint"]
+    assert row(d, "ABC-0003")["hint"].startswith("stale: ABC-0003: standing, last verified 2020-01-01")
+    assert row(d, "ABC-0004")["hint"].startswith("stale: ABC-0004: standing-overdue,")
+    assert row(d, "ABC-0002")["hint"] == "-"
+
+
+@needs_yq
+def test_hint_over_the_roll_off_size_and_order(fleet):
+    assert row(collected(fleet), "ABC-0005")["hint"] == "over the roll-off size"
+    h = row(collected(fleet), "ABC-0001")["hint"]
+    assert h.index("closure review due") < h.index("stale:") and "; " in h
+
+
+@needs_yq
+def test_text_from_entries_cannot_break_the_data_rules(fleet):
+    d = collected(fleet)
+    r = row(d, "XYZ-0003")
+    assert "[judge:" not in json.dumps(blocks(d)).replace('"slot"', "")
+    assert r["entry"] == "XYZ-0003: Beta entry |pipe| [judge x]"
+    assert r["closes"] == "Done when it is [judge tricky] done."
+    p = fleet.run()
+    assert p.returncode == 0 and "Beta entry \\|pipe\\|" in p.stdout
+
+
+@needs_yq
+def test_an_unreadable_register_does_not_abort_the_readout(fleet):
+    d = collected(fleet)
+    bad = [b["text"] for b in blocks(d) if b["kind"] == "text" and b["text"].startswith("unreadable:")]
+    assert len(bad) == 1 and "exited 1" in bad[0] and "holds no entries" in bad[0]
+    assert row(d, "ABC-0001")        # the registers around it are still there
+
+
+@needs_yq
+def test_unparsable_register_output_is_unreadable_too(fleet, tmp_path):
+    shim = fleet.bin / "register"
+    shim.unlink()
+    shim.write_text("#!/bin/sh\necho 'not json'\n")
+    shim.chmod(0o755)
+    p = fleet.run("--json")
+    assert p.returncode == 0
+    texts = [b["text"] for b in blocks(json.loads(p.stdout))]
+    assert texts and all(t.startswith("unreadable:") and "unparsable JSON" in t for t in texts)
+    assert len(texts) == 4
+
+
+@needs_yq
+def test_register_option_narrows_by_prefix(fleet):
+    d = collected(fleet, "--register", "xyz")
+    texts = [b["text"] for b in blocks(d) if b["kind"] == "text"]
+    assert texts == ["XYZ (beta): 1 open"]
+    assert len([b for b in blocks(d) if b["kind"] == "table"]) == 1
+
+
+@needs_yq
+def test_register_option_with_no_match_exits_2(fleet):
+    p = fleet.run("--register", "NOPE")
+    assert p.returncode == 2 and "no register has the prefix NOPE" in p.stderr and p.stdout == ""
+
+
+@needs_yq
+def test_closure_with_a_missing_tool_exits_2(fleet):
+    (fleet.bin / "register").unlink()
+    env_path = str(fleet.bin) + os.pathsep + "/usr/bin" + os.pathsep + "/bin"
+    fleet.write_manifest()
+    env = {**os.environ, "FLEET_RECORD": str(fleet.manifest), "FLEET_DEVEL_ROOT": str(fleet.devel),
+           "PATH": env_path}
+    p = subprocess.run([sys.executable, str(TOOL), "closure", "--human", "J"], capture_output=True,
+                       text=True, env=env)
+    assert p.returncode == 2 and "register is not on PATH" in p.stderr
+
+
+@needs_yq
+def test_from_json_still_works_beside_collection(fleet):
+    p = fleet.run("--from-json", str(FIX / "closure.json"))
+    assert p.returncode == 0 and p.stdout == (FIX / "closure.md").read_text(encoding="utf-8")
+
+
+@needs_yq
+def test_collection_writes_no_file(fleet, tmp_path):
+    fleet.write_manifest()      # the harness rewrites the manifest on each run; not the tool
+
+    def state():
+        return {str(p): p.stat().st_mtime_ns for p in tmp_path.rglob("*")
+                if p.is_file() and p != fleet.manifest}
+    before = state()
+    assert fleet.run().returncode == 0
+    assert state() == before
+
+
+@needs_yq
+def test_skeleton_lints_once_the_verdicts_are_filled(fleet, tmp_path):
+    p = fleet.run()
+    assert p.returncode == 0, p.stderr
+    assert "[judge: verdict:" in p.stdout
+    rc, out, err = lint(tmp_path, fill(p.stdout))
+    assert (rc, out) == (0, ""), err
+    assert lint(tmp_path, p.stdout)[0] == 1          # unfilled slots are findings
+
+
+@needs_yq
+def test_golden_closure_markdown(tmp_path):
+    f = Fleet(tmp_path)
+    a = f.project("alpha", "alpha-canonical")
+    entry(a / "docs/register", "ABC-0001", "active", "First", tasks="- [x] a\n",
+          next_="alpha-canonical to review, then Jeremy.")
+    entry(a / "docs/register", "ABC-0002", "ready", "Second", done="", tasks="", owner="")
+    g = f.project("gamma")
+    entry(g / "docs/register", "QRS-0001", "done", "Only closed")
+    p = f.run()
+    assert p.returncode == 0, p.stderr
+    body = p.stdout.partition(OPEN)[0]
+    assert body == (FIX / "closure-collected.md").read_text(encoding="utf-8")
 
 
 # --- usage errors -------------------------------------------------------------------------------

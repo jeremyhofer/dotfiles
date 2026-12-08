@@ -32,6 +32,15 @@ Entries are newest first.
 
 ---
 
+## 2026-12-08 (fleet-readout closure collects its data; register list and health gain --json; nothing to do)
+
+Nothing to do. `fleet-readout closure` now collects its own data: it reads every repository the fleet
+manifest declares that has a `docs/register` and prints the open entries by register (tasks, last
+History, size, next actor, hints, and a judged verdict slot). `register list --json` and `register
+health --json` print the same facts as JSON; their text output is unchanged. No network, no file written.
+
+---
+
 ## 2026-12-07 (fleet-readout: one format for the recurring readouts; nothing to do)
 
 Nothing to do. A new tool, `fleet-readout`, prints a readout (`week`, `usage`, `fleet`, `closure`)
