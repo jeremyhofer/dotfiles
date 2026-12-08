@@ -19,6 +19,10 @@ import pytest
 
 HERE = Path(__file__).resolve().parent
 TOOL = HERE.parent / "private_dot_local" / "bin" / "executable_fleet-slot"
+# How long a case waits for a process it expects to EXIT: a bound on a hang, never a timing claim.
+# Generous because a loaded machine runs these suites beside others (a 10 s bound expired under
+# load on the work machine's post-apply run and passed on a re-run); an exit returns at once.
+EXIT_BOUND = 60
 
 
 # A stand-in for fleet-decl: what the fleet record says about the director seat, by STUB_DECL.
@@ -782,7 +786,7 @@ def test_a_killed_claimant_frees_its_cores(isolated):
     a = share_bg("--cores", "4", "--as", "alpha", "--interval", "0.1", "--", *hold_until(flag), env=env)
     assert started(flag)
     a.kill()
-    a.wait(timeout=10)
+    a.wait(timeout=EXIT_BOUND)
     r = slot("share", "--cores", "4", "--as", "beta", "--timeout", "5", "--interval", "0.1", "--",
              "echo", "after", env=env)
     assert r.returncode == 0 and r.stdout.strip() == "after", r.stderr
@@ -1126,7 +1130,7 @@ def test_the_slot_holders_claim_is_not_held_behind_a_claim_waiting_on_its_slot(i
         assert b.poll() is None, "beta ran while alpha held the slot"
     finally:
         b.kill()
-        b.wait(timeout=10)
+        b.wait(timeout=EXIT_BOUND)
 
 
 # -- gap 6: the default wait --------------------------------------------------------------------
@@ -1281,7 +1285,7 @@ def test_a_hold_is_released_when_the_writer_closes_the_pipe(isolated):
                    "echo", "ran", env=env)
     assert blocked.returncode == 3, "the control: the hold must fill the budget while the pipe is open"
     a.stdin.close()
-    assert a.wait(timeout=10) == 0
+    assert a.wait(timeout=EXIT_BOUND) == 0
     assert claim_files(isolated) == []
     r = slot("share", "--cores", "4", "--as", "beta", "--timeout", "5", "--interval", "0.1", "--",
              "echo", "after", env=env)
@@ -1299,7 +1303,7 @@ def test_a_hold_is_released_when_the_writer_is_killed_with_kill_9(isolated):
     assert a.poll() is None, "the holder ended with its writer still alive"
     writer.kill()
     writer.wait()
-    assert a.wait(timeout=10) == 0
+    assert a.wait(timeout=EXIT_BOUND) == 0
     assert claim_files(isolated) == []
     r = slot("share", "--cores", "4", "--as", "beta", "--timeout", "5", "--interval", "0.1", "--",
              "echo", "after", env=env)
@@ -1311,7 +1315,7 @@ def test_a_hold_is_released_when_the_holder_itself_is_killed(isolated):
     a = hold_bg("--cores", "4", "--as", "alpha", "--interval", "0.1", *HOLD_ARGV, env=env)
     assert (first_line(a) or "").startswith("admitted ")
     a.kill()
-    a.wait(timeout=10)
+    a.wait(timeout=EXIT_BOUND)
     r = slot("share", "--cores", "4", "--as", "beta", "--timeout", "5", "--interval", "0.1", "--",
              "echo", "after", env=env)
     assert r.returncode == 0 and r.stdout.strip() == "after", r.stderr
@@ -1325,10 +1329,10 @@ def test_a_second_hold_waits_while_the_first_fills_the_budget_and_is_admitted_wh
     b = hold_bg("--cores", "2", "--as", "beta", "--interval", "0.1", *HOLD_ARGV, env=env)
     assert first_line(b, timeout=1.0) is None, "4 + 2 cores were admitted on a budget of 4"
     a.stdin.close()
-    assert a.wait(timeout=10) == 0
+    assert a.wait(timeout=EXIT_BOUND) == 0
     assert (first_line(b) or "").startswith("admitted ")
     b.stdin.close()
-    assert b.wait(timeout=10) == 0
+    assert b.wait(timeout=EXIT_BOUND) == 0
 
 
 def test_an_enforcing_hold_says_on_stderr_what_it_waits_for(isolated):
@@ -1340,8 +1344,8 @@ def test_an_enforcing_hold_says_on_stderr_what_it_waits_for(isolated):
     a.stdin.close()
     assert (first_line(b) or "").startswith("admitted ")
     b.stdin.close()
-    b.wait(timeout=10)
-    a.wait(timeout=10)
+    b.wait(timeout=EXIT_BOUND)
+    a.wait(timeout=EXIT_BOUND)
 
 
 def _peek_stderr(p):
@@ -1359,10 +1363,10 @@ def test_a_waiting_hold_gives_up_quietly_when_its_pipe_closes_before_admission(i
     b = hold_bg("--cores", "2", "--as", "beta", "--interval", "0.1", *HOLD_ARGV, env=env)
     time.sleep(0.5)
     b.stdin.close()
-    assert b.wait(timeout=10) == 0 and b.stdout.read() == ""
+    assert b.wait(timeout=EXIT_BOUND) == 0 and b.stdout.read() == ""
     assert len(claim_files(isolated)) == 1, "only alpha's claim should be left"
     a.stdin.close()
-    a.wait(timeout=10)
+    a.wait(timeout=EXIT_BOUND)
 
 
 def test_the_admitting_line_is_the_protocols_v1_line(isolated):
@@ -1376,7 +1380,7 @@ def test_the_admitting_line_is_the_protocols_v1_line(isolated):
     [c] = [json.loads(f.read_text()) for f in claim_files(isolated)]
     assert m.group(1) == str(c["ticket"]), (line, c)
     a.stdin.close()
-    assert a.wait(timeout=10) == 0
+    assert a.wait(timeout=EXIT_BOUND) == 0
 
 
 def test_task_results_written_to_a_holds_stdin_reach_the_ledger_with_its_ticket(isolated):
@@ -1388,7 +1392,7 @@ def test_task_results_written_to_a_holds_stdin_reach_the_ledger_with_its_ticket(
                   'this is not json\n[1,2]\n{"status":"success"}\n'
                   '{"id":"b:test","status":"failure","cache":false,"start":3,"end":5}\n')
     a.stdin.close()
-    assert a.wait(timeout=10) == 0
+    assert a.wait(timeout=EXIT_BOUND) == 0
     ledger = [json.loads(l) for l in (isolated / "slot" / "tasks.jsonl").read_text().splitlines()]
     assert ledger == [
         {"ticket": ticket, "job": "jobx", "id": "a:build", "status": "success", "cache": True,
@@ -1406,10 +1410,10 @@ def test_a_hold_that_gives_up_prints_refused_naming_the_claims_and_exits_3(isola
     assert (first_line(a) or "").startswith("admitted ")
     b = hold_bg("--cores", "1", "--as", "beta", "--timeout", "0.5", "--interval", "0.1", *HOLD_ARGV, env=env)
     out = first_line(b)
-    assert b.wait(timeout=10) == 3
+    assert b.wait(timeout=EXIT_BOUND) == 3
     assert out.startswith("refused ") and "alpha" in out and "big-gate" in out and "\n" not in out
     a.stdin.close()
-    a.wait(timeout=10)
+    a.wait(timeout=EXIT_BOUND)
 
 
 def test_record_mode_hold_admits_at_once_over_budget_and_records_would_wait(isolated):
@@ -1420,7 +1424,7 @@ def test_record_mode_hold_admits_at_once_over_budget_and_records_would_wait(isol
     assert (first_line(b, timeout=5) or "").startswith("admitted ")
     for p in (a, b):
         p.stdin.close()
-        assert p.wait(timeout=10) == 0
+        assert p.wait(timeout=EXIT_BOUND) == 0
     beta = [e for e in starts(isolated) if e["who"] == "beta"][0]
     assert beta["mode"] == "record" and beta["would_wait"] is True
 
@@ -1428,7 +1432,7 @@ def test_record_mode_hold_admits_at_once_over_budget_and_records_would_wait(isol
 def test_a_hold_inside_a_claim_refuses_with_exit_2(isolated):
     env = {**budget(isolated), "FLEET_SLOT_SHARE": "some-ticket"}
     a = hold_bg("--as", "alpha", *HOLD_ARGV, env=env)
-    out, err = a.communicate(timeout=10)
+    out, err = a.communicate(timeout=EXIT_BOUND)
     assert a.returncode == 2 and out == "" and "claim" in err and len(err.strip().splitlines()) == 1
     assert claim_files(isolated) == []
 
@@ -1443,7 +1447,7 @@ def test_sigint_does_not_release_a_hold(isolated):
     assert a.poll() is None and len(claim_files(isolated)) == 1
     assert "alpha" in slot("status", env=env).stdout
     a.stdin.close()
-    assert a.wait(timeout=10) == 0
+    assert a.wait(timeout=EXIT_BOUND) == 0
 
 
 def test_sigterm_releases_a_hold_and_records_its_end(isolated):
@@ -1452,7 +1456,7 @@ def test_sigterm_releases_a_hold_and_records_its_end(isolated):
     a = hold_bg("--cores", "4", "--as", "alpha", "--interval", "0.1", *HOLD_ARGV, env=env)
     assert (first_line(a) or "").startswith("admitted ")
     a.send_signal(signal.SIGTERM)
-    a.wait(timeout=10)
+    a.wait(timeout=EXIT_BOUND)
     assert claim_files(isolated) == [] and len(ends(isolated)) == 1
     a.stdin.close()
 
@@ -1462,7 +1466,7 @@ def test_a_hold_whose_reader_is_gone_releases_quietly(isolated):
     a = hold_bg("--cores", "1", "--as", "alpha", "--interval", "0.1", *HOLD_ARGV, env=env)
     a.stdout.close()   # the plugin died before reading `admitted`
     a.stdin.close()
-    assert a.wait(timeout=10) in (0, -13) and claim_files(isolated) == []
+    assert a.wait(timeout=EXIT_BOUND) in (0, -13) and claim_files(isolated) == []
     assert "Traceback" not in a.stderr.read()
 
 
@@ -1472,7 +1476,7 @@ def test_a_hold_needs_an_nx_argv_or_a_job(isolated):
     a = hold_bg("--as", "alpha", "--cores", "1", "--job", "k", env=budget(isolated))
     assert (first_line(a) or "").startswith("admitted ")
     a.stdin.close()
-    assert a.wait(timeout=10) == 0 and starts(isolated)[0]["job"] == "k"
+    assert a.wait(timeout=EXIT_BOUND) == 0 and starts(isolated)[0]["job"] == "k"
 
 
 def test_record_unclaimed_writes_one_event_and_a_bad_reason_is_a_usage_error(isolated):
@@ -1500,7 +1504,7 @@ def test_a_holds_job_key_is_the_one_share_print_job_gives(isolated):
     a = hold_bg("--as", "alpha", "--", *argv, env=env, cwd=repo)
     assert (first_line(a) or "").startswith("admitted ")
     a.stdin.close()
-    assert a.wait(timeout=10) == 0
+    assert a.wait(timeout=EXIT_BOUND) == 0
     assert starts(isolated)[0]["job"] == want
 
 
@@ -1547,7 +1551,7 @@ def test_with_an_arbiter_a_wait_started_in_the_gap_holds_until_the_grant_then_th
     time.sleep(0.6)
     assert w.poll() is None
     assert slot("release", "bravo", "--as", "bravo").returncode == 0
-    out, err = w.communicate(timeout=10)
+    out, err = w.communicate(timeout=EXIT_BOUND)
     assert w.returncode == 0 and out.strip() == "ran", err
 
 
@@ -1617,7 +1621,7 @@ def test_wait_held_holds_a_sole_request_until_the_grant(isolated):
     time.sleep(0.8)
     assert w.poll() is None, "wait --held went on a request the arbiter had not granted"
     assert slot("grant", "bravo", "--as", "director-canonical").returncode == 0
-    out, err = w.communicate(timeout=10)
+    out, err = w.communicate(timeout=EXIT_BOUND)
     assert w.returncode == 0 and out.strip() == "ran", err
 
 
@@ -1638,7 +1642,7 @@ def test_wait_held_ends_when_the_request_is_withdrawn(isolated):
     w = wait_bg("--held", "--as", "bravo", "--timeout", "20", "--interval", "0.1", "--", "sh", "-c", "echo ran")
     time.sleep(0.6)
     assert slot("release", "bravo", "--as", "bravo").returncode == 0
-    out, err = w.communicate(timeout=10)
+    out, err = w.communicate(timeout=EXIT_BOUND)
     assert w.returncode == 1 and "ran" not in out and "request the slot first" in err, err
 
 
