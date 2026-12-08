@@ -1695,7 +1695,8 @@ def test_request_init_handoff_is_stored_absolute(fleet, monkeypatch):
                       "--as", "director-canonical")
     assert r.status == 0, r
     doc = json.loads(fleet.queued()[0].read_text())
-    assert doc["handoff"] == str(fleet.S / "gamma.handoff.md"), doc
+    # Absolute, and the same file: on macOS the working directory reads back physical (/private/var).
+    assert doc["handoff"].startswith("/") and os.path.samefile(doc["handoff"], fleet.S / "gamma.handoff.md"), doc
 
 
 @pytest.mark.parametrize("verb", ["up", "down", "refresh", "resume"])
