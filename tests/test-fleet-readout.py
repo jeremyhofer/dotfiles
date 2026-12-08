@@ -12,8 +12,8 @@ What is held: each verb renders its fixture data (tests/fixtures/fleet-readout/<
 byte-for-byte expected markdown (<verb>.md); the output is the same on a second run; `--json` prints
 the validated data; data that is wrong (the wrong verb, a missing or reordered section, an unknown
 block kind or key, a required slot dropped) exits 2 with a message on stderr; a verb without
---from-json (week, usage) exits 2 and says collection is not built; `closure` and `fleet` collect
-their data, which the closure-collection and fleet-collection cases below hold. `lint` passes a readout whose every slot is
+--from-json (week) exits 2 and says collection is not built; `closure`, `fleet` and `usage` collect
+their data, which the closure-collection, fleet-collection and usage-collection cases below hold. `lint` passes a readout whose every slot is
 filled (a slot paragraph by one or more lines, an inline slot by text in place), and refuses, with
 a finding naming the line, each of: an unfilled slot, a slot filled with nothing (paragraph and
 inline), one changed table cell, a renamed section heading, swapped sections, a deleted row, an
@@ -118,11 +118,10 @@ def test_arrow_in_data_cannot_close_the_comment(tmp_path):
     assert lint(tmp_path, fill(out))[0] == 0
 
 
-@pytest.mark.parametrize("verb", ["week", "usage"])
-def test_verb_without_data_says_collection_is_not_built(verb):
-    p = run(verb)
+def test_week_without_data_says_collection_is_not_built():
+    p = run("week")
     assert p.returncode == 2
-    assert "data collection for %s is not built yet; pass --from-json" % verb in p.stderr
+    assert "data collection for week is not built yet; pass --from-json" in p.stderr
     assert p.stdout == ""
 
 
@@ -1309,6 +1308,289 @@ def test_golden_fleet_collected_markdown(ff):
     if os.environ.get("FLEET_READOUT_REGEN"):          # FLEET_READOUT_REGEN=1 rewrites the golden
         (FIX / "fleet-collected.md").write_text(body, encoding="utf-8")
     assert body == (FIX / "fleet-collected.md").read_text(encoding="utf-8")
+
+
+# --- usage collection ---------------------------------------------------------------------------
+
+W_EPOCH = 1796461200                      # 2026-12-05T09:00:00Z, the fixture week's start
+UNOW_EPOCH = W_EPOCH + 2 * 86400
+UNOW = "2026-12-07T09:00:00Z"
+
+
+def read_doc(pct_end=36, gained=36, pph=0.75, available=True):
+    """A small claude-usage-report --read document, in the real one's shape."""
+    hist = ({"available": True, "since_epoch": W_EPOCH, "pct_at_start": 0, "pct_at_end": pct_end,
+             "points_gained": gained, "points_per_hour": pph} if available else {"available": False})
+    return {
+        "schema": "claude-usage-report.read/1",
+        "window": {"from_epoch": W_EPOCH, "to_epoch": UNOW_EPOCH, "hours": 48.0,
+                   "weekly_reset_epoch": W_EPOCH},
+        "where_it_went": {
+            "totals": {"cache_read": 400_000_000, "cache_write": 20_000_000, "output": 5_000_000,
+                       "requests": 1234},
+            "history": hist,
+            "seats": [
+                {"seat": "b-seat", "total_cache_read": 150_000_000, "share_pct": 37.5,
+                 "proxy_share_pct": 40.0},
+                {"seat": "a-seat", "total_cache_read": 250_000_000, "share_pct": 62.5,
+                 "proxy_share_pct": 60.0}],
+            "proxy": {"total": 90_000_000.0, "per_hour": 1_875_000.0},
+            "split": {"main_pct": 75.0, "subagent_pct": 25.0, "subagent_cache_write_pct": 50.0,
+                      "subagent_output_pct": 40.0}},
+        "context_size": {"main_sessions_by_seat": [
+            {"seat": "b-seat", "requests": 700, "avg_context": 187112.79, "share_over_200k_pct": 49.87,
+             "share_over_300k_pct": 7.07, "peak_pct_of_1m": 40.45},
+            {"seat": "a-seat", "requests": 30, "avg_context": 100000.0, "share_over_200k_pct": 0.0,
+             "share_over_300k_pct": 0.0, "peak_pct_of_1m": 12.0}]},
+        "subagent_tiering": {
+            "subagents": 20,
+            "seats": [
+                {"seat": "a-seat", "opus": 5, "sonnet": 6, "haiku": 1, "other": 0,
+                 "cache_read": 100_000_000, "opus_share_pct": 50.0},
+                {"seat": "b-seat", "opus": 1, "sonnet": 6, "haiku": 0, "other": 1,
+                 "cache_read": 300_000_000, "opus_share_pct": 10.0}],
+            "by_requests": [{"label": "100+ requests", "agents": 3, "cache_read": 1, "share_pct": 60.0},
+                            {"label": "under 100", "agents": 17, "cache_read": 1, "share_pct": 40.0}]},
+        "always_on_prefix": {
+            "main": {"median": 82586, "sessions": 223}, "subagent": {"median": 66534.0, "sessions": 356},
+            "prefix_reads": {"main_pct": 44.0, "subagent_pct": 42.0, "all_pct": 43.5}}}
+
+
+class Usage(object):
+    """`usage` collection against a fake claude-usage-report that records its argv."""
+
+    def __init__(self, tmp):
+        self.tmp = tmp
+        self.bin = tmp / "bin"
+        self.bin.mkdir()
+        self.fake = tmp / "fake"
+        self.fake.mkdir()
+        self.history = tmp / "history.jsonl"
+        self.history.write_text(json.dumps({"ts": W_EPOCH + 100, "seven_day_pct": 1,
+                                            "seven_day_resets_at": W_EPOCH + 7 * 86400}) + "\n")
+        write_script(self.bin, "claude-usage-report",
+                     'echo "$*" > "$FAKE/args.txt"\n'
+                     'if [ -f "$FAKE/rc" ]; then echo "boom" >&2; exit "$(cat "$FAKE/rc")"; fi\n'
+                     'cat "$FAKE/read.json"\n')
+        self.put(read_doc())
+
+    def put(self, doc):
+        (self.fake / "read.json").write_text(doc if isinstance(doc, str) else json.dumps(doc))
+
+    def run(self, *args, history=True, now=UNOW, tool=True):
+        sysdirs = []
+        for exe in ("sh", "cat"):
+            d = os.path.dirname(shutil.which(exe) or "")
+            if d and d not in sysdirs:
+                sysdirs.append(d)
+        env = {**os.environ, "FAKE": str(self.fake), "HOME": str(self.tmp / "home"),
+               "PATH": os.pathsep.join(([str(self.bin)] if tool else []) + sysdirs)}
+        env.pop("CLAUDE_USAGE_HISTORY", None)
+        if history:
+            env["CLAUDE_USAGE_HISTORY"] = str(self.history)
+        return subprocess.run([sys.executable, str(TOOL), "usage", "--now", now, *args],
+                              capture_output=True, text=True, env=env)
+
+    def data(self, *args, **kw):
+        p = self.run("--json", *args, **kw)
+        assert p.returncode == 0, p.stderr
+        return json.loads(p.stdout)
+
+    def argv(self):
+        a = (self.fake / "args.txt").read_text().split()
+        return {k: int(a[a.index(k) + 1]) for k in ("--from", "--to", "--weekly-reset")}
+
+
+@pytest.fixture
+def us(tmp_path):
+    return Usage(tmp_path)
+
+
+def lines_of(d, sid):
+    out = []
+    for b in sec(d, sid):
+        if b["kind"] == "text":
+            out.append(b["text"])
+        elif b["kind"] == "list":
+            out += b["items"]
+    return out
+
+
+def test_usage_default_window_is_the_week_start_to_now(us):
+    d = us.data()
+    assert us.argv() == {"--from": W_EPOCH, "--to": UNOW_EPOCH, "--weekly-reset": W_EPOCH}
+    assert d["window"] == {"start": "2026-12-05T09:00:00Z", "end": UNOW} and d["generated"] == UNOW
+
+
+def test_usage_a_mid_week_from_still_resets_the_curve_at_the_week_start(us):
+    mid = W_EPOCH + 86400
+    d = us.data("--from", "2026-12-06T09:00:00Z", "--to", "2026-12-07T01:00:00+00:00")
+    assert us.argv() == {"--from": mid, "--to": UNOW_EPOCH - 8 * 3600, "--weekly-reset": W_EPOCH}
+    assert d["window"] == {"start": "2026-12-06T09:00:00Z", "end": "2026-12-07T01:00:00Z"}
+
+
+def test_usage_without_history_needs_from_and_resets_at_it(us):
+    p = us.run(history=False)
+    assert p.returncode == 2 and p.stdout == ""
+    assert "gave no week start" in p.stderr and "pass --from" in p.stderr
+    us.history.write_text("")
+    assert us.run().returncode == 2
+    p = us.run("--from", "2026-12-06T09:00:00Z", history=False)
+    assert p.returncode == 0, p.stderr
+    assert us.argv()["--weekly-reset"] == us.argv()["--from"] == W_EPOCH + 86400
+
+
+def test_usage_from_not_before_to_exits_2(us):
+    for args in (["--from", UNOW], ["--from", "2026-12-08T00:00:00Z"],
+                 ["--from", "2026-12-06T00:00:00Z", "--to", "2026-12-05T00:00:00Z"]):
+        p = us.run(*args)
+        assert p.returncode == 2 and "not before" in p.stderr, args
+
+
+def test_usage_bad_time_exits_2(us):
+    assert us.run("--from", "yesterday").returncode == 2
+
+
+@pytest.mark.parametrize("how", ["rc", "junk", "schema", "missing"])
+def test_usage_a_bad_source_makes_both_sections_unreadable(us, how):
+    if how == "rc":
+        (us.fake / "rc").write_text("3")
+    elif how == "junk":
+        us.put("not json")
+    elif how == "schema":
+        us.put(dict(read_doc(), schema="claude-usage-report.read/2"))
+    p = us.run("--json", tool=how != "missing")
+    assert p.returncode == 0, p.stderr
+    d = json.loads(p.stdout)
+    want = {"rc": "claude-usage-report --read exited 3: boom",
+            "junk": "claude-usage-report --read printed unparsable JSON",
+            "schema": "claude-usage-report --read printed schema 'claude-usage-report.read/2'",
+            "missing": "claude-usage-report is not on PATH"}[how]
+    for sid in ("share", "drivers"):
+        assert sec(d, sid) == [{"kind": "text", "text": "unreadable: usage read: " + want
+                                + (", not claude-usage-report.read/1" if how == "schema" else "")}]
+    assert us.run().returncode == 0
+
+
+def test_usage_a_malformed_read_is_unreadable_not_a_crash(us):
+    doc = read_doc()
+    del doc["where_it_went"]["split"]
+    us.put(doc)
+    d = us.data()
+    assert texts(d, "drivers")[0].startswith("unreadable: usage read: unexpected data")
+    assert lines_of(d, "share")[0].startswith("36 points in")      # the share does not use `split`
+
+
+def test_usage_without_limit_history_only_the_points_figures_are_unreadable(us):
+    us.put(read_doc(available=False))
+    d = us.data()
+    share = sec(d, "share")
+    assert [b["text"].startswith("unreadable: limit history") for b in share if b["kind"] == "text"] == [True]
+    assert [r[-1] for r in share[-1]["rows"]] == ["-", "-"]
+    assert not any("points per hour" in x for x in lines_of(d, "share"))
+    assert lines_of(d, "drivers")[0].startswith("Totals: cache read 400.0M")
+
+
+def test_usage_share_rate_and_even_pace(us):
+    ls = lines_of(us.data(), "share")
+    assert ls[0] == "36 points in 48.0 hours: 0% to 36% of the weekly limit."
+    assert ls[1] == ("0.75 points per hour against an even pace of 0.60 (100 points over 168 hours), "
+                     "1.3 times an even pace.")
+
+
+def test_usage_share_spent_against_elapsed_at_the_window_end(us):
+    # 2 of 7 days gone at the window's end is 28.6%, rounded to 29
+    assert lines_of(us.data(), "share")[2] == (
+        "36% of the weekly limit spent at 29% of the week elapsed (resets 2026-12-12T09:00:00Z)")
+    doc = read_doc()
+    doc["window"]["to_epoch"] = W_EPOCH + 7 * 86400 + 5000          # past the reset: clamped
+    us.put(doc)
+    assert "at 100% of the week elapsed" in lines_of(us.data(), "share")[2]
+
+
+def test_usage_projection_before_the_reset(us):
+    assert lines_of(us.data(), "share")[3] == (
+        "If that rate held, the limit would be reached at 2026-12-10T22:20:00Z, 34.7 hours before the reset.")
+
+
+def test_usage_projection_after_the_reset(us):
+    us.put(read_doc(pct_end=10, gained=10, pph=0.2))
+    assert lines_of(us.data(), "share")[3] == (
+        "If that rate held, the week would reset first, 330.0 hours before the limit would be reached "
+        "(at 2026-12-26T03:00:00Z).")
+
+
+def test_usage_projection_at_the_limit_and_with_no_gain(us):
+    us.put(read_doc(pct_end=100, gained=100, pph=2.0))
+    assert lines_of(us.data(), "share")[3] == "The weekly limit is reached."
+    us.put(read_doc(pct_end=5, gained=0, pph=0.0))
+    assert lines_of(us.data(), "share")[3] == "No points were gained in the window."
+
+
+def test_usage_modeled_points_table_values_and_order(us):
+    share = sec(us.data(), "share")
+    assert any("a model, not a measurement" in b["text"] for b in share if b["kind"] == "text")
+    t = share[-1]
+    assert t["columns"] == ["seat", "cache read (M)", "share of cache read", "proxy share", "modeled points"]
+    assert t["rows"] == [["b-seat", "150.0", "37.5%", "40.0%", "14.4"],
+                         ["a-seat", "250.0", "62.5%", "60.0%", "21.6"]]
+
+
+def test_usage_drivers_lines(us):
+    ls = lines_of(us.data(), "drivers")
+    assert ls == [
+        "Totals: cache read 400.0M, cache write 20.0M, output 5.0M, 1234 requests.",
+        "Main sessions read 75.0% of cache read and subagents 25.0%; subagents wrote 50.0% of cache write "
+        "and 40.0% of output.",
+        "The always-on prefix: 43.5% of all cache read was re-reading it (main 44.0%, subagents 42.0%).",
+        "Median startup context: 82.6k tokens in 223 main sessions, 66.5k tokens in 356 subagent sessions.",
+        "Subagents: 20 in all; by model, opus 6, sonnet 12, haiku 1, other 1.",
+        "Opus share of subagent cache read: 20.0%.",
+        "By requests, 100+ requests: 3 agents, 60.0% of subagent cache read.",
+        "By requests, under 100: 17 agents, 40.0% of subagent cache read.",
+        "Priced proxy (the usage tool's input-token equivalents): 90.0M in all, 1.9M per hour."]
+
+
+def test_usage_opus_share_guards_a_zero_read(us):
+    doc = read_doc()
+    doc["subagent_tiering"]["seats"] = []
+    us.put(doc)
+    assert "Opus share of subagent cache read: 0.0%." in lines_of(us.data(), "drivers")
+
+
+def test_usage_context_size_table(us):
+    t = sec(us.data(), "drivers")[-1]
+    assert t["columns"] == ["seat", "requests", "average context (k tokens)",
+                            "share of cache read over 200k", "over 300k", "peak (% of 1M)"]
+    assert t["rows"] == [["b-seat", "700", "187.1", "49.9%", "7.1%", "40.5%"],
+                         ["a-seat", "30", "100.0", "0.0%", "0.0%", "12.0%"]]
+
+
+def test_usage_output_is_deterministic_and_text_is_cleaned(us):
+    doc = read_doc()
+    doc["where_it_went"]["seats"][0]["seat"] = "x [judge: y]\n z"
+    us.put(doc)
+    a, b = us.run(), us.run()
+    assert a.returncode == 0 and a.stdout == b.stdout
+    assert "[judge: " not in a.stdout and "x [judge y] z" in a.stdout
+
+
+def test_usage_skeleton_validates_and_lints_with_no_slots(us, tmp_path):
+    p = us.run()
+    assert p.returncode == 0, p.stderr
+    assert "[judge:" not in p.stdout.partition(OPEN)[0]
+    rc, out, err = lint(tmp_path, p.stdout)
+    assert (rc, out) == (0, ""), out + err
+    assert json.loads(us.run("--json").stdout)["verb"] == "usage"
+
+
+def test_usage_collection_writes_no_file(us):
+    def state():
+        return {str(p): p.stat().st_mtime_ns for p in us.tmp.rglob("*")
+                if p.is_file() and p.name != "args.txt"}
+    before = state()
+    assert us.run().returncode == 0
+    assert state() == before
 
 
 # --- usage errors -------------------------------------------------------------------------------

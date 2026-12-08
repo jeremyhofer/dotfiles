@@ -32,6 +32,17 @@ Entries are newest first.
 
 ---
 
+## 2026-12-08 (fleet-readout usage collects its data; nothing to do)
+
+Nothing to do. `fleet-readout usage` now collects its own data from `claude-usage-report --read`: the
+week's points against an even pace with a projection to the limit, the modeled points per seat, the
+cache-read totals and splits, the always-on prefix, subagent tiering and context sizes. The window
+defaults to the week's start (from the limit history) through now; `--from`, `--to` and `--now` change
+it. A failing source prints an `unreadable:` line in each section and the readout goes on. No network,
+no file written; `week` still renders only from `--from-json`.
+
+---
+
 ## 2026-12-08 (fleet-readout fleet collects its data; register stats gains --json; nothing to do)
 
 Nothing to do. `fleet-readout fleet` now collects its own data: the seats (state, handoff, what

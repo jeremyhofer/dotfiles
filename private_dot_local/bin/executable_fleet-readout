@@ -11,12 +11,13 @@ slot. `lint` then checks the finished readout against its skeleton.
 
     fleet-readout <verb> --from-json FILE [--json]    verb: week | usage | fleet | closure
     fleet-readout closure [--register PREFIX] [--human NAME]... [--now ISO] [--json]
+    fleet-readout usage [--from ISO] [--to ISO] [--now ISO] [--json]
     fleet-readout fleet [--now ISO] [--alerts FILE] [--apply FILE]... [--node FILE]... [--json]
     fleet-readout lint READOUT.md
 
-STATE OF THE BUILD. Each verb renders from a JSON data file (--from-json). `closure` and `fleet`
-also collect their own data (below); `week` and `usage` do not yet, so without --from-json they exit
-2 and say so.
+STATE OF THE BUILD. Each verb renders from a JSON data file (--from-json). `closure`, `fleet` and
+`usage` also collect their own data (below); `week` does not yet, so without --from-json it exits 2
+and says so.
 
 CLOSURE COLLECTION. Without --from-json, `closure` reads every repository the fleet manifest
 declares (`fleet-decl --values path`; a relative path is relative to $FLEET_DEVEL_ROOT, else
@@ -36,6 +37,38 @@ and none is open), `stale: <health line>` for each quiet-folder or standing find
 entry, `over the roll-off size`. Text taken from an entry has its whitespace collapsed and any
 `[judge:` defused, so it cannot break the data rules. --now ISO fixes the generation time (the
 window's start and end too). No network is used and no file is written.
+
+USAGE COLLECTION. Without --from-json, `usage` makes no network call and writes no file. Its one
+source is `claude-usage-report --read --from E --to E --weekly-reset E --json` (bare epochs), which
+must be on PATH. The window: the week's start W is the reset R minus 7 days, R being the newest usable
+line's `seven_day_resets_at` in $CLAUDE_USAGE_HISTORY (default
+~/.local/state/claude-usage/history.jsonl, read as in `fleet`'s window section). --from defaults to W
+and --to to --now (default: now, UTC); --weekly-reset is always W, so the percentage curve does not
+restart at a sub-window. When the history cannot give W, --from stands in for it, and with no --from
+either that is fatal (exit 2, a message on stderr, as for a --from not before --to or a time that is
+not ISO 8601). `window.start` and `window.end` are the window's bounds, `generated` is --now. The
+sections are mechanical, each built by its own function from the parsed read:
+
+  share       from the limit history: the points gained in the window's hours, the pace in points
+              per hour against an even 0.60 (100 points over 168 hours) and as a multiple of it, the
+              spending against the share of the week elapsed at the window's end (resets at W + 7
+              days), a projection of when the limit would be reached at that rate and how many hours
+              before or after the reset (or that the limit is reached, or that no points were
+              gained), and a table per seat: cache read in millions, share of cache read, share of
+              the priced proxy, and modeled points (the window's points times the proxy share, a
+              model, not a measurement).
+  drivers     the totals (cache read, cache write, output, requests; tokens in millions), the main
+              against subagent split of cache read and the subagents' share of cache write and
+              output, the always-on prefix's share of cache read with the median startup context and
+              session counts, the subagents (count, count by model, the Opus share of their cache
+              read over all seats, each request-count bucket), a table of main sessions per seat
+              (requests, average context, share of cache read over 200k and 300k, peak as a share of
+              1M tokens), and the priced proxy (input-token equivalents) in all and per hour.
+
+claude-usage-report missing, failing, printing unparsable JSON or another schema than
+`claude-usage-report.read/1` makes each section one `unreadable: usage read: <why>` block, and the
+readout prints. A read with no limit history (`where_it_went.history.available` false) makes only
+the share's points figures an unreadable block: its table prints with `-` for modeled points.
 
 FLEET COLLECTION. Without --from-json, `fleet` makes no network call and writes no file. What needs
 the network or another machine is a FILE the caller produced and passes in. A section whose input is
@@ -1092,29 +1125,40 @@ def sec_apply(files):
     return blocks + bad
 
 
+WEEK = 7 * 86400
+
+
+def read_history():
+    """(recs, usable, path) from the limit history ($CLAUDE_USAGE_HISTORY, default
+    ~/.local/state/claude-usage/history.jsonl): every reading, and those that carry a reset time.
+    CollectError when the file cannot be read or holds no usable line."""
+    path = os.environ.get("CLAUDE_USAGE_HISTORY") or os.path.join(
+        os.environ.get("HOME", ""), ".local", "state", "claude-usage", "history.jsonl")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            raw = fh.read().splitlines()
+    except (OSError, UnicodeDecodeError) as exc:
+        raise CollectError("cannot read %s: %s" % (path, getattr(exc, "strerror", None) or exc))
+    recs = []
+    for ln in raw:
+        try:
+            r = json.loads(ln)
+        except ValueError:
+            continue
+        if isinstance(r, dict) and isinstance(r.get("ts"), (int, float)):
+            recs.append(r)
+    usable = [r for r in recs if isinstance(r.get("seven_day_resets_at"), (int, float))
+              and not isinstance(r.get("seven_day_resets_at"), bool)]
+    if not usable:
+        raise CollectError("no usable line in %s" % path)
+    return recs, usable, path
+
+
 def sec_window(now_dt):
     def build():
-        path = os.environ.get("CLAUDE_USAGE_HISTORY") or os.path.join(
-            os.environ.get("HOME", ""), ".local", "state", "claude-usage", "history.jsonl")
-        try:
-            with open(path, encoding="utf-8") as fh:
-                raw = fh.read().splitlines()
-        except (OSError, UnicodeDecodeError) as exc:
-            raise CollectError("cannot read %s: %s" % (path, getattr(exc, "strerror", None) or exc))
-        recs = []
-        for ln in raw:
-            try:
-                r = json.loads(ln)
-            except ValueError:
-                continue
-            if isinstance(r, dict) and isinstance(r.get("ts"), (int, float)):
-                recs.append(r)
-        usable = [r for r in recs if isinstance(r.get("seven_day_resets_at"), (int, float))
-                  and not isinstance(r.get("seven_day_resets_at"), bool)]
-        if not usable:
-            raise CollectError("no usable line in %s" % path)
+        recs, usable, path = read_history()
         reset = usable[-1]["seven_day_resets_at"]
-        week = 7 * 86400
+        week = WEEK
         now = now_dt.timestamp()
         pcts = [r["seven_day_pct"] for r in recs
                 if reset - week <= r["ts"] <= now and isinstance(r.get("seven_day_pct"), (int, float))]
@@ -1177,6 +1221,163 @@ def collect_fleet(now, alerts, applies, nodes, skip_tags=("external",)):
                          for sid, title in VERBS["fleet"]["sections"]]}
 
 
+# --- usage collection --------------------------------------------------------------------------
+
+READ_SCHEMA = "claude-usage-report.read/1"
+EVEN_PACE = 100.0 / 168         # points per hour when the weekly limit is spent evenly
+
+
+def _mtok(n):
+    return "%.1fM" % (n / 1e6)
+
+
+def _pct(x):
+    return "%.1f%%" % x
+
+
+def _hours(x):
+    return "%.1f" % x
+
+
+def sec_share(read):
+    """Section 1 from a claude-usage-report --read document: the points the window gained, the pace
+    against an even one, the week's spending, a projection and the per-seat modeled points."""
+    w, h = read["window"], read["where_it_went"]["history"]
+    seats = read["where_it_went"]["seats"]
+    available = bool(h.get("available"))
+    blocks = []
+    gained = 0
+    if available:
+        gained, rate = h["points_gained"], h["points_per_hour"]
+        at_end = h["pct_at_end"]
+        reset = w["weekly_reset_epoch"] + WEEK
+        elapsed = min(100.0, max(0.0, (w["to_epoch"] - w["weekly_reset_epoch"]) / WEEK * 100))
+        blocks.append({"kind": "text", "text": "%g points in %s hours: %g%% to %g%% of the weekly limit."
+                       % (gained, _hours(w["hours"]), h["pct_at_start"], at_end)})
+        blocks.append({"kind": "text", "text": "%.2f points per hour against an even pace of 0.60 "
+                       "(100 points over 168 hours), %.1f times an even pace." % (rate, rate / EVEN_PACE)})
+        blocks.append({"kind": "text", "text": "%d%% of the weekly limit spent at %d%% of the week elapsed "
+                       "(resets %s)" % (int(at_end + 0.5), int(elapsed + 0.5), _epoch_iso(reset))})
+        if at_end >= 100:
+            blocks.append({"kind": "text", "text": "The weekly limit is reached."})
+        elif rate > 0:
+            hit = w["to_epoch"] + (100 - at_end) / rate * 3600
+            gap = (reset - hit) / 3600
+            when = _epoch_iso(int(round(hit)))
+            if gap >= 0:
+                text = ("If that rate held, the limit would be reached at %s, %s hours before the reset."
+                        % (when, _hours(gap)))
+            else:
+                text = ("If that rate held, the week would reset first, %s hours before the limit "
+                        "would be reached (at %s)." % (_hours(-gap), when))
+            blocks.append({"kind": "text", "text": text})
+        else:
+            blocks.append({"kind": "text", "text": "No points were gained in the window."})
+        blocks.append({"kind": "text", "text": "Modeled points split the window's points by each seat's "
+                       "share of the priced proxy: a model, not a measurement, since the limit reports "
+                       "one fleet-wide number."})
+    else:
+        blocks.append(_unreadable("limit history", "none was available for the window, so there are "
+                                  "no points figures"))
+    if seats:
+        blocks.append({"kind": "table",
+                       "columns": ["seat", "cache read (M)", "share of cache read", "proxy share",
+                                   "modeled points"],
+                       "rows": [[_clean(str(x["seat"])) or "-", "%.1f" % (x["total_cache_read"] / 1e6),
+                                 _pct(x["share_pct"]), _pct(x["proxy_share_pct"]),
+                                 "%.1f" % (gained * x["proxy_share_pct"] / 100) if available else "-"]
+                                for x in seats]})
+    return blocks
+
+
+def sec_drivers(read):
+    """Section 2 from a claude-usage-report --read document: what the tokens were, and where they went."""
+    wi = read["where_it_went"]
+    t, sp, px = wi["totals"], wi["split"], wi["proxy"]
+    ao, tier = read["always_on_prefix"], read["subagent_tiering"]
+    pr = ao["prefix_reads"]
+    totals = {k: sum(int(x.get(k, 0)) for x in tier["seats"]) for k in ("opus", "sonnet", "haiku", "other")}
+    reads = sum(x["cache_read"] for x in tier["seats"])
+    opus = sum(x["cache_read"] * x["opus_share_pct"] / 100.0 for x in tier["seats"])
+    items = [
+        "Totals: cache read %s, cache write %s, output %s, %d requests."
+        % (_mtok(t["cache_read"]), _mtok(t["cache_write"]), _mtok(t["output"]), t["requests"]),
+        "Main sessions read %s of cache read and subagents %s; subagents wrote %s of cache write and "
+        "%s of output." % (_pct(sp["main_pct"]), _pct(sp["subagent_pct"]),
+                           _pct(sp["subagent_cache_write_pct"]), _pct(sp["subagent_output_pct"])),
+        "The always-on prefix: %s of all cache read was re-reading it (main %s, subagents %s)."
+        % (_pct(pr["all_pct"]), _pct(pr["main_pct"]), _pct(pr["subagent_pct"])),
+        "Median startup context: %.1fk tokens in %d main sessions, %.1fk tokens in %d subagent sessions."
+        % (ao["main"]["median"] / 1000.0, ao["main"]["sessions"],
+           ao["subagent"]["median"] / 1000.0, ao["subagent"]["sessions"]),
+        "Subagents: %d in all; by model, opus %d, sonnet %d, haiku %d, other %d."
+        % (tier["subagents"], totals["opus"], totals["sonnet"], totals["haiku"], totals["other"]),
+        "Opus share of subagent cache read: %s." % _pct(opus / reads * 100 if reads else 0.0),
+    ]
+    for b in tier["by_requests"]:
+        items.append(_clean("By requests, %s: %d agents, %s of subagent cache read."
+                            % (b["label"], b["agents"], _pct(b["share_pct"]))))
+    items.append("Priced proxy (the usage tool's input-token equivalents): %s in all, %s per hour."
+                 % (_mtok(px["total"]), _mtok(px["per_hour"])))
+    blocks = [{"kind": "list", "items": items}]
+    rows = read["context_size"]["main_sessions_by_seat"]
+    if rows:
+        blocks.append({"kind": "table",
+                       "columns": ["seat", "requests", "average context (k tokens)",
+                                   "share of cache read over 200k", "over 300k", "peak (% of 1M)"],
+                       "rows": [[_clean(str(x["seat"])) or "-", str(int(x["requests"])),
+                                 "%.1f" % (x["avg_context"] / 1000.0), _pct(x["share_over_200k_pct"]),
+                                 _pct(x["share_over_300k_pct"]), _pct(x["peak_pct_of_1m"])]
+                                for x in rows]})
+    else:
+        blocks.append({"kind": "text", "text": "No main sessions in the window."})
+    return blocks
+
+
+def _week_start():
+    """(epoch of the week's start, None), or (None, why) when the history cannot give it."""
+    try:
+        _, usable, _ = read_history()
+    except CollectError as exc:
+        return None, str(exc)
+    return usable[-1]["seven_day_resets_at"] - WEEK, None
+
+
+def _usage_read(t0, t1, wr):
+    d = _json_out(["claude-usage-report", "--read", "--from", str(t0), "--to", str(t1),
+                   "--weekly-reset", str(wr), "--json"], "claude-usage-report --read")
+    if not isinstance(d, dict) or d.get("schema") != READ_SCHEMA:
+        raise CollectError("claude-usage-report --read printed schema %r, not %s"
+                           % (d.get("schema") if isinstance(d, dict) else None, READ_SCHEMA))
+    return d
+
+
+def collect_usage(frm, to, now_dt):
+    """The usage readout's data. frm and to are datetimes or None (default: the week's start, now)."""
+    week, why = _week_start()
+    if frm is None:
+        if week is None:
+            raise CollectError("the limit history gave no week start (%s); pass --from" % why)
+        frm = datetime.datetime.fromtimestamp(week, datetime.timezone.utc)
+    to = to or now_dt
+    if frm >= to:
+        raise CollectError("--from %s is not before --to %s" % (frm.strftime(ISO_FMT), to.strftime(ISO_FMT)))
+    t0, t1 = int(frm.timestamp()), int(to.timestamp())
+    try:
+        read = _usage_read(t0, t1, int(week) if week is not None else t0)
+        err = None
+    except CollectError as exc:
+        read, err = None, exc
+    blocks = {}
+    for sid, fn in (("share", sec_share), ("drivers", sec_drivers)):
+        blocks[sid] = [_unreadable("usage read", err)] if err else _guard("usage read", lambda: fn(read))
+    return {"schema": SCHEMA, "verb": "usage",
+            "window": {"start": frm.strftime(ISO_FMT), "end": to.strftime(ISO_FMT)},
+            "generated": now_dt.strftime(ISO_FMT),
+            "sections": [{"id": sid, "title": title, "blocks": blocks[sid]}
+                         for sid, title in VERBS["usage"]["sections"]]}
+
+
 # --- command line -------------------------------------------------------------------------------
 
 def main(argv):
@@ -1193,6 +1394,11 @@ def main(argv):
             sp.add_argument("--human", action="append", metavar="NAME",
                             help="a person a Next action may name (repeatable; default: the first "
                                  "word of git's user.name)")
+            sp.add_argument("--now", metavar="ISO", help="the generation time (default: now, UTC)")
+        if v == "usage":
+            sp.add_argument("--from", dest="from_", metavar="ISO", help="the window's start "
+                            "(default: the week's start, from the limit history)")
+            sp.add_argument("--to", metavar="ISO", help="the window's end (default: --now)")
             sp.add_argument("--now", metavar="ISO", help="the generation time (default: now, UTC)")
         if v == "fleet":
             sp.add_argument("--now", metavar="ISO", help="the generation time; the window is the 24 "
@@ -1211,13 +1417,18 @@ def main(argv):
     a = ap.parse_args(argv)
     if a.cmd == "lint":
         return run_lint(a.readout)
-    if not a.from_json and a.cmd not in ("closure", "fleet"):
+    if not a.from_json and a.cmd not in ("closure", "fleet", "usage"):
         sys.stderr.write("fleet-readout: data collection for %s is not built yet; pass --from-json\n" % a.cmd)
         return 2
     try:
         if a.from_json:
             with open(a.from_json, encoding="utf-8") as fh:
                 data = validate(json.load(fh), a.cmd)
+        elif a.cmd == "usage":
+            now_dt = (_parse_iso(a.now) if a.now else datetime.datetime.now(datetime.timezone.utc)
+                      ).replace(microsecond=0)
+            data = validate(collect_usage(_parse_iso(a.from_) if a.from_ else None,
+                                          _parse_iso(a.to) if a.to else None, now_dt), "usage")
         elif a.cmd == "fleet":
             now = a.now or datetime.datetime.now(datetime.timezone.utc).strftime(ISO_FMT)
             skip = tuple(a.skip_tag) if a.skip_tag is not None else ("external",)
