@@ -40,13 +40,16 @@ window's start and end too). No network is used and no file is written.
 
 USAGE COLLECTION. Without --from-json, `usage` makes no network call and writes no file. Its one
 source is `claude-usage-report --read --from E --to E --weekly-reset E --json` (bare epochs), which
-must be on PATH. The window: the week's start W is the reset R minus 7 days, R being the newest usable
-line's `seven_day_resets_at` in $CLAUDE_USAGE_HISTORY (default
-~/.local/state/claude-usage/history.jsonl, read as in `fleet`'s window section). --from defaults to W
-and --to to --now (default: now, UTC); --weekly-reset is always W, so the percentage curve does not
-restart at a sub-window. When the history cannot give W, --from stands in for it, and with no --from
-either that is fatal (exit 2, a message on stderr, as for a --from not before --to or a time that is
-not ISO 8601). `window.start` and `window.end` are the window's bounds, `generated` is --now. The
+must be on PATH. The window: --to defaults to --now (default: now, UTC). The week the window belongs
+to is found from --to: among the usable lines (a `ts` and a `seven_day_resets_at`) of
+$CLAUDE_USAGE_HISTORY (default ~/.local/state/claude-usage/history.jsonl, read as in `fleet`'s window
+section), the newest line with ts at or before --to gives the reset R, and the week's start W is R minus
+7 days; with no such line, the newest usable line overall gives R; a W after --to counts as no W.
+--from defaults to W; a --from before W is fatal, since the window would cross the weekly reset (exit 2,
+a message on stderr naming the reset, to split the window there). --weekly-reset is always W, so the
+percentage curve does not restart at a sub-window and a window in an earlier week is read against that
+week. When the history cannot give W, --from stands in for it, and with no --from either that is fatal
+(exit 2, a message on stderr, as for a --from not before --to or a time that is not ISO 8601). `window.start` and `window.end` are the window's bounds, `generated` is --now. The
 sections are mechanical, each built by its own function from the parsed read:
 
   share       from the limit history: the points gained in the window's hours, the pace in points
@@ -67,8 +70,12 @@ sections are mechanical, each built by its own function from the parsed read:
 
 claude-usage-report missing, failing, printing unparsable JSON or another schema than
 `claude-usage-report.read/1` makes each section one `unreadable: usage read: <why>` block, and the
-readout prints. A read with no limit history (`where_it_went.history.available` false) makes only
-the share's points figures an unreadable block: its table prints with `-` for modeled points.
+readout prints. A read with no limit history (`where_it_went.history.available` false), or one whose
+points gained, start or end percentage or points per hour is null (no limit reading in the window),
+makes only the share's points figures one `unreadable: limit history: <why>` block: its table prints
+with `-` for modeled points. The subagent request-count buckets are nested ("150+ requests" lies inside
+"100+ requests"), so they print as one line saying so when the labels are the three the tool uses, and
+as `<label>: <n> agents, <x>%` joined by `; ` otherwise.
 
 FLEET COLLECTION. Without --from-json, `fleet` makes no network call and writes no file. What needs
 the network or another machine is a FILE the caller produced and passes in. A section whose input is
@@ -1244,7 +1251,8 @@ def sec_share(read):
     against an even one, the week's spending, a projection and the per-seat modeled points."""
     w, h = read["window"], read["where_it_went"]["history"]
     seats = read["where_it_went"]["seats"]
-    available = bool(h.get("available"))
+    figures = [h.get(k) for k in ("points_gained", "pct_at_start", "pct_at_end", "points_per_hour")]
+    available = bool(h.get("available")) and all(isinstance(x, (int, float)) for x in figures)
     blocks = []
     gained = 0
     if available:
@@ -1257,7 +1265,7 @@ def sec_share(read):
         blocks.append({"kind": "text", "text": "%.2f points per hour against an even pace of 0.60 "
                        "(100 points over 168 hours), %.1f times an even pace." % (rate, rate / EVEN_PACE)})
         blocks.append({"kind": "text", "text": "%d%% of the weekly limit spent at %d%% of the week elapsed "
-                       "(resets %s)" % (int(at_end + 0.5), int(elapsed + 0.5), _epoch_iso(reset))})
+                       "(resets %s)." % (int(at_end + 0.5), int(elapsed + 0.5), _epoch_iso(reset))})
         if at_end >= 100:
             blocks.append({"kind": "text", "text": "The weekly limit is reached."})
         elif rate > 0:
@@ -1277,8 +1285,9 @@ def sec_share(read):
                        "share of the priced proxy: a model, not a measurement, since the limit reports "
                        "one fleet-wide number."})
     else:
-        blocks.append(_unreadable("limit history", "none was available for the window, so there are "
-                                  "no points figures"))
+        why = ("none was available for the window" if not h.get("available")
+               else "no limit reading in the window")
+        blocks.append(_unreadable("limit history", why + ", so there are no points figures"))
     if seats:
         blocks.append({"kind": "table",
                        "columns": ["seat", "cache read (M)", "share of cache read", "proxy share",
@@ -1314,9 +1323,17 @@ def sec_drivers(read):
         % (tier["subagents"], totals["opus"], totals["sonnet"], totals["haiku"], totals["other"]),
         "Opus share of subagent cache read: %s." % _pct(opus / reads * 100 if reads else 0.0),
     ]
-    for b in tier["by_requests"]:
-        items.append(_clean("By requests, %s: %d agents, %s of subagent cache read."
-                            % (b["label"], b["agents"], _pct(b["share_pct"]))))
+    bks = tier["by_requests"]
+    if bks:
+        if [b["label"] for b in bks] == ["150+ requests", "100+ requests", "under 100"]:
+            # the buckets are nested: the first is inside the second
+            parts = ["%d agents with %s read %s" % (bks[0]["agents"], bks[0]["label"], _pct(bks[0]["share_pct"])),
+                     "%d with %s (those included) read %s" % (bks[1]["agents"], bks[1]["label"],
+                                                              _pct(bks[1]["share_pct"])),
+                     "%d %s read %s" % (bks[2]["agents"], bks[2]["label"], _pct(bks[2]["share_pct"]))]
+        else:
+            parts = ["%s: %d agents, %s" % (b["label"], b["agents"], _pct(b["share_pct"])) for b in bks]
+        items.append(_clean("Subagent cache read by agent size: %s." % "; ".join(parts)))
     items.append("Priced proxy (the usage tool's input-token equivalents): %s in all, %s per hour."
                  % (_mtok(px["total"]), _mtok(px["per_hour"])))
     blocks = [{"kind": "list", "items": items}]
@@ -1334,13 +1351,24 @@ def sec_drivers(read):
     return blocks
 
 
-def _week_start():
-    """(epoch of the week's start, None), or (None, why) when the history cannot give it."""
+def _week_start(to_epoch):
+    """(epoch of the week's start, None), or (None, why) when the history cannot give it. The week is
+    that of the newest usable line at or before to_epoch, else of the newest usable line."""
     try:
         _, usable, _ = read_history()
     except CollectError as exc:
         return None, str(exc)
-    return usable[-1]["seven_day_resets_at"] - WEEK, None
+    line = usable[-1]
+    before = [r for r in usable if r["ts"] <= to_epoch]
+    if before:
+        line = before[0]
+        for r in before:
+            if r["ts"] >= line["ts"]:
+                line = r
+    start = line["seven_day_resets_at"] - WEEK
+    if start > to_epoch:
+        return None, "the week the limit history names starts after --to"
+    return start, None
 
 
 def _usage_read(t0, t1, wr):
@@ -1354,12 +1382,15 @@ def _usage_read(t0, t1, wr):
 
 def collect_usage(frm, to, now_dt):
     """The usage readout's data. frm and to are datetimes or None (default: the week's start, now)."""
-    week, why = _week_start()
+    to = to or now_dt
+    week, why = _week_start(int(to.timestamp()))
     if frm is None:
         if week is None:
             raise CollectError("the limit history gave no week start (%s); pass --from" % why)
         frm = datetime.datetime.fromtimestamp(week, datetime.timezone.utc)
-    to = to or now_dt
+    elif week is not None and int(frm.timestamp()) < week:
+        raise CollectError("the window crosses the weekly reset at %s; split it there"
+                           % _epoch_iso(week))
     if frm >= to:
         raise CollectError("--from %s is not before --to %s" % (frm.strftime(ISO_FMT), to.strftime(ISO_FMT)))
     t0, t1 = int(frm.timestamp()), int(to.timestamp())

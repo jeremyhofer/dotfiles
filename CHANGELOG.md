@@ -38,7 +38,7 @@ Nothing to do. `fleet-readout usage` now collects its own data from `claude-usag
 week's points against an even pace with a projection to the limit, the modeled points per seat, the
 cache-read totals and splits, the always-on prefix, subagent tiering and context sizes. The window
 defaults to the week's start (from the limit history) through now; `--from`, `--to` and `--now` change
-it. A failing source prints an `unreadable:` line in each section and the readout goes on. No network,
+it, and the week is the one `--to` falls in (a `--from` before that week's start exits 2). A failing source prints an `unreadable:` line in each section and the readout goes on. No network,
 no file written; `week` still renders only from `--from-json`.
 
 ---

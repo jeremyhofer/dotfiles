@@ -1440,6 +1440,51 @@ def test_usage_without_history_needs_from_and_resets_at_it(us):
     assert us.argv()["--weekly-reset"] == us.argv()["--from"] == W_EPOCH + 86400
 
 
+PREV = W_EPOCH - 7 * 86400        # the week before the fixture week
+
+
+def two_weeks(us, lines=None):
+    lines = lines or [(PREV + 100, W_EPOCH), (W_EPOCH + 100, W_EPOCH + 7 * 86400)]
+    us.history.write_text("".join(json.dumps({"ts": t, "seven_day_pct": 1, "seven_day_resets_at": r}) + "\n"
+                                  for t, r in lines))
+
+
+def test_usage_the_week_is_found_from_to_not_from_the_newest_line(us):
+    two_weeks(us)
+    d = us.data("--to", "2026-11-29T09:00:00Z")                  # PREV + 1 day
+    assert us.argv() == {"--from": PREV, "--to": PREV + 86400, "--weekly-reset": PREV}
+    assert d["window"]["start"] == "2026-11-28T09:00:00Z"
+    p = us.run("--from", "2026-11-28T09:00:00Z", "--to", "2026-11-29T09:00:00Z")
+    assert p.returncode == 0, p.stderr
+    assert us.argv() == {"--from": PREV, "--to": PREV + 86400, "--weekly-reset": PREV}
+    us.data()                                                    # now: the later week again
+    assert us.argv()["--weekly-reset"] == W_EPOCH
+
+
+def test_usage_a_from_before_the_week_start_crosses_the_reset_and_exits_2(us):
+    two_weeks(us)
+    p = us.run("--from", "2026-12-04T09:00:00Z")
+    assert p.returncode == 2 and p.stdout == ""
+    assert "crosses the weekly reset at 2026-12-05T09:00:00Z" in p.stderr and "split" in p.stderr
+    assert us.run("--from", "2026-12-05T09:00:00Z").returncode == 0      # at W is fine
+
+
+def test_usage_with_no_line_at_or_before_to_the_newest_line_gives_the_week(us):
+    two_weeks(us, [(W_EPOCH + 3 * 86400, W_EPOCH + 7 * 86400)])         # the only line is after --to
+    d = us.data("--to", "2026-12-06T09:00:00Z")
+    assert us.argv() == {"--from": W_EPOCH, "--to": W_EPOCH + 86400, "--weekly-reset": W_EPOCH}
+    assert d["window"]["start"] == "2026-12-05T09:00:00Z"
+
+
+def test_usage_a_week_that_starts_after_to_counts_as_no_week_start(us):
+    two_weeks(us, [(PREV, W_EPOCH + 7 * 86400)])                        # its week starts at W_EPOCH
+    p = us.run("--to", "2026-12-04T09:00:00Z")
+    assert p.returncode == 2 and "gave no week start" in p.stderr
+    p = us.run("--from", "2026-12-03T09:00:00Z", "--to", "2026-12-04T09:00:00Z")
+    assert p.returncode == 0, p.stderr
+    assert us.argv()["--weekly-reset"] == us.argv()["--from"]
+
+
 def test_usage_from_not_before_to_exits_2(us):
     for args in (["--from", UNOW], ["--from", "2026-12-08T00:00:00Z"],
                  ["--from", "2026-12-06T00:00:00Z", "--to", "2026-12-05T00:00:00Z"]):
@@ -1491,6 +1536,19 @@ def test_usage_without_limit_history_only_the_points_figures_are_unreadable(us):
     assert lines_of(d, "drivers")[0].startswith("Totals: cache read 400.0M")
 
 
+@pytest.mark.parametrize("key", ["points_gained", "pct_at_start", "pct_at_end", "points_per_hour"])
+def test_usage_a_null_history_figure_is_the_unreadable_block_not_a_crash(us, key):
+    doc = read_doc()
+    doc["where_it_went"]["history"][key] = None
+    us.put(doc)
+    d = us.data()
+    share = sec(d, "share")
+    assert [b["text"] for b in share if b["kind"] == "text"] == [
+        "unreadable: limit history: no limit reading in the window, so there are no points figures"]
+    assert [r[-1] for r in share[-1]["rows"]] == ["-", "-"]
+    assert lines_of(d, "drivers")[0].startswith("Totals: cache read 400.0M")
+
+
 def test_usage_share_rate_and_even_pace(us):
     ls = lines_of(us.data(), "share")
     assert ls[0] == "36 points in 48.0 hours: 0% to 36% of the weekly limit."
@@ -1501,7 +1559,7 @@ def test_usage_share_rate_and_even_pace(us):
 def test_usage_share_spent_against_elapsed_at_the_window_end(us):
     # 2 of 7 days gone at the window's end is 28.6%, rounded to 29
     assert lines_of(us.data(), "share")[2] == (
-        "36% of the weekly limit spent at 29% of the week elapsed (resets 2026-12-12T09:00:00Z)")
+        "36% of the weekly limit spent at 29% of the week elapsed (resets 2026-12-12T09:00:00Z).")
     doc = read_doc()
     doc["window"]["to_epoch"] = W_EPOCH + 7 * 86400 + 5000          # past the reset: clamped
     us.put(doc)
@@ -1546,9 +1604,35 @@ def test_usage_drivers_lines(us):
         "Median startup context: 82.6k tokens in 223 main sessions, 66.5k tokens in 356 subagent sessions.",
         "Subagents: 20 in all; by model, opus 6, sonnet 12, haiku 1, other 1.",
         "Opus share of subagent cache read: 20.0%.",
-        "By requests, 100+ requests: 3 agents, 60.0% of subagent cache read.",
-        "By requests, under 100: 17 agents, 40.0% of subagent cache read.",
+        "Subagent cache read by agent size: 100+ requests: 3 agents, 60.0%; under 100: 17 agents, 40.0%.",
         "Priced proxy (the usage tool's input-token equivalents): 90.0M in all, 1.9M per hour."]
+
+
+def test_usage_request_buckets_are_one_line_naming_the_nesting(us):
+    doc = read_doc()
+    doc["subagent_tiering"]["by_requests"] = [
+        {"label": "150+ requests", "agents": 7, "cache_read": 1, "share_pct": 18.599},
+        {"label": "100+ requests", "agents": 28, "cache_read": 1, "share_pct": 43.5047},
+        {"label": "under 100", "agents": 332, "cache_read": 1, "share_pct": 56.4953}]
+    us.put(doc)
+    ls = lines_of(us.data(), "drivers")
+    assert [x for x in ls if "agent size" in x] == [
+        "Subagent cache read by agent size: 7 agents with 150+ requests read 18.6%; 28 with 100+ requests "
+        "(those included) read 43.5%; 332 under 100 read 56.5%."]
+    assert not any(x.startswith("By requests") for x in ls)
+
+
+def test_usage_request_buckets_with_other_labels_list_each_on_one_line(us):
+    doc = read_doc()
+    doc["subagent_tiering"]["by_requests"] = [
+        {"label": "200+ requests", "agents": 1, "cache_read": 1, "share_pct": 10.0},
+        {"label": "under 100", "agents": 2, "cache_read": 1, "share_pct": 90.0}]
+    us.put(doc)
+    assert [x for x in lines_of(us.data(), "drivers") if "agent size" in x] == [
+        "Subagent cache read by agent size: 200+ requests: 1 agents, 10.0%; under 100: 2 agents, 90.0%."]
+    doc["subagent_tiering"]["by_requests"] = []
+    us.put(doc)
+    assert not any("agent size" in x for x in lines_of(us.data(), "drivers"))
 
 
 def test_usage_opus_share_guards_a_zero_read(us):
