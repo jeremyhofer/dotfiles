@@ -1705,6 +1705,7 @@ class WeekFleet(FFleet):
     def __init__(self, tmp):
         super().__init__(tmp)
         self.conventions = {}
+        self.kinds = {}
         self.home = tmp / "home"
         self.home.mkdir()
         self.history.write_text(json.dumps({"ts": W_EPOCH + 100, "seven_day_pct": 1,
@@ -1728,6 +1729,8 @@ class WeekFleet(FFleet):
                 lines.append("    canonical: %s" % canon)
             if name in self.conventions:
                 lines.append("    commitConvention: %s" % self.conventions[name])
+            if name in self.kinds:
+                lines.append("    readoutKind: %s" % self.kinds[name])
         self.manifest.write_text("\n".join(lines) + "\n")
 
     def wrun(self, *args, drop=(), now=UNOW, verb="week"):
@@ -1809,8 +1812,8 @@ def bought(d):
     return t, {r[0]: dict(zip(t["columns"], r)) for r in t["rows"]}
 
 
-BOUGHT_COLUMNS = ["project", "points", "commits", "feat+fix", "tooling", "docs", "other", "in use / built",
-                  "for Jeremy", "History entries", "human turns", "what it bought"]
+BOUGHT_COLUMNS = ["project", "points", "commits", "feat+fix", "tooling", "docs", "other", "feature points",
+                  "tooling points", "in use / built", "for Jeremy", "History entries", "human turns", "what it bought"]
 
 
 @needs_yq
@@ -1853,9 +1856,87 @@ def test_week_bought_columns_and_points_model(wk):
     assert rows["~/devel/alpha"]["History entries"] == "3" and rows["~/devel/alpha"]["human turns"] == "5"
     assert rows["~/devel/alpha"]["what it bought"] == {
         "slot": "~/devel/alpha: in use, for Jeremy, built not in use, one short line each"}
-    first = [b for b in sec(wk.wdata(), "bought")][0]
+    first, second = [b for b in sec(wk.wdata(), "bought")][:2]
     assert first == {"kind": "text", "text": "Points by project are modeled: the window's points split by "
                      "each project's share of the priced proxy."}
+    assert second == {"kind": "text", "text": "Feature and tooling points are a model too: a tooling "
+                      "repository's points are all tooling, and a product repository's split by its "
+                      "feat+fix and tooling commit counts, docs and other counted in neither."}
+
+
+# The feature and tooling points: the repository-kind model, read from the manifest's readoutKind.
+def kind_split(r):
+    return (r["feature points"], r["tooling points"])
+
+
+SPLIT_SUBJECTS = ["feat: a", "build: b", "ci: c", "chore(x): d", "docs: e", "docs: f", "wip g"]
+
+
+@needs_yq
+def test_week_a_product_splits_its_points_by_feat_fix_and_tooling_counts(wk):
+    wk.kinds["alpha"] = "product"
+    wk.put_join([join_row("~/devel/alpha", [("%040x" % i, s) for i, s in enumerate(SPLIT_SUBJECTS)],
+                          share=50.0)])
+    r = bought(wk.wdata())[1]["~/devel/alpha"]
+    # 18 points, 1 feat+fix against 3 tooling: docs (2) and other (1) count in neither, which a
+    # denominator of 7 (2.6 / 7.7) or of 6 (3.0 / 9.0) would not give
+    assert (r["points"], r["feat+fix"], r["tooling"]) == ("18.0", "1", "3")
+    assert kind_split(r) == ("4.5", "13.5")
+
+
+@needs_yq
+def test_week_a_tooling_repository_gives_all_its_points_to_tooling(wk):
+    wk.kinds.update(gamma="tooling", beta="tooling")
+    wk.put_join([join_row("~/devel/gamma", [("a" * 40, "feat: a"), ("b" * 40, "fix: b")], share=10.0),
+                 join_row("~/devel/beta", [("c" * 40, "feat: c")], share=30.0),
+                 join_row("~/devel/alpha", none=True, share=60.0)])
+    wk.kinds["alpha"] = "tooling"
+    rows = bought(wk.wdata())[1]
+    assert kind_split(rows["~/devel/gamma"]) == ("0.0", "3.6")       # its feat commits do not count as feature
+    assert kind_split(rows["~/devel/beta"]) == ("0.0", "10.8")       # an own convention does not matter
+    assert kind_split(rows["~/devel/alpha"]) == ("0.0", "21.6")      # nor an unreadable git
+
+
+@needs_yq
+def test_week_a_product_split_with_no_basis_prints_a_dash(wk):
+    wk.kinds.update(alpha="product", gamma="product")
+    wk.put_join([join_row("~/devel/gamma", [("a" * 40, "docs: a"), ("b" * 40, "wip")], share=10.0),
+                 join_row("~/devel/alpha", none=True, share=60.0)])
+    rows = bought(wk.wdata())[1]
+    assert kind_split(rows["~/devel/gamma"]) == ("-", "-")           # no feat+fix or tooling commit
+    assert kind_split(rows["~/devel/alpha"]) == ("-", "-")           # the join could not read its git
+
+
+@needs_yq
+def test_week_a_product_with_its_own_convention_cannot_be_split(wk):
+    wk.kinds["beta"] = "product"
+    assert kind_split(bought(wk.wdata())[1]["~/devel/beta"]) == ("own convention", "own convention")
+
+
+@needs_yq
+def test_week_split_undeclared_unmatched_and_without_points(wk):
+    wk.kinds["gamma"] = "product"
+    rows = bought(wk.wdata())[1]
+    assert kind_split(rows["~/devel/alpha"]) == ("undeclared", "undeclared")   # a manifest repository, no key
+    assert kind_split(rows["~/devel/gamma"]) == ("-", "-")           # a product with only a docs commit
+    wk.put_join([join_row("~/devel/stranger", [("a" * 40, "feat: a")])])
+    assert kind_split(bought(wk.wdata())[1]["~/devel/stranger"]) == ("-", "-")
+    wk.kinds["alpha"] = "tooling"
+    wk.put_join(wk.rows, gained=None)
+    assert kind_split(bought(wk.wdata())[1]["~/devel/alpha"]) == ("-", "-")
+
+
+@needs_yq
+def test_week_an_unreadable_readout_kind_is_contained_to_the_split(wk):
+    real = wk.bin / "fleet-decl"
+    real.rename(wk.bin / "fleet-decl-real")
+    write_script(wk.bin, "fleet-decl", 'case " $* " in *" readoutKind "*) echo boom >&2; exit 2;; esac\n'
+                 'exec "$(dirname "$0")/fleet-decl-real" "$@"\n')
+    d = wk.wdata()
+    rows = bought(d)[1]
+    assert {kind_split(r) for r in rows.values()} == {("unreadable", "unreadable")}
+    assert rows["~/devel/alpha"]["feat+fix"] == "2"             # the class counts still print
+    assert any(t.startswith("unreadable: manifest readoutKind: ") for t in unreadable(sec(d, "bought")))
 
 
 @needs_yq
@@ -2119,6 +2200,7 @@ def test_week_skeleton_lints_once_the_slots_are_filled_and_refuses_a_left_slot(w
 
 @needs_yq
 def test_golden_week_collected_markdown(wk):
+    wk.kinds.update(alpha="product", gamma="tooling")      # beta stays undeclared
     p = wk.wrun()
     assert p.returncode == 0, p.stderr
     body = p.stdout.partition(OPEN)[0].replace(str(wk.tmp), "<TMP>")

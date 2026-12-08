@@ -675,6 +675,10 @@ cont_check() {  # $1 = project-level lines (indented under `container:` already)
 }
 out=$(cont_check '    commitConvention: own'); rc=$?
 [ "$rc" -eq 0 ] && ok "--check accepts commitConvention: own" || bad "--check commitConvention own" "rc=$rc $out"
+for kind in product tooling; do
+  out=$(cont_check "    readoutKind: $kind"); rc=$?
+  [ "$rc" -eq 0 ] && ok "--check accepts readoutKind: $kind" || bad "--check readoutKind $kind" "rc=$rc $out"
+done
 for good in '    container:
       branches: all' '    container:
       branches: default' '    container:
@@ -731,6 +735,11 @@ a near-miss of commitConvention|    commitConventions: own|-|[unknown-key] alpha
 a lower-case commitConvention|    commitconvention: own|-|[unknown-key] alpha: commitconvention
 a commitConvention value it does not read|    commitConvention: mine|-|[commitConvention-value] alpha: commitConvention
 a commitConvention that is not a string|    commitConvention: [own]|-|[commitConvention-value] alpha: commitConvention
+a near-miss of readoutKind|    readoutKinds: tooling|-|[unknown-key] alpha: readoutKinds
+a lower-case readoutKind|    readoutkind: tooling|-|[unknown-key] alpha: readoutkind
+a readoutKind value it does not read|    readoutKind: feature|-|[readoutKind-value] alpha: readoutKind
+a capitalized readoutKind value|    readoutKind: Tooling|-|[readoutKind-value] alpha: readoutKind
+a readoutKind that is not a string|    readoutKind: [product]|-|[readoutKind-value] alpha: readoutKind
 CASES
 
 # liveDataPaths: directories that hold real, non-reproducible data, which every session's sandbox is

@@ -1035,9 +1035,10 @@ KNOWN_KEYS = frozenset((
     "canonicalLaunchSettings",  # read by fleet-canonicals (shape checked below)
     "miseTrust", "miseIgnore",  # read by the mise trust render (checked below)
     "commitConvention",         # read by commit-msg-lint: `own` (checked below)
+    "readoutKind",              # read by fleet-readout: product or tooling (checked below)
 ))
 TYPO_PREFIXES = ("leak", "canonical", "container", "claude", "Claude", "live", "Live", "kb", "Kb", "mise", "Mise",
-                 "commit", "Commit")
+                 "commit", "Commit", "readout", "Readout")
 
 
 def form_check(rec):
@@ -1189,6 +1190,17 @@ def form_check(rec):
             cv = rec.node_text(n, '.projects."%s".commitConvention | tostring' % p)
             if tag_of(n) != "!!str" or cv != "own":
                 finding("[commitConvention-value] %s: commitConvention must be own (the only value read)\n" % p)
+                rc = 1
+
+    # readoutKind is read by fleet-readout's week verb, which gives a tooling repository's modeled
+    # points all to tooling and splits a product repository's by its commit counts. A misspelled
+    # value would silently print the repository as undeclared, so only the two values are accepted.
+    for p, v in rec.project_items():
+        if has(v, "readoutKind"):
+            n = v["readoutKind"]
+            rv = rec.node_text(n, '.projects."%s".readoutKind | tostring' % p)
+            if tag_of(n) != "!!str" or rv not in ("product", "tooling"):
+                finding("[readoutKind-value] %s: readoutKind must be product or tooling\n" % p)
                 rc = 1
 
     # claudeDirSettings maps a directory inside the repository to its settings file. Its keys

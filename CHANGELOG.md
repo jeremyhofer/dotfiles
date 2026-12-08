@@ -32,6 +32,19 @@ Entries are newest first.
 
 ---
 
+## 2026-12-08 (a repository's kind for fleet-readout, `readoutKind`; declare it in the manifest)
+
+**ACTION** (the private overlay's manifest): declare `readoutKind: product` or `readoutKind: tooling`
+on each manifest repository whose work the weekly readout should split. `fleet-readout week`'s
+"what it bought" table gains two columns, feature points and tooling points, both a model like the
+points beside them: a `tooling` repository's points are all tooling; a `product` repository's split
+between feature and tooling in proportion to its feat+fix and tooling commit counts, with docs and
+other commits counted in neither. A manifest repository without the key prints `undeclared` there,
+and nothing else changes. `fleet-decl --check` refuses any other value
+(`docs/reference/fleet-manifest.md`).
+
+---
+
 ## 2026-12-08 (fleet-readout week collects its data; nothing to do)
 
 Nothing to do. `fleet-readout week` now collects its own data and no longer needs `--from-json`. It

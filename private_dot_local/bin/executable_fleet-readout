@@ -84,15 +84,16 @@ time that is not ISO 8601 exits 2), and --human as `closure` does. The sources, 
 `claude-usage-report --read ... --json` (as `usage`); `claude-usage-report --join --detail --json
 --from E --to E --weekly-reset E` (bare epochs, the same window and week start; its `schema` must be
 `claude-usage-report.join/1`); `apply-status --json` (as `fleet`); `fleet-decl --values path` and
-`--values commitConvention` for the manifest; and `register --root DIR list --open --json` for each
-manifest repository with a `docs/register` (as `closure`). Only a window error (exit 2, as `usage`)
+`--values commitConvention` and `--values readoutKind` for the manifest; and `register --root DIR
+list --open --json` for each manifest repository with a `docs/register` (as `closure`). Only a window error (exit 2, as `usage`)
 stops the readout: every source failure, a tool missing from PATH included (`fleet-decl` makes the manifest
 unreadable and leaves the humans alone as candidates for a next actor), is contained to the parts that
 need it, which print `unreadable: <what>: <why>`. --apply FILE (repeatable) is another machine's
 `apply-status --json`, produced by the caller, as in `fleet`. The sections:
 
   share       `usage`'s share section, unchanged.
-  bought      a text block saying the points by project are modeled, then one table, a row per project
+  bought      two text blocks saying the points by project, and their feature and tooling split,
+              are models, then one table, a row per project
               in `window_total.projects` in the join's order, and `no activity in the window` when
               there is none. Columns: project (the join's string); points (the join's window
               `weekly_limit.points_gained` times the project's `proxy_share_pct` over 100, one
@@ -102,8 +103,16 @@ need it, which print `unreadable: <what>: <why>`. --apply FILE (repeatable) is a
               Commit type, `type(scope)!: ` or `type: `: feat and fix are feat+fix; build, ci, test,
               perf, refactor, chore, style and revert are tooling; docs is docs; anything else, or no
               type, is other; all four read `own convention` when the manifest declares
-              `commitConvention: own` for the repository at that path); in use / built (only for a
-              project whose path is an apply-ledger instance's `source`: `n / m`, n the project's
+              `commitConvention: own` for the repository at that path); feature points and tooling
+              points (a model, said in the text block: by the manifest's `readoutKind` for the
+              repository at that path, a `tooling` repository's points all to tooling, `0.0` feature;
+              a `product` repository's points split between feature and tooling in proportion to its
+              feat+fix and tooling counts, docs and other counted in neither, one decimal each; `-`
+              with no points figure, for a product with no feat+fix or tooling commit or whose git
+              the join could not read, and for a project in no manifest repository; `own convention`
+              for a product declaring `commitConvention: own`; `undeclared` for a manifest repository
+              without the key; `unreadable` when the manifest or the key cannot be read); in use /
+              built (only for a project whose path is an apply-ledger instance's `source`: `n / m`, n the project's
               window commits reachable from that instance's `deployed_head` by one `git -C <source>
               rev-list <deployed_head>` and m the rest; `unreadable` for a `-dirty` or missing
               deployed head, a failed git call or an unreadable ledger; `-` for any other project; this machine's
@@ -1554,6 +1563,11 @@ class WeekSources(object):
         except CollectError as exc:
             self.own, self.own_err = set(), exc
         try:
+            self.kinds = _manifest_values("readoutKind")
+            self.kinds_err = None
+        except CollectError as exc:
+            self.kinds, self.kinds_err = {}, exc
+        try:
             seats = seat_names()
         except CollectError:
             seats = []              # the humans alone remain candidates for the next actor
@@ -1612,6 +1626,19 @@ class WeekSources(object):
         proj, _ = self.repo_for(project)
         return proj in self.own
 
+    def kind_of(self, project):
+        """The manifest's readoutKind for a join project: `product`, `tooling`, "" when its manifest
+        repository declares none, None when it is in no manifest repository; CollectError when the
+        manifest or the key cannot be read."""
+        if self.repos_err is not None:
+            return self.repos_err
+        if self.kinds_err is not None:
+            return self.kinds_err
+        proj, _ = self.repo_for(project)
+        if proj is None:
+            return None
+        return self.kinds.get(proj, "")
+
     def instance_for(self, project):
         """(name, instance) of the ledger instance whose source is this project, else None."""
         here = _abs(project)
@@ -1648,6 +1675,30 @@ class WeekSources(object):
         return "%d / %d" % (n, len(hashes) - n)
 
 
+def _split_cells(kind, gained, row, own, tally):
+    """[feature points, tooling points] for one bought row (D18's model). `tally` is the row's class
+    counts, None when they are unknown (no git read, or an own or unreadable convention)."""
+    if isinstance(kind, CollectError):
+        return ["unreadable"] * 2
+    if kind is None or not isinstance(gained, (int, float)):
+        return ["-"] * 2
+    if kind == "":
+        return ["undeclared"] * 2
+    points = gained * row["proxy_share_pct"] / 100.0
+    if kind == "tooling":
+        return ["0.0", "%.1f" % points]
+    if own is None:
+        return ["unreadable"] * 2
+    if own:
+        return ["own convention"] * 2
+    if tally is None:
+        return ["-"] * 2
+    ff, tool = tally.get("feat+fix", 0), tally.get("tooling", 0)
+    if ff + tool == 0:
+        return ["-"] * 2
+    return ["%.1f" % (points * ff / (ff + tool)), "%.1f" % (points * tool / (ff + tool))]
+
+
 def _bought_blocks(join, src):
     wt = join["window_total"]
     projects = wt["projects"]
@@ -1655,13 +1706,19 @@ def _bought_blocks(join, src):
         return [{"kind": "text", "text": "no activity in the window"}]
     gained = (wt.get("weekly_limit") or {}).get("points_gained")
     blocks = [{"kind": "text", "text": "Points by project are modeled: the window's points split by each "
-               "project's share of the priced proxy."}]
+               "project's share of the priced proxy."},
+              {"kind": "text", "text": "Feature and tooling points are a model too: a tooling repository's "
+               "points are all tooling, and a product repository's split by its feat+fix and tooling "
+               "commit counts, docs and other counted in neither."}]
     if src.ledger_err is not None:
         blocks.append(_unreadable("apply-status", src.ledger_err))
     if src.repos_err is not None:
         blocks.append(_unreadable("manifest", src.repos_err))
-    elif src.own_err is not None:
-        blocks.append(_unreadable("manifest commitConvention", src.own_err))
+    else:
+        if src.own_err is not None:
+            blocks.append(_unreadable("manifest commitConvention", src.own_err))
+        if src.kinds_err is not None:
+            blocks.append(_unreadable("manifest readoutKind", src.kinds_err))
     rows = []
     for r in projects:
         name = _clean(str(r["project"])) or "-"
@@ -1669,6 +1726,7 @@ def _bought_blocks(join, src):
         points = ("%.1f" % (gained * r["proxy_share_pct"] / 100.0) if isinstance(gained, (int, float))
                   else "-")
         own = src.classes_cell(r["project"])
+        tally = {}
         if r.get("commits") is None:
             counts, cls = "-", ["-"] * 4
         else:
@@ -1678,18 +1736,20 @@ def _bought_blocks(join, src):
             elif own:
                 cls = ["own convention"] * 4
             else:
-                tally = {}
                 for e in events:
                     c = commit_class(str(e.get("subject", "")))
                     tally[c] = tally.get(c, 0) + 1
                 cls = [str(tally.get(c, 0)) for c in ("feat+fix", "tooling", "docs", "other")]
-        rows.append([name, points, counts] + cls + [
+        known = tally if r.get("commits") is not None and own is False else None
+        split = _split_cells(src.kind_of(r["project"]), gained, r, own, known)
+        rows.append([name, points, counts] + cls + split + [
             src.in_use_cell(r["project"], [str(e.get("hash", "")) for e in events]),
             src.for_human(r["project"]), str(int(r["register_entries"])), str(int(r["human_turns"])),
             {"slot": "%s: in use, for Jeremy, built not in use, one short line each" % _slot_safe(name)}])
     blocks.append({"kind": "table",
                    "columns": ["project", "points", "commits", "feat+fix", "tooling", "docs", "other",
-                               "in use / built", "for Jeremy", "History entries", "human turns", "what it bought"],
+                               "feature points", "tooling points", "in use / built", "for Jeremy",
+                               "History entries", "human turns", "what it bought"],
                    "rows": rows})
     return blocks
 
