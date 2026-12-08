@@ -67,10 +67,12 @@ starts that has the key sets the variable back to false itself. Each agent reloa
 
 ---
 
-## 2026-12-08 (a repository's kind for fleet-readout, `readoutKind`; declare it in the manifest)
+## 2026-12-08 (a repository's kind for fleet-readout, `readoutKind`; optional, nothing to do)
 
-**ACTION** (the private overlay's manifest): declare `readoutKind: product` or `readoutKind: tooling`
-on each manifest repository whose work the weekly readout should split. `fleet-readout week`'s
+Nothing to do unless your domain reads the weekly readout (`fleet-readout week`) and wants its
+points split. The key is optional, and a machine that never declares it loses nothing. Such a domain
+may declare `readoutKind: product` or `readoutKind: tooling` in its manifest on each repository
+whose work the weekly readout should split. `fleet-readout week`'s
 "what it bought" table gains two columns, feature points and tooling points, both a model like the
 points beside them: a `tooling` repository's points are all tooling; a `product` repository's split
 between feature and tooling in proportion to its feat+fix and tooling commit counts, with docs and
