@@ -18,7 +18,8 @@ a note's model-fit is classed by its first word, and a note the agent never wrot
 subjects, register titles and note text appear with --detail and never without it; a project that
 is not a git repository, or whose git fails, shows "-" for commits with one note, not a crash; a
 missing work log or history file costs one line; no transcript text reaches either output; and
-flags that do not apply to --join are refused.
+flags that do not apply to --join are refused. `--json` carries the same figures as the text under the
+schema key "claude-usage-report.join/1", and its detail lists only with --detail.
 
 Everything runs against a scratch tree (CLAUDE_PROJECTS_DIR, CLAUDE_SESSIONS_DIR,
 CLAUDE_USAGE_HISTORY, CLAUDE_WORKLOG_DIR, HOME) with TZ=UTC. The fixture repositories are unsigned
@@ -185,6 +186,16 @@ def join(tree, *args, frm=FROM, to=TO, env=None, rc=0):
                        env=env or tree["env"], capture_output=True, text=True)
     assert p.returncode == rc, p.stderr
     return p.stdout
+
+
+def join_json(tree, *args, **kw):
+    data = json.loads(join(tree, "--json", *args, **kw))
+    assert data["schema"] == "claude-usage-report.join/1"
+    return data
+
+
+def day_rows(day):
+    return {r["project"]: r for r in day["projects"]}
 
 
 def section(out, head):
@@ -412,11 +423,107 @@ def test_nothing_from_the_transcripts_is_printed(tree):
     assert SECRET not in join(tree, "--detail")
 
 
+def test_json_window_and_header(tree):
+    d = join_json(tree, "--weekly-reset", RESET)
+    w = d["window"]
+    assert (w["from_epoch"], w["to_epoch"], w["weekly_reset_epoch"]) == (
+        epoch(FROM), epoch(TO), epoch(RESET))
+    assert (w["from_utc"], w["to_utc"], w["hours"]) == ("2026-10-16T10:00:00Z", "2026-10-16T12:00:00Z", 2.0)
+    assert d["requests_in_window"] == 6 and d["detail"] is False
+    assert d["work_log"]["available"] is True and d["history"]["available"] is True
+    assert join_json(tree)["window"]["weekly_reset_epoch"] == epoch(FROM)
+    assert "starts_after_epoch" not in w
+
+
+def test_json_day_rows_match_the_text(tree):
+    d = join_json(tree)
+    assert [x["day"] for x in d["days"]] == ["2026-10-16"]
+    day = d["days"][0]
+    a = day_rows(day)["~/repo-a"]
+    assert (a["cache_read"], a["output"], a["requests"]) == (4_000_000, 300_000, 2)
+    assert a["subagents"] == {"opus": 1, "sonnet": 0, "haiku": 1}
+    assert (a["human_turns"], a["dispatches"], a["commits"], a["register_entries"]) == (2, 2, 3, 2)
+    assert a["notes"] == {"right": 1, "over": 1, "under": 1, "other": 1, "missing": 1}
+    assert a["proxy_share_pct"] == pytest.approx(94.4, abs=0.05)
+    assert [r["project"] for r in day["projects"]][0] == "~/repo-a"
+    assert day_rows(day)["~/plain"]["commits"] is None
+    assert day_rows(day)["~/repo-b"]["commits"] == 0
+    t = day["total"]
+    assert t["project"] == "TOTAL" and (t["cache_read"], t["requests"], t["commits"]) == (6_000_000, 4, 3)
+    assert t["proxy_share_pct"] == 100.0
+    assert day["window_partial"] is True
+    # the text and the JSON are one set of figures
+    text = row(section(join(tree), "2026-10-16"), "~/repo-a")
+    assert text["cr"] == "%.1f" % (a["cache_read"] / 1e6) and text["reqs"] == str(a["requests"])
+    assert text["commits"] == str(a["commits"]) and text["subs"] == "1/0/1"
+    tot = join_json(tree)["window_total"]
+    assert tot["total"] == day["total"] and day_rows(tot) == day_rows(day)
+
+
+def test_json_weekly_limit_and_midnight_days(tree):
+    d = join_json(tree, "--weekly-reset", RESET, frm=NIGHT_FROM, to=NIGHT_TO)
+    d1, d2 = d["days"]
+    assert (d1["day"], d2["day"]) == ("2026-10-16", "2026-10-17") and d1["window_partial"] and d2["window_partial"]
+    assert (d1["from_epoch"], d1["to_epoch"]) == (epoch(NIGHT_FROM), epoch("2026-10-17 00:00:00"))
+    l1, l2 = d1["weekly_limit"], d2["weekly_limit"]
+    assert (l1["pct_at_start"], l1["pct_at_end"], l1["points_gained"]) == (30, 40, 10)
+    assert (l2["pct_at_start"], l2["pct_at_end"], l2["points_gained"]) == (40, 45, 5)
+    assert l1["since_epoch"] == epoch(RESET)
+    a1, a2 = day_rows(d1)["~/repo-a"], day_rows(d2)["~/repo-a"]
+    assert (a1["cache_read"], a2["cache_read"]) == (4_000_000, 5_000_000)
+    assert d["window_total"]["total"]["cache_read"] == 9_000_000
+    assert d["window_total"]["weekly_limit"]["points_gained"] == 15
+    full = join_json(tree, frm="2026-10-16 00:00:00", to="2026-10-17 00:00:00")
+    assert full["days"][0]["window_partial"] is False
+
+
+def test_json_detail_lists_only_with_detail(tree):
+    plain = join_json(tree)
+    assert all("events" not in r for r in plain["days"][0]["projects"])
+    d = join_json(tree, "--detail")
+    assert d["detail"] is True
+    ev = day_rows(d["days"][0])["~/repo-a"]["events"]
+    commit = next(e for e in ev if e["kind"] == "commit" and e["subject"] == "subject-in-window")
+    assert commit["hash"].startswith(tree["c2"]) and len(commit["hash"]) == 40
+    assert commit["time_utc"] == "2026-10-16T10:15:00Z" and commit["epoch"] == epoch("2026-10-16 10:15:00")
+    reg = next(e for e in ev if e["kind"] == "register" and e["title"] == "opened the thing")
+    assert (reg["id"], reg["timed"], reg["time_utc"]) == ("ABC-0001", True, "2026-10-16T10:20:00Z")
+    note = next(e for e in ev if e["kind"] == "note" and e["text"].startswith("NOTETEXT-"))
+    assert note["text"] == "NOTETEXT-" + "x" * 191 and note["agent_type"] == "general-purpose"
+    assert note["model_fit"] == "Right " + "y" * 74 and note["missing"] is False
+    assert any(e["kind"] == "note" and e["missing"] for e in ev)
+    assert [e["epoch"] for e in ev] == sorted(e["epoch"] for e in ev)
+    assert len([e for e in ev if e["kind"] == "commit"]) == 3
+    assert len([e for e in ev if e["kind"] == "register"]) == 2
+    assert len([e for e in ev if e["kind"] == "note"]) == 5
+    assert "side branch work" in json.dumps(d) and "side branch work" not in json.dumps(plain)
+    assert "NOTETEXT" not in json.dumps(plain) and "opened the thing" not in json.dumps(plain)
+    for outside in ("first-commit-subj", "OUTSIDE-NOTE-early", "merge commit subject"):
+        assert outside not in json.dumps(d)
+
+
+def test_json_problems_and_missing_sources(tree):
+    d = join_json(tree)
+    assert {"project": "~/plain", "kind": "not_a_git_repository"} in [
+        {k: p[k] for k in ("project", "kind")} for p in d["problems"]]
+    env = dict(tree["env"], CLAUDE_WORKLOG_DIR=str(tree["tmp"] / "none"),
+               CLAUDE_USAGE_HISTORY=str(tree["hist"]) + ".absent")
+    d = join_json(tree, env=env)
+    assert d["work_log"]["available"] is False and d["history"]["available"] is False
+    assert d["days"][0]["weekly_limit"] is None and d["window_total"]["weekly_limit"] is None
+    assert day_rows(d["days"][0])["~/repo-a"]["human_turns"] == 0
+
+
+def test_json_nothing_from_the_transcripts(tree):
+    assert SECRET not in join(tree, "--json")
+    assert SECRET not in join(tree, "--json", "--detail")
+
+
 @pytest.mark.parametrize("args", [
     ["--join"], ["--join", "--from", FROM], ["--from", FROM, "--to", TO, "--detail"],
     ["--join", "--from", TO, "--to", FROM], ["--join", "--from", "yesterday", "--to", TO],
     *[["--join", "--from", FROM, "--to", TO, *x] for x in
-      (["--days", "3"], ["--since", "2026-10-01"], ["--until", "2026-10-16"], ["--json"],
+      (["--days", "3"], ["--since", "2026-10-01"], ["--until", "2026-10-16"],
        ["--sessions"], ["--read"], ["--starts-after", FROM], ["--seat", "x"])]])
 def test_incompatible_flags_are_refused(tree, args):
     p = subprocess.run([sys.executable, str(TOOL), *args], env=tree["env"], capture_output=True, text=True)

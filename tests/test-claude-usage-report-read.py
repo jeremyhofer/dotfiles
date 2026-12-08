@@ -15,7 +15,8 @@ history curve is the running maximum of seven_day_pct from the weekly reset, so 
 a sub-window starts at the curve's value then, and a sample after the window is ignored; section 5
 appears only with --starts-after and lists only main sessions that began inside its range; a
 subagent's meta.json model decides its tier; a missing history file costs one line, not a crash;
-bad flags are refused; and no transcript text reaches the output.
+bad flags are refused; and no transcript text reaches the output. `--json` carries the same figures
+as the text, as numbers in named sections, under the schema key "claude-usage-report.read/1".
 
 Everything runs against a scratch tree (CLAUDE_PROJECTS_DIR, CLAUDE_SESSIONS_DIR,
 CLAUDE_USAGE_HISTORY) with TZ=UTC.
@@ -103,6 +104,13 @@ def read(tree, *args, frm=FROM, to=TO, env=None):
     return p.stdout
 
 
+def read_json(tree, *args, **kw):
+    out = read(tree, "--json", *args, **kw)
+    data = json.loads(out)
+    assert data["schema"] == "claude-usage-report.read/1"
+    return data
+
+
 def row(out, start):
     """The first line beginning with `start`, whitespace squeezed."""
     for ln in out.splitlines():
@@ -179,10 +187,118 @@ def test_nothing_from_the_transcripts_is_printed(tree):
     assert SECRET not in read(tree, "--starts-after", "2026-10-16 10:45:00")
 
 
+def test_json_window_and_totals(tree):
+    d = read_json(tree, "--weekly-reset", RESET)
+    w = d["window"]
+    assert (w["from_epoch"], w["to_epoch"], w["weekly_reset_epoch"]) == (
+        epoch(FROM), epoch(TO), epoch(RESET))
+    assert (w["from_utc"], w["to_utc"], w["hours"]) == ("2026-10-16T10:00:00Z", "2026-10-16T12:00:00Z", 2.0)
+    assert "starts_after_epoch" not in w and "sessions_started_after" not in d
+    assert d["requests_in_window"] == 5 and d["cross_file_duplicate_ids"] == 0
+    t = d["where_it_went"]["totals"]
+    assert (t["cache_read"], t["cache_write"], t["output"], t["requests"]) == (9_000_000, 800_000, 1_500_000, 5)
+
+
+def test_json_cross_file_duplicates_and_default_weekly_reset(tree):
+    twin = tree["proj"] / "dddddddd-4.jsonl"
+    rec(twin, "m2", "2026-10-16T10:30:00Z", cr=2_000_000, cc=100_000, inp=100, out=300_000)
+    os.utime(twin, (NOW, NOW))
+    d = read_json(tree)
+    assert d["cross_file_duplicate_ids"] == 1 and d["window"]["weekly_reset_epoch"] == epoch(FROM)
+
+
+def test_json_per_seat_split_matches_the_text(tree):
+    d = read_json(tree)["where_it_went"]
+    seats = {s["seat"]: s for s in d["seats"]}
+    a, b = seats["seat-a"], seats["seat-b"]
+    assert (a["main_cache_read"], a["subagent_cache_read"], a["total_cache_read"]) == (4_000_000, 500_000, 4_500_000)
+    assert (a["main_requests"], a["subagent_requests"], a["output"]) == (2, 1, 1_000_000)
+    assert (b["main_cache_read"], b["subagent_cache_read"], b["main_requests"], b["output"]) == (
+        4_500_000, 0, 2, 500_000)
+    assert a["share_pct"] == pytest.approx(50.0) and b["share_pct"] == pytest.approx(50.0)
+    assert [s["seat"] for s in d["seats"]][0] in ("seat-a", "seat-b")
+    sp = d["split"]
+    assert (sp["main_cache_read"], sp["subagent_cache_read"]) == (8_500_000, 500_000)
+    assert sp["main_pct"] == pytest.approx(94.44, abs=0.01)
+    assert d["proxy"]["total"] == pytest.approx(9_325_000)
+    assert d["proxy"]["main_requests_per_hour"] == pytest.approx(2.0)
+    # the text and the JSON are one set of figures
+    text = read(tree)
+    for s in d["seats"]:
+        r = row(text, s["seat"])
+        assert r.startswith("%s %.1f %.1f %.1f " % (s["seat"], s["main_cache_read"] / 1e6,
+                                                    s["subagent_cache_read"] / 1e6, s["total_cache_read"] / 1e6))
+    assert sum(s["proxy_share_pct"] for s in d["seats"]) == pytest.approx(100.0)
+
+
+def test_json_history_curve_and_hourly(tree):
+    h = read_json(tree)["where_it_went"]["history"]
+    assert (h["available"], h["pct_at_start"], h["pct_at_end"], h["points_gained"]) == (True, 0, 33, 33)
+    assert h["points_per_hour"] == pytest.approx(16.5)
+    d = read_json(tree, "--weekly-reset", RESET)["where_it_went"]
+    h = d["history"]
+    assert (h["since_epoch"], h["pct_at_start"], h["pct_at_end"], h["points_gained"]) == (
+        epoch(RESET), 20, 33, 13)
+    assert h["points_per_hour"] == pytest.approx(6.5)
+    hours = {x["hour"]: x for x in d["hourly"]}
+    assert (hours["2026-10-16 10"]["pct"], hours["2026-10-16 10"]["change"]) == (26, 6)
+    assert (hours["2026-10-16 11"]["pct"], hours["2026-10-16 11"]["change"]) == (33, 7)
+    assert hours["2026-10-16 11"]["requests"] == 2 and hours["2026-10-16 10"]["requests"] == 3
+
+
+def test_json_missing_history(tree):
+    env = dict(tree["env"], CLAUDE_USAGE_HISTORY=str(tree["hist"]) + ".absent")
+    d = read_json(tree, env=env)["where_it_went"]
+    assert d["history"] == {"available": False}
+    assert all(x["pct"] is None and x["change"] is None for x in d["hourly"])
+    assert d["totals"]["cache_read"] == 9_000_000
+
+
+def test_json_context_tiering_and_prefix_sections(tree):
+    d = read_json(tree)
+    main = d["context_size"]["buckets"]["main"]
+    assert [b["label"] for b in main] == ["<100k", "100-200k", "200-400k", ">400k"]
+    assert sum(b["cache_read"] for b in main) == 8_500_000
+    sub = d["context_size"]["buckets"]["subagent"]
+    assert sum(b["cache_read"] for b in sub) == 500_000 and sub[3]["share_pct"] == 100
+    seats = {s["seat"]: s for s in d["context_size"]["main_sessions_by_seat"]}
+    assert seats["seat-a"]["requests"] == 2 and seats["seat-b"]["requests"] == 2
+    assert seats["seat-b"]["avg_context"] == pytest.approx((2_100_000 + 2_600_000) / 2)
+    tier = d["subagent_tiering"]
+    assert tier["subagents"] == 1
+    a = {s["seat"]: s for s in tier["seats"]}["seat-a"]
+    assert (a["opus"], a["sonnet"], a["haiku"], a["cache_read"], a["opus_share_pct"]) == (1, 0, 0, 500_000, 100)
+    assert tier["largest_context"] == 800_000
+    assert tier["by_requests"][-1]["label"] == "under 100" and tier["by_requests"][-1]["agents"] == 1
+    p = d["always_on_prefix"]
+    assert p["main"]["sessions"] == 1 and "(2100k to 2100k, 1 sessions)" in read(tree) and p["subagent"]["sessions"] == 1
+    assert p["prefix_reads"]["all"] == p["prefix_reads"]["main"] + p["prefix_reads"]["subagent"]
+
+
+def test_json_section_five_only_with_starts_after(tree):
+    sa = "2026-10-16 10:45:00"
+    d = read_json(tree, "--starts-after", sa)
+    assert d["window"]["starts_after_epoch"] == epoch(sa)
+    s5 = d["sessions_started_after"]
+    assert len(s5["sessions"]) == 1
+    r = s5["sessions"][0]
+    assert (r["seat"], r["session"], r["start_epoch"], r["startup_context"], r["peak_context"],
+            r["minutes"], r["requests"]) == ("seat-b", "bbbbbbbb", epoch("2026-10-16 11:00:00"),
+                                             2_100_000, 2_600_000, 30, 2)
+    assert s5["overall"]["sessions"] == 1 and s5["overall"]["median_work_tokens"] == 500_000
+    assert [x["seat"] for x in s5["seats"]] == ["seat-b"]
+
+
+def test_json_nothing_from_the_transcripts(tree):
+    out = read(tree, "--json", "--starts-after", "2026-10-16 10:45:00")
+    assert SECRET not in out and "aaaaaaaa-1" not in out
+
+
 @pytest.mark.parametrize("args", [
     ["--read"], ["--read", "--from", "2026-10-16 10:00"], ["--from", FROM, "--to", TO],
     ["--read", "--from", TO, "--to", FROM], ["--read", "--from", "yesterday", "--to", TO],
-    ["--read", "--from", FROM, "--to", TO, "--json"], ["--read", "--from", FROM, "--to", TO, "--days", "3"]])
+    ["--read", "--from", FROM, "--to", TO, "--days", "3"],
+    ["--json", "--from", FROM, "--to", TO]])
 def test_bad_flags_are_refused(tree, args):
     p = subprocess.run([sys.executable, str(TOOL), *args], env=tree["env"], capture_output=True, text=True)
     assert p.returncode == 2 and "Traceback" not in p.stderr

@@ -10,8 +10,8 @@ no message text, no file contents, no subagent descriptions. It only reads; it w
 
     claude-usage-report [--days N | --since YYYY-MM-DD] [--until YYYY-MM-DD] [--json]
     claude-usage-report --sessions [--seat PATTERN]... [window flags] [--json]
-    claude-usage-report --read --from TIME --to TIME [--weekly-reset TIME] [--starts-after TIME]
-    claude-usage-report --join --from TIME --to TIME [--weekly-reset TIME] [--detail]
+    claude-usage-report --read --from TIME --to TIME [--weekly-reset TIME] [--starts-after TIME] [--json]
+    claude-usage-report --join --from TIME --to TIME [--weekly-reset TIME] [--detail] [--json]
 
 The window is the last 7 days by default, judged by each record's own timestamp. `--since` starts
 at local midnight of that date; `--until` ends at the close of that local date. `--json` prints the
@@ -64,12 +64,14 @@ recorded time, so a reused process id does not count. Records only cover session
 A session that was resumed or forked carries the earlier messages in its own transcript, so its
 row includes them, and summing rows across such sessions counts them twice.
 
-WINDOW READ (--read). A day-end read of one exact time window, as text: where the window's usage
+WINDOW READ (--read). A day-end read of one exact time window, as text or JSON: where the window's usage
 went, in five sections. `--from` and `--to` bound it (TIME is local "YYYY-MM-DD HH:MM[:SS]", or a
 bare epoch; a request at `--to` exactly is outside). `--weekly-reset` is when the weekly limit last
 reset (default: `--from`); give it whenever `--from` is a sub-window, or the percentage curve
-restarts at the sub-window. `--starts-after` adds section 5. `--days`, `--since`, `--until`, `--json`
-and `--sessions` do not apply (`--since`/`--until` mean whole local days). Terms: "main" is a session's
+restarts at the sub-window. `--starts-after` adds section 5. `--json` prints the same data as one JSON
+object (schema "claude-usage-report.read/1"; sections as named keys, sizes in tokens, times as epoch
+and ISO-8601 UTC). `--days`, `--since`, `--until` and `--sessions` do not apply (`--since`/`--until`
+mean whole local days). Terms: "main" is a session's
 own transcript, "sub" its subagents; "M" is millions of tokens, "k" thousands; the context of a
 request is its cache read + cache write + plain input tokens.
 
@@ -124,7 +126,9 @@ JOIN (--join). Token counts alone do not say what the usage bought. This mode se
 tokens beside the work it produced, per local day, so "this share of the weekly limit" can be read
 against commits, register entries and the agents' own accounts of their work. `--from`, `--to` and
 `--weekly-reset` take TIME exactly as --read does, and the window is [--from, --to). `--days`,
-`--since`, `--until`, `--json`, `--sessions`, `--seat`, `--starts-after` and `--read` do not apply.
+`--since`, `--until`, `--sessions`, `--seat`, `--starts-after` and `--read` do not apply. `--json` prints
+the same data as one JSON object (schema "claude-usage-report.join/1": a `days` list and a
+`window_total`, rows as objects, sizes in tokens; the --detail lists, under `events`, only with --detail).
 
   Output      A header (window, hours, requests), then one section per local calendar day the
               window touches (a window edge cuts a day, and the section says "partial day"), then a
@@ -894,41 +898,57 @@ def meta_model(root, msg, cache):
     return cache[p]
 
 
-def window_read(root, home, sdir, hist, t0, t1, wr, starts_after):
-    """The lines of the --read output (see WINDOW READ)."""
-    o = []
-    out = o.append
+def iso(t):
+    """An epoch as ISO-8601 UTC, to the second."""
+    return datetime.fromtimestamp(int(t), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def window_obj(t0, t1, wr, starts_after=None):
+    w = {"from_epoch": int(t0), "to_epoch": int(t1), "from_utc": iso(t0), "to_utc": iso(t1),
+         "hours": (t1 - t0) / 3600, "weekly_reset_epoch": int(wr), "weekly_reset_utc": iso(wr)}
+    if starts_after is not None:
+        w["starts_after_epoch"] = int(starts_after)
+        w["starts_after_utc"] = iso(starts_after)
+    return w
+
+
+READ_SCHEMA = "claude-usage-report.read/1"
+CONTEXT_LABELS = ["<100k", "100-200k", "200-400k", ">400k"]
+
+
+def build_read(root, home, sdir, hist, t0, t1, wr, starts_after):
+    """The data of the --read output (see WINDOW READ): every figure the text shows, as numbers."""
+    d = {"schema": READ_SCHEMA, "window": window_obj(t0, t1, wr, starts_after)}
     hours = (t1 - t0) / 3600
-    out("WINDOW %s to %s (%.2f h), epoch %d to %d" % (clock(t0), clock(t1), hours, t0, t1))
     stats = {}
     allm = read_messages(root, t0, home, keep_all=True, stats=stats)
     seatof = seat_names(root, home, sdir, wr)
     inw = [r for r in allm if t0 <= r["ts"] < t1]
     for r in inw:
         r["seat"] = seatof.get(r["session"], "(unnamed)")
-    out("requests in window: %d (cross-file duplicate ids merged: %d)" % (len(inw), stats.get("cross_file", 0)))
+    d["requests_in_window"] = len(inw)
+    d["cross_file_duplicate_ids"] = stats.get("cross_file", 0)
 
-    out("\n== 1. Where the window went ==")
     tot = collections.Counter()
     for r in inw:
         tot["cr"] += r["cache_read"]; tot["cw"] += r["cache_creation"]; tot["out"] += r["output"]
-    out("cache read %sM, cache write %sM, output %sM, requests %d"
-        % (mtok(tot["cr"]), mtok(tot["cw"]), mtok(tot["out"]), len(inw)))
+    s1 = d["where_it_went"] = {"totals": {"cache_read": tot["cr"], "cache_write": tot["cw"],
+                                          "output": tot["out"], "requests": len(inw)}}
     pts = history_points(hist, wr, t1)
-    p0 = p1 = None
+    p0 = None
     if pts is None:
-        out("history: no usage history file found, so the weekly-limit curve is not shown.")
+        s1["history"] = {"available": False}
         pts = []
     else:
         p0 = pct_at(pts, t0) if t0 > wr else 0
         p1 = pct_at(pts, t1)
         ok = p0 is not None and p1 is not None
-        out("history running max of seven_day_pct (since %s): %s at start, %s at end -> %s points, %.2f points/h; cache read %.1fM/h"
-            % (clock(wr), p0, p1, (p1 - p0) if ok else "?", ((p1 - p0) / hours) if ok else float("nan"),
-               tot["cr"] / 1e6 / hours))
-        if p1:
-            out("cache read per percentage point since weekly reset: n/a for sub-windows; for the window: %s M/point"
-                % (mtok(tot["cr"] / (p1 - p0)) if p1 > p0 else "n/a"))
+        s1["history"] = {"available": True, "since_epoch": int(wr), "since_utc": iso(wr),
+                         "pct_at_start": p0, "pct_at_end": p1,
+                         "points_gained": (p1 - p0) if ok else None,
+                         "points_per_hour": ((p1 - p0) / hours) if ok else None,
+                         "cache_read_per_hour": tot["cr"] / hours,
+                         "cache_read_per_point": (tot["cr"] / (p1 - p0)) if ok and p1 > p0 else None}
     by = collections.defaultdict(collections.Counter)
     for r in inw:
         k = by[r["seat"]]
@@ -940,36 +960,39 @@ def window_read(root, home, sdir, hist, t0, t1, wr, starts_after):
         return (k["mcr"] + k["scr"]) * 0.05 + k["wm"] * 2 + k["ws"] * 1.25 + k["out"] * 5
     ptot = sum(proxy(k) for k in by.values())
     allc = tot["cr"]
-    out("%-28s %8s %8s %8s %6s %14s %7s %7s" % ("seat", "main M", "sub M", "total M", "share", "req m+s", "out M", "proxy"))
-    for s, k in sorted(by.items(), key=lambda kv: -(kv[1]["mcr"] + kv[1]["scr"])):
-        out("%-28s %8s %8s %8s %5.1f%% %14s %7s %6.1f%%"
-            % (s, mtok(k["mcr"]), mtok(k["scr"]), mtok(k["mcr"] + k["scr"]),
-               100 * (k["mcr"] + k["scr"]) / allc if allc else 0, "%d + %d" % (k["mn"], k["sn"]),
-               mtok(k["out"]).rjust(5), 100 * proxy(k) / ptot if ptot else 0))
-    out("priced proxy (input-token equivalents: cache read 0.05, write 2 main / 1.25 subagent, output 5): %.1fM = %.1fM/h; per M output token %.1fM; main requests/h %.0f"
-        % (ptot / 1e6, ptot / 1e6 / hours, ptot / max(1, tot["out"]), sum(k["mn"] for k in by.values()) / hours))
+    s1["seats"] = [
+        {"seat": s, "main_cache_read": k["mcr"], "subagent_cache_read": k["scr"],
+         "total_cache_read": k["mcr"] + k["scr"],
+         "share_pct": 100 * (k["mcr"] + k["scr"]) / allc if allc else 0,
+         "main_requests": k["mn"], "subagent_requests": k["sn"], "output": k["out"],
+         "proxy": proxy(k), "proxy_share_pct": 100 * proxy(k) / ptot if ptot else 0}
+        for s, k in sorted(by.items(), key=lambda kv: -(kv[1]["mcr"] + kv[1]["scr"]))]
+    s1["proxy"] = {"total": ptot, "per_hour": ptot / hours, "per_million_output": ptot / max(1, tot["out"]),
+                   "main_requests_per_hour": sum(k["mn"] for k in by.values()) / hours}
     mcr = sum(k["mcr"] for k in by.values())
     scr = sum(k["scr"] for k in by.values())
-    out("main %sM (%.1f%%), subagents %sM (%.1f%%); subagent share of cache write %.0f%%, of output %.0f%%"
-        % (mtok(mcr), 100 * mcr / allc if allc else 0, mtok(scr), 100 * scr / allc if allc else 0,
-           100 * sum(k["ws"] for k in by.values()) / max(1, tot["cw"]),
-           100 * sum(r["output"] for r in inw if r["side"]) / max(1, tot["out"])))
-    out("\nhourly (local clock hour; pct is the running max at the hour's end):")
+    s1["split"] = {"main_cache_read": mcr, "main_pct": 100 * mcr / allc if allc else 0,
+                   "subagent_cache_read": scr, "subagent_pct": 100 * scr / allc if allc else 0,
+                   "subagent_cache_write_pct": 100 * sum(k["ws"] for k in by.values()) / max(1, tot["cw"]),
+                   "subagent_output_pct": 100 * sum(r["output"] for r in inw if r["side"]) / max(1, tot["out"])}
     hb = collections.defaultdict(lambda: [0, 0, collections.Counter()])
     for r in inw:
         h = time.strftime("%Y-%m-%d %H", time.localtime(r["ts"]))
         hb[h][0] += r["cache_read"]; hb[h][1] += 1; hb[h][2][r["seat"]] += r["cache_read"]
     prev = p0
+    s1["hourly"] = []
     for h in sorted(hb):
-        he = min(t1, int(time.mktime(time.strptime(h + ":00", "%Y-%m-%d %H:%M"))) + 3600)
+        hs = int(time.mktime(time.strptime(h + ":00", "%Y-%m-%d %H:%M")))
+        he = min(t1, hs + 3600)
         pe = pct_at(pts, he)
-        top = ", ".join("%s %s" % (s.replace("-canonical", ""), mtok(v).split(".")[0]) for s, v in hb[h][2].most_common(3))
-        out("  %s  pct %-4s chg %-4s cr %6sM req %5d  %s"
-            % (h, "?" if pe is None else pe, ("%+d" % (pe - prev)) if pe is not None and prev is not None else "?",
-               mtok(hb[h][0]), hb[h][1], top))
+        s1["hourly"].append({
+            "hour": h, "hour_start_epoch": hs, "hour_start_utc": iso(hs), "pct": pe,
+            "change": (pe - prev) if pe is not None and prev is not None else None,
+            "cache_read": hb[h][0], "requests": hb[h][1],
+            "top_seats": [{"seat": s, "cache_read": v} for s, v in hb[h][2].most_common(3)]})
         prev = pe if pe is not None else prev
 
-    out("\n== 2. Context size (context = cache read + cache creation + input per request) ==")
+    s2 = d["context_size"] = {"buckets": {}}
     bounds = [100e3, 200e3, 400e3, 1e12]
     for side in (False, True):
         cb = [0] * 4
@@ -983,21 +1006,23 @@ def window_read(root, home, sdir, hist, t0, t1, wr, starts_after):
                     cb[i] += r["cache_read"]
                     break
             ct += r["cache_read"]
-        out("%s cache read by request context: <100k %.0f%%, 100-200k %.0f%%, 200-400k %.0f%%, >400k %.0f%%"
-            % ("subagent" if side else "main    ", *(100 * x / ct if ct else 0 for x in cb)))
-    out("%-28s %6s %8s %7s %7s %7s %8s" % ("main sessions by seat", "req", "avg ctx", ">200k", ">300k", ">400k", "peak/1M"))
+        s2["buckets"]["subagent" if side else "main"] = [
+            {"label": CONTEXT_LABELS[i], "cache_read": x, "share_pct": 100 * x / ct if ct else 0}
+            for i, x in enumerate(cb)]
     ms = collections.defaultdict(list)
     for r in inw:
         if not r["side"]:
             ms[r["seat"]].append(r)
+    s2["main_sessions_by_seat"] = []
     for s, L in sorted(ms.items(), key=lambda kv: -len(kv[1])):
         cx = [r["cache_read"] + r["cache_creation"] + r["input"] for r in L]
         cr = sum(r["cache_read"] for r in L)
         share = lambda th: 100 * sum(r["cache_read"] for r, c in zip(L, cx) if c > th) / cr if cr else 0
-        out("%-28s %6d %8s %6.0f%% %6.0f%% %6.0f%% %7.1f%%"
-            % (s, len(L), ktok(sum(cx) / len(cx)), share(200e3), share(300e3), share(400e3), max(cx) / 1e4))
+        s2["main_sessions_by_seat"].append({
+            "seat": s, "requests": len(L), "avg_context": sum(cx) / len(cx), "share_over_200k_pct": share(200e3),
+            "share_over_300k_pct": share(300e3), "share_over_400k_pct": share(400e3),
+            "peak_pct_of_1m": max(cx) / 1e4})
 
-    out("\n== 3. Subagent tiering ==")
     ag = collections.defaultdict(lambda: {"n": 0, "cr": 0, "mod": collections.Counter(), "seat": None, "msg": None})
     for r in inw:
         if r["side"]:
@@ -1010,27 +1035,25 @@ def window_read(root, home, sdir, hist, t0, t1, wr, starts_after):
         mm = meta_model(root, g["msg"], mcache)
         f2 = family(mm) if mm else (g["mod"].most_common(1)[0][0] if g["mod"] else "other")
         tb[g["seat"]][f2] += 1; tb[g["seat"]][f2 + "_cr"] += g["cr"]; tb[g["seat"]]["cr"] += g["cr"]
-    out("%d subagents with requests in the window" % len(ag))
-    out("%-28s %5s %6s %5s %10s %10s" % ("seat", "opus", "sonnet", "haiku", "sub cr M", "opus share"))
-    for s, k in sorted(tb.items(), key=lambda kv: -kv[1]["cr"]):
-        out("%-28s %5d %6d %5d %10s %9.0f%%" % (s, k["opus"], k["sonnet"], k["haiku"], mtok(k["cr"]),
-                                                100 * k["opus_cr"] / k["cr"] if k["cr"] else 0))
+    s3 = d["subagent_tiering"] = {"subagents": len(ag)}
+    s3["seats"] = [{"seat": s, "opus": k["opus"], "sonnet": k["sonnet"], "haiku": k["haiku"],
+                    "other": k["other"], "cache_read": k["cr"],
+                    "opus_share_pct": 100 * k["opus_cr"] / k["cr"] if k["cr"] else 0}
+                   for s, k in sorted(tb.items(), key=lambda kv: -kv[1]["cr"])]
     scr_all = sum(g["cr"] for g in ag.values())
-    for lo, label in ((150, "150+ requests"), (100, "100+ requests")):
-        L = [g for g in ag.values() if g["n"] >= lo]
-        out("  %-14s %3d agents, %sM = %.0f%% of subagent cache read"
-            % (label, len(L), mtok(sum(g["cr"] for g in L)), 100 * sum(g["cr"] for g in L) / scr_all if scr_all else 0))
-    L = [g for g in ag.values() if g["n"] < 100]
-    out("  under 100       %3d agents, %sM = %.0f%%"
-        % (len(L), mtok(sum(g["cr"] for g in L)), 100 * sum(g["cr"] for g in L) / scr_all if scr_all else 0))
+    s3["by_requests"] = []
+    for label, sel in (("150+ requests", lambda g: g["n"] >= 150), ("100+ requests", lambda g: g["n"] >= 100),
+                       ("under 100", lambda g: g["n"] < 100)):
+        L = [g for g in ag.values() if sel(g)]
+        s3["by_requests"].append({"label": label, "agents": len(L), "cache_read": sum(g["cr"] for g in L),
+                                  "share_pct": 100 * sum(g["cr"] for g in L) / scr_all if scr_all else 0})
     mxs = collections.defaultdict(int)
     for r in inw:
         if r["side"]:
             mxs[r["file"]] = max(mxs[r["file"]], r["cache_read"] + r["cache_creation"] + r["input"])
-    out("  largest subagent context: %s; median subagent peak: %s"
-        % (ktok(max(mxs.values())) if mxs else "-", ktok(median(list(mxs.values())))))
+    s3["largest_context"] = max(mxs.values()) if mxs else None
+    s3["median_peak_context"] = median(list(mxs.values()))
 
-    out("\n== 4. Always-on prefix ==")
     first = {}
     for r in sorted(allm, key=lambda r: r["ts"]):
         first.setdefault(r["file"], r)
@@ -1038,9 +1061,10 @@ def window_read(root, home, sdir, hist, t0, t1, wr, starts_after):
     for f, r in first.items():
         if t0 <= r["ts"] < t1:
             (fs if r["side"] else fm).append(r["cache_read"] + r["cache_creation"] + r["input"])
-    out("first-request context of transcripts that began in the window: main median %s (%s to %s, %d sessions); subagent median %s (%s to %s, %d)"
-        % (ktok(median(fm)), ktok(min(fm)) if fm else "-", ktok(max(fm)) if fm else "-", len(fm),
-           ktok(median(fs)), ktok(min(fs)) if fs else "-", ktok(max(fs)) if fs else "-", len(fs)))
+    s4 = d["always_on_prefix"] = {}
+    for name, L in (("main", fm), ("subagent", fs)):
+        s4[name] = {"median": median(L), "min": min(L) if L else None, "max": max(L) if L else None,
+                    "sessions": len(L)}
     pm = ps = 0
     for r in inw:
         f = r["file"]
@@ -1050,12 +1074,11 @@ def window_read(root, home, sdir, hist, t0, t1, wr, starts_after):
                 ps += v
             else:
                 pm += v
-    out("prefix reads (min of the transcript's first-request context and each request's cache read): main %sM (%.0f%% of main cache read), subagent %sM (%.0f%%), all %sM = %.0f%% of cache read"
-        % (mtok(pm), 100 * pm / mcr if mcr else 0, mtok(ps), 100 * ps / scr if scr else 0,
-           mtok(pm + ps), 100 * (pm + ps) / allc if allc else 0))
+    s4["prefix_reads"] = {"main": pm, "main_pct": 100 * pm / mcr if mcr else 0,
+                          "subagent": ps, "subagent_pct": 100 * ps / scr if scr else 0,
+                          "all": pm + ps, "all_pct": 100 * (pm + ps) / allc if allc else 0}
 
     if starts_after is not None:
-        out("\n== 5. Main sessions that started at or after %s (to %s) ==" % (clock(starts_after), clock(t1)))
         bysess = collections.defaultdict(list)
         for r in allm:
             if not r["side"]:
@@ -1069,23 +1092,128 @@ def window_read(root, home, sdir, hist, t0, t1, wr, starts_after):
             cx = [r["cache_read"] + r["cache_creation"] + r["input"] for r in Lw]
             rows.append({"seat": seatof.get(sid, "(unnamed)"), "sid": sid, "start": L[0]["ts"], "startup": cx[0],
                          "peak": max(cx), "min": (Lw[-1]["ts"] - Lw[0]["ts"]) / 60, "n": len(Lw)})
-        for x in sorted(rows, key=lambda x: x["start"]):
-            out("  %s %-26s %s startup %5s peak %5s %6.0f min %4d req"
-                % (time.strftime("%H:%M", time.localtime(x["start"])), x["seat"], x["sid"][:8],
-                   ktok(x["startup"]), ktok(x["peak"]), x["min"], x["n"]))
-        out("\n%-28s %4s %9s %9s %9s %12s" % ("seat", "sess", "med start", "med peak", "med min", "med work tok"))
+
+        def med(L):
+            return {"sessions": len(L), "median_startup_context": median([x["startup"] for x in L]),
+                    "median_peak_context": median([x["peak"] for x in L]),
+                    "median_minutes": median([x["min"] for x in L]),
+                    "median_work_tokens": median([x["peak"] - x["startup"] for x in L])}
+        s5 = d["sessions_started_after"] = {"sessions": [
+            {"seat": x["seat"], "session": x["sid"][:8], "start_epoch": x["start"], "start_utc": iso(x["start"]),
+             "startup_context": x["startup"], "peak_context": x["peak"], "minutes": x["min"],
+             "requests": x["n"]} for x in sorted(rows, key=lambda x: x["start"])]}
         sb = collections.defaultdict(list)
         for x in rows:
             sb[x["seat"]].append(x)
-        for s, L in sorted(sb.items(), key=lambda kv: -len(kv[1])):
-            out("%-28s %4d %9s %9s %9.0f %12s" % (s, len(L), ktok(median([x["startup"] for x in L])),
-                ktok(median([x["peak"] for x in L])), median([x["min"] for x in L]),
-                ktok(median([x["peak"] - x["startup"] for x in L]))))
-        if rows:
-            out("%-28s %4d %9s %9s %9.0f %12s" % ("ALL", len(rows), ktok(median([x["startup"] for x in rows])),
-                ktok(median([x["peak"] for x in rows])), median([x["min"] for x in rows]),
-                ktok(median([x["peak"] - x["startup"] for x in rows]))))
+        s5["seats"] = [dict(seat=s, **med(L)) for s, L in sorted(sb.items(), key=lambda kv: -len(kv[1]))]
+        s5["overall"] = med(rows) if rows else None
+    return d
+
+
+def pct_str(p):
+    return "?" if p is None else p
+
+
+def render_read(d):
+    """The lines of the --read output, from build_read's data."""
+    o = []
+    out = o.append
+    w = d["window"]
+    t0, t1, wr = w["from_epoch"], w["to_epoch"], w["weekly_reset_epoch"]
+    hours = w["hours"]
+    out("WINDOW %s to %s (%.2f h), epoch %d to %d" % (clock(t0), clock(t1), hours, t0, t1))
+    out("requests in window: %d (cross-file duplicate ids merged: %d)" % (d["requests_in_window"], d["cross_file_duplicate_ids"]))
+
+    s1 = d["where_it_went"]
+    out("\n== 1. Where the window went ==")
+    tot = s1["totals"]
+    out("cache read %sM, cache write %sM, output %sM, requests %d"
+        % (mtok(tot["cache_read"]), mtok(tot["cache_write"]), mtok(tot["output"]), tot["requests"]))
+    h = s1["history"]
+    if not h["available"]:
+        out("history: no usage history file found, so the weekly-limit curve is not shown.")
+    else:
+        pg, pph = h["points_gained"], h["points_per_hour"]
+        out("history running max of seven_day_pct (since %s): %s at start, %s at end -> %s points, %.2f points/h; cache read %.1fM/h"
+            % (clock(wr), h["pct_at_start"], h["pct_at_end"], "?" if pg is None else pg,
+               float("nan") if pph is None else pph, h["cache_read_per_hour"] / 1e6))
+        if h["pct_at_end"]:
+            out("cache read per percentage point since weekly reset: n/a for sub-windows; for the window: %s M/point"
+                % (mtok(h["cache_read_per_point"]) if h["cache_read_per_point"] is not None else "n/a"))
+    out("%-28s %8s %8s %8s %6s %14s %7s %7s" % ("seat", "main M", "sub M", "total M", "share", "req m+s", "out M", "proxy"))
+    for s in s1["seats"]:
+        out("%-28s %8s %8s %8s %5.1f%% %14s %7s %6.1f%%"
+            % (s["seat"], mtok(s["main_cache_read"]), mtok(s["subagent_cache_read"]), mtok(s["total_cache_read"]),
+               s["share_pct"], "%d + %d" % (s["main_requests"], s["subagent_requests"]),
+               mtok(s["output"]).rjust(5), s["proxy_share_pct"]))
+    px, sp = s1["proxy"], s1["split"]
+    out("priced proxy (input-token equivalents: cache read 0.05, write 2 main / 1.25 subagent, output 5): %.1fM = %.1fM/h; per M output token %.1fM; main requests/h %.0f"
+        % (px["total"] / 1e6, px["per_hour"] / 1e6, px["per_million_output"], px["main_requests_per_hour"]))
+    out("main %sM (%.1f%%), subagents %sM (%.1f%%); subagent share of cache write %.0f%%, of output %.0f%%"
+        % (mtok(sp["main_cache_read"]), sp["main_pct"], mtok(sp["subagent_cache_read"]), sp["subagent_pct"],
+           sp["subagent_cache_write_pct"], sp["subagent_output_pct"]))
+    out("\nhourly (local clock hour; pct is the running max at the hour's end):")
+    for x in s1["hourly"]:
+        top = ", ".join("%s %s" % (t["seat"].replace("-canonical", ""), mtok(t["cache_read"]).split(".")[0])
+                        for t in x["top_seats"])
+        out("  %s  pct %-4s chg %-4s cr %6sM req %5d  %s"
+            % (x["hour"], pct_str(x["pct"]), "?" if x["change"] is None else "%+d" % x["change"],
+               mtok(x["cache_read"]), x["requests"], top))
+
+    s2 = d["context_size"]
+    out("\n== 2. Context size (context = cache read + cache creation + input per request) ==")
+    for side, name in (("main", "main    "), ("subagent", "subagent")):
+        out("%s cache read by request context: <100k %.0f%%, 100-200k %.0f%%, 200-400k %.0f%%, >400k %.0f%%"
+            % (name, *(b["share_pct"] for b in s2["buckets"][side])))
+    out("%-28s %6s %8s %7s %7s %7s %8s" % ("main sessions by seat", "req", "avg ctx", ">200k", ">300k", ">400k", "peak/1M"))
+    for x in s2["main_sessions_by_seat"]:
+        out("%-28s %6d %8s %6.0f%% %6.0f%% %6.0f%% %7.1f%%"
+            % (x["seat"], x["requests"], ktok(x["avg_context"]), x["share_over_200k_pct"],
+               x["share_over_300k_pct"], x["share_over_400k_pct"], x["peak_pct_of_1m"]))
+
+    s3 = d["subagent_tiering"]
+    out("\n== 3. Subagent tiering ==")
+    out("%d subagents with requests in the window" % s3["subagents"])
+    out("%-28s %5s %6s %5s %10s %10s" % ("seat", "opus", "sonnet", "haiku", "sub cr M", "opus share"))
+    for x in s3["seats"]:
+        out("%-28s %5d %6d %5d %10s %9.0f%%" % (x["seat"], x["opus"], x["sonnet"], x["haiku"],
+                                                mtok(x["cache_read"]), x["opus_share_pct"]))
+    for i, x in enumerate(s3["by_requests"]):
+        if i < 2:
+            out("  %-14s %3d agents, %sM = %.0f%% of subagent cache read"
+                % (x["label"], x["agents"], mtok(x["cache_read"]), x["share_pct"]))
+        else:
+            out("  under 100       %3d agents, %sM = %.0f%%" % (x["agents"], mtok(x["cache_read"]), x["share_pct"]))
+    out("  largest subagent context: %s; median subagent peak: %s"
+        % (ktok(s3["largest_context"]) if s3["largest_context"] is not None else "-", ktok(s3["median_peak_context"])))
+
+    s4 = d["always_on_prefix"]
+    out("\n== 4. Always-on prefix ==")
+    m, sa = s4["main"], s4["subagent"]
+    out("first-request context of transcripts that began in the window: main median %s (%s to %s, %d sessions); subagent median %s (%s to %s, %d)"
+        % (ktok(m["median"]), ktok(m["min"]) if m["sessions"] else "-", ktok(m["max"]) if m["sessions"] else "-", m["sessions"],
+           ktok(sa["median"]), ktok(sa["min"]) if sa["sessions"] else "-", ktok(sa["max"]) if sa["sessions"] else "-", sa["sessions"]))
+    pr = s4["prefix_reads"]
+    out("prefix reads (min of the transcript's first-request context and each request's cache read): main %sM (%.0f%% of main cache read), subagent %sM (%.0f%%), all %sM = %.0f%% of cache read"
+        % (mtok(pr["main"]), pr["main_pct"], mtok(pr["subagent"]), pr["subagent_pct"], mtok(pr["all"]), pr["all_pct"]))
+
+    if "sessions_started_after" in d:
+        s5 = d["sessions_started_after"]
+        out("\n== 5. Main sessions that started at or after %s (to %s) ==" % (clock(w["starts_after_epoch"]), clock(t1)))
+        for x in s5["sessions"]:
+            out("  %s %-26s %s startup %5s peak %5s %6.0f min %4d req"
+                % (time.strftime("%H:%M", time.localtime(x["start_epoch"])), x["seat"], x["session"],
+                   ktok(x["startup_context"]), ktok(x["peak_context"]), x["minutes"], x["requests"]))
+        out("\n%-28s %4s %9s %9s %9s %12s" % ("seat", "sess", "med start", "med peak", "med min", "med work tok"))
+        for x in s5["seats"] + ([dict(s5["overall"], seat="ALL")] if s5["overall"] else []):
+            out("%-28s %4d %9s %9s %9.0f %12s" % (x["seat"], x["sessions"], ktok(x["median_startup_context"]),
+                ktok(x["median_peak_context"]), x["median_minutes"], ktok(x["median_work_tokens"])))
     return o
+
+
+def window_read(root, home, sdir, hist, t0, t1, wr, starts_after):
+    """The lines of the --read output (see WINDOW READ)."""
+    return render_read(build_read(root, home, sdir, hist, t0, t1, wr, starts_after))
 
 
 # ---- JOIN (--join) ----
@@ -1254,10 +1382,27 @@ def history_heading(date, rest, t0, t1):
     return None
 
 
-def join_report(root, home, hist, wlpath, t0, t1, wr, detail):
-    """The lines of the --join output (see JOIN)."""
-    o = []
-    out = o.append
+JOIN_SCHEMA = "claude-usage-report.join/1"
+BLIND_SPOTS = ("Blind spots: commits are read only from repositories where a session ran; work-log records and "
+               "commits are attributed by directory, not by session. `claude-usage-report --help` has the full list.")
+NOTE_CLASSES = ("right", "over", "under", "other", "missing")
+
+
+def event_text(e):
+    """The --detail line of one event of join_report's data."""
+    if e["kind"] == "commit":
+        return "commit %s %s %s" % (hhmm(e["epoch"]), e["hash"][:7], e["subject"])
+    if e["kind"] == "register":
+        return ("register %s %s %s" % (hhmm(e["epoch"]) if e["timed"] else "--:--", e["id"], e["title"])).rstrip()
+    text = "(no note written)" if e["missing"] else e["text"]
+    return "note %s %s: %s | fit: %s" % (hhmm(e["epoch"]), e["agent_type"], text, e["model_fit"])
+
+
+EVENT_ORDER = {"commit": 0, "register": 1, "note": 2}
+
+
+def build_join(root, home, hist, wlpath, t0, t1, wr, detail):
+    """The data of the --join output (see JOIN): every figure the text shows, as numbers."""
     msgs = [m for m in read_messages(root, t0, home) if m["ts"] < t1]
     wl = read_worklog(wlpath, t0, t1, home)
     days = collections.OrderedDict()           # day -> project -> bucket
@@ -1303,12 +1448,12 @@ def join_report(root, home, hist, wlpath, t0, t1, wr, detail):
             bucket(ts, p)["register"].append((ts, eid, title, timed))
         if not os.path.exists(os.path.join(pdir, ".git")):
             git_ok[p] = False
-            problems.append("commits: %s is not a git repository, so its commits are not shown." % p)
+            problems.append({"project": p, "kind": "not_a_git_repository", "detail": None})
             continue
         found, why = git_commits(pdir, t0, t1)
         if why:
             git_ok[p] = False
-            problems.append("commits: git log failed for %s (%s), so its commits are not shown." % (p, why))
+            problems.append({"project": p, "kind": "git_failed", "detail": why})
             continue
         git_ok[p] = True
         for h, ts, subj in found:
@@ -1325,12 +1470,13 @@ def join_report(root, home, hist, wlpath, t0, t1, wr, detail):
             tiers[family(mm) if mm else (a["fam"].most_common(1)[0][0] if a["fam"] else "other")] += 1
         return tiers
 
-    def cells(name, b, tiers, share, git):
-        n = b["notes"]
-        return [name, mtok(b["cr"]), mtok(b["out"]), "%.1f" % share, b["reqs"],
-                "%d/%d/%d" % (tiers["opus"], tiers["sonnet"], tiers["haiku"]), b["human"], b["disp"],
-                "%d/%d/%d/%d/%d" % (n["right"], n["over"], n["under"], n["other"], n["missing"]),
-                len(b["commits"]) if git else "-", len(b["register"])]
+    def row_of(name, b, tiers, share, git):
+        return {"project": name, "cache_read": b["cr"], "output": b["out"], "proxy": b["proxy"],
+                "proxy_share_pct": share, "requests": b["reqs"],
+                "subagents": {k: tiers[k] for k in ("opus", "sonnet", "haiku")},
+                "human_turns": b["human"], "dispatches": b["disp"],
+                "notes": {k: b["notes"][k] for k in NOTE_CLASSES},
+                "commits": len(b["commits"]) if git else None, "register_entries": len(b["register"])}
 
     def merged(bs):
         t = {"cr": 0, "out": 0, "proxy": 0.0, "reqs": 0, "human": 0, "disp": 0,
@@ -1343,65 +1489,57 @@ def join_report(root, home, hist, wlpath, t0, t1, wr, detail):
             t["register"] += b["register"]
         return t
 
+    def events(b):
+        ev = [{"kind": "commit", "epoch": ts, "time_utc": iso(ts), "hash": h, "subject": one_line(s, 10 ** 6)}
+              for ts, h, s in b["commits"]]
+        ev += [{"kind": "register", "epoch": ts, "time_utc": iso(ts), "timed": bool(timed), "id": eid,
+                "title": one_line(t, 10 ** 6)} for ts, eid, t, timed in b["register"]]
+        for ts, r in b["notelist"]:
+            ev.append({"kind": "note", "epoch": ts, "time_utc": iso(ts),
+                       "agent_type": one_line(r.get("agent_type") or "?", 60), "missing": bool(r.get("missing")),
+                       "text": "" if r.get("missing") else one_line(r.get("note") or "", NOTE_CAP),
+                       "model_fit": one_line(r.get("model_fit") or "", FIT_CAP)})
+        return sorted(ev, key=lambda e: (e["epoch"], EVENT_ORDER[e["kind"]], event_text(e)))
+
     def table_for(per_project):
         total = merged(per_project.values())
         rows = []
         for p, b in sorted(per_project.items(), key=lambda kv: (-kv[1]["proxy"], kv[0])):
-            rows.append(cells(p, b, agent_tiers(b), 100 * b["proxy"] / total["proxy"] if total["proxy"] else 0,
-                              git_ok[p]))
+            r = row_of(p, b, agent_tiers(b), 100 * b["proxy"] / total["proxy"] if total["proxy"] else 0, git_ok[p])
+            if detail:
+                r["events"] = events(b)
+            rows.append(r)
         # a subagent counts once in the total, even when it ran on two days
         every = {}
         for b in per_project.values():
             for key, a in b["agents"].items():
                 every.setdefault(key, {"msg": a["msg"], "fam": collections.Counter()})["fam"].update(a["fam"])
-        rows.append(cells("TOTAL", total, agent_tiers({"agents": every}),
-                          100.0 if total["proxy"] else 0, any(git_ok[p] for p in per_project)))
-        return table(JOIN_HEAD, rows)
+        return {"projects": rows,
+                "total": row_of("TOTAL", total, agent_tiers({"agents": every}),
+                                100.0 if total["proxy"] else 0, any(git_ok[p] for p in per_project))}
 
-    hours = (t1 - t0) / 3600
-    out("WINDOW %s to %s (%.2f h), epoch %d to %d" % (clock(t0), clock(t1), hours, t0, t1))
-    out("requests in window: %d" % len(msgs))
-    if wl is None:
-        out("work log: no work log file found at %s, so turns, dispatches and notes are not shown." % wlpath)
     pts = history_points(hist, wr, t1)
-    if pts is None:
-        out("history: no usage history file found, so the weekly-limit curve is not shown.")
-    for pr in problems:
-        out(pr)
 
-    def detail_lines(per_project):
-        for p, b in sorted(per_project.items(), key=lambda kv: (-kv[1]["proxy"], kv[0])):
-            ev = [(ts, 0, "commit %s %s %s" % (hhmm(ts), h[:7], one_line(s, 10 ** 6))) for ts, h, s in b["commits"]]
-            ev += [(ts, 1, ("register %s %s %s" % (hhmm(ts) if timed else "--:--", eid,
-                                                    one_line(t, 10 ** 6))).rstrip())
-                   for ts, eid, t, timed in b["register"]]
-            for ts, r in b["notelist"]:
-                text = "(no note written)" if r.get("missing") else one_line(r.get("note") or "", NOTE_CAP)
-                fit = one_line(r.get("model_fit") or "", FIT_CAP)
-                ev.append((ts, 2, "note %s %s: %s | fit: %s" % (
-                    hhmm(ts), one_line(r.get("agent_type") or "?", 60), text, fit)))
-            if ev:
-                out("  " + p)
-                for _, _, s in sorted(ev):
-                    out("    " + s)
+    def weekly_limit(s, e):
+        if pts is None:
+            return None
+        p0 = pct_at(pts, s) if s > wr else 0
+        p1 = pct_at(pts, e)
+        ok = p0 is not None and p1 is not None
+        return {"since_epoch": int(wr), "since_utc": iso(wr), "pct_at_start": p0, "pct_at_end": p1,
+                "points_gained": (p1 - p0) if ok else None}
 
-    for d, per_project in days.items():
-        tm = time.mktime(time.strptime(d, "%Y-%m-%d"))
+    d = {"schema": JOIN_SCHEMA, "window": window_obj(t0, t1, wr), "detail": bool(detail),
+         "requests_in_window": len(msgs),
+         "work_log": {"available": wl is not None, "path": wlpath},
+         "history": {"available": pts is not None}, "problems": problems, "days": []}
+    for day, per_project in days.items():
+        tm = time.mktime(time.strptime(day, "%Y-%m-%d"))
         ds, de = max(t0, tm), min(t1, next_midnight(tm))
-        label = "== %s" % d
-        if ds > tm or de < next_midnight(tm):
-            label += " (partial day: %s to %s)" % (hhmm(ds), "24:00" if de >= next_midnight(tm) else hhmm(de))
-        out("\n" + label + " ==")
-        if pts is not None:
-            p0 = pct_at(pts, ds) if ds > wr else 0
-            p1 = pct_at(pts, de)
-            ok = p0 is not None and p1 is not None
-            out("weekly limit (running max of seven_day_pct since %s): %s at start, %s at end -> %s points"
-                % (clock(wr), p0, p1, (p1 - p0) if ok else "?"))
-        for ln in table_for(per_project):
-            out(ln)
-        if detail:
-            detail_lines(per_project)
+        x = {"day": day, "from_epoch": int(ds), "to_epoch": int(de), "from_utc": iso(ds), "to_utc": iso(de),
+             "window_partial": bool(ds > tm or de < next_midnight(tm)), "weekly_limit": weekly_limit(ds, de)}
+        x.update(table_for(per_project))
+        d["days"].append(x)
     allp = {}
     for per_project in days.values():
         for p, b in per_project.items():
@@ -1412,6 +1550,7 @@ def join_report(root, home, hist, wlpath, t0, t1, wr, detail):
                 x["notes"].update(b["notes"])
                 x["commits"] += b["commits"]
                 x["register"] += b["register"]
+                x["notelist"] += b["notelist"]
                 for key, a in b["agents"].items():
                     if key in x["agents"]:
                         x["agents"][key]["fam"].update(a["fam"])
@@ -1419,21 +1558,77 @@ def join_report(root, home, hist, wlpath, t0, t1, wr, detail):
                         x["agents"][key] = {"msg": a["msg"], "fam": collections.Counter(a["fam"])}
             else:
                 allp[p] = {**b, "notes": collections.Counter(b["notes"]), "commits": list(b["commits"]),
-                           "register": list(b["register"]),
+                           "register": list(b["register"]), "notelist": list(b["notelist"]),
                            "agents": {k: {"msg": a["msg"], "fam": collections.Counter(a["fam"])}
                                       for k, a in b["agents"].items()}}
-    out("\n== Window total ==")
-    if pts is not None:
-        p0 = pct_at(pts, t0) if t0 > wr else 0
-        p1 = pct_at(pts, t1)
-        ok = p0 is not None and p1 is not None
+    d["window_total"] = dict({"weekly_limit": weekly_limit(t0, t1)}, **table_for(allp))
+    d["blind_spots"] = BLIND_SPOTS
+    return d
+
+
+def join_cells(r):
+    n, s = r["notes"], r["subagents"]
+    return [r["project"], mtok(r["cache_read"]), mtok(r["output"]), "%.1f" % r["proxy_share_pct"], r["requests"],
+            "%d/%d/%d" % (s["opus"], s["sonnet"], s["haiku"]), r["human_turns"], r["dispatches"],
+            "%d/%d/%d/%d/%d" % (n["right"], n["over"], n["under"], n["other"], n["missing"]),
+            "-" if r["commits"] is None else r["commits"], r["register_entries"]]
+
+
+def render_join(d):
+    """The lines of the --join output, from build_join's data."""
+    o = []
+    out = o.append
+    w = d["window"]
+    t0, t1, wr = w["from_epoch"], w["to_epoch"], w["weekly_reset_epoch"]
+    out("WINDOW %s to %s (%.2f h), epoch %d to %d" % (clock(t0), clock(t1), w["hours"], t0, t1))
+    out("requests in window: %d" % d["requests_in_window"])
+    if not d["work_log"]["available"]:
+        out("work log: no work log file found at %s, so turns, dispatches and notes are not shown." % d["work_log"]["path"])
+    if not d["history"]["available"]:
+        out("history: no usage history file found, so the weekly-limit curve is not shown.")
+    for pr in d["problems"]:
+        if pr["kind"] == "not_a_git_repository":
+            out("commits: %s is not a git repository, so its commits are not shown." % pr["project"])
+        else:
+            out("commits: git log failed for %s (%s), so its commits are not shown." % (pr["project"], pr["detail"]))
+
+    def limit_line(wl):
         out("weekly limit (running max of seven_day_pct since %s): %s at start, %s at end -> %s points"
-            % (clock(wr), p0, p1, (p1 - p0) if ok else "?"))
-    for ln in table_for(allp):
-        out(ln)
-    out("\nBlind spots: commits are read only from repositories where a session ran; work-log records and "
-        "commits are attributed by directory, not by session. `claude-usage-report --help` has the full list.")
+            % (clock(wr), wl["pct_at_start"], wl["pct_at_end"],
+               "?" if wl["points_gained"] is None else wl["points_gained"]))
+
+    def table_lines(sec):
+        for ln in table(JOIN_HEAD, [join_cells(r) for r in sec["projects"] + [sec["total"]]]):
+            out(ln)
+
+    for x in d["days"]:
+        tm = time.mktime(time.strptime(x["day"], "%Y-%m-%d"))
+        ds, de = x["from_epoch"], x["to_epoch"]
+        label = "== %s" % x["day"]
+        if x["window_partial"]:
+            label += " (partial day: %s to %s)" % (hhmm(ds), "24:00" if de >= next_midnight(tm) else hhmm(de))
+        out("\n" + label + " ==")
+        if x["weekly_limit"] is not None:
+            limit_line(x["weekly_limit"])
+        table_lines(x)
+        if d["detail"]:
+            for r in x["projects"]:
+                if r["events"]:
+                    out("  " + r["project"])
+                    for e in r["events"]:
+                        out("    " + event_text(e))
+    tot = d["window_total"]
+    out("\n== Window total ==")
+    if tot["weekly_limit"] is not None:
+        limit_line(tot["weekly_limit"])
+    table_lines(tot)
+    out("\n" + d["blind_spots"])
     return o
+
+
+def join_report(root, home, hist, wlpath, t0, t1, wr, detail):
+    """The lines of the --join output (see JOIN)."""
+    return render_join(build_join(root, home, hist, wlpath, t0, t1, wr, detail))
 
 
 def local_midnight(ap, flag, v):
@@ -1453,7 +1648,7 @@ def main(argv):
     ap.add_argument("--sessions", action="store_true", help="one row per session (see PER-SESSION VIEW)")
     ap.add_argument("--seat", action="append", default=[], metavar="PATTERN",
                     help="with --sessions: only seats matching this shell-style pattern; repeatable")
-    ap.add_argument("--json", action="store_true", help="emit one JSON object")
+    ap.add_argument("--json", action="store_true", help="emit one JSON object (also with --read or --join: the same data as the text)")
     ap.add_argument("--read", action="store_true", help="a window read of where usage went (see WINDOW READ)")
     ap.add_argument("--join", action="store_true", help="per local day, usage joined to the work done (see JOIN)")
     ap.add_argument("--detail", action="store_true", help="with --join: list each commit, register entry and work note")
@@ -1471,8 +1666,8 @@ def main(argv):
     if a.join:
         if not (a.from_ and a.to):
             ap.error("--join needs --from and --to")
-        if a.sessions or a.json or a.days is not None or a.since or a.until or a.seat or a.starts_after:
-            ap.error("--join takes only --from, --to, --weekly-reset and --detail")
+        if a.sessions or a.days is not None or a.since or a.until or a.seat or a.starts_after:
+            ap.error("--join takes only --from, --to, --weekly-reset, --detail and --json")
         t0, t1 = parse_when(ap, "--from", a.from_), parse_when(ap, "--to", a.to)
         if t1 <= t0:
             ap.error("--to must be after --from")
@@ -1480,13 +1675,16 @@ def main(argv):
         home = os.path.expanduser("~")
         root = os.environ.get("CLAUDE_PROJECTS_DIR") or os.path.join(home, ".claude", "projects")
         hist = os.environ.get("CLAUDE_USAGE_HISTORY") or os.path.join(home, ".local", "state", "claude-usage", "history.jsonl")
-        print("\n".join(join_report(root, home, hist, worklog_path(), t0, t1, wr, a.detail)))
+        if a.json:
+            print(json.dumps(build_join(root, home, hist, worklog_path(), t0, t1, wr, a.detail), indent=1))
+        else:
+            print("\n".join(join_report(root, home, hist, worklog_path(), t0, t1, wr, a.detail)))
         return 0
     if a.read:
         if not (a.from_ and a.to):
             ap.error("--read needs --from and --to")
-        if a.sessions or a.json or a.days is not None or a.since or a.until or a.seat:
-            ap.error("--read takes only --from, --to, --weekly-reset and --starts-after")
+        if a.sessions or a.days is not None or a.since or a.until or a.seat:
+            ap.error("--read takes only --from, --to, --weekly-reset, --starts-after and --json")
         t0, t1 = parse_when(ap, "--from", a.from_), parse_when(ap, "--to", a.to)
         if t1 <= t0:
             ap.error("--to must be after --from")
@@ -1496,7 +1694,10 @@ def main(argv):
         root = os.environ.get("CLAUDE_PROJECTS_DIR") or os.path.join(home, ".claude", "projects")
         sdir = os.environ.get("CLAUDE_SESSIONS_DIR") or os.path.join(home, ".claude", "sessions")
         hist = os.environ.get("CLAUDE_USAGE_HISTORY") or os.path.join(home, ".local", "state", "claude-usage", "history.jsonl")
-        print("\n".join(window_read(root, home, sdir, hist, t0, t1, wr, sa)))
+        if a.json:
+            print(json.dumps(build_read(root, home, sdir, hist, t0, t1, wr, sa), indent=1))
+        else:
+            print("\n".join(window_read(root, home, sdir, hist, t0, t1, wr, sa)))
         return 0
     if a.seat and not a.sessions:
         ap.error("--seat needs --sessions")
