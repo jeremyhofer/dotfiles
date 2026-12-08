@@ -20,6 +20,8 @@ The week used 41% of the weekly limit.
 - alpha: 12 commits
 - [judge: beta: what changed in a few words]
 
+[judge: one line on what the week amounted to]
+
 ## 4. What drives the usage
 
 [judge: the one or two things that drove the usage]
@@ -30,7 +32,7 @@ The week used 41% of the weekly limit.
 
 [judge: anything else waiting]
 
-<!-- fleet-readout-data sha256=fa5a639f2b2cf9a86358f13f75de98a1122d20e7bd250bf5dd368154b9a39355
+<!-- fleet-readout-data sha256=80231bcb2d1bdec2a1a76653421f782febb3d1f6c5e23a6d522afa322a163c00
 {
  "generated": "2026-01-12T08:30:00Z",
  "schema": "fleet-readout.data/1",
@@ -87,6 +89,10 @@ The week used 41% of the weekly limit.
       }
      ],
      "kind": "list"
+    },
+    {
+     "kind": "slot",
+     "prompt": "one line on what the week amounted to"
     }
    ],
    "id": "projects",

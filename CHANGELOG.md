@@ -32,6 +32,31 @@ Entries are newest first.
 
 ---
 
+## 2026-12-08 (fleet-readout week collects its data; nothing to do)
+
+Nothing to do. `fleet-readout week` now collects its own data and no longer needs `--from-json`. It
+takes `--from`, `--to` and `--now` as `usage` does, and `--human` as `closure` does. It reads the usage
+read and the usage join (`claude-usage-report --join --detail`), the apply ledger and every manifest
+register, and prints the share, what the week bought per project (points by project modeled from the
+priced proxy, commits by Conventional Commit type, how many of them are deployed, and the open register
+entries waiting on a human), a judged paragraph per project, what drives the usage, and what waits on
+the human, with the next full apply. An open entry counts as waiting on a human only when its next
+actor is a human and its last History date falls within the window's local dates (no History never
+counts), so months-old entries that merely quote a person stay out. A source that fails prints an `unreadable:` line in the parts that
+need it and the readout goes on. The `projects` and `waits` sections now each require a judged
+paragraph. No network, no file written.
+
+---
+
+## 2026-12-08 (claude-usage-report --join stops counting snapshot and stash refs as commits; nothing to do)
+
+Nothing to do. The `commits` column of `claude-usage-report --join` read `git log --all`, which includes
+the captures `git-snapshot` keeps under `refs/git-snapshot/` and the stash; those are uncommitted work,
+not commits, and made up most of the count in a busy window. Both ref families are now excluded; every
+other ref counts as before. The rest of the output is unchanged.
+
+---
+
 ## 2026-12-08 (fleet-readout usage collects its data; nothing to do)
 
 Nothing to do. `fleet-readout usage` now collects its own data from `claude-usage-report --read`: the
@@ -39,7 +64,7 @@ week's points against an even pace with a projection to the limit, the modeled p
 cache-read totals and splits, the always-on prefix, subagent tiering and context sizes. The window
 defaults to the week's start (from the limit history) through now; `--from`, `--to` and `--now` change
 it, and the week is the one `--to` falls in (a `--from` before that week's start exits 2). A failing source prints an `unreadable:` line in each section and the readout goes on. No network,
-no file written; `week` still renders only from `--from-json`.
+no file written.
 
 ---
 

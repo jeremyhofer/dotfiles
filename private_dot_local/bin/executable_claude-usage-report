@@ -151,10 +151,12 @@ the same data as one JSON object (schema "claude-usage-report.join/1": a `days` 
                         word: r right, o over, u under, x any other text, m missing (the agent never
                         wrote a note).
               commits   commits whose author time falls in the section, from `git log --all
-                        --no-merges` in each project root, once per window, deduplicated by hash (a
-                        clone of the same repository does not count the commits twice; the first
-                        project in name order owns them). "-" when the root is not a git repository
-                        or git failed; one line above the tables says which.
+                        --no-merges` in each project root, once per window, deduplicated by hash
+                        (a clone of the same repository does not count the commits twice; the first
+                        project in name order owns them). Refs under refs/git-snapshot/ and
+                        refs/stash hold captures of uncommitted work, not commits, and are
+                        excluded. "-" when the root is not a git repository or git failed; one
+                        line above the tables says which.
               register  History headings in the project's docs/register/*.md and
                         docs/register/closed/*.md: a line starting `### YYYY-MM-DD`, read as local
                         time. The time is taken from the first HH:MM right after the date, in any
@@ -1292,7 +1294,8 @@ def project_dir(project, home):
 
 def git_commits(root, t0, t1):
     """(commits, problem): commits are (hash, author ts, subject) in [t0, t1), by author time."""
-    cmd = ["git", "-c", "core.fsmonitor=false", "-C", root, "log", "--all", "--no-merges",
+    cmd = ["git", "-c", "core.fsmonitor=false", "-C", root, "log",
+           "--exclude=refs/git-snapshot/*", "--exclude=refs/stash", "--all", "--no-merges",
            "--since=%d" % (t0 - 86400), "--until=%d" % (t1 + 86400),   # committer dates; cut below by author time
            "--format=%H%x1f%at%x1f%s"]
     try:

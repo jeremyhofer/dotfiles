@@ -532,3 +532,18 @@ def test_incompatible_flags_are_refused(tree, args):
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q", *sys.argv[1:]]))
+
+
+def test_snapshot_and_stash_refs_are_not_commits(tree):
+    """A commit reachable only from refs/git-snapshot/ or refs/stash is a capture of uncommitted
+    work, not a commit; the count leaves it out and every other ref still counts."""
+    a = tree["a"]
+    base = git(a, "rev-parse", "main")
+    for ref, subj, when in (("refs/git-snapshot/main/1", "index on main: snapshot capture", "2026-10-16T10:30:00"),
+                            ("refs/stash", "WIP on main: stash capture", "2026-10-16T10:31:00")):
+        tc = git(a, "commit-tree", "-p", base, "-m", subj, base + "^{tree}", when=when)
+        git(a, "update-ref", ref, tc)
+    day = section(join(tree, "--detail"), "2026-10-16")
+    text = "\n".join(day)
+    assert "snapshot capture" not in text and "stash capture" not in text
+    assert row(day, "~/repo-a")["commits"] == "3"

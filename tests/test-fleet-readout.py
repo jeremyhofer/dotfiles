@@ -12,8 +12,8 @@ What is held: each verb renders its fixture data (tests/fixtures/fleet-readout/<
 byte-for-byte expected markdown (<verb>.md); the output is the same on a second run; `--json` prints
 the validated data; data that is wrong (the wrong verb, a missing or reordered section, an unknown
 block kind or key, a required slot dropped) exits 2 with a message on stderr; a verb without
---from-json (week) exits 2 and says collection is not built; `closure`, `fleet` and `usage` collect
-their data, which the closure-collection, fleet-collection and usage-collection cases below hold. `lint` passes a readout whose every slot is
+--from-json (week) collects its data; `closure`, `fleet`, `usage` and `week` collect
+their data, which the closure-collection, fleet-collection, usage-collection and week-collection cases below hold. `lint` passes a readout whose every slot is
 filled (a slot paragraph by one or more lines, an inline slot by text in place), and refuses, with
 a finding naming the line, each of: an unfilled slot, a slot filled with nothing (paragraph and
 inline), one changed table cell, a renamed section heading, swapped sections, a deleted row, an
@@ -118,11 +118,9 @@ def test_arrow_in_data_cannot_close_the_comment(tmp_path):
     assert lint(tmp_path, fill(out))[0] == 0
 
 
-def test_week_without_data_says_collection_is_not_built():
-    p = run("week")
-    assert p.returncode == 2
-    assert "data collection for week is not built yet; pass --from-json" in p.stderr
-    assert p.stdout == ""
+def test_week_from_json_still_works_beside_collection():
+    p = run("week", "--from-json", str(FIX / "week.json"))
+    assert p.returncode == 0 and p.stdout == (FIX / "week.md").read_text(encoding="utf-8")
 
 
 # --- render validation --------------------------------------------------------------------------
@@ -327,11 +325,13 @@ needs_yq = pytest.mark.skipif(shutil.which("yq") is None, reason="fleet-decl nee
 
 def entry(reg, eid, status="ready", title="Thing", owner="bob", extra="", next_="Nothing named.",
           done="Closes when the thing ships. More.", tasks="- [ ] a\n- [ ] b\n", padding=0,
-          closed=False):
+          closed=False, history=None):
     d = reg / "closed" if closed else reg
     d.mkdir(parents=True, exist_ok=True)
     dod = "### Definition of done\n\n%s\n\n" % done if done else ""
     hist = "### 2026-11-20 (09:00) — start\n\nx\n\n### 2026-11-28 (10:00) — latest\n\ny\n"
+    if history is not None:         # the dates of the History headings, oldest first; [] holds none
+        hist = "".join("### %s (10:00) — h\n\ny\n\n" % h for h in history)
     (d / (eid + ".md")).write_text(
         "---\nid: %s\ntitle: %s\nstatus: %s\n%s%s---\n\n# %s — %s\n\n## Next action\n\n%s\n\n"
         "## Body\n\n%s### Tasks\n\n%s\n## History\n\n%s%s"
@@ -1675,6 +1675,458 @@ def test_usage_collection_writes_no_file(us):
     before = state()
     assert us.run().returncode == 0
     assert state() == before
+
+
+# --- week collection ----------------------------------------------------------------------------
+# A scratch fleet like the fleet-collection one: THIS tree's `register` and `fleet-decl`, a fake
+# `claude-usage-report` that answers --read and --join from files and logs its argv, a fake
+# `apply-status`, and real git. alpha is a git repository and the base instance's source.
+
+BASE_SHA = {}
+
+
+def join_row(project, commits=(), share=50.0, hist=0, turns=0, disp=0, none=False):
+    """One window_total project row, in claude-usage-report --join --detail --json's shape."""
+    ev = [{"kind": "commit", "epoch": 1, "time_utc": "x", "hash": h, "subject": subj} for h, subj in commits]
+    ev.append({"kind": "register", "epoch": 2, "time_utc": "x", "timed": True, "id": "A-1", "title": "t"})
+    return {"project": project, "proxy_share_pct": share, "commits": None if none else len(commits),
+            "register_entries": hist, "human_turns": turns, "dispatches": disp, "events": ev}
+
+
+def join_doc(rows, gained=36, dispatches=7):
+    return {"schema": "claude-usage-report.join/1", "days": [],
+            "window_total": {"weekly_limit": None if gained is None else
+                             {"since_epoch": W_EPOCH, "pct_at_start": 0, "pct_at_end": gained,
+                              "points_gained": gained},
+                             "projects": rows, "total": {"project": "TOTAL", "dispatches": dispatches}}}
+
+
+class WeekFleet(FFleet):
+    def __init__(self, tmp):
+        super().__init__(tmp)
+        self.conventions = {}
+        self.home = tmp / "home"
+        self.home.mkdir()
+        self.history.write_text(json.dumps({"ts": W_EPOCH + 100, "seven_day_pct": 1,
+                                            "seven_day_resets_at": W_EPOCH + 7 * 86400}) + "\n")
+        write_script(self.bin, "claude-usage-report",
+                     'echo "$*" >> "$FAKE/calls.txt"\n'
+                     'case " $* " in\n'
+                     '  *" --join "*) if [ -f "$FAKE/join.rc" ]; then echo boom >&2; exit 3; fi; '
+                     'cat "$FAKE/join.json";;\n'
+                     '  *" --read "*) if [ -f "$FAKE/read.rc" ]; then echo boom >&2; exit 3; fi; '
+                     'cat "$FAKE/read.json";;\n'
+                     'esac\n')
+        self.put_json("read.json", read_doc())
+        (self.fake / "calls.txt").write_text("")
+
+    def write_manifest(self):
+        lines = ["projects:"]
+        for name, canon in self.projects:
+            lines += ["  %s:" % name, "    path: %s" % name]
+            if canon:
+                lines.append("    canonical: %s" % canon)
+            if name in self.conventions:
+                lines.append("    commitConvention: %s" % self.conventions[name])
+        self.manifest.write_text("\n".join(lines) + "\n")
+
+    def wrun(self, *args, drop=(), now=UNOW, verb="week"):
+        for name in drop:
+            (self.bin / name).unlink()
+        self.write_manifest()
+        sysdirs = []
+        for exe in ("git", "yq", "sh", "cat", "env", "basename"):
+            d = os.path.dirname(shutil.which(exe) or "")
+            if d and d not in sysdirs:
+                sysdirs.append(d)
+        env = {**os.environ, **GITENV, "FLEET_RECORD": str(self.manifest),
+               "FLEET_DEVEL_ROOT": str(self.devel), "FAKE": str(self.fake),
+               "PATH": os.pathsep.join([str(self.bin)] + sysdirs), "HOME": str(self.home), "TZ": "America/New_York",
+               "CLAUDE_USAGE_HISTORY": str(self.history)}
+        env = {k: v for k, v in env.items() if not k.startswith("GIT_DIR")}
+        return subprocess.run([sys.executable, str(TOOL), verb, "--now", now, "--human", "Jeremy", *args],
+                              capture_output=True, text=True, env=env)
+
+    def wdata(self, *args, **kw):
+        p = self.wrun("--json", *args, **kw)
+        assert p.returncode == 0, p.stderr
+        return json.loads(p.stdout)
+
+    def put_join(self, rows, **kw):
+        self.put_json("join.json", join_doc(rows, **kw))
+
+
+@pytest.fixture
+def wk(tmp_path):
+    f = WeekFleet(tmp_path)
+    f.devel = tmp_path / "home" / "devel"
+    a = f.project("alpha", "alpha-canonical")
+    commit(a, "x") if False else None
+    make_repo(a)
+    shas = []
+    for name in ("one", "two", "three"):
+        shas.append(commit(a, name))
+    BASE_SHA["c1"], BASE_SHA["c2"], BASE_SHA["c3"] = shas
+    entry(a / "docs/register", "ABC-0001", "active", "First", next_="Waiting on alpha-canonical first, then Jeremy.")
+    entry(a / "docs/register", "ABC-0002", "ready", "Second", history=["2026-11-20", "2026-12-06"],
+          next_="Setup is done.  Jeremy decides   the schema,\nthen alpha-canonical builds it. Later notes.")
+    entry(a / "docs/register", "ABC-0010", "blocked", "Tenth", history=["2026-12-07"],
+          next_="jeremy to review " + "word " * 80)
+    entry(a / "docs/register", "ABC-0011", "ready", "Old quote", history=["2026-11-28"],
+          next_="Jeremy decided this long ago.")                     # History before the window
+    entry(a / "docs/register", "ABC-0012", "ready", "Never touched", history=[],
+          next_="Jeremy decides.")                                   # no History at all
+    entry(a / "docs/register", "ABC-0003", "done", "Closed", closed=True, next_="Jeremy was here.")
+    b = f.project("beta", "beta-canonical")
+    entry(b / "docs/register", "XYZ-0001", "idea", "Beta idea", next_="beta-canonical only.")
+    f.project("gamma")                                     # no register
+    d = f.project("delta")                                 # a register that fails
+    (d / "docs/register").mkdir(parents=True)
+    f.conventions["beta"] = "own"
+    f.put_json("apply.json", {"host": "here", "instances": {
+        "base": {"deployed_head": shas[1], "deployed_at": "t", "source": str(a)},
+        "overlay": {"deployed_head": "bbb2222", "deployed_at": "t", "source": "/src/overlay"}}})
+    f.put("head-alpha", shas[2][:9] + "\n")
+    f.put("head-overlay", "bbb2222\n")
+    h = str(f.home)
+    f.shas = shas
+    f.rows = [
+        join_row("~/devel/alpha", [(shas[0], "feat: one"), (shas[1], "fix(core): two"), (shas[2], "wip stuff")],
+                 share=60.0, hist=3, turns=5),
+        join_row("~/devel/beta", [("b" * 40, "feat: not classified")], share=30.0, hist=1, turns=2),
+        join_row("~/devel/gamma", [("c" * 40, "docs: g")], share=10.0),
+    ]
+    f.put_join(f.rows)
+    return f
+
+
+def wsec(d, sid):
+    return sec(d, sid)
+
+
+def bought(d):
+    t = [b for b in sec(d, "bought") if b["kind"] == "table"][0]
+    return t, {r[0]: dict(zip(t["columns"], r)) for r in t["rows"]}
+
+
+BOUGHT_COLUMNS = ["project", "points", "commits", "feat+fix", "tooling", "docs", "other", "in use / built",
+                  "for Jeremy", "History", "human turns", "what it bought"]
+
+
+@needs_yq
+def test_week_makes_exactly_two_usage_reads_with_the_usage_window(wk):
+    wk.wdata()
+    calls = (wk.fake / "calls.txt").read_text().splitlines()
+    t1 = W_EPOCH + 2 * 86400
+    assert calls == ["--read --from %d --to %d --weekly-reset %d --json" % (W_EPOCH, t1, W_EPOCH),
+                     "--join --detail --json --from %d --to %d --weekly-reset %d" % (W_EPOCH, t1, W_EPOCH)]
+    d = wk.wdata()
+    assert d["window"] == {"start": "2026-12-05T09:00:00Z", "end": "2026-12-07T09:00:00Z"}
+    assert d["generated"] == "2026-12-07T09:00:00Z" and d["verb"] == "week"
+
+
+@needs_yq
+def test_week_window_errors_are_usage_exit_2(wk):
+    p = wk.wrun("--from", "2026-12-01T00:00:00Z")
+    assert p.returncode == 2 and "crosses the weekly reset" in p.stderr and p.stdout == ""
+    assert wk.wrun("--to", "nonsense").returncode == 2
+    assert wk.wrun("--from", "2026-12-07T09:00:00Z").returncode == 2
+
+
+@needs_yq
+def test_week_share_and_drivers_are_the_usage_sections_and_dispatches_follow(wk):
+    d = wk.wdata()
+    (wk.tmp / "u").mkdir()
+    ud = Usage(wk.tmp / "u").data()
+    assert wsec(d, "share") == sec(ud, "share")
+    assert wsec(d, "drivers")[:-1] == sec(ud, "drivers")
+    assert wsec(d, "drivers")[-1] == {"kind": "text", "text": "Dispatches recorded: 7 (the work log records "
+            "no model tier for a dispatch; subagents by model are above)."}
+
+
+@needs_yq
+def test_week_bought_columns_and_points_model(wk):
+    t, rows = bought(wk.wdata())
+    assert t["columns"] == BOUGHT_COLUMNS
+    assert [r[0] for r in t["rows"]] == ["~/devel/alpha", "~/devel/beta", "~/devel/gamma"]    # the join's order
+    assert [r["points"] for r in rows.values()] == ["21.6", "10.8", "3.6"]    # 36 * share / 100
+    assert rows["~/devel/alpha"]["History"] == "3" and rows["~/devel/alpha"]["human turns"] == "5"
+    assert rows["~/devel/alpha"]["what it bought"] == {
+        "slot": "~/devel/alpha: in use, for Jeremy, built not in use, one short line each"}
+    first = [b for b in sec(wk.wdata(), "bought")][0]
+    assert first == {"kind": "text", "text": "Points by project are modeled: the window's points split by "
+                     "each project's share of the priced proxy."}
+
+
+@needs_yq
+def test_week_points_are_a_dash_without_a_limit_reading(wk):
+    wk.put_join(wk.rows, gained=None)
+    _, rows = bought(wk.wdata())
+    assert {r["points"] for r in rows.values()} == {"-"}
+    doc = join_doc(wk.rows)
+    doc["window_total"]["weekly_limit"]["points_gained"] = None
+    wk.put_json("join.json", doc)
+    assert {r["points"] for r in bought(wk.wdata())[1].values()} == {"-"}
+
+
+@needs_yq
+def test_week_commit_types_are_classified(wk):
+    subs = ["feat: a", "fix(core): b", "feat(core)!: c", "fix!: d", "build: e", "ci: f", "test: g",
+            "perf: h", "refactor: i", "chore: j", "style: k", "revert: l", "docs: m", "docs(x): n",
+            "Update things", "wip", "deps: o", "feat without colon"]
+    wk.put_join([join_row("~/devel/gamma", [(("%040x" % i), s) for i, s in enumerate(subs)])])
+    r = bought(wk.wdata())[1]["~/devel/gamma"]
+    assert (r["commits"], r["feat+fix"], r["tooling"], r["docs"], r["other"]) == ("18", "4", "8", "2", "4")
+
+
+@needs_yq
+def test_week_each_class_alone(wk):
+    for subj, col in (("feat: a", "feat+fix"), ("fix: a", "feat+fix"), ("build: a", "tooling"),
+                      ("docs: a", "docs"), ("Whatever", "other"), ("feat(a b)!: z", "feat+fix")):
+        wk.put_join([join_row("~/devel/gamma", [("a" * 40, subj)])])
+        r = bought(wk.wdata())[1]["~/devel/gamma"]
+        assert {c: r[c] for c in ("feat+fix", "tooling", "docs", "other")} == {
+            c: ("1" if c == col else "0") for c in ("feat+fix", "tooling", "docs", "other")}, subj
+
+
+@needs_yq
+def test_week_own_convention_prints_in_all_four_cells(wk):
+    r = bought(wk.wdata())[1]["~/devel/beta"]
+    assert (r["commits"], r["feat+fix"], r["tooling"], r["docs"], r["other"]) == ("1", *["own convention"] * 4)
+    assert bought(wk.wdata())[1]["~/devel/gamma"]["docs"] == "1"          # a project not declared own
+
+
+@needs_yq
+def test_week_a_project_in_no_manifest_repository_is_classified_normally(wk):
+    wk.put_join([join_row("~/devel/stranger", [("a" * 40, "feat: a")])])
+    r = bought(wk.wdata())[1]["~/devel/stranger"]
+    assert (r["feat+fix"], r["in use / built"], r["for Jeremy"]) == ("1", "-", "-")
+
+
+@needs_yq
+def test_week_in_use_and_built_split_by_reachability(wk):
+    r = bought(wk.wdata())[1]
+    assert r["~/devel/alpha"]["in use / built"] == "2 / 1"        # one and two are in the deployed head, three is not
+    assert r["~/devel/beta"]["in use / built"] == "-" and r["~/devel/gamma"]["in use / built"] == "-"
+    wk.put_join([join_row("~/devel/alpha", [(wk.shas[0], "feat: a"), ("d" * 40, "feat: elsewhere")])])
+    assert bought(wk.wdata())[1]["~/devel/alpha"]["in use / built"] == "1 / 1"
+
+
+@needs_yq
+def test_week_in_use_is_one_rev_list_per_instance(wk):
+    log = wk.tmp / "git.log"
+    real = shutil.which("git")
+    write_script(wk.bin, "git", 'echo "$*" >> %s\nexec %s "$@"\n' % (log, real))
+    wk.wdata()
+    assert [ln for ln in log.read_text().splitlines() if "rev-list" in ln] == \
+        ["-C %s rev-list %s" % (wk.devel / "alpha", wk.shas[1])]
+
+
+@needs_yq
+def test_week_dirty_missing_or_failing_deployed_head_is_unreadable(wk):
+    for dep in (wk.shas[1] + "-dirty", None, "0" * 40):
+        inst = {"deployed_at": "t", "source": str(wk.devel / "alpha")}
+        if dep:
+            inst["deployed_head"] = dep
+        wk.put_json("apply.json", {"host": "here", "instances": {"base": inst}})
+        assert bought(wk.wdata())[1]["~/devel/alpha"]["in use / built"] == "unreadable", dep
+
+
+@needs_yq
+def test_week_for_jeremy_counts_open_entries_whose_next_actor_is_a_human(wk):
+    r = bought(wk.wdata())[1]
+    assert r["~/devel/alpha"]["for Jeremy"] == "2"       # ABC-0002 and ABC-0010; ABC-0001 names the seat first
+    assert r["~/devel/beta"]["for Jeremy"] == "0"        # a register with no human actor
+    assert r["~/devel/gamma"]["for Jeremy"] == "-"       # no register
+    assert r["~/devel/alpha"]["points"] == "21.6"
+
+
+@needs_yq
+def test_week_failing_register_makes_only_its_cells_and_rows_unreadable(wk):
+    wk.put_join(wk.rows + [join_row("~/devel/delta", [("e" * 40, "feat: z")], share=0.0)])
+    d = wk.wdata()
+    r = bought(d)[1]
+    assert r["~/devel/delta"]["for Jeremy"] == "unreadable" and r["~/devel/alpha"]["for Jeremy"] == "2"
+    rows = [b for b in sec(d, "waits") if b["kind"] == "table"][0]["rows"]
+    assert len(rows) == 2
+    bad = unreadable(sec(d, "waits"))
+    assert len(bad) == 1 and bad[0].startswith("unreadable: %s: " % (wk.devel / "delta/docs/register"))
+
+
+@needs_yq
+def test_week_waits_table_sentence_order_and_cut(wk):
+    d = wk.wdata()
+    t = [b for b in sec(d, "waits") if b["kind"] == "table"][0]
+    assert t["columns"] == ["entry", "project", "status", "last History", "the sentence that names him"]
+    assert [r[0] for r in t["rows"]] == ["ABC-0002: Second", "ABC-0010: Tenth"]    # entry id order, not text order
+    assert t["rows"][0][1:4] == ["alpha", "ready", "2026-12-06"]
+    assert t["rows"][0][4] == "Jeremy decides the schema, then alpha-canonical builds it."
+    s = t["rows"][1][4]
+    assert len(s) == 200 and s.endswith("...") and s.startswith("jeremy to review word word")
+    assert sec(d, "waits")[-1] == {"kind": "slot", "prompt": "correct any row the heuristic misread, and add "
+            "what else waits on him that no register names"}
+
+
+@needs_yq
+def test_week_a_human_entry_counts_only_with_History_in_the_window_by_local_date(wk):
+    d = wk.wdata()
+    ids = [r[0].split(":")[0] for b in sec(d, "waits") if b["kind"] == "table" for r in b["rows"]]
+    assert ids == ["ABC-0002", "ABC-0010"]                    # ABC-0011 is before, ABC-0012 has no History
+    assert bought(d)[1]["~/devel/alpha"]["for Jeremy"] == "2"   # the same rule in section 2
+    reg = wk.devel / "alpha/docs/register"
+    # the end date is local: 2026-12-08T02:00Z is 2026-12-07 in New York, so a 12-08 heading is outside
+    entry(reg, "ABC-0013", "ready", "Edge", history=["2026-12-08"], next_="Jeremy decides.")
+    entry(reg, "ABC-0014", "ready", "Start day", history=["2026-12-05"], next_="Jeremy decides.")
+    d = wk.wdata("--to", "2026-12-08T02:00:00Z")
+    ids = [r[0].split(":")[0] for b in sec(d, "waits") if b["kind"] == "table" for r in b["rows"]]
+    assert ids == ["ABC-0002", "ABC-0010", "ABC-0014"]        # the start date itself is inside
+    assert bought(d)[1]["~/devel/alpha"]["for Jeremy"] == "3"
+
+
+@needs_yq
+def test_week_waits_with_no_human_entry(wk):
+    for p in (wk.devel / "alpha/docs/register").glob("ABC-000[12].md"):
+        p.unlink()
+    (wk.devel / "alpha/docs/register/ABC-0010.md").unlink()
+    for p in (wk.devel / "alpha/docs/register").glob("ABC-001[12].md"):
+        p.unlink()
+    entry(wk.devel / "alpha/docs/register", "ABC-0001", "active", "First", next_="alpha-canonical only.")
+    d = wk.wdata()
+    assert "no open entry with History in the window names a human as its next actor" in [b.get("text") for b in sec(d, "waits")]
+    assert not [b for b in sec(d, "waits") if b["kind"] == "table"]
+
+
+@needs_yq
+def test_week_apply_line_names_each_instance_that_is_behind(wk):
+    d = wk.wdata()
+    assert sec(d, "waits")[0] == {"kind": "text", "text": "The next full apply: base %s (deployed %s)."
+                                  % (wk.shas[2][:9], wk.shas[1])}
+    wk.put_json("apply.json", {"host": "here", "instances": {
+        "base": {"deployed_head": wk.shas[1], "deployed_at": "t", "source": str(wk.devel / "alpha")},
+        "overlay": {"deployed_head": "bbb2222", "deployed_at": "t", "source": "/src/overlay"}}})
+    wk.put("head-overlay", "ccc3333\n")
+    wk.put("head-alpha", wk.shas[1][:9] + "\n")
+    assert sec(wk.wdata(), "waits")[0]["text"] == "The next full apply: overlay ccc3333 (deployed bbb2222)."
+    wk.put("head-overlay", "bbb2222\n")
+    assert sec(wk.wdata(), "waits")[0] == {"kind": "text",
+                                           "text": "Apply: every instance deployed at its source head."}
+
+
+@needs_yq
+def test_week_apply_status_missing_is_unreadable_where_needed(wk):
+    d = wk.wdata(drop=["apply-status"])
+    assert unreadable(sec(d, "waits"))[0].startswith("unreadable: apply-status: ")
+    r = bought(d)[1]
+    assert r["~/devel/alpha"]["in use / built"] == "unreadable" and r["~/devel/alpha"]["for Jeremy"] == "2"
+    assert [b for b in sec(d, "waits") if b["kind"] == "table"]       # the table needs no ledger
+
+
+@needs_yq
+@pytest.mark.parametrize("how", ["rc", "junk", "schema", "missing"])
+def test_week_a_failing_join_degrades_sections_2_and_3_and_4_tail_only(wk, how):
+    if how == "rc":
+        (wk.fake / "join.rc").write_text("1")
+    elif how == "junk":
+        wk.put("join.json", "not json")
+    elif how == "schema":
+        doc = join_doc(wk.rows)
+        doc["schema"] = "claude-usage-report.join/2"
+        wk.put_json("join.json", doc)
+    d = wk.wdata(drop=["claude-usage-report"] if how == "missing" else ())
+    if how == "missing":
+        return
+    for sid in ("bought", "projects"):
+        assert unreadable(sec(d, sid)) and unreadable(sec(d, sid))[0].startswith("unreadable: usage join: ")
+        assert not [b for b in sec(d, sid) if b["kind"] == "table"]
+    assert [b for b in sec(d, "projects") if b["kind"] == "slot"]
+    assert sec(d, "share") and not unreadable(sec(d, "share"))
+    assert sec(d, "drivers")[0]["kind"] == "list" and unreadable(sec(d, "drivers"))
+    assert [b for b in sec(d, "waits") if b["kind"] == "table"]
+    assert d["sections"][4]["blocks"][-1]["kind"] == "slot"
+    if how == "schema":
+        assert "claude-usage-report.join/1" in unreadable(sec(d, "bought"))[0]
+
+
+@needs_yq
+def test_week_a_failing_read_degrades_sections_1_and_4_only(wk):
+    (wk.fake / "read.rc").write_text("1")
+    d = wk.wdata()
+    assert unreadable(sec(d, "share"))[0].startswith("unreadable: usage read: ")
+    assert unreadable(sec(d, "drivers"))[0].startswith("unreadable: usage read: ")
+    assert sec(d, "drivers")[-1]["text"].startswith("Dispatches recorded: 7")
+    assert [b for b in sec(d, "bought") if b["kind"] == "table"]
+
+
+@needs_yq
+def test_week_a_failing_manifest_keeps_the_readout_and_the_waits_slot(wk):
+    write_script(wk.bin, "fleet-decl", "echo 'manifest broken' >&2\nexit 2\n")
+    d = wk.wdata()
+    waits = sec(d, "waits")
+    assert any(t.startswith("unreadable: manifest") for t in unreadable(waits))
+    assert waits[-1] == {"kind": "slot", "prompt": "correct any row the heuristic misread, and add "
+                                                   "what else waits on him that no register names"}
+    assert sec(d, "share") and [b for b in sec(d, "bought") if b["kind"] == "table"]
+
+
+@needs_yq
+def test_week_no_activity_in_the_window(wk):
+    wk.put_join([])
+    d = wk.wdata()
+    assert sec(d, "bought")[-1] == {"kind": "text", "text": "no activity in the window"}
+    assert not [b for b in sec(d, "bought") if b["kind"] == "table"]
+    assert sec(d, "projects") == [{"kind": "slot", "prompt": "what the week amounted to"}]
+
+
+@needs_yq
+def test_week_projects_section_has_one_slot_per_project_row(wk):
+    assert sec(wk.wdata(), "projects") == [
+        {"kind": "slot", "prompt": "%s: what its week amounted to, in a few lines" % p}
+        for p in ("~/devel/alpha", "~/devel/beta", "~/devel/gamma")]
+
+
+@needs_yq
+def test_week_a_project_name_cannot_break_the_slot_rules(wk):
+    wk.put_join([join_row("~/devel/we]ird [judge: x]", [])])
+    p = wk.wrun()
+    assert p.returncode == 0, p.stderr
+    assert "[judge: x]" not in p.stdout.partition(OPEN)[0]
+
+
+@needs_yq
+def test_week_collection_writes_no_file(wk):
+    def state():
+        return {str(p): p.stat().st_mtime_ns for p in wk.tmp.rglob("*")
+                if p.is_file() and ".git" not in p.parts and p.name not in ("calls.txt", "mani.yaml")}
+    wk.write_manifest()
+    before = state()
+    assert wk.wrun().returncode == 0
+    assert state() == before
+
+
+@needs_yq
+def test_week_skeleton_lints_once_the_slots_are_filled_and_refuses_a_left_slot(wk, tmp_path):
+    p = wk.wrun()
+    assert p.returncode == 0, p.stderr
+    rc, out, err = lint(tmp_path, fill(p.stdout))
+    assert (rc, out) == (0, ""), out + err
+    filled = fill(p.stdout)
+    left = filled.replace("Filled paragraph.", "[judge: what the week amounted to]", 1)
+    rc, out, _ = lint(tmp_path, left)
+    assert rc == 1 and "unfilled slot" in out
+    rc, out, _ = lint(tmp_path, p.stdout)
+    assert rc == 1 and "unfilled slot" in out
+
+
+@needs_yq
+def test_golden_week_collected_markdown(wk):
+    p = wk.wrun()
+    assert p.returncode == 0, p.stderr
+    body = p.stdout.partition(OPEN)[0].replace(str(wk.tmp), "<TMP>")
+    for k, v in BASE_SHA.items():
+        body = body.replace(v, "<%s>" % k).replace(v[:9], "<%s>" % k)
+    if os.environ.get("FLEET_READOUT_REGEN"):
+        (FIX / "week-collected.md").write_text(body, encoding="utf-8")
+    assert body == (FIX / "week-collected.md").read_text(encoding="utf-8")
 
 
 # --- usage errors -------------------------------------------------------------------------------

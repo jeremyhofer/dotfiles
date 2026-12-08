@@ -12,12 +12,12 @@ slot. `lint` then checks the finished readout against its skeleton.
     fleet-readout <verb> --from-json FILE [--json]    verb: week | usage | fleet | closure
     fleet-readout closure [--register PREFIX] [--human NAME]... [--now ISO] [--json]
     fleet-readout usage [--from ISO] [--to ISO] [--now ISO] [--json]
+    fleet-readout week [--from ISO] [--to ISO] [--now ISO] [--human NAME]... [--json]
     fleet-readout fleet [--now ISO] [--alerts FILE] [--apply FILE]... [--node FILE]... [--json]
     fleet-readout lint READOUT.md
 
-STATE OF THE BUILD. Each verb renders from a JSON data file (--from-json). `closure`, `fleet` and
-`usage` also collect their own data (below); `week` does not yet, so without --from-json it exits 2
-and says so.
+STATE OF THE BUILD. Each verb renders from a JSON data file (--from-json). Every verb also collects
+its own data (below), without --from-json.
 
 CLOSURE COLLECTION. Without --from-json, `closure` reads every repository the fleet manifest
 declares (`fleet-decl --values path`; a relative path is relative to $FLEET_DEVEL_ROOT, else
@@ -76,6 +76,56 @@ makes only the share's points figures one `unreadable: limit history: <why>` blo
 with `-` for modeled points. The subagent request-count buckets are nested ("150+ requests" lies inside
 "100+ requests"), so they print as one line saying so when the labels are the three the tool uses, and
 as `<label>: <n> agents, <x>%` joined by `; ` otherwise.
+
+WEEK COLLECTION. Without --from-json, `week` makes no network call and writes no file. It takes
+--from, --to and --now and resolves the window exactly as `usage` does (the same helper: the week is
+the one --to falls in, --from defaults to its start, a --from before it, a --from not before --to or a
+time that is not ISO 8601 exits 2), and --human as `closure` does. The sources, each read once:
+`claude-usage-report --read ... --json` (as `usage`); `claude-usage-report --join --detail --json
+--from E --to E --weekly-reset E` (bare epochs, the same window and week start; its `schema` must be
+`claude-usage-report.join/1`); `apply-status --json` (as `fleet`); `fleet-decl --values path` and
+`--values commitConvention` for the manifest; and `register --root DIR list --open --json` for each
+manifest repository with a `docs/register` (as `closure`). A source that fails makes only the parts that
+need it print `unreadable: <what>: <why>`; the readout still prints. The sections:
+
+  share       `usage`'s share section, unchanged.
+  bought      a text block saying the points by project are modeled, then one table, a row per project
+              in `window_total.projects` in the join's order, and `no activity in the window` when
+              there is none. Columns: project (the join's string); points (the join's window
+              `weekly_limit.points_gained` times the project's `proxy_share_pct` over 100, one
+              decimal; `-` with no weekly-limit reading); commits (the project's `commit` events;
+              `-`, with `-` in the four class cells, when the join could not read the repository's
+              git); feat+fix, tooling, docs, other (those commits by the subject's Conventional
+              Commit type, `type(scope)!: ` or `type: `: feat and fix are feat+fix; build, ci, test,
+              perf, refactor, chore, style and revert are tooling; docs is docs; anything else, or no
+              type, is other; all four read `own convention` when the manifest declares
+              `commitConvention: own` for the repository at that path); in use / built (only for a
+              project whose path is an apply-ledger instance's `source`: `n / m`, n the project's
+              window commits reachable from that instance's `deployed_head` by one `git -C <source>
+              rev-list <deployed_head>` and m the rest; `unreadable` for a `-dirty` or missing
+              deployed head, a failed git call or an unreadable ledger; `-` for any other project);
+              for Jeremy (the number of the project's open register entries whose next actor, by
+              `next_actor` over the Next action text with the names `closure` builds, humans first
+              then seats, is a human and whose last History is in the window (see waits); `-` with no register, `unreadable` when it fails); History and
+              human turns (the join's `register_entries` and `human_turns`); what it bought (a
+              judged cell). A project is matched to a manifest repository by comparing absolute
+              paths with `~` expanded; one that matches none is classified normally.
+  projects    one judged paragraph per project row of `bought`, or one for the week when there is none;
+              a slot is required here.
+  drivers     `usage`'s drivers section, then `Dispatches recorded: <n>` from the join's
+              `window_total.total.dispatches`, which says the work log records no model tier.
+  waits       first the apply state from the ledger: one line `The next full apply: <instance> <source
+              head> (deployed <deployed head>).` for each instance whose deployed head disagrees with
+              its source head (`_same_head`; a missing deployed head disagrees, a missing source head
+              is unreadable), else `Apply: every instance deployed at its source head.`; then a table
+              of every open entry in every manifest register whose next actor is a human and whose last History
+              date is on or after the window start's local date and on or before the window end's
+              local date (no History never counts; the same rule gives `for Jeremy`) (entry,
+              project, status, last History, and the first sentence of its Next action holding that
+              human's name as a whole word, whitespace collapsed and cut to 200 characters with a
+              closing `...`), in manifest order then entry id order, or `no open entry with History in the
+              window names a human as its next actor`; an unreadable block for each register that failed; and a required
+              judged paragraph.
 
 FLEET COLLECTION. Without --from-json, `fleet` makes no network call and writes no file. What needs
 the network or another machine is a FILE the caller produced and passes in. A section whose input is
@@ -207,7 +257,7 @@ VERBS = {
         "sections": [("share", "1. The share"), ("bought", "2. What it bought, by project"),
                      ("projects", "3. Each project in a few lines"),
                      ("drivers", "4. What drives the usage"), ("waits", "5. What waits on Jeremy")],
-        "slots": [],
+        "slots": ["projects", "waits"],
     },
     "usage": {
         "title": "Usage",
@@ -1380,8 +1430,10 @@ def _usage_read(t0, t1, wr):
     return d
 
 
-def collect_usage(frm, to, now_dt):
-    """The usage readout's data. frm and to are datetimes or None (default: the week's start, now)."""
+def _resolve_window(frm, to, now_dt):
+    """(frm, to, t0, t1, week): the window a usage or week readout covers, as datetimes and epochs,
+    and the epoch of its week's start (None when the history cannot give it). frm and to are
+    datetimes or None (default: the week's start, now). CollectError when the window is unusable."""
     to = to or now_dt
     week, why = _week_start(int(to.timestamp()))
     if frm is None:
@@ -1393,7 +1445,12 @@ def collect_usage(frm, to, now_dt):
                            % _epoch_iso(week))
     if frm >= to:
         raise CollectError("--from %s is not before --to %s" % (frm.strftime(ISO_FMT), to.strftime(ISO_FMT)))
-    t0, t1 = int(frm.timestamp()), int(to.timestamp())
+    return frm, to, int(frm.timestamp()), int(to.timestamp()), week
+
+
+def collect_usage(frm, to, now_dt):
+    """The usage readout's data. frm and to are datetimes or None (default: the week's start, now)."""
+    frm, to, t0, t1, week = _resolve_window(frm, to, now_dt)
     try:
         read = _usage_read(t0, t1, int(week) if week is not None else t0)
         err = None
@@ -1407,6 +1464,316 @@ def collect_usage(frm, to, now_dt):
             "generated": now_dt.strftime(ISO_FMT),
             "sections": [{"id": sid, "title": title, "blocks": blocks[sid]}
                          for sid, title in VERBS["usage"]["sections"]]}
+
+
+# --- week collection ---------------------------------------------------------------------------
+
+JOIN_SCHEMA = "claude-usage-report.join/1"
+FEAT_FIX = ("feat", "fix")
+TOOLING = ("build", "ci", "test", "perf", "refactor", "chore", "style", "revert")
+CC_RE = re.compile(r"^([A-Za-z]+)(?:\([^)]*\))?!?:\s")
+CELL_CAP = 200
+
+
+def _join_read(t0, t1, wr):
+    d = _json_out(["claude-usage-report", "--join", "--detail", "--json", "--from", str(t0),
+                   "--to", str(t1), "--weekly-reset", str(wr)], "claude-usage-report --join")
+    if not isinstance(d, dict) or d.get("schema") != JOIN_SCHEMA:
+        raise CollectError("claude-usage-report --join printed schema %r, not %s"
+                           % (d.get("schema") if isinstance(d, dict) else None, JOIN_SCHEMA))
+    if not isinstance(d.get("window_total"), dict):
+        raise CollectError("claude-usage-report --join printed no window_total")
+    return d
+
+
+def commit_class(subject):
+    """feat+fix, tooling, docs or other, by the subject's Conventional Commit type."""
+    m = CC_RE.match(subject)
+    t = m.group(1).lower() if m else ""
+    if t in FEAT_FIX:
+        return "feat+fix"
+    if t in TOOLING:
+        return "tooling"
+    return "docs" if t == "docs" else "other"
+
+
+def _abs(path):
+    return os.path.normpath(os.path.expanduser(path))
+
+
+def _slot_safe(text):
+    """A project name made safe inside a slot prompt (one line, no `]`, no marker)."""
+    return _clean(text).replace("]", ")")
+
+
+def _manifest_values(key):
+    """{project: value} from `fleet-decl --values <key>`; {} when nothing declares the key."""
+    r = _run([_tool("fleet-decl"), "--values", key])
+    if r.returncode == 1:
+        return {}
+    if r.returncode != 0:
+        raise CollectError("fleet-decl --values %s failed (exit %d)" % (key, r.returncode))
+    out = {}
+    for line in r.stdout.splitlines():
+        proj, sep, val = line.partition("\t")
+        if sep and val.strip():
+            out[proj] = val.strip()
+    return out
+
+
+def _id_key(eid):
+    return [int(x) if x.isdigit() else x for x in re.split(r"(\d+)", eid)]
+
+
+class WeekSources(object):
+    """What `week` reads besides the usage tool: the manifest, each repository's open register
+    entries and the apply ledger. Each part is read once, and holds its CollectError when it failed."""
+
+    def __init__(self, humans, dates):
+        self.humans = list(humans)
+        self.dates = dates          # (first, last) local calendar dates of the window, "YYYY-MM-DD"
+        try:
+            self.repos = manifest_repos()
+            self.repos_err = None
+        except CollectError as exc:
+            self.repos, self.repos_err = [], exc
+        try:
+            self.own = {p for p, v in _manifest_values("commitConvention").items() if v == "own"}
+            self.own_err = None
+        except CollectError as exc:
+            self.own, self.own_err = set(), exc
+        self.names = self.humans + [n for n in seat_names() if n not in self.humans]
+        self.registers = []         # (project, repo, reg_dir, entries or CollectError)
+        for proj, repo in self.repos:
+            reg_dir = os.path.join(repo, "docs", "register")
+            if os.path.isdir(reg_dir):
+                try:
+                    es = _register_json(reg_dir, ["list", "--open", "--json"])
+                    for e in es:
+                        e["id"], e["status"], e["next"], e["last_history"], e["title"]
+                    es = sorted(es, key=lambda e: _id_key(e["id"]))
+                except (CollectError, KeyError, TypeError) as exc:
+                    es = exc if isinstance(exc, CollectError) else CollectError(
+                        "unexpected data (%r)" % (exc,))
+                self.registers.append((proj, repo, reg_dir, es))
+        try:
+            self.ledger = _local_apply()
+            self.ledger_err = None
+        except (CollectError, OSError, ValueError) as exc:
+            self.ledger, self.ledger_err = None, exc
+        self._reach = {}
+
+    def repo_for(self, project):
+        """The manifest (project, repo path) whose absolute path is the join's project path."""
+        here = _abs(project)
+        for proj, repo in self.repos:
+            if _abs(repo) == here:
+                return proj, repo
+        return None, None
+
+    def human_entries(self, es):
+        """The entries that count for a human, for every section: the next actor is a human and the
+        last History date is within the window's local dates, ends included. No History never counts."""
+        first, last = self.dates
+        return [e for e in es if next_actor(e["next"], self.names) in self.humans
+                and first <= (e["last_history"] or "") <= last and e["last_history"]]
+
+    def for_human(self, project):
+        """The `for Jeremy` cell for a join project."""
+        if self.repos_err is not None:
+            return "unreadable"
+        proj, _ = self.repo_for(project)
+        for p, _r, _d, es in self.registers:
+            if p == proj:
+                return "unreadable" if isinstance(es, CollectError) else str(len(self.human_entries(es)))
+        return "-"
+
+    def classes_cell(self, project):
+        """True when the project is declared with its own commit convention, None when unreadable."""
+        if self.repos_err is not None or self.own_err is not None:
+            return None
+        proj, _ = self.repo_for(project)
+        return proj in self.own
+
+    def instance_for(self, project):
+        """(name, instance) of the ledger instance whose source is this project, else None."""
+        here = _abs(project)
+        for name, i in self.ledger["instances"].items():
+            if isinstance(i, dict) and i.get("source") and _abs(str(i["source"])) == here:
+                return name, i
+        return None
+
+    def reachable(self, name, i):
+        """The set of full hashes reachable from an instance's deployed head, one git call each."""
+        if name not in self._reach:
+            dep = i.get("deployed_head")
+            try:
+                if not dep or str(dep).endswith("-dirty"):
+                    raise CollectError("no clean deployed head for %s" % name)
+                r = _run([_tool("git"), "-C", str(i["source"]), "rev-list", str(dep)])
+                if r.returncode != 0:
+                    raise CollectError("git rev-list %s failed (exit %d)" % (dep, r.returncode))
+                self._reach[name] = set(r.stdout.split())
+            except (CollectError, OSError) as exc:
+                self._reach[name] = exc if isinstance(exc, CollectError) else CollectError(str(exc))
+        return self._reach[name]
+
+    def in_use_cell(self, project, hashes):
+        if self.ledger is None:
+            return "unreadable"
+        found = self.instance_for(project)
+        if found is None:
+            return "-"
+        got = self.reachable(*found)
+        if isinstance(got, CollectError):
+            return "unreadable"
+        n = sum(1 for h in hashes if h in got)
+        return "%d / %d" % (n, len(hashes) - n)
+
+
+def _bought_blocks(join, src):
+    wt = join["window_total"]
+    projects = wt["projects"]
+    if not projects:
+        return [{"kind": "text", "text": "no activity in the window"}]
+    gained = (wt.get("weekly_limit") or {}).get("points_gained")
+    blocks = [{"kind": "text", "text": "Points by project are modeled: the window's points split by each "
+               "project's share of the priced proxy."}]
+    if src.ledger_err is not None:
+        blocks.append(_unreadable("apply-status", src.ledger_err))
+    if src.repos_err is not None:
+        blocks.append(_unreadable("manifest", src.repos_err))
+    elif src.own_err is not None:
+        blocks.append(_unreadable("manifest commitConvention", src.own_err))
+    rows = []
+    for r in projects:
+        name = _clean(str(r["project"])) or "-"
+        events = [e for e in r.get("events") or [] if e.get("kind") == "commit"]
+        points = ("%.1f" % (gained * r["proxy_share_pct"] / 100.0) if isinstance(gained, (int, float))
+                  else "-")
+        own = src.classes_cell(r["project"])
+        if r.get("commits") is None:
+            counts, cls = "-", ["-"] * 4
+        else:
+            counts = str(len(events))
+            if own is None:
+                cls = ["unreadable"] * 4
+            elif own:
+                cls = ["own convention"] * 4
+            else:
+                tally = {}
+                for e in events:
+                    c = commit_class(str(e.get("subject", "")))
+                    tally[c] = tally.get(c, 0) + 1
+                cls = [str(tally.get(c, 0)) for c in ("feat+fix", "tooling", "docs", "other")]
+        rows.append([name, points, counts] + cls + [
+            src.in_use_cell(r["project"], [str(e.get("hash", "")) for e in events]),
+            src.for_human(r["project"]), str(int(r["register_entries"])), str(int(r["human_turns"])),
+            {"slot": "%s: in use, for Jeremy, built not in use, one short line each" % _slot_safe(name)}])
+    blocks.append({"kind": "table",
+                   "columns": ["project", "points", "commits", "feat+fix", "tooling", "docs", "other",
+                               "in use / built", "for Jeremy", "History", "human turns", "what it bought"],
+                   "rows": rows})
+    return blocks
+
+
+def _projects_blocks(join):
+    names = [_clean(str(r["project"])) or "-" for r in join["window_total"]["projects"]]
+    if not names:
+        return [{"kind": "slot", "prompt": "what the week amounted to"}]
+    return [{"kind": "slot", "prompt": "%s: what its week amounted to, in a few lines" % _slot_safe(n)}
+            for n in names]
+
+
+def _sentence_naming(text, name):
+    """The first sentence of `text` holding `name` as a whole word (the match next_actor uses), whitespace
+    collapsed, cut to CELL_CAP characters with `...`."""
+    flat = _clean(text)
+    pat = re.compile(r"(?<![\w-])%s(?![\w-])" % re.escape(name), re.I)
+    hit = next((x for x in re.split(r"(?<=[.!?])\s+", flat) if pat.search(x)), flat)
+    return hit if len(hit) <= CELL_CAP else hit[:CELL_CAP - 3] + "..."
+
+
+def _apply_line(src):
+    def build():
+        if src.ledger is None:
+            raise src.ledger_err
+        lines = []
+        for name, i in src.ledger["instances"].items():
+            if not isinstance(i, dict) or not i.get("source"):
+                continue
+            here = _source_head(i["source"])
+            if not here:
+                raise CollectError("no source head for %s" % name)
+            dep = i.get("deployed_head")
+            if not dep or not _same_head(str(dep), here):
+                lines.append("The next full apply: %s %s (deployed %s)." % (_clean(name), _clean(here),
+                                                                           _clean(str(dep or "none"))))
+        return [{"kind": "text", "text": "\n".join(lines) if lines
+                 else "Apply: every instance deployed at its source head."}]
+    return _guard("apply-status", build)
+
+
+WAITS_SLOT = {"kind": "slot", "prompt": "correct any row the heuristic misread, and add what else "
+              "waits on him that no register names"}
+
+
+def _waits_blocks(src):
+    blocks = _apply_line(src)
+    if src.repos_err is not None:
+        return blocks + [_unreadable("manifest", src.repos_err)]
+    rows, bad = [], []
+    for proj, _repo, reg_dir, es in src.registers:
+        if isinstance(es, CollectError):
+            bad.append(_unreadable(reg_dir, es))
+            continue
+        for e in src.human_entries(es):
+            who = next_actor(e["next"], src.names)
+            rows.append([_clean("%s: %s" % (e["id"], e["title"])), _clean(proj), _clean(e["status"]) or "-",
+                         e["last_history"] or "-", _sentence_naming(e["next"], who)])
+    if rows:
+        blocks.append({"kind": "table", "columns": ["entry", "project", "status", "last History",
+                                                    "the sentence that names him"], "rows": rows})
+    else:
+        blocks.append({"kind": "text", "text": "no open entry with History in the window names a human as its next actor"})
+    return blocks + bad
+
+
+def collect_week(frm, to, now_dt, humans):
+    """The week readout's data: the usage read, the usage join, the apply ledger and the registers."""
+    frm, to, t0, t1, week = _resolve_window(frm, to, now_dt)
+    wr = int(week) if week is not None else t0
+    try:
+        read, rerr = _usage_read(t0, t1, wr), None
+    except CollectError as exc:
+        read, rerr = None, exc
+    try:
+        join, jerr = _join_read(t0, t1, wr), None
+    except CollectError as exc:
+        join, jerr = None, exc
+    local = lambda t: datetime.datetime.fromtimestamp(t).astimezone().strftime("%Y-%m-%d")
+    src = WeekSources(humans, (local(t0), local(t1)))
+    share = [_unreadable("usage read", rerr)] if rerr else _guard("usage read", lambda: sec_share(read))
+    drivers = [_unreadable("usage read", rerr)] if rerr else _guard("usage read", lambda: sec_drivers(read))
+    if jerr:
+        bought = [_unreadable("usage join", jerr)]
+        projects = bought + [{"kind": "slot", "prompt": "what the week amounted to"}]
+        drivers = drivers + [_unreadable("usage join", jerr)]
+    else:
+        bought = _guard("usage join", lambda: _bought_blocks(join, src))
+        projects = _guard("usage join", lambda: _projects_blocks(join))
+        if not any(b["kind"] == "slot" for b in projects):
+            projects = projects + [{"kind": "slot", "prompt": "what the week amounted to"}]
+        drivers = drivers + _guard("usage join", lambda: [{"kind": "text", "text":
+            "Dispatches recorded: %d (the work log records no model tier for a dispatch; subagents by "
+            "model are above)." % int(join["window_total"]["total"]["dispatches"])}])
+    blocks = {"share": share, "bought": bought, "projects": projects, "drivers": drivers,
+              "waits": _guard("registers", lambda: _waits_blocks(src)) + [dict(WAITS_SLOT)]}
+    return {"schema": SCHEMA, "verb": "week",
+            "window": {"start": frm.strftime(ISO_FMT), "end": to.strftime(ISO_FMT)},
+            "generated": now_dt.strftime(ISO_FMT),
+            "sections": [{"id": sid, "title": title, "blocks": blocks[sid]}
+                         for sid, title in VERBS["week"]["sections"]]}
 
 
 # --- command line -------------------------------------------------------------------------------
@@ -1426,11 +1793,15 @@ def main(argv):
                             help="a person a Next action may name (repeatable; default: the first "
                                  "word of git's user.name)")
             sp.add_argument("--now", metavar="ISO", help="the generation time (default: now, UTC)")
-        if v == "usage":
+        if v in ("usage", "week"):
             sp.add_argument("--from", dest="from_", metavar="ISO", help="the window's start "
                             "(default: the week's start, from the limit history)")
             sp.add_argument("--to", metavar="ISO", help="the window's end (default: --now)")
             sp.add_argument("--now", metavar="ISO", help="the generation time (default: now, UTC)")
+        if v == "week":
+            sp.add_argument("--human", action="append", metavar="NAME",
+                            help="a person a Next action may name (repeatable; default: the first "
+                                 "word of git's user.name)")
         if v == "fleet":
             sp.add_argument("--now", metavar="ISO", help="the generation time; the window is the 24 "
                             "hours ending then (default: now, UTC)")
@@ -1448,9 +1819,6 @@ def main(argv):
     a = ap.parse_args(argv)
     if a.cmd == "lint":
         return run_lint(a.readout)
-    if not a.from_json and a.cmd not in ("closure", "fleet", "usage"):
-        sys.stderr.write("fleet-readout: data collection for %s is not built yet; pass --from-json\n" % a.cmd)
-        return 2
     try:
         if a.from_json:
             with open(a.from_json, encoding="utf-8") as fh:
@@ -1460,6 +1828,12 @@ def main(argv):
                       ).replace(microsecond=0)
             data = validate(collect_usage(_parse_iso(a.from_) if a.from_ else None,
                                           _parse_iso(a.to) if a.to else None, now_dt), "usage")
+        elif a.cmd == "week":
+            now_dt = (_parse_iso(a.now) if a.now else datetime.datetime.now(datetime.timezone.utc)
+                      ).replace(microsecond=0)
+            humans = a.human if a.human is not None else default_humans()
+            data = validate(collect_week(_parse_iso(a.from_) if a.from_ else None,
+                                         _parse_iso(a.to) if a.to else None, now_dt, humans), "week")
         elif a.cmd == "fleet":
             now = a.now or datetime.datetime.now(datetime.timezone.utc).strftime(ISO_FMT)
             skip = tuple(a.skip_tag) if a.skip_tag is not None else ("external",)

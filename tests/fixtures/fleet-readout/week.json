@@ -54,6 +54,10 @@
       }
      ],
      "kind": "list"
+    },
+    {
+     "kind": "slot",
+     "prompt": "one line on what the week amounted to"
     }
    ],
    "id": "projects",
