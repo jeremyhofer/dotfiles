@@ -1840,7 +1840,9 @@ def place_message(fresh: list, again: list) -> str:
     if len(subject) > PLACE_HEADER_MAX:
         subject = short
     body = ["placed: %s" % b for b in fresh]
-    body += ["re-placed: %s (edited in staging after its placement)" % b for b in again]
+    # No parenthetical after the name: with one, a 50-character handoff name passed commitlint's
+    # 100-character line limit and the re-placement's commit was refused (work machine, 2026-12-08).
+    body += ["re-placed: %s" % b for b in again]
     return subject + "\n\n" + "\n".join(body) + "\n"
 
 

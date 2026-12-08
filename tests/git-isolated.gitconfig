@@ -11,3 +11,10 @@
 	gpgsign = false
 [init]
 	defaultBranch = main
+# No automatic gc or maintenance: git runs them in the background after some commands, and a suite
+# that reads or removes its throwaway repository while one runs fails at random under load
+# (test-fleet-readout.py, reported from the work machine 2026-12-08).
+[maintenance]
+	auto = false
+[gc]
+	auto = 0

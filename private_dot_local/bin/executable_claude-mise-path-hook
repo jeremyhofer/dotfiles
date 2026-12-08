@@ -37,6 +37,10 @@ SAFETY. The file is SOURCED by a shell, so the shim path is written only when it
 every character is one of [A-Za-z0-9._/-]; anything else is refused. The line is added once:
 SessionStart fires again on resume, clear and compact, with the same file.
 
+NOT RUN UNDER allowManagedHooksOnly. Where managed settings set `allowManagedHooksOnly: true` (a
+managed work machine can), Claude Code runs only the hooks the managed settings declare, so the
+base's wiring of this hook is ignored there and a session's PATH keeps the order it inherited.
+
 FAIL OPEN. It always exits 0 and prints nothing on stdout (a SessionStart hook's stdout is added to
 the session's context). Where it cannot act it leaves the session's PATH as it was: no
 CLAUDE_ENV_FILE or no --shims (silently: not a mise machine, or not a SessionStart), a shim

@@ -42,7 +42,7 @@ setup() {
   git -C "$R" config commit.gpgsign false; git -C "$R" config core.hooksPath "$TMP/case/nohooks"
   printf '# old\n' > "$HO/2026-09-01-0900-alpha-canonical-park.md"
   git -C "$R" add -A; git -C "$R" commit -q -m base
-  printf 'alpha-canonical\nbeta-canonical\n' > "$TMP/case/roster"
+  printf 'alpha-canonical\nbeta-canonical\na-longer-named-project-canonical\n' > "$TMP/case/roster"
   export FLEET_STATE="$STATE" CANONICAL_ROSTER="$TMP/case/roster"
   export FLEET_HANDOFFS_DIR="$HO" FLEET_HANDOFFS_SEARCH="$PROG" FLEET_PLACE_COMMIT=true
   # The machine's own config file must not leak in; the cases that test the file write their own.
@@ -453,6 +453,19 @@ out=$("$TOOL" place 2>&1); rc=$?
   && ok "a placement under the old subject still counts as a placement" || bad "old-subject placement not recognized" "rc=$rc: $out"
 lint_head && ok "the re-placement commit is a Conventional Commit" \
   || bad "the re-placement commit fails commit-msg-lint" "$(git -C "$R" log -1 --format=%s): $lint_out"
+# Seat names run long (keystone-groove-canonical's handoffs are 49 characters, exactly at the old
+# limit), and the body line naming a re-placed file must still fit commitlint's 100-character line
+# limit. Reported from the work machine 2026-12-08: a re-placement's commit was refused there and the
+# handoff stayed unplaced. A 56-character name is the case.
+setup
+K=2026-09-28-1200-a-longer-named-project-canonical-park.md
+handoff "$STG/$K" 2026-09-01-0900-alpha-canonical-park.md
+GIT_COMMITTER_DATE="2026-01-01T00:00:00Z" GIT_AUTHOR_DATE="2026-01-01T00:00:00Z" "$TOOL" place >/dev/null 2>&1
+printf 'edited after placing\n' >> "$STG/$K"
+out=$("$TOOL" place 2>&1); rc=$?
+[ "$rc" -eq 0 ] && grep -q 'edited after placing' "$HO/$K" && lint_head \
+  && ok "a re-placement with a real-length seat name is a Conventional Commit" \
+  || bad "a long-name re-placement fails commit-msg-lint" "rc=$rc: $out $lint_out"
 setup
 placed_at "2026-01-01T00:00:00Z"
 printf '\n> amended in the repository\n' >> "$HO/$E"; GIT_COMMITTER_DATE=2026-01-02T00:00:00Z git -C "$R" commit -q -am "amend the placed copy"
