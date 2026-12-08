@@ -475,6 +475,19 @@ if argv[:1] == ["rm"]:
     if os.environ.get("FAKE_CLAUDE_RM") == "never":
         n = sum(1 for l in (st / "calls.jsonl").read_text().splitlines() if json.loads(l)["argv"][:1] == ["rm"])
         print("Not removed: claude rm %s --discard-unpushed dp-%d" % (argv[1], n)); sys.exit(1)
+    # FAKE_CLAUDE_RM_WT: what `claude rm` does to the worktree a session's EnterWorktree put it in
+    # (unset: nothing, and `removed`, as measured on 2.1.325 for a worktree a hook made); `remove`:
+    # the worktree is deleted with the row, uncommitted changes and all; `refuse`: Not removed, the
+    # worktree and the row stay, with the refusal text probe 15b X measured.
+    fwt = next((r.get("fakeWt") for r in rows if r["id"] == argv[1]), None)
+    if fwt and os.environ.get("FAKE_CLAUDE_RM_WT") == "refuse":
+        print("Not removed: The worktree has files that weren't checked against a repository (it has none of its own, or a hook manages it)"); sys.exit(1)
+    if fwt and os.environ.get("FAKE_CLAUDE_RM_WT") == "half":
+        # A removal that stopped half way: git no longer lists the worktree, its directory is left.
+        adm = Path(fwt).parents[2] / ".git/worktrees" / Path(fwt).name
+        adm.rename(adm.parents[1] / ("gone-" + adm.name))
+    if fwt and os.environ.get("FAKE_CLAUDE_RM_WT") == "remove":
+        subprocess.run([shutil.which("git"), "-C", str(Path(fwt).parents[2]), "worktree", "remove", "--force", fwt], capture_output=True)
     # FAKE_CLAUDE_RM_KEEP (["terminal"], matched on the display name): rm succeeds and leaves the row.
     if any("seam-probe-%s-" % k in (r.get("name") or "") for r in rows if r["id"] == argv[1] for k in json.loads(os.environ.get("FAKE_CLAUDE_RM_KEEP", "[]"))):
         print("removed"); sys.exit(0)
@@ -482,6 +495,15 @@ if argv[:1] == ["rm"]:
     gone = json.loads(gone_f.read_text()) if gone_f.exists() else []
     gone += [r for r in rows if r["id"] == argv[1]]; gone_f.write_text(json.dumps(gone))   # the transcript outlives the row
     rows[:] = [r for r in rows if r["id"] != argv[1]]; save(); print("removed"); sys.exit(0)
+if argv[:1] == ["view-delete"]:
+    # A person's ctrl+x twice in the agents view, which the fake cannot be sent: `claude view-delete
+    # PREFIX [remove-worktree]` deletes each row whose name starts with PREFIX, and with the second
+    # argument the worktree its session was in too (as a deletion that removes the worktree would).
+    for r in [r for r in rows if (r.get("name") or "").startswith(argv[1])]:
+        if len(argv) > 2 and r.get("fakeWt"):
+            subprocess.run([shutil.which("git"), "-C", str(Path(r["fakeWt"]).parents[2]), "worktree", "remove", "--force", r["fakeWt"]], capture_output=True)
+        rows[:] = [x for x in rows if x["id"] != r["id"]]
+    save(); sys.exit(0)
 if "-p" in argv:
     if os.environ.get("FAKE_CLAUDE_REFUSE"):
         print("This prompt contains unsafe content and cannot be processed."); sys.exit(0)
@@ -651,6 +673,7 @@ if "--bg" in argv:
             return None
         return h.get("timeout", 600)
     created = [0]
+    last_wt = [None]   # the worktree a session's EnterWorktree last put it in, recorded on its row
     def subagent(task):
         n = "agent-" + secrets.token_hex(4)
         inp = {"description": "probe", "prompt": task, "subagent_type": "general-purpose", "isolation": "worktree"}
@@ -756,7 +779,7 @@ if "--bg" in argv:
                     if r.returncode:
                         call(tname, inp, r.stderr, True); continue
                     cwd[0], entered[0] = wtp, (wtp, True)
-                    entered_ever.append(wtp)
+                    entered_ever.append(wtp); last_wt[0] = str(wtp)
                 call(tname, inp, f"Switched to worktree {cwd[0]}")
             elif tname == "ExitWorktree":
                 if not entered[0]:
@@ -811,7 +834,7 @@ if "--bg" in argv:
     else:
         run_cmds(prompt, run_in, allowed)
     rows.append({"id": sid, "sessionId": u, "name": opt(flags, "-n"), "cwd": str(run_in), "state": "working",
-                 "kind": "background", "startedAt": len(rows)}); save()
+                 "kind": "background", "startedAt": len(rows), "fakeWt": last_wt[0]}); save()
     if halt[0]: rows[-1]["state"] = "blocked"; save()
     t = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(run_in))
     t.mkdir(parents=True, exist_ok=True)

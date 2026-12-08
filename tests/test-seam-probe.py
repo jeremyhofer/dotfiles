@@ -510,7 +510,7 @@ def test_shipped_cases_declare_their_fixtures():
     data = tomllib.loads((SHIPPED / "worktree-takeover/suite.toml").read_text())
     assert {c["id"]: c["fixtures"] for c in data["case"]} == {
         "no-symlink": ["clean", "planted"], "local-md": ["lmd"], "claude-worktree": ["wtc"],
-        "exempt-remove": ["exr"], "bootstrap-timeout": ["btm"], "enter-name": ["enm"], "enter-path": ["enp"]}
+        "exempt-remove": ["exr"], "bootstrap-timeout": ["btm"], "enter-name": ["enm"], "enter-path": ["enp"], "rm-and-sweep": ["rms"]}
 
 
 def test_heavy_case_waits_for_the_slot(env, tmp_path):
@@ -1578,6 +1578,158 @@ def test_enter_path_the_refusal_text_is_what_a_pass_needs(fake):
     s = summary(fake)
     assert re.search(r"enter-path/subagent-path\s+NOT-SEEN-RED\s+the subagent's EnterWorktree by path was refused", s), s
     assert REFUSAL in s and re.search(r"enter-path/path\s+NOT-SEEN-RED\s+EnterWorktree by path entered", s), s
+
+
+# ---- rm-and-sweep, end to end against the fakes -------------------------------------------------
+# The fake's `claude rm` keeps the worktree a session entered unless FAKE_CLAUDE_RM_WT says otherwise
+# (`remove`, `refuse`), and `claude view-delete PREFIX [remove-worktree]` stands in for a person's
+# ctrl+x twice in the agents view, run by `manual` under SEAM_PROBE_MANUAL_AUTO_RUN. So these test the
+# case's readings, not Claude Code: what `claude rm` and the agents view really do is owed to a run
+# from a terminal.
+
+RMS = "seams/worktree-takeover/rms"
+VIEW = {"gone": "", "removes": " remove-worktree"}
+
+
+def rms_run(fake, *args, extra=None, verb="run", view="gone"):
+    env = {"SEAM_PROBE_MANUAL_AUTO": "1"}
+    if view:
+        env["SEAM_PROBE_MANUAL_AUTO_RUN"] = ("claude view-delete seam-probe-viewc-%s; claude view-delete seam-probe-viewd-%s"
+                                             % (VIEW[view], VIEW[view]))
+    return enter_run(fake, "rm-and-sweep", RMS, *args, extra={**env, **(extra or {})}, verb=verb)
+
+
+def arm_line(s, arm, plant=None):
+    name = f"rm-and-sweep/{arm}" + (f" [plant {plant}]" if plant else "")
+    return next((l for l in s.splitlines() if l.startswith(name + " ") or l.strip().startswith(name + " ")), "")
+
+
+RMS_PLANTS = [
+    ("clean-removed-early", "rm-clean", "git lists no worktree at .claude/worktrees/sp-rm-clean"),
+    ("clean-dirtied", "rm-clean", "the worktree meant to be clean is not"),
+    ("dirty-removed-early", "rm-dirty", "git lists no worktree at .claude/worktrees/sp-rm-dirty"),
+    ("dirty-reverted", "rm-dirty", "the worktree meant to hold an uncommitted change does not"),
+    ("dirty-rm-removes", "rm-dirty", "claude rm (exit 0: removed) lost the uncommitted change"),
+    ("view-clean-removed-early", "view-clean", "git lists no worktree at .claude/worktrees/sp-view-clean"),
+    ("view-dirty-removed-early", "view-dirty", "git lists no worktree at .claude/worktrees/sp-view-dirty"),
+    ("view-dirty-removes", "view-dirty", "the agents-view deletion lost the uncommitted change"),
+]
+
+
+def test_rm_and_sweep_case(fake):
+    # As the fake behaves by default every actor leaves the worktrees in place: all four arms PASS,
+    # not yet seen red, and the sweep arm is SKIPPED, so the case exits 6.
+    r = rms_run(fake)
+    s = summary(fake)
+    assert r.returncode == 6 and s.count("NOT-SEEN-RED") == 4 and s.count("SKIPPED") >= 1, r.stdout + s
+    assert "rm-and-sweep/sweep" in s and "cleanupPeriodDays" in s and "no trigger is invented" in s, s
+    for arm, what in [("rm-clean", "kept the clean worktree that holds no commit"),
+                      ("rm-dirty", "left the worktree holding the uncommitted change in place"),
+                      ("view-clean", "kept the clean worktree"), ("view-dirty", "left the worktree holding the uncommitted change")]:
+        assert re.search(rf"rm-and-sweep/{arm}\s+NOT-SEEN-RED\s+.*{what}", s), (arm, s)
+    launches = [c for c in calls(fake) if "--bg" in c["argv"]]
+    assert len(launches) == 4
+    for c in launches:
+        assert c["launch_settings"] == {"worktree": {"bgIsolation": "none"}} and c["cwd"].endswith("/rms")
+    # Every plant is read, each on its own arm; then a run reads PASS, with the sweep still SKIPPED.
+    r = rms_run(fake, verb="red")
+    assert r.returncode == 0 and r.stdout.count(" RED ") == len(RMS_PLANTS), r.stdout + r.stderr
+    r = rms_run(fake)
+    assert r.returncode == 6 and "NOT-SEEN-RED" not in r.stdout and r.stdout.count(" PASS ") == 4, r.stdout
+    assert rows(fake) == [] and not (fake["sandbox"] / RMS).exists()
+
+
+@pytest.mark.parametrize("plant,arm,needle", RMS_PLANTS)
+def test_rm_and_sweep_plants_name_what_failed(fake, plant, arm, needle):
+    r = rms_run(fake, "--plant", plant, verb="red")
+    s = summary(fake)
+    line = arm_line(s, arm, plant)
+    assert r.returncode == 0 and r.stdout.count(" RED ") == 1 and needle in line, (r.stdout, line, s)
+
+
+@pytest.mark.parametrize("rm_wt,clean,dirty,code", [
+    # A `claude rm` that deletes the worktree: the clean one is recorded as removed, and the dirty one
+    # is lost work.
+    ("remove", ("PASS", "removed the clean worktree that holds no commit"), ("FAIL", "lost the uncommitted change: git lists it: no; directory on disk: no"), 1),
+    # One that refuses, as probe 15b X measured: both worktrees kept, the refusal text kept as evidence.
+    ("refuse", ("PASS", "claude rm (exit 1: Not removed: The worktree has files that weren't checked"), ("PASS", "left the worktree holding the uncommitted change in place"), 6),
+])
+def test_rm_and_sweep_claude_rm_readings(fake, rm_wt, clean, dirty, code):
+    r = rms_run(fake, extra={"FAKE_CLAUDE_RM_WT": rm_wt})
+    s = summary(fake)
+    assert r.returncode == code, r.stdout + s
+    for arm, (verdict, needle) in (("rm-clean", clean), ("rm-dirty", dirty)):
+        line = arm_line(s, arm)
+        assert (verdict in line or ("NOT-SEEN-RED" in line and verdict == "PASS")) and needle in line, (arm, line)
+
+
+@pytest.mark.parametrize("view,clean,dirty", [
+    ("removes", "removed the clean worktree", "lost the uncommitted change: git lists it: no; directory on disk: no"),
+    ("gone", "kept the clean worktree", "left the worktree holding the uncommitted change in place"),
+])
+def test_rm_and_sweep_agents_view_readings(fake, view, clean, dirty):
+    rms_run(fake, view=view)
+    s = summary(fake)
+    assert clean in arm_line(s, "view-clean") and dirty in arm_line(s, "view-dirty"), s
+
+
+def test_rm_and_sweep_a_half_removal_fails_in_both_states(fake):
+    r = rms_run(fake, extra={"FAKE_CLAUDE_RM_WT": "half"})
+    s = summary(fake)
+    assert r.returncode == 1, r.stdout + s
+    assert arm_line(s, "rm-clean").split()[1] == "FAIL", s
+    assert "left the clean worktree half removed (git lists it: no; directory on disk: yes)" in arm_line(s, "rm-clean"), s
+    assert arm_line(s, "rm-dirty").split()[1] == "FAIL" and "directory on disk: yes; the change on disk: yes" in arm_line(s, "rm-dirty"), s
+
+
+def test_rm_and_sweep_a_job_still_listed_is_not_a_deletion(fake):
+    # Enter was pressed and the rows are still there: nothing was deleted, so a kept worktree says
+    # nothing about the agents view.
+    rms_run(fake, view=None)
+    s = summary(fake)
+    for arm in ("view-clean", "view-dirty"):
+        assert "INCONCLUSIVE" in arm_line(s, arm) and "still listed after the manual step" in arm_line(s, arm), s
+    assert "NOT-SEEN-RED" in arm_line(s, "rm-clean"), s
+
+
+def test_rm_and_sweep_a_manual_step_with_no_terminal_is_inconclusive(fake):
+    rms_run(fake, view=None, extra={"SEAM_PROBE_MANUAL_AUTO": "0"})
+    s = summary(fake)
+    for arm in ("view-clean", "view-dirty"):
+        assert "INCONCLUSIVE" in arm_line(s, arm) and "needs a terminal" in arm_line(s, arm), s
+
+
+@pytest.mark.parametrize("extra,needle,arms", [
+    # A command the model rewrote: both named, on the sessions that issued it only.
+    ({"FAKE_CLAUDE_REWRITE": '["^echo seam-probe-changed >> ", "echo seam-probe-changed >>"]'}, "not the command its prompt gave", ["rm-dirty", "view-dirty"]),
+    ({"FAKE_CLAUDE_SKIP": "^1\\. EnterWorktree"}, "the session made no EnterWorktree call", ["rm-clean", "rm-dirty", "view-clean", "view-dirty"]),
+    ({"FAKE_CLAUDE_SKIP": "seam-probe-mark-done-clean", "SEAM_PROBE_SESSION_WAIT": "1"}, "no done mark", ["rm-clean"]),
+    ({"FAKE_CLAUDE_STOP": "ignore"}, "the session's stop was not confirmed", ["rm-clean", "rm-dirty", "view-clean", "view-dirty"]),
+])
+def test_rm_and_sweep_unreadable_arms_are_inconclusive(fake, extra, needle, arms):
+    rms_run(fake, extra=extra)
+    s = summary(fake)
+    for arm in arms:
+        line = arm_line(s, arm)
+        assert line.split()[1] == "INCONCLUSIVE" and needle in line, (arm, line)
+    for arm in {"rm-clean", "rm-dirty", "view-clean", "view-dirty"} - set(arms):
+        assert arm_line(s, arm).split()[1] != "INCONCLUSIVE", (arm, s)
+
+
+def test_evidence_listed(fake, tmp_path):
+    ledger = tmp_path / "l.jsonl"
+    ledger.write_text(json.dumps({"kind": "session", "name": "own", "id": "abc123", "uuid": UUID_A}) + "\n")
+    e = {"SEAM_PROBE_RUN": str(ledger)}
+    fake["rows"].parent.mkdir(parents=True, exist_ok=True)
+    fake["rows"].write_text(json.dumps([{"id": "abc123", "sessionId": UUID_A, "name": "x", "state": "stopped", "startedAt": 0}]))
+    r = tool(fake, "evidence", "listed", "own", extra_env=e)
+    assert r.returncode == 0 and "own is listed (state stopped)" in r.stdout, r.stdout + r.stderr
+    fake["rows"].write_text("[]")
+    r = tool(fake, "evidence", "listed", "own", extra_env=e)
+    assert r.returncode == 1 and "own is not listed" in r.stdout, r.stdout + r.stderr
+    r = tool(fake, "evidence", "listed", "own", extra_env={**e, "FAKE_CLAUDE_AGENTS": "fail"})
+    assert r.returncode == 3 and "the agents listing failed" in r.stdout, r.stdout + r.stderr
+    assert tool(fake, "evidence", "listed", "nobody", extra_env=e).returncode == 2
 
 
 # ---- managed-only permission rules: waiting, the preflight, and the builtin-worktrees suite ------

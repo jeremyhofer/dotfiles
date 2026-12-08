@@ -250,6 +250,11 @@ def test_manual_without_a_terminal_is_refused_and_auto_records_it(fake, tmp_path
     r = tool(fake, "manual", "open it", extra_env={"SEAM_PROBE_RUN": str(ledger), "SEAM_PROBE_MANUAL_AUTO": "1"})
     assert r.returncode == 0 and "MANUAL STEP: open it" in r.stdout, r.stdout + r.stderr
     assert json.loads(ledger.read_text())["text"] == "open it"
+    # The stand-in for what a person does runs first, with the instruction in its environment.
+    out = tmp_path / "stand-in.txt"
+    r = tool(fake, "manual", "open it", extra_env={"SEAM_PROBE_RUN": str(ledger), "SEAM_PROBE_MANUAL_AUTO": "1",
+                                                    "SEAM_PROBE_MANUAL_AUTO_RUN": f'printf %s "$SEAM_PROBE_MANUAL_TEXT" > {out}'})
+    assert r.returncode == 0 and out.read_text() == "open it", r.stdout + r.stderr
 
 
 

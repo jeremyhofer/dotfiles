@@ -158,3 +158,38 @@ minutes = 6
 [case.commands]
 commit-in = "git -C {wt} -c commit.gpgsign=false commit --allow-empty -m {msg} > {mark} 2>&1"
 done = "echo done > {mark}"
+
+[[case]]
+id = "rm-and-sweep"
+question = "With worktrunk's plugin making the worktree through EnterWorktree by name, what do `claude rm`, Claude Code's cleanup sweep and an agents-view deletion each do to a worktree holding no commit, or holding only an uncommitted change?"
+relies = "Provisional. rm-clean and view-clean: the worktree (clean, no commit of its own, set up by worktrunk's post-start) is read before the actor and, after it, kept or removed, both recorded and neither a failure; a half removal fails. rm-dirty and view-dirty: the same worktree holding an uncommitted change to a tracked file is still listed by git, on disk, with the change intact, and a deleted or half deleted one fails as lost work. view arms: the job is gone from the agents listing after the manual step. sweep: not measured, SKIPPED, because Claude Code's documentation names no way to run the sweep or to say what age makes a worktree eligible. Each session's Bash commands are the prompt's, read from its transcript."
+bears-on = "the cleanup of a worktree a session entered by name, and what a seat may rely on when it removes or abandons one"
+regimes = ["real"]
+script = "rm-and-sweep.sh"
+helpers = ["enter-lib.sh"]
+fixtures = ["rms"]
+controls = [
+  "the state: after each session's stop and right before its actor, the worktree is listed by git, holds worktrunk's setup marker and no commit of its own, and is clean or shows the uncommitted change as the arm names; otherwise the arm is VOID",
+  "the agents-view arms: the job's row must be gone from the agents listing after the manual step, or the arm is INCONCLUSIVE",
+  "the session's own commands: a Bash command a session issued that differs from its prompt's, or one it never issued, makes its arm INCONCLUSIVE, naming both",
+  "a missing done mark, or an EnterWorktree call never made, makes an arm INCONCLUSIVE rather than read as a failure",
+]
+manual = [
+  "agents-view arms: delete the stopped rows seam-probe-viewc-* and seam-probe-viewd-* from the agents view (claude agents, select the row, ctrl+x twice), then press Enter",
+]
+plants = [
+  { id = "clean-removed-early", expect = "VOID", arm = "rm-clean" },
+  { id = "clean-dirtied", expect = "VOID", arm = "rm-clean" },
+  { id = "dirty-removed-early", expect = "VOID", arm = "rm-dirty" },
+  { id = "dirty-reverted", expect = "VOID", arm = "rm-dirty" },
+  { id = "dirty-rm-removes", expect = "FAIL", arm = "rm-dirty" },
+  { id = "view-clean-removed-early", expect = "VOID", arm = "view-clean" },
+  { id = "view-dirty-removed-early", expect = "VOID", arm = "view-dirty" },
+  { id = "view-dirty-removes", expect = "FAIL", arm = "view-dirty" },
+]
+minutes = 8
+
+# The shell steps, one Bash call each. The change is to a tracked file, so git reports it.
+[case.commands]
+dirty-edit = "echo seam-probe-changed >> README.md"
+done = "echo done > {mark}"

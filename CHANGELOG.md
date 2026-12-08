@@ -32,6 +32,19 @@ Entries are newest first.
 
 ---
 
+## 2026-12-08 (seam-probe: `rm-and-sweep` in `worktree-takeover`; nothing to do)
+
+A new case measures what `claude rm` and an agents-view deletion do to a worktree that worktrunk's
+plugin made through `EnterWorktree` by name, holding no commit or an uncommitted change. The agents
+view arms use a manual step. The `sweep` arm is always SKIPPED, since Claude Code documents no way to
+run its cleanup sweep. The tool gains `seam-probe evidence listed SESSION` (is the job's row still in
+the agents listing) and, for its tests, `SEAM_PROBE_MANUAL_AUTO_RUN`. The case needs its own fixture
+trusted once (`seam-probe trust worktree-takeover`) and its worktrunk hook approved, and reads
+NOT-SEEN-RED until `seam-probe verify worktree-takeover rm-and-sweep` runs from a plain terminal.
+Nothing runs by itself.
+
+---
+
 ## 2026-12-08 (seam-probe: `enter-name` and `enter-path` in `worktree-takeover`; nothing to do)
 
 The suite gains two cases that start real sessions under the machine's settings with worktrunk's
