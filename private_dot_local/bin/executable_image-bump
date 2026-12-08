@@ -1744,12 +1744,12 @@ def read_containerfile(path, built):
     state = {"path": path, "lines": lines, "bases": {}}
     for key in ("version_arg", "sha256_arg"):
         rx = re.compile(ARG_LINE % re.escape(built[key]))
-        found = [(i, m.group("value")) for i, ln in enumerate(lines)
-                 for m in [rx.match(ln.rstrip("\r\n"))] if m]
-        if len(found) != 1:
+        hits = [(i, m.group("value")) for i, ln in enumerate(lines)
+                for m in [rx.match(ln.rstrip("\r\n"))] if m]
+        if len(hits) != 1:
             raise Refusal("%s has %d `ARG %s=` lines, expected exactly one"
-                          % (path, len(found), built[key]))
-        state[key] = found[0]
+                          % (path, len(hits), built[key]))
+        state[key] = hits[0]
     if not VERSION_RE.match(state["version_arg"][1]):
         raise Refusal("ARG %s=%s is not a dotted numeric version"
                       % (built["version_arg"], state["version_arg"][1]))
@@ -1830,7 +1830,7 @@ def verify_signed_checksums(desc, directory, version, work):
                                    files["signature"], files["checksums"]])
     signers = [ln.split()[-1].upper() for ln in out.decode("utf-8", "replace").splitlines()
                if ln.startswith("[GNUPG:] VALIDSIG ")]
-    if status != 0 or pinned_key not in signers:  # guard: checksums-pinned_key
+    if status != 0 or pinned_key not in signers:  # guard: checksums-signer
         raise Refusal("%s is not signed by the pinned key %s (gpgv status %d): %s"
                       % (names["checksums"], pinned_key, status, err))
     print("verified %s by key %s" % (names["checksums"], pinned_key))
@@ -2100,7 +2100,7 @@ def check_built(args, desc, directory):
             if packages == 0:  # guard: built-coverage
                 print("NO COVERAGE: trivy detected no package in the SBOM of %s; its scan says "
                       "nothing about it" % stem)
-                verdict = "exception"
+                verdict = "exception"  # no coverage
             shutil.copyfile(sbom, os.path.join(scan_dir, sbom_name))
 
         header = [("built", stem), ("pins", new_pins), ("replaces", old_pins), ("verify", note),
