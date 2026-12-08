@@ -1,0 +1,43 @@
+{
+ "generated": "2026-01-12T08:30:00Z",
+ "schema": "fleet-readout.data/1",
+ "sections": [
+  {
+   "blocks": [
+    {
+     "columns": [
+      "Register",
+      "Open",
+      "Next to close"
+     ],
+     "kind": "table",
+     "rows": [
+      [
+       "alpha",
+       "3",
+       {
+        "slot": "which entry closes next"
+       }
+      ],
+      [
+       "beta",
+       "0",
+       "none"
+      ]
+     ]
+    },
+    {
+     "kind": "slot",
+     "prompt": "what blocks the most entries"
+    }
+   ],
+   "id": "registers",
+   "title": "Open entries, by register"
+  }
+ ],
+ "verb": "closure",
+ "window": {
+  "end": "2026-01-12T00:00:00Z",
+  "start": "2026-01-05T00:00:00Z"
+ }
+}

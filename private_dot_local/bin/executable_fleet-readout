@@ -1,0 +1,472 @@
+#!/usr/bin/env python3
+"""fleet-readout -- the fixed format of the readouts Jeremy asks for: week, usage, fleet, closure.
+
+WHY IT EXISTS. The same four readouts are asked for again and again, and each time the shape
+drifted: a section dropped, a number retyped wrong, a heading reworded. This tool fixes the shape.
+A readout is a markdown document with a fixed section list per verb. Some values are mechanical (a
+source answers them exactly: counts, dates, statuses); the tool prints those. Some need judgment;
+the tool prints each of those as a slot, `[judge: <what to write>]`, for whoever produces the readout
+to fill. A SKELETON is a readout with every mechanical value filled and every judged value still a
+slot. `lint` then checks the finished readout against its skeleton.
+
+    fleet-readout <verb> --from-json FILE [--json]    verb: week | usage | fleet | closure
+    fleet-readout lint READOUT.md
+
+STATE OF THE BUILD. This is the framework. Each verb renders from a JSON data file (--from-json);
+collecting that data from the real sources is not built yet, so a verb without --from-json exits 2
+and says so.
+
+THE DATA (schema "fleet-readout.data/1"):
+
+    {"schema": "fleet-readout.data/1", "verb": "closure",
+     "window": {"start": "<ISO>", "end": "<ISO>"}, "generated": "<ISO>",
+     "sections": [{"id": "registers", "title": "Open entries, by register", "blocks": [...]}]}
+
+A block is one of: {"kind": "text", "text": "..."} (a paragraph, no blank line in it);
+{"kind": "list", "items": [...]}; {"kind": "table", "columns": [...], "rows": [[...], ...]};
+{"kind": "slot", "prompt": "..."} (a judged paragraph). A list item or table cell is a string, or
+{"slot": "<prompt>"} for a judged value inside a line. A prompt is one line and has no `]`. No
+mechanical string contains `[judge:`. Each verb has a fixed list of section ids and titles, in order
+(the table is VERBS in this file); `fleet`'s last two sections must each hold a slot block, so a
+readout cannot quietly drop them. Unknown keys are refused anywhere in the data.
+
+THE MARKDOWN. Line 1 is `# <Verb title> readout`; then `Window: <start> to <end> · generated
+<generated> by fleet-readout`; then each section as `## <title>` and its blocks, separated by blank
+lines (tables are GitHub-flavored, `|` in a cell written `\\|`); a slot block is its own paragraph
+`[judge: <prompt>]`. The last thing in the file is the embedded data, an HTML comment holding the
+canonical JSON (sorted keys, ASCII, `<` and `>` escaped so the data cannot close the comment) and
+its sha256:
+
+    <!-- fleet-readout-data sha256=<hex>
+    {...}
+    -->
+
+The output is byte-for-byte the same for the same data.
+
+LINT. `lint` compares a finished readout with the data EMBEDDED in it, not with live sources: a
+register or a count changes after the window, so a re-run could not reproduce a past readout. Exit 0
+clean; 1 with one line per finding, `<file>:<line>: <what>`; 2 for a usage error or an unreadable
+file. It checks:
+
+  1. the embedded data is present, parses and matches its sha256 ("embedded data missing/edited");
+  2. the data is valid for its verb (the section list in order, the required slots);
+  3. every mechanical line of the skeleton, re-rendered from the embedded data, appears in the file
+     unchanged and in order;
+  4. no `[judge:` remains outside the data comment, and no slot is filled with nothing;
+  5. no `## ` heading appears that the skeleton lacks.
+
+THE ALIGNMENT RULE (3 and 5). Blank lines are ignored. The skeleton is a list of entries: a fixed
+line, a line with inline slots (a table row or list item holding a slot cell), or a slot paragraph.
+The file is walked once, in order, with one position. A fixed line must be the line at the position.
+Else the file is searched ahead for it (stopping at the next `## ` line, unless the entry is itself a
+heading); lines skipped over are findings ("unexpected line", or "extra heading"). If it is not found
+ahead, it is "missing" when the line at the position is the next skeleton entry, else "changed" (that
+line stands in for it). A line with inline slots matches its literal parts around each fill, and each
+fill must be non-empty. A slot paragraph is filled by one or more lines, up to the first line that
+matches the next skeleton entry (so a fill must not hold a line that reads as that entry: after a
+slot, a list item `- x` is the next list item), else up to the next skeleton heading, else the end
+of the body; a run of consecutive slot paragraphs needs at least that many lines in all, and no
+lines is "slot filled with nothing".
+"""
+import argparse
+import hashlib
+import json
+import re
+import sys
+
+SCHEMA = "fleet-readout.data/1"
+JUDGE = "[judge: "
+JUDGE_RE = re.compile(r"\[judge:([^\]]*)\]?")
+DATA_OPEN = "<!-- fleet-readout-data sha256="
+DATA_CLOSE = "-->"
+
+# verb -> title, sections (id, title) in order, and the ids whose section must hold a slot block.
+VERBS = {
+    "week": {
+        "title": "Weekly review",
+        "sections": [("share", "1. The share"), ("bought", "2. What it bought, by project"),
+                     ("projects", "3. Each project in a few lines"),
+                     ("drivers", "4. What drives the usage"), ("waits", "5. What waits on Jeremy")],
+        "slots": [],
+    },
+    "usage": {
+        "title": "Usage",
+        "sections": [("share", "1. The share"), ("drivers", "2. What drives the usage")],
+        "slots": [],
+    },
+    "fleet": {
+        "title": "Fleet status",
+        "sections": [("seats", "Seats"), ("branches", "Unmerged branches"),
+                     ("registers", "Registers"), ("slot", "The timing slot"), ("alerts", "Alerts"),
+                     ("apply", "Apply state"), ("window", "The usage window"),
+                     ("node", "The CI node"), ("for-jeremy", "For Jeremy, in order"),
+                     ("usage-plan", "The usage plan")],
+        "slots": ["for-jeremy", "usage-plan"],
+    },
+    "closure": {
+        "title": "Closure map",
+        "sections": [("registers", "Open entries, by register")],
+        "slots": [],
+    },
+}
+
+
+class DataError(Exception):
+    pass
+
+
+# --- validation ---------------------------------------------------------------------------------
+
+def _keys(obj, allowed, where):
+    if not isinstance(obj, dict):
+        raise DataError("%s must be an object" % where)
+    extra = sorted(set(obj) - set(allowed))
+    if extra:
+        raise DataError("%s has unknown key %s" % (where, extra[0]))
+    for k in allowed:
+        if k not in obj:
+            raise DataError("%s lacks key %s" % (where, k))
+
+
+def _mech(s, where, multiline=False):
+    if not isinstance(s, str) or not s.strip():
+        raise DataError("%s must be a non-empty string" % where)
+    if JUDGE in s or "[judge:" in s:
+        raise DataError("%s contains the slot marker [judge:" % where)
+    if not multiline and "\n" in s:
+        raise DataError("%s must be one line" % where)
+    return s
+
+
+def _prompt(s, where):
+    if not isinstance(s, str) or not s.strip():
+        raise DataError("%s must be a non-empty prompt" % where)
+    if "\n" in s or "]" in s:
+        raise DataError("%s must be one line with no ]" % where)
+
+
+def _cell(c, where):
+    if isinstance(c, dict):
+        _keys(c, ["slot"], where)
+        _prompt(c["slot"], where + ".slot")
+    else:
+        _mech(c, where)
+
+
+def _block(b, where):
+    if not isinstance(b, dict) or "kind" not in b:
+        raise DataError("%s must be an object with a kind" % where)
+    kind = b["kind"]
+    if kind == "text":
+        _keys(b, ["kind", "text"], where)
+        _mech(b["text"], where + ".text", multiline=True)
+        for ln in b["text"].split("\n"):
+            if not ln.strip():
+                raise DataError("%s.text has a blank line" % where)
+            if ln.lstrip().startswith(("#", "<!--", "[judge")):
+                raise DataError("%s.text has a line that reads as a heading or comment" % where)
+    elif kind == "list":
+        _keys(b, ["kind", "items"], where)
+        if not isinstance(b["items"], list) or not b["items"]:
+            raise DataError("%s.items must be a non-empty list" % where)
+        for i, it in enumerate(b["items"]):
+            _cell(it, "%s.items[%d]" % (where, i))
+    elif kind == "table":
+        _keys(b, ["kind", "columns", "rows"], where)
+        cols, rows = b["columns"], b["rows"]
+        if not isinstance(cols, list) or not cols:
+            raise DataError("%s.columns must be a non-empty list" % where)
+        for i, c in enumerate(cols):
+            _mech(c, "%s.columns[%d]" % (where, i))
+        if not isinstance(rows, list):
+            raise DataError("%s.rows must be a list" % where)
+        for i, r in enumerate(rows):
+            if not isinstance(r, list) or len(r) != len(cols):
+                raise DataError("%s.rows[%d] must be a list of %d cells" % (where, i, len(cols)))
+            for j, c in enumerate(r):
+                _cell(c, "%s.rows[%d][%d]" % (where, i, j))
+    elif kind == "slot":
+        _keys(b, ["kind", "prompt"], where)
+        _prompt(b["prompt"], where + ".prompt")
+    else:
+        raise DataError("%s has unknown block kind %r" % (where, kind))
+
+
+def validate(data, verb=None):
+    """Raise DataError naming the first thing wrong; return the data when it is valid."""
+    _keys(data, ["schema", "verb", "window", "generated", "sections"], "data")
+    if data["schema"] != SCHEMA:
+        raise DataError("schema must be %r" % SCHEMA)
+    if data["verb"] not in VERBS:
+        raise DataError("verb %r is not one of %s" % (data["verb"], ", ".join(VERBS)))
+    if verb is not None and data["verb"] != verb:
+        raise DataError("data is for verb %r, not %r" % (data["verb"], verb))
+    spec = VERBS[data["verb"]]
+    _keys(data["window"], ["start", "end"], "window")
+    _mech(data["window"]["start"], "window.start")
+    _mech(data["window"]["end"], "window.end")
+    _mech(data["generated"], "generated")
+    secs = data["sections"]
+    if not isinstance(secs, list):
+        raise DataError("sections must be a list")
+    got = [s.get("id") if isinstance(s, dict) else None for s in secs]
+    want = [i for i, _ in spec["sections"]]
+    if got != want:
+        raise DataError("sections must be exactly %s in that order; found %s"
+                        % (", ".join(want), ", ".join(str(g) for g in got) or "none"))
+    for s, (sid, title) in zip(secs, spec["sections"]):
+        _keys(s, ["id", "title", "blocks"], "section %s" % sid)
+        if s["title"] != title:
+            raise DataError("section %s must be titled %r, not %r" % (sid, title, s["title"]))
+        if not isinstance(s["blocks"], list):
+            raise DataError("section %s blocks must be a list" % sid)
+        for i, b in enumerate(s["blocks"]):
+            _block(b, "section %s block %d" % (sid, i))
+        if sid in spec["slots"] and not any(b.get("kind") == "slot" for b in s["blocks"]):
+            raise DataError("section %s must hold a slot block" % sid)
+    return data
+
+
+# --- rendering ----------------------------------------------------------------------------------
+
+def _cell_text(c, table=False):
+    if isinstance(c, dict):
+        return "%s%s]" % (JUDGE, c["slot"])
+    return c.replace("|", "\\|") if table else c
+
+
+def render_entries(data):
+    """The skeleton as a list of (kind, text): kind is 'line' (a line, possibly with inline slots,
+    in which case the text holds [judge: ...] spans) or 'slot' (text is the prompt of a paragraph);
+    ('blank', '') separates paragraphs. Blank entries are layout only."""
+    spec = VERBS[data["verb"]]
+    out = [("line", "# %s readout" % spec["title"]), ("blank", ""),
+           ("line", "Window: %s to %s · generated %s by fleet-readout"
+            % (data["window"]["start"], data["window"]["end"], data["generated"]))]
+    for s in data["sections"]:
+        out += [("blank", ""), ("line", "## " + s["title"])]
+        for b in s["blocks"]:
+            out.append(("blank", ""))
+            k = b["kind"]
+            if k == "text":
+                out += [("line", ln) for ln in b["text"].split("\n")]
+            elif k == "list":
+                out += [("line", "- " + _cell_text(i)) for i in b["items"]]
+            elif k == "table":
+                out.append(("line", "| " + " | ".join(_cell_text(c, True) for c in b["columns"]) + " |"))
+                out.append(("line", "|" + "|".join(" --- " for _ in b["columns"]) + "|"))
+                for r in b["rows"]:
+                    out.append(("line", "| " + " | ".join(_cell_text(c, True) for c in r) + " |"))
+            else:
+                out.append(("slot", b["prompt"]))
+    return out
+
+
+def canonical(data):
+    txt = json.dumps(data, sort_keys=True, indent=1, ensure_ascii=True)
+    return txt.replace("<", "\\u003c").replace(">", "\\u003e")
+
+
+def render(data):
+    lines = []
+    for kind, text in render_entries(data):
+        if kind == "slot":
+            lines.append("%s%s]" % (JUDGE, text))
+        elif kind == "blank":
+            lines.append("")
+        else:
+            lines.append(text)
+    body = canonical(data)
+    sha = hashlib.sha256(body.encode("utf-8")).hexdigest()
+    lines += ["", DATA_OPEN + sha, body, DATA_CLOSE]
+    return "\n".join(lines) + "\n"
+
+
+# --- lint ---------------------------------------------------------------------------------------
+
+def split_data(lines):
+    """(body_lines, data_text, declared_sha, why): the file's lines before the embedded data
+    comment, and the comment's JSON text with its declared hash; why is set when it is unusable."""
+    start = [i for i, ln in enumerate(lines) if ln.startswith(DATA_OPEN)]
+    if not start:
+        return lines, None, None, "embedded data missing"
+    i = start[0]
+    sha = lines[i][len(DATA_OPEN):].strip()
+    for j in range(i + 1, len(lines)):
+        if lines[j].rstrip() == DATA_CLOSE:
+            return lines[:i], "\n".join(lines[i + 1:j]), sha, None
+    return lines[:i], None, sha, "embedded data missing"
+
+
+def _entry_matcher(kind, text):
+    """A compiled full-line matcher for a skeleton line; None groups when it has no inline slot."""
+    parts = re.split(r"\[judge: [^\]]*\]", text)
+    if len(parts) == 1:
+        return None
+    return re.compile("^" + "(.*?)".join(re.escape(p) for p in parts) + "$")
+
+
+class Entry(object):
+    def __init__(self, kind, text):
+        self.kind, self.text = kind, text
+        self.rx = _entry_matcher(kind, text) if kind == "line" else None
+
+    def match(self, line):
+        """None when the line is not this entry; else the list of inline fills (maybe empty)."""
+        if self.kind == "slot":
+            return None
+        if self.rx is None:
+            return [] if line == self.text else None
+        m = self.rx.match(line)
+        return list(m.groups()) if m else None
+
+
+def align(entries, lines, end_lineno):
+    """Walk the file lines [(lineno, text)] against the skeleton entries; return findings."""
+    out = []
+    n, p, i = len(lines), 0, 0
+
+    def at(k):
+        return lines[k][0] if k < n else end_lineno
+
+    def hit(e, k):
+        return k < n and e.match(lines[k][1]) is not None
+
+    def unexpected(k):
+        t = lines[k][1]
+        out.append((lines[k][0], ("extra heading: " if t.startswith("## ") else "unexpected line: ") + t))
+
+    while i < len(entries):
+        e = entries[i]
+        if e.kind == "slot":
+            j = i
+            while j < len(entries) and entries[j].kind == "slot":
+                j += 1
+            later = [x for x in entries[j:] if x.kind != "slot"]
+            heads = [x for x in later if x.text.startswith("## ")]
+            q = p
+            if later:
+                while q < n and not hit(later[0], q):
+                    q += 1
+                if q == n:
+                    q = p
+                    while q < n and not any(hit(x, q) for x in heads):
+                        q += 1
+            else:
+                q = n
+            if q - p < j - i:
+                out.append((at(p), "slot filled with nothing: " + entries[i + q - p].text))
+            for k in range(p, q):
+                if lines[k][1].startswith("## "):
+                    unexpected(k)
+            p, i = q, j
+            continue
+        fills = e.match(lines[p][1]) if p < n else None
+        if fills is not None:
+            for f in fills:
+                if not f.strip():
+                    out.append((at(p), "slot filled with nothing in: " + e.text))
+            p, i = p + 1, i + 1
+            continue
+        is_heading = e.text.startswith("## ")
+        q = p + 1
+        found = None
+        while q < n:
+            if hit(e, q):
+                found = q
+                break
+            if not is_heading and lines[q][1].startswith("## "):
+                break
+            q += 1
+        if found is not None:
+            for k in range(p, found):
+                unexpected(k)
+            p, i = found + 1, i + 1
+            continue
+        nxt = entries[i + 1] if i + 1 < len(entries) else None
+        if p >= n or nxt is None or nxt.kind == "slot" or hit(nxt, p):
+            out.append((at(p), "missing line: expected " + e.text))
+        else:
+            out.append((at(p), "changed line: expected %s, found %s" % (e.text, lines[p][1])))
+            p += 1
+        i += 1
+    for k in range(p, n):
+        unexpected(k)
+    return out
+
+
+def lint_text(text):
+    """The findings for a readout's text: a list of (lineno, what), in file order within a rule."""
+    all_lines = text.split("\n")
+    if all_lines and all_lines[-1] == "":
+        all_lines.pop()
+    body, data_text, sha, why = split_data(all_lines)
+    out = []
+    data = None
+    end_lineno = len(body) + 1
+    if why:
+        out.append((len(all_lines) or 1, "embedded data missing/edited: " + why))
+    elif hashlib.sha256(data_text.encode("utf-8")).hexdigest() != sha:
+        out.append((len(body) + 1, "embedded data missing/edited: sha256 does not match"))
+    else:
+        try:
+            data = validate(json.loads(data_text))
+        except (ValueError, DataError) as exc:
+            out.append((len(body) + 1, "embedded data invalid: %s" % exc))
+    if data is not None:
+        entries = [Entry(k, t) for k, t in render_entries(data) if k != "blank"]
+        lines = [(no + 1, ln.rstrip()) for no, ln in enumerate(body) if ln.strip()]
+        out += align(entries, lines, end_lineno)
+    for no, ln in enumerate(body):
+        for m in JUDGE_RE.finditer(ln):
+            out.append((no + 1, "unfilled slot: " + (m.group(1).strip() or "(no prompt)")))
+    return sorted(out, key=lambda f: f[0])
+
+
+def run_lint(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+    except (OSError, UnicodeDecodeError) as exc:
+        sys.stderr.write("fleet-readout: cannot read %s: %s\n" % (path, exc))
+        return 2
+    findings = lint_text(text)
+    for no, what in findings:
+        print("%s:%d: %s" % (path, no, what))
+    return 1 if findings else 0
+
+
+# --- command line -------------------------------------------------------------------------------
+
+def main(argv):
+    ap = argparse.ArgumentParser(prog="fleet-readout", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", metavar="<verb>|lint")
+    sub.required = True
+    for v in VERBS:
+        sp = sub.add_parser(v, help="render the %s skeleton" % v)
+        sp.add_argument("--from-json", metavar="FILE", help="the readout's data (see THE DATA)")
+        sp.add_argument("--json", action="store_true", help="print the validated data as JSON")
+    lp = sub.add_parser("lint", help="check a finished readout against its embedded skeleton")
+    lp.add_argument("readout", metavar="READOUT.md")
+    a = ap.parse_args(argv)
+    if a.cmd == "lint":
+        return run_lint(a.readout)
+    if not a.from_json:
+        sys.stderr.write("fleet-readout: data collection for %s is not built yet; pass --from-json\n" % a.cmd)
+        return 2
+    try:
+        with open(a.from_json, encoding="utf-8") as fh:
+            data = validate(json.load(fh), a.cmd)
+    except (OSError, ValueError, DataError) as exc:
+        sys.stderr.write("fleet-readout: %s: %s\n" % (a.from_json, exc))
+        return 2
+    if a.json:
+        sys.stdout.write(json.dumps(data, sort_keys=True, indent=1) + "\n")
+    else:
+        sys.stdout.write(render(data))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

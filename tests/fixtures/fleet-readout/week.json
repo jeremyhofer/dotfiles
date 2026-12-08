@@ -1,0 +1,94 @@
+{
+ "generated": "2026-01-12T08:30:00Z",
+ "schema": "fleet-readout.data/1",
+ "sections": [
+  {
+   "blocks": [
+    {
+     "kind": "text",
+     "text": "The week used 41% of the weekly limit."
+    },
+    {
+     "kind": "slot",
+     "prompt": "one sentence on whether that is high or low"
+    }
+   ],
+   "id": "share",
+   "title": "1. The share"
+  },
+  {
+   "blocks": [
+    {
+     "columns": [
+      "Project",
+      "Commits",
+      "Share"
+     ],
+     "kind": "table",
+     "rows": [
+      [
+       "alpha",
+       "12",
+       "40%"
+      ],
+      [
+       "beta | gamma",
+       "7",
+       {
+        "slot": "share, as a percent"
+       }
+      ]
+     ]
+    }
+   ],
+   "id": "bought",
+   "title": "2. What it bought, by project"
+  },
+  {
+   "blocks": [
+    {
+     "items": [
+      "alpha: 12 commits",
+      {
+       "slot": "beta: what changed in a few words"
+      }
+     ],
+     "kind": "list"
+    }
+   ],
+   "id": "projects",
+   "title": "3. Each project in a few lines"
+  },
+  {
+   "blocks": [
+    {
+     "kind": "slot",
+     "prompt": "the one or two things that drove the usage"
+    }
+   ],
+   "id": "drivers",
+   "title": "4. What drives the usage"
+  },
+  {
+   "blocks": [
+    {
+     "items": [
+      "decision on the alpha schema"
+     ],
+     "kind": "list"
+    },
+    {
+     "kind": "slot",
+     "prompt": "anything else waiting"
+    }
+   ],
+   "id": "waits",
+   "title": "5. What waits on Jeremy"
+  }
+ ],
+ "verb": "week",
+ "window": {
+  "end": "2026-01-12T00:00:00Z",
+  "start": "2026-01-05T00:00:00Z"
+ }
+}
