@@ -1492,6 +1492,16 @@ def case_summary(env, suite="s"):
     return (run_dir / "summary.txt").read_text()
 
 
+def test_a_wait_says_a_session_that_stopped_with_nothing_pending_waits_on_its_user(fake):
+    # A real run read the listing's state=blocked for a session whose model had declined a step and
+    # ended its turn; the line called that a permission prompt, which sent the reader looking for one.
+    make_suite(fake, {"c": (BLOCKED_CASE, '"real"')})
+    tool(fake, "run", "s", "--yes", extra_env={"FAKE_CLAUDE_REFUSE": "^git -c "})
+    s = case_summary(fake)
+    assert "BLOCKED: session s1 stopped with no call pending and waits on its user" in s, s
+    assert "permission prompt" not in s and "I stopped before this step" in s, s
+
+
 def test_a_wait_names_the_command_a_blocked_session_has_no_result_for(fake):
     make_suite(fake, {"c": (BLOCKED_CASE, '"real"')})
     tool(fake, "run", "s", "--yes", extra_env={"FAKE_CLAUDE_ASK": "^git -c "})

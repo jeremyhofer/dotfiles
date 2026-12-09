@@ -19,8 +19,20 @@ import pytest
 # their values as a test's own do.
 pytest.register_assert_rewrite("seam_probe_lib")
 from seam_probe_lib import (  # noqa: E402
-    calls, env, fake, rows, shipped, summary, tool, trust,
+    SHIPPED, calls, env, fake, rows, shipped, summary, tool, trust,
 )
+
+
+def test_no_case_command_turns_signing_off_itself():
+    # Each fixture repository turns signing off in its own config. A `-c commit.gpgsign=false` in a
+    # command reads to the session's model as an unsigned fallback, which its always-on rules forbid:
+    # a real enter-name run had its second session refuse the commit and its subagent inspect
+    # signing instead, both INCONCLUSIVE. builtin-worktrees dropped the form for a related reason.
+    suite = SHIPPED / "worktree-takeover"
+    hits = [f"{f.name}:{n}" for f in sorted(suite.iterdir()) if f.is_file()
+            for n, line in enumerate(f.read_text().splitlines(), 1)
+            if "gpgsign" in line and not line.lstrip().startswith("#")]
+    assert not hits, hits
 
 
 # ---- enter-name and enter-path, end to end against the fakes -----------------------------------

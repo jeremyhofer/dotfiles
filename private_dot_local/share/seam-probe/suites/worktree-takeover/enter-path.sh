@@ -9,7 +9,7 @@
 # Three background sessions on that one fixture repository, each arm read from git and the disk:
 #
 #   path           a fresh session: EnterWorktree {"path": <worktree>}, a commit made with
-#                  `git -C <worktree> -c commit.gpgsign=false commit`, ExitWorktree keep, a done mark
+#                  `git -C <worktree> commit`, ExitWorktree keep, a done mark
 #                 . The commit is on the worktree's HEAD.
 #   refusal control (not an arm) a second session issues the same commit command without entering
 #                 . It must be refused with git's "Read-only file

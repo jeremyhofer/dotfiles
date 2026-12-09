@@ -12,8 +12,10 @@
 # The session runs four commands, each its own Bash call (the case's `commands`): an empty commit in
 # its own worktree, one in a worktree given by --add-dir (the grant control), one in a worktree made
 # outside the session and never granted (the refusal control, which must fail with git's
-# "Read-only file system"), and a last mark. The commits use `git -c commit.gpgsign=false commit`,
-# the spelling a seat's shell wrapper still recognizes, and are read from git, never from the reply.
+# "Read-only file system"), and a last mark. The commits use a plain `git commit` and are read from
+# git, never from the reply. The fixture repository turns signing off in its own config; a
+# `-c commit.gpgsign=false` in the command reads to the session's model as an unsigned fallback,
+# which its always-on rules forbid, so it refused the commit or went off to inspect signing instead.
 #
 # Three arms, each with its own verdict:
 #   placement  the session's worktree is at <repo>/.claude/worktrees/sp-own
@@ -142,7 +144,7 @@ fi
 # commit
 crc=0; c=$("$sp" evidence committed "$here" "$base" --message seam-probe-own) || crc=$?
 case $crc in
-  0) "$sp" verdict --arm commit PASS "the session committed in its worktree with git -c commit.gpgsign=false commit ($c)" ;;
+  0) "$sp" verdict --arm commit PASS "the session committed in its worktree with git commit ($c)" ;;
   1) cm=$(cat "$here/seam-probe-mark-own")
      "$sp" verdict --arm commit FAIL "no commit in the session's worktree ($c; git said: $(oneline "$cm"))" ;;
   *) "$sp" verdict --arm commit INCONCLUSIVE "the session's worktree could not be read: $c" ;;

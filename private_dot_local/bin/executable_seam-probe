@@ -129,8 +129,9 @@ primitives (called by case scripts, which the tool runs with SEAM_PROBE_RUN set)
   wait mark PATH | --under DIR NAME [--seconds N] [--line TEXT]
                            wait for a mark a session writes; prints its path; missing: exit 3, and
                            the line says BLOCKED, naming each session of the run whose state is
-                           blocked (a permission prompt nobody answered) and the command it has no
-                           result for, when one is. Unattended, the wait reads the sessions every
+                           blocked: a permission prompt nobody answered, with the command it has no
+                           result for, or, with no call pending, a turn that ended asking its user,
+                           with the start of its last message. Unattended, the wait reads the sessions every
                            SEAM_PROBE_BLOCKED_POLL seconds (default 15) and ends at once, with that
                            BLOCKED line and how long it waited, when a session reads blocked on two
                            reads at least SEAM_PROBE_BLOCKED_GRACE seconds apart (default 30)
@@ -653,6 +654,26 @@ def assistant_text(transcript: Path) -> str:
     return "\n".join(out)
 
 
+def last_assistant_text(transcript: Path) -> str:
+    """The text of the transcript's last assistant entry that has any ("" when none)."""
+    last = ""
+    for line in transcript.read_text(errors="replace").splitlines():
+        try:
+            e = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if e.get("type") != "assistant":
+            continue
+        content = (e.get("message") or {}).get("content")
+        parts = [content] if isinstance(content, str) else \
+            [c.get("text", "") for c in content if isinstance(c, dict) and c.get("type") == "text"] \
+            if isinstance(content, list) else []
+        text = "\n".join(p for p in parts if p)
+        if text.strip():
+            last = text
+    return last
+
+
 def reply_at(transcript: Path, word: str) -> float | None:
     """The epoch of the first assistant entry whose text holds WORD, from the entry's own
     `timestamp` (Claude Code writes one on every transcript line, ISO 8601 UTC, as of 2.1.330); None
@@ -911,7 +932,7 @@ def blocked_info() -> list[tuple[str, str, str]]:
         if not row or str(row.get("state", "")).lower() != "blocked":
             continue
         files = transcript_files(e.get("uuid") or row.get("sessionId") or "")
-        pending = []
+        pending, last = [], ""
         if files:
             uses, results = tool_calls(files[0])
             for u in uses:
@@ -919,12 +940,20 @@ def blocked_info() -> list[tuple[str, str, str]]:
                     inp = u.get("input") or {}
                     pending.append(" ".join(str(inp.get("command", "")).split()) if u.get("name") == "Bash"
                                    else u.get("name", "?"))
-        what = ("no result for " + ", ".join(f"`{c}`" for c in pending)) if pending \
-            else "its transcript shows no call without a result"
+            last = last_assistant_text(files[0])
         waiting_for = row.get("waitingFor")
         also = f" (waiting for: {waiting_for})" if isinstance(waiting_for, str) and waiting_for else ""
-        out.append((name, str(e.get("id") or row.get("id") or ""),
-                    f"session {name} waits on a permission prompt nobody answered{also}: {what}"))
+        if pending:
+            text = (f"session {name} waits on a permission prompt nobody answered{also}: no result for "
+                    + ", ".join(f"`{c}`" for c in pending))
+        else:
+            # The listing reads blocked for a session whose turn ended asking its user too, with no
+            # call pending: a model that declined a step reads like this (seen on 2.1.340), and
+            # calling it a permission prompt sends the reader looking for a prompt that is not there.
+            said = " ".join(last.split())
+            text = (f"session {name} stopped with no call pending and waits on its user{also}: "
+                    + (f"its last message begins \u201c{said[:120]}\u201d" if said else "it wrote no message"))
+        out.append((name, str(e.get("id") or row.get("id") or ""), text))
     return out
 
 

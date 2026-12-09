@@ -565,6 +565,18 @@ if "--bg" in argv:
     ask = os.environ.get("FAKE_CLAUDE_ASK") or (r"^git (-C \S+ )?-c " if managed else None)
     halt = [False]
     def asks(cmd): return bool(ask and re.search(ask, cmd))
+    # FAKE_CLAUDE_REFUSE (regex): the model declines a matching Bash step, as a real session declined
+    # a `-c commit.gpgsign=false` commit under its never-unsigned rule. It issues no call, ends its
+    # turn with a message asking its user, and its row reads state=blocked with no call pending
+    # (what a real 2.1.340 run's listing showed for that session).
+    refuse = os.environ.get("FAKE_CLAUDE_REFUSE")
+    refused = [False]
+    def refuses(cmd):
+        if not (refuse and re.search(refuse, cmd)): return False
+        halt[0] = refused[0] = True
+        lines_.append({"type": "assistant", "message": {"content": [{"type": "text", "text":
+            f"I stopped before this step and did not run it: {cmd}. Say so if you want it run."}]}})
+        return True
     def call(name, inp, text, err=False, record=True, pending_=False):
         if not record: return
         tid = "toolu_" + secrets.token_hex(6)
@@ -614,6 +626,7 @@ if "--bg" in argv:
             if bw and re.search(bw["match"], cmd) and bw_n[0] < bw["times"]:
                 bw_n[0] += 1
                 call("Bash", {"command": cmd}, bw["msg"], True, record); continue
+            if refuses(cmd): break
             if asks(cmd):
                 halt[0] = True; call("Bash", {"command": cmd}, "", False, record, True); break
             if "run_in_background" in text and os.environ.get("FAKE_CLAUDE_FOREGROUND"):
@@ -751,6 +764,7 @@ if "--bg" in argv:
             # runs, is the rewrite.
             rw = json.loads(os.environ.get("FAKE_CLAUDE_REWRITE", "null"))
             if tname == "Bash" and rw: arg = re.sub(rw[0], rw[1], arg)
+            if tname == "Bash" and refuses(arg): break
             if tname == "Bash" and asks(arg):
                 halt[0] = True; call("Bash", {"command": arg}, "", False, True, True); break
             if tname == "Bash":
@@ -842,8 +856,8 @@ if "--bg" in argv:
     t.mkdir(parents=True, exist_ok=True)
     clock_dir = os.environ.get("FAKE_CLOCK_DIR")
     t_launch = float(Path(clock_dir, "t").read_text()) if clock_dir else time.time()
-    lines = [{"type": "user", "message": {"content": prompt}}, *lines_,
-             {"type": "assistant", "message": {"content": [{"type": "text", "text": os.environ.get("FAKE_CLAUDE_REPLY", "DONE")}]}}]
+    lines = [{"type": "user", "message": {"content": prompt}}, *lines_] + ([] if refused[0] else
+             [{"type": "assistant", "message": {"content": [{"type": "text", "text": os.environ.get("FAKE_CLAUDE_REPLY", "DONE")}]}}])
     # Every line carries its time, as Claude Code writes it (ISO 8601 UTC, 2.1.330).
     stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t_launch)) + ".%03dZ" % (t_launch % 1 * 1000)
     (t / (u + ".jsonl")).write_text("".join(json.dumps({**x, "timestamp": stamp}) + "\n" for x in lines))

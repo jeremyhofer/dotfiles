@@ -15,7 +15,7 @@
 #              worktree under <repo>/.claude/worktrees/ where the setup marker is, and the session's
 #              own branch has not moved. builtin-worktrees' subagent case runs with the plugin off.
 #
-# The commits are spelled as claude-worktree spells them, `git -c commit.gpgsign=false commit`, one
+# The commits are spelled as claude-worktree spells them, `git commit`, one
 # command to a Bash call, the output to a mark. Each session's own Bash commands are read from its
 # transcript (et_issued, enter-lib.sh): one that differs from the prompt's makes the arm
 # INCONCLUSIVE, naming both. A subagent's calls are not in its session's transcript, so the subagent
