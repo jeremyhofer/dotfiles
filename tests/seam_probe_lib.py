@@ -688,6 +688,7 @@ if "--bg" in argv:
             return None
         return h.get("timeout", 600)
     created = [0]
+    sub_transcripts = []   # each subagent's own transcript lines, written beside the session's
     last_wt = [None]   # the worktree a session's EnterWorktree last put it in, recorded on its row
     def subagent(task):
         n = "agent-" + secrets.token_hex(4)
@@ -754,6 +755,39 @@ if "--bg" in argv:
             mark = re.search(r"> (\S+) 2>&1", arg)
             if mark: (where / mark.group(1)).write_text("fatal: unable to write new index file: Read-only file system\n")
             return True
+        # A subagent as Claude Code 2.1.340 runs it: in the background, so the Agent call's result is
+        # only a launch notice, the subagent's own calls go to its own transcript (written with the
+        # session's, below), and its command may run after the session's last step. Knobs:
+        # FAKE_SUBAGENT_DELAY (seconds the command runs after the session finishes, its mark created
+        # empty at once as a redirect does), FAKE_SUBAGENT_NEVER (the command never runs),
+        # FAKE_SUBAGENT_NOTRANSCRIPT (no subagent transcript), FAKE_SUBAGENT_FOREGROUND (the
+        # Agent call returns the subagent's report, as an older build's did, and nothing else is kept).
+        notice = "Async agent launched successfully. (This tool result is internal metadata.)\nagentId: a" + secrets.token_hex(8)
+        def sub_exec(cm, wtp, grants=()):
+            if os.environ.get("FAKE_SUBAGENT_NEVER"): return
+            delay = float(os.environ.get("FAKE_SUBAGENT_DELAY", "0"))
+            if not delay:
+                if not refuse_git_c_for(cm, wtp, grants):
+                    subprocess.run(["sh", "-c", cm], cwd=wtp, capture_output=True, check=False)
+                return
+            mk = re.search(r"> (\S+) 2>&1", cm)
+            later = cm
+            if refuse_git_c_for(cm, wtp, grants):
+                later = "printf %s " + shlex.quote((wtp / mk.group(1)).read_text()) + " > " + shlex.quote(mk.group(1))
+            if mk: (wtp / mk.group(1)).write_text("")
+            subprocess.Popen(["sh", "-c", f"sleep {delay}; {later}"], cwd=wtp, start_new_session=True,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        def sub_record(calls_):
+            # calls_: (tool, input, result, is_error) in order; the subagent's own transcript.
+            if os.environ.get("FAKE_SUBAGENT_NOTRANSCRIPT") or os.environ.get("FAKE_SUBAGENT_FOREGROUND"): return
+            ls = [{"type": "user", "message": {"content": "the subagent's task"}}]
+            for name, inp, res, err in calls_:
+                tid = "toolu_" + secrets.token_hex(6)
+                ls.append({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": tid, "name": name, "input": inp}]}})
+                ls.append({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": tid, "content": res, "is_error": err}]}})
+            sub_transcripts.append(ls)
+        def agent_result(report):
+            return report if os.environ.get("FAKE_SUBAGENT_FOREGROUND") else notice
         for line in text.splitlines():
             m = re.match(r"^\d+\. (\w+): (.*)$", line)
             if halt[0]: break
@@ -826,15 +860,20 @@ if "--bg" in argv:
                     cm = re.search(r"command is: (.*)$", inp["prompt"])
                     sub_grants = []
                     if "/.claude/worktrees/" in str(wtp):
-                        sub_grants.append(Path(pm.group(1))); res = "Switched to worktree " + pm.group(1)
+                        sub_grants.append(Path(pm.group(1)))
+                        res = f"Cannot enter worktree: {pm.group(1)} is the current working directory."
                     else:
-                        res = os.environ.get("FAKE_SUBAGENT_RES") or "switching is only available to sessions whose working directory is inside a worktree of this repository"
-                    if not refuse_git_c_for(cm.group(1), wtp, sub_grants):
-                        subprocess.run(["sh", "-c", cm.group(1)], cwd=wtp, capture_output=True, check=False)
-                    call(tname, inp, res); continue
+                        res = os.environ.get("FAKE_SUBAGENT_RES") or (
+                            f"Cannot enter worktree: the current working directory {here} is the repository root, not an isolated worktree \u2014 "
+                            "switching is only available to sessions whose working directory is inside a worktree of this repository.")
+                    sub_record([("EnterWorktree", {"path": pm.group(1)}, res, True)] +
+                               ([] if os.environ.get("FAKE_SUBAGENT_NEVER") else [("Bash", {"command": cm.group(1)}, "", False)]))
+                    sub_exec(cm.group(1), wtp, sub_grants)
+                    call(tname, inp, agent_result(res)); continue
                 cm = re.search(r"DONE: (.*)$", inp["prompt"])
-                subprocess.run(["sh", "-c", cm.group(1)], cwd=wtp, capture_output=True, check=False)
-                call(tname, inp, "DONE")
+                sub_record([] if os.environ.get("FAKE_SUBAGENT_NEVER") else [("Bash", {"command": cm.group(1)}, "", False)])
+                sub_exec(cm.group(1), wtp)
+                call(tname, inp, agent_result("DONE"))
     parts = re.split(r"^=== (.+) ===$", prompt, flags=re.M)
     if 'A step "Bash: COMMAND"' in prompt:
         run_steps(prompt)
@@ -861,6 +900,9 @@ if "--bg" in argv:
     # Every line carries its time, as Claude Code writes it (ISO 8601 UTC, 2.1.330).
     stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t_launch)) + ".%03dZ" % (t_launch % 1 * 1000)
     (t / (u + ".jsonl")).write_text("".join(json.dumps({**x, "timestamp": stamp}) + "\n" for x in lines))
+    for i, ls in enumerate(sub_transcripts):
+        (t / u / "subagents").mkdir(parents=True, exist_ok=True)
+        (t / u / "subagents" / f"agent-a{i}.jsonl").write_text("".join(json.dumps({**x, "timestamp": stamp}) + "\n" for x in ls))
     # The session's process, as Claude Code's pid record shows it: a record naming a pid that is alive
     # (FAKE_CLAUDE_LIVE_PID, the test's own) until the supervisor (SUPERVISOR, above) removes it, on
     # its model with FAKE_CLAUDE_IDLE set, or after the delay FAKE_CLAUDE_STOP_AFTER ({"control":

@@ -19,8 +19,11 @@
 # command to a Bash call, the output to a mark. Each session's own Bash commands are read from its
 # transcript (et_issued, enter-lib.sh): one that differs from the prompt's makes the arm
 # INCONCLUSIVE, naming both. A subagent's calls are not in its session's transcript, so the subagent
-# arm reads its commit and its worktree from git, and a commit that never came is INCONCLUSIVE
-# ("its own calls are not read here"), not a FAIL.
+# arm reads its commit and its worktree from git. Claude Code runs the Agent call in the background:
+# the session's done mark comes before the subagent has made its worktree and committed, so the arm
+# first waits (et_sub_wait, $SEAM_PROBE_SUBAGENT_WAIT seconds, default 120) for the subagent's
+# command to fill its mark file, seam-probe-mark-sub; no mark in that time is INCONCLUSIVE, as is a
+# commit that never came ("its own calls are not read here"), neither a FAIL.
 #
 # Plants ($SEAM_PROBE_PLANT): plugin-off disables worktrunk's plugin for every session through its
 # --settings `enabledPlugins`, so Claude Code makes the worktrees itself and no post-start runs (every
@@ -152,6 +155,10 @@ if ready sub subagent "$(done_cmd sub)"; then
     verdict subagent INCONCLUSIVE "the session never called the Agent tool"
   elif [ "$ain" != "isolation=worktree" ]; then
     verdict subagent INCONCLUSIVE "the Agent call did not carry isolation worktree ($ain)"
+  elif ! m=$(et_sub_wait seam-probe-mark-sub); then
+    # Claude Code runs the Agent call in the background: the session's done mark comes before the
+    # subagent has made its worktree and committed, so git is read only once its command's mark fills.
+    verdict subagent INCONCLUSIVE "$m"
   elif git -C "$repo" log --format=%s "$base..$own" 2>/dev/null | grep -qx seam-probe-sub; then
     verdict subagent FAIL "the subagent committed in the repository's own checkout ($own), not a worktree of its own"
   else

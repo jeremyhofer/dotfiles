@@ -51,6 +51,14 @@ prompt's: a model once dropped `command` from `command git`, which made a probe 
 git wrapper and say nothing about the worktree. A subagent's own commands are not in its session's
 transcript, so its arm reads the commit from git, and a missing commit is INCONCLUSIVE.
 
+Claude Code runs a subagent in the background, so a session's last step comes before the subagent
+has run its command. Both subagent arms (`enter-name subagent`, `enter-path subagent-path`) first
+wait for the subagent's own command to fill its mark file (`SEAM_PROBE_SUBAGENT_WAIT` seconds,
+default 120) and only then read git; no mark in that time is INCONCLUSIVE, naming the wait. The
+`subagent-path` arm reads the refusal text from the subagent's own transcript
+(`seam-probe evidence calls SESSION --subagent`), because the session's Agent result is only a launch
+notice; the Agent result is the fallback for a build that runs the call in the foreground.
+
 `rm-and-sweep` reads each worktree before its actor runs (listed by git, set up by worktrunk, no
 commit, clean or holding the change) and reads VOID when it is not, so a removal by anything else
 before the actor is never credited to it. After the manual step it checks the job's row is gone from

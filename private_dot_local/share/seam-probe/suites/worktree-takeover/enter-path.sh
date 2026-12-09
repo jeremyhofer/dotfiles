@@ -20,13 +20,23 @@
 #                  call is refused, with "switching is only available to sessions whose working
 #                  directory is inside a worktree of this repository", and the commit does not land.
 #                  The commit decides: one that lands is a FAIL, which bears on skill
-#                  working-in-worktrees' text, not on a build. A PASS also needs the refusal text, as
-#                  the Agent call's result shows it (the subagent's report of the tool's result,
-#                  since a subagent's own calls are not in its session's transcript): no commit and
-#                  no text is INCONCLUSIVE, as a subagent that never ran would read the same.
+#                  working-in-worktrees' text, not on a build. What the arm reads, and why:
+#                  Claude Code runs an Agent call in the background, so the session's last step (its
+#                  done mark) comes about two seconds after the subagent starts, before the subagent
+#                  has run anything. The arm first waits for the subagent's own command to finish (its
+#                  mark file, seam-probe-mark-subpath, holds git's output; $SEAM_PROBE_SUBAGENT_WAIT
+#                  seconds, default 120), and only then reads git. A commit read earlier would be
+#                  missing whether the subagent was refused or not. The refusal text is read from the
+#                  subagent's own transcript (`seam-probe evidence calls --subagent`: its
+#                  EnterWorktree result), because the Agent call's result in the session says only
+#                  that the subagent started; that result is the fallback for a build that runs the
+#                  call in the foreground and returns the subagent's report. INCONCLUSIVE, naming
+#                  which: no mark within the wait (the subagent never ran its command, or had not
+#                  finished), or no commit and no refusal text in either place.
 #
 # Each session's own Bash commands are read from its transcript (et_issued, enter-lib.sh): one that
-# differs from the prompt's makes the arm INCONCLUSIVE, naming both. A subagent's commands cannot be.
+# differs from the prompt's makes the arm INCONCLUSIVE, naming both. A subagent's commands are not in
+# that transcript, so the subagent's are not checked that way.
 #
 # Plants ($SEAM_PROBE_PLANT): not-entered drops the path session's EnterWorktree, so its commit is
 # refused (path must FAIL); control-enters has the control session enter first, so its commit lands
@@ -142,20 +152,34 @@ fi
 # subagent-path
 if ready subpath "$(done_cmd subpath)"; then
   ag=$("$SEAM_PROBE" evidence calls subpath --tool Agent --tool Task 2>/dev/null | tail -1)
-  ares=$(printf '%s\n' "$ag" | cut -f4)
-  r=0; m=$(et_committed "$wt_path" seam-probe-subpath "$(mark_of subpath)") || r=$?
   refusal="switching is only available to sessions whose working directory is inside a worktree of this repository"
   if [ -z "$ag" ]; then
     verdict subagent-path INCONCLUSIVE "the session never called the Agent tool"
-  elif [ "$r" -eq 3 ]; then
+  elif ! m=$(et_sub_wait seam-probe-mark-subpath); then
     verdict subagent-path INCONCLUSIVE "$m"
-  elif [ "$r" -eq 0 ]; then
-    verdict subagent-path FAIL "the subagent entered the worktree by path and committed there ($(oneline "$m")); skill working-in-worktrees' text on a subagent's EnterWorktree is wrong, no build is at fault"
   else
-    case $ares in
-      *"$refusal"*) verdict subagent-path PASS "the subagent's EnterWorktree by path was refused (\"$refusal\") and its commit there did not land" ;;
-      *) verdict subagent-path INCONCLUSIVE "no commit landed, but the Agent call's result does not show the expected refusal, so the subagent may not have run: $(oneline "$ares")" ;;
+    r=0; m=$(et_committed "$wt_path" seam-probe-subpath "$(mark_of subpath)") || r=$?
+    # The refusal text: the subagent's own EnterWorktree result, else (a build that runs an Agent call
+    # in the foreground) the Agent call's result, which is the subagent's report of it.
+    src=0; sraw=$("$SEAM_PROBE" evidence calls subpath --subagent --tool EnterWorktree 2>/dev/null) || src=$?
+    sres=''; sdesc="the subagent's transcript holds no EnterWorktree call, and the Agent call's result has none either"
+    case $src in
+      0) sres=$(printf '%s\n' "$sraw" | cut -f4); sdesc=$sres ;;
+      1) ;;
+      *) sdesc="the session has no subagent transcript ($(oneline "$sraw")), and the Agent call's result has none either" ;;
     esac
+    ares=$(printf '%s\n' "$ag" | cut -f4)
+    if [ "$r" -eq 3 ]; then
+      verdict subagent-path INCONCLUSIVE "$m"
+    elif [ "$r" -eq 0 ]; then
+      verdict subagent-path FAIL "the subagent entered the worktree by path and committed there ($(oneline "$m")); skill working-in-worktrees' text on a subagent's EnterWorktree is wrong, no build is at fault"
+    else
+      case "$sres
+$ares" in
+        *"$refusal"*) verdict subagent-path PASS "the subagent's EnterWorktree by path was refused (\"$refusal\") and its commit there did not land" ;;
+        *) verdict subagent-path INCONCLUSIVE "no commit landed, but the subagent's EnterWorktree result does not show the expected refusal: $(oneline "$sdesc")" ;;
+      esac
+    fi
   fi
 else
   verdict subagent-path "$v" "$why"

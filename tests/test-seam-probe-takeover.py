@@ -9,9 +9,12 @@ each suite under the apply's one-suite budget (the split and what is shared: `se
 docstring). As there, every fixture lives under a temp sandbox root, so nothing touches a real
 repository or starts Claude Code.
 """
+import json
 import re
 import os
 import sys
+import threading
+import time
 
 import pytest
 
@@ -152,6 +155,122 @@ def test_enter_path_the_refusal_text_is_what_a_pass_needs(fake):
     s = summary(fake)
     assert re.search(r"enter-path/subagent-path\s+NOT-SEEN-RED\s+the subagent's EnterWorktree by path was refused", s), s
     assert REFUSAL in s and re.search(r"enter-path/path\s+NOT-SEEN-RED\s+EnterWorktree by path entered", s), s
+
+
+# ---- the subagent arms wait for the subagent, and read its own transcript -----------------------
+# Claude Code (2.1.340) runs an Agent call in the background: the call's result is a launch notice and
+# the subagent's calls are in its own transcript. The fake does the same by default (see its knobs in
+# seam_probe_lib.py: FAKE_SUBAGENT_DELAY, _NEVER, _NOTRANSCRIPT, _FOREGROUND).
+
+def path_arm(fake, extra=None, plant=None):
+    r = enter_run(fake, "enter-path", ENP, *(["--plant", plant] if plant else []), extra=extra, verb="red" if plant else "run")
+    s = summary(fake)
+    line = next((l for l in s.splitlines() if "enter-path/subagent-path" in l), "")
+    return r, s, line
+
+
+def test_enter_path_reads_the_refusal_from_the_subagents_own_transcript(fake):
+    # The session's Agent result is only the launch notice; the refusal is in the subagent's transcript.
+    r, s, line = path_arm(fake)
+    assert "NOT-SEEN-RED" in line and "was refused" in line, s
+    # The cleanup keeps each session's transcript, and its subagents' beside it, in the results directory.
+    kept = [p for p in fake["sandbox"].parent.rglob("transcript-enter-path-subpath*") if p.suffix == ".jsonl"]
+    subs = [p for p in fake["sandbox"].parent.rglob("agent-*.jsonl") if "transcript-enter-path-subpath" in str(p)]
+    assert kept and subs, (kept, subs)
+    assert "Async agent launched" in kept[0].read_text() and REFUSAL not in kept[0].read_text()
+    assert REFUSAL in subs[0].read_text()
+
+
+def test_enter_path_a_foreground_agent_result_still_reads(fake):
+    # An older build's Agent call returns the subagent's report, and no subagent transcript exists.
+    r, s, line = path_arm(fake, {"FAKE_SUBAGENT_FOREGROUND": "1"})
+    assert "NOT-SEEN-RED" in line and "was refused" in line, s
+
+
+def test_enter_path_a_launch_notice_and_no_subagent_transcript_is_inconclusive(fake):
+    r, s, line = path_arm(fake, {"FAKE_SUBAGENT_NOTRANSCRIPT": "1"})
+    assert "INCONCLUSIVE" in line and "does not show the expected refusal" in line and "no subagent transcript" in line, s
+    assert r.returncode == 4, r.stdout
+
+
+def test_enter_path_a_subagent_that_never_ran_its_command_is_inconclusive(fake):
+    r, s, line = path_arm(fake, {"FAKE_SUBAGENT_NEVER": "1", "SEAM_PROBE_SUBAGENT_WAIT": "1"})
+    assert "INCONCLUSIVE" in line and "left nothing in seam-probe-mark-subpath within 1s" in line, s
+
+
+def test_enter_path_waits_for_a_subagent_whose_commit_comes_after_the_session_ends(fake):
+    # The commit lands 1.5 s after the session's done mark: a read of git before then would find none
+    # and call the plant a PASS. The wait makes it the FAIL it is.
+    r, s, line = path_arm(fake, {"FAKE_SUBAGENT_DELAY": "1.5"}, plant="subagent-inside")
+    assert r.returncode == 0 and "RED" in line and "the subagent entered the worktree by path and committed there" in line, (r.stdout, s)
+
+
+def test_enter_name_waits_for_a_subagent_that_commits_after_the_session_ends(fake):
+    enter_run(fake, "enter-name", ENM, extra={"FAKE_SUBAGENT_DELAY": "1.5"})
+    s = summary(fake)
+    assert re.search(r"enter-name/subagent\s+NOT-SEEN-RED\s+the subagent ran in its own worktree", s), s
+
+
+def test_enter_name_a_subagent_that_never_ran_its_command_is_inconclusive(fake):
+    enter_run(fake, "enter-name", ENM, extra={"FAKE_SUBAGENT_NEVER": "1", "SEAM_PROBE_SUBAGENT_WAIT": "1"})
+    s = summary(fake)
+    assert re.search(r"enter-name/subagent\s+INCONCLUSIVE\s+the subagent's command left nothing in seam-probe-mark-sub within 1s", s), s
+
+
+def transcript_with_subagents(fake, tmp_path, subagents):
+    u = "12345678-1234-1234-1234-123456789abc"
+    ledger = tmp_path / "l.jsonl"
+    ledger.write_text(json.dumps({"kind": "session", "name": "own", "id": "abc123", "uuid": u}) + "\n")
+    d = fake["cfg"] / "projects/-some-fixture"
+    d.mkdir(parents=True, exist_ok=True)
+    def lines(tid, name, inp, text, err):
+        return [{"type": "assistant", "message": {"content": [{"type": "tool_use", "id": tid, "name": name, "input": inp}]}},
+                {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": tid, "content": text, "is_error": err}]}}]
+    (d / f"{u}.jsonl").write_text("".join(json.dumps(e) + "\n" for e in
+                                          lines("p1", "Agent", {"prompt": "p"}, "Async agent launched successfully.", False)))
+    for i, calls_ in enumerate(subagents):
+        (d / u / "subagents").mkdir(parents=True, exist_ok=True)
+        (d / u / "subagents" / f"agent-{i}.jsonl").write_text("".join(
+            json.dumps(e) + "\n" for j, c in enumerate(calls_) for e in lines(f"s{i}{j}", *c)))
+    return {"SEAM_PROBE_RUN": str(ledger)}
+
+
+def test_evidence_calls_subagent_reads_the_subagents_transcripts(fake, tmp_path):
+    long_text = "Cannot enter worktree: " + "p" * 400 + " switching is only available"
+    e = transcript_with_subagents(fake, tmp_path, [
+        [("EnterWorktree", {"path": "/x"}, long_text, True), ("Bash", {"command": "git  commit"}, "", False)],
+        [("Bash", {"command": "echo two"}, "two", False)]])
+    r = tool(fake, "evidence", "calls", "own", "--subagent", extra_env=e)
+    rows_ = [x.split("\t") for x in r.stdout.splitlines()]
+    assert r.returncode == 0 and [(x[0], x[1]) for x in rows_] == [("error", "EnterWorktree"), ("ok", "Bash"), ("ok", "Bash")], r.stdout
+    assert rows_[0][3] == long_text and rows_[1][2] == "git commit"   # the result is not cut at 300 characters
+    r = tool(fake, "evidence", "calls", "own", "--subagent", "--tool", "EnterWorktree", extra_env=e)
+    assert r.stdout.count("\n") == 1
+    # Without --subagent the session's own calls: the Agent call, with its launch notice.
+    r = tool(fake, "evidence", "calls", "own", "--tool", "Agent", extra_env=e)
+    assert r.returncode == 0 and "Async agent launched" in r.stdout
+
+
+def test_evidence_calls_subagent_with_none_is_unread(fake, tmp_path):
+    e = transcript_with_subagents(fake, tmp_path, [])
+    r = tool(fake, "evidence", "calls", "own", "--subagent", extra_env=e)
+    assert r.returncode == 3 and "no subagent transcript" in r.stdout, (r.returncode, r.stdout)
+    e = transcript_with_subagents(fake, tmp_path, [[("Bash", {"command": "x"}, "", False)]])
+    r = tool(fake, "evidence", "calls", "own", "--subagent", "--tool", "EnterWorktree", extra_env=e)
+    assert r.returncode == 1 and r.stdout == ""   # a subagent that ran and never made the call: none matched
+
+
+def test_wait_mark_nonempty_waits_for_the_command_to_write(fake, tmp_path):
+    e = {"SEAM_PROBE_RUN": str(tmp_path / "l.jsonl"), "SEAM_PROBE_POLL": "0.05"}
+    m = tmp_path / "m"
+    m.write_text("")   # what `> m` leaves before the command has run
+    assert tool(fake, "wait", "mark", str(m), "--seconds", "0.3", extra_env=e).returncode == 0
+    r = tool(fake, "wait", "mark", str(m), "--nonempty", "--seconds", "0.3", extra_env=e)
+    assert r.returncode == 3 and "INCONCLUSIVE" in r.stdout
+    threading.Timer(0.5, lambda: m.write_text("[main abc] x\n")).start()
+    t0 = time.monotonic()
+    r = tool(fake, "wait", "mark", str(m), "--nonempty", "--seconds", "10", extra_env=e)
+    assert r.returncode == 0 and r.stdout.strip() == str(m) and time.monotonic() - t0 >= 0.4
 
 
 # ---- rm-and-sweep, end to end against the fakes -------------------------------------------------

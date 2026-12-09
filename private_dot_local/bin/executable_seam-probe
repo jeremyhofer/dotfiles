@@ -119,15 +119,22 @@ primitives (called by case scripts, which the tool runs with SEAM_PROBE_RUN set)
     worktree REPO PATH     git lists a worktree at PATH (and whether its directory is on disk)
     listed SESSION         the agents listing (--all) still holds the session's row: 0 it does, 1 it
                            does not (deleted, for instance from the agents view), 3 not readable
-    calls NAME [--tool T]... [--command C]
+    calls NAME [--tool T]... [--command C] [--subagent]
                            a session's tool calls from its transcript, one line each:
                            ok|error|denied|no-result, tool, input, result; exit 1 none matched.
+                           --subagent reads the transcripts of the subagents the session started
+                           instead (<session>/subagents/agent-*.jsonl, which Claude Code writes
+                           as they run; the parent's own transcript holds only each Agent call's
+                           launch notice): exit 3 when it has none, which a subagent that never ran
+                           leaves as well.
                            A Bash input ends " [background]" when run_in_background was set; a
                            tool other than Bash, Agent or Task shows its input as compact JSON
     hook PLUGIN EVENT      an installed plugin's command hooks for EVENT and each one's timeout,
                            read from the plugin's files (the default when none is declared)
-  wait mark PATH | --under DIR NAME [--seconds N] [--line TEXT]
-                           wait for a mark a session writes; prints its path; missing: exit 3, and
+  wait mark PATH | --under DIR NAME [--seconds N] [--line TEXT | --nonempty]
+                           wait for a mark a session writes; prints its path; --nonempty waits
+                           until the file holds something (a command's redirect creates it empty
+                           when it opens, before the command has run); missing: exit 3, and
                            the line says BLOCKED, naming each session of the run whose state is
                            blocked: a permission prompt nobody answered, with the command it has no
                            result for, or, with no call pending, a turn that ended asking its user,
@@ -820,7 +827,13 @@ def tool_calls(transcript: Path) -> tuple[list[dict], dict]:
     return uses, results
 
 
-def prim_calls(name: str, tools: list[str] | None, command: str | None) -> int:
+def subagent_transcripts(transcript: Path) -> list[Path]:
+    """The transcripts of the subagents a session started: Claude Code writes each to
+    <session transcript without .jsonl>/subagents/agent-<id>.jsonl while the subagent runs."""
+    return sorted((transcript.with_suffix("") / "subagents").glob("agent-*.jsonl"))
+
+
+def prim_calls(name: str, tools: list[str] | None, command: str | None, subagent: bool = False) -> int:
     """The tool calls a session of this run made, read from its transcript (Claude Code's record,
     not the model's account): one line per call, `STATUS<tab>TOOL<tab>INPUT<tab>RESULT`, in the
     order made. STATUS is ok, error, denied (a permission rule stopped it) or no-result. INPUT is a
@@ -828,17 +841,27 @@ def prim_calls(name: str, tools: list[str] | None, command: str | None) -> int:
     Agent or Task call's isolation, and any other tool's input as compact JSON, sorted, cut at 200
     characters. --tool
     keeps those tools; --command keeps Bash calls whose command is exactly COMMAND (whitespace
-    folded). Exit 0 a call matched, 1 none did (the call was never made), 3 no transcript."""
+    folded). Exit 0 a call matched, 1 none did (the call was never made), 3 no transcript. With
+    SUBAGENT the calls are those of the session's subagents, each one's in turn (Claude Code runs an
+    Agent call in the background, so its result in the parent says only that the subagent started);
+    3 when the session has no subagent transcript."""
     e = known_session(name)
     uuid = e.get("uuid") or (find_row(e.get("display"), e.get("id")) or {}).get("sessionId") or ""
     files = transcript_files(uuid)
     if not files:
         print(f"INCONCLUSIVE: no transcript for session {name}")
         return EV_UNREAD
-    uses, results = tool_calls(files[0])
+    if subagent:
+        subs = subagent_transcripts(files[0])
+        if not subs:
+            print(f"INCONCLUSIVE: no subagent transcript for session {name}")
+            return EV_UNREAD
+        pairs = [tool_calls(f) for f in subs]
+    else:
+        pairs = [tool_calls(files[0])]
     want = " ".join(command.split()) if command is not None else None
     n = 0
-    for u in uses:
+    for u, results in ((u, r) for uses, r in pairs for u in uses):
         tool, inp = u.get("name", ""), u.get("input") or {}
         if tools and tool not in tools:
             continue
@@ -855,7 +878,7 @@ def prim_calls(name: str, tools: list[str] | None, command: str | None) -> int:
             summary = f"isolation={inp.get('isolation', '-')}"
         else:
             summary = json.dumps(inp, sort_keys=True, separators=(",", ":"))[:200]
-        print(f"{status}\t{tool}\t{summary}\t{text[:300]}")
+        print(f"{status}\t{tool}\t{summary}\t{text[:600]}")
         n += 1
     return EV_YES if n else EV_NO
 
@@ -984,9 +1007,10 @@ def tell_person(text: str) -> None:
 
 
 def prim_wait_mark(path: str | None, under: str | None, name: str | None, seconds: float,
-                   line: str | None) -> int:
+                   line: str | None, nonempty: bool = False) -> int:
     """Wait for a mark the session writes, and print its path. A mark that never appears is
-    INCONCLUSIVE (the prompt never ran), never a refusal."""
+    INCONCLUSIVE (the prompt never ran), never a refusal. With NONEMPTY the mark must also hold
+    something: a command's own `> mark` creates the file empty before the command has run."""
     poll = env_seconds("SEAM_PROBE_POLL", 2)
     # Each blocked read launches `claude agents --json`, so it is not made on every poll. Attended,
     # a person needs time (the wait is longer) and is told of each blocked session, once, and the
@@ -1013,7 +1037,8 @@ def prim_wait_mark(path: str | None, under: str | None, name: str | None, second
     want = path or f"{name} under {under}"
     while True:
         found = find()
-        if found and (not line or line in found.read_text(errors="replace").splitlines()):
+        if found and (not line or line in found.read_text(errors="replace").splitlines()) \
+                and (not nonempty or found.stat().st_size > 0):
             ledger_append({"kind": "wait", "mark": str(found), "waited_s": round(time.monotonic() - t0, 1)})
             print(found)
             return 0
@@ -2553,11 +2578,12 @@ def main(argv: list[str]) -> int:
     q = es.add_parser("worktree"); q.add_argument("repo"); q.add_argument("path")
     q = es.add_parser("listed"); q.add_argument("name")
     q = es.add_parser("calls"); q.add_argument("name"); q.add_argument("--tool", action="append")
-    q.add_argument("--command")
+    q.add_argument("--command"); q.add_argument("--subagent", action="store_true")
     q = es.add_parser("hook"); q.add_argument("plugin"); q.add_argument("event")
     p = sub.add_parser("wait"); ws = p.add_subparsers(dest="what", required=True)
     q = ws.add_parser("mark"); q.add_argument("path", nargs="?"); q.add_argument("--under", nargs=2, metavar=("DIR", "NAME"))
     q.add_argument("--seconds", type=float, default=180); q.add_argument("--line")
+    q.add_argument("--nonempty", action="store_true")
     p = sub.add_parser("session"); ss = p.add_subparsers(dest="what", required=True)
     for verb in ("launch", "ask"):
         q = ss.add_parser(verb); q.add_argument("name")
@@ -2603,12 +2629,12 @@ def main(argv: list[str]) -> int:
                     case "trusted": return prim_trusted(a.repo)
                     case "worktree": return prim_worktree(a.repo, a.path)
                     case "listed": return prim_listed(a.name)
-                    case "calls": return prim_calls(a.name, a.tool, a.command)
+                    case "calls": return prim_calls(a.name, a.tool, a.command, a.subagent)
                     case "hook": return prim_hook(a.plugin, a.event)
             case "wait":
                 if bool(a.path) == bool(a.under):
                     raise Usage("wait mark takes a PATH, or --under DIR NAME")
-                return prim_wait_mark(a.path, *(a.under or (None, None)), a.seconds, a.line)
+                return prim_wait_mark(a.path, *(a.under or (None, None)), a.seconds, a.line, a.nonempty)
             case "session":
                 match a.what:
                     case "launch": return prim_session_launch(a)

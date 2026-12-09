@@ -24,14 +24,22 @@
 #                  give, or never issued one it did: a model once dropped `command` from `command git`,
 #                  which made a probe fail on the shell's git wrapper, not on the thing measured. Both
 #                  commands are named. Returns 3 when the transcript cannot be read. Either way the
-#                  arm is INCONCLUSIVE. A subagent's own calls are not in its session's transcript, so
-#                  this reads a session's own commands only.
+#                  arm is INCONCLUSIVE. A subagent's own calls are not in its session's transcript (they are in
+#                  the subagent's: `seam-probe evidence calls SESSION --subagent`), so this reads a
+#                  session's own commands only.
 # et_calls SESSION TOOL
 #                  sets C_N (how many calls of TOOL the session made), C_STATUS and C_BAD (the first
 #                  whose status was not ok, as "status: result")
 # et_placed WORKTREE
 #                  git lists a worktree at WORKTREE and worktrunk's setup marker shows in it within
 #                  $setup_wait seconds. Prints why not and returns 1; returns 3 when git cannot say
+# et_sub_wait MARKNAME
+#                  waits, up to $sub_wait seconds, for a subagent's command to have finished: MARKNAME,
+#                  the file its `> mark` redirect writes (somewhere under $repo), holds something. Claude
+#                  Code runs an Agent call in the background, so the session's own last step (the done
+#                  mark) can come before the subagent has run its command, and git read then shows no
+#                  commit yet. The redirect creates the file empty when the command starts, so the file
+#                  existing is not enough. Prints why not and returns 1 when it stays empty or absent.
 # et_committed WORKTREE MESSAGE MARK
 #                  the session's commit with MESSAGE is on WORKTREE's HEAD since $base. Prints what
 #                  was read; returns 1 when it is not there (git's own words from MARK follow), 3 when
@@ -43,6 +51,7 @@ sp=$SEAM_PROBE
 plant=${SEAM_PROBE_PLANT:-}
 fx=${SEAM_PROBE_FIXTURES:-}
 setup_wait=${SEAM_PROBE_SETUP_WAIT:-60}
+sub_wait=${SEAM_PROBE_SUBAGENT_WAIT:-120}
 # Shell builtins, not a launched tr, cut or sed: these run for every step of every session. Written
 # for bash 3.2, the Mac's /bin/bash.
 oneline() { local s=${1//$'\n'/ }; s=${s//$'\t'/ }; printf '%s' "${s:0:300}"; }
@@ -163,6 +172,13 @@ et_placed() {
     return 1
   fi
   return 0
+}
+
+et_sub_wait() {
+  local w
+  w=$("$sp" wait mark --under "$repo" "$1" --nonempty --seconds "$sub_wait" 2>/dev/null) && return 0
+  echo "the subagent's command left nothing in $1 within ${sub_wait}s: the subagent never ran it or had not finished ($(oneline "$w"))"
+  return 1
 }
 
 et_committed() {

@@ -32,6 +32,21 @@ Entries are newest first.
 
 ---
 
+## 2026-12-09 (seam-probe: the subagent arms wait for the subagent; nothing to do)
+
+Claude Code 2.1.340 runs an Agent call in the background, so a case's session finishes before its
+subagent has run anything, and the Agent call's result is only a launch notice. `worktree-takeover
+enter-path`'s `subagent-path` arm therefore read INCONCLUSIVE on every plant, and it and `enter-name`'s
+`subagent` arm read git before the subagent's commit could exist. Both now wait for the subagent's own
+command to fill its mark file (`SEAM_PROBE_SUBAGENT_WAIT`, default 120 s) and read git after it;
+`subagent-path` reads the refusal from the subagent's transcript. The tool gains `seam-probe evidence
+calls SESSION --subagent` (the calls in the session's subagent transcripts; exit 3 when it has none),
+`seam-probe wait mark --nonempty`, and keeps 600 characters of a result, not 300. Both arms read
+NOT-SEEN-RED again until `seam-probe verify worktree-takeover enter-path` and `... enter-name` run from a
+plain terminal.
+
+---
+
 ## 2026-12-08 (seam-probe's tests are three suites; ACTION for a machine whose `postApplySkip` names the seam-probe suites: add `seam-probe-takeover`)
 
 `tests/test-seam-probe.py` was over the one-suite budget of 120 s again on the home Mac, which runs
