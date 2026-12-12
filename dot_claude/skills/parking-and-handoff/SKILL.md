@@ -195,10 +195,11 @@ only the committed copy, and `$FLEET_STATE` is machine-local and backed up nowhe
 handoff that it is still staged**. `fleet-canonicals status` lists each one as `handoff UNPLACED`
 until it is placed.
 
-**A stub breaks the chain.** After `down` or `refresh` with `--stub`, the pointer names a generated
-stub under `$FLEET_STATE/stub-handoffs/`, which is never placed. The next handoff must name the stub
-as its predecessor, and `place` reports it `BROKEN-CHAIN`; the hub places it with
-`place --accept-broken-chain` once the dry run shows the stub is the only gap.
+**A stub is a resolved predecessor.** After `init`, or `down` or `refresh` with `--stub`, the pointer
+names a generated stub under `$FLEET_STATE/stub-handoffs/`, which is never placed. The next handoff
+names the stub as its predecessor, and `place` finds it there, so it is not a `BROKEN-CHAIN`. A
+predecessor found nowhere still is; the hub places it with `place --accept-broken-chain <file>.md`
+(naming only that missing file) once the dry run shows it is the only gap.
 
 **Do not use `Write` or `Edit` to reach a repository your Bash sandbox cannot write.** Those tools
 can reach arbitrary absolute paths, because the sandbox covers only Bash and its children; that is

@@ -32,6 +32,16 @@ Entries are newest first.
 
 ---
 
+## 2026-12-11 (fleet-canonicals place: a seat's first park is no longer a BROKEN-CHAIN; nothing to do)
+
+`place` now looks in `$FLEET_STATE/stub-handoffs/` as well as the handoffs-search tree, so a handoff
+whose `Supersedes` line names the stub `init` (or `--stub`) wrote places cleanly; before, every new
+seat's first park was reported `BROKEN-CHAIN`. A predecessor found in neither is still reported.
+`--accept-broken-chain` also takes a file name (repeatable) and then accepts only that predecessor;
+bare, it still accepts every gap. Nothing to do beyond the apply.
+
+---
+
 ## 2026-12-11 (git-secret-scan: per-project rule allowances; nothing to do)
 
 Beside a project's fingerprint file, a private layer may now ship

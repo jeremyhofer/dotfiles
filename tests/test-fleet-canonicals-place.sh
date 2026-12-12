@@ -191,6 +191,34 @@ out=$("$TOOL" place --accept-broken-chain 2>&1); rc=$?
 [ "$rc" -eq 0 ] && [ -f "$HO/$D" ] && has "$out" 'BROKEN-CHAIN' \
   && ok "--accept-broken-chain places it and still names the gap" || bad "override did not work" "rc=$rc: $out"
 
+# `init` writes a first-launch stub into $FLEET_STATE/stub-handoffs, and the seat's first park names
+# it as its predecessor. It is not in the handoffs tree, yet it is not a broken link.
+printf '\n== a predecessor that is the first-launch stub counts as resolved ==\n'
+setup
+S=2026-09-26-120000-beta-canonical-stub.md
+mkdir -p "$STATE/stub-handoffs"; printf '# stub\n' > "$STATE/stub-handoffs/$S"
+D=2026-09-27-1400-beta-canonical-park.md
+handoff "$STG/$D" "$S"
+out=$("$TOOL" place 2>&1); rc=$?
+[ "$rc" -eq 0 ] && [ -f "$HO/$D" ] && ! has "$out" BROKEN-CHAIN \
+  && ok "a park superseding the init stub is placed" || bad "stub predecessor reported broken" "rc=$rc: $out"
+setup
+handoff "$STG/$D" "$S"
+out=$("$TOOL" place 2>&1); rc=$?
+[ "$rc" -ne 0 ] && has "$out" "BROKEN-CHAIN.*$S" && [ ! -e "$HO/$D" ] \
+  && ok "control: a predecessor found nowhere (stub folder empty) is still reported" || bad "missing stub accepted" "rc=$rc: $out"
+
+printf '\n== --accept-broken-chain NAME accepts only that predecessor ==\n'
+setup
+D=2026-09-27-1400-beta-canonical-park.md; M=2026-09-20-0100-beta-canonical-park.md
+handoff "$STG/$D" "$M"
+out=$("$TOOL" place --accept-broken-chain 2026-09-20-0200-other-park.md 2>&1); rc=$?
+[ "$rc" -ne 0 ] && [ ! -e "$HO/$D" ] && has "$out" "BROKEN-CHAIN.*$M" \
+  && ok "naming a different file does not accept the gap" || bad "wrong name accepted" "rc=$rc: $out"
+out=$("$TOOL" place --accept-broken-chain "$M" 2>&1); rc=$?
+[ "$rc" -eq 0 ] && [ -f "$HO/$D" ] && has "$out" 'BROKEN-CHAIN' \
+  && ok "naming the missing predecessor places it and still names the gap" || bad "named acceptance failed" "rc=$rc: $out"
+
 # The successor of a refused handoff must be refused too: its predecessor is staged in this run, so a
 # single pass that reaches the successor FIRST counts it resolved and places it, then drops the
 # predecessor. The successor's name sorts first here on purpose; in chain order a single pass

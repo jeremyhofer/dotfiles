@@ -250,7 +250,7 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     WHAT and FOR WHOM; the tool picks WHERE. Refuses content that does
                     not supersede the canonical's current handoff or that the configured
                     stage-check refuses, and never overwrites.
-  place [--dry-run] [--accept-broken-chain]
+  place [--dry-run] [--accept-broken-chain [FILE]]
                     copy staged handoffs into the configured handoffs directory, commit
                     each on its own there, oldest first, when place-commit is on (never
                     push), then repoint any canonical whose pointer names a copy placed,
@@ -258,8 +258,11 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     write that directory. A handoff the repository refuses to commit (a
                     commit gate) is taken back and stays in staging, with any successor
                     staged beside it (NOT-PLACED); the others are placed.
-                    Refuses a handoff whose predecessor resolves nowhere (BROKEN-CHAIN)
-                    and leaves non-handoff drafts for a judgment call (NEEDS-JUDGMENT);
+                    Refuses a handoff whose predecessor resolves nowhere (BROKEN-CHAIN; the
+                    handoffs-search tree and the first-launch stub folder are searched).
+                    --accept-broken-chain places such handoffs anyway; given a FILE name
+                    (repeatable) it accepts only that missing predecessor, so any other
+                    gap still refuses. Also leaves non-handoff drafts for a judgment call (NEEDS-JUDGMENT);
                     any of the three makes the exit status 1. A staged handoff edited after its
                     placement is placed again (re-placed) when the placed copy is clean
                     and its latest commit is a placement; otherwise NEEDS-JUDGMENT. Then removes each staging copy that
@@ -1855,11 +1858,22 @@ def place_message(fresh: list, again: list) -> str:
 
 def cmd_place(args: list) -> int:
     dry = accept = 0
-    for a in args:
+    accept_names: list = []     # --accept-broken-chain NAME: only these predecessors may be missing
+    i = 0
+    while i < len(args):
+        a = args[i]
+        i += 1
         if a == "--dry-run":
             dry = 1
         elif a == "--accept-broken-chain":
-            accept = 1
+            # A following word that is not an option names one predecessor to accept; none accepts all.
+            if i < len(args) and not args[i].startswith("-"):
+                accept_names.append(args[i].rsplit("/", 1)[-1])
+                i += 1
+            else:
+                accept = 1
+        elif a.startswith("--accept-broken-chain="):
+            accept_names.append(a.split("=", 1)[1].rsplit("/", 1)[-1])
         else:
             die("place: unknown argument %s" % a)
     staging = staging_dir()
@@ -1950,14 +1964,17 @@ def cmd_place(args: list) -> int:
         for base in list(cur):
             if base not in preds:
                 preds[base] = predecessors("%s/%s" % (staging, base))
-            missing = [p for p in preds[base] if p not in cur and tree.first(p) is None]
+            # The first-launch stub `init` writes is outside the handoffs tree, and a seat's first park
+            # names it, so a predecessor in the stub folder is resolved.
+            missing = [p for p in preds[base] if p not in cur and tree.first(p) is None
+                       and not os.path.isfile("%s/%s" % (stub_dir(), p))]
             if not missing:
                 continue
             if base not in reported:
                 out("BROKEN-CHAIN    %s  supersedes %s, which resolves nowhere in %s\n"
                     % (base, " ".join(missing), prog))
                 reported.append(base)
-            if accept == 0:
+            if accept == 0 and any(p not in accept_names for p in missing):
                 cur = [x for x in cur if x != base]
                 left = 1
                 changed = True
