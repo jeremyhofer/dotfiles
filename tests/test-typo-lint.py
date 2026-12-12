@@ -279,5 +279,124 @@ def test_with_codespell_missing_the_tool_exits_2(env):
     assert p.returncode == 1, (p.returncode, p.stdout, p.stderr)
 
 
+def run_tool(e, w, *args, cap_mb=None):
+    """Run the tool directly in W, optionally under an address-space cap (Linux)."""
+    pre = None
+    if cap_mb is not None:
+        import resource
+        limit = cap_mb * 1024 * 1024
+        pre = lambda: resource.setrlimit(resource.RLIMIT_AS, (limit, limit))   # noqa: E731
+    return subprocess.run([sys.executable, str(TOOL), *args], cwd=w, env=e, capture_output=True,
+                          text=True, preexec_fn=pre)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs RLIMIT_AS to cap address space")
+def test_a_very_large_commit_is_judged_in_bounded_memory(env):
+    # Measured on the unmodified tool: this fixture (3000 files, about 20 MB of added text) needs
+    # more than the cap below, because the whole diff and every added line were held at once.
+    w, _, e = env
+    for i in range(3000):
+        put(w, f"d{i % 50}/f{i}.txt", "".join(
+            f"line {j} of file {i} some ordinary words here and more words to pad\n"
+            for j in range(100)))
+    put(w, "d7/planted.txt", f"fine\nsee {TYPO} cat\n")
+    run(e, w, "add", "-A")
+    p = run_tool(e, w, cap_mb=100)
+    assert p.returncode == 1, (p.returncode, p.stdout[-300:], p.stderr[-600:])
+    assert f"d7/planted.txt:2: {TYPO} ==> {FIX}" in p.stdout
+    assert p.stdout.count("==>") == 1, "a finding other than the planted one"
+
+
+def test_a_whitespace_only_reformat_does_not_resurface_an_old_typo(env):
+    w, _, e = env
+    put(w, "notes.txt", f"keep\nold {TYPO} line\n")
+    run(e, w, "add", "notes.txt")
+    run(e, w, "commit", "-qm", "planted", "--no-verify")
+    put(w, "notes.txt", f"keep\n    old {TYPO} line\n")        # indented, nothing else changed
+    assert commit(e, w, "notes.txt").returncode == 0, "a reindented old line was judged"
+    put(w, "notes.txt", f"keep\n    old {TYPO} line\n  \t\n")
+    assert commit(e, w, "notes.txt").returncode == 0
+
+
+def test_a_changed_line_is_still_judged_whole_after_the_whitespace_rule(env):
+    w, _, e = env
+    put(w, "notes.txt", "keep\nold line\n")
+    run(e, w, "add", "notes.txt")
+    run(e, w, "commit", "-qm", "base")
+    put(w, "notes.txt", f"keep\n    old {TYPO} line\n")        # reindented AND a new word
+    refused(commit(e, w, "notes.txt"), "notes.txt:2")
+
+
+def test_locale_and_gettext_files_are_skipped_by_default(env):
+    w, _, e = env
+    for name in ("locales/en.json", "src/i18n/de.json", "locale/fr/app.json", "po/app.po",
+                 "po/app.pot"):
+        put(w, name, f'{{"{TYPO}": "{TYPO}"}}\n')
+    assert commit(e, w, ".").returncode == 0
+    put(w, "config/en.json", f'{{"{TYPO}": 1}}\n')              # a JSON file outside a locale dir
+    put(w, "locales/notes.md", f"{TYPO}\n")                     # only JSON is skipped in one
+    p = commit(e, w, ".")
+    refused(p, "config/en.json:1", "locales/notes.md:1")
+
+
+def merge_fixture(e, w, branches):
+    """main and each branch add their own file holding a typo (committed past the hook); returns
+    after leaving main checked out."""
+    put(w, "base.txt", "base\n")
+    run(e, w, "add", "base.txt")
+    run(e, w, "commit", "-qm", "base")
+    for name in branches:
+        run(e, w, "checkout", "-q", "-b", name, "main")
+        put(w, f"{name}.txt", f"{name} {TYPO}\n")
+        run(e, w, "add", f"{name}.txt")
+        run(e, w, "commit", "-qm", name, "--no-verify")
+    run(e, w, "checkout", "-q", "main")
+    put(w, "main.txt", f"main {TYPO}\n")
+    run(e, w, "add", "main.txt")
+    run(e, w, "commit", "-qm", "main", "--no-verify")
+
+
+def test_a_merge_is_checked_only_for_the_lines_it_adds_against_every_parent(env):
+    w, _, e = env
+    merge_fixture(e, w, ["side"])
+    run(e, w, "merge", "-q", "--no-commit", "--no-ff", "side")
+    p = run(e, w, "commit", "-qm", "merge", check=False)
+    assert p.returncode == 0, f"a typo already committed on a parent was refused:\n{p.stdout}"
+
+
+def test_an_octopus_merge_is_checked_against_every_parent(env):
+    w, _, e = env
+    merge_fixture(e, w, ["one", "two"])
+    run(e, w, "merge", "-q", "--no-commit", "one", "two")
+    assert len((w / ".git/MERGE_HEAD").read_text().split()) == 2
+    p = run(e, w, "commit", "-qm", "octopus", check=False)
+    assert p.returncode == 0, f"a typo already committed on a parent was refused:\n{p.stdout}"
+
+
+def test_a_typo_in_a_conflict_resolution_is_refused(env):
+    w, _, e = env
+    put(w, "c.txt", "one\nbase line\nthree\n")
+    run(e, w, "add", "c.txt")
+    run(e, w, "commit", "-qm", "base")
+    run(e, w, "checkout", "-q", "-b", "side")
+    put(w, "c.txt", "one\nside line\nthree\n")
+    run(e, w, "commit", "-qam", "side")
+    run(e, w, "checkout", "-q", "main")
+    put(w, "c.txt", "one\nmain line\nthree\n")
+    run(e, w, "commit", "-qam", "main")
+    assert run(e, w, "merge", "side", check=False).returncode != 0
+    put(w, "c.txt", f"one\nresolved {TYPO} line\nthree\n")
+    refused(commit(e, w, "c.txt"), f"c.txt:2: {TYPO} ==> {FIX}")
+
+
+def test_a_merge_whose_parent_diff_fails_falls_back_to_every_added_line(env):
+    w, _, e = env
+    merge_fixture(e, w, ["side"])
+    run(e, w, "merge", "-q", "--no-commit", "--no-ff", "side")
+    (w / ".git/MERGE_HEAD").write_text("0" * 40 + "\n")   # a parent git cannot resolve
+    p = run_tool(e, w)
+    assert p.returncode == 1 and "side.txt:1" in p.stdout, (p.returncode, p.stdout, p.stderr)
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, *sys.argv[1:]]))

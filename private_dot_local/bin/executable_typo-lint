@@ -7,15 +7,26 @@ WHY. A typo in a document, a comment or a message is cheap to fix before the com
 follow-up commit after it. codespell's default dictionaries hold the unambiguous misspellings
 (`teh`, `recieve`), few enough false positives that a gate over them stays switched on.
 
-WHAT IT CHECKS. Only the lines a commit ADDS (one `git diff --cached -U0` for the whole commit),
-in every staged text file: a binary file (one git calls binary: it has no added lines in the diff)
-and a submodule are skipped, and so is a path the skip rules below name. Text goes to codespell on
-standard input with codespell's DEFAULT dictionaries, and nothing else: not the British-to-American
-one, which is us-spelling-lint's, so the two hooks never report the same word. Because it judges
-only what a commit adds, no repository's existing text fails it on the day it ships; a rewritten
-line counts as added, so touching an old line surfaces its old defects too. Requires `codespell`
-on PATH; without it the tool exits 2 and says so, because a gate whose engine is missing is no
-gate.
+WHAT IT CHECKS. Only the lines a commit ADDS (`git diff --cached -U0 -w`, read from git's pipe as
+it prints and fed to codespell in batches of about 4 MB, so memory stays flat however large the
+commit), in every staged text file: a binary file (one git calls binary: it has no added lines in
+the diff) and a submodule are skipped, and so is a path the skip rules below name. Text goes to
+codespell on standard input with codespell's DEFAULT dictionaries, and nothing else: not the
+British-to-American one, which is us-spelling-lint's, so the two hooks never report the same word.
+Because it judges only what a commit adds, no repository's existing text fails it on the day it
+ships. `-w` means a line whose only change is whitespace (a reindent, trailing space) is not an
+added line, so a reformat does not surface an old line's old defects; a line whose other characters
+changed is still judged in full. (A change that only DELETES whitespace inside a word, joining two fragments into a misspelling,
+is likewise invisible to `-w`.)
+
+A MERGE is checked only for the lines it adds against every parent. While a merge is in progress
+(`MERGE_HEAD` exists; an octopus has several), a line is judged only if the result differs from HEAD
+AND from each merged parent at that line: text a parent already holds is not judged again, and a
+conflict resolution, which differs from both sides, is. If a parent's diff cannot be computed, every
+line added against HEAD is judged, never none. An ordinary commit is unchanged.
+
+Requires `codespell` on PATH; without it the tool exits 2 and says so, because a gate whose engine
+is missing is no gate.
 
 CONFIG IS CODESPELL'S OWN. The tool runs codespell from the repository root, so a `.codespellrc`
 there is read by codespell itself: `ignore-words-list`, `ignore-regex`, `dictionary` and the rest
@@ -24,8 +35,10 @@ input, where codespell's own `skip` never matches a path: the `[codespell]` sect
 (comma-separated globs, read from the working tree), applied to each staged path before its lines
 are fed. A glob is tried against the whole path from the repository root, against the file name,
 and against each leading directory (so `node_modules` skips everything under it). A built-in
-default skip is always on, for generated lockfiles: `package-lock.json`, `*.lock`,
-`pnpm-lock.yaml`. A `.codespellrc` that cannot be parsed is an error (exit 2). A single occurrence
+default skip is always on: generated lockfiles (`package-lock.json`, `*.lock`, `pnpm-lock.yaml`)
+and translation catalogs, that is `*.po` and `*.pot` files and `*.json` files under a directory
+named `locales`, `locale` or `i18n` at any depth. No other file under those directories is skipped.
+The defaults cannot be turned off; add `skip` globs to widen them. A `.codespellrc` that cannot be parsed is an error (exit 2). A single occurrence
 is accepted with an inline `codespell:ignore <word>` comment on the line, which codespell handles.
 
 RUNNING AS A GIT CONFIGURED HOOK. `--hook pre-commit` first decides whether the repository is one
@@ -44,12 +57,13 @@ tool as one standalone file that a hook runs by itself, and no tool imports anot
 and us-spelling-lint each carry their own copy of the in-process fleet-decl call), so there is
 no library directory to load from. This tool also needs less than us-spelling-lint's extraction:
 that one reads each staged file and one diff per file to skip markdown fences and code spans,
-which a plain typo check does not do; here one diff gives every added line and its number. The
+which a plain typo check does not do; here one streamed diff gives every added line and its number. The
 copy of the fleet-decl call must be fixed in each tool if it changes. Python 3.9 or later,
 standard library only; it runs through hook-launcher.
 """
 from __future__ import annotations  # PEP 604 unions in annotations, on Python 3.9 (macOS's own)
 
+import bisect
 import configparser
 import fnmatch
 import os
@@ -58,10 +72,17 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import types
 
 SCRIPT = "typo-lint"
-DEFAULT_SKIP = ["package-lock.json", "*.lock", "pnpm-lock.yaml"]
+# Generated lockfiles, then translation catalogs: JSON under a `locales`, `locale` or `i18n`
+# directory at any depth, and gettext `.po` / `.pot` files. Their text is data in many languages.
+DEFAULT_SKIP = ["package-lock.json", "*.lock", "pnpm-lock.yaml", "*.po", "*.pot"] + [
+    g for d in ("locales", "locale", "i18n") for g in (f"{d}/*.json", f"*/{d}/*.json")]
+# Added text is handed to codespell in batches of about this many bytes, so peak memory does not
+# grow with the commit.
+BATCH_BYTES = 4_000_000
 HINT = ("hint: fix the word, or add it to `ignore-words-list` (or a path to `skip`) in "
         ".codespellrc at the repository root, or end the line with a `codespell:ignore <word>` "
         "comment.")
@@ -112,41 +133,102 @@ def unquote(path: str) -> str:
                   raw).decode("utf-8", errors="replace")
 
 
-def added_lines(root: pathlib.Path) -> list[tuple[str, int, str]]:
-    """(path, line number, text) of every line the staged change adds, in one git launch."""
-    r = subprocess.run(["git", "-c", "core.quotePath=false", "diff", "--cached", "-U0", "-M",
-                        "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/",
-                        "--dst-prefix=b/", "--diff-filter=ACMR"],
-                       cwd=root, capture_output=True)
+def added_lines(root: pathlib.Path, against: str | None = None):
+    """Yield (path, line number, text) of every line the staged change adds, as git prints it.
+
+    The diff is read from git's pipe one line at a time, never held whole, so memory does not
+    grow with the size of the commit. `-w` makes a line whose only change is whitespace count as
+    unchanged (a reindent adds nothing); a line whose other characters changed is still added, in
+    full. AGAINST is a revision to diff the index against, HEAD when None."""
+    cmd = ["git", "-c", "core.quotePath=false", "diff", "--cached", "-U0", "-M", "-w",
+           "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/",
+           "--diff-filter=ACMR"]
+    if against is not None:
+        cmd.append(against)
+    with tempfile.TemporaryFile() as err:
+        proc = subprocess.Popen(cmd, cwd=root, stdout=subprocess.PIPE, stderr=err)
+        assert proc.stdout is not None
+        path: str | None = None
+        in_hunk = gitlink = False
+        line_no = 0
+        try:
+            for blob in proc.stdout:
+                raw = blob.decode(errors="replace").rstrip("\n")
+                if raw.startswith("diff --git "):
+                    path, in_hunk, gitlink = None, False, False
+                elif not in_hunk:
+                    # A file's header: its new path, whether it is a submodule, then its first hunk.
+                    if raw.startswith("+++ "):
+                        name = raw[4:].split("\t", 1)[0]
+                        name = unquote(name) if name.startswith('"') else name
+                        path = name[2:] if name.startswith("b/") else None  # /dev/null: a deletion
+                    elif raw.endswith(" 160000") and raw.startswith(("index ", "new file mode ")):
+                        gitlink = True  # a submodule's diff lines are a commit id, not text
+                    else:
+                        m = HUNK.match(raw)
+                        if m and path is not None and not gitlink:
+                            in_hunk, line_no = True, int(m.group(1))
+                else:
+                    m = HUNK.match(raw)
+                    if m:
+                        line_no = int(m.group(1))
+                    elif raw.startswith("+"):
+                        yield (path or "", line_no, raw[1:].rstrip("\r").replace("\r", " "))
+                        line_no += 1
+        finally:
+            proc.stdout.close()
+            rc = proc.wait()
+        if rc != 0:
+            err.seek(0)
+            raise Fail(f"git diff failed: {err.read().decode(errors='replace').strip()}")
+
+
+def merge_parents(root: pathlib.Path) -> list[str]:
+    """The MERGE_HEAD revisions of a merge in progress (several for an octopus), else []."""
+    r = subprocess.run(["git", "rev-parse", "--git-path", "MERGE_HEAD"], cwd=root,
+                       capture_output=True, text=True)
     if r.returncode != 0:
-        raise Fail(f"git diff failed: {r.stderr.decode(errors='replace').strip()}")
-    found: list[tuple[str, int, str]] = []
-    path: str | None = None
-    in_hunk = gitlink = False
-    line_no = 0
-    for raw in r.stdout.decode(errors="replace").split("\n"):
-        if raw.startswith("diff --git "):
-            path, in_hunk, gitlink = None, False, False
-        elif not in_hunk:
-            # A file's header: its new path, whether it is a submodule, then its first hunk.
-            if raw.startswith("+++ "):
-                name = raw[4:].split("\t", 1)[0]
-                name = unquote(name) if name.startswith('"') else name
-                path = name[2:] if name.startswith("b/") else None  # /dev/null: a deletion
-            elif raw.endswith(" 160000") and raw.startswith(("index ", "new file mode ")):
-                gitlink = True  # a submodule's diff lines are a commit id, not text
-            else:
-                m = HUNK.match(raw)
-                if m and path is not None and not gitlink:
-                    in_hunk, line_no = True, int(m.group(1))
+        return []
+    f = pathlib.Path(r.stdout.strip())
+    f = f if f.is_absolute() else root / f
+    try:
+        return f.read_text().split()
+    except OSError:
+        return []
+
+
+def added_ranges(root: pathlib.Path, against: str) -> dict[str, list[list[int]]]:
+    """Per path, the [first, last] line numbers the index adds relative to AGAINST. Ranges, not
+    one entry per line, so a large merge costs memory by its hunks and not by its lines."""
+    ranges: dict[str, list[list[int]]] = {}
+    for path, n, _ in added_lines(root, against):
+        rs = ranges.setdefault(path, [])
+        if rs and rs[-1][1] == n - 1:
+            rs[-1][1] = n
         else:
-            m = HUNK.match(raw)
-            if m:
-                line_no = int(m.group(1))
-            elif raw.startswith("+"):
-                found.append((path or "", line_no, raw[1:].rstrip("\r").replace("\r", " ")))
-                line_no += 1
-    return found
+            rs.append([n, n])
+    return ranges
+
+
+def in_ranges(rs: list[list[int]], n: int) -> bool:
+    i = bisect.bisect_right(rs, [n, float("inf")]) - 1
+    return i >= 0 and rs[i][0] <= n <= rs[i][1]
+
+
+def merge_filter(root: pathlib.Path):
+    """A predicate (path, line) -> bool for the lines to judge. Ordinary commit: every added line.
+    A merge is checked only for the lines it adds against every parent: a line counts only when
+    the result differs from HEAD and from each MERGE_HEAD at that line, so text a parent already
+    holds is not judged again, and a conflict resolution (which differs from both sides) is. If a
+    parent's diff cannot be computed, every added line is judged: never none."""
+    parents = merge_parents(root)
+    if not parents:
+        return lambda path, n: True
+    try:
+        others = [added_ranges(root, rev) for rev in parents]
+    except Fail:
+        return lambda path, n: True
+    return lambda path, n: all(in_ranges(o.get(path, []), n) for o in others)
 
 
 def run_codespell(cs: str, root: pathlib.Path, feed: list[tuple[str, int, str]]):
@@ -250,10 +332,21 @@ def main(argv: list[str]) -> int:
     if cs is None:
         raise Fail("codespell is not installed or not on PATH; this gate cannot run without it")
     globs = skip_globs(root)
-    feed = [(p, n, t) for p, n, t in added_lines(root) if t.strip() and not skipped(p, globs)]
-    if not feed:
-        return 0
-    findings = sorted(run_codespell(cs, root, feed), key=lambda f: (f[0], f[1]))
+    judge = merge_filter(root)
+    findings: list[tuple[str, int, str]] = []
+    batch: list[tuple[str, int, str]] = []
+    size = 0
+    for path, n, text in added_lines(root):
+        if not text.strip() or skipped(path, globs) or not judge(path, n):
+            continue
+        batch.append((path, n, text))
+        size += len(text) + 1
+        if size >= BATCH_BYTES:
+            findings += run_codespell(cs, root, batch)
+            batch, size = [], 0
+    if batch:
+        findings += run_codespell(cs, root, batch)
+    findings.sort(key=lambda f: (f[0], f[1]))
     for path, n, what in findings:
         print(f"{path}:{n}: {what}")
     if findings:

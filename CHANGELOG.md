@@ -32,6 +32,18 @@ Entries are newest first.
 
 ---
 
+## 2026-12-11 (typo-lint: flat memory on huge commits, whitespace reformats, merges and translation files)
+
+`typo-lint` read one diff of the whole commit into memory (about 500 MB for 1.2 million added lines)
+and could be killed on a very large merge. It now streams the diff and feeds codespell in batches
+(52 MB on the same commit). A line whose only change is whitespace is no longer an added line, so a
+reindent does not surface old typos. Translation catalogs (`*.po`, `*.pot`, and `*.json` under a
+`locales`, `locale` or `i18n` directory) are skipped by default, and a merge is checked only for
+the lines it adds against every parent (HEAD and each merged parent; a conflict resolution is still
+judged). No action needed.
+
+---
+
 ## 2026-12-09 (seam-probe: the subagent arms wait for the subagent; nothing to do)
 
 Claude Code 2.1.340 runs an Agent call in the background, so a case's session finishes before its
