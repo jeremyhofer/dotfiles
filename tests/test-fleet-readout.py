@@ -2373,7 +2373,7 @@ def test_week_an_unreadable_apply_file_adds_a_block_and_the_rest_prints(wk):
 # `trend` is the series readout: one `claude-usage-report --json` read over a range, its day rows
 # summed into day, week or month buckets, priced by token type, and drawn as a table, sparklines
 # and a three-panel SVG. Its data (schema fleet-readout.trend/1) is the raw series, so --from-json
-# can re-render it with any --by. The fixture runs 2026-11-24 (a Tuesday) to 2026-12-11 (a Friday),
+# can re-render it with any --by; --json prints it as trend/2, each day priced by the base. The fixture runs 2026-11-24 (a Tuesday) to 2026-12-11 (a Friday),
 # with no requests on 11-27, 12-09 and 12-10.
 
 import copy
@@ -2652,12 +2652,52 @@ def test_trend_writes_the_svg_only_when_asked(tmp_path):
 def test_trend_json_prints_the_series_and_from_json_round_trips_it(tmp_path):
     p = run("trend", "--from-json", str(TREND), "--json")
     assert p.returncode == 0, p.stderr
-    assert json.loads(p.stdout) == trend_series()
-    assert p.stdout == json.dumps(json.loads(p.stdout), sort_keys=True, indent=1) + "\n"
+    got = json.loads(p.stdout)
+    want = trend_series()
+    assert got["schema"] == "fleet-readout.trend/2"
+    assert {k: v for k, v in got.items() if k not in ("schema", "days")} == \
+           {k: v for k, v in want.items() if k not in ("schema", "days")}
+    assert {d: {k: v for k, v in r.items() if k != "cost"} for d, r in got["days"].items()} == want["days"]
+    assert p.stdout == json.dumps(got, sort_keys=True, indent=1) + "\n"
+    again = run("trend", "--from-json", str(write_series(tmp_path, got)), "--json")
+    assert again.returncode == 0 and again.stdout == p.stdout, again.stderr
+
+
+def test_trend_json_prices_each_day_as_its_day_bucket(tmp_path):
+    # the app that reads --json never prices a token: each day's cost is the base's, the same figure
+    # the day view's table sums
+    got = json.loads(run("trend", "--from-json", str(TREND), "--json").stdout)["days"]
+    buckets = {b["start"]: b for b in tb(trend_series(), "day")}
+    assert got, "the fixture has days"
+    for day, rec in got.items():
+        b = buckets[day]
+        c = rec["cost"]
+        assert set(c) == {"input", "output", "cache_read", "cache_write", "total", "unpriced_tokens"}
+        for mine, theirs in (("input", "input"), ("output", "output"), ("cache_read", "read"),
+                             ("cache_write", "write")):
+            assert c[mine] == round(b["cost"][theirs], 6), (day, mine)
+        assert c["total"] == round(b["total"], 6) and c["unpriced_tokens"] == b["unpriced"]
+
+
+def test_trend_json_counts_an_unpriced_models_tokens_and_never_prices_them(tmp_path):
+    s = mini({"2026-12-01": day_rec(msgs=2, out=1000, read=5000, model="claude-other-9")},
+             "2026-12-01", "2026-12-01")
+    c = json.loads(trend_run(tmp_path, s, "--json").stdout)["days"]["2026-12-01"]["cost"]
+    assert c["total"] == 0 and c["unpriced_tokens"] == 6000
+
+
+def test_trend_from_json_reprices_and_ignores_a_files_cost(tmp_path):
+    first = json.loads(run("trend", "--from-json", str(TREND), "--json").stdout)
+    edited = copy.deepcopy(first)
+    day = sorted(edited["days"])[0]
+    edited["days"][day]["cost"]["total"] = 12345.0
+    p = trend_run(tmp_path, edited, "--json")
+    assert p.returncode == 0, p.stderr
+    assert json.loads(p.stdout) == first
 
 
 @pytest.mark.parametrize("mutate,why", [
-    (lambda s: s.update(schema="fleet-readout.trend/2"), "schema"),
+    (lambda s: s.update(schema="fleet-readout.trend/3"), "schema"),
     (lambda s: s.pop("days"), "days"),
     (lambda s: s.update(week_starts_on=9), "week_starts_on"),
     (lambda s: s["days"].update({"12/01": {}}), "day"),
@@ -2672,6 +2712,33 @@ def test_trend_bad_data_exits_2_naming_the_fault(tmp_path, mutate, why):
     mutate(s)
     p = trend_run(tmp_path, s)
     assert p.returncode == 2 and why in p.stderr, p.stderr
+
+
+def trend2_series():
+    return json.loads(run("trend", "--from-json", str(TREND), "--json").stdout)
+
+
+@pytest.mark.parametrize("mutate,why", [
+    (lambda s: s["days"]["2026-12-01"].pop("cost"), "cost"),
+    (lambda s: s["days"]["2026-12-01"]["cost"].update(output=-1), "cost.output"),
+    (lambda s: s["days"]["2026-12-01"]["cost"].update(total="1"), "cost.total"),
+    (lambda s: s["days"]["2026-12-01"]["cost"].pop("cache_read"), "cache_read"),
+    (lambda s: s["days"]["2026-12-01"]["cost"].update(unpriced_tokens=1.5), "unpriced_tokens"),
+])
+def test_trend2_bad_cost_exits_2_naming_the_fault(tmp_path, mutate, why):
+    s = trend2_series()
+    mutate(s)
+    p = trend_run(tmp_path, s)
+    assert p.returncode == 2 and why in p.stderr, p.stderr
+
+
+def test_trend1_data_has_no_cost_and_a_cost_in_it_is_refused(tmp_path):
+    s = copy.deepcopy(trend_series())
+    assert s["schema"] == "fleet-readout.trend/1"
+    assert trend_run(tmp_path, s).returncode == 0
+    s["days"]["2026-12-01"]["cost"] = trend2_series()["days"]["2026-12-01"]["cost"]
+    p = trend_run(tmp_path, s)
+    assert p.returncode == 2 and "cost" in p.stderr, p.stderr
 
 
 def test_trend_bad_by_and_unreadable_file_exit_2(tmp_path):
@@ -2902,7 +2969,7 @@ def tr(tmp_path):
 def test_trend_collects_with_one_read_over_the_whole_range(tr):
     s = tr.series("--from", "2026-11-24", "--to", "2026-12-11")
     assert tr.calls() == ["--since 2026-11-24 --until 2026-12-11 --json"]
-    assert s["schema"] == "fleet-readout.trend/1"
+    assert s["schema"] == "fleet-readout.trend/2"
     assert s["window"] == {"start": "2026-11-24", "end": "2026-12-11"}
     assert set(s["days"]) == set(trend_series()["days"])
     assert s["days"]["2026-12-01"]["main"]["cache_creation_1h"] == trend_series()["days"]["2026-12-01"]["main"]["cache_creation_1h"]

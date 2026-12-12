@@ -223,11 +223,16 @@ bucket, default week:
 
 A bucket in the range with no requests is kept and printed as `none`, never dropped. A bucket cut by
 the range's start or end is marked `(partial)` in the table and `*` on the chart's axis. The data
-(schema "fleet-readout.trend/1", printed by --json) is the raw series, so --from-json FILE can render
+(schema "fleet-readout.trend/1") is the raw series, so --from-json FILE can render
 it again with any --by; it holds the window, the week's weekday and its source, the retention, each
 day's main-session and subagent counts (messages, input, output, cache read, cache write in total and
 by lifetime), and the same counts for each model that day (`by_model`, which must sum to the day's
-totals). --from-json refuses --from, --to and --now (the data carries its
+totals). --json prints it as schema "fleet-readout.trend/2": the same series with a `cost` on each
+day, its `input`, `output`, `cache_read`, `cache_write` and `total` in US dollars at list price
+(rounded to the millionth) and `unpriced_tokens`, priced exactly as the day's bucket is (COST below),
+so a reader of the file never prices a token itself. --from-json takes either schema; it checks a
+`cost`'s shape and then re-prices every day from the table, so a file's own figures are never shown
+(a `cost` in /1 data is refused). --from-json refuses --from, --to and --now (the data carries its
 range), and invalid data exits 2 naming the first fault. The output is byte-for-byte the same for the
 same data and --by.
 
@@ -1939,7 +1944,9 @@ def collect_week(frm, to, now_dt, humans, apply_files=()):
 
 # --- trend: the usage series over days, weeks or months -----------------------------------------
 
-TREND_SCHEMA = "fleet-readout.trend/1"
+TREND_SCHEMA = "fleet-readout.trend/2"
+TREND_SCHEMAS = ("fleet-readout.trend/1", TREND_SCHEMA)   # /1 is /2 without each day's `cost`
+TREND_COST_KEYS = ("input", "output", "cache_read", "cache_write", "total")
 TREND_BY = ("day", "week", "month")
 TREND_DEFAULT_RETENTION = 30     # Claude Code's own default for cleanupPeriodDays
 TREND_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -1994,8 +2001,9 @@ def trend_validate(s):
     """Raise DataError naming the first thing wrong; return the series when it is valid."""
     _keys(s, ["schema", "generated", "window", "week_starts_on", "week_starts_on_source",
               "retention_days", "days"], "series")
-    if s["schema"] != TREND_SCHEMA:
-        raise DataError("schema must be %r" % TREND_SCHEMA)
+    if s["schema"] not in TREND_SCHEMAS:
+        raise DataError("schema must be one of %s" % ", ".join(repr(x) for x in TREND_SCHEMAS))
+    priced = s["schema"] == TREND_SCHEMA
     _mech(s["generated"], "generated")
     _keys(s["window"], ["start", "end"], "window")
     if _trend_isodate(s["window"]["start"], "window.start") > _trend_isodate(s["window"]["end"], "window.end"):
@@ -2012,7 +2020,9 @@ def trend_validate(s):
         raise DataError("days must be an object")
     for day, rec in s["days"].items():
         _trend_isodate(day, "days key")
-        _keys(rec, ["main", "subagent", "by_model"], "days.%s" % day)
+        _keys(rec, ["main", "subagent", "by_model"] + (["cost"] if priced else []), "days.%s" % day)
+        if priced:
+            _trend_cost_valid(rec["cost"], "days.%s.cost" % day)
         for part in ("main", "subagent"):
             _trend_counts(rec[part], "days.%s.%s" % (day, part))
         if not isinstance(rec["by_model"], dict):
@@ -2029,6 +2039,37 @@ def trend_validate(s):
                     raise DataError("days.%s.by_model.%s sums to %s but days.%s.%s.%s is %s" % (
                         day, part, got, day, part, k, rec[part].get(k, 0)))
     return s
+
+
+def _trend_cost_valid(cost, where):
+    """A day's `cost` as trend/2 prints it. Only its shape is checked: the figures are re-priced from
+    TREND_PRICES on every read, so a file's own cost is never trusted or shown."""
+    _keys(cost, list(TREND_COST_KEYS) + ["unpriced_tokens"], where)
+    for k in TREND_COST_KEYS:
+        v = cost[k]
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0:
+            raise DataError("%s.%s must be a non-negative number" % (where, k))
+    u = cost["unpriced_tokens"]
+    if isinstance(u, bool) or not isinstance(u, int) or u < 0:
+        raise DataError("%s.unpriced_tokens must be a non-negative integer" % where)
+
+
+def trend_priced(series):
+    """The series as trend/2: each day gains `cost`, priced from TREND_PRICES as its day bucket is,
+    in US dollars rounded to the millionth. A cost the series already carries is replaced."""
+    days = {}
+    for day, rec in series["days"].items():
+        models = []
+        for name, mrec in rec["by_model"].items():
+            models.append((name, _trend_tok(mrec["main"], TREND_MAIN_WRITE)))
+            models.append((name, _trend_tok(mrec["subagent"], TREND_SUB_WRITE)))
+        cost, unpriced = _trend_cost(models)
+        days[day] = {k: v for k, v in rec.items() if k != "cost"}
+        days[day]["cost"] = {"input": round(cost["input"], 6), "output": round(cost["output"], 6),
+                             "cache_read": round(cost["read"], 6),
+                             "cache_write": round(cost["write"], 6),
+                             "total": round(sum(cost.values()), 6), "unpriced_tokens": unpriced}
+    return dict(series, schema=TREND_SCHEMA, days=days)
 
 
 def _trend_tok(rec, default_write):
@@ -2451,7 +2492,7 @@ def collect_trend(frm, to, now_dt):
         raise CollectError("claude-usage-report printed an unexpected report (%r)" % (exc,))
     wd, src = _trend_week_weekday()
     start = lo if frm else (datetime.date.fromisoformat(min(days)) if days else hi)
-    return {"schema": TREND_SCHEMA, "generated": now_dt.strftime(ISO_FMT),
+    return {"schema": TREND_SCHEMAS[0], "generated": now_dt.strftime(ISO_FMT),   # raw; --json prices it
             "window": {"start": start.isoformat(), "end": hi.isoformat()},
             "week_starts_on": wd, "week_starts_on_source": src, "retention_days": retention,
             "days": dict(sorted(days.items()))}
@@ -2479,7 +2520,7 @@ def run_trend(a):
         sys.stderr.write("fleet-readout: %s: %s\n" % (a.from_json or a.svg or "collected data", exc))
         return 2
     if a.json:
-        sys.stdout.write(json.dumps(series, sort_keys=True, indent=1) + "\n")
+        sys.stdout.write(json.dumps(trend_priced(series), sort_keys=True, indent=1) + "\n")
     else:
         sys.stdout.write(trend_markdown(series, a.by, os.path.basename(a.svg) if a.svg else None))
     return 0
