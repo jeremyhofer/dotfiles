@@ -455,9 +455,8 @@ No notification is sent. The runner refuses, in this order, a request that:
   a Claude Code pid record under `~/.claude/sessions/` names it and its pid is running (on Linux,
   the same process, by the record's `procStart` against `/proc/<pid>/stat`). Measured 2026-11-08:
   a canonical resumed after an idle retirement ("Why an idle session stops") ran idle while the
-  listing had its job as
-  `done`, so `up` would have started a second session and `resume` respawned a running one. `up`
-  and `resume` stay refused. A `down` or `refresh` waits instead of being refused, unless every
+  listing had its job as `done`, so `up` would have started a second session and `resume` respawned
+  a running one. `up` and `resume` stay refused. A `down` or `refresh` waits instead of being refused, unless every
   live pid record for the name says `idle` and the session's transcript shows its last turn ended;
   then the process is treated as the session (see below), and a transcript that cannot be read
   refuses;
@@ -513,8 +512,8 @@ requester, and is recorded in the request, its result and its audit line.
 
 **A session listed `blocked` with no `waitingFor` is treated as idle only on evidence that it
 parked.** Claude Code's agent view gives that state to a session whose last turn asked its human
-something, and it keeps a stopped session listed that way after an idle retirement. A `down` or `refresh`
-is served for one in two cases. First, a live process whose own pid record says `idle`, with a
+something, and it keeps a stopped session listed that way after an idle retirement. A `down` or
+`refresh` is served for one in two cases. First, a live process whose own pid record says `idle`, with a
 handoff pointer set after the session started. Second, a session that is provably stopped, which
 means no live pid record holds the name and the daemon's roster (`~/.claude/daemon/roster.json`,
 `FLEET_DAEMON_ROSTER`) lists no worker for it, with a handoff pointer naming a placed file
@@ -538,9 +537,8 @@ the session: the same self-refusal, handoff gate and worktree warning apply, the
 stopped and its job removed, and `refresh` launches as declared. The output carries a `note` line
 saying the seat was unlisted because its job is done.
 
-A keep-alive, which would hold a canonical up against an idle retirement ("Why an idle session stops"), is not built; the
-runner has
-the check's place for it and no hold can exist yet.
+A keep-alive, which would hold a canonical up against an idle retirement ("Why an idle session
+stops"), is not built; the runner has the check's place for it and no hold can exist yet.
 
 **Where the entries go.** The base declares the fleet's own two, `~/.local/state/fleet-canonicals`
 and `~/.local/state/fleet-exchange`, in its sandbox grants (`.chezmoidata/sandbox-grants.toml`), and
