@@ -130,6 +130,37 @@ key set to nothing is an empty list, not the default):
 | `allow-self-refresh` | `false` | `true` lets a canonical request its own `refresh` (see "Requesting a lifecycle action") |
 | `request-idle-states` | `done,idle,waiting` | the `claude agents --json` states that do not count as working; any other state refuses a stop |
 
+## Why an idle session stops
+
+Claude Code's background-session daemon retires a session that has sat idle for about 60 minutes.
+The daemon log, `~/.claude/daemon.log`, records each one as a line like
+`[bg] bg retire <session-id>: idle-prompt, idle 60m`. Find them with
+`rg -n 'bg retire' ~/.claude/daemon.log`.
+
+Measured 2026-12-11 on one workstation, Claude Code 2.1.346: the log holds 466 such lines, from
+2026-09-02 to 2026-12-08. Every figure below is that log's, not a documented guarantee.
+
+- **The threshold** is 60 minutes. Every retirement that logs minutes shows 60 to 118, and 60 or 61
+  in nearly all of them. A figure in hours (up to 70h) appears when the daemon had not been running
+  to act earlier, such as across a sleep.
+- **The reason** after the id is one of three: `idle-prompt` (183 lines, a session waiting at its
+  prompt), `settled` (235, a session whose job had finished) and `stale-spare` (48, a spare
+  session). The line that follows is usually `bg settled <id> (done)`, after which the session is
+  listed `done`.
+- **What exempts a session is not known.** The log has no line naming an exemption (no `attached`,
+  `pinned` or `keep` wording), and the retired set cannot be compared with the sessions that
+  survived. Unverified: that attaching to a session, or recent input, resets the clock.
+- **Pinning is untried.** `claude --help` and `claude agents --help` (2.1.346) show no pin option.
+  It is reported, and was not tried here, that `Ctrl+T` in `claude agents` pins a session. Nothing
+  in this repository depends on it. A keep-alive in the fleet tooling is not built (see "Requesting
+  a lifecycle action").
+
+A retired session's process is gone and its in-flight context with it. The fleet tooling sees a
+session listed `done`, or left `blocked` with no process behind it, and `resume` brings it back
+from its transcript, not from what it was holding. So a seat's handoff must be current at every
+checkpoint, not only at a planned park: the handoff is the one thing a retirement leaves intact
+("The handoff lifecycle", next).
+
 ## The handoff lifecycle
 
 **Why a pointer, not "the newest file".** Deriving the newest handoff from the disk was tried and
@@ -423,16 +454,16 @@ No notification is sent. The runner refuses, in this order, a request that:
 - names a canonical with no live row in `claude agents --json` while a live process holds the name:
   a Claude Code pid record under `~/.claude/sessions/` names it and its pid is running (on Linux,
   the same process, by the record's `procStart` against `/proc/<pid>/stat`). Measured 2026-11-08:
-  a canonical resumed after the supervisor's idle stop ran idle while the listing had its job as
-  `done`, so `up` would have started a second session and `resume` respawned a running one. `up`
-  and `resume` stay refused. A `down` or `refresh` waits instead of being refused, unless every
+  a canonical resumed after an idle retirement ("Why an idle session stops") ran idle while the
+  listing had its job as `done`, so `up` would have started a second session and `resume` respawned
+  a running one. `up` and `resume` stay refused. A `down` or `refresh` waits instead of being refused, unless every
   live pid record for the name says `idle` and the session's transcript shows its last turn ended;
   then the process is treated as the session (see below), and a transcript that cannot be read
   refuses;
 - is `down` or `refresh` while the session's listing or transcript cannot be read; or is `resume`
   while the session is running. For `resume`, running means a process: a live pid record holds the
   name, or the daemon roster lists a worker for the session, or the roster cannot be read. A
-  session still listed with no process behind it, in any state (an idle stop often leaves one
+  session still listed with no process behind it, in any state (an idle retirement often leaves one
   `blocked`), is resumed, and the result says `done` only once the same session id is listed with a
   process again (a copy under a new id is `failed`, and nothing is closed).
 
@@ -481,8 +512,8 @@ requester, and is recorded in the request, its result and its audit line.
 
 **A session listed `blocked` with no `waitingFor` is treated as idle only on evidence that it
 parked.** Claude Code's agent view gives that state to a session whose last turn asked its human
-something, and it keeps a stopped session listed that way after an idle stop. A `down` or `refresh`
-is served for one in two cases. First, a live process whose own pid record says `idle`, with a
+something, and it keeps a stopped session listed that way after an idle retirement. A `down` or
+`refresh` is served for one in two cases. First, a live process whose own pid record says `idle`, with a
 handoff pointer set after the session started. Second, a session that is provably stopped, which
 means no live pid record holds the name and the daemon's roster (`~/.claude/daemon/roster.json`,
 `FLEET_DAEMON_ROSTER`) lists no worker for it, with a handoff pointer naming a placed file
@@ -506,8 +537,8 @@ the session: the same self-refusal, handoff gate and worktree warning apply, the
 stopped and its job removed, and `refresh` launches as declared. The output carries a `note` line
 saying the seat was unlisted because its job is done.
 
-A keep-alive, which would hold a canonical up against an idle stop, is not built; the runner has
-the check's place for it and no hold can exist yet.
+A keep-alive, which would hold a canonical up against an idle retirement ("Why an idle session
+stops"), is not built; the runner has the check's place for it and no hold can exist yet.
 
 **Where the entries go.** The base declares the fleet's own two, `~/.local/state/fleet-canonicals`
 and `~/.local/state/fleet-exchange`, in its sandbox grants (`.chezmoidata/sandbox-grants.toml`), and
