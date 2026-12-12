@@ -555,6 +555,57 @@ cannot finish without naming private tooling, such as wiring the remotes the dom
 declares. It runs on every re-run, so it must be idempotent. **Not advisory:** a failing hook makes
 `fleet-repo` exit 1, with the clone left in place. `clone --url` does not run it.
 
+## Secret-scan allowances: `~/.dotlocal/git-secret-scan/<project>/`
+
+`git-secret-scan`, the pre-commit hook in every repository, allows a finding that is not a secret
+in two places the repository holds: a `gitleaks:allow` comment on the line, or the finding's
+fingerprint in the repository's `.gitleaksignore`. A project that cannot carry that file (an
+upstream clone, a client's repository, many worktrees of one) gets its allowances from the private
+layer instead, one directory per project:
+
+```text
+# ~/.dotlocal/git-secret-scan/Devel/example-project/gitleaksignore
+# fixtures copied from the vendor's documentation
+tests/fixtures/sample.env:generic-api-key:3
+```
+
+The file is gitleaks' own `.gitleaksignore` format: one fingerprint per line, `#` comments. The
+hook passes it to gitleaks with `--gitleaks-ignore-path` on both of its scans, and prints
+`git-secret-scan: also allowing the fingerprints listed in <file>` on every run it applies to, so an
+allowance is never silent. It adds to the repository's own `.gitleaksignore` and never replaces it:
+measured on gitleaks 8.30.1, a scan given `-i <file>` still reads the scanned directory's
+`.gitleaksignore`, from any working directory, and a path that does not exist is ignored. Only
+fingerprints go here; a rule switched off for a path is a separate question this file does not
+answer.
+
+**The key** (`<project>` above) is the path of the project's main worktree relative to `HOME`:
+the repository's common git directory (`git rev-parse --git-common-dir`) without its final `/.git`,
+both it and `HOME` resolved through symlinks. Every linked worktree shares that directory, so one
+file covers all of them with no change to the repository. A main worktree outside `HOME` has no
+file. This is a provisional choice over the `origin` remote's URL, for three reasons: it needs no
+remote and no extra process (one `git rev-parse` call reads it with the other paths the hook needs);
+a repository cannot claim another project's allowances by setting its own `remote.origin.url`; and
+a path relative to `HOME` is the same on a Linux and a macOS machine laid out alike, so the private
+layer can ship one file for both. The cost: moving or renaming the main checkout orphans its file,
+which then allows nothing, so the scan refuses instead of passing. `lint-tasknames` keys its
+allowances by the manifest's project name instead; the hook does not read the manifest, because it
+runs on every commit in every repository, including ones the manifest does not list.
+
+**What a fingerprint matches, measured on gitleaks 8.30.1.** A staged scan
+(`gitleaks git --pre-commit --staged`) has no commit, so its fingerprints are `path:rule:line`,
+not the `commit:path:rule:line` of a history scan, and gitleaks matches the three-part form. The
+line number is part of it: inserting one line above the finding moves it to `line + 1`, and the
+fingerprint stops matching. It does not name the secret: a different value later placed on the same
+line of the same file, for the same rule, is still allowed. `--baseline-path` was the alternative
+considered and is no better on either count: a baseline made from a redacted report stopped
+matching after the same one-line drift, and also passed a different secret on the listed line. It
+costs more besides: a JSON report to maintain instead of one line per finding, and a baseline written
+without `--redact` stores the secret itself.
+
+Without the file nothing changes: the repository's own allowances are the only ones. To check one,
+stage the finding in any worktree of the project and run `git-secret-scan` there: the line naming the
+file appears, and the listed finding no longer refuses.
+
 ## The publish guard
 
 `leak-guard` runs on every commit and push and passes everything until the domain says what to keep
@@ -723,5 +774,5 @@ it while a generated mise config went stale on two machines.
 
 Fixed in the base on purpose, because they are the same on every machine: the oh-my-zsh plugin list,
 the tmux plugins, the secret-scan floor (`~/.config/gitleaks/floor.toml`; a repository may add its
-own `.gitleaks.toml`), and Brewfile removals (the role file only adds). A domain that needs one of
+own `.gitleaks.toml`, and the private layer may allow single findings, above), and Brewfile removals (the role file only adds). A domain that needs one of
 these changed proposes it to the base.

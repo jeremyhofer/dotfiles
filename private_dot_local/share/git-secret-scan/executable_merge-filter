@@ -1,0 +1,200 @@
+#!/usr/bin/env python3
+"""merge-filter -- git-secret-scan's merge step: keep only the findings on lines a merge adds
+against EVERY parent.
+
+usage: merge-filter <gitleaks JSON report> <MERGE_HEAD file>
+
+Run by git-secret-scan, from the top of the worktree, when a commit concludes a merge. gitleaks
+scans the staged changes against HEAD, the first parent, so a merge of a long-lived branch
+re-scans everything that branch added, and a finding already on it refuses the merge. This keeps a
+finding only if at least one of its lines is added in the staged tree against HEAD AND against
+every commit listed in MERGE_HEAD (an octopus merge lists several). A line a conflict resolution
+wrote differs from every parent, so it is added against all of them and stays scanned; a line the
+merge took unchanged from one parent is not added against that parent, so it is set aside. The
+accepted cost: content a parent carries that never passed this hook is not re-scanned at the merge.
+
+Each parent's added lines come from `git diff --cached -U0 --text`, with the same diff settings
+gitleaks' own scan uses (it runs `git diff --staged -U0`), plus `--text`, so a file that is binary
+in a parent but text in the merge still shows its added lines instead of "Binary files differ".
+
+It FAILS CLOSED: an unreadable or malformed MERGE_HEAD, a report that does not parse, a git diff
+that fails, or a finding that is not on a line this parser sees as added against HEAD (the scan and
+this parser disagree about the file or line, so the intersection cannot be trusted) is exit 2,
+which git-secret-scan turns into a refusal.
+
+Exit: 0, every finding was on a line some parent already carried (one stderr line counts them);
+1, findings remain (each printed, redacted as gitleaks reported it); 2, the filter could not decide.
+A basic tool: standard library only, Python 3.9 or later, run through hook-launcher.
+Tests: tests/test-git-secret-scan-scope.py.
+"""
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import sys
+
+HUNK = re.compile(rb"^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+OID = re.compile(r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")
+ESCAPES = {ord("a"): 7, ord("b"): 8, ord("t"): 9, ord("n"): 10, ord("v"): 11, ord("f"): 12,
+           ord("r"): 13, ord('"'): 34, ord("\\"): 92}
+
+
+class Undecided(Exception):
+    """The intersection cannot be computed; the caller refuses the commit."""
+
+
+def git_path(field: bytes) -> bytes:
+    """The path in a `+++ ` header field, undoing git's C-style quoting.
+
+    An unquoted name never holds a tab (git quotes one), and git appends a tab after a name that
+    holds a space, so an unquoted field ends at its first tab. A quoted one ends at its closing
+    quote, with backslash escapes and three-digit octal bytes in between.
+    """
+    if not field.startswith(b'"'):
+        return field.split(b"\t", 1)[0]
+    out = bytearray()
+    i = 1
+    while i < len(field):
+        c = field[i]
+        if c == ord('"'):
+            return bytes(out)
+        if c != ord("\\"):
+            out.append(c)
+            i += 1
+            continue
+        nxt = field[i + 1:i + 2]
+        if nxt and nxt[0] in ESCAPES:
+            out.append(ESCAPES[nxt[0]])
+            i += 2
+        elif re.fullmatch(rb"[0-7]{3}", field[i + 1:i + 4]):
+            out.append(int(field[i + 1:i + 4], 8))
+            i += 4
+        else:
+            raise Undecided("unparsable quoted path in git diff: %r" % field)
+    raise Undecided("unterminated quoted path in git diff: %r" % field)
+
+
+def added_lines(tree: str) -> dict[bytes, set[int]]:
+    """For each path in the staged tree, the line numbers added against TREE."""
+    p = subprocess.run(
+        ["git", "diff", "--cached", "-U0", "--text", "--no-ext-diff", "--no-color",
+         "--no-relative", "--src-prefix=a/", "--dst-prefix=b/", tree],
+        capture_output=True)
+    if p.returncode != 0:
+        raise Undecided("git diff --cached %s failed (exit %d): %s"
+                        % (tree, p.returncode, p.stderr.decode(errors="replace").strip()))
+    added: dict[bytes, set[int]] = {}
+    path = None
+    old_left = new_left = 0
+    line = 0
+    for raw in p.stdout.split(b"\n"):
+        if old_left > 0 or new_left > 0:
+            # Inside a hunk the counts in its header say how many lines it holds, so an added
+            # line whose text happens to start "++ b/" is never read as a header.
+            if raw.startswith(b"\\"):
+                continue  # "\ No newline at end of file"
+            tag = raw[:1]
+            if tag == b"+":
+                if path is None:
+                    raise Undecided("an added line before any +++ header in git diff")
+                added.setdefault(path, set()).add(line)
+                line += 1
+                new_left -= 1
+            elif tag == b"-":
+                old_left -= 1
+            elif tag == b" ":
+                line += 1
+                old_left -= 1
+                new_left -= 1
+            else:
+                raise Undecided("a hunk of git diff ended early: %r" % raw[:80])
+            continue
+        if raw.startswith(b"diff --git "):
+            path = None
+        elif raw.startswith(b"+++ "):
+            field = raw[4:]
+            if field == b"/dev/null" or field.startswith(b"/dev/null\t"):
+                path = None
+            else:
+                name = git_path(field)
+                if not name.startswith(b"b/"):
+                    raise Undecided("unexpected +++ header in git diff: %r" % raw[:200])
+                path = name[2:]
+        elif raw.startswith(b"@@ "):
+            m = HUNK.match(raw)
+            if not m:
+                raise Undecided("unparsable hunk header in git diff: %r" % raw[:200])
+            old_left = int(m.group(1)) if m.group(1) is not None else 1
+            line = int(m.group(2))
+            new_left = int(m.group(3)) if m.group(3) is not None else 1
+    if old_left > 0 or new_left > 0:
+        raise Undecided("git diff ended inside a hunk")
+    return added
+
+
+def read_parents(merge_head: str) -> list[str]:
+    try:
+        with open(merge_head, encoding="ascii") as fh:
+            parents = [ln.strip() for ln in fh if ln.strip()]
+    except (OSError, UnicodeDecodeError) as e:
+        raise Undecided("cannot read %s: %s" % (merge_head, e))
+    if not parents:
+        raise Undecided("%s lists no commit" % merge_head)
+    for oid in parents:
+        if not OID.match(oid):
+            raise Undecided("%s holds %r, which is not a commit id" % (merge_head, oid[:80]))
+    return parents
+
+
+def read_findings(report: str) -> list[dict]:
+    try:
+        with open(report, encoding="utf-8") as fh:
+            findings = json.load(fh)
+    except (OSError, ValueError) as e:
+        raise Undecided("cannot read the gitleaks report %s: %s" % (report, e))
+    if not isinstance(findings, list) or not findings:
+        raise Undecided("gitleaks reported leaks but its report lists none")
+    for f in findings:
+        if not (isinstance(f, dict) and isinstance(f.get("File"), str)
+                and isinstance(f.get("StartLine"), int) and isinstance(f.get("EndLine"), int)):
+            raise Undecided("a finding in the gitleaks report lacks File, StartLine or EndLine")
+    return findings
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) != 3:
+        print("usage: merge-filter <gitleaks JSON report> <MERGE_HEAD file>", file=sys.stderr)
+        return 2
+    try:
+        parents = read_parents(argv[2])
+        findings = read_findings(argv[1])
+        head = added_lines("HEAD")
+        for f in findings:
+            path = f["File"].encode("utf-8", "surrogateescape")
+            if f["StartLine"] not in head.get(path, ()):
+                raise Undecided("gitleaks reported %s:%d, which this filter does not see as an "
+                                "added line against HEAD" % (f["File"], f["StartLine"]))
+        sides = [head] + [added_lines(p) for p in parents]
+    except Undecided as e:
+        print("git-secret-scan: merge filter: %s" % e, file=sys.stderr)
+        return 2
+    kept = []
+    for f in findings:
+        path = f["File"].encode("utf-8", "surrogateescape")
+        lines = range(f["StartLine"], max(f["StartLine"], f["EndLine"]) + 1)
+        if any(all(n in side.get(path, ()) for side in sides) for n in lines):
+            kept.append(f)
+    aside = len(findings) - len(kept)
+    if aside:
+        print("git-secret-scan: %d finding(s) on lines this merge took unchanged from a parent "
+              "were not re-scanned; only lines new against every parent are." % aside,
+              file=sys.stderr)
+    for f in kept:
+        print("  %s:%d  rule %s  fingerprint %s" % (f["File"], f["StartLine"], f.get("RuleID", "?"),
+                                                   f.get("Fingerprint", "?")))
+    return 1 if kept else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

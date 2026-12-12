@@ -32,6 +32,24 @@ Entries are newest first.
 
 ---
 
+## 2026-12-11 (git-secret-scan: a merge is scanned only for what it adds; per-project fingerprint allowances; nothing to do)
+
+A commit that concludes a merge (MERGE_HEAD exists) is now scanned only for lines added against
+every parent, HEAD and each MERGE_HEAD entry, so merging a branch no longer re-scans, and refuses
+for, findings that branch already carries. A conflict resolution is still scanned. The accepted
+cost: content a parent carries that never passed the hook is not re-scanned at the merge. The work
+is done by a new deployed file, `~/.local/share/git-secret-scan/merge-filter`, run through
+`hook-launcher`; a merge commit is refused if it is missing or cannot decide. An ordinary commit is
+scanned as before.
+
+A private layer may now allow single findings per project, by fingerprint, in
+`~/.dotlocal/git-secret-scan/<project>/gitleaksignore`, where `<project>` is the main worktree's
+path relative to HOME (`docs/reference/private-layer.md`, "Secret-scan allowances"). It adds to the
+repository's own `.gitleaksignore`, and each run it applies to names it. `git-secret-scan --help`
+now prints its header. Nothing to do beyond the apply; a layer that supplies no file sees no change.
+
+---
+
 ## 2026-12-09 (seam-probe: the subagent arms wait for the subagent; nothing to do)
 
 Claude Code 2.1.340 runs an Agent call in the background, so a case's session finishes before its

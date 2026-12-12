@@ -58,6 +58,7 @@ generic machine.
 | `skill-externals-sync` (after every apply) | `~/.dotlocal/skill-externals.yaml`: the domain's own pinned skills, fetched with git | only the base's skills and its public pinned ones |
 | `context-footprint` | `~/.dotlocal/context-budget`: the domain's token budget for always-on context | the default budget, 25000 |
 | `tests/test-mise-installed.py` (every apply, where mise is active) | `~/.dotlocal/mise/required-files`: files the domain's mise setup needs on each machine | nothing is required beyond the base's own checks |
+| `git-secret-scan` (every commit) | `~/.dotlocal/git-secret-scan/<project>/gitleaksignore`: fingerprints of findings allowed in one project, every worktree of it | only the repository's own allowances |
 | `leak-guard`, `hook-doctor` | `~/.dotlocal/git-leak-*`: the terms to keep out, the private push destinations, a probe token | the guard passes every commit; hook-doctor reports `NOT-CONFIGURED` |
 | `fleet-canonicals` (every launch) | `~/.dotlocal/fleet-canonicals/launch.env`: variables exported into each session it starts, read only when not over SSH | launches carry only the environment the tool was run with |
 | `mise-fleet-trust` (at apply, where `miseActive` is set) | `~/.dotlocal/mise/miserc.extra.toml`: the domain's settings that mise reads only from its miserc, copied after the two lists the tool owns | the miserc holds only the two lists |
@@ -133,7 +134,7 @@ later; older git ignores them without a word):
 | Hook | Event | Does |
 | --- | --- | --- |
 | `ai-coauthor` | prepare-commit-msg | adds a co-author trailer, naming the model when it can, to a commit made from a Claude Code session; leaves a message that already has one alone |
-| `secret-scan` | pre-commit | gitleaks over the staged changes, with a floor no repository config can weaken; refuses the commit if gitleaks is missing |
+| `secret-scan` | pre-commit | gitleaks over the staged changes, with a floor no repository config can weaken; a merge is scanned only for lines new against every parent; refuses the commit if gitleaks is missing |
 | `us-spelling-pre-commit`, `us-spelling-commit-msg` | pre-commit, commit-msg | `us-spelling-lint`: refuses a commit that adds a British spelling to a staged markdown line or to the commit message; acts only in a repository the fleet manifest lists and does not tag `upstream`, passes any other; refuses when `codespell` is missing. Run through `hook-launcher`, which runs it on the machine's Python, with one stderr line naming the fix, where mise is active (`DOTFILES_MISE_SHIMS` set) and its `python3` will not start |
 | `publish-guard-pre-commit`, `publish-guard-commit-msg`, `publish-guard-pre-push` | as named | `leak-guard`: the domain's private terms, outside the repositories allowed them; passes everything where the domain supplies no terms |
 | `repo-gates-pre-commit`, `repo-gates-commit-msg`, `repo-gates-pre-push` | as named | `run-repo-gates`: a manifest repository's own tracked `.githooks/<event>` (or `.husky/<event>`) |

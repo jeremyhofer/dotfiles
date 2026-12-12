@@ -170,6 +170,24 @@ its own rules without `useDefault = true` replaces the defaults entirely. I test
 private key, which passed under such a config and was refused under the floor. The scan takes about
 30 ms on a 40-file change.
 
+A merge is scanned only for the lines it adds against every parent. gitleaks compares the staged
+tree with HEAD, which in a merge is only the first parent, so merging a long-lived branch re-scanned
+everything that branch had added. Real merges were refused for test fixtures that were already on
+main, and people switched the hook off to get past it, which is worse than any finding. Now, when
+MERGE_HEAD exists, a finding stands only if its line is also new against every merged commit. A
+conflict resolution is different from every parent, so it's still scanned. I accepted that content
+a parent carries without ever having passed the hook isn't re-scanned at the merge; that's the
+other branch's commit hook's job. The filter fails closed on anything it can't work out, including a
+finding on a line its own reading of the diff doesn't show as added.
+
+A finding that isn't a secret can be allowed by fingerprint from outside the repository too: the
+private layer can ship a `gitleaksignore` per project, so an upstream or client repository, or a
+project with many worktrees, doesn't have to carry the file. It's keyed by the main worktree's path
+relative to my home directory rather than by the remote URL, because the path is the same across
+worktrees and across my Linux and Mac layouts, and a repository can't borrow another project's
+allowances by changing its own remote. That keying is provisional. Every run that uses the file says
+so, and it only lists fingerprints, which name a file, a rule and a line.
+
 What it costs:
 
 1. Older git ignores configured hooks without a warning. macOS ships an older git, so on a Mac the
@@ -180,6 +198,9 @@ What it costs:
 3. gitleaks and codespell become requirements for committing. If one is missing, the commit is
    refused. So does lockfile-lint in any repo with an npm lockfile: it has to be one of that repo's
    dev dependencies, or a commit that changes the lockfile is refused.
+4. A merge doesn't re-scan what it brings from a parent, and a fingerprint allows whatever that rule
+   finds on that line, a later, real secret included. Both are the price of not having people turn
+   the scan off.
 
 ## 6. Tests gate every apply
 
