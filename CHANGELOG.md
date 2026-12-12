@@ -32,6 +32,16 @@ Entries are newest first.
 
 ---
 
+## 2026-12-12 (fleet-readout trend: usage by day, week or month; nothing to do)
+
+Nothing to do. `fleet-readout` has a new verb, `trend`, that charts usage over a series of days, weeks or
+months from one `claude-usage-report --json` read: a table with the estimated list-price cost split by
+token type (fresh input, output, cache read, cache write), text sparklines, and with `--svg FILE` a
+three-panel chart. It reads the transcript retention from `~/.claude/settings.json` (`cleanupPeriodDays`)
+and the weekly reset's weekday from `$CLAUDE_USAGE_HISTORY`, and falls back to 30 days and Monday when
+either is missing. `--json` prints the raw series and `--from-json` renders it again. The other verbs are
+unchanged.
+
 ## 2026-12-12 (a new skill: `browser-support`)
 
 No action. A new skill, `browser-support`, holds the assessment a browser-compatibility decision

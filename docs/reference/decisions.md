@@ -488,3 +488,26 @@ What it costs:
    that uncommitted work in a worktree can't be restored from a snapshot, so I commit early.
 5. worktrunk has one maintainer and isn't 1.0 yet, so the version is pinned and I watch it.
 
+## 14. A usage series is its own readout, priced by type
+
+`fleet-readout trend` shows usage over days, weeks or months. These calls are provisional, made under
+the standing direction to build what isn't a fork:
+
+1. It is a verb of its own. `usage` is one window's readout, and a series of windows is a different
+   one, with a different shape: a table, sparklines and a chart instead of fixed sections with judged
+   slots.
+2. Weeks start on the weekday of the plan's weekly reset, from the limit history, and on Monday when
+   the history gives none. Months are calendar months. A bucket cut by the range is marked partial.
+3. Cost is split four ways (fresh input, output, cache read, cache write), because the segments tell
+   different stories: cache reads are nearly all the tokens and about half the estimated cost, output
+   is a fraction of a percent of tokens and a sixth of the cost. Folding fresh input into output hid
+   one of them.
+4. A model with no price in the table is shown as unpriced and is never priced as another model. A
+   wrong price that looks like a number is worse than a visible gap.
+5. The report counts cache writes by lifetime per day but keeps no model per day, so each model's
+   share of the range prices the sums. That assumption is printed under every table.
+
+What it costs: the series is bounded by how long Claude Code keeps transcripts (90 days here), so month
+by month shows about three months until the data is stored somewhere. The cost is a list-price
+estimate on a flat-rate plan, so it measures relative effort, not spend.
+
