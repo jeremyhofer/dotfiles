@@ -166,8 +166,10 @@ intact.
 - **If you are the hub** (your shell can write the handoffs repository), write
   `<handoffs>/YYYY-MM-DD-HHMM-<name>-park.md` there, commit it, and record it:
   `fleet-canonicals handoff <name> --set <path>`.
-- **Otherwise, stage it.** Write a draft wherever you can (`$TMPDIR` is fine: the tool copies it),
-  then `fleet-canonicals stage <name> <draft> [--kind checkpoint]`. It copies the draft to
+- **Otherwise, stage it.** Write the draft under `$TMPDIR` (the tool copies it), never under the
+  sandbox's shared temporary root (`/tmp/claude/`, `/private/tmp/claude/` on macOS): every
+  sandboxed session can write there, so one session's draft can overwrite another's. Then
+  `fleet-canonicals stage <name> <draft> [--kind checkpoint]`. It copies the draft to
   `$FLEET_STATE/handoff-staging/YYYY-MM-DD-HHMM-<name>-park.md` (or `-checkpoint.md`) and records the
   pointer, so you never choose a path. It refuses a draft whose `Supersedes` line does not name the
   current handoff, printing the line to add, and never overwrites a staged file. Where the domain
