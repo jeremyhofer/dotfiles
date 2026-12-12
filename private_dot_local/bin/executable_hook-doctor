@@ -518,8 +518,8 @@ class WtInfo:
             f1 = ex.submit(run, [GIT, "-C", wt, "rev-parse", "--is-bare-repository", "--show-object-format",
                                  "--path-format=absolute", "--git-path", "objects", "--git-path", "hooks",
                                  "--git-common-dir", "HEAD", "HEAD^{tree}"])
-            f2 = ex.submit(run, [GIT, "-C", wt, "config", "--show-scope", "--get-regexp",
-                                 r"^(hook\..*\.event|core\.hookspath)$"])
+            f2 = ex.submit(run, [GIT, "-C", wt, "config", "--show-scope", "--show-origin", "--get-regexp",
+                                 r"^(hook\..*\.event|hook\.publish-guard-.*\.enabled|core\.hookspath)$"])
             _, out, _ = f1.result()
             _, cfg, _ = f2.result()
         ls = out.split("\n")
@@ -536,17 +536,35 @@ class WtInfo:
         if self.is_repo and len(ls) > 7 and re.match(r"^[0-9a-f]{40,64}$", ls[5]) and re.match(r"^[0-9a-f]{40,64}$", ls[6]):
             self.head, self.tree = ls[5], ls[6]
         self.lhp = ""
+        self.core_hooks_path = ""  # the winning core.hooksPath at any scope, as written
         self.events = []  # (hook name, event)
+        # The LAST setting of each guard entry's `enabled`, which is the one git acts on:
+        # name -> (scope, origin, value). The origin is what tells a policy someone set machine-wide
+        # in an included global file from a switch inside the repository.
+        self.guard_enabled = {}
         for ln in cfg.split("\n"):
             if not ln:
                 continue
             scope, _, rest = ln.partition("\t")
+            origin, _, rest = rest.partition("\t")
             key, _, val = rest.partition(" ")
             if key == "core.hookspath":
+                self.core_hooks_path = val
                 if scope == "local":
                     self.lhp = val
+            elif key.startswith("hook.publish-guard-") and key.endswith(".enabled"):
+                self.guard_enabled[key[5:-8]] = (scope, origin, val)
             elif key.startswith("hook.") and key.endswith(".event"):
                 self.events.append((key[5:-6], val))
+
+    def off_by_policy(self, event):
+        """-> the file an included GLOBAL or system config switched the guard's entry for this event
+        off in, or "". A switch at any other scope (the repository's own config, a worktree's, the
+        command line) is not a policy: it is the hole DARK reports."""
+        scope, origin, val = self.guard_enabled.get("publish-guard-" + event, ("", "", ""))
+        if scope not in ("global", "system") or val.strip().lower() not in ("false", "no", "off", "0"):
+            return ""
+        return origin[len("file:"):] if origin.startswith("file:") else origin
 
 
 # --- the guard, probed per event -----------------------------------------------------------------
@@ -743,6 +761,9 @@ def classify(wt, info, sc, scan_future=None):
       BLOCKED  some event refused BOTH the clean and the planted input. FAIL-CLOSED: nothing leaks,
                nothing commits.
       UNKNOWN  a clean input refused but a planted one accepted: incoherent, never counted as clean
+      OFF      the guard's entry is switched off for some event by an included GLOBAL config file
+               (`enabled = false` there): a deliberate machine-wide policy, named with its file,
+               not a repository's hole and not counted as DARK. The same switch anywhere else is DARK.
       EXEMPT   the fleet record exempts this repo (markers are legal here), with the value printed
       WARN-ONLY every event: the leak-guard REPORTED the planted marker and let it through, because
                the domain set mode=warn in git-leak-policy. Deliberate, so not a hole; listed
@@ -776,7 +797,7 @@ def classify(wt, info, sc, scan_future=None):
                 results[ev] = f.result()
             except Exception:
                 results[ev] = ("x", "x", "OTHER")
-    dark, blocked, unknown, warned = [], [], [], []
+    dark, blocked, unknown, warned, off = [], [], [], [], []
     for ev in CFG_EVENTS:
         c, p, s = results[ev]
         c, p = str(c), str(p)
@@ -787,13 +808,23 @@ def classify(wt, info, sc, scan_future=None):
         elif not exempt and p == "0" and s == "WARN":
             warned.append(ev)
         elif not exempt and (p == "0" or s != "GUARD"):
-            dark.append("%s (planted rc=%s, %s)" % (ev, p, s))
+            # A pass with the entry switched off in an included GLOBAL file is that file's policy,
+            # not a repository's hole. Only a pass the policy explains: the clean/planted pair must
+            # still show the guard silent (p == "0"), so an entry redefined some other way stays DARK.
+            src = info.off_by_policy(ev) if p == "0" else ""
+            if src:
+                off.append((ev, src))
+            else:
+                dark.append("%s (planted rc=%s, %s)" % (ev, p, s))
     if dark:
         return "DARK", "planted %s not refused by the leak-guard on: %s" % (PLANT_MARKER, ", ".join(dark))
     if blocked:
         return "BLOCKED", "a CLEAN input was refused on: %s -- nothing leaks, nothing commits" % ", ".join(blocked)
     if unknown:
         return "UNKNOWN", "incoherent on: %s -- do not treat as clean" % ", ".join(unknown)
+    if off:
+        files = sorted({f for _, f in off})
+        return "OFF", "disabled by policy in %s on: %s (hook-doctor explain OFF)" % (", ".join(files), ", ".join(e for e, _ in off))
     if exempt:
         return "EXEMPT", "%s (markers are legal here)" % exempt
     if warned:
@@ -960,11 +991,54 @@ def gates_status(wt, info):
     return "UNWIRED", "tracks %s, but nothing runs it in this worktree" % decl
 
 
+# --- husky: declared, but its install has not run -------------------------------------------------
+# husky wires itself through the package's `prepare` script, which the dependency install runs: it
+# sets core.hooksPath to .husky/_ (husky 9; .husky itself in older versions) and generates the
+# hooks directory `_` there. That directory is untracked, and core.hooksPath lives in the repository's
+# SHARED config, so a new worktree inherits the setting and has no directory behind it, and git
+# runs no hook and says nothing. A fresh worktree that never ran the install therefore skips lint and
+# commit-message checks without a word.
+#
+# DECLARES HUSKY, narrowly: the worktree's own package.json has a `"husky":` key (a dependency,
+# a devDependency, or the old top-level config). A `.husky/` directory alone does not declare it:
+# repositories that dropped husky and kept `.husky/<event>` are run by run-repo-gates.
+# WIRED is any of: git's effective hooks directory is this worktree's .husky/_ holding a hook or the
+# generated `h`, or is .husky itself; or run-repo-gates runs the tracked gates here (gates_status
+# said WIRED), since that covers a manifest repository whose install skipped the scripts.
+
+_RE_HUSKY = re.compile(r'"husky"[ \t\r\n]*:')
+
+
+def declares_husky(wt):
+    try:
+        with open(wt + "/package.json", encoding="utf-8", errors="replace") as f:
+            return _RE_HUSKY.search(f.read()) is not None
+    except OSError:
+        return False
+
+
+def husky_status(wt, info, gv):
+    """-> (verdict, detail): ("HUSKY-UNWIRED", why) | ("", "") when husky is not declared or is wired."""
+    if gv == "WIRED" or not declares_husky(wt):
+        return "", ""
+    hp = os.path.realpath(info.hooks) if info.hooks else ""
+    hdir = os.path.realpath(wt + "/.husky")
+    if hp == hdir and os.path.isdir(hp):
+        return "", ""
+    if hp == hdir + "/_" and os.path.isdir(hp):
+        names = os.listdir(hp)
+        if "h" in names or any(os.access(hp + "/" + n, os.X_OK) for n in names):
+            return "", ""
+    got = info.core_hooks_path or "unset"
+    return "HUSKY-UNWIRED", ("package.json declares husky, but its hooks are not wired here (core.hooksPath %s, no generated .husky/_): "
+                             "git runs no husky hook. Run the dependency install, which runs the `prepare` script" % got)
+
+
 # --- commands ------------------------------------------------------------------------------------
 
 def analyze(wt, info, sc, mode):
     """One worktree, everything the report needs. -> dict."""
-    r = {"v": "", "d": "", "lhp": "", "gv": "", "gd": "", "sv": "", "sd": "", "cg": []}
+    r = {"v": "", "d": "", "lhp": "", "gv": "", "gd": "", "hv": "", "hd": "", "sv": "", "sd": "", "cg": []}
     if info.bare or is_external(wt):
         r["v"], r["d"] = classify(wt, info, sc)
         return r
@@ -977,6 +1051,7 @@ def analyze(wt, info, sc, mode):
         r["v"], r["d"] = classify(wt, info, sc)
         r["lhp"] = info.lhp
         r["gv"], r["gd"] = gates_status(wt, info)
+        r["hv"], r["hd"] = husky_status(wt, info, r["gv"])
         if fut is not None:
             r["sv"], r["sd"] = fut.result()
         elif mode == "check":
@@ -1063,23 +1138,24 @@ def cmd_check_path(path, quiet):
     sc = Scratch(info)
     try:
         v, det = classify(d, info, sc)
-        if v in ("GUARDED", "EXEMPT", "WARN-ONLY", "SKIP", "EXTERNAL"):
+        if v in ("GUARDED", "EXEMPT", "WARN-ONLY", "OFF", "SKIP", "EXTERNAL"):
             # The repo's OWN gates are reported here too, as warnings that do not fail the check:
             # this path blocks worktree creation, and unwired gates can be legitimately transient
             # (a fresh worktree before its dependency install). Without this line a GUARDED here
             # said nothing about them, and read as if it did -- reported 2026-09-24.
-            gv = gd = sv = sd = ""
+            gv = gd = sv = sd = hv = hd = ""
             cg = []
             lhp = info.lhp
-            if v in ("GUARDED", "EXEMPT", "WARN-ONLY"):
+            if v in ("GUARDED", "EXEMPT", "WARN-ONLY", "OFF"):
                 gv, gd = gates_status(d, info)
+                hv, hd = husky_status(d, info, gv)
                 sv, sd = scan_probe(info, sc)
                 cg = gate_probes(info, sc)
             # SCAN-DARK fails the check like DARK: commits land unscanned. SCAN-BLOCKED and SCAN-OFF
             # are warnings here, since this path runs at worktree creation and a machine still being
             # set up can legitimately lack gitleaks for a moment; `check` reports all three as holes.
             cgood = all(c[1].endswith("-GATED") for c in cg)
-            if quiet and not lhp and gv != "UNWIRED" and (not sv or sv == "SCANNED") and cgood:
+            if quiet and not lhp and gv != "UNWIRED" and not hv and (not sv or sv == "SCANNED") and cgood:
                 return 0
             if not quiet:
                 say("hook-doctor: %s — %s" % (v, det))
@@ -1087,6 +1163,8 @@ def cmd_check_path(path, quiet):
                 say("hook-doctor: HOOKSPATH-LOCAL — %s sets core.hooksPath=%s; its .git/hooks are not run (hook-doctor explain HOOKSPATH-LOCAL)" % (d, lhp))
             if gv == "UNWIRED":
                 say("hook-doctor: GATES-UNWIRED — %s (hook-doctor explain GATES-UNWIRED)" % gd)
+            if hv:
+                say("hook-doctor: HUSKY-UNWIRED — %s (hook-doctor explain HUSKY-UNWIRED)" % hd)
             if sv == "SCAN-DARK":
                 say("hook-doctor: SCAN-DARK — %s (hook-doctor explain SCAN-DARK)" % sd)
                 return 1
@@ -1204,9 +1282,11 @@ def cmd_check(one_path, only_repo, quiet):
         err("\n")
 
     dark, blocked, unknown, viol, unwired, exempt_lines, warn_lines = [], [], [], [], [], [], []
+    huskyun = []
     scandark, scanblocked = [], []
     gdark, gblocked, ggated = [], [], {}
-    guarded = exempt = total = external = warnonly = scanned = 0
+    guarded = exempt = total = external = warnonly = scanned = offpol = 0
+    off_lines = []
     for i, (wt, src) in enumerate(metas):
         total += 1
         if "MISSING ON DISK" in src:
@@ -1238,6 +1318,9 @@ def cmd_check(one_path, only_repo, quiet):
         elif v == "WARN-ONLY":
             warnonly += 1
             warn_lines.append("  %s — %s" % (wt, d))
+        elif v == "OFF":
+            offpol += 1
+            off_lines.append("  %s — %s" % (wt, d))
         elif v == "DARK":
             dark.append("  %s — %s" % (wt, d))
         elif v == "BLOCKED":
@@ -1252,6 +1335,8 @@ def cmd_check(one_path, only_repo, quiet):
             viol.append("  %s — core.hooksPath=%s" % (wt, lhp))
         if gv == "UNWIRED":
             unwired.append("  %s — %s" % (wt, gd))
+        if r["hv"]:
+            huskyun.append("  %s — %s" % (wt, r["hd"]))
 
     def block(title, lines):
         if lines:
@@ -1269,14 +1354,16 @@ def cmd_check(one_path, only_repo, quiet):
     block("BLOCKED — fail-closed, nothing leaks but nothing commits:", blocked)
     block("UNKNOWN — unclassifiable; NOT counted as clean:", unknown)
     block("GATES-UNWIRED — the repo tracks commit gates that will not run in this worktree:", unwired)
+    block("HUSKY-UNWIRED — the repo declares husky, but its install has not run in this worktree, so no husky hook runs (hook-doctor explain HUSKY-UNWIRED):", huskyun)
     block("HOOKSPATH-LOCAL (warning) — the repo sets its own core.hooksPath; the guard still runs, its .git/hooks do not:", viol)
     block("EXEMPT — legitimately unguarded, with the value that caused it:", exempt_lines)
+    block("OFF — the guard is switched off by a global config file, a policy and not a repository's hole (hook-doctor explain OFF):", off_lines)
     block("WARN-ONLY — the guard reports but refuses nothing (git-leak-policy mode=warn):", warn_lines)
     block("SCAN-DARK: commits here are NOT scanned for secrets (hook-doctor explain SCAN-DARK)", scandark)
     block("SCAN-BLOCKED: the secret scan refuses even a clean commit here", scanblocked)
     block("SIZE-DARK / TYPO-DARK: a content check is not refusing its planted input here (hook-doctor explain SIZE-DARK)", gdark)
     block("SIZE-BLOCKED / TYPO-BLOCKED: a content check refuses even a clean commit here", gblocked)
-    say("  GUARDED %d   EXEMPT %d   WARN-ONLY %d   EXTERNAL %d   of %d" % (guarded, exempt, warnonly, external, total))
+    say("  GUARDED %d   EXEMPT %d   WARN-ONLY %d   OFF %d   EXTERNAL %d   of %d" % (guarded, exempt, warnonly, offpol, external, total))
     if not scanoff:
         say("  SCANNED %d of %d (the global secret scan, probed on pre-commit)" % (scanned, total))
     for g in GATES:
@@ -1291,7 +1378,7 @@ def cmd_check(one_path, only_repo, quiet):
     say("  says nothing about any other machine.")
 
     gateoff = [g for g in GATES if not gate_configured(g)] + ([] if lock_configured() else ["lock"])
-    if dark or blocked or unknown or unwired or ghp or scanoff or scandark or scanblocked \
+    if dark or blocked or unknown or unwired or huskyun or ghp or scanoff or scandark or scanblocked \
             or gdark or gblocked or gateoff:
         return 1
     return 0
@@ -1300,12 +1387,15 @@ def cmd_check(one_path, only_repo, quiet):
 EXPLAIN = {
     "GUARDED": "GUARDED — on commit-msg, pre-commit and pre-push the leak-guard's configured hook passed a clean input and refused a planted marker, each probed with the repo's own hooks switched off. Nothing to do.",
     "DARK": """DARK — FAIL-OPEN on the named event(s): a planted marker was not refused by the leak-guard. Commits land unguarded there.
-  Causes, most likely first: the repo disables or redefines the entry locally (git config --show-origin --get-regexp '^hook\\.' names it -- remove it); the base ~/.gitconfig is stale on this machine (apply it).
+  Causes, most likely first: the repo disables or redefines the entry in its own config (git config --show-origin --get-regexp '^hook\\.' names the file and scope -- remove it there); the base ~/.gitconfig is stale on this machine (apply it); some other config redefines the entry's command or turns off every hook on the event.
+  A disable written in an included GLOBAL or system config file is a policy and reads OFF instead (hook-doctor explain OFF), so a DARK here is never explained by one.
   A refusal by something other than the leak-guard is still DARK: that gate is not the guard and can change without anyone noticing.""",
     "BLOCKED": """BLOCKED — FAIL-CLOSED on the named event(s): the guard refuses even a clean input, so nothing leaks but nothing commits either.
   Usually the leak-guard refusing to classify the repo (read its message: an unreadable fleet record, a missing policy file).""",
     "EXEMPT": """EXEMPT — markers are LEGAL here (leakPolicy=notes|internal, or leakDisable, DECLARED in the fleet record). Correct for the domain's notes repository and its private overlay.
   Check the printed value is the one you intended: this is also the shape a silently disarmed repo would take.""",
+    "OFF": """OFF — the leak-guard's entry is switched off for at least one event by an included GLOBAL (or system) git config file, and the report names that file. That is a machine-wide policy someone wrote on purpose, so it is not counted as DARK and does not fail the check; commits on this machine land unguarded on the named events all the same.
+  A switch in the repository's own config (or a worktree's, or on a command line) is not a policy and still reads DARK. To end the policy, remove the `enabled = false` line from the named file (git config --show-origin --get-regexp '^hook\\.publish-guard-' lists every setting with its file).""",
     "WARN-ONLY": """WARN-ONLY — on every event the leak-guard reported the planted marker and let it through, because this machine's domain sets mode=warn in ~/.dotlocal/git-leak-policy. The guard is live; it reports and does not refuse, by the domain's choice.
   If this machine should refuse, remove the mode line or set mode=enforce in the domain's overlay and apply it.""",
     "UNKNOWN": "UNKNOWN — a clean input was refused while a planted one passed, or the repo is declared but absent. It is a VERDICT, not a silence: never counted as clean. Read the printed codes.",
@@ -1315,6 +1405,9 @@ EXPLAIN = {
     "GATES-UNWIRED": """GATES-UNWIRED — the repo TRACKS its own commit gates, but nothing runs them in this worktree, so commits skip them silently. The publish guard is a separate verdict.
   .githooks/<event> or .husky/<event>: run-repo-gates runs them for a repo in the fleet manifest (with a scope:) that is not tagged upstream; add it there, or install node_modules if that is what is missing.
   tools/hooks/pre-commit or .pre-commit-config.yaml: wire the shared hooks directory once per clone (the repo's README or justfile names the step), or move the gate to .githooks/.""",
+    "HUSKY-UNWIRED": """HUSKY-UNWIRED — the worktree's package.json declares husky (a `"husky":` key: dependency, devDependency or the old top-level config), but git is not running husky's hooks here, so lint and commit-message checks are skipped without a word.
+  Cause: husky wires itself through the package's `prepare` script, which the dependency install runs (npm ci, pnpm install, ...). It generates the untracked .husky/_ and sets core.hooksPath=.husky/_; a new worktree inherits that setting from the shared config but not the directory. Fix: run the install in this worktree (wt-bootstrap does it for a lockfile it recognizes).
+  Not reported when run-repo-gates already runs the repo's tracked gates here (a manifest repository with node_modules), nor for a `.husky/` directory without the dependency.""",
     "NOT-CONFIGURED": """NOT-CONFIGURED — neither ~/.dotlocal/git-leak-markers nor ~/.dotlocal/git-leak-sensitive exists, so the leak-guard passes every commit on this machine by design: the domain has declared nothing to keep out. A domain enables it by supplying those files from its overlay, with git-leak-policy (private-url= and probe-marker=); the base's overlay skeleton has examples.
   If this machine's domain DOES supply them, its overlay is not applied here.""",
     "EXTERNAL": "EXTERNAL — an upstream clone tagged 'upstream' in the manifest. Not ours to change and not probed. Nothing to do.",
@@ -1343,7 +1436,7 @@ def cmd_explain(verdict):
     if verdict in EXPLAIN:
         say(EXPLAIN[verdict])
         return 0
-    die("unknown verdict '%s'. One of: GUARDED DARK BLOCKED EXEMPT WARN-ONLY UNKNOWN NOT-CONFIGURED EXTERNAL HOOKSPATH-LOCAL GATES-UNWIRED SCANNED SCAN-DARK SCAN-BLOCKED SCAN-OFF SIZE-/TYPO-GATED -DARK -BLOCKED -OFF LOCK-OFF" % verdict, 2)
+    die("unknown verdict '%s'. One of: GUARDED DARK OFF BLOCKED EXEMPT WARN-ONLY UNKNOWN NOT-CONFIGURED EXTERNAL HOOKSPATH-LOCAL GATES-UNWIRED HUSKY-UNWIRED SCANNED SCAN-DARK SCAN-BLOCKED SCAN-OFF SIZE-/TYPO-GATED -DARK -BLOCKED -OFF LOCK-OFF" % verdict, 2)
 
 
 USAGE = """usage: hook-doctor <command>
@@ -1355,12 +1448,15 @@ USAGE = """usage: hook-doctor <command>
                           print nothing and exit 0 when clean; a check that speaks every time
                           becomes wallpaper, which is "report loud" failing in a new costume
   check [--repo <substr>] every worktree: commit-msg, pre-commit and pre-push each probed
-  explain <verdict>       what GUARDED/DARK/BLOCKED/EXEMPT/WARN-ONLY/UNKNOWN/EXTERNAL/HOOKSPATH-LOCAL mean,
+  explain <verdict>       what GUARDED/DARK/OFF/BLOCKED/EXEMPT/WARN-ONLY/UNKNOWN/EXTERNAL/HOOKSPATH-LOCAL mean,
                           and SCANNED/SCAN-DARK/SCAN-BLOCKED/SCAN-OFF for the global secret scan, and
                           SIZE-GATED/-DARK/-BLOCKED/-OFF and TYPO-GATED/-DARK/-BLOCKED/-OFF for the
-                          size and typo checks, and LOCK-OFF for the lockfile check
+                          size and typo checks, and LOCK-OFF for the lockfile check, and
+                          GATES-UNWIRED and HUSKY-UNWIRED (package.json has a "husky": key, but no
+                          husky hooks directory is in effect and run-repo-gates is not running the
+                          gates: the dependency install, which runs `prepare`, has not run here)
 
-exit: 0 all GUARDED, EXEMPT or WARN-ONLY | 1 a hole was found | 2 refused to report (believe nothing above)
+exit: 0 all GUARDED, EXEMPT, WARN-ONLY or OFF (switched off by a global config file, named) | 1 a hole was found | 2 refused to report (believe nothing above)
 
 Report-only. It never installs, heals, or writes to a repo.
 """
