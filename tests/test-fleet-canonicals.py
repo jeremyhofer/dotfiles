@@ -485,6 +485,34 @@ def test_dedupe_of_an_older_row_with_no_pid_exits_zero(fx, dry):
         chk("rm old1" in fx.launches(), "the row is deleted with `claude rm`", fx.launches())
 
 
+def test_dedupe_exits_nonzero_when_a_duplicate_stays(fx):
+    # Exit 0 with a duplicate still listed reads as a completed dedupe. A duplicate found and not closed
+    # (its row could not be deleted, or it is the session dedupe runs inside) is exit 1.
+    rows = [{"id": "old1", "name": "beta-canonical", "sessionId": "s-old", "startedAt": 1, "state": "done"},
+            {"pid": P3, "id": "new3", "name": "beta-canonical", "sessionId": "s-new", "startedAt": 9000}]
+    agents = fx.cat(fx.agents("stays.json", rows))
+    failing = fx.T / "claude-rm-fails"
+    failing.write_text("#!/bin/sh\nexit 1\n")
+    failing.chmod(0o755)
+    r = fx.run("dedupe", "beta-canonical", env=dict(rost(fx), FLEET_AGENTS_JSON_CMD=agents, FLEET_CLAUDE_CMD=str(failing)))
+    chk(r.rc == 1 and "could not delete row old1" in r.out,
+        "a row that cannot be deleted leaves exit 1", "dedupe exited %s with the row still listed: %s" % (r.rc, r.out))
+    # Controls: the same duplicate closed is exit 0, a dry run closes nothing by design and is exit 0, and
+    # a fleet with no duplicate is exit 0.
+    r = fx.run("dedupe", "beta-canonical", env=dict(rost(fx), FLEET_AGENTS_JSON_CMD=agents))
+    chk(r.rc == 0 and "rm old1" in fx.launches(), "control: the row deleted is exit 0", "rc=%s: %s" % (r.rc, r.out))
+    r = fx.run("dedupe", "--dry-run", "beta-canonical", env=dict(rost(fx), FLEET_AGENTS_JSON_CMD=agents))
+    chk(r.rc == 0, "control: a dry run is exit 0", "rc=%s: %s" % (r.rc, r.out))
+    r = fx.run("dedupe", "alpha-canonical", env=rost(fx))
+    chk(r.rc == 0 and "0 target(s)" in r.out, "control: no duplicate is exit 0", "rc=%s: %s" % (r.rc, r.out))
+    # The session dedupe runs inside is never closed, so its duplicate stays.
+    rows[0] = {"pid": P1, "id": "me1", "name": "beta-canonical", "sessionId": "sx", "startedAt": 1}
+    env = dict(rost(fx), FLEET_AGENTS_JSON_CMD=fx.cat(fx.agents("stays-self.json", rows)), CLAUDE_SESSION_ID="sx")
+    r = fx.run("dedupe", "beta-canonical", env=env)
+    chk(r.rc == 1 and "is this session" in r.out,
+        "a duplicate skipped as this session leaves exit 1", "rc=%s: %s" % (r.rc, r.out))
+
+
 def test_dedupe_refuses_what_it_cannot_scope(fx):
     # An unknown name must be REFUSED. Reported as "0 target(s)" it is indistinguishable from a clean
     # fleet, so a typo would read as a completed dedupe.
@@ -559,7 +587,7 @@ def test_the_entry_points_claude_bin_resolves(fx):
         chk(p.stdout.rstrip("\n") == want, label, "claude_bin gave %r (rc=%s)" % (p.stdout, p.returncode))
 
 
-USAGE_SHA256 = "ce02e6261f9cc6ad9983aece5e5b9cd42efd68cd05d565513631baba1bea4c10"
+USAGE_SHA256 = "c7a38aeb5bc0943904c629a515498c640c41c6d09d8d3a80fc94cfee0aec2409"
 
 
 def _help_run(*args):
@@ -579,7 +607,7 @@ def test_help_forms_print_the_usage_on_stdout(fx):
     # The text itself is the interface (callers and people read it), so it is pinned whole: the digest was that
     # of the usage the bash original printed, and a deliberate change to the help updates it with the text.
     digest = hashlib.sha256(first.encode("utf-8")).hexdigest()
-    chk(digest == USAGE_SHA256 and first.count("\n") == 327, "help prints the usage text the bash original printed",
+    chk(digest == USAGE_SHA256 and first.count("\n") == 330, "help prints the usage text the bash original printed",
         "help text differs from the pinned usage: sha256 %s, %d lines" % (digest, first.count("\n")))
     for args in ((), ("",), ("help",), ("-h",), ("--help",), ("help", "up"), ("-h", "--bogus")):
         rc, o, e = _help_run(*args)

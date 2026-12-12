@@ -308,6 +308,10 @@ workstation whose sandbox allows every socket, 2026-11-09 00:04, inside a sessio
 
 A refusal or a dry run changes nothing; none of the verbs was run for real.
 
+`dedupe` exits 0 when no duplicate remains (or on a dry run), 1 when it found one and did not close it
+(its row would not delete, or it is the session `dedupe` runs inside, which is never closed) and 2 on a usage
+error, so a zero is safe to read as done.
+
 So the verbs in the paragraph above stay the human's, run from a terminal, and a session's own
 `status` is a hint, never a finding: where it disagrees with the terminal, the terminal is right.
 

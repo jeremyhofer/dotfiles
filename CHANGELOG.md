@@ -32,6 +32,16 @@ Entries are newest first.
 
 ---
 
+## 2026-12-11 (fleet-canonicals dedupe exits 1 when a duplicate stays; nothing to do)
+
+`dedupe` exited 0 even when it closed nothing, which read as a completed dedupe. It now exits 1 when
+a duplicate was found and not closed: its row would not delete (`claude rm` failed), the process
+outlived the stop, or the duplicate is the session `dedupe` runs inside. Exit 0 means no duplicate
+remains (a dry run is still 0); exit 2 is usage. Nothing in the repository read the old status; a
+script of your own that ran `dedupe` and ignored a failure will now see it.
+
+---
+
 ## 2026-12-11 (fleet-canonicals: prose saying "supersedes" is no longer a Supersedes line; nothing to do)
 
 `place` and `stage` read a handoff's predecessors from a line where "Supersedes" opens the line or a

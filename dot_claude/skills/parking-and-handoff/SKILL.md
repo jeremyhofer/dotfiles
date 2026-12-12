@@ -462,7 +462,9 @@ Closing the outgoing session is part of the handover, not tidying afterwards.
   it. A lifecycle verb on ANOTHER canonical is requested, not run, from a sandbox, and only by a
   requester the config allows to act on others (skill `canonical-takeover`, "Requesting from a
   sandbox"); a session may request its own `down`. `fleet-canonicals dedupe [--dry-run] [<name>]`
-  closes every session for a name except the newest and never signals the session it runs inside.
+  closes every session for a name except the newest and never signals the session it runs inside;
+  it exits 1 when a duplicate was found and not closed (a row that would not delete, or that session
+  itself), so exit 0 means none remain.
   `fleet-canonicals down <name>` closes a canonical outright. Both act on the list of live sessions,
   which inside a session's sandbox can be wrong (the base's `docs/reference/fleet-sessions.md`,
   "Sandbox and permissions"). Both stop the process and then delete the row with `claude rm <id>`.
