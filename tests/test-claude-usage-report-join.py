@@ -483,6 +483,22 @@ def test_json_day_rows_match_the_text(tree):
     assert tot["total"] == day["total"] and day_rows(tot) == day_rows(day)
 
 
+def test_proxy_prices_cache_writes_by_the_measured_ttl(tree):
+    """A main write with a 5m breakdown is priced 1.25; the same write without one falls back to 2."""
+    def plain_proxy():
+        return day_rows(join_json(tree)["days"][0])["~/plain"]["proxy"]
+    base = plain_proxy()
+    f = tree["tmp"] / "projects" / "-plain" / "pppppppp-3.jsonl"
+    rec(f, "w1", "2026-10-16T10:16:00Z", tree["tmp"] / "plain", cc=1_000_000)
+    assert plain_proxy() == pytest.approx(base + 2_000_000)
+    line(f, {"type": "assistant", "timestamp": "2026-10-16T10:17:00Z", "cwd": str(tree["tmp"] / "plain"),
+             "message": {"id": "w2", "model": "claude-test", "usage": {
+                 "input_tokens": 0, "cache_creation_input_tokens": 1_000_000,
+                 "cache_creation": {"ephemeral_5m_input_tokens": 1_000_000,
+                                    "ephemeral_1h_input_tokens": 0}}}})
+    assert plain_proxy() == pytest.approx(base + 2_000_000 + 1_250_000)
+
+
 def test_json_weekly_limit_and_midnight_days(tree):
     d = join_json(tree, "--weekly-reset", RESET, frm=NIGHT_FROM, to=NIGHT_TO)
     d1, d2 = d["days"]

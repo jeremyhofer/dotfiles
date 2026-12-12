@@ -152,6 +152,39 @@ lacks "human: no transcript text" "$out" "SECRETPLANT"
 all=$(python3 "$TOOL" --days 30; python3 "$TOOL" --json --days 30)
 lacks "no text anywhere (json too, meta description too)" "$all" "SECRETPLANT"
 
+# 8b) Cache-write TTL split: message.usage.cache_creation carries ephemeral_5m/1h counts. A message
+# without that object falls back by side (main -> 1h, subagent -> 5m). Own tree, so section 1-7 figures hold.
+T="$w/ttl"; mkdir -p "$T/-home-t/sess9/subagents"
+cat > "$w/mk-ttl.py" <<'PY'
+import json, sys
+f, mid, model, cc, five, one = sys.argv[1:7]
+agent = sys.argv[7] if len(sys.argv) > 7 else ""
+u = {"input_tokens": 0, "output_tokens": 1, "cache_read_input_tokens": 0,
+     "cache_creation_input_tokens": int(cc)}
+if five != "-":
+    u["cache_creation"] = {"ephemeral_5m_input_tokens": int(five), "ephemeral_1h_input_tokens": int(one)}
+r = {"type": "assistant", "timestamp": "2026-10-16T10:00:00Z", "sessionId": "sess9", "cwd": "/w/t",
+     "message": {"id": mid, "model": model, "usage": u}}
+if agent: r["isSidechain"] = True; r["agentId"] = agent
+open(f, "a").write(json.dumps(r) + "\n")
+PY
+ttl() { python3 "$w/mk-ttl.py" "$@"; }
+# main m1 streamed: the 5m count peaks in the last record (max, not sum); m2 has no breakdown.
+ttl "$T/-home-t/sess9.jsonl" m1 claude-opus 300 300 0
+ttl "$T/-home-t/sess9.jsonl" m1 claude-opus 1000 1000 0
+ttl "$T/-home-t/sess9.jsonl" m2 claude-opus 500 - -
+ttl "$T/-home-t/sess9/subagents/agent-a.jsonl" s1 claude-sonnet 200 - - a
+ttl "$T/-home-t/sess9/subagents/agent-b.jsonl" s2 claude-sonnet 400 0 400 b
+jt() { e=$1; shift; CLAUDE_PROJECTS_DIR="$T" python3 "$TOOL" --json "$@" | python3 -c "import json,sys; d=json.load(sys.stdin); print($e)"; }
+eq "ttl: main message with a 5m breakdown counts as 5m" "$(jt "d['projects']['/w/t']['main']['cache_creation_5m']")" 1000
+eq "ttl: main message without breakdown falls back to 1h" "$(jt "d['projects']['/w/t']['main']['cache_creation_1h']")" 500
+eq "ttl: streamed split counts once at the maximum" "$(jt "d['projects']['/w/t']['main']['cache_creation']")" 1500
+eq "ttl: subagent without breakdown falls back to 5m" "$(jt "d['projects']['/w/t']['subagent']['cache_creation_5m']")" 200
+eq "ttl: subagent with a 1h breakdown counts as 1h" "$(jt "d['projects']['/w/t']['subagent']['cache_creation_1h']")" 400
+eq "ttl: split sums to the total (days)" "$(jt "(lambda x: x['cache_creation_5m'] + x['cache_creation_1h'] == x['cache_creation'])(d['days']['2026-10-16']['main'])")" True
+eq "ttl: split in days, subagents" "$(jt "d['days']['2026-10-16']['subagent']['cache_creation_5m'], d['days']['2026-10-16']['subagent']['cache_creation_1h']")" "200 400"
+eq "ttl: split in subagents by_model" "$(jt "(lambda g: (g['cache_creation_5m'], g['cache_creation_1h'], g['cache_creation']))(d['subagents']['by_model']['claude-sonnet'])")" "(200, 400, 600)"
+
 # 9) Robustness and usage.
 eq "malformed lines do not fail the run" "$(python3 "$TOOL" >/dev/null 2>&1; echo $?)" 0
 python3 "$TOOL" --bogus >/dev/null 2>&1; eq "bad flag exits 2" "$?" 2

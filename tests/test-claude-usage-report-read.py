@@ -199,6 +199,25 @@ def test_json_window_and_totals(tree):
     assert (t["cache_read"], t["cache_write"], t["output"], t["requests"]) == (9_000_000, 800_000, 1_500_000, 5)
 
 
+def test_json_cache_write_ttl_split_and_proxy(tree):
+    # The fixture has no breakdown: main writes (500k) fall back to 1h, the subagent's (300k) to 5m.
+    t = read_json(tree)["where_it_went"]["totals"]
+    assert (t["cache_write_5m"], t["cache_write_1h"], t["cache_write"]) == (300_000, 500_000, 800_000)
+    # A main message that wrote at 5m by its own breakdown is counted as 5m and priced at 1.25, not 2.
+    extra = tree["proj"] / "eeeeeeee-5.jsonl"
+    line(extra, {"type": "assistant", "timestamp": "2026-10-16T10:45:00Z", "cwd": "/w/proj",
+                 "message": {"id": "e1", "model": "claude-test", "usage": {
+                     "input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 0,
+                     "cache_creation_input_tokens": 50_000,
+                     "cache_creation": {"ephemeral_5m_input_tokens": 50_000,
+                                        "ephemeral_1h_input_tokens": 0}}}})
+    os.utime(extra, (NOW, NOW))
+    d = read_json(tree)["where_it_went"]
+    t = d["totals"]
+    assert (t["cache_write_5m"], t["cache_write_1h"], t["cache_write"]) == (350_000, 500_000, 850_000)
+    assert d["proxy"]["total"] == pytest.approx(9_325_000 + 50_000 * 1.25)
+
+
 def test_json_cross_file_duplicates_and_default_weekly_reset(tree):
     twin = tree["proj"] / "dddddddd-4.jsonl"
     rec(twin, "m2", "2026-10-16T10:30:00Z", cr=2_000_000, cc=100_000, inp=100, out=300_000)

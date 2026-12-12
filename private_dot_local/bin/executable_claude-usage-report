@@ -87,10 +87,10 @@ request is its cache read + cache write + plain input tokens.
               share is the seat's part of all cache read; req m+s is main + subagent requests; out M
               output in millions; proxy is the seat's share of the priced proxy. The priced proxy
               weighs token kinds in input-token equivalents (an uncached input token = 1): cache
-              read 0.05, cache write 2 for main and 1.25 for subagents, output 5, plain input
-              tokens not counted. It is a rough stand-in for the plan's price weights, which the
-              transcripts do not carry; compare windows with it, do not convert it to percent of the
-              limit. The proxy line gives the total, per hour, per million output tokens, and main
+              read 0.05, cache write 2 at the 1-hour TTL and 1.25 at the 5-minute TTL (the split each
+              message reports), output 5, plain input tokens not counted. It is a rough stand-in
+              for the plan's price weights, which the transcripts do not carry; compare windows
+              with it, do not convert it to percent of the limit. The proxy line gives the total, per hour, per million output tokens, and main
               requests per hour; the next line splits cache read, cache write and output between
               main and subagents. The hourly table gives, per local clock hour: pct (running
               maximum at the hour's end), chg (its change since the previous hour), cache read,
@@ -196,7 +196,13 @@ DATA SOURCE. Transcripts under $CLAUDE_PROJECTS_DIR (default ~/.claude/projects)
     <project-key>/<session-id>/subagents/agent-<id>.meta.json its agent type (`agentType`)
 
 Each line is one JSON record. Records of type "assistant" carry message.id, message.model and
-message.usage (input_tokens, output_tokens, cache_creation_input_tokens, cache_read_input_tokens).
+message.usage (input_tokens, output_tokens, cache_creation_input_tokens, cache_read_input_tokens,
+and the cache_creation object's ephemeral_5m_input_tokens / ephemeral_1h_input_tokens, the cache
+write split by time to live). A message without that object puts its whole cache write at the TTL
+assumed before the split was measured (main session 1 hour, subagent 5 minutes), so the 5m and 1h
+counts always add up to cache_creation. --json carries cache_creation_5m and cache_creation_1h
+beside cache_creation, and cache_write_5m / cache_write_1h beside cache_write under --read. The text
+output shows the totals only.
 Files are streamed line by line, since a transcript can be hundreds of megabytes. A line that is
 not JSON, or a record without usage, is skipped. A "<synthetic>" model with zero usage is skipped.
 
@@ -256,9 +262,25 @@ import sys
 import time
 from datetime import datetime, timedelta, timezone
 
-KINDS = ("messages", "output", "cache_creation", "cache_read", "input")
+KINDS = ("messages", "output", "cache_creation", "cache_creation_5m", "cache_creation_1h",
+         "cache_read", "input")
 USAGE_FIELDS = (("output_tokens", "output"), ("cache_creation_input_tokens", "cache_creation"),
                 ("cache_read_input_tokens", "cache_read"), ("input_tokens", "input"))
+
+
+def cache_split(u, side, total):
+    """(5-minute, 1-hour) cache-write counts of one usage record.
+
+    Read from usage.cache_creation.ephemeral_5m_input_tokens / ephemeral_1h_input_tokens when that
+    object is there. A record without it (older transcripts) puts its whole cache_creation_input_tokens
+    at the TTL assumed before the split was measured: 1 hour for the main session, 5 minutes for a
+    subagent, so the two always add up to the total."""
+    cc = u.get("cache_creation")
+    if isinstance(cc, dict):
+        parts = [cc.get("ephemeral_5m_input_tokens"), cc.get("ephemeral_1h_input_tokens")]
+        if all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in parts):
+            return parts[0], parts[1]
+    return (total, 0) if side else (0, total)
 
 
 def now_epoch():
@@ -350,6 +372,9 @@ def read_messages(root, cutoff, home, keep_all=False, stats=None):
                     for src, dst in USAGE_FIELDS:
                         v = u.get(src)
                         vals[dst] = v if isinstance(v, int) and v > 0 else 0
+                    side = bool(agent) or r.get("isSidechain") is True
+                    vals["cache_creation_5m"], vals["cache_creation_1h"] = cache_split(
+                        u, side, vals["cache_creation"])
                     model = m.get("model") if isinstance(m.get("model"), str) else "unknown"
                     if model == "<synthetic>" or not any(vals.values()):
                         continue
@@ -362,7 +387,6 @@ def read_messages(root, cutoff, home, keep_all=False, stats=None):
                         mid = "\0anon%d" % anon
                     cur = msgs.get(mid)
                     if cur is None:
-                        side = bool(agent) or r.get("isSidechain") is True
                         aid = agent or (r.get("agentId") if isinstance(r.get("agentId"), str) else "")
                         msgs[mid] = cur = {
                             "ts": ts, "iso": r.get("timestamp"), "model": model, "side": side,
@@ -937,7 +961,9 @@ def build_read(root, home, sdir, hist, t0, t1, wr, starts_after):
     tot = collections.Counter()
     for r in inw:
         tot["cr"] += r["cache_read"]; tot["cw"] += r["cache_creation"]; tot["out"] += r["output"]
+        tot["w5"] += r["cache_creation_5m"]; tot["w1"] += r["cache_creation_1h"]
     s1 = d["where_it_went"] = {"totals": {"cache_read": tot["cr"], "cache_write": tot["cw"],
+                                          "cache_write_5m": tot["w5"], "cache_write_1h": tot["w1"],
                                           "output": tot["out"], "requests": len(inw)}}
     pts = history_points(hist, wr, t1)
     p0 = None
@@ -959,10 +985,12 @@ def build_read(root, home, sdir, hist, t0, t1, wr, starts_after):
         k = by[r["seat"]]
         s = "s" if r["side"] else "m"
         k[s + "cr"] += r["cache_read"]; k[s + "n"] += 1; k["out"] += r["output"]
-        k["w" + s] += r["cache_creation"]
+        k["w5"] += r["cache_creation_5m"]; k["w1"] += r["cache_creation_1h"]
+        if r["side"]:
+            k["ws"] += r["cache_creation"]
 
     def proxy(k):
-        return (k["mcr"] + k["scr"]) * 0.05 + k["wm"] * 2 + k["ws"] * 1.25 + k["out"] * 5
+        return (k["mcr"] + k["scr"]) * 0.05 + k["w1"] * 2 + k["w5"] * 1.25 + k["out"] * 5
     ptot = sum(proxy(k) for k in by.values())
     allc = tot["cr"]
     s1["seats"] = [
@@ -1152,7 +1180,7 @@ def render_read(d):
                s["share_pct"], "%d + %d" % (s["main_requests"], s["subagent_requests"]),
                mtok(s["output"]).rjust(5), s["proxy_share_pct"]))
     px, sp = s1["proxy"], s1["split"]
-    out("priced proxy (input-token equivalents: cache read 0.05, write 2 main / 1.25 subagent, output 5): %.1fM = %.1fM/h; per M output token %.1fM; main requests/h %.0f"
+    out("priced proxy (input-token equivalents: cache read 0.05, write 2 at 1h / 1.25 at 5m TTL, output 5): %.1fM = %.1fM/h; per M output token %.1fM; main requests/h %.0f"
         % (px["total"] / 1e6, px["per_hour"] / 1e6, px["per_million_output"], px["main_requests_per_hour"]))
     out("main %sM (%.1f%%), subagents %sM (%.1f%%); subagent share of cache write %.0f%%, of output %.0f%%"
         % (mtok(sp["main_cache_read"]), sp["main_pct"], mtok(sp["subagent_cache_read"]), sp["subagent_pct"],
@@ -1437,7 +1465,8 @@ def build_join(root, home, hist, wlpath, t0, t1, wr, detail):
         b = bucket(m["ts"], m["project"])
         b["cr"] += m["cache_read"]
         b["out"] += m["output"]
-        b["proxy"] += m["cache_read"] * 0.05 + m["cache_creation"] * (1.25 if m["side"] else 2) + m["output"] * 5
+        b["proxy"] += (m["cache_read"] * 0.05 + m["cache_creation_5m"] * 1.25
+                      + m["cache_creation_1h"] * 2 + m["output"] * 5)
         if m["side"]:
             a = b["agents"].setdefault(m["file"], {"msg": m, "fam": collections.Counter()})
             a["fam"][family(m["model"])] += 1
