@@ -58,8 +58,22 @@ Where one long-running session owns a repository, and subagents or a person work
   to enter one that exists, and leaves it with ExitWorktree. No hook here refuses either tool. What
   entering costs is a behavior, not a block: a session and its subagents share one write set, and
   while the session is inside a worktree that write set is the worktree, so the checkout it left is
-  read-only to it, and to its subagents, until it calls ExitWorktree. So do not enter while a
-  subagent of the session runs, and land into the checkout only after leaving.
+  read-only to it, and to its subagents, until it calls ExitWorktree. So land into the checkout
+  only after leaving, and:
+  - **Never enter, leave or switch worktrees while a subagent of the session runs.** The change
+    moves the running subagent's write set under it, mid-task: the files it was writing turn
+    read-only to it, so its next write or commit fails partway through the unit. Reported from a managed machine on
+    2026-12-11 (platform and build not recorded): an overnight unit of work was lost this way. Wait
+    for every subagent's report first, or give the work to subagents with worktrees of their own.
+  - **A subagent started inside an entered worktree is held to it**, like the session. Claude Code's
+    own guard refuses any git command that names another checkout ("This session is isolated in
+    the worktree …, but this command runs git outside it"), and a write outside fails `Read-only
+    file system`; reads by plain path (`ls`, `cat`) still run. Measured on Linux, Claude Code
+    2.1.346, 2026-12-11, for the session and for a subagent it started with no isolation of its own.
+    So a delegate that must run git in the checkout is dispatched before entering or after leaving.
+    This setup's own hook refuses no such call (`claude-worktree-hook` reads only worktree
+    commands). A managed machine reported the guard refusing every Bash call of such a subagent;
+    that was not reproduced here.
 - **By path, a session reads and edits another branch's worktree without moving**:
   `git -C <worktree> …`, `(cd <worktree> && …)` in a subshell (a bare `cd`, even inside one command,
   moves the session's own directory), and edits to files under it. A COMMIT there can fail with
@@ -133,6 +147,13 @@ to run or compare an older commit holds no edits and is removed in the sitting t
    git worktree under `.claude/worktrees/` that skips all three. **For an existing branch**, enter by
    name, then run `git switch <branch>` in the new worktree; this works as long as no other worktree
    has that branch checked out, and a branch the checkout holds is committed on in the checkout.
+
+   EnterWorktree by name creates the worktree in the repository the session was launched in, not
+   the one its shell has `cd`'d into: measured on Linux, Claude Code 2.1.346, 2026-12-11, a session
+   launched in one repository and standing in another got its worktree under the launch repository's
+   `.claude/worktrees/`. And a path never trusted can stop on Claude Code's workspace-trust prompt,
+   which the person has to accept (seen the same day in a background session); expect that stall
+   in an unattended one.
 
    *A person or an unsandboxed script* uses the command below. **A sandboxed session does not, in
    the repository it started in:** the sandbox holds that repository's `.git/worktrees` read-only, so
@@ -289,6 +310,17 @@ from where the layout says to stand.
    sandbox too; git's own clean check still refuses a worktree holding uncommitted work. Use it when
    the standard form cannot run; a hook warns when it is used. Where neither is exempt, removal from a
    session is the person's step.
+
+   **A worktree the session entered, removed by the same session.** Measured on Linux, Claude Code
+   2.1.346, 2026-12-11: after ExitWorktree `keep`, the standard form above, run from the checkout
+   root, removed a worktree the session had made with EnterWorktree by name, branch included. The
+   session's sandbox still listed the removed path as writable afterward, and its next sandboxed
+   command mounted an empty read-only directory there, so `ls .claude/worktrees` inside the session
+   still shows the name; `git worktree list` is the reading that counts. A managed machine reported the
+   same removal failing with `EPERM` on the entered worktree's `.claude/` (2026-12-11, platform and
+   build not recorded). Where that happens, do not retry or force it: remove the worktree from a
+   fresh session started at the checkout root, or hand the person the exact `wt remove` command
+   after steps 1 to 3.
 5. **Delete the branch on every remote it reached** (`git push <remote> --delete <branch>` for each),
    then confirm with `git ls-remote`. A branch only ever local needs nothing.
 
@@ -308,6 +340,13 @@ Giving a subagent `isolation: worktree` creates a worktree on a fresh branch for
   Push the work it builds on first (a hook warns at dispatch when the checkout has commits on no
   remote), and have its prompt name the expected base commit, so it can check.
 - **It installs before any gate**, like any new worktree.
+- **A builder that cannot commit keeps what it hands back outside its worktree.** One without
+  signing access stages its work (`git add`) and stops; anything else the coordinator needs from it
+  (a report, a log, a measurement, a generated file it was told not to stage) goes to a directory the
+  dispatch names outside the worktree. Claude Code removes a subagent's worktree at hand-back when it
+  judges it unchanged (the Agent tool's own description: "auto-cleaned if unchanged"), and a gitignored or never-staged output can go with it. Reported from a
+  managed machine on 2026-12-11 (platform and build not recorded): such an output was deleted at
+  hand-back.
 - **The dispatching session owns the cleanup**: review, land, then remove, as above. A subagent's
   finished worktree is left behind in the worktree directory; once its work is landed, remove it with
   `wt remove --no-hooks --foreground <branch>` (or the `git worktree remove <path>` fallback where
@@ -394,6 +433,7 @@ machine where Claude Code's hooks are not available, has none of them.
 | A hook warns on `git worktree remove` | the raw removal is the fallback, not the standard | prefer `wt remove --no-hooks --foreground <branch>` next time |
 | `could not lock config file .git/config` from `git worktree add -b <branch> … origin/<base>` or `git branch -d` | the sandbox holds the repository's `.git/config` read-only, and a branch that tracks a remote branch, or a branch deleted with its configuration, writes there (measured for `git worktree add` on macOS 2.1.319, for `git branch -d` on Linux 2.1.334) | create with `wt switch --create` or the EnterWorktree tool, as above; a `git branch -d` that only warned did delete the branch, and `git config --get-regexp <branch>` shows whether configuration was left |
 | `index.lock: Read-only file system` committing in a worktree by path | Claude Code did not give the session that worktree at `.claude/worktrees/`, so its git data is outside the session's write set | enter that worktree with EnterWorktree by path, then commit (ExitWorktree with `keep` after); or create one (EnterWorktree by name), or hand the commit to a subagent; do not clone the repository again |
+| "This session is isolated in the worktree …, but this command runs git outside it" | the session, or a subagent it started, is inside an entered worktree, and Claude Code's guard holds its git commands there | run the command after ExitWorktree, or dispatch the work before entering (Who works where) |
 | `wt-fetch-base: refusing to create …: no remote could be reached` | the base could not be fetched from `origin` or any fallback | bring a remote back; do not create from the stale local base |
 | `Read-only file system` after leaving a worktree | the session is not where the layout says to stand | stop; restore any half-written files; give the person the commands |
 | `could not create leading directories … Read-only file system` creating a worktree from Bash | a sandboxed command cannot write a bare container's root | create it with the EnterWorktree tool by name; a person or an unsandboxed script uses `wt switch --create` |
