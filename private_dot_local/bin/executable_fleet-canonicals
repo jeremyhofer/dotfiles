@@ -180,7 +180,8 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     not the build `claude --version` reports (advisory: refresh the seat), and
                     `user-active Nm ago`: the age of the last prompt a human typed to it (`none`
                     when its transcript holds none, `?` when there is no transcript to read;
-                    a seat's own kickoff is not counted)
+                    a seat's own kickoff is not counted). A live ad hoc session (`request adhoc`
+                    below) gets an ADHOC line, which does not change the exit status
   up | start [--dry-run] [--stub [reason] | --force [reason]] [--all | name...]
                     launch MISSING sessions as the fleet record declares them, each behind the
                     handoff freshness gate below (compared against the seat's most recent
@@ -198,7 +199,8 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     stop the named canonical(s) and delete their rows (transcripts kept,
                     so they stay resumable). Names are required; --all must be explicit.
                     Ending the session that HOLDS a name requires a handoff recorded after
-                    that session started (see the gate below).
+                    that session started (see the gate below), except an ad hoc session the
+                    request queue's audit records launching, which has no successor to read one.
   refresh [--dry-run] [--stub [reason] | --force [reason]] <name>
                     stop that canonical and start it again as the fleet record declares it,
                     verifying BETWEEN the halves that its row really went away. Pre-flights
@@ -343,6 +345,23 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     the runner claims by renaming the file and cancel does the same, so exactly one
                     wins. Exit 0 cancelled, 1 refused, 2 usage.
 
+  request adhoc --dir DIR --model TIER --prompt-file FILE --reason TEXT [--as REQUESTER]
+                    ask for an AD HOC session: a background session the fleet record does not
+                    declare, launched by the runner in DIR on TIER with FILE's text as its task.
+                    Only a requester in request-any may ask. DIR must resolve, links and `..`
+                    followed, to a folder strictly under the fleet root (FLEET_ROOT), and is stored
+                    resolved; TIER is required, with no default: haiku, sonnet, opus (the tiers the
+                    dispatch hook names) or a model the fleet record declares, never Fable. FILE is
+                    read now, at most 20000 characters (longer is refused, never cut). The session
+                    is named adhoc-<requester>-<UTC time>-<4 hex>, a prefix no canonical may use;
+                    at most request-adhoc-max run at once. Its audit line names the requester, DIR,
+                    TIER, the name and the prompt's SHA-256 and length, not its text. Stop it with
+                    `request down <name>` (request-any only; no handoff gate) or `down <name>`;
+                    no other verb acts on it, and it gets no request folder of its own.
+  adhoc <name> --dir DIR --model TIER
+                    the runner's launch for a served `request adhoc` (the task in its
+                    environment); refused when not started by the runner.
+
   follow <name> [--dry-run] [--human-ok] [--wait SECONDS] [--as REQUESTER]
                     the hub's chain after a seat parks, as one command: read the seat's handoff
                     (first 15 lines) for its "What follows this park: (1|2|3)" line, run `place`,
@@ -435,6 +454,8 @@ configuration (file, then the variable that overrides each key):
   allow-self-refresh = true|false [false]  let a canonical request its own refresh
   request-idle-states = <states> [done,idle,waiting]  listing states that are not working
                              (names: space- or comma-separated; an empty value is an empty list)
+  request-adhoc-max = <n>|none [3]  ad hoc sessions live at once; `request adhoc` is refused at it;
+                                     none (or empty) sets no cap, 0 refuses every one
   stage-check = <executable> FLEET_STAGE_CHECK      run by `stage` as `<executable> <draft>` before
                                                     staging; non-zero refuses and prints its output.
                                                     Set it to the handoffs repository's commit gates,
@@ -1587,6 +1608,8 @@ def cmd_status() -> int:
         out(line + "\n")
         if any(w in line for w in ("MISSING", "DUPLICATE", "LIVE-UNLISTED", "UNKNOWN", "LISTED-STOPPED", "STARTING")):
             unhealthy = 1
+    for line in adhoc_lines(rows):
+        out(line + "\n")
     handoffs_dir = config_value("FLEET_HANDOFFS_DIR", "handoffs")
     search = config_value("FLEET_HANDOFFS_SEARCH", "handoffs-search") or handoffs_dir
     orphans = unplaced_handoffs(search)
@@ -1597,6 +1620,30 @@ def cmd_status() -> int:
             % (len(orphans), handoffs_dir))
         unhealthy = 1
     return unhealthy
+
+
+def adhoc_lines(rows) -> list:
+    """One `status` line per live session under the ad hoc prefix, which the fleet record does not name
+    and expected_names therefore misses. Informational: none changes the exit status."""
+    q = queue_module()
+    if q is None or not hasattr(q, "ADHOC_PREFIX") or not isinstance(rows, list):
+        return []
+    mine: dict = {}
+    for r in rows:
+        if isinstance(r, dict) and str(r.get("name") or "").startswith(q.ADHOC_PREFIX):
+            mine.setdefault(str(r["name"]), []).append(r)
+    lines = []
+    for name in sorted(mine, key=collate_key):
+        rs = mine[name]
+        how = "" if adhoc_recorded(name) else "  (not launched by the request queue)"
+        if len(rs) > 1:
+            lines.append("%-28s ADHOC     DUPLICATE: %d sessions%s" % (name, len(rs), how))
+            continue
+        r = rs[0]
+        lines.append("%-28s ADHOC     (%s, started %s, in %s)%s%s" % (
+            name, jq_str(r.get("id")), fmt_started(jq_str(r.get("startedAt"))), jq_str(r.get("cwd")),
+            user_active_text(r), how))
+    return lines
 
 
 def handoff_config():
@@ -3922,6 +3969,10 @@ def cmd_down(args: list) -> int:
     if all_ == 0:
         all_rows = None
         for name in names:
+            if adhoc_recorded(name):
+                # The gate protects a successor's handoff; an ad hoc session has neither.
+                out("note     %-24s an ad hoc session the request queue launched: no handoff gate\n" % name)
+                continue
             holder_pid = holder_field(rows, name, "pid")
             holder_id = holder_field(rows, name, "id")
             gate_rows = rows
@@ -4669,11 +4720,18 @@ def launch_canonical(name: str) -> int:
     t_update = time.monotonic()
     update_checkout(name)
     t_update = time.monotonic() - t_update
-    argv = launch_argv(name, model, ctx.args, settings, prompt)
-    cwd = "%s/%s" % (FLEET_ROOT, d)
+    return run_launch(name, "%s/%s" % (FLEET_ROOT, d), model, ctx.args, settings, prompt, fragment, t_update)
+
+
+def run_launch(name: str, cwd: str, model: str, ctx_args: list, settings: str, prompt: str, fragment: list,
+               t_update: float) -> int:
+    """Start `claude` for a launch composed by launch_canonical or launch_adhoc, from CWD; its exit
+    status. The one place a launch is started, so the two cannot drift."""
+    argv = launch_argv(name, model, ctx_args, settings, prompt)
     env = launch_environ(fragment, cwd)
     if env is None:
         return 1
+    env.pop("FLEET_VERB_PROMPT", None)      # carried into the prompt; the session has no use for it
     exe = find_exe(claude_bin(), env.get("PATH"))
     sys.stdout.flush()
     sys.stderr.flush()
@@ -4689,6 +4747,96 @@ def launch_canonical(name: str) -> int:
                               else "No such file or directory"))
         return 127
     return 128 - p.returncode if p.returncode < 0 else p.returncode
+
+
+# ---- an ad hoc session: the request runner's launch of an undeclared session ---------------------
+# The queue's header (AN AD HOC SESSION) says what one is and what bounds it; the runner checks the
+# request, and this verb checks the same things again, with the queue's own functions, before launching.
+
+ADHOC_PROMPT = ("This session is %s, an ad hoc session started through the fleet's request queue by %s. It is "
+                "not one of the fleet's named seats: it has no handoff to read and no successor, and it is "
+                "stopped with `fleet-canonicals down %s`. Its task follows.\n\n")
+
+
+def adhoc_settings(root: str) -> str:
+    """The --settings of an ad hoc session: its scratch root, and its file tools denied the whole request
+    queue. It gets no request folder (it cannot use the queue), so, unlike a seat's, the deny can name the
+    queue's root whole."""
+    return jq_compact({"env": {"CLAUDE_CODE_TMPDIR": root},
+                       "permissions": {"deny": ["Edit(/%s/**)" % request_root().rstrip("/")]}})
+
+
+def launch_adhoc(name: str, cwd: str, model: str, task: str, requester: str) -> int:
+    """Compose and run an ad hoc launch; its exit status. The same pieces as launch_canonical (the macOS
+    refusal, the launch fragment, a scratch root and its record, run_launch), with no handoff, no seat
+    record, no seat settings and no checkout update: none is declared."""
+    if launch_refusal() is not None:
+        return 1
+    fragment, why = read_launch_env()
+    if why is not None:
+        err(why + "\n")
+        return 1
+    root = new_tmproot(name)
+    if not root:
+        return 1
+    if not record_tmproot(name, root):
+        return 1
+    prompt = ADHOC_PROMPT % (name, requester or "the requester", name) + task
+    return run_launch(name, cwd, model, [], adhoc_settings(root), prompt, fragment, 0.0)
+
+
+def adhoc_recorded(name: str) -> bool:
+    """Is NAME an ad hoc session the request queue launched: the reserved prefix, undeclared, and in the
+    queue's audit, which no seat can write. A name alone is not enough: anyone can start one so named."""
+    q = queue_module()
+    if q is None or not hasattr(q, "adhoc_launched") or not name.startswith(q.ADHOC_PREFIX):
+        return False
+    if canonical_declared_rc(name) != 1:
+        return False
+    return q.adhoc_launched(name)
+
+
+def cmd_adhoc(args: list) -> int:
+    """`adhoc <name> --dir <dir> --model <model>`, with the task in FLEET_VERB_PROMPT: what the request
+    runner runs for a served `request adhoc`. Refused anywhere else, so every ad hoc launch has passed the
+    queue's checks and is in its audit."""
+    if not os.environ.get("FLEET_VERB_FROM_RUNNER"):
+        die("adhoc: run only by the request runner, which checks the request first; ask for an ad hoc "
+            "session with `fleet-canonicals request adhoc --dir <dir> --model <tier> --prompt-file <file> "
+            "--reason <text>`", 1)
+    name, opts, i = "", {"--dir": "", "--model": ""}, 0
+    while i < len(args):
+        if args[i] in opts and i + 1 < len(args):
+            opts[args[i]] = args[i + 1]
+            i += 2
+        elif not args[i].startswith("-") and not name:
+            name = args[i]
+            i += 1
+        else:
+            die("adhoc: unexpected argument '%s' (usage: adhoc <name> --dir <dir> --model <model>)" % args[i])
+    q = queue_module()
+    if q is None or not hasattr(q, "adhoc_name_problem"):
+        die("adhoc: the request queue (fleet-canonicals-queue) could not be loaded, so the launch cannot be checked", 1)
+    task = os.environ.get("FLEET_VERB_PROMPT") or ""
+    requester = (os.environ.get("FLEET_VERB_MESSAGE_FROM") or "").strip()
+    why = (q.adhoc_name_problem({"verb": "adhoc", "name": name, "requester": requester}, [])
+           or q.adhoc_dir_problem(opts["--dir"]) or q.adhoc_model_problem(opts["--model"])
+           or q.adhoc_prompt_problem(task))
+    if why:
+        die("adhoc: %s; not launched" % why, 1)
+    why = launch_preflight()
+    if why is not None:
+        die("adhoc: %s; not launched" % why, 1)
+    rows = agents_json()
+    if rows is None:
+        die("adhoc: the sessions list could not be read, so a session already named %s cannot be ruled out; "
+            "not launched" % name, 1)
+    if any(isinstance(r, dict) and r.get("name") == name for r in rows):
+        die("adhoc: a session named %s is already listed; not launched" % name, 1)
+    rc = launch_adhoc(name, opts["--dir"], opts["--model"], task, requester)
+    out("%s %-24s ad hoc, in %s (%s)%s\n" % ("launched" if rc == 0 else "FAILED  ", name, opts["--dir"],
+                                             opts["--model"], "" if rc == 0 else ", claude exited %d" % rc))
+    return rc
 
 
 # ---- up ------------------------------------------------------------------------------------------
@@ -5786,7 +5934,7 @@ def main(argv: list) -> int:
     if verb in ("request", "follow", "serve-requests", "snapshot"):
         return run_queue(argv)
     if verb in ("list", "status", "handoff", "place", "stage", "dedupe", "clean", "wait-for-reset", "down", "stop",
-                "up", "start", "init", "refresh", "resume", "resume-at"):
+                "up", "start", "init", "refresh", "resume", "resume-at", "adhoc"):
         signal.signal(signal.SIGPIPE, signal.SIG_DFL)
         if verb in ("up", "start", "init", "refresh", "resume", "resume-at") and "UP_GATE_DONE" in os.environ:
             # The bash original assigned 0 to the variable that says the gate was run, so an inherited one cannot skip
@@ -5799,7 +5947,7 @@ def main(argv: list) -> int:
         return {"list": cmd_list, "handoff": cmd_handoff, "place": cmd_place, "stage": cmd_stage,
                 "dedupe": cmd_dedupe, "clean": cmd_clean, "wait-for-reset": cmd_wait_for_reset,
                 "down": cmd_down, "stop": cmd_down, "init": cmd_init, "refresh": cmd_refresh,
-                "resume": cmd_resume, "resume-at": cmd_resume_at}[verb](argv[1:])
+                "resume": cmd_resume, "resume-at": cmd_resume_at, "adhoc": cmd_adhoc}[verb](argv[1:])
     signal.signal(signal.SIGPIPE, signal.SIG_DFL)
     if verb in ("-h", "--help", "help", ""):
         print_usage(sys.stdout)

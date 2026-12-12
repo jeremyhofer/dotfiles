@@ -129,6 +129,7 @@ key set to nothing is an empty list, not the default):
 | `never-touch` | `director-canonical` | canonicals the queue never acts on, for any verb, whoever asks; refused at `request` too |
 | `allow-self-refresh` | `false` | `true` lets a canonical request its own `refresh` (see "Requesting a lifecycle action") |
 | `request-idle-states` | `done,idle,waiting` | the `claude agents --json` states that do not count as working; any other state refuses a stop |
+| `request-adhoc-max` | `3` | ad hoc sessions (`request adhoc`, below) live at once; the next is refused at it. `none` or empty sets no cap; `0` refuses every one |
 
 ## Why an idle session stops
 
@@ -433,11 +434,14 @@ the checks bound what any request can do, and every outcome is in a result file 
 No notification is sent. The runner refuses, in this order, a request that:
 
 - is malformed (a field missing, extra or blank, a `time` that is not an integer, an `id` that is not
-  its file name), names a verb other than the five (`up`, `down`, `refresh`, `resume`, `init`), or
+  its file name), names a verb other than the six (`up`, `down`, `refresh`, `resume`, `init`, `adhoc`), or
   carries an option such as `--force` or `--stub`;
 - arrives while `requests/PAUSED` exists, or is older than `request-max-age`;
-- names a canonical on `never-touch`, or one the fleet record does not declare for this machine;
-- names a canonical other than its requester, from a requester not on `request-any`;
+- names a canonical on `never-touch`, or one the fleet record does not declare for this machine (an
+  `adhoc-` name is checked instead as "An ad hoc session" below says);
+- names a canonical other than its requester, from a requester not on `request-any` (an ad hoc
+  session's launch or stop, from anyone not on it);
+- is an `adhoc` launch whose folder, model or count breaks a bound in "An ad hoc session" below;
 - asks a canonical's own `refresh`, unless `allow-self-refresh = true`. A session that runs
   `refresh` on itself is killed at the stop, and the harness crash-respawns the same session with
   `--resume`, reporting OK and refreshed nothing (measured 2026-08-29). A runner outside the
@@ -515,6 +519,49 @@ the session or its transcript cannot be read, nothing is held on this account.
 <name> --message <text>`, at most 2,000 characters (a longer one is refused, never truncated), is
 appended to the prompt of the session the runner launches or wakes, after a line naming the
 requester, and is recorded in the request, its result and its audit line.
+
+**An ad hoc session** is a background session the fleet record does not declare, started through
+the queue for a one-off task: `fleet-canonicals request adhoc --dir <dir> --model <tier>
+--prompt-file <file> --reason <text>`. With no declaration to bound it, each bound is a check, made
+at `request` and again by the runner, which is the one that counts because the request file is its
+requester's to write:
+
+- Only a requester in `request-any` may ask (check `requester`).
+- `--dir` must resolve, every link and `..` followed, to a directory strictly under the fleet root
+  (`FLEET_ROOT`, default `~/Devel`, the root each `canonicalLaunchDir` is relative to), never the
+  root itself. `request` stores the resolved path; the runner refuses a stored path that does not
+  resolve to itself, so a link cannot be swapped in after the check (check `adhoc`).
+- `--model` is required and has no default. It must be one of the tiers the subagent dispatch hook
+  names (`haiku`, `sonnet`, `opus`) or a model the fleet record declares for a canonical; a name
+  containing Fable is refused (check `adhoc`).
+- The prompt is read from the file when the request is written and carried in it, so a file changed
+  afterwards does not change the launch: at most 20,000 characters, refused above that, never
+  truncated (check `shape`).
+- The session is named `adhoc-<requester>-<UTC time>-<4 hex>`. The `adhoc-` prefix is reserved: a
+  launch whose name is not that shape, names another requester, or is declared in the fleet record
+  is refused (check `declared`).
+- At most `request-adhoc-max` (3) run at once, counting live listing rows and live pid records under
+  the prefix and the launches earlier in the same pass (check `adhoc-cap`).
+
+The runner launches it with `fleet-canonicals adhoc`, a verb that refuses unless the runner started
+it and checks the same things again, through the same launch code `up` uses: `claude --bg -n <name>
+--model <tier> --settings <s> <prompt>` from the folder, with a scratch root of its own. The prompt is
+a line naming the session and its requester, then the task; that kickoff is not counted as a typed
+prompt by the human-recent hold. The settings give it no request folder, so it cannot use the queue,
+and deny its file tools the whole queue directory. The result file and the audit line name the
+requester, the folder, the model, the name, and the prompt's `prompt_sha256` and `prompt_chars`, not
+its text: the audit is never pruned and every seat can read it, while the served request file keeps
+the text for the seven days a served file is kept.
+
+It is stopped with `fleet-canonicals request down <name>` (from a `request-any` requester only) or
+`fleet-canonicals down <name>` from a terminal. An `adhoc-` name is accepted for `down` only when the
+audit records the queue launching it; the audit sits in the queue's root, which no seat can write, so
+a session merely named so does not pass. For such a session `down` skips the handoff gate, which
+protects a successor's handoff and an ad hoc session has neither. A stop of one that is working waits,
+as any stop does. No other verb acts on one. `status` lists each live session under the prefix on an
+`ADHOC` line, marked `(not launched by the request queue)` when the audit does not record it; these
+lines do not change its exit status. `clean` leaves its scratch root alone, since the root is not
+the shape of a declared canonical's; `down` removes it.
 
 **A session listed `blocked` with no `waitingFor` is treated as idle only on evidence that it
 parked.** Claude Code's agent view gives that state to a session whose last turn asked its human

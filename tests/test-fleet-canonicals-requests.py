@@ -121,6 +121,9 @@ case "$1" in
            # records the directory it was started in. Anything else (a flag) would start a COPY, which
            # the fixture cannot show, so it records the call and changes nothing.
            pwd >> "$CLAUDE_LOG.cwd"
+           # The launch's arguments one per NUL, so a case can read the prompt whole (the log line above
+           # splits a multi-line prompt across lines).
+           printf '%s\0' "$@" > "$CLAUDE_LOG.argv"
            rid=$3
            # A started process leaves Claude Code's pid record, begun now (second precision plus 999, so
            # never before the launch) with a pid above pid_max, so only its start time can show it live.
@@ -4078,6 +4081,375 @@ def test_help_names_the_message_option(fleet):
     assert "--message" in h and "2000" in h, "help names the option and its cap"
 
 
+# ================================================================= ad hoc sessions
+# `request adhoc --dir D --model M --prompt-file F` starts an undeclared background session through the
+# queue. It is a launch the fleet record does not describe, so every bound the record gave a seat is a
+# check here instead: who may ask (request-any only), where it runs (a folder under the fleet root, after
+# every link and `..` is resolved), on what (a tier the fleet accepts, never a default), with how much
+# prompt, under what name (reserved, generated, never a declared canonical's), how many at once, and how
+# it is stopped (`down`, which must find it although the record does not name it).
+
+ADHOC_TASK = "Survey this checkout's tests.\nReport which ones are slow.\n"
+
+
+def _adhoc_root(fleet):
+    """This case's own fleet root (FLEET_ROOT) with one project folder in it, so a case can plant links
+    and escapes beside it without touching the shared world. Returns (root, the project folder)."""
+    root = fleet.T / "fleet-root"
+    (root / "proj").mkdir(parents=True)
+    fleet.mp.setenv("FLEET_ROOT", str(root))
+    return root, root / "proj"
+
+
+def _prompt_file(fleet, text=ADHOC_TASK, name="task.txt"):
+    p = fleet.T / name
+    p.write_text(text)
+    return p
+
+
+def _adhoc(fleet, *extra, d=None, model="sonnet", prompt=None, requester=HUB):
+    """`request adhoc` in-process, with every required option unless a case drops or replaces one
+    (pass None as a value to drop that option)."""
+    argv = ["adhoc", "--reason", "a one-off survey", "--as", requester]
+    if d is not None:
+        argv += ["--dir", str(d)]
+    if model is not None:
+        argv += ["--model", model]
+    argv += ["--prompt-file", str(prompt if prompt is not None else _prompt_file(fleet))]
+    return fleet.request(*argv, *extra)
+
+
+def _queued_adhoc(fleet):
+    docs = [json.loads(p.read_text()) for p in fleet.queued()]
+    return [d for d in docs if d.get("verb") == "adhoc"]
+
+
+def _plant_adhoc(fleet, rid, d, model="sonnet", prompt=ADHOC_TASK, requester=HUB, name=None, folder=None):
+    """An ad hoc request written straight into a folder, past every check `request` makes."""
+    name = name or "adhoc-%s-%s-%s" % (requester, time.strftime("%Y%m%dT%H%M%S", time.gmtime()), os.urandom(2).hex())
+    fleet.qp(rid, "request", folder or requester).write_text(json.dumps(
+        {"id": rid, "time": int(time.time()), "verb": "adhoc", "name": name, "reason": "test",
+         "requester": requester, "dir": str(d), "model": model, "prompt": prompt}))
+    return name
+
+
+def _adhoc_live_row(fleet, rid, name, session):
+    """A listing row for a launched ad hoc session, idle with its last turn ended (a stub launch adds
+    none, as a real `claude --bg` would)."""
+    rows = fleet._rows()
+    rows.append({"id": rid, "name": name, "state": "idle", "sessionId": session, "cwd": str(fleet.T),
+                 "kind": "background", "startedAt": 1000, "live": True})
+    fleet.agents.write_text(json.dumps(rows))
+    fleet.transcript(session, "ended")
+
+
+def _last_launch_argv(fleet):
+    raw = Path(str(fleet.log) + ".argv").read_bytes()
+    return [a.decode() for a in raw.split(b"\0")[:-1]]
+
+
+def test_adhoc_request_is_refused_without_request_any(fleet):
+    _root, proj = _adhoc_root(fleet)
+    r = _adhoc(fleet, d=proj, requester="alpha-canonical")
+    assert r.status == 1 and "request-any" in r.out and not fleet.queued(), \
+        "a requester not in request-any cannot request an ad hoc session: %s" % r
+    ok = _adhoc(fleet, d=proj)
+    assert ok.status == 0 and len(_queued_adhoc(fleet)) == 1, "(control) the hub's request is queued: %s" % ok
+
+
+def test_adhoc_serve_refuses_a_planted_request_from_outside_request_any(fleet):
+    _root, proj = _adhoc_root(fleet)
+    _plant_adhoc(fleet, "r-ah-peer", proj, requester="alpha-canonical")
+    _plant_adhoc(fleet, "r-ah-hub", proj)
+    fleet.serve()
+    fleet.expect("r-ah-peer", "refused", "requester", "a planted ad hoc request from outside request-any is refused")
+    fleet.expect("r-ah-hub", "done", "", "control: the hub's planted request is served")
+    assert fleet.claude_calls().count("-n adhoc-") == 1, "only the hub's was launched: %s" % fleet.claude_calls()
+
+
+def _escapes(fleet, root, proj):
+    """Each way a --dir can name a folder outside the root, made on disk: (label, path)."""
+    outside = fleet.T / "outside"
+    outside.mkdir()
+    (root / "link-out").symlink_to(outside)
+    return [("outside", outside),
+            ("dotdot", proj / ".." / ".." / "outside"),
+            ("symlink", root / "link-out"),
+            ("the root itself", proj / ".."),
+            ("missing", root / "nosuch")]
+
+
+@pytest.mark.parametrize("which", ["outside", "dotdot", "symlink", "the root itself", "missing"])
+def test_adhoc_request_refuses_a_dir_outside_the_fleet_root(fleet, which):
+    root, proj = _adhoc_root(fleet)
+    d = dict(_escapes(fleet, root, proj))[which]
+    r = _adhoc(fleet, d=d)
+    assert r.status == 1 and "--dir" in r.out and not fleet.queued(), \
+        "a --dir that is %s is refused at request: %s" % (which, r)
+
+
+def test_adhoc_request_stores_the_resolved_dir(fleet):
+    root, proj = _adhoc_root(fleet)
+    (root / "link-in").symlink_to(proj)
+    r = _adhoc(fleet, d=root / "link-in")
+    assert r.status == 0, r
+    assert _queued_adhoc(fleet)[0]["dir"] == os.path.realpath(proj), \
+        "a link that stays inside the root is stored resolved, so the runner launches where it checked"
+
+
+@pytest.mark.parametrize("which", ["outside", "dotdot", "symlink", "the root itself", "missing"])
+def test_adhoc_serve_refuses_a_planted_dir_outside_the_fleet_root(fleet, which):
+    root, proj = _adhoc_root(fleet)
+    d = dict(_escapes(fleet, root, proj))[which]
+    if which not in ("dotdot", "symlink"):
+        # Resolved, so each case meets its own condition rather than the one for an unresolved path.
+        d = os.path.realpath(d)
+    _plant_adhoc(fleet, "r-ah-esc", d)
+    fleet.serve()
+    fleet.expect("r-ah-esc", "refused", "adhoc", "a planted --dir that is %s is refused by the runner" % which)
+    assert "-n adhoc-" not in fleet.claude_calls(), "nothing was launched: %s" % fleet.claude_calls()
+
+
+def test_adhoc_serve_refuses_a_planted_dir_with_a_link_inside_the_root(fleet):
+    # The request stores a resolved path; one that still holds a link was not written by `request`, and the
+    # link could be repointed between the check and the launch, so it is refused even where it lands inside.
+    root, proj = _adhoc_root(fleet)
+    (root / "link-in").symlink_to(proj)
+    _plant_adhoc(fleet, "r-ah-lnk", root / "link-in")
+    _plant_adhoc(fleet, "r-ah-real", proj)
+    fleet.serve()
+    fleet.expect("r-ah-lnk", "refused", "adhoc", "a planted dir that is not a resolved path is refused")
+    fleet.expect("r-ah-real", "done", "", "control: the resolved path is served")
+
+
+@pytest.mark.parametrize("model", [None, "", "gpt-5", "fable", "claude-fable-5-2", "OPUS"])
+def test_adhoc_request_refuses_a_missing_or_unknown_model(fleet, model):
+    _root, proj = _adhoc_root(fleet)
+    r = _adhoc(fleet, d=proj, model=model)
+    assert r.status != 0 and "--model" in r.out and not fleet.queued(), \
+        "an ad hoc request with model %r is refused, with no default: %s" % (model, r)
+
+
+@pytest.mark.parametrize("model", ["haiku", "sonnet", "opus"])
+def test_adhoc_request_accepts_each_tier(fleet, model):
+    _root, proj = _adhoc_root(fleet)
+    r = _adhoc(fleet, d=proj, model=model)
+    assert r.status == 0 and _queued_adhoc(fleet)[0]["model"] == model, "(control) tier %s is accepted: %s" % (model, r)
+
+
+def test_adhoc_tiers_are_the_dispatch_hooks(fleet):
+    # Not a list of its own: the tiers the subagent dispatch hook names when it refuses a dispatch.
+    hook = (BIN / "executable_claude-dispatch-hook").read_text()
+    assert "(haiku, sonnet or opus)" in hook, "the dispatch hook still names its tiers so"
+    assert tuple(fleet.q.ADHOC_TIERS) == ("haiku", "sonnet", "opus"), fleet.q.ADHOC_TIERS
+
+
+@pytest.mark.parametrize("model", ["gpt-5", "fable", ""])
+def test_adhoc_serve_refuses_a_planted_unknown_model(fleet, model):
+    _root, proj = _adhoc_root(fleet)
+    _plant_adhoc(fleet, "r-ah-mod", proj, model=model)
+    fleet.serve()
+    check = "shape" if model == "" else "adhoc"
+    fleet.expect("r-ah-mod", "refused", check, "a planted model %r is refused" % model)
+
+
+def test_adhoc_prompt_is_bounded_and_never_cut(fleet):
+    _root, proj = _adhoc_root(fleet)
+    cap = fleet.q.ADHOC_PROMPT_MAX
+    ok = _adhoc(fleet, d=proj, prompt=_prompt_file(fleet, "x" * cap, "max.txt"))
+    assert ok.status == 0 and len(_queued_adhoc(fleet)[0]["prompt"]) == cap, "a prompt of exactly the cap is carried whole"
+    for p in fleet.queued():
+        p.unlink()
+    r = _adhoc(fleet, d=proj, prompt=_prompt_file(fleet, "x" * (cap + 1), "over.txt"))
+    assert r.status != 0 and str(cap) in r.out and not fleet.queued(), "one character more is refused: %s" % r
+    for text, label in (("  \n", "a blank prompt"),):
+        r = _adhoc(fleet, d=proj, prompt=_prompt_file(fleet, text, "blank.txt"))
+        assert r.status != 0 and not fleet.queued(), "%s is refused: %s" % (label, r)
+    r = _adhoc(fleet, d=proj, prompt=fleet.T / "nosuch.txt")
+    assert r.status != 0 and not fleet.queued(), "a prompt file that cannot be read is refused: %s" % r
+
+
+def test_adhoc_serve_refuses_a_planted_prompt_over_the_cap(fleet):
+    _root, proj = _adhoc_root(fleet)
+    _plant_adhoc(fleet, "r-ah-big", proj, prompt="x" * (fleet.q.ADHOC_PROMPT_MAX + 1))
+    fleet.serve()
+    fleet.expect("r-ah-big", "refused", "shape", "a planted prompt over the cap is refused by the shape check")
+
+
+def test_adhoc_prompt_is_read_at_request_time(fleet):
+    _root, proj = _adhoc_root(fleet)
+    f = _prompt_file(fleet)
+    assert _adhoc(fleet, d=proj, prompt=f).status == 0
+    f.write_text("something else entirely\n")
+    fleet.serve()
+    assert "something else entirely" not in "\n".join(_last_launch_argv(fleet)), \
+        "the launch carries the prompt as it was at request time, not the file as it is now"
+    assert "Report which ones are slow." in _last_launch_argv(fleet)[-1]
+
+
+def test_adhoc_valid_request_is_queued_served_audited_and_stopped_with_down(fleet):
+    import hashlib
+    _root, proj = _adhoc_root(fleet)
+    r = _adhoc(fleet, d=proj, model="sonnet")
+    assert r.status == 0, r
+    [doc] = _queued_adhoc(fleet)
+    name, rid = doc["name"], doc["id"]
+    assert re.fullmatch(r"adhoc-director-canonical-\d{8}T\d{6}-[0-9a-f]{4}", name), \
+        "the session gets a generated name under the reserved prefix, naming its requester: %s" % name
+    assert doc["prompt"] == ADHOC_TASK.strip() and doc["dir"] == os.path.realpath(proj), doc
+    fleet.serve()
+    fleet.expect(rid, "done", "", "a valid ad hoc request is served")
+    argv = _last_launch_argv(fleet)
+    assert argv[:3] == ["--bg", "-n", name] and argv[argv.index("--model") + 1] == "sonnet", argv
+    assert Path(str(fleet.log) + ".cwd").read_text().splitlines()[-1] == os.path.realpath(proj), \
+        "it is launched in the requested folder"
+    assert argv[-1].endswith(ADHOC_TASK.strip()) and name in argv[-1] and HUB in argv[-1], \
+        "the prompt is the task, after a line naming the session and its requester: %r" % argv[-1]
+    settings = json.loads(argv[argv.index("--settings") + 1])
+    assert "Edit(/%s/**)" % str(fleet.Q) in settings["permissions"]["deny"], \
+        "the session's file tools are denied the whole request queue: %s" % settings
+    assert not (fleet.Q / name).exists(), "an ad hoc session gets no request folder of its own"
+    sha = hashlib.sha256(ADHOC_TASK.strip().encode()).hexdigest()
+    [line] = audit_for(fleet, rid)
+    assert [line.get(k) for k in ("verb", "name", "requester", "outcome", "dir", "model", "prompt_sha256", "prompt_chars")] \
+        == ["adhoc", name, HUB, "done", os.path.realpath(proj), "sonnet", sha, len(ADHOC_TASK.strip())], line
+    assert "prompt" not in line, "the audit carries the prompt's hash and size, not its text: %s" % line
+    # status sees it, though the record does not name it
+    _adhoc_live_row(fleet, "ah000001", name, "s-ah1")
+    st = fleet.fc("status")
+    assert re.search(r"^%s\s+ADHOC" % re.escape(name), st.out, re.M), "status lists the live ad hoc session: %s" % st.out
+    # and `down` stops it, through the queue
+    d = fleet.request("down", name, "--reason", "done with it", "--as", HUB)
+    assert d.status == 0, "a down of a recorded ad hoc session is queued: %s" % d
+    fleet.serve()
+    [dn] = [p for p in fleet.Q.glob("%s/*.result.json" % HUB) if json.loads(p.read_text()).get("verb") == "down"]
+    res = json.loads(dn.read_text())
+    assert res["outcome"] == "done", "the down is served: %s" % res
+    assert "rm ah000001" in fleet.claude_calls(), "the session was stopped: %s" % fleet.claude_calls()
+    assert not (fleet.state / (name + ".tmproot")).exists(), "its scratch-root record is cleared once it is gone"
+
+
+def test_adhoc_down_of_an_unrecorded_adhoc_name_is_refused(fleet):
+    # The name alone proves nothing: anyone can start a session called adhoc-*. Only one the audit records
+    # the queue launching is stopped without a handoff gate.
+    name = "adhoc-director-canonical-20261211T000000-beef"
+    _adhoc_live_row(fleet, "ah000002", name, "s-ah2")
+    r = fleet.request("down", name, "--reason", "x", "--as", HUB)
+    assert r.status == 1 and not fleet.queued(), "request refuses a down of an unrecorded ad hoc name: %s" % r
+    fleet.plant("r-ah-un", "down", name, HUB)
+    fleet.serve()
+    fleet.expect("r-ah-un", "refused", "declared", "the runner refuses a planted down of an unrecorded ad hoc name")
+    t = fleet.fc("down", name)
+    assert t.status != 0 and "rm ah000002" not in fleet.claude_calls(), \
+        "from a terminal, the handoff gate still applies to an unrecorded one: %s" % t
+    fleet.add_audit(at=int(time.time()) - 60, id="r-old", verb="adhoc", name=name, requester=HUB, outcome="done", check=None)
+    t = fleet.fc("down", name)
+    assert t.status == 0 and "rm ah000002" in fleet.claude_calls(), \
+        "(control) once the audit records it, down stops it with no handoff: %s" % t
+
+
+def test_adhoc_down_from_a_seat_is_refused(fleet):
+    name = "adhoc-director-canonical-20261211T000000-cafe"
+    fleet.add_audit(at=int(time.time()) - 60, id="r-old", verb="adhoc", name=name, requester=HUB, outcome="done", check=None)
+    _adhoc_live_row(fleet, "ah000003", name, "s-ah3")
+    fleet.plant("r-ah-seat", "down", name, "alpha-canonical")
+    fleet.plant("r-ah-self", "down", name, name)
+    fleet.serve()
+    fleet.expect("r-ah-seat", "refused", "requester", "a seat outside request-any cannot stop an ad hoc session")
+    fleet.expect("r-ah-self", "refused", "requester", "nor can a request claiming to be from the session itself")
+
+
+@pytest.mark.parametrize("verb", ["up", "refresh", "resume", "init"])
+def test_adhoc_name_takes_no_verb_but_down(fleet, verb):
+    name = "adhoc-director-canonical-20261211T000000-f00d"
+    fleet.add_audit(at=int(time.time()) - 60, id="r-old", verb="adhoc", name=name, requester=HUB, outcome="done", check=None)
+    fleet.plant("r-ah-v", verb, name, HUB)
+    fleet.serve()
+    fleet.expect("r-ah-v", "refused", "declared", "a %s of an ad hoc session is refused" % verb)
+
+
+def test_adhoc_name_is_reserved_and_names_its_requester(fleet):
+    _root, proj = _adhoc_root(fleet)
+    _plant_adhoc(fleet, "r-ah-decl", proj, name="alpha-canonical")
+    _plant_adhoc(fleet, "r-ah-other", proj, name="adhoc-alpha-canonical-20261211T000000-0a1b")
+    _plant_adhoc(fleet, "r-ah-shape", proj, name="adhoc-director-canonical-x")
+    fleet.serve()
+    fleet.expect("r-ah-decl", "refused", "declared", "an ad hoc launch under a declared canonical's name is refused")
+    fleet.expect("r-ah-other", "refused", "declared", "an ad hoc name naming another requester is refused")
+    fleet.expect("r-ah-shape", "refused", "declared", "an ad hoc name not of the generated shape is refused")
+    assert "--bg" not in fleet.claude_calls(), fleet.claude_calls()
+
+
+def test_adhoc_cap_refuses_the_next_one(fleet):
+    _root, proj = _adhoc_root(fleet)
+    fleet.set_config("request-adhoc-max = 1")
+    _adhoc_live_row(fleet, "ah000004", "adhoc-director-canonical-20261211T000000-0001", "s-ah4")
+    _plant_adhoc(fleet, "r-ah-cap", proj)
+    fleet.serve()
+    fleet.expect("r-ah-cap", "refused", "adhoc-cap", "a live ad hoc session at a cap of 1 refuses the next")
+    fleet.set_config("request-adhoc-max = 2")
+    _plant_adhoc(fleet, "r-ah-cap2", proj)
+    fleet.serve()
+    fleet.expect("r-ah-cap2", "done", "", "control: under the cap it is served")
+
+
+def test_adhoc_cap_counts_launches_earlier_in_the_same_pass(fleet):
+    # A launched session may not be listed yet when the next request is checked; the pass counts its own.
+    _root, proj = _adhoc_root(fleet)
+    fleet.set_config("request-adhoc-max = 1")
+    _plant_adhoc(fleet, "r-ah-p1", proj, name="adhoc-director-canonical-20261211T000000-0aa1")
+    _plant_adhoc(fleet, "r-ah-p2", proj, name="adhoc-director-canonical-20261211T000000-0aa2")
+    fleet.serve()
+    fleet.expect("r-ah-p1", "done", "", "the first is served")
+    fleet.expect("r-ah-p2", "refused", "adhoc-cap", "the second, in the same pass, is at the cap")
+
+
+def test_adhoc_cap_default_and_off(fleet):
+    _root, proj = _adhoc_root(fleet)
+    assert fleet.q.DEFAULTS["request-adhoc-max"] == "3", "the default cap is 3"
+    for i in range(3):
+        _adhoc_live_row(fleet, "ah00001%d" % i, "adhoc-director-canonical-20261211T000000-000%d" % i, "s-ah1%d" % i)
+    _plant_adhoc(fleet, "r-ah-d", proj)
+    fleet.serve()
+    fleet.expect("r-ah-d", "refused", "adhoc-cap", "three live ad hoc sessions are at the default cap")
+    fleet.set_config("request-adhoc-max = none")
+    _plant_adhoc(fleet, "r-ah-n", proj)
+    fleet.serve()
+    fleet.expect("r-ah-n", "done", "", "request-adhoc-max = none sets no cap")
+    fleet.set_config("request-adhoc-max = 0")
+    _plant_adhoc(fleet, "r-ah-z", proj)
+    fleet.serve()
+    fleet.expect("r-ah-z", "refused", "adhoc-cap", "request-adhoc-max = 0 refuses every one")
+
+
+def test_adhoc_kickoff_is_not_a_typed_prompt(fleet):
+    # The kickoff the launch composes is not a human typing, so it must not hold a `down` for five minutes.
+    _root, proj = _adhoc_root(fleet)
+    _plant_adhoc(fleet, "r-ah-k", proj)
+    fleet.serve()
+    kickoff = _last_launch_argv(fleet)[-1]
+    e = {"type": "user", "isSidechain": False, "timestamp": _iso(time.time()), "message": {"role": "user", "content": kickoff}}
+    assert fleet.q.typed_prompt_text(e) == "", "the ad hoc kickoff is not counted as typed: %r" % kickoff[:120]
+
+
+def test_adhoc_launch_verb_is_the_runners_alone(fleet):
+    # Everything else about the call is valid, so only the runner's mark stands between it and a launch.
+    _root, proj = _adhoc_root(fleet)
+    args = ("adhoc", "adhoc-director-canonical-20261211T000000-0abc", "--dir", os.path.realpath(proj), "--model", "sonnet")
+    env = {"FLEET_VERB_PROMPT": "go", "FLEET_VERB_MESSAGE_FROM": HUB}
+    r = fleet.fc(*args, env=env)
+    assert r.status != 0 and "--bg" not in fleet.claude_calls() and "run only by the request runner" in r.out, \
+        "the launch verb refuses outside the runner, naming `request adhoc`: %s" % r
+    ok = fleet.fc(*args, env=dict(env, FLEET_VERB_FROM_RUNNER="1"))
+    assert ok.status == 0 and "-n adhoc-director-canonical-20261211T000000-0abc" in fleet.claude_calls(), \
+        "(control) the same call from the runner launches: %s" % ok
+
+
+def test_help_names_the_adhoc_request(fleet):
+    h = fleet.fc("help").out
+    assert "request adhoc" in h and "request-adhoc-max" in h, "help names the request and its cap"
+
+
 # ================================================================= mutants
 
 def make_mutant(directory, find, replace):
@@ -4485,6 +4857,36 @@ MUTANTS = [
     ("work-since-off", "the work-since-park refusal is removed",
      "    if calls > WORK_SINCE_PARK_MAX:", "    if False:",
      "test_serve_a_session_with_41_tool_calls_after_its_park_waits"),
+    # --- ad hoc sessions: each check whole, then its conditions one at a time
+    _off("adhoc", "an ad hoc launch outside the fleet root is served", "test_adhoc_serve_refuses_a_planted_dir_outside_the_fleet_root[outside]"),
+    _off("adhoc_cap", "the ad hoc cap is not applied", "test_adhoc_cap_refuses_the_next_one"),
+    ("adhoc-resolved", "a stored dir holding a link that lands inside the root is served",
+     "    if real != d:\n", "    if False:\n", "test_adhoc_serve_refuses_a_planted_dir_with_a_link_inside_the_root"),
+    ("adhoc-root-itself", "the fleet root itself is accepted as an ad hoc folder",
+     "if real == root or os.path.commonpath([root, real]) != root:", "if os.path.commonpath([root, real]) != root:",
+     "test_adhoc_serve_refuses_a_planted_dir_outside_the_fleet_root[the root itself]"),
+    ("adhoc-model", "any model is accepted for an ad hoc session",
+     "    if model not in accepted:\n", "    if False:\n", "test_adhoc_serve_refuses_a_planted_unknown_model[gpt-5]"),
+    ("adhoc-requester", "a seat outside request-any may start an ad hoc session",
+     '        if req["requester"] in as_list(ctx.cfg["request-any"]):\n            return None\n        return (f"\'{req[\'requester\']}\' asked to {req[\'verb\']} \'{req[\'name\']}\': an ad hoc',
+     '        if True:\n            return None\n        return (f"\'{req[\'requester\']}\' asked to {req[\'verb\']} \'{req[\'name\']}\': an ad hoc',
+     "test_adhoc_serve_refuses_a_planted_request_from_outside_request_any"),
+    ("adhoc-down-audit", "a down of an adhoc- name the audit does not record is served",
+     '    if verb == "down" and not adhoc_launched(name, audit):', '    if False:',
+     "test_adhoc_down_of_an_unrecorded_adhoc_name_is_refused"),
+    ("adhoc-name-requester", "an ad hoc name naming another requester is served",
+     " or not name.startswith(f\"{ADHOC_PREFIX}{req.get('requester')}-\"):", ":",
+     "test_adhoc_name_is_reserved_and_names_its_requester"),
+    ("adhoc-other-verbs", "an up of an ad hoc session is not refused by name",
+     '    elif verb != "down":\n', '    elif False:\n', "test_adhoc_name_takes_no_verb_but_down[up]"),
+    ("adhoc-cap-pass", "the cap does not count launches earlier in the same pass",
+     '    names |= {str(a.get("name")) for a in ctx.audit', '    names |= set() or {str(a.get("name")) for a in []',
+     "test_adhoc_cap_counts_launches_earlier_in_the_same_pass"),
+    ("adhoc-kickoff", "the ad hoc kickoff counts as a typed prompt",
+     " or ADHOC_LAUNCH_PROMPT.match(text)", "", "test_adhoc_kickoff_is_not_a_typed_prompt"),
+    ("adhoc-prompt-cap", "a planted prompt over the cap passes the shape check",
+     '        if len(req["prompt"]) > ADHOC_PROMPT_MAX:\n', '        if False:\n',
+     "test_adhoc_serve_refuses_a_planted_prompt_over_the_cap"),
 ]
 
 
