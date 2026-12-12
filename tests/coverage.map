@@ -79,6 +79,13 @@ slow test-fleet-slot.py
 # slot held), so `nightly` may print that it measured fast alone. Declared on the loaded figure, as
 # seam-probe's lifecycle half is. Critical: see below.
 slow test-hook-doctor.sh
+# fleet-readout: 146 s in the workstation's nightly of 2026-12-12 03:59 and 266 s in the home Mac's of
+# 05:36, both uncached among the night's other suites (Nx flagged it flaky on the Mac); 58 s alone at
+# rest on the workstation (2026-12-12 06:27). Declared on the loaded figure, as hook-doctor's is.
+slow test-fleet-readout.py
+# git-lockfile-lint: slow on the Mac only, 63 s in the home Mac's nightly of 2026-12-12 05:36; under 60 s
+# in the workstation's of 03:59, so `nightly` there may print that this declaration measured fast.
+slow test-git-lockfile-lint.py
 
 # --- the apply's critical suites: these slow suites stay in pre-apply ------------------------------
 # Decided 2026-12-01: fast and mission-critical suites stay in pre; the other slow suites are
@@ -212,7 +219,7 @@ test-fleet-slot.py                  private_dot_local/bin/executable_fleet-slot 
 test-disk-audit.py                  private_dot_local/bin/executable_disk-audit
 test-fleet-wait.py                  private_dot_local/bin/executable_fleet-wait
 test-scratch-expiring.py            private_dot_local/bin/executable_scratch-expiring
-test-start-user-timers.py           run_onchange_after_start-user-timers.sh.tmpl dot_config/systemd/user/*.timer dot_config/systemd/user/disk-audit.service dot_config/systemd/user/machine-snapshot.service dot_config/systemd/user/timers.target.wants/* .chezmoi.toml.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/**
+test-start-user-timers.py           run_onchange_after_start-user-timers.sh.tmpl dot_config/systemd/user/*.timer dot_config/systemd/user/disk-audit.service dot_config/systemd/user/machine-snapshot.service dot_config/systemd/user/timers.target.wants/* .chezmoi.toml.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/** .chezmoiremove
 test-git-branch-gone.py             private_dot_local/bin/executable_git-branch-gone
 test-launchagent-status.py          private_dot_local/bin/executable_launchagent-status
 test-launchagent-reload.py          private_Library/LaunchAgents/* run_onchange_after_reload-launchagents.sh.tmpl run_onchange_after_load-disk-audit-agent.sh.tmpl run_onchange_after_load-machine-snapshot-agent.sh.tmpl run_onchange_after_load-nightly-audit-agent.sh.tmpl private_dot_local/bin/executable_machine-snapshot .chezmoi.toml.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/**
@@ -231,7 +238,7 @@ test-register-json.py               private_dot_local/bin/executable_register
 test-run-repo-gates.sh              private_dot_local/bin/executable_run-repo-gates private_dot_local/bin/executable_leak-guard private_dot_local/bin/executable_hook-launcher private_dot_local/bin/executable_fleet-decl
 test-skill-externals-sync.sh        private_dot_local/bin/executable_skill-externals-sync
 test-spell-capture.sh               private_dot_local/bin/executable_spell-capture
-test-ui-shot.sh                     private_dot_local/bin/executable_ui-shot private_dot_local/share/ui-shot/capture.cjs
+test-ui-shot.sh                     private_dot_local/bin/executable_ui-shot private_dot_local/share/ui-shot/capture.cjs package.json
 test-typo-lint.py                   private_dot_local/bin/executable_typo-lint private_dot_local/bin/executable_hook-launcher private_dot_local/bin/executable_fleet-decl dot_gitconfig
 test-us-spelling-lint.sh            private_dot_local/bin/executable_us-spelling-lint private_dot_local/bin/executable_fleet-decl
 test-bootstrap-mac.py               bootstrap-mac.sh
