@@ -8,6 +8,7 @@ _TMP=${TMPDIR:-/tmp}; _TMP=${_TMP%/}   # explicit mktemp templates: macOS mktemp
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 TOOL="$here/../private_dot_local/bin/executable_ui-shot"
+HELPER="$here/../private_dot_local/share/ui-shot/capture.cjs"
 d=$(mktemp -d "$_TMP/test-ui-shot.XXXXXX"); trap 'rm -rf "$d"' EXIT
 pass=0
 
@@ -38,8 +39,8 @@ out=$(sh "$TOOL" "file:///dev/null" 2>&1 || true); cd "$_cwd"
 case "$out" in *"rather than globally"*) ;; *) echo "FAIL: does not say to install project-locally"; exit 1 ;; esac
 echo "ok:   names the fix (install project-locally)"; pass=$((pass+1))
 
-grep -q 'headless' "$TOOL" || { echo "FAIL: no headless guarantee in the tool"; exit 1; }
-grep -q 'deviceScaleFactor' "$TOOL" || { echo "FAIL: native-scale capture regressed -- a scaled crop cannot show a 1px border"; exit 1; }
+grep -q 'headless' "$HELPER" || { echo "FAIL: no headless guarantee in the tool"; exit 1; }
+grep -q 'deviceScaleFactor' "$HELPER" || { echo "FAIL: native-scale capture regressed -- a scaled crop cannot show a 1px border"; exit 1; }
 echo "ok:   still captures at native scale (deviceScaleFactor)"; pass=$((pass+1))
 
 # Count what actually ran. A harness that reports a number it did not derive is the same defect
@@ -49,11 +50,11 @@ echo "ok:   still captures at native scale (deviceScaleFactor)"; pass=$((pass+1)
 # exit 0 it leaves the reviewer holding only the full-page shot -- which is the scaled-down false
 # confidence this tool exists to remove. It would fail back INTO the original bug, quietly,
 # reporting success. Found validating against real pages, 2026-08-30.
-grep -q 'missed > 0' "$TOOL" \
+grep -q 'missed > 0' "$HELPER" \
   || { echo "FAIL: a no-match selector no longer fails the run"; exit 1; }
 echo "ok:   a --selector matching nothing is a failure, not a note"; pass=$((pass+1))
 
-grep -q 'colorScheme' "$TOOL" \
+grep -q 'colorScheme' "$HELPER" \
   || { echo "FAIL: no prefers-color-scheme emulation"; exit 1; }
 echo "ok:   can render under a prefers-color-scheme condition"; pass=$((pass+1))
 
@@ -111,6 +112,23 @@ STUB
     echo "FAIL: the browser is launched headed"; exit 1
   fi
   echo "ok:   the browser is not launched headed (functional)"; pass=$((pass+1))
+  # The Node script is a shipped file found relative to the tool's own path, not a here-document
+  # (whose temp file once failed to be created). A copy of the tool in a tree with no helper beside
+  # it must fail naming the path; a copy beside a stub helper must run the stub.
+  mkdir -p "$d/nohelper/bin"; cp "$TOOL" "$d/nohelper/bin/ui-shot"
+  out=$( cd "$proj" && sh "$d/nohelper/bin/ui-shot" "file:///stub" --out "$d/o3" 2>&1 ) && _g=0 || _g=$?
+  [ "$_g" -ne 0 ] || { echo "FAIL: a missing helper still exits 0"; exit 1; }
+  case "$out" in *"$d/nohelper/bin/../share/ui-shot/capture.cjs"*) ;; *) echo "FAIL: missing helper not named in: $out"; exit 1 ;; esac
+  echo "ok:   a missing capture helper fails non-zero and names its path (functional)"; pass=$((pass+1))
+  mkdir -p "$d/stubbed/bin" "$d/stubbed/share/ui-shot"; cp "$TOOL" "$d/stubbed/bin/ui-shot"
+  printf '%s\n' "require('fs').writeFileSync(process.argv[3] + '/marker', 'ran');" > "$d/stubbed/share/ui-shot/capture.cjs"
+  ( cd "$proj" && sh "$d/stubbed/bin/ui-shot" "file:///stub" --out "$d/o4" >/dev/null 2>&1 )
+  [ "$(cat "$d/o4/marker" 2>/dev/null)" = ran ] || { echo "FAIL: the tool did not run ../share/ui-shot/capture.cjs"; exit 1; }
+  echo "ok:   the tool runs the helper beside it (functional)"; pass=$((pass+1))
+  ln -s "$d/stubbed/bin/ui-shot" "$d/link-ui-shot"
+  ( cd "$proj" && sh "$d/link-ui-shot" "file:///stub" --out "$d/o5" >/dev/null 2>&1 )
+  [ "$(cat "$d/o5/marker" 2>/dev/null)" = ran ] || { echo "FAIL: a symlinked tool did not find its helper"; exit 1; }
+  echo "ok:   a symlinked tool resolves its helper through the link (functional)"; pass=$((pass+1))
 else
   echo "skip: node not installed; functional selector checks not run"
 fi

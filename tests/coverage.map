@@ -231,7 +231,7 @@ test-register-json.py               private_dot_local/bin/executable_register
 test-run-repo-gates.sh              private_dot_local/bin/executable_run-repo-gates private_dot_local/bin/executable_leak-guard private_dot_local/bin/executable_hook-launcher private_dot_local/bin/executable_fleet-decl
 test-skill-externals-sync.sh        private_dot_local/bin/executable_skill-externals-sync
 test-spell-capture.sh               private_dot_local/bin/executable_spell-capture
-test-ui-shot.sh                     private_dot_local/bin/executable_ui-shot
+test-ui-shot.sh                     private_dot_local/bin/executable_ui-shot private_dot_local/share/ui-shot/capture.cjs
 test-typo-lint.py                   private_dot_local/bin/executable_typo-lint private_dot_local/bin/executable_hook-launcher private_dot_local/bin/executable_fleet-decl dot_gitconfig
 test-us-spelling-lint.sh            private_dot_local/bin/executable_us-spelling-lint private_dot_local/bin/executable_fleet-decl
 test-bootstrap-mac.py               bootstrap-mac.sh

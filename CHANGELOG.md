@@ -32,6 +32,17 @@ Entries are newest first.
 
 ---
 
+## 2026-12-11 (ui-shot ships its Node script as a file; nothing to do)
+
+`ui-shot` wrote its Node capture script from a here-document into a temp file, which once failed
+with `cannot create temp file for here document`. The script is now the deployed file
+`~/.local/share/ui-shot/capture.cjs`, found relative to the tool's own path; a missing file fails
+naming the path. The script's content is unchanged. `ui-shot --help` and skill `visual-review` also
+record a report from macOS (Playwright 1.58.2): inside a sandboxed session Chromium dies at launch
+with `bootstrap_check_in ... Permission denied (1100)`, a Mach lookup the sandbox refuses and no grant
+covers; running the project's own Playwright through a command the machine excludes from the sandbox
+worked. Nothing for an adopted machine to do beyond the apply.
+
 ## 2026-12-11 (fleet-canonicals dedupe exits 1 when a duplicate stays; nothing to do)
 
 `dedupe` exited 0 even when it closed nothing, which read as a completed dedupe. It now exits 1 when

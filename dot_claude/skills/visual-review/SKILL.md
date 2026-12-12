@@ -61,6 +61,14 @@ capture is ready.
 - **A selector that matches nothing exits non-zero.** Read the exit status: otherwise you are left
   holding only the scaled-down full page, which is the failure this skill exists to prevent.
 
+## Chromium dies at launch on macOS inside the sandbox
+
+Reported from macOS with Playwright 1.58.2 (not measured on every build): in a sandboxed session,
+Chromium exits at launch with `bootstrap_check_in ... Permission denied (1100)` and then SIGTRAP.
+That is the macOS sandbox refusing a Mach service lookup; no sandbox filesystem or network grant
+covers it. What worked: run the project's own Playwright outside the sandbox, through a command the
+machine excludes from the sandbox. `ui-shot` adds no flag for this.
+
 ## Headless only — for any browser automation, not just ui-shot
 
 **Never run Playwright (or anything else) in a mode that opens visible windows without asking
