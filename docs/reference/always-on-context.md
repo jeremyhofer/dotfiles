@@ -41,7 +41,9 @@ Two more limits:
 
 Classes: **HARNESS**, Claude Code's own prompt or tool text already says it; **TOOL**, a tool or MCP
 server delivers it to the session itself; **DUP**, another always-on file already says it, so one
-copy is enough; **LISTING**, a skill description nobody uses, taking listing room from one that is.
+copy is enough; **LISTING**, a skill description nobody uses, taking listing room from one that is;
+**EVIDENCE**, the incident narrative beside a rule, removed after a removal probe found the rule
+followed as well without it.
 
 | What was removed | Class | Evidence | Checked on |
 | --- | --- | --- | --- |
@@ -52,6 +54,7 @@ copy is enough; **LISTING**, a skill description nobody uses, taking listing roo
 | Project files restating a global rule (research a question needs without asking first; a check never seen to fail proves nothing) | DUP | The global layer states each rule, and every session in the project loads it | 2.1.346, 2026-12-11 |
 | A second full copy of a rule kept in two always-on files (cited checks; the pause rule's precedence; spelling at commit; a procedure done twice gets a tool; who writes the dotfiles; the signing rule). One file owns the rule, the other keeps a pointer or nothing | DUP | Both copies load into every session; the owning copy was kept whole | 2.1.346, 2026-12-11 |
 | Descriptions of bundled skills nobody on these machines invokes, set to name-only with the `skillOverrides` setting: `claude-api`, `claude-approvals`, `dataviz`, `eval-builder`, `fewer-permission-prompts`, `keybindings-help`, `loop`, `plugin-authoring`, `run`, `schedule`, `simplify`, `update-config`, `workflow-authoring` | LISTING | Invocations across every transcript on the workstation: at most 4 each, most 0. The listing stays at its cap; the room went to ten skills that had been name-only. Kept with a description: skills whose description carries a guardrail (e.g. "never call it yourself", "only when asked"), which a bare name drops | 2.1.346, 2026-12-11 |
+| `standards/corrections.md`'s incident narratives and its "why the obvious check misses it" explanations (9,488 bytes to 5,309). Kept: every rule, the six-layer table's layers and relations, each "How to apply", and one clause saying why the author of a correction misses its stale copy | EVIDENCE | A removal probe on a no-shell copy of the reverse-direction scenario, 10 runs per arm, graded from the page's end state: body corrected 0 of 10 without the file, 10 of 10 with it, 9 of 10 with the stripped file (two-sided p = 1 against the full file; the one miss did the reverse check and asked before editing). Ten runs exclude only a large loss, and the scenario reaches only the reverse check and layer 2, not the rules beside most of the removed text | 2.1.346, 2026-12-12 |
 
 Re-check an entry when Claude Code changes the text it rests on: a HARNESS entry when the tool
 description changes, a LISTING entry when the listing's cap or ordering changes. The generated
@@ -64,8 +67,9 @@ settings layer, not a shared one.
 ## 2. What still must be said
 
 Each of these fails with no signal from inside the task. They are kept on that argument, not on a
-measurement that the model fails without them: only a removal probe would show that, and none has
-been run on them yet.
+measurement that the model fails without them: only a removal probe would show that, and one has
+been run, on the correction rule alone (every session missed the stale page without the rule, none
+with it; the EVIDENCE row above).
 
 - **Verify before asserting, with the cheapest check that could falsify the claim**, and never relay
   another agent's claim unchecked. A wrong claim reads exactly like a right one.
@@ -99,8 +103,10 @@ been run on them yet.
 ## 3. Not yet decided
 
 - **Incident narratives** ("Measured: ..." paragraphs and dated quotes beside a rule): kept until a
-  removal probe shows the rule is followed as well without them. The setup's standards say the
-  measurement is given with each rule because the evidence is why the rule exists.
+  removal probe shows the rule is followed as well without them, then removed without a further
+  decision. The setup's standards say the measurement is given with each rule because the evidence
+  is why the rule exists. `corrections.md`'s went on such a probe (the EVIDENCE row); every other
+  file's are still in place.
 - **Situational rules** (deleting a merged branch on every remote, register filing, settings-change
   timing, knowledge-base writing, worktree removal): candidates to move into the skill each one fires
   with, once that skill passes a reached-for test and still carries a description in the listing.
