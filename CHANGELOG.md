@@ -32,6 +32,15 @@ Entries are newest first.
 
 ---
 
+## 2026-12-12 (a new skill: `browser-support`)
+
+No action. A new skill, `browser-support`, holds the assessment a browser-compatibility decision
+carries to the human: who is covered and who is not, as a share of global use and against the
+project's browser floor, citing the dataset and its version. It defines browserslist, caniuse-lite
+and Baseline's two dates (widely available is 30 months after newly available, never a first-support
+date), and gives a Node snippet, run from the project's own install, that reads a feature's coverage,
+its first full-support version per browser and the floor browsers lacking it.
+
 ## 2026-12-11 (ui-shot ships its Node script as a file; nothing to do)
 
 `ui-shot` wrote its Node capture script from a here-document into a temp file, which once failed
