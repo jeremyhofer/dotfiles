@@ -27,8 +27,15 @@ What is held:
 * a project's fingerprint file (`~/.dotlocal/git-secret-scan/<path>/gitleaksignore`) allows the
   findings it lists and no other, names itself on every run it applies to, covers every worktree
   of the project, applies to no other project, and leaves the repository's own .gitleaksignore in
-  force.
+  force;
+* a project's rule allowances (`~/.dotlocal/git-secret-scan/<path>/rule-allowances.json`) switch
+  the named rules off in the listed paths for the floor scan only, and are printed on every run:
+  the same rule outside those paths, and another rule inside them, are still refused, as is the
+  repository's own config pass; every malformed entry kind refuses, naming the entry; a gitleaks
+  that ignores `targetRules` (simulated by a wrapper) is detected and refused, and one that fails
+  on the generated config refuses.
 """
+import json
 import os
 import shutil
 import stat
@@ -41,6 +48,7 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 TOOL = ROOT / "private_dot_local/bin/executable_git-secret-scan"
 FILTER = ROOT / "private_dot_local/share/git-secret-scan/executable_merge-filter"
+RULES = ROOT / "private_dot_local/share/git-secret-scan/executable_rule-allowances"
 LAUNCHER = ROOT / "private_dot_local/bin/executable_hook-launcher"
 FLOOR = ROOT / "dot_config/gitleaks/floor.toml"
 GITCONFIG = ROOT / "dot_gitconfig"
@@ -65,9 +73,11 @@ def env(tmp_path):
     shutil.copy(TOOL, home / ".local/bin/git-secret-scan")
     shutil.copy(LAUNCHER, home / ".local/bin/hook-launcher")
     shutil.copy(FILTER, home / ".local/share/git-secret-scan/merge-filter")
+    shutil.copy(RULES, home / ".local/share/git-secret-scan/rule-allowances")
     shutil.copy(FLOOR, home / ".config/gitleaks/floor.toml")
     for f in (home / ".local/bin/git-secret-scan", home / ".local/bin/hook-launcher",
-              home / ".local/share/git-secret-scan/merge-filter"):
+              home / ".local/share/git-secret-scan/merge-filter",
+              home / ".local/share/git-secret-scan/rule-allowances"):
         f.chmod(0o755)
     cfg = tmp_path / "gitconfig"
     cfg.write_text("[user]\n\tname = T\n\temail = t@example.invalid\n[commit]\n\tgpgsign = false\n"
@@ -477,6 +487,185 @@ def test_another_projects_file_does_not_apply(env):
     git(env[1], repo, "add", "a.txt")
     before = head(env, repo)
     refused(env, repo, before, commit(env, repo, "-m", "wrong project"))
+
+
+# --- the per-project rule allowances ------------------------------------------------------------
+
+GH = "gh" + "p_" + "aB3dE5gH7jK9mN1pQ3sT5vX7zA9cE1gH3jK5"  # a fake GitHub token, rule github-pat
+FIXTURES = {"rules": ["age-secret-key"],
+            "paths": ["tests/fixtures/**", "docs/*.md", "lib/**/samples/*.txt"],
+            "reason": "sample identities from the tool's own documentation"}
+
+
+# The secrets below follow `k=`, not `key=`: after `key=` the generic-api-key rule matches an age
+# identity too, and an allowance for one rule leaves the other's finding standing.
+
+
+def allowances(env, repo: Path, data):
+    home, _ = env
+    path = home / ".dotlocal/git-secret-scan" / repo.relative_to(home) / "rule-allowances.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(data if isinstance(data, str) else json.dumps(data))
+    return path
+
+
+def stage(env, repo, name, text):
+    write(repo, name, text)
+    git(env[1], repo, "add", "--", name)
+
+
+def test_an_allowed_rule_in_a_listed_path_commits_and_is_printed(env):
+    repo = new_repo(env)
+    allowances(env, repo, [FIXTURES])
+    stage(env, repo, "tests/fixtures/deep/id.txt", f"k={S1}\n")
+    stage(env, repo, "docs/guide.md", f"k={S2}\n")
+    stage(env, repo, "lib/a/b/samples/id.txt", f"k={S3}\n")
+    stage(env, repo, "lib/samples/id.txt", f"k={S4}\n")
+    before = head(env, repo)
+    p = commit(env, repo, "-m", "allowed")
+    committed(env, repo, before, p)
+    line = [ln for ln in p.stderr.splitlines() if "allowing rule" in ln]
+    assert len(line) == 1, p.stderr
+    for part in ("age-secret-key", "tests/fixtures/**", "docs/*.md", "src/proj", FIXTURES["reason"]):
+        assert part in line[0], (part, line[0])
+
+
+@pytest.mark.parametrize("name", ["src/id.txt", "docs/sub/guide.md", "tests/fixtures.txt",
+                                  "other/tests/fixtures/id.txt", "lib/a/samples/sub/id.txt"])
+def test_the_allowed_rule_outside_the_listed_paths_is_refused(env, name):
+    repo = new_repo(env)
+    allowances(env, repo, [FIXTURES])
+    stage(env, repo, name, f"k={S1}\n")
+    before = head(env, repo)
+    refused(env, repo, before, commit(env, repo, "-m", "outside"))
+
+
+def test_another_rule_in_a_listed_path_is_refused(env):
+    repo = new_repo(env)
+    allowances(env, repo, [FIXTURES])
+    stage(env, repo, "tests/fixtures/token.txt", f"t={GH}\n")
+    before = head(env, repo)
+    p = commit(env, repo, "-m", "other rule")
+    refused(env, repo, before, p)
+    assert "github-pat" in p.stderr
+
+
+def test_the_repositorys_own_config_pass_is_unchanged(env):
+    """An allowance applies to the floor scan only: a repository config that extends the defaults
+    still finds the allowed rule there."""
+    repo = new_repo(env)
+    allowances(env, repo, [FIXTURES])
+    stage(env, repo, ".gitleaks.toml", "[extend]\nuseDefault = true\n")
+    stage(env, repo, "tests/fixtures/id.txt", f"k={S1}\n")
+    before = head(env, repo)
+    p = commit(env, repo, "-m", "repo config")
+    refused(env, repo, before, p)
+    assert ".gitleaks.toml found" in p.stderr
+
+
+MALFORMED = {
+    "no rules": {"paths": ["tests/**"], "reason": "r"},
+    "no paths": {"rules": ["age-secret-key"], "reason": "r"},
+    "no reason": {"rules": ["age-secret-key"], "paths": ["tests/**"]},
+    "empty reason": {"rules": ["age-secret-key"], "paths": ["tests/**"], "reason": "  "},
+    "empty rules": {"rules": [], "paths": ["tests/**"], "reason": "r"},
+    "rule all": {"rules": ["all"], "paths": ["tests/**"], "reason": "r"},
+    "rule star": {"rules": ["*"], "paths": ["tests/**"], "reason": "r"},
+    "rule wildcard": {"rules": ["generic-*"], "paths": ["tests/**"], "reason": "r"},
+    "value regex": {"rules": ["age-secret-key"], "paths": ["tests/**"], "reason": "r",
+                    "regexes": ["AGE-.*"]},
+    "stopwords": {"rules": ["age-secret-key"], "paths": ["tests/**"], "reason": "r",
+                  "stopwords": ["x"]},
+    "unknown key": {"rules": ["age-secret-key"], "paths": ["tests/**"], "reason": "r",
+                    "commits": ["abc"]},
+    **{f"path {g!r}": {"rules": ["age-secret-key"], "paths": [g], "reason": "r"}
+       for g in ("*", "**", "**/*", ".", "", "./", "/", "*/**", "**/*.*", "?", "/etc/x",
+                 "../x", "tests/../x", "tests//x", "tests/[ab]", "a**b/x", "src\\x")},
+}
+
+
+@pytest.mark.parametrize("kind", sorted(MALFORMED))
+def test_a_malformed_entry_refuses_and_names_the_entry(env, kind):
+    repo = new_repo(env)
+    good = {"rules": ["github-pat"], "paths": ["vendor/**"], "reason": "ok"}
+    path = allowances(env, repo, [good, MALFORMED[kind]])
+    stage(env, repo, "clean.txt", "nothing secret\n")
+    before = head(env, repo)
+    p = commit(env, repo, "-m", "clean change")
+    refused(env, repo, before, p)
+    assert "entry 2" in p.stderr and str(path) in p.stderr, p.stderr
+    assert "allowing rule" not in p.stderr
+
+
+@pytest.mark.parametrize("text", ["not json", "[]", "{}"])
+def test_an_unreadable_or_empty_file_refuses(env, text):
+    repo = new_repo(env)
+    allowances(env, repo, text)
+    stage(env, repo, "clean.txt", "nothing secret\n")
+    before = head(env, repo)
+    refused(env, repo, before, commit(env, repo, "-m", "clean change"))
+
+
+def fake_gitleaks(env, mode):
+    """A gitleaks on PATH that wraps the real one: `strip-target` drops every targetRules line
+    from the configs it is given (a gitleaks that ignores the key, keeping the paths); `fail-dir`
+    exits 2 for a directory scan."""
+    home, e = env
+    real = shutil.which("gitleaks", path=e["PATH"])
+    bindir = home / "fakebin"
+    bindir.mkdir()
+    (bindir / "gitleaks").write_text(f'''#!/usr/bin/env python3
+import os, sys, tempfile
+args = sys.argv[1:]
+if {mode!r} == "fail-dir" and args[:1] == ["dir"]:
+    sys.exit(2)
+if {mode!r} == "strip-target":
+    for i, a in enumerate(args):
+        if a in ("--config", "-c") and i + 1 < len(args):
+            text = open(args[i + 1]).read()
+            if "targetRules" in text:
+                fd, p = tempfile.mkstemp(suffix=".toml")
+                os.write(fd, "".join(l for l in text.splitlines(True)
+                                     if not l.startswith("targetRules")).encode())
+                os.close(fd)
+                args[i + 1] = p
+os.execv({real!r}, [{real!r}] + args)
+''')
+    (bindir / "gitleaks").chmod(0o755)
+    e["PATH"] = f"{bindir}{os.pathsep}{e['PATH']}"
+
+
+def test_a_gitleaks_ignoring_target_rules_is_detected_and_refused(env):
+    repo = new_repo(env)
+    allowances(env, repo, [FIXTURES])
+    fake_gitleaks(env, "strip-target")
+    stage(env, repo, "tests/fixtures/token.txt", f"t={GH}\n")
+    before = head(env, repo)
+    p = commit(env, repo, "-m", "widened")
+    refused(env, repo, before, p)
+    assert "targetRules" in p.stderr, p.stderr
+
+
+def test_a_gitleaks_failing_on_the_generated_config_refuses(env):
+    repo = new_repo(env)
+    allowances(env, repo, [FIXTURES])
+    fake_gitleaks(env, "fail-dir")
+    stage(env, repo, "clean.txt", "nothing secret\n")
+    before = head(env, repo)
+    p = commit(env, repo, "-m", "clean change")
+    refused(env, repo, before, p)
+    assert "could not use the generated config" in p.stderr, p.stderr
+
+
+def test_a_probe_path_the_floor_skips_is_not_a_widening(env):
+    """gitleaks' defaults skip image files everywhere, so a planted probe there is never found;
+    that must not be read as a gitleaks that ignores targetRules."""
+    repo = new_repo(env)
+    allowances(env, repo, [{"rules": ["age-secret-key"], "paths": ["assets/**/*.png"],
+                            "reason": "test images"}])
+    stage(env, repo, "clean.txt", "nothing secret\n")
+    before = head(env, repo)
+    committed(env, repo, before, commit(env, repo, "-m", "clean change"))
 
 
 if __name__ == "__main__":

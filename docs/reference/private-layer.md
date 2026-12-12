@@ -575,8 +575,7 @@ hook passes it to gitleaks with `--gitleaks-ignore-path` on both of its scans, a
 allowance is never silent. It adds to the repository's own `.gitleaksignore` and never replaces it:
 measured on gitleaks 8.30.1, a scan given `-i <file>` still reads the scanned directory's
 `.gitleaksignore`, from any working directory, and a path that does not exist is ignored. Only
-fingerprints go here; a rule switched off for a path is a separate question this file does not
-answer.
+fingerprints go in this file; a rule switched off for a path goes in `rule-allowances.json`, below.
 
 **The key** (`<project>` above) is the path of the project's main worktree relative to `HOME`:
 the repository's common git directory (`git rev-parse --git-common-dir`) without its final `/.git`,
@@ -605,6 +604,73 @@ without `--redact` stores the secret itself.
 Without the file nothing changes: the repository's own allowances are the only ones. To check one,
 stage the finding in any worktree of the project and run `git-secret-scan` there: the line naming the
 file appears, and the listed finding no longer refuses.
+
+### Rule allowances: `rule-allowances.json`
+
+A fingerprint allows one finding on one line. Where a project holds many findings of one kind in
+one place (sample keys in test fixtures, documented example tokens), the same directory may hold
+`rule-allowances.json`: a JSON list of entries, each switching named gitleaks rules off in named
+paths, for a stated reason.
+
+```json
+[
+  {
+    "rules": ["generic-api-key"],
+    "paths": ["tests/fixtures/**", "docs/examples/*.md"],
+    "reason": "sample keys copied from the vendor's documentation"
+  }
+]
+```
+
+JSON, not TOML, because the helper that reads it is a basic tool that must run on Python 3.9, which
+has no TOML parser. Each entry needs all three keys and no others. `rules` is a non-empty list of
+gitleaks rule ids (`gitleaks git --pre-commit --staged --verbose` prints a finding's `RuleID`);
+`paths` a non-empty list of globs relative to the repository, where `*` is any run of characters
+but `/`, `**` a whole segment matching any number of directories, `?` one character but `/`, and
+everything else literal, so a glob matches a path whole; `reason` a non-empty string.
+
+The hook refuses the commit, naming the entry, when an entry:
+
+- lacks `rules`, `paths` or `reason`, or has one empty;
+- names `all` (or `any`, `every`, `default`) or a rule id holding a wildcard;
+- has a glob that could match the whole repository: one with no character but `*`, `?`, `/` and
+  `.` (`*`, `**`, `**/*`, `**/*.*`, `.`, empty), an absolute one, one with an empty, `.` or `..`
+  segment, `**` inside a segment, or `[`, `{`, `\` or `|`;
+- carries any other key, a value regex (`regex`, `regexes`, `stopwords` and the like) above all:
+  an allowance names rules and places, never values.
+
+A file that is not a non-empty JSON list is refused too; to allow nothing, delete it.
+
+**What it does.** The helper `~/.local/share/git-secret-scan/rule-allowances` writes, for that run
+only, a config under `$TMPDIR` that extends the floor (`[extend] path = "<floor.toml>"`) and adds one
+`[[allowlists]]` per entry with `targetRules` (the rules) and `paths` (each glob as an anchored
+regular expression). The FLOOR scan uses it in place of the floor. The scan with the repository's own
+`.gitleaks.toml` is unchanged, so a repository config that extends gitleaks' defaults
+(`useDefault = true`) still finds the allowed rule there; such a repository has to allow its findings
+in its own config. Every run the file applies to prints each active allowance on stderr, one line
+each: `git-secret-scan: allowing rule <rules> in <paths> for <project>: <reason>`.
+
+**One value can match two rules.** gitleaks reports every rule that matches. Measured on 8.30.1: an
+age identity written after `key=` is found by both `age-secret-key` and
+`generic-api-key`, so an allowance naming only the first still refuses it. Name every rule the
+findings carry.
+
+**The probe, and older gitleaks.** gitleaks 8.30.1 drops only the named rules' findings in those
+paths: measured, the same rule outside the path and another rule inside it are both still found. A
+gitleaks that ignored `targetRules` but read `paths` would switch EVERY rule off there. So before the
+config is used, the helper plants, at a path each glob matches in a scratch directory, a fake secret
+of a rule the entry does not name, runs `gitleaks dir` with the config, and refuses the allowances
+unless each planted secret is still found. A planted path the floor itself skips (gitleaks' defaults
+ignore images, lockfiles and the like everywhere) proves nothing and is not counted. A gitleaks that
+ignores the whole `[[allowlists]]` table allows nothing; the probe passes and the scan refuses the
+findings the allowance was meant for, which is safe. Which gitleaks releases behave which way was
+**not measured**: only 8.30.1 was available. The probe was seen to refuse against a wrapper that
+strips `targetRules` from the config, standing in for such a release. It costs one more gitleaks run
+per commit, only where the file exists.
+
+**Residual.** The checks stop the whole-repository shapes, not every broad one: `**/*.json` passes,
+and so would a glob that happens to match most of a repository. The printed line and the `reason`
+are what make a broad allowance visible; review the file as you would the code it exempts.
 
 ## The publish guard
 
@@ -774,5 +840,5 @@ it while a generated mise config went stale on two machines.
 
 Fixed in the base on purpose, because they are the same on every machine: the oh-my-zsh plugin list,
 the tmux plugins, the secret-scan floor (`~/.config/gitleaks/floor.toml`; a repository may add its
-own `.gitleaks.toml`, and the private layer may allow single findings, above), and Brewfile removals (the role file only adds). A domain that needs one of
+own `.gitleaks.toml`, and the private layer may allow findings by fingerprint or by rule and path, above), and Brewfile removals (the role file only adds). A domain that needs one of
 these changed proposes it to the base.

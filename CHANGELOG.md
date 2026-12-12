@@ -32,6 +32,21 @@ Entries are newest first.
 
 ---
 
+## 2026-12-11 (git-secret-scan: per-project rule allowances; nothing to do)
+
+Beside a project's fingerprint file, a private layer may now ship
+`~/.dotlocal/git-secret-scan/<project>/rule-allowances.json`: entries naming gitleaks rules, the
+path globs where they are off and a reason (`docs/reference/private-layer.md`, "Rule allowances").
+They apply to the floor scan only; the repository's own `.gitleaks.toml` scan is unchanged. A
+malformed or too-wide entry (a missing field, "all" or a wildcard rule, a glob that could match the
+whole repository, a value regex) refuses every commit in that project, naming the entry, and each
+active allowance is printed on every run. A new deployed helper,
+`~/.local/share/git-secret-scan/rule-allowances`, validates them, writes the run's config and
+checks that the installed gitleaks scopes an allowance to its rules, refusing if it does not.
+Nothing to do beyond the apply; a layer that ships no such file sees no change.
+
+---
+
 ## 2026-12-11 (git-secret-scan: a merge is scanned only for what it adds; per-project fingerprint allowances; nothing to do)
 
 A commit that concludes a merge (MERGE_HEAD exists) is now scanned only for lines added against

@@ -188,6 +188,16 @@ worktrees and across my Linux and Mac layouts, and a repository can't borrow ano
 allowances by changing its own remote. That keying is provisional. Every run that uses the file says
 so, and it only lists fingerprints, which name a file, a rule and a line.
 
+The same directory can also switch whole rules off in named paths, for projects whose fixtures hold
+too many fake keys to list one by one. Each entry names rules, path globs and a reason, and the
+hook refuses an entry that says "all rules", uses a wildcard rule, has a glob that could match the
+whole repository, or carries a value regex, because I wanted allowances to name places, never
+values. It applies to the floor scan only, through a config generated for the run that extends the
+floor with gitleaks' rule-scoped allowlists. A gitleaks that didn't understand the rule scoping
+would switch every rule off in those paths, so each run first plants a fake secret of another rule
+there and refuses unless gitleaks still finds it. The file is JSON rather than TOML because the
+helper has to run on the Mac's system Python 3.9, which can't read TOML.
+
 What it costs:
 
 1. Older git ignores configured hooks without a warning. macOS ships an older git, so on a Mac the
@@ -198,9 +208,10 @@ What it costs:
 3. gitleaks and codespell become requirements for committing. If one is missing, the commit is
    refused. So does lockfile-lint in any repo with an npm lockfile: it has to be one of that repo's
    dev dependencies, or a commit that changes the lockfile is refused.
-4. A merge doesn't re-scan what it brings from a parent, and a fingerprint allows whatever that rule
-   finds on that line, a later, real secret included. Both are the price of not having people turn
-   the scan off.
+4. A merge doesn't re-scan what it brings from a parent, a fingerprint allows whatever that rule
+   finds on that line, a later, real secret included, and a rule allowance does the same for every
+   file its globs match. All three are the price of not having people turn the scan off, and every
+   allowance prints itself on each commit it applies to.
 
 ## 6. Tests gate every apply
 

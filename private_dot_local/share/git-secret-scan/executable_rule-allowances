@@ -1,0 +1,254 @@
+#!/usr/bin/env python3
+"""rule-allowances -- git-secret-scan's per-project rule allowances: validate them, write the
+gitleaks config that applies them, and prove the installed gitleaks scopes them to their rules.
+
+usage: rule-allowances <allowances.json> <floor.toml> <project> <out.toml>
+
+Run by git-secret-scan when the private layer supplies
+~/.dotlocal/git-secret-scan/<project>/rule-allowances.json, a JSON list of entries:
+
+    [{"rules": ["generic-api-key"], "paths": ["tests/fixtures/**"],
+      "reason": "sample keys copied from the vendor's documentation"}]
+
+Each entry switches the named gitleaks rules off in the files its path globs match, for the floor
+scan only (the repository's own .gitleaks.toml scan is unchanged). It is REFUSED, naming the entry,
+when a field is missing or empty, a key is unknown (a value regex, `regexes`, `stopwords` and the
+like, is never accepted), a rule id is "all" or holds a wildcard, or a glob could match the whole
+repository: one with no character but `*`, `?`, `/` and `.` (`*`, `**`, `**/*`, `.`, empty), or
+one that is absolute, holds a `.` or `..` segment or an empty one, or uses `[`, `{`, `\\` or `|`.
+Glob syntax: `*` is any run of characters but `/`, `**` any run including `/` (a whole segment),
+`?` one character but `/`; everything else is literal; a glob matches a repository-relative path
+whole.
+
+The config written to OUT extends the floor (`[extend] path`) and adds one `[[allowlists]]` per
+entry with `targetRules` and `paths`. A gitleaks that ignored `targetRules` but kept `paths` would
+switch EVERY rule off in those paths, so before the scan uses the config this runs a probe: under
+a scratch directory it plants, at a path each glob matches, a fake secret of a rule the entry does
+not name, and runs `gitleaks dir` with the config. Every planted secret must still be found, or the
+allowances are refused. A probe path the floor itself skips (gitleaks' default config ignores
+images, lockfiles and the like everywhere) proves nothing either way and is not counted. A gitleaks
+that ignores the whole `[[allowlists]]` table allows nothing, which the probe passes: the scan then
+refuses the findings the allowance was meant for, which is safe.
+
+Every active allowance is printed to stderr, one line each, on every run.
+
+Exit: 0, OUT written and the probe passed; 1, the allowances are refused (the reason on stderr).
+A basic tool: standard library only, Python 3.9 or later, run through hook-launcher.
+Tests: tests/test-git-secret-scan-scope.py.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+FIELDS = ("rules", "paths", "reason")
+VALUE_KEYS = ("regex", "regexes", "stopwords", "secret", "secrets", "match", "entropy")
+RULE_ID = re.compile(r"^[a-z0-9]+(?:[-_.][a-z0-9]+)*$")
+WIDE_RULES = {"all", "any", "every", "default", "defaults"}
+FORBIDDEN_GLOB = set("[]{}\\|")
+ALPHABET = "QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L"
+
+
+def probe_secrets() -> dict[str, str]:
+    """A fake secret per default rule, assembled here so this file holds none whole."""
+    return {
+        "age-secret-key": "AGE-SECRET-K" + "EY-1" + ALPHABET + "LA7UM6ECHK45NJ3S0WDVT2FG8X",
+        "github-pat": "gh" + "p_" + "aB3dE5gH7jK9mN1pQ3sT5vX7zA9cE1gH3jK5",
+        "gitlab-pat": "gl" + "pat-" + "aB3dE5gH7jK9mN1pQ3sT",
+        "slack-bot-token": "xo" + "xb-" + "123456789012-1234567890123-aB3dE5gH7jK9mN1pQ3sT5vX7",
+    }
+
+
+class Refused(Exception):
+    pass
+
+
+def check_glob(glob: object, where: str) -> str:
+    if not isinstance(glob, str):
+        raise Refused("%s: a path glob must be a string, not %r" % (where, glob))
+    if not glob.strip("*?/. "):
+        raise Refused("%s: the path glob %r could match the whole repository" % (where, glob))
+    if glob.startswith("/"):
+        raise Refused("%s: the path glob %r is absolute; globs are relative to the repository"
+                      % (where, glob))
+    bad = FORBIDDEN_GLOB.intersection(glob)
+    if bad:
+        raise Refused("%s: the path glob %r uses %s, which this glob syntax does not have"
+                      % (where, glob, "".join(sorted(bad))))
+    for seg in glob.split("/"):
+        if seg in ("", ".", ".."):
+            raise Refused("%s: the path glob %r has an empty, `.` or `..` segment" % (where, glob))
+        if "**" in seg and seg != "**":
+            raise Refused("%s: in %r, `**` must be a whole path segment" % (where, glob))
+    return glob
+
+
+def glob_regex(glob: str) -> str:
+    """An anchored regular expression (the subset RE2 and Python share) for GLOB."""
+    segs = glob.split("/")
+    out = []
+    for i, seg in enumerate(segs):
+        last = i == len(segs) - 1
+        if seg == "**":
+            out.append(".*" if last else "(?:.*/)?")
+            continue
+        part = ""
+        for ch in seg:
+            if ch == "*":
+                part += "[^/]*"
+            elif ch == "?":
+                part += "[^/]"
+            elif ch in ".+()^$":
+                part += "\\" + ch
+            else:
+                part += ch
+        out.append(part if last else part + "/")
+    return "^" + "".join(out) + "$"
+
+
+def sample_path(glob: str) -> str:
+    """A path GLOB matches, for the probe."""
+    segs = []
+    for seg in glob.split("/"):
+        if seg == "**":
+            continue
+        segs.append(seg.replace("*", "probe").replace("?", "p"))
+    if not segs or glob.endswith("/**"):
+        segs.append("probe")
+    return "/".join(segs)
+
+
+def check_entry(n: int, entry: object) -> dict:
+    where = "entry %d" % n
+    if not isinstance(entry, dict):
+        raise Refused("%s is not an object with rules, paths and reason" % where)
+    for key in entry:
+        if key in VALUE_KEYS:
+            raise Refused("%s: %r is a value allowance; only rules and paths may be allowed"
+                          % (where, key))
+        if key not in FIELDS:
+            raise Refused("%s: unknown key %r (allowed: rules, paths, reason)" % (where, key))
+    for key in FIELDS:
+        if key not in entry:
+            raise Refused("%s has no %r" % (where, key))
+    rules, paths, reason = entry["rules"], entry["paths"], entry["reason"]
+    if not isinstance(reason, str) or not reason.strip():
+        raise Refused("%s: the reason is empty" % where)
+    if not isinstance(rules, list) or not rules:
+        raise Refused("%s: rules must be a non-empty list of rule ids" % where)
+    where = "entry %d (rules %s)" % (n, ", ".join(str(r) for r in rules))
+    for r in rules:
+        if not isinstance(r, str) or r.lower() in WIDE_RULES or not RULE_ID.match(r):
+            raise Refused("%s: %r is not one gitleaks rule id (no wildcard, no \"all\")"
+                          % (where, r))
+    if not isinstance(paths, list) or not paths:
+        raise Refused("%s: paths must be a non-empty list of globs" % where)
+    for g in paths:
+        check_glob(g, where)
+        rx = glob_regex(g)
+        if not re.match(rx, sample_path(g)):
+            raise Refused("%s: internal error, the probe path for %r does not match it" % (where, g))
+    return {"rules": list(rules), "paths": list(paths), "reason": reason.strip()}
+
+
+def toml_str(s: str) -> str:
+    return json.dumps(s)  # a JSON string is a valid TOML basic string
+
+
+def write_config(out: str, floor: str, project: str, entries: list[dict]) -> None:
+    lines = ["# Written by git-secret-scan for one run; extends the floor with %s's rule allowances."
+             % project, "[extend]", "path = %s" % toml_str(floor), ""]
+    for e in entries:
+        lines += ["[[allowlists]]",
+                  "description = %s" % toml_str("%s: %s" % (project, e["reason"])),
+                  "targetRules = [%s]" % ", ".join(toml_str(r) for r in e["rules"]),
+                  "paths = [%s]" % ", ".join(toml_str(glob_regex(g)) for g in e["paths"]), ""]
+    with open(out, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(lines))
+
+
+def scan_dir(config: str, root: str) -> set[tuple[str, str]]:
+    report = os.path.join(root, ".report.json")
+    p = subprocess.run(["gitleaks", "dir", "--no-banner", "--log-level", "error", "--redact",
+                        "--exit-code", "99", "--config", config, "--report-format", "json",
+                        "--report-path", report, "."],
+                       cwd=os.path.join(root, "tree"), capture_output=True, text=True)
+    if p.returncode not in (0, 99):
+        raise Refused("gitleaks could not use the generated config (exit %d): %s"
+                      % (p.returncode, (p.stderr or p.stdout).strip()))
+    try:
+        with open(report, encoding="utf-8") as fh:
+            found = json.load(fh) or []
+    except (OSError, ValueError) as e:
+        raise Refused("cannot read the probe's report: %s" % e)
+    return {(f.get("File", ""), f.get("RuleID", "")) for f in found}
+
+
+def probe(config: str, floor: str, entries: list[dict]) -> None:
+    secrets = probe_secrets()
+    root = tempfile.mkdtemp(prefix="git-secret-scan-probe.")
+    try:
+        planted = []
+        for n, e in enumerate(entries, 1):
+            others = [r for r in secrets if r not in e["rules"]]
+            if not others:
+                raise Refused("entry %d names every rule the probe can plant (%s), so its scope "
+                              "cannot be checked" % (n, ", ".join(secrets)))
+            rule = others[0]
+            for g in e["paths"]:
+                rel = sample_path(g)
+                path = os.path.join(root, "tree", rel)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "a", encoding="utf-8") as fh:
+                    fh.write("k=%s\n" % secrets[rule])
+                planted.append((n, g, rel, rule))
+        found = scan_dir(config, root)
+        missing = [p for p in planted if (p[2], p[3]) not in found]
+        if missing:
+            baseline = scan_dir(floor, root)
+            missing = [p for p in missing if (p[2], p[3]) in baseline]
+        if missing:
+            n, g, rel, rule = missing[0]
+            raise Refused("entry %d: with these allowances this gitleaks no longer finds rule %s "
+                          "in %s (matched by %r), a rule the entry does not name; it does not "
+                          "honor targetRules, so an allowance would switch every rule off there"
+                          % (n, rule, rel, g))
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) != 5:
+        print("usage: rule-allowances <allowances.json> <floor.toml> <project> <out.toml>",
+              file=sys.stderr)
+        return 1
+    src, floor, project, out = argv[1:]
+    try:
+        try:
+            with open(src, encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, ValueError) as e:
+            raise Refused("cannot read it: %s" % e)
+        if not isinstance(data, list) or not data:
+            raise Refused("it must be a non-empty JSON list of entries (delete it to allow nothing)")
+        entries = [check_entry(n, e) for n, e in enumerate(data, 1)]
+        write_config(out, floor, project, entries)
+        probe(out, floor, entries)
+    except Refused as e:
+        print("git-secret-scan: the rule allowances in %s are refused: %s" % (src, e),
+              file=sys.stderr)
+        return 1
+    for e in entries:
+        print("git-secret-scan: allowing rule %s in %s for %s: %s"
+              % (", ".join(e["rules"]), ", ".join(e["paths"]), project, e["reason"]),
+              file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

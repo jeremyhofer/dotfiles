@@ -58,7 +58,7 @@ generic machine.
 | `skill-externals-sync` (after every apply) | `~/.dotlocal/skill-externals.yaml`: the domain's own pinned skills, fetched with git | only the base's skills and its public pinned ones |
 | `context-footprint` | `~/.dotlocal/context-budget`: the domain's token budget for always-on context | the default budget, 25000 |
 | `tests/test-mise-installed.py` (every apply, where mise is active) | `~/.dotlocal/mise/required-files`: files the domain's mise setup needs on each machine | nothing is required beyond the base's own checks |
-| `git-secret-scan` (every commit) | `~/.dotlocal/git-secret-scan/<project>/gitleaksignore`: fingerprints of findings allowed in one project, every worktree of it | only the repository's own allowances |
+| `git-secret-scan` (every commit) | `~/.dotlocal/git-secret-scan/<project>/gitleaksignore`: fingerprints of findings allowed in one project, every worktree of it; `rule-allowances.json` beside it: rules switched off in named paths, each with a reason | only the repository's own allowances |
 | `leak-guard`, `hook-doctor` | `~/.dotlocal/git-leak-*`: the terms to keep out, the private push destinations, a probe token | the guard passes every commit; hook-doctor reports `NOT-CONFIGURED` |
 | `fleet-canonicals` (every launch) | `~/.dotlocal/fleet-canonicals/launch.env`: variables exported into each session it starts, read only when not over SSH | launches carry only the environment the tool was run with |
 | `mise-fleet-trust` (at apply, where `miseActive` is set) | `~/.dotlocal/mise/miserc.extra.toml`: the domain's settings that mise reads only from its miserc, copied after the two lists the tool owns | the miserc holds only the two lists |

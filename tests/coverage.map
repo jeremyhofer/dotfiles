@@ -164,7 +164,7 @@ test-git-conflict-markers.py        private_dot_local/bin/executable_git-conflic
 test-git-large-files.py            private_dot_local/bin/executable_git-large-files private_dot_local/bin/executable_hook-launcher private_dot_local/bin/executable_fleet-decl dot_gitconfig
 test-git-lockfile-lint.py           private_dot_local/bin/executable_git-lockfile-lint private_dot_local/bin/executable_hook-launcher dot_gitconfig
 test-git-secret-scan.sh             private_dot_local/bin/executable_git-secret-scan dot_config/gitleaks/floor.toml
-test-git-secret-scan-scope.py       private_dot_local/bin/executable_git-secret-scan private_dot_local/share/git-secret-scan/executable_merge-filter private_dot_local/bin/executable_hook-launcher dot_config/gitleaks/floor.toml dot_gitconfig
+test-git-secret-scan-scope.py       private_dot_local/bin/executable_git-secret-scan private_dot_local/share/git-secret-scan/executable_merge-filter private_dot_local/share/git-secret-scan/executable_rule-allowances private_dot_local/bin/executable_hook-launcher dot_config/gitleaks/floor.toml dot_gitconfig
 test-git-snapshot.sh                private_dot_local/bin/executable_git-snapshot
 test-git-staged-run.py             private_dot_local/bin/executable_git-staged-run
 test-hc-status.sh                   private_dot_local/bin/executable_hc-status tests/stub-hc-server.py
