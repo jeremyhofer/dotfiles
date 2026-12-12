@@ -1,6 +1,6 @@
 #!/usr/bin/env -S uv run --script
 # /// script
-# requires-python = ">=3.12"
+# requires-python = ">=3.15"
 # dependencies = ["pytest==8.4.2"]
 # ///
 """The installed mise, checked on this machine: the suite every apply runs where mise is active.

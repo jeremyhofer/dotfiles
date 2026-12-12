@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --script
 # run-all: serial
 # /// script
-# requires-python = ">=3.12"
+# requires-python = ">=3.15"
 # dependencies = ["pytest==8.4.2"]
 # ///
 """Tests for loop-time. Every project here is a tiny scratch git repository under a temp dir and

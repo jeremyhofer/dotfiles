@@ -1,6 +1,6 @@
 #!/usr/bin/env -S uv run --script
 # /// script
-# requires-python = ">=3.12"
+# requires-python = ">=3.15"
 # dependencies = ["pytest==8.4.2"]
 # ///
 """Tests for commit-msg-lint, the global commit-msg hook that holds a message to commitlint's

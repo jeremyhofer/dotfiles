@@ -1,6 +1,6 @@
 #!/usr/bin/env -S uv run --script
 # /// script
-# requires-python = ">=3.12"
+# requires-python = ">=3.15"
 # dependencies = ["pytest==8.4.2"]
 # ///
 """Tests for sops-key-loader, which decrypts a machine's SOPS age key from its systemd credential

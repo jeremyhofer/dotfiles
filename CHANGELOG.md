@@ -32,6 +32,19 @@ Entries are newest first.
 
 ---
 
+## 2026-12-12 (the `uv run --script` tools and suites require Python 3.15; ACTION where uv finds none)
+
+**ACTION, on a machine whose uv cannot find or download a Python 3.15:** install one (where mise
+manages Python, `mise install` of a global default naming 3.15). The nine base tools run through
+`uv run --script` (`bing-webmaster`, `fleet-slot`, `fleet-wait`, `git-branch-gone`, `land`,
+`loop-time`, `prose-lint`, `seam-probe`, `verify-task-io`) and the test suites in `tests/` now
+declare `requires-python = ">=3.15"`, raised from 3.11 and 3.12. Where uv finds no 3.15 it downloads
+one on the first run, which needs the network; where it may not download, the tool fails to start.
+`fleet-slot` runs in the base's commit hook, which only warns when it fails. Tools that start with
+`#!/usr/bin/env python3` are unchanged and still load on Python 3.9.
+
+---
+
 ## 2026-12-12 (claude-usage-report --minutes and fleet-readout trend/3: per-minute usage rows; nothing to do)
 
 Nothing to do. `claude-usage-report --json --minutes` adds `minute_fields` and `minutes` to the report:

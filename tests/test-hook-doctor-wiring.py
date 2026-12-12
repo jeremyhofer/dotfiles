@@ -1,6 +1,6 @@
 #!/usr/bin/env -S uv run --script
 # /// script
-# requires-python = ">=3.12"
+# requires-python = ">=3.15"
 # dependencies = ["pytest==8.4.2"]
 # ///
 """Tests for two hook-doctor verdicts that read WHERE a setting came from or WHETHER an install ran.

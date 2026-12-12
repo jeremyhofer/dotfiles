@@ -1,6 +1,6 @@
 #!/usr/bin/env -S uv run --script
 # /// script
-# requires-python = ">=3.12"
+# requires-python = ">=3.15"
 # dependencies = ["pytest==8.4.2"]
 # ///
 """Tests for image-bump: its frame and `validate`, `check` for a container image, `deploy`, the
@@ -17,7 +17,7 @@ captures what it prints and `monkeypatch` sets its environment for that one test
 starts per case, so a case costs milliseconds. Most of this file is in-process.
 
 What an in-process test cannot see is the layer between the tool and the machine. It runs the tool
-on the interpreter running pytest (uv's, 3.12 or newer), never on the `python3` the tool's shebang
+on the interpreter running pytest (uv's, 3.15 or newer), never on the `python3` the tool's shebang
 finds; it never executes the shebang, nor the `sys.exit(main())` that turns main's return value into
 an exit status; and it meets external programs through fakes (below), never through PATH. That
 layer is where this repository's tools have actually failed on macOS: Apple's Python 3.9 rather than

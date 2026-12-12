@@ -1,6 +1,6 @@
 #!/usr/bin/env -S uv run --script
 # /// script
-# requires-python = ">=3.12"
+# requires-python = ">=3.15"
 # dependencies = ["pyyaml==6.0.3"]
 # ///
 """prose-lint — mechanical voice and markdown-hazard rules for a repository's prose, from its own config.
