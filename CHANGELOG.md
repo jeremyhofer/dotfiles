@@ -63,6 +63,37 @@ path relative to HOME (`docs/reference/private-layer.md`, "Secret-scan allowance
 repository's own `.gitleaksignore`, and each run it applies to names it. `git-secret-scan --help`
 now prints its header. Nothing to do beyond the apply; a layer that supplies no file sees no change.
 
+## 2026-12-11 (typo-lint: flat memory on huge commits, whitespace reformats, merges and translation files)
+
+`typo-lint` read one diff of the whole commit into memory (about 500 MB for 1.2 million added lines)
+and could be killed on a very large merge. It now streams the diff and feeds codespell in batches
+(52 MB on the same commit). A line whose only change is whitespace is no longer an added line, so a
+reindent does not surface old typos. Translation catalogs (`*.po`, `*.pot`, and `*.json` under a
+`locales`, `locale` or `i18n` directory) are skipped by default, and a merge is checked only for
+the lines it adds against every parent (HEAD and each merged parent; a conflict resolution is still
+judged). No action needed.
+
+## 2026-12-11 (hook-doctor reads where a disable came from and whether husky's install ran; wt-bootstrap warns; nothing to do)
+
+Nothing to do. Pull and apply as usual.
+
+- `hook-doctor` reports a leak-guard entry switched off with `enabled = false` in an included GLOBAL or
+  system git config file as `OFF: disabled by policy in <file>`, instead of `DARK`. It is a deliberate
+  machine-wide policy, so it is not counted as DARK and does not fail `check`; the same switch in a
+  repository's own config (or a worktree's, or on a command line) is still `DARK`. Each event is judged
+  alone. `hook-doctor explain DARK` no longer sends a reader to a repository entry that is not there,
+  and `explain OFF` is new.
+- `hook-doctor` reports `HUSKY-UNWIRED` for a worktree whose package.json has a `"husky":` key but
+  whose git hooks directory is not husky's generated `.husky/_` (or `.husky`) and whose tracked gates
+  run-repo-gates is not running: the dependency install, whose `prepare` script wires husky, has not run
+  there, and git skips lint and commit-message checks without a word. `check` fails on it as it does on
+  `GATES-UNWIRED`; `check --path` prints it and keeps its exit status.
+- `wt-bootstrap` prints one stderr line in the same case, after its installs; its exit status is
+  unchanged.
+- `git-secret-scan`'s two allowances (a `gitleaks:allow` comment, a fingerprint in `.gitleaksignore`),
+  the fingerprint form for a staged change and its going stale when the line moves are now in the tool's
+  `tooling-reference.md` entry. No new allowance exists.
+
 ---
 
 ## 2026-12-09 (seam-probe: the subagent arms wait for the subagent; nothing to do)

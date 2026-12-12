@@ -71,6 +71,18 @@
 # Switched, the installs run with mise's shim directory ($DOTFILES_MISE_SHIMS, when it names one)
 # first on PATH, so each resolves the worktree's pinned version and mise's environment (the forge
 # registry's token among it) even when the caller's PATH put mise's install directories first.
+#
+# HUSKY WIRING, WARNED ABOUT. After the installs, a directory whose package.json declares husky
+# (a `"husky":` key anywhere in it: dependency, devDependency or the old top-level config) is
+# checked for husky's own wiring: git's effective hooks directory must be that directory's
+# .husky/_ (husky 9, holding its generated `h` or an executable hook) or .husky itself. Husky wires
+# itself in the package's `prepare` script, which only the install runs, and sets core.hooksPath in
+# the repository's SHARED config; so a worktree that never ran the install inherits the setting with
+# no `.husky/_` behind it, git runs no hook and says nothing, and lint and commit-message checks are
+# skipped without a word. One line to stderr names this; the exit status is unchanged (this is a
+# blocking hook, and failing it would break worktree creation). Not checked without git on PATH.
+# Not accounted for: run-repo-gates, which may also run the tracked gates of a fleet repository;
+# `hook-doctor check --path <dir>` weighs both and says which applies.
 
 set -eu
 
@@ -82,7 +94,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     -C) dirs="$dirs${dirs:+
 }${2:-.}"; count=$((count + 1)); shift 2 ;;
-    -h|--help) sed -n '2,73p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,85p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) printf 'wt-bootstrap: unknown argument: %s\n' "$1" >&2; exit 1 ;;
   esac
 done
@@ -194,6 +206,26 @@ EOF
     printf 'wt-bootstrap: %suv sync --frozen\n' "$tag" >&2
     uv sync --frozen
   fi
+
+  # --- husky: declared, and is it wired? Builtins and git only, like the rest of the script ------
+  [ -f package.json ] || return 0
+  husky_declared=""
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in *'"husky":'*|*'"husky" :'*) husky_declared=1; break ;; esac
+  done < package.json
+  [ -n "$husky_declared" ] || return 0
+  command -v git >/dev/null 2>&1 || return 0
+  here=$(pwd -P)
+  raw=$(git rev-parse --path-format=absolute --git-path hooks 2>/dev/null) || return 0
+  hp=$(cd "$raw" 2>/dev/null && pwd -P) || hp=""
+  if [ -n "$hp" ] && [ "$hp" = "$here/.husky" ]; then return 0; fi
+  if [ -n "$hp" ] && [ "$hp" = "$here/.husky/_" ]; then
+    if [ -f "$hp/h" ]; then return 0; fi
+    for hook in "$hp"/*; do
+      if [ -f "$hook" ] && [ -x "$hook" ]; then return 0; fi
+    done
+  fi
+  printf "wt-bootstrap: %shusky is declared in package.json but its hooks are not wired here (git's hooks directory is %s, not .husky/_): lint and commit-message checks will not run; run the dependency install, whose prepare script wires them\n" "$tag" "$raw" >&2
 }
 
 # Each directory runs in its own subshell, in the order given, and the first failure stops the
