@@ -278,13 +278,15 @@ prints a `handoff UNPLACED` line for each staged handoff with no same-named copy
 `handoffs-search` (or a `> **PLACED**` or `> **SUPERSEDED**` blockquote in its first 20 lines,
 written by whoever placed it under another name), and exits 1 while any remain.
 
-### Stubs break the chain
+### Stubs are a resolved link
 
-`down` or `refresh` with `--stub` points the canonical at a stub in `$FLEET_STATE/stub-handoffs/`.
-The next staged handoff must name that stub on its `Supersedes` line, and since stubs are never
-placed, `place` then reports it `BROKEN-CHAIN`. When the stub is the only missing link, place it
-with `fleet-canonicals place --accept-broken-chain`, which still prints the gap. The flag accepts
-every broken link in that run, so read `place --dry-run` first.
+`init`, and `down` or `refresh` with `--stub`, point the canonical at a stub in
+`$FLEET_STATE/stub-handoffs/`. The next staged handoff names that stub on its `Supersedes` line.
+Stubs are never placed, but `place` looks in that folder as well as the handoffs-search tree, so the
+stub is a resolved predecessor and not a `BROKEN-CHAIN`. A predecessor found in neither is still
+reported. `--accept-broken-chain` places such a handoff anyway and still prints the gap; bare it
+accepts every broken link in that run, so read `place --dry-run` first, and given a file name
+(`--accept-broken-chain <file>.md`, repeatable) it accepts only that missing predecessor.
 
 ## Sandbox and permissions
 
@@ -336,6 +338,10 @@ workstation whose sandbox allows every socket, 2026-11-09 00:04, inside a sessio
 | `clean`, since | refuses: other sessions' processes are hidden from the sandbox |
 
 A refusal or a dry run changes nothing; none of the verbs was run for real.
+
+`dedupe` exits 0 when no duplicate remains (or on a dry run), 1 when it found one and did not close it
+(its row would not delete, or it is the session `dedupe` runs inside, which is never closed) and 2 on a usage
+error, so a zero is safe to read as done.
 
 So the verbs in the paragraph above stay the human's, run from a terminal, and a session's own
 `status` is a hint, never a finding: where it disagrees with the terminal, the terminal is right.

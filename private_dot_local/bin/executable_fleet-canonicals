@@ -250,7 +250,7 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     WHAT and FOR WHOM; the tool picks WHERE. Refuses content that does
                     not supersede the canonical's current handoff or that the configured
                     stage-check refuses, and never overwrites.
-  place [--dry-run] [--accept-broken-chain]
+  place [--dry-run] [--accept-broken-chain [FILE]]
                     copy staged handoffs into the configured handoffs directory, commit
                     each on its own there, oldest first, when place-commit is on (never
                     push), then repoint any canonical whose pointer names a copy placed,
@@ -258,8 +258,11 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     write that directory. A handoff the repository refuses to commit (a
                     commit gate) is taken back and stays in staging, with any successor
                     staged beside it (NOT-PLACED); the others are placed.
-                    Refuses a handoff whose predecessor resolves nowhere (BROKEN-CHAIN)
-                    and leaves non-handoff drafts for a judgment call (NEEDS-JUDGMENT);
+                    Refuses a handoff whose predecessor resolves nowhere (BROKEN-CHAIN; the
+                    handoffs-search tree and the first-launch stub folder are searched).
+                    --accept-broken-chain places such handoffs anyway; given a FILE name
+                    (repeatable) it accepts only that missing predecessor, so any other
+                    gap still refuses. Also leaves non-handoff drafts for a judgment call (NEEDS-JUDGMENT);
                     any of the three makes the exit status 1. A staged handoff edited after its
                     placement is placed again (re-placed) when the placed copy is clean
                     and its latest commit is a placement; otherwise NEEDS-JUDGMENT. Then removes each staging copy that
@@ -268,6 +271,9 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
   dedupe [--dry-run] [<name>]
                     enforce one session per canonical name, keeping the newest: stop the
                     older process(es), then delete their rows (transcripts are kept).
+                    Exit 0: no duplicate, or every one closed (also a dry run). Exit 1: a
+                    duplicate was found and not closed (its row would not delete, or it is
+                    the session dedupe runs inside); the output names it. Exit 2: usage.
                     With <name>, act on that canonical ONLY -- the rest of the fleet is
                     left alone. An unknown name is refused rather than reported as
                     "0 target(s)", which would read as clean.
@@ -1392,7 +1398,7 @@ def is_canonical_handoff(base: str, names: list) -> bool:
 
 def predecessors(path: str) -> list:
     """The `*.md` names in backticks on a "Supersedes" line among a file's first 15 lines, as bare
-    names, sorted and without repeats."""
+    names, sorted and without repeats. Prose that merely uses the word is not such a line."""
     found = set()
     try:
         with open(path, "rb") as fh:
@@ -1401,9 +1407,13 @@ def predecessors(path: str) -> list:
         return []
     for raw in lines:
         line = raw.decode("utf-8", "surrogateescape").rstrip("\n")
-        if not re.search("supersedes", line, re.I | re.A):
+        # A Supersedes line, not prose that uses the word: "supersedes" opens the line (after list or
+        # emphasis marks) or a sentence (`**Parked.** Supersedes `x.md`.`), and a backticked name
+        # follows it directly. Names count from there on, never ones earlier on the line.
+        lead = re.search(r"(?:^[\s>*_#-]*|[.!?*_]\s+)supersedes\s+`", line, re.I | re.A)
+        if not lead:
             continue
-        for m in re.finditer(r"`[^`]+\.md`", line):
+        for m in re.finditer(r"`[^`]+\.md`", line[lead.end() - 1:]):
             found.add(m.group(0).replace("`", "").rsplit("/", 1)[-1])
     return sorted(found, key=collate_key)
 
@@ -1855,11 +1865,22 @@ def place_message(fresh: list, again: list) -> str:
 
 def cmd_place(args: list) -> int:
     dry = accept = 0
-    for a in args:
+    accept_names: list = []     # --accept-broken-chain NAME: only these predecessors may be missing
+    i = 0
+    while i < len(args):
+        a = args[i]
+        i += 1
         if a == "--dry-run":
             dry = 1
         elif a == "--accept-broken-chain":
-            accept = 1
+            # A following word that is not an option names one predecessor to accept; none accepts all.
+            if i < len(args) and not args[i].startswith("-"):
+                accept_names.append(args[i].rsplit("/", 1)[-1])
+                i += 1
+            else:
+                accept = 1
+        elif a.startswith("--accept-broken-chain="):
+            accept_names.append(a.split("=", 1)[1].rsplit("/", 1)[-1])
         else:
             die("place: unknown argument %s" % a)
     staging = staging_dir()
@@ -1950,14 +1971,17 @@ def cmd_place(args: list) -> int:
         for base in list(cur):
             if base not in preds:
                 preds[base] = predecessors("%s/%s" % (staging, base))
-            missing = [p for p in preds[base] if p not in cur and tree.first(p) is None]
+            # The first-launch stub `init` writes is outside the handoffs tree, and a seat's first park
+            # names it, so a predecessor in the stub folder is resolved.
+            missing = [p for p in preds[base] if p not in cur and tree.first(p) is None
+                       and not os.path.isfile("%s/%s" % (stub_dir(), p))]
             if not missing:
                 continue
             if base not in reported:
                 out("BROKEN-CHAIN    %s  supersedes %s, which resolves nowhere in %s\n"
                     % (base, " ".join(missing), prog))
                 reported.append(base)
-            if accept == 0:
+            if accept == 0 and any(p not in accept_names for p in missing):
                 cur = [x for x in cur if x != base]
                 left = 1
                 changed = True
@@ -2346,14 +2370,15 @@ def self_row_ids(rows) -> set:
     return {r.get("id") for r in rows if isinstance(r, dict) and r.get("sessionId") == sid and r.get("id")}
 
 
-def close_one(name: str, pid: str, ident: str, dry: int, verb: str = "close", ving: str = "closing") -> None:
+def close_one(name: str, pid: str, ident: str, dry: int, verb: str = "close", ving: str = "closing") -> bool:
     """Stop a session's process (TERM, five one-second polls, then KILL), then delete its row.
     BOTH halves are required: a TERMed session leaves the default listing but stays in `--all` as a
     `done` row, which is the clutter closing exists to remove. `claude rm` deletes the row and keeps
-    the transcript, so the session stays resumable."""
+    the transcript, so the session stays resumable. True when the row was deleted (a dry run closes
+    nothing and answers True: it is not a failure to close)."""
     if dry == 1:
         out("would %s %-21s pid %s (id %s)\n" % (verb, name, pid, ident))
-        return
+        return True
     out("%-8s %-24s pid %s (id %s)\n" % (ving, name, pid or "none", ident))
     if re.fullmatch(r"[0-9]+", pid or "") and int(pid) < 2:
         out("  not signaling pid %s: the listing names a pid below 2 (0 is this process's own group, 1 is init), "
@@ -2378,6 +2403,8 @@ def close_one(name: str, pid: str, ident: str, dry: int, verb: str = "close", vi
             rc = 127
         if rc != 0:
             out("  could not delete row %s; it will still be listed under --all\n" % ident)
+            return False
+    return not signal_pid(pid, 0)
 
 
 def tmproot_path(name: str) -> str:
@@ -2469,6 +2496,7 @@ def cmd_dedupe(args: list) -> int:
     self_pid = self_pid_from_rows(rows)
     self_ids = self_row_ids(rows)
     targets = 0
+    stayed = 0      # duplicates found and not closed: a row that would not delete, or this session's own
     for name in ([only] if only else names):
         if not name:
             continue
@@ -2498,12 +2526,17 @@ def cmd_dedupe(args: list) -> int:
                 pid = ""
             if (self_pid and pid == self_pid) or ident in self_ids:
                 out("skip     %-24s pid %s is this session\n" % (name, pid or "unknown"))
+                stayed += 1
                 continue
             targets += 1
-            close_one(name, pid, ident, dry, "close", "closing")
+            if not close_one(name, pid, ident, dry, "close", "closing"):
+                stayed += 1
         if dry != 1:
             cleanup_tmproot_if_gone(name)
     out("%d target(s)\n" % targets)
+    if stayed:
+        out("%d duplicate(s) found and not closed\n" % stayed)
+        return 1
     return 0
 
 

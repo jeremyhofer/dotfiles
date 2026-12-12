@@ -165,7 +165,9 @@ machine whose sandbox could not reach the session service, every other session r
 - `up [--dry-run] [name...]`: launch missing canonicals as declared. An unknown name is refused, not
   treated as "no filter".
 - `down [--dry-run] <name>... | --all`: stop and delete the rows (transcripts kept, so resumable).
-- `dedupe [--dry-run] [<name>]`: one session per name, keeping the newest.
+- `dedupe [--dry-run] [<name>]`: one session per name, keeping the newest. Exit 1 means a duplicate
+  was found and not closed (its row would not delete, or it is the session running dedupe); only exit 0
+  means none remain.
 - `resume <name> [--dry-run] [--fork] [--prompt TEXT]`: bring a canonical back **from its own
   transcript** when it was never parked (its handoff predates the work). When it did park, use
   `refresh`, which reads the handoff. **The wake:** a stopped session is woken in place by a

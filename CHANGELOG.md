@@ -32,6 +32,35 @@ Entries are newest first.
 
 ---
 
+## 2026-12-11 (fleet-canonicals dedupe exits 1 when a duplicate stays; nothing to do)
+
+`dedupe` exited 0 even when it closed nothing, which read as a completed dedupe. It now exits 1 when
+a duplicate was found and not closed: its row would not delete (`claude rm` failed), the process
+outlived the stop, or the duplicate is the session `dedupe` runs inside. Exit 0 means no duplicate
+remains (a dry run is still 0); exit 2 is usage. Nothing in the repository read the old status; a
+script of your own that ran `dedupe` and ignored a failure will now see it.
+
+---
+
+## 2026-12-11 (fleet-canonicals: prose saying "supersedes" is no longer a Supersedes line; nothing to do)
+
+`place` and `stage` read a handoff's predecessors from a line where "Supersedes" opens the line or a
+sentence and a backticked file follows it (``**Parked.** Supersedes `x.md`.``). Before, the word
+anywhere in prose ("this supersedes the layout in `AGENTS.md`") made every `.md` name on that line a
+predecessor, and the draft was refused as a broken chain. Nothing to do beyond the apply.
+
+---
+
+## 2026-12-11 (fleet-canonicals place: a seat's first park is no longer a BROKEN-CHAIN; nothing to do)
+
+`place` now looks in `$FLEET_STATE/stub-handoffs/` as well as the handoffs-search tree, so a handoff
+whose `Supersedes` line names the stub `init` (or `--stub`) wrote places cleanly; before, every new
+seat's first park was reported `BROKEN-CHAIN`. A predecessor found in neither is still reported.
+`--accept-broken-chain` also takes a file name (repeatable) and then accepts only that predecessor;
+bare, it still accepts every gap. Nothing to do beyond the apply.
+
+---
+
 ## 2026-12-11 (git-secret-scan: per-project rule allowances; nothing to do)
 
 Beside a project's fingerprint file, a private layer may now ship
