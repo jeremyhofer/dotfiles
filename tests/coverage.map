@@ -240,6 +240,7 @@ test-skill-externals-sync.sh        private_dot_local/bin/executable_skill-exter
 test-spell-capture.sh               private_dot_local/bin/executable_spell-capture
 test-ui-shot.sh                     private_dot_local/bin/executable_ui-shot private_dot_local/share/ui-shot/capture.cjs package.json
 test-typo-lint.py                   private_dot_local/bin/executable_typo-lint private_dot_local/bin/executable_hook-launcher private_dot_local/bin/executable_fleet-decl dot_gitconfig
+test-git-toolchain-floor.py         private_dot_local/bin/executable_git-toolchain-floor private_dot_local/bin/executable_hook-launcher private_dot_local/bin/executable_fleet-decl dot_gitconfig
 test-us-spelling-lint.sh            private_dot_local/bin/executable_us-spelling-lint private_dot_local/bin/executable_fleet-decl
 test-bootstrap-mac.py               bootstrap-mac.sh
 test-wt-bootstrap.sh                private_dot_local/bin/executable_wt-bootstrap
@@ -275,7 +276,7 @@ test-nx-suites.sh                   tools/nx/suites.js nx.json tests/coverage.ma
 # file list (tools/nx/suites.js, READS_TRACKED_LIST), so it re-runs when one is added.
 test-npm-registry.py               package.json package-lock.json
 test-no-new-shell.py                tests/shell-allowlist.txt
-test-skip-skills.sh                 .chezmoiignore .chezmoi.toml.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/**
+test-skip-skills.sh                 dot_config/fleet/toolchain.toml .chezmoiignore .chezmoi.toml.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/**
 test-mise-base.py                   dot_config/mise/** run_before_create-mise-state-dir.sh .chezmoiignore .chezmoi.toml.tmpl
 test-mise-path.py                   .chezmoidata.yaml .chezmoidata/* dot_zshenv.tmpl dot_zprofile.tmpl dot_zshrc.tmpl dot_config/environment.d/session-env.conf.tmpl dot_config/systemd/user/*.service* private_Library/LaunchAgents/*
 test-spell-tier-name.sh             dot_config/nvim/lua/config/spell.lua

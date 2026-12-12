@@ -32,6 +32,25 @@ Entries are newest first.
 
 ---
 
+## 2026-12-12 (git-toolchain-floor: a global hook refusing a Python or Node release below the floor; ACTION to turn it on)
+
+**ACTION, on a machine that wants the floor enforced:** add `toolchainFloor = true` to the `[data]` of
+`~/.config/chezmoi/chezmoi.toml`, then apply. Without it nothing changes: the new floor file
+`~/.config/fleet/toolchain.toml` is not deployed, and the new pre-commit hook `git-toolchain-floor`
+(deployed everywhere, wired in `~/.gitconfig` as `hook.toolchain-floor-pre-commit`) passes every
+commit when the file is absent.
+
+Where the file is deployed, the hook refuses a commit that ADDS a declaration below `python_floor`
+(3.15) or `node_floor` (26): a `requires-python`, a PEP 723 header, a `.python-version`, an
+`engines.node`, a mise `[tools]` pin and the other forms its header lists. It acts only in a
+repository the fleet manifest lists and tags `active` (and not `upstream`), and judges added lines
+only, so existing declarations do not fail it until their line changes. A fixture path meant to
+hold an older release is listed as `exclude: <path>` in `.toolchain-floor` at the repository root.
+Before turning it on, `git-toolchain-floor --all` in each active repository lists what the next
+edit of those lines would be refused for.
+
+---
+
 ## 2026-12-12 (fleet-readout trend: usage by day, week or month; nothing to do)
 
 Nothing to do. `fleet-readout` has a new verb, `trend`, that charts usage over a series of days, weeks or

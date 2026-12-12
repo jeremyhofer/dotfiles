@@ -69,6 +69,9 @@ deployed '.local/bin/image-bump' "$out" "imageBump = true"
 ignored 'setup-dev-tls.sh' "$out" "devTls = false"
 printf '%s\n' "$snap" | while IFS= read -r p; do ignored "$p" "$out" "machineSnapshot = false"; done
 printf '%s\n' "$nightly" | while IFS= read -r p; do ignored "$p" "$out" "nightlyAudit = false"; done
+ignored '.config/fleet/toolchain.toml' "$out" "toolchainFloor absent"
+out=$(render '    toolchainFloor = true')
+deployed '.config/fleet/toolchain.toml' "$out" "toolchainFloor = true"
 
 # The domain decides nothing: the same keys render the same ignore list under either domain.
 for data in '' '    alacrittyConfig = false
@@ -92,14 +95,14 @@ printf '%s\n' "$cfg" | grep -q 'skipSkills = \[\]' || { echo "FAIL: init did not
 # The per-machine switches: an old config without them gets each default written out; one that sets
 # each against its default keeps it (a false default-true switch included).
 for kv in 'alacrittyConfig = true' 'imageBump = true' 'devTls = false' 'machineSnapshot = false' \
-          'nightlyAudit = false' 'trustCheck = true' 'installFoundation = true' 'sopsSecrets = true'; do
+          'toolchainFloor = false' 'nightlyAudit = false' 'trustCheck = true' 'installFoundation = true' 'sopsSecrets = true'; do
   printf '%s\n' "$cfg" | grep -qx "    $kv" || { echo "FAIL: init did not write the default $kv; got:"; echo "$cfg"; exit 1; }
 done
-printf '[data]\n    domain = "personal"\n    overlayRepo = ""\n    dpi = "120"\n    alacrittyConfig = false\n    imageBump = false\n    devTls = true\n    machineSnapshot = true\n    nightlyAudit = true\n    trustCheck = false\n    installFoundation = false\n    sopsSecrets = false\n' > "$tmp/old.toml"
+printf '[data]\n    domain = "personal"\n    overlayRepo = ""\n    dpi = "120"\n    alacrittyConfig = false\n    imageBump = false\n    devTls = true\n    machineSnapshot = true\n    toolchainFloor = true\n    nightlyAudit = true\n    trustCheck = false\n    installFoundation = false\n    sopsSecrets = false\n' > "$tmp/old.toml"
 cfg=$(chezmoi --config "$tmp/old.toml" --source "$src" --persistent-state "$tmp/s.db" \
   execute-template --init --no-tty < "$src/.chezmoi.toml.tmpl")
 for kv in 'alacrittyConfig = false' 'imageBump = false' 'devTls = true' 'machineSnapshot = true' \
-          'nightlyAudit = true' 'trustCheck = false' 'installFoundation = false' 'sopsSecrets = false'; do
+          'toolchainFloor = true' 'nightlyAudit = true' 'trustCheck = false' 'installFoundation = false' 'sopsSecrets = false'; do
   printf '%s\n' "$cfg" | grep -qx "    $kv" || { echo "FAIL: init did not keep $kv; got:"; echo "$cfg"; exit 1; }
 done
 

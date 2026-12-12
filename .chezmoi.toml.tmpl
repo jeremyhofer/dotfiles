@@ -19,10 +19,14 @@
        turns them off; those read hasKey, because sprig's `default` treats false as empty.
        sopsSecrets (mise decrypts SOPS files with an age key: the base's SOPS drop-in, and on Linux
        the key loader and SOPS_AGE_KEY_FILE) is on until a machine whose secrets come from elsewhere
-       turns it off; it acts only where miseActive is also on. */ -}}
+       turns it off; it acts only where miseActive is also on. toolchainFloor (the floor file
+       ~/.config/fleet/toolchain.toml, which turns git-toolchain-floor's refusal on) is off until a
+       machine turns it on, because a refused commit blocks work on a machine whose projects keep
+       their own toolchain. */ -}}
 {{- $machineSnapshot := get . "machineSnapshot" | default false -}}
 {{- $nightlyAudit := get . "nightlyAudit" | default false -}}
 {{- $devTls := get . "devTls" | default false -}}
+{{- $toolchainFloor := get . "toolchainFloor" | default false -}}
 {{- $alacrittyConfig := true -}}{{- if hasKey . "alacrittyConfig" -}}{{- $alacrittyConfig = .alacrittyConfig -}}{{- end -}}
 {{- $imageBump := true -}}{{- if hasKey . "imageBump" -}}{{- $imageBump = .imageBump -}}{{- end -}}
 {{- $trustCheck := true -}}{{- if hasKey . "trustCheck" -}}{{- $trustCheck = .trustCheck -}}{{- end -}}
@@ -64,6 +68,7 @@
     machineSnapshot = {{ $machineSnapshot }}
     nightlyAudit = {{ $nightlyAudit }}
     devTls = {{ $devTls }}
+    toolchainFloor = {{ $toolchainFloor }}
     alacrittyConfig = {{ $alacrittyConfig }}
     imageBump = {{ $imageBump }}
     trustCheck = {{ $trustCheck }}

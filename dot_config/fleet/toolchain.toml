@@ -1,0 +1,6 @@
+# The fleet's toolchain floor: the lowest Python and Node release a project may declare.
+# git-toolchain-floor (a global pre-commit hook) refuses a commit that adds a declaration below
+# these, in a repository the fleet manifest lists and tags `active`. Deployed only where the machine
+# sets `toolchainFloor = true`. A floor rises by decision, never because a machine's interpreter did.
+python_floor = "3.15"
+node_floor = "26"

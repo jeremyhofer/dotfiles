@@ -125,6 +125,15 @@
 [hook "typo-lint-pre-commit"]
 	command = \"$HOME/.local/bin/hook-launcher\" \"$HOME/.local/bin/typo-lint\" --hook pre-commit
 	event = pre-commit
+# Refuses a commit that declares a Python or Node release below the floor in
+# ~/.config/fleet/toolchain.toml (a `requires-python`, a `.python-version`, a PEP 723 header, an
+# `engines.node`, a mise `[tools]` pin and the rest its header lists), judging only added lines.
+# Applies only in a repository the fleet manifest lists and tags `active`, not `upstream`; silent on
+# a machine with no manifest or no floor file (deployed where `toolchainFloor` is set). A basic
+# Python tool, run through hook-launcher.
+[hook "toolchain-floor-pre-commit"]
+	command = \"$HOME/.local/bin/hook-launcher\" \"$HOME/.local/bin/git-toolchain-floor\" --hook pre-commit
+	event = pre-commit
 # Refuses a commit that stages an npm lockfile (package-lock.json, npm-shrinkwrap.json) that
 # lockfile-lint rejects: a non-HTTPS or unexpected-host `resolved` URL, a weak integrity hash, a
 # package name that does not match its URL. Judges the staged copy, from the package's own

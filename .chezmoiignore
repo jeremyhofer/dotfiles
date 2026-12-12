@@ -112,6 +112,11 @@ Library
 # stores and writes a localhost certificate. Off unless devTls = true.
 setup-dev-tls.sh
 {{ end }}
+{{ if not (get . "toolchainFloor") }}
+# The toolchain floor file, which git-toolchain-floor refuses commits against. Off unless
+# toolchainFloor = true; without the file the hook passes every commit.
+.config/fleet/toolchain.toml
+{{ end }}
 {{ if not (get . "machineSnapshot") }}
 # The machine-snapshot sampler records every process every 15 seconds. Off unless
 # machineSnapshot = true: neither the macOS agent and its loader nor the Linux timer, its unit and

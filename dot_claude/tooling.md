@@ -24,7 +24,8 @@ files, caveats). Short on purpose: every session loads it on every request.
   `git-branch-gone` (delete a merged, or superseded via `--into`, branch from every remote) ·
   `git-secret-scan` (gitleaks on staged changes) · `git-conflict-markers` (refuses a commit or push
   adding a leftover conflict marker) · `git-large-files` (refuses a staged file over the repo's size
-  limit) · `typo-lint` (refuses a common misspelling on an added line) · `git-lockfile-lint`
+  limit) · `typo-lint` (refuses a common misspelling on an added line) · `git-toolchain-floor` (refuses an
+  added Python or Node declaration below the fleet floor) · `git-lockfile-lint`
   (refuses a commit staging an npm lockfile that lockfile-lint rejects; refuses where it is not
   installed) · `commit-msg-lint` (a commit message against commitlint's config-conventional rules,
   in Python, where a repository has no commitlint of its own) · `leak-guard` (refuses a domain's

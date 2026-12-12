@@ -1,0 +1,583 @@
+#!/usr/bin/env python3
+"""git-toolchain-floor: refuse a commit that declares a Python or Node release below the floor.
+
+usage: git-toolchain-floor [--hook pre-commit]
+       git-toolchain-floor --all
+       git-toolchain-floor --floor-file
+
+WHY. A fleet that sets a minimum interpreter release ("no project declares a Python below 3.15, or
+a Node major below 26") loses it one file at a time: a new script copies an older header, a fixture
+pin is copied into a real project, a template carries last year's `engines`. A floor written in a
+document erodes; a floor refused at the commit does not. This tool is that refusal. It judges only
+what a commit ADDS, so a repository's existing declarations never fail it on the day it ships, and
+each one is judged the next time its line changes.
+
+THE FLOOR. Read from one file, `$FLEET_TOOLCHAIN`, else `$XDG_CONFIG_HOME/fleet/toolchain.toml`
+(`~/.config/fleet/toolchain.toml`). `key = "value"` lines, `#` comments; the keys:
+
+    python_floor = "3.15"    the lowest Python release a declaration may admit
+    node_floor   = "26"      the lowest Node release a declaration may admit
+
+Either key may be absent, and that tool is then not judged. An unknown key, or a value that is not
+a dotted release number, is an error (exit 2), so a mistyped key cannot switch the check off.
+**No floor file means no floor:** the tool exits 0 silently, so a machine that does not deploy the
+file (the dotfiles base deploys it only where the machine sets `toolchainFloor`) is untouched.
+`--floor-file` prints the path it reads and exits.
+
+WHAT IS A DECLARATION, and how each is judged. Files are recognized by name, at any depth:
+
+    pyproject.toml           `requires-python` in [project]; `python` in [tool.poetry.dependencies]
+    setup.cfg, setup.py      `python_requires`
+    .python-version          each release line
+    .tool-versions           each release on a `python`, `nodejs` or `node` line
+    .pre-commit-config.yaml  `python: pythonX.Y` and `language_version: pythonX.Y`; `node: X`
+    package.json             `engines.node`
+    .nvmrc, .node-version    the release line
+    mise.toml, .mise.toml, mise.<env>.toml, .mise.<env>.toml, mise/config.toml, .mise/config.toml,
+    .config/mise.toml, .config/mise/config.toml
+                             `python` and `node` under [tools] (a string, a list, or a table's
+                             `version`), and `version` under [tools.python] or [tools.node]
+    any text file            a PEP 723 header's `requires-python` (inside `# /// script` ... `# ///`)
+
+A RANGE (`requires-python`, `python_requires`, Poetry's `python`, `engines.node`) must state a
+lower bound at or above the floor in every alternative (`||`): `>=3.15`, `~=3.15`, `==3.15.*`,
+`^3.15`, `>=26.13.0 <27.0.0` pass; `>=3.14`, `^3.8`, `<4` (no lower bound) and `*` are refused. A
+PIN (`.python-version`, `.tool-versions`, `.nvmrc`, mise, pre-commit) is judged on the parts it
+states: `3.15.2`, `3.15` and `26` pass; `3.14`, `24.11.0` are refused; a bare major (`3`,
+`python3`) names the newest release of that major and passes. The aliases `latest`, `stable`, `lts`,
+`lts/*` and `node` float to the newest release and pass; `system` names whatever the machine has
+and is refused, as is any value the tool cannot read as a release (`pypy3.10`, `lts/iron`): state
+the release instead.
+
+WHAT IT CANNOT SEE, stated because a gate that hides its blind spots gets over-trusted. A CI
+workflow's interpreter step (`setup-python`, a container image tag); a Dockerfile's base image; a
+declaration under any other file name (a mise config deployed under a different name, as a dotfiles
+source does); Volta's `volta.node`. A whitespace-only change to a declaration line is not an added
+line (the diff runs with `-w`). A merge is judged against HEAD only, so a below-floor line a merged
+parent already holds is judged again; exclude its path if it is meant.
+
+EXCEPTIONS. `.toolchain-floor` at the repository root (read from the working tree), `key: value`
+lines, `#` comments:
+
+    exclude: <path prefix>    repeatable. Paths under it are not judged: a test fixture whose
+                              subject is an older release, a vendored tree.
+
+Paths with a `node_modules` component are never judged. An unknown key is an error (exit 2).
+
+RUNNING AS A GIT CONFIGURED HOOK. `--hook pre-commit` first decides whether the repository is one
+the floor binds: it must be listed in the fleet manifest (`fleet-decl --project <toplevel>` exits
+0), tagged `active`, and not tagged `upstream` (a third-party clone keeps its own toolchain). Any
+other repository exits 0 silently, and so does a machine with no fleet (`fleet-decl` not on PATH,
+or no manifest file: $FLEET_RECORD, else ~/Devel/mani.yaml); a manifest that EXISTS but cannot be
+read refuses (exit 2). The floor file is read only once the repository is in scope. Without
+`--hook` the tool judges the staged change in any repository; `--all` judges every declaration in
+every tracked file's working-tree copy, whole, in any repository (an audit before relying on the
+gate).
+
+OUTPUT. `path:line: <what> <value> <reason>` on stdout, then one hint line. Exit 0 clean, 1
+findings, 2 error (an unreadable floor file, manifest or `.toolchain-floor`, git failing).
+
+WHY THE DIFF AND FLEET-DECL CODE IS COPIED, NOT SHARED. The base installs each hook tool as one
+standalone file that runs by itself, and no tool imports another, so the added-line reader and the
+in-process fleet-decl call are copies of typo-lint's; a change to either is made in each. Python
+3.9 or later, standard library only; it runs through hook-launcher.
+"""
+from __future__ import annotations  # PEP 604 unions in annotations, on Python 3.9 (macOS's own)
+
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import types
+
+SCRIPT = "git-toolchain-floor"
+HINT = ("hint: raise the declaration to the floor; for a path meant to hold an older release (a "
+        "test fixture whose subject it is), add `exclude: <path>` to .toolchain-floor at the "
+        "repository root.")
+FLOOR_KEYS = {"python_floor": "python", "node_floor": "node"}
+CONFIG = ".toolchain-floor"
+HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+PEP723_LINE = re.compile(r"^#\s*requires-python\s*=\s*[\"']([^\"']*)[\"']")
+PEP723_HINT = re.compile(r"^\s*#\s*requires-python\s*=")
+QUOTED = re.compile(r"[\"']([^\"']*)[\"']")
+SECTION = re.compile(r"^\s*\[\[?\s*([^\]]+?)\s*\]\]?\s*(?:#.*)?$")
+RELEASE = re.compile(r"^v?(\d+(?:\.\d+)*)")
+FLOATING = {"latest", "stable", "lts", "lts/*", "node"}
+MISE_FILE = re.compile(r"^\.?mise(?:\.[^/]+)?\.toml$")
+MISE_PATHS = ("mise/config.toml", ".mise/config.toml", ".config/mise.toml",
+              ".config/mise/config.toml")
+NAMED = {"pyproject.toml", "setup.cfg", "setup.py", ".python-version", ".tool-versions",
+         ".pre-commit-config.yaml", "package.json", ".nvmrc", ".node-version"}
+
+
+class Fail(Exception):
+    """An error that ends the run with exit 2."""
+
+
+# ---- releases ---------------------------------------------------------------------------------
+
+def release(text: str) -> tuple[int, ...] | None:
+    m = RELEASE.match(text.strip())
+    return tuple(int(p) for p in m.group(1).split(".")) if m else None
+
+
+def padded(a: tuple[int, ...], n: int) -> tuple[int, ...]:
+    return a + (0,) * (n - len(a))
+
+
+def judge_pin(value: str, floor: tuple[int, ...]) -> str | None:
+    """None when the pin admits nothing below FLOOR, else the reason."""
+    v = value.strip()
+    if v.lower() in FLOATING:
+        return None
+    if v.lower() == "system":
+        return "names the machine's own interpreter, which the floor cannot vouch for"
+    r = release(v)
+    if r is None:
+        return "is not a release the floor check can read; state the release"
+    n = min(len(r), len(floor))
+    return None if r[:n] >= floor[:n] else "is below the floor"
+
+
+RANGE_CLAUSE = re.compile(r"(>=|<=|~=|===|==|!=|\^|~|>|<|=)?\s*v?(\d[\w.*+-]*|\*|x|X)")
+
+
+def judge_range(spec: str, floor: tuple[int, ...]) -> str | None:
+    """None when every alternative of SPEC has a lower bound at or above FLOOR, else the reason."""
+    alternatives = [a for a in spec.split("||")]
+    if not any(a.strip() for a in alternatives):
+        return "states no lower bound"
+    for alt in alternatives:
+        alt = re.sub(r"(\d[\w.*+-]*)\s+-\s+\S+", r">=\1", alt.strip())  # `A - B` is `>=A`
+        clauses = RANGE_CLAUSE.findall(alt)
+        if not clauses:
+            return "is not a range the floor check can read"
+        bounds = []
+        for op, ver in clauses:
+            if op in ("<", "<=", "!="):
+                continue
+            r = release(ver)
+            if r is None:            # `*` or `x`: anything
+                continue
+            bounds.append(r)
+        if not bounds:
+            return "states no lower bound"
+        low = max(bounds, key=lambda b: padded(b, 4))
+        n = max(len(low), len(floor))
+        if padded(low, n) < padded(floor, n):
+            return "admits a release below the floor"
+    return None
+
+
+# ---- declarations -----------------------------------------------------------------------------
+
+def mise_file(rel: str) -> bool:
+    return bool(MISE_FILE.match(rel.rsplit("/", 1)[-1])) or \
+        any(rel == p or rel.endswith("/" + p) for p in MISE_PATHS)
+
+
+def candidate(rel: str) -> bool:
+    return rel.rsplit("/", 1)[-1] in NAMED or mise_file(rel)
+
+
+def declarations(rel: str, text: str):
+    """Yield (line number, tool, kind, label, value) for every declaration in TEXT, the content of
+    REL. kind is "range" or "pin"."""
+    base = rel.rsplit("/", 1)[-1]
+    lines = text.splitlines()
+    if mise_file(rel):
+        yield from mise_declarations(lines)
+    elif base == "pyproject.toml":
+        section = ""
+        for i, line in enumerate(lines, 1):
+            m = SECTION.match(line)
+            if m:
+                section = m.group(1).strip().strip('"')
+                continue
+            m = re.match(r"^\s*requires-python\s*=\s*(.*)$", line)
+            if m and section == "project":
+                q = QUOTED.search(m.group(1))
+                yield i, "python", "range", "requires-python", q.group(1) if q else m.group(1)
+            m = re.match(r"^\s*python\s*=\s*(.*)$", line)
+            if m and section == "tool.poetry.dependencies":
+                val = m.group(1)
+                v = re.search(r"version\s*=\s*[\"']([^\"']*)[\"']", val) or QUOTED.search(val)
+                yield i, "python", "range", "poetry python", v.group(1) if v else val
+    elif base == "setup.cfg":
+        for i, line in enumerate(lines, 1):
+            m = re.match(r"^\s*python_requires\s*=\s*(.+?)\s*$", line)
+            if m:
+                yield i, "python", "range", "python_requires", m.group(1)
+    elif base == "setup.py":
+        for i, line in enumerate(lines, 1):
+            m = re.search(r"python_requires\s*=\s*[\"']([^\"']*)[\"']", line)
+            if m:
+                yield i, "python", "range", "python_requires", m.group(1)
+    elif base == ".python-version":
+        for i, line in enumerate(lines, 1):
+            v = line.split("#", 1)[0].strip()
+            if v:
+                yield i, "python", "pin", ".python-version", v
+    elif base in (".nvmrc", ".node-version"):
+        for i, line in enumerate(lines, 1):
+            v = line.split("#", 1)[0].strip()
+            if v:
+                yield i, "node", "pin", base, v
+                break
+    elif base == ".tool-versions":
+        for i, line in enumerate(lines, 1):
+            m = re.match(r"^\s*(python|nodejs|node)\s+(.*)$", line.split("#", 1)[0])
+            if m:
+                tool = "python" if m.group(1) == "python" else "node"
+                for v in m.group(2).split():
+                    yield i, tool, "pin", f".tool-versions {m.group(1)}", v
+    elif base == ".pre-commit-config.yaml":
+        for i, line in enumerate(lines, 1):
+            m = re.match(r"^\s*(python|language_version|node)\s*:\s*[\"']?([^\"'\s#]+)", line)
+            if not m:
+                continue
+            key, v = m.groups()
+            if key == "node":
+                yield i, "node", "pin", "pre-commit node", v
+            elif v.startswith("python"):
+                rest = v[len("python"):]
+                if rest:  # a bare `python` names the machine's, as an unversioned shebang does
+                    yield i, "python", "pin", f"pre-commit {key}", rest
+    elif base == "package.json":
+        try:
+            data = json.loads(text)
+        except ValueError:
+            yield 1, "node", "invalid", "package.json", "is not valid JSON"
+            return
+        engines = data.get("engines") if isinstance(data, dict) else None
+        node = engines.get("node") if isinstance(engines, dict) else None
+        if isinstance(node, str):
+            line_no, seen = 1, False
+            for i, line in enumerate(lines, 1):
+                if '"engines"' in line:
+                    seen = True
+                if seen and re.search(r'"node"\s*:', line):
+                    line_no = i
+                    break
+            yield line_no, "node", "range", "engines.node", node
+    for i, line in pep723(lines):
+        yield i, "python", "range", "PEP 723 requires-python", line
+
+
+def pep723(lines: list[str]):
+    inside = False
+    for i, line in enumerate(lines, 1):
+        s = line.rstrip()
+        if s == "# /// script":
+            inside = True
+        elif s == "# ///":
+            inside = False
+        elif inside:
+            m = PEP723_LINE.match(s)
+            if m:
+                yield i, m.group(1)
+
+
+def mise_declarations(lines: list[str]):
+    section = ""
+    for i, line in enumerate(lines, 1):
+        m = SECTION.match(line)
+        if m:
+            section = m.group(1).strip()
+            continue
+        body = line.split("#", 1)[0]
+        if section == "tools":
+            m = re.match(r"^\s*[\"']?(python|node)[\"']?\s*=\s*(.*)$", body)
+            if not m:
+                continue
+            tool, val = m.groups()
+            if val.lstrip().startswith("{"):
+                v = re.search(r"version\s*=\s*[\"']([^\"']*)[\"']", val)
+                values = [v.group(1)] if v else []
+            else:
+                values = QUOTED.findall(val)
+            for v in values:
+                yield i, tool, "pin", f"mise {tool}", v
+        elif section in ("tools.python", "tools.node"):
+            m = re.match(r"^\s*version\s*=\s*[\"']([^\"']*)[\"']", body)
+            if m:
+                tool = section.split(".", 1)[1]
+                yield i, tool, "pin", f"mise {tool}", m.group(1)
+
+
+# ---- configuration ----------------------------------------------------------------------------
+
+def floor_path() -> pathlib.Path:
+    explicit = os.environ.get("FLEET_TOOLCHAIN")
+    if explicit:
+        return pathlib.Path(explicit)
+    xdg = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    return pathlib.Path(xdg) / "fleet" / "toolchain.toml"
+
+
+def read_floor(path: pathlib.Path) -> dict[str, tuple[int, ...]] | None:
+    """tool -> floor release, or None when there is no floor file."""
+    try:
+        text = path.read_text()
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        raise Fail(f"cannot read the floor file {path}: {e}")
+    floors: dict[str, tuple[int, ...]] = {}
+    for n, raw in enumerate(text.splitlines(), 1):
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        m = re.match(r"^([A-Za-z_][\w-]*)\s*=\s*[\"']([^\"']*)[\"']$", line)
+        if not m or m.group(1) not in FLOOR_KEYS:
+            keys = ", ".join(k + ' = "<release>"' for k in FLOOR_KEYS)
+            raise Fail(f"{path}:{n}: expected one of {keys}")
+        if not re.match(r"^\d+(?:\.\d+)*$", m.group(2)):
+            raise Fail(f"{path}:{n}: {m.group(2)!r} is not a dotted release number")
+        floors[FLOOR_KEYS[m.group(1)]] = tuple(int(p) for p in m.group(2).split("."))
+    return floors
+
+
+def read_excludes(root: pathlib.Path) -> list[str]:
+    path = root / CONFIG
+    if not path.is_file():
+        return []
+    out = []
+    for n, raw in enumerate(path.read_text(errors="replace").splitlines(), 1):
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        key, sep, val = line.partition(":")
+        if not sep or key.strip() != "exclude" or not val.strip():
+            raise Fail(f"{path}:{n}: expected `exclude: <path prefix>`")
+        v = val.strip()
+        v = v[2:] if v.startswith("./") else v
+        out.append(v.rstrip("/"))
+    return out
+
+
+def excluded(rel: str, prefixes: list[str]) -> bool:
+    if "node_modules" in rel.split("/"):
+        return True
+    return any(rel == p or rel.startswith(p + "/") for p in prefixes)
+
+
+# ---- git --------------------------------------------------------------------------------------
+
+def git(root: pathlib.Path, *args: str) -> str:
+    r = subprocess.run(["git", "-c", "core.quotePath=false", *args], cwd=root,
+                       capture_output=True)
+    if r.returncode != 0:
+        raise Fail(f"git {' '.join(args[:2])} failed: {r.stderr.decode(errors='replace').strip()}")
+    return r.stdout.decode(errors="replace")
+
+
+def unquote(path: str) -> str:
+    """A path as git quotes it in a diff header: C-style escapes inside double quotes."""
+    if not (path.startswith('"') and path.endswith('"')):
+        return path
+    raw = path[1:-1].encode("latin-1", errors="backslashreplace")
+    return re.sub(rb"\\(?:([0-7]{3})|(.))", lambda m: bytes([int(m.group(1), 8)]) if m.group(1)
+                  else {b"n": b"\n", b"t": b"\t", b'"': b'"', b"\\": b"\\"}.get(m.group(2),
+                                                                                 m.group(2)),
+                  raw).decode("utf-8", errors="replace")
+
+
+def added(root: pathlib.Path) -> dict[str, set[int]]:
+    """path -> the added line numbers worth judging: every added line of a declaration file, and
+    each added line of any other file that looks like a PEP 723 `requires-python`. Read from git's
+    pipe one line at a time, so memory stays flat however large the commit."""
+    cmd = ["git", "-c", "core.quotePath=false", "diff", "--cached", "-U0", "-M", "-w",
+           "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/",
+           "--diff-filter=ACMR"]
+    out: dict[str, set[int]] = {}
+    with tempfile.TemporaryFile() as err:
+        proc = subprocess.Popen(cmd, cwd=root, stdout=subprocess.PIPE, stderr=err)
+        assert proc.stdout is not None
+        path: str | None = None
+        named = in_hunk = gitlink = False
+        line_no = 0
+        try:
+            for blob in proc.stdout:
+                raw = blob.decode(errors="replace").rstrip("\n")
+                if raw.startswith("diff --git "):
+                    path, in_hunk, gitlink = None, False, False
+                elif not in_hunk:
+                    if raw.startswith("+++ "):
+                        name = raw[4:].split("\t", 1)[0]
+                        name = unquote(name) if name.startswith('"') else name
+                        path = name[2:] if name.startswith("b/") else None
+                        named = path is not None and candidate(path)
+                    elif raw.endswith(" 160000") and raw.startswith(("index ", "new file mode ")):
+                        gitlink = True
+                    else:
+                        m = HUNK.match(raw)
+                        if m and path is not None and not gitlink:
+                            in_hunk, line_no = True, int(m.group(1))
+                else:
+                    m = HUNK.match(raw)
+                    if m:
+                        line_no = int(m.group(1))
+                    elif raw.startswith("+"):
+                        if path is not None and (named or PEP723_HINT.match(raw[1:])):
+                            out.setdefault(path, set()).add(line_no)
+                        line_no += 1
+        finally:
+            proc.stdout.close()
+            rc = proc.wait()
+        if rc != 0:
+            err.seek(0)
+            raise Fail(f"git diff failed: {err.read().decode(errors='replace').strip()}")
+    return out
+
+
+def fleet_decl(fd: str, args: list[str]) -> tuple[int, str]:
+    """-> (exit status, stdout) of `fleet-decl ARGS`, run IN THIS PROCESS when it is Python, as
+    typo-lint and us-spelling-lint run it (see their headers): any defect is 2, never 1."""
+    try:
+        src = pathlib.Path(fd).read_bytes()
+    except OSError:
+        return 2, ""
+    first = src.split(b"\n", 1)[0]
+    if not (first.startswith(b"#!") and b"python3" in first):
+        r = subprocess.run([fd, *args], capture_output=True, text=True)
+        return r.returncode, r.stdout
+    global _DECL_MODULE
+    try:
+        if _DECL_MODULE is None:
+            mod = types.ModuleType("fleet_decl")
+            mod.__file__ = fd
+            exec(compile(src, fd, "exec", dont_inherit=True), mod.__dict__)
+            mod.say_err = lambda _text: None
+            _DECL_MODULE = mod
+        mod = _DECL_MODULE
+        mod.OUT[:] = []
+        try:
+            mod.run(list(args))
+            rc = 0
+        except mod.Exit as e:
+            rc = e.code if isinstance(e.code, int) else 2
+    except Exception:   # noqa: BLE001 -- fleet-decl's own main() maps every defect to 2
+        return 2, ""
+    out = "".join(mod.OUT)
+    mod.OUT[:] = []
+    return (rc, out) if rc in (0, 1) else (rc if rc >= 2 else 2, "")
+
+
+_DECL_MODULE = None
+
+
+def applies_here(top: pathlib.Path) -> bool:
+    """Whether the hook applies to this repository (see RUNNING AS A GIT CONFIGURED HOOK)."""
+    fd = shutil.which("fleet-decl")
+    record = os.environ.get("FLEET_RECORD") or os.path.expanduser("~/Devel/mani.yaml")
+    if fd is None or not os.path.isfile(record):
+        return False  # a machine with no fleet: never block its commits
+    rc, _ = fleet_decl(fd, ["--project", str(top)])
+    if rc == 1:
+        return False
+    if rc != 0:
+        raise Fail(f"the fleet manifest could not be read (fleet-decl exit {rc}); "
+                   f"the toolchain floor check did not run -- refusing")
+    rc, tags = fleet_decl(fd, [str(top), "tags"])
+    words = re.sub(r"[\[\],]", " ", tags if rc == 0 else "").split()
+    return "active" in words and "upstream" not in words
+
+
+# ---- main -------------------------------------------------------------------------------------
+
+def judge(rel: str, text: str, lines: set[int] | None, floors: dict[str, tuple[int, ...]]):
+    """Yield finding strings for the declarations in REL on LINES (every line when None)."""
+    for n, tool, kind, label, value in declarations(rel, text):
+        if lines is not None and n not in lines:
+            continue
+        if kind == "invalid":
+            yield f"{rel}:{n}: {value}; the floor check cannot read engines.node"
+            continue
+        floor = floors.get(tool)
+        if floor is None:
+            continue
+        reason = (judge_range if kind == "range" else judge_pin)(value, floor)
+        if reason:
+            shown = ".".join(str(p) for p in floor)
+            yield f"{rel}:{n}: {label} {value!r} {reason} ({tool} floor {shown})"
+
+
+def git_grep(root: pathlib.Path, word: str) -> str:
+    """Tracked text files whose working-tree copy holds WORD; git grep exits 1 for none."""
+    r = subprocess.run(["git", "-c", "core.quotePath=false", "grep", "-l", "-I", "-z", "-F", "-e",
+                        word], cwd=root, capture_output=True)
+    if r.returncode not in (0, 1):
+        raise Fail(f"git grep failed: {r.stderr.decode(errors='replace').strip()}")
+    return r.stdout.decode(errors="replace")
+
+
+def main(argv: list[str]) -> int:
+    hook = whole = False
+    it = iter(argv)
+    for a in it:
+        if a == "--hook":
+            if next(it, None) != "pre-commit":
+                raise Fail("--hook needs pre-commit")
+            hook = True
+        elif a == "--all":
+            whole = True
+        elif a == "--floor-file":
+            print(floor_path())
+            return 0
+        elif a in ("-h", "--help"):
+            print(__doc__)
+            return 0
+        else:
+            raise Fail(f"unknown argument {a!r}")
+    if hook and whole:
+        raise Fail("--all and --hook are exclusive")
+    r = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    if r.returncode != 0:
+        if hook:
+            return 0  # no work tree, nothing to commit
+        raise Fail("not inside a git work tree")
+    root = pathlib.Path(r.stdout.strip())
+    if hook and not applies_here(root):
+        return 0
+    floors = read_floor(floor_path())
+    if not floors:
+        return 0
+    prefixes = read_excludes(root)
+    findings: list[str] = []
+    if whole:
+        tracked = [p for p in git(root, "ls-files", "-z").split("\0") if p]
+        pep = set(p for p in git_grep(root, "requires-python").split("\0") if p) \
+            if tracked else set()
+        for rel in tracked:
+            if excluded(rel, prefixes) or not (candidate(rel) or rel in pep):
+                continue
+            try:
+                text = (root / rel).read_text(errors="replace")
+            except (OSError, ValueError):
+                continue
+            findings += judge(rel, text, None, floors)
+    else:
+        for rel, lines in sorted(added(root).items()):
+            if excluded(rel, prefixes):
+                continue
+            text = git(root, "show", f":{rel}")
+            findings += judge(rel, text, lines, floors)
+    for f in findings:
+        print(f)
+    if findings:
+        print(HINT)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except Fail as e:
+        print(f"{SCRIPT}: {e}", file=sys.stderr)
+        sys.exit(2)
