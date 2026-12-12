@@ -91,7 +91,10 @@ USAGE = """\
 usage: fleet-slot <command> [arguments]
 
   request <holder> --minutes N --what TEXT [--as NAME]
-              join the queue (or update your entry); one entry per holder
+              join the queue (or update your entry); one entry per holder. Parallel builders in
+              one session name their own holder <session>.<builder> (for example
+              alpha.typo-lint), or they overwrite each other's entry; a session may request, and
+              release, any <session>.<suffix>
   grant <holder> [--minutes N --what TEXT] [--as NAME]
               give the slot to <holder>; arbiters only. A holder that is queued keeps its
               minutes and what unless given; one that is not needs both
@@ -606,6 +609,12 @@ def one_name(pos: list[str], verb: str) -> str:
     return name
 
 
+def owns(who: str, holder: str) -> bool:
+    """A session acts for its own name and for any `<name>.<suffix>`, the per-builder names parallel
+    builders in one session give themselves."""
+    return holder == who or holder.startswith(who + ".")
+
+
 def minutes_opt(opts: dict, verb: str) -> int | None:
     if "--minutes" not in opts:
         return None
@@ -622,13 +631,17 @@ def minutes_opt(opts: dict, verb: str) -> int | None:
 
 def cmd_request(argv: list[str]) -> int:
     pos, opts = parse(argv, {"--minutes": True, "--what": True, "--as": True})
-    holder = one_name(pos, "request")
     m = minutes_opt(opts, "request")
     what = str(opts.get("--what", ""))
+    if not pos:
+        raise Usage("request: name the holder. Parallel builders in one session each name their own "
+                    "<session>.<builder> (for example alpha.typo-lint), or they overwrite each "
+                    "other's entry")
+    holder = one_name(pos, "request")
     if m is None or not what:
         raise Usage("request: --minutes and --what are both required; they are what the queue shows")
     who = actor(str(opts.get("--as", "")))
-    if who != holder and who not in arbiters():
+    if not owns(who, holder) and who not in arbiters():
         raise Refused(f"'{who}' asked for the slot for '{holder}': a session requests only for itself "
                       f"(slot-arbiter: {', '.join(arbiters()) or 'none'})")
     with locked(write=True) as d:
@@ -706,7 +719,7 @@ def cmd_release(argv: list[str]) -> int:
     pos, opts = parse(argv, {"--as": True})
     holder = one_name(pos, "release")
     who = actor(str(opts.get("--as", "")))
-    if who != holder and who not in arbiters():
+    if not owns(who, holder) and who not in arbiters():
         raise Refused(f"'{who}' may not release '{holder}': the holder or an arbiter does "
                       f"(slot-arbiter: {', '.join(arbiters()) or 'none'})")
     with locked(write=True) as d:

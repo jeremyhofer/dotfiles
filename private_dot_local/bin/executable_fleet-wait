@@ -6,6 +6,7 @@
 """fleet-wait -- block until something in the fleet changes, or a heartbeat deadline passes.
 
   usage: fleet-wait --heartbeat DURATION [--interval DURATION] [--ci] [--ci-every DURATION] [--once]
+                    [--heartbeat-only]
          fleet-wait --armed [--json]
 
 A heartbeat for a coordinating session on a machine with no cron and no /loop. --heartbeat is at
@@ -25,6 +26,12 @@ already waiting at its start, and prints one line per reason:
   event snapshot-stale <age>s           the session snapshot is older than snapshot-max-age
   event ci <run id> <status>            `ci-trigger status` changed its run or status (--ci only)
   heartbeat <duration>                  the deadline passed with no change
+
+--heartbeat-only ends the wait ONLY at the heartbeat deadline (or a signal): no event, including a
+slot request already queued at the start, wakes it. Opt-in, for a session that other sessions'
+traffic should not cost a turn: each fleet event otherwise wakes every waiting session, whether or
+not it concerns that session. Its first line says events are NOT watched; it reads no fleet state.
+It cannot be combined with --ci. The default is unchanged.
 
 The first line printed, before it waits, says what is watched and what is not, so a wake can be
 read as "nothing happened" only for what was actually watched.
@@ -194,7 +201,8 @@ def ci_read() -> tuple[str | None, str]:
 
 
 class Watch:
-    def __init__(self, ci: bool):
+    def __init__(self, ci: bool, only: bool = False):
+        self.only = only
         self.max_age = snapshot_max_age()
         self.results = results()
         self.staged = staged()
@@ -210,6 +218,8 @@ class Watch:
                             f"in the background)")
 
     def header(self, heartbeat: str) -> str:
+        if self.only:
+            return f"fleet-wait: events NOT watched (heartbeat-only); heartbeat {heartbeat}"
         if self.seats is None:
             seats = "seats NOT watched (no readable snapshot at " + str(SNAPSHOT) + ")"
         elif self.stale_at_start:
@@ -223,11 +233,15 @@ class Watch:
     def at_start(self) -> list[str]:
         """What is already waiting on this session when the wait starts. Only the slot queue: every
         other watched source is a change, and its state at the start is the baseline."""
+        if self.only:
+            return []
         waiting = slot_waiting()
         return ["event slot-queued " + ",".join(waiting)] if waiting else []
 
     def changes(self, with_ci: bool) -> list[str]:
         out: list[str] = []
+        if self.only:
+            return out
         for rid, outcome in sorted(results().items()):
             if self.results.get(rid) != outcome:
                 out.append(f"event request-result {rid} {outcome}")
@@ -449,7 +463,7 @@ class Heartbeat:
 
 def main(argv: list[str]) -> int:
     heartbeat = interval = None
-    ci_every, ci, once = 120.0, False, False
+    ci_every, ci, once, only = 120.0, False, False, False
     list_armed = as_json = False
     hb_text = ""
     args = list(argv)
@@ -467,6 +481,8 @@ def main(argv: list[str]) -> int:
                 ci_every = duration(v)
         elif a == "--ci":
             ci = True
+        elif a == "--heartbeat-only":
+            only = True
         elif a == "--once":
             once = True
         elif a == "--armed":
@@ -480,6 +496,8 @@ def main(argv: list[str]) -> int:
             usage(f"unknown argument {a!r}")
     if as_json and not list_armed:
         usage("--json goes with --armed")
+    if only and ci:
+        usage("--heartbeat-only watches no events, so --ci has nothing to add")
     if list_armed:
         return armed(as_json)
     if heartbeat is None:
@@ -502,16 +520,16 @@ def main(argv: list[str]) -> int:
     if hb and not hb.arm():
         return 2
     try:
-        return wait(w_args=(ci, ci_every, once, hb_text, heartbeat, interval), stop=stop, hb=hb)
+        return wait(w_args=(ci, ci_every, once, hb_text, heartbeat, interval, only), stop=stop, hb=hb)
     finally:
         if hb:
             hb.drop()
 
 
 def wait(w_args, stop, hb) -> int:
-    ci, ci_every, once, hb_text, heartbeat, interval = w_args
+    ci, ci_every, once, hb_text, heartbeat, interval, only = w_args
     start = time.monotonic()
-    w = Watch(ci)
+    w = Watch(ci, only)
     print(w.header(hb_text), flush=True)
     events = w.at_start()
     if events:

@@ -61,6 +61,22 @@ bare, it still accepts every gap. Nothing to do beyond the apply.
 
 ---
 
+## 2026-12-11 (fleet-wait: --heartbeat-only; nothing to do)
+
+New opt-in `fleet-wait --heartbeat-only`: the wait ends only at its heartbeat, so a fleet event that
+does not concern a session no longer costs it a turn. The default (any event wakes it) is unchanged.
+
+---
+
+## 2026-12-11 (fleet-slot: a session may request and release <session>.<builder> holders; nothing to do)
+
+Parallel builders in one session shared one queue entry, the session name, and overwrote each
+other. A session may now request and release any `<session>.<suffix>` holder, so each builder names
+its own (`fleet-slot request alpha.typo-lint ...`). `request` with no holder is a usage error that
+says so; an explicit holder works as before.
+
+---
+
 ## 2026-12-11 (git-secret-scan: per-project rule allowances; nothing to do)
 
 Beside a project's fingerprint file, a private layer may now ship
