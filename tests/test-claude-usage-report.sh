@@ -191,6 +191,52 @@ eq "ttl: split sums to the total (days)" "$(jt "(lambda x: x['cache_creation_5m'
 eq "ttl: split in days, subagents" "$(jt "d['days']['2026-10-16']['subagent']['cache_creation_5m'], d['days']['2026-10-16']['subagent']['cache_creation_1h']")" "200 400"
 eq "ttl: split in subagents by_model" "$(jt "(lambda g: (g['cache_creation_5m'], g['cache_creation_1h'], g['cache_creation']))(d['subagents']['by_model']['claude-sonnet'])")" "(200, 400, 600)"
 
+# 8c) Per-minute rows (--minutes): own tree. A message is dated by its own timestamp, floored to the
+# minute; rows are one per (minute, model, side), sorted, and sum to the days' by_model figures.
+M="$w/minutes"; mkdir -p "$M/-home-m/sess5/subagents"
+MF="$M/-home-m/sess5.jsonl"
+rec "$MF" a1 claude-opus 2026-10-16T10:00:10Z 1 10 2 3 /w/m
+rec "$MF" a2 claude-opus 2026-10-16T10:00:50Z 4 20 0 0 /w/m
+rec "$MF" a3 claude-opus 2026-10-16T10:01:00Z 8 40 0 0 /w/m
+rec "$MF" a4 claude-sonnet 2026-10-16T10:00:20Z 16 80 0 0 /w/m
+rec "$M/-home-m/sess5/subagents/agent-q.jsonl" a5 claude-opus 2026-10-16T10:00:30Z 32 160 0 0 /w/m q
+rec "$MF" a6 claude-opus 2026-10-16T14:59:59Z 64 320 0 0 /w/m
+rec "$MF" a7 claude-opus 2026-10-16T15:00:00Z 128 640 0 0 /w/m
+jm() { e=$1; shift; CLAUDE_PROJECTS_DIR="$M" python3 "$TOOL" --json --since 2026-10-01 "$@" | python3 -c "import json,sys; d=json.load(sys.stdin); print($e)"; }
+eq "minutes: the columns" "$(jm "d['minute_fields']" --minutes)" "['t', 'model', 'side', 'messages', 'input', 'output', 'cache_read', 'cache_creation', 'cache_creation_5m', 'cache_creation_1h']"
+eq "minutes: one row per minute, model and side, sorted by t, model, side" "$(jm "[(r[0] % 86400 // 60, r[1][7:], r[2], r[3]) for r in d['minutes']][:5]" --minutes)" "[(600, 'opus', 'main', 2), (600, 'opus', 'subagent', 1), (600, 'sonnet', 'main', 1), (601, 'opus', 'main', 1), (899, 'opus', 'main', 1)]"
+eq "minutes: two messages in one minute sum (output)" "$(jm "d['minutes'][0][5]" --minutes)" 5
+eq "minutes: cache-write columns of that row" "$(jm "d['minutes'][0][7:]" --minutes)" "[3, 0, 3]"
+eq "minutes: t is a multiple of 60" "$(jm "all(r[0] % 60 == 0 for r in d['minutes'])" --minutes)" True
+eq "minutes: without --minutes there are no minute keys" "$(jm "sorted(k for k in d if 'minute' in k)")" "[]"
+with=$(CLAUDE_PROJECTS_DIR="$M" python3 "$TOOL" --json --since 2026-10-01 --minutes | python3 -c "import json,sys; d=json.load(sys.stdin); del d['minutes'], d['minute_fields']; print(json.dumps(d, indent=1))")
+without=$(CLAUDE_PROJECTS_DIR="$M" python3 "$TOOL" --json --since 2026-10-01 | python3 -c "import json,sys; d=json.load(sys.stdin); print(json.dumps(d, indent=1))")
+eq "minutes: minus its two keys the report is the one without --minutes" "$with" "$without"
+cat > "$w/sum.py" <<'PY'
+import json, sys, time
+d = json.load(sys.stdin)
+counts = ["messages", "input", "output", "cache_read", "cache_creation", "cache_creation_5m", "cache_creation_1h"]
+got = {}
+for r in d["minutes"]:
+    day = time.strftime("%Y-%m-%d", time.localtime(r[0]))
+    for k, v in zip(counts, r[3:]):
+        got[(day, r[1], r[2], k)] = got.get((day, r[1], r[2], k), 0) + v
+want = {(day, m, s, k): mm[s][k] for day, v in d["days"].items() for m, mm in v["by_model"].items()
+        for s in ("main", "subagent") for k in counts}
+print({k: v for k, v in got.items() if v} == {k: v for k, v in want.items() if v})
+PY
+sumcheck() { CLAUDE_PROJECTS_DIR="$M" python3 "$TOOL" --json --since 2026-10-01 --minutes | python3 "$w/sum.py"; }
+eq "minutes: rows sum to each day's by_model counts (UTC)" "$(sumcheck)" True
+eq "minutes: rows sum to each day's by_model counts (Tokyo)" "$(TZ=Asia/Tokyo sumcheck)" True
+# 23:59:59 Tokyo is 14:59:59Z: it floors to 14:59 and stays on Tokyo's 10-16; 00:00:00 on the 17th is a1's neighbor a7.
+eq "minutes: 23:59:59 local floors into its own minute and day" "$(TZ=Asia/Tokyo jm "[(r[0], __import__('time').strftime('%Y-%m-%d %H:%M', __import__('time').localtime(r[0]))) for r in d['minutes'] if r[0] >= 1792162740]" --minutes)" "[(1792162740, '2026-10-16 23:59'), (1792162800, '2026-10-17 00:00')]"
+eq "minutes: the 23:59:59 message is not in the next day's output sum" "$(TZ=Asia/Tokyo jm "sum(r[5] for r in d['minutes'] if __import__('time').strftime('%Y-%m-%d', __import__('time').localtime(r[0])) == '2026-10-17')" --minutes)" 128
+for bad in "--minutes" "--read --from 2026-10-16T00:00 --to 2026-10-17T00:00 --json --minutes" "--join --from 2026-10-16T00:00 --to 2026-10-17T00:00 --json --minutes" "--sessions --json --minutes"; do
+  err=$(CLAUDE_PROJECTS_DIR="$M" python3 "$TOOL" $bad 2>&1 >/dev/null); rc=$?
+  eq "minutes: refused with '$bad' (exit)" "$rc" 2
+  has "minutes: refused with '$bad' (names the flag)" "$err" "--minutes"
+done
+
 # 9) Robustness and usage.
 eq "malformed lines do not fail the run" "$(python3 "$TOOL" >/dev/null 2>&1; echo $?)" 0
 python3 "$TOOL" --bogus >/dev/null 2>&1; eq "bad flag exits 2" "$?" 2

@@ -2376,7 +2376,9 @@ def test_week_an_unreadable_apply_file_adds_a_block_and_the_rest_prints(wk):
 # can re-render it with any --by; --json prints it as trend/2, each day priced by the base. The fixture runs 2026-11-24 (a Tuesday) to 2026-12-11 (a Friday),
 # with no requests on 11-27, 12-09 and 12-10.
 
+import calendar
 import copy
+import time
 import xml.etree.ElementTree as ET
 
 TREND = FIX / "trend.json"
@@ -2435,6 +2437,57 @@ def tb(series, by):
 
 def by_label(buckets):
     return {b["label"]: b for b in buckets}
+
+
+MINUTE_FIELDS = ["t", "model", "side", "messages", "input", "output", "cache_read", "cache_creation",
+                 "cache_creation_5m", "cache_creation_1h"]
+COST_FIELDS = ["cost_input", "cost_output", "cost_cache_read", "cost_cache_write", "cost_total",
+               "unpriced_tokens"]
+
+
+def minute_rows(days, split=True):
+    """The report's per-minute rows for report-shaped days (each model and side with messages): the
+    day's counts at 12:00 UTC, and with `split` the odd messages' output moved to a second row a
+    minute later, so a day's rows are more than one and still sum to it."""
+    rows = []
+    for day, rec in sorted(days.items()):
+        noon = calendar.timegm(time.strptime(day, "%Y-%m-%d")) + 12 * 3600
+        for model, mrec in sorted(rec["by_model"].items()):
+            for side in ("main", "subagent"):
+                c = mrec[side]
+                if not c["messages"]:
+                    continue
+                first = [noon, model, side] + [c[k] for k in MINUTE_FIELDS[3:]]
+                if split and c["messages"] > 1:
+                    second = [noon + 60, model, side, 1, 0, 1, 0, 0, 0, 0]
+                    first[3] -= 1
+                    first[5] -= 1
+                    rows += [first, second]
+                else:
+                    rows.append(first)
+    return sorted(rows, key=lambda r: (r[0], r[1], r[2]))
+
+
+def trend3_series():
+    """A valid trend/3 document: the fixture's priced series plus its minute rows (costs zero here:
+    --from-json re-prices every row)."""
+    s = trend2_series()
+    z = lambda m: dict(m, cache_creation=m["cache_creation_5m"] + m["cache_creation_1h"])
+    days = {d: {"by_model": {m: {side: z(r[side]) for side in ("main", "subagent")}
+                             for m, r in v["by_model"].items()}} for d, v in s["days"].items()}
+    rows = minute_rows(days)
+    for r in rows:
+        r.extend([0, 0, 0, 0, 0, 0])
+    for d in s["days"].values():
+        for r in d["by_model"].values():
+            for side in ("main", "subagent"):
+                r[side] = z(r[side])
+        for side in ("main", "subagent"):
+            d[side] = z(d[side])
+    s["schema"] = "fleet-readout.trend/3"
+    s["minute_fields"] = MINUTE_FIELDS + COST_FIELDS
+    s["minutes"] = rows
+    return s
 
 
 # -- bucketing --
@@ -2697,7 +2750,7 @@ def test_trend_from_json_reprices_and_ignores_a_files_cost(tmp_path):
 
 
 @pytest.mark.parametrize("mutate,why", [
-    (lambda s: s.update(schema="fleet-readout.trend/3"), "schema"),
+    (lambda s: s.update(schema="fleet-readout.trend/4"), "schema"),
     (lambda s: s.pop("days"), "days"),
     (lambda s: s.update(week_starts_on=9), "week_starts_on"),
     (lambda s: s["days"].update({"12/01": {}}), "day"),
@@ -2915,9 +2968,9 @@ class Trend(object):
                      'echo "$*" >> "$FAKE/args.txt"\n'
                      'if [ -f "$FAKE/rc" ]; then echo "boom" >&2; exit "$(cat "$FAKE/rc")"; fi\n'
                      'cat "$FAKE/report.json"\n')
-        self.put(self.report())
+        self.put(self.report(minutes=True))
 
-    def report(self):
+    def report(self, minutes=False):
         s = trend_series()
         z = lambda m: {"messages": m["messages"], "output": m["output"],
                        "cache_creation": m["cache_creation_5m"] + m["cache_creation_1h"],
@@ -2926,13 +2979,17 @@ class Trend(object):
         proj = {"~/p": {"main": {}, "subagent": {}, "models": {"claude-opus-5-5": 4040,
                                                                 "claude-sonnet-5-5": 120,
                                                                 "claude-haiku-5-5": 20}}}
-        return {"projects": proj,
-                "days": {d: {"main": z(v["main"]), "subagent": z(v["subagent"]),
-                             "by_model": {m: {"main": z(r["main"]), "subagent": z(r["subagent"])}
-                                          for m, r in v["by_model"].items()}}
-                         for d, v in s["days"].items()},
-                "subagents": {"by_type": {}, "by_model": {}},
-                "sessions": [], "window": {"description": "x"}, "limits": {}}
+        rep = {"projects": proj,
+               "days": {d: {"main": z(v["main"]), "subagent": z(v["subagent"]),
+                            "by_model": {m: {"main": z(r["main"]), "subagent": z(r["subagent"])}
+                                         for m, r in v["by_model"].items()}}
+                        for d, v in s["days"].items()},
+               "subagents": {"by_type": {}, "by_model": {}},
+               "sessions": [], "window": {"description": "x"}, "limits": {}}
+        if minutes:
+            rep["minute_fields"] = list(MINUTE_FIELDS)
+            rep["minutes"] = minute_rows(rep["days"])
+        return rep
 
     def put(self, doc):
         (self.fake / "report.json").write_text(doc if isinstance(doc, str) else json.dumps(doc))
@@ -3057,3 +3114,181 @@ def test_trend_collection_writes_no_file_but_the_svg(tr):
 def test_trend_from_json_refuses_a_range_flag(tmp_path):
     p = run("trend", "--from-json", str(TREND), "--from", "2026-01-01")
     assert p.returncode == 2 and "--from-json" in p.stderr
+
+
+# -- per-minute rows: trend --json --minutes, schema trend/3 --
+
+def test_trend_minutes_collects_in_one_read_with_the_flag_and_prints_trend_3(tr):
+    s = tr.series("--from", "2026-11-24", "--to", "2026-12-11", "--minutes")
+    assert tr.calls() == ["--since 2026-11-24 --until 2026-12-11 --json --minutes"]
+    assert s["schema"] == "fleet-readout.trend/3"
+    assert s["minute_fields"] == MINUTE_FIELDS + COST_FIELDS
+    assert s["minutes"] and all(len(r) == 16 for r in s["minutes"])
+    plain = tr.series("--from", "2026-11-24", "--to", "2026-12-11")
+    assert {k: v for k, v in s.items() if k not in ("schema", "minute_fields", "minutes")} == \
+           {k: v for k, v in plain.items() if k != "schema"}
+
+
+def test_trend_without_minutes_stays_trend_2_and_never_asks_the_report_for_rows(tr):
+    s = tr.series("--from", "2026-11-24", "--to", "2026-12-11")
+    assert tr.calls() == ["--since 2026-11-24 --until 2026-12-11 --json"]
+    assert s["schema"] == "fleet-readout.trend/2"
+    assert "minutes" not in s and "minute_fields" not in s
+
+
+def test_trend_minutes_prices_a_row_by_its_own_model_and_side(tr):
+    s = tr.series("--from", "2026-11-24", "--to", "2026-12-11", "--minutes")
+    cols = s["minute_fields"]
+    sonnet_sub = next(r for r in s["minutes"] if r[1] == SONNET and r[2] == "subagent" and r[5] > 1000)
+    row = dict(zip(cols, sonnet_sub))
+    # sonnet: input 2, output 10, read 0.10, 5-minute write 2.5 (USD per million)
+    want_in = round(row["input"] * 2 / 1e6, 6)
+    want_out = round(row["output"] * 10 / 1e6, 6)
+    want_read = round(row["cache_read"] * 0.10 / 1e6, 6)
+    want_write = round((row["cache_creation_5m"] * 2.5 + row["cache_creation_1h"] * 4) / 1e6, 6)
+    assert (row["cost_input"], row["cost_output"], row["cost_cache_read"], row["cost_cache_write"]) == \
+           (want_in, want_out, want_read, want_write)
+    assert abs(row["cost_total"] - sum(row[k] for k in COST_FIELDS[:4])) < 2e-6
+    assert row["unpriced_tokens"] == 0 and row["cost_cache_write"] > 0
+    opus_main = next(r for r in s["minutes"] if r[1] == OPUS and r[2] == "main" and r[5] > 1000)
+    o = dict(zip(cols, opus_main))
+    assert o["cost_output"] == round(o["output"] * 20 / 1e6, 6)
+    assert o["cost_cache_write"] == round((o["cache_creation_5m"] * 5 + o["cache_creation_1h"] * 8) / 1e6, 6)
+
+
+def test_trend_minutes_a_days_rows_price_to_the_days_cost(tr):
+    s = tr.series("--from", "2026-11-24", "--to", "2026-12-11", "--minutes")
+    cols = s["minute_fields"]
+    for day, rec in s["days"].items():
+        mine = sum(r[cols.index("cost_total")] for r in s["minutes"]
+                   if time.strftime("%Y-%m-%d", time.gmtime(r[0])) == day)
+        assert abs(mine - rec["cost"]["total"]) < 1e-4, day
+
+
+def test_trend_minutes_a_report_whose_rows_disagree_with_its_days_is_refused(tr):
+    rep = tr.report(minutes=True)
+    rep["minutes"][0][1] = "claude-other-9"
+    tr.put(rep)
+    p = tr.run("--from", "2026-11-24", "--to", "2026-12-11", "--minutes", "--json")
+    assert p.returncode == 2 and "minutes for" in p.stderr, p.stderr
+
+
+def test_trend_minutes_a_32_day_range_is_refused_naming_the_cap(tr):
+    p = tr.run("--from", "2026-11-10", "--to", "2026-12-11", "--minutes", "--json")      # 32 local days
+    assert p.returncode == 2 and "31" in p.stderr and "--minutes" in p.stderr, p.stderr
+    assert tr.calls() == []
+    p = tr.run("--from", "2026-11-11", "--to", "2026-12-11", "--minutes", "--json")      # 31 local days
+    assert p.returncode == 0, p.stderr
+
+
+def test_trend_minutes_goes_with_json_and_not_with_from_json(tr, tmp_path):
+    p = tr.run("--from", "2026-11-24", "--minutes")
+    assert p.returncode == 2 and "--minutes" in p.stderr and tr.calls() == []
+    p = run("trend", "--from-json", str(write_series(tmp_path, trend3_series())), "--minutes", "--json")
+    assert p.returncode == 2 and "--minutes" in p.stderr and "--from-json" in p.stderr
+
+
+def test_trend_minutes_keeps_only_rows_whose_local_day_is_in_the_range(tr):
+    rep = tr.report(minutes=True)
+    day = "2026-12-11"
+    # a row at 23:59 on the last local day (Tokyo), and one a minute later, which is the next day there
+    jst_2359 = calendar.timegm(time.strptime("2026-12-11 14:59", "%Y-%m-%d %H:%M"))
+    rows = [[jst_2359, OPUS, "main", 1, 0, 5, 0, 0, 0, 0], [jst_2359 + 60, OPUS, "main", 1, 0, 7, 0, 0, 0, 0]]
+    rep["days"] = {day: {"main": {"messages": 1, "output": 5, "input": 0, "cache_read": 0, "cache_creation": 0,
+                                   "cache_creation_5m": 0, "cache_creation_1h": 0},
+                         "subagent": {"messages": 0, "output": 0, "input": 0, "cache_read": 0, "cache_creation": 0,
+                                      "cache_creation_5m": 0, "cache_creation_1h": 0}}}
+    rep["days"][day]["by_model"] = {OPUS: {"main": dict(rep["days"][day]["main"]),
+                                           "subagent": dict(rep["days"][day]["subagent"])}}
+    rep["minutes"] = rows
+    tr.put(rep)
+    s = tr.series("--from", day, "--to", day, "--minutes", tz="Asia/Tokyo")
+    assert [r[0] for r in s["minutes"]] == [jst_2359]
+
+
+def test_trend_minutes_a_report_with_other_columns_is_refused(tr):
+    rep = tr.report(minutes=True)
+    rep["minute_fields"] = rep["minute_fields"][:-1]
+    tr.put(rep)
+    p = tr.run("--from", "2026-11-24", "--minutes", "--json")
+    assert p.returncode == 2 and "unexpected report" in p.stderr, p.stderr
+
+
+# trend/3 files, read with --from-json
+
+def test_trend3_file_prints_trend_3_again_and_prices_from_the_table(tmp_path):
+    s = trend3_series()
+    p = trend_run(tmp_path, s, "--json")
+    assert p.returncode == 0, p.stderr
+    got = json.loads(p.stdout)
+    assert got["schema"] == "fleet-readout.trend/3" and got["minute_fields"] == MINUTE_FIELDS + COST_FIELDS
+    assert any(r[-2] > 0 for r in got["minutes"]), "re-priced: the file's zero costs are not shown"
+    edited = copy.deepcopy(got)
+    edited["minutes"][0][-2] = 12345.0
+    edited["days"][sorted(edited["days"])[0]]["cost"]["total"] = 777.0
+    again = trend_run(tmp_path, edited, "--json")
+    assert again.returncode == 0 and again.stdout == p.stdout, again.stderr
+    assert trend_run(tmp_path, got).stdout == run("trend", "--from-json", str(TREND)).stdout
+
+
+def test_trend3_rows_price_as_the_trend_collection_prices_them(tmp_path, tr):
+    from_file = json.loads(trend_run(tmp_path, trend3_series(), "--json").stdout)
+    collected = tr.series("--from", "2026-11-24", "--to", "2026-12-11", "--minutes")
+    assert from_file["minutes"] == collected["minutes"]
+
+
+def minute_fault(mutate):
+    s = trend3_series()
+    mutate(s)
+    return s
+
+
+@pytest.mark.parametrize("mutate,why", [
+    (lambda s: s["minutes"][0].__setitem__(5, s["minutes"][0][5] + 1), "output"),
+    (lambda s: s["minutes"][0].__setitem__(3, s["minutes"][0][3] - 1), "messages"),
+    (lambda s: s["minutes"].pop(0), "minutes for"),
+    (lambda s: s["minutes"].append([s["minutes"][-1][0] + 60, OPUS, "main", 1] + [0] * 12), "minutes for"),
+])
+def test_trend3_rows_that_do_not_sum_to_their_day_are_refused_naming_it(tmp_path, mutate, why):
+    s = minute_fault(mutate)
+    p = trend_run(tmp_path, s)
+    assert p.returncode == 2 and why in p.stderr, p.stderr
+    row = s["minutes"][0]
+    if why in ("output", "messages"):
+        day = time.strftime("%Y-%m-%d", time.gmtime(row[0]))
+        for part in (day, row[1], row[2]):
+            assert part in p.stderr, (part, p.stderr)
+
+
+@pytest.mark.parametrize("mutate,why", [
+    (lambda s: s.update(schema="fleet-readout.trend/2"), "unknown key"),
+    (lambda s: s.pop("minutes"), "minutes"),
+    (lambda s: s.pop("minute_fields"), "minute_fields"),
+    (lambda s: s.update(minute_fields=MINUTE_FIELDS), "minute_fields"),
+    (lambda s: s.update(minute_fields=list(reversed(s["minute_fields"]))), "minute_fields"),
+    (lambda s: s.update(minute_fields=s["minute_fields"] + ["x"]), "minute_fields"),
+    (lambda s: s.update(minutes={}), "minutes must be a list"),
+    (lambda s: s["minutes"][0].pop(), "must be a list of 16"),
+    (lambda s: s["minutes"][0].__setitem__(0, 30 + s["minutes"][0][0]), "multiple of 60"),
+    (lambda s: s["minutes"][0].__setitem__(0, -60), "multiple of 60"),
+    (lambda s: s["minutes"][0].__setitem__(0, float(s["minutes"][0][0])), "multiple of 60"),
+    (lambda s: s["minutes"][0].__setitem__(2, "side"), "side"),
+    (lambda s: s["minutes"][0].__setitem__(1, ""), "model"),
+    (lambda s: s["minutes"][0].__setitem__(4, -1), "input"),
+    (lambda s: s["minutes"][0].__setitem__(10, "1"), "cost_input"),
+    (lambda s: s["minutes"].reverse(), "not after"),
+    (lambda s: s["minutes"].insert(1, list(s["minutes"][0])), "not after"),
+])
+def test_trend3_malformed_data_is_refused_naming_the_fault(tmp_path, mutate, why):
+    p = trend_run(tmp_path, minute_fault(mutate))
+    assert p.returncode == 2 and why in p.stderr, p.stderr
+
+
+def test_trend2_with_minute_keys_is_refused(tmp_path):
+    s = trend2_series()
+    s["minute_fields"], s["minutes"] = MINUTE_FIELDS + COST_FIELDS, []
+    p = trend_run(tmp_path, s)
+    assert p.returncode == 2 and "unknown key" in p.stderr, p.stderr
+    s = copy.deepcopy(trend_series())
+    s["minutes"] = []
+    assert trend_run(tmp_path, s).returncode == 2

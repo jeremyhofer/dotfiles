@@ -9,6 +9,7 @@ that data. This tool reads them and prints counts. It never prints transcript co
 no message text, no file contents, no subagent descriptions. It only reads; it writes nothing.
 
     claude-usage-report [--days N | --since YYYY-MM-DD] [--until YYYY-MM-DD] [--json]
+    claude-usage-report [window flags] --json --minutes
     claude-usage-report --sessions [--seat PATTERN]... [window flags] [--json]
     claude-usage-report --read --from TIME --to TIME [--weekly-reset TIME] [--starts-after TIME] [--json]
     claude-usage-report --join --from TIME --to TIME [--weekly-reset TIME] [--detail] [--json]
@@ -18,6 +19,17 @@ at local midnight of that date; `--until` ends at the close of that local date. 
 same report as one JSON object. Each entry of its `days` carries `main` and `subagent` totals and
 `by_model`: for each model that ran that day, its own `main` and `subagent` totals, which add up to
 the day's.
+
+PER-MINUTE ROWS (--minutes). With --json in the default report, `--minutes` adds two keys to the
+object, built in the same pass over the transcripts as `days`: `minute_fields`, the column names, and
+`minutes`, a list of rows in that order, one per minute, model and side (main or subagent) that had at
+least one message, sorted by minute, then model, then side. The columns are t (epoch seconds, the
+message's own timestamp floored to its minute), model, side, then the counts `days` carries per
+model: messages, input, output, cache_read, cache_creation, cache_creation_5m, cache_creation_1h.
+Each count is summed the way a day's is (a message counts once, at each field's maximum), so for any
+local day, model and side the rows add up to that day's `by_model` figures. Without `--minutes` the
+output is the same as ever. It applies only to the default report with `--json`: `--read`, `--join`,
+`--sessions` and a text report refuse it.
 
 PER-SESSION VIEW (--sessions). One row per main-session transcript, for judging when a long-lived
 session should be refreshed. A session is listed when any of its requests falls in the window, and
@@ -442,8 +454,13 @@ def day_of(ts):
     return time.strftime("%Y-%m-%d", time.localtime(ts))
 
 
-def build(root, cutoff, home, end=float("inf")):
+MINUTE_FIELDS = ["t", "model", "side", "messages", "input", "output", "cache_read",
+                 "cache_creation", "cache_creation_5m", "cache_creation_1h"]
+
+
+def build(root, cutoff, home, end=float("inf"), minutes=False):
     msgs = [m for m in read_messages(root, cutoff, home) if m["ts"] < end]
+    per_minute = {}
     projects, days, sessions = {}, {}, {}
     by_type, by_model, agents = {}, {}, {}
     for m in msgs:
@@ -455,6 +472,8 @@ def build(root, cutoff, home, end=float("inf")):
         d = days.setdefault(day_of(m["ts"]), {"main": zero(), "subagent": zero()})
         add(d[side], m)
         add(d.setdefault("by_model", {}).setdefault(m["model"], {"main": zero(), "subagent": zero()})[side], m)
+        if minutes:
+            add(per_minute.setdefault((int(m["ts"]) // 60 * 60, m["model"], side), zero()), m)
         s = sessions.setdefault((m["key"], m["session"]), {
             "session": m["session"], "project": m["project"], "models": {}, "agents": set(),
             "first": m["ts"], "last": m["ts"], "first_iso": m["iso"], "last_iso": m["iso"],
@@ -483,7 +502,7 @@ def build(root, cutoff, home, end=float("inf")):
         return {k: {"count": len(v["agents"]), **{x: v[x] for x in KINDS}} for k, v in sorted(src.items())}
 
     top = sorted(sessions.values(), key=lambda s: (-(s["cache_read"] + s["output"]), s["session"]))[:10]
-    return {
+    rep = {
         "projects": {k: {"main": v["main"], "subagent": v["subagent"], "subagents_spawned": len(v["agents"]),
                          "models": dict(sorted(v["models"].items()))} for k, v in sorted(projects.items())},
         "days": {k: {**v, "by_model": dict(sorted(v["by_model"].items()))} for k, v in sorted(days.items())},
@@ -493,6 +512,11 @@ def build(root, cutoff, home, end=float("inf")):
                       "models": dict(sorted(s["models"].items())), "subagents": len(s["agents"]),
                       "first": s["first_iso"], "last": s["last_iso"]} for s in top],
     }
+    if minutes:
+        rep["minute_fields"] = list(MINUTE_FIELDS)
+        rep["minutes"] = [[t, model, side] + [v[k] for k in MINUTE_FIELDS[3:]]
+                          for (t, model, side), v in sorted(per_minute.items())]
+    return rep
 
 
 # A session parked when, in its last PARK_WINDOW seconds, it ran one of these for its OWN seat:
@@ -1707,7 +1731,10 @@ def main(argv):
     ap.add_argument("--to", metavar="TIME", help="with --read or --join: window end (exclusive)")
     ap.add_argument("--weekly-reset", metavar="TIME", help="with --read or --join: when the weekly limit reset (default --from)")
     ap.add_argument("--starts-after", metavar="TIME", help="with --read: add section 5, sessions first seen at or after TIME")
+    ap.add_argument("--minutes", action="store_true", help="with --json: add per-minute rows (see PER-MINUTE ROWS)")
     a = ap.parse_args(argv)
+    if a.minutes and (a.read or a.join or a.sessions or not a.json):
+        ap.error("--minutes applies only to the default report with --json")
     if a.read and a.join:
         ap.error("--read and --join are separate modes")
     if a.detail and not a.join:
@@ -1784,7 +1811,7 @@ def main(argv):
             print(human_sessions(rows, window))
         return 0
     hist = os.environ.get("CLAUDE_USAGE_HISTORY") or os.path.join(home, ".local", "state", "claude-usage", "history.jsonl")
-    rep = build(root, cutoff, home, end)
+    rep = build(root, cutoff, home, end, a.minutes)
     rep["window"] = {"description": window, "from_epoch": int(cutoff), "to_epoch": int(min(end, now))}
     rep["limits"] = read_history(hist, cutoff, end)
     print(json.dumps(rep, indent=1) if a.json else human(rep, window))

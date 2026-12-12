@@ -32,6 +32,16 @@ Entries are newest first.
 
 ---
 
+## 2026-12-12 (claude-usage-report --minutes and fleet-readout trend/3: per-minute usage rows; nothing to do)
+
+Nothing to do. `claude-usage-report --json --minutes` adds `minute_fields` and `minutes` to the report:
+one positional row per minute, model and side (main or subagent) with a message, summing to the days'
+`by_model` counts. `fleet-readout trend --json --minutes` prints them as schema `fleet-readout.trend/3`,
+each row priced as a day is, for a range of at most 31 days. Without `--minutes` both tools print what
+they printed before.
+
+---
+
 ## 2026-12-12 (slowSuiteCheck: a machine may turn off the nightly's slow-suite declaration check; ACTION on a slower machine)
 
 **ACTION, on a machine whose suites run much slower than the workstation's:** add

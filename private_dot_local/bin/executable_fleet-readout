@@ -15,6 +15,7 @@ slot. `lint` then checks the finished readout against its skeleton.
     fleet-readout week [--from ISO] [--to ISO] [--now ISO] [--human NAME]... [--apply FILE]... [--json]
     fleet-readout fleet [--now ISO] [--alerts FILE] [--apply FILE]... [--node FILE]... [--json]
     fleet-readout trend [--by day|week|month] [--from ISO] [--to ISO] [--now ISO] [--svg FILE] [--json]
+    fleet-readout trend --json --minutes [--from ISO] [--to ISO] [--now ISO]
     fleet-readout trend --from-json FILE [--by day|week|month] [--svg FILE] [--json]
     fleet-readout lint READOUT.md
 
@@ -236,6 +237,21 @@ so a reader of the file never prices a token itself. --from-json takes either sc
 range), and invalid data exits 2 naming the first fault. The output is byte-for-byte the same for the
 same data and --by.
 
+PER-MINUTE ROWS (trend --json --minutes). `--minutes` (only with --json, and not with --from-json, since
+the data carries its rows or does not) adds the report's per-minute rows to the series, read in the same
+one `claude-usage-report --since D --until D --json --minutes` call, and prints schema
+"fleet-readout.trend/3": the trend/2 output unchanged plus `minute_fields` and `minutes`. A row is
+positional, in the order of `minute_fields`: t (epoch seconds, a multiple of 60), model, side (main or
+subagent), the seven counts (messages, input, output, cache_read, cache_creation, cache_creation_5m,
+cache_creation_1h), then the row's cost as the days carry it: cost_input, cost_output, cost_cache_read,
+cost_cache_write, cost_total and unpriced_tokens, each row priced exactly as a day is (COST below) and
+rounded to the millionth. Only rows whose local day is inside the range are kept, as days are. The
+range may span at most 31 local days with --minutes, else the run exits 2. A trend/3 file read by
+--from-json is validated like the others, and then: the rows must be sorted by t, model, side, with
+none repeated, and for each local day, model and side they must sum, count by count, to that day's
+`by_model` figures, or the run exits 2 naming the day, model, side and count. Its costs are re-priced
+from the table, never shown from the file, and --json prints it as trend/3 again.
+
 The markdown is `## Usage by <bucket>, <first day> to <last day>`, then, when --svg is given, the
 chart as an image link to the file's basename (write the markdown beside it), a summary line (the
 share of tokens and of estimated cost that cache reads and output are), four text sparklines (cache
@@ -325,6 +341,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 
 SCHEMA = "fleet-readout.data/1"
 JUDGE = "[judge: "
@@ -1945,7 +1962,15 @@ def collect_week(frm, to, now_dt, humans, apply_files=()):
 # --- trend: the usage series over days, weeks or months -----------------------------------------
 
 TREND_SCHEMA = "fleet-readout.trend/2"
-TREND_SCHEMAS = ("fleet-readout.trend/1", TREND_SCHEMA)   # /1 is /2 without each day's `cost`
+TREND_SCHEMA_MINUTES = "fleet-readout.trend/3"            # /2 plus `minute_fields` and `minutes`
+TREND_SCHEMAS = ("fleet-readout.trend/1", TREND_SCHEMA, TREND_SCHEMA_MINUTES)   # /1 is /2 without each day's `cost`
+TREND_MINUTE_DAYS = 31           # the longest range --minutes reads
+TREND_MINUTE_COUNTS = ("messages", "input", "output", "cache_read", "cache_creation",
+                       "cache_creation_5m", "cache_creation_1h")
+TREND_MINUTE_FIELDS = ["t", "model", "side"] + list(TREND_MINUTE_COUNTS)   # claude-usage-report's columns
+TREND_MINUTE_COST_FIELDS = ["cost_input", "cost_output", "cost_cache_read", "cost_cache_write",
+                            "cost_total", "unpriced_tokens"]
+TREND_SIDES = ("main", "subagent")
 TREND_COST_KEYS = ("input", "output", "cache_read", "cache_write", "total")
 TREND_BY = ("day", "week", "month")
 TREND_DEFAULT_RETENTION = 30     # Claude Code's own default for cleanupPeriodDays
@@ -1997,13 +2022,17 @@ def _trend_counts(rec, where):
             raise DataError("%s.%s must be a count (a non-negative number)" % (where, k))
 
 
-def trend_validate(s):
-    """Raise DataError naming the first thing wrong; return the series when it is valid."""
+def trend_validate(s, collected=False):
+    """Raise DataError naming the first thing wrong; return the series when it is valid.
+    `collected` is the series the collector builds: trend/1 that may carry the report's ten-column
+    minute rows, which a file never may."""
+    with_minutes = isinstance(s, dict) and (s.get("schema") == TREND_SCHEMA_MINUTES
+                                            or (collected and "minutes" in s))
     _keys(s, ["schema", "generated", "window", "week_starts_on", "week_starts_on_source",
-              "retention_days", "days"], "series")
+              "retention_days", "days"] + (["minute_fields", "minutes"] if with_minutes else []), "series")
     if s["schema"] not in TREND_SCHEMAS:
         raise DataError("schema must be one of %s" % ", ".join(repr(x) for x in TREND_SCHEMAS))
-    priced = s["schema"] == TREND_SCHEMA
+    priced = s["schema"] != TREND_SCHEMAS[0]
     _mech(s["generated"], "generated")
     _keys(s["window"], ["start", "end"], "window")
     if _trend_isodate(s["window"]["start"], "window.start") > _trend_isodate(s["window"]["end"], "window.end"):
@@ -2038,7 +2067,53 @@ def trend_validate(s):
                 if abs(got - rec[part].get(k, 0)) > 1e-6:
                     raise DataError("days.%s.by_model.%s sums to %s but days.%s.%s.%s is %s" % (
                         day, part, got, day, part, k, rec[part].get(k, 0)))
+    if with_minutes:
+        _trend_minutes_valid(s, s["schema"] == TREND_SCHEMA_MINUTES)
     return s
+
+
+def _trend_minutes_valid(s, priced):
+    """`minute_fields` and `minutes`: the columns, each row's shape, the order, and that the rows
+    sum to the days, count by count, for each local day, model and side."""
+    want = TREND_MINUTE_FIELDS + (TREND_MINUTE_COST_FIELDS if priced else [])
+    if s["minute_fields"] != want:
+        raise DataError("minute_fields must be %s" % json.dumps(want))
+    if not isinstance(s["minutes"], list):
+        raise DataError("minutes must be a list")
+    sums, last = {}, None
+    for i, row in enumerate(s["minutes"]):
+        where = "minutes[%d]" % i
+        if not isinstance(row, list) or len(row) != len(want):
+            raise DataError("%s must be a list of %d values" % (where, len(want)))
+        t, model, side = row[0], row[1], row[2]
+        if isinstance(t, bool) or not isinstance(t, int) or t < 0 or t % 60:
+            raise DataError("%s.t must be a non-negative integer multiple of 60" % where)
+        if not isinstance(model, str) or not model:
+            raise DataError("%s.model must be a non-empty string" % where)
+        if side not in TREND_SIDES:
+            raise DataError("%s.side must be main or subagent" % where)
+        for name, v in zip(want[3:], row[3:]):
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0:
+                raise DataError("%s.%s must be a count (a non-negative number)" % (where, name))
+        if last is not None and (t, model, side) <= last:
+            raise DataError("%s is not after the row before it (rows are sorted by t, model, side, "
+                            "one row to each)" % where)
+        last = (t, model, side)
+        day = time.strftime("%Y-%m-%d", time.localtime(t))
+        for name, v in zip(TREND_MINUTE_COUNTS, row[3:3 + len(TREND_MINUTE_COUNTS)]):
+            key = (day, model, side, name)
+            sums[key] = sums.get(key, 0) + v
+    for day, rec in s["days"].items():
+        for model, mrec in rec["by_model"].items():
+            for side in TREND_SIDES:
+                for name in TREND_MINUTE_COUNTS:
+                    sums.setdefault((day, model, side, name), 0)
+    for day, model, side, name in sorted(sums):
+        rec = s["days"].get(day, {}).get("by_model", {}).get(model, {}).get(side, {})
+        if sums[(day, model, side, name)] != rec.get(name, 0):
+            raise DataError("minutes for %s, %s, %s sum to %s in %s but days.%s.by_model.%s.%s.%s is %s" % (
+                day, model, side, sums[(day, model, side, name)], name, day, model, side, name,
+                rec.get(name, 0)))
 
 
 def _trend_cost_valid(cost, where):
@@ -2069,7 +2144,18 @@ def trend_priced(series):
                              "cache_read": round(cost["read"], 6),
                              "cache_write": round(cost["write"], 6),
                              "total": round(sum(cost.values()), 6), "unpriced_tokens": unpriced}
-    return dict(series, schema=TREND_SCHEMA, days=days)
+    if "minutes" not in series:
+        return dict(series, schema=TREND_SCHEMA, days=days)
+    rows = []
+    for row in series["minutes"]:
+        counts = dict(zip(TREND_MINUTE_COUNTS, row[3:3 + len(TREND_MINUTE_COUNTS)]))
+        write = TREND_MAIN_WRITE if row[2] == "main" else TREND_SUB_WRITE
+        cost, unpriced = _trend_cost([(row[1], _trend_tok(counts, write))])
+        parts = [round(cost[k], 6) for k in ("input", "output", "read", "write")]
+        rows.append(list(row[:3 + len(TREND_MINUTE_COUNTS)]) + parts
+                    + [round(sum(cost.values()), 6), unpriced])
+    return dict(series, schema=TREND_SCHEMA_MINUTES, days=days,
+                minute_fields=TREND_MINUTE_FIELDS + TREND_MINUTE_COST_FIELDS, minutes=rows)
 
 
 def _trend_tok(rec, default_write):
@@ -2468,16 +2554,27 @@ def _trend_week_weekday():
     return datetime.datetime.fromtimestamp(reset).weekday(), "history"
 
 
-def collect_trend(frm, to, now_dt):
-    """The trend series: one `claude-usage-report --json` read over the range."""
+def collect_trend(frm, to, now_dt, minutes=False):
+    """The trend series: one `claude-usage-report --json` read over the range (with the per-minute
+    rows, for `minutes`)."""
     hi = _trend_date(to) if to else now_dt.astimezone().date()
     retention = _retention_days()
     lo = _trend_date(frm) if frm else hi - datetime.timedelta(days=retention - 1)
     if lo > hi:
         raise CollectError("--from %s is after --to %s" % (lo, hi))
+    if minutes and (hi - lo).days + 1 > TREND_MINUTE_DAYS:
+        raise CollectError("--minutes reads at most %d days, and %s to %s is %d" % (
+            TREND_MINUTE_DAYS, lo, hi, (hi - lo).days + 1))
     rep = _json_out(["claude-usage-report", "--since", lo.isoformat(), "--until", hi.isoformat(),
-                     "--json"], "claude-usage-report")
+                     "--json"] + (["--minutes"] if minutes else []), "claude-usage-report")
     try:
+        rows = []
+        if minutes:
+            if rep["minute_fields"] != TREND_MINUTE_FIELDS:
+                raise ValueError("minute_fields")
+            for row in rep["minutes"]:
+                if lo <= datetime.date.fromtimestamp(row[0]) <= hi:
+                    rows.append(list(row))
         days = {}
         for day, rec in rep["days"].items():
             if lo <= datetime.date.fromisoformat(day) <= hi and \
@@ -2492,14 +2589,23 @@ def collect_trend(frm, to, now_dt):
         raise CollectError("claude-usage-report printed an unexpected report (%r)" % (exc,))
     wd, src = _trend_week_weekday()
     start = lo if frm else (datetime.date.fromisoformat(min(days)) if days else hi)
-    return {"schema": TREND_SCHEMAS[0], "generated": now_dt.strftime(ISO_FMT),   # raw; --json prices it
-            "window": {"start": start.isoformat(), "end": hi.isoformat()},
-            "week_starts_on": wd, "week_starts_on_source": src, "retention_days": retention,
-            "days": dict(sorted(days.items()))}
+    series = {"schema": TREND_SCHEMAS[0], "generated": now_dt.strftime(ISO_FMT),   # raw; --json prices it
+              "window": {"start": start.isoformat(), "end": hi.isoformat()},
+              "week_starts_on": wd, "week_starts_on_source": src, "retention_days": retention,
+              "days": dict(sorted(days.items()))}
+    if minutes:
+        series["minute_fields"] = list(TREND_MINUTE_FIELDS)
+        series["minutes"] = rows
+    return series
 
 
 def run_trend(a):
     try:
+        if a.minutes and not a.json:
+            raise CollectError("--minutes goes with --json")
+        if a.minutes and a.from_json:
+            raise CollectError("--minutes does not apply to --from-json: the data carries its minute "
+                               "rows or it does not")
         if a.from_json:
             if a.from_ or a.to or a.now:
                 raise CollectError("--from-json carries its own range: --from, --to and --now do not "
@@ -2509,7 +2615,7 @@ def run_trend(a):
         else:
             now_dt = (_parse_iso(a.now) if a.now else datetime.datetime.now(datetime.timezone.utc)
                       ).replace(microsecond=0)
-            series = trend_validate(collect_trend(a.from_, a.to, now_dt))
+            series = trend_validate(collect_trend(a.from_, a.to, now_dt, a.minutes), collected=True)
         if a.svg:
             with open(a.svg, "w", encoding="utf-8") as fh:
                 fh.write(trend_svg(series, a.by))
@@ -2571,6 +2677,8 @@ def main(argv):
     tp.add_argument("--to", metavar="ISO", help="the range's last day (default: --now's local day)")
     tp.add_argument("--now", metavar="ISO", help="the generation time (default: now, UTC)")
     tp.add_argument("--json", action="store_true", help="print the series as JSON")
+    tp.add_argument("--minutes", action="store_true", help="with --json: add the per-minute rows, "
+                    "priced, as schema trend/3 (at most 31 days)")
     tp.add_argument("--from-json", metavar="FILE", help="render this series instead of collecting")
     tp.add_argument("--svg", metavar="FILE", help="write the chart here, and link it from the markdown")
     lp = sub.add_parser("lint", help="check a finished readout against its embedded skeleton")
