@@ -21,6 +21,9 @@ export FLEET_PID_RECORD_DIR="$_srcbin/pids" FLEET_PROC_ROOT="$_srcbin/proc" FLEE
 # Handoffs are accepted only inside a known handoff tree, and a launch's scratch root goes under
 # this prefix rather than the real /tmp.
 export FLEET_HANDOFFS_SEARCH="$TMPROOT" FLEET_TMPROOT_PREFIX="$TMPROOT/tmproots"
+# A launch makes each seat's request-queue folder. Unset, the root is the machine's own
+# $XDG_STATE_HOME/fleet-requests, where case h once left a folder per fixture seat.
+export FLEET_REQUESTS="$TMPROOT/requests"
 # No launch fragment, and no SSH_CONNECTION from the session this runs in (on macOS a launch over
 # SSH is refused).
 export FLEET_LAUNCH_ENV="$_srcbin/no-launch-env"; unset SSH_CONNECTION
@@ -192,5 +195,8 @@ _l=$(cat "$TMPROOT_LAUNCHLOG")
   && ok "h: resume-at resumes the autostart seats (rc=$rc)" || bad "h: resume-at launched too little (rc=$rc): $_l / $out"
 [[ "$_l" != *"-n auto-opt-canonical "* ]] && ok "h: resume-at does not launch a seat with canonicalAutostart: false" \
   || bad "h: resume-at launched an optional seat: $_l"
+[[ -d "$TMPROOT/requests/auto-plain-canonical" && -d "$TMPROOT/requests/auto-crit-canonical" ]] \
+  && ok "h: the launches made their queue folders under the suite's own root" \
+  || bad "h: no queue folder under $TMPROOT/requests: the launches wrote them somewhere else"
 
 [[ $fail == 0 ]] && { print "ALL PASS"; exit 0 } || { print "FAILURES"; exit 1 }
