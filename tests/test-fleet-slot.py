@@ -223,42 +223,34 @@ def test_a_session_requests_only_for_itself(isolated):
     assert slot("request", "beta", "--minutes", "5", "--what", "x", "--as", "director-canonical").returncode == 0
 
 
-def slot_via_shell(*args, env=None):
-    """Run the tool as a child of a fresh shell, so its parent pid differs per call, as two builders'
-    shells do. The trailing `:` keeps sh from exec-ing the tool in place of itself."""
-    import shlex
-    e = dict(os.environ, **(env or {}))
-    cmd = " ".join(shlex.quote(a) for a in (sys.executable, str(TOOL), *args)) + "; r=$?; :; exit $r"
-    return subprocess.run(["sh", "-c", cmd], capture_output=True, text=True, env=e)
-
-
-def test_two_builders_without_a_holder_are_both_queued(isolated):
+def test_two_builders_naming_session_suffixes_are_both_queued(isolated):
     env = inside(isolated, "alpha")
-    for what in ("build one", "build two"):
-        r = slot_via_shell("request", "--minutes", "5", "--what", what, env=env)
+    for suffix in ("b1", "b2"):
+        r = slot("request", f"alpha.{suffix}", "--minutes", "5", "--what", suffix, env=env)
         assert r.returncode == 0, r.stderr
     q = state(isolated)["queue"]
-    assert len(q) == 2 and len({e["name"] for e in q}) == 2, q
-    assert all(e["name"].startswith("alpha.") and e["by"] == "alpha" for e in q), q
-    status = slot("status").stdout
-    assert all(e["name"] in status for e in q), status
+    assert [e["name"] for e in q] == ["alpha.b1", "alpha.b2"] and all(e["by"] == "alpha" for e in q), q
+    assert "alpha.b1" in slot("status").stdout and "alpha.b2" in slot("status").stdout
 
 
-def test_a_default_holder_can_be_released_by_its_session(isolated):
+def test_request_with_no_holder_is_a_usage_error_naming_the_form(isolated):
+    r = slot("request", "--minutes", "5", "--what", "x", env=inside(isolated, "alpha"))
+    assert r.returncode == 2 and "<session>.<builder>" in r.stderr and "alpha.typo-lint" in r.stderr, r.stderr
+    assert not (isolated / "slot" / "slot.json").exists()
+
+
+def test_a_session_suffix_holder_can_be_released_by_its_session(isolated):
     env = inside(isolated, "alpha")
-    r = slot_via_shell("request", "--minutes", "5", "--what", "x", env=env)
-    name = state(isolated)["queue"][0]["name"]
-    assert name in r.stdout
-    assert slot("release", name, env=env).returncode == 0
+    assert slot("request", "alpha.b1", "--minutes", "5", "--what", "x", env=env).returncode == 0
+    assert slot("release", "alpha.b1", env=inside(isolated, "beta", "sid-2")).returncode == 1
+    assert slot("release", "alpha.b1", env=env).returncode == 0
     assert state(isolated)["queue"] == []
-    other = slot("release", name, env=inside(isolated, "beta", "sid-2"))
-    assert other.returncode == 1
 
 
 def test_an_explicit_holder_still_wins(isolated):
     env = inside(isolated, "alpha")
-    assert slot_via_shell("request", "alpha", "--minutes", "5", "--what", "x", env=env).returncode == 0
-    assert slot_via_shell("request", "alpha", "--minutes", "9", "--what", "y", env=env).stdout.startswith("updated")
+    assert slot("request", "alpha", "--minutes", "5", "--what", "x", env=env).returncode == 0
+    assert slot("request", "alpha", "--minutes", "9", "--what", "y", env=env).stdout.startswith("updated")
     assert [e["name"] for e in state(isolated)["queue"]] == ["alpha"]
 
 
