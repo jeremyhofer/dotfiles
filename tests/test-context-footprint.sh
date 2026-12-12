@@ -324,5 +324,67 @@ print -r -- "$out" | jq -e '([.components[].bytes | select(. >= 0)] | add) == .t
     && ok "--json carries the project's imports as a component, in the total" || bad "json without project imports: $out"
 rm -f "$F/proj/CLAUDE.md" "$F/proj/AGENTS.md" "$F/proj/d.md"
 
+# --- the skill listing as delivered (added 2026-12-11) ------------------------------------------
+# Claude Code sends ONE budgeted skill listing, not every installed description: past the budget it
+# drops descriptions (never names), least-used skills first. The meter read the installed
+# descriptions (45.9 KB) where a session carried 30 KB, so the listing a session's transcript
+# recorded is the measurement and the installed sum is an upper bound. The fixture is a transcript
+# under a scratch HOME; a $TMPDIR path is resolved with realpath first (macOS /var is a link).
+L="$(realpath "$T")/lst"; mkdir -p "$L/home/.claude/skills/alpha" "$L/proj"
+print -n -- '---\ndescription: hello\n---\n' > "$L/home/.claude/skills/alpha/SKILL.md"   # 7 bytes installed
+lslug="${L//\//-}-proj"; ltdir="$L/home/.claude/projects/$lslug"; mkdir -p "$ltdir"
+lrun() { CONTEXT_FOOTPRINT_HOME="$L/home" CONTEXT_FOOTPRINT_ROOT="$L/proj" \
+         CONTEXT_FOOTPRINT_STATE="$L/state.tsv" python3 "$TOOL" "$@" 2>&1 }
+
+# No transcript at all: the installed sum stays in the total, and the row says so.
+out=$(lrun --no-delta)
+[[ "$out" == *"skill listing"*"no transcript"* && "$out" == *"installed descriptions"* ]] \
+    && ok "no transcript: the listing row says the total used the installed descriptions" \
+    || bad "no-transcript fallback not stated: $out"
+jout=$(lrun --json --no-delta)
+print -r -- "$jout" | jq -e '.skill_listing.basis == "installed" and .skill_listing.source == null and .total_bytes == 7' >/dev/null 2>&1 \
+    && ok "no transcript: --json basis is installed, source null, total is the installed sum (7)" \
+    || bad "no-transcript json wrong: $jout"
+
+# A transcript whose session never recorded a listing: same fallback, a different reason.
+print -r -- '{"type":"user","message":"hi"}' > "$ltdir/old.jsonl"
+out=$(lrun --no-delta)
+[[ "$out" == *"skill listing"*"no skill_listing"* && "$out" == *"installed descriptions"* ]] \
+    && ok "a transcript without the attachment falls back and names the reason" \
+    || bad "attachment-less transcript not handled: $out"
+jout=$(lrun --json --no-delta)
+print -r -- "$jout" | jq -e '.skill_listing.basis == "installed" and .total_bytes == 7' >/dev/null 2>&1 \
+    && ok "a transcript without the attachment: --json total is still the installed sum" \
+    || bad "attachment-less json wrong: $jout"
+
+# A listing with 3 described and 2 name-only entries; the bytes are those of the content string.
+# The newest transcript wins, and a later non-initial listing is not the initial one.
+listing=$(print -rn -- '- alpha: does a thing
+- ns:beta: another thing: with a colon
+- gamma
+- anthropic-skills:delta
+- epsilon: fifth')
+nbytes=$(print -rn -- "$listing" | wc -c | tr -d ' ')
+jq -nc '{type:"attachment",attachment:{type:"skill_listing",content:"- other: not initial",skillCount:1,names:["other"],isInitial:false}}' > "$ltdir/new.jsonl"
+jq -nc --arg c "$listing" '{type:"attachment",attachment:{type:"skill_listing",content:$c,skillCount:5,names:["alpha","ns:beta","gamma","anthropic-skills:delta","epsilon"],isInitial:true}}' >> "$ltdir/new.jsonl"
+touch -t 202001010000 "$ltdir/old.jsonl"
+out=$(lrun --no-delta)
+tot=$(print -r -- "$out" | awk '$1=="TOTAL"{print $2}')
+[[ "$tot" == "$nbytes" ]] && ok "the TOTAL counts the listing bytes ($nbytes) in place of the installed rows" \
+    || bad "total should be the listing's $nbytes, got '$tot': $out"
+[[ "$out" == *"skill listing"*"5 skills"*"2 name-only"* ]] \
+    && ok "the listing row reports the skill count and the name-only count" || bad "listing row wrong: $out"
+[[ "$out" == *"2 skill(s)"*"no description"* ]] \
+    && ok "a name-only line says those skills carry no description into the session" || bad "no name-only line: $out"
+jout=$(lrun --json --no-delta)
+print -r -- "$jout" | jq -e --argjson n "$nbytes" '.skill_listing.basis == "listing" and .skill_listing.bytes == $n and .skill_listing.skills == 5 and .skill_listing.name_only == 2 and .skill_listing.name_only_names == ["gamma","anthropic-skills:delta"] and (.skill_listing.source | endswith("/new.jsonl")) and .total_bytes == $n' >/dev/null 2>&1 \
+    && ok "--json carries bytes, count, name-only count and names, source and basis" \
+    || bad "listing json wrong: $jout"
+print -r -- "$jout" | jq -e '([.components[] | select(.counted) | .bytes | select(. >= 0)] | add) == .total_bytes' >/dev/null 2>&1 \
+    && ok "--json marks the installed rows uncounted, so the counted components sum to the total" \
+    || bad "json counted flags wrong: $jout"
+[[ "$out" == *"skill descriptions (installed)"* ]] \
+    && ok "the installed sum is labeled as installed" || bad "installed row not relabeled: $out"
+
 (( fail )) && { print "FAILURES"; exit 1 }
 print "ALL PASS"
