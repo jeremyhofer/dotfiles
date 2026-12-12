@@ -32,6 +32,13 @@ Entries are newest first.
 
 ---
 
+## 2026-12-11 (fleet-slot: a request with no holder names a per-builder entry; nothing to do)
+
+`fleet-slot request` now takes no holder: the entry is named `<session>.<pid of the calling shell>`,
+so parallel builders in one session no longer overwrite each other's entry. A session may request
+and release any `<session>.<suffix>`; an explicit holder works as before.
+
+
 ## 2026-12-11 (git-secret-scan: per-project rule allowances; nothing to do)
 
 Beside a project's fingerprint file, a private layer may now ship

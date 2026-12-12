@@ -223,6 +223,45 @@ def test_a_session_requests_only_for_itself(isolated):
     assert slot("request", "beta", "--minutes", "5", "--what", "x", "--as", "director-canonical").returncode == 0
 
 
+def slot_via_shell(*args, env=None):
+    """Run the tool as a child of a fresh shell, so its parent pid differs per call, as two builders'
+    shells do. The trailing `:` keeps sh from exec-ing the tool in place of itself."""
+    import shlex
+    e = dict(os.environ, **(env or {}))
+    cmd = " ".join(shlex.quote(a) for a in (sys.executable, str(TOOL), *args)) + "; r=$?; :; exit $r"
+    return subprocess.run(["sh", "-c", cmd], capture_output=True, text=True, env=e)
+
+
+def test_two_builders_without_a_holder_are_both_queued(isolated):
+    env = inside(isolated, "alpha")
+    for what in ("build one", "build two"):
+        r = slot_via_shell("request", "--minutes", "5", "--what", what, env=env)
+        assert r.returncode == 0, r.stderr
+    q = state(isolated)["queue"]
+    assert len(q) == 2 and len({e["name"] for e in q}) == 2, q
+    assert all(e["name"].startswith("alpha.") and e["by"] == "alpha" for e in q), q
+    status = slot("status").stdout
+    assert all(e["name"] in status for e in q), status
+
+
+def test_a_default_holder_can_be_released_by_its_session(isolated):
+    env = inside(isolated, "alpha")
+    r = slot_via_shell("request", "--minutes", "5", "--what", "x", env=env)
+    name = state(isolated)["queue"][0]["name"]
+    assert name in r.stdout
+    assert slot("release", name, env=env).returncode == 0
+    assert state(isolated)["queue"] == []
+    other = slot("release", name, env=inside(isolated, "beta", "sid-2"))
+    assert other.returncode == 1
+
+
+def test_an_explicit_holder_still_wins(isolated):
+    env = inside(isolated, "alpha")
+    assert slot_via_shell("request", "alpha", "--minutes", "5", "--what", "x", env=env).returncode == 0
+    assert slot_via_shell("request", "alpha", "--minutes", "9", "--what", "y", env=env).stdout.startswith("updated")
+    assert [e["name"] for e in state(isolated)["queue"]] == ["alpha"]
+
+
 # ---- the queue -------------------------------------------------------------------------------
 
 def test_one_queue_entry_per_holder_a_second_request_updates_it_in_place(isolated):
