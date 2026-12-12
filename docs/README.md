@@ -33,5 +33,8 @@
   changing one repository from a bare container to a standard clone: an inventory of what a fresh
   clone would lack, the changeover, restoring from the inventory, worktrees and IDEs, verifying, and
   when the old directory may go.
+  [`always-on-context.md`](reference/always-on-context.md): what always-on context must still tell
+  Claude and what it no longer needs to, each removal with its evidence and the Claude Code version
+  it was checked on, for running the same trim on another machine.
   [`replacing-your-own-tooling.md`](reference/replacing-your-own-tooling.md): mapping a machine's own
   clone, worktree, skill and context scripts onto this setup, and an order to migrate in.
