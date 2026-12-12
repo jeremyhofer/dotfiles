@@ -1,0 +1,314 @@
+{
+ "days": {
+  "2026-11-24": {
+   "main": {
+    "cache_creation_1h": 300000,
+    "cache_creation_5m": 0,
+    "cache_read": 20000000,
+    "input": 200,
+    "messages": 100,
+    "output": 60000
+   },
+   "subagent": {
+    "cache_creation_1h": 0,
+    "cache_creation_5m": 0,
+    "cache_read": 0,
+    "input": 0,
+    "messages": 0,
+    "output": 0
+   }
+  },
+  "2026-11-25": {
+   "main": {
+    "cache_creation_1h": 900000,
+    "cache_creation_5m": 0,
+    "cache_read": 60000000,
+    "input": 600,
+    "messages": 300,
+    "output": 180000
+   },
+   "subagent": {
+    "cache_creation_1h": 0,
+    "cache_creation_5m": 450000,
+    "cache_read": 24000000,
+    "input": 150,
+    "messages": 90,
+    "output": 60000
+   }
+  },
+  "2026-11-26": {
+   "main": {
+    "cache_creation_1h": 1500000,
+    "cache_creation_5m": 0,
+    "cache_read": 100000000,
+    "input": 1000,
+    "messages": 500,
+    "output": 300000
+   },
+   "subagent": {
+    "cache_creation_1h": 0,
+    "cache_creation_5m": 750000,
+    "cache_read": 40000000,
+    "input": 250,
+    "messages": 150,
+    "output": 100000
+   }
+  },
+  "2026-11-28": {
+   "main": {
+    "cache_creation_1h": 1200000,
+    "cache_creation_5m": 0,
+    "cache_read": 80000000,
+    "input": 800,
+    "messages": 400,
+    "output": 240000
+   },
+   "subagent": {
+    "cache_creation_1h": 0,
+    "cache_creation_5m": 600000,
+    "cache_read": 32000000,
+    "input": 200,
+    "messages": 120,
+    "output": 80000
+   }
+  },
+  "2026-11-29": {
+   "main": {
+    "cache_creation_1h": 300000,
+    "cache_creation_5m": 0,
+    "cache_read": 20000000,
+    "input": 200,
+    "messages": 100,
+    "output": 60000
+   },
+   "subagent": {
+    "cache_creation_1h": 0,
+    "cache_creation_5m": 150000,
+    "cache_read": 8000000,
+    "input": 50,
+    "messages": 30,
+    "output": 20000
+   }
+  },
+  "2026-11-30": {
+   "main": {
+    "cache_creation_1h": 900000,
+    "cache_creation_5m": 0,
+    "cache_read": 60000000,
+    "input": 600,
+    "messages": 300,
+    "output": 180000
+   },
+   "subagent": {
+    "cache_creation_1h": 0,
+    "cache_creation_5m": 0,
+    "cache_read": 0,
+    "input": 0,
+    "messages": 0,
+    "output": 0
+   }
+  },
+  "2026-12-01": {
+   "main": {
+    "cache_creation_1h": 1500000,
+    "cache_creation_5m": 0,
+    "cache_read": 100000000,
+    "input": 1000,
+    "messages": 500,
+    "output": 300000
+   },
+   "subagent": {
+    "cache_creation_1h": 0,
+    "cache_creation_5m": 750000,
+    "cache_read": 40000000,
+    "input": 250,
+    "messages": 150,
+    "output": 100000
+   }
+  },
+  "2026-12-02": {
+   "main": {
+    "cache_creation_1h": 600000,
+    "cache_creation_5m": 0,
+    "cache_read": 40000000,
+    "input": 400,
+    "messages": 200,
+    "output": 120000
+   },
+   "subagent": {
+    "cache_creation_1h": 0,
+    "cache_creation_5m": 300000,
+    "cache_read": 16000000,
+    "input": 100,
+    "messages": 60,
+    "output": 40000
+   }
+  },
+  "2026-12-03": {
+   "main": {
+    "cache_creation_1h": 1200000,
+    "cache_creation_5m": 0,
+    "cache_read": 80000000,
+    "input": 800,
+    "messages": 400,
+    "output": 240000
+   },
+   "subagent": {
+    "cache_creation_1h": 0,
+    "cache_creation_5m": 0,
+    "cache_read": 0,
+    "input": 0,
+    "messages": 0,
+    "output": 0
+   }
+  },
+  "2026-12-04": {
+   "main": {
+    "cache_creation_1h": 300000,
+    "cache_creation_5m": 0,
+    "cache_read": 20000000,
+    "input": 200,
+    "messages": 100,
+    "output": 60000
+   },
+   "subagent": {
+    "cache_creation_1h": 0,
+    "cache_creation_5m": 150000,
+    "cache_read": 8000000,
+    "input": 50,
+    "messages": 30,
+    "output": 20000
+   }
+  },
+  "2026-12-05": {
+   "main": {
+    "cache_creation_1h": 900000,
+    "cache_creation_5m": 0,
+    "cache_read": 60000000,
+    "input": 600,
+    "messages": 300,
+    "output": 180000
+   },
+   "subagent": {
+    "cache_creation_1h": 0,
+    "cache_creation_5m": 450000,
+    "cache_read": 24000000,
+    "input": 150,
+    "messages": 90,
+    "output": 60000
+   }
+  },
+  "2026-12-06": {
+   "main": {
+    "cache_creation_1h": 1500000,
+    "cache_creation_5m": 0,
+    "cache_read": 100000000,
+    "input": 1000,
+    "messages": 500,
+    "output": 300000
+   },
+   "subagent": {
+    "cache_creation_1h": 0,
+    "cache_creation_5m": 0,
+    "cache_read": 0,
+    "input": 0,
+    "messages": 0,
+    "output": 0
+   }
+  },
+  "2026-12-07": {
+   "main": {
+    "cache_creation_1h": 600000,
+    "cache_creation_5m": 0,
+    "cache_read": 40000000,
+    "input": 400,
+    "messages": 200,
+    "output": 120000
+   },
+   "subagent": {
+    "cache_creation_1h": 0,
+    "cache_creation_5m": 300000,
+    "cache_read": 16000000,
+    "input": 100,
+    "messages": 60,
+    "output": 40000
+   }
+  },
+  "2026-12-08": {
+   "main": {
+    "cache_creation_1h": 1200000,
+    "cache_creation_5m": 0,
+    "cache_read": 80000000,
+    "input": 800,
+    "messages": 400,
+    "output": 240000
+   },
+   "subagent": {
+    "cache_creation_1h": 0,
+    "cache_creation_5m": 600000,
+    "cache_read": 32000000,
+    "input": 200,
+    "messages": 120,
+    "output": 80000
+   }
+  },
+  "2026-12-11": {
+   "main": {
+    "cache_creation_1h": 1500000,
+    "cache_creation_5m": 0,
+    "cache_read": 100000000,
+    "input": 1000,
+    "messages": 500,
+    "output": 300000
+   },
+   "subagent": {
+    "cache_creation_1h": 0,
+    "cache_creation_5m": 750000,
+    "cache_read": 40000000,
+    "input": 250,
+    "messages": 150,
+    "output": 100000
+   }
+  }
+ },
+ "generated": "2026-12-11T18:00:00Z",
+ "models": {
+  "main_messages": {
+   "claude-opus-5-5": 4000
+  },
+  "subagent": {
+   "claude-haiku-5-5": {
+    "cache_creation_1h": 0,
+    "cache_creation_5m": 300000,
+    "cache_read": 10000000,
+    "input": 200,
+    "messages": 20,
+    "output": 50000
+   },
+   "claude-opus-5-5": {
+    "cache_creation_1h": 0,
+    "cache_creation_5m": 900000,
+    "cache_read": 50000000,
+    "input": 600,
+    "messages": 40,
+    "output": 300000
+   },
+   "claude-sonnet-5-5": {
+    "cache_creation_1h": 0,
+    "cache_creation_5m": 2700000,
+    "cache_read": 150000000,
+    "input": 1800,
+    "messages": 120,
+    "output": 900000
+   }
+  }
+ },
+ "retention_days": 90,
+ "schema": "fleet-readout.trend/1",
+ "week_starts_on": 0,
+ "week_starts_on_source": "default",
+ "window": {
+  "end": "2026-12-11",
+  "start": "2026-11-24"
+ }
+}

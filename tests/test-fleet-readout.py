@@ -21,6 +21,14 @@ extra `##` heading, edited embedded data, removed embedded data, and embedded da
 JSON with its hash right but no longer valid for its verb. A `-->` inside the data cannot close the
 comment. A usage error or an unreadable file exits 2.
 
+`trend` (the series readout, its cases below the week collection's) holds: bucketing by day, week and
+month (a day lands in its bucket at both edges and across a month boundary, weeks start on the reset's
+weekday), empty buckets kept and partial ones marked, cost priced by model and cache-write lifetime
+with the four segments summing to the total and an unpriced model shown unpriced, the SVG (well formed,
+labels fitting their bars, axis scale, totals clear of titles, thinned axis labels, WCAG AA text, alt text
+carrying the totals), golden markdown and SVG by day, week and month, and collection with one report read
+over the range.
+
 Each case is one deliberate defect planted in an otherwise passing readout, which is how a check is
 shown to be able to fail. fleet-readout runs as a subprocess, the way a user meets it."""
 import hashlib
@@ -2359,3 +2367,579 @@ def test_week_an_unreadable_apply_file_adds_a_block_and_the_rest_prints(wk):
     assert len(bad) == 1 and bad[0].startswith("unreadable: apply junk.json: ")
     assert sec(d, "waits")[0]["text"].startswith("The next full apply: base")
     assert [b for b in sec(d, "waits") if b["kind"] == "table"]
+
+
+# --- trend --------------------------------------------------------------------------------------
+# `trend` is the series readout: one `claude-usage-report --json` read over a range, its day rows
+# summed into day, week or month buckets, priced by token type, and drawn as a table, sparklines
+# and a three-panel SVG. Its data (schema fleet-readout.trend/1) is the raw series, so --from-json
+# can re-render it with any --by. The fixture runs 2026-11-24 (a Tuesday) to 2026-12-11 (a Friday),
+# with no requests on 11-27, 12-09 and 12-10.
+
+import copy
+import xml.etree.ElementTree as ET
+
+TREND = FIX / "trend.json"
+SVGNS = "{http://www.w3.org/2000/svg}"
+
+
+def trend_series():
+    return json.loads(TREND.read_text(encoding="utf-8"))
+
+
+def day_rec(msgs=1, out=0, read=0, w1=0, w5=0, inp=0, sub_msgs=0, sub_read=0):
+    z = {"messages": 0, "input": 0, "output": 0, "cache_creation_5m": 0, "cache_creation_1h": 0,
+         "cache_read": 0}
+    return {"main": {"messages": msgs, "input": inp, "output": out, "cache_creation_5m": 0,
+                     "cache_creation_1h": w1, "cache_read": read},
+            "subagent": dict(z, messages=sub_msgs, cache_read=sub_read, cache_creation_5m=w5)}
+
+
+def mini(days, start, end, wd=0, models=None):
+    s = trend_series()
+    s["days"] = days
+    s["window"] = {"start": start, "end": end}
+    s["week_starts_on"] = wd
+    if models is not None:
+        s["models"] = models
+    return s
+
+
+def write_series(tmp_path, series, name="series.json"):
+    f = tmp_path / name
+    f.write_text(json.dumps(series), encoding="utf-8")
+    return f
+
+
+def trend_run(tmp_path, series, *args):
+    return run("trend", "--from-json", str(write_series(tmp_path, series)), *args)
+
+
+def tb(series, by):
+    return load_tool().trend_buckets(series, by)
+
+
+def by_label(buckets):
+    return {b["label"]: b for b in buckets}
+
+
+# -- bucketing --
+
+def test_trend_a_week_starts_on_the_reset_weekday_and_a_day_lands_in_its_week():
+    # Monday 11-23 starts a week: Sunday 11-29 is its last day, Monday 11-30 opens the next.
+    s = mini({"2026-11-29": day_rec(msgs=3), "2026-11-30": day_rec(msgs=5)}, "2026-11-23", "2026-12-06")
+    got = {b["start"]: b["requests"] for b in tb(s, "week")}
+    assert got == {"2026-11-23": 3, "2026-11-30": 5}
+
+
+def test_trend_a_week_starts_on_a_non_monday_reset_weekday():
+    # Wednesday (2) weeks: 12-01 is a Tuesday, so it belongs to the week of Wednesday 11-25.
+    s = mini({"2026-12-01": day_rec(msgs=3), "2026-12-02": day_rec(msgs=5)}, "2026-11-25", "2026-12-08", wd=2)
+    got = {b["start"]: b["requests"] for b in tb(s, "week")}
+    assert got == {"2026-11-25": 3, "2026-12-02": 5}
+
+
+def test_trend_a_month_boundary_splits_the_days():
+    s = mini({"2026-11-30": day_rec(msgs=3), "2026-12-01": day_rec(msgs=5)}, "2026-11-01", "2026-12-31")
+    got = {b["start"]: b["requests"] for b in tb(s, "month")}
+    assert got == {"2026-11-01": 3, "2026-12-01": 5}
+
+
+def test_trend_the_range_edges_are_marked_partial_and_a_whole_bucket_is_not():
+    s = mini({"2026-11-24": day_rec(), "2026-12-01": day_rec()}, "2026-11-24", "2026-12-11")
+    w = tb(s, "week")
+    assert [(b["start"], b["partial"]) for b in w] == [
+        ("2026-11-23", True), ("2026-11-30", False), ("2026-12-07", True)]
+    # a range that starts on a week's first day and ends on its last has no partial bucket
+    s = mini({"2026-11-23": day_rec()}, "2026-11-23", "2026-11-29")
+    assert [b["partial"] for b in tb(s, "week")] == [False]
+    m = tb(mini({}, "2026-11-01", "2026-12-31"), "month")
+    assert [b["partial"] for b in m] == [False, False]
+    m = tb(mini({}, "2026-11-02", "2026-12-30"), "month")
+    assert [b["partial"] for b in m] == [True, True]
+
+
+def test_trend_an_empty_bucket_is_kept_and_a_day_with_no_requests_is_empty():
+    s = mini({"2026-11-24": day_rec(msgs=2), "2026-12-08": day_rec(msgs=0, out=9)},
+             "2026-11-23", "2026-12-13")
+    w = tb(s, "week")
+    assert [b["start"] for b in w] == ["2026-11-23", "2026-11-30", "2026-12-07"]
+    assert [b["empty"] for b in w] == [False, True, True]
+    d = tb(mini({}, "2026-12-01", "2026-12-03"), "day")
+    assert [(b["start"], b["empty"]) for b in d] == [
+        ("2026-12-01", True), ("2026-12-02", True), ("2026-12-03", True)]
+
+
+# -- cost --
+
+OPUS_ONLY = {"main_messages": {"claude-opus-5-5": 10}, "subagent": {}}
+
+
+def test_trend_prices_main_tokens_by_model_and_cache_write_duration():
+    d = day_rec(msgs=10, inp=1_000_000, out=1_000_000, read=1_000_000, w1=1_000_000)
+    c = tb(mini({"2026-12-01": d}, "2026-12-01", "2026-12-01", models=OPUS_ONLY), "day")[0]["cost"]
+    assert c == pytest.approx({"input": 4.0, "output": 20.0, "read": 0.20, "write": 8.0})
+    d["main"]["cache_creation_1h"], d["main"]["cache_creation_5m"] = 0, 1_000_000
+    c = tb(mini({"2026-12-01": d}, "2026-12-01", "2026-12-01", models=OPUS_ONLY), "day")[0]["cost"]
+    assert c["write"] == pytest.approx(5.0)
+
+
+def test_trend_prices_subagent_tokens_at_each_models_share():
+    d = day_rec(msgs=0, sub_msgs=4, sub_read=1_000_000)
+    models = {"main_messages": {}, "subagent": {
+        "claude-opus-5-5": {"messages": 1, "input": 0, "output": 0, "cache_creation_5m": 0,
+                            "cache_creation_1h": 0, "cache_read": 250_000},
+        "claude-sonnet-5-5": {"messages": 3, "input": 0, "output": 0, "cache_creation_5m": 0,
+                              "cache_creation_1h": 0, "cache_read": 750_000}}}
+    c = tb(mini({"2026-12-01": d}, "2026-12-01", "2026-12-01", models=models), "day")[0]["cost"]
+    assert c["read"] == pytest.approx(0.25 * 0.20 + 0.75 * 0.10)
+
+
+def test_trend_the_four_cost_segments_sum_to_the_total():
+    for b in tb(trend_series(), "day") + tb(trend_series(), "week") + tb(trend_series(), "month"):
+        assert b["total"] == pytest.approx(sum(b["cost"][k] for k in ("input", "output", "read", "write")))
+    month = tb(trend_series(), "month")
+    day = tb(trend_series(), "day")
+    assert sum(b["total"] for b in month) == pytest.approx(sum(b["total"] for b in day))
+    assert sum(b["total"] for b in day) > 0
+
+
+def test_trend_a_model_with_no_price_is_unpriced_not_zero_and_not_another_models_price():
+    d = day_rec(msgs=10, out=1_000_000)
+    only = {"main_messages": {"claude-opus-5-5": 5, "claude-future-9": 5}, "subagent": {}}
+    b = tb(mini({"2026-12-01": d}, "2026-12-01", "2026-12-01", models=only), "day")[0]
+    assert b["cost"]["output"] == pytest.approx(10.0)         # half the output, at Opus's $20
+    assert b["unpriced"] == 500_000                            # the other half is reported, not priced
+    all_unpriced = {"main_messages": {"claude-future-9": 10}, "subagent": {}}
+    b = tb(mini({"2026-12-01": d}, "2026-12-01", "2026-12-01", models=all_unpriced), "day")[0]
+    assert b["total"] == 0 and b["unpriced"] == 1_000_000
+
+
+def test_trend_the_table_says_unpriced_for_a_bucket_with_unpriced_tokens(tmp_path):
+    d = day_rec(msgs=10, out=1_000_000)
+    s = mini({"2026-12-01": d}, "2026-12-01", "2026-12-01",
+             models={"main_messages": {"claude-future-9": 10}, "subagent": {}})
+    p = trend_run(tmp_path, s, "--by", "day")
+    assert p.returncode == 0, p.stderr
+    row = [ln for ln in p.stdout.splitlines() if ln.startswith("| 2026-12-01")][0]
+    assert row.rstrip().endswith("| unpriced |")
+    assert "claude-future-9" in p.stdout
+
+
+def test_trend_without_the_duration_split_falls_back_to_the_stated_assumption(tmp_path):
+    d = day_rec(msgs=10, w1=0)
+    d["main"] = {k: v for k, v in d["main"].items() if k not in ("cache_creation_5m", "cache_creation_1h")}
+    d["main"]["cache_creation"] = 1_000_000
+    d["subagent"] = {k: v for k, v in d["subagent"].items() if k not in ("cache_creation_5m", "cache_creation_1h")}
+    d["subagent"]["cache_creation"] = 1_000_000
+    d["subagent"]["messages"] = 2
+    s = mini({"2026-12-01": d}, "2026-12-01", "2026-12-01", models={
+        "main_messages": {"claude-opus-5-5": 10},
+        "subagent": {"claude-opus-5-5": {"messages": 2, "input": 0, "output": 0, "cache_read": 0,
+                                         "cache_creation": 1_000_000}}})
+    c = tb(s, "day")[0]["cost"]
+    assert c["write"] == pytest.approx(8.0 + 5.0)              # main at 1-hour, subagent at 5-minute
+    p = trend_run(tmp_path, s)
+    assert "1-hour" in p.stdout and "assumption" in p.stdout
+
+
+# -- the markdown --
+
+def test_trend_golden_markdown_by_week_day_and_month(tmp_path):
+    for by in ("week", "day", "month"):
+        p = run("trend", "--from-json", str(TREND), "--by", by, "--svg", str(tmp_path / ("trend-%s.svg" % by)))
+        assert p.returncode == 0, p.stderr
+        assert p.stdout == (FIX / ("trend-%s.md" % by)).read_text(encoding="utf-8"), by
+
+
+def test_trend_golden_svg_by_week_day_and_month(tmp_path):
+    for by in ("week", "day", "month"):
+        out = tmp_path / ("trend-%s.svg" % by)
+        p = run("trend", "--from-json", str(TREND), "--by", by, "--svg", str(out))
+        assert p.returncode == 0, p.stderr
+        assert out.read_text(encoding="utf-8") == (FIX / ("trend-%s.svg" % by)).read_text(encoding="utf-8"), by
+
+
+def test_trend_is_deterministic():
+    a = run("trend", "--from-json", str(TREND))
+    assert a.stdout == run("trend", "--from-json", str(TREND)).stdout
+
+
+def test_trend_the_default_view_is_by_week():
+    assert run("trend", "--from-json", str(TREND)).stdout == run(
+        "trend", "--from-json", str(TREND), "--by", "week").stdout
+
+
+def test_trend_table_keeps_empty_and_marks_partial_buckets():
+    out = run("trend", "--from-json", str(TREND), "--by", "day").stdout
+    row = [ln for ln in out.splitlines() if ln.startswith("| 2026-12-09")][0]
+    assert "none" in row
+    week = run("trend", "--from-json", str(TREND), "--by", "week").stdout
+    rows = [ln for ln in week.splitlines() if ln.startswith("| 2026-")]
+    assert "partial" in rows[0] and "partial" not in rows[1] and "partial" in rows[2]
+
+
+def test_trend_table_has_a_column_for_each_cost_type_and_the_total():
+    out = run("trend", "--from-json", str(TREND)).stdout
+    head = [ln for ln in out.splitlines() if ln.startswith("| Period")][0]
+    for col in ("Requests", "Cache read", "Cache write", "Output", "Input", "Cost: fresh input",
+                "Cost: output", "Cost: cache read", "Cost: cache write", "Est. list cost"):
+        assert col in head
+
+
+def test_trend_footnotes_name_the_estimate_retention_machine_and_assumption():
+    out = run("trend", "--from-json", str(TREND)).stdout
+    for want in ("estimate at API list price", "not a charge", "90 days", "this machine",
+                 "5-minute", "1-hour", "platform.claude.com/docs/en/about-claude/pricing"):
+        assert want in out, want
+
+
+def test_trend_the_image_link_uses_the_svg_file_name_and_only_with_the_flag(tmp_path):
+    out = trend_run(tmp_path, trend_series(), "--svg", str(tmp_path / "sub-dir-x.svg")).stdout
+    assert "](sub-dir-x.svg)" in out
+    assert "](" not in run("trend", "--from-json", str(TREND)).stdout.split("| Period")[0]
+
+
+def test_trend_writes_the_svg_only_when_asked(tmp_path):
+    p = subprocess.run([sys.executable, str(TOOL), "trend", "--from-json", str(TREND)],
+                       capture_output=True, text=True, cwd=tmp_path)
+    assert p.returncode == 0 and list(tmp_path.iterdir()) == []
+    p = subprocess.run([sys.executable, str(TOOL), "trend", "--from-json", str(TREND), "--svg", "c.svg"],
+                       capture_output=True, text=True, cwd=tmp_path)
+    assert [f.name for f in tmp_path.iterdir()] == ["c.svg"]
+
+
+def test_trend_json_prints_the_series_and_from_json_round_trips_it(tmp_path):
+    p = run("trend", "--from-json", str(TREND), "--json")
+    assert p.returncode == 0, p.stderr
+    assert json.loads(p.stdout) == trend_series()
+    assert p.stdout == json.dumps(json.loads(p.stdout), sort_keys=True, indent=1) + "\n"
+
+
+@pytest.mark.parametrize("mutate,why", [
+    (lambda s: s.update(schema="fleet-readout.trend/2"), "schema"),
+    (lambda s: s.pop("days"), "days"),
+    (lambda s: s.update(week_starts_on=9), "week_starts_on"),
+    (lambda s: s["days"].update({"12/01": {}}), "day"),
+])
+def test_trend_bad_data_exits_2_naming_the_fault(tmp_path, mutate, why):
+    s = copy.deepcopy(trend_series())
+    mutate(s)
+    p = trend_run(tmp_path, s)
+    assert p.returncode == 2 and why in p.stderr, p.stderr
+
+
+def test_trend_bad_by_and_unreadable_file_exit_2(tmp_path):
+    assert run("trend", "--from-json", str(TREND), "--by", "year").returncode == 2
+    p = run("trend", "--from-json", str(tmp_path / "nope.json"))
+    assert p.returncode == 2 and "nope.json" in p.stderr
+
+
+def test_trend_help_documents_the_verb():
+    out = run("--help").stdout
+    for want in ("fleet-readout trend", "--by day|week|month", "--svg FILE", "TREND COLLECTION"):
+        assert want in out, want
+
+
+# -- the SVG --
+
+def svg_of(series, by):
+    return ET.fromstring(load_tool().trend_svg(series, by))
+
+
+def cls(root, name):
+    return [e for e in root.iter() if e.get("class") == name]
+
+
+def lum(hexcolor):
+    def ch(v):
+        v /= 255
+        return v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4
+    r, g, b = (int(hexcolor[i:i + 2], 16) for i in (1, 3, 5))
+    return 0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b)
+
+
+def contrast(a, b):
+    hi, lo = sorted((lum(a), lum(b)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def many_days(n):
+    import datetime as dt
+    start = dt.date(2026, 9, 14)
+    days = {}
+    for i in range(n):
+        d = start + dt.timedelta(days=i)
+        if i % 17 == 5:
+            continue
+        f = 1 + (i * 7) % 11
+        days[d.isoformat()] = day_rec(msgs=100 * f, out=60_000 * f, read=20_000_000 * f,
+                                      w1=300_000 * f, inp=200 * f, sub_msgs=20 * f, sub_read=8_000_000 * f, w5=100_000 * f)
+    return mini(days, start.isoformat(), (start + dt.timedelta(days=n - 1)).isoformat())
+
+
+@pytest.mark.parametrize("by", ["day", "week", "month"])
+def test_trend_svg_is_well_formed_with_alt_text_carrying_the_totals(by):
+    root = svg_of(trend_series(), by)
+    assert root.tag == SVGNS + "svg" and root.get("role") == "img"
+    desc = root.find(SVGNS + "desc").text
+    assert root.find(SVGNS + "title").text
+    b = tb(trend_series(), by)
+    total = sum(x["total"] for x in b)
+    assert "${:,.0f}".format(total) in desc
+    assert "{:,}".format(sum(x["requests"] for x in b)) in desc
+
+
+@pytest.mark.parametrize("n,by", [(7, "day"), (90, "day"), (90, "week"), (90, "month")])
+def test_trend_svg_labels_fit_their_bars(n, by):
+    root = svg_of(many_days(n), by)
+    segs = cls(root, "seg-label")
+    for t in segs:
+        fs = float(t.get("font-size"))
+        rect = [r for r in cls(root, "bar") if r.get("id") == t.get("data-bar")][0]
+        assert len(t.text) * fs * 0.6 <= float(rect.get("width")) - 2, (t.text, rect.attrib)
+        assert fs + 3 <= float(rect.get("height")), (t.text, rect.attrib)
+
+
+def test_trend_svg_a_panel_whose_bars_are_too_narrow_for_labels_gets_a_key():
+    root = svg_of(many_days(90), "day")
+    assert not cls(root, "seg-label")
+    assert len(cls(root, "key")) >= 4
+
+
+def test_trend_svg_the_key_sits_clear_of_the_subtitle():
+    for by, n in (("day", 18), ("day", 90), ("week", 60)):
+        root = svg_of(many_days(n), by)
+        sub = {p.get("data-panel"): p for p in cls(root, "subtitle")}
+        keys = cls(root, "key")
+        assert keys
+        for pid, p in sub.items():
+            end = float(p.get("x")) + _w(p.text, 12)
+            ys = float(p.get("y"))
+            for g in keys:
+                sw = g.find(SVGNS + "rect")
+                if abs(float(g.find(SVGNS + "text").get("y")) - ys) < 1:
+                    assert float(sw.get("x")) > end + 8, (by, n, pid)
+
+
+def _w(text, size):
+    return len(text) * size * 0.6
+
+
+def test_trend_svg_each_panel_axis_is_scaled_to_its_data():
+    # the mockup's first defect: an axis ten times too tall left the bars small
+    for by in ("day", "week", "month"):
+        root = svg_of(many_days(60), by)
+        for panel in cls(root, "plot"):
+            top, h = float(panel.get("y")), float(panel.get("height"))
+            tallest = min(float(r.get("y")) for r in cls(root, "bar")
+                          if r.get("data-panel") == panel.get("id"))
+            assert (top + h) - tallest >= 0.5 * h, (by, panel.get("id"))
+
+
+def test_trend_svg_totals_clear_the_panel_titles_and_never_overlap_each_other():
+    for by in ("day", "week", "month"):
+        root = svg_of(many_days(60), by)
+        sub = {p.get("data-panel"): float(p.get("y")) for p in cls(root, "subtitle")}
+        for t in cls(root, "total"):
+            assert float(t.get("y")) - float(t.get("font-size")) > sub[t.get("data-panel")] + 2, (by, t.attrib)
+        for pid in sub:
+            xs = sorted((float(t.get("x")), len(t.text) * float(t.get("font-size")) * 0.6)
+                        for t in cls(root, "total") if t.get("data-panel") == pid)
+            for (x1, w1), (x2, w2) in zip(xs, xs[1:]):
+                assert x1 + w1 / 2 <= x2 - w2 / 2, (by, pid, x1, x2)
+
+
+def test_trend_svg_axis_labels_are_thinned_not_overlapped():
+    root = svg_of(many_days(90), "day")
+    labels = [t for t in cls(root, "axis-label") if t.get("data-panel") == "p3"]
+    assert 3 < len(labels) < 90
+    xs = sorted((float(t.get("x")), len(t.text) * float(t.get("font-size")) * 0.6) for t in labels)
+    for (x1, w1), (x2, w2) in zip(xs, xs[1:]):
+        assert x1 + w1 / 2 <= x2 - w2 / 2
+    for t in labels:
+        assert 0 < float(t.get("x")) < float(root.get("width"))
+
+
+def test_trend_svg_text_meets_wcag_aa_on_its_fill():
+    mod = load_tool()
+    for name, fill, ink in mod.TREND_SEGMENT_COLORS:
+        assert contrast(fill, ink) >= 4.5, name
+    assert contrast("#ffffff", mod.TREND_MUTED) >= 4.5 and contrast("#ffffff", mod.TREND_INK) >= 7
+
+
+def test_trend_svg_empty_buckets_are_drawn_as_none_not_dropped():
+    root = svg_of(trend_series(), "day")
+    assert len(cls(root, "none")) >= 3 * 3 - 3          # three empty days, drawn in each panel
+    labels = [t.text for t in cls(root, "axis-label") if t.get("data-panel") == "p1"]
+    assert labels[-1] == "12-11" and len(labels) >= 9      # thinned to fit, anchored on the last day
+
+
+def test_trend_svg_partial_buckets_are_marked_on_the_axis():
+    labels = [t.text for t in cls(svg_of(trend_series(), "week"), "axis-label")
+              if t.get("data-panel") == "p1"]
+    assert labels == ["11-23*", "11-30", "12-07*"]
+
+
+# -- collection --
+
+class Trend(object):
+    """`trend` collection against a fake claude-usage-report that records its argv."""
+
+    def __init__(self, tmp):
+        self.tmp = tmp
+        self.bin = tmp / "bin"
+        self.bin.mkdir()
+        self.fake = tmp / "fake"
+        self.fake.mkdir()
+        self.home = tmp / "home"
+        (self.home / ".claude").mkdir(parents=True)
+        (self.home / ".claude" / "settings.json").write_text('{"cleanupPeriodDays": 90}')
+        self.history = tmp / "history.jsonl"
+        # 2026-12-02 is a Wednesday: a reset at that weekday starts the weeks on Wednesday
+        self.history.write_text(json.dumps({"ts": 1796000000, "seven_day_pct": 1,
+                                            "seven_day_resets_at": 1796205600}) + "\n")
+        write_script(self.bin, "claude-usage-report",
+                     'echo "$*" >> "$FAKE/args.txt"\n'
+                     'if [ -f "$FAKE/rc" ]; then echo "boom" >&2; exit "$(cat "$FAKE/rc")"; fi\n'
+                     'cat "$FAKE/report.json"\n')
+        self.put(self.report())
+
+    def report(self):
+        s = trend_series()
+        z = lambda m: {"messages": m["messages"], "output": m["output"],
+                       "cache_creation": m["cache_creation_5m"] + m["cache_creation_1h"],
+                       "cache_creation_5m": m["cache_creation_5m"], "cache_creation_1h": m["cache_creation_1h"],
+                       "cache_read": m["cache_read"], "input": m["input"]}
+        proj = {"~/p": {"main": {}, "subagent": {}, "models": {"claude-opus-5-5": 4040,
+                                                                "claude-sonnet-5-5": 120,
+                                                                "claude-haiku-5-5": 20}}}
+        return {"projects": proj,
+                "days": {d: {"main": z(v["main"]), "subagent": z(v["subagent"])} for d, v in s["days"].items()},
+                "subagents": {"by_type": {}, "by_model": {
+                    m: dict(count=1, **z(r)) for m, r in s["models"]["subagent"].items()}},
+                "sessions": [], "window": {"description": "x"}, "limits": {}}
+
+    def put(self, doc):
+        (self.fake / "report.json").write_text(doc if isinstance(doc, str) else json.dumps(doc))
+
+    def run(self, *args, history=True, tool=True, tz="UTC"):
+        sysdirs = []
+        for exe in ("sh", "cat"):
+            d = os.path.dirname(shutil.which(exe) or "")
+            if d and d not in sysdirs:
+                sysdirs.append(d)
+        env = {**os.environ, "FAKE": str(self.fake), "HOME": str(self.home), "TZ": tz,
+               "PATH": os.pathsep.join(([str(self.bin)] if tool else []) + sysdirs)}
+        env.pop("CLAUDE_USAGE_HISTORY", None)
+        if history:
+            env["CLAUDE_USAGE_HISTORY"] = str(self.history)
+        return subprocess.run([sys.executable, str(TOOL), "trend", "--now", "2026-12-11T18:00:00Z", *args],
+                              capture_output=True, text=True, env=env, cwd=self.tmp)
+
+    def series(self, *args, **kw):
+        p = self.run("--json", *args, **kw)
+        assert p.returncode == 0, p.stderr
+        return json.loads(p.stdout)
+
+    def calls(self):
+        f = self.fake / "args.txt"
+        return f.read_text().splitlines() if f.exists() else []
+
+
+@pytest.fixture
+def tr(tmp_path):
+    return Trend(tmp_path)
+
+
+def test_trend_collects_with_one_read_over_the_whole_range(tr):
+    s = tr.series("--from", "2026-11-24", "--to", "2026-12-11")
+    assert tr.calls() == ["--since 2026-11-24 --until 2026-12-11 --json"]
+    assert s["schema"] == "fleet-readout.trend/1"
+    assert s["window"] == {"start": "2026-11-24", "end": "2026-12-11"}
+    assert set(s["days"]) == set(trend_series()["days"])
+    assert s["days"]["2026-12-01"]["main"]["cache_creation_1h"] == trend_series()["days"]["2026-12-01"]["main"]["cache_creation_1h"]
+
+
+def test_trend_collected_models_give_main_the_requests_the_subagents_do_not_account_for(tr):
+    s = tr.series("--from", "2026-11-24", "--to", "2026-12-11")
+    # the project counts 4040 opus requests; the subagents made 40 of them
+    assert s["models"]["main_messages"] == {"claude-opus-5-5": 4000}
+    assert set(s["models"]["subagent"]) == {"claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"}
+
+
+def test_trend_collected_view_renders_like_the_fixture(tr):
+    p = tr.run("--from", "2026-11-24", "--to", "2026-12-11", "--by", "day")
+    assert p.returncode == 0, p.stderr
+    # the collected series and the fixture carry the same days, so the same table
+    want = run("trend", "--from-json", str(TREND), "--by", "day").stdout
+    assert [ln for ln in p.stdout.splitlines() if ln.startswith("| 2026")] == \
+           [ln for ln in want.splitlines() if ln.startswith("| 2026")]
+
+
+def test_trend_default_range_ends_today_and_starts_at_the_first_day_the_transcripts_hold(tr):
+    s = tr.series()
+    assert tr.calls() == ["--since 2026-09-13 --until 2026-12-11 --json"]       # now - 89 days: 90 days
+    assert s["window"] == {"start": "2026-11-24", "end": "2026-12-11"}
+    assert s["retention_days"] == 90
+
+
+def test_trend_retention_comes_from_the_settings_and_defaults_to_30(tr):
+    (tr.home / ".claude" / "settings.json").write_text('{"cleanupPeriodDays": 14}')
+    tr.series()
+    assert tr.calls()[-1] == "--since 2026-11-28 --until 2026-12-11 --json"
+    (tr.home / ".claude" / "settings.json").write_text("not json")
+    assert tr.series()["retention_days"] == 30
+    assert tr.calls()[-1] == "--since 2026-11-12 --until 2026-12-11 --json"
+
+
+def test_trend_an_explicit_from_is_not_capped_by_retention(tr):
+    tr.series("--from", "2026-01-01")
+    assert tr.calls() == ["--since 2026-01-01 --until 2026-12-11 --json"]
+
+
+def test_trend_weeks_start_on_the_weekday_of_the_plans_reset(tr):
+    s = tr.series()
+    assert s["week_starts_on"] == 2 and s["week_starts_on_source"] == "history"       # Wednesday
+
+
+def test_trend_weeks_start_on_monday_when_the_history_gives_no_reset(tr):
+    s = tr.series(history=False)
+    assert s["week_starts_on"] == 0 and s["week_starts_on_source"] == "default"
+    tr.history.write_text("junk\n")
+    assert tr.series()["week_starts_on"] == 0
+
+
+def test_trend_to_and_now_set_the_end_in_local_days(tr):
+    s = tr.series("--to", "2026-12-05T23:30:00Z")
+    assert s["window"]["end"] == "2026-12-05"
+    s = tr.series("--to", "2026-12-05T23:30:00Z", tz="Pacific/Auckland")             # already the 6th there
+    assert s["window"]["end"] == "2026-12-06"
+
+
+def test_trend_bad_range_exits_2(tr):
+    for args in (["--from", "2026-12-11", "--to", "2026-12-01"], ["--from", "yesterday"]):
+        p = tr.run(*args)
+        assert p.returncode == 2 and "fleet-readout:" in p.stderr, args
+
+
+def test_trend_a_failing_or_missing_report_exits_2(tr):
+    (tr.fake / "rc").write_text("3")
+    p = tr.run()
+    assert p.returncode == 2 and "claude-usage-report exited 3: boom" in p.stderr
+    (tr.fake / "rc").unlink()
+    tr.put("not json")
+    assert tr.run().returncode == 2
+    p = tr.run(tool=False)
+    assert p.returncode == 2 and "not on PATH" in p.stderr
+
+
+def test_trend_collection_writes_no_file_but_the_svg(tr):
+    before = {p for p in tr.tmp.rglob("*") if tr.fake not in p.parents}
+    assert tr.run("--svg", str(tr.tmp / "out.svg")).returncode == 0
+    assert {p for p in tr.tmp.rglob("*") if tr.fake not in p.parents} - before == {tr.tmp / "out.svg"}
+
+
+def test_trend_from_json_refuses_a_range_flag(tmp_path):
+    p = run("trend", "--from-json", str(TREND), "--from", "2026-01-01")
+    assert p.returncode == 2 and "--from-json" in p.stderr
