@@ -133,6 +133,28 @@ def test_unrelated_rewrites_are_not_events(fl):
     assert rc == 0 and out == "heartbeat 1.2s", (rc, out)
 
 
+def test_heartbeat_only_ignores_events_and_ends_on_the_heartbeat(fl):
+    """Opt-in: every event kind that ends a default wait is planted, one already waiting at the start
+    (a queued slot request) and the rest after it, and the wait still runs to its heartbeat. The
+    header says events are not watched."""
+    fl.slot(None, ["finmodel-canonical"])
+    p, header = launch(("--heartbeat", "1.2s", "--interval", "0.2s", "--heartbeat-only"), dict(os.environ))
+    assert "NOT watched" in header and "heartbeat-only" in header, header
+    time.sleep(0.3)
+    fl.result("r-x", "done")
+    (fl.state / "handoff-staging" / "new.md").write_text("x")
+    fl.snapshot({"alpha-canonical": "dead", "beta-canonical": "dead"})
+    rc, out = finish(p)
+    assert (rc, out) == (0, "heartbeat 1.2s"), (rc, out)
+
+
+def test_without_heartbeat_only_the_same_unrelated_event_ends_the_wait(fl):
+    """The control for the case above: the same planted result ends a default wait."""
+    p, _ = start("--heartbeat", "20s", "--interval", "0.2s")
+    fl.result("r-x", "done")
+    assert finish(p) == (0, "event request-result r-x done")
+
+
 # ---- each event, planted -----------------------------------------------------------------------
 
 def test_a_new_request_result_is_an_event(fl):
@@ -508,7 +530,7 @@ def test_an_unresolved_holder_is_said_in_the_records_first_line(fl, monkeypatch)
     finish(p)
 
 
-@pytest.mark.parametrize("args", [(), ("--heartbeat",), ("--heartbeat", "soon"), ("--heartbeat", "0"),
+@pytest.mark.parametrize("args", [(), ("--heartbeat",), ("--heartbeat", "1m", "--heartbeat-only", "--ci"), ("--heartbeat", "soon"), ("--heartbeat", "0"),
                                   ("--heartbeat", "1m", "--frob"), ("--heartbeat", "1m", "--interval", "-1")])
 def test_usage_errors_exit_2(fl, args):
     assert run(*args)[0] == 2
