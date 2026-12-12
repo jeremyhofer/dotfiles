@@ -2387,21 +2387,35 @@ def trend_series():
     return json.loads(TREND.read_text(encoding="utf-8"))
 
 
-def day_rec(msgs=1, out=0, read=0, w1=0, w5=0, inp=0, sub_msgs=0, sub_read=0):
+OPUS, SONNET, HAIKU = "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"
+
+
+def day_rec(msgs=1, out=0, read=0, w1=0, w5=0, inp=0, sub_msgs=0, sub_read=0, model=OPUS):
+    """One day, every token on one model (`by_model` is that model's rows, the same as the totals)."""
     z = {"messages": 0, "input": 0, "output": 0, "cache_creation_5m": 0, "cache_creation_1h": 0,
          "cache_read": 0}
-    return {"main": {"messages": msgs, "input": inp, "output": out, "cache_creation_5m": 0,
-                     "cache_creation_1h": w1, "cache_read": read},
-            "subagent": dict(z, messages=sub_msgs, cache_read=sub_read, cache_creation_5m=w5)}
+    main = {"messages": msgs, "input": inp, "output": out, "cache_creation_5m": 0,
+            "cache_creation_1h": w1, "cache_read": read}
+    sub = dict(z, messages=sub_msgs, cache_read=sub_read, cache_creation_5m=w5)
+    return {"main": main, "subagent": sub,
+            "by_model": {model: {"main": dict(main), "subagent": dict(sub)}}}
 
 
-def mini(days, start, end, wd=0, models=None):
+def mixed_day(**parts):
+    """A day split across models: parts maps a model to (main counts, subagent counts) given as dicts
+    of the counts that are not zero; the day's totals are their sums."""
+    keys = ("messages", "input", "output", "cache_creation_5m", "cache_creation_1h", "cache_read")
+    by_model = {m: {"main": {**dict.fromkeys(keys, 0), **main}, "subagent": {**dict.fromkeys(keys, 0), **sub}}
+                for m, (main, sub) in parts.items()}
+    return {**{side: {k: sum(r[side][k] for r in by_model.values()) for k in keys}
+               for side in ("main", "subagent")}, "by_model": by_model}
+
+
+def mini(days, start, end, wd=0):
     s = trend_series()
     s["days"] = days
     s["window"] = {"start": start, "end": end}
     s["week_starts_on"] = wd
-    if models is not None:
-        s["models"] = models
     return s
 
 
@@ -2472,27 +2486,53 @@ def test_trend_an_empty_bucket_is_kept_and_a_day_with_no_requests_is_empty():
 
 # -- cost --
 
-OPUS_ONLY = {"main_messages": {"claude-opus-5-5": 10}, "subagent": {}}
-
-
 def test_trend_prices_main_tokens_by_model_and_cache_write_duration():
     d = day_rec(msgs=10, inp=1_000_000, out=1_000_000, read=1_000_000, w1=1_000_000)
-    c = tb(mini({"2026-12-01": d}, "2026-12-01", "2026-12-01", models=OPUS_ONLY), "day")[0]["cost"]
+    c = tb(mini({"2026-12-01": d}, "2026-12-01", "2026-12-01"), "day")[0]["cost"]
     assert c == pytest.approx({"input": 4.0, "output": 20.0, "read": 0.20, "write": 8.0})
-    d["main"]["cache_creation_1h"], d["main"]["cache_creation_5m"] = 0, 1_000_000
-    c = tb(mini({"2026-12-01": d}, "2026-12-01", "2026-12-01", models=OPUS_ONLY), "day")[0]["cost"]
+    d = day_rec(msgs=10, inp=1_000_000, out=1_000_000, read=1_000_000)
+    d["main"]["cache_creation_5m"] = d["by_model"][OPUS]["main"]["cache_creation_5m"] = 1_000_000
+    c = tb(mini({"2026-12-01": d}, "2026-12-01", "2026-12-01"), "day")[0]["cost"]
     assert c["write"] == pytest.approx(5.0)
 
 
-def test_trend_prices_subagent_tokens_at_each_models_share():
-    d = day_rec(msgs=0, sub_msgs=4, sub_read=1_000_000)
-    models = {"main_messages": {}, "subagent": {
-        "claude-opus-5-5": {"messages": 1, "input": 0, "output": 0, "cache_creation_5m": 0,
-                            "cache_creation_1h": 0, "cache_read": 250_000},
-        "claude-sonnet-5-5": {"messages": 3, "input": 0, "output": 0, "cache_creation_5m": 0,
-                              "cache_creation_1h": 0, "cache_read": 750_000}}}
-    c = tb(mini({"2026-12-01": d}, "2026-12-01", "2026-12-01", models=models), "day")[0]["cost"]
+def test_trend_prices_subagent_tokens_by_their_own_model():
+    d = mixed_day(**{OPUS: ({}, {"messages": 1, "cache_read": 250_000}),
+                     SONNET: ({}, {"messages": 3, "cache_read": 750_000})})
+    c = tb(mini({"2026-12-01": d}, "2026-12-01", "2026-12-01"), "day")[0]["cost"]
     assert c["read"] == pytest.approx(0.25 * 0.20 + 0.75 * 0.10)
+
+
+def week_days(mix_elsewhere):
+    """The week of 2026-12-05 (a Saturday, week_starts_on 5), and the days before it: the same week
+    in both, a different model mix in the earlier days when `mix_elsewhere`."""
+    week = {"2026-12-05": day_rec(msgs=10, out=1_000_000, read=10_000_000, model=OPUS),
+            "2026-12-06": day_rec(msgs=10, out=1_000_000, read=10_000_000, model=SONNET)}
+    if not mix_elsewhere:
+        return week
+    return {"2026-11-28": day_rec(msgs=500, out=50_000_000, read=500_000_000, model=SONNET),
+            "2026-11-29": day_rec(msgs=500, out=50_000_000, read=500_000_000, model=SONNET), **week}
+
+
+def test_trend_a_buckets_cost_does_not_depend_on_the_range_it_is_viewed_in():
+    alone = tb(mini(week_days(False), "2026-12-05", "2026-12-11", wd=5), "week")
+    inside = tb(mini(week_days(True), "2026-11-28", "2026-12-11", wd=5), "week")
+    assert [b["start"] for b in inside] == ["2026-11-28", "2026-12-05"]
+    assert inside[1]["total"] == pytest.approx(alone[0]["total"])
+    assert alone[0]["cost"] == pytest.approx(inside[1]["cost"])
+    # Opus day: 1M out at $20 + 10M read at $0.20; Sonnet day: 1M out at $10 + 10M read at $0.10
+    assert alone[0]["total"] == pytest.approx(20 + 2.0 + 10 + 1.0)
+
+
+def test_trend_a_day_whose_mix_differs_is_priced_by_its_own_mix():
+    steady = day_rec(msgs=10, out=1_000_000, model=OPUS)
+    odd = mixed_day(**{OPUS: ({"messages": 1, "output": 250_000}, {}),
+                       SONNET: ({"messages": 9, "output": 750_000}, {"messages": 2, "output": 1_000_000})})
+    by_day = tb(mini({"2026-12-01": steady, "2026-12-02": odd}, "2026-12-01", "2026-12-02"), "day")
+    assert by_day[0]["cost"]["output"] == pytest.approx(20.0)
+    assert by_day[1]["cost"]["output"] == pytest.approx(0.25 * 20 + 0.75 * 10 + 1.0 * 10)
+    both = tb(mini({"2026-12-01": steady, "2026-12-02": odd}, "2026-12-01", "2026-12-02"), "month")[0]
+    assert both["cost"]["output"] == pytest.approx(20.0 + 5.0 + 7.5 + 10.0)
 
 
 def test_trend_the_four_cost_segments_sum_to_the_total():
@@ -2505,20 +2545,19 @@ def test_trend_the_four_cost_segments_sum_to_the_total():
 
 
 def test_trend_a_model_with_no_price_is_unpriced_not_zero_and_not_another_models_price():
-    d = day_rec(msgs=10, out=1_000_000)
-    only = {"main_messages": {"claude-opus-5-5": 5, "claude-future-9": 5}, "subagent": {}}
-    b = tb(mini({"2026-12-01": d}, "2026-12-01", "2026-12-01", models=only), "day")[0]
+    d = mixed_day(**{OPUS: ({"messages": 5, "output": 500_000}, {}),
+                     "claude-future-9": ({"messages": 5, "output": 500_000}, {})})
+    b = tb(mini({"2026-12-01": d}, "2026-12-01", "2026-12-01"), "day")[0]
     assert b["cost"]["output"] == pytest.approx(10.0)         # half the output, at Opus's $20
     assert b["unpriced"] == 500_000                            # the other half is reported, not priced
-    all_unpriced = {"main_messages": {"claude-future-9": 10}, "subagent": {}}
-    b = tb(mini({"2026-12-01": d}, "2026-12-01", "2026-12-01", models=all_unpriced), "day")[0]
+    d = day_rec(msgs=10, out=1_000_000, model="claude-future-9")
+    b = tb(mini({"2026-12-01": d}, "2026-12-01", "2026-12-01"), "day")[0]
     assert b["total"] == 0 and b["unpriced"] == 1_000_000
 
 
 def test_trend_the_table_says_unpriced_for_a_bucket_with_unpriced_tokens(tmp_path):
-    d = day_rec(msgs=10, out=1_000_000)
-    s = mini({"2026-12-01": d}, "2026-12-01", "2026-12-01",
-             models={"main_messages": {"claude-future-9": 10}, "subagent": {}})
+    s = mini({"2026-12-01": day_rec(msgs=10, out=1_000_000, model="claude-future-9")},
+             "2026-12-01", "2026-12-01")
     p = trend_run(tmp_path, s, "--by", "day")
     assert p.returncode == 0, p.stderr
     row = [ln for ln in p.stdout.splitlines() if ln.startswith("| 2026-12-01")][0]
@@ -2527,20 +2566,21 @@ def test_trend_the_table_says_unpriced_for_a_bucket_with_unpriced_tokens(tmp_pat
 
 
 def test_trend_without_the_duration_split_falls_back_to_the_stated_assumption(tmp_path):
-    d = day_rec(msgs=10, w1=0)
-    d["main"] = {k: v for k, v in d["main"].items() if k not in ("cache_creation_5m", "cache_creation_1h")}
-    d["main"]["cache_creation"] = 1_000_000
-    d["subagent"] = {k: v for k, v in d["subagent"].items() if k not in ("cache_creation_5m", "cache_creation_1h")}
-    d["subagent"]["cache_creation"] = 1_000_000
-    d["subagent"]["messages"] = 2
-    s = mini({"2026-12-01": d}, "2026-12-01", "2026-12-01", models={
-        "main_messages": {"claude-opus-5-5": 10},
-        "subagent": {"claude-opus-5-5": {"messages": 2, "input": 0, "output": 0, "cache_read": 0,
-                                         "cache_creation": 1_000_000}}})
+    def bare(msgs):
+        return {"messages": msgs, "input": 0, "output": 0, "cache_read": 0, "cache_creation": 1_000_000}
+    d = {"main": bare(10), "subagent": bare(2),
+         "by_model": {OPUS: {"main": bare(10), "subagent": bare(2)}}}
+    s = mini({"2026-12-01": d}, "2026-12-01", "2026-12-01")
     c = tb(s, "day")[0]["cost"]
     assert c["write"] == pytest.approx(8.0 + 5.0)              # main at 1-hour, subagent at 5-minute
     p = trend_run(tmp_path, s)
     assert "1-hour" in p.stdout and "assumption" in p.stdout
+
+
+def test_trend_esc_escapes_ampersand_angle_brackets_and_apostrophe():
+    esc = load_tool()._esc
+    assert esc("a&b<c>d'e") == "a&amp;b&lt;c&gt;d&apos;e"
+    assert esc("&lt;") == "&amp;lt;"        # the ampersand goes first, so an entity is not left half-escaped
 
 
 # -- the markdown --
@@ -2621,6 +2661,11 @@ def test_trend_json_prints_the_series_and_from_json_round_trips_it(tmp_path):
     (lambda s: s.pop("days"), "days"),
     (lambda s: s.update(week_starts_on=9), "week_starts_on"),
     (lambda s: s["days"].update({"12/01": {}}), "day"),
+    (lambda s: s["days"]["2026-12-01"].pop("by_model"), "by_model"),
+    (lambda s: s["days"]["2026-12-01"]["by_model"].update({"claude-opus-5-5": {"main": {}}}), "subagent"),
+    (lambda s: s["days"]["2026-12-01"]["by_model"]["claude-opus-5-5"]["main"].update(output=-1), "output"),
+    (lambda s: s["days"]["2026-12-01"]["by_model"]["claude-opus-5-5"]["main"].update(output=1), "sums to"),
+    (lambda s: s.update(models={}), "models"),
 ])
 def test_trend_bad_data_exits_2_naming_the_fault(tmp_path, mutate, why):
     s = copy.deepcopy(trend_series())
@@ -2815,9 +2860,11 @@ class Trend(object):
                                                                 "claude-sonnet-5-5": 120,
                                                                 "claude-haiku-5-5": 20}}}
         return {"projects": proj,
-                "days": {d: {"main": z(v["main"]), "subagent": z(v["subagent"])} for d, v in s["days"].items()},
-                "subagents": {"by_type": {}, "by_model": {
-                    m: dict(count=1, **z(r)) for m, r in s["models"]["subagent"].items()}},
+                "days": {d: {"main": z(v["main"]), "subagent": z(v["subagent"]),
+                             "by_model": {m: {"main": z(r["main"]), "subagent": z(r["subagent"])}
+                                          for m, r in v["by_model"].items()}}
+                         for d, v in s["days"].items()},
+                "subagents": {"by_type": {}, "by_model": {}},
                 "sessions": [], "window": {"description": "x"}, "limits": {}}
 
     def put(self, doc):
@@ -2861,11 +2908,11 @@ def test_trend_collects_with_one_read_over_the_whole_range(tr):
     assert s["days"]["2026-12-01"]["main"]["cache_creation_1h"] == trend_series()["days"]["2026-12-01"]["main"]["cache_creation_1h"]
 
 
-def test_trend_collected_models_give_main_the_requests_the_subagents_do_not_account_for(tr):
+def test_trend_collected_days_carry_each_days_models_and_no_range_wide_share(tr):
     s = tr.series("--from", "2026-11-24", "--to", "2026-12-11")
-    # the project counts 4040 opus requests; the subagents made 40 of them
-    assert s["models"]["main_messages"] == {"claude-opus-5-5": 4000}
-    assert set(s["models"]["subagent"]) == {"claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"}
+    assert "models" not in s
+    assert s["days"]["2026-12-03"]["by_model"][SONNET]["main"]["messages"] == s["days"]["2026-12-03"]["main"]["messages"]
+    assert OPUS not in {m for m, r in s["days"]["2026-12-03"]["by_model"].items() if r["main"]["messages"]}
 
 
 def test_trend_collected_view_renders_like_the_fixture(tr):

@@ -504,8 +504,13 @@ the standing direction to build what isn't a fork:
    one of them.
 4. A model with no price in the table is shown as unpriced and is never priced as another model. A
    wrong price that looks like a number is worse than a visible gap.
-5. The report counts cache writes by lifetime per day but keeps no model per day, so each model's
-   share of the range prices the sums. That assumption is printed under every table.
+5. The report keeps each day's models (`days[].by_model`, each model's main and subagent counts, which
+   add up to the day's), so each day is priced by its own models and cache writes at their own
+   lifetime. A bucket's cost does not depend on the range it is viewed in, and a change in model mix
+   over time shows up. An earlier version priced by each model's share of the whole range, which made
+   one week cost $2,862 alone and $2,954 inside a 90-day range. Haiku is priced at its row for prompts
+   up to 100,000 tokens, because the report cannot see prompt length per request; the table notes say
+   so.
 
 What it costs: the series is bounded by how long Claude Code keeps transcripts (90 days here), so month
 by month shows about three months until the data is stored somewhere. The cost is a list-price

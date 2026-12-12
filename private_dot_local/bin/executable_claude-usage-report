@@ -15,7 +15,9 @@ no message text, no file contents, no subagent descriptions. It only reads; it w
 
 The window is the last 7 days by default, judged by each record's own timestamp. `--since` starts
 at local midnight of that date; `--until` ends at the close of that local date. `--json` prints the
-same report as one JSON object.
+same report as one JSON object. Each entry of its `days` carries `main` and `subagent` totals and
+`by_model`: for each model that ran that day, its own `main` and `subagent` totals, which add up to
+the day's.
 
 PER-SESSION VIEW (--sessions). One row per main-session transcript, for judging when a long-lived
 session should be refreshed. A session is listed when any of its requests falls in the window, and
@@ -452,6 +454,7 @@ def build(root, cutoff, home, end=float("inf")):
         p["models"][m["model"]] = p["models"].get(m["model"], 0) + 1
         d = days.setdefault(day_of(m["ts"]), {"main": zero(), "subagent": zero()})
         add(d[side], m)
+        add(d.setdefault("by_model", {}).setdefault(m["model"], {"main": zero(), "subagent": zero()})[side], m)
         s = sessions.setdefault((m["key"], m["session"]), {
             "session": m["session"], "project": m["project"], "models": {}, "agents": set(),
             "first": m["ts"], "last": m["ts"], "first_iso": m["iso"], "last_iso": m["iso"],
@@ -483,7 +486,7 @@ def build(root, cutoff, home, end=float("inf")):
     return {
         "projects": {k: {"main": v["main"], "subagent": v["subagent"], "subagents_spawned": len(v["agents"]),
                          "models": dict(sorted(v["models"].items()))} for k, v in sorted(projects.items())},
-        "days": dict(sorted(days.items())),
+        "days": {k: {**v, "by_model": dict(sorted(v["by_model"].items()))} for k, v in sorted(days.items())},
         "subagents": {"by_type": groups(by_type), "by_model": groups(by_model)},
         "sessions": [{"session": s["session"], "project": s["project"],
                       "cache_read_plus_output": s["cache_read"] + s["output"],

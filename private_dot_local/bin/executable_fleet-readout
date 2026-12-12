@@ -226,7 +226,8 @@ the range's start or end is marked `(partial)` in the table and `*` on the chart
 (schema "fleet-readout.trend/1", printed by --json) is the raw series, so --from-json FILE can render
 it again with any --by; it holds the window, the week's weekday and its source, the retention, each
 day's main-session and subagent counts (messages, input, output, cache read, cache write in total and
-by lifetime) and the models' shares. --from-json refuses --from, --to and --now (the data carries its
+by lifetime), and the same counts for each model that day (`by_model`, which must sum to the day's
+totals). --from-json refuses --from, --to and --now (the data carries its
 range), and invalid data exits 2 naming the first fault. The output is byte-for-byte the same for the
 same data and --by.
 
@@ -240,11 +241,11 @@ of each of fresh input, output, cache read and cache write; and their sum. Notes
 COST. Cost is an estimate at the public list price of each model (the table TREND_PRICES in this file,
 with its source and read date), not a charge: the plan is flat-rate. Each type of token is priced at its
 model's rate, and cache writes at the 5-minute or the 1-hour rate by the lifetime the report counts for
-each day. The report keeps no model per day, so a model's share of the range's main-session requests
-(the projects' request counts less the subagents') prices the main-session tokens, and its share of
-each subagent token type prices the subagents'. Where the report gives no cache-write lifetime, main
-sessions are priced at the 1-hour rate and subagents at the 5-minute rate, as measured on one week of
-transcripts, and the notes say so. A model with no price in the table is never priced as another
+each day. The report keeps each day's models, so each day is priced by its own models and a bucket's
+cost does not depend on the range it is viewed in. Where the report gives no cache-write lifetime,
+main sessions are priced at the 1-hour rate and subagents at the 5-minute rate, as measured on one
+week of transcripts, and the notes say so. Haiku is priced at its row for prompts up to 100,000
+tokens; the price page has a higher row for longer prompts, which the report cannot see per request. A model with no price in the table is never priced as another
 model: its tokens are counted as unpriced, and a bucket holding them says `unpriced` (alone, or after
 the priced part). A bucket's four cost columns sum to its total. Only this machine's transcripts are
 counted, and the notes say so.
@@ -1992,7 +1993,7 @@ def _trend_counts(rec, where):
 def trend_validate(s):
     """Raise DataError naming the first thing wrong; return the series when it is valid."""
     _keys(s, ["schema", "generated", "window", "week_starts_on", "week_starts_on_source",
-              "retention_days", "days", "models"], "series")
+              "retention_days", "days"], "series")
     if s["schema"] != TREND_SCHEMA:
         raise DataError("schema must be %r" % TREND_SCHEMA)
     _mech(s["generated"], "generated")
@@ -2011,16 +2012,22 @@ def trend_validate(s):
         raise DataError("days must be an object")
     for day, rec in s["days"].items():
         _trend_isodate(day, "days key")
-        _keys(rec, ["main", "subagent"], "days.%s" % day)
+        _keys(rec, ["main", "subagent", "by_model"], "days.%s" % day)
         for part in ("main", "subagent"):
             _trend_counts(rec[part], "days.%s.%s" % (day, part))
-    m = s["models"]
-    _keys(m, ["main_messages", "subagent"], "models")
-    _trend_counts(m["main_messages"], "models.main_messages")
-    if not isinstance(m["subagent"], dict):
-        raise DataError("models.subagent must be an object")
-    for name, rec in m["subagent"].items():
-        _trend_counts(rec, "models.subagent.%s" % name)
+        if not isinstance(rec["by_model"], dict):
+            raise DataError("days.%s.by_model must be an object" % day)
+        for name, mrec in rec["by_model"].items():
+            where = "days.%s.by_model.%s" % (day, name)
+            _keys(mrec, ["main", "subagent"], where)
+            for part in ("main", "subagent"):
+                _trend_counts(mrec[part], "%s.%s" % (where, part))
+        for part in ("main", "subagent"):
+            for k in sorted(set(rec[part]).union(*[mrec[part] for mrec in rec["by_model"].values()])):
+                got = sum(mrec[part].get(k, 0) for mrec in rec["by_model"].values())
+                if abs(got - rec[part].get(k, 0)) > 1e-6:
+                    raise DataError("days.%s.by_model.%s sums to %s but days.%s.%s.%s is %s" % (
+                        day, part, got, day, part, k, rec[part].get(k, 0)))
     return s
 
 
@@ -2047,38 +2054,22 @@ def _trend_sum(toks):
     return out
 
 
-def _trend_cost(main, sub, models):
-    """(cost by type, unpriced tokens) for main-session and subagent token sums. The report keeps no
-    model per day, so a model's share of the range's main-session requests (and of each subagent
-    token type) is applied to the sums."""
+def _trend_cost(models):
+    """(cost by type, unpriced tokens) for a bucket. `models` is a list of (model, token counts) from
+    `_trend_tok`, one per model, part and day: each is priced at its own model's rates. A model with no
+    price is counted as unpriced, never priced as another."""
     cost = dict.fromkeys(("input", "output", "read", "write"), 0.0)
-    state = {"unpriced": 0}
-
-    def put(model, rec):
+    unpriced = 0
+    for model, rec in models:
         p = TREND_PRICES.get(model)
         if p is None:
-            state["unpriced"] += sum(rec.values())
-            return
+            unpriced += sum(rec[k] for k in TREND_TOKEN_KEYS)
+            continue
         cost["input"] += rec["input"] * p["input"] / 1e6
         cost["output"] += rec["output"] * p["output"] / 1e6
         cost["read"] += rec["read"] * p["read"] / 1e6
         cost["write"] += (rec["w5"] * p["write_5m"] + rec["w1"] * p["write_1h"]) / 1e6
-
-    mm = models["main_messages"]
-    total = sum(mm.values())
-    if total > 0:
-        for name, n in mm.items():
-            put(name, {k: main[k] * n / total for k in TREND_TOKEN_KEYS})
-    else:
-        state["unpriced"] += sum(main[k] for k in TREND_TOKEN_KEYS)
-    subm = {name: _trend_tok(rec, TREND_SUB_WRITE) for name, rec in models["subagent"].items()}
-    whole = {k: sum(r[k] for r in subm.values()) for k in TREND_TOKEN_KEYS}
-    for k in TREND_TOKEN_KEYS:
-        if whole[k] <= 0:
-            state["unpriced"] += sub[k]      # tokens of a type no subagent model accounts for
-    for name, r in subm.items():
-        put(name, {k: (sub[k] * r[k] / whole[k] if whole[k] > 0 else 0) for k in TREND_TOKEN_KEYS})
-    return cost, state["unpriced"]
+    return cost, unpriced
 
 
 def _trend_next(d, by):
@@ -2107,14 +2098,17 @@ def trend_buckets(series, by):
     while start <= hi:
         nxt = _trend_next(start, by)
         end = nxt - datetime.timedelta(days=1)
-        mains, subs = [], []
+        mains, subs, priced = [], [], []
         for d in sorted(days):
             if max(start, lo) <= d <= min(end, hi) and \
                     days[d]["main"].get("messages", 0) + days[d]["subagent"].get("messages", 0) > 0:
                 mains.append(_trend_tok(days[d]["main"], TREND_MAIN_WRITE))
                 subs.append(_trend_tok(days[d]["subagent"], TREND_SUB_WRITE))
+                for name, rec in days[d]["by_model"].items():
+                    priced.append((name, _trend_tok(rec["main"], TREND_MAIN_WRITE)))
+                    priced.append((name, _trend_tok(rec["subagent"], TREND_SUB_WRITE)))
         main, sub = _trend_sum(mains), _trend_sum(subs)
-        cost, unpriced = _trend_cost(main, sub, series["models"])
+        cost, unpriced = _trend_cost(priced)
         out.append({
             "start": start.isoformat(), "end": end.isoformat(),
             "label": start.strftime("%Y-%m") if by == "month" else start.strftime("%m-%d"),
@@ -2130,7 +2124,7 @@ def trend_buckets(series, by):
 
 
 def _trend_unpriced_models(series):
-    names = set(series["models"]["main_messages"]) | set(series["models"]["subagent"])
+    names = {m for rec in series["days"].values() for m in rec["by_model"]}
     return sorted(n for n in names if n not in TREND_PRICES)
 
 
@@ -2206,11 +2200,11 @@ def trend_markdown(series, by, svg_name=None):
         "public per-model list prices (platform.claude.com/docs/en/about-claude/pricing, read "
         "2026-12-12). A bucket's four cost columns sum to its estimated cost.",
         "Cost assumptions: the report counts cache writes by lifetime (5-minute or 1-hour) for each "
-        "day and keeps no model per day. Each day's writes are priced at their own lifetime; where the "
-        "report gave none, main sessions are priced at the 1-hour rate and subagents at the 5-minute "
-        "rate, as measured on one week of transcripts. Main-session tokens are priced by each model's "
-        "share of the range's main-session requests, and subagent tokens by each model's share of the "
-        "range's subagent tokens of the same type.",
+        "day and each model. Each day is priced by its own models, each model's writes at their own "
+        "lifetime; where the report gave none, main sessions are priced at the 1-hour rate and "
+        "subagents at the 5-minute rate, as measured on one week of transcripts. Haiku is priced at "
+        "its row for prompts up to 100,000 tokens; the page has a higher row for longer prompts, "
+        "which the report cannot see per request.",
     ]
     if tot["assumed"]:
         notes.append("{:,} cache-write tokens in this range carried no lifetime and were priced under "
@@ -2449,16 +2443,10 @@ def collect_trend(frm, to, now_dt):
                     rec["main"].get("messages", 0) + rec["subagent"].get("messages", 0) > 0:
                 days[day] = {p: {k: rec[p][k] for k in TREND_DAY_KEYS if k in rec[p]}
                              for p in ("main", "subagent")}
-        sub = rep["subagents"]["by_model"]
-        main_n = {}
-        for proj in rep["projects"].values():
-            for m, c in proj.get("models", {}).items():
-                main_n[m] = main_n.get(m, 0) + c
-        for m, rec in sub.items():
-            main_n[m] = main_n.get(m, 0) - rec.get("messages", 0)
-        models = {"main_messages": {m: c for m, c in sorted(main_n.items()) if c > 0},
-                  "subagent": {m: {k: rec[k] for k in TREND_DAY_KEYS if k in rec}
-                               for m, rec in sub.items()}}
+                days[day]["by_model"] = {
+                    m: {p: {k: mrec[p][k] for k in TREND_DAY_KEYS if k in mrec[p]}
+                        for p in ("main", "subagent")}
+                    for m, mrec in sorted(rec["by_model"].items())}
     except (KeyError, TypeError, AttributeError, ValueError) as exc:
         raise CollectError("claude-usage-report printed an unexpected report (%r)" % (exc,))
     wd, src = _trend_week_weekday()
@@ -2466,7 +2454,7 @@ def collect_trend(frm, to, now_dt):
     return {"schema": TREND_SCHEMA, "generated": now_dt.strftime(ISO_FMT),
             "window": {"start": start.isoformat(), "end": hi.isoformat()},
             "week_starts_on": wd, "week_starts_on_source": src, "retention_days": retention,
-            "days": dict(sorted(days.items())), "models": models}
+            "days": dict(sorted(days.items()))}
 
 
 def run_trend(a):

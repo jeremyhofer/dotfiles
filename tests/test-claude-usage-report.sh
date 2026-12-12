@@ -117,6 +117,12 @@ eq "days: UTC buckets" "$(js "sorted(d['days'])")" "['2026-10-14', '2026-10-16']
 eq "days: UTC totals for 10-16 (main out)" "$(js "d['days']['2026-10-16']['main']['output']")" 140
 eq "days: local time (Tokyo moves B to 10-15)" "$(TZ=Asia/Tokyo js "sorted(d['days'])")" "['2026-10-15', '2026-10-16']"
 
+eq "days: by_model rows sum to each day's main and subagent totals" "$(js "all(sum(m[side][k] for m in v['by_model'].values()) == v[side][k] for v in d['days'].values() for side in ('main', 'subagent') for k in v[side])")" True
+eq "days: by_model carries the right model (opus main output on 10-16, all projects)" "$(js "d['days']['2026-10-16']['by_model']['claude-opus']['main']['output']")" 120
+eq "days: by_model keeps a model's other side empty (opus has no subagent output)" "$(js "d['days']['2026-10-16']['by_model']['claude-opus']['subagent']['output']")" 0
+eq "days: by_model haiku subagent output" "$(js "d['days']['2026-10-16']['by_model']['claude-haiku']['subagent']['output']")" 3
+eq "days: by_model subagent model (sonnet subagent output on 10-16)" "$(js "d['days']['2026-10-16']['by_model']['claude-sonnet']['subagent']['output']")" 7
+
 # 5) Subagent groups.
 eq "types: Explore from meta.json" "$(js "d['subagents']['by_type']['Explore']['count']")" 1
 eq "types: missing meta is unknown" "$(js "d['subagents']['by_type']['unknown']['count']")" 1

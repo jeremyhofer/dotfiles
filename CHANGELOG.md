@@ -40,6 +40,8 @@ token type (fresh input, output, cache read, cache write), text sparklines, and 
 three-panel chart. It reads the transcript retention from `~/.claude/settings.json` (`cleanupPeriodDays`)
 and the weekly reset's weekday from `$CLAUDE_USAGE_HISTORY`, and falls back to 30 days and Monday when
 either is missing. `--json` prints the raw series and `--from-json` renders it again. The other verbs are
+unchanged. `claude-usage-report --json` gains a key: each entry of `days` now carries `by_model` (each
+model's own `main` and `subagent` totals for that day, adding up to the day's); every existing key is
 unchanged.
 
 ## 2026-12-12 (a new skill: `browser-support`)

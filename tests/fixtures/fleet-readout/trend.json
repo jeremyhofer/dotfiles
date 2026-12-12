@@ -1,6 +1,44 @@
 {
  "days": {
   "2026-11-24": {
+   "by_model": {
+    "claude-opus-5-5": {
+     "main": {
+      "cache_creation_1h": 225000,
+      "cache_creation_5m": 0,
+      "cache_read": 15000000,
+      "input": 150,
+      "messages": 75,
+      "output": 45000
+     },
+     "subagent": {
+      "cache_creation_1h": 0,
+      "cache_creation_5m": 0,
+      "cache_read": 0,
+      "input": 0,
+      "messages": 0,
+      "output": 0
+     }
+    },
+    "claude-sonnet-5-5": {
+     "main": {
+      "cache_creation_1h": 75000,
+      "cache_creation_5m": 0,
+      "cache_read": 5000000,
+      "input": 50,
+      "messages": 25,
+      "output": 15000
+     },
+     "subagent": {
+      "cache_creation_1h": 0,
+      "cache_creation_5m": 0,
+      "cache_read": 0,
+      "input": 0,
+      "messages": 0,
+      "output": 0
+     }
+    }
+   },
    "main": {
     "cache_creation_1h": 300000,
     "cache_creation_5m": 0,
@@ -19,6 +57,62 @@
    }
   },
   "2026-11-25": {
+   "by_model": {
+    "claude-haiku-5-5": {
+     "main": {
+      "cache_creation_1h": 0,
+      "cache_creation_5m": 0,
+      "cache_read": 0,
+      "input": 0,
+      "messages": 0,
+      "output": 0
+     },
+     "subagent": {
+      "cache_creation_1h": 0,
+      "cache_creation_5m": 112500,
+      "cache_read": 6000000,
+      "input": 37,
+      "messages": 22,
+      "output": 15000
+     }
+    },
+    "claude-opus-5-5": {
+     "main": {
+      "cache_creation_1h": 675000,
+      "cache_creation_5m": 0,
+      "cache_read": 45000000,
+      "input": 450,
+      "messages": 225,
+      "output": 135000
+     },
+     "subagent": {
+      "cache_creation_1h": 0,
+      "cache_creation_5m": 112500,
+      "cache_read": 6000000,
+      "input": 38,
+      "messages": 23,
+      "output": 15000
+     }
+    },
+    "claude-sonnet-5-5": {
+     "main": {
+      "cache_creation_1h": 225000,
+      "cache_creation_5m": 0,
+      "cache_read": 15000000,
+      "input": 150,
+      "messages": 75,
+      "output": 45000
+     },
+     "subagent": {
+      "cache_creation_1h": 0,
+      "cache_creation_5m": 225000,
+      "cache_read": 12000000,
+      "input": 75,
+      "messages": 45,
+      "output": 30000
+     }
+    }
+   },
    "main": {
     "cache_creation_1h": 900000,
     "cache_creation_5m": 0,
@@ -37,6 +131,62 @@
    }
   },
   "2026-11-26": {
+   "by_model": {
+    "claude-haiku-5-5": {
+     "main": {
+      "cache_creation_1h": 0,
+      "cache_creation_5m": 0,
+      "cache_read": 0,
+      "input": 0,
+      "messages": 0,
+      "output": 0
+     },
+     "subagent": {
+      "cache_creation_1h": 0,
+      "cache_creation_5m": 187500,
+      "cache_read": 10000000,
+      "input": 62,
+      "messages": 37,
+      "output": 25000
+     }
+    },
+    "claude-opus-5-5": {
+     "main": {
+      "cache_creation_1h": 1125000,
+      "cache_creation_5m": 0,
+      "cache_read": 75000000,
+      "input": 750,
+      "messages": 375,
+      "output": 225000
+     },
+     "subagent": {
+      "cache_creation_1h": 0,
+      "cache_creation_5m": 187500,
+      "cache_read": 10000000,
+      "input": 63,
+      "messages": 38,
+      "output": 25000
+     }
+    },
+    "claude-sonnet-5-5": {
+     "main": {
+      "cache_creation_1h": 375000,
+      "cache_creation_5m": 0,
+      "cache_read": 25000000,
+      "input": 250,
+      "messages": 125,
+      "output": 75000
+     },
+     "subagent": {
+      "cache_creation_1h": 0,
+      "cache_creation_5m": 375000,
+      "cache_read": 20000000,
+      "input": 125,
+      "messages": 75,
+      "output": 50000
+     }
+    }
+   },
    "main": {
     "cache_creation_1h": 1500000,
     "cache_creation_5m": 0,
@@ -55,6 +205,62 @@
    }
   },
   "2026-11-28": {
+   "by_model": {
+    "claude-haiku-5-5": {
+     "main": {
+      "cache_creation_1h": 0,
+      "cache_creation_5m": 0,
+      "cache_read": 0,
+      "input": 0,
+      "messages": 0,
+      "output": 0
+     },
+     "subagent": {
+      "cache_creation_1h": 0,
+      "cache_creation_5m": 150000,
+      "cache_read": 8000000,
+      "input": 50,
+      "messages": 30,
+      "output": 20000
+     }
+    },
+    "claude-opus-5-5": {
+     "main": {
+      "cache_creation_1h": 900000,
+      "cache_creation_5m": 0,
+      "cache_read": 60000000,
+      "input": 600,
+      "messages": 300,
+      "output": 180000
+     },
+     "subagent": {
+      "cache_creation_1h": 0,
+      "cache_creation_5m": 150000,
+      "cache_read": 8000000,
+      "input": 50,
+      "messages": 30,
+      "output": 20000
+     }
+    },
+    "claude-sonnet-5-5": {
+     "main": {
+      "cache_creation_1h": 300000,
+      "cache_creation_5m": 0,
+      "cache_read": 20000000,
+      "input": 200,
+      "messages": 100,
+      "output": 60000
+     },
+     "subagent": {
+      "cache_creation_1h": 0,
+      "cache_creation_5m": 300000,
+      "cache_read": 16000000,
+      "input": 100,
+      "messages": 60,
+      "output": 40000
+     }
+    }
+   },
    "main": {
     "cache_creation_1h": 1200000,
     "cache_creation_5m": 0,
@@ -73,6 +279,62 @@
    }
   },
   "2026-11-29": {
+   "by_model": {
+    "claude-haiku-5-5": {
+     "main": {
+      "cache_creation_1h": 0,
+      "cache_creation_5m": 0,
+      "cache_read": 0,
+      "input": 0,
+      "messages": 0,
+      "output": 0
+     },
+     "subagent": {
+      "cache_creation_1h": 0,
+      "cache_creation_5m": 37500,
+      "cache_read": 2000000,
+      "input": 12,
+      "messages": 7,
+      "output": 5000
+     }
+    },
+    "claude-opus-5-5": {
+     "main": {
+      "cache_creation_1h": 225000,
+      "cache_creation_5m": 0,
+      "cache_read": 15000000,
+      "input": 150,
+      "messages": 75,
+      "output": 45000
+     },
+     "subagent": {
+      "cache_creation_1h": 0,
+      "cache_creation_5m": 37500,
+      "cache_read": 2000000,
+      "input": 13,
+      "messages": 8,
+      "output": 5000
+     }
+    },
+    "claude-sonnet-5-5": {
+     "main": {
+      "cache_creation_1h": 75000,
+      "cache_creation_5m": 0,
+      "cache_read": 5000000,
+      "input": 50,
+      "messages": 25,
+      "output": 15000
+     },
+     "subagent": {
+      "cache_creation_1h": 0,
+      "cache_creation_5m": 75000,
+      "cache_read": 4000000,
+      "input": 25,
+      "messages": 15,
+      "output": 10000
+     }
+    }
+   },
    "main": {
     "cache_creation_1h": 300000,
     "cache_creation_5m": 0,
@@ -91,6 +353,44 @@
    }
   },
   "2026-11-30": {
+   "by_model": {
+    "claude-opus-5-5": {
+     "main": {
+      "cache_creation_1h": 675000,
+      "cache_creation_5m": 0,
+      "cache_read": 45000000,
+      "input": 450,
+      "messages": 225,
+      "output": 135000
+     },
+     "subagent": {
+      "cache_creation_1h": 0,
+      "cache_creation_5m": 0,
+      "cache_read": 0,
+      "input": 0,
+      "messages": 0,
+      "output": 0
+     }
+    },
+    "claude-sonnet-5-5": {
+     "main": {
+      "cache_creation_1h": 225000,
+      "cache_creation_5m": 0,
+      "cache_read": 15000000,
+      "input": 150,
+      "messages": 75,
+      "output": 45000
+     },
+     "subagent": {
+      "cache_creation_1h": 0,
+      "cache_creation_5m": 0,
+      "cache_read": 0,
+      "input": 0,
+      "messages": 0,
+      "output": 0
+     }
+    }
+   },
    "main": {
     "cache_creation_1h": 900000,
     "cache_creation_5m": 0,
@@ -109,6 +409,62 @@
    }
   },
   "2026-12-01": {
+   "by_model": {
+    "claude-haiku-5-5": {
+     "main": {
+      "cache_creation_1h": 0,
+      "cache_creation_5m": 0,
+      "cache_read": 0,
+      "input": 0,
+      "messages": 0,
+      "output": 0
+     },
+     "subagent": {
+      "cache_creation_1h": 0,
+      "cache_creation_5m": 187500,
+      "cache_read": 10000000,
+      "input": 62,
+      "messages": 37,
+      "output": 25000
+     }
+    },
+    "claude-opus-5-5": {
+     "main": {
+      "cache_creation_1h": 1125000,
+      "cache_creation_5m": 0,
+      "cache_read": 75000000,
+      "input": 750,
+      "messages": 375,
+      "output": 225000
+     },
+     "subagent": {
+      "cache_creation_1h": 0,
+      "cache_creation_5m": 187500,
+      "cache_read": 10000000,
+      "input": 63,
+      "messages": 38,
+      "output": 25000
+     }
+    },
+    "claude-sonnet-5-5": {
+     "main": {
+      "cache_creation_1h": 375000,
+      "cache_creation_5m": 0,
+      "cache_read": 25000000,
+      "input": 250,
+      "messages": 125,
+      "output": 75000
+     },
+     "subagent": {
+      "cache_creation_1h": 0,
+      "cache_creation_5m": 375000,
+      "cache_read": 20000000,
+      "input": 125,
+      "messages": 75,
+      "output": 50000
+     }
+    }
+   },
    "main": {
     "cache_creation_1h": 1500000,
     "cache_creation_5m": 0,
@@ -127,6 +483,62 @@
    }
   },
   "2026-12-02": {
+   "by_model": {
+    "claude-haiku-5-5": {
+     "main": {
+      "cache_creation_1h": 0,
+      "cache_creation_5m": 0,
+      "cache_read": 0,
+      "input": 0,
+      "messages": 0,
+      "output": 0
+     },
+     "subagent": {
+      "cache_creation_1h": 0,
+      "cache_creation_5m": 75000,
+      "cache_read": 4000000,
+      "input": 25,
+      "messages": 15,
+      "output": 10000
+     }
+    },
+    "claude-opus-5-5": {
+     "main": {
+      "cache_creation_1h": 450000,
+      "cache_creation_5m": 0,
+      "cache_read": 30000000,
+      "input": 300,
+      "messages": 150,
+      "output": 90000
+     },
+     "subagent": {
+      "cache_creation_1h": 0,
+      "cache_creation_5m": 75000,
+      "cache_read": 4000000,
+      "input": 25,
+      "messages": 15,
+      "output": 10000
+     }
+    },
+    "claude-sonnet-5-5": {
+     "main": {
+      "cache_creation_1h": 150000,
+      "cache_creation_5m": 0,
+      "cache_read": 10000000,
+      "input": 100,
+      "messages": 50,
+      "output": 30000
+     },
+     "subagent": {
+      "cache_creation_1h": 0,
+      "cache_creation_5m": 150000,
+      "cache_read": 8000000,
+      "input": 50,
+      "messages": 30,
+      "output": 20000
+     }
+    }
+   },
    "main": {
     "cache_creation_1h": 600000,
     "cache_creation_5m": 0,
@@ -145,6 +557,26 @@
    }
   },
   "2026-12-03": {
+   "by_model": {
+    "claude-sonnet-5-5": {
+     "main": {
+      "cache_creation_1h": 1200000,
+      "cache_creation_5m": 0,
+      "cache_read": 80000000,
+      "input": 800,
+      "messages": 400,
+      "output": 240000
+     },
+     "subagent": {
+      "cache_creation_1h": 0,
+      "cache_creation_5m": 0,
+      "cache_read": 0,
+      "input": 0,
+      "messages": 0,
+      "output": 0
+     }
+    }
+   },
    "main": {
     "cache_creation_1h": 1200000,
     "cache_creation_5m": 0,
@@ -163,6 +595,62 @@
    }
   },
   "2026-12-04": {
+   "by_model": {
+    "claude-haiku-5-5": {
+     "main": {
+      "cache_creation_1h": 0,
+      "cache_creation_5m": 0,
+      "cache_read": 0,
+      "input": 0,
+      "messages": 0,
+      "output": 0
+     },
+     "subagent": {
+      "cache_creation_1h": 0,
+      "cache_creation_5m": 37500,
+      "cache_read": 2000000,
+      "input": 12,
+      "messages": 7,
+      "output": 5000
+     }
+    },
+    "claude-opus-5-5": {
+     "main": {
+      "cache_creation_1h": 300000,
+      "cache_creation_5m": 0,
+      "cache_read": 20000000,
+      "input": 200,
+      "messages": 100,
+      "output": 60000
+     },
+     "subagent": {
+      "cache_creation_1h": 0,
+      "cache_creation_5m": 37500,
+      "cache_read": 2000000,
+      "input": 13,
+      "messages": 8,
+      "output": 5000
+     }
+    },
+    "claude-sonnet-5-5": {
+     "main": {
+      "cache_creation_1h": 0,
+      "cache_creation_5m": 0,
+      "cache_read": 0,
+      "input": 0,
+      "messages": 0,
+      "output": 0
+     },
+     "subagent": {
+      "cache_creation_1h": 0,
+      "cache_creation_5m": 75000,
+      "cache_read": 4000000,
+      "input": 25,
+      "messages": 15,
+      "output": 10000
+     }
+    }
+   },
    "main": {
     "cache_creation_1h": 300000,
     "cache_creation_5m": 0,
@@ -181,6 +669,62 @@
    }
   },
   "2026-12-05": {
+   "by_model": {
+    "claude-haiku-5-5": {
+     "main": {
+      "cache_creation_1h": 0,
+      "cache_creation_5m": 0,
+      "cache_read": 0,
+      "input": 0,
+      "messages": 0,
+      "output": 0
+     },
+     "subagent": {
+      "cache_creation_1h": 0,
+      "cache_creation_5m": 112500,
+      "cache_read": 6000000,
+      "input": 37,
+      "messages": 22,
+      "output": 15000
+     }
+    },
+    "claude-opus-5-5": {
+     "main": {
+      "cache_creation_1h": 675000,
+      "cache_creation_5m": 0,
+      "cache_read": 45000000,
+      "input": 450,
+      "messages": 225,
+      "output": 135000
+     },
+     "subagent": {
+      "cache_creation_1h": 0,
+      "cache_creation_5m": 112500,
+      "cache_read": 6000000,
+      "input": 38,
+      "messages": 23,
+      "output": 15000
+     }
+    },
+    "claude-sonnet-5-5": {
+     "main": {
+      "cache_creation_1h": 225000,
+      "cache_creation_5m": 0,
+      "cache_read": 15000000,
+      "input": 150,
+      "messages": 75,
+      "output": 45000
+     },
+     "subagent": {
+      "cache_creation_1h": 0,
+      "cache_creation_5m": 225000,
+      "cache_read": 12000000,
+      "input": 75,
+      "messages": 45,
+      "output": 30000
+     }
+    }
+   },
    "main": {
     "cache_creation_1h": 900000,
     "cache_creation_5m": 0,
@@ -199,6 +743,44 @@
    }
   },
   "2026-12-06": {
+   "by_model": {
+    "claude-opus-5-5": {
+     "main": {
+      "cache_creation_1h": 1125000,
+      "cache_creation_5m": 0,
+      "cache_read": 75000000,
+      "input": 750,
+      "messages": 375,
+      "output": 225000
+     },
+     "subagent": {
+      "cache_creation_1h": 0,
+      "cache_creation_5m": 0,
+      "cache_read": 0,
+      "input": 0,
+      "messages": 0,
+      "output": 0
+     }
+    },
+    "claude-sonnet-5-5": {
+     "main": {
+      "cache_creation_1h": 375000,
+      "cache_creation_5m": 0,
+      "cache_read": 25000000,
+      "input": 250,
+      "messages": 125,
+      "output": 75000
+     },
+     "subagent": {
+      "cache_creation_1h": 0,
+      "cache_creation_5m": 0,
+      "cache_read": 0,
+      "input": 0,
+      "messages": 0,
+      "output": 0
+     }
+    }
+   },
    "main": {
     "cache_creation_1h": 1500000,
     "cache_creation_5m": 0,
@@ -217,6 +799,62 @@
    }
   },
   "2026-12-07": {
+   "by_model": {
+    "claude-haiku-5-5": {
+     "main": {
+      "cache_creation_1h": 0,
+      "cache_creation_5m": 0,
+      "cache_read": 0,
+      "input": 0,
+      "messages": 0,
+      "output": 0
+     },
+     "subagent": {
+      "cache_creation_1h": 0,
+      "cache_creation_5m": 75000,
+      "cache_read": 4000000,
+      "input": 25,
+      "messages": 15,
+      "output": 10000
+     }
+    },
+    "claude-opus-5-5": {
+     "main": {
+      "cache_creation_1h": 450000,
+      "cache_creation_5m": 0,
+      "cache_read": 30000000,
+      "input": 300,
+      "messages": 150,
+      "output": 90000
+     },
+     "subagent": {
+      "cache_creation_1h": 0,
+      "cache_creation_5m": 75000,
+      "cache_read": 4000000,
+      "input": 25,
+      "messages": 15,
+      "output": 10000
+     }
+    },
+    "claude-sonnet-5-5": {
+     "main": {
+      "cache_creation_1h": 150000,
+      "cache_creation_5m": 0,
+      "cache_read": 10000000,
+      "input": 100,
+      "messages": 50,
+      "output": 30000
+     },
+     "subagent": {
+      "cache_creation_1h": 0,
+      "cache_creation_5m": 150000,
+      "cache_read": 8000000,
+      "input": 50,
+      "messages": 30,
+      "output": 20000
+     }
+    }
+   },
    "main": {
     "cache_creation_1h": 600000,
     "cache_creation_5m": 0,
@@ -235,6 +873,62 @@
    }
   },
   "2026-12-08": {
+   "by_model": {
+    "claude-haiku-5-5": {
+     "main": {
+      "cache_creation_1h": 0,
+      "cache_creation_5m": 0,
+      "cache_read": 0,
+      "input": 0,
+      "messages": 0,
+      "output": 0
+     },
+     "subagent": {
+      "cache_creation_1h": 0,
+      "cache_creation_5m": 150000,
+      "cache_read": 8000000,
+      "input": 50,
+      "messages": 30,
+      "output": 20000
+     }
+    },
+    "claude-opus-5-5": {
+     "main": {
+      "cache_creation_1h": 900000,
+      "cache_creation_5m": 0,
+      "cache_read": 60000000,
+      "input": 600,
+      "messages": 300,
+      "output": 180000
+     },
+     "subagent": {
+      "cache_creation_1h": 0,
+      "cache_creation_5m": 150000,
+      "cache_read": 8000000,
+      "input": 50,
+      "messages": 30,
+      "output": 20000
+     }
+    },
+    "claude-sonnet-5-5": {
+     "main": {
+      "cache_creation_1h": 300000,
+      "cache_creation_5m": 0,
+      "cache_read": 20000000,
+      "input": 200,
+      "messages": 100,
+      "output": 60000
+     },
+     "subagent": {
+      "cache_creation_1h": 0,
+      "cache_creation_5m": 300000,
+      "cache_read": 16000000,
+      "input": 100,
+      "messages": 60,
+      "output": 40000
+     }
+    }
+   },
    "main": {
     "cache_creation_1h": 1200000,
     "cache_creation_5m": 0,
@@ -253,6 +947,62 @@
    }
   },
   "2026-12-11": {
+   "by_model": {
+    "claude-haiku-5-5": {
+     "main": {
+      "cache_creation_1h": 0,
+      "cache_creation_5m": 0,
+      "cache_read": 0,
+      "input": 0,
+      "messages": 0,
+      "output": 0
+     },
+     "subagent": {
+      "cache_creation_1h": 0,
+      "cache_creation_5m": 187500,
+      "cache_read": 10000000,
+      "input": 62,
+      "messages": 37,
+      "output": 25000
+     }
+    },
+    "claude-opus-5-5": {
+     "main": {
+      "cache_creation_1h": 1125000,
+      "cache_creation_5m": 0,
+      "cache_read": 75000000,
+      "input": 750,
+      "messages": 375,
+      "output": 225000
+     },
+     "subagent": {
+      "cache_creation_1h": 0,
+      "cache_creation_5m": 187500,
+      "cache_read": 10000000,
+      "input": 63,
+      "messages": 38,
+      "output": 25000
+     }
+    },
+    "claude-sonnet-5-5": {
+     "main": {
+      "cache_creation_1h": 375000,
+      "cache_creation_5m": 0,
+      "cache_read": 25000000,
+      "input": 250,
+      "messages": 125,
+      "output": 75000
+     },
+     "subagent": {
+      "cache_creation_1h": 0,
+      "cache_creation_5m": 375000,
+      "cache_read": 20000000,
+      "input": 125,
+      "messages": 75,
+      "output": 50000
+     }
+    }
+   },
    "main": {
     "cache_creation_1h": 1500000,
     "cache_creation_5m": 0,
@@ -272,37 +1022,6 @@
   }
  },
  "generated": "2026-12-11T18:00:00Z",
- "models": {
-  "main_messages": {
-   "claude-opus-5-5": 4000
-  },
-  "subagent": {
-   "claude-haiku-5-5": {
-    "cache_creation_1h": 0,
-    "cache_creation_5m": 300000,
-    "cache_read": 10000000,
-    "input": 200,
-    "messages": 20,
-    "output": 50000
-   },
-   "claude-opus-5-5": {
-    "cache_creation_1h": 0,
-    "cache_creation_5m": 900000,
-    "cache_read": 50000000,
-    "input": 600,
-    "messages": 40,
-    "output": 300000
-   },
-   "claude-sonnet-5-5": {
-    "cache_creation_1h": 0,
-    "cache_creation_5m": 2700000,
-    "cache_read": 150000000,
-    "input": 1800,
-    "messages": 120,
-    "output": 900000
-   }
-  }
- },
  "retention_days": 90,
  "schema": "fleet-readout.trend/1",
  "week_starts_on": 0,
