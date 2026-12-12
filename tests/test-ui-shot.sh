@@ -122,11 +122,11 @@ STUB
   echo "ok:   a missing capture helper fails non-zero and names its path (functional)"; pass=$((pass+1))
   mkdir -p "$d/stubbed/bin" "$d/stubbed/share/ui-shot"; cp "$TOOL" "$d/stubbed/bin/ui-shot"
   printf '%s\n' "require('fs').writeFileSync(process.argv[3] + '/marker', 'ran');" > "$d/stubbed/share/ui-shot/capture.cjs"
-  ( cd "$proj" && sh "$d/stubbed/bin/ui-shot" "file:///stub" --out "$d/o4" >/dev/null 2>&1 )
+  ( cd "$proj" && sh "$d/stubbed/bin/ui-shot" "file:///stub" --out "$d/o4" >/dev/null 2>&1 ) || true
   [ "$(cat "$d/o4/marker" 2>/dev/null)" = ran ] || { echo "FAIL: the tool did not run ../share/ui-shot/capture.cjs"; exit 1; }
   echo "ok:   the tool runs the helper beside it (functional)"; pass=$((pass+1))
   ln -s "$d/stubbed/bin/ui-shot" "$d/link-ui-shot"
-  ( cd "$proj" && sh "$d/link-ui-shot" "file:///stub" --out "$d/o5" >/dev/null 2>&1 )
+  ( cd "$proj" && sh "$d/link-ui-shot" "file:///stub" --out "$d/o5" >/dev/null 2>&1 ) || true
   [ "$(cat "$d/o5/marker" 2>/dev/null)" = ran ] || { echo "FAIL: a symlinked tool did not find its helper"; exit 1; }
   echo "ok:   a symlinked tool resolves its helper through the link (functional)"; pass=$((pass+1))
 else
