@@ -4095,7 +4095,9 @@ ADHOC_TASK = "Survey this checkout's tests.\nReport which ones are slow.\n"
 def _adhoc_root(fleet):
     """This case's own fleet root (FLEET_ROOT) with one project folder in it, so a case can plant links
     and escapes beside it without touching the shared world. Returns (root, the project folder)."""
-    root = fleet.T / "fleet-root"
+    # Resolved, because the runner refuses a stored folder that is not: on macOS the temporary
+    # directory is under /var, a link to /private/var, and an unresolved plant reads as a repointed one.
+    root = Path(os.path.realpath(fleet.T)) / "fleet-root"
     (root / "proj").mkdir(parents=True)
     fleet.mp.setenv("FLEET_ROOT", str(root))
     return root, root / "proj"
