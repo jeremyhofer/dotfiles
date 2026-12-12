@@ -235,6 +235,11 @@ out=$("$TOOL" place 2>&1); rc=$?
 [ "$rc" -eq 0 ] && [ -f "$HO/$A" ] \
   && ok "a prose-only mention leaves no predecessor to resolve" || bad "prose-only draft refused" "rc=$rc: $out"
 setup
+printf '# Park\n\nThe plan supersedes `docs/old-plan.md` in two places.\n' > "$STG/$A"
+out=$("$TOOL" place 2>&1); rc=$?
+[ "$rc" -eq 0 ] && [ -f "$HO/$A" ] && ! has "$out" BROKEN-CHAIN \
+  && ok "mid-sentence 'supersedes \`x.md\`' is prose, not a Supersedes line" || bad "mid-sentence supersedes read as a predecessor" "rc=$rc: $out"
+setup
 { printf '# Park\n\n- supersedes `2026-09-20-0100-beta-canonical-park.md`\n'; } > "$STG/$A"
 out=$("$TOOL" place 2>&1); rc=$?
 [ "$rc" -ne 0 ] && has "$out" "BROKEN-CHAIN.*2026-09-20-0100-beta" \
