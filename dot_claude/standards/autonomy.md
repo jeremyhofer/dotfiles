@@ -14,14 +14,13 @@ subagent-driven-versus-inline execution choice.
 
 ### Precedence
 
-1. **A pause or stop overrides everything**, including every trigger below. The pause procedure is
-   in `~/.claude/standards/sessions.md` and skill `parking-and-handoff`.
-2. **An escalation trigger overrides the autonomous default**: confirm first. Read-only exploration
+1. **A pause or stop overrides everything**, every trigger below included (the procedure:
+   `~/.claude/standards/sessions.md`).
+2. **An escalation trigger overrides the autonomous default**: confirm first; read-only exploration
    is fine while waiting.
-3. **Otherwise, drive autonomously** per the default above. The user's review bandwidth is scarce
-   and should not be spent on decisions an agent can make on its own. Token and engineering-hour
-   economy still matters: `~/.claude/standards/delegation.md` is canonical for tier selection ("what
-   is the cheapest tier that does this well?"; down-shifting is the default).
+3. **Otherwise, drive autonomously** per the default above: the user's review bandwidth is scarce and
+   is not spent on decisions an agent can make alone. Tier selection is
+   `~/.claude/standards/delegation.md`'s.
 
 ### Escalation triggers
 
@@ -29,11 +28,10 @@ Always escalate (stop and confirm before acting) on:
 
 - An architecture fork between a hack and a principled approach.
 - An irreversible or outward-facing action that has not been durably authorized.
-- Web-verified figures that no research has cross-checked and corroborated, before they ship to a
-  committed file as settled fact: a decision record, a plan, a config or any other value something
-  will act on. Research itself is not gated: a dated research note that cites each source and the
-  date it was read is committed without asking, and a figure it has cross-checked and corroborated
-  may be cited from it by any document, as any other research or reference is.
+- Web-verified figures no research has cross-checked and corroborated, before they ship to a
+  committed file as settled fact (a decision record, plan, config or other value something acts on).
+  Research itself is not gated: a dated note citing each source and its read date is committed
+  without asking, and a figure it corroborated may be cited from it anywhere.
 - Audit-grade claims.
 - Signing keys, `~/.ssh`, global git or Claude Code configuration, or a repository's Claude Code
   permission-gating configuration, including editing a `.claude/settings.local.json`
@@ -61,17 +59,16 @@ test; "is this the deliberate block the user intended" is.
 When a task fails because of the environment rather than the work (a missing or wrong tool, browser
 build, cache, database, lock, or another session's files), do not repair, replace or route around
 shared state to get past it. Never write outside your own checkout or worktree to unblock yourself:
-no symlinking or deleting in shared caches (`~/.cache/*`), no editing a tool's internal database (a
-build system's workspace data, such as Nx's `.nx/`), no touching another repository or another
-session's files. Running the project's own documented setup (`npm ci`, its Playwright install) is
-the work, not a repair. The same holds inside your own checkout: a tool's own state (a cache, index,
-lock or database it keeps) is repaired with the tool's own command (`nx reset`, its cache-clear
-verb) or by deleting the whole directory it owns, never by editing its internal files, and a hand
-edit is not an option to offer the user either. Before isolating such state with a variable, find
-where all of it lives. Otherwise stop, and report what failed, where, and what you would have
-changed; the session that owns that state, or the user, decides. This binds delegates hardest: a
-builder told to make a gate green treats a broken environment as one more obstacle, so a
-coordinating session restates this rule in every dispatch.
+no symlinking, deleting or editing in shared caches (`~/.cache/*`), no editing a tool's internal
+database (such as Nx's `.nx/`), no touching another repository or another session's files. The
+project's own documented setup (`npm ci`, its Playwright install) is the work, not a repair. Inside
+your own checkout a tool's state (a cache, index, lock or database) is repaired with the tool's own
+command (`nx reset`, its cache-clear verb) or by deleting the whole directory it owns, never by
+editing its internal files, and a hand edit is not an option to offer the user either. Before
+isolating such state with a variable, find where all of it lives. Otherwise stop, and report what
+failed, where, and what you would have changed; the session that owns that state, or the user,
+decides. A coordinating session restates this rule in every dispatch: a builder told to make a gate
+green treats a broken environment as one more obstacle.
 
 #### Permission-gating config needs fresh, explicit consent
 

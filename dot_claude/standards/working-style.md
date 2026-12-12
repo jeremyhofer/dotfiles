@@ -16,21 +16,14 @@ that needs verifying), and even then as a fact to check, not a disclaimer.
 
 ### Capture long-running output with the Bash tool's background mode
 
-For any command slower than roughly 20 seconds (build, test, e2e, lighthouse, a full lint run), run
-it with the Bash tool's `run_in_background: true` rather than hand-rolling `command > file 2>&1`
-redirects or appending `; echo "$?"` / `&& echo done` to surface the exit code. The harness already
-captures stdout and stderr to a file that can be re-read any number of times at zero re-run cost,
-and it reports a trustworthy exit status (see the version bound below). A hand-rolled
-redirect-plus-echo chain doesn't match a per-command allowlist (the `>` redirect combined with a
-`;`/`&&` and a one-off echo string), so it forces an approval prompt every time and leaves dead
-one-off strings accreting in `settings.local.json`. A short command still just runs in the
-foreground; a pure foreground pipeline of already-allowlisted read tools (`grep … | sort -u`) is
-fine. The trouble is specifically the redirect-plus-echo combination on a long command.
-
-**The harness's own background exit status is trustworthy from Claude Code 2.1.275**, so do not
-append `; echo "rc=$?"` to background commands; on an older build the workaround is still right.
-A status reported by a pipeline or a runner script is still not evidence (rule 4 of
-`~/.claude/standards/verification.md`).
+For a command slower than about 20 seconds (build, test, e2e, lighthouse, a full lint run), use the
+Bash tool's `run_in_background: true`, never a hand-rolled `> file 2>&1` redirect with `; echo "$?"`
+or `&& echo done` appended: that chain matches no per-command allowlist, so it prompts every time
+and leaves dead one-off strings in `settings.local.json`. A short command, or a foreground pipeline
+of allowlisted read tools (`grep … | sort -u`), runs as usual. **The harness's background exit
+status is trustworthy from Claude Code 2.1.275**, so append no `; echo "rc=$?"` (on an older build
+the workaround is still right); a status from a pipeline or runner script is still not evidence
+(rule 4 of `~/.claude/standards/verification.md`).
 
 ### Background worktree isolation is not containment
 
@@ -115,29 +108,25 @@ the chat message.
 
 ### An unanswered secondary question means the response was too long
 
-It does not mean the user ignored it. They read while focused on the primary task and skim the
-rest, which is the correct way to use a long agent output, not a lapse. So a decision buried in a
-message whose main job was something else was never really asked. Three consequences:
+It does not mean the user ignored it: they skim around the primary answer, which is the right way to
+read a long output, so an ask buried in a message about something else was never really asked.
 
-- **Carry at most ONE open ask at a time**, at the very end, on its own line, after the primary
-  answer, not threaded through the body where skimming loses it.
-- **Re-raise by making it SHORTER**, never by noting that it went unanswered. "I've asked twice"
-  and "I'll stop asking" charge the reader for the agent's verbosity; they are never appropriate.
-- **When an ask has gone unanswered twice, cut the message, not the question.** Volume is the
-  defect to fix.
+- **Carry at most ONE open ask at a time**, at the very end, on its own line, never threaded through
+  the body.
+- **Re-raise by making it SHORTER**, never by noting it went unanswered: "I've asked twice" and
+  "I'll stop asking" charge the reader for the agent's verbosity.
+- **When an ask has gone unanswered twice, cut the message, not the question.**
 
-Carrying the question forward across turns is wanted; the fault is never the re-raising, only its
-packaging.
+Carrying the question across turns is wanted; the fault is only its packaging.
 
 ### American English spelling in everything an agent writes
 
-Chat, committed files, handoffs, messages and commit messages (behavior, organize, analyze, license
-as a noun). Text quoted from a source keeps its source's spelling. A name you own (an identifier,
-path, key, test title) is renamed to American rather than kept; only names you cannot change keep
-theirs (a web standard such as `aria-labelledby`, a proper noun). `us-spelling-lint` is the commit
-gate where a repository wires it; skill `spellcheck-standard` covers how it is checked and how a
-name is allowed. Sessions copy the spelling of what they read, so a British spelling anywhere is
-drift to correct, not a precedent to follow.
+Chat, committed files, handoffs, messages and commit messages (behavior, organize, license as a
+noun). Quoted text keeps its source's spelling. Rename a name you own (an identifier, path, key, test
+title) to American; only names you cannot change keep theirs (`aria-labelledby`, a proper noun).
+`us-spelling-lint` is the commit gate where a repository wires it; skill `spellcheck-standard` covers
+checking and allowing a name. Sessions copy what they read, so a British spelling anywhere is drift
+to correct, not a precedent.
 
 ### A procedure done a second time gets a tested tool
 

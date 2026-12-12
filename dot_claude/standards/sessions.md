@@ -49,12 +49,9 @@ may split what the hub does:** coordination and the one consolidated ask to the 
 by definition, while the Tier-0 writes (below) and placing handoffs can sit with another seat. Where
 they are split, the domain's fragment names each seat, and "the hub" means the coordinating one.
 
-**Only cross-project items go through the hub.** A question or report for the user that has
-implications beyond one project, or needs a solution coordinated across projects, goes to the hub,
-which consolidates across the fleet and asks once. **Anything confined to one project stays in that
-project's own session:** ask the user there, and do not message the hub to report it or to have it
-relayed. How to address a peer, what to send to whom, and when not to send at all: **invoke skill
-`fleet-messaging`** before sending any cross-session message.
+**Only cross-project items go through the hub**, which consolidates across the fleet and asks once.
+**Anything confined to one project stays in that project's own session:** ask the user there, not
+through the hub. Before sending any cross-session message, **invoke skill `fleet-messaging`**.
 
 A canonical's identity is its NAME, not a fixed process; whoever holds the name inherits its
 authority and its queue. The takeover sequence, the `fleet-canonicals` verbs, how a launch is

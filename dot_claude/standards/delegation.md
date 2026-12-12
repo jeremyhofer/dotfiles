@@ -20,11 +20,10 @@ are relayed (to the user or to another session); that check, not a default to a 
 what bounds the cost of a wrong cheap answer.
 
 **Prefer one coordinating session delegating to right-sized subagents over fanning out top-tier
-agents.** Top-tier fan-out multiplies the most expensive context, and when several sessions draw on
-one shared usage window, one session doing it exhausts the window for all of them. Which model a
-domain's own long-running sessions run is the domain's to declare. **This limits the tier, not
-the parallelism:** independent work still fans out at once, each delegate at the cheapest tier
-that does it well; queuing independent dispatches one after another only costs time.
+agents:** that multiplies the most expensive context, and where sessions share one usage window, one
+doing it exhausts the window for all. A domain declares which model its long-running sessions run.
+**This limits the tier, not the parallelism:** independent work still fans out at once, each
+delegate at the cheapest tier that does it well.
 
 ### Development flow
 
@@ -34,9 +33,8 @@ subagent-driven execution for independent plan tasks, verification before comple
 binds coordinating sessions and their delegates alike: a coordinator both follows these flows and
 instructs its delegates into them.
 
-Subagent-driven execution is the default for implementation plans: once a plan is ready to execute,
-a session does not re-offer "subagent-driven or inline" as an open choice. This is one application
-of the rule against asking on cosmetic choices, which `~/.claude/standards/autonomy.md` owns.
+Subagent-driven execution is the default for implementation plans: once one is ready, do not
+re-offer "subagent-driven or inline" as a choice (`~/.claude/standards/autonomy.md`).
 
 ### Sizing work: estimate the human's REVIEW bandwidth, not engineering hours
 

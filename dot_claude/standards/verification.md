@@ -3,7 +3,6 @@
 ### Why these rules exist
 
 Each rule below comes from a real incident in which a verification step looked sound and was not.
-They are stated once, as one rule-set, so the same mistakes stop recurring one incident at a time.
 The measurement behind each rule is given with it, because the evidence is why the rule exists.
 
 ### 1. A probe run in a different context than the claim proves nothing
@@ -75,9 +74,8 @@ first try after a long hunt is the moment to re-test the unchanged baseline, not
 
 ### 4. A check never seen red is of unknown value — an affirmative obligation, not a passive warning
 
-The short form is operating standard #1 in `~/.claude/CLAUDE.md` and is not restated here. But that
-form is passive: it is satisfiable by merely asserting a check *could* fail, which proves nothing.
-Two clauses, read together — clause 2 is meaningless to a reader who has not accepted clause 1.
+The short form is standard #1 in `~/.claude/CLAUDE.md`. It is passive: merely asserting that a check
+*could* fail satisfies it. Two clauses, read together:
 
 **Clause 1 — manufacture the red yourself.** Citing a gate, test or check as proof that work is
 complete is admissible only if **this session observed that check FAIL against a deliberate defect
@@ -124,12 +122,10 @@ coarser, even if the coarser plant is easier to author.
   the body, not the summary. When a runner sits between you and the command, verify it propagates
   failure before trusting green.
 
-  **A uniform result across many independent checks** (all green, or all failing identically) is
-  worth treating as a sign you are measuring the harness rather than the subject — but that is a
-  **backstop for the misconfigured-runner shape only, and NOT the detector.** The common case is a
-  *single* command reporting green with nothing anomalous to notice, and only reading the output
-  catches it. A reader who takes the anomaly heuristic as the method guards the easy case and misses
-  the frequent one.
+  **A uniform result across many independent checks** (all green, or all failing identically)
+  suggests you are measuring the harness, not the subject: a **backstop for the misconfigured-runner
+  shape only, NOT the detector.** The common case is a *single* command reporting green with nothing
+  anomalous, which only reading the output catches.
 
 **How to apply:** before writing any verification step, state in one sentence what would be
 *observably different* if the task actually succeeded, then write the command that reads exactly
