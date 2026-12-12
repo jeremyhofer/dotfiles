@@ -214,7 +214,9 @@ names (`npm ci`), seed uv's cache, then two steps, both run even when the first 
   "declare it slow in tests/coverage.map"; a suite declared slow that took under it is one line on
   stderr and no failure, so `test-loop-time.py`, declared for the Mac, prints that line on Linux
   (accepted, not exempted). A run with no readable profile or slow list fails: a missing measurement
-  is not a pass.
+  is not a pass. The list is defined by the workstation's timings, so a machine they do not describe
+  sets `slowSuiteCheck = false` in its own chezmoi config's [data]: there each finding is a stderr
+  line naming the setting, and no failure. Unset, or any other value, the check holds.
 BESIDE OTHER WORK. A machine whose private layer deploys an executable
 ${XDG_CONFIG_HOME:-$HOME/.config}/dotfiles/nightly-busy has `nightly` ask it, with no arguments,
 what else is loading the machine: exit 0 with one line per item of work (busy), 1 (idle), anything
@@ -1659,6 +1661,11 @@ def audit() -> int:
     if rc != 0:
         failed.append(f"the suites failed uncached with the mutant tests (nx exit {rc})")
     bad, notes = declaration_findings(prefix, env, "nightly")
+    slow_check, config = machine_slow_check()
+    if not slow_check and bad:
+        # The measurement is still reported; only the failure is this machine's to switch off.
+        notes = [f"{b} (not held here: {SLOW_CHECK_KEY} = false in {config})" for b in bad] + notes
+        bad = []
     for note in notes:
         say("nightly", note)
     failed.extend(bad)
@@ -1741,33 +1748,57 @@ def clean_tree(env: dict) -> str:
 
 
 POST_SKIP_KEY = "postApplySkip"   # [data] key in a machine's chezmoi config: suites post leaves out
+SLOW_CHECK_KEY = "slowSuiteCheck"   # [data] key: does nightly hold the `slow` declaration as a failure
 
 
-def machine_post_skip() -> tuple:
-    """The suite names this machine's own chezmoi config lists under [data] postApplySkip, and the
-    config file read: the one chezmoi passes its hooks (CHEZMOI_CONFIG_FILE), else the default path,
-    for a run by hand. A machine sets the option by editing its generated config; nothing here asks
-    which machine or domain this is. A missing or unreadable config, or no key, leaves out nothing."""
-    path = os.environ.get("CHEZMOI_CONFIG_FILE") or str(
+def machine_config_path() -> str:
+    """The machine's chezmoi config: the one chezmoi passes its hooks (CHEZMOI_CONFIG_FILE), else the
+    default path, for a run by hand or by the nightly job."""
+    return os.environ.get("CHEZMOI_CONFIG_FILE") or str(
         Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "chezmoi" / "chezmoi.toml")
+
+
+def machine_data(key: str, kind: type):
+    """One [data] value of this machine's own chezmoi config, and the file read: (value, path). A
+    machine sets the value by editing its generated config; nothing here asks which machine or
+    domain this is. A missing or unreadable config, no such key, or a value not of `kind` (list or
+    bool) gives None. Without tomllib (Python before 3.11) the line is read as the generated config
+    writes it: a list of strings on one line, or a bare true or false."""
+    path = machine_config_path()
     try:
         text = Path(path).read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
-        return [], path
+        return None, path
     try:
         import tomllib
     except ImportError:
-        # Python before 3.11: the generated config writes the key on one line, as a list of strings.
-        m = re.search(r"^\s*" + POST_SKIP_KEY + r"\s*=\s*\[([^\]]*)\]", text, re.M)
-        names = re.findall(r'"([^"]+)"', m.group(1)) if m else []
-    else:
-        try:
-            data = tomllib.loads(text).get("data")
-        except ValueError:
-            return [], path
-        names = data.get(POST_SKIP_KEY) if isinstance(data, dict) else None
-        names = [n for n in names if isinstance(n, str) and n] if isinstance(names, list) else []
-    return names, path
+        if kind is list:
+            m = re.search(r"^\s*" + key + r"\s*=\s*\[([^\]]*)\]", text, re.M)
+            return (re.findall(r'"([^"]+)"', m.group(1)) if m else None), path
+        m = re.search(r"^\s*" + key + r"\s*=\s*(true|false)\s*(#.*)?$", text, re.M)
+        return ((m.group(1) == "true") if m else None), path
+    try:
+        data = tomllib.loads(text).get("data")
+    except ValueError:
+        return None, path
+    value = data.get(key) if isinstance(data, dict) else None
+    return (value if isinstance(value, kind) else None), path
+
+
+def machine_post_skip() -> tuple:
+    """The suite names this machine's config lists under [data] postApplySkip, and the config file
+    read. No list leaves out nothing."""
+    names, path = machine_data(POST_SKIP_KEY, list)
+    return [n for n in names or [] if isinstance(n, str) and n], path
+
+
+def machine_slow_check() -> tuple:
+    """Whether nightly fails an undeclared suite over SLOW_SECONDS on this machine, and the config
+    file read. On unless the machine's config sets [data] slowSuiteCheck = false: the `slow` list is
+    defined by the workstation's timings, so a machine whose timings it does not describe turns the
+    check off by its own value, never by a test of which machine it is."""
+    on, path = machine_data(SLOW_CHECK_KEY, bool)
+    return on is not False, path
 
 
 def post_detach() -> int:

@@ -32,6 +32,17 @@ Entries are newest first.
 
 ---
 
+## 2026-12-12 (slowSuiteCheck: a machine may turn off the nightly's slow-suite declaration check; ACTION on a slower machine)
+
+**ACTION, on a machine whose suites run much slower than the workstation's:** add
+`slowSuiteCheck = false` to the `[data]` of `~/.config/chezmoi/chezmoi.toml`. The nightly audit
+fails a suite that took over 60 s uncached and that `tests/coverage.map` does not declare `slow`, and
+that list is defined by the workstation's timings. Where the switch is `false`, each such suite is
+reported as a line ending `(not held here: slowSuiteCheck = false in <config>)`, and the run does not
+fail. Unset, the check holds as before, and the next `chezmoi init` writes `slowSuiteCheck = true`.
+
+---
+
 ## 2026-12-12 (git-toolchain-floor: a global hook refusing a Python or Node release below the floor; ACTION to turn it on)
 
 **ACTION, on a machine that wants the floor enforced:** add `toolchainFloor = true` to the `[data]` of

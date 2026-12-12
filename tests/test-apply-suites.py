@@ -1894,6 +1894,56 @@ def test_nightly_fails_an_undeclared_suite_over_the_slow_threshold(rig, secs, pa
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the audit runs on Linux only")
+@pytest.mark.parametrize("config, holds", [
+    ('[data]\n    slowSuiteCheck = false\n', False),
+    ('[data]\n    slowSuiteCheck = true\n', True),
+    ('[data]\n    slowSuiteCheck = "false"\n', True),   # not a bool: the check holds
+    ('[data]\n    domain = "personal"\n', True),        # unset: on
+    (None, True),                                         # no config at all: on
+])
+def test_nightly_holds_the_slow_declaration_unless_the_machine_config_turns_it_off(rig, config, holds):
+    # A per-machine config value ([data] slowSuiteCheck), never a test of which machine this is:
+    # the `slow` list is defined by the workstation's timings (Jeremy, 2026-12-04).
+    land_rig(rig)
+    alert = rig.alert_stub()
+    # The default path: the nightly job is no chezmoi hook, and its audit runs under hook_env(),
+    # which drops every CHEZMOI variable, so CHEZMOI_CONFIG_FILE never reaches it.
+    cfg = rig.root / "cfg" / "chezmoi" / "chezmoi.toml"
+    if config is not None:
+        cfg.parent.mkdir(parents=True, exist_ok=True)
+        cfg.write_text(config)
+    nightly_profile(rig, slow=200, quick=270)
+    out = rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"))
+    finding = "suite-quick took 270s uncached, over 60s: declare it slow in tests/coverage.map"
+    if holds:
+        assert out.returncode == 1, out.stdout + out.stderr
+        assert finding in rig.wait_text(alert)
+    else:
+        assert out.returncode == 0, out.stdout + out.stderr
+        assert finding + f" (not held here: slowSuiteCheck = false in {cfg})" in out.stderr
+        assert not alert.exists()
+        assert " pass " in (rig.root / "state" / "dotfiles" / "nightly-audit.last").read_text()
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the audit runs on Linux only")
+@pytest.mark.parametrize("line, holds", [("slowSuiteCheck = false", False),
+                                         ("slowSuiteCheck = false  # a slower machine", False),
+                                         ("slowSuiteCheck = true", True)])
+def test_a_python_without_tomllib_reads_the_slow_check_switch(rig, line, holds):
+    # A Mac's nightly may start under macOS's own Python 3.9, which has no tomllib: the switch is
+    # then read from the line as the generated config writes it.
+    land_rig(rig)
+    rig.alert_stub()
+    cfg = rig.root / "cfg" / "chezmoi" / "chezmoi.toml"
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    cfg.write_text(f'[data]\n    postApplySkip = []\n    {line}\n')
+    nightly_profile(rig, slow=200, quick=270)
+    out = rig.run_without_tomllib("audit", XDG_CACHE_HOME=str(rig.root / "cache"), RUN_MUTANTS="0")
+    assert out.returncode == (1 if holds else 0), out.stdout + out.stderr
+    assert ("not held here: slowSuiteCheck = false" in out.stderr) is not holds
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the audit runs on Linux only")
 def test_nightly_notes_a_declared_slow_suite_that_measured_fast_without_failing(rig):
     land_rig(rig)
     alert = rig.alert_stub()

@@ -95,14 +95,14 @@ printf '%s\n' "$cfg" | grep -q 'skipSkills = \[\]' || { echo "FAIL: init did not
 # The per-machine switches: an old config without them gets each default written out; one that sets
 # each against its default keeps it (a false default-true switch included).
 for kv in 'alacrittyConfig = true' 'imageBump = true' 'devTls = false' 'machineSnapshot = false' \
-          'toolchainFloor = false' 'nightlyAudit = false' 'trustCheck = true' 'installFoundation = true' 'sopsSecrets = true'; do
+          'toolchainFloor = false' 'nightlyAudit = false' 'trustCheck = true' 'installFoundation = true' 'sopsSecrets = true' 'slowSuiteCheck = true'; do
   printf '%s\n' "$cfg" | grep -qx "    $kv" || { echo "FAIL: init did not write the default $kv; got:"; echo "$cfg"; exit 1; }
 done
-printf '[data]\n    domain = "personal"\n    overlayRepo = ""\n    dpi = "120"\n    alacrittyConfig = false\n    imageBump = false\n    devTls = true\n    machineSnapshot = true\n    toolchainFloor = true\n    nightlyAudit = true\n    trustCheck = false\n    installFoundation = false\n    sopsSecrets = false\n' > "$tmp/old.toml"
+printf '[data]\n    domain = "personal"\n    overlayRepo = ""\n    dpi = "120"\n    alacrittyConfig = false\n    imageBump = false\n    devTls = true\n    machineSnapshot = true\n    toolchainFloor = true\n    nightlyAudit = true\n    trustCheck = false\n    installFoundation = false\n    sopsSecrets = false\n    slowSuiteCheck = false\n' > "$tmp/old.toml"
 cfg=$(chezmoi --config "$tmp/old.toml" --source "$src" --persistent-state "$tmp/s.db" \
   execute-template --init --no-tty < "$src/.chezmoi.toml.tmpl")
 for kv in 'alacrittyConfig = false' 'imageBump = false' 'devTls = true' 'machineSnapshot = true' \
-          'toolchainFloor = true' 'nightlyAudit = true' 'trustCheck = false' 'installFoundation = false' 'sopsSecrets = false'; do
+          'toolchainFloor = true' 'nightlyAudit = true' 'trustCheck = false' 'installFoundation = false' 'sopsSecrets = false' 'slowSuiteCheck = false'; do
   printf '%s\n' "$cfg" | grep -qx "    $kv" || { echo "FAIL: init did not keep $kv; got:"; echo "$cfg"; exit 1; }
 done
 

@@ -22,7 +22,9 @@
        turns it off; it acts only where miseActive is also on. toolchainFloor (the floor file
        ~/.config/fleet/toolchain.toml, which turns git-toolchain-floor's refusal on) is off until a
        machine turns it on, because a refused commit blocks work on a machine whose projects keep
-       their own toolchain. */ -}}
+       their own toolchain. slowSuiteCheck (the nightly audit fails a suite over 60 s that
+       tests/coverage.map does not declare `slow`) is on until a machine turns it off: the list is
+       defined by the workstation's timings, and a slower machine reports the times as notes. */ -}}
 {{- $machineSnapshot := get . "machineSnapshot" | default false -}}
 {{- $nightlyAudit := get . "nightlyAudit" | default false -}}
 {{- $devTls := get . "devTls" | default false -}}
@@ -32,6 +34,7 @@
 {{- $trustCheck := true -}}{{- if hasKey . "trustCheck" -}}{{- $trustCheck = .trustCheck -}}{{- end -}}
 {{- $installFoundation := true -}}{{- if hasKey . "installFoundation" -}}{{- $installFoundation = .installFoundation -}}{{- end -}}
 {{- $sopsSecrets := true -}}{{- if hasKey . "sopsSecrets" -}}{{- $sopsSecrets = .sopsSecrets -}}{{- end -}}
+{{- $slowSuiteCheck := true -}}{{- if hasKey . "slowSuiteCheck" -}}{{- $slowSuiteCheck = .slowSuiteCheck -}}{{- end -}}
 {{- /* miseActive is never prompted either: the base's mise settings drop-in and the step creating
        mise's state directory deploy only when it is true (.chezmoiignore). It is how one machine
        switches to mise before another, while every apply stays a full one; set it by editing the
@@ -74,6 +77,7 @@
     trustCheck = {{ $trustCheck }}
     installFoundation = {{ $installFoundation }}
     sopsSecrets = {{ $sopsSecrets }}
+    slowSuiteCheck = {{ $slowSuiteCheck }}
     miseActive = {{ $miseActive }}
     miseStrict = {{ $miseStrict }}
     claudeWorktrees = {{ $claudeWorktrees }}
