@@ -32,6 +32,24 @@ Entries are newest first.
 
 ---
 
+## 2026-12-11 (fleet-canonicals: ad hoc sessions through the request queue; nothing to do)
+
+`fleet-canonicals request adhoc --dir <dir> --model <tier> --prompt-file <file> --reason <text>`
+lets a requester in `request-any` start a background session the fleet record does not declare. The
+runner refuses a folder that does not resolve, links and `..` followed, to one strictly under the
+fleet root (`FLEET_ROOT`); a missing model or one outside the dispatch hook's tiers and the record's
+declared models, Fable always; a prompt over 20,000 characters (it is read at request time and
+carried in the request); and a launch past `request-adhoc-max` live ad hoc sessions, a new queue key
+that defaults to 3 (`none` for no cap, `0` to refuse every one). The session is named
+`adhoc-<requester>-<UTC time>-<4 hex>`, a prefix now reserved, so a canonical named `adhoc-...` is
+refused by the queue. The audit line carries the prompt's SHA-256 and length, not its text. `down
+<name>` stops one without a handoff gate when the audit records its launch, and `status` lists live
+ones on `ADHOC` lines that do not change its exit status. Details: `docs/reference/fleet-sessions.md`,
+"An ad hoc session". Nothing to do; a domain that wants no ad hoc sessions sets
+`request-adhoc-max = 0` in `~/.config/fleet-canonicals/config`.
+
+---
+
 ## 2026-12-11 (git-secret-scan: per-project rule allowances; nothing to do)
 
 Beside a project's fingerprint file, a private layer may now ship

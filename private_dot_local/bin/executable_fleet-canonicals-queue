@@ -73,11 +73,33 @@ See typed_prompt_text for what counts as typed.
 A `refresh` or `resume` MAY CARRY A MESSAGE: `request refresh <name> --message <text>` (at most
 2,000 characters, refused above that) is appended to the prompt of the session the runner launches or wakes, after a
 line naming the requester, and is recorded in the request, its result and its audit line.
+
+AN AD HOC SESSION is a background session the fleet record does not declare: `request adhoc --dir <dir>
+--model <tier> --prompt-file <file> --reason <text>`. Every bound the record gives a seat is a check
+here instead, made at `request` and again by the runner, which is the one that counts:
+  * only a requester in request-any may ask (check `requester`);
+  * the folder must resolve, links and `..` included, to a directory strictly under the fleet root
+    (FLEET_ROOT, default ~/Devel, the root every canonicalLaunchDir is relative to); `request` stores
+    the resolved path, and the runner refuses one that does not resolve to itself (check `adhoc`);
+  * the model is required and must be a tier the dispatch hook names (ADHOC_TIERS) or a model the fleet
+    record declares for a canonical, never Fable (check `adhoc`);
+  * the prompt is read from the file at request time and carried in the request, at most
+    ADHOC_PROMPT_MAX characters, refused above that, never cut (check `shape`);
+  * the name is generated, adhoc-<requester>-<UTC time>-<4 hex>, never a declared canonical's
+    (check `declared`); the prefix is reserved;
+  * at most request-adhoc-max live at once, 3 by default, `none` for no cap (check `adhoc-cap`).
+The audit line names the requester, the folder, the model, the name, and the prompt's SHA-256 and
+length, not its text: the audit is never pruned and every seat can read it, while the served request
+file keeps the text for the seven days every served file is kept. Such a session is stopped with
+`down <name>`, by a request-any requester alone; an `adhoc-` name is accepted for `down` only when this
+audit records the queue launching it, which is also what lets `fleet-canonicals down` skip the handoff
+gate for it (it has no successor) and `status` list it. No other verb acts on one.
 """
 from __future__ import annotations
 
 import calendar
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -90,11 +112,12 @@ import sys
 import time
 from pathlib import Path
 
-VERBS = ("up", "down", "refresh", "resume", "init")
+VERBS = ("up", "down", "refresh", "resume", "init", "adhoc")
 STOPPING = ("down", "refresh")                  # verbs that end a running session
-STARTING = ("up", "refresh", "resume", "init")  # verbs that spend usage (init runs with --up)
+STARTING = ("up", "refresh", "resume", "init", "adhoc")  # verbs that spend usage (init runs with --up)
 REQUEST_KEYS = {"id", "time", "verb", "name", "reason", "requester"}
-OPTIONAL_KEYS = {"message", "handoff"}         # present only when `request --message`/`--handoff` was given
+ADHOC_KEYS = {"dir", "model", "prompt"}         # present on an `adhoc` request, and on no other
+OPTIONAL_KEYS = {"message", "handoff"} | ADHOC_KEYS  # present only when `request --message`/`--handoff` was given
 MESSAGE_VERBS = ("refresh", "resume")            # the verbs whose launch prompt can carry a message
 MESSAGE_MAX = 2000                              # characters; a longer one is refused, never truncated
 HOLD_VERBS = STOPPING                           # the verbs held while a human prompted recently
@@ -107,6 +130,13 @@ HUMAN_RECENT_SECONDS = 300                      # 5 minutes
 RETAIN_SECONDS = 7 * 24 * 3600
 VERB_TIMEOUT = 600
 RESUME_TIMEOUT = 180                            # a resume waits up to 30 s for the session; nothing else in it is slow
+ADHOC_PREFIX = "adhoc-"                         # reserved: the name of every ad hoc session, and of nothing else
+ADHOC_NAME = re.compile(r"adhoc-[A-Za-z0-9_-][A-Za-z0-9._-]*-\d{8}T\d{6}-[0-9a-f]{4}")
+ADHOC_PROMPT_MAX = 20000                        # characters; a longer prompt is refused, never truncated
+# The tiers the subagent dispatch hook (claude-dispatch-hook) names when it refuses a dispatch with no
+# model: the fleet's list of tiers to choose from. A model the fleet record declares for a canonical is
+# accepted too (adhoc_models). Fable is refused whatever lists it, as the hook refuses it.
+ADHOC_TIERS = ("haiku", "sonnet", "opus")
 
 # The configuration keys this file reads, with their defaults. The file is the one
 # `fleet-canonicals` already reads (`key = value` lines, `#` comment lines, the last repeat wins).
@@ -123,6 +153,7 @@ DEFAULTS = {
     "never-touch": "director-canonical",  # canonicals the queue never acts on, for any verb
     "allow-self-refresh": "false",        # true: a canonical may request its own refresh
     "request-idle-states": "done,idle,waiting",  # agents-listing states that are not working
+    "request-adhoc-max": "3",             # ad hoc sessions live at once; `none` (or empty): no cap
     "snapshot-max-age": "45",             # seconds before the session snapshot is too old to use
     "context-window": "200000",           # a seat's context window in tokens when its status line
                                           # recorded none and its launch model does not end in [1m]
@@ -291,6 +322,111 @@ def declared_here(name: str) -> tuple[bool, str]:
     return True, ""
 
 
+# ---- ad hoc sessions (the header, AN AD HOC SESSION) -------------------------------------------
+
+def fleet_root() -> Path:
+    """The fleet root, read when it is used: FLEET_ROOT, else ~/Devel. The same root `fleet-canonicals`
+    resolves every canonicalLaunchDir against (its FLEET_ROOT, with the same default)."""
+    return Path(os.environ.get("FLEET_ROOT") or HOME / "Devel")
+
+
+def adhoc_dir_resolve(given: str) -> tuple[str, str | None]:
+    """(the folder resolved, None) when GIVEN resolves, every link and `..` followed, to a directory
+    strictly under the fleet root, also resolved; else (what it resolved to, why not). The root itself
+    is refused: a session there reaches every project at once."""
+    real = os.path.realpath(given)
+    root = os.path.realpath(fleet_root())
+    if not os.path.isdir(real):
+        return real, f"--dir {given} is not a directory (it resolves to {real})"
+    if real == root or os.path.commonpath([root, real]) != root:
+        return real, (f"--dir {given} resolves to {real}, which is not a folder under the fleet root {root} "
+                      "(FLEET_ROOT); an ad hoc session runs inside one of the fleet's folders, never above it")
+    return real, None
+
+
+def adhoc_dir_problem(d: str) -> str | None:
+    """The runner's reading of a stored --dir: absolute, under the root, and already resolved. `request`
+    stores the resolved path, so one holding a link or `..` was not written by it, and a link could be
+    repointed between this check and the launch."""
+    if not d.startswith("/"):
+        return f"the dir {d} is not an absolute path"
+    real, why = adhoc_dir_resolve(d)
+    if why:
+        return why
+    if real != d:
+        return (f"the dir {d} is not a resolved path (it resolves to {real}): `request adhoc` stores the "
+                "resolved folder, so this one was written past it, and a link in it can be repointed")
+    return None
+
+
+def adhoc_models() -> set[str]:
+    """The models an ad hoc session may run on: ADHOC_TIERS, and each canonicalLaunchModel the fleet
+    record declares (an unreadable record adds none), less anything naming Fable."""
+    accepted = set(ADHOC_TIERS)
+    for _p, m in decl_pairs("--values", "canonicalLaunchModel") or []:
+        if m.strip():
+            accepted.add(m.strip())
+    return {m for m in accepted if "fable" not in m.lower()}
+
+
+def adhoc_model_problem(model: str) -> str | None:
+    if not model:
+        return "--model is required: an ad hoc session has no declared model, and none is assumed"
+    if "fable" in model.lower():
+        return (f"--model {model}: Fable is not started through the queue (the dispatch hook refuses it for "
+                "delegation, and nothing here carries its opt-in)")
+    accepted = adhoc_models()
+    if model not in accepted:
+        return f"--model {model} is not a tier the fleet accepts ({', '.join(sorted(accepted))})"
+    return None
+
+
+def adhoc_prompt_problem(prompt: str) -> str | None:
+    if not prompt.strip():
+        return "the prompt is empty"
+    if len(prompt) > ADHOC_PROMPT_MAX:
+        return f"the prompt is {len(prompt)} characters; the most an ad hoc request carries is {ADHOC_PROMPT_MAX}"
+    return None
+
+
+def adhoc_launched(name: str, audit: list[dict] | None = None) -> bool:
+    """Does the audit record the runner launching ad hoc session NAME (served, done or failed)? The
+    audit is in the queue's root, which no seat can write, so a name alone, which anyone can give a
+    session, never passes for one the queue started."""
+    for a in read_audit() if audit is None else audit:
+        if a.get("verb") == "adhoc" and a.get("name") == name and a.get("outcome") in ("done", "failed"):
+            return True
+    return False
+
+
+def adhoc_name_problem(req: dict, audit: list[dict]) -> str | None:
+    """For a request whose verb is adhoc or whose name has the reserved prefix: None when the name may
+    be acted on, else why not. An adhoc launch's name is the generated shape, naming its requester; a
+    `down` names a session this audit records the queue launching; no other verb takes such a name; a
+    prefixed name the fleet record declares is refused for every verb."""
+    name, verb = str(req.get("name") or ""), str(req.get("verb") or "")
+    if verb == "adhoc":
+        if not ADHOC_NAME.fullmatch(name) or not name.startswith(f"{ADHOC_PREFIX}{req.get('requester')}-"):
+            return (f"'{name}' is not an ad hoc session name: {ADHOC_PREFIX}<requester>-<UTC time>-<4 hex>, "
+                    "naming the requester, as `request adhoc` generates it")
+    elif verb != "down":
+        return (f"'{name}' is an ad hoc session: the queue stops one (down) and starts one only with "
+                f"`request adhoc`; it does not {verb} one")
+    rc, _ = decl("--canonical", name, "canonicalLaunchDir")
+    if rc == 0:
+        return f"'{name}' is declared in the fleet record, and the {ADHOC_PREFIX} prefix is reserved for ad hoc sessions"
+    if rc != 1:
+        return f"the fleet record could not be read for '{name}' (fleet-decl exit {rc})"
+    if verb == "down" and not adhoc_launched(name, audit):
+        return (f"'{name}' is not an ad hoc session the queue launched (no served adhoc request in {AUDIT} "
+                "names it); its operator stops it from a terminal")
+    return None
+
+
+def adhoc_new_name(requester: str) -> str:
+    return f"{ADHOC_PREFIX}{requester}-{time.strftime('%Y%m%dT%H%M%S', time.gmtime())}-{secrets.token_hex(2)}"
+
+
 def project_of(name: str) -> str | None:
     rc, out = decl("--values", "canonical")
     if rc != 0:
@@ -437,7 +573,7 @@ def who_is_asking(claimed: str, who: str) -> str:
 
 
 def enqueue(verb: str, name: str, reason: str, requester: str, who: str, message: str = "",
-            handoff: str = "") -> tuple[str, Path]:
+            handoff: str = "", extra: dict | None = None) -> tuple[str, Path]:
     """Write one request, atomically, into the requester's own folder, and return its id and path.
     The one place a request is made. Inside a seat's sandbox only that folder is writable; a session
     with no grant for it is told so, rather than shown a bare permission error."""
@@ -452,6 +588,7 @@ def enqueue(verb: str, name: str, reason: str, requester: str, who: str, message
         req["message"] = message
     if handoff:
         req["handoff"] = handoff
+    req.update(extra or {})
     folder = QUEUE / requester
     path = folder / f"{rid}.request.json"
     try:
@@ -466,9 +603,13 @@ def cmd_request(argv: list[str]) -> int:
     usage = ("usage: fleet-canonicals request <up|down|refresh|resume|init> <name> --reason <text> [--as <requester>]\n"
              "                                  [--message <text, at most 2000 characters; refresh or resume>]\n"
              "                                  [--handoff <the seat's written kickoff; init only>]\n"
+             "       fleet-canonicals request adhoc --dir <dir> --model <tier> --prompt-file <file> --reason <text>\n"
+             "                                  [--as <requester>]\n"
              "       fleet-canonicals request cancel <id|name> [--as <requester>]")
     if argv and argv[0] == "cancel":
         return cmd_cancel(argv[1:], usage)
+    if argv and argv[0] == "adhoc":
+        return cmd_adhoc_request(argv[1:], usage)
     pos: list[str] = []
     reason = ""
     claimed = ""
@@ -517,7 +658,10 @@ def cmd_request(argv: list[str]) -> int:
     if handoff and verb != "init":
         die(f"request: --handoff is carried only by init (`init --handoff`: a never-launched seat's written "
             f"kickoff), and `{verb}` takes none\n{usage}")
-    requester = vet_target(name, claimed, "request")
+    if name.startswith(ADHOC_PREFIX):
+        requester = vet_adhoc_target(name, verb, claimed, "request")
+    else:
+        requester = vet_target(name, claimed, "request")
     rid, path = enqueue(verb, name, reason, requester, "request", message, handoff)
     print(f"queued   {verb} {name} (from {requester})")
     if message:
@@ -527,6 +671,96 @@ def cmd_request(argv: list[str]) -> int:
     print(f"         {path}")
     print(f"         the runner checks and serves it within a minute or two; the outcome will be in")
     print(f"         {path.parent / (rid + '.result.json')}")
+    if (QUEUE / "PAUSED").exists():
+        print(f"note     the queue is PAUSED ({QUEUE / 'PAUSED'}): the runner will refuse it")
+    return 0
+
+
+def vet_adhoc_target(name: str, verb: str, claimed: str, who: str) -> str:
+    """vet_target for a name with the reserved prefix: only a `down`, only from request-any, and only of
+    a session the audit records the queue launching. Returns the requester."""
+    cfg = config()
+    if name in as_list(cfg["never-touch"]):
+        die(f"{who}: '{name}' is on the never-touch list ({CONFIG}); refusing to queue it", 1)
+    requester = who_is_asking(claimed, who)
+    hubs = as_list(cfg["request-any"])
+    if requester not in hubs:
+        die(f"{who}: '{name}' is an ad hoc session, which only a requester in request-any "
+            f"({', '.join(hubs) or 'empty'}) may stop; refusing to queue it", 1)
+    why = adhoc_name_problem({"verb": verb, "name": name, "requester": requester}, read_audit())
+    if why:
+        die(f"{who}: {why}; refusing to queue it", 1)
+    return requester
+
+
+def read_prompt_file(path: str, who: str) -> str:
+    """The prompt, read now: the runner may serve it after the file has changed. Bounded as a message
+    is: over ADHOC_PROMPT_MAX characters is refused, never cut."""
+    try:
+        with open(path, "rb") as fh:
+            raw = fh.read(ADHOC_PROMPT_MAX * 4 + 1)
+    except OSError as e:
+        die(f"{who}: cannot read the prompt file {path}: {e.strerror or e}", 1)
+    if len(raw) > ADHOC_PROMPT_MAX * 4:
+        die(f"{who}: the prompt file {path} is over {ADHOC_PROMPT_MAX} characters, the most an ad hoc request "
+            "carries; nothing was queued", 1)
+    try:
+        text = raw.decode("utf-8").strip()
+    except UnicodeDecodeError:
+        die(f"{who}: the prompt file {path} is not UTF-8 text", 1)
+    why = adhoc_prompt_problem(text)
+    if why:
+        die(f"{who}: {why} ({path}); nothing was queued", 1)
+    return text
+
+
+def cmd_adhoc_request(argv: list[str], usage: str) -> int:
+    """`request adhoc`: queue the start of an undeclared background session (the header, AN AD HOC
+    SESSION). Every check here is made again by the runner."""
+    who = "request adhoc"
+    opts = {"--dir": "", "--model": "", "--prompt-file": "", "--reason": "", "--as": ""}
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a in opts:
+            if i + 1 >= len(argv) or not argv[i + 1].strip():
+                die(f"{who}: {a} needs a value\n{usage}")
+            opts[a] = argv[i + 1].strip()
+            i += 2
+            continue
+        if a in ("--force", "--stub"):
+            die(f"{who}: {a} is never accepted through the queue.")
+        if a in ("-h", "--help"):
+            print(usage)
+            return 0
+        die(f"{who}: unexpected argument '{a}' (the session's name is generated)\n{usage}")
+    for k in ("--dir", "--model", "--prompt-file", "--reason"):
+        if not opts[k]:
+            extra = "; no model is assumed" if k == "--model" else ""
+            die(f"{who}: {k} is required{extra}\n{usage}")
+    requester = who_is_asking(opts["--as"], who)
+    hubs = as_list(config()["request-any"])
+    if requester not in hubs:
+        die(f"{who}: '{requester}' is not in request-any ({', '.join(hubs) or 'empty'}); only the hub may "
+            "start an ad hoc session. Nothing was queued.", 1)
+    d, why = adhoc_dir_resolve(opts["--dir"])
+    if why:
+        die(f"{who}: {why}. Nothing was queued.", 1)
+    why = adhoc_model_problem(opts["--model"])
+    if why:
+        die(f"{who}: {why}. Nothing was queued.", 1)
+    prompt = read_prompt_file(opts["--prompt-file"], who)
+    name = adhoc_new_name(requester)
+    rid, path = enqueue("adhoc", name, opts["--reason"], requester, who,
+                        extra={"dir": d, "model": opts["--model"], "prompt": prompt})
+    print(f"queued   adhoc {name} (from {requester})")
+    print(f"dir      {d}")
+    print(f"model    {opts['--model']}")
+    print(f"prompt   {len(prompt)} characters, sha256 {hashlib.sha256(prompt.encode('utf-8')).hexdigest()}")
+    print(f"         {path}")
+    print(f"         the runner checks and serves it within a minute or two; the outcome will be in")
+    print(f"         {path.parent / (rid + '.result.json')}")
+    print(f"         stop it with: fleet-canonicals request down {name} --reason <text>")
     if (QUEUE / "PAUSED").exists():
         print(f"note     the queue is PAUSED ({QUEUE / 'PAUSED'}): the runner will refuse it")
     return 0
@@ -1004,6 +1238,15 @@ def check_shape(req: dict, ctx: Pass, path: Path) -> str | None:
             return f"malformed: 'handoff' is not an absolute path: {h}"
         if req["verb"] != "init":
             return f"malformed: a '{req['verb']}' request carries no handoff (only init does)"
+    if req["verb"] == "adhoc" or keys & ADHOC_KEYS:
+        if req["verb"] != "adhoc":
+            return f"malformed: a '{req['verb']}' request carries no {', '.join(sorted(keys & ADHOC_KEYS))} (only adhoc does)"
+        for k in sorted(ADHOC_KEYS):
+            if not isinstance(req.get(k), str) or not req[k].strip():
+                return f"malformed: an adhoc request's '{k}' is not a non-empty string"
+        if len(req["prompt"]) > ADHOC_PROMPT_MAX:
+            return (f"malformed: 'prompt' is {len(req['prompt'])} characters, over the {ADHOC_PROMPT_MAX} "
+                    "an adhoc request carries")
     return None
 
 
@@ -1064,15 +1307,70 @@ def check_never_touch(req: dict, ctx: Pass, path: Path) -> str | None:
 
 
 def check_declared(req: dict, ctx: Pass, path: Path) -> str | None:
+    if req["verb"] == "adhoc" or req["name"].startswith(ADHOC_PREFIX):
+        return adhoc_name_problem(req, ctx.audit)
     ok, why = declared_here(req["name"])
     return None if ok else why
 
 
 def check_requester(req: dict, ctx: Pass, path: Path) -> str | None:
+    if req["verb"] == "adhoc" or req["name"].startswith(ADHOC_PREFIX):
+        # An ad hoc session is started and stopped by the hub alone; it has no request folder of its own.
+        if req["requester"] in as_list(ctx.cfg["request-any"]):
+            return None
+        return (f"'{req['requester']}' asked to {req['verb']} '{req['name']}': an ad hoc session is started "
+                f"and stopped only by a requester in request-any ({ctx.cfg['request-any'] or 'none'})")
     if req["requester"] == req["name"] or req["requester"] in as_list(ctx.cfg["request-any"]):
         return None
     return (f"'{req['requester']}' asked to {req['verb']} '{req['name']}': a canonical requests only "
             f"its own lifecycle actions (request-any: {ctx.cfg['request-any'] or 'none'})")
+
+
+def check_adhoc(req: dict, ctx: Pass, path: Path) -> str | None:
+    """An ad hoc launch's folder and model, read again here whatever `request` checked: the file is the
+    requester's to write."""
+    if req["verb"] != "adhoc":
+        return None
+    return adhoc_dir_problem(req["dir"]) or adhoc_model_problem(req["model"])
+
+
+def adhoc_cap(cfg: dict[str, str]) -> int | None:
+    """request-adhoc-max: None for no cap (`none` or empty), else the whole number; 0 refuses every one."""
+    if cfg.get("request-adhoc-max", "").strip().lower() in ("", "none"):
+        return None
+    return as_int(cfg, "request-adhoc-max")
+
+
+def live_adhoc_names(ctx: Pass) -> set[str] | None:
+    """The ad hoc sessions running now: live listing rows and live pid records under the reserved prefix,
+    and the ones this pass launched, which may not be listed yet. None when the listing cannot be read."""
+    live = ctx.live()
+    if live is None:
+        return None
+    names = {str(r["name"]) for r in live if isinstance(r, dict) and str(r.get("name") or "").startswith(ADHOC_PREFIX)}
+    for _f, d in read_pid_records():
+        if (isinstance(d, dict) and str(d.get("name") or "").startswith(ADHOC_PREFIX) and isinstance(d.get("pid"), int)
+                and pid_alive(d["pid"], str(d.get("procStart") or ""))):
+            names.add(str(d["name"]))
+    names |= {str(a.get("name")) for a in ctx.audit
+              if a.get("verb") == "adhoc" and a.get("outcome") == "done" and a.get("at", 0) >= ctx.t}
+    return names
+
+
+def check_adhoc_cap(req: dict, ctx: Pass, path: Path) -> str | None:
+    if req["verb"] != "adhoc":
+        return None
+    cap = adhoc_cap(ctx.cfg)
+    if cap is None:
+        return None
+    names = live_adhoc_names(ctx)
+    if names is None:
+        return ("the sessions list (claude agents --json) could not be read, so the live ad hoc sessions "
+                "cannot be counted against request-adhoc-max")
+    if len(names) >= cap:
+        return (f"{len(names)} ad hoc session(s) are live ({', '.join(sorted(names)) or 'none'}), and "
+                f"request-adhoc-max is {cap}; stop one with `down` first")
+    return None
 
 
 def check_self_refresh(req: dict, ctx: Pass, path: Path) -> str | None:
@@ -1286,13 +1584,15 @@ def typed_prompt_text(e: dict) -> str:
     text = text.strip()
     if not text or re.match(r"<[A-Za-z]", text) or text.startswith("Another Claude session sent a message:"):
         return ""
-    if LAUNCH_PROMPT.match(text):
+    if LAUNCH_PROMPT.match(text) or ADHOC_LAUNCH_PROMPT.match(text):
         return ""
     return text
 
 
 # The opening of the kickoff `fleet-canonicals` composes for `up` and `refresh` (its launch prompt).
 LAUNCH_PROMPT = re.compile(r"This session is [^\s,]+, .*? The previous session's handoff is at ", re.S)
+# The opening of the kickoff `fleet-canonicals adhoc` composes for an ad hoc session (ADHOC_PROMPT there).
+ADHOC_LAUNCH_PROMPT = re.compile(r"This session is adhoc-[^\s,]+, an ad hoc session started through the fleet's request queue by ")
 
 
 def transcript_lines_backward(session_id: str, chunk: int = 512 * 1024):
@@ -1989,6 +2289,7 @@ CHECKS = [
     ("never-touch", check_never_touch),
     ("declared", check_declared),
     ("requester", check_requester),
+    ("adhoc", check_adhoc),
     ("self-refresh", check_self_refresh),
     ("one-per-canonical", check_one_per_canonical),
     ("rate", check_rate),
@@ -1996,6 +2297,7 @@ CHECKS = [
     ("trust", check_trust),
     ("keep-alive", check_keepalive),
     ("snapshot", check_snapshot),
+    ("adhoc-cap", check_adhoc_cap),
     ("live-process", check_live_process),
     ("working", check_working),
     ("human-recent", check_human_recent),
@@ -2030,13 +2332,18 @@ def execute(req: dict, ctx: Pass) -> tuple[str, str]:
     extra = ["--up"] if req["verb"] == "init" else []
     if req.get("handoff"):
         extra += ["--handoff", req["handoff"]]
-    # The message travels in the environment, read only where FLEET_VERB_FROM_RUNNER is set, and is set
-    # to empty for a request with none, so a value in the runner's own environment never reaches a launch.
-    rc, out = run(sibling("fleet-canonicals", "FLEET_CANONICALS_BIN") + [req["verb"]] + extra + [req["name"]],
+    args = extra + [req["name"]]
+    if req["verb"] == "adhoc":
+        args = [req["name"], "--dir", req["dir"], "--model", req["model"]]
+    # The message and an ad hoc prompt travel in the environment, read only where FLEET_VERB_FROM_RUNNER is
+    # set, and are set to empty for a request with none, so a value in the runner's own environment never
+    # reaches a launch.
+    rc, out = run(sibling("fleet-canonicals", "FLEET_CANONICALS_BIN") + [req["verb"]] + args,
                   timeout=RESUME_TIMEOUT if req["verb"] == "resume" else VERB_TIMEOUT,
                   extra_env={"FLEET_VERB_FROM_RUNNER": "1",
                              "FLEET_VERB_MESSAGE": req.get("message") or "",
-                             "FLEET_VERB_MESSAGE_FROM": req.get("requester") or ""})
+                             "FLEET_VERB_MESSAGE_FROM": req.get("requester") or "",
+                             "FLEET_VERB_PROMPT": (req.get("prompt") or "") if req["verb"] == "adhoc" else ""})
     ctx.refresh_listing()
     return ("done" if rc == 0 else "failed"), f"fleet-canonicals {req['verb']} {req['name']} exited {rc}\n{out}"
 
@@ -2076,6 +2383,15 @@ def serve_one(path: Path, ctx: Pass) -> None:
         result["message"] = req["message"]
     if req.get("handoff"):
         result["handoff"] = req["handoff"]
+    if req.get("verb") == "adhoc":
+        # The prompt's hash and length, not its text (the header, AN AD HOC SESSION): the served request
+        # file keeps the text for the retention period, the audit keeps what identifies it for good.
+        for k in ("dir", "model"):
+            if isinstance(req.get(k), str):
+                result[k] = req[k]
+        if isinstance(req.get("prompt"), str):
+            result["prompt_sha256"] = hashlib.sha256(req["prompt"].encode("utf-8", "surrogatepass")).hexdigest()
+            result["prompt_chars"] = len(req["prompt"])
     if not check and req.get("_admitted"):
         # Which idle path let a stopping verb through, so a served request can be told apart from
         # the stuck-row and unlisted-process cases afterwards; the journal names only the outcome.
@@ -2093,6 +2409,9 @@ def serve_one(path: Path, ctx: Pass) -> None:
         entry["message"] = result["message"]
     if "handoff" in result:
         entry["handoff"] = result["handoff"]
+    for k in ("dir", "model", "prompt_sha256", "prompt_chars"):
+        if k in result:
+            entry[k] = result[k]
     if "usage_override" in result:
         entry["usage_override"] = result["usage_override"]
     append_audit(entry)
