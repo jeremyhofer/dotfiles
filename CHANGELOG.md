@@ -32,6 +32,15 @@ Entries are newest first.
 
 ---
 
+## 2026-12-11 (fleet-canonicals: prose saying "supersedes" is no longer a Supersedes line; nothing to do)
+
+`place` and `stage` read a handoff's predecessors from a line where "Supersedes" opens the line or a
+sentence and a backticked file follows it (``**Parked.** Supersedes `x.md`.``). Before, the word
+anywhere in prose ("this supersedes the layout in `AGENTS.md`") made every `.md` name on that line a
+predecessor, and the draft was refused as a broken chain. Nothing to do beyond the apply.
+
+---
+
 ## 2026-12-11 (fleet-canonicals place: a seat's first park is no longer a BROKEN-CHAIN; nothing to do)
 
 `place` now looks in `$FLEET_STATE/stub-handoffs/` as well as the handoffs-search tree, so a handoff

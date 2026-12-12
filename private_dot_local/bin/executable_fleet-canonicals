@@ -1395,7 +1395,7 @@ def is_canonical_handoff(base: str, names: list) -> bool:
 
 def predecessors(path: str) -> list:
     """The `*.md` names in backticks on a "Supersedes" line among a file's first 15 lines, as bare
-    names, sorted and without repeats."""
+    names, sorted and without repeats. Prose that merely uses the word is not such a line."""
     found = set()
     try:
         with open(path, "rb") as fh:
@@ -1404,9 +1404,13 @@ def predecessors(path: str) -> list:
         return []
     for raw in lines:
         line = raw.decode("utf-8", "surrogateescape").rstrip("\n")
-        if not re.search("supersedes", line, re.I | re.A):
+        # A Supersedes line, not prose that uses the word: "supersedes" opens the line (after list or
+        # emphasis marks) or a sentence (`**Parked.** Supersedes `x.md`.`), and a backticked name
+        # follows it directly. Names count from there on, never ones earlier on the line.
+        lead = re.search(r"(?:^[\s>*_#-]*|[.!?*_]\s+)supersedes\s+`", line, re.I | re.A)
+        if not lead:
             continue
-        for m in re.finditer(r"`[^`]+\.md`", line):
+        for m in re.finditer(r"`[^`]+\.md`", line[lead.end() - 1:]):
             found.add(m.group(0).replace("`", "").rsplit("/", 1)[-1])
     return sorted(found, key=collate_key)
 

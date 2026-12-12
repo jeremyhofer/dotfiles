@@ -219,6 +219,27 @@ out=$("$TOOL" place --accept-broken-chain "$M" 2>&1); rc=$?
 [ "$rc" -eq 0 ] && [ -f "$HO/$D" ] && has "$out" 'BROKEN-CHAIN' \
   && ok "naming the missing predecessor places it and still names the gap" || bad "named acceptance failed" "rc=$rc: $out"
 
+# The word "supersedes" inside prose is not a Supersedes line: a draft saying "this supersedes the
+# layout in `AGENTS.md`" was refused for a predecessor named AGENTS.md.
+printf '\n== prose that says "supersedes" is not a Supersedes line ==\n'
+setup
+A=2026-09-27-1200-alpha-canonical-park.md
+{ printf '# Park\n\n**Parked.** Supersedes `2026-09-01-0900-alpha-canonical-park.md`.\n\n'
+  printf 'The new layout supersedes the old one in `AGENTS.md` and `docs/plan.md`.\n'; } > "$STG/$A"
+out=$("$TOOL" place 2>&1); rc=$?
+[ "$rc" -eq 0 ] && [ -f "$HO/$A" ] && ! has "$out" BROKEN-CHAIN \
+  && ok "prose mentioning supersedes and a file does not name a predecessor" || bad "prose read as a Supersedes line" "rc=$rc: $out"
+setup
+printf '# Park\n\nThis supersedes the layout in `AGENTS.md`.\n' > "$STG/$A"
+out=$("$TOOL" place 2>&1); rc=$?
+[ "$rc" -eq 0 ] && [ -f "$HO/$A" ] \
+  && ok "a prose-only mention leaves no predecessor to resolve" || bad "prose-only draft refused" "rc=$rc: $out"
+setup
+{ printf '# Park\n\n- supersedes `2026-09-20-0100-beta-canonical-park.md`\n'; } > "$STG/$A"
+out=$("$TOOL" place 2>&1); rc=$?
+[ "$rc" -ne 0 ] && has "$out" "BROKEN-CHAIN.*2026-09-20-0100-beta" \
+  && ok "control: a Supersedes line (list item form) is still read" || bad "real Supersedes line not read" "rc=$rc: $out"
+
 # The successor of a refused handoff must be refused too: its predecessor is staged in this run, so a
 # single pass that reaches the successor FIRST counts it resolved and places it, then drops the
 # predecessor. The successor's name sorts first here on purpose; in chain order a single pass
