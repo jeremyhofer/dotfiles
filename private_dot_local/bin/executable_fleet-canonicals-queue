@@ -152,6 +152,8 @@ DEFAULTS = {
     "request-any": "director-canonical",  # requesters who may act on any canonical
     "never-touch": "director-canonical",  # canonicals the queue never acts on, for any verb
     "allow-self-refresh": "false",        # true: a canonical may request its own refresh
+    "request-own-verbs": "up down refresh resume init",  # verbs a canonical outside request-any may
+                                          # request for itself; the rest are request-any's to ask
     "request-idle-states": "done,idle,waiting",  # agents-listing states that are not working
     "request-adhoc-max": "3",             # ad hoc sessions live at once; `none` (or empty): no cap
     "snapshot-max-age": "45",             # seconds before the session snapshot is too old to use
@@ -555,6 +557,22 @@ def vet_target(name: str, claimed: str, who: str) -> str:
     return who_is_asking(claimed, who)
 
 
+def own_verb_problem(verb: str, name: str, requester: str, cfg: dict[str, str]) -> str | None:
+    """Why REQUESTER may not ask VERB of itself, or None. Only a requester outside request-any asking
+    for its own name is limited: request-own-verbs names what it may ask, and a domain that leaves out
+    refresh and down has a mediator end every seat's sitting. Shared by `request` and the runner, so
+    the two cannot drift."""
+    hubs = as_list(cfg["request-any"])
+    if requester != name or requester in hubs:
+        return None
+    own = as_list(cfg["request-own-verbs"])
+    if verb in own:
+        return None
+    return (f"'{requester}' asked to {verb} itself, and request-own-verbs ({' '.join(own) or 'empty'}) "
+            f"leaves {verb} to a requester in request-any ({' '.join(hubs) or 'none'}): hand the park "
+            "to one of them")
+
+
 def who_is_asking(claimed: str, who: str) -> str:
     """The requester: the calling session's name when it can be read (--as cannot contradict it),
     else --as. The one identity rule, shared by `request`, `follow` and `request cancel`."""
@@ -662,6 +680,9 @@ def cmd_request(argv: list[str]) -> int:
         requester = vet_adhoc_target(name, verb, claimed, "request")
     else:
         requester = vet_target(name, claimed, "request")
+        why = own_verb_problem(verb, name, requester, config())
+        if why:
+            die(f"request: {why}. Nothing was queued.", 1)
     rid, path = enqueue(verb, name, reason, requester, "request", message, handoff)
     print(f"queued   {verb} {name} (from {requester})")
     if message:
@@ -1320,6 +1341,9 @@ def check_requester(req: dict, ctx: Pass, path: Path) -> str | None:
             return None
         return (f"'{req['requester']}' asked to {req['verb']} '{req['name']}': an ad hoc session is started "
                 f"and stopped only by a requester in request-any ({ctx.cfg['request-any'] or 'none'})")
+    why = own_verb_problem(req["verb"], req["name"], req["requester"], ctx.cfg)
+    if why:
+        return why
     if req["requester"] == req["name"] or req["requester"] in as_list(ctx.cfg["request-any"]):
         return None
     return (f"'{req['requester']}' asked to {req['verb']} '{req['name']}': a canonical requests only "

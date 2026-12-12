@@ -128,6 +128,7 @@ key set to nothing is an empty list, not the default):
 | `request-any` | `director-canonical` | requesters who may request any canonical's action; everyone else, only their own |
 | `never-touch` | `director-canonical` | canonicals the queue never acts on, for any verb, whoever asks; refused at `request` too |
 | `allow-self-refresh` | `false` | `true` lets a canonical request its own `refresh` (see "Requesting a lifecycle action") |
+| `request-own-verbs` | `up down refresh resume init` | the verbs a canonical outside `request-any` may request for itself; one left out is refused at `request` and by the runner, so only a `request-any` requester may ask it for that seat (see "Letting a coordinating seat refresh itself") |
 | `request-idle-states` | `done,idle,waiting` | the `claude agents --json` states that do not count as working; any other state refuses a stop |
 | `request-adhoc-max` | `3` | ad hoc sessions (`request adhoc`, below) live at once; the next is refused at it. `none` or empty sets no cap; `0` refuses every one |
 
@@ -441,6 +442,8 @@ No notification is sent. The runner refuses, in this order, a request that:
   `adhoc-` name is checked instead as "An ad hoc session" below says);
 - names a canonical other than its requester, from a requester not on `request-any` (an ad hoc
   session's launch or stop, from anyone not on it);
+- names its own requester, from a requester not on `request-any`, with a verb
+  `request-own-verbs` leaves out (`request` refuses it first, and nothing is queued);
 - is an `adhoc` launch whose folder, model or count breaks a bound in "An ad hoc session" below;
 - asks a canonical's own `refresh`, unless `allow-self-refresh = true`. A session that runs
   `refresh` on itself is killed at the stop, and the harness crash-respawns the same session with
@@ -502,6 +505,14 @@ on Claude Code 2.1.337: the runner, outside the session, stopped it and launched
 read its handoff, twice, rather than losing to the harness's crash-respawn of the same session. The
 seat then parks, runs `fleet-canonicals follow <its own name>` (or `request refresh <its own name>
 --reason <text>`), and ends its turn on a statement.
+
+**Keeping every other seat's refresh and stop with the hub.** `allow-self-refresh = true` lets any
+seat request its own refresh, not only the hub. A domain that wants one mediator to end every seat's
+sitting sets `request-own-verbs` without `refresh` and `down` (for example `up resume init`): a seat
+outside `request-any` is then refused its own refresh or stop, at `request` and by the runner, and
+hands its park to the hub, which follows it. The hub, being on `request-any`, keeps its own. Loops a
+seat could start by itself (park, refresh, park) then need the hub to take part in every turn of
+them, which is why a domain that sets this may set the rate limits so high they never bind.
 
 **A `down` or `refresh` of a seat a human prompted recently waits too** (kept by Jeremy on
 2026-12-05, narrowed, at 5 minutes). The session record carries no sign that a human is attached, so

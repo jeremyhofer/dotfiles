@@ -1535,6 +1535,34 @@ def test_serve_self_down_is_allowed(fleet):
     fleet.expect("r-selfdown", "done", "", "a canonical may still request its own down")
 
 
+def test_serve_request_own_verbs(fleet):
+    # A domain can leave a seat's own refresh and down to request-any (Jeremy, 2026-12-12 09:16:
+    # "we only have director perform refreshes ... so there is a mediator"), while a request-any
+    # seat keeps its own refresh, which allow-self-refresh and an empty never-touch then let through.
+    fleet.set_config("request-own-verbs = up resume init\nnever-touch =\nallow-self-refresh = true")
+    fleet.plant("r-ownref", "refresh", "alpha-canonical", "alpha-canonical")
+    fleet.plant("r-owndown", "down", "beta-canonical", "beta-canonical")
+    fleet.plant("r-ownup", "up", "gamma-canonical", "gamma-canonical")
+    fleet.plant("r-dirself", "refresh", "director-canonical", "director-canonical")
+    fleet.serve()
+    fleet.expect("r-ownref", "refused", "requester", "a seat's own refresh is refused when request-own-verbs leaves it out")
+    fleet.expect("r-owndown", "refused", "requester", "a seat's own down is refused when request-own-verbs leaves it out")
+    fleet.expect("r-ownup", "done", "", "a verb request-own-verbs names is still served for the seat itself")
+    fleet.expect("r-dirself", "done", "", "a request-any seat's own refresh is not limited by request-own-verbs")
+    fleet.plant("r-dirother", "refresh", "alpha-canonical", "director-canonical")
+    fleet.serve()
+    fleet.expect("r-dirother", "done", "", "the director still refreshes another seat")
+
+
+def test_request_own_verbs_refuses_before_queueing(fleet):
+    fleet.set_config("request-own-verbs = up resume init")
+    r = fleet.request("refresh", "alpha-canonical", "--reason", "x", "--as", "alpha-canonical")
+    assert r.status != 0 and "request-own-verbs" in r.out and not fleet.queued(), \
+        "request refuses a seat's own refresh that request-own-verbs leaves out, and nothing lands (rc=%s): %s" % (r.status, r.out)
+    r = fleet.request("refresh", "alpha-canonical", "--reason", "x", "--as", "director-canonical")
+    assert r.status == 0, "request still queues the director's refresh of a seat (rc=%s): %s" % (r.status, r.out)
+
+
 def test_serve_one_per_canonical_queued(fleet):
     fleet.plant("r-a1", "up", "alpha-canonical", "alpha-canonical")
     fleet.plant("r-a2", "up", "alpha-canonical", "alpha-canonical")
@@ -4562,6 +4590,14 @@ MUTANTS = [
     ("requester-any", "request-any is ignored",
      'req["requester"] == req["name"] or req["requester"] in as_list(ctx.cfg["request-any"])',
      'req["requester"] == req["name"] or False', "test_serve_requester"),
+    ("own-verbs-runner", "the runner serves a seat's own verb that request-own-verbs leaves out",
+     '    why = own_verb_problem(req["verb"], req["name"], req["requester"], ctx.cfg)\n    if why:\n        return why\n',
+     '', "test_serve_request_own_verbs"),
+    ("own-verbs-request", "request queues a seat's own verb that request-own-verbs leaves out",
+     '        why = own_verb_problem(verb, name, requester, config())\n', '        why = None\n',
+     "test_request_own_verbs_refuses_before_queueing"),
+    ("own-verbs-hub", "a request-any seat's own refresh is limited by request-own-verbs",
+     'if requester != name or requester in hubs:', 'if requester != name:', "test_serve_request_own_verbs"),
     ("self-refresh-config", "allow-self-refresh = true does not allow it",
      'if ctx.cfg["allow-self-refresh"].lower() == "true":', 'if False:', "test_serve_self_refresh"),
     ("one-per-running", "a request is served while one for the same canonical is marked running",

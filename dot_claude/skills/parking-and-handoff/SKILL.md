@@ -394,6 +394,13 @@ pre-flights the declared launch, stops the outgoing session, checks its row clea
 the successor. It refuses inside the target session, so the parking canonical cannot run it; the
 human does. The by-hand launch, if the tool is unavailable, is in skill `canonical-takeover`.
 
+**Or the park hands it to the hub.** Where the domain's `request-own-verbs` leaves out `refresh`
+and `down` (`fleet-canonicals`' config), a seat outside `request-any` may not request its own
+refresh or stop: the queue refuses it at `request`. Its park's last action, after the handoff is
+recorded, is the park message to the hub, with the "what follows" line; the hub follows it
+(`fleet-canonicals follow <name>`), and the kickoff block says the hub does. Only a seat on
+`request-any`, the hub itself, requests its own, as the next paragraph says.
+
 **Or the park requests it.** Where the machine runs the request runner and the domain has enabled
 self-refresh (`allow-self-refresh = true` in `fleet-canonicals`' config, set only once a test showed
 the runner's refresh replaces the session), the park's last action, after the handoff is recorded,

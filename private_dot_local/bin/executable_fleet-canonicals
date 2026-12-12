@@ -388,7 +388,8 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     and the loop goes on. For a machine that cannot load the LaunchAgent:
                     run it in a tmux pane. Refuses a request that is stale (10 min),
                     for a canonical with another request queued or running, from a canonical
-                    acting on another (unless the requester is on request-any), a self-refresh
+                    acting on another (unless the requester is on request-any), one asking
+                    for itself a verb request-own-verbs leaves out, a self-refresh
                     (unless allow-self-refresh), over the rate limits (3 per canonical, 10 for
                     the fleet, per hour), while $FLEET_REQUESTS/PAUSED exists, a request whose
                     requester field is not its folder (forged), up/refresh/resume at 85%
@@ -452,6 +453,9 @@ configuration (file, then the variable that overrides each key):
   request-any = <names>      [director-canonical]  requesters who may act on any canonical
   never-touch = <names>      [director-canonical]  canonicals the queue never acts on, any verb
   allow-self-refresh = true|false [false]  let a canonical request its own refresh
+  request-own-verbs = <verbs> [up down refresh resume init]  what a canonical outside request-any
+                             may request for itself; a verb left out is refused at `request` and by
+                             the runner, so only request-any may ask it for that seat
   request-idle-states = <states> [done,idle,waiting]  listing states that are not working
                              (names: space- or comma-separated; an empty value is an empty list)
   request-adhoc-max = <n>|none [3]  ad hoc sessions live at once; `request adhoc` is refused at it;

@@ -204,7 +204,10 @@ and runs the plain verb, so the pre-flight and the handoff gate still apply. The
 rather than assuming success. A seat writes only its own folder there, so it requests only as itself.
 
 - **A canonical requests only its own actions.** A request naming another canonical is refused
-  unless the requester is on the config's `request-any` list (by default the director seat). The
+  unless the requester is on the config's `request-any` list (by default the director seat). Its
+  own are limited too where the config's `request-own-verbs` leaves a verb out: a domain that keeps
+  `refresh` and `down` with the hub has every other seat hand its park to the hub, which follows
+  it. The
   requester is your session's name, read from the session; `--as` only names it where it cannot be
   read, such as a terminal, and cannot contradict it. Until a director runs, another canonical's
   action is the human's, from a terminal.
