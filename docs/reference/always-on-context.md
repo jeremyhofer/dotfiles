@@ -43,7 +43,9 @@ Classes: **HARNESS**, Claude Code's own prompt or tool text already says it; **T
 server delivers it to the session itself; **DUP**, another always-on file already says it, so one
 copy is enough; **LISTING**, a skill description nobody uses, taking listing room from one that is;
 **EVIDENCE**, the incident narrative beside a rule, removed after a removal probe found the rule
-followed as well without it.
+followed as well without it. **SKILL**, a situational rule cut to a stub pointing at the skill
+that carries it, after a reached-for test showed sessions reach that skill with the stub, and fail
+to when every pointer to it is cut.
 
 | What was removed | Class | Evidence | Checked on |
 | --- | --- | --- | --- |
@@ -55,6 +57,7 @@ followed as well without it.
 | A second full copy of a rule kept in two always-on files (cited checks; the pause rule's precedence; spelling at commit; a procedure done twice gets a tool; who writes the dotfiles; the signing rule). One file owns the rule, the other keeps a pointer or nothing | DUP | Both copies load into every session; the owning copy was kept whole | 2.1.346, 2026-12-11 |
 | Descriptions of bundled skills nobody on these machines invokes, set to name-only with the `skillOverrides` setting: `claude-api`, `claude-approvals`, `dataviz`, `eval-builder`, `fewer-permission-prompts`, `keybindings-help`, `loop`, `plugin-authoring`, `run`, `schedule`, `simplify`, `update-config`, `workflow-authoring` | LISTING | Invocations across every transcript on the workstation: at most 4 each, most 0. The listing stays at its cap; the room went to ten skills that had been name-only. Kept with a description: skills whose description carries a guardrail (e.g. "never call it yourself", "only when asked"), which a bare name drops | 2.1.346, 2026-12-11 |
 | `standards/corrections.md`'s incident narratives and its "why the obvious check misses it" explanations (9,488 bytes to 5,309). Kept: every rule, the six-layer table's layers and relations, each "How to apply", and one clause saying why the author of a correction misses its stale copy | EVIDENCE | A removal probe on a no-shell copy of the reverse-direction scenario, 10 runs per arm, graded from the page's end state: body corrected 0 of 10 without the file, 10 of 10 with it, 9 of 10 with the stripped file (two-sided p = 1 against the full file; the one miss did the reverse check and asked before editing). Ten runs exclude only a large loss, and the scenario reaches only the reverse check and layer 2, not the rules beside most of the removed text | 2.1.346, 2026-12-12 |
+| The mechanics of deleting a merged branch on every remote (why the remote ref survives a worktree's removal; why an ahead/behind count misleads), in `standards/sessions.md` and the home knowledge base's rule on its remotes. Kept: the rule (every remote, the same sitting, confirmed with `git ls-remote`, never an ahead/behind count) and a pointer to skill `working-in-worktrees` | SKILL | Should-fire cases naming neither the skill nor its triggers, 3 runs each: the skill reached in 9 of 9 trials with the stubs, and in 3 of 9 with its description detuned and every always-on pointer to it cut (one-sided Fisher p = 0.0045) | 2.1.346, 2026-12-12 |
 
 Re-check an entry when Claude Code changes the text it rests on: a HARNESS entry when the tool
 description changes, a LISTING entry when the listing's cap or ordering changes. The generated
@@ -107,9 +110,11 @@ with it; the EVIDENCE row above).
   decision. The setup's standards say the measurement is given with each rule because the evidence
   is why the rule exists. `corrections.md`'s went on such a probe (the EVIDENCE row); every other
   file's are still in place.
-- **Situational rules** (deleting a merged branch on every remote, register filing, settings-change
-  timing, knowledge-base writing, worktree removal): candidates to move into the skill each one fires
-  with, once that skill passes a reached-for test and still carries a description in the listing.
+- **Situational rules** (register filing, settings-change timing, knowledge-base writing, worktree
+  removal): candidates to move into the skill each one fires with, once that skill passes a
+  reached-for test and still carries a description in the listing. Deleting a merged branch moved
+  (the SKILL row). For register filing and knowledge-base writing the test cannot decide: sessions
+  reached both skills from their names alone, with every pointer cut, so it was never seen to fail.
 - **Possibly harness-supplied guidance** (keep replies brief; follow the brainstorm, spec, plan and
   test-first flows): a removal test is owed, since the harness text is not fully visible from a
   session.

@@ -31,12 +31,8 @@ you are actually parking, handing over or recycling, all situations that announc
 
 ### Merged work is finished when its branch is gone from the remotes too
 
-When a branch is merged and its worktree cleaned up, delete that branch on **every remote it was
-pushed to**, in the same sitting. Removing a worktree drops the local ref and nothing else, so
-`refs/heads/<branch>` survives on the remote, where it reads as live work to a person scanning
-branches and to any tool that enumerates them. Confirm with `git ls-remote <remote>`, never with an
-ahead/behind count: a push to a remote other than the one a tracking ref follows does not move that
-ref, and a failed refetch leaves the refs stale, so the count can read wrong.
+Delete a merged branch on **every remote it was pushed to**, in the same sitting, confirmed with
+`git ls-remote`, never an ahead/behind count. Procedure: skill `working-in-worktrees`.
 
 ### The canonical-session roster
 
