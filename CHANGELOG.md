@@ -32,6 +32,15 @@ Entries are newest first.
 
 ---
 
+## 2026-12-13 (a new skill: `broken-references`; verification rule 7 becomes a stub)
+
+No action. Rule 7 of `~/.claude/standards/verification.md` (a broken reference has two causes with
+opposite repairs: the target was lost, or the subject it described was resolved) moves verbatim into
+a new skill, `broken-references`, which loads when a reference fails to resolve or before a bulk
+relink pass. The always-on file keeps a five-line stub that states the decision and names the skill,
+saving about 2 KB of every session's startup context. `corrections.md`'s pointer to rule 7 still
+resolves, to the stub.
+
 ## 2026-12-12 (the `uv run --script` tools and suites require Python 3.15; ACTION where uv finds none)
 
 **ACTION, on a machine whose uv cannot find or download a Python 3.15:** install one (where mise
