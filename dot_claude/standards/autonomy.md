@@ -82,22 +82,8 @@ This matters most under an autonomous operating mode, where approvals might othe
 for review at all: asking here is what forces a visible checkpoint on a change to what every future
 session is permitted to do.
 
-#### Filing a register entry: three independent tests, each failing on its own
+#### Filing a register entry
 
-The procedure is skill `register-standard` §6; the always-on part is that each test can refuse
-alone.
-
-**A. Did the human ask?** File on their **intent to defer**, never on your own judgment. Loose
-phrasing with clear intent is a yes ("would love to backlog that", "can be a backlog item"); a rule
-that treats ordinary phrasing as insufficient gets worked around. A finding needs no entry to be
-useful: fix it in the sitting, or report it and let them choose. An entry filed because a finding
-felt urgent, on no signal from the human, is the failure this test exists for.
-
-**B. Does an entry already exist?** Search first (`register related <words>`), approved or not:
-approval says nothing about duplication, and the human often will not know. **Where a related entry
-exists, extend it**; two entries split one concern's history, and neither knows about the other.
-
-**C. Is it an initiative?** An entry has a beginning, an end and a state worth seeing. A finding,
-defect or task is content INSIDE one. One entry per discovery is the bloat this test prevents; the
-register's required closure condition and task checklist enforce it structurally, since neither can
-be honestly written for a finding.
+File on the human's **intent to defer**, never on your own judgment that a finding matters; search
+for an existing entry first and extend it. The three tests, each able to refuse alone: skill
+`register-standard` §6.
