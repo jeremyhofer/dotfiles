@@ -587,7 +587,10 @@ def test_request_queues_one_file(fleet):
 @pytest.mark.parametrize("verb", ["dedupe", "clean", "place"])
 def test_request_refuses_verb(fleet, verb):
     r = fleet.request(verb, "alpha-canonical", "--reason", "x", "--as", "alpha-canonical")
-    assert r.status != 0 and not fleet.queued(), "request refuses verb '%s': %s" % (verb, r.out)
+    # The refusal must be the verb check's own: a self-request is also refused by request-own-verbs,
+    # so a bare non-zero exit stays green with the verb check removed (its mutant, below).
+    assert r.status != 0 and "cannot be requested" in r.out and not fleet.queued(), \
+        "request refuses verb '%s': %s" % (verb, r.out)
 
 
 @pytest.mark.parametrize("flag", ["--force", "--stub"])
