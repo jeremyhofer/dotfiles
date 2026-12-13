@@ -32,6 +32,17 @@ Entries are newest first.
 
 ---
 
+## 2026-12-13 (python39-lint: a tool refusing what Python 3.9 cannot load; nothing to do)
+
+Nothing to do. The check in `tests/test-python39-syntax.sh` (a `match` statement, an `X | Y`
+annotation without `from __future__ import annotations`, a top-level `import tomllib`) is now the
+deployed tool `python39-lint`, so a repository's own `.githooks/pre-commit` can run it:
+`python39-lint --tracked [--exclude GLOB]...` checks every tracked file with a `#!/usr/bin/env
+python3` or `#!/usr/bin/python3` shebang, and `python39-lint FILE...` the named ones. Exit 0 clean, 1
+findings, 2 an unreadable file or one that does not parse. On a Python 3.12 or later runner it also
+refuses an f-string replacement field holding a backslash or the f-string's own quote, which 3.11
+and earlier cannot read. The base's test calls the tool and selects the same files as before.
+
 ## 2026-12-13 (a new skill: `broken-references`; verification rule 7 becomes a stub)
 
 No action. Rule 7 of `~/.claude/standards/verification.md` (a broken reference has two causes with

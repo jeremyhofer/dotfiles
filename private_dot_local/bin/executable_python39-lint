@@ -1,0 +1,230 @@
+#!/usr/bin/env python3
+"""python39-lint: refuse the constructs Python 3.9 cannot load in a Python tool.
+
+usage: python39-lint FILE...
+       python39-lint --tracked [--exclude GLOB]...
+
+WHY. macOS ships Python 3.9 as /usr/bin/python3, and a git hook may meet that interpreter before
+any other (a GUI git client, an IDE, launchd). A tool that fails to load there fails every commit
+whose hook calls it. This tool parses the named files with the python3 running it, which needs no
+Python 3.9, and refuses what 3.9 would refuse at load:
+
+  * a `match` statement (3.10);
+  * an `X | Y` union in an annotation, unless the file has `from __future__ import annotations`
+    (3.9 evaluates annotations when the module loads, and `|` between types is 3.10);
+  * an `import tomllib` (or `from tomllib import ...`) at the top level of the module (3.11): it
+    fails the tool at load, so a tool that reads TOML imports it inside the function that needs it
+    and fails only that run;
+  * on a Python 3.12 or later runner only: an f-string whose replacement field holds a backslash or
+    reuses the f-string's own quote (`f"{'\\n'.join(x)}"`, `f"{d["k"]}"`). 3.12 reads both, 3.11
+    and earlier cannot, and `ast.parse` accepts them there. The check reads the tokenizer's
+    f-string tokens, which earlier Pythons do not emit, so on those it reports nothing for this form.
+
+MODES.
+  FILE...     check the named files. At least one is required.
+  --tracked   run inside a git repository: check every tracked file (`git ls-files`) whose first
+              line is `#!/usr/bin/env python3` or `#!/usr/bin/python3`. Any other shebang (notably
+              `uv run --script`, which brings its own Python) and any file without one is skipped,
+              as is a tracked path missing from the working tree. `--exclude GLOB` (repeatable)
+              skips paths whose repository-relative path matches the glob (`*` also crosses
+              slashes), for a test fixture that is bad on purpose. Matching no file is clean: the
+              output says 0 files were checked.
+
+OUTPUT. One `path:line: message` line per finding on stdout, then `N file(s) checked, M
+problem(s)`.
+
+EXIT CODES. 0 clean; 1 at least one finding; 2 a usage or reader error: no FILE and no --tracked,
+an unreadable file, --tracked outside a git repository, or a file that does not parse at all on
+the running Python (the message names that Python's version).
+
+WHAT IT CANNOT SEE. It parses; it does not run. A call that exists only from 3.10 on, inside a
+function body (a 3.10-only keyword argument, a newer standard-library function), loads fine and
+fails when called; that needs a 3.9 interpreter. On a Python before 3.12 the f-string form above is
+not checked.
+
+Standard library only, and itself loadable on Python 3.9.
+"""
+from __future__ import annotations
+
+import ast
+import fnmatch
+import io
+import re
+import subprocess
+import sys
+import tokenize
+
+SHEBANG = re.compile(rb"#!\s*/usr/bin/(env\s+)?python3(\s|$)")
+FSTRING_TOKENS = hasattr(tokenize, "FSTRING_START")
+
+
+def delimiter(text):
+    """The quote delimiter (`"`, `'`, or a triple) of a string or f-string start token."""
+    body = text.lstrip("rRbBuUfF")
+    return body[:3] if body[:3] in ('"""', "'''") else body[:1]
+
+
+def fstring_findings(source):
+    """(line, message) for each replacement field using a 3.12-only form. Needs 3.12+ tokens."""
+    found = []
+    # Each open f-string: [delimiter, brace depth in its fields, True if opened inside a field].
+    stack = []
+    try:
+        tokens = list(tokenize.generate_tokens(io.StringIO(source).readline))
+    except (tokenize.TokenError, SyntaxError):
+        return found
+    for tok in tokens:
+        kind, text, line = tok.type, tok.string, tok.start[0]
+        inside = bool(stack) and stack[-1][1] > 0
+        if kind == tokenize.FSTRING_START:
+            delim = delimiter(text)
+            if inside and any(delim == frame[0] for frame in stack):
+                found.append((line, "an f-string nested in a replacement field reuses an enclosing "
+                                    "quote, which needs Python 3.12"))
+            stack.append([delim, 0, inside])
+        elif kind == tokenize.FSTRING_END:
+            stack.pop()
+        elif kind == tokenize.FSTRING_MIDDLE:
+            if stack and stack[-1][2] and "\\" in text:
+                found.append((line, "a backslash inside a replacement field's nested f-string "
+                                    "needs Python 3.12"))
+        elif kind == tokenize.STRING and inside:
+            if "\\" in text:
+                found.append((line, "a backslash inside an f-string replacement field needs "
+                                    "Python 3.12"))
+            elif any(delimiter(text) == frame[0] for frame in stack):
+                found.append((line, "an f-string replacement field reuses the f-string's own "
+                                    "quote, which needs Python 3.12"))
+        elif kind == tokenize.OP and stack:
+            if text == "{":
+                stack[-1][1] += 1
+            elif text == "}" and stack[-1][1] > 0:
+                stack[-1][1] -= 1
+    return found
+
+
+def check_source(path, source):
+    """The findings for one file's text, as (line, message); raises SyntaxError if it won't parse."""
+    tree = ast.parse(source, path)
+    found = []
+    future = any(isinstance(n, ast.ImportFrom) and n.module == "__future__"
+                 and any(a.name == "annotations" for a in n.names) for n in tree.body)
+    for node in tree.body:
+        if isinstance(node, ast.Import):
+            names = [a.name for a in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            names = [node.module]
+        else:
+            names = []
+        if "tomllib" in names:
+            found.append((node.lineno, "a top-level `import tomllib` fails the tool at load on "
+                                       "Python 3.9; import it in the function that reads TOML"))
+    # ast.Match exists from 3.10; under 3.9 itself a match statement cannot even parse.
+    match_type = getattr(ast, "Match", None)
+    for node in ast.walk(tree):
+        if match_type is not None and isinstance(node, match_type):
+            found.append((node.lineno, "a match statement needs Python 3.10"))
+        anns = []
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            args = node.args
+            anns = [a.annotation for a in args.posonlyargs + args.args + args.kwonlyargs]
+            anns += [args.vararg.annotation if args.vararg else None,
+                     args.kwarg.annotation if args.kwarg else None, node.returns]
+        elif isinstance(node, ast.AnnAssign):
+            anns = [node.annotation]
+        if future:
+            continue
+        for ann in anns:
+            if ann is not None and any(isinstance(n, ast.BinOp) and isinstance(n.op, ast.BitOr)
+                                       for n in ast.walk(ann)):
+                found.append((ann.lineno, "an `X | Y` annotation needs `from __future__ import "
+                                          "annotations` on Python 3.9"))
+    if FSTRING_TOKENS:
+        found.extend(fstring_findings(source))
+    return sorted(found)
+
+
+def tracked_files(excludes):
+    try:
+        out = subprocess.run(["git", "ls-files", "-z"], capture_output=True, check=True).stdout
+    except (OSError, subprocess.CalledProcessError) as err:
+        detail = getattr(err, "stderr", b"") or b""
+        raise SystemExit("python39-lint: --tracked needs a git repository: "
+                         + (detail.decode(errors="replace").strip() or str(err))) from None
+    files = []
+    for rel in out.decode("utf-8", "surrogateescape").split("\0"):
+        if not rel or any(fnmatch.fnmatchcase(rel, g) for g in excludes):
+            continue
+        try:
+            with open(rel, "rb") as fh:
+                first = fh.readline(200)
+        except OSError:
+            continue  # deleted in the working tree, or a link to nothing: not a tool to check
+        if SHEBANG.match(first):
+            files.append(rel)
+    return files
+
+
+def main(argv):
+    files, excludes, tracked = [], [], False
+    args = iter(argv)
+    for arg in args:
+        if arg in ("-h", "--help"):
+            print(__doc__.strip())
+            return 0
+        if arg == "--tracked":
+            tracked = True
+        elif arg == "--exclude":
+            glob = next(args, None)
+            if glob is None:
+                print("python39-lint: --exclude needs a glob", file=sys.stderr)
+                return 2
+            excludes.append(glob)
+        elif arg.startswith("--exclude="):
+            excludes.append(arg.split("=", 1)[1])
+        elif arg.startswith("-") and arg != "-":
+            print(f"python39-lint: unknown option {arg}; see --help", file=sys.stderr)
+            return 2
+        else:
+            files.append(arg)
+    if tracked and files:
+        print("python39-lint: --tracked takes no FILE arguments; usage: python39-lint FILE... | "
+              "--tracked [--exclude GLOB]...", file=sys.stderr)
+        return 2
+    if excludes and not tracked:
+        print("python39-lint: --exclude applies to --tracked only", file=sys.stderr)
+        return 2
+    if not tracked and not files:
+        print("python39-lint: usage: python39-lint FILE... | --tracked [--exclude GLOB]... "
+              "(see --help)", file=sys.stderr)
+        return 2
+    if tracked:
+        try:
+            files = tracked_files(excludes)
+        except SystemExit as err:
+            print(err.code, file=sys.stderr)
+            return 2
+    problems = 0
+    for path in files:
+        try:
+            with open(path, encoding="utf-8") as fh:
+                source = fh.read()
+        except (OSError, UnicodeDecodeError) as err:
+            print(f"python39-lint: cannot read {path}: {err}", file=sys.stderr)
+            return 2
+        try:
+            found = check_source(path, source)
+        except (SyntaxError, ValueError) as err:
+            print(f"python39-lint: {path} does not parse on Python "
+                  f"{sys.version_info[0]}.{sys.version_info[1]}, the one running this check: {err}",
+                  file=sys.stderr)
+            return 2
+        for line, message in found:
+            print(f"{path}:{line}: {message}")
+        problems += len(found)
+    print(f"{len(files)} file(s) checked, {problems} problem(s)")
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
