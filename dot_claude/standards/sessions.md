@@ -17,10 +17,7 @@ asymmetry is the reason: letting one finish costs only tokens already committed,
 it is irreversible and discards everything it has accumulated. When one option is reversible and
 the other is not, a debatable reading is grounds to ask, not to act. If running work looks
 genuinely expensive against a nearly exhausted usage window, **name what is running and what
-stopping it would cost, and let the user decide**; never make that call silently. Measured: an agent
-killed at a hard gate, after two of its three sweeps had already returned into its context, lost
-the synthesis; the inputs survived only because a stopped agent can be resumed from its transcript,
-which formed no part of the reasoning that killed it. The subagents could have continued.
+stopping it would cost, and let the user decide**; never make that call silently.
 
 **Writing a handoff and stopping the session are RECYCLING steps**, conditional on a successor
 actually reading the handoff. A pause that ends with this session continuing needs neither.
