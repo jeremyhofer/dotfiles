@@ -54,13 +54,10 @@ about quoting or field shape, agrees with the original and reads as confirmation
 chosen. The mirror failure is cheaper — loosen too far and you over-match on content added since,
 which is visible because the number is obviously wrong.
 
-**When the operation destroyed the list you need to check against, the transcript usually still
-holds it.** A move, prune or rewrite deletes exactly the "before" state its verification needs,
-leaving only the acting session's own account, which cannot fail. Every `Edit`/`Write` is journaled
-in `~/.claude/projects/<project-key>/<session-id>.jsonl` as a `structuredPatch` carrying the removed
-lines verbatim, produced by the diff engine rather than by the session, so it is an independent
-record. Search it for a distinctive real value, not a section header (headers recur in fixtures),
-and state the residual: a recovered index covers indexed items only.
+**When the operation destroyed the list you need to check against, the transcript still holds it:**
+every `Edit`/`Write` is journaled in `~/.claude/projects/<project-key>/<session-id>.jsonl` as a
+`structuredPatch` carrying the removed lines verbatim, a record the session did not write. Search it
+for a distinctive real value, not a header, and state what it cannot cover.
 
 ### 3. A green control must be re-measured adjacent in time
 
