@@ -32,6 +32,14 @@ Entries are newest first.
 
 ---
 
+## 2026-12-14 (writing-standard: a skill for short, single-reading text; nothing to do)
+
+Nothing to do. The new skill `writing-standard` holds the limits for text a session writes: at
+most 25 words in a sentence that describes and 20 in one that instructs, a list of banned vague
+words, and the form of a rule, a procedure, a decision record, a status and a message. It deploys
+with the other skills at the next apply. No check enforces the limits yet. Leave it out on one
+machine with `skipSkills`.
+
 ## 2026-12-13 (python39-lint: a tool refusing what Python 3.9 cannot load; nothing to do)
 
 Nothing to do. The check in `tests/test-python39-syntax.sh` (a `match` statement, an `X | Y`
