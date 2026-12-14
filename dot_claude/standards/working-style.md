@@ -96,6 +96,13 @@ were answered. Engagement, explanation, or simple non-objection is never itself 
 decision as settled only on an explicit affirmative to that specific item, and say "pending your
 confirmation" until it arrives.
 
+### The writing standard's core limits, in everything a session writes
+
+Put one idea in a sentence. Use at most 25 words in a sentence that describes and 20 in one that
+instructs. Use at most 6 sentences in a paragraph. Start with the conclusion. Invoke skill
+`writing-standard` before writing a document, a rule or a dispatch. It holds the full standard and
+says what brevity must not cut.
+
 ### Keep responses brief
 
 Lead with the answer or the decision needed; cut preamble and recaps. One recommendation, not a
