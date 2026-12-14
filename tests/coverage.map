@@ -86,6 +86,10 @@ slow test-fleet-readout.py
 # git-lockfile-lint: slow on the Mac only, 63 s in the home Mac's nightly of 2026-12-12 05:36; under 60 s
 # in the workstation's of 03:59, so `nightly` there may print that this declaration measured fast.
 slow test-git-lockfile-lint.py
+# image-bump: 72 s in the workstation's nightly of 2026-12-14 and 67 s in the home Mac's, both uncached
+# with its mutants, at f32292f; it grew with the built-image kind's cases (2026-12-08). Not critical: a
+# failure stops no commit, launch or apply, so it runs in post-apply.
+slow test-image-bump.py
 
 # --- the apply's critical suites: these slow suites stay in pre-apply ------------------------------
 # Decided 2026-12-01: fast and mission-critical suites stay in pre; the other slow suites are
