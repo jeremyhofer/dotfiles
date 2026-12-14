@@ -1,17 +1,18 @@
 ---
 name: writing-standard
-description: Use before writing or editing text that a person or another session reads. That covers a rule in a context file or a skill, a procedure or runbook, a decision record, a work entry, a handoff, a spec, a research note, a dispatch prompt, an agent definition, a subagent's report, a pull request description, a commit message body, a code comment and a message to the user. Also fires on "too wordy", "make this shorter", "tighten this" and "state it as a rule". Covers the limits for every sentence, the banned words, the forms of a rule, a procedure, a decision record and a work entry, where a rule's reason goes, and what brevity must not cut.
+description: Use before writing or editing text that a person or another session reads. That covers text that instructs: a rule in a context file or a skill, an agent definition, a dispatch prompt. It covers records: a decision record, a work entry, a handoff, a spec, a research note, a procedure or runbook. It covers reports and messages: a subagent's report, a pull request description, a commit message body, a code comment, a message to the user. It also fires on "too wordy", "make this shorter", "tighten this" and "state it as a rule". The skill gives the limits for every sentence and the banned words. It gives the forms of a rule, a procedure, a decision record and a work entry. It says where a rule's reason goes and what brevity must not cut.
 ---
 
 # Writing standard: short sentences, one reading each
 
-A session pays for every word it loads, and the user may hear the text read aloud. Write what
+A session pays for every word it loads, and some users hear the text read aloud. Write what
 the reader needs to act, to decide or to understand, and nothing else. Give each sentence one
 reading.
 
-The limits come from controlled languages used in aerospace and systems engineering. The sources
-are Simplified Technical English (ASD-STE100), the EARS requirement templates, and the
-requirement rules of INCOSE and NASA. This is an adaptation, not a certified form of any of them.
+The limits come from controlled languages used in aerospace and systems engineering. Two sources
+were read directly: the EARS requirement templates and NASA's requirement rules. Two were read
+through published summaries only: Simplified Technical English (ASD-STE100) and INCOSE's
+requirement rules. This is an adaptation, not a certified form of any of them.
 
 Scope:
 
@@ -62,7 +63,7 @@ Each of these also has exact uses: "a later step", "statistically significant". 
 
 ## 3. A rule
 
-A rule is one line. A condition comes first, then one action.
+A rule is one line with one action. Where the rule has a condition, the condition comes first.
 
 | The rule applies | Form | Example |
 | --- | --- | --- |
@@ -93,7 +94,7 @@ After, three rules:
 
 - When every reasonable option works, choose one without asking.
 - When you choose, write one line: the choice and the reason.
-- After the choice, continue the work.
+- When you have written the line, continue the work.
 
 ## 4. A procedure
 
@@ -126,13 +127,15 @@ Write decision text that binds other work as rules (section 3).
 ## 6. A work entry and a handoff
 
 - State what is true now, then the next action, then what blocks it.
-- Use fixed fields in a fixed order. Do not narrate how the work went.
+- Where the repository defines an entry format, use its fields in its order.
+- Do not narrate how the work went.
 - Point to a record. Do not copy it.
 
 ## 7. A message to the user
 
 - Put the answer or the conclusion first.
-- Where the user may hear the message read aloud, use no table and no nested list.
+- Where your instructions say the user hears messages read aloud, use no table and no nested
+  list.
 
 This standard sets a message's sentences. The session's other rules set where an ask goes and
 how asks are grouped.
@@ -158,7 +161,7 @@ long sentence into fragments removes no content and can add words.
 2. Delete each item the reader needs neither to act, to decide, nor to understand.
 3. Put the conclusion first.
 4. Write each item in the form its section gives.
-5. Count the words of each sentence that runs past one line.
+5. Count the words of each sentence longer than 100 characters.
 6. Replace or delete each banned word.
 7. Run the repository's prose checks, where it has them.
 
