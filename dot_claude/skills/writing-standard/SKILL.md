@@ -1,6 +1,6 @@
 ---
 name: writing-standard
-description: Use before writing or editing text that a person or another session reads. That covers text that instructs: a rule in a context file or a skill, an agent definition, a dispatch prompt. It covers records: a decision record, a work entry, a handoff, a spec, a research note, a procedure or runbook. It covers reports and messages: a subagent's report, a pull request description, a commit message body, a code comment, a message to the user. It also fires on "too wordy", "make this shorter", "tighten this" and "state it as a rule". The skill gives the limits for every sentence and the banned words. It gives the forms of a rule, a procedure, a decision record and a work entry. It says where a rule's reason goes and what brevity must not cut.
+description: Use before writing or editing text that a person or another session reads. That covers text that instructs: a rule in a context file or a skill, an agent definition, a dispatch prompt. It covers records: a decision record, a work entry, a handoff, a spec, a research note, a procedure or runbook. It covers reports and messages: a subagent's report, a pull request description, a commit message body, a code comment, a message to the user. It also fires on "too wordy", "make this shorter", "tighten this" and "state it as a rule". The skill gives the limits for every sentence and the banned words. It gives the forms of a rule, a procedure, a decision record and a work entry. It says where a rule's reason goes and what brevity must not cut. It gives the rules for rewriting existing text without losing a fact.
 ---
 
 # Writing standard: short sentences, one reading each
@@ -82,6 +82,8 @@ A rule is one line with one action. Where the rule has a condition, the conditio
 - Do not use "should" or "shall" in a rule or a step.
 - Put one action in a rule. Two actions that can be tested apart are two rules.
 - Close every list in a rule. "Such as" and "for example" leave the rule's reach unknown.
+- Where you do not hold the whole list, state the rule's reach in words. Then give the items
+  on a line labeled "Examples:".
 - Make the rule checkable: the result shows whether the reader followed it.
 - Keep the reason out of text that every session loads. Put it in the decision record the rule
   cites, or in a reasons file beside the loaded text.
@@ -166,3 +168,33 @@ long sentence into fragments removes no content and can add words.
 7. Run the repository's prose checks, where it has them.
 
 Where a repository wires a check for these limits, read its report in place of step 5.
+
+## 10. Rewriting existing text
+
+A rewrite must keep every operative fact. An operative fact is a rule, its condition, a required
+action, an exception, a definition, or a named failure pattern. A reason or an incident is one
+only where a reader acts differently without it.
+
+- Keep each instruction's strength. Do not turn "prefer" into "use".
+- Write a preference as "Prefer <action>." A preference is not an obligation.
+- Keep each instruction's act. "Ask what ran" and "name what ran" are two different acts.
+- Keep each condition with the instruction it limits.
+- When a sentence becomes a step, put its condition in that step.
+- Keep an open list open. State the rule's reach in words, then label the items "Examples:".
+- Keep each tool, command, path and setting that a rule names.
+- Keep each named failure pattern in the rule text. It is a definition, not a reason.
+- When you move a reason or an incident out, find each sentence that refers to it.
+- Rewrite that sentence to stand alone, or move it with the incident.
+- Keep each heading that another file cites, with its number.
+- Where a rule has parts, write the rule's line, then one bullet for each part.
+- Apply section 1 to a reasons file. Section 8 says what a reasons file keeps.
+
+Check the rewrite before you report it:
+
+1. List the original's operative facts, one to a line.
+2. Find each fact in the rewrite.
+3. Mark each fact kept, lost, weakened or changed.
+4. Correct each fact not marked kept.
+
+A lower word count does not show that a rewrite kept its facts. A reader who answers questions
+from the rewrite tests only the facts those questions ask for.
