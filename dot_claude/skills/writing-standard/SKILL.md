@@ -87,6 +87,8 @@ A rule is one line with one action. Where the rule has a condition, the conditio
 - Make the rule checkable: the result shows whether the reader followed it.
 - Keep the reason out of text that every session loads. Put it in the decision record the rule
   cites, or in a reasons file beside the loaded text.
+- When loaded text points to a reasons file, give the file's path. A reader cannot open "the
+  reasons file beside this one".
 
 Before, 34 words: "When there is a sensible default and any reasonable option genuinely works,
 pick it, say in one line what was chosen and why, and keep going; do not spend an interactive
@@ -181,6 +183,8 @@ only where a reader acts differently without it.
 - Keep each condition with the instruction it limits.
 - When a sentence becomes a step, put its condition in that step.
 - Keep an open list open. State the rule's reach in words, then label the items "Examples:".
+- Keep a closed list closed. Where the original states a list whole, do not label its items
+  "Examples:".
 - Keep each tool, command, path and setting that a rule names.
 - Keep each named failure pattern in the rule text. It is a definition, not a reason.
 - When you move a reason or an incident out, find each sentence that refers to it.
