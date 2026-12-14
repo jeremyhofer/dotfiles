@@ -29,6 +29,7 @@ brew "gh"
 brew "git-delta"         # git diff/pager syntax highlighting (gitconfig [core] pager + [interactive] diffFilter)
 brew "gitleaks"          # secret scanner. REQUIRED: the gitconfig secret-scan hook refuses every commit without it
 brew "codespell"         # the engine of us-spelling-lint. REQUIRED: its gitconfig hooks refuse every commit in a fleet-listed repository without it
+brew "vale"              # prose linter, for the limits of skill `writing-standard`. Optional: no hook refuses a commit without it. Arch installs it from 'extra'
 brew "lazygit"           # git TUI (LazyVim/snacks integration)
 # tuicr comes from homebrew-core, which carried 0.29.0 when checked on 2026-11-17; the author's own
 # tap (agavra/tap) stopped at 0.19.1 on 2026-07-13. Arch installs it from the official 'extra' repo.
