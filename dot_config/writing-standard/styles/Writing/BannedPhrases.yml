@@ -1,0 +1,99 @@
+# Checks skill `writing-standard`, section "2. Banned words", the first list: the phrases never
+# used in a rule or a step because each lets the reader skip the instruction. `etc.` is the 13th
+# phrase of that list and has its own rule (Etc), because its final period needs a different
+# pattern.
+#
+# Vale reads a space in a token as any run of whitespace, so a phrase split by a line break
+# still matches. The alert is on the line that holds the phrase's first word. A rule cannot tell
+# a rule or a step from other prose, so it reports the phrase wherever it appears.
+extends: existence
+message: "Remove '%s'. Write the condition it hides."
+level: warning
+ignorecase: true
+tokens:
+  - as appropriate
+  - as applicable
+  - as needed
+  - as required
+  - if necessary
+  - if possible
+  - where possible
+  - where practical
+  - to the extent possible
+  - and/or
+  - and so on
+  - including but not limited to
+tests:
+  - name: flags as appropriate
+    input: Run it as appropriate.
+    want: |
+      1:8:Writing.BannedPhrases:Remove 'as appropriate'. Write the condition it hides.
+  - name: flags as applicable
+    input: Run it as applicable.
+    want: |
+      1:8:Writing.BannedPhrases:Remove 'as applicable'. Write the condition it hides.
+  - name: flags as needed
+    input: Run it as needed.
+    want: |
+      1:8:Writing.BannedPhrases:Remove 'as needed'. Write the condition it hides.
+  - name: flags as required
+    input: Run it as required.
+    want: |
+      1:8:Writing.BannedPhrases:Remove 'as required'. Write the condition it hides.
+  - name: flags if necessary
+    input: Run it if necessary.
+    want: |
+      1:8:Writing.BannedPhrases:Remove 'if necessary'. Write the condition it hides.
+  - name: flags if possible
+    input: Run it if possible.
+    want: |
+      1:8:Writing.BannedPhrases:Remove 'if possible'. Write the condition it hides.
+  - name: flags where possible
+    input: Run it where possible.
+    want: |
+      1:8:Writing.BannedPhrases:Remove 'where possible'. Write the condition it hides.
+  - name: flags where practical
+    input: Run it where practical.
+    want: |
+      1:8:Writing.BannedPhrases:Remove 'where practical'. Write the condition it hides.
+  - name: flags to the extent possible
+    input: Run it to the extent possible.
+    want: |
+      1:8:Writing.BannedPhrases:Remove 'to the extent possible'. Write the condition it hides.
+  - name: flags and/or
+    input: Use A and/or B.
+    want: |
+      1:7:Writing.BannedPhrases:Remove 'and/or'. Write the condition it hides.
+  - name: flags and so on
+    input: Use pens, pencils and so on.
+    want: |
+      1:19:Writing.BannedPhrases:Remove 'and so on'. Write the condition it hides.
+  - name: flags including but not limited to
+    input: Use tools including but not limited to pens.
+    want: |
+      1:11:Writing.BannedPhrases:Remove 'including but not limited to'. Write the condition it hides.
+  - name: flags a capitalized phrase
+    input: As needed, run it.
+    want: |
+      1:1:Writing.BannedPhrases:Remove 'As needed'. Write the condition it hides.
+  - name: flags a phrase split across a line break
+    input: |
+      Run the check as
+      needed before the push.
+    want: |
+      1:15:Writing.BannedPhrases:Remove 'as needed'. Write the condition it hides.
+  - name: flags a long phrase split across two line breaks
+    input: |
+      Run the checks including but
+      not limited to the build
+      before the push.
+    want: |
+      1:16:Writing.BannedPhrases:Remove 'including but not limited to'. Write the condition it hides.
+  - name: passes a clean line
+    input: Run it after the build.
+    want: ''
+  - name: passes a clean line that wraps after as
+    input: |
+      Run the check as
+      soon as the build ends.
+    want: ''

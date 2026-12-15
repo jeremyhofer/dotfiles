@@ -32,6 +32,16 @@ Entries are newest first.
 
 ---
 
+## 2026-12-14 (writing-standard: Vale rules and their config; nothing to do)
+
+Nothing to do. The base now deploys a Vale configuration and nine rules for the skill
+`writing-standard` to `~/.config/writing-standard/`: `vale.ini` and `styles/Writing/`. They check
+the sentence, step and paragraph limits, the three banned-word lists, "should" and "shall", and the
+American spelling list that `us-spelling-lint` enforces. Every rule reports at level `warning`, so
+none refuses anything. Nothing uses them yet, and Vale's own config search never finds them: a
+caller passes `vale --config ~/.config/writing-standard/vale.ini FILE`. Vale itself comes from the
+`Brewfile` on a Mac and from the machine's package manager elsewhere. A private layer changes nothing.
+
 ## 2026-12-14 (writing-standard: a skill for short, single-reading text; nothing to do)
 
 Nothing to do. The new skill `writing-standard` holds the limits for text a session writes: at

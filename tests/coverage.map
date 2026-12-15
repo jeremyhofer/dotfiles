@@ -255,6 +255,9 @@ test-wt-config-gen.sh               private_dot_local/bin/executable_wt-config-g
 tree test-wt-config-gen.sh          **
 test-worktrees-subvolume.py         private_dot_local/bin/executable_worktrees-subvolume dot_config/worktrunk/base.toml.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/** tests/git-isolated.gitconfig
 test-wt-fetch-base.sh               private_dot_local/bin/executable_wt-fetch-base private_dot_local/bin/executable_wt-config-gen dot_config/worktrunk/base.toml.tmpl .chezmoitemplates/* .chezmoidata.yaml .chezmoidata/*
+# The Vale rules of the writing standard, and the generator of the American-spelling rule, which
+# loads the us-spelling-lint tool as a module for its word list.
+test-writing-standard-vale.py       dot_config/writing-standard/** tools/vale/gen-us-spelling.py private_dot_local/bin/executable_us-spelling-lint
 
 # --- setup/, run from the checkout -------------------------------------------------------------
 test-adopt-audit.sh                 setup/adopt-audit

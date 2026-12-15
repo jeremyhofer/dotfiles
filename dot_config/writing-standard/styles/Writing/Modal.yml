@@ -1,0 +1,34 @@
+# Checks skill `writing-standard`, section "3. A rule": do not use "should" or "shall" in a rule
+# or a step. Vale cannot tell a rule or a step from other prose, so the rule reports both words
+# wherever they appear; the writer judges whether the sentence is a rule. "shouldn't" is not
+# reported.
+extends: existence
+message: "Do not use '%s' in a rule or a step. Use 'must' or 'may'."
+level: warning
+ignorecase: true
+tokens:
+  - should
+  - shall
+tests:
+  - name: flags should
+    input: You should sign.
+    want: |
+      1:5:Writing.Modal:Do not use 'should' in a rule or a step. Use 'must' or 'may'.
+  - name: flags shall
+    input: It shall sign.
+    want: |
+      1:4:Writing.Modal:Do not use 'shall' in a rule or a step. Use 'must' or 'may'.
+  - name: flags should in a numbered step
+    input: |
+      1. The check should pass.
+    want: |
+      1:14:Writing.Modal:Do not use 'should' in a rule or a step. Use 'must' or 'may'.
+  - name: flags should after a line break
+    input: |
+      Every commit
+      should carry a signature.
+    want: |
+      2:1:Writing.Modal:Do not use 'should' in a rule or a step. Use 'must' or 'may'.
+  - name: passes must
+    input: You must sign.
+    want: ''

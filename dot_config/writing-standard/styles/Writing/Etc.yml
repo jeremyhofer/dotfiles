@@ -1,0 +1,26 @@
+# Checks skill `writing-standard`, section "2. Banned words", the first list: `etc.`, the 13th
+# phrase. It has its own rule because the token ends in a period, which Vale's default word
+# boundary does not accept. `nonword: true` makes the token a plain pattern, so it carries its
+# own boundary.
+extends: existence
+message: "Remove '%s'. List every item."
+level: warning
+ignorecase: true
+nonword: true
+tokens:
+  - '\betc\.'
+tests:
+  - name: flags etc.
+    input: Use pens, pencils, etc. today.
+    want: |
+      1:20:Writing.Etc:Remove 'etc.'. List every item.
+  - name: flags Etc.
+    input: Etc. is not a list.
+    want: |
+      1:1:Writing.Etc:Remove 'Etc.'. List every item.
+  - name: passes a word that holds etc inside it
+    input: Use the fetch command, then the setcover script.
+    want: ''
+  - name: passes a clean line
+    input: Use pens and pencils.
+    want: ''

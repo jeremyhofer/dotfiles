@@ -1,0 +1,55 @@
+# Checks skill `writing-standard`, section "2. Banned words", the third list: the words to delete
+# when they add no fact. The rule reports every use, because Vale cannot tell a word that adds a
+# fact from one that does not.
+extends: existence
+message: "Delete '%s' where it adds no fact."
+level: warning
+ignorecase: true
+tokens:
+  - just
+  - really
+  - genuinely
+  - simply
+  - actually
+  - very
+  - clearly
+  - basically
+tests:
+  - name: flags just
+    input: Just run it.
+    want: |
+      1:1:Writing.FillerWords:Delete 'Just' where it adds no fact.
+  - name: flags really
+    input: Run it really fast.
+    want: |
+      1:8:Writing.FillerWords:Delete 'really' where it adds no fact.
+  - name: flags genuinely
+    input: Run it genuinely fast.
+    want: |
+      1:8:Writing.FillerWords:Delete 'genuinely' where it adds no fact.
+  - name: flags simply
+    input: Run it simply.
+    want: |
+      1:8:Writing.FillerWords:Delete 'simply' where it adds no fact.
+  - name: flags actually
+    input: It actually runs.
+    want: |
+      1:4:Writing.FillerWords:Delete 'actually' where it adds no fact.
+  - name: flags very
+    input: Run it very fast.
+    want: |
+      1:8:Writing.FillerWords:Delete 'very' where it adds no fact.
+  - name: flags clearly
+    input: It clearly runs.
+    want: |
+      1:4:Writing.FillerWords:Delete 'clearly' where it adds no fact.
+  - name: flags basically
+    input: It basically runs.
+    want: |
+      1:4:Writing.FillerWords:Delete 'basically' where it adds no fact.
+  - name: passes a word that holds a filler inside it
+    input: The adjusted justice review is verified.
+    want: ''
+  - name: passes a clean line
+    input: Run it after the build.
+    want: ''

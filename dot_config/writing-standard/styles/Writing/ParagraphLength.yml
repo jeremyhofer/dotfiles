@@ -1,0 +1,32 @@
+# Checks skill `writing-standard`, section 1 ("Every sentence"): at most 6 sentences in a
+# paragraph. Vale counts the sentences with its own splitter, which can split wrongly after an
+# abbreviation such as `etc.` or `Fig.`. A list item is read as a paragraph as well.
+extends: metric
+message: "%s sentences in one paragraph. Use at most 6."
+level: warning
+scope: [paragraph, list]
+formula: sentences
+condition: "> 6"
+tests:
+  - name: flags a paragraph of 7 sentences
+    input: |
+      One. Two. Three. Four. Five. Six. Seven.
+    want: |
+      1:1:Writing.ParagraphLength:7.00 sentences in one paragraph. Use at most 6.
+  - name: passes a paragraph of 6 sentences
+    input: |
+      One. Two. Three. Four. Five. Six.
+    want: ''
+  - name: flags a hard-wrapped paragraph of 7 sentences
+    input: |
+      One. Two. Three.
+      Four. Five.
+      Six. Seven.
+    want: |
+      3:1:Writing.ParagraphLength:7.00 sentences in one paragraph. Use at most 6.
+  - name: passes a hard-wrapped paragraph of 6 sentences
+    input: |
+      One. Two. Three.
+      Four. Five.
+      Six.
+    want: ''

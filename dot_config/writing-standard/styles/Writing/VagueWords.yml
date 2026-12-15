@@ -1,0 +1,84 @@
+# Checks skill `writing-standard`, section "2. Banned words", the second list: the words to
+# replace when you hold the fact they hide (a count, a size with its unit, a date or an event, the
+# check that shows it). The skill says each also has exact uses, such as "a later step", so this
+# rule reports and the writer decides.
+extends: existence
+message: "Replace '%s' with the fact it hides, where you hold it."
+level: warning
+ignorecase: true
+tokens:
+  - several
+  - various
+  - many
+  - a few
+  - a number of
+  - significant
+  - substantial
+  - soon
+  - later
+  - recently
+  - properly
+  - correctly
+  - adequately
+tests:
+  - name: flags several
+    input: Run several checks.
+    want: |
+      1:5:Writing.VagueWords:Replace 'several' with the fact it hides, where you hold it.
+  - name: flags various
+    input: Run various checks.
+    want: |
+      1:5:Writing.VagueWords:Replace 'various' with the fact it hides, where you hold it.
+  - name: flags many
+    input: Run many checks.
+    want: |
+      1:5:Writing.VagueWords:Replace 'many' with the fact it hides, where you hold it.
+  - name: flags a few
+    input: Run a few checks.
+    want: |
+      1:5:Writing.VagueWords:Replace 'a few' with the fact it hides, where you hold it.
+  - name: flags a number of
+    input: Run a number of checks.
+    want: |
+      1:5:Writing.VagueWords:Replace 'a number of' with the fact it hides, where you hold it.
+  - name: flags significant
+    input: The gain is significant.
+    want: |
+      1:13:Writing.VagueWords:Replace 'significant' with the fact it hides, where you hold it.
+  - name: flags substantial
+    input: The gain is substantial.
+    want: |
+      1:13:Writing.VagueWords:Replace 'substantial' with the fact it hides, where you hold it.
+  - name: flags soon
+    input: Run it soon.
+    want: |
+      1:8:Writing.VagueWords:Replace 'soon' with the fact it hides, where you hold it.
+  - name: flags later
+    input: Run it later.
+    want: |
+      1:8:Writing.VagueWords:Replace 'later' with the fact it hides, where you hold it.
+  - name: flags recently
+    input: It changed recently.
+    want: |
+      1:12:Writing.VagueWords:Replace 'recently' with the fact it hides, where you hold it.
+  - name: flags properly
+    input: Run it properly.
+    want: |
+      1:8:Writing.VagueWords:Replace 'properly' with the fact it hides, where you hold it.
+  - name: flags correctly
+    input: Run it correctly.
+    want: |
+      1:8:Writing.VagueWords:Replace 'correctly' with the fact it hides, where you hold it.
+  - name: flags adequately
+    input: Run it adequately.
+    want: |
+      1:8:Writing.VagueWords:Replace 'adequately' with the fact it hides, where you hold it.
+  - name: flags a phrase split across a line break
+    input: |
+      Run the checks in a
+      number of places.
+    want: |
+      1:19:Writing.VagueWords:Replace 'a number of' with the fact it hides, where you hold it.
+  - name: passes a clean line
+    input: Run the three checks after the build.
+    want: ''

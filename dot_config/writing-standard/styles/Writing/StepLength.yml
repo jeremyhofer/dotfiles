@@ -1,0 +1,39 @@
+# Checks skill `writing-standard`, section 1 ("Every sentence"): at most 20 words in a sentence
+# that instructs, and section 4 ("A procedure"): one action in a numbered step. The rule reads each
+# sentence inside a numbered list item. Vale cannot tell an instructing sentence outside a list
+# from a describing one, so no limit of 20 applies there.
+#
+# A word is a run of non-space characters, as in SentenceLength.
+extends: occurrence
+message: "%s words in one step. Use at most 20."
+level: warning
+scope: 'sentence & doc(ol > li)'
+max: 20
+token: '\S+'
+tests:
+  - name: flags a step of 21 words
+    input: |
+      1. One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty alpha.
+    want: |
+      1:4:Writing.StepLength:21 words in one step. Use at most 20.
+  - name: passes a step of 20 words
+    input: |
+      1. One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty.
+    want: ''
+  - name: flags a hard-wrapped step of 21 words
+    input: |
+      1. One two three four five six seven eight nine ten eleven
+         twelve thirteen fourteen fifteen sixteen seventeen eighteen
+         nineteen twenty alpha.
+    want: |
+      1:4:Writing.StepLength:21 words in one step. Use at most 20.
+  - name: passes a hard-wrapped step of 20 words
+    input: |
+      1. One two three four five six seven eight nine ten eleven
+         twelve thirteen fourteen fifteen sixteen seventeen eighteen
+         nineteen twenty.
+    want: ''
+  - name: passes a bullet of 21 words
+    input: |
+      - One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty alpha.
+    want: ''
