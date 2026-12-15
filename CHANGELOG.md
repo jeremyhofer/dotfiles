@@ -35,7 +35,9 @@ Entries are newest first.
 ## 2026-12-14 (writing-standard: Vale rules and their config; nothing to do)
 
 Nothing to do. The base now deploys a Vale configuration and nine rules for the skill
-`writing-standard` to `~/.config/writing-standard/`: `vale.ini` and `styles/Writing/`. They check
+`writing-standard` to `~/.config/writing-standard/`: `vale.ini` and `styles/Writing/`, which holds
+`SentenceLength.yml`, `StepLength.yml`, `ParagraphLength.yml`, `BannedPhrases.yml`, `Etc.yml`,
+`VagueWords.yml`, `FillerWords.yml`, `Modal.yml` and the generated `UsSpelling.yml`. They check
 the sentence, step and paragraph limits, the three banned-word lists, "should" and "shall", and the
 American spelling list that `us-spelling-lint` enforces. Every rule reports at level `warning`, so
 none refuses anything. Nothing uses them yet, and Vale's own config search never finds them: a
