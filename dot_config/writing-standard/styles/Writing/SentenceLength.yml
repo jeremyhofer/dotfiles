@@ -2,15 +2,19 @@
 # that describes. Vale cannot tell a describing sentence from an instructing one, so this limit
 # applies to every sentence; StepLength holds the stricter limit for a numbered step.
 #
-# A word is a run of non-space characters, so a path, a command or an identifier counts as one
-# word, as the skill says. Vale replaces a code span or a URL with asterisks before a rule reads
-# it, so each of those is one word as well.
+# A word is a run of non-space characters that holds a letter, a digit, an underscore or an
+# asterisk. A path, a command or an identifier is one word, as the skill says. Vale replaces a code
+# span or a URL with asterisks before a rule reads it, so each of those is one word as well. A lone
+# dash, arrow or other mark of punctuation (`-`, `--`, `->`, `=>`, an em dash) is not a word.
+#
+# A block quote is out of scope: the skill does not apply to a quotation. The config excludes only a
+# block quote; text in quotation marks inside a sentence still counts (see vale.ini).
 extends: occurrence
 message: "%s words in one sentence. Use at most 25."
 level: warning
-scope: sentence
+scope: 'sentence & ~doc(blockquote)'
 max: 25
-token: '\S+'
+token: '\S*[\p{L}\p{N}_*]\S*'
 tests:
   - name: flags a sentence of 26 words
     input: One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty alpha beta gamma delta epsilon zeta.
@@ -35,3 +39,21 @@ tests:
   - name: counts a path and a code span as one word each
     input: Read docs/reference/architecture.md and run `wt remove --no-hooks --foreground` then one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen.
     want: ''
+  - name: does not count a lone dash or arrow as a word
+    input: One two three four five six seven eight nine ten eleven twelve — thirteen fourteen fifteen sixteen -- seventeen eighteen nineteen twenty - alpha beta -> gamma delta => epsilon.
+    want: ''
+  - name: counts the words around a lone dash
+    input: One two three four five six seven eight nine ten eleven twelve — thirteen fourteen fifteen sixteen -- seventeen eighteen nineteen twenty - alpha beta -> gamma delta => epsilon zeta.
+    want: |
+      1:1:Writing.SentenceLength:26 words in one sentence. Use at most 25.
+  - name: passes a block quote of 26 words
+    input: |
+      > One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty alpha beta gamma delta epsilon zeta.
+    want: ''
+  - name: flags the paragraph after a block quote of 26 words
+    input: |
+      > One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty alpha beta gamma delta epsilon zeta.
+
+      One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty alpha beta gamma delta epsilon zeta.
+    want: |
+      3:1:Writing.SentenceLength:26 words in one sentence. Use at most 25.

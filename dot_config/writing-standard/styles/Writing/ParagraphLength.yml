@@ -1,10 +1,11 @@
 # Checks skill `writing-standard`, section 1 ("Every sentence"): at most 6 sentences in a
 # paragraph. Vale counts the sentences with its own splitter, which can split wrongly after an
-# abbreviation such as `etc.` or `Fig.`. A list item is read as a paragraph as well.
+# abbreviation such as `etc.` or `Fig.`. A list item is read as a paragraph as well. A block quote
+# is out of scope: the skill does not apply to a quotation.
 extends: metric
 message: "%s sentences in one paragraph. Use at most 6."
 level: warning
-scope: [paragraph, list]
+scope: [paragraph & ~doc(blockquote), list & ~doc(blockquote)]
 formula: sentences
 condition: "> 6"
 tests:
@@ -30,3 +31,18 @@ tests:
       Four. Five.
       Six.
     want: ''
+  - name: passes a block quote whose second paragraph has 7 sentences
+    input: |
+      > Short.
+      >
+      > One. Two. Three. Four. Five. Six. Seven.
+    want: ''
+  - name: flags the paragraph after a block quote
+    input: |
+      > Short.
+      >
+      > One. Two. Three. Four. Five. Six. Seven.
+
+      One. Two. Three. Four. Five. Six. Seven.
+    want: |
+      5:1:Writing.ParagraphLength:7.00 sentences in one paragraph. Use at most 6.

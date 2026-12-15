@@ -155,6 +155,16 @@ Run the check after the build. Sign every commit. The tool reports the result.
 
 One. Two. Three. Four. Five. Six.
 
+{words(12)} — {words(6)} -- {words(5)} -> {"alpha"} => {"bravo"}.
+
+> {words(30)}.
+>
+> One. Two. Three. Four. Five. Six. Seven.
+
+4. Run the apply.
+
+   - {words(21)}.
+
 ```text
 Run it as needed, several times, and so on. The colour should be fine.
 ```

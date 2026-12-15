@@ -3,13 +3,15 @@
 # sentence inside a numbered list item. Vale cannot tell an instructing sentence outside a list
 # from a describing one, so no limit of 20 applies there.
 #
-# A word is a run of non-space characters, as in SentenceLength.
+# A word is counted as in SentenceLength: a lone dash or arrow is not one. A bullet nested under a
+# numbered step is not a step and is left to SentenceLength, and a block quote is out of scope. A
+# numbered sub-step, or a numbered step nested under a bullet, is a step.
 extends: occurrence
 message: "%s words in one step. Use at most 20."
 level: warning
-scope: 'sentence & doc(ol > li)'
+scope: 'sentence & doc(ol > li) & ~doc(ol > li > ul) & ~doc(blockquote)'
 max: 20
-token: '\S+'
+token: '\S*[\p{L}\p{N}_*]\S*'
 tests:
   - name: flags a step of 21 words
     input: |
@@ -36,4 +38,46 @@ tests:
   - name: passes a bullet of 21 words
     input: |
       - One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty alpha.
+    want: ''
+  - name: does not count a lone dash or arrow as a word of a step
+    input: |
+      1. One two three four five six seven eight nine ten — eleven twelve thirteen fourteen fifteen -> sixteen seventeen eighteen nineteen twenty.
+    want: ''
+  - name: counts the words around a lone dash in a step
+    input: |
+      1. One two three four five six seven eight nine ten — eleven twelve thirteen fourteen fifteen -> sixteen seventeen eighteen nineteen twenty alpha.
+    want: |
+      1:4:Writing.StepLength:21 words in one step. Use at most 20.
+  - name: passes a bullet of 21 words nested under a step
+    input: |
+      1. Run the apply.
+
+         - One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty alpha.
+    want: ''
+  - name: passes a bullet of 21 words nested tightly under a step
+    input: |
+      1. Run the apply.
+         - One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty alpha.
+    want: ''
+  - name: passes a bullet of 21 words nested two levels under a step
+    input: |
+      1. Run the apply.
+         - A bullet.
+           - One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty alpha.
+    want: ''
+  - name: flags a numbered sub-step of 21 words
+    input: |
+      1. Run the apply.
+         1. One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty alpha.
+    want: |
+      2:7:Writing.StepLength:21 words in one step. Use at most 20.
+  - name: flags a numbered step of 21 words nested under a bullet
+    input: |
+      - A bullet.
+        1. One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty alpha.
+    want: |
+      2:6:Writing.StepLength:21 words in one step. Use at most 20.
+  - name: passes a step of 21 words inside a block quote
+    input: |
+      > 1. One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty alpha.
     want: ''
