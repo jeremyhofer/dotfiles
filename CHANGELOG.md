@@ -32,6 +32,16 @@ Entries are newest first.
 
 ---
 
+## 2026-12-16 (writing-standard: twelve lines for writing that other people read; nothing to do)
+
+Nothing to do. The skill `writing-standard` (`dot_claude/skills/writing-standard/SKILL.md`) gains
+section 11, for anything a colleague will read: a pull request, a comment, a document, a spec, an
+epic, an update. The always-loaded `dot_claude/standards/working-style.md` now sends a session there
+before it writes such a text. A running session reads that line at its next start. Nothing checks the
+twelve lines yet.
+
+---
+
 ## 2026-12-15 (us-spelling-lint: finds a British spelling in a hyphenated or possessive form; nothing to do)
 
 Nothing to do. `us-spelling-lint` (source `private_dot_local/bin/executable_us-spelling-lint`) now

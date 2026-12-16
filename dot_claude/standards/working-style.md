@@ -101,7 +101,8 @@ confirmation" until it arrives.
 Put one idea in a sentence. Use at most 25 words in a sentence that describes and 20 in one that
 instructs. Use at most 6 sentences in a paragraph. Start with the conclusion. Invoke skill
 `writing-standard` before writing a document, a rule or a dispatch. It holds the full standard and
-says what brevity must not cut.
+says what brevity must not cut. Before writing anything a colleague will read (a pull request, a
+comment, a spec, an epic, an update), invoke it and follow its section 11.
 
 ### Keep responses brief
 

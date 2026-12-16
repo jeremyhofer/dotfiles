@@ -1,6 +1,6 @@
 ---
 name: writing-standard
-description: Use before writing or editing text that a person or another session reads. That covers text that instructs: a rule in a context file or a skill, an agent definition, a dispatch prompt. It covers records: a decision record, a work entry, a handoff, a spec, a research note, a procedure or runbook. It covers reports and messages: a subagent's report, a pull request description, a commit message body, a code comment, a message to the user. It also fires on "too wordy", "make this shorter", "tighten this" and "state it as a rule". The skill gives the limits for every sentence and the banned words. It gives the forms of a rule, a procedure, a decision record and a work entry. It says where a rule's reason goes and what brevity must not cut. It gives the rules for rewriting existing text without losing a fact.
+description: Use before writing or editing text that a person or another session reads. That covers text that instructs: a rule in a context file or a skill, an agent definition, a dispatch prompt. It covers records: a decision record, a work entry, a handoff, a spec, a research note, a procedure or runbook. It covers reports and messages: a subagent's report, a pull request description, a commit message body, a code comment, a message to the user. It covers anything a colleague will read: a pull request, a comment, a document, a feature spec, an epic, an update. It also fires on "too wordy", "make this shorter", "tighten this" and "state it as a rule". The skill gives the limits for every sentence and the banned words. It gives the forms of a rule, a procedure, a decision record and a work entry. It says where a rule's reason goes and what brevity must not cut. It gives the rules for rewriting existing text without losing a fact, and for writing that other people read.
 ---
 
 # Writing standard: short sentences, one reading each
@@ -18,7 +18,10 @@ Scope:
 
 - Apply it to text you write or edit.
 - Do not rewrite other text to it unless that is the task.
-- Do not apply it to a quotation, to code, or to text the user sends as their own.
+- Do not apply it to a quotation or to code.
+- For text a colleague will read, apply section 11 too.
+- For text the user sends under their own name, section 11 holds. Where the user has a guide to
+  their own voice, that guide sets the sentences in place of sections 1 and 2.
 - A repository's own writing rules override this standard.
 
 ## 1. Every sentence
@@ -202,3 +205,32 @@ Check the rewrite before you report it:
 
 A lower word count does not show that a rewrite kept its facts. A reader who answers questions
 from the rewrite tests only the facts those questions ask for.
+
+## 11. Writing that other people read
+
+This covers anything a colleague will read: a pull request description, a comment, a document, a
+spec, an epic, an update.
+
+Before writing:
+
+1. Decide who reads it and what they will do or decide after reading it.
+2. Use the project's template, and match its recent accepted examples. Don't add sections to it.
+
+Writing:
+
+3. Open with what this is, why it exists, and what you need from the reader.
+4. Give full detail only where the reader must act, decide or build from this text alone: exact
+   steps, full questions, real numbers, trade-offs, risks.
+5. Everywhere else, use one line or a link. Don't repeat the diff, the ticket or another document.
+6. Make each part stand alone. Name the thing, not "those three" or "the above".
+7. Use the plain word a colleague would use, and one word for one thing.
+8. State only what was tested or decided. Mark a guess as a guess, and leave other people's
+   decisions to them.
+9. Leave out praise, opinions the user hasn't given, how the text was made, and which AI tools or
+   reviews were used, unless the team requires it.
+
+Before showing it to the user:
+
+10. Cut openings, recaps, empty sections, and anything the reader already knows.
+11. If it is longer than the change it describes, cut again.
+12. Reread it as that reader. If they would have to ask what you mean, fix it first.
