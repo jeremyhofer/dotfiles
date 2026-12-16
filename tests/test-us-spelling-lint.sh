@@ -95,6 +95,43 @@ printf 'An old colour stays.\nA new catalogue.\n' > "$r/a.md"; git -C "$r" add -
 run "$r"
 assert_reported "catalogue is refused: the fleet writes catalog" "catalogue ==> catalog"
 
+# --- a British spelling inside a hyphenated or possessive form -------------------------------
+r=$(repo hyphen)
+printf 'x\n' > "$r/seed"; commit_all "$r"
+printf 'The status-colour token.\n' > "$r/a.md"; git -C "$r" add -A
+run "$r"
+assert_reported "a British spelling in a hyphenated form is reported" "a.md:1: colour ==> color"
+
+printf 'Set the non-behaviour flag; a centre-left stance.\n' > "$r/a.md"; git -C "$r" add -A
+run "$r"
+assert_reported "a British spelling after a hyphen is reported" "behaviour ==> behavior"
+assert_reported "a British spelling before a hyphen is reported" "centre ==> center"
+
+printf "The colour's hue and the neighbour\xe2\x80\x99s fence.\n" > "$r/a.md"; git -C "$r" add -A
+run "$r"
+assert_reported "a British spelling in a possessive is reported" "colour ==> color"
+assert_reported "a curly apostrophe possessive is reported" "neighbour ==> neighbor"
+
+printf "The status-color token, a well-known state-of-the-art color's hue, and don't stop.\n" > "$r/a.md"; git -C "$r" add -A
+run "$r"
+assert_clean "a clean hyphenated word, a possessive and a contraction are not reported"
+
+printf 'The status-colour token. <!-- codespell:ignore colour -->\n' > "$r/a.md"; git -C "$r" add -A
+run "$r"
+assert_clean "a codespell:ignore comment hides a hyphenated form"
+
+printf 'allow: colour\n' > "$r/.us-spelling-lint"
+printf 'The status-colour token and the colour'"'"'s hue.\n' > "$r/a.md"; git -C "$r" add -A
+run "$r"
+assert_clean "allow: hides a hyphenated form and a possessive"
+printf 'allow: behaviour\n' > "$r/.us-spelling-lint"; run "$r"
+assert_reported "allow: of another word does not hide a hyphenated form" "colour ==> color"
+rm "$r/.us-spelling-lint"
+
+printf 'The status_colour token.\n' > "$r/a.md"; git -C "$r" add -A
+run "$r"
+assert_clean "an underscore still joins a word, so an identifier is not split"
+
 # --- a move carries old text forward; it is not new text ----------------------------------------
 r=$(repo moves)
 mkdir -p "$r/docs"; printf 'One old colour.\nTwo old colours.\n' > "$r/docs/old.md"; commit_all "$r"

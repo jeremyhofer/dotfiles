@@ -25,7 +25,8 @@ WHAT IT CHECKS
     from codespell, so `teh` passes), plus a short extra dictionary embedded here for common
     forms the builtin lacks (`whilst`, `amongst`, `travelling`, `rumour`, ...). A small
     default allow-list covers a form American English uses beside its own (`cancelled`);
-    `catalogue` is refused, since American English writes `catalog`.
+    `catalogue` is refused, since American English writes `catalog`. A British spelling inside a
+    hyphenated or possessive form (`status-colour`, `colour's`) is found too.
     Requires `codespell` on PATH; without it the tool exits 2 and says so, because a gate
     that passes when its engine is missing is no gate.
 
@@ -345,8 +346,10 @@ def run_codespell(cs: str, cfg: Config, feed: list[tuple[str, int, str]]):
         dic, ign = os.path.join(d, "extra.txt"), os.path.join(d, "allow.txt")
         pathlib.Path(dic).write_text(EXTRA_DICTIONARY)
         pathlib.Path(ign).write_text("\n".join(sorted(set(cfg.allow))) + "\n")
+        # -r "\w+": a word is letters, digits and underscores only. codespell's default also keeps
+        # hyphens and apostrophes, so it misses `status-colour` and `colour's`.
         r = subprocess.run([cs, "--builtin", "en-GB_to_en-US", "-D", "-", "-D", dic,
-                            "-I", ign, "-"],
+                            "-I", ign, "-r", r"\w+", "-"],
                            input="\n".join(t for _, _, t in feed) + "\n",
                            capture_output=True, text=True, errors="replace")
     if r.returncode not in (0, 65):

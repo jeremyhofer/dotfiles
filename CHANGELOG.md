@@ -32,6 +32,17 @@ Entries are newest first.
 
 ---
 
+## 2026-12-15 (us-spelling-lint: finds a British spelling in a hyphenated or possessive form; nothing to do)
+
+Nothing to do. `us-spelling-lint` (source `private_dot_local/bin/executable_us-spelling-lint`) now
+gives `codespell` the word pattern `\w+`, which splits a word at a hyphen or an apostrophe.
+`status-colour`, `non-behaviour` and `colour's` were passing, because `codespell` read each as one
+unknown word; now each is reported. An underscore still joins a word, so `status_colour` passes as
+before. A repository may now meet a finding on a line it adds that names a fixed external name, such
+as a tool's option `display-panes-colour`; accept it with `allow:` or a `codespell:ignore` comment.
+
+---
+
 ## 2026-12-15 (writing-standard: a quotation is exempt from the Vale limits; nothing to do)
 
 Nothing to do. The deployed `~/.config/writing-standard/vale.ini` (source
