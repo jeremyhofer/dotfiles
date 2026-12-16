@@ -52,6 +52,7 @@ file, then apply.
 | `startFileDecisionsDir` | a folder, never prompted; absent is empty | line 3 of the start file also sends a session to the decision records there, which cover every project |
 | `startFileOwnReposDir` | a folder, never prompted; absent is empty | line 14 of the start file loads, and names this folder as the one that holds the user's own repositories |
 | `startFileMemoryOff` | `true` or `false`, never prompted; absent is `false` | line 31 of the start file loads. Set it where Claude Code's own memory is turned off |
+| `startFileImport` | `true` or `false`, never prompted; absent is `true` | the start file ends with an import of this machine's own rules, `~/.dotlocal/claude/CLAUDE.md`; `false` leaves the import out |
 
 ```toml
 [data]
@@ -79,6 +80,9 @@ Every machine gets the same text, except for what its own data sets:
   `startFileOwnReposDir` names the folder it covers. Line 31 stays out until `startFileMemoryOff` is `true`.
 - **Two lines change with a value.** Line 3 gains a sentence from `startFileDecisionsDir`. Line 4 is replaced by
   `startFileGoal`.
+- **The machine's own rules load last,** by an import of `~/.dotlocal/claude/CLAUDE.md`. Claude Code skips an import
+  whose file is missing. The import stays unless `startFileImport` is `false`, so that an update can't drop a
+  machine's rules unseen. Set it to `false` only where no such file is wanted.
 - **Any line can be switched off** with `startFileSkip`. The numbers are fixed, because some lines name
   others: 17 names 18, and 18 names 15. So a line that is off leaves a gap, and a line that names it still does.
   Line 6 only makes sense after line 5, so switch those two together. A heading goes when every line under it is off. A number that no line has fails the apply.

@@ -14,6 +14,7 @@ What is held:
 * With no data set, lines 14 and 31 stay out, line 3 names no folder, and every other line is there.
 * Each value reaches its own line and no other.
 * Switching off any one line removes that line alone, and a heading only with its last line.
+* The import of the machine's own rules is there unless startFileImport is false, and changes no line.
 * A number no line has fails the render, so a typo cannot leave a line loaded unnoticed.
 * Regenerating the config writes each default and keeps each value.
 
@@ -34,7 +35,9 @@ FULL = {
     "startFileDecisionsDir": '"~/work/decisions/"',
     "startFileOwnReposDir": '"~/work/mine/"',
     "startFileMemoryOff": "true",
+    "startFileImport": "false",
 }
+IMPORT = f"@{Path.home()}/.dotlocal/claude/CLAUDE.md"
 
 pytestmark = pytest.mark.skipif(CHEZMOI is None, reason="chezmoi not installed")
 
@@ -92,6 +95,19 @@ def test_the_text_is_clean(tmp_path, data):
     assert text.endswith("\n") and not text.endswith("\n\n")
 
 
+@pytest.mark.parametrize("data", [{}, {"startFileImport": "true"}])
+def test_the_import_is_the_last_line_unless_switched_off(tmp_path, data):
+    text = render(tmp_path, data)
+    assert text.endswith(f"\n\n{IMPORT}\n")
+    assert text.count("@") == 1
+
+
+def test_switching_the_import_off_removes_it_alone(tmp_path):
+    values = {key: value for key, value in FULL.items() if key != "startFileImport"}
+    assert render(tmp_path, values) == f"{render(tmp_path, FULL)}\n{IMPORT}\n"
+    assert "@" not in render(tmp_path, FULL)
+
+
 def test_the_goal_replaces_line_4_alone(tmp_path):
     before, after = (rules(render(tmp_path, data)) for data in
                      (FULL, FULL | {"startFileGoal": '"Give the result first."'}))
@@ -140,7 +156,8 @@ def regenerate(tmp, data):
 def test_regenerating_the_config_writes_the_defaults(tmp_path):
     lines = regenerate(tmp_path, {})
     for expected in ("startFileSkip = []", 'startFileGoal = ""', 'startFileDecisionsDir = ""',
-                     'startFileOwnReposDir = ""', "startFileMemoryOff = false"):
+                     'startFileOwnReposDir = ""', "startFileMemoryOff = false",
+                     "startFileImport = true"):
         assert expected in lines
 
 

@@ -17,6 +17,9 @@
 {{- end -}}
 {{- if not $ownReposDir -}}{{- $off = append $off "14" -}}{{- end -}}
 {{- if not (get . "startFileMemoryOff" | default false) -}}{{- $off = append $off "31" -}}{{- end -}}
+{{- /* On unless a machine says false: the file may hold rules that must not stop loading unseen. It is a
+       value and not a stat of the file, because the base applies before the private layer writes it. */ -}}
+{{- $import := true -}}{{- if hasKey . "startFileImport" -}}{{- $import = .startFileImport -}}{{- end -}}
 These lines are the default. A repository's own file, or your launch text, may say how a line works
 there. Neither can loosen the rules on blocks, Jeremy's yes, data, private content, installs or
 keys. Only Jeremy can. A standing yes or a route recorded there, with his words and the date, is
@@ -245,4 +248,8 @@ to Jeremy. Don't add either one to a repository that isn't his.
 {{- if not (has "31" $off) }}
 31. When you learn something a later session needs, write it in the repository before you finish.
     Put it in the register entry, the handoff or a decision record.
+{{- end }}
+{{- if $import }}
+
+@{{ .chezmoi.homeDir }}/.dotlocal/claude/CLAUDE.md
 {{- end }}

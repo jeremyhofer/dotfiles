@@ -67,6 +67,7 @@
 {{- $startFileDecisionsDir := get . "startFileDecisionsDir" | default "" -}}
 {{- $startFileOwnReposDir := get . "startFileOwnReposDir" | default "" -}}
 {{- $startFileMemoryOff := get . "startFileMemoryOff" | default false -}}
+{{- $startFileImport := true -}}{{- if hasKey . "startFileImport" -}}{{- $startFileImport = .startFileImport -}}{{- end -}}
 {{- /* dpi is an X11/.Xresources concern (Linux only); with Wayland primary + X break-glass,
        macOS should never be prompted for it. .Xresources is darwin-ignored, so no consumer. */ -}}
 {{- if eq .chezmoi.os "linux" -}}
@@ -95,6 +96,7 @@
     startFileDecisionsDir = {{ $startFileDecisionsDir | quote }}
     startFileOwnReposDir = {{ $startFileOwnReposDir | quote }}
     startFileMemoryOff = {{ $startFileMemoryOff }}
+    startFileImport = {{ $startFileImport }}
 {{- if eq .chezmoi.os "linux" }}
     dpi = {{ .dpi | quote }}
 {{- end }}
