@@ -1060,11 +1060,11 @@ def cmd_follow(argv: list[str]) -> int:
     # the seat stages its park and the hub follows again. Read-only, so --dry-run runs it too.
     rc, out = run(sibling("fleet-canonicals", "FLEET_CANONICALS_BIN") + ["handoff", "--check", name])
     if rc != 0:
-        die(f"follow: '{name}' has not parked: the handoff recorded for it is not one a refresh or stop "
-            "of its session would accept (`fleet-canonicals handoff --check` says NOT READY, below), so "
-            "its \"What follows this park\" line describes an earlier sitting. Nothing was placed or "
-            "queued. Have the seat stage its park (`fleet-canonicals stage`), then follow again.\n"
-            + out.rstrip("\n"), 1)
+        die(f"follow: the handoff gate refused '{name}' (`fleet-canonicals handoff --check` says NOT "
+            "READY; its own reason follows), so the \"What follows this park\" line of the handoff "
+            "recorded for it cannot be trusted. Nothing was placed or queued. Fix what the gate names "
+            "(a seat that has not parked stages its park with `fleet-canonicals stage`), then follow "
+            "again.\n" + out.rstrip("\n"), 1)
 
     # 3. What the seat says follows its park, read before place so a handoff that says nothing
     # leaves the staging directory as it was.

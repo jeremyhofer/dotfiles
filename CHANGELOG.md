@@ -40,7 +40,9 @@ even when the seat had not yet staged its new park, so the pointer still named t
 live session had STARTED from, and it queued a refresh on that older sitting's "What follows" line.
 It now runs the check `handoff --check` runs first, and refuses with exit 1, placing and queuing
 nothing, when the recorded handoff is older than the live session's start (or fails the gate
-otherwise); `--dry-run` refuses too. It refuses and does not wait: the seat stages its park and the
+otherwise); `--dry-run` refuses too. The refusal says the handoff gate refused and then gives the
+gate's own reason (a seat with no recorded handoff, or one recorded before its session started),
+rather than saying the seat has not parked. It refuses and does not wait: the seat stages its park and the
 hub follows again. The skill `parking-and-handoff` (`dot_claude/skills/parking-and-handoff/SKILL.md`)
 and the tooling reference say so.
 

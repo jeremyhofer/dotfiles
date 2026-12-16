@@ -833,6 +833,9 @@ def test_follow_refuses_a_handoff_older_than_the_live_sessions_start(fleet, monk
         "a pointer recorded before the session started is refused (rc=%s): %s" % (r.status, r.out)
     assert "Nothing was placed or queued" in r.out and "stage" in r.out, \
         "the refusal says nothing was done and what the seat must do: %s" % r.out
+    assert "the handoff gate refused" in r.out and "'alpha-canonical' has not parked" not in r.out, \
+        "the refusal names the gate, then the gate's own reason: %s" % r.out
+    assert r.out.index("the handoff gate refused") < r.out.index("PREDATES the session"), r.out
     assert not fleet.queued(), "nothing is queued"
     assert fleet.place_log.read_text() == "", "place is not run"
 
@@ -976,6 +979,10 @@ def test_follow_propagates_a_missing_handoff_pointer(fleet, monkeypatch):
     assert r.status != 0 and "no handoff" in r.out and "recorded" in r.out and not fleet.queued() \
         and fleet.place_log.read_text() == "", \
         "a seat with no resolvable pointer stops follow before place (rc=%s): %s" % (r.status, r.out)
+    # The refusal says the gate refused and gives the gate's own reason; it does not claim the seat
+    # has not parked, which is not why a seat with no pointer at all is refused.
+    assert "the handoff gate refused" in r.out and "'alpha-canonical' has not parked" not in r.out, \
+        "the refusal names the gate, not a guessed cause: %s" % r.out
 
 
 def test_follow_stops_when_place_leaves_the_pointer_in_staging(fleet, monkeypatch):
