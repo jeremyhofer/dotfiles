@@ -702,7 +702,7 @@ def _follow_setup(fleet, monkeypatch, line=LINE1, pad=0, staged=False, place_rc=
                   name="alpha-canonical", record=True):
     """A seat's handoff with `line` after `pad` filler lines, pointed at by the seat's pointer (inside
     the staging directory when `staged`), and `place` stubbed. Returns the handoff's path."""
-    where = fleet.state / "handoff-staging" if staged else fleet.T / "handoffs"
+    where = fleet.state / "handoff-staging" if staged else fleet.state / "stub-handoffs"
     where.mkdir(parents=True, exist_ok=True)
     f = where / ("2026-11-19-0400-%s-park.md" % name)
     body = ["# Park", "", "**Supersedes:** nothing"] + ["filler %d" % i for i in range(pad)]
@@ -711,6 +711,10 @@ def _follow_setup(fleet, monkeypatch, line=LINE1, pad=0, staged=False, place_rc=
     f.write_text("\n".join(body) + "\n")
     if record:
         fleet.set_handoff(name, f)
+        # The seat has a live session, started in the transcript's first second, so the freshness
+        # gate follow runs can date the pointer against it (recorded just now: after the start).
+        fleet.live_row("fw000001", name, "idle", "s-fw")
+        fleet.transcript("s-fw", "ended")
     stub = fleet.T / "fc-stub"
     _write_exe(stub, PLACE_STUB)
     fleet.place_log = fleet.T / "place.log"
@@ -808,6 +812,51 @@ def test_follow_stop_lines_queue_a_down(fleet, monkeypatch, line, n):
 
 
 LINE_LIVE = "**What follows this park: (1) refresh now, held: the human is working live with this seat.**"
+
+
+# A seat that has not yet staged its new park still points at the handoff it STARTED from. That
+# document describes the sitting before, so its "What follows" line says nothing about this park:
+# follow refuses (it does not poll for a better one) and leaves the staging directory and the queue
+# as they were. It asks the same question as `handoff --check`, the gate refresh and down run.
+
+def _recorded_at(fleet, epoch):
+    """Re-stamp the seat's pointer as recorded at `epoch`; the session started at TRANSCRIPT_START."""
+    _pointer_set_at(fleet, "alpha-canonical", epoch)
+
+
+@pytest.mark.parametrize("flags", [("--wait", "0.3"), ("--dry-run",), ("--wait", "0")])
+def test_follow_refuses_a_handoff_older_than_the_live_sessions_start(fleet, monkeypatch, flags):
+    _follow_setup(fleet, monkeypatch, LINE1)
+    _recorded_at(fleet, TRANSCRIPT_START - 3600)
+    r = _follow(fleet, "alpha-canonical", "--as", HUB, *flags)
+    assert r.status == 1 and "PREDATES the session" in r.out, \
+        "a pointer recorded before the session started is refused (rc=%s): %s" % (r.status, r.out)
+    assert "Nothing was placed or queued" in r.out and "stage" in r.out, \
+        "the refusal says nothing was done and what the seat must do: %s" % r.out
+    assert not fleet.queued(), "nothing is queued"
+    assert fleet.place_log.read_text() == "", "place is not run"
+
+
+def test_follow_of_a_handoff_recorded_after_the_sessions_start_is_not_refused(fleet, monkeypatch):
+    # The control for the case above: the same seat and session, the pointer recorded after the start
+    # (the document is stamped before the pointer, as `stage` leaves it).
+    _follow_setup(fleet, monkeypatch, LINE1)
+    _recorded_at(fleet, int(time.time()))
+    r = _follow(fleet, "alpha-canonical", "--as", HUB, "--dry-run")
+    assert r.status == 0 and "would request refresh alpha-canonical" in r.out, \
+        "a handoff recorded after the start is followed (rc=%s): %s" % (r.status, r.out)
+
+
+def test_follow_asks_the_check_handoff_check_runs(fleet, monkeypatch):
+    # One check, not two: what `handoff --check` calls NOT READY, follow refuses, and what it calls
+    # READY, follow does not.
+    _follow_setup(fleet, monkeypatch, LINE1)
+    for at, ready in ((TRANSCRIPT_START - 3600, False), (int(time.time()), True)):
+        _recorded_at(fleet, at)
+        c = fleet.fc("handoff", "--check", "alpha-canonical")
+        r = _follow(fleet, "alpha-canonical", "--as", HUB, "--dry-run")
+        assert (c.status == 0) is ready and (r.status == 0) is ready, \
+            "check rc=%s, follow rc=%s (ready=%s): %s %s" % (c.status, r.status, ready, c.out, r.out)
 
 
 def test_follow_refuses_a_working_live_line_before_place(fleet, monkeypatch):
@@ -922,7 +971,9 @@ def test_follow_propagates_a_missing_handoff_pointer(fleet, monkeypatch):
     _follow_setup(fleet, monkeypatch, LINE1, record=False)
     (fleet.state / "alpha-canonical.handoff").unlink()
     r = _follow(fleet, "alpha-canonical", "--as", HUB)
-    assert r.status != 0 and "no handoff recorded" in r.out and not fleet.queued() \
+    # The freshness check follow runs first names it ("no handoff is recorded"); `handoff` itself, run
+    # after it, would say "no handoff recorded".
+    assert r.status != 0 and "no handoff" in r.out and "recorded" in r.out and not fleet.queued() \
         and fleet.place_log.read_text() == "", \
         "a seat with no resolvable pointer stops follow before place (rc=%s): %s" % (r.status, r.out)
 

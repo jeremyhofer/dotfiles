@@ -366,7 +366,11 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     the hub's chain after a seat parks, as one command: read the seat's handoff
                     (first 15 lines) for its "What follows this park: (1|2|3)" line, run `place`,
                     queue refresh for (1) or down for (2) and (3), and wait (default 900 s; 0 =
-                    queue and return) for the runner's result. A seat following its OWN park
+                    queue and return) for the runner's result. First it runs the check `handoff
+                    --check` runs: a seat whose recorded handoff is older than its live session's
+                    start has not parked yet (the pointer still names the handoff it started
+                    from), so follow REFUSES, exit 1, nothing placed or queued, and does not wait
+                    for a park; the seat stages one (`stage`), then follow again. A seat following its OWN park
                     never waits, whatever --wait says: waiting keeps it working, which the runner
                     does not act on, so the request would go stale; it queues, exits 0, and the
                     session ends its turn on a statement (a question reads as blocked). Stops at

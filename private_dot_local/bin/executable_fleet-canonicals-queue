@@ -1052,6 +1052,20 @@ def cmd_follow(argv: list[str]) -> int:
         die(f"follow: a request for '{name}' is already queued or running ({pend[0]}); wait for its "
             "result, then follow again. Nothing was placed or queued.", 1)
 
+    # 2b. A seat that has not yet staged its new park still points at the handoff it STARTED from, and
+    # that document's "What follows" line belongs to the sitting before. So the pointer must pass the
+    # freshness gate refresh, down and up run (`handoff --check`: recorded after the live session
+    # started, and not followed by a lot of work). It refuses rather than waits: follow's waiting is for
+    # the runner's result, and the line it would act on cannot be trusted until the seat has parked, so
+    # the seat stages its park and the hub follows again. Read-only, so --dry-run runs it too.
+    rc, out = run(sibling("fleet-canonicals", "FLEET_CANONICALS_BIN") + ["handoff", "--check", name])
+    if rc != 0:
+        die(f"follow: '{name}' has not parked: the handoff recorded for it is not one a refresh or stop "
+            "of its session would accept (`fleet-canonicals handoff --check` says NOT READY, below), so "
+            "its \"What follows this park\" line describes an earlier sitting. Nothing was placed or "
+            "queued. Have the seat stage its park (`fleet-canonicals stage`), then follow again.\n"
+            + out.rstrip("\n"), 1)
+
     # 3. What the seat says follows its park, read before place so a handoff that says nothing
     # leaves the staging directory as it was.
     rc, out = follow_handoff(name)

@@ -32,6 +32,20 @@ Entries are newest first.
 
 ---
 
+## 2026-12-15 (fleet-canonicals follow refuses a seat that has not parked yet; nothing to do)
+
+Nothing to do. `fleet-canonicals follow <name>` (source `private_dot_local/bin/executable_fleet-canonicals-queue`,
+help in `private_dot_local/bin/executable_fleet-canonicals`) read the handoff a seat's pointer named
+even when the seat had not yet staged its new park, so the pointer still named the handoff the seat's
+live session had STARTED from, and it queued a refresh on that older sitting's "What follows" line.
+It now runs the check `handoff --check` runs first, and refuses with exit 1, placing and queuing
+nothing, when the recorded handoff is older than the live session's start (or fails the gate
+otherwise); `--dry-run` refuses too. It refuses and does not wait: the seat stages its park and the
+hub follows again. The skill `parking-and-handoff` (`dot_claude/skills/parking-and-handoff/SKILL.md`)
+and the tooling reference say so.
+
+---
+
 ## 2026-12-15 (disk-audit no longer opens more of the folders macOS guards; nothing to do)
 
 Nothing to do. On macOS, `disk-audit` (source `private_dot_local/bin/executable_disk-audit`) could
