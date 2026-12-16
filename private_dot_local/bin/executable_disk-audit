@@ -63,11 +63,20 @@ THE REPORT, in sections
    (DISK_AUDIT_HOLDER_TIMEOUT seconds, default 300); one that hits it is listed as not sized with the
    reason, and the run goes on. An entry du could only partly read (a permission error) keeps the
    total of what it read and is marked "partly unreadable"; the report never stops on one.
-   macOS privacy folders are NOT read: ~/Desktop, ~/Documents, ~/Downloads, ~/Library/Mail,
-   ~/Library/Messages, ~/Library/Safari, ~/Library/Containers and ~/Library/Group Containers are
-   listed as "not sized (macOS privacy-protected)", because reading them from a background job can
-   raise a consent dialog on the owner's screen (the last two hold other apps' data, which macOS
-   guards per app). The ~/Library entry of $HOME is left to its own list rather than counted twice. Anything else under
+   macOS privacy folders are NOT read: ~/Desktop, ~/Documents, ~/Downloads, ~/Pictures, ~/Music,
+   ~/Movies, ~/.Trash, and under ~/Library: Mail, Messages, Safari, Photos, Mobile Documents (iCloud
+   Drive), CloudStorage (file providers), HomeKit, Calendars, Containers, Group Containers,
+   Application Support/AddressBook and Application Support/MobileSync. They are listed as "not
+   sized (macOS privacy-protected)", because reading them from a background job can raise a consent
+   dialog on the owner's screen (Containers and Group Containers hold other apps' data, which macOS
+   guards per app). Apple documents Desktop, Documents, Downloads, the Photos library, and Mail,
+   Messages and Safari data; the rest of the list is inferred from Apple's categories (media
+   library, file providers, contacts, device backups) and may miss a guarded folder. The same holds
+   wherever a size is taken, not only here: a cache or a worktree inside a protected folder is not
+   sized and is named in the Notes. An entry with protected folders INSIDE it (~/Library/Application
+   Support holds two) is never handed to one `du`, which would walk into them: it is sized child by
+   child without them, its total leaves them out, and its line says "excludes, not read" and names
+   them. The ~/Library entry of $HOME is left to its own list rather than counted twice. Anything else under
    $HOME is read, ~/lesson-inbox included. A full run walks the whole home directory, so on a large
    one it takes minutes.
 7. Root block. One fenced block of read-only commands for the parts that need sudo, to run in one
@@ -123,6 +132,7 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 
 VERSION = 1
 NESTED_DEPTH = 3
@@ -134,10 +144,28 @@ MANIFEST_NAMES = ("mani.yaml", "mani.yml", ".mani.yaml", ".mani.yml")
 RECORD_NAME = re.compile(r"^(\d{4}-\d{2}-\d{2})\.json$")
 HOLDER_TIMEOUT = 300
 # Paths below $HOME that macOS guards with its privacy prompts (TCC). Reading one from a LaunchAgent
-# can raise a consent dialog on the owner's screen, so on macOS they are listed, never read. Each is
-# a depth-1 entry of $HOME or of ~/Library, relative to $HOME.
+# can raise a consent dialog on the owner's screen, so on macOS they are listed, never read: not
+# when one is the target, not when it lies inside the target of a `du` (the target is then sized
+# child by child, leaving the guarded one out: see `measure`), and in every verb. Each is relative
+# to $HOME and may be at any depth.
+# Documented by Apple (Platform Deployment, "Privacy Preferences Policy Control payload"; Support,
+# "Control access to files and folders on Mac"): Desktop, Documents and Downloads; the Photos library
+# (default place ~/Pictures/Photos Library); "System Policy All Files", which names Mail, Messages,
+# Safari, Home data and Time Machine backups; the media library (Apple Music); and, per the
+# Eclectic Light Company's measurements of the TCC services, iCloud Drive and third-party cloud
+# storage (the file provider service). Apple documents no folder path for the last three groups.
+# The paths below are inferred from them, not stated by Apple: Pictures (whole, because the Photos
+# library may sit anywhere in it), Music and Movies (the media library), Library/Photos, Library/Mobile Documents
+# (iCloud Drive), Library/CloudStorage (file provider domains), Library/HomeKit (Home data),
+# Library/Calendars, Library/Application Support/AddressBook (Contacts),
+# Library/Application Support/MobileSync (device backups) and .Trash. Library/Containers and
+# Library/Group Containers hold other apps' data, which macOS guards per app.
 MACOS_PROTECTED = ("Desktop", "Documents", "Downloads", "Library/Mail", "Library/Messages",
-                   "Library/Safari", "Library/Containers", "Library/Group Containers")
+                   "Library/Safari", "Library/Containers", "Library/Group Containers",
+                   "Pictures", "Music", "Movies", ".Trash", "Library/Photos", "Library/Mobile Documents",
+                   "Library/CloudStorage", "Library/HomeKit", "Library/Calendars",
+                   "Library/Application Support/AddressBook", "Library/Application Support/MobileSync")
+PROTECTED_REASON = "macOS privacy-protected"
 NOT_RUN = [
     "npm cache verify: despite its name it garbage-collects the cache, so it changes what it measures",
     "uv cache prune: uv has no dry run for it, so what it would remove cannot be seen first",
@@ -225,16 +253,103 @@ def parse_size(text):
     return int(float(m.group(1)) * UNITS[m.group(2)])
 
 
+# ---- macOS privacy-protected folders -------------------------------------------------------------
+UNMEASURED = set()      # folders a run left out because macOS guards them, for the notes
+
+
+def path_forms(path):
+    """The spellings of a path du would open: as given, and with symlinks in its parents resolved.
+
+    A path that is itself a symlink is not followed by du, so only its parent is resolved."""
+    lexical = os.path.normpath(path)
+    forms = {lexical}
+    try:
+        if os.path.islink(lexical):
+            forms.add(os.path.join(os.path.realpath(os.path.dirname(lexical)), os.path.basename(lexical)))
+        else:
+            forms.add(os.path.realpath(lexical))
+    except OSError:
+        pass
+    return forms
+
+
+def guarded_roots():
+    return {os.path.join(h, rel) for h in path_forms(home()) for rel in MACOS_PROTECTED}
+
+
+def guard(path):
+    """(inside, below) for a path on macOS: whether it is, or lies in, a protected folder, and the
+    protected folders that lie strictly below it, which a walk of it would reach. Always
+    (False, []) elsewhere."""
+    if platform() != "darwin":
+        return False, []
+    roots, forms = guarded_roots(), path_forms(path)
+    inside = any(f == r or f.startswith(r + "/") for f in forms for r in roots)
+    below = sorted({r for f in forms for r in roots if r.startswith(f.rstrip("/") + "/")})
+    return inside, below
+
+
+def shown(path):
+    """A path as the report names it: ~/ below $HOME, else as is."""
+    for h in path_forms(home()):
+        for f in path_forms(path):
+            if f.startswith(h.rstrip("/") + "/"):
+                return "~/" + f[len(h.rstrip("/")) + 1:]
+    return path
+
+
+def measure(path, sizer):
+    """{"bytes", "partial", "error", "excluded", "skipped"} for a tree, never opening a protected folder.
+
+    A path inside a protected folder is not sized (bytes None, skipped). A path with protected
+    folders below it is not handed to one `du`, which would walk into them: each child is measured
+    on its own and the total is the sum of those that may be read, with the protected folders named
+    in `excluded`. Anything else goes to sizer(path), which returns the bytes, partial and error."""
+    inside, below = guard(path)
+    if inside:
+        return {"bytes": None, "partial": False, "error": PROTECTED_REASON, "excluded": [shown(path)],
+                "skipped": True}
+    if not below:
+        return dict(sizer(path), excluded=[], skipped=False)
+    try:
+        names = sorted(os.listdir(path))
+    except OSError as e:
+        return {"bytes": None, "partial": False, "error": f"cannot list ({e.strerror})", "excluded": [],
+                "skipped": False}
+    parts = [measure(os.path.join(path, n), sizer) for n in names]
+    read = [x for x in parts if x["bytes"] is not None]
+    failed = [x for x in parts if x["bytes"] is None and not x["skipped"]]
+    flagged = failed + [x for x in read if x["partial"]]
+    excluded = sorted({e for x in parts for e in x["excluded"]})
+    if names and not read and failed:
+        return {"bytes": None, "partial": False, "error": failed[0]["error"], "excluded": excluded,
+                "skipped": False}
+    return {"bytes": sum(x["bytes"] for x in read), "partial": bool(flagged),
+            "error": flagged[0]["error"] if flagged else None, "excluded": excluded, "skipped": False}
+
+
+def du_plain(path):
+    """{"bytes", "partial", "error"} for one path by `du -sk` (no -x), never raising."""
+    rc, out, err = run(["du", "-sk", path])
+    m = re.match(r"\s*(\d+)", out)
+    first = next((ln.strip() for ln in err.splitlines() if ln.strip()), "")
+    if m:
+        return {"bytes": int(m.group(1)) * 1024, "partial": rc != 0, "error": first[:120] if rc != 0 else None}
+    return {"bytes": None, "partial": False, "error": first[:120] or f"du exited {rc}"}
+
+
 def du_bytes(path):
-    """Disk use of a tree in bytes by `du -sk`, or None when the path is absent or du printed nothing.
+    """Disk use of a tree in bytes by `du -sk`, or None when the path is absent, du printed nothing,
+    or (on macOS) the path is inside a privacy-protected folder.
 
     A tree with unreadable parts makes du exit non-zero yet still print a total for what it read;
-    that total is used."""
+    that total is used. A tree with a protected folder inside it is sized without that folder, which
+    is recorded in UNMEASURED and reported in the notes."""
     if not os.path.exists(path):
         return None
-    rc, out, _ = run(["du", "-sk", path])
-    m = re.match(r"\s*(\d+)", out)
-    return int(m.group(1)) * 1024 if m else None
+    r = measure(path, du_plain)
+    UNMEASURED.update(r["excluded"])
+    return r["bytes"]
 
 
 def du_many(paths):
@@ -648,7 +763,7 @@ def repository(name, path, notes):
     rows = []
     for b, size in zip(linked, sizes):
         rc, out, _ = git(b["path"], "log", "-1", "--format=%cI")
-        rows.append({"path": b["path"], "branch": b["branch"], "bytes": size or 0,
+        rows.append({"path": b["path"], "branch": b["branch"], "bytes": size or 0, "measured": size is not None,
                      "last_commit": out.strip()[:10] if rc == 0 and out.strip() else None,
                      "merged": is_merged(path, b["branch"], default)})
     rows.sort(key=lambda r: (-r["bytes"], r["path"]))
@@ -683,10 +798,6 @@ def holder_timeout():
     return float(explicit) if explicit else float(HOLDER_TIMEOUT)
 
 
-def is_protected(rel):
-    return rel in MACOS_PROTECTED
-
-
 def size_one(path, timeout):
     """{"bytes", "partial", "error"} for one path by `du -sk -x`; never raises.
 
@@ -707,19 +818,25 @@ def size_one(path, timeout):
 
 
 def size_holder(path, timeout):
-    """One holder's figure: size_one's, with the entry's kind."""
+    """One holder's figure, with the entry's kind and the protected folders left out of it.
+
+    `timeout` is the whole entry's time: an entry sized child by child (a protected folder lies
+    inside it) shares it among its children."""
     kind = "link" if os.path.islink(path) else "dir" if os.path.isdir(path) else "file"
-    return dict(size_one(path, timeout), kind=kind)
+    deadline = time.monotonic() + timeout
+    r = measure(path, lambda p: size_one(p, timeout if p == path else deadline - time.monotonic()))
+    r.pop("skipped")
+    return dict(r, kind=kind)
 
 
 def holders_section(notes):
     """The size of each depth-1 entry of $HOME, and on macOS of ~/Library, largest first."""
-    guard = platform() == "darwin"
+    guard_on = platform() == "darwin"
     timeout = holder_timeout()
     root = home()
-    jobs, not_sized = [], []
+    jobs, not_sized = [], {}
     scopes = [("home", root, "")]
-    if guard:
+    if guard_on:
         scopes.append(("library", os.path.join(root, "Library"), "Library"))
     for scope, base, prefix in scopes:
         try:
@@ -729,23 +846,24 @@ def holders_section(notes):
             continue
         for n in names:
             rel = f"{prefix}/{n}" if prefix else n
-            if guard and is_protected(rel):
-                not_sized.append({"name": f"~/{rel}", "reason": "macOS privacy-protected"})
-            elif guard and rel == "Library":
+            if guard_on and rel == "Library":
                 continue                      # its depth-1 entries are the library scope
+            if guard_on and guard(os.path.join(base, n))[0]:
+                not_sized[f"~/{rel}"] = {"name": f"~/{rel}", "reason": PROTECTED_REASON}
             else:
                 jobs.append((scope, rel, os.path.join(base, n)))
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
         sized = list(pool.map(lambda j: size_holder(j[2], timeout), jobs))
-    out = {"home": [], "library": [] if guard else None}
+    out = {"home": [], "library": [] if guard_on else None}
     for (scope, rel, path), r in zip(jobs, sized):
         out[scope].append(dict(r, name=f"~/{rel}", path=path, scope=scope))
+        for name in r["excluded"]:
+            not_sized.setdefault(name, {"name": name, "reason": PROTECTED_REASON, "inside": f"~/{rel}"})
     for scope in ("home", "library"):
         if out[scope]:
             out[scope].sort(key=lambda e: (e["bytes"] is None, -(e["bytes"] or 0), e["name"]))
-    not_sized.sort(key=lambda e: e["name"])
     return {"method": "du -sk -x", "timeout_seconds": timeout, "home": root, "scopes": out,
-            "not_sized": not_sized}
+            "not_sized": sorted(not_sized.values(), key=lambda e: e["name"])}
 
 
 # ---- the root block ----------------------------------------------------------------------------------------
@@ -811,6 +929,7 @@ def root_block(filesystems, snapshots, mounts, pins):
 # ---- the report --------------------------------------------------------------------------------------------
 def build_report(pins):
     notes = []
+    UNMEASURED.clear()
     is_linux = platform() == "linux"
     report = {"version": VERSION, "generated": now().isoformat(), "platform": platform(), "notes": notes}
     if is_linux:
@@ -828,6 +947,9 @@ def build_report(pins):
     report["caches"] = caches_section(mounts, snapshots, is_linux, notes)
     report["worktrees"] = worktrees_section(notes)
     report["holders"] = holders_section(notes)
+    if UNMEASURED:
+        notes.append("not measured (macOS privacy-protected; their size is missing from any total above): "
+                     + ", ".join(sorted(UNMEASURED)))
     report["root_block"] = root_block(report["filesystems"], snapshots, mounts, pins) if is_linux else []
     return report
 
@@ -931,7 +1053,7 @@ def render(report):
                 merged = f"NOT merged into {r['default_branch']}"
             else:
                 merged = "default branch" if w["branch"] == r["default_branch"] else "merge state unknown"
-            add(f"    {human(w['bytes'])}  {w['branch'] or '(detached)'}  last commit {w['last_commit'] or '?'}  {merged}  {w['path']}")
+            add(f"    {human(w['bytes']) if w.get('measured', True) else 'not measured'}  {w['branch'] or '(detached)'}  last commit {w['last_commit'] or '?'}  {merged}  {w['path']}")
     if idle:
         add(f"No linked worktrees: {', '.join(idle)}")
     add("")
@@ -950,6 +1072,8 @@ def render(report):
                 add(f"    not sized  {e['name']}  ({e['error']})")
             else:
                 note = f"  (partly unreadable: {e['error']})" if e["partial"] and e["error"] else ""
+                if e.get("excluded"):
+                    note += f"  (excludes, not read: {', '.join(e['excluded'])})"
                 add(f"    {human(e['bytes'])}  {e['name']}{note}")
         if not entries:
             add("    (none)")

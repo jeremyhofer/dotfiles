@@ -32,6 +32,21 @@ Entries are newest first.
 
 ---
 
+## 2026-12-15 (disk-audit no longer opens more of the folders macOS guards; nothing to do)
+
+Nothing to do. On macOS, `disk-audit` (source `private_dot_local/bin/executable_disk-audit`) could
+raise privacy prompts when the daily agent ran, because its list of guarded folders left out several
+and a `du` of a parent such as `~/Library/Application Support` walked into the guarded ones below it.
+The list now also holds `~/Pictures`, `~/Music`, `~/Movies`, `~/.Trash` and, under `~/Library`,
+Photos, Mobile Documents, CloudStorage, HomeKit, Calendars, Application Support/AddressBook and
+Application Support/MobileSync. Apple documents only some of these; the rest are inferred from its
+privacy categories, and `disk-audit --help` says which. A directory with a guarded folder inside it is
+sized child by child without that folder and its line says what it excludes; a cache or worktree
+inside a guarded folder is not sized, and the report's Notes and the worktree list say so. Records
+written before this are read as before.
+
+---
+
 ## 2026-12-14 (writing-standard: Vale rules and their config; nothing to do)
 
 Nothing to do. The base now deploys a Vale configuration and nine rules for the skill

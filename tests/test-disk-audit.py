@@ -611,6 +611,111 @@ def test_darwin_lists_library_entries_and_withholds_other_apps_data(world, tmp_p
             "~/Library/Group Containers"}.isdisjoint(lib)
 
 
+# Folders macOS guards beyond the first list (Apple's privacy categories: Photos, media library, file
+# providers, contacts, calendars, home data, device backups). Each is a depth-1 entry of $HOME or
+# ~/Library, or sits below ~/Library/Application Support, which du would walk through.
+GUARDED_DEPTH_ONE = ("Music", "Pictures", "Movies", ".Trash", "Library/Photos", "Library/Mobile Documents",
+                     "Library/CloudStorage", "Library/Calendars", "Library/HomeKit")
+GUARDED_BELOW = ("Library/Application Support/AddressBook", "Library/Application Support/MobileSync")
+
+
+def guarded_home(tmp_path):
+    h = darwin_home(tmp_path)
+    for d in GUARDED_DEPTH_ONE + GUARDED_BELOW:
+        (h / d / "inner").mkdir(parents=True)
+        (h / d / "inner" / "blob").write_bytes(b"\0" * MiB)
+    return h
+
+
+def du_operands(world):
+    return [a for c in world.calls() if c["cmd"] == "du" for a in c["args"] if not a.startswith("-")]
+
+
+def reads(operands, path):
+    """True when some du operand is the path, below it, or above it (a walk of a parent reaches it)."""
+    p = str(path)
+    return any(o == p or o.startswith(p + "/") or p.startswith(o.rstrip("/") + "/") for o in operands)
+
+
+def test_darwin_does_not_open_the_other_guarded_depth_one_folders(world, tmp_path):
+    h = guarded_home(tmp_path)
+    world.clear_calls()
+    rep = holders_of(world, h, DISK_AUDIT_PLATFORM="darwin")
+    touched = du_operands(world)
+    assert touched
+    for p in GUARDED_DEPTH_ONE:
+        assert not any(t == str(h / p) or t.startswith(str(h / p) + "/") for t in touched), p
+    listed = {e["name"] for e in rep["holders"]["not_sized"]}
+    assert {f"~/{p}" for p in GUARDED_DEPTH_ONE} <= listed
+
+
+def test_darwin_does_not_walk_a_parent_into_a_guarded_folder(world, tmp_path):
+    h = guarded_home(tmp_path)
+    world.clear_calls()
+    rep = holders_of(world, h, DISK_AUDIT_PLATFORM="darwin")
+    touched = du_operands(world)
+    for p in GUARDED_BELOW:
+        assert not any(t == str(h / p) or t.startswith(str(h / p) + "/") for t in touched), p
+    support = str(h / "Library" / "Application Support")
+    assert support not in touched                                    # the parent is not one du call
+    row = holder_rows(rep, "library")["~/Library/Application Support"]
+    assert MiB <= row["bytes"] < 2 * MiB                              # only its unguarded child was read
+    assert sorted(row["excluded"]) == sorted(f"~/{p}" for p in GUARDED_BELOW)
+    listed = {e["name"] for e in rep["holders"]["not_sized"]}
+    assert {f"~/{p}" for p in GUARDED_BELOW} <= listed
+
+
+def test_text_says_a_total_leaves_out_the_guarded_folders_inside_it(world, tmp_path):
+    h = guarded_home(tmp_path)
+    t = world.run("report", HOME=h, DISK_AUDIT_PLATFORM="darwin").stdout
+    line = next(ln for ln in t.splitlines() if "~/Library/Application Support" in ln and "excludes" in ln)
+    assert "~/Library/Application Support/AddressBook" in line and "MiB" in line
+    assert "~/Music" in t.split("Not sized (macOS privacy-protected")[1]
+
+
+def test_record_opens_no_guarded_folder_either(world, tmp_path):
+    h = guarded_home(tmp_path)
+    world.clear_calls()
+    assert world.run("record", HOME=h, DISK_AUDIT_PLATFORM="darwin", DISK_AUDIT_DIR=tmp_path / "rec").returncode == 0
+    touched = du_operands(world)
+    for p in GUARDED_DEPTH_ONE + GUARDED_BELOW:
+        assert not reads(touched, h / p), p
+    rec = json.loads((tmp_path / "rec" / "2026-11-29.json").read_text())
+    assert f"~/{GUARDED_DEPTH_ONE[0]}" in {e["name"] for e in rec["holders"]["not_sized"]}
+    world.clear_calls()
+    assert world.run("history", HOME=h, DISK_AUDIT_PLATFORM="darwin", DISK_AUDIT_DIR=tmp_path / "rec").returncode == 0
+    assert [c for c in world.calls() if c["cmd"] == "du"] == []      # history reads records, never the disk
+
+
+def test_caches_do_not_walk_into_a_guarded_folder(world, tmp_path):
+    # a cache directory that is itself a parent of guarded folders: its children are sized one by one
+    h = guarded_home(tmp_path)
+    (h / "Library" / "uv").mkdir()
+    (h / "Library" / "uv" / "blob").write_bytes(b"\0" * MiB)
+    world.clear_calls()
+    rep = holders_of(world, h, DISK_AUDIT_PLATFORM="darwin", XDG_CACHE_HOME=h / "Library")
+    touched = du_operands(world)
+    for p in ("Library/Mail", "Library/Photos", "Library/Mobile Documents", "Library/CloudStorage"):
+        assert not reads(touched, h / p), p
+    assert any("not measured" in n and "macOS privacy-protected" in n for n in rep["notes"])
+
+
+def test_a_worktree_inside_a_guarded_folder_is_not_measured(world, tmp_path):
+    h = guarded_home(tmp_path)
+    repo = tmp_path / "code" / "repo"
+    repo.mkdir(parents=True)
+    git(repo, "init", "-q", "-b", "main")
+    commit(repo, "base.txt", date="2026-01-01")
+    git(repo, "worktree", "add", "-q", "-b", "wt", str(h / "Documents" / "wt"))
+    manifest = tmp_path / "mani.yaml"
+    manifest.write_text(f"projects:\n  repo:\n    path: {repo}\n")
+    world.clear_calls()
+    rep = holders_of(world, h, DISK_AUDIT_PLATFORM="darwin", FLEET_RECORD=manifest)
+    assert not reads(du_operands(world), h / "Documents")
+    assert any("not measured" in n and "~/Documents/wt" in n for n in rep["notes"])
+    assert rep["worktrees"]["repositories"][0]["worktrees"][0]["bytes"] == 0
+
+
 def test_linux_does_not_list_library_or_withhold_anything(world, tmp_path):
     h = darwin_home(tmp_path)
     rep = holders_of(world, h)                                            # platform linux
