@@ -56,8 +56,13 @@ Photos, Mobile Documents, CloudStorage, HomeKit, Calendars, Application Support/
 Application Support/MobileSync. Apple documents only some of these; the rest are inferred from its
 privacy categories, and `disk-audit --help` says which. A directory with a guarded folder inside it is
 sized child by child without that folder and its line says what it excludes; a cache or worktree
-inside a guarded folder is not sized, and the report's Notes and the worktree list say so. Records
-written before this are read as before.
+inside a guarded folder is not sized, and the report's Notes and the worktree list say so. The same
+holds for every other way in: `git` is not run in a repository or worktree inside a guarded folder,
+`uv cache size` is not run when uv's cache is inside one, a cache home, repository or record
+directory that is a link into one is not opened, listed or stat'ed (a path is judged as written
+before it is resolved), and `record` and `history` refuse a record directory inside one. Names are
+compared without regard to case on macOS, where the file systems ignore case by default; on Linux
+the comparison stays case-sensitive. Records written before this are read as before.
 
 ---
 

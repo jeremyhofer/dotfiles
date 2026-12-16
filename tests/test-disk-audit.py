@@ -14,6 +14,11 @@ what the tool did and did not run. Mounts, homes, caches, the manifest and the s
 live under a temp dir. A subvolume's root has inode 256, which a scratch directory cannot have, so
 DISK_AUDIT_FAKE_INODES names the directories to treat as subvolume roots. disk-audit runs as a
 subprocess, the way a user meets it."""
+import builtins
+import contextlib
+import importlib.machinery
+import importlib.util
+import io
 import json
 import os
 import re
@@ -637,6 +642,65 @@ def reads(operands, path):
     return any(o == p or o.startswith(p + "/") or p.startswith(o.rstrip("/") + "/") for o in operands)
 
 
+def git_operands(world):
+    """The directory of each git call (every call the tool makes is `git -C <dir> ...`)."""
+    return [c["args"][1] for c in world.calls() if c["cmd"] == "git" and c["args"][:1] == ["-C"]]
+
+
+def load_tool():
+    loader = importlib.machinery.SourceFileLoader("disk_audit_inproc", str(TOOL))
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(mod)
+    return mod
+
+
+def os_touches(world, monkeypatch, home, *args, **over):
+    """The paths a run opens, lists or stats that lie in, or through a link into, a guarded folder.
+
+    The tool runs in this process with the file-system calls it makes wrapped to record their path
+    argument, because a `du` stub sees only the programs it starts, not the tool's own reads. Calls that
+    follow a final link (stat, listdir, scandir, open) are resolved in full; lstat and readlink only
+    through the parent. A path is guarded when, with case folded, it or its resolved form is a guarded
+    folder or below one: the strict reading, in which even a stat of the folder itself counts."""
+    world.write_fixtures()
+    env = world.env(HOME=home, **over)
+    for k in list(os.environ):
+        monkeypatch.delenv(k)
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    mod = load_tool()
+    log, real, real_open = [], {n: getattr(os, n) for n in ("stat", "lstat", "listdir", "scandir", "readlink")}, builtins.open
+
+    def wrap(name, orig):
+        def w(*a, **k):
+            path = a[0] if a else k.get("path")
+            if isinstance(path, (str, bytes, os.PathLike)):
+                log.append((name, os.path.join(os.getcwd(), os.fsdecode(path))))
+            return orig(*a, **k)
+        return w
+    with monkeypatch.context() as m:
+        m.chdir(world.root)
+        for n, f in real.items():
+            m.setattr(os, n, wrap(n, f))
+        m.setattr(builtins, "open", wrap("open", real_open))
+        with contextlib.redirect_stdout(io.StringIO()):
+            assert mod.main(list(args)) == 0
+    roots = {str(base / rel).casefold() for base in (Path(home), Path(home).resolve())
+             for rel in mod.MACOS_PROTECTED}
+
+    def inside(p):
+        return any(p.casefold() == r or p.casefold().startswith(r + "/") for r in roots)
+    out = []
+    for name, p in log:
+        p = os.path.normpath(p)
+        follows = name in ("stat", "listdir", "scandir", "open")
+        resolved = os.path.realpath(p) if follows else os.path.join(os.path.realpath(os.path.dirname(p)),
+                                                                      os.path.basename(p))
+        if inside(p) or inside(resolved):
+            out.append((name, p))
+    return out
+
+
 def test_darwin_does_not_open_the_other_guarded_depth_one_folders(world, tmp_path):
     h = guarded_home(tmp_path)
     world.clear_calls()
@@ -712,8 +776,86 @@ def test_a_worktree_inside_a_guarded_folder_is_not_measured(world, tmp_path):
     world.clear_calls()
     rep = holders_of(world, h, DISK_AUDIT_PLATFORM="darwin", FLEET_RECORD=manifest)
     assert not reads(du_operands(world), h / "Documents")
+    assert not reads(git_operands(world), h / "Documents")             # git is a program that opens it too
     assert any("not measured" in n and "~/Documents/wt" in n for n in rep["notes"])
     assert rep["worktrees"]["repositories"][0]["worktrees"][0]["bytes"] == 0
+
+
+def test_a_repository_inside_a_guarded_folder_runs_no_git(world, tmp_path, monkeypatch):
+    h = guarded_home(tmp_path)
+    repo = h / "Documents" / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    commit(repo, "base.txt", date="2026-01-01")
+    git(repo, "worktree", "add", "-q", "-b", "wt", str(h / "Pictures" / "wt"))
+    manifest = tmp_path / "mani.yaml"
+    manifest.write_text(f"projects:\n  repo:\n    path: {repo}\n")
+    world.clear_calls()
+    touched = os_touches(world, monkeypatch, h, "report", DISK_AUDIT_PLATFORM="darwin", FLEET_RECORD=manifest)
+    assert git_operands(world) == []
+    assert touched == []
+    rep = holders_of(world, h, DISK_AUDIT_PLATFORM="darwin", FLEET_RECORD=manifest)
+    assert any("not measured" in n and "~/Documents/repo" in n for n in rep["notes"])
+    assert rep["worktrees"]["repositories"] == []
+
+
+def test_a_cache_home_that_links_into_a_guarded_folder_is_never_opened(world, tmp_path, monkeypatch):
+    h = guarded_home(tmp_path)
+    (h / "cachelink").symlink_to(h / "Documents")
+    world.clear_calls()
+    touched = os_touches(world, monkeypatch, h, "report", DISK_AUDIT_PLATFORM="darwin",
+                         XDG_CACHE_HOME=h / "cachelink")
+    assert touched == []
+    assert [c for c in world.calls() if c["cmd"] == "uv"] == []        # uv's cache is under the link
+
+
+def test_uv_cache_size_is_not_run_when_uvs_cache_is_guarded(world, tmp_path, monkeypatch):
+    h = guarded_home(tmp_path)
+    world.clear_calls()
+    touched = os_touches(world, monkeypatch, h, "report", DISK_AUDIT_PLATFORM="darwin",
+                         UV_CACHE_DIR=h / "Documents" / "uv-cache")
+    assert [c for c in world.calls() if c["cmd"] == "uv"] == []
+    assert touched == []
+    world.clear_calls()
+    holders_of(world, h, DISK_AUDIT_PLATFORM="darwin")                  # control: the default cache is read
+    assert [c["args"] for c in world.calls() if c["cmd"] == "uv"] == [["cache", "size"]]
+
+
+def test_a_guarded_path_is_decided_before_anything_touches_it(world, tmp_path, monkeypatch):
+    h = guarded_home(tmp_path)
+    (h / "lnk").symlink_to(h / "Pictures")                              # a link into a guarded folder
+    world.clear_calls()
+    touched = os_touches(world, monkeypatch, h, "report", DISK_AUDIT_PLATFORM="darwin",
+                         DISK_AUDIT_PACMAN_CACHE=h / "Documents" / "pkg", GOMODCACHE=h / "Music" / "gomod")
+    assert touched == []
+    assert not reads(du_operands(world), h / "Pictures")
+
+
+def test_the_guard_on_macos_ignores_case_and_on_linux_does_not(world, tmp_path):
+    h = darwin_home(tmp_path)
+    spelled = ("documents", "MUSIC", "Library/mobile documents", "Library/Application Support/addressbook")
+    for d in spelled:
+        (h / d / "inner").mkdir(parents=True)
+        (h / d / "inner" / "blob").write_bytes(b"\0" * MiB)
+    world.clear_calls()
+    rep = holders_of(world, h, DISK_AUDIT_PLATFORM="darwin")
+    touched = du_operands(world)
+    for d in spelled:
+        assert not reads(touched, h / d), d
+    listed = {e["name"] for e in rep["holders"]["not_sized"]}
+    assert {"~/documents", "~/MUSIC", "~/Library/mobile documents"} <= listed
+    world.clear_calls()
+    holders_of(world, h)                                                  # linux: another name, so it is read
+    assert reads(du_operands(world), h / "documents") and reads(du_operands(world), h / "MUSIC")
+
+
+def test_record_and_history_do_not_use_a_guarded_state_directory(world, tmp_path):
+    h = guarded_home(tmp_path)
+    rec = h / "Documents" / "rec"
+    for verb in ("record", "history"):
+        r = world.run(verb, HOME=h, DISK_AUDIT_PLATFORM="darwin", DISK_AUDIT_DIR=rec)
+        assert r.returncode == 1 and "privacy-protected" in r.stderr, (verb, r.stderr)
+    assert not rec.exists()
 
 
 def test_linux_does_not_list_library_or_withhold_anything(world, tmp_path):

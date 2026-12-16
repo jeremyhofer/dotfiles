@@ -73,8 +73,14 @@ THE REPORT, in sections
    Messages and Safari data; the rest of the list is inferred from Apple's categories (media
    library, file providers, contacts, device backups) and may miss a guarded folder. The same holds
    wherever a size is taken, not only here: a cache or a worktree inside a protected folder is not
-   sized and is named in the Notes. An entry with protected folders INSIDE it (~/Library/Application
-   Support holds two) is never handed to one `du`, which would walk into them: it is sized child by
+   sized and is named in the Notes, and no program runs in one (`git` in a repository or worktree
+   there, `uv cache size` on a cache there). Names are compared without regard to case on macOS, whose
+   volumes ignore case by default, and with case on Linux. A path is judged as written, before anything
+   resolves it, and a link is followed only as far as the folder it leads into: nothing in that folder
+   is opened, listed or stat'ed, whether a cache home, a repository or the record directory is a link
+   to it. `git worktree list`, run in the repository, stats each linked worktree's `.git` file, one
+   in a protected folder included; that one stat is not avoided. An entry with protected folders
+   INSIDE it (~/Library/Application Support holds two) is never handed to one `du`, which would walk into them: it is sized child by
    child without them, its total leaves them out, and its line says "excludes, not read" and names
    them. The ~/Library entry of $HOME is left to its own list rather than counted twice. Anything else under
    $HOME is read, ~/lesson-inbox included. A full run walks the whole home directory, so on a large
@@ -198,10 +204,11 @@ def cache_home():
 
 def state_dir():
     explicit = os.environ.get("DISK_AUDIT_DIR")
-    if explicit:
-        return explicit
     base = os.environ.get("XDG_STATE_HOME") or os.path.join(home(), ".local", "state")
-    return os.path.join(base, "disk-audit")
+    directory = explicit or os.path.join(base, "disk-audit")
+    if guard(directory, follow=True)[0]:
+        raise Failure(f"{directory} is in a macOS privacy-protected folder; choose another record directory")
+    return directory
 
 
 def run(argv, timeout=600):
@@ -257,42 +264,99 @@ def parse_size(text):
 UNMEASURED = set()      # folders a run left out because macOS guards them, for the notes
 
 
-def path_forms(path):
-    """The spellings of a path du would open: as given, and with symlinks in its parents resolved.
+def fold(path):
+    """A path with its case folded: macOS volumes ignore case by default, so `documents` is Documents."""
+    return path.casefold()
 
-    A path that is itself a symlink is not followed by du, so only its parent is resolved."""
-    lexical = os.path.normpath(path)
-    forms = {lexical}
-    try:
-        if os.path.islink(lexical):
-            forms.add(os.path.join(os.path.realpath(os.path.dirname(lexical)), os.path.basename(lexical)))
-        else:
-            forms.add(os.path.realpath(lexical))
-    except OSError:
-        pass
-    return forms
+
+def home_forms():
+    """$HOME as given and with its links resolved. $HOME is never itself guarded, so this may touch it."""
+    return {os.path.normpath(home()), os.path.realpath(home())}
 
 
 def guarded_roots():
-    return {os.path.join(h, rel) for h in path_forms(home()) for rel in MACOS_PROTECTED}
+    return {os.path.join(h, rel) for h in home_forms() for rel in MACOS_PROTECTED}
 
 
-def guard(path):
+def within(path, roots):
+    f = fold(path)
+    return any(f == fold(r) or f.startswith(fold(r) + "/") for r in roots)
+
+
+def resolve(path, roots, follow):
+    """`path` with symlinks resolved, never touching a guarded folder to do it.
+
+    Components are read one at a time, and the walk stops at the first one that is, or lies in, a root,
+    leaving the rest as written: a link into a guarded folder is recognized by its target, and nothing
+    in the folder is stat'ed. With follow=False the last component is not resolved, which is how `du`
+    reads a path (it does not follow a link given to it); with follow=True it is, which is how stat,
+    listdir, open and git's -C read one."""
+    pending = [p for p in os.path.abspath(path).split("/") if p]
+    last = [pending.pop()] if pending and not follow else []
+    resolved, hops = "/", 0
+    while pending:
+        name = pending.pop(0)
+        if name == ".":
+            continue
+        if name == "..":
+            resolved = os.path.dirname(resolved)
+            continue
+        candidate = os.path.join(resolved, name)
+        if within(candidate, roots):
+            resolved = candidate
+            break
+        try:
+            target = os.readlink(candidate)
+        except OSError:
+            resolved = candidate
+            continue
+        hops += 1
+        if hops > 40:                                   # a loop of links
+            resolved = candidate
+            break
+        if os.path.isabs(target):
+            resolved = "/"
+        pending = [p for p in target.split("/") if p] + pending
+    return os.path.join(resolved, *pending, *last)
+
+
+def path_forms(path, follow=False):
+    """[the path as given, the path with its links resolved], without touching a guarded folder."""
+    lexical = os.path.abspath(path)
+    resolved = resolve(path, guarded_roots(), follow)
+    return [lexical] if resolved == lexical else [lexical, resolved]
+
+
+def guard(path, follow=False):
     """(inside, below) for a path on macOS: whether it is, or lies in, a protected folder, and the
     protected folders that lie strictly below it, which a walk of it would reach. Always
-    (False, []) elsewhere."""
+    (False, []) elsewhere.
+
+    The path as written is judged before anything is resolved, since resolving stats it. follow says
+    whether the caller's operation follows a link at the end of the path (see `resolve`)."""
     if platform() != "darwin":
         return False, []
-    roots, forms = guarded_roots(), path_forms(path)
-    inside = any(f == r or f.startswith(r + "/") for f in forms for r in roots)
-    below = sorted({r for f in forms for r in roots if r.startswith(f.rstrip("/") + "/")})
+    roots, lexical = guarded_roots(), os.path.abspath(path)
+    if within(lexical, roots):
+        return True, []
+    forms = path_forms(path, follow)
+    inside = any(within(f, roots) for f in forms)
+    below = sorted({r for f in forms for r in roots if fold(r).startswith(fold(f).rstrip("/") + "/")})
     return inside, below
+
+
+def withheld(path):
+    """Whether an operation that follows links must leave this path alone; names it in the notes if so."""
+    if guard(path, follow=True)[0]:
+        UNMEASURED.add(shown(path))
+        return True
+    return False
 
 
 def shown(path):
     """A path as the report names it: ~/ below $HOME, else as is."""
-    for h in path_forms(home()):
-        for f in path_forms(path):
+    for f in path_forms(path):
+        for h in home_forms():
             if f.startswith(h.rstrip("/") + "/"):
                 return "~/" + f[len(h.rstrip("/")) + 1:]
     return path
@@ -309,7 +373,7 @@ def measure(path, sizer):
     if inside:
         return {"bytes": None, "partial": False, "error": PROTECTED_REASON, "excluded": [shown(path)],
                 "skipped": True}
-    if not below:
+    if not below or os.path.islink(path):          # du does not follow a link, so it walks nothing below it
         return dict(sizer(path), excluded=[], skipped=False)
     try:
         names = sorted(os.listdir(path))
@@ -345,7 +409,7 @@ def du_bytes(path):
     A tree with unreadable parts makes du exit non-zero yet still print a total for what it read;
     that total is used. A tree with a protected folder inside it is sized without that folder, which
     is recorded in UNMEASURED and reported in the notes."""
-    if not os.path.exists(path):
+    if withheld(path) or not os.path.exists(path):
         return None
     r = measure(path, du_plain)
     UNMEASURED.update(r["excluded"])
@@ -591,12 +655,14 @@ def snapshot_holder(path, mounts, configs):
 
 
 def caches_section(mounts, configs, is_linux, notes):
-    present = [(n, p) for n, p in cache_candidates() if os.path.isdir(p)]
+    present = [(n, p) for n, p in cache_candidates() if not withheld(p) and os.path.isdir(p)]
     root = cache_home()
-    try:
-        children = sorted(os.path.join(root, n) for n in os.listdir(root))
-    except OSError:
-        children = []
+    children = []
+    if not withheld(root):
+        try:
+            children = sorted(os.path.join(root, n) for n in os.listdir(root))
+        except OSError:
+            pass
     sizes = du_many([p for _, p in present] + children)
     entries = []
     for (name, path), size in zip(present, sizes):
@@ -627,6 +693,8 @@ def paccache(flags, notes):
 
 
 def uv_cache_size(notes):
+    if withheld(os.environ.get("UV_CACHE_DIR") or os.path.join(cache_home(), "uv")):
+        return None
     rc, out, err = run(["uv", "cache", "size"])
     if rc == 127:
         return None
@@ -641,11 +709,11 @@ def uv_cache_size(notes):
 def find_manifest():
     explicit = os.environ.get("FLEET_RECORD")
     if explicit:
-        return explicit if os.path.isfile(explicit) else None
+        return explicit if not withheld(explicit) and os.path.isfile(explicit) else None
     d = os.getcwd()
     while True:
         for n in MANIFEST_NAMES:
-            if os.path.isfile(os.path.join(d, n)):
+            if not guard(d, follow=True)[0] and os.path.isfile(os.path.join(d, n)):
                 return os.path.join(d, n)
         parent = os.path.dirname(d)
         if parent == d:
@@ -707,6 +775,8 @@ def manifest_projects(path):
 
 
 def git(repo, *args):
+    if guard(repo, follow=True)[0]:      # git changes into the directory, so a link is followed
+        return 125, "", "not run: macOS privacy-protected folder"
     return run(["git", "-C", repo] + list(args), timeout=120)
 
 
@@ -758,7 +828,8 @@ def repository(name, path, notes):
         return None
     main_branch = blocks[0]["branch"]
     default = default_branch(path, main_branch)
-    linked = [b for b in blocks[1:] if not b["bare"] and os.path.isdir(b["path"])]
+    linked = [b for b in blocks[1:]
+              if not b["bare"] and (guard(b["path"], follow=True)[0] or os.path.isdir(b["path"]))]
     sizes = du_many([b["path"] for b in linked])
     rows = []
     for b, size in zip(linked, sizes):
@@ -783,7 +854,7 @@ def worktrees_section(notes):
         notes.append(f"the manifest {manifest} cannot be read ({e})")
         projects = []
     for name, path, upstream in projects:
-        if upstream or not os.path.isdir(path):
+        if upstream or withheld(path) or not os.path.isdir(path):
             continue
         r = repository(name, path, notes)
         if r:
@@ -839,6 +910,8 @@ def holders_section(notes):
     if guard_on:
         scopes.append(("library", os.path.join(root, "Library"), "Library"))
     for scope, base, prefix in scopes:
+        if withheld(base):
+            continue
         try:
             names = sorted(os.listdir(base))
         except OSError as e:
@@ -1107,8 +1180,8 @@ def record_files(directory):
 
 
 def cmd_record(args):
+    directory = state_dir()               # refuses a guarded directory before the disk is walked
     report = build_report([])
-    directory = state_dir()
     today = now().date()
     final = os.path.join(directory, f"{today.isoformat()}.json")
     tmp = os.path.join(directory, f".{today.isoformat()}.json.tmp{os.getpid()}")
