@@ -833,7 +833,9 @@ def test_a_guarded_path_is_decided_before_anything_touches_it(world, tmp_path, m
 
 def test_the_guard_on_macos_ignores_case_and_on_linux_does_not(world, tmp_path):
     h = darwin_home(tmp_path)
-    spelled = ("documents", "MUSIC", "Library/mobile documents", "Library/Application Support/addressbook")
+    # Every name differs in case from a guarded folder and from everything darwin_home makes: on a Mac's own
+    # case-insensitive disk `documents` would be the existing Documents, not a second folder.
+    spelled = ("pictures", "MUSIC", "Library/mobile documents", "Library/Application Support/addressbook")
     for d in spelled:
         (h / d / "inner").mkdir(parents=True)
         (h / d / "inner" / "blob").write_bytes(b"\0" * MiB)
@@ -843,10 +845,10 @@ def test_the_guard_on_macos_ignores_case_and_on_linux_does_not(world, tmp_path):
     for d in spelled:
         assert not reads(touched, h / d), d
     listed = {e["name"] for e in rep["holders"]["not_sized"]}
-    assert {"~/documents", "~/MUSIC", "~/Library/mobile documents"} <= listed
+    assert {"~/pictures", "~/MUSIC", "~/Library/mobile documents"} <= listed
     world.clear_calls()
     holders_of(world, h)                                                  # linux: another name, so it is read
-    assert reads(du_operands(world), h / "documents") and reads(du_operands(world), h / "MUSIC")
+    assert reads(du_operands(world), h / "pictures") and reads(du_operands(world), h / "MUSIC")
 
 
 def test_record_and_history_do_not_use_a_guarded_state_directory(world, tmp_path):
