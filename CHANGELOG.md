@@ -32,6 +32,17 @@ Entries are newest first.
 
 ---
 
+## 2026-12-15 (writing-standard: a quotation is exempt from the Vale limits; nothing to do)
+
+Nothing to do. The deployed `~/.config/writing-standard/vale.ini` (source
+`dot_config/writing-standard/vale.ini`) now sets `TokenIgnores`, so Vale no longer reports a rule
+inside text in paired double quotation marks, straight or curly: the skill `writing-standard` does
+not apply to a quotation. A quotation counts as one word in its sentence. A lone mark, an inch mark
+(6") and a quotation that ends in a digit hide nothing. A quotation in single marks is not exempt.
+Every rule still reports at level `warning`, so nothing refuses.
+
+---
+
 ## 2026-12-15 (fleet-canonicals follow refuses a seat that has not parked yet; nothing to do)
 
 Nothing to do. `fleet-canonicals follow <name>` (source `private_dot_local/bin/executable_fleet-canonicals-queue`,

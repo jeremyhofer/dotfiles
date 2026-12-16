@@ -23,9 +23,13 @@ Each check prints `ok ...` or `bad ...`; the suite exits 1 on any `bad`.
    codespell's dictionary is compared by regenerating and diffing, only when the installed
    codespell has the version recorded in the rule's header: two machines can carry different
    codespell versions, so a different version prints one line and does not fail.
-5. Where `vale` is not installed, one `SKIP:` line names it and checks 1 to 3 are skipped. Where
+5. Where `vale` is not installed, one `SKIP:` line names it and checks 1 to 3 and 6 are skipped. Where
    `codespell` is not installed, one `SKIP:` line names it and the regenerate half of check 4 is
    skipped. The other halves run.
+6. Quotations, through the shipped config: `vale test` ignores the config's `TokenIgnores`, so a
+   file of planted paragraphs shows what it hides and what it must not. Text in paired quotation
+   marks is not reported, and the same text without them is. A lone mark, an inch mark and an
+   unpaired curly mark hide nothing. A long sentence around a short quotation is still reported.
 
 HERMETIC. Vale runs with `--no-global`, in a scratch directory, with HOME and the XDG directories
 there and every `VALE_*` variable removed, so it reads no config or style of the user's own.
@@ -242,6 +246,69 @@ def run_vale_checks(env, scratch):
     levels = sorted({sev for _, _, sev in found})
     check(levels == ["warning"], "every alert on the violating file is a warning",
           f"levels seen: {levels}")
+
+    # 6. what TokenIgnores hides, and what it must not
+    run_quotation_checks(env, scratch)
+
+
+def quotation_cases():
+    """(name, paragraph text, rule expected at the paragraph's first line or None)."""
+    long_text = words(30)
+    return [
+        ("a long quotation in a short sentence", f'She said "{long_text}" today.', None),
+        ("the same words without the marks", f"She said {long_text} today.", "SentenceLength"),
+        ("a long curly quotation in a short sentence",
+         f"She said \u201c{long_text}\u201d today.", None),
+        ("the same words around curly marks that do not pair",
+         f"She said \u201c{long_text} today.", "SentenceLength"),
+        ("a banned phrase inside a quotation", 'The note says "run it as needed" in full.', None),
+        ("the same banned phrase outside it", "The note says run it as needed in full.",
+         "BannedPhrases"),
+        ("a long quotation wrapped over two lines",
+         f'She said "{words(15)}\n{words(15)}" today.', None),
+        ("a long sentence with a lone quotation mark",
+         f'She said "{long_text} and left.', "SentenceLength"),
+        ("a long sentence with one inch mark", f'A 6" pipe then {long_text} and left.',
+         "SentenceLength"),
+        ("a long sentence with two inch marks",
+         f'A 5" pipe and a 6" pipe then {long_text} and left.', "SentenceLength"),
+        ("a long sentence with a lone mark and an inch mark",
+         f'She said "{words(5)} and left. A 6" pipe then {long_text} and left.',
+         "SentenceLength"),
+        ("a lone opening mark and an inch mark that follows",
+         f'She said "{words(3)} then 6" pipe {words(20)} end.', "SentenceLength"),
+        ("an inch mark and a stray closing mark that follows",
+         f'A 5"-pipe and then {words(20)} the end" mark.', "SentenceLength"),
+        ("a long sentence that contains a short quotation",
+         f'{long_text} and then "{words(3)}" was said.', "SentenceLength"),
+        ("a long sentence with a short quotation, 25 own words",
+         f'{words(25)} "{words(3)}".', "SentenceLength"),
+        ("a short sentence with a short quotation, 24 own words",
+         f'{words(24)} "{words(3)}".', None),
+    ]
+
+
+def run_quotation_checks(env, scratch):
+    lines = []
+    want = {}
+    for name, text, rule in quotation_cases():
+        want[len(lines) + 1] = (name, f"{STYLE}.{rule}" if rule else None)
+        lines.extend(text.split("\n"))
+        lines.append("")
+    path = scratch / "quotations.md"
+    path.write_text("\n".join(lines), encoding="utf-8")
+    rc, found, raw = alerts(env, scratch, path)
+    if found is None:
+        bad(f"vale printed no JSON for the quotation file: {raw}")
+        return
+    for line, (name, rule) in want.items():
+        got = sorted(c for ln, c, _ in found if ln == line)
+        if rule is None:
+            check(got == [], f"quotations: {name} is not reported", f"line {line}: {got}")
+        else:
+            check(got == [rule], f"quotations: {name} is reported as {rule}", f"line {line}: {got}")
+    stray = [f for f in found if f[0] not in want]
+    check(not stray, "quotations: no alert falls outside a planted paragraph", f"{stray}")
 
 
 def run_spelling_checks():
