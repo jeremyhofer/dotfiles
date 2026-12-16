@@ -287,6 +287,7 @@ test-nx-suites.sh                   tools/nx/suites.js nx.json tests/coverage.ma
 test-npm-registry.py               package.json package-lock.json
 test-no-new-shell.py                tests/shell-allowlist.txt
 test-skip-skills.sh                 dot_config/fleet/toolchain.toml .chezmoiignore .chezmoi.toml.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/**
+test-start-file.py                  .chezmoitemplates/claude-start-file.md .chezmoi.toml.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/**
 test-mise-base.py                   dot_config/mise/** run_before_create-mise-state-dir.sh .chezmoiignore .chezmoi.toml.tmpl
 test-mise-path.py                   .chezmoidata.yaml .chezmoidata/* dot_zshenv.tmpl dot_zprofile.tmpl dot_zshrc.tmpl dot_config/environment.d/session-env.conf.tmpl dot_config/systemd/user/*.service* private_Library/LaunchAgents/*
 test-spell-tier-name.sh             dot_config/nvim/lua/config/spell.lua

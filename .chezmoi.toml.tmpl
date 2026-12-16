@@ -58,6 +58,15 @@
        worktrees already under .worktrees/ are moved (worktrunk's `wt step relocate`). Templates read
        it with `get`, so a config generated before it existed reads as false. */ -}}
 {{- $claudeWorktrees := get . "claudeWorktrees" | default false -}}
+{{- /* The startFile* values fill and switch lines of the start file, the rules every Claude Code
+       session is to load (.chezmoitemplates/claude-start-file.md). Never prompted, carried forward here,
+       and written out with their defaults; docs/reference/private-layer.md ("The start file") says
+       what each does. The partial reads them with `get`, so an older config reads as the defaults. */ -}}
+{{- $startFileSkip := get . "startFileSkip" | default list -}}
+{{- $startFileGoal := get . "startFileGoal" | default "" -}}
+{{- $startFileDecisionsDir := get . "startFileDecisionsDir" | default "" -}}
+{{- $startFileOwnReposDir := get . "startFileOwnReposDir" | default "" -}}
+{{- $startFileMemoryOff := get . "startFileMemoryOff" | default false -}}
 {{- /* dpi is an X11/.Xresources concern (Linux only); with Wayland primary + X break-glass,
        macOS should never be prompted for it. .Xresources is darwin-ignored, so no consumer. */ -}}
 {{- if eq .chezmoi.os "linux" -}}
@@ -81,6 +90,11 @@
     miseActive = {{ $miseActive }}
     miseStrict = {{ $miseStrict }}
     claudeWorktrees = {{ $claudeWorktrees }}
+    startFileSkip = [{{ range $i, $n := $startFileSkip }}{{ if $i }}, {{ end }}{{ $n }}{{ end }}]
+    startFileGoal = {{ $startFileGoal | quote }}
+    startFileDecisionsDir = {{ $startFileDecisionsDir | quote }}
+    startFileOwnReposDir = {{ $startFileOwnReposDir | quote }}
+    startFileMemoryOff = {{ $startFileMemoryOff }}
 {{- if eq .chezmoi.os "linux" }}
     dpi = {{ .dpi | quote }}
 {{- end }}
