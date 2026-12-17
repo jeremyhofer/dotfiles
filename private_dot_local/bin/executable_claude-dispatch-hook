@@ -114,8 +114,8 @@ fi
 
 # The name counts as whole words: each word of it, with any run of white space between them (a line
 # break included), and no letter, digit or underscore touching either end (a lookbehind cannot hold a
-# Unicode class, so the edges are consumed instead). So "done\nwhen" passes and
-# "done whenever" does not. The pattern is built here, in the one jq process the hook already starts.
+# Unicode class, so the edges are consumed instead), except underscores that are markdown emphasis. So
+# "done\nwhen" and "_Done when_" pass, and "done whenever" and "done when_x" do not. The pattern is built here, in the one jq process the hook already starts.
 fields=$(printf '%s' "$input" | jq -r --arg n "$need" '
   def sp: "[\\s\\p{Z}]+";
   def edge: "[^\\p{L}\\p{N}_]";
@@ -123,7 +123,7 @@ fields=$(printf '%s' "$input" | jq -r --arg n "$need" '
   | select(.tool_name == "Agent" or .tool_name == "Task")
   | [(.tool_input.subagent_type // "general-purpose"),
      (if $n == "" then "1"
-      elif ((.tool_input.prompt // "" | if type == "string" then . else "" end) | test("(^|" + edge + ")" + $words + "($|" + edge + ")"; "i"))
+      elif ((.tool_input.prompt // "" | if type == "string" then . else "" end) | test("(^|" + edge + ")_*" + $words + "_*($|" + edge + ")"; "i"))
       then "1" else "0" end),
      (.tool_input.model // "")] | @tsv' 2>/dev/null) || exit 0
 [ -n "$fields" ] || exit 0

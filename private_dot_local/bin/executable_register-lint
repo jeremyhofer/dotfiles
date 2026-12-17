@@ -397,6 +397,13 @@ def reads_as_absence(body):
     return ABSENCE_RE.search(prose) is not None
 
 
+def known_text(text):
+    """The sentences of the text that stand before a sentinel, without those that read as an absence.
+    Saying what is not known yet beside what is known is what a sentinel is for, so one "unknown"
+    must not discard the real text around it."""
+    return " ".join(s for s in re.split(r"(?<=[.!?])\s+|\n\s*\n", text) if not reads_as_absence(s))
+
+
 def relations(entry):
     """{key: [ids]} for the relation keys an entry states, as a scalar or a block list.
 
@@ -798,7 +805,7 @@ def check(entries, closed_dir, root=None, today=None):
                 # that would otherwise report the empty and the absence-in-prose cases. A sentinel
                 # may follow what is already known (recovery is often partial), so only what
                 # stands BEFORE it is judged; with no sentinel the whole section is.
-                known = body[:declared.start()] if declared else body or ""
+                known = known_text(body[:declared.start()]) if declared else body or ""
                 if only_a_placeholder(known) or reads_as_absence(known):
                     fail("done-when", e,
                          "an active entry needs a real \"%s\" section from %s, and this one has "

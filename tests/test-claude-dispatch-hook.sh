@@ -163,11 +163,11 @@ runl() { l=$1; p=$2; shift 2; printf '%s' "$p" | HANDING_OVER_WORK_FORMS="$l" "$
 # A prompt that contains a newline is built with printf, since agent_payload takes it as one argument.
 nl='
 '
-for p in "Done${nl}when it is true" "done $nl  when it is true" "Done	when it is true" "done   when" "**Done when**: x" "Done when." "(done when)" \
+for p in "Done${nl}when it is true" "done $nl  when it is true" "Done	when it is true" "done   when" "**Done when**: x" "_Done when_: x" "__Done when__: x" "Done when." "(done when)" \
          "not yet done whenever; Done when the suite is green" "done$(printf '\302\240')when" "x${nl}${nl}DONE${nl}WHEN"; do
   out=$(run "$HOOK" "$(agent_payload general-purpose sonnet Agent '' "$p")" --order); expect "whole words pass: $(printf '%s' "$p" | tr '\n\t' '~T')" allow "$out" $?
 done
-for p in "when you are done whenever" "the work is undone when it breaks" "Done-when" "done_when" "done when_x" "done${nl}whenever" "Done wherever" "done, when" "xdone when" "done when2"; do
+for p in "when you are done whenever" "the work is undone when it breaks" "Done-when" "done_when" "done when_x" "x_done when" "done${nl}whenever" "Done wherever" "done, when" "xdone when" "done when2"; do
   out=$(run "$HOOK" "$(agent_payload general-purpose sonnet Agent '' "$p")" --order); expect "not whole words, refused: $(printf '%s' "$p" | tr '\n\t' '~T')" deny "$out" $?
 done
 # A name with characters a pattern treats as special is matched as written.

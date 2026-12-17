@@ -704,6 +704,13 @@ The rest needs a decision."
 rename_heading "$r" "ABC-01" "Done when"
 readme "$r" "$FLOOR"
 assert_has "done-when: only an absence before the sentinel is refused" "[done-when]" "$(run "$r")"
+# Real text that also says what is not known yet is still real text.
+r="$tmp/dw-known-and-unknown"; mkdir -p "$r/closed"
+entry "$r" "ABC-01" "active" "" "The migration ran on both machines. Whether the second one needs it is unknown.
+
+ALIGNMENT REQUIRED"
+readme "$r" "$FLOOR"
+assert_lacks "done-when: real text beside an unknown, before a sentinel, passes" "[done-when]" "$(run "$r")"
 
 r="$tmp/dw-missing"; mkdir -p "$r/closed"
 entry "$r" "ABC-01" "active" "" "x"
