@@ -44,6 +44,9 @@ def problems(data, page):
         found.append("the page does not define the part %r" % part)
     for extra in sorted(set(bullets) - set(named)):
         found.append("the page defines %r, which no form has" % extra)
+    for where, part in data["required"].items():
+        if part not in named:
+            found.append("required.%s names %r, which no form has" % (where, part))
     limit = "%d lines at most" % data["forms"]["handoff"]["max_lines"]
     if limit not in section:
         found.append("the page does not say %r" % limit)
@@ -72,6 +75,10 @@ class WorkForms(unittest.TestCase):
         page = re.sub(r"^- \*\*Proof\*\*.*\n", "", self.page, flags=re.M)
         self.assertNotEqual(page, self.page)
         self.assertEqual(problems(self.data, page), ["the page does not define the part 'Proof'"])
+
+    def test_a_required_part_that_no_form_has_is_found(self):
+        self.data["required"]["dispatch"] = "Goal"
+        self.assertEqual(problems(self.data, self.page), ["required.dispatch names 'Goal', which no form has"])
 
     def test_another_length_is_found(self):
         self.data["forms"]["handoff"]["max_lines"] = 50

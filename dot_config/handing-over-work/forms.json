@@ -6,5 +6,6 @@
     "report": {"parts": ["Result", "Proof", "Decisions made", "Put off"]},
     "review": {"parts": ["Verdict", "Faults"]},
     "handoff": {"parts": ["What follows", "Read first", "Next step", "Not written elsewhere"], "max_lines": 40}
-  }
+  },
+  "required": {"dispatch": "Done when", "active_entry": "Done when", "closed_entry": "Proof"}
 }
