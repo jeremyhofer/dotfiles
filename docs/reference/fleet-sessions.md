@@ -217,7 +217,9 @@ From inside a sandbox, `request init <name> --handoff <kickoff>` carries the pat
    handoff form, listing every problem at once: each part named in `forms.handoff.parts` must be a
    heading of level 2 to 4 (any case, not inside a fenced block), in that order, with something
    under it ("none" will do), and the draft may have at most `forms.handoff.max_lines` lines,
-   trailing blank lines not counted. The names and the limit come from
+   trailing blank lines not counted. A park (not `--kind checkpoint`) must also carry a
+   "What follows this park: (1|2|3)" line that begins a line in its first 15 lines, read by the parser
+   `follow` uses. The names and the limit come from
    `~/.config/handing-over-work/forms.json` (`HANDING_OVER_WORK_FORMS` names another); a list that is
    missing or unusable refuses every `stage`, naming the file. The skill `handing-over-work`
    explains the form. When `stage-check` is configured it runs that

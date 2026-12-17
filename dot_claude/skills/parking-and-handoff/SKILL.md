@@ -43,9 +43,11 @@ human asks for stays allowed at any threshold.
 
 ## The five steps
 
-Steps 1, 1b, 2 and 4 are **unconditional**: they apply at a checkpoint as much as at a park. Steps 3
+Steps 1, 1b, 2 and 3 are **unconditional**: they apply at a checkpoint as much as at a park. Steps 4
 and 5 are **recycling** steps, taken only when a successor will actually read the handoff, except
 step 5's closing rule (end on a statement), which holds at every turn of a background session.
+The tracker entries are updated before the commit, so that the commit takes them and nothing is left
+uncommitted when you stop.
 
 1. **Finish or cleanly abort the unit in flight, fast.** Start nothing new, not even a fix a review
    just surfaced; write it down as a one-line next-session item instead.
@@ -100,20 +102,23 @@ step 5's closing rule (end on a statement), which holds at every turn of a backg
    hour: unanswered questions, findings from you, a reviewer or a peer, promises made, "later"
    items, unverified claims, changes committed but not yet applied on every machine that consumes
    them, replies you owe. Each goes to its entry in the work tracker, a decision record or a committed
-   file. Only what fits none of these goes under the handoff's "Not written elsewhere". **Nothing lives only in chat**, because the successor never sees the chat.
-   This sweep is the "no loose ends?" question, asked by the session before the human has to.
+   file. Where a project has no register, keep the state in one file committed in that project, and
+   name it under "Read first". Only what fits none of these goes under the handoff's "Not written
+   elsewhere". **Nothing lives only in chat**, because the successor never sees the chat. This sweep
+   is the "no loose ends?" question, asked by the session before the human has to.
 
-2. **Commit everything**, then push only where that repository's push policy allows (your domain's
+2. **Update the work-tracker entries you touched**, including the loose ends step 1b placed there,
+   before the commit.
+
+3. **Commit everything**, then push only where that repository's push policy allows (your domain's
    always-on rules or the repository's context file say which). Where the policy needs the human
    first, commit and stop there.
 
-3. **Write or refresh a dated handoff, then record it as the pointer** (when recycling or handing
+4. **Write or refresh a dated handoff, then record it as the pointer** (when recycling or handing
    over). See "Where the handoff goes" and "What a handoff contains" below; it is not ready until
    `fleet-canonicals handoff --check <name>` passes ("Check it before calling it ready"). A pause that ends with
    the same session continuing does not need one: the commit preserved the work, a handoff preserves
    only orientation, and writing one spends the context the pause was meant to protect.
-
-4. **Update the work-tracker entries you touched**, including the loose ends step 1b placed there.
 
 5. **Stop** (when recycling or handing over). Open no new threads. Do not `/compact` at high context
    fill: a compaction costs about one full-history request and is cheap only at roughly 60% fill or
@@ -141,8 +146,8 @@ Running all five steps on every pause assumes a pause ends the session. Usually 
 sessions survive for days and rarely approach a full context window. **Commit is the step that
 matters**; it is cheap, preserves the actual work, and makes any stop safe.
 
-- A usage window, a break, the end of a working day: **checkpoint**. Finish, commit, update the
-  tracker, start nothing new, leave the session up.
+- A usage window, a break, the end of a working day: **checkpoint**. Finish, update the
+  tracker, commit, start nothing new, leave the session up.
 - A deliberate recycle or a handover: **park**. All five steps, because a successor will read the
   handoff. A park at the end of the day, or at the human's word to stop, is followed by a stop, not
   a refresh ("What follows the park", below).
@@ -507,7 +512,7 @@ Closing the outgoing session is part of the handover, not tidying afterwards.
 - **The worktree hazard:** deleting a row from the agents view removes a worktree Claude created
   for that session, uncommitted changes included. `claude rm` keeps such a worktree when it holds
   uncommitted changes, and both keep one with unpushed commits, one locked by a running session, or
-  one you created. Step 2 commits before this point, which is what makes it safe; do not reorder.
+  one you created. Step 3 commits before this point, which is what makes it safe; do not reorder.
 
 ### A worktree wedges the stop
 

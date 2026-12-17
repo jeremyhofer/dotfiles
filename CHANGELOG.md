@@ -32,15 +32,27 @@ Entries are newest first.
 
 ---
 
+## 2026-12-16 (fleet-readout: a handoff's "first in flight" reads its Next step; nothing to do)
+
+Nothing to do. For a handoff that has every part of the handoff form (skill `handing-over-work`), the
+fleet readout's "first in flight" cell now reads the first item under its "Next step" part, `-` when the
+part says `none`. An older handoff reads as before. The part's name is `roles.handoff_next` in
+`~/.config/handing-over-work/forms.json`. The closure readout's hint `closure review due` now reads
+`ready to close on written proof`: the entry has tasks and none is open, so its proof is next.
+
+---
+
 ## 2026-12-16 (handing-over-work: one page for the forms, places and checks; nothing to do)
 
 Nothing to do. The new skill `handing-over-work` holds the five forms that work passes in (order, plan,
 report, review, handoff), the four places it is kept, and the rule that each thing is checked once. The
-names of the parts are in `~/.config/handing-over-work/forms.json`, which the three tools below read.
+names of the parts are in `~/.config/handing-over-work/forms.json`, which the tools below read.
 Two skills change with it. `parking-and-handoff`: a handoff is one page, the state of each piece of work
-goes in its tracker entry, and the kickoff block is gone. `register-standard`: an entry closes on a
-written `**Proof:**` line, and no fresh reviewer reads every entry at its close. A private layer's own
-half of either skill may still describe the old way.
+goes in its tracker entry, the kickoff block is gone, and the park steps now update the tracker entries
+before the commit (step 2 updates, step 3 commits, step 4 writes the handoff; `standards/sessions.md`
+says the same). `register-standard`: an entry closes on a written `**Proof:**` line, and no fresh
+reviewer reads every entry at its close, nor one filed with a document at its filing. A private layer's
+own half of either skill may still describe the old way.
 
 ---
 
@@ -51,8 +63,9 @@ that wire the hook (the `PreToolUse` entry whose matcher is `Agent|Task|Workflow
 the command: `claude-dispatch-hook require-model --order`, after any `--exempt` list already there.
 Without the flag the hook is unchanged, so a machine that does nothing sees no difference. With it,
 an `Agent` or `Task` call is also refused when its `prompt` lacks the name in `required.dispatch` of
-`~/.config/handing-over-work/forms.json` ("Done when"), in any case and anywhere in the text. A fork
-passes. The `--exempt` types do not: that list lifts the model check only, so an exempt type with no
+`~/.config/handing-over-work/forms.json` ("Done when"), in any case and anywhere in the text, as whole
+words with any run of white space between them, a line break included: "done\nwhen" counts and "done
+whenever" does not. A fork passes. The `--exempt` types do not: that list lifts the model check only, so an exempt type with no
 model and no "Done when" is refused for the "Done when" alone. A dispatch with both faults gets one
 refusal naming both. The names come only from that file (`HANDING_OVER_WORK_FORMS` overrides its path
 for tests); with the file missing or unreadable the new check is skipped and the model check still
@@ -66,12 +79,17 @@ checked. A running session picks up a settings change at once.
 Nothing to do. A register opts in with one line in its own README, `Done when and proof required from:
 YYYY-MM-DD`. From that date `register-lint` refuses an `active` entry with no real "Done when"
 section, and a `done` entry closed on or after it whose Resolution has no line starting `**Proof:**`
-with text after it. A register without the line is checked exactly as before. A sentinel such as
-`ALIGNMENT REQUIRED` stands for an absence, so it fails unless real text comes before it. The names
+with text after it. A register without the line is checked exactly as before. The line is nothing but that phrase and one
+value, at the start of the line and outside a fenced block; prose that begins with the phrase is ignored,
+and a one-word value that is not a date is a finding (`done-when-floor`). A sentinel such as
+`ALIGNMENT REQUIRED` stands for an absence, so it fails unless real text comes before it, and so does a
+section or a Proof line that holds only `none`, `TBD`, `n/a` or the like. The names
 are read from `~/.config/handing-over-work/forms.json` (override: `HANDING_OVER_WORK_FORMS`); a
 register that opted in fails with a finding naming that file when it is missing. Everywhere the tool,
-and `register list --json`, read "Definition of done", they now read the list's name too; an entry
-with both headings is a finding. Skill `handing-over-work` explains the parts.
+and `register list --json`, read "Definition of done", they now read the list's name too. An entry
+whose Body has both headings is a finding (`done-when-both`), but only in a register that opted in, from
+its date; a heading in a fenced block or outside the Body is not counted. Skill `handing-over-work`
+explains the parts.
 
 ---
 
@@ -82,7 +100,11 @@ the form. `fleet-canonicals stage` checks every draft, park or checkpoint, again
 `~/.config/handing-over-work/forms.json`. It refuses a draft with no heading (level 2 to 4, any case)
 for a part, an empty part ("none" is enough), parts out of order, or more lines than `max_lines`
 (trailing blank lines are not counted). The message lists every problem at once and points to the
-skill `handing-over-work`. Nothing is staged and no pointer moves. If the list file is missing or
+skill `handing-over-work`. A park (not `--kind checkpoint`) is also refused when its first 15 lines
+hold no "What follows this park: (1|2|3)" line that begins the line, or two of them: the parser is the
+one `fleet-canonicals follow` uses, so a draft `stage` passes is one `follow` reads. The message gives
+the exact opening to write, what (1), (2) and (3) mean, and the `held:` marker for a seat the human is
+working with. Nothing is staged and no pointer moves. If the list file is missing or
 unusable, `stage` refuses and names the file; the list deploys with the tool.
 `HANDING_OVER_WORK_FORMS` names another list. `handoff --set`, `place`, stubs and first-launch
 handoffs are unchanged.

@@ -1,6 +1,6 @@
 ---
 name: register-standard
-description: Use when creating, filing, editing, closing, migrating or linting a work-register entry in any repository — an `ABC-0012`-style entry under `docs/register/`, the register's README, its `closed/` directory, its `folder:` artifact, its relations to other entries (`part-of:`, `blocks:`, `duplicates:`, `split-from:`, `supersedes:`, `relates:`), or its lint. Fires on "file a register entry", "close this entry", "definition of done", "closure condition", "ALIGNMENT REQUIRED", "TRIAGE REQUIRED", "standing status", `docs/register/`, `register next`, `register list`, `register show`, `register related`, `register health`, `register-lint`, "closure review", "cross-project review", and on the question "is this done?" asked of a tracked item. Covers the nine statuses and which need which fields, the recoverability rule for closure conditions and the three sentinels that declare an absence, the initiative folder an entry names, why the finished-entry directory is `closed/` and never `archive/`, why each register's README must repeat the rules in full rather than cite them, who may file at all, how relations are stated once and read from both ends, the recorded search and the reviews at filing and closing, the periodic cross-project review, and how a separate limitations register folds in as `held` entries.
+description: Use when creating, filing, editing, closing, migrating or linting a work-register entry in any repository — an `ABC-0012`-style entry under `docs/register/`, the register's README, its `closed/` directory, its `folder:` artifact, its relations to other entries (`part-of:`, `blocks:`, `duplicates:`, `split-from:`, `supersedes:`, `relates:`), or its lint. Fires on "file a register entry", "close this entry", "definition of done", "closure condition", "ALIGNMENT REQUIRED", "TRIAGE REQUIRED", "standing status", `docs/register/`, `register next`, `register list`, `register show`, `register related`, `register health`, `register-lint`, "closure review", "cross-project review", and on the question "is this done?" asked of a tracked item. Covers the nine statuses and which need which fields, the recoverability rule for closure conditions and the three sentinels that declare an absence, the initiative folder an entry names, why the finished-entry directory is `closed/` and never `archive/`, why each register's README must repeat the rules in full rather than cite them, who may file at all, how relations are stated once and read from both ends, the recorded search and the written proof at closing, the periodic cross-project review, and how a separate limitations register folds in as `held` entries.
 ---
 
 # The register standard
@@ -321,13 +321,6 @@ maintainer takes the line out.
    and a task list, it is not an entry. Chores are not entries; a recurring obligation someone must
    keep doing is a `standing` entry (§5), not a new entry each time.
 
-**An entry filed with a document**, or whose Definition of done names a document it will produce,
-also gets **one fresh-context reviewer before it is committed**: someone started without the filer's
-context, reading the draft for overlap with the entries the search found, contradiction with a
-related entry, and a closure condition that can be checked. The filer decides whether the entry
-qualifies and says so in the History entry. A small entry with no document relies on the recorded
-search alone.
-
 **Allocate the id with `register next`.** It reads every id numerically, `closed/` included, and
 keeps the register's width. A new register's first id is written by hand (`<PREFIX>-0001`, padded
 to the width you want kept): with no entries, every `register` command stops with "holds no
@@ -386,8 +379,10 @@ folder for a closed entry, or an archived one for an open entry), `status-vocabu
 README's line `Closure review required from: YYYY-MM-DD` whose Resolution lacks the review line. No
 such line, no check: a register opts in on a date of its own, and no entry closed before it is asked
 for a review it could not have had. Beside it, `done-when` and `proof` (an `active` entry with no real
-"Done when", and a `done` entry with no `**Proof:**` line) start from the README's line
-`Done when and proof required from: YYYY-MM-DD`, in the same way.
+"Done when", and a `done` entry with no `**Proof:**` line with real text after it) start from the README's
+line `Done when and proof required from: YYYY-MM-DD`, in the same way. Text that is only `none`, `TBD` or
+`n/a` is not real. The line is nothing but that phrase and one value; prose that begins so is ignored, and
+`done-when-both` (a Body holding both headings) fires only from the same date.
 **Advisory:** `triage-debt`, `alignment-owed`, `stale-entry` (an `active` entry unverified for 30
 days, `ready`/`scoped`/`blocked`/`held` for 90), `standing-overdue` (the `overdue: report` entry past
 its cadence). The prefix is derived from the entries, never
@@ -470,7 +465,7 @@ the repository, deliberately.
 ## The closure condition            (the recoverability rule and the three sentinels)
 ## Initiative folders               (folder:, archiving at close)
 ## Relations                        (the six keys, which entry holds each, never both ends)
-## Filing and closing               (the Searched: line, the reviewer at filing, the Proof: line,
+## Filing and closing               (the Searched: line, the Proof: line,
                                      and the line
                                      `Done when and proof required from: YYYY-MM-DD`)
 ## What is not built, and why       (what does not enforce these rules)

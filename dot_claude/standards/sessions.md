@@ -6,8 +6,8 @@
 triggers, exhaustiveness. The full precedence order is in `~/.claude/standards/autonomy.md`.
 
 **Most pauses are CHECKPOINTS, not parks**, and three steps are unconditional: finish or cleanly
-abort the unit in flight (start nothing new), **commit everything** and push where that repository's
-stance allows, and update the tracker, carrying every loose end forward. Commit is the step that
+abort the unit in flight (start nothing new), update the tracker, carrying every loose end forward,
+and **commit everything** and push where that repository's stance allows. Commit is the step that
 matters: it is cheap, and it is what makes any stop safe.
 
 **"Start nothing new" does not mean "kill what is already running."** A pause stops the session
