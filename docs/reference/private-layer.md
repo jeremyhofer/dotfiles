@@ -47,11 +47,11 @@ file, then apply.
 | `slowSuiteCheck` | `true` or `false`, never prompted; absent is `true` | the nightly audit (`tests/apply-suites.py nightly`) fails a suite that took over 60 s uncached and that `tests/coverage.map` does not declare `slow`. The list is defined by the workstation's timings, so `false`, for a machine they do not describe, reports each such suite as a line naming this setting and fails nothing |
 | `miseStrict` | `true` or `false`, never prompted; absent is `false`; acts only where `miseActive` is `true` | the base's strict mise setup (`~/.config/mise/conf.d/30-strict.toml`: a missing version fails, no system fallback, three paranoid categories) deploys, and `tests/test-mise-strict.py` checks at every apply that it is on and behaves. The base recommends it and turns it on nowhere; see [mise's strict setup](#mises-strict-setup) |
 | `claudeWorktrees` | `true` or `false`, never prompted; absent is `false` | where worktrunk nests a standard clone's new worktrees: `<repo>/.claude/worktrees/<branch>` when `true`, else `<repo>/.worktrees/<branch>`. It sets the default in `~/.config/worktrunk/base.toml` and the one-line `~/.config/worktrunk/worktree-dir` that `wt-config-gen` and `fleet-repo` read, and a change to it re-runs `wt-config-gen` at the apply. Off by default; what turning it on involves (each repository's `.gitignore`, the machine's own check, moving existing worktrees) is in [repository-layouts.md](repository-layouts.md#where-the-worktrees-go) |
-| `startFileSkip` | list of line numbers, 1 to 31, never prompted; absent is empty | those lines leave the start file on this machine; see [The start file](#the-start-file) |
+| `startFileSkip` | list of line numbers, 1 to 33, never prompted; absent is empty | those lines leave the start file on this machine; see [The start file](#the-start-file) |
 | `startFileGoal` | one or two sentences, never prompted; absent is empty | replaces line 4 of the start file, which says how the user wants to be worked with |
 | `startFileDecisionsDir` | a folder, never prompted; absent is empty | line 3 of the start file also sends a session to the decision records there, which cover every project |
 | `startFileOwnReposDir` | a folder, never prompted; absent is empty | line 14 of the start file loads, and names this folder as the one that holds the user's own repositories |
-| `startFileMemoryOff` | `true` or `false`, never prompted; absent is `false` | line 31 of the start file loads. Set it where Claude Code's own memory is turned off |
+| `startFileMemoryOff` | `true` or `false`, never prompted; absent is `false` | line 33 of the start file loads. Set it where Claude Code's own memory is turned off |
 | `startFileImport` | `true` or `false`, never prompted; absent is `true` | the start file ends with an import of this machine's own rules, `~/.dotlocal/claude/CLAUDE.md`; `false` leaves the import out |
 
 ```toml
@@ -71,13 +71,13 @@ chezmoi's `hasKey`, never sprig's `default`, which treats `false` as empty and w
 
 ## The start file
 
-`.chezmoitemplates/claude-start-file.md` holds the 31 numbered rules written to replace `~/.claude/CLAUDE.md` and
+`.chezmoitemplates/claude-start-file.md` holds the 33 numbered rules written to replace `~/.claude/CLAUDE.md` and
 its imports. **Nothing deploys or loads it yet**, so the keys above change nothing on a machine today.
 
 Every machine gets the same text, except for what its own data sets:
 
 - **Two lines need a value before they load.** Line 14 is a standing yes to commit and push, so it stays out until
-  `startFileOwnReposDir` names the folder it covers. Line 31 stays out until `startFileMemoryOff` is `true`.
+  `startFileOwnReposDir` names the folder it covers. Line 33 stays out until `startFileMemoryOff` is `true`.
 - **Two lines change with a value.** Line 3 gains a sentence from `startFileDecisionsDir`. Line 4 is replaced by
   `startFileGoal`.
 - **The machine's own rules load last,** by an import of `~/.dotlocal/claude/CLAUDE.md`. Claude Code skips an import

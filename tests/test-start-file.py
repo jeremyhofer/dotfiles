@@ -11,7 +11,7 @@ Run: python3 tests/apply-suites.py run suite-start-file
 
 What is held:
 
-* With no data set, lines 14 and 31 stay out, line 3 names no folder, and every other line is there.
+* With no data set, lines 14 and 33 stay out, line 3 names no folder, and every other line is there.
 * Each value reaches its own line and no other.
 * Switching off any one line removes that line alone, and a heading only with its last line.
 * The import of the machine's own rules is there unless startFileImport is false, and changes no line.
@@ -30,7 +30,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 CHEZMOI = shutil.which("chezmoi")
-LAST = 31
+LAST = 33
 FULL = {
     "startFileDecisionsDir": '"~/work/decisions/"',
     "startFileOwnReposDir": '"~/work/mine/"',
@@ -74,7 +74,7 @@ def headings(text):
 
 def test_no_data_leaves_out_what_needs_a_value(tmp_path):
     text = render(tmp_path, {})
-    assert sorted(rules(text)) == [n for n in range(1, LAST + 1) if n not in (14, 31)]
+    assert sorted(rules(text)) == [n for n in range(1, LAST + 1) if n not in (14, LAST)]
     assert rules(text)[3].endswith("if it has any.")
     assert "Before you finish" not in headings(text)
 

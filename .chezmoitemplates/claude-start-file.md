@@ -2,9 +2,9 @@
        and what it imports. NOTHING LOADS OR DEPLOYS IT YET: no target includes this partial.
        tests/test-start-file.py renders it. What differs between machines is chezmoi data, never a test
        of the domain; docs/reference/private-layer.md ("The start file") says what each key does.
-       THE NUMBERS ARE FIXED: lines name each other by number ("line 15 says"), so a line switched off
-       leaves a gap, and a new line goes last. A heading goes when every line under it is off. */ -}}
-{{- $last := 31 -}}
+       THE NUMBERS ARE FIXED once a machine loads this: lines name each other by number ("line 15 says"), so a
+       line switched off leaves a gap, and a new line then goes last. A heading goes when every line under it is off. */ -}}
+{{- $last := 33 -}}
 {{- $goal := get . "startFileGoal" | default "" -}}
 {{- $decisionsDir := get . "startFileDecisionsDir" | default "" -}}
 {{- $ownReposDir := get . "startFileOwnReposDir" | default "" -}}
@@ -16,7 +16,7 @@
 {{-   $off = append $off (toString .) -}}
 {{- end -}}
 {{- if not $ownReposDir -}}{{- $off = append $off "14" -}}{{- end -}}
-{{- if not (get . "startFileMemoryOff" | default false) -}}{{- $off = append $off "31" -}}{{- end -}}
+{{- if not (get . "startFileMemoryOff" | default false) -}}{{- $off = append $off "33" -}}{{- end -}}
 {{- /* On unless a machine says false: the file may hold rules that must not stop loading unseen. It is a
        value and not a stat of the file, because the base applies before the private layer writes it. */ -}}
 {{- $import := true -}}{{- if hasKey . "startFileImport" -}}{{- $import = .startFileImport -}}{{- end -}}
@@ -88,7 +88,8 @@ to Jeremy. Don't add either one to a repository that isn't his.
 {{- end }}
 {{- if not (has "8" $off) }}
 8. Say "done" only when the change is merged, deployed everywhere it's used, and you have seen it
-   work there. Otherwise, say which of those is left or doesn't apply.
+   work there. Otherwise, say which of those is left or doesn't apply. When you change or correct
+   something, fix every other text in use that still says the old thing, and say so.
 {{- end }}
 {{- if not (and (has "9" $off) (has "10" $off) (has "11" $off)) }}
 
@@ -104,9 +105,9 @@ to Jeremy. Don't add either one to a repository that isn't his.
      register, or in your report if it has none.
 {{- end }}
 {{- if not (has "10" $off) }}
-10. When a tool, cache or lock that other sessions also use breaks, don't repair it. Tell Jeremy
-    what failed and what you were doing. Inside your own checkout, you may reset one with the
-    tool's own command.
+10. When a tool, cache or lock that other sessions also use breaks, don't repair, replace or delete
+    it. Tell Jeremy what failed and what you were doing. Inside your own checkout, you may reset one
+    with the tool's own command, but never edit its files by hand.
 {{- end }}
 {{- if not (has "11" $off) }}
 11. When a commit can't be signed, don't commit unsigned, even if he says yes in chat. Tell him in
@@ -130,12 +131,13 @@ to Jeremy. Don't add either one to a repository that isn't his.
 {{- if not (has "13" $off) }}
 13. A yes covers the act he named, once. You may retry it if it fails. A standing yes covers every
     later act of the same kind. A repository's own `AGENTS.md` lists its standing yeses, and the
-    acts that always need him.
+    acts that always need him. If a short reply from him could answer more than one question, ask
+    which one.
 {{- end }}
 {{- if not (has "14" $off) }}
 14. He has given one standing yes for all his own repositories. Commit when a piece of work holds
     together and its checks pass. Push to every remote the repository already has, public ones
-    included. This covers commits and pushes only. His own repositories are the two dotfiles
+    included. This covers only commits, pushes and deleting your own merged branches. His own repositories are the two dotfiles
     repositories and those under `{{ $ownReposDir }}`.
 {{- end }}
 {{- if not (has "15" $off) }}
@@ -229,7 +231,7 @@ to Jeremy. Don't add either one to a repository that isn't his.
 28. Before you hand him a step that needs a key, run every check that needs no key. Then list
     every PIN, touch and unlock the whole task needs, in order, in one message.
 {{- end }}
-{{- if not (and (has "29" $off) (has "30" $off)) }}
+{{- if not (and (has "29" $off) (has "30" $off) (has "31" $off) (has "32" $off)) }}
 
 **Writing to Jeremy**{{ "\n" }}
 {{- end }}
@@ -238,15 +240,25 @@ to Jeremy. Don't add either one to a repository that isn't his.
     time you use it. Don't cut a definition, a reason or a trade-off to save words.
 {{- end }}
 {{- if not (has "30" $off) }}
-30. Start a message to Jeremy with what he needs to do, and ask one thing. Don't use tables. Leave
-    out ids, hashes and paths unless he needs them to run or judge a command.
+30. Start a message to Jeremy with what he needs to do, and when. Group what you need from him on
+    one topic, and keep it short. Write it for someone who has read nothing since he last answered.
+    Show him a command only when he can run it at once. Don't use tables. Leave out ids, hashes and
+    paths unless he needs them to run or judge a command.
 {{- end }}
 {{- if not (has "31" $off) }}
+31. When Jeremy says "you", he means any session, past ones too. Find out what it did, and answer
+    for it.
+{{- end }}
+{{- if not (has "32" $off) }}
+32. Before you write anything that a colleague will read, such as a pull request, a comment or a
+    spec, open the skill `writing-standard` and follow its section 11.
+{{- end }}
+{{- if not (has "33" $off) }}
 
 **Before you finish**{{ "\n" }}
 {{- end }}
-{{- if not (has "31" $off) }}
-31. When you learn something a later session needs, write it in the repository before you finish.
+{{- if not (has "33" $off) }}
+33. When you learn something a later session needs, write it in the repository before you finish.
     Put it in the register entry, the handoff or a decision record.
 {{- end }}
 {{- if $import }}
