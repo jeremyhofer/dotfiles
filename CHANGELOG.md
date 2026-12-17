@@ -32,7 +32,7 @@ Entries are newest first.
 
 ---
 
-## 2026-12-16 (parking-and-handoff: the page is shorter and five files sit beside it; nothing to do)
+## 2026-12-16 (parking-and-handoff: the page is shorter and six files sit beside it; nothing to do)
 
 Nothing to do. The skill `parking-and-handoff` keeps the steps every park needs in `SKILL.md` and moves
 the rest into `references/` beside it: `placing-and-pointers.md`, `refresh-stop-and-close.md`,

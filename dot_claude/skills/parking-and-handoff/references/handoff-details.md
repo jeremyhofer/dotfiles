@@ -13,9 +13,14 @@ an edge the page does not cover. Headings follow the page's. Path:
   and why. The human sets one temporary override that stands down every usage-based throttle until a
   stated time. It expires by itself. Never set, extend or clear it on your own initiative.
 - If your domain's always-on rules give a fuller precedence order, that order is canonical.
+- A `/compact` or trim the human asks for stays allowed at any threshold.
 
 ## The five steps
 
+- **Step 1, the worktree.** The primary checkout is the directory the declared launch starts in
+  (`canonicalLaunchDir`). Never park from a worktree entered mid-session.
+- **Step 1, the audit's limit.** Under the Bash sandbox the PID namespace is isolated, so `ps` sees only
+  the sandbox and a session cannot enumerate its own OS descendants.
 - **A watch promised to a peer** ("X is armed and I'll tell you the moment Y") outlives the session in
   the peer's plans, while the watch dies with it. The work's tracker entry names each: what it watches,
   who was promised, and whether the successor re-arms it or tells that peer it ended. A watch nobody
@@ -39,7 +44,11 @@ an edge the page does not cover. Headings follow the page's. Path:
   - the temporary root itself needs nothing where `claude-scratch-hook` is wired: its `session-end`
     deletes the whole root.
 - **Step 1b** is the "no loose ends?" question, asked by the session before the human has to. Walk
-  the whole session, not its last hour. The tracker is the register where the project has one.
+  the whole session, not its last hour. Findings count whether they came from you, a reviewer or a
+  peer. So do changes committed but not yet applied on every machine that consumes them. The tracker is the register where the project has one.
+- **Steps 2 and 3.** The tracker entries come before the commit, so that the commit takes them and
+  nothing is left uncommitted when you stop. Your domain's always-on rules or the repository's context
+  file say whether you may push.
 - **Step 5.** A compaction costs about one full-history request, so it is cheap only at roughly 60%
   fill or less with a warm cache. Whether the agent view still reads a "Pending your decision" statement
   as asking is unmeasured; the record, not the phrasing, keeps the ask reachable.
@@ -75,6 +84,11 @@ an edge the page does not cover. Headings follow the page's. Path:
   touched this sitting. Its entry gives the plan's path, the phase now current, what is done and not
   done, and what comes next. The test: a successor that reads the handoff and the entries it names can
   say which phase each piece of work is in, without searching.
+- **An earlier park's file name** is not cited for its list either.
+- **A workaround's block** goes to whoever owns the tool or rule that caused it.
+- **"Refresh now"** means a successor starts at once and takes the next item. The named event of a stop
+  can be one such as "when the human starts the release work".
+- **`handoff --check` runs last** because a check at staging cannot see work done after the park.
 - **Deferral is gated.** Where the handoffs repository gates it, a draft that defers (a reference to
   another handoff, outside the `Supersedes` line) is refused at `stage` and at the commit that places it.
 - **Scratch.** A handoff cites no scratch path for anything its successor needs: not a session's

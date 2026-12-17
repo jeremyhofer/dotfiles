@@ -5,8 +5,9 @@ description: Use when a session is stopping, pausing, handing over, or being rec
 
 # Parking, checkpointing and handoff
 
-Terms: **Hub**: the canonical that places handoffs (the `hub` key of `fleet-canonicals`' config),
-usually the director; where none runs, the human places. **Handoff**: a dated file that tells a cold successor what it
+Terms: **Canonical**: a long-lived, named session that owns one project. **Hub**: the canonical that
+places handoffs (the `hub` key of `fleet-canonicals`' config), usually the director, else the one the
+domain's half names; where none runs, the human places. **Handoff**: a dated file that tells a cold successor what it
 needs. **Pointer**: the record of the handoff the next launch reads (`fleet-canonicals handoff <name>`
 prints it, `--set <path>` records it). **The human**: the person who decides; only they approve.
 
@@ -19,14 +20,13 @@ Open a file only on its condition. Each is under `~/.claude/skills/parking-and-h
 - `references/coordinating-seat.md`: the seat the other canonicals report to parks.
 - `references/arming-a-resume.md`: you arm a resume after a usage window resets.
 - `references/why.md`: the reason or incident behind a rule.
-- `~/.dotlocal/skills/parking-and-handoff.md`: this domain's half; read it where it exists.
 
 ## When this runs, and what outranks it
 
 A pause, stop or end-of-day signal from the human, or a usage threshold. **A usage
 threshold does not apply while a usage override is active** (`claude-usage-override status` exits 0):
 it is no reason to checkpoint, slow down or park, though the service's 100% limit still stops work.
-Never set, extend or clear an override.
+Never set, extend or clear one on your own initiative.
 
 **A pause outranks everything else the session is doing**, including autonomous defaults, escalation
 and being exhaustive; a fuller order in your domain's always-on rules is canonical. The rule is "never
@@ -191,9 +191,9 @@ For example: `**What follows this park: (2) stop, brought back up tomorrow morni
 note does not count: the hub follows the line.
 
 **A refresh is for a seat that keeps working now.** A park at the end of the day, or at the human's
-word to stop, is (2) or (3), never (1). The park's last action, once the handoff is recorded, is the
-park message to the hub with the line (`references/refresh-stop-and-close.md`: when it is a refresh
-request instead). End that turn on a statement.
+word to stop, is (2) or (3), never (1). Where the hub acts on parks, the last action, once the handoff is recorded, is
+the park message to it with the line. Where the human does, or the seat may request its own refresh:
+`references/refresh-stop-and-close.md`. End that turn on a statement.
 
 ## When the coordinating seat parks
 
@@ -209,5 +209,4 @@ live. Commands: `references/refresh-stop-and-close.md`.
 ---
 
 If `~/.dotlocal/skills/parking-and-handoff.md` exists, read it: it is this domain's half (the hub,
-the handoffs repository, the hooks, the usage plan and the dated incidents). If it does not, the
-generic content above is the whole picture.
+the handoffs repository, the hooks, the usage plan). If not, this page and its files are the whole.

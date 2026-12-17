@@ -6,6 +6,8 @@ Open this when you are the hub, or you place, repair or re-stamp a pointer. Path
 
 ## Where the handoff goes
 
+- **Until a hub runs, or where no `hub` is set,** parking is unchanged and the human places. A domain that
+  gives placing to another seat than the director names that seat in its half.
 - **If you are the hub** (your shell can write the handoffs repository), write
   `<handoffs>/YYYY-MM-DD-HHMM-<name>-park.md` there, commit it, and record it:
   `fleet-canonicals handoff <name> --set <path>`.
