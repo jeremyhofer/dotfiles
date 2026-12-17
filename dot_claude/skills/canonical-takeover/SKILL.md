@@ -227,7 +227,9 @@ rather than assuming success. A seat writes only its own folder there, so it req
   parking properly, or by the human from a terminal.
 - **`resume`** runs `fleet-canonicals resume <name>` (the wake in place, above) on the canonical's
   last session, for a session that stopped without parking; `up` starts a fresh one from its
-  handoff. `--message` is accepted on it as on `refresh`, and reaches the woken session's prompt.
+  handoff. `--message` (or `--message-file`; at most 40 lines and 6,000 characters) is accepted on it as on `up` and
+  `refresh`. On `up` and `refresh` it is an order the seat sees above its handoff and does first; on `resume` it follows
+  the woken session's prompt.
   A session the list still shows, in any state (an idle stop often leaves one `blocked`), is
   resumed only when no live pid record holds the name and the daemon roster
   (`~/.claude/daemon/roster.json`) lists no worker for it (the snapshot reads such a seat

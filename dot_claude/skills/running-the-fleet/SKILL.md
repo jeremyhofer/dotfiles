@@ -30,11 +30,14 @@ order). Where the machine has a skill for alerts or for CI runs, use it for thos
   serves the request:
 
   ```sh
-  fleet-canonicals request <up|down|refresh|resume> <seat> --reason "<why>" [--message "<text>"]
+  fleet-canonicals request <up|down|refresh|resume> <seat> --reason "<why>" [--message "<text>" | --message-file <path>]
   ```
 
-- **An order at a start** goes in `--message` of `request up`, `request refresh` or `request resume`. It can run to 40 lines.
-  The seat sees it above its handoff when it starts. Write it in the form of an order (skill `handing-over-work`): Why,
+- **An order at a start** goes in `--message` of `request up`, `request refresh` or `request resume`, or in a file given
+  as `--message-file <path>`, which spares the shell quoting. It is for one seat and runs to at most 40 lines and 6,000
+  characters; a longer one is refused, so commit the text and name its path in the order. The seat sees it above its
+  handoff when it starts at `up` or `refresh`, and does it first. A result that says NOT delivered means the seat did
+  not see it (it was refused, or was already running). Write it in the form of an order (skill `handing-over-work`): Why,
   Done when, Limits, Entry.
 - `request cancel <id|name>` withdraws a request the runner has not picked up. A second request for a seat that already
   has one queued is refused.
