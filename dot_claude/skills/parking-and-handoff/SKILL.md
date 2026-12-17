@@ -1,6 +1,6 @@
 ---
 name: parking-and-handoff
-description: Use when a session is stopping, pausing, handing over, or being recycled — on any pause/stop/bedtime signal, when a usage ramp-down warning or gate fires, when writing or refreshing a dated handoff, when staging, placing or recording a canonical's handoff pointer, or when arming a resume for after a usage window resets. Also fires on "park", "wrap up", "checkpoint", "hand over", "recycle this session", `fleet-canonicals stage`, `place`, `handoff --set`, `handoff --check`, `wait-for-reset`, `resume-at`, `request refresh`. Covers the five park steps and which two are conditional, the audit of subagents and background jobs a park must enumerate and ask about rather than silently kill or silently abandon, the audit of what the session made (worktrees, pushed branches, scratch) and removes once landed, why most pauses are checkpoints rather than parks, where the handoff file goes and how the pointer is recorded, the `handoff --check` a seat (and the hub, for every seat) runs before calling a handoff ready, closing the outgoing session, why every turn of a background session ends with a statement rather than a question, what the coordinating seat tells its peers before its own refresh, the timestamp and kickoff-block shape a successor reads, the line every park carries saying what follows it (refresh now, stop until a named time, or stop) and how a seat refreshed when it should have stopped is stopped, why a handoff cites no scratch path for anything its successor needs (the `scratch-ok:` marker), and why a handoff is complete on its own, copying every live item in rather than deferring to an earlier handoff, which it names only on its `Supersedes` line.
+description: Use when a session is stopping, pausing, handing over, or being recycled — on any pause/stop/bedtime signal, when a usage ramp-down warning or gate fires, when writing or refreshing a dated handoff, when staging, placing or recording a canonical's handoff pointer, or when arming a resume for after a usage window resets. Also fires on "park", "wrap up", "checkpoint", "hand over", "recycle this session", `fleet-canonicals stage`, `place`, `handoff --set`, `handoff --check`, `wait-for-reset`, `resume-at`, `request refresh`. Covers the five park steps and which two are conditional, the audit of subagents and background jobs a park must enumerate and ask about rather than silently kill or silently abandon, the audit of what the session made (worktrees, pushed branches, scratch) and removes once landed, why most pauses are checkpoints rather than parks, where the handoff file goes and how the pointer is recorded, the `handoff --check` a seat (and the hub, for every seat) runs before calling a handoff ready, closing the outgoing session, why every turn of a background session ends with a statement rather than a question, what the coordinating seat tells its peers before its own refresh, the handoff's four parts and its timestamp, the line every park carries saying what follows it (refresh now, stop until a named time, or stop) and how a seat refreshed when it should have stopped is stopped, why a handoff cites no scratch path for anything its successor needs (the `scratch-ok:` marker), and why live work goes in its register entry, with the handoff only pointing there and never to an earlier handoff, which it names only on its `Supersedes` line.
 ---
 
 # Parking, checkpointing and handoff
@@ -53,7 +53,7 @@ step 5's closing rule (end on a statement), which holds at every turn of a backg
    **Leave any worktree this session entered.** A canonical parks from its primary checkout, the
    directory its declared launch starts in (`canonicalLaunchDir`), never from a worktree it entered
    mid-session. Decide the worktree's fate now: merge it if the branch is done (skill
-   `working-in-worktrees`), or keep it and say so in the handoff, then `ExitWorktree` either way.
+   `working-in-worktrees`), or keep it and say so in its work-tracker entry, then `ExitWorktree` either way.
    Left undecided, the stop makes the decision and can fail doing it (see "A worktree wedges the
    stop" below).
 
@@ -68,7 +68,7 @@ step 5's closing rule (end on a statement), which holds at every turn of a backg
    - **Work dispatched to a peer** that is still expected to report back.
    - **Every watch this session promised a peer it would keep** ("X is armed and I'll tell you the
      moment Y"). The promise outlives the session in the peer's plans, while the watch itself dies
-     with the session. So the handoff names each one: what it watches, who was promised, and whether
+     with the session. So the work's tracker entry names each one: what it watches, who was promised, and whether
      the successor re-arms it or tells that peer it has ended. A watch nobody carries forward fails
      silently, because the peer goes on waiting for a message that will never come.
 
@@ -92,15 +92,15 @@ step 5's closing rule (end on a statement), which holds at every turn of a backg
    needed it has landed, in this sitting: the worktree with the bare
    `wt remove --no-hooks --foreground <branch>` from the owning checkout (skill
    `working-in-worktrees`), the remote branch with `git-branch-gone <branch> --delete` (the base's
-   `~/.claude/standards/sessions.md`). One it keeps goes into the handoff with its reason. One it
-   cannot remove goes in with what blocks it, for whoever can. The temporary root itself needs
+   `~/.claude/standards/sessions.md`). One it keeps goes into the work's tracker entry with its reason.
+   One it cannot remove goes in with what blocks it, for whoever can. The temporary root itself needs
    nothing where `claude-scratch-hook` is wired, since its `session-end` deletes the whole root.
 
 1b. **Sweep for loose ends and give each a durable home.** Walk the whole session, not its last
    hour: unanswered questions, findings from you, a reviewer or a peer, promises made, "later"
    items, unverified claims, changes committed but not yet applied on every machine that consumes
-   them, replies you owe. Each goes to the work tracker, a decision record, a committed file, or the
-   handoff's open list. **Nothing lives only in chat**, because the successor never sees the chat.
+   them, replies you owe. Each goes to its entry in the work tracker, a decision record or a committed
+   file. Only what fits none of these goes under the handoff's "Not written elsewhere". **Nothing lives only in chat**, because the successor never sees the chat.
    This sweep is the "no loose ends?" question, asked by the session before the human has to.
 
 2. **Commit everything**, then push only where that repository's push policy allows (your domain's
@@ -122,7 +122,7 @@ step 5's closing rule (end on a statement), which holds at every turn of a backg
    **Every turn of a background session ends with a statement, never a question**, not only the last
    one before a park. A long-running session cannot tell which turn will precede an idle stop, so a
    rule kept for "the final turn" is kept too late. Anything that needs the human is recorded where
-   it lasts, in the project's work tracker or the handoff's open list (step 1b), and the message
+   it lasts, in the project's work tracker (step 1b), and the message
    says what is pending and where, as a statement: "Pending your decision, recorded in <entry>: A or
    B." Whether the agent view still reads that as asking is unmeasured; the record, not the
    phrasing, is what keeps the ask reachable after a stop. **Why:** Claude Code's agent view marks a
@@ -257,6 +257,34 @@ sandboxed `refresh --dry-run` stops at "not in the sessions list here" before th
 
 ## What a handoff contains
 
+### Its form
+
+A handoff has the four parts that skill `handing-over-work` gives it, as headings, in this order. It is
+one page, 40 lines at most. `fleet-canonicals stage` refuses one with a part missing or empty, or with
+more lines. Write "none" under a part that has nothing in it.
+
+```
+# project-a-canonical park, 2026-01-14 (20:14)
+
+**Parked 2026-01-14 20:14 EST.**
+Supersedes `2026-01-14-0930-project-a-canonical-park.md`.
+
+## What follows
+**What follows this park: (1) refresh now.** The hub acts on it.
+
+## Read first
+- ABC-0012, its Next action and its last History entry.
+
+## Next step
+- ABC-0012: run the migration on the second machine.
+
+## Not written elsewhere
+- The human is halfway through resetting the token, and will say when it is done.
+```
+
+The successor trusts the handoff and the entries it names. It checks again only what could have changed
+since they were written.
+
 ### A time, not just a date
 
 Sessions turn over in hours, so a date alone cannot tell "a previous session" from "a previous
@@ -280,35 +308,30 @@ a pointer validates only existence. Before describing a file's age, run
 `git log -1 --format=%ci -- <path>`; a date stamp is evidence of when it was written, not of how
 long ago that was.
 
-### Complete on its own: nothing is deferred to another handoff
+### State goes in the entry, and nothing is deferred to another handoff
 
-A handoff is the one file its successor reads. **Anything still live from an earlier handoff is
-copied in, re-verified this sitting, and never referenced**: not "the 13:17 handoff stands except
-where this one updates it", not "the predecessor's loose ends carry forward", not a file name of an
-earlier park cited for its list. The `Supersedes` line is the one place another handoff is named,
-because the supersession chain needs it.
+The state of each piece of work goes in its work-tracker entry: where it stands, the next step, any
+branch that isn't merged, and anything promised to another session. The handoff only points to the
+entry. **Don't copy anything from the handoff you started from.** If it still matters, put it in the
+entry it belongs to. If it belongs to no entry, finish it, add an entry for it where you may, put it
+under "Not written elsewhere", or drop it.
+
+**Never send the successor to an earlier handoff**: not "the 13:17 handoff stands except where this one
+updates it", not a file name of an earlier park cited for its list. The `Supersedes` line is the one
+place another handoff is named, because the supersession chain needs it.
 
 **Why:** a reference makes the successor read a chain of files, each written against an older
-state, and the items in the chain get carried forward by nobody re-reading them. The cost lands on
-the human, who reads a handoff that sends them to three more. Measured over one domain's 858 placed
-handoffs: 118 named another handoff's file outside the `Supersedes` line, 47 said an earlier one
-"still stands", and 403 pointed at "the HH:MM handoff" or "the predecessor". A handoff that asserts
-it copied everything is not the exception either; say what it holds, not where else it came from.
+state, and a copied list grows at every park until nobody reads it. Measured over one domain's 858 placed
+handoffs: 118 named another handoff's file outside the `Supersedes` line, and 403 pointed at "the HH:MM
+handoff" or "the predecessor". The 60 newest, which copied instead, ran to 31 KB in the middle. Where
+the handoffs repository gates this, a draft that defers is refused at `stage` and at the commit that
+places it.
 
-Copying is cheap: the live items are short by the time they reach a third handoff, and re-reading
-each to copy it is the verification the reference skipped. Where the handoffs repository gates
-this, a draft that defers is refused at `stage` and at the commit that places it.
-
-### In-flight program state: required, and the most-omitted section
-
-Before the tactical queue, state for every multi-phase program this canonical is executing or
-gating: its **plan path**, the **phase now current**, what is **done and not done**, and the **next
-gate**. One short table. A program is in flight if a plan exists and any phase is unfinished, not
-only if it was touched this sitting. A handoff that lists only this sitting's work teaches the
-successor that the sitting is the work; it then re-derives program state from disk, badly.
-
-**The test:** a successor that reads only the handoff can say which phase of each live program it is
-in and what the next gate is, without searching the tracker.
+**Work with several phases needs its state most, and it is the most often omitted.** Its entry gives the
+plan's path, the phase now current, what is done and not done, and what comes next. Work is in flight if
+a plan exists and any phase is unfinished, not only if it was touched this sitting. **The test:** a
+successor that reads the handoff and the entries it names can say which phase each piece of work is in,
+without searching.
 
 ### Nothing the successor needs lives in scratch
 
@@ -338,8 +361,8 @@ repository's commit gate, before a person caught it.
 
 ### What follows the park
 
-A park handoff says what happens to the seat after it, and when, in one line near the top (within
-its first 15 lines, beside the `Supersedes` line) and again in the park message to the hub. The
+A park handoff says what happens to the seat after it, and when, in one line under "What follows"
+(within the file's first 15 lines) and again in the park message to the hub. The
 line names one of three:
 
 1. **Refresh now, to continue working.** A successor starts at once and takes the next item.
@@ -383,14 +406,11 @@ of the sitting attests that a handoff describes it. The request queue does not t
 either, and that is not a gap to fill: it cannot tell who wrote a request, so escape hatches stay
 the operator's, from a terminal.
 
-### The kickoff block
+### Who acts on it, and the launch prompt
 
-Every park handoff ends with a "Next session kickoff" block in two parts.
-
-**(a) User steps:** what the human runs, matching the "what follows" line above. For a stop, the
+**The human acts on it** where nothing below applies, and "What follows" says so. For a stop, the
 seat is stopped (`fleet-canonicals down <name>`, or a queued `request down` from a seat allowed to
-act on others), and the block says when it comes back and who brings it up. For a refresh, normally
-`fleet-canonicals refresh <name>`, which
+act on others). For a refresh, normally `fleet-canonicals refresh <name>`, which
 pre-flights the declared launch, stops the outgoing session, checks its row cleared, and launches
 the successor. It refuses inside the target session, so the parking canonical cannot run it; the
 human does. The by-hand launch, if the tool is unavailable, is in skill `canonical-takeover`.
@@ -399,7 +419,7 @@ human does. The by-hand launch, if the tool is unavailable, is in skill `canonic
 and `down` (`fleet-canonicals`' config), a seat outside `request-any` may not request its own
 refresh or stop: the queue refuses it at `request`. Its park's last action, after the handoff is
 recorded, is the park message to the hub, with the "what follows" line; the hub follows it
-(`fleet-canonicals follow <name>`), and the kickoff block says the hub does. Only a seat on
+(`fleet-canonicals follow <name>`), and "What follows" says the hub does. Only a seat on
 `request-any`, the hub itself, requests its own, as the next paragraph says.
 
 **Or the park requests it.** Where the machine runs the request runner and the domain has enabled
@@ -407,15 +427,14 @@ self-refresh (`allow-self-refresh = true` in `fleet-canonicals`' config, set onl
 the runner's refresh replaces the session), the park's last action, after the handoff is recorded,
 is `fleet-canonicals request refresh <own name> --reason 'parked: <handoff>'`. The runner waits for
 the turn to end, so the request cannot cut the park short, and refreshes it within a few minutes;
-the kickoff block then says so instead of asking the human. The turn that makes the request ends
+"What follows" then says so instead of asking the human. The turn that makes the request ends
 with a statement like every other turn (step 5): a closing question leaves the session marked
 `blocked`, and nothing the human can answer later is left to reach. Until self-refresh is enabled
 the runner refuses that request (check `self-refresh` in its result file), and the human runs
 `refresh`. Skill `canonical-takeover`, "Requesting from a sandbox", has the rules.
 
-**(b) The prompt:** thin. Identity (which canonical this is), what to read first (the handoff,
-resolved through the pointer, plus any plan it names), and the immediate task. Nothing else. The
-launch composes this itself from the fleet record:
+**The launch prompt** is thin: which canonical this is, and the handoff to read first. The launch
+composes it itself from the fleet record:
 
 ```
 This session is <name>, <canonicalIdentity>. The previous session's handoff is at <handoff>: read it first and resume the work it describes. Reply with one line confirming you have resumed, then begin.
@@ -444,7 +463,7 @@ on nothing, and the sender is not told. So when that seat parks for a refresh:
    first (`ListAgents`, or `fleet-canonicals status`), and name them in the handoff.
 2. **The successor's first act, once it has read its handoff, is that announcement:** one line to
    each live canonical saying it is back and held messages can be sent. The launch prompt is generic,
-   so the handoff's kickoff block names this step.
+   so the handoff's "Next step" names this step.
 
 3. **Read `scratch-expiring` and pass on what it lists.** It names each folder in the agent
    scratch areas holding a file that ages out within two days. A fleet-exchange folder is named

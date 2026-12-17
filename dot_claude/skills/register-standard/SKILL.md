@@ -185,15 +185,15 @@ One paragraph, edited in place, for a reader who knows nothing about this entry.
 
 ## Body
 
-### Definition of done
-The closure condition (§5).
+### Done when
+The closure condition (§5). Older entries call this section "Definition of done"; both names are read.
 
 ### Tasks
 - [x] a unit of work, done
 - [ ] a unit of work, outstanding
 
 ### Resolution
-Empty until close. At close: how the condition was met, and the evidence.
+Empty until close. At close, a line that starts `**Proof:**`: what was run or opened, and what happened.
 
 ## History
 Append-only, newest last. One dated entry per material change.
@@ -206,8 +206,8 @@ Append-only, newest last. One dated entry per material change.
 - **`### Tasks` makes progress counted, not asserted**: N of M, no weights, no estimates, so it
   cannot rot. Its history in version control is a burndown for free.
 - **`### Resolution` is required to close and cites evidence**: a commit, a record, an artifact.
-  Closing is a claim, and a claim needs a referent. A `done` closure also carries the reviewer's
-  line, `**Closure review:** YYYY-MM-DD, met.` (§5, "Closing").
+  Closing is a claim, and a claim needs a referent. A `done` closure carries its
+  proof on a line that starts `**Proof:**` (§5, "Closing").
 - **The first History entry records the search made before filing**:
   `**Searched:** <ids checked>; none covers this because <reason>.` (§6).
 - **Durable narrative belongs in a decision record, spec or runbook**; the entry cites it.
@@ -289,19 +289,18 @@ advisory, and never blocks a commit, because stopping every commit in the regist
 cycle costs more than the lateness does. No other entry takes `overdue:`. The cadence is the
 register's choice; `weekly` suits a busy team's register, `fortnightly` a personal fleet's.
 
-### Closing: a reviewer reads the condition against the Resolution
+### Closing: the proof is written once
 
-**Before an entry moves to `closed/` as `done`, one fresh-context reviewer** (an agent or person
-started without the closer's context) reads its Definition of done against its Resolution and the
-evidence the Resolution cites, and answers *met* or *not met*.
+Before an entry moves to `closed/` as `done`, go through its "Done when", for every project and machine
+it names. Write in the Resolution a line that starts `**Proof:**`: what was run or opened, and what
+happened. Where the proof is already written and nothing has changed since, don't run it again. If
+anything is left, the entry stays open, and the gap becomes its next action. A `dropped` entry needs
+only its reason.
 
-- *Met*: write `**Closure review:** YYYY-MM-DD, met.` in the Resolution, then close.
-- *Not met*: the entry stays open, and the gap becomes its next action.
-- A `dropped` entry needs only its reason read; no line is required.
-
-The person who did the work is the worst placed to judge it finished, because they read the
-condition through what they meant to build. The lint checks the line's presence on entries closed on
-or after a date the register sets in its README (§9); it cannot check that the review was any good.
+No fresh reviewer reads every entry at its close. Skill `handing-over-work`, "One check for each thing",
+names the three things that get one; the end of a big piece of work is the third. A register whose README
+still has the line `Closure review required from: YYYY-MM-DD` keeps that older check until its
+maintainer takes the line out.
 
 ## 6. Who may file
 
@@ -386,7 +385,9 @@ folder for a closed entry, or an archived one for an open entry), `status-vocabu
 `duplicates:` entry that is not `dropped`); and `closure-review`, a `done` entry closed on or after the
 README's line `Closure review required from: YYYY-MM-DD` whose Resolution lacks the review line. No
 such line, no check: a register opts in on a date of its own, and no entry closed before it is asked
-for a review it could not have had.
+for a review it could not have had. Beside it, `done-when` and `proof` (an `active` entry with no real
+"Done when", and a `done` entry with no `**Proof:**` line) start from the README's line
+`Done when and proof required from: YYYY-MM-DD`, in the same way.
 **Advisory:** `triage-debt`, `alignment-owed`, `stale-entry` (an `active` entry unverified for 30
 days, `ready`/`scoped`/`blocked`/`held` for 90), `standing-overdue` (the `overdue: report` entry past
 its cadence). The prefix is derived from the entries, never
@@ -469,9 +470,9 @@ the repository, deliberately.
 ## The closure condition            (the recoverability rule and the three sentinels)
 ## Initiative folders               (folder:, archiving at close)
 ## Relations                        (the six keys, which entry holds each, never both ends)
-## Filing and closing               (the Searched: line, the reviewer at filing and at closing,
-                                     the Closure review: line, and the line
-                                     `Closure review required from: YYYY-MM-DD`)
+## Filing and closing               (the Searched: line, the reviewer at filing, the Proof: line,
+                                     and the line
+                                     `Done when and proof required from: YYYY-MM-DD`)
 ## What is not built, and why       (what does not enforce these rules)
 ## Referring to things outside this repository
 ```

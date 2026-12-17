@@ -23,7 +23,7 @@ stopping it would cost, and let the user decide**; never make that call silently
 actually reading the handoff. A pause that ends with this session continuing needs neither.
 
 The five park steps in full, closing the outgoing session, arming a resume after a usage reset, the
-handoff pointer and the kickoff block: **invoke skill `parking-and-handoff`.** It is needed only once
+handoff's form and pointer: **invoke skill `parking-and-handoff`.** It is needed only once
 you are actually parking, handing over or recycling, all situations that announce themselves.
 
 ### Merged work is finished when its branch is gone from the remotes too

@@ -89,8 +89,8 @@ one. Prefer an alias (`opus`, `sonnet`, a context-qualified form such as `opus[1
 
 ## Takeover procedure
 
-1. **The outgoing session parks**, ending its handoff with a kickoff block (skill
-   `parking-and-handoff`). Step 2 is what that block's user-steps half asks the human to run.
+1. **The outgoing session parks**, with a handoff that says what follows (skill
+   `parking-and-handoff`). Step 2 is for a handoff that asks for a refresh.
 2. **The human runs `fleet-canonicals refresh <name>`**, from a plain terminal, another session or
    the agents view. A session runs it only outside its Bash sandbox: a launch creates a job
    directory under `~/.claude` that sandboxed Bash cannot write (`docs/reference/fleet-sessions.md`
