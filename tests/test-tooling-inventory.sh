@@ -3,7 +3,7 @@
 #
 # WHY A TEST AND NOT A HABIT. An inventory that goes stale is worse than no inventory: a session
 # reads it, believes it, and reasons from a wrong premise instead of going and looking. That is not
-# hypothetical here -- the always-on worktree-tooling line named a retired script and omitted the
+# hypothetical here -- the worktree-tooling line (loaded by every session then) named a retired script and omitted the
 # adopted one, and an agent acting on it twice reported an installed tool as missing. A list nobody
 # checks decays the moment a tool is added, and nothing about adding a tool reminds you.
 #

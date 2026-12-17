@@ -15,8 +15,8 @@ then the next; the old tool keeps working for the jobs not yet moved.
 | Agent skills: generic ones | the base's own skills, deployed to `~/.claude/skills` | `skipSkills` to leave one out | [`private-layer.md`](private-layer.md) |
 | Agent skills: from the domain's own repositories | `skill-externals-sync` | `~/.dotlocal/skill-externals.yaml` | [`private-layer.md`](private-layer.md#skills-from-other-repositories) |
 | Agent skills: a domain's specifics for a base skill | a fragment the skill reads | `~/.dotlocal/skills/<skill>.md` | [`private-layer.md`](private-layer.md) |
-| Global agent instructions | `~/.claude/CLAUDE.md`: the base's standards, then the domain's | `~/.dotlocal/claude/CLAUDE.md` | [`private-layer.md`](private-layer.md) |
-| Standing rules every session loads | the knowledge base's Tier-0 projection, imported by the domain's `CLAUDE.md` | a KB in the notes repository | [`knowledge-base.md`](knowledge-base.md) |
+| Global agent instructions: the rules every session loads | `~/.claude/CLAUDE.md`, the start file, with lines filled or switched off by the machine's `startFile*` values | those values in the machine's chezmoi config | [`private-layer.md`](private-layer.md#the-start-file) |
+| Global agent instructions: what is true of one domain only | the start file's last line imports it, where the machine keeps one | `~/.dotlocal/claude/CLAUDE.md`; `startFileImport = false` where none is wanted | [`private-layer.md`](private-layer.md) |
 | Claude Code settings | the base's merge into `~/.claude/settings.json` | `~/.dotlocal/claude/settings-declared` | [`private-layer.md`](private-layer.md) |
 | A repository's own agent context | its `AGENTS.md` (with `CLAUDE.md` importing it) | per repository; checked by `context-lint` | skill `project-context-file` |
 | Notes, decisions, plans, a work register | a notes repository in the standard `docs/` layout, with `register`, `adr-lint`, `doc-lint`, `register-lint` | per repository | skills `project-documentation` (including its section on adopting the layout in an existing notes repository) and `register-standard` |
@@ -35,8 +35,9 @@ then the next; the old tool keeps working for the jobs not yet moved.
 5. **Move skills:** the old tool's skills either become base skills (generic), entries in
    `~/.dotlocal/skill-externals.yaml` (from a repository), or fragments of a base skill (a domain's
    specifics).
-6. **Move context:** global rules into `~/.dotlocal/claude/CLAUDE.md` or a KB, each repository's own
-   into its `AGENTS.md`.
+6. **Move context:** global rules that the start file lacks into skills, or into `~/.dotlocal/claude/CLAUDE.md`
+   if every session needs them, each repository's own into its `AGENTS.md`. A knowledge base
+   ([`knowledge-base.md`](knowledge-base.md)) is optional and no session loads it by default.
 7. **Move notes** into a notes repository in the standard layout, following the adoption section of
    skill `project-documentation`; declare it `leakPolicy: notes` in the manifest.
 8. **Retire the old tool** once nothing calls it: search shell history, scripts and aliases for its

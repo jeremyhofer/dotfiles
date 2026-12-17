@@ -71,8 +71,11 @@ chezmoi's `hasKey`, never sprig's `default`, which treats `false` as empty and w
 
 ## The start file
 
-`.chezmoitemplates/claude-start-file.md` holds the 33 numbered rules written to replace `~/.claude/CLAUDE.md` and
-its imports. **Nothing deploys or loads it yet**, so the keys above change nothing on a machine today.
+`.chezmoitemplates/claude-start-file.md` holds the 33 numbered rules every Claude Code session loads.
+`dot_claude/CLAUDE.md.tmpl` includes it and nothing else, so it is `~/.claude/CLAUDE.md` on every machine, after a
+one-line marker that `setup/preserve-claude-md` reads. Nothing else is imported except the machine's own file
+(below). The base ships no standards files and no tool list that a session loads: `~/.claude/tooling.md` and
+`tooling-reference.md` are pages to look tools up in.
 
 Every machine gets the same text, except for what its own data sets:
 
@@ -217,9 +220,12 @@ them with a number prefix (`20-mount.sh`, `60-services.sh`). Each runs under `sh
 
 ### Instructions: `~/.dotlocal/claude/CLAUDE.md`
 
-The base's `~/.claude/CLAUDE.md` holds the standards true on any machine and imports this file
-last, so the domain adds who the user is, its machines, and its own rules. Claude Code skips a
-missing import.
+The base's `~/.claude/CLAUDE.md` is the start file, and it imports this file last, so the domain adds who
+the user is, its machines, and its own rules. Claude Code skips a missing import. Every session loads
+this file, so keep it short and leave out what the start file, a skill or a repository's own file already
+says. A machine that wants no such file sets `startFileImport = false`, and the import is gone from its
+`~/.claude/CLAUDE.md`. A machine that keeps the file, such as one with an employer's rules in it, checks it
+against the start file before it takes an update.
 
 ### Context cap: `~/.dotlocal/claude/context-cap-percent`
 
@@ -416,7 +422,7 @@ writes it. `fleet-canonicals up --dry-run` names the file and how many variables
 
 ## Context budget: `~/.dotlocal/context-budget`
 
-`context-footprint` measures the always-on context a Claude Code session carries and compares it
+`context-footprint` measures the context a Claude Code session loads before it does any work and compares it
 with a token budget. The base's default is 25000; a domain with a different target declares it in
 `~/.dotlocal/context-budget`, a fragment file like the others in this page, because the number is
 the domain's policy rather than a path or a credential (which is what `~/.config/<tool>/` holds).

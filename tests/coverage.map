@@ -288,7 +288,7 @@ test-nx-suites.sh                   tools/nx/suites.js nx.json tests/coverage.ma
 test-npm-registry.py               package.json package-lock.json
 test-no-new-shell.py                tests/shell-allowlist.txt
 test-skip-skills.sh                 dot_config/fleet/toolchain.toml .chezmoiignore .chezmoi.toml.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/**
-test-start-file.py                  .chezmoitemplates/claude-start-file.md .chezmoi.toml.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/**
+test-start-file.py                  .chezmoitemplates/claude-start-file.md dot_claude/CLAUDE.md.tmpl .chezmoi.toml.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/**
 test-mise-base.py                   dot_config/mise/** run_before_create-mise-state-dir.sh .chezmoiignore .chezmoi.toml.tmpl
 test-mise-path.py                   .chezmoidata.yaml .chezmoidata/* dot_zshenv.tmpl dot_zprofile.tmpl dot_zshrc.tmpl dot_config/environment.d/session-env.conf.tmpl dot_config/systemd/user/*.service* private_Library/LaunchAgents/*
 test-spell-tier-name.sh             dot_config/nvim/lua/config/spell.lua
@@ -323,7 +323,7 @@ exempt .gitignore .us-spelling-lint
 # The nightly audit's register (verify-task-io reads it; no suite does).
 exempt .verify-task-io.toml
 # Configuration and content deployed as is.
-exempt dot_claude/CLAUDE.md.tmpl dot_claude/standards/** dot_claude/skills/** .claude/skills/*
+exempt dot_claude/skills/** .claude/skills/*
 exempt dot_config/** private_Library/** private_dot_local/share/**
 exempt dot_editorconfig dot_ssh/** dot_tmux.conf dot_xbindkeysrc dot_xinitrc dot_Xresources.tmpl
 test-hook-doctor-wiring.py          private_dot_local/bin/executable_hook-doctor private_dot_local/bin/executable_leak-guard private_dot_local/bin/executable_run-repo-gates private_dot_local/bin/executable_hook-launcher private_dot_local/bin/executable_fleet-decl dot_gitconfig

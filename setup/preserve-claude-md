@@ -2,10 +2,10 @@
 # preserve-claude-md -- save a ~/.claude/CLAUDE.md the base did not write, before the base's first
 # apply replaces it.
 #
-# WHY. The base owns ~/.claude/CLAUDE.md: generic operating standards, then an import of the
-# domain's own fragment, ~/.dotlocal/claude/CLAUDE.md. A machine adopting that may already have a
-# CLAUDE.md, kept by hand or rendered by a private chezmoi instance, and chezmoi overwrites a file
-# it has never managed WITHOUT prompting (measured, chezmoi 2.72). The domain content in it would
+# WHY. The base owns ~/.claude/CLAUDE.md: the start file (the rules every session loads), then an
+# import of the machine's own file, ~/.dotlocal/claude/CLAUDE.md, unless the machine turns it off.
+# A machine adopting that may already have a CLAUDE.md, kept by hand or rendered by a private chezmoi
+# instance, and chezmoi overwrites a file it has never managed WITHOUT prompting (measured, chezmoi 2.72). The domain content in it would
 # be gone with no copy. So before the apply writes anything, a file without the base's marker line
 # is copied to ~/.claude/CLAUDE.md.before-base, for its owner to move what is theirs into the
 # fragment.
@@ -32,5 +32,5 @@ fi
 cp -p "$target" "$copy"
 printf '%s\n' "preserve-claude-md: the base now owns $target, which it did not write before." \
   "  The previous file is saved as $copy." \
-  "  Move what belongs to this machine's domain into ~/.dotlocal/claude/CLAUDE.md, which the" \
-  "  base file imports; then delete the copy." >&2
+  "  Move what belongs to this machine into ~/.dotlocal/claude/CLAUDE.md, which the base file" \
+  "  imports last (unless startFileImport is false); then delete the copy." >&2

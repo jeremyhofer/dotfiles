@@ -52,11 +52,11 @@ generic machine.
 | `~/.ssh/config` | `Include ~/.dotlocal/ssh/config`: hosts and keys | only the generic `Host *` defaults |
 | `Brewfile` | evaluates `~/.dotlocal/Brewfile.role` | the base packages only |
 | `bootstrap-mac.sh` | runs `~/.dotlocal/bootstrap.d/*.sh` in order, after the apply | reports "core only" |
-| `~/.claude/CLAUDE.md` | imports `~/.dotlocal/claude/CLAUDE.md` | Claude Code skips the import; the generic standards stand alone |
+| `~/.claude/CLAUDE.md` | imports `~/.dotlocal/claude/CLAUDE.md` last, unless the machine sets `startFileImport = false` | Claude Code skips the import; the start file stands alone |
 | `~/.claude/settings.json` | runs `~/.dotlocal/claude/settings-declared` for the domain's keys | the base's keys only |
 | Skills | each reads `~/.dotlocal/skills/<skill>.md` for the domain's specifics | the generic procedure |
 | `skill-externals-sync` (after every apply) | `~/.dotlocal/skill-externals.yaml`: the domain's own pinned skills, fetched with git | only the base's skills and its public pinned ones |
-| `context-footprint` | `~/.dotlocal/context-budget`: the domain's token budget for always-on context | the default budget, 25000 |
+| `context-footprint` | `~/.dotlocal/context-budget`: the domain's token budget for the context every session loads | the default budget, 25000 |
 | `tests/test-mise-installed.py` (every apply, where mise is active) | `~/.dotlocal/mise/required-files`: files the domain's mise setup needs on each machine | nothing is required beyond the base's own checks |
 | `git-secret-scan` (every commit) | `~/.dotlocal/git-secret-scan/<project>/gitleaksignore`: fingerprints of findings allowed in one project, every worktree of it; `rule-allowances.json` beside it: rules switched off in named paths, each with a reason | only the repository's own allowances |
 | `leak-guard`, `hook-doctor` | `~/.dotlocal/git-leak-*`: the terms to keep out, the private push destinations, a probe token | the guard passes every commit; hook-doctor reports `NOT-CONFIGURED` |
@@ -171,11 +171,14 @@ after it.
 
 ### Claude Code
 
-- **`~/.claude/CLAUDE.md`** holds the operating standards true on any machine, then imports the
-  rules behind them from `~/.claude/standards/` (one file per subject: verification, corrections,
-  autonomy, delegation, working style, sessions), `~/.claude/tooling.md` and the domain's fragment.
-  A domain's fragment adds rules of its own and does not restate these. Claude Code resolves imports at session start,
-  so the parts never drift from an assembled copy.
+- **`~/.claude/CLAUDE.md`** is the start file: the numbered rules every session loads, rendered from
+  `.chezmoitemplates/claude-start-file.md` and nothing else, with a marker line that `preserve-claude-md`
+  reads. A machine's chezmoi data fills and switches its lines (`startFile*`,
+  [`private-layer.md`](private-layer.md#the-start-file)). It ends with one import, the machine's own
+  `~/.dotlocal/claude/CLAUDE.md`, unless the machine sets `startFileImport = false`. Nothing else is
+  imported: `~/.claude/tooling.md` and `tooling-reference.md` are pages to look tools up in, and what a
+  task needs reaches a session through a skill or the repository's own file. Claude Code resolves
+  imports at session start.
 - **`~/.claude/settings.json`** is written by Claude Code itself at runtime (`/model`, `/config`,
   permission grants), so a managed copy would fight it. The `modify_` script receives the live file
   and merges in order: live, then the base's keys, then the domain's. It never declares `model`
@@ -183,10 +186,10 @@ after it.
   a merge would replace the whole array).
 - **Skills** in `~/.claude/skills/` are procedures an agent loads by name when their trigger
   applies. A machine excludes any it does not want with `skipSkills`.
-- **`~/.claude/tooling.md`** is the inventory of every tool this repository installs, one line each,
-  imported into every session's context; `tests/test-tooling-inventory.sh` fails when a tool is
-  missing from it. **`~/.claude/tooling-reference.md`** holds each tool's full entry and is read on
-  demand, never imported, so the always-on cost stays one line a tool.
+- **`~/.claude/tooling.md`** is the inventory of every tool this repository installs, one line each.
+  `tests/test-tooling-inventory.sh` fails when a tool is missing from it. **`~/.claude/tooling-reference.md`**
+  holds each tool's full entry. Both are pages to look things up in: no session loads them, and nothing
+  imports them.
 - **The status line** (`statusline-command.sh`) shows the model, directory, branch, context use and
   usage limits.
 

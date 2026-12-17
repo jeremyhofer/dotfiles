@@ -1,9 +1,10 @@
 # Tooling — public layer
 
-Shipped by the dotfiles base, so true on any machine with it, a managed machine with no private
-overlay included; it never names a private tool. One line per tool: what it is for. **Before using
-one, read its `--help`**, or its entry in `~/.claude/tooling-reference.md` (flags, exit codes, state
-files, caveats). Short on purpose: every session loads it on every request.
+A page to look tools up in. No session loads it: nothing imports it, and a skill or a repository's own
+file names the tool a task needs. Shipped by the dotfiles base, so true on any machine with it, a
+managed machine with no private overlay included; it never names a private tool. One line per tool:
+what it is for. **Before using one, read its `--help`**, or its entry in
+`~/.claude/tooling-reference.md` (flags, exit codes, state files, caveats).
 
 **Binary names that differ from the project name.** `command -v <project-name>` is not the test.
 
