@@ -87,19 +87,26 @@ WHAT IT CHECKS — blocking
                        may be headed by the name in `required.active_entry` of the list of forms
                        (`~/.config/handing-over-work/forms.json`, or the path in
                        HANDING_OVER_WORK_FORMS), or by "Definition of done". Not real: missing,
-                       empty, a placeholder the absence heuristic catches, or a sentinel with
+                       empty, a placeholder the absence heuristic catches, text that is only a
+                       placeholder word (none, nil, TBC, n/a and the like), or a sentinel with
                        nothing known before it. Real text first and a sentinel after it passes,
                        since recovery is often partial. No such line, no check.
     proof              under the same line: a `done` entry in the closed directory, closed on or
                        after the date, whose Resolution has no line starting `**Proof:**` (the name
-                       is `required.closed_entry`) with text after it on that line. `dropped`
-                       entries and entries closed earlier owe none.
-    done-when-floor    that line starts as the opt-in but holds no valid date.
+                       is `required.closed_entry`) with real text after it on that line, that is,
+                       text that is not only a placeholder word. `dropped` entries and entries
+                       closed earlier owe none.
+    done-when-floor    a line that is nothing but `Done when and proof required from:` and one
+                       value, and the value is not a valid date. A line that begins that way and
+                       goes on in prose is not an opt-in line and is ignored, as is a line inside
+                       a fenced block.
     forms-list         the register opted in and the list of forms is missing or unreadable. A
                        register that did not opt in is never broken by a missing list; it then
                        accepts "Definition of done" only.
-    done-when-both     an open entry with both a "Definition of done" and a list-named section, with
-                       or without the opt-in. Wherever "Definition of done" is read, the list's
+    done-when-both     only where the register opted in and the date has come: an open entry whose
+                       `## Body` holds both a "Definition of done" and a list-named section as
+                       headings. A heading inside a fenced block, or outside the Body (History,
+                       say), is not counted. Wherever "Definition of done" is read, the list's
                        name is read as another name for the same section.
     not-renamed        the register keeps finished entries in a directory named `archive/`.
                        Build tooling commonly skips any path containing that word, because
@@ -216,12 +223,27 @@ SENTINEL_RE = re.compile(
 # exists. What it CAN do is recognize the spellings that mean "nothing here", and require
 # them to be said in the vocabulary a checker can count. Every phrase below was found in a
 # real register, or is a placeholder that defeated a real checker.
-ABSENCE_RE = re.compile(
-    r"\b(not\s+recorded|deliberately\s+absent"
-    r"|none\s+recorded|no\s+closure\s+condition|not\s+(?:yet\s+)?(?:written|defined|stated)"
-    r"|unknown|to\s+be\s+(?:determined|decided)|TBD|TODO|FIXME|n/a)\b",
-    re.I,
-)
+ABSENCE_ALTS = (r"not\s+recorded|deliberately\s+absent"
+                r"|none\s+recorded|no\s+closure\s+condition|not\s+(?:yet\s+)?(?:written|defined|stated)"
+                r"|unknown|to\s+be\s+(?:determined|decided)|TBD|TODO|FIXME|n/a")
+ABSENCE_RE = re.compile(r"\b(%s)\b" % ABSENCE_ALTS, re.I)
+
+# The Done when and Proof checks of a register that opted in ask a narrower question than the one
+# above: is this text NOTHING BUT a placeholder? The heuristic above looks for an absence anywhere in
+# prose, which is right for a section and wrong for a one-line proof ("no TODO left" is real proof).
+# So here the whole text, stripped of decoration, must be one placeholder or several in a row. The
+# words below extend the vocabulary for these checks alone; the older checks keep their own.
+PLACEHOLDER_EXTRA = (r"none|nil|null|nothing|empty|blank|tbc|tba|na|not\s+applicable|pending|wip|later|soon"
+                     r"|placeholder|xxx+")
+PLACEHOLDER_RE = re.compile(r"(?:%s)(?:[\s,;/&+]+(?:%s))*" % ((ABSENCE_ALTS + "|" + PLACEHOLDER_EXTRA,) * 2), re.I)
+PLACEHOLDER_EDGES = " \t\r\n*_`>()[]{}.,;:!?\"'~-\u2013\u2014\u2026"
+
+
+def only_a_placeholder(text):
+    """True when the text, with HTML comments and decoration at its ends removed, is empty or only
+    placeholder words: `none`, `TBD`, `n/a`, `**TODO.**`, `- ...`. Real prose that mentions one passes."""
+    bare = re.sub(r"<!--.*?-->", "", text or "", flags=re.S).strip(PLACEHOLDER_EDGES)
+    return not bare or PLACEHOLDER_RE.fullmatch(bare) is not None
 
 CADENCE_DAYS = {"weekly": 7, "fortnightly": 14, "monthly": 31, "quarterly": 93, "biannual": 186, "annual": 366}
 
@@ -285,8 +307,10 @@ RELATION_KEYS = ("part-of", "blocks", "duplicates", "split-from", "supersedes", 
 ANY_ID_RE = re.compile(r"[A-Z][A-Z0-9]*-[0-9]+")
 REVIEW_FLOOR_RE = re.compile(r"^\s*Closure review required from:\s*(\d{4}-\d{2}-\d{2})\s*$", re.M)
 REVIEW_LINE_RE = re.compile(r"\*\*Closure review:\*\*\s*\d{4}-\d{2}-\d{2},\s*met\.")
-# `[ \t]*`, not `\s*`: with re.M a `\s` would run across the line end and read the next line's text.
-DONE_FLOOR_RE = re.compile(r"^[ \t]*Done when and proof required from:(.*)$", re.M)
+# The opt-in line is nothing but the phrase, a colon and ONE value, and it starts the line. `[ \t]*`, not
+# `\s*`: with re.M a `\s` would run across the line end and read the next line's text. A line that
+# begins with the phrase and goes on in prose has several words after the colon and does not match.
+DONE_FLOOR_RE = re.compile(r"^Done when and proof required from:[ \t]*(\S*)[ \t]*$", re.M)
 FORMS_ENV = "HANDING_OVER_WORK_FORMS"
 FORMS_DEFAULT = "~/.config/handing-over-work/forms.json"
 SKILL_NOTE = "See the skill `handing-over-work`."
@@ -310,26 +334,51 @@ def required_names():
     return names if all(isinstance(n, str) and n.strip() for n in names) else None
 
 
+FENCE_LINE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+
+
+def outside_fences(text):
+    """The text with every line inside a fenced block, and the fence lines, blanked, so that a
+    mention in an example is not read as use. The other lines and the line count are unchanged."""
+    out, fence = [], None
+    for line in text.split("\n"):
+        m = FENCE_LINE_RE.match(line)
+        if fence:
+            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) and not line.strip().strip(fence[0]):
+                fence = None
+            out.append("")
+        elif m:
+            fence = m.group(1)
+            out.append("")
+        else:
+            out.append(line)
+    return "\n".join(out)
+
+
 def done_floor(readme):
     """(date, finding): the opt-in date from the README's `Done when and proof required from:`
-    line, or None; and a finding when the line starts that way but holds no valid date."""
+    line, or None; and a finding when such a line holds no valid date. Only a line that is nothing
+    but the phrase and one value counts, outside fenced blocks; prose that begins with the phrase
+    is not an opt-in line. The first valid date wins."""
     if readme is None or not readme.is_file():
         return None, None
-    found = DONE_FLOOR_RE.search(readme.read_text(encoding="utf-8", errors="replace"))
-    if not found:
-        return None, None
-    raw = found.group(1).strip()
-    try:
-        if DATE_RE.match(raw):
-            datetime.date.fromisoformat(raw)
-            return raw, None
-    except ValueError:
-        pass
-    return None, ("done-when-floor", str(readme),
-                  "the line `Done when and proof required from:` has %r after it, which is not a date. "
-                  "Write it as `Done when and proof required from: YYYY-MM-DD`, the day from which "
-                  "an active entry needs a Done when and a done entry needs a Proof. Until it holds "
-                  "a date nothing is required. %s" % (raw, SKILL_NOTE))
+    text = outside_fences(readme.read_text(encoding="utf-8", errors="replace"))
+    date, finding = None, None
+    for found in DONE_FLOOR_RE.finditer(text):
+        raw = found.group(1)
+        try:
+            if DATE_RE.match(raw):
+                datetime.date.fromisoformat(raw)
+                date = date or raw
+                continue
+        except ValueError:
+            pass
+        finding = finding or ("done-when-floor", str(readme),
+                              "the line `Done when and proof required from:` has %r after it, which is not a date. "
+                              "Write it as `Done when and proof required from: YYYY-MM-DD`, the day from which "
+                              "an active entry needs a Done when and a done entry needs a Proof. Until it holds "
+                              "a date nothing is required. %s" % (raw, SKILL_NOTE))
+    return date, finding
 
 
 def reads_as_absence(body):
@@ -417,8 +466,20 @@ class Entry:
     def status(self):
         return self.meta.get("status", "")
 
-    def has_heading(self, heading):
-        return re.search(r"^#{1,6}\s+%s\s*$" % re.escape(heading), self.text, re.M) is not None
+    def body_headings(self):
+        """The text of every heading inside the entry's `## Body` section (to the next heading of
+        level 2 or higher), outside fenced blocks. Empty when the entry has no such section: a
+        heading in History, or in an example fence, is not the entry's own section."""
+        found, inside = [], False
+        for line in outside_fences(self.text).split("\n"):
+            m = re.match(r"^ {0,3}(#{1,6})[ \t]+(.*?)[ \t]*#*[ \t]*$", line)
+            if not m:
+                continue
+            if len(m.group(1)) <= 2:
+                inside = len(m.group(1)) == 2 and m.group(2) == "Body"
+            elif inside:
+                found.append(m.group(2))
+        return found
 
     def section(self, heading):
         """Body text under a heading, to the next heading of ANY level.
@@ -721,7 +782,7 @@ def check(entries, closed_dir, root=None, today=None):
         # see the module docstring.
         if not closed:
             body = next((b for b in (e.section(h) for h in headings) if b), None)
-            if sum(e.has_heading(h) for h in headings) > 1:
+            if done_owed and len(set(h for h in e.body_headings() if h in headings)) > 1:
                 fail("done-when-both", e,
                      "the entry has both a %s section; they are two names for one section. Keep "
                      "one, and put the whole of it there. %s"
@@ -738,7 +799,7 @@ def check(entries, closed_dir, root=None, today=None):
                 # may follow what is already known (recovery is often partial), so only what
                 # stands BEFORE it is judged; with no sentinel the whole section is.
                 known = body[:declared.start()] if declared else body or ""
-                if not known.strip() or reads_as_absence(known):
+                if only_a_placeholder(known) or reads_as_absence(known):
                     fail("done-when", e,
                          "an active entry needs a real \"%s\" section from %s, and this one has "
                          "none: it is missing, empty, a placeholder such as TODO or TBD, or it "
@@ -884,17 +945,25 @@ def check(entries, closed_dir, root=None, today=None):
     # --- proof ------------------------------------------------------------------------------
     # By the closing date, like the review above: an entry closed earlier never could have written one.
     if required_from and names:
-        proof_re = re.compile(r"^[ \t]*\*\*%s:\*\*[ \t]*\S" % re.escape(names[1]), re.M)
+        proof_re = re.compile(r"^[ \t]*\*\*%s:\*\*[ \t]*(\S.*)?$" % re.escape(names[1]), re.M)
         for e in entries:
             if e.status != "done" or not e.in_closed_dir:
                 continue
             closed_on = closing_date(e)
-            if closed_on and closed_on >= required_from and not proof_re.search(e.section("Resolution") or ""):
-                fail("proof", e,
-                     "closed %s, on or after %s, and its Resolution has no line that starts "
-                     "`**%s:**` with text after it. Add one that says what you ran or opened and "
-                     "what happened, so that nobody has to check the work again. %s"
-                     % (closed_on, required_from, names[1], SKILL_NOTE))
+            if not (closed_on and closed_on >= required_from):
+                continue
+            lines = [m.group(1) or "" for m in proof_re.finditer(e.section("Resolution") or "")]
+            if any(not only_a_placeholder(t) for t in lines):
+                continue
+            said = [t.strip() for t in lines if t.strip()]
+            if said:
+                what = "its `**%s:**` line holds only %r, which is a placeholder" % (names[1], said[0])
+            else:
+                what = "its Resolution has no line that starts `**%s:**` with text after it" % names[1]
+            fail("proof", e,
+                 "closed %s, on or after %s, and %s. Add a line that says what you ran or opened and "
+                 "what happened, so that nobody has to check the work again. %s"
+                 % (closed_on, required_from, what, SKILL_NOTE))
 
     # --- initiative folders ---------------------------------------------------------------
     # Only the NAME and PLACE of a directory are read here. A folder under docs/archive/ is frozen

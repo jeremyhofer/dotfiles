@@ -663,7 +663,9 @@ assert_lacks "proof: with no README line a done entry with no proof is not refus
 
 # Opted in: each way an active entry can fail to hold a real "done when".
 for case in "empty|" "sentinel|ALIGNMENT REQUIRED
-The rest needs a decision." "triage|TRIAGE REQUIRED" "todo|TODO" "absence|Not recorded in the source."; do
+The rest needs a decision." "triage|TRIAGE REQUIRED" "todo|TODO" "absence|Not recorded in the source." \
+            "none|none" "None.|None." "tbd|**TBD**" "na|n/a" "tbc|TBC" "dashes|- ..." "nothing|Nothing." "twowords|none, TBD" \
+            "comment|<!-- to be written -->"; do
   name=${case%%|*}; body=${case#*|}
   r="$tmp/dw-$name"; mkdir -p "$r/closed"
   entry "$r" "ABC-01" "active" "" "$body"
@@ -734,16 +736,57 @@ rename_heading "$r" "ABC-01" "Done when"
 readme "$r" "No floor here."
 assert_has "done-when: a sentinel under the list's name is still counted" "[alignment-owed]" "$(run "$r")"
 
-# An entry holding both headings is a finding, opted in or not.
-for floor in "$FLOOR" "No floor here."; do
-  r="$tmp/dw-both-$(printf '%s' "$floor" | cksum | tr -d ' ')"; mkdir -p "$r/closed"
-  entry "$r" "ABC-01" "active" "" "The thing is measurably finished."
-  printf '\n### Done when\nAlso written here.\n' >> "$r/ABC-01-a-tracked-thing.md"
-  readme "$r" "$floor"
-  out=$(run "$r")
-  assert_has "done-when: both headings on one entry is refused ($floor)" "[done-when-both]" "$out"
-  assert_has "done-when: and the message points to the skill ($floor)" "handing-over-work" "$out"
-done
+# An entry whose Body holds both headings is a finding, but only where the register opted in and the
+# date has come: a register that has not asked for the new form is never blocked by it.
+# add_lines DIR ID LINE...: the lines, in the Body before the Tasks. add_heading DIR ID NAME TEXT: one heading.
+add_lines() {
+  f="$1/$2-a-tracked-thing.md"; shift 2
+  n=$(grep -n '^### Tasks$' "$f" | cut -d: -f1)
+  { head -n $((n - 1)) "$f"; for l in "$@"; do printf '%s\n' "$l"; done; echo; tail -n +"$n" "$f"; } > "$f.new" && mv "$f.new" "$f"
+}
+add_heading() { add_lines "$1" "$2" "$3" "$4"; }
+r="$tmp/dw-both"; mkdir -p "$r/closed"
+entry "$r" "ABC-01" "active" "" "The thing is measurably finished."
+add_heading "$r" "ABC-01" "### Done when" "Also written here."
+readme "$r" "$FLOOR"
+out=$(run "$r")
+assert_has "done-when: both headings in the Body of one entry is refused" "[done-when-both]" "$out"
+assert_has "done-when: and the message points to the skill" "handing-over-work" "$out"
+python3 "$lint" "$r" --quiet >/dev/null 2>&1 \
+  && bad "done-when: both headings exits non-zero" || ok "done-when: both headings exits non-zero"
+assert_lacks "done-when-both: the day before the date nothing is owed" "[done-when-both]" "$(run_at "$r" 2026-07-31)"
+assert_has "done-when-both: on the date it is owed" "[done-when-both]" "$(run_at "$r" 2026-08-01)"
+readme "$r" "No floor here."
+out=$(run "$r")
+assert_lacks "done-when-both: with no opt-in, nothing new blocks" "[done-when-both]" "$out"
+python3 "$lint" "$r" --quiet >/dev/null 2>&1 \
+  && ok "done-when-both: with no opt-in the register still exits 0" || bad "done-when-both: with no opt-in the register still exits 0"
+# Opted in but the list is unusable: the names are not known, so there is no second name to be both.
+r="$tmp/dw-both-nolist"; mkdir -p "$r/closed"
+entry "$r" "ABC-01" "active" "" "The thing is measurably finished."
+add_heading "$r" "ABC-01" "### Done when" "Also written here."
+readme "$r" "$FLOOR"
+assert_lacks "done-when-both: with no usable list there is no second name" "[done-when-both]" "$(HANDING_OVER_WORK_FORMS="$tmp/no-such-forms.json" run "$r")"
+# A heading in a fenced block, or outside the Body, is not a section of the entry.
+r="$tmp/dw-both-fence"; mkdir -p "$r/closed"
+entry "$r" "ABC-01" "active" "" "The thing is measurably finished."
+add_lines "$r" "ABC-01" '```markdown' "### Done when" "Written as an example in a fenced block." '```'
+readme "$r" "$FLOOR"
+out=$(run "$r")
+assert_lacks "done-when-both: a heading inside a fenced block is not counted" "[done-when-both]" "$out"
+assert_lacks "done-when-both: and the entry is otherwise clean" "[" "$out"
+r="$tmp/dw-both-history"; mkdir -p "$r/closed"
+entry "$r" "ABC-01" "active" "" "The thing is measurably finished."
+printf '\n### Done when\nA heading under History, quoting an older draft.\n' >> "$r/ABC-01-a-tracked-thing.md"
+readme "$r" "$FLOOR"
+out=$(run "$r")
+assert_lacks "done-when-both: a heading outside the Body is not counted" "[done-when-both]" "$out"
+r="$tmp/dw-both-nobody"; mkdir -p "$r/closed"
+entry "$r" "ABC-01" "active" "" "The thing is measurably finished."
+sed 's/^## Body$/## Elsewhere/' "$r/ABC-01-a-tracked-thing.md" > "$r/n.md" && mv "$r/n.md" "$r/ABC-01-a-tracked-thing.md"
+add_heading "$r" "ABC-01" "### Done when" "Also written here."
+readme "$r" "$FLOOR"
+assert_lacks "done-when-both: an entry with no Body section has none to count" "[done-when-both]" "$(run "$r")"
 
 # Only active entries are owed one.
 for st in idea scoped ready blocked held; do
@@ -762,9 +805,10 @@ assert_lacks "done-when: the day before the floor nothing is owed" "[done-when]"
 assert_has "done-when: on the floor it is owed" "[done-when]" "$(run_at "$r" 2026-09-10)"
 assert_has "done-when: after the floor it is owed" "[done-when]" "$(run_at "$r" 2026-09-11)"
 
-# A line that starts as the opt-in but holds no valid date is itself a finding.
+# A line that is nothing but the opt-in phrase and one value, with no valid date, is itself a finding.
 for line in "Done when and proof required from: soon" "Done when and proof required from:" \
-            "Done when and proof required from: 2026-13-45" "Done when and proof required from: 2026-08-01 or so"; do
+            "Done when and proof required from: 2026-13-45" "Done when and proof required from: 2026-8-1" \
+            "Done when and proof required from: YYYY-MM-DD"; do
   r="$tmp/dw-badline-$(printf '%s' "$line" | cksum | tr -d ' ')"; mkdir -p "$r/closed"
   entry "$r" "ABC-01" "active" "" "TRIAGE REQUIRED"
   readme "$r" "$line"
@@ -772,10 +816,41 @@ for line in "Done when and proof required from: soon" "Done when and proof requi
   assert_has "done-when: a malformed opt-in line is a finding: $line" "[done-when-floor]" "$out"
   assert_lacks "done-when: and it enforces nothing: $line" "[done-when]" "$out"
 done
-r="$tmp/dw-notaline"; mkdir -p "$r/closed"
+# What is not an opt-in line is ignored, and nothing new can block: prose that begins with the phrase,
+# text before it on the line, an indented line, a list item, a line inside a fenced block.
+for line in "We said Done when and proof required from soon, in prose." \
+            "Done when and proof required from: 2026-08-01 or so" \
+            "Done when and proof required from: the first of the month, once the owner agrees." \
+            "Done when and proof required from: soon, and then every entry is owed one" \
+            "  Done when and proof required from: soon" \
+            "- Done when and proof required from: soon" \
+            "Note: Done when and proof required from: soon" \
+            "Done when and proof required from soon" \
+            '```
+Done when and proof required from: soon
+```' \
+            '~~~
+Done when and proof required from: YYYY-MM-DD
+~~~'; do
+  r="$tmp/dw-notaline-$(printf '%s' "$line" | cksum | tr -d ' ')"; mkdir -p "$r/closed"
+  entry "$r" "ABC-01" "active" "" "TRIAGE REQUIRED"
+  closed_entry "$r" "ABC-02" "2026-09-01" "It is finished."
+  readme "$r" "$line"
+  out=$(run "$r")
+  assert_lacks "done-when: not an opt-in line, so no finding: $line" "[done-when-floor]" "$out"
+  assert_lacks "done-when: and no opt-in either, so nothing is owed: $line" "[done-when]" "$out"
+  assert_lacks "proof: and no proof is owed: $line" "[proof]" "$out"
+  python3 "$lint" "$r" --quiet >/dev/null 2>&1 \
+    && ok "done-when: and the register exits 0: $line" || bad "done-when: and the register exits 0: $line"
+done
+# A real opt-in line after a line that is prose still opts in, and one in a fenced example does not
+# hide it.
+r="$tmp/dw-realafter"; mkdir -p "$r/closed"
 entry "$r" "ABC-01" "active" "" "TRIAGE REQUIRED"
-readme "$r" "We said Done when and proof required from soon, in prose."
-assert_lacks "done-when: prose that merely mentions the phrase is no opt-in line" "[done-when-floor]" "$(run "$r")"
+printf '# Register\n\nDone when and proof required from: soon, said in prose.\n\n```\nDone when and proof required from: soon\n```\n\n%s\n' "$FLOOR" > "$r/README.md"
+out=$(run "$r")
+assert_has "done-when: a real opt-in line after prose and an example is read" "[done-when]" "$out"
+assert_lacks "done-when: and the prose and the example are no finding" "[done-when-floor]" "$out"
 
 # The names come from the list file alone.
 cat > "$tmp/forms-alt.json" <<'EOF2'
@@ -848,6 +923,40 @@ for res in "**Proof:**" "**Proof:**   " "Proof: ran it." "The **Proof:** is belo
   readme "$r" "$FLOOR"
   assert_has "proof: not a Proof line with text, so refused: $res" "[proof]" "$(run "$r")"
 done
+
+# A Proof line holding only a placeholder is no proof; prose that merely contains one word is.
+for res in "**Proof:** none" "**Proof:** None." "**Proof:** TBD" "**Proof:** n/a" "**Proof:** TODO" "**Proof:** **tbc**" "**Proof:** - ..." \
+           "**Proof:** <!-- fill in -->" "**Proof:** N/A, none" "**Proof:** to be determined"; do
+  r="$tmp/pf-ph-$(printf '%s' "$res" | cksum | tr -d ' ')"; mkdir -p "$r/closed"
+  entry "$r" "ABC-01" "active" "" "The thing is measurably finished."
+  closed_entry "$r" "ABC-02" "2026-09-01" "$res"
+  readme "$r" "$FLOOR"
+  out=$(run "$r")
+  assert_has "proof: a placeholder-only Proof line is refused: $res" "[proof]" "$out"
+  python3 "$lint" "$r" --quiet >/dev/null 2>&1 \
+    && bad "proof: a placeholder exits non-zero: $res" || ok "proof: a placeholder exits non-zero: $res"
+done
+r="$tmp/pf-ph-msg"; mkdir -p "$r/closed"
+entry "$r" "ABC-01" "active" "" "The thing is measurably finished."
+closed_entry "$r" "ABC-02" "2026-09-01" "**Proof:** TBD"
+readme "$r" "$FLOOR"
+out=$(run "$r")
+assert_has "proof: the message names the placeholder" "holds only 'TBD'" "$out"
+assert_has "proof: and points to the skill" "handing-over-work" "$out"
+for res in "**Proof:** ran the suite, no TODO left." "**Proof:** none of the 12 cases failed." "**Proof:** unknown values are refused, seen red." \
+           "**Proof:** none
+**Proof:** ran it, green."; do
+  r="$tmp/pf-real-$(printf '%s' "$res" | cksum | tr -d ' ')"; mkdir -p "$r/closed"
+  entry "$r" "ABC-01" "active" "" "The thing is measurably finished."
+  closed_entry "$r" "ABC-02" "2026-09-01" "$res"
+  readme "$r" "$FLOOR"
+  assert_lacks "proof: prose that merely contains a placeholder word is proof: $res" "[proof]" "$(run "$r")"
+done
+r="$tmp/pf-ph-nofloor"; mkdir -p "$r/closed"
+entry "$r" "ABC-01" "active" "" "The thing is measurably finished."
+closed_entry "$r" "ABC-02" "2026-09-01" "**Proof:** none"
+readme "$r" "No floor here."
+assert_lacks "proof: with no opt-in a placeholder Proof blocks nothing" "[" "$(run "$r")"
 
 # Boundary on the closing date, both sides; a dropped entry and an older one owe nothing.
 r="$tmp/pf-date"; mkdir -p "$r/closed"
