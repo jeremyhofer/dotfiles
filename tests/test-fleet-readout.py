@@ -1847,6 +1847,36 @@ class WeekFleet(FFleet):
         self.put_json("join.json", join_doc(rows, **kw))
 
 
+def seed_decisions_and_friction(a, b):
+    """What the week's provisional and friction sections read: a tracker, History lines and Friction lists."""
+    (a / "docs/decisions").mkdir(parents=True)
+    (a / "docs/decisions/small-1.md").write_text(
+        "# Small decisions\n\n"
+        "**ABC-DR-0031: The backup runs at 02:00.** 2026-12-06, provisional, alpha-canonical. Subjects: backups, disk.\n"
+        "Why: the import runs at midnight.\n\n"
+        "**ABC-DR-0032: Too old.** 2026-11-01, provisional, alpha-canonical. Subjects: backups.\n\n"
+        "**ABC-DR-0033: Settled.** 2026-12-06, accepted, alpha-canonical. Subjects: backups.\n\n"
+        "**ABC-DR-0034: The logs rotate daily.** 2026-12-07, provisional, alpha-canonical. Subjects: backups.\n")
+    entry(a / "docs/register", "ABC-0020", "active", "Has a call", history=["2026-12-06"],
+          next_="alpha-canonical builds it.")
+    hist = a / "docs/register/ABC-0020.md"
+    hist.write_text(hist.read_text().replace("### 2026-12-06 (10:00) — h\n\ny\n",
+        "### 2026-12-06 (10:00) — h\n\nBuilt it. This seat's call, provisional: the cache is 5 minutes.\nA second provisional line.\n"))
+    entry(a / "docs/register", "ABC-0021", "active", "Old call", history=["2026-11-02"],
+          next_="alpha-canonical builds it.")
+    old = a / "docs/register/ABC-0021.md"
+    old.write_text(old.read_text().replace("### 2026-11-02 (10:00) — h\n\ny\n", "### 2026-11-02 (10:00) — h\n\nprovisional but old\n"))
+    for repo, eid, lines in (
+            (a, "ABC-0030", "- [ ] 2026-12-01, 2026-12-05: the spelling check refused `Colour-It`.\n"
+                            "- [ ] 2026-12-06: the lock stalled once.\n"
+                            "- [x] 2026-12-02: the port was busy. Change nothing: it is the sandbox.\n"
+                            "- [x] 2026-12-03: a bad path, fixed in the tool.\n"
+                            "- [ ] 2026-12-04: The Build was slow!\n"),
+            (b, "XYZ-0030", "- [ ] 2026-12-05: the build was slow\n")):
+        entry(repo / "docs/register", eid, "standing", "Friction", next_="alpha-canonical keeps it.",
+              extra="cadence: weekly\nverified: 2026-12-01\n", tasks=lines)
+
+
 @pytest.fixture
 def wk(tmp_path):
     f = WeekFleet(tmp_path)
@@ -1870,6 +1900,7 @@ def wk(tmp_path):
     entry(a / "docs/register", "ABC-0003", "done", "Closed", closed=True, next_="Jeremy was here.")
     b = f.project("beta", "beta-canonical")
     entry(b / "docs/register", "XYZ-0001", "idea", "Beta idea", next_="beta-canonical only.")
+    seed_decisions_and_friction(a, b)
     f.project("gamma")                                     # no register
     d = f.project("delta")                                 # a register that fails
     (d / "docs/register").mkdir(parents=True)
@@ -2297,6 +2328,57 @@ def test_golden_week_collected_markdown(wk):
     if os.environ.get("FLEET_READOUT_REGEN"):
         (FIX / "week-collected.md").write_text(body, encoding="utf-8")
     assert body == (FIX / "week-collected.md").read_text(encoding="utf-8")
+
+
+def rows_after(d, sid, label):
+    bl = sec(d, sid)
+    i = next(n for n, b in enumerate(bl) if b == {"kind": "text", "text": label})
+    return bl[i + 1].get("rows", [])
+
+
+@needs_yq
+def test_week_provisional_reads_the_tracker_and_the_history_grouped_by_topic(wk):
+    t = [b for b in wsec(wk.wdata(), "provisional") if b["kind"] == "table"][0]
+    assert t["columns"] == ["topic", "project", "date", "the decision", "decided by"]
+    assert t["rows"] == [
+        ["ABC-0020: Has a call", "alpha", "2026-12-06",
+         "Built it. This seat's call, provisional: the cache is 5 minutes.", "-"],
+        ["backups", "alpha", "2026-12-06", "ABC-DR-0031: The backup runs at 02:00", "alpha-canonical"],
+        ["backups", "alpha", "2026-12-07", "ABC-DR-0034: The logs rotate daily", "alpha-canonical"]]
+    assert wsec(wk.wdata(), "provisional")[-1]["kind"] == "slot"       # a required judged paragraph
+
+
+@needs_yq
+def test_week_provisional_with_none_says_so_and_keeps_its_slot(wk):
+    import shutil as sh
+    sh.rmtree(wk.devel / "alpha/docs/decisions")
+    for f in ("ABC-0020", "ABC-0021"):
+        (wk.devel / "alpha/docs/register" / (f + ".md")).unlink()
+    assert wsec(wk.wdata(), "provisional")[0] == {
+        "kind": "text", "text": "no decision marked provisional has a date in the window"}
+    assert wsec(wk.wdata(), "provisional")[-1]["kind"] == "slot"
+
+
+@needs_yq
+def test_week_friction_names_the_three_things(wk):
+    d = wk.wdata()
+    assert rows_after(d, "friction", "Happened twice and still open:") == [
+        ["alpha", "2026-12-01, 2026-12-05: the spelling check refused `Colour-It`."]]
+    assert rows_after(d, "friction", "Closed with no change:") == [
+        ["alpha", "2026-12-02: the port was busy. Change nothing: it is the sandbox."]]
+    assert rows_after(d, "friction", "The same in several seats:") == [
+        ["alpha", "2026-12-04: The Build was slow!"], ["beta", "2026-12-05: the build was slow"]]
+    assert wsec(d, "friction")[-1]["kind"] == "slot"
+
+
+@needs_yq
+def test_week_friction_with_no_list_says_none(wk):
+    for repo, eid in (("alpha", "ABC-0030"), ("beta", "XYZ-0030")):
+        (wk.devel / repo / "docs/register" / (eid + ".md")).unlink()
+    d = wk.wdata()
+    for label in ("Happened twice and still open:", "Closed with no change:", "The same in several seats:"):
+        bl = wsec(d, "friction")
+        assert bl[bl.index({"kind": "text", "text": label}) + 1] == {"kind": "text", "text": "none"}
 
 
 # --- usage errors -------------------------------------------------------------------------------

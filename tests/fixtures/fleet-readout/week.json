@@ -88,6 +88,78 @@
    ],
    "id": "waits",
    "title": "5. What waits on Jeremy"
+  },
+  {
+   "blocks": [
+    {
+     "columns": [
+      "topic",
+      "project",
+      "date",
+      "the decision",
+      "decided by"
+     ],
+     "kind": "table",
+     "rows": [
+      [
+       "backups",
+       "alpha",
+       "2026-01-08",
+       "ABC-DR-0031: The backup runs at 02:00",
+       "alpha-canonical"
+      ]
+     ]
+    },
+    {
+     "kind": "slot",
+     "prompt": "for each topic, what Jeremy is asked: confirm or reverse, in one plain line, and drop any row that decides nothing"
+    }
+   ],
+   "id": "provisional",
+   "title": "6. Provisional decisions, to confirm or reverse"
+  },
+  {
+   "blocks": [
+    {
+     "kind": "text",
+     "text": "Happened twice and still open:"
+    },
+    {
+     "columns": [
+      "project",
+      "the item"
+     ],
+     "kind": "table",
+     "rows": [
+      [
+       "alpha",
+       "2026-01-06, 2026-01-09: the spelling check refused a product name"
+      ]
+     ]
+    },
+    {
+     "kind": "text",
+     "text": "Closed with no change:"
+    },
+    {
+     "kind": "text",
+     "text": "none"
+    },
+    {
+     "kind": "text",
+     "text": "The same in several seats:"
+    },
+    {
+     "kind": "text",
+     "text": "none"
+    },
+    {
+     "kind": "slot",
+     "prompt": "what was solved, what waits on Jeremy, each fix that went ahead of his order, and the same thing two seats worded differently"
+    }
+   ],
+   "id": "friction",
+   "title": "7. Friction"
   }
  ],
  "verb": "week",
