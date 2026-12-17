@@ -464,7 +464,8 @@ def check_file(text, rel, files, dirs, tops, cfg: Config):
                 findings.append(("broken-link", rel, n,
                     f"link `{m.group(1)}` resolves to `{where}`, which this repository does not "
                     "track. If the target moved, point the link at where it lives now; if what it "
-                    "described is finished or gone, say so in place and drop the link"))
+                    "described is finished or gone, say so in place and drop the link. To tell "
+                    "which, check the code, the deployed setting or the repository it describes."))
 
         for cand in path_candidates(raw):
             if cand in broken:
