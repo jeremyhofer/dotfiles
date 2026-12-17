@@ -156,11 +156,38 @@ out=$(run "$HOOK" "$(agent_payload general-purpose sonnet Agent '' "$bad")"); ex
 out=$(run "$HOOK" "$(agent_payload general-purpose - Agent '' "$bad")"); expect "without --order the model refusal is unchanged" deny "$out" $?
 case "$(reason_of "$out")" in *"Done when"*) no "without --order the refusal does not mention done-when" ;; *) ok "without --order the refusal does not mention done-when" ;; esac
 
+echo "order, whole words:"
+# runl <list file> <payload> [args...]: the hook with another list of work forms.
+runl() { l=$1; p=$2; shift 2; printf '%s' "$p" | HANDING_OVER_WORK_FORMS="$l" "$HOOK" require-model "$@" 2>"$T/err"; }
+# The name counts as whole words with any run of white space between them; a substring does not.
+# A prompt that contains a newline is built with printf, since agent_payload takes it as one argument.
+nl='
+'
+for p in "Done${nl}when it is true" "done $nl  when it is true" "Done	when it is true" "done   when" "**Done when**: x" "Done when." "(done when)" \
+         "not yet done whenever; Done when the suite is green" "done$(printf '\302\240')when" "x${nl}${nl}DONE${nl}WHEN"; do
+  out=$(run "$HOOK" "$(agent_payload general-purpose sonnet Agent '' "$p")" --order); expect "whole words pass: $(printf '%s' "$p" | tr '\n\t' '~T')" allow "$out" $?
+done
+for p in "when you are done whenever" "the work is undone when it breaks" "Done-when" "done_when" "done when_x" "done${nl}whenever" "Done wherever" "done, when" "xdone when" "done when2"; do
+  out=$(run "$HOOK" "$(agent_payload general-purpose sonnet Agent '' "$p")" --order); expect "not whole words, refused: $(printf '%s' "$p" | tr '\n\t' '~T')" deny "$out" $?
+done
+# A name with characters a pattern treats as special is matched as written.
+cat > "$T/meta.json" <<'EOF2'
+{"forms": {"order": {"parts": ["Aim", "Is it done?"]}}, "required": {"dispatch": "Is it done? (yes)"}}
+EOF2
+out=$(runl "$T/meta.json" "$(agent_payload general-purpose sonnet Agent '' "Is it   done? (YES) then")" --order); expect "a name with ? and parentheses is matched as written" allow "$out" $?
+out=$(runl "$T/meta.json" "$(agent_payload general-purpose sonnet Agent '' "Is it done yes")" --order); expect "and not as a pattern" deny "$out" $?
+# One jq process for the check, as before: the whole-word match is built inside the one that reads the prompt.
+mkdir -p "$T/shim"; realjq=$(command -v jq)
+printf '#!/bin/sh\necho x >> "%s/jqcalls"\nexec "%s" "$@"\n' "$T" "$realjq" > "$T/shim/jq"; chmod +x "$T/shim/jq"
+: > "$T/jqcalls"
+out=$(printf '%s' "$(agent_payload general-purpose sonnet Agent '' "Done${nl}when it is true")" | PATH="$T/shim:$PATH" "$HOOK" require-model --order 2>"$T/err")
+n=$(wc -l < "$T/jqcalls" | tr -d ' ')
+[ "$n" -le 3 ] && ok "a passing order dispatch starts at most 3 jq processes (it started $n)" || no "a passing order dispatch started $n jq processes"
+
 echo "order list:"
 cat > "$T/other.json" <<'EOF2'
 {"forms": {"order": {"parts": ["Aim", "Acceptance"]}}, "required": {"dispatch": "Acceptance"}}
 EOF2
-runl() { l=$1; p=$2; shift 2; printf '%s' "$p" | HANDING_OVER_WORK_FORMS="$l" "$HOOK" require-model "$@" 2>"$T/err"; }
 out=$(runl "$T/other.json" "$(agent_payload general-purpose sonnet Agent '' "Done when it works")" --order); expect "the name comes from the list: the old name no longer counts" deny "$out" $?
 case "$(reason_of "$out")" in *'"Acceptance"'*"Aim, Acceptance"*) ok "the refusal takes name and parts from the list" ;; *) no "the refusal takes name and parts from the list" ;; esac
 out=$(runl "$T/other.json" "$(agent_payload general-purpose sonnet Agent '' "the ACCEPTANCE test is x")" --order); expect "the name from the list passes in any case" allow "$out" $?

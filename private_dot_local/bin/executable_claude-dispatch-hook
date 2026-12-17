@@ -16,7 +16,9 @@
 #
 #                    With --order, an Agent or Task call is also refused when its `prompt` does not
 #                    contain the name that `required.dispatch` gives in the list of work forms (the
-#                    words "Done when"), in any case and anywhere in the text. A fork passes. The
+#                    words "Done when"), in any case and anywhere in the text, as whole words with
+#                    any run of white space, a line break included, between them: "done\nwhen"
+#                    counts and "done whenever" does not. A fork passes. The
 #                    --exempt types do NOT: that list lifts the model check alone, because an agent
 #                    whose own definition sets its model still needs an order, so an exempt type
 #                    with no model and no "Done when" is refused for the "Done when" alone. A
@@ -110,11 +112,18 @@ if [ -n "$order" ]; then
   [ -n "$parts" ] || need=
 fi
 
+# The name counts as whole words: each word of it, with any run of white space between them (a line
+# break included), and no letter, digit or underscore touching either end (a lookbehind cannot hold a
+# Unicode class, so the edges are consumed instead). So "done\nwhen" passes and
+# "done whenever" does not. The pattern is built here, in the one jq process the hook already starts.
 fields=$(printf '%s' "$input" | jq -r --arg n "$need" '
-  select(.tool_name == "Agent" or .tool_name == "Task")
+  def sp: "[\\s\\p{Z}]+";
+  def edge: "[^\\p{L}\\p{N}_]";
+  ($n | [splits(sp) | select(. != "") | gsub("(?<c>[^A-Za-z0-9_])"; "\\\(.c)")] | join(sp)) as $words
+  | select(.tool_name == "Agent" or .tool_name == "Task")
   | [(.tool_input.subagent_type // "general-purpose"),
      (if $n == "" then "1"
-      elif ((.tool_input.prompt // "" | if type == "string" then . else "" end) | ascii_downcase | contains($n | ascii_downcase))
+      elif ((.tool_input.prompt // "" | if type == "string" then . else "" end) | test("(^|" + edge + ")" + $words + "($|" + edge + ")"; "i"))
       then "1" else "0" end),
      (.tool_input.model // "")] | @tsv' 2>/dev/null) || exit 0
 [ -n "$fields" ] || exit 0
