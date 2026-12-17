@@ -47,6 +47,9 @@ def problems(data, page):
     for where, part in data["required"].items():
         if part not in named:
             found.append("required.%s names %r, which no form has" % (where, part))
+    role = data["roles"]["handoff_next"]
+    if role not in data["forms"]["handoff"]["parts"]:
+        found.append("roles.handoff_next names %r, which the handoff form does not have" % role)
     limit = "%d lines at most" % data["forms"]["handoff"]["max_lines"]
     if limit not in section:
         found.append("the page does not say %r" % limit)
@@ -79,6 +82,11 @@ class WorkForms(unittest.TestCase):
     def test_a_required_part_that_no_form_has_is_found(self):
         self.data["required"]["dispatch"] = "Goal"
         self.assertEqual(problems(self.data, self.page), ["required.dispatch names 'Goal', which no form has"])
+
+    def test_a_role_that_names_a_part_the_form_lacks_is_found(self):
+        self.data["roles"]["handoff_next"] = "Next move"
+        self.assertEqual(problems(self.data, self.page),
+                         ["roles.handoff_next names 'Next move', which the handoff form does not have"])
 
     def test_another_length_is_found(self):
         self.data["forms"]["handoff"]["max_lines"] = 50

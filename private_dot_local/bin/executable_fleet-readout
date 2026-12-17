@@ -35,7 +35,7 @@ entry, status, owner, tasks (`<open> of <total>` or `-`), last History, size, cl
 first sentence of its Definition of done), next actor, hint, verdict (a judged slot). The next
 actor is the name, among every --human (default: the first word of `git config user.name`) and
 every seat from `fleet-decl --canonicals`, that occurs EARLIEST, as a whole word and ignoring case,
-in the entry's Next action paragraph. The hint joins with `; `: `closure review due` (it has tasks
+in the entry's Next action paragraph. The hint joins with `; `: `ready to close on written proof` (it has tasks
 and none is open), `stale: <health line>` for each quiet-folder or standing finding about the
 entry, `over the roll-off size`. Text taken from an entry has its whitespace collapsed and any
 `[judge:` defused, so it cannot break the data rules. --now ISO fixes the generation time (the
@@ -162,10 +162,16 @@ tool or a file is cleaned as in closure. The sources, by section:
               `-` for a seat with no line) and `fleet-canonicals handoff <seat>` (the path of the
               current handoff). From that markdown: the paragraph beginning `**What follows`, as the
               text after the first colon of its bold span (else the paragraph's first sentence), and
-              the first list item under the first `## ` heading holding `In flight`, as its leading
-              bold span (else its first sentence), a wrapped item read whole; the cell reads `-`
-              when that heading has no list item and `no In flight heading` when there is no such
-              heading. Seats are
+              the "first in flight" cell. A handoff in the form of the skill handing-over-work has a
+              heading of level 2 to 4 for every part in `forms.handoff.parts` of the list of forms
+              (`~/.config/handing-over-work/forms.json`, or the path in HANDING_OVER_WORK_FORMS;
+              the four parts it ships with when the list cannot be read): the cell is the first
+              list item under the part `roles.handoff_next` names (`Next step`), else its first
+              line, as its leading bold span (else its first sentence), a wrapped item read
+              whole, and `-` when the part says `none` or holds nothing. Any other handoff: the
+              cell is the first list item under
+              the first `## ` heading holding `In flight`, read the same way, `-` when that heading
+              has no list item, and `no In flight heading` when there is no such heading. Seats are
               `fleet-decl --canonicals`, in order.
               A second table, one row per main session of those seats, from `claude-usage-report
               --sessions --days 1 --json`, ordered by seat then start, with the counts before it.
@@ -791,7 +797,7 @@ def next_actor(text, names):
 def _row(e, findings, names):
     hints = []
     if e["tasks_total"] > 0 and e["tasks_open"] == 0:
-        hints.append("closure review due")
+        hints.append("ready to close on written proof")
     for f in findings:
         if f.get("id") == e["id"] and f.get("kind") in ("quiet-folder", "standing", "standing-overdue"):
             hints.append("stale: " + _clean(f["text"]))
@@ -917,11 +923,87 @@ def _first_sentence(text):
 
 
 NO_FLIGHT_HEADING = "no In flight heading"
+FORMS_ENV = "HANDING_OVER_WORK_FORMS"
+NEXT_STEP_DEFAULT = "Next step"
+HANDOFF_PARTS_DEFAULT = ["What follows", "Read first", "Next step", "Not written elsewhere"]
+_ITEM_MARKER = r"\s*(?:\d+[.)]|[-*+])\s+(.*)$"
+
+
+def _handoff_form():
+    """(the parts of the handoff form, the name of the part the "first in flight" cell reads), from the
+    list of forms the tools that write and check handoffs read: `forms.handoff.parts` and
+    `roles.handoff_next`. Without a usable list, the defaults, so a readout never fails for want of one."""
+    path = os.environ.get(FORMS_ENV) or os.path.expanduser("~/.config/handing-over-work/forms.json")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        parts, name = data["forms"]["handoff"]["parts"], data["roles"]["handoff_next"]
+        if (isinstance(parts, list) and parts and all(isinstance(p, str) and p.strip() for p in parts)
+                and isinstance(name, str) and name.strip()):
+            return [p.strip() for p in parts], name.strip()
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return list(HANDOFF_PARTS_DEFAULT), NEXT_STEP_DEFAULT
+
+
+def _part_headings(lines):
+    """The (index, level, name casefolded) of every heading of level 2 to 4."""
+    found = []
+    for i, ln in enumerate(lines):
+        h = re.match(r"^ {0,3}(#{2,4})[ \t]+(.*?)[ \t]*#*[ \t]*$", ln)
+        if h:
+            found.append((i, len(h.group(1)), h.group(2).casefold()))
+    return found
+
+
+def _first_list_item(body):
+    """The text of the first list item in the lines, a wrapped item read whole, or None."""
+    for j, ln in enumerate(body):
+        m = re.match(_ITEM_MARKER, ln)
+        if m:
+            item = [m.group(1).strip()]
+            for x in body[j + 1:]:      # a wrapped item: its continuation lines, up to a blank
+                if not x.strip() or x.startswith("#") or re.match(_ITEM_MARKER, x):
+                    break
+                item.append(x.strip())
+            return " ".join(item)
+    return None
+
+
+def _leading(item):
+    b = re.match(r"\*\*(.+?)\*\*", item)
+    return b.group(1).strip() if b else _first_sentence(item)
+
+
+def _next_step_cell(lines):
+    """The cell for a handoff in the form of the skill handing-over-work (a heading of level 2 to 4 for
+    every part of the form, any case), or None for any other handoff. It reads the part named as the
+    next step, up to the next heading of its own level or a higher one."""
+    parts, name = _handoff_form()
+    heads = _part_headings(lines)
+    names = {n for _, _, n in heads}
+    if not all(p.casefold() in names for p in parts) or name.casefold() not in names:
+        return None
+    i, level, _ = next(h for h in heads if h[2] == name.casefold())
+    body = []
+    for x in lines[i + 1:]:
+        e = re.match(r"^ {0,3}(#{1,6})[ \t]", x)
+        if e and len(e.group(1)) <= level:
+            break
+        body.append(x)
+    item = _first_list_item(body)
+    if item is None:
+        item = next((x.strip() for x in body if x.strip()), "")
+    if item.strip(" .*_`").lower() in ("", "none", "n/a"):
+        return "-"
+    return _leading(item)
 
 
 def parse_handoff(text):
     """(what follows, first in flight) from a handoff's markdown. What follows is "-" when absent.
-    First in flight is `no In flight heading` when no `## ` heading holds "In flight", and "-" when
+    First in flight is the first item of the part named by `roles.handoff_next` (`Next step`) when the
+    handoff has every part of the form the skill handing-over-work gives. Any other handoff: its
+    first in flight is `no In flight heading` when no `## ` heading holds "In flight", and "-" when
     the heading is there and no list item follows it."""
     lines = text.splitlines()
     follows = "-"
@@ -941,6 +1023,9 @@ def parse_handoff(text):
             else:
                 follows = _first_sentence(para)
             break
+    flight = _next_step_cell(lines)
+    if flight is not None:
+        return _clean(follows) or "-", _clean(flight) or "-"
     flight = NO_FLIGHT_HEADING
     start = None
     for i, ln in enumerate(lines):
@@ -949,22 +1034,14 @@ def parse_handoff(text):
             break
     if start is not None:
         flight = "-"
-        marker = r"\s*(?:\d+[.)]|[-*+])\s+(.*)$"
-        body = lines[start:]
-        for j, ln in enumerate(body):
+        body = []
+        for ln in lines[start:]:
             if ln.startswith("## "):
                 break
-            m = re.match(marker, ln)
-            if m:
-                item = [m.group(1).strip()]
-                for x in body[j + 1:]:      # a wrapped item: its continuation lines, up to a blank
-                    if not x.strip() or x.startswith("#") or re.match(marker, x):
-                        break
-                    item.append(x.strip())
-                item = " ".join(item)
-                b = re.match(r"\*\*(.+?)\*\*", item)
-                flight = b.group(1).strip() if b else _first_sentence(item)
-                break
+            body.append(ln)
+        item = _first_list_item(body)
+        if item is not None:
+            flight = _leading(item)
     return _clean(follows) or "-", _clean(flight) or "-"
 
 

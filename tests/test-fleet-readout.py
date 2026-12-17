@@ -45,6 +45,10 @@ import pytest
 HERE = Path(__file__).resolve().parent
 TOOL = HERE.parent / "private_dot_local" / "bin" / "executable_fleet-readout"
 FIX = HERE / "fixtures" / "fleet-readout"
+# The handoff form's parts and the part the readout reads come from the list the tools share, never from
+# whatever this machine has deployed.
+FORMS = HERE.parent / "dot_config" / "handing-over-work" / "forms.json"
+os.environ["HANDING_OVER_WORK_FORMS"] = str(FORMS)
 VERBS = ["week", "usage", "fleet", "closure"]
 OPEN = "<!-- fleet-readout-data sha256="
 
@@ -522,11 +526,11 @@ def test_default_human_is_the_first_word_of_git_user_name(fleet, tmp_path):
 
 
 @needs_yq
-def test_hint_closure_review_due(fleet):
+def test_hint_ready_to_close_on_written_proof(fleet):
     d = collected(fleet)
-    assert "closure review due" in row(d, "ABC-0001")["hint"]
-    assert "closure review due" not in row(d, "ABC-0005")["hint"]       # open tasks
-    assert "closure review due" not in row(d, "ABC-0002")["hint"]       # no tasks at all
+    assert "ready to close on written proof" in row(d, "ABC-0001")["hint"]
+    assert "ready to close on written proof" not in row(d, "ABC-0005")["hint"]       # open tasks
+    assert "ready to close on written proof" not in row(d, "ABC-0002")["hint"]       # no tasks at all
 
 
 @needs_yq
@@ -543,7 +547,7 @@ def test_hint_stale_carries_the_health_text(fleet):
 def test_hint_over_the_roll_off_size_and_order(fleet):
     assert row(collected(fleet), "ABC-0005")["hint"] == "over the roll-off size"
     h = row(collected(fleet), "ABC-0001")["hint"]
-    assert h.index("closure review due") < h.index("stale:") and "; " in h
+    assert h.index("ready to close on written proof") < h.index("stale:") and "; " in h
 
 
 @needs_yq
@@ -917,6 +921,82 @@ def test_fleet_handoff_parsing_variants():
     assert parse("## Other\n- **x**\n") == ("-", NOFLIGHT)
     assert parse("## In flight\n") == ("-", "-")          # heading present, no item: a dash
     assert parse("") == ("-", NOFLIGHT)                    # no heading: said so
+
+
+NEW_FORM = """# Park
+
+**Parked 2026-12-16 10:00 UTC.**
+
+## What follows
+
+**What follows this park: (1) refresh now.** The hub acts on it.
+
+## Read first
+
+- ABC-0012, its Next action.
+
+## Next step
+
+- **ABC-0012: run the migration** on the second machine, then more words.
+- ABC-0013: second.
+
+## Not written elsewhere
+
+none
+"""
+
+
+def test_fleet_handoff_in_the_new_form_reads_the_next_step_part():
+    parse = load_tool().parse_handoff
+    assert parse(NEW_FORM) == ("(1) refresh now.", "ABC-0012: run the migration")
+    # A plain item reads its first sentence; a wrapped item is read whole; a numbered one counts.
+    assert parse(NEW_FORM.replace("- **ABC-0012: run the migration** on", "- ABC-0012: run it. Then on")
+                 )[1] == "ABC-0012: run it."
+    assert parse(NEW_FORM.replace("- **ABC-0012: run the migration** on the second machine, then more words.",
+                                  "1) **Wrapped item,\n  still** going")
+                 )[1] == "Wrapped item, still"
+    # The part with no list reads its first line; `none` and nothing read as a dash.
+    assert parse(NEW_FORM.replace("- **ABC-0012: run the migration** on the second machine, then more words.\n"
+                                  "- ABC-0013: second.", "Run the migration. Then stop."))[1] == "Run the migration."
+    for none in ("none", "None.", "n/a", ""):
+        assert parse(NEW_FORM.replace("- **ABC-0012: run the migration** on the second machine, then more words.\n"
+                                      "- ABC-0013: second.", none))[1] == "-", none
+    # Heading levels 3 and 4, and any case, count; a part runs to the next heading of its own level or higher,
+    # and a deeper heading inside it belongs to it.
+    t = NEW_FORM.replace("## Next step\n\n", "### NEXT STEP\n\n#### Detail\n\n")
+    assert parse(t)[1] == "ABC-0012: run the migration"
+    t = NEW_FORM.replace("## Next step\n\n- **ABC-0012", "## Next step\n\n#### Later\n\n- **Under a subheading** x\n- **ABC-0012")
+    assert parse(t)[1] == "Under a subheading"
+
+
+def test_fleet_old_handoffs_are_read_as_before_the_new_form_existed():
+    parse = load_tool().parse_handoff
+    # Only some of the form's parts, or none: the In flight reading holds, whatever else the handoff has.
+    old = "**What follows this park: (2) stop.**\n\n## Next step\n- **Not this one**\n\n## In flight\n- **This one**\n"
+    assert parse(old) == ("(2) stop.", "This one")
+    assert parse("## Next step\n- **x**\n") == ("-", NOFLIGHT)
+    # The new form with an In flight heading as well still reads the Next step part.
+    both = NEW_FORM + "\n## In flight\n- **Not this**\n"
+    assert parse(both)[1] == "ABC-0012: run the migration"
+
+
+def test_fleet_the_part_read_comes_from_the_list_of_forms(tmp_path, monkeypatch):
+    parse = load_tool().parse_handoff
+    alt = tmp_path / "forms.json"
+    alt.write_text(json.dumps({"forms": {"handoff": {"parts": ["What follows", "Read first", "Next step",
+                   "Not written elsewhere"], "max_lines": 40}}, "roles": {"handoff_next": "Read first"}}))
+    monkeypatch.setenv("HANDING_OVER_WORK_FORMS", str(alt))
+    assert parse(NEW_FORM)[1] == "ABC-0012, its Next action."
+    # A list that names a part the form lacks reads no part at all: the handoff reads as an older one.
+    alt.write_text(json.dumps({"forms": {"handoff": {"parts": ["What follows", "Next step"], "max_lines": 40}},
+                               "roles": {"handoff_next": "Next move"}}))
+    assert parse(NEW_FORM)[1] == NOFLIGHT
+    # An unusable list leaves the shipped names, so a readout does not fail for want of one.
+    for bad in ("not json", "{}", '{"forms": {"handoff": {"parts": [], "max_lines": 1}}, "roles": {"handoff_next": "x"}}'):
+        alt.write_text(bad)
+        assert parse(NEW_FORM)[1] == "ABC-0012: run the migration", bad
+    monkeypatch.setenv("HANDING_OVER_WORK_FORMS", str(tmp_path / "missing.json"))
+    assert parse(NEW_FORM)[1] == "ABC-0012: run the migration"
 
 
 @needs_yq

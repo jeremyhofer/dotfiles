@@ -1,5 +1,5 @@
 {
-  "_comment": "The one list of the forms that work is passed in, and their parts, in order. The skill handing-over-work explains them. fleet-canonicals stage, register-lint and claude-dispatch-hook read the names from here, and tests/test-work-forms.py fails when the skill page and this list differ.",
+  "_comment": "The one list of the forms that work is passed in, and their parts, in order. The skill handing-over-work explains them. fleet-canonicals stage, register-lint, register, fleet-readout and claude-dispatch-hook read the names from here, and tests/test-work-forms.py fails when the skill page and this list differ.",
   "forms": {
     "order": {"parts": ["Why", "Done when", "Limits", "Entry"]},
     "plan": {"parts": ["Why", "Done when", "Left out", "Steps"]},
@@ -7,5 +7,6 @@
     "review": {"parts": ["Verdict", "Faults"]},
     "handoff": {"parts": ["What follows", "Read first", "Next step", "Not written elsewhere"], "max_lines": 40}
   },
-  "required": {"dispatch": "Done when", "active_entry": "Done when", "closed_entry": "Proof"}
+  "required": {"dispatch": "Done when", "active_entry": "Done when", "closed_entry": "Proof"},
+  "roles": {"handoff_next": "Next step"}
 }
