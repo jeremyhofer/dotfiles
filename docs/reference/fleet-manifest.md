@@ -92,6 +92,12 @@ Every other tag is the domain's own vocabulary and only selects.
 | `canonicalRemoteControl` | `true` or `false` | the session launcher | no. Overrides the machine's `remote-control` key in `fleet-canonicals`' config for this canonical: when true, `up`, `refresh` and `resume --fork` launch it with `--remote-control <name>`, reachable from the Claude app under its name |
 | `canonicalAutostart` | `true` or `false`, unquoted (`fleet-decl --check` refuses anything else) | the session launcher | no. Whether a bare `up` starts this canonical (and so `resume-at`, which runs a bare `up` after a usage reset). `false` makes it an on-demand seat: it starts only when named (`up <name>`, `refresh`, `resume`, a queued request) or under `up --all`, and `status` shows it down as `off (on demand)`, not `MISSING`. Unset, the machine's `autostart-default` in `fleet-canonicals`' config applies, and with that unset too the canonical autostarts |
 | `canonicalMachines` | list of hostnames, each exactly as `hostname` prints it on that machine (a whole, case-sensitive match; not an alias or a free label) | the session launcher | yes when `canonical` is set. A machine expects, and launches, only the canonicals that list its `hostname`, so a name that does not match leaves the canonical unexpected there, silently |
+| `canonicalRole` | `director`, `program-manager`, `project` or `builder` | the session launcher, which picks the seat's opening lines by it | no. The seat's role. `fleet-decl --check` reports `[canonicalRole-value]` for any other value |
+| `canonicalManager` | a seat name | the session launcher | no. The seat's program manager, which must be another declared seat (`[canonicalManager-seat]`). Required for a builder seat |
+| `canonicalWrites` | list of project names of this record | the session launcher, which lets the seat write each one's directory and refuses the rest | no. The repositories the seat may write. A repository is written by at most one seat: `--check` reports `[canonicalWrites-claimed]` for one that two seats list, and `[canonicalWrites-value]` for a name that is no project of the record |
+| `canonicalData` | list of directories, each absolute or `~/`-relative, narrower than `/` or `~`, with no `.` or `..` component and no glob | the session launcher | no. The data folders the seat looks after. A folder has one seat (`[canonicalData-claimed]`, `[canonicalData-value]`) |
+| `canonicalDuties` | a path to a markdown file: relative to `${FLEET_SEAT_SETTINGS_ROOT:-~/.dotlocal}`, ending in `.md`, with no `..` or `.` component and no glob | the session launcher, which puts the file after the seat's opening lines | no. The seat's own duties, in ten lines at most. `--check` reports `[canonicalDuties-value]` for a path of another shape |
+| `canonicalRegister`, `canonicalDecisions` | one directory each, absolute or `~/`-relative, by the same rules as `canonicalData` | the session launcher, which names them in a builder seat's first line | no. Where a builder seat's register and decision records are kept. Only a builder seat has them (`[canonicalRegister-role]`, `[canonicalDecisions-role]`), and a builder seat must declare both and a manager (`[canonicalRole-incomplete]`) |
 
 **The layout is declared, and `fleet-decl --layout <name>` reads it.** An entry is a bare container
 when it has a `container:` block, a `clone:` command that runs `fleet-repo` (or its older name
@@ -196,6 +202,10 @@ domain's notes) and **sensitive terms** (`git-leak-sensitive`).
 
 A domain that supplies neither pattern file has no guard: every commit passes and `leakPolicy`
 governs nothing.
+
+A record that declares none of the seat keys is valid: the keys are optional, so a machine that
+gives its seats no role keeps working. Setting up a seat with them is
+[`setting-up-a-seat.md`](setting-up-a-seat.md).
 
 **Fleet-only entries.** An entry with no `scope` that declares a `canonical*` key or `worktrunk`
 settings is exempt from `leakPolicy`: no path resolves to it, so a policy would govern nothing.

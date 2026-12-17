@@ -904,7 +904,8 @@ def kb_findings(rec):
         elif kv == "" or not set(kv) <= (_LOWER | _DIGIT | frozenset("-")):
             out.append("[kbDomain-value] %s: kbDomain '%s' is not a slug (lowercase letters, digits and hyphens)\n" % (kp, kv))
     for key, ext, root in (("canonicalContext", ".md", "the knowledge base root"),
-                           ("canonicalLaunchSettings", ".json", "the seat-settings root")):
+                           ("canonicalLaunchSettings", ".json", "the seat-settings root"),
+                           ("canonicalDuties", ".md", "the seat-settings root")):
         for kp, v in rec.project_items():
             if not has(v, key):
                 continue
@@ -923,6 +924,107 @@ def kb_findings(rec):
                 bad = first(bad, "does not end in %s" % ext)
             if bad:
                 out.append("[%s-value] %s: %s '%s' %s\n" % (key, kp, key, kv, bad))
+    return out
+
+
+SEAT_ROLES = ("director", "program-manager", "project", "builder")
+
+
+def seat_findings(rec):
+    """A seat's role and reach, read by the launcher. canonicalRole: one of SEAT_ROLES.
+    canonicalManager: the seat that is its program manager, so it must be a declared seat.
+    canonicalWrites: the repositories it may write, each a project of this record, and a
+    repository has at most one seat that writes it. canonicalData: the data folders it looks
+    after, each absolute or ~/-relative, and a folder has one seat. canonicalRegister and
+    canonicalDecisions: where a builder seat's register and decision records are, which only a
+    builder seat has and which it must have (with its manager). A record that declares none of
+    these is clean: the keys are optional, and the launcher says what a machine requires."""
+    out = []
+    seats = {}
+    for p, v in rec.project_items():
+        c = v.get("canonical") if isinstance(v, dict) else None
+        if c is not None and not eq_null(c):
+            seats[p] = rec.node_text(c, '.projects."%s".canonical' % p)
+    names = set(seats.values())
+
+    def one_string(p, key):
+        n = rec.projects[p][key]
+        t = rec.node_text(n, '.projects."%s".%s | tostring' % (p, key))
+        return t if tag_of(n) == "!!str" and t != "" else None
+
+    def string_list(p, key):
+        """The items of a list of strings, or None after a finding."""
+        node = rec.projects[p][key]
+        if not isinstance(node, list):
+            out.append("[%s-value] %s: %s must be a list\n" % (key, p, key))
+            return None
+        expr = '.projects."%s".%s[] | (tag) + "\\t" + (. | tostring)' % (p, key)
+        items = []
+        for t, x in tag_text_rows(rec, node, expr):
+            if t != "!!str" or x == "":
+                out.append("[%s-value] %s: %s has an item that is not a non-empty string\n" % (key, p, key))
+                return None
+            items.append(x)
+        return items
+
+    def dir_bad(x):
+        bad = ""
+        if x in ("/", "~", "~/"):
+            bad = "names a root, not a directory under one"
+        elif not (x.startswith("/") or x.startswith("~/")):
+            bad = "is neither absolute nor ~/-relative"
+        if slash_components_bad(x, True):
+            bad = first(bad, "has a . or .. component")
+        if has_glob(x):
+            bad = first(bad, "has a glob character")
+        return bad
+
+    claims = {"canonicalWrites": {}, "canonicalData": {}}
+    for p, v in rec.project_items():
+        if not isinstance(v, dict):
+            continue
+        seat = seats.get(p, p)
+        role = None
+        if has(v, "canonicalRole"):
+            role = one_string(p, "canonicalRole")
+            if role not in SEAT_ROLES:
+                out.append("[canonicalRole-value] %s: canonicalRole must be one of %s\n" % (p, ", ".join(SEAT_ROLES)))
+                role = None
+        if has(v, "canonicalManager"):
+            m = one_string(p, "canonicalManager")
+            if m is None or m not in names:
+                out.append("[canonicalManager-seat] %s: canonicalManager must name a declared seat\n" % p)
+        if has(v, "canonicalWrites"):
+            for x in string_list(p, "canonicalWrites") or []:
+                if x not in rec.projects:
+                    out.append("[canonicalWrites-value] %s: canonicalWrites '%s' is not a project of this record\n" % (p, x))
+                else:
+                    claims["canonicalWrites"].setdefault(x, []).append(seat)
+        if has(v, "canonicalData"):
+            for x in string_list(p, "canonicalData") or []:
+                bad = dir_bad(x)
+                if bad:
+                    out.append("[canonicalData-value] %s: canonicalData '%s' %s\n" % (p, x, bad))
+                else:
+                    claims["canonicalData"].setdefault(x.rstrip("/"), []).append(seat)
+        for key in ("canonicalRegister", "canonicalDecisions"):
+            if has(v, key):
+                x = one_string(p, key)
+                bad = "is not a non-empty string" if x is None else dir_bad(x)
+                if bad:
+                    out.append("[%s-value] %s: %s %s\n" % (key, p, key, bad))
+                elif role != "builder":
+                    out.append("[%s-role] %s: only a builder seat has %s\n" % (key, p, key))
+        if role == "builder":
+            for key in ("canonicalManager", "canonicalRegister", "canonicalDecisions"):
+                if not has(v, key):
+                    out.append("[canonicalRole-incomplete] %s: a builder seat declares no %s\n" % (p, key))
+    for key, kind in (("canonicalWrites", "repository"), ("canonicalData", "data folder")):
+        for item in sorted(claims[key], key=collate_key):
+            who = claims[key][item]
+            if len(who) > 1:
+                out.append("[%s-claimed] %s '%s' is claimed by more than one seat (%s)\n"
+                           % (key, kind, item, ", ".join(sorted(who, key=collate_key))))
     return out
 
 
@@ -1033,6 +1135,8 @@ KNOWN_KEYS = frozenset((
     "kbDomain",                 # read by fleet-repo link (shape checked below)
     "canonicalContext",         # read by fleet-canonicals (shape checked below)
     "canonicalLaunchSettings",  # read by fleet-canonicals (shape checked below)
+    "canonicalRole", "canonicalManager", "canonicalWrites", "canonicalData",   # a seat's role and reach
+    "canonicalDuties", "canonicalRegister", "canonicalDecisions",              # (checked in seat_findings)
     "miseTrust", "miseIgnore",  # read by the mise trust render (checked below)
     "commitConvention",         # read by commit-msg-lint: `own` (checked below)
     "readoutKind",              # read by fleet-readout: product or tooling (checked below)
@@ -1093,7 +1197,7 @@ def form_check(rec):
             if k not in KNOWN_KEYS and k.startswith(TYPO_PREFIXES):
                 finding("[unknown-key] %s: %s is not a declaration this fleet reads (typo?)\n" % (p, k))
                 rc = 1
-    for f in (live_findings(rec), kb_findings(rec)):
+    for f in (live_findings(rec), kb_findings(rec), seat_findings(rec)):
         if f:
             finding("".join(f))
             rc = 1
