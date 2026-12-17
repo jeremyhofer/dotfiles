@@ -32,6 +32,49 @@ Entries are newest first.
 
 ---
 
+## 2026-12-17 (the start file replaces the old rules; ACTION on every machine)
+
+`~/.claude/CLAUDE.md` is now the start file: one page of numbered rules, rendered from this machine's own
+values. The apply deletes `~/.claude/standards/`. `tooling.md` and `tooling-reference.md` stay as pages to look tools
+up in, and no session loads them.
+
+- **ACTION, before the apply:** read the rendered page (`docs/reference/private-layer.md`, "The start file") and set the
+  `startFile*` values this machine wants in `~/.config/chezmoi/chezmoi.toml`. With none set it works as it is.
+- **ACTION, where the machine has its own `~/.dotlocal/claude/CLAUDE.md`:** it still loads, after the start file. Compare
+  the two, and take out of yours what the start file says or what points to `standards/`. Set `startFileImport = false`
+  only where no such file is wanted.
+- **ACTION, where a private skill half or hook points to `~/.claude/standards/`:** those files are gone. The rules a skill
+  needs are in the skill. `rg -uu 'claude/standards' ~/.dotlocal ~/.claude/hooks` finds what is left.
+- A file you wrote yourself at `~/.claude/CLAUDE.md` is kept beside it, as before (`setup/preserve-claude-md`).
+- A session that is running keeps the rules it started with.
+
+---
+
+## 2026-12-17 (fleet-canonicals: roles, reach and orders; nothing to do until a seat gets a role)
+
+Nothing to do where the fleet record gives no seat a `canonicalRole`: seats start exactly as before. Where
+you want the roles, `docs/reference/setting-up-a-seat.md` has the steps.
+
+- **A seat's lines.** A seat with a role loads that role's lines, filled in from the fleet record, then its own
+  `canonicalDuties` file. **Once one seat has a role, every seat needs one,** and a start is refused where a value is missing.
+  `independent` is the role of a seat that loads none of the lines.
+- **What a seat can reach.** `canonicalWrites` and `canonicalData` become its grants, and every other seat's repositories and
+  data are refused to it. `fleet-canonicals access` prints the result. Save it before a change (`access --all --save <file>`), and compare
+  after it (`access --compare <before> <after>`).
+- **An order at a start.** `request up`, `refresh` and `resume` take a message of up to 40 lines, as text or from a file.
+- `fleet-decl --check` knows the new keys, and reports a value of the wrong shape.
+
+---
+
+## 2026-12-17 (hooks, fleet-wait and the nightly check; nothing to do)
+
+Nothing to do. The hooks say the same things in plain words, in at most 600 characters, so a private test
+that matches an old message needs its new one. `fleet-wait` also wakes on a seat that passes a context level, and on a new alert.
+The nightly check starts from an installed copy at `~/.local/libexec/dotfiles/apply-suites.py`. `fleet-readout`'s weekly form
+names provisional decisions and the friction lists. `running-the-fleet` is a new skill.
+
+---
+
 ## 2026-12-16 (agents: six named subagents; ACTION where a private layer wires claude-dispatch-hook)
 
 `dot_claude/agents/` deploys six subagent definitions to `~/.claude/agents/`: `finder`, `researcher`,
