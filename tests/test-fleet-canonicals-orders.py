@@ -1,0 +1,315 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.15"
+# dependencies = ["pytest==8.4.2", "pytest-xdist==3.8.0"]
+# ///
+"""Tests for an order: the message a `request up`, `request refresh` or `request resume` carries into
+the prompt of the session the runner starts (private_dot_local/bin/executable_fleet-canonicals-queue
+and executable_fleet-canonicals).
+
+Run: python3 tests/apply-suites.py run suite-fleet-canonicals-orders
+ or: uv run --script tests/test-fleet-canonicals-orders.py [-k <pattern>]
+
+It reuses the fixtures of test-fleet-canonicals-requests.py (a scratch fleet record, state, queue, a
+`claude` stub that records its arguments; the real tools run as processes or as modules), loaded as a
+module. What an order must do, each with a case that was seen to fail against a deliberate break:
+  * at most 40 lines and 6,000 characters, refused at `request` and again in the runner, never cut;
+  * `--message-file` reads the text when the request is made, and excludes `--message`;
+  * at `up` and `refresh` it stands above the handoff sentence of the launch prompt, with no message
+    the prompt is as it was, and at `resume` it follows the wake's prompt;
+  * an order that cannot be delivered is said so in the result, and is never dropped in silence.
+"""
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+import pytest
+
+HERE = Path(__file__).resolve().parent
+_spec = importlib.util.spec_from_file_location("fcq_requests", HERE / "test-fleet-canonicals-requests.py")
+fcq = importlib.util.module_from_spec(_spec)
+sys.modules["fcq_requests"] = fcq
+_spec.loader.exec_module(fcq)
+
+# Fixtures and helpers of that suite, by name so pytest finds them here.
+world = fcq.world
+fleet = fcq.fleet
+audit_for = fcq.audit_for
+TOOL = fcq.TOOL
+BIN = fcq.BIN
+RESUME_PROMPT = fcq.RESUME_PROMPT
+
+DIRECTOR = "director-canonical"
+LINES_40 = "\n".join("line %d" % i for i in range(1, 41))
+LINES_41 = "\n".join("line %d" % i for i in range(1, 42))
+OVER = [pytest.param(LINES_41, "41 lines", id="41-lines"), pytest.param("x" * 6001, "6001 characters", id="6001-chars")]
+RUNNER = {"FLEET_VERB_FROM_RUNNER": "1", "FLEET_VERB_MESSAGE_FROM": DIRECTOR}
+
+
+def _plant(fleet, rid, verb, name, message=None, requester=DIRECTOR, **extra):
+    doc = {"id": rid, "time": int(time.time()), "verb": verb, "name": name, "reason": "test", "requester": requester}
+    if message is not None:
+        doc["message"] = message
+    doc.update(extra)
+    fleet.qp(rid, "request", requester).write_text(json.dumps(doc))
+
+
+def _prompt(fleet):
+    """The last argument of the launch the `claude` stub recorded: the whole prompt, newlines kept."""
+    argv = Path(str(fleet.log) + ".argv").read_bytes().split(b"\0")
+    return argv[-2].decode()          # the stub ends the record with a NUL, so the last field is empty
+
+
+def _first_launch_handoff(fleet, name):
+    return str(fleet.state / "stub-handoffs" / ("2026-01-01-000000-%s-first-launch.md" % name))
+
+
+def _plain_prompt(fleet, name, identity):
+    """The launch prompt as it was before an order existed, written out."""
+    return ("This session is %s, %s. The previous session's handoff is at %s: read it first and resume the "
+            "work it describes. Reply with one line confirming you have resumed, then begin."
+            % (name, identity, _first_launch_handoff(fleet, name)))
+
+
+# ================================================================= the request: up, limits, a file
+
+def test_request_up_carries_a_message_and_stores_and_echoes_it(fleet):
+    r = fleet.request("up", "gamma-canonical", "--reason", "first order", "--message", "start with the audit",
+                      "--as", DIRECTOR)
+    assert r.status == 0 and "start with the audit" in r.out, r
+    assert json.loads(fleet.queued()[0].read_text())["message"] == "start with the audit"
+
+
+@pytest.mark.parametrize("verb", ["up", "refresh", "resume"])
+def test_forty_lines_and_6000_characters_are_accepted(fleet, verb):
+    for text in (LINES_40, "x" * 6000):
+        r = fleet.request(verb, "gamma-canonical", "--reason", "r", "--message", text, "--as", DIRECTOR)
+        assert r.status == 0, (verb, len(text), r)
+        for p in fleet.queued():
+            p.unlink()
+
+
+@pytest.mark.parametrize("verb", ["up", "refresh", "resume"])
+@pytest.mark.parametrize("text,label", OVER)
+def test_one_line_or_one_character_over_is_refused_naming_both_limits(fleet, verb, text, label):
+    r = fleet.request(verb, "gamma-canonical", "--reason", "r", "--message", text, "--as", DIRECTOR)
+    assert r.status == 2 and not fleet.queued(), (verb, label, r)
+    assert "6000 characters" in r.out and "40 lines" in r.out and "commit a longer text" in r.out.lower() \
+        and "name its path" in r.out and "never cut" in r.out, "the refusal gives both numbers and says what to do: %s" % r
+
+
+def test_a_long_line_count_with_few_characters_is_refused(fleet):
+    r = fleet.request("up", "gamma-canonical", "--reason", "r", "--message", "\n".join("x" * 41), "--as", DIRECTOR)
+    assert r.status == 2 and "41 lines" in r.out, r
+
+
+def test_a_bare_request_up_for_several_seats_does_not_exist_and_carries_no_message(fleet):
+    r = fleet.request("up", "alpha-canonical", "beta-canonical", "--reason", "r", "--message", "go", "--as", DIRECTOR)
+    assert r.status == 2 and "one canonical name" in r.out and not fleet.queued(), r
+    r = fleet.request("up", "--reason", "r", "--message", "go", "--as", DIRECTOR)
+    assert r.status == 2 and not fleet.queued(), r
+
+
+def test_message_file_is_read_when_the_request_is_made_and_stored(fleet):
+    f = fleet.T / "order.md"
+    f.write_text(LINES_40 + "\n")
+    r = fleet.request("up", "gamma-canonical", "--reason", "r", "--message-file", str(f), "--as", DIRECTOR)
+    assert r.status == 0, r
+    f.write_text("changed after the request")
+    assert json.loads(fleet.queued()[0].read_text())["message"] == LINES_40, \
+        "the text is the file's at request time, stored in the request"
+
+
+def test_message_file_over_a_limit_is_refused_like_a_message(fleet):
+    for name, text in (("long.md", LINES_41), ("wide.md", "x" * 6001)):
+        f = fleet.T / name
+        f.write_text(text)
+        r = fleet.request("up", "gamma-canonical", "--reason", "r", "--message-file", str(f), "--as", DIRECTOR)
+        assert r.status == 2 and "40 lines" in r.out and not fleet.queued(), (name, r)
+
+
+def test_message_file_and_message_together_are_refused(fleet):
+    f = fleet.T / "order.md"
+    f.write_text("from a file")
+    r = fleet.request("up", "gamma-canonical", "--reason", "r", "--message", "inline", "--message-file", str(f),
+                      "--as", DIRECTOR)
+    assert r.status == 2 and "not both" in r.out and not fleet.queued(), r
+
+
+@pytest.mark.parametrize("what", ["missing", "empty"])
+def test_message_file_that_cannot_give_text_is_refused(fleet, what):
+    f = fleet.T / "order.md"
+    if what == "empty":
+        f.write_text("  \n")
+    r = fleet.request("up", "gamma-canonical", "--reason", "r", "--message-file", str(f), "--as", DIRECTOR)
+    assert r.status != 0 and "Nothing was queued" in r.out and not fleet.queued(), r
+
+
+def test_message_file_on_a_verb_that_cannot_carry_it_is_refused(fleet):
+    f = fleet.T / "order.md"
+    f.write_text("x")
+    r = fleet.request("down", "gamma-canonical", "--reason", "r", "--message-file", str(f), "--as", DIRECTOR)
+    assert r.status == 2 and "carried only by up, refresh, resume" in r.out and not fleet.queued(), r
+
+
+def test_help_names_the_order_options_and_limits(fleet):
+    h = fleet.fc("request", "--help").out
+    assert "--message-file" in h and "40 lines" in h and "6000 characters" in h, h
+
+
+# ================================================================= the runner: limits again
+
+@pytest.mark.parametrize("verb", ["up", "refresh", "resume"])
+@pytest.mark.parametrize("text,label", OVER)
+def test_the_runner_refuses_an_order_over_a_limit_and_says_it_was_not_delivered(fleet, verb, text, label):
+    _plant(fleet, "r-o1", verb, "gamma-canonical", text)
+    fleet.serve()
+    fleet.expect("r-o1", "refused", "shape", "%s on a %s is refused by the shape check" % (label, verb))
+    d = fleet.result("r-o1", "detail")
+    assert "6000 characters" in d and "40 lines" in d and "NOT delivered" in d, d
+    assert fleet.claude_calls() == "", "nothing was launched"
+
+
+@pytest.mark.parametrize("verb", ["up", "resume"])
+def test_the_runner_serves_an_order_at_the_limits(fleet, verb):
+    if verb == "resume":
+        fleet.stopped_row("mo000001", "beta-canonical"); fleet.transcript("mo000001", "ended")
+    _plant(fleet, "r-o2", verb, "gamma-canonical" if verb == "up" else "beta-canonical", LINES_40)
+    fleet.serve()
+    fleet.expect("r-o2", "done", "", "an order of exactly 40 lines is served")
+
+
+# ================================================================= the prompt
+
+def test_up_puts_the_order_above_the_handoff_sentence(fleet):
+    _plant(fleet, "r-o3", "up", "gamma-canonical", "start with the audit\nthen the plan")
+    fleet.serve()
+    fleet.expect("r-o3", "done", "", "an up carrying an order is served")
+    want = ("This session is gamma-canonical, the canonical session for gamma.\n\n"
+            "Order from %s:\nstart with the audit\nthen the plan\n\n"
+            "Do this order first, then go on with the handoff. The previous session's handoff is at %s: read it "
+            "first and resume the work it describes. Reply with one line confirming you have resumed, then begin."
+            % (DIRECTOR, _first_launch_handoff(fleet, "gamma-canonical")))
+    assert _prompt(fleet) == want, _prompt(fleet)
+
+
+def test_refresh_puts_the_order_above_the_handoff_sentence(fleet):
+    fleet.live_row("mm000001", "beta-canonical", "done", "s-mm"); fleet.transcript("s-mm", "ended")
+    _plant(fleet, "r-o4", "refresh", "beta-canonical", "mind the gate")
+    fleet.serve()
+    fleet.expect("r-o4", "done", "", "a refresh carrying an order is served")
+    p = _prompt(fleet)
+    assert "Order from %s:\nmind the gate\n\nDo this order first" % DIRECTOR in p, p
+    assert p.index("Order from") < p.index("handoff is at") and p.count("mind the gate") == 1, p
+    assert p.rstrip().endswith("then begin."), "nothing is appended after the prompt's last sentence: %s" % p
+
+
+def test_the_prompt_without_a_message_is_byte_identical_to_the_old_one(fleet):
+    _plant(fleet, "r-o5", "up", "gamma-canonical")
+    fleet.serve()
+    fleet.expect("r-o5", "done", "", "control: an up with no message is served")
+    assert _prompt(fleet) == _plain_prompt(fleet, "gamma-canonical", "the canonical session for gamma")
+
+
+def test_a_resume_keeps_its_message_after_the_wake_prompt(fleet):
+    fleet.stopped_row("mr000001", "beta-canonical"); fleet.transcript("mr000001", "ended")
+    _plant(fleet, "r-o6", "resume", "beta-canonical", LINES_40)
+    fleet.serve()
+    fleet.expect("r-o6", "done", "", "a resume carrying 40 lines is served")
+    assert _prompt(fleet) == "%s\n\nMessage from %s:\n%s" % (RESUME_PROMPT, DIRECTOR, LINES_40), _prompt(fleet)
+
+
+def test_a_message_in_the_environment_of_a_hand_typed_up_is_ignored(fleet):
+    fleet.fc("up", "gamma-canonical", env={"FLEET_VERB_MESSAGE": "sneak", "FLEET_VERB_MESSAGE_FROM": "x"})
+    assert "sneak" not in fleet.claude_calls() and _prompt(fleet) == _plain_prompt(
+        fleet, "gamma-canonical", "the canonical session for gamma")
+
+
+# ================================================================= an order is never dropped in silence
+
+@pytest.mark.parametrize("args", [["up", "gamma-canonical"], ["resume", "beta-canonical"], ["refresh", "beta-canonical"]])
+@pytest.mark.parametrize("text", [pytest.param(LINES_41, id="41-lines"), pytest.param("x" * 6001, id="6001-chars")])
+def test_the_launcher_refuses_an_over_long_order_instead_of_dropping_it(fleet, args, text):
+    if args[0] != "up":
+        fleet.live_row("mm000002", "beta-canonical", "done", "s-mm2"); fleet.transcript("s-mm2", "ended")
+    r = fleet.fc(*args, env=dict(RUNNER, FLEET_VERB_MESSAGE=text))
+    assert r.status != 0 and "NOT delivered" in r.out and "40 lines" in r.out and "6000 characters" in r.out, r
+    assert fleet.claude_calls() == "", "nothing was launched, and a refresh stopped nothing: %s" % fleet.claude_calls()
+    rows = json.loads(fleet.agents.read_text())
+    assert len(rows) == (0 if args[0] == "up" else 1), "the running seat's row is untouched: %s" % rows
+
+
+def test_the_launchers_limits_match_the_queues(fleet):
+    src = TOOL.read_text()
+    chars = int(re.search(r"^REQUEST_MESSAGE_MAX = (\d+)", src, re.M).group(1))
+    lines = int(re.search(r"^REQUEST_MESSAGE_MAX_LINES = (\d+)", src, re.M).group(1))
+    assert (chars, lines) == (fleet.q.MESSAGE_MAX, fleet.q.MESSAGE_MAX_LINES) == (6000, 40)
+
+
+def test_an_up_of_a_running_seat_reports_the_order_was_not_delivered(fleet):
+    fleet.live_row("ru000001", "alpha-canonical", "working", "s-ru")
+    r = fleet.fc("up", "alpha-canonical", env=dict(RUNNER, FLEET_VERB_MESSAGE="do this first"))
+    assert r.status != 0 and "NOT delivered" in r.out and "already running" in r.out, r
+    assert fleet.claude_calls() == "", fleet.claude_calls()
+    c = fleet.fc("up", "alpha-canonical")
+    assert c.status == 0 and "NOT delivered" not in c.out, "control: with no order a running seat is skipped quietly: %s" % c
+
+
+def test_a_served_up_of_a_running_seat_says_the_order_was_not_delivered(fleet):
+    fleet.live_row("ru000002", "alpha-canonical", "working", "s-ru2")
+    _plant(fleet, "r-o7", "up", "alpha-canonical", "do this first")
+    fleet.serve()
+    doc = fleet.result_doc("r-o7")
+    assert doc["outcome"] != "done", doc
+    assert "NOT delivered" in (doc.get("detail") or doc.get("output") or ""), doc
+    assert doc["message"] == "do this first" and audit_for(fleet, "r-o7")[0]["message"] == "do this first"
+    assert fleet.claude_calls() == ""
+
+
+def test_an_order_for_several_seats_is_refused_by_the_launcher(fleet):
+    for args in (["up", "gamma-canonical", "beta-canonical"], ["up"], ["up", "--all"]):
+        r = fleet.fc(*args, env=dict(RUNNER, FLEET_VERB_MESSAGE="go"))
+        assert r.status != 0 and "for one seat" in r.out and "NOT delivered" in r.out, (args, r)
+    assert fleet.claude_calls() == ""
+
+
+def test_a_failed_start_says_the_order_was_not_delivered(fleet):
+    # A start the launcher refuses (a seat with no handoff to name): the result says so.
+    (fleet.state / "gamma-canonical.handoff").unlink()
+    _plant(fleet, "r-o8", "up", "gamma-canonical", "go first")
+    fleet.serve()
+    doc = fleet.result_doc("r-o8")
+    assert doc["outcome"] == "failed" and "NOT delivered" in doc["output"], doc
+
+
+def test_a_refused_request_says_the_order_was_not_delivered(fleet):
+    fleet.set_config("request-max-age = 60")
+    _plant(fleet, "r-o9", "up", "gamma-canonical", "go first", time=int(time.time()) - 3600)
+    fleet.serve()
+    doc = fleet.result_doc("r-o9")
+    assert doc["outcome"] == "refused" and "NOT delivered" in doc["detail"], doc
+
+
+def test_the_order_is_in_the_request_result_and_audit_line(fleet):
+    _plant(fleet, "r-o10", "up", "gamma-canonical", LINES_40)
+    fleet.serve()
+    assert fleet.result("r-o10", "message") == LINES_40
+    assert audit_for(fleet, "r-o10")[0]["message"] == LINES_40
+
+
+if __name__ == "__main__":
+    workers = os.environ.get("DOTFILES_SUITE_WORKERS") or str(min(8, os.cpu_count() or 2))
+    base = tempfile.mkdtemp(prefix="fco-basetemp-", dir=fcq.ORIGINAL_TMP)
+    try:
+        status = pytest.main([__file__, "-q", "-p", "no:cacheprovider", "--basetemp", base,
+                              "-n", workers, *sys.argv[1:]])
+    finally:
+        import shutil
+        shutil.rmtree(base, ignore_errors=True)
+    sys.exit(status)

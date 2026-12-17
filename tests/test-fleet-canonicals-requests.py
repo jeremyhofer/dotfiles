@@ -4071,20 +4071,20 @@ def test_a_request_without_a_message_has_no_message_key(fleet):
     assert "message" not in json.loads(fleet.queued()[0].read_text())
 
 
-def test_message_of_exactly_2000_characters_is_accepted_and_one_more_refused(fleet):
-    ok = fleet.request("refresh", "alpha-canonical", "--reason", "r", "--message", "x" * 2000, "--as", "director-canonical")
+def test_message_of_exactly_6000_characters_is_accepted_and_one_more_refused(fleet):
+    ok = fleet.request("refresh", "alpha-canonical", "--reason", "r", "--message", "x" * 6000, "--as", "director-canonical")
     assert ok.status == 0, ok
     for p in fleet.queued():
         p.unlink()
-    r = fleet.request("refresh", "alpha-canonical", "--reason", "r", "--message", "x" * 2001, "--as", "director-canonical")
-    assert r.status == 2 and "2000" in r.out and "usage:" in r.out and not fleet.queued(), \
+    r = fleet.request("refresh", "alpha-canonical", "--reason", "r", "--message", "x" * 6001, "--as", "director-canonical")
+    assert r.status == 2 and "6000" in r.out and "usage:" in r.out and not fleet.queued(), \
         "a longer message is refused with exit 2 and a usage line, never truncated: %s" % r
 
 
-@pytest.mark.parametrize("verb", ["up", "down", "init"])
+@pytest.mark.parametrize("verb", ["down", "init"])
 def test_message_is_refused_on_a_verb_that_cannot_carry_it(fleet, verb):
     r = fleet.request(verb, "alpha-canonical", "--reason", "r", "--message", "hello", "--as", "director-canonical")
-    assert r.status == 2 and "--message" in r.out and "carried only by refresh, resume" in r.out and not fleet.queued(), (verb, r)
+    assert r.status == 2 and "--message" in r.out and "carried only by up, refresh, resume" in r.out and not fleet.queued(), (verb, r)
 
 
 def test_message_needs_a_value(fleet):
@@ -4106,9 +4106,9 @@ def test_message_reaches_the_prompt_of_the_refreshed_session(fleet):
     fleet.serve()
     fleet.expect("r-m1", "done", "", "a refresh carrying a message is served")
     calls = fleet.claude_calls()
-    assert "Message from director-canonical:\nread the new plan first\nthen proceed" in calls, calls
-    assert "resume the work it describes." in calls and calls.index("resume the work") < calls.index("Message from"), \
-        "the message follows the kickoff text, delimited: %s" % calls
+    assert "Order from director-canonical:\nread the new plan first\nthen proceed" in calls, calls
+    assert "resume the work it describes." in calls and calls.index("Order from") < calls.index("resume the work"), \
+        "the order stands above the handoff sentence, delimited: %s" % calls
 
 
 def test_a_message_is_accepted_on_a_resume_and_reaches_the_woken_session_prompt(fleet):
@@ -4143,8 +4143,8 @@ def test_a_refresh_without_a_message_adds_nothing_to_the_prompt(fleet):
 
 @pytest.mark.parametrize("planted,why", [
     ({"verb": "down"}, "a message on a down"),
-    ({"verb": "up"}, "a message on an up"),
-    ({"message": "x" * 2001}, "a message over the cap"),
+    ({"verb": "init"}, "a message on an init"),
+    ({"message": "x" * 6001}, "a message over the cap"),
     ({"message": 7}, "a message that is not a string"),
     ({"message": "  "}, "an empty message"),
 ])
@@ -4167,7 +4167,7 @@ def test_a_message_in_the_environment_of_a_hand_typed_verb_is_ignored(fleet):
 
 def test_help_names_the_message_option(fleet):
     h = fleet.fc("help").out
-    assert "--message" in h and "2000" in h, "help names the option and its cap"
+    assert "--message" in h and "6000" in h, "help names the option and its cap"
 
 
 # ================================================================= ad hoc sessions
@@ -4634,8 +4634,9 @@ MUTANTS = [
      "pointer[1] > at:", "pointer[1] > 0:",
      "test_hold_never_holds_a_seat_that_recorded_its_handoff_after_the_prompt[refresh]"),
     ("message-cap", "a message one character over the cap is accepted",
-     "if len(message) > MESSAGE_MAX:", "if len(message) > MESSAGE_MAX + 1:",
-     "test_message_of_exactly_2000_characters_is_accepted_and_one_more_refused"),
+     "if len(text) > MESSAGE_MAX or lines > MESSAGE_MAX_LINES:",
+     "if len(text) > MESSAGE_MAX + 1 or lines > MESSAGE_MAX_LINES:",
+     "test_message_of_exactly_6000_characters_is_accepted_and_one_more_refused"),
     ("shape-time", "a request whose time is not an integer passes the shape check",
      'if not isinstance(req["time"], int):', 'if False:', "test_serve_refuses_a_malformed_request_or_verb"),
     ("verb-name-pattern", "a name with a space or a slash passes the verb check",
@@ -4809,7 +4810,7 @@ MUTANTS = [
      "        if gone is None:\n            req[\"_admitted\"] = f\"listed", "        if True:\n            req[\"_admitted\"] = f\"listed",
      "test_serve_resume_of_a_listed_row_with_a_live_pid_record_is_refused"),
     ("resume-message", "a resume cannot carry a message",
-     'MESSAGE_VERBS = ("refresh", "resume")', 'MESSAGE_VERBS = ("refresh",)',
+     'MESSAGE_VERBS = ("up", "refresh", "resume")', 'MESSAGE_VERBS = ("up", "refresh")',
      "test_a_message_is_accepted_on_a_resume_and_reaches_the_woken_session_prompt"),
     # --- the original checks' remaining conditions, each on its own: the rows above
     # switch each check off whole, which shows one case of it refused, not every condition in it

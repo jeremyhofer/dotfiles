@@ -535,10 +535,17 @@ before the prompt's second leaves the hold in place. A held request goes stale o
 `request-max-age` plus the hold's 5 minutes, so a hold ends in a late run, not a stale refusal. Where
 the session or its transcript cannot be read, nothing is held on this account.
 
-**A `refresh` or `resume` may carry a message**: `fleet-canonicals request refresh
-<name> --message <text>`, at most 2,000 characters (a longer one is refused, never truncated), is
-appended to the prompt of the session the runner launches or wakes, after a line naming the
-requester, and is recorded in the request, its result and its audit line.
+**An `up`, `refresh` or `resume` may carry a message, an order**: `fleet-canonicals request up
+<name> --message <text>`, or `--message-file <path>` to read the text from a file when the request
+is made (giving both is refused). It is for one seat and runs to at most 40 lines and 6,000
+characters. Either limit refuses the request, at `request` and again in the runner, and nothing is
+cut: commit a longer text and name its path in the message. At `up` and `refresh` the order stands
+above the sentence that names the handoff, opens with a line naming the requester, and the prompt
+says to do it first and then go on with the handoff. With no message the prompt is unchanged. A
+`resume` wakes a session with no handoff sentence, so its message follows the wake's prompt, after a
+line naming the requester. An order that cannot be delivered (the start is refused or fails, or the
+seat is already running) is reported in the request's result as NOT delivered. It is recorded in the
+request, its result and its audit line.
 
 **An ad hoc session** is a background session the fleet record does not declare, started through
 the queue for a one-off task: `fleet-canonicals request adhoc --dir <dir> --model <tier>

@@ -330,17 +330,21 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     enables once; refuses inside a sandbox. status, up and clean use a fresh one,
                     refuse a stale one, and note a missing one.
 
-  request <up|down|refresh|resume|init> <name> --reason TEXT [--as REQUESTER] [--message TEXT]
-          [--handoff KICKOFF]
+  request <up|down|refresh|resume|init> <name> --reason TEXT [--as REQUESTER]
+          [--message TEXT | --message-file PATH] [--handoff KICKOFF]
                     ask for a lifecycle action from INSIDE a sandbox, where the verbs above
                     cannot run. Writes one request into the requester's own folder,
                     $FLEET_REQUESTS/<requester>/ (default ~/.local/state/fleet-requests), the only
                     one a seat's sandbox may write; never runs anything. Refuses --force and --stub, a name not declared for this machine,
                     a never-touch name, and a second request for a canonical already queued.
-                    --message (refresh and resume, at most 2000 characters, longer is refused with exit
-                    2, never cut) is appended to the prompt of the session the runner launches or wakes
-                    ("Message from <requester>:" then the text) and recorded in the request, its
-                    result and its audit line. --handoff (init only) is stored as an absolute path
+                    --message (up, refresh or resume, for one seat; at most 40 lines and 6000 characters,
+                    either limit refuses it with exit 2, never cut: commit a longer text and name its
+                    path) is an order. At up and refresh it stands above the sentence that names the
+                    handoff ("Order from <requester>:", then the text, then "do this order first"); at
+                    resume it follows the wake's prompt ("Message from <requester>:"). --message-file
+                    reads the text from a file when the request is made (not with --message). An order
+                    the start cannot deliver is reported as NOT delivered. It is recorded in the request,
+                    its result and its audit line. --handoff (init only) is stored as an absolute path
                     and run as `init --up --handoff <path>`, which makes its own checks on the file;
                     it too is recorded in the request, its result and its audit line.
 
@@ -4734,21 +4738,41 @@ def launch_environ(fragment: list, cwd=None, quiet: bool = False):
     return env
 
 
-REQUEST_MESSAGE_MAX = 2000      # the queue's cap on `request --message`; re-checked where it is used
+REQUEST_MESSAGE_MAX = 6000      # the queue's MESSAGE_MAX, in characters; a test fails if the two differ
+REQUEST_MESSAGE_MAX_LINES = 40  # the queue's MESSAGE_MAX_LINES
+
+
+def runner_message_problem(text: str) -> str:
+    """Why TEXT is not an order a launch may carry ("" when it is): over either limit, naming both."""
+    lines = len(text.splitlines())
+    if len(text) > REQUEST_MESSAGE_MAX or lines > REQUEST_MESSAGE_MAX_LINES:
+        return ("the message is %d characters on %d lines; a message carries at most %d characters and %d lines. "
+                "It was NOT delivered and nothing was cut: commit a longer text and name its path in a short "
+                "message" % (len(text), lines, REQUEST_MESSAGE_MAX, REQUEST_MESSAGE_MAX_LINES))
+    return ""
+
+
+def runner_message_parts() -> tuple:
+    """The (text, requester) a queued request carried, or ("", ""). Read only when the request runner started
+    this verb (FLEET_VERB_FROM_RUNNER): a variable a person's shell happens to hold must not reach a session's
+    prompt. A message over a limit ends the verb here, loudly, because the runner's own check is not the only
+    way in and an order must never be dropped in silence."""
+    if not os.environ.get("FLEET_VERB_FROM_RUNNER"):
+        return "", ""
+    text = (os.environ.get("FLEET_VERB_MESSAGE") or "").strip()
+    if not text:
+        return "", ""
+    why = runner_message_problem(text)
+    if why:
+        die(why, 1)
+    return text, (os.environ.get("FLEET_VERB_MESSAGE_FROM") or "").strip() or "the requester"
 
 
 def runner_message() -> str:
-    """The message a queued request carried, as the lines that end a launch prompt, or "".
-    Read only when the request runner started this verb (FLEET_VERB_FROM_RUNNER): a variable a person's
-    shell happens to hold must not reach a session's prompt. The runner has already vetted the text
-    (non-empty, at most REQUEST_MESSAGE_MAX characters); a longer one here is dropped whole, not cut."""
-    if not os.environ.get("FLEET_VERB_FROM_RUNNER"):
-        return ""
-    text = (os.environ.get("FLEET_VERB_MESSAGE") or "").strip()
-    if not text or len(text) > REQUEST_MESSAGE_MAX:
-        return ""
-    who = (os.environ.get("FLEET_VERB_MESSAGE_FROM") or "").strip() or "the requester"
-    return "\n\nMessage from %s:\n%s" % (who, text)
+    """The message a queued request carried, as the lines that end a prompt that has no handoff sentence (a
+    resume), or "". See runner_message_parts for when it is read and what an over-long one does."""
+    text, who = runner_message_parts()
+    return "\n\nMessage from %s:\n%s" % (who, text) if text else ""
 
 
 def launch_argv(name: str, model: str, ctx_args: list, settings: str, prompt: str, resume_uuid=None) -> list:
@@ -4828,10 +4852,15 @@ def launch_canonical(name: str) -> int:
     ctx, why = prepare_context(name)
     if why is not None:
         return 1
-    prompt = ("This session is %s, %s. The previous session's handoff is at %s: read it first and resume the "
+    # An order stands between the sentence that says what the session is and the sentence that names the
+    # handoff, opens with who it is from, and says to do it first. With none, the prompt is as it was.
+    order, who = runner_message_parts()
+    prompt = ("This session is %s, %s.%s The previous session's handoff is at %s: read it first and resume the "
               "work it describes.%s Reply with one line confirming you have resumed, then begin."
-              % (name, identity, handoff, (" " + ctx.note) if ctx.note else ""))
-    prompt += runner_message()
+              % (name, identity,
+                 ("\n\nOrder from %s:\n%s\n\nDo this order first, then go on with the handoff." % (who, order))
+                 if order else "",
+                 handoff, (" " + ctx.note) if ctx.note else ""))
     root = new_tmproot(name)
     settings, why = compose_settings(name, root)
     if why is not None:
@@ -5010,6 +5039,7 @@ def snapshot_state_fresh(name: str) -> str:
 
 def cmd_up(args: list, gate_done: bool = False) -> int:
     started = refused = failed = dry = 0
+    order_text = runner_message_parts()[0]       # ends the verb here when over a limit
     wanted, all_ = "", 0
     stub_set = force_set = 0
     stub_text = force_text = ""
@@ -5054,6 +5084,9 @@ def cmd_up(args: list, gate_done: bool = False) -> int:
             "  --stub REPLACES the recorded handoff with a generated 'nothing to inherit' note.\n"
             "  --force KEEPS the recorded handoff and skips the freshness comparison.\n"
             "  Pick the one that matches which of the two is actually wrong.")
+    if order_text and (all_ or len(wanted.split()) != 1):
+        die("up: an order is for one seat; this start names %s. The order was NOT delivered."
+            % (("%d seats" % len(wanted.split())) if wanted else "every seat"), 1)
     snapshot_gate("up")
     rows = agents_json()         # None: the body's `die` ended only its command substitution (see the header)
     if AUTOSTART_DEFAULT_BAD:
@@ -5077,6 +5110,9 @@ def cmd_up(args: list, gate_done: bool = False) -> int:
             if lst == "stopped":
                 err("REFUSED %-24s the sessions list still shows it, but it is not running (%s); a start would "
                     "leave its old row beside the new one. Use: fleet-canonicals refresh %s\n" % (name, lwhy, name))
+                refused = 1
+            elif order_text:
+                err("REFUSED %-24s it is already running, so its order was NOT delivered\n" % name)
                 refused = 1
             continue
         # An on-demand seat is started only when named or under --all: the one gate every unnamed path
@@ -5408,6 +5444,7 @@ def cmd_init(args: list) -> int:
 # ---- refresh -------------------------------------------------------------------------------------
 
 def cmd_refresh(args: list) -> int:
+    runner_message_parts()      # an over-long order ends the verb before the old session is stopped
     dry = stub_set = force_set = 0
     stub_text = force_text = name = ""
     i = 0
@@ -5719,6 +5756,7 @@ def cmd_resume(args: list) -> int:
     --fork, the deliberate copy: a new session id carrying every option `up` passes (launch_argv builds both),
     from the source session's directory; the rows it copied from are closed only after the new session is
     seen listed."""
+    runner_message_parts()      # an over-long message ends the verb before anything is woken
     name, dry, prompt, force_fork = "", 0, "", 0
     i = 0
     while i < len(args):
