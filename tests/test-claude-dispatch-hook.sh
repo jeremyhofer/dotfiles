@@ -204,6 +204,24 @@ out=$(runl "$T/noparts.json" "$(agent_payload general-purpose sonnet Agent '' "$
 : > "$T/empty.json"
 out=$(runl "$T/empty.json" "$(agent_payload general-purpose sonnet Agent '' "$bad")" --order); expect "an empty list skips the order check" allow "$out" $?
 
+echo "the texts: read back whole, within 600 characters:"
+text_is() { # <label> <want> <got>
+  if [ "$2" = "$3" ] && [ "${#3}" -le 600 ]; then ok "$1 (${#3} characters)"; else no "$1: $3"; fi
+}
+unset CLAUDE_FABLE_OPTIN
+text_is "no model" 'Refused: this subagent names no model, so it would inherit yours. Start it again with model set to the cheapest tier that does the task well:
+  - haiku: mechanical sweeps, rote edits, listing and format changes.
+  - sonnet: standard search, build or code work with a clear spec.
+  - opus: design that needs judgment, adversarial checks, or debugging with an unclear cause.
+
+To use opus, name it. A fork (subagent_type "fork") inherits your model and needs no model.' "$(reason_of "$(run "$HOOK" "$(agent_payload general-purpose -)")")"
+text_is "a dispatch naming fable" 'Refused: this dispatch names the model "fable-x". The Fable model is not used for delegation here unless the person who started this session set CLAUDE_FABLE_OPTIN=1. It is not set.
+
+Start the task again on the cheapest of haiku, sonnet or opus that does it well. If you want Fable, ask the person at the keyboard. Only they can set the opt-in, when they start the session.' "$(reason_of "$(run "$HOOK" "$(agent_payload general-purpose fable-x)")")"
+text_is "a workflow naming fable" "Refused: this workflow's script mentions the Fable model. Fable is not used for delegation here unless the person who started this session set CLAUDE_FABLE_OPTIN=1. It is not set.
+
+Run the workflow again on the cheapest of haiku, sonnet or opus that does the task well. If you want Fable, ask the person at the keyboard. Only they can set the opt-in, when they start the session." "$(reason_of "$(printf '%s' '{"tool_name":"Workflow","tool_input":{"script":"agent({model: \"fable\"})"}}' | "$HOOK" require-model)")"
+
 echo "fail open:"
 out=$(printf 'not json' | "$HOOK" require-model 2>"$T/err"); expect "unreadable input allows" allow "$out" $?
 out=$(printf '' | "$HOOK" require-model 2>"$T/err"); expect "empty input allows" allow "$out" $?

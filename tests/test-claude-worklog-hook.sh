@@ -117,9 +117,10 @@ check "exit 0" "$rc" 0
 check "output is one valid JSON object" "$(printf '%s' "$out" | jq -c 'type')" '"object"'
 check "event name" "$(printf '%s' "$out" | jq -r .hookSpecificOutput.hookEventName)" SubagentStart
 ctx=$(printf '%s' "$out" | jq -r .hookSpecificOutput.additionalContext)
-for w in 'WORKNOTE:' 'COMPLEXITY: low|medium|high' 'COMMITS: repo@sha' 'MODEL-FIT: right|over|under' 'refused without the WORKNOTE line'; do
+for w in 'Another session started you' 'Do the work it gave you and nothing else' 'what you checked yourself, and what you did not check' 'if one must go on, say what it is and why' 'If you come near 250,000 tokens, stop. Report what is done and what is left.' 'WORKNOTE:' 'COMPLEXITY: low, medium or high' 'COMMITS: repo@sha' 'MODEL-FIT: right, over or under' 'is sent back to you'; do
   case "$ctx" in *"$w"*) ok "context carries '$w'" ;; *) no "context carries '$w'" ;; esac
 done
+[ "${#ctx}" -le 600 ] && ok "the subagent's start text is ${#ctx} characters (limit 600)" || no "the subagent's start text is ${#ctx} characters, over 600"
 check "one record" "$(lines)" 1
 check "kind" "$(f .kind)" start
 check "agent_type" "$(f .agent_type)" Explore
@@ -148,6 +149,8 @@ run "$HOOK" handback "$(handback_payload a1 "Done.${NL}worknote: lower case")"
 check "keyword is case-sensitive: refused" "$(decision "$out")" deny
 check "refusal writes no record" "$(lines)" "$n"
 reason=$(printf '%s' "$out" | jq -r '.hookSpecificOutput.permissionDecisionReason // ""')
+case "$reason" in "Your report was not delivered, because it has no WORKNOTE: line."*) ok "the refusal says the report was not delivered" ;; *) no "the refusal wording: $reason" ;; esac
+[ "${#reason}" -le 600 ] && ok "the refusal is ${#reason} characters (limit 600)" || no "the refusal is ${#reason} characters, over 600"
 check "refusal event name" "$(printf '%s' "$out" | jq -r .hookSpecificOutput.hookEventName)" PreToolUse
 for w in 'WORKNOTE:' 'COMPLEXITY:' 'COMMITS:' 'MODEL-FIT:'; do
   case "$reason" in *"$w"*) ok "the refusal restates $w" ;; *) no "the refusal restates $w" ;; esac

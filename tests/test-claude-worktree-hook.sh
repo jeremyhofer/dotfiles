@@ -209,31 +209,46 @@ expect_enter "$b" deny "$T/inplace" "broken copy (refusal restored) denies Enter
 echo "== Bash guard: the add refusal names EnterWorktree, where sessions work in place too =="
 bash_payload_at() { jq -cn --arg c "$1" --arg cwd "$2" '{session_id: "s1", hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: {command: $c}, cwd: $cwd}'; }
 add_reason() { run "$1" bash "$(bash_payload_at 'git worktree add x' "$2")" | jq -r '.hookSpecificOutput.permissionDecisionReason'; }
-add_reason "$HOOK" "$T/inplace" | grep -q 'In a session, create it with the EnterWorktree tool by name, or launch a subagent with isolation' \
+add_reason "$HOOK" "$T/inplace" | grep -q 'In a session, create one with the EnterWorktree tool and a name, or start a subagent with isolation' \
   && ok "work in place: the add refusal leads a session to the EnterWorktree tool" || no "the add refusal does not lead with EnterWorktree: $(add_reason "$HOOK" "$T/inplace")"
 add_reason "$HOOK" "$T/inplace" | grep -q 'EnterWorktree is refused' \
   && no "the add refusal still says EnterWorktree is refused" || ok "and does not say EnterWorktree is refused"
-broken 's/In a session, create it with the EnterWorktree tool by name/In a session, ask/' 'In a session, create it with the EnterWorktree tool by name'
-add_reason "$b" "$T/inplace" | grep -q 'In a session, create it with the EnterWorktree tool by name, or launch a subagent with isolation' \
+broken 's/In a session, create one with the EnterWorktree tool and a name/In a session, ask/' 'In a session, create one with the EnterWorktree tool and a name'
+add_reason "$b" "$T/inplace" | grep -q 'In a session, create one with the EnterWorktree tool and a name, or start a subagent with isolation' \
   && no "broken copy (EnterWorktree route removed) still passes" || ok "RED: a copy without the EnterWorktree route fails the first assertion"
 
 # Measured 2026-11-21 from a sandboxed session: `wt switch --create` in the repository
 # the session started in fails at `.git/worktrees` (read-only there) after creating the branch, and
 # an entered worktree can be moved onto an existing branch with `git switch`.
 echo "== Bash guard: the add refusal says why wt switch --create fails in a session, and how to reach an existing branch =="
-add_reason "$HOOK" "$T/inplace" | grep -qF '`.git/worktrees` read-only, so it fails after creating the branch' \
+add_reason "$HOOK" "$T/inplace" | grep -qF '.git/worktrees read-only, so it fails after it creates the branch' \
   && ok "the add refusal says wt switch --create fails in the session's own repository" || no "the add refusal does not say why wt switch --create fails in a session: $(add_reason "$HOOK" "$T/inplace")"
-broken 's/read-only, so it fails after creating the branch/writable/' 'read-only, so it fails after creating the branch'
-add_reason "$b" "$T/inplace" | grep -qF '`.git/worktrees` read-only, so it fails after creating the branch' \
+broken 's/read-only, so it fails after it creates the branch/writable/' 'read-only, so it fails after it creates the branch'
+add_reason "$b" "$T/inplace" | grep -qF '.git/worktrees read-only, so it fails after it creates the branch' \
   && no "broken copy (sandbox sentence weakened) still passes" || ok "RED: a copy without the sandbox sentence fails that assertion"
-add_reason "$HOOK" "$T/inplace" | grep -qF 'enter by name and then run `git switch <branch>` in the new worktree' \
+add_reason "$HOOK" "$T/inplace" | grep -qF 'enter by name, then run git switch <branch> in the new worktree' \
   && ok "the add refusal says how a session reaches an existing branch" || no "the add refusal does not say how to reach an existing branch: $(add_reason "$HOOK" "$T/inplace")"
-broken 's/then run `git switch <branch>` in/then work in/' 'then run `git switch <branch>` in'
-add_reason "$b" "$T/inplace" | grep -qF 'enter by name and then run `git switch <branch>` in the new worktree' \
+broken 's/then run git switch <branch> in/then work in/' 'then run git switch <branch> in'
+add_reason "$b" "$T/inplace" | grep -qF 'enter by name, then run git switch <branch> in the new worktree' \
   && no "broken copy (existing-branch route removed) still passes" || ok "RED: a copy without the existing-branch route fails that assertion"
 move_reason() { run "$1" bash "$(bash_payload_at 'git worktree move x y' "$2")" | jq -r '.hookSpecificOutput.permissionDecisionReason'; }
 move_reason "$HOOK" "$T/inplace" | grep -qF 'the EnterWorktree tool in a session' \
   && ok "the move refusal names the EnterWorktree tool for a session" || no "the move refusal does not name EnterWorktree: $(move_reason "$HOOK" "$T/inplace")"
+
+echo "== the texts the hook shows: read back whole, within 600 characters =="
+text_is() { # <label> <want> <got>
+  if [ "$2" = "$3" ] && [ "${#3}" -le 600 ]; then ok "$1 (${#3} characters)"; else no "$1: $3"; fi
+}
+reason_of() { run "$HOOK" bash "$(bash_payload "$1")" | jq -r '.hookSpecificOutput.permissionDecisionReason'; }
+text_is "compound removal" 'Refused: a worktree removal must be the whole command. The sandbox exempts only two bare forms. Any other form runs sandboxed, then fails or stops halfway and leaves a partly deleted worktree.
+
+Run exactly wt remove --no-hooks --foreground <branch> from the checkout root, as a Bash call of its own. Use no cd, &&, pipe, loop, -C or variable. If this session entered the worktree, first run ExitWorktree with action "keep". For several worktrees, make one call each. The fallback is git worktree remove <path>, also as a call of its own. Never force a removal.' "$(reason_of 'cd /r && wt remove --no-hooks --foreground x')"
+text_is "raw add" 'Refused: raw git worktree add. worktrunk (the wt command) creates worktrees here.
+
+In a session, create one with the EnterWorktree tool and a name, or start a subagent with isolation "worktree". For an existing branch, enter by name, then run git switch <branch> in the new worktree. Do not run wt switch --create from a sandboxed session in the repository where it started: the sandbox holds .git/worktrees read-only, so it fails after it creates the branch. A person runs wt switch --create <branch> --base <base> --no-cd. Never clone the repository a second time. git worktree list stays allowed.' "$(reason_of 'git worktree add x')"
+text_is "raw move" 'Refused: raw git worktree move. worktrunk (the wt command) has no move command. Create the new worktree: use the EnterWorktree tool in a session, or wt switch --create <branch> outside the sandbox. Carry the work across by committing it. Then run wt remove --no-hooks --foreground <old name>. git worktree list stays allowed.' "$(reason_of 'git worktree move x y')"
+text_is "wt remove without --foreground" "Refused: wt remove needs --foreground. A background removal moves the worktree to worktrunk's trash and deletes it from a detached process. The end of this command can kill that process, so the trash never empties. Run wt remove --no-hooks --foreground <branch>." "$(reason_of 'wt remove x')"
+text_is "bare git worktree remove" 'Allowed, as the fallback: git worktree remove. The standard removal is wt remove --no-hooks --foreground <branch>. Run either one after you leave the worktree, with ExitWorktree and action "keep" if this session entered it. Never force either one.' "$(run "$HOOK" bash "$(bash_payload 'git worktree remove x')" | jq -r '.systemMessage')"
 
 echo "== SubagentStart warns about commits not on any remote =="
 command -v git >/dev/null 2>&1 || { echo "SKIP: git not present"; exit 1; }
@@ -250,6 +265,8 @@ git -C "$R" -c user.email=t@t -c user.name=t commit -q --allow-empty -m c3
 out=$(run "$HOOK" subagent-start "$(start_payload s9 a2 "$R")")
 printf '%s' "$out" | jq -r '.systemMessage // empty' | grep -q '2 commit' \
   && ok "two unpushed commits: warns, naming the count" || no "no warning for unpushed commits: $out"
+text_is "unpushed text, to the person" "Push before you start a subagent. This checkout has 2 commits on main that no remote has. A subagent in its own worktree starts from the remote base and does not have them." "$(printf '%s' "$out" | jq -r '.systemMessage')"
+text_is "unpushed text, to the subagent" "Your parent session's checkout has 2 commits on main that no remote has. If you work in your own worktree, it starts from the remote base and does not have them. If your task needs them, say so in your report. Don't recreate them." "$(printf '%s' "$out" | jq -r '.hookSpecificOutput.additionalContext')"
 printf '%s' "$out" | jq -e '.hookSpecificOutput.permissionDecision' >/dev/null 2>&1 \
   && no "the warning must not block" || ok "the warning does not block"
 CLAUDE_PROJECT_DIR="$R" run "$HOOK" subagent-start "$(start_payload s9 a3 /nonexistent)" > "$T/o"

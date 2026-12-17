@@ -222,7 +222,7 @@ test-seam-probe-classify.py         private_dot_local/share/seam-probe/suites/se
 test-fleet-slot.py                  private_dot_local/bin/executable_fleet-slot private_dot_local/bin/executable_fleet-decl
 # disk-audit reads the repository's own fleet-manifest rule only through its documentation, and its daily timer unit is a deployed file the suite does not render.
 test-disk-audit.py                  private_dot_local/bin/executable_disk-audit
-test-fleet-wait.py                  private_dot_local/bin/executable_fleet-wait
+test-fleet-wait.py                  private_dot_local/bin/executable_fleet-wait private_dot_local/bin/executable_ntfy-inbox
 test-scratch-expiring.py            private_dot_local/bin/executable_scratch-expiring
 test-start-user-timers.py           run_onchange_after_start-user-timers.sh.tmpl dot_config/systemd/user/*.timer dot_config/systemd/user/disk-audit.service dot_config/systemd/user/machine-snapshot.service dot_config/systemd/user/timers.target.wants/* .chezmoi.toml.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/** .chezmoiremove
 test-git-branch-gone.py             private_dot_local/bin/executable_git-branch-gone
