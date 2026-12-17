@@ -23,6 +23,13 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 LIST = ROOT / "dot_config/handing-over-work/forms.json"
 PAGE = ROOT / "dot_claude/skills/handing-over-work/SKILL.md"
+AGENTS = ROOT / "dot_claude/agents"
+# What each agent hands back: a form, and how many of its parts. The answer to a question is a
+# report's first two parts.
+HANDS_BACK = {
+    "finder": ("report", 2), "researcher": ("report", 2), "builder": ("report", 4),
+    "checker": ("review", 2), "critic": ("review", 2), "cold-reader": ("review", 2),
+}
 
 
 def problems(data, page):
@@ -50,6 +57,17 @@ def problems(data, page):
     limit = "%d lines at most" % data["forms"]["handoff"]["max_lines"]
     if limit not in section:
         found.append("the page does not say %r" % limit)
+    return found
+
+
+def agent_problems(data, name, text):
+    """What is wrong with one agent's file: the parts it asks for, or its own model."""
+    form, count = HANDS_BACK[name]
+    asked = re.findall(r"^- \*\*([^*]+)\*\*: ", text, re.M)
+    want = data["forms"][form]["parts"][:count]
+    found = [] if asked == want else ["%s: asks for %r, the list has %r" % (name, asked, want)]
+    if not re.search(r"^model: (haiku|sonnet|opus)$", text.split("\n---\n", 1)[0], re.M):
+        found.append("%s: its definition names no model" % name)
     return found
 
 
@@ -83,6 +101,14 @@ class WorkForms(unittest.TestCase):
     def test_another_length_is_found(self):
         self.data["forms"]["handoff"]["max_lines"] = 50
         self.assertEqual(len(problems(self.data, self.page)), 1)
+
+    def test_each_agent_asks_for_its_form(self):
+        self.assertEqual({p.stem for p in AGENTS.glob("*.md")}, set(HANDS_BACK))
+        for name in HANDS_BACK:
+            text = (AGENTS / (name + ".md")).read_text(encoding="utf-8")
+            self.assertEqual(agent_problems(self.data, name, text), [])
+            self.assertEqual(len(agent_problems(self.data, name, text.replace("- **", "- **Old ", 1))), 1)
+            self.assertEqual(len(agent_problems(self.data, name, text.replace("\nmodel: ", "\nm: "))), 1)
 
 
 if __name__ == "__main__":
