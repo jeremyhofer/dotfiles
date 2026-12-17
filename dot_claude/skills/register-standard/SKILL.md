@@ -1,6 +1,6 @@
 ---
 name: register-standard
-description: Use when creating, filing, editing, closing, migrating or linting a work-register entry in any repository — an `ABC-0012`-style entry under `docs/register/`, the register's README, its `closed/` directory, its `folder:` artifact, its relations to other entries (`part-of:`, `blocks:`, `duplicates:`, `split-from:`, `supersedes:`, `relates:`), or its lint. Fires on "file a register entry", "close this entry", "definition of done", "closure condition", "ALIGNMENT REQUIRED", "TRIAGE REQUIRED", "standing status", `docs/register/`, `register next`, `register list`, `register show`, `register related`, `register health`, `register-lint`, "closure review", "cross-project review", and on the question "is this done?" asked of a tracked item. Covers the nine statuses and which need which fields, the recoverability rule for closure conditions and the three sentinels that declare an absence, the initiative folder an entry names, why the finished-entry directory is `closed/` and never `archive/`, why each register's README must repeat the rules in full rather than cite them, who may file at all, how relations are stated once and read from both ends, the recorded search and the written proof at closing, the periodic cross-project review, and how a separate limitations register folds in as `held` entries.
+description: Use when creating, filing, editing, closing, migrating or linting a work-register entry in any repository — an `ABC-0012`-style entry under `docs/register/`, the register's README, its `closed/` directory, its `folder:` artifact, its relations to other entries (`part-of:`, `blocks:`, `duplicates:`, `split-from:`, `supersedes:`, `relates:`), or its lint. Fires on "file a register entry", "close this entry", "definition of done", "closure condition", "ALIGNMENT REQUIRED", "TRIAGE REQUIRED", "standing status", `docs/register/`, `register next`, `register list`, `register show`, `register related`, `register health`, `register-lint`, "closure review", "cross-project review", and on the question "is this done?" asked of a tracked item. Covers the nine statuses and which need which fields, the recoverability rule for closure conditions and the three sentinels that declare an absence, the initiative folder an entry names, why the finished-entry directory is `closed/` and never `archive/`, why each register's README must repeat the rules in full rather than cite them, who may file at all, how relations are stated once and read from both ends, the recorded search and the written proof at closing, the periodic cross-project review, and how a separate limitations register folds in as `held` entries. A page beside it holds the friction standard: recording, solving and the Friction entry.
 ---
 
 # The register standard
@@ -12,6 +12,9 @@ standard a register's README is written from.
 
 **Scope: register entries only.** The documents an initiative produces (decision records, specs,
 plans, runbooks) are skill `project-documentation`'s subject, including the initiative's folder.
+
+**Friction.** Open `~/.claude/skills/register-standard/references/friction.md` when you record friction
+or work on a register's Friction entry.
 
 **A private layer, if this machine has one.** If `~/.dotlocal/skills/register-standard.md` exists,
 read it now. It names this machine's registers, their prefixes, and who files in each; where it
@@ -102,7 +105,7 @@ part-of: <PREFIX>-0002   # relations: §2, "Relations"
 | `status` | yes | One of the nine in §3. |
 | `gate` | iff `blocked` / `held` | What must happen before it can move. |
 | `cadence` | iff `standing` | `weekly`, `fortnightly`, `monthly`, `quarterly`, `biannual` or `annual`. |
-| `overdue` | only on `standing` | `report` is its only value: past its cadence, the entry is reported instead of refused (§5). |
+| `overdue` | only on `standing` | `report` is its only value: past its cadence, the entry is reported instead of refused (§5). Only the review entry and the Friction entry carry it. |
 | `owner` | yes | Who decides. |
 | `verified` | yes | When someone last confirmed the entry true, `YYYY-MM-DD`. |
 | `closed` | iff `done` / `dropped` | When it closed. |
@@ -286,7 +289,7 @@ the review, in the register that holds the list of registers. Each cycle:
 
 It carries **`overdue: report`**: a late review is reported by `register health` and as a lint
 advisory, and never blocks a commit, because stopping every commit in the register over one missed
-cycle costs more than the lateness does. No other entry takes `overdue:`. The cadence is the
+cycle costs more than the lateness does. No other entry takes `overdue:`, except the Friction entry (`references/friction.md`). The cadence is the
 register's choice; `weekly` suits a busy team's register, `fortnightly` a personal fleet's.
 
 ### Closing: the proof is written once

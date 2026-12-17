@@ -1,6 +1,6 @@
 ---
 name: handing-over-work
-description: Use when writing or reading an order, a plan, a report, a review or a handoff — dispatching a subagent, giving another session work, reporting what was done, reviewing someone's work, parking — and when deciding where something belongs (chat, the register entry, a committed file, a decision record) or whether work has to be checked again and by whom. Also fires when a tool refuses a text for a missing part ("no Done when", "the handoff has no part", "no proof"), and on "what format", "definition of done", "proof", "who checks this", "does this need a review". Covers the five forms with their parts, the four places, and the rule that each thing is checked once.
+description: Use when writing or reading an order, a plan, a report, a review or a handoff — dispatching a subagent, giving another session work, reporting what was done, reviewing someone's work, parking — and when deciding where something belongs (chat, the register entry, a committed file, a decision record) or whether work has to be checked again and by whom. Also fires when a tool refuses a text for a missing part ("no Done when", "the handoff has no part", "no proof"), and on "what format", "definition of done", "proof", "who checks this", "does this need a review". Covers the five forms with their parts, the four places, the rule that each thing is checked once, which agent a subagent's job goes to, and how to add an automated check.
 ---
 
 # Handing over work: forms, places and checks
@@ -67,11 +67,42 @@ Each thing is checked once, by one named session, which writes down the proof. T
 Check again only when the proof is missing, when something has changed since, or when the result looks wrong.
 
 A fresh subagent that didn't do the work reads three things, and nothing else: a major design, a change that affects other
-projects, and the end of a big piece of work. Give it the order and the work, and not your opinion of it. Fix what it finds, or
+projects, and the end of a big piece of work.
+
+- A major design, before it goes to the human or is built: the `critic`. A design is major when it needs a full decision record.
+  An old decision that is only written again in a new form needs no reader.
+- A change that alters how something works for other projects, before it lands: the `critic`. If the change is only text that
+  other sessions follow, use the `cold-reader` instead.
+- The end of a big piece of work: the `checker`. Work is big when more than one seat built it, when it reaches more than one
+  project, or when a mistake in it could hurt money, security, the human's data or a public release.
+
+Give it the order and the work, and not your opinion of it. Fix what it finds, or
 write down why not. Look yourself at each "can't tell". If a fix changed what was decided or how the thing works, it reads that
 part once more. Then stop. If that read finds another such fault, the work isn't ready. Say so in your report.
 
 The cost is known and accepted: a small mistake will sometimes get through.
+
+## Giving work to a subagent
+
+- Use the agent made for the job: `finder`, `researcher`, `builder`, `checker`, `critic` or `cold-reader`. It already has its
+  instructions, its model and its form, so give it only an order.
+- If none of them fits, or the work needs no judgment, use a general agent and name its model. Use Haiku for work that needs no
+  judgment, such as renaming. Use Sonnet for most work. Use Opus to make a design, or for a fault that nobody can explain.
+- Give it no more than it can finish in about 250,000 tokens, which is about 30 long decision records read and written up. Start
+  pieces that don't depend on each other at the same time.
+- When it has reported, stop anything it left running, unless the report says why that must go on. If it ends without a report,
+  check what it changed before you start another.
+
+## Adding an automated check
+
+- See an automated check fail once: when you build it, or when it is first used on something new. Break the thing it guards, watch the
+  check fail, and undo the break. Its test keeps that proof, so nobody does it again.
+  - A small change whose result you can see directly needs no deliberate break.
+  - Security, data that could be lost, money and releases need more. There, break it yourself before you rely on the check, in the
+    smallest way that it has to catch.
+- A check that takes seconds runs at every commit, and one that takes minutes runs before the change lands. Only the slowest
+  waits for the nightly run. Don't make one check wait behind another: when the first fails, the second doesn't run, and nobody
+  is told.
 
 ## What the tools check
 

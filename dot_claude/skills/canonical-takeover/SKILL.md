@@ -84,8 +84,8 @@ default, and running `/model` in any session and confirming the pick writes the 
 `~/.claude/settings.json` for every session started afterwards. One interactive switch made for a
 throwaway session would re-tier every canonical launched after it. `--model` overrides the default
 for that session only, which is why the tool always passes `canonicalLaunchModel`. Change a tier
-there, not with `/model`. Which tier is the domain's model policy, where its always-on rules set
-one. Prefer an alias (`opus`, `sonnet`, a context-qualified form such as `opus[1m]`) to a dated id.
+there, not with `/model`. The tier is the domain's model policy, declared per seat as `canonicalLaunchModel` in the
+fleet record. Prefer an alias (`opus`, `sonnet`, a context-qualified form such as `opus[1m]`) to a dated id.
 
 ## Takeover procedure
 

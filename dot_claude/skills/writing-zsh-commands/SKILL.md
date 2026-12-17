@@ -250,6 +250,8 @@ tree is *unverified*, not clean. This is the §1 failure in a different costume 
 succeeded, the conclusion is wrong, and an audit that concludes "absent" from it is an audit
 conducted with a tool blind to its own subject.
 
+Before a search decides something, run a second one that is looser in another way, such as the quote marks or the file name. Read what only the second one found.
+
 ## 9. SILENT — `$var:something` eats the next letter (history modifiers), and QUOTES DON'T HELP
 
 zsh applies **history modifiers** to an unbraced parameter expansion. `$ref:t` means "the tail of
@@ -418,6 +420,8 @@ assumption the check exists to refuse, so do not argue with it. In order of pref
   the command when the variable is unset or empty.
 
 `set -u` does not cover it: it catches an unset variable, not an empty one.
+
+If an edit removed lines you need, look in `~/.claude/projects`. Each session's record there keeps them.
 
 ## How you can tell it went wrong
 

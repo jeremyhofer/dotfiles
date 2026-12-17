@@ -19,6 +19,7 @@ Scope:
 - Apply it to text you write or edit.
 - Do not rewrite other text to it unless that is the task.
 - Do not apply it to a quotation or to code.
+- When you record the user's words, correct the spelling, punctuation and capitals. Keep the meaning and the choice of words.
 - For text a colleague will read, apply section 11 too.
 - For text the user sends under their own name, section 11 holds. Where the user has a guide to
   their own voice, that guide sets the sentences in place of sections 1 and 2.
