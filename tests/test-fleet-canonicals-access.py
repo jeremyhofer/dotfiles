@@ -326,14 +326,310 @@ def save(rw, name):
     return f
 
 
-def compare(rw, before, after):
-    return rw.run("access", "--compare", before, after)
+def compare(rw, before, after, *extra):
+    return rw.run("access", "--compare", before, after, *extra)
+
+
+HM = "/h"      # the home folder the hand-made files below were "saved" under
+LAUNCH = HM + "/w"
+
+
+def entry(launch=LAUNCH, grants=None, files=None):
+    """One saved seat. GRANTS maps a category to values ("v" or ("v", "record: x")) of the launch; FILES maps a
+    project settings file name to its categories (kept under the launch directory's .claude)."""
+    g = {c: [] for c in CATS}
+    for cat, vals in (grants or {}).items():
+        g[cat] = [{"value": v, "from": "launch file"} if isinstance(v, str) else {"value": v[0], "from": v[1]} for v in vals]
+    fl = [{"path": "%s/.claude/%s" % (launch, n), "present": True, "grants": {c: list(gr.get(c, [])) for c in CATS}}
+          for n, gr in (files or {}).items()]
+    return {"seat": "x", "launchDir": launch, "grants": g, "notes": [], "files": fl}
+
+
+def snap(rw, name, seats=None, user=None, version=2, home=HM):
+    """Write a saved access file by hand: SEATS maps a name to an entry, USER is the shared settings' categories."""
+    doc = {"user": {"path": home + "/.claude/settings.json", "present": True,
+                    "grants": {c: list((user or {}).get(c, [])) for c in CATS}},
+           "seats": {n: dict(e, seat=n) for n, e in (seats or {"s-canonical": entry()}).items()}}
+    if version is not None:
+        doc["version"] = version
+    if version == 2:
+        doc["home"] = home
+    f = rw.T / name
+    f.write_text(json.dumps(doc))
+    return f
+
+
+def gain_lines(out):
+    return [l for l in out.splitlines() if l.startswith("  GAIN")]
+
+
+def one(rw, before, after, *extra):
+    """Compare two hand-made files of one seat; (result, its gain lines)."""
+    r = compare(rw, snap(rw, "b.json", **before), snap(rw, "a.json", **after), *extra)
+    return r, gain_lines(r.out)
+
+
+def seat(**kw):
+    return {"seats": {"s-canonical": entry(**kw)}}
+
+
+def with_user(d, **user):
+    return dict(d, user=user)
+
+
+# ---------------------------------------------------------------- the saved files
+
+def test_the_present_save_writes_a_version_and_the_home_folder(rw):
+    doc = json.loads(save(rw, "s.json").read_text())
+    chk(doc.get("version") == 2 and doc.get("home") == str(rw.env.get("HOME") or os.environ["HOME"]),
+        "a saved file carries its version and the home folder its `~` means", "keys: %s" % {k: doc.get(k) for k in ("version", "home")})
 
 
 def test_compare_of_two_equal_files_gains_nothing(rw):
     a, b = save(rw, "a.json"), save(rw, "b.json")
     r = compare(rw, a, b)
     chk(r.rc == 0 and "no seat gains or loses anything" in r.out, "equal files: exit 0", "compare (rc=%s): %s" % (r.rc, r.out))
+
+
+def test_compare_reads_a_version_1_file_and_refuses_an_unknown_version(rw):
+    g = {"write": [HM + "/x"]}
+    old = snap(rw, "old.json", version=1)
+    same = snap(rw, "same.json", version=2)
+    r = compare(rw, old, same)
+    chk(r.rc == 0, "a file from the earlier `--save` (version 1) is still read", "compare (rc=%s): %s" % (r.rc, r.out))
+    for v in (3, 0, None, "2"):
+        bad = snap(rw, "bad.json", version=v)
+        for pair in ((bad, same), (same, bad)):
+            r = compare(rw, *pair)
+            chk(r.rc == 2 and "version" in r.out, "version %r is refused with exit 2 and a message" % (v,), "compare (rc=%s): %s" % (r.rc, r.out))
+
+
+def test_compare_exits_2_for_a_file_it_cannot_read(rw):
+    good = save(rw, "good.json")
+    bad = rw.T / "bad.json"
+    bad.write_text("not json")
+    skew = rw.T / "skew.json"
+    skew.write_text(json.dumps({"version": 2, "user": {"grants": {"write": "no"}}, "seats": {}}))
+    for pair in ((good, rw.T / "missing.json"), (rw.T / "missing.json", good), (good, bad), (bad, good), (good, skew)):
+        r = compare(rw, *pair)
+        chk(r.rc == 2, "an unreadable file is exit 2 (%s)" % [p.name for p in pair], "compare (rc=%s): %s" % (r.rc, r.out))
+
+
+# ---------------------------------------------------------------- point 1: the whole reach, and where a grant comes from
+
+def test_a_grant_that_moved_from_a_project_file_to_the_launch_is_no_gain(rw):
+    r, g = one(rw, seat(files={"settings.local.json": {"write": [HM + "/x"], "commands": ["tool *"], "hosts": ["a.example"]}}),
+               seat(grants={"write": [HM + "/x"], "commands": ["tool *"], "hosts": ["a.example"]}))
+    chk(r.rc == 0 and not g, "a grant that only moved between sources is no gain", "compare (rc=%s): %s" % (r.rc, r.out))
+    chk(seq(r.out, "moved", "3 grants moved between sources"), "the moves are counted in one line", r.out)
+    chk(r.out.count("\n") <= 3, "and take no more than that line", r.out)
+
+
+def test_a_grant_that_moved_from_the_user_settings_to_the_launch_is_no_gain(rw):
+    r, g = one(rw, with_user(seat(), write=[HM + "/x"], allow=["Bash(t)"]), seat(grants={"write": [HM + "/x"], "allow": ["Bash(t)"]}))
+    chk(r.rc == 0 and not g, "moving from the shared settings is no gain either", r.out)
+
+
+def test_a_gain_names_where_it_comes_from(rw):
+    r, g = one(rw, seat(), seat(files={"settings.local.json": {"hosts": ["a.example"]}}))
+    chk(r.rc == 1 and len(g) == 1 and "[from the launch directory's settings.local.json]" in g[0], "a gain from a project file says so", r.out)
+    r, g = one(rw, seat(), seat(grants={"commands": ["tool *"]}))
+    chk(r.rc == 1 and "[from the launch (launch file)]" in g[0], "a gain from the launch says so", r.out)
+
+
+def test_a_gain_in_the_shared_settings_reaches_every_seat_and_is_printed_once(rw):
+    two = {"seats": {"a-canonical": entry(launch=HM + "/a"), "b-canonical": entry(launch=HM + "/b")}}
+    r, g = one(rw, two, with_user(two, allow=["Bash(new)"]))
+    chk(r.rc == 1 and len(g) == 1 and "Bash(new)" in g[0] and "every seat (from the shared user settings)" in r.out,
+        "one line, for every seat", "compare (rc=%s): %s" % (r.rc, r.out))
+
+
+def test_the_reach_is_the_launch_the_project_files_and_the_user_settings_together(rw):
+    # The refusal sits in the user settings, the grant in the launch: together the seat cannot write the place.
+    r, g = one(rw, seat(), with_user(seat(grants={"write": [HM + "/x"]}), refuseSandbox=[HM + "/x"]))
+    chk(r.rc == 0 and not g, "a user-settings refusal covers a launch grant", r.out)
+    # And a refusal in a project file covers a grant of the user settings.
+    r, g = one(rw, seat(), with_user(seat(files={"settings.json": {"refuseSandbox": [HM + "/x"]}}), write=[HM + "/x"]))
+    chk(r.rc == 0 and not g, "a project-file refusal covers a user grant", r.out)
+
+
+def test_compare_counts_a_gain_in_the_shared_user_settings(rw):
+    before = save(rw, "before.json")
+    (rw.T / "user-settings.json").write_text(json.dumps({"permissions": {"allow": ["Bash(new)"]}}))
+    after = save(rw, "after.json")
+    r = compare(rw, before, after)
+    chk(r.rc == 1 and seq(r.out, "every seat (from the shared user settings)", "GAIN", "Bash(new)"),
+        "a new allow rule in the user settings is a gain", "compare (rc=%s): %s" % (r.rc, r.out))
+    # A project settings file of a seat's launch repository is part of that seat's reach.
+    d = rw.T / "keeper" / ".claude"
+    d.mkdir()
+    (d / "settings.json").write_text(json.dumps({"permissions": {"allow": ["Bash(proj)"]}}))
+    third = save(rw, "third.json")
+    r = compare(rw, after, third)
+    chk(r.rc == 1 and seq(r.out, "keeper-canonical", "GAIN", "Bash(proj)"), "so is one in a project file", r.out)
+
+
+# ---------------------------------------------------------------- point 2: paths are places
+
+@pytest.mark.parametrize("old,new", [
+    ("~/x", HM + "/x"), (HM + "/x/", HM + "/x"), ("~/x/", "~/x"), (HM + "/x", HM + "/y/../x"), (HM + "/x", "/" + HM + "/x"),
+])
+def test_one_place_written_two_ways_is_no_gain_and_no_loss(rw, old, new):
+    r, g = one(rw, seat(grants={"write": [old], "directories": [old]}), seat(grants={"write": [new], "directories": [new]}))
+    chk(r.rc == 0 and not g and "LOSS" not in r.out, "%s and %s are the same place" % (old, new), "compare (rc=%s): %s" % (r.rc, r.out))
+
+
+def test_a_rule_and_a_directory_name_the_same_place(rw):
+    r, g = one(rw, seat(grants={"directories": [HM + "/x"]}), seat(grants={"allow": ["Edit(/" + HM + "/x/**)"]}))
+    chk(r.rc == 0 and not g, "Edit(//x/**) is the folder x, as a directory is", r.out)
+
+
+def test_a_folder_inside_one_the_seat_could_already_write_is_no_gain(rw):
+    r, g = one(rw, seat(grants={"write": [HM + "/x"], "directories": [HM + "/x"]}),
+               seat(grants={"write": [HM + "/x", HM + "/x/sub"], "directories": [HM + "/x", "~/x/sub/deeper"]}))
+    chk(r.rc == 0 and not g, "a folder under a writable one adds nothing", r.out)
+    r, g = one(rw, seat(), seat(grants={"write": [LAUNCH + "/sub"], "directories": [LAUNCH + "/sub"]}))
+    chk(r.rc == 0 and not g, "nor does one inside the launch directory", r.out)
+
+
+def test_a_folder_that_widens_to_its_parent_is_a_gain(rw):
+    r, g = one(rw, seat(grants={"write": [HM + "/x/sub"], "directories": [HM + "/x/sub"]}),
+               seat(grants={"write": [HM + "/x"], "directories": [HM + "/x"]}))
+    chk(r.rc == 1 and len(g) == 2 and all(HM + "/x " in l for l in g), "the parent is a gain, once for each kind of write", r.out)
+
+
+def test_two_spellings_of_one_place_make_one_line(rw):
+    r, g = one(rw, seat(), seat(grants={"write": [HM + "/x", "~/x/"], "directories": [HM + "/x", "~/x", "~/x/"]},
+                                files={"settings.json": {"write": ["~/x"]}}))
+    chk(len(g) == 2, "one line for each kind, however the place is written", r.out)
+
+
+# ---------------------------------------------------------------- point 3: a refusal in force covers a sandbox grant
+
+def test_a_sandbox_grant_covered_by_a_refusal_is_shown_and_is_no_gain(rw):
+    r, g = one(rw, seat(), with_user(seat(grants={"write": [HM + "/x"]}), refuseSandbox=[HM + "/x/"]))
+    chk(r.rc == 0 and not g and seq(r.out, HM + "/x", "granted, and refused by the shared user settings"),
+        "granted, and refused by the shared settings", "compare (rc=%s): %s" % (r.rc, r.out))
+    r, g = one(rw, seat(), with_user(seat(grants={"write": [HM + "/x/sub"]}), refuseSandbox=["~/x"]))
+    chk(r.rc == 0 and not g and "granted, and refused by" in r.out, "a refusal of a parent covers it", r.out)
+
+
+def test_a_refusal_in_any_source_beats_a_grant_in_any_source(rw):
+    for place, where in (("launch", {"grants": {"refuseSandbox": [HM + "/x"]}}), ("a file", {"files": {"settings.json": {"refuseSandbox": [HM + "/x"]}}})):
+        r, g = one(rw, seat(), with_user(seat(**where), write=[HM + "/x"]))
+        chk(r.rc == 0 and not g and "granted, and refused by" in r.out, "a refusal in %s beats a user grant" % place, r.out)
+
+
+def test_a_refusal_that_goes_away_uncovers_the_write_and_is_a_gain(rw):
+    refused = with_user(seat(grants={"write": [HM + "/x"]}), refuseSandbox=[HM + "/x"])
+    r, g = one(rw, refused, seat(grants={"write": [HM + "/x"]}))
+    chk(r.rc == 1 and len(g) == 1 and "may now write " + HM + "/x with commands" in g[0], "the write the refusal covered is a gain", r.out)
+
+
+def test_a_refusal_that_moved_between_sources_leaves_the_write_covered(rw):
+    r, g = one(rw, with_user(seat(grants={"write": [HM + "/x"]}), refuseSandbox=[HM + "/x"]),
+               seat(grants={"write": [HM + "/x"], "refuseSandbox": [HM + "/x"]}))
+    chk(r.rc == 0 and not g, "still refused, from another source", r.out)
+
+
+# ---------------------------------------------------------------- point 4: commands and the file tools stay apart
+
+def test_a_folder_the_commands_could_write_and_the_file_tools_now_may_is_a_small_gain(rw):
+    r, g = one(rw, seat(grants={"write": [HM + "/x"]}), seat(grants={"write": [HM + "/x"], "directories": [HM + "/x"]}))
+    chk(r.rc == 1 and len(g) == 1 and
+        "may now edit " + HM + "/x with the file tools without asking (its commands could already write it)" in g[0],
+        "the gain is the file tools, worded as small", r.out)
+
+
+def test_an_edit_allow_rule_is_a_file_tool_grant(rw):
+    r, g = one(rw, seat(grants={"write": [HM + "/x"]}), seat(grants={"write": [HM + "/x"], "allow": ["Edit(/" + HM + "/x/**)"]}))
+    chk(r.rc == 1 and len(g) == 1 and "may now edit " + HM + "/x with the file tools" in g[0], "Edit(//x/**) allows the file tools", r.out)
+    r, g = one(rw, seat(), seat(grants={"allow": ["Write(/" + HM + "/y/**)"]}))
+    chk(r.rc == 1 and "may now edit " + HM + "/y with the file tools" in g[0] and "could already" not in g[0], "so does Write, with no earlier reach", r.out)
+
+
+def test_a_folder_the_file_tools_could_edit_and_the_commands_now_may_write_is_a_gain(rw):
+    r, g = one(rw, seat(grants={"directories": [HM + "/x"]}), seat(grants={"directories": [HM + "/x"], "write": [HM + "/x"]}))
+    chk(r.rc == 1 and len(g) == 1 and "may now write " + HM + "/x with commands in the sandbox (its file tools could already edit it)" in g[0],
+        "the other direction is a gain too", r.out)
+
+
+def test_a_file_tool_refusal_covers_a_file_tool_grant_and_not_a_command_grant(rw):
+    both = {"write": [HM + "/x"], "directories": [HM + "/x"]}
+    r, g = one(rw, seat(), seat(grants=dict(both, deny=["Edit(/" + HM + "/x/**)"])))
+    chk(r.rc == 1 and len(g) == 1 and "with commands" in g[0] and "granted, and refused by" in r.out,
+        "an Edit deny refuses the file tools only; the sandbox grant stands", r.out)
+    r, g = one(rw, seat(), seat(grants=dict(both, refuseSandbox=[HM + "/x"])))
+    chk(r.rc == 1 and len(g) == 1 and "with the file tools" in g[0], "a denyWrite refuses the commands only", r.out)
+
+
+# ---------------------------------------------------------------- point 5: when a refusal that goes away is a gain
+
+def test_a_refusal_that_goes_away_with_nothing_to_reach_is_no_gain(rw):
+    r, g = one(rw, seat(grants={"refuseSandbox": [HM + "/x"], "deny": ["Edit(/" + HM + "/x/**)"]}), seat())
+    chk(r.rc == 0 and not g, "nothing in the new reach covers the place: no gain", r.out)
+
+
+def test_a_refusal_that_goes_away_where_the_reach_covers_it_is_a_gain(rw):
+    wide = {"write": [HM], "directories": [HM]}
+    r, g = one(rw, seat(grants=dict(wide, refuseSandbox=[HM + "/x"])), seat(grants=wide))
+    chk(r.rc == 1 and any("no longer refused to commands in the sandbox: " + HM + "/x" in l for l in g), "the sandbox refusal, over a writable parent", r.out)
+    r, g = one(rw, seat(grants=dict(wide, deny=["Edit(/" + HM + "/x/**)"])), seat(grants=wide))
+    chk(r.rc == 1 and any("no longer refused to the file tools: " + HM + "/x" in l for l in g), "the Edit deny, over an added directory", r.out)
+
+
+def test_a_refusal_that_goes_away_where_the_file_tools_could_reach_it_is_a_gain(rw):
+    # Only the file tools reach it (a directory), and the sandbox refusal goes: the file tools are not bound by
+    # the sandbox, so this is reported, in doubt, as a gain.
+    r, g = one(rw, seat(grants=dict(directories=[HM + "/x"], refuseSandbox=[HM + "/x"])), seat(grants={"directories": [HM + "/x"]}))
+    chk(r.rc == 1 and any("no longer refused to commands in the sandbox: " + HM + "/x" in l for l in g), "reported, in doubt, as a gain", r.out)
+
+
+def test_a_refusal_a_wider_one_now_covers_is_neither_gain_nor_loss(rw):
+    wide = {"write": [HM], "directories": [HM]}
+    r, g = one(rw, seat(grants=dict(wide, refuseSandbox=[HM + "/x"])), seat(grants=dict(wide, refuseSandbox=[HM + "/x/.."])))
+    chk(r.rc == 0 and not g, "widened (to the parent HM): not removed", r.out)
+    r, g = one(rw, seat(grants=dict(wide, refuseSandbox=[HM + "/x/y"])), seat(grants=dict(wide, refuseSandbox=[HM + "/x"])))
+    chk(r.rc == 0 and not g, "a refusal now covered by a wider one is not removed", r.out)
+
+
+def test_a_refusal_that_moved_between_sources_is_neither(rw):
+    wide = {"write": [HM], "directories": [HM]}
+    r, g = one(rw, seat(grants=wide, files={"settings.local.json": {"refuseSandbox": [HM + "/x"], "deny": ["Edit(/" + HM + "/x/**)"]}}),
+               seat(grants=dict(wide, refuseSandbox=["~/x"], deny=["Edit(/" + HM + "/x/**)"])))
+    chk(r.rc == 0 and not g, "the same refusals from another source: no gain", r.out)
+
+
+def test_a_narrower_refusal_replacing_a_wide_one_leaves_the_rest_uncovered(rw):
+    wide = {"write": [HM], "directories": [HM]}
+    r, g = one(rw, seat(grants=dict(wide, refuseSandbox=[HM + "/x"])), seat(grants=dict(wide, refuseSandbox=[HM + "/x/y"])))
+    chk(r.rc == 1 and any("no longer refused" in l and HM + "/x" in l for l in g), "the part no refusal covers any more is a gain", r.out)
+
+
+# ---------------------------------------------------------------- point 6: the output
+
+def test_the_gains_come_first_and_each_place_has_one_line_for_each_kind(rw):
+    both = {"write": [HM + "/x", HM + "/y"], "directories": [HM + "/x"], "allow": ["Edit(/" + HM + "/y/**)", "Write(/" + HM + "/y/**)"],
+            "hosts": ["a.example", "A.example"], "commands": ["tool *"], "refuseSandbox": [HM + "/z"], "deny": ["Edit(/" + HM + "/z/**)"]}
+    r, g = one(rw, seat(grants={"write": [HM + "/old"]}), seat(grants=both))
+    chk(r.rc == 1, "gains: exit 1", r.out)
+    texts = [l.split("  [from")[0] for l in g]
+    chk(len(texts) == len(set(texts)), "no line twice", r.out)
+    chk(sum(HM + "/y with the file tools" in t for t in texts) == 1 and sum(HM + "/y with commands" in t for t in texts) == 1,
+        "one line for each kind of write to the one place", r.out)
+    chk(sum("a.example" in t.lower() for t in texts) == 1, "a host written two ways is one line", r.out)
+    first_other = min([i for i, l in enumerate(r.out.splitlines()) if l.startswith("  ") and not l.startswith("  GAIN")] or [99])
+    chk(all(i < first_other for i, l in enumerate(r.out.splitlines()) if l.startswith("  GAIN")), "every gain comes before anything else of the seat", r.out)
+    chk("  refusals added: 2 (--verbose lists them)" in r.out and HM + "/z" not in r.out, "added refusals are counted in one line", r.out)
+
+
+def test_verbose_lists_the_refusals_added_and_the_grants_dropped(rw):
+    r, g = one(rw, seat(grants={"write": [HM + "/old"]}), seat(grants={"refuseSandbox": [HM + "/z"], "deny": ["Edit(/" + HM + "/z/**)", "Bash(rm:*)"]}), "--verbose")
+    chk(r.rc == 0 and seq(r.out, "refusals added: 3", "commands: " + HM + "/z", "file tools: " + HM + "/z", "Bash(rm:*)",
+                          "LOSS  1 grant dropped", "commands: " + HM + "/old"), "--verbose names them", r.out)
+    r, _ = one(rw, seat(), seat(), "--verbose")
+    chk(r.rc == 0, "--verbose with nothing to say is still 0", r.out)
+    chk(rw.run("access", "--all", "--verbose").rc != 0, "--verbose goes with --compare", "")
 
 
 def test_compare_exits_1_when_a_seat_can_write_more(rw):
@@ -344,66 +640,35 @@ def test_compare_exits_1_when_a_seat_can_write_more(rw):
     reach_record(rw, claims)
     after = save(rw, "after.json")
     r = compare(rw, before, after)
-    chk(r.rc == 1 and seq(r.out, "coord-canonical", "GAIN", "new folder it can write (sandbox allowWrite): %s" % (rw.T / "docs")),
+    chk(r.rc == 1 and seq(r.out, "coord-canonical", "GAIN", "may now write %s with commands in the sandbox" % (rw.T / "docs")),
         "a new allowed path is a gain: exit 1", "compare (rc=%s): %s" % (r.rc, r.out))
     back = compare(rw, after, before)
-    chk(back.rc == 1 and "LOSS" in back.out, "the other way, coord loses but keeper gains its refusal back... gains are what exit 1 reads",
-        "reverse (rc=%s): %s" % (back.rc, back.out))
-
-
-def test_compare_counts_a_refusal_that_went_away_as_a_gain(rw):
-    before = save(rw, "before.json")
-    claims = dict(CLAIMS)
-    claims["keeper-canonical"] = ("keeper", "keeper", ["docs"], [])
-    reach_record(rw, claims)
-    after = save(rw, "after.json")
-    r = compare(rw, before, after)
-    d = str(rw.T / "data-k")
-    chk(r.rc == 1 and seq(r.out, "writer-canonical", "GAIN", "refusal removed, folder the sandbox refuses it (denyWrite): " + d)
-        and ("GAIN  the launch: refusal removed, permission deny rule: " + edit_rule(d)) in r.out,
-        "a refusal that went away is a gain, in both lists", "compare (rc=%s): %s" % (r.rc, r.out))
+    chk("LOSS" in back.out, "the other way, coord loses a grant", "reverse (rc=%s): %s" % (back.rc, back.out))
 
 
 def test_compare_with_only_losses_exits_0(rw):
-    fl = rw.T / "ss"
-    (fl / "seats").mkdir(parents=True)
-    (fl / "seats" / "w.json").write_text(json.dumps({"sandbox": {"network": {"allowedDomains": ["example.org"]}}}))
-    reach_record(rw, extra_by_seat={"writer-canonical": "    canonicalLaunchSettings: seats/w.json\n"})
-    rw.env["FLEET_SEAT_SETTINGS_ROOT"] = str(fl)
-    rich = save(rw, "rich.json")
-    reach_record(rw)
-    poor = save(rw, "poor.json")
-    r = compare(rw, rich, poor)
-    chk(r.rc == 0 and "LOSS  the launch: dropped network host: example.org" in r.out and "GAIN" not in r.out,
-        "only losses: exit 0", "compare (rc=%s): %s" % (r.rc, r.out))
-    # The same change the other way is a gain, and a seat's gains are listed before its losses.
-    (fl / "seats" / "w.json").write_text(json.dumps({"sandbox": {"network": {"allowedDomains": ["example.net"]}}}))
-    reach_record(rw, extra_by_seat={"writer-canonical": "    canonicalLaunchSettings: seats/w.json\n"})
-    swapped = save(rw, "swapped.json")
-    r = compare(rw, rich, swapped)
-    chk(r.rc == 1 and r.out.index("GAIN") < r.out.index("LOSS")
-        and "GAIN  the launch: new network host: example.net" in r.out and "LOSS  the launch: dropped network host: example.org" in r.out,
+    r, g = one(rw, seat(grants={"hosts": ["example.org"]}), seat())
+    chk(r.rc == 0 and not g and "LOSS  1 grant dropped" in r.out, "only losses: exit 0", "compare (rc=%s): %s" % (r.rc, r.out))
+    r, g = one(rw, seat(grants={"hosts": ["example.org"]}), seat(grants={"hosts": ["example.net"]}))
+    chk(r.rc == 1 and "may now reach host example.net" in g[0] and r.out.index("GAIN") < r.out.index("LOSS"),
         "a seat's gains come before its losses", "compare (rc=%s): %s" % (r.rc, r.out))
 
 
-@pytest.mark.parametrize("kind,field,value,label", [
-    ("command", "excludedCommands", "tool *", "new command outside the sandbox: tool *"),
-    ("host", "allowedDomains", "example.net", "new network host: example.net"),
-    ("allow rule", "allow", "Bash(tool)", "new permission allow rule: Bash(tool)"),
+@pytest.mark.parametrize("cat,value,label", [
+    ("commands", "tool *", "may now run outside the sandbox: tool *"),
+    ("hosts", "example.net", "may now reach host example.net"),
+    ("allow", "Bash(tool)", "new allow rule: Bash(tool)"),
 ])
-def test_compare_counts_each_new_allowance_as_a_gain(rw, kind, field, value, label):
-    before = save(rw, "before.json")
-    body = {"allowedDomains": {"sandbox": {"network": {"allowedDomains": [value]}}},
-            "excludedCommands": {"sandbox": {"excludedCommands": [value]}},
-            "allow": {"permissions": {"allow": [value]}}}[field]
-    fl = rw.T / "ss"
-    (fl / "seats").mkdir(parents=True)
-    (fl / "seats" / "k.json").write_text(json.dumps(body))
-    reach_record(rw, extra_by_seat={"keeper-canonical": "    canonicalLaunchSettings: seats/k.json\n"})
-    rw.env["FLEET_SEAT_SETTINGS_ROOT"] = str(fl)
-    after = save(rw, "after.json")
-    r = compare(rw, before, after)
-    chk(r.rc == 1 and seq(r.out, "keeper-canonical", "GAIN", label), "a new %s is a gain" % kind, "compare (rc=%s): %s" % (r.rc, r.out))
+def test_compare_counts_each_new_allowance_as_a_gain(rw, cat, value, label):
+    r, g = one(rw, seat(), seat(grants={cat: [value]}))
+    chk(r.rc == 1 and len(g) == 1 and label in g[0], "a new %s is a gain" % cat, "compare (rc=%s): %s" % (r.rc, r.out))
+
+
+def test_a_deny_rule_that_goes_away_is_a_gain_and_an_allow_it_refuses_is_not(rw):
+    r, g = one(rw, seat(grants={"deny": ["Bash(rm:*)"]}), seat())
+    chk(r.rc == 1 and "deny rule gone: Bash(rm:*)" in g[0], "a deny rule that went away is a gain", r.out)
+    r, g = one(rw, seat(), seat(grants={"allow": ["Bash(rm:*)"], "deny": ["Bash(rm:*)"]}))
+    chk(r.rc == 0 and not g and "granted, and refused by" in r.out, "an allow rule an equal deny refuses is no gain", r.out)
 
 
 def test_compare_shows_a_new_seat_and_a_gone_seat(rw):
@@ -424,29 +689,19 @@ def test_compare_shows_a_new_seat_and_a_gone_seat(rw):
     chk(r.rc in (0, 1) and "SEAT GONE" in r.out, "a gone seat is shown", r.out)
 
 
-def test_compare_counts_a_gain_in_the_shared_user_settings(rw):
-    before = save(rw, "before.json")
-    (rw.T / "user-settings.json").write_text(json.dumps({"permissions": {"allow": ["Bash(new)"]}}))
-    after = save(rw, "after.json")
-    r = compare(rw, before, after)
-    chk(r.rc == 1 and seq(r.out, "(shared user settings)", "GAIN", "Bash(new)"),
-        "a new allow rule in the user settings is a gain", "compare (rc=%s): %s" % (r.rc, r.out))
-    # A project settings file of a seat's launch repository is part of that seat's reach.
-    d = rw.T / "keeper" / ".claude"
-    d.mkdir()
-    (d / "settings.json").write_text(json.dumps({"permissions": {"allow": ["Bash(proj)"]}}))
-    third = save(rw, "third.json")
-    r = compare(rw, after, third)
-    chk(r.rc == 1 and seq(r.out, "keeper-canonical", "GAIN", "Bash(proj)"), "so is one in a project file", r.out)
+# ---------------------------------------------------------------- point 7: an uncertain case is a gain
+
+@pytest.mark.parametrize("cat,value", [
+    ("allow", "Edit(*.md)"), ("allow", "Edit(//h/o/*.md)"), ("allow", "Edit"), ("write", "/h/o/*.md"),
+])
+def test_a_rule_the_compare_cannot_place_is_reported_as_a_gain(rw, cat, value):
+    r, g = one(rw, seat(grants={"write": [HM + "/x"], "directories": [HM + "/x"]}), seat(grants={"write": [HM + "/x"], "directories": [HM + "/x"], cat: [value]}))
+    chk(r.rc == 1 and len(g) == 1, "%s %s is a gain, as it cannot be shown to add nothing" % (cat, value), "compare (rc=%s): %s" % (r.rc, r.out))
 
 
-def test_compare_exits_2_for_a_file_it_cannot_read(rw):
-    good = save(rw, "good.json")
-    bad = rw.T / "bad.json"
-    bad.write_text("not json")
-    for pair in ((good, rw.T / "missing.json"), (rw.T / "missing.json", good), (good, bad), (bad, good)):
-        r = compare(rw, *pair)
-        chk(r.rc == 2, "an unreadable file is exit 2 (%s)" % [p.name for p in pair], "compare (rc=%s): %s" % (r.rc, r.out))
+def test_the_help_says_what_the_compare_treats_as_the_same(rw):
+    h = rw.run("help").out
+    chk(seq(h, "--compare", "moved between", "trailing slash", "the same place", "uncertain"), "the usage names what is treated as the same", h)
 
 
 # ============================================================================== entry point
