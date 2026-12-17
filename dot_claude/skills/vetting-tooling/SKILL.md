@@ -20,7 +20,7 @@ investigation with nothing underneath it.
 
 2. **State the requirements from the record and the user's values before naming candidates** —
    non-negotiables first (config model, self-hosting, license posture). Candidates are judged
-   against stated requirements, not general goodness.
+   against stated requirements, not general goodness. Weigh the end state first, and test the tool in place as hard as the new one.
 
 3. **Derive the shortlist; never assume it.** Run a discovery sweep beyond the names that came to
    mind or were suggested, and keep a dismissals list — one line per rejected candidate. A reader

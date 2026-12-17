@@ -29,7 +29,7 @@ it is no reason to checkpoint, slow down or park, though the service's 100% limi
 Never set, extend or clear one on your own initiative.
 
 **A pause outranks everything else the session is doing**, including autonomous defaults, escalation
-and being exhaustive; a fuller order in your domain's always-on rules is canonical. The rule is "never
+and being exhaustive. The rule is "never
 impede wrapping up", not "never compact": a `/compact` or trim the human asks for stays allowed.
 
 ## Checkpointing is not parking, and most pauses are checkpoints
@@ -60,7 +60,7 @@ every turn of a background session. Update the tracker before the commit.
    jobs, work dispatched to a peer still expected to report, and every watch it promised a peer (the
    tracker entry names each). Mark each meaningful work or residue. Kill residue, orphans, and
    anything at a natural stopping point; let meaningful work run when the park only protects the
-   session against a usage limit. **State the audit's limit:** the Bash sandbox hides other processes
+   session against a usage limit. When a refresh or a stop follows this park, wait for your subagents or stop them first, because it ends them. Wait for one whose result you need; stop the others, because the fresh session can't reach them. **State the audit's limit:** the Bash sandbox hides other processes
    from `ps`, so the list is what the session started, not proof the machine is quiet.
 
    **Then audit what this session made and leaves behind:** each worktree, pushed branch and scratch
@@ -72,7 +72,8 @@ every turn of a background session. Update the tracker before the commit.
    questions, findings, promises, "later" items, unverified claims, changes not applied on every
    machine that consumes them, replies you owe. Each goes to its tracker entry, a decision record or a
    committed file (where a project has no register, one file named under "Read first"); only what fits
-   none goes under "Not written elsewhere". **Nothing lives only in chat.**
+   none goes under "Not written elsewhere". Add any friction you met to the Friction entry in the register
+   (skill `register-standard`, `references/friction.md`). **Nothing lives only in chat.**
 
 2. **Update the work-tracker entries you touched**, including those from step 1b.
 
