@@ -1,0 +1,82 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.15"
+# dependencies = []
+# ///
+"""test-work-forms.py -- the skill page `handing-over-work` and the list its tools read agree.
+
+The list is dot_config/handing-over-work/forms.json. The page names each form's parts in a bullet
+("- **Order**, to ...: Why, Done when, ...") and defines each part in another ("- **Why**: ...").
+A part renamed in one of the two only would have a tool refuse a text that follows the page. The
+comparison is also run on altered copies of both, which must fail: a comparison that passes
+everything would pass here too.
+
+Run: python3 tests/apply-suites.py run suite-work-forms
+"""
+import copy
+import json
+import pathlib
+import re
+import sys
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+LIST = ROOT / "dot_config/handing-over-work/forms.json"
+PAGE = ROOT / "dot_claude/skills/handing-over-work/SKILL.md"
+
+
+def problems(data, page):
+    """Every difference between the list and the page, as lines of text."""
+    found = []
+    section = page.split("## The five forms", 1)[1].split("\n## ", 1)[0]
+    bullets = dict(re.findall(r"^- \*\*([^*]+)\*\*([^\n]*)$", section, re.M))
+    named = []
+    for form, spec in data["forms"].items():
+        named.extend(spec["parts"])
+        text = bullets.pop(form.capitalize(), None)
+        if text is None:
+            found.append("the page has no bullet for the form %r" % form)
+            continue
+        parts = text.split(": ", 1)[1].split(". ", 1)[0].rstrip(".").split(", ")
+        if parts != spec["parts"]:
+            found.append("%s: the page has %r, the list %r" % (form, parts, spec["parts"]))
+    for part in sorted(set(named) - set(bullets)):
+        found.append("the page does not define the part %r" % part)
+    for extra in sorted(set(bullets) - set(named)):
+        found.append("the page defines %r, which no form has" % extra)
+    limit = "%d lines at most" % data["forms"]["handoff"]["max_lines"]
+    if limit not in section:
+        found.append("the page does not say %r" % limit)
+    return found
+
+
+class WorkForms(unittest.TestCase):
+    def setUp(self):
+        self.data = json.loads(LIST.read_text(encoding="utf-8"))
+        self.page = PAGE.read_text(encoding="utf-8")
+
+    def test_page_and_list_agree(self):
+        self.assertEqual(problems(self.data, self.page), [])
+
+    def test_a_part_renamed_in_the_list_is_found(self):
+        for form in self.data["forms"]:
+            data = copy.deepcopy(self.data)
+            data["forms"][form]["parts"][0] = "Other"
+            self.assertTrue(problems(data, self.page), form)
+
+    def test_parts_in_another_order_are_found(self):
+        self.data["forms"]["review"]["parts"].reverse()
+        self.assertEqual(len(problems(self.data, self.page)), 1)
+
+    def test_a_definition_removed_from_the_page_is_found(self):
+        page = re.sub(r"^- \*\*Proof\*\*.*\n", "", self.page, flags=re.M)
+        self.assertNotEqual(page, self.page)
+        self.assertEqual(problems(self.data, page), ["the page does not define the part 'Proof'"])
+
+    def test_another_length_is_found(self):
+        self.data["forms"]["handoff"]["max_lines"] = 50
+        self.assertEqual(len(problems(self.data, self.page)), 1)
+
+
+if __name__ == "__main__":
+    sys.exit(unittest.main())
