@@ -587,7 +587,7 @@ def test_the_entry_points_claude_bin_resolves(fx):
         chk(p.stdout.rstrip("\n") == want, label, "claude_bin gave %r (rc=%s)" % (p.stdout, p.returncode))
 
 
-USAGE_SHA256 = "fcba9ca7f256da5d84786511d942791a2e16199b8a8b42e8949338f32c43586b"
+USAGE_SHA256 = "d9e1c37fccbab918ba730ebf64f512f1b0654f57197ca838531f3f15aa3b5dc6"
 
 
 def _help_run(*args):
