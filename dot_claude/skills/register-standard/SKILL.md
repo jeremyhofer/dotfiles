@@ -284,7 +284,7 @@ the review, in the register that holds the list of registers. Each cycle:
    re-verify what went quiet.
 3. Send each finding in another register to whoever authors that register. **Never edit another
    project's register from here**: only its own maintainer authors it.
-4. File nothing new except through §6's three tests.
+4. File nothing new except through §6's two tests.
 5. Record in the entry's History what was reconciled, and re-set `verified:`.
 
 It carries **`overdue: report`**: a late review is reported by `register health` and as a lint
@@ -307,19 +307,20 @@ maintainer takes the line out.
 
 ## 6. Who may file
 
-**Three tests, each able to fail alone:**
+The session that keeps a register adds entries to it without asking. In a repository that no
+long-running session keeps, any session may. A finding still needs no entry to be useful: if it is
+small enough to finish now, do it. Never add an entry to put off work that is yours to do now.
 
-1. **Did the human who decides indicate it should be tracked?** In any words: *"back-burner it"*,
-   *"can be a backlog item"* count. An agent deciding something deserves an entry does not: a finding
-   needs no entry to be useful; fix it now, or report it and let them choose.
-2. **Does an entry already cover it?** Search before authoring, every time; approval to track says
-   nothing about duplicates. Where a related entry exists, extend it: two entries for one concern
-   split its history, and neither knows about the other.
+**Two tests, each able to fail alone:**
+
+1. **Does an entry already cover it?** Search before authoring, every time. Where a related entry
+   exists, extend it: two entries for one concern split its history, and neither knows about the
+   other.
    `register related <words>` searches every entry, open and closed, by title, body and
    `artifacts:`, most matches first. **Record the search** in the new entry's first History entry:
    `**Searched:** <ids checked>; none covers this because <reason>.` A search nobody can see did not
    visibly happen, and the duplicates this test exists for were each one search away.
-3. **Is it an initiative?** A beginning, an end, a state worth seeing. A finding, defect or task is
+2. **Is it an initiative?** A beginning, an end, a state worth seeing. A finding, defect or task is
    content inside one (its checklist or history). If you cannot honestly write a closure condition
    and a task list, it is not an entry. Chores are not entries; a recurring obligation someone must
    keep doing is a `standing` entry (§5), not a new entry each time.
