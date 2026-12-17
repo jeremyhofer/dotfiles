@@ -35,9 +35,23 @@ class Fleet:
     def ci(self, run, status):
         (self.tmp / "ci.out").write_text(f"run:    {run}\nstatus: {status}\n{{}}\n")
 
-    def snapshot(self, seats, age=0):
+    def snapshot(self, seats, age=0, ctx=None):
+        """ctx: seat -> context percent, as the snapshot's `context.percent` records it."""
+        ctx = ctx or {}
         (self.state / "sessions.json").write_text(json.dumps(
-            {"version": 1, "takenAt": int(time.time()) - age, "seats": {n: {"state": s} for n, s in seats.items()}}))
+            {"version": 1, "takenAt": int(time.time()) - age,
+             "seats": {n: ({"state": s, "context": {"percent": ctx[n], "tokens": 1, "window": 100}} if n in ctx
+                           else {"state": s}) for n, s in seats.items()}}))
+
+    def alerts(self, messages, live=True):
+        """The local copy of the alerts as ntfy-inbox writes it: messages (id, text) in arrival order,
+        and state.json whose last_event says whether it is writing now."""
+        d = self.tmp / "xdg" / "ntfy-inbox"
+        d.mkdir(parents=True, exist_ok=True)
+        now = int(time.time())
+        (d / "messages.jsonl").write_text("".join(json.dumps(
+            {"id": i, "time": now - 5, "topic": "t", "priority": 3, "title": "x", "message": m}) + "\n" for i, m in messages))
+        (d / "state.json").write_text(json.dumps({"last_event": now - (5 if live else 900)}))
 
     def slot(self, holder, queue):
         (self.state / "slot" / "slot.json").write_text(json.dumps(
@@ -58,7 +72,10 @@ def fl(tmp_path, monkeypatch):
     stub.chmod(0o755)
     env = {"FLEET_STATE": str(f.state), "FLEET_REQUESTS": str(tmp_path / "requests"), "FLEET_SLOT_STATE": str(f.state / "slot"),
            "FLEET_CANONICALS_CONFIG": str(tmp_path / "config"), "FLEET_WAIT_CI_CMD": str(stub),
-           "CI_OUT": str(tmp_path / "ci.out"), "CI_FAIL": str(tmp_path / "ci.fail")}
+           "CI_OUT": str(tmp_path / "ci.out"), "CI_FAIL": str(tmp_path / "ci.fail"),
+           # The alerts copy and its reader are the test's own: no real ntfy-inbox state is touched.
+           "XDG_STATE_HOME": str(tmp_path / "xdg"),
+           "FLEET_WAIT_NTFY_CMD": str(HERE.parent / "private_dot_local" / "bin" / "executable_ntfy-inbox")}
     for k, v in env.items():
         monkeypatch.setenv(k, v)
     # Who the heartbeat is for: named by FLEET_SLOT_AS, with no session id so the usage file and the
@@ -66,6 +83,7 @@ def fl(tmp_path, monkeypatch):
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
     monkeypatch.setenv("FLEET_SLOT_AS", "alpha-canonical")
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "run"))
+    (tmp_path / "config").write_text("context-high-pct = 25\ncontext-critical-pct = 35\n")
     f.ci("run-1", "running")
     f.snapshot({"alpha-canonical": "live", "beta-canonical": "live", "gamma-canonical": "dead"})
     f.slot(None, [])
@@ -538,3 +556,108 @@ def test_usage_errors_exit_2(fl, args):
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q", "-p", "no:cacheprovider"]))
+
+
+# ---- a seat passing a context level ------------------------------------------------------------
+
+LIVE2 = {"alpha-canonical": "live", "beta-canonical": "live"}
+
+
+def test_a_seat_passing_the_high_level_wakes_the_wait(fl):
+    fl.snapshot(LIVE2, ctx={"alpha-canonical": 12, "beta-canonical": 10})
+    p, _ = start(*FAST)
+    fl.snapshot(LIVE2, ctx={"alpha-canonical": 12, "beta-canonical": 26})
+    assert finish(p) == (0, "event seat-context beta-canonical is at 26%. If it isn't parking, ask it to.")
+
+
+def test_a_seat_passing_the_critical_level_wakes_it_again(fl):
+    """At the start the seat is past the high level, which was reported before this wait: only the
+    next level is news."""
+    fl.snapshot(LIVE2, ctx={"alpha-canonical": 30, "beta-canonical": 10})
+    p, _ = start(*FAST)
+    fl.snapshot(LIVE2, ctx={"alpha-canonical": 36, "beta-canonical": 10})
+    assert finish(p) == (0, "event seat-context alpha-canonical is at 36%. If it isn't parking, ask it to.")
+
+
+def test_a_seat_already_past_a_level_at_the_start_does_not_wake_it(fl):
+    fl.snapshot(LIVE2, ctx={"alpha-canonical": 30, "beta-canonical": 40})
+    p, _ = start("--heartbeat", "0.8s", "--interval", "0.2s")
+    fl.snapshot(LIVE2, ctx={"alpha-canonical": 31, "beta-canonical": 41})
+    assert finish(p) == (0, "heartbeat 0.8s")
+
+
+def test_a_seat_that_is_not_live_does_not_wake_it(fl):
+    fl.snapshot({"alpha-canonical": "live", "beta-canonical": "dead"}, ctx={"alpha-canonical": 10, "beta-canonical": 10})
+    p, _ = start("--heartbeat", "0.8s", "--interval", "0.2s")
+    fl.snapshot({"alpha-canonical": "live", "beta-canonical": "dead"}, ctx={"alpha-canonical": 10, "beta-canonical": 90})
+    assert finish(p) == (0, "heartbeat 0.8s")
+
+
+def test_the_context_levels_come_from_the_config_with_the_status_defaults(fl):
+    """No config and no variable: 65 and 80, the levels `fleet-canonicals status` flags with."""
+    (fl.tmp / "config").write_text("")
+    fl.snapshot(LIVE2, ctx={"alpha-canonical": 30, "beta-canonical": 10})
+    p, _ = start("--heartbeat", "0.8s", "--interval", "0.2s")
+    fl.snapshot(LIVE2, ctx={"alpha-canonical": 40, "beta-canonical": 10})
+    assert finish(p) == (0, "heartbeat 0.8s"), "40% is under the default high level"
+    fl.snapshot(LIVE2, ctx={"alpha-canonical": 66, "beta-canonical": 10})
+    p, _ = start(*FAST)
+    fl.snapshot(LIVE2, ctx={"alpha-canonical": 81, "beta-canonical": 10})
+    assert finish(p)[1].startswith("event seat-context alpha-canonical is at 81%")
+
+
+# ---- the local copy of the alerts --------------------------------------------------------------
+
+def test_a_machine_with_no_alerts_copy_sees_no_difference(fl):
+    p, header = start("--heartbeat", "0.6s", "--interval", "0.2s")
+    assert "alerts" not in header, header
+    assert finish(p) == (0, "heartbeat 0.6s")
+
+
+def test_a_message_already_unread_at_the_start_wakes_the_wait_at_once(fl):
+    fl.alerts([("m1", "a backup stopped")])
+    p, header = start(*FAST)
+    assert "alerts watched" in header and "NOT" not in header.split("alerts watched")[1].split(";")[0], header
+    assert finish(p) == (0, "event alerts 1 new")
+
+
+def test_a_new_message_wakes_the_wait_once(fl):
+    fl.alerts([("m1", "old")])
+    run("--heartbeat", "5s", "--once")  # reads the copy with this seat's mark, so m1 is seen
+    p, _ = start(*FAST)
+    time.sleep(0.5)  # the first look at the copy comes just after the header; plant after it
+    fl.alerts([("m1", "old"), ("m2", "a check went down")])
+    assert finish(p) == (0, "event alerts 1 new")
+    p, _ = start("--heartbeat", "0.6s", "--interval", "0.2s")
+    assert finish(p) == (0, "heartbeat 0.6s"), "the mark moved, so the same message does not wake it again"
+
+
+def test_reading_here_leaves_the_digests_own_mark_alone(fl):
+    fl.alerts([("m1", "a backup stopped")])
+    run("--heartbeat", "5s", "--once")
+    shown = subprocess.run([os.environ["FLEET_WAIT_NTFY_CMD"], "show", "--new", "digest-reader"],
+                           capture_output=True, text=True, env=dict(os.environ)).stdout
+    assert "a backup stopped" in shown, "another reader's mark still sees the message"
+
+
+def test_ntfy_inbox_stopping_wakes_the_wait(fl):
+    fl.alerts([("m1", "x")])
+    run("--heartbeat", "5s", "--once")
+    p, _ = start(*FAST)
+    fl.alerts([("m1", "x")], live=False)
+    rc, out = finish(p)
+    assert rc == 0 and out.startswith("event alerts-stopped ntfy-inbox has seen no stream event for 5 minutes"), (rc, out)
+
+
+def test_an_already_stopped_ntfy_inbox_does_not_wake_the_wait(fl):
+    fl.alerts([("m1", "x")], live=False)
+    run("--heartbeat", "5s", "--once")
+    p, header = start("--heartbeat", "0.6s", "--interval", "0.2s")
+    assert "ntfy-inbox is not saving them now" in header, header
+    assert finish(p) == (0, "heartbeat 0.6s")
+
+
+def test_heartbeat_only_ignores_the_alerts_too(fl):
+    fl.alerts([("m1", "x")])
+    p, _ = launch(["--heartbeat", "0.6s", "--interval", "0.2s", "--heartbeat-only"], dict(os.environ))
+    assert finish(p) == (0, "heartbeat 0.6s")
