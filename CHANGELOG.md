@@ -32,6 +32,17 @@ Entries are newest first.
 
 ---
 
+## 2026-12-16 (parking-and-handoff: the page is shorter and five files sit beside it; nothing to do)
+
+Nothing to do. The skill `parking-and-handoff` keeps the steps every park needs in `SKILL.md` and moves
+the rest into `references/` beside it: `placing-and-pointers.md`, `refresh-stop-and-close.md`,
+`handoff-details.md`, `coordinating-seat.md`, `arming-a-resume.md` and `why.md`. The page names each
+file and the condition on which to open it. No rule changed. The four headings other files cite are
+unchanged. A private layer's own half may add files beside it, and the page still reads that half from
+`~/.dotlocal/skills/parking-and-handoff.md`.
+
+---
+
 ## 2026-12-16 (fleet-readout: a handoff's "first in flight" reads its Next step; nothing to do)
 
 Nothing to do. For a handoff that has every part of the handoff form (skill `handing-over-work`), the

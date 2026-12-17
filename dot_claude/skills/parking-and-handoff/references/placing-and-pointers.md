@@ -1,0 +1,76 @@
+# Placing handoffs and recording pointers
+
+Open this when you are the hub, or you place, repair or re-stamp a pointer. Path:
+`~/.claude/skills/parking-and-handoff/references/placing-and-pointers.md`. Headings follow the
+`parking-and-handoff` page's "Where the handoff goes" and "Check it before calling it ready".
+
+## Where the handoff goes
+
+- **If you are the hub** (your shell can write the handoffs repository), write
+  `<handoffs>/YYYY-MM-DD-HHMM-<name>-park.md` there, commit it, and record it:
+  `fleet-canonicals handoff <name> --set <path>`.
+- **Placing** copies staged handoffs into the handoffs directory, and commits them there when
+  `place-commit` is on (it never pushes): `fleet-canonicals place --dry-run`, then `place`, run by the
+  hub, or on a machine where no hub runs, by whoever can write the repository there. It reads only
+  this machine's staging.
+  - It places a handoff only when its predecessor is in the `handoffs-search` tree or placed in the
+    same run (otherwise `BROKEN-CHAIN`).
+  - It leaves files that are not a canonical's dated handoff for a judgment call (`NEEDS-JUDGMENT`).
+  - It repoints each pointer that named the staged copy.
+  - It then removes each staging copy whose content is in a commit of its placed copy and that no
+    pointer names. It keeps, and counts, any whose content is in no commit.
+  - An edit to a staged handoff after it was placed is placed again at the next `place`, unless the
+    placed copy was changed in the repository since, which leaves it for the hub to merge by hand
+    (`NEEDS-JUDGMENT`). **So prefer not to edit a staged handoff once it is placed;** if you must, tell
+    the hub, and point your pointer at the staging copy only until it is re-placed.
+- **Placement is durability, not continuity, so the hub is not a prerequisite for parking.** `--set`
+  only checks that the target exists. A canonical parking while the hub is down or busy leaves its
+  pointer on the staging copy and parks normally; the successor resolves it and reads it. What lags is
+  only the committed copy, and `$FLEET_STATE` is machine-local and backed up nowhere, so the handoff
+  says it is still staged. `fleet-canonicals status` lists each one as `handoff UNPLACED` until it is
+  placed.
+- **A stub is a resolved predecessor.** After `init`, or `down` or `refresh` with `--stub`, the pointer
+  names a generated stub under `$FLEET_STATE/stub-handoffs/`, which is never placed. The next handoff
+  names the stub as its predecessor, and `place` finds it there, so it is not a `BROKEN-CHAIN`. A
+  predecessor found nowhere still is; the hub places it with `place --accept-broken-chain <file>.md`
+  (naming only that missing file) once the dry run shows it is the only gap.
+- **Do not use `Write` or `Edit` to reach a repository your Bash sandbox cannot write.** Those tools
+  can reach arbitrary absolute paths, because the sandbox covers only Bash and its children; that is
+  exactly why using them to get around it is wrong.
+- **Decision-record prefixes:** a bare id in a staged draft holds up every other handoff in the same
+  `place` run. Where the repository declares `adr-owners:`, the hub adds the author's prefix to the
+  staging copy only after checking each number is in that log (the domain half says how it is done).
+
+## Recording the pointer
+
+The pointer is `$FLEET_STATE/<name>.handoff`: the handoff's absolute path, then a `# set-at <epoch>`
+line. It lives **outside every git repository**, so a session whose guard refuses writes to its own
+checkout can still record it. With no pointer, or one whose file is gone, a launch starts nothing:
+`up` prints `REFUSED <name>` with the reason, on `--dry-run` too, and `refresh` refuses before
+stopping anything. Read it back all the same.
+
+- **Type the path. Never resolve it with a glob.** `--set` checks only existence, so a glob matching
+  several handoffs records the wrong one and nothing complains. Then read it back with
+  `fleet-canonicals handoff <name>` and confirm it is the file you meant.
+- **After placement, the pointer must name the placed path with its original `# set-at` stamp.**
+  `place` does this. Do not repoint by hand with `--set`, which restamps it: `down` and `refresh`
+  compare the stamp to the holder session's start time, so a fresh stamp tells them a successor
+  parked when it has not, and the next refresh recycles it with no handoff describing its work.
+- **Re-set after editing your own handoff's content.** That is a new recording, so the fresh stamp
+  is correct. The gate compares the stamp, not the file, with the session's start, so a handoff
+  edited by a session that started after it was recorded still reads as older than that session,
+  and the next relaunch is refused.
+
+## Check it before calling it ready
+
+`fleet-canonicals handoff --check <own name>` runs the freshness gate that `refresh`, `down` and `up`
+run, and nothing else: it writes, stops and starts nothing. It runs from a seat's sandbox, where the
+sessions list omits other seats, by finding the seat's last session through its transcripts.
+
+- A refusal for work after the park is answered with a new park (a fresh `stage`, so a fresh stamp).
+  An addendum appended to the handoff, or the same file re-recorded with `--set`, does not move the
+  document's stamp, and the gate counts the main-thread tool calls after that stamp (more than 40
+  refuses).
+- **The hub runs it on every seat before handing the human a refresh**, and hands over only the seats
+  that read `READY`; a seat that does not is told to park again. The hub's own handoff is checked the
+  same way before it says it may be refreshed.
