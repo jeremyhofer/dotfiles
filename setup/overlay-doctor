@@ -946,6 +946,9 @@ def check_gitignore():
             note("OK          gitignore: every base default is in dot_gitignore_global")
 
 
+SKILL_PAGE_LIMIT = 14000    # bytes of a SKILL.md
+
+
 def check_skills():
     """Tier S: the skills layer (base ships the public half; the overlay supplies private fragments).
     Promised when the skills layer was designed and initially not built, so every hybrid skill's
@@ -964,6 +967,12 @@ def check_skills():
         if not isf(sk):
             continue
         text = read_text(sk) or ""
+        # The page's size: reported, never refused, because pages over the limit exist. It becomes
+        # a refusal once none is over.
+        size = len(text.encode("utf-8"))
+        if size > SKILL_PAGE_LIMIT:
+            note("WARN        Tier S: skill '%s' page is %d bytes, %d over the %d-byte limit"
+                 % (name, size, size - SKILL_PAGE_LIMIT, SKILL_PAGE_LIMIT))
         # Pointer resolution: a public skill that defers to a fragment must have that fragment
         # supplied by THIS overlay, or its deferral is a dead end for the reader.
         for ref in sorted(set(re.findall(r"\.dotlocal/skills/[A-Za-z0-9._-]*\.md", text))):
