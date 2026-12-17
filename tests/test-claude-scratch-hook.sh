@@ -226,6 +226,8 @@ else
     *"about "*" MB"*) ok "additionalContext names an MB figure" ;;
     *) no "additionalContext missing an MB figure: $ctx" ;;
   esac
+  eq "subagent text, with the figure as N" "$(printf '%s' "$ctx" | sed 's/about [0-9]* MB/about N MB/')" "Scratch check: about N MB was written under your temp directory while you ran. Delete the copies and build outputs your parent does not need. Keep only the smallest thing that lets it re-check your result. In your final report, say what you kept and where."
+  [ "${#ctx}" -le 600 ] && ok "subagent text is ${#ctx} characters (limit 600)" || no "subagent text is ${#ctx} characters"
   eq "marker removed after processing" "$([ -f "$root/.scratch-hook/agent-agent-b.start" ] && echo present || echo gone)" "gone"
   # The 2 MB pre-existing file never counted toward either agent's sum on its own: agent-a (50 KB
   # new) stayed silent and agent-b (2 MB new) alone was what crossed the threshold.
@@ -253,6 +255,17 @@ else
   fi
 
   unset CLAUDE_CODE_TMPDIR
+
+  echo "== stop over the threshold: the text, within 600 characters =="
+  over=$(mktemp -d "/tmp/c-test-XXXXXX")
+  bigfile "$over/big.bin" 2
+  out=$(CLAUDE_CODE_TMPDIR="$over" runhook "$HOOK" stop "$(stop_payload false)" "" 2>&1)
+  ctx=$(printf '%s' "$out" | jq -r '.hookSpecificOutput.additionalContext')
+  eq "turn-end text, with the figure as N" "$(printf '%s' "$ctx" | sed 's/about [0-9]* MB/about N MB/')" "Scratch check: your session temp directory holds about N MB. Delete the experiment copies and build outputs you made whose results are recorded. Keep nothing there that you need, because the directory is deleted when the session ends.
+
+Subagents you started share this directory. While any still runs, delete only paths you made yourself. Never delete by age or by name pattern."
+  [ "${#ctx}" -le 600 ] && ok "turn-end text is ${#ctx} characters (limit 600)" || no "turn-end text is ${#ctx} characters"
+  rm -rf "$over"
 
   echo "== stop measures the whole root and excludes claude-*/-home-* =="
   clean=$(mktemp -d "/tmp/c-test-XXXXXX")

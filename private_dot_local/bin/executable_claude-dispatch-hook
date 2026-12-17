@@ -84,7 +84,8 @@ deny() {
   jq -n --arg r "$1" '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: $r}}'
 }
 
-fable_reason="Fable is not used for delegation here unless whoever started this session set CLAUDE_FABLE_OPTIN=1 in its environment, and it is not set. Re-dispatch on the cheapest tier that does the task well (haiku, sonnet or opus). If Fable is really wanted, ask the person at the keyboard: only they set the opt-in, when they start the session."
+fable_reason="The Fable model is not used for delegation here unless the person who started this session set CLAUDE_FABLE_OPTIN=1. It is not set."
+fable_tail="If you want Fable, ask the person at the keyboard. Only they can set the opt-in, when they start the session."
 
 tool=$(printf '%s' "$input" | jq -r '.tool_name // ""' 2>/dev/null) || exit 0
 
@@ -95,7 +96,9 @@ if [ "$tool" = Workflow ]; then
   [ -n "$path" ] && [ -r "$path" ] && script="$script
 $(cat "$path" 2>/dev/null)"
   if printf '%s' "$script" | grep -qi fable; then
-    deny "This workflow's script mentions Fable. $fable_reason"
+    deny "Refused: this workflow's script mentions the Fable model. Fable is not used for delegation here unless the person who started this session set CLAUDE_FABLE_OPTIN=1. It is not set.
+
+Run the workflow again on the cheapest of haiku, sonnet or opus that does the task well. $fable_tail"
   fi
   exit 0
 fi
@@ -136,13 +139,20 @@ model=${rest#*	}
 [ "$type" = fork ] && exit 0
 if [ -n "$model" ] && [ "${CLAUDE_FABLE_OPTIN:-}" != 1 ]; then
   case "$(printf '%s' "$model" | tr '[:upper:]' '[:lower:]')" in
-    *fable*) deny "This dispatch names model \"$model\". $fable_reason"; exit 0 ;;
+    *fable*) deny "Refused: this dispatch names the model \"$model\". $fable_reason
+
+Start the task again on the cheapest of haiku, sonnet or opus that does it well. $fable_tail"; exit 0 ;;
   esac
 fi
 
 # --exempt lifts the model check alone: such an agent sets its own model, but still needs an order.
 reason=
-case "$exempt" in *",$type,"*) ;; *) [ -n "$model" ] || reason="Every subagent dispatch here names its model; this one names none, so it would inherit yours. Re-dispatch with \`model\` set to the cheapest tier that does the task well: haiku for mechanical sweeps, rote edits, enumeration and format churn; sonnet for standard search, build or code work with a clear spec; opus for judgment-heavy design, adversarial verification or ambiguous debugging. Name opus explicitly when that is the choice. A fork (subagent_type \"fork\") inherits your model by design and needs no model." ;; esac
+case "$exempt" in *",$type,"*) ;; *) [ -n "$model" ] || reason="Refused: this subagent names no model, so it would inherit yours. Start it again with model set to the cheapest tier that does the task well:
+  - haiku: mechanical sweeps, rote edits, listing and format changes.
+  - sonnet: standard search, build or code work with a clear spec.
+  - opus: design that needs judgment, adversarial checks, or debugging with an unclear cause.
+
+To use opus, name it. A fork (subagent_type \"fork\") inherits your model and needs no model." ;; esac
 if [ "$has" = 0 ]; then
   [ -n "$reason" ] && reason="$reason "
   reason="${reason}This dispatch's prompt does not say what will be true when the work is done: it has no \"$need\". Write the prompt as an order with $count parts, in this order: $parts. \"$need\" is what will be true at the end, so that someone can check it; the skill handing-over-work has the rest."

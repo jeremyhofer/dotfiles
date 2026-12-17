@@ -58,12 +58,12 @@ def state_path(reader):
 def tool(name, *args):
     """(status, stdout) of a reader command, or (None, why) when it cannot be run."""
     if not shutil.which(name):
-        return None, "%s is not installed" % name
+        return None, "%s is not installed." % name
     try:
         r = subprocess.run([name] + list(args), capture_output=True, text=True, timeout=60,
                            stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError) as e:
-        return None, "%s could not be run: %s" % (name, type(e).__name__)
+        return None, "%s could not run: %s." % (name, type(e).__name__)
     return r.returncode, r.stdout
 
 
@@ -79,19 +79,19 @@ def digest(args, state, now):
         state.pop("inbox_error", None)
         new = [ln for ln in out.splitlines() if ln.strip()]
         if new:
-            lines.append("ntfy, %d new:" % len(new))
+            lines.append("%d new alert messages from ntfy:" % len(new))
             lines += ["  " + ln for ln in new[:MAX_LINES]]
             if len(new) > MAX_LINES:
-                lines.append("  and %d more: ntfy-inbox show --since 1d" % (len(new) - MAX_LINES))
+                lines.append("  %d more. To list them, run ntfy-inbox show --since 1d." % (len(new) - MAX_LINES))
         live, _ = tool("ntfy-inbox", "status")
         live = live == 0
         was = state.get("inbox_live", True)
         if args.session_start and not live:
-            lines.append("ntfy-inbox is not writing: see `ntfy-inbox status`")
+            lines.append("ntfy-inbox is not saving new alerts. Run ntfy-inbox status.")
         elif was and not live:
-            lines.append("ntfy-inbox is not writing (no stream event for 5 minutes): see `ntfy-inbox status`")
+            lines.append("ntfy-inbox stopped saving alerts. It has seen no stream event for 5 minutes. Run ntfy-inbox status.")
         elif live and not was:
-            lines.append("ntfy-inbox is writing again")
+            lines.append("ntfy-inbox is saving alerts again.")
         state["inbox_live"] = live
 
     every = float(os.environ.get("ALERT_DIGEST_HC_EVERY") or 300)
@@ -106,10 +106,10 @@ def digest(args, state, now):
                 problems = sorted("%s/%s %s" % (c.get("project", "?"), c.get("name") or c.get("slug", "?"),
                                                 c.get("status")) for c in doc.get("checks", [])
                                   if c.get("status") in PROBLEM)
-                errors = sorted("hc-status could not read %s: %s" % (e.get("project", "?"), e.get("error", "?"))
+                errors = sorted("hc-status could not read project %s: %s." % (e.get("project", "?"), e.get("error", "?"))
                                 for e in doc.get("errors", []))
             except (ValueError, AttributeError, TypeError):
-                problems, errors = state.get("hc_seen", []), ["hc-status gave output that is not JSON"]
+                problems, errors = state.get("hc_seen", []), ["hc-status printed output that is not JSON."]
             report = {"problems": problems, "errors": errors}
         name = lambda p: p.rsplit(" ", 1)[0]
         # A check is reported when it is down, or when it was already in trouble on the previous
@@ -120,14 +120,14 @@ def digest(args, state, now):
         now_set = {p for p in raw if p.endswith(" down") or name(p) in seen_before
                    or name(p) in set(map(name, before))}
         if args.session_start and now_set:
-            lines.append("Healthchecks, in trouble now: " + ", ".join(sorted(now_set)))
+            lines.append("Healthchecks checks with a problem now: " + ", ".join(sorted(now_set)) + ".")
         else:
             added = sorted(now_set - before)
             if added:
-                lines.append("Healthchecks, now in trouble: " + ", ".join(added))
+                lines.append("Healthchecks checks that now have a problem: " + ", ".join(added) + ".")
         gone = sorted(set(map(name, before)) - set(map(name, raw)))
         if gone:
-            lines.append("Healthchecks, cleared: " + ", ".join(gone))
+            lines.append("Healthchecks checks that recovered: " + ", ".join(gone) + ".")
         if report["errors"] != state.get("hc_errors", []) or (args.session_start and report["errors"]):
             lines += report["errors"]
         state["hc_problems"] = sorted(now_set)
@@ -162,9 +162,9 @@ def main(argv=None):
     try:
         lines = digest(args, state, now)
     except Exception as e:  # a hook must not fail the turn it reports to
-        lines = ["alert-digest failed: %s: %s" % (type(e).__name__, e)]
+        lines = ["alert-digest failed: %s: %s." % (type(e).__name__, e)]
     if lines:
-        print("[alert-digest] %s: triage with %s" % (args.reader, args.triage))
+        print("[alert-digest] Alerts for %s. How to handle them: %s." % (args.reader, args.triage))
         print("\n".join(lines))
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -172,7 +172,7 @@ def main(argv=None):
             json.dump(state, fh)
         os.replace(path + ".tmp", path)
     except OSError as e:
-        print("[alert-digest] could not save its state: %s" % e)
+        print("alert-digest could not save its state: %s." % e)
     return 0
 
 
