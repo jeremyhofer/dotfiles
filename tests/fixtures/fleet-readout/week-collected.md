@@ -70,3 +70,36 @@ unreadable: <TMP>/home/devel/delta/docs/register: register list --open --json ex
 
 [judge: correct any row the heuristic misread, and add what else waits on him that no register names]
 
+## 6. Provisional decisions, to confirm or reverse
+
+| topic | project | date | the decision | decided by |
+| --- | --- | --- | --- | --- |
+| ABC-0020: Has a call | alpha | 2026-12-06 | Built it. This seat's call, provisional: the cache is 5 minutes. | - |
+| backups | alpha | 2026-12-06 | ABC-DR-0031: The backup runs at 02:00 | alpha-canonical |
+| backups | alpha | 2026-12-07 | ABC-DR-0034: The logs rotate daily | alpha-canonical |
+
+[judge: for each topic, what Jeremy is asked: confirm or reverse, in one plain line, and drop any row that decides nothing]
+
+## 7. Friction
+
+Happened twice and still open:
+
+| project | the item |
+| --- | --- |
+| alpha | 2026-12-01, 2026-12-05: the spelling check refused `Colour-It`. |
+
+Closed with no change:
+
+| project | the item |
+| --- | --- |
+| alpha | 2026-12-02: the port was busy. Change nothing: it is the sandbox. |
+
+The same in several seats:
+
+| project | the item |
+| --- | --- |
+| alpha | 2026-12-04: The Build was slow! |
+| beta | 2026-12-05: the build was slow |
+
+[judge: what was solved, what waits on Jeremy, each fix that went ahead of his order, and the same thing two seats worded differently]
+

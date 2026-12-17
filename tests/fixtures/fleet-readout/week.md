@@ -32,7 +32,33 @@ The week used 41% of the weekly limit.
 
 [judge: anything else waiting]
 
-<!-- fleet-readout-data sha256=80231bcb2d1bdec2a1a76653421f782febb3d1f6c5e23a6d522afa322a163c00
+## 6. Provisional decisions, to confirm or reverse
+
+| topic | project | date | the decision | decided by |
+| --- | --- | --- | --- | --- |
+| backups | alpha | 2026-01-08 | ABC-DR-0031: The backup runs at 02:00 | alpha-canonical |
+
+[judge: for each topic, what Jeremy is asked: confirm or reverse, in one plain line, and drop any row that decides nothing]
+
+## 7. Friction
+
+Happened twice and still open:
+
+| project | the item |
+| --- | --- |
+| alpha | 2026-01-06, 2026-01-09: the spelling check refused a product name |
+
+Closed with no change:
+
+none
+
+The same in several seats:
+
+none
+
+[judge: what was solved, what waits on Jeremy, each fix that went ahead of his order, and the same thing two seats worded differently]
+
+<!-- fleet-readout-data sha256=1f5558bd46710125cdfbe0851a2417fadfc642b87e793e937dfcf44900365487
 {
  "generated": "2026-01-12T08:30:00Z",
  "schema": "fleet-readout.data/1",
@@ -123,6 +149,78 @@ The week used 41% of the weekly limit.
    ],
    "id": "waits",
    "title": "5. What waits on Jeremy"
+  },
+  {
+   "blocks": [
+    {
+     "columns": [
+      "topic",
+      "project",
+      "date",
+      "the decision",
+      "decided by"
+     ],
+     "kind": "table",
+     "rows": [
+      [
+       "backups",
+       "alpha",
+       "2026-01-08",
+       "ABC-DR-0031: The backup runs at 02:00",
+       "alpha-canonical"
+      ]
+     ]
+    },
+    {
+     "kind": "slot",
+     "prompt": "for each topic, what Jeremy is asked: confirm or reverse, in one plain line, and drop any row that decides nothing"
+    }
+   ],
+   "id": "provisional",
+   "title": "6. Provisional decisions, to confirm or reverse"
+  },
+  {
+   "blocks": [
+    {
+     "kind": "text",
+     "text": "Happened twice and still open:"
+    },
+    {
+     "columns": [
+      "project",
+      "the item"
+     ],
+     "kind": "table",
+     "rows": [
+      [
+       "alpha",
+       "2026-01-06, 2026-01-09: the spelling check refused a product name"
+      ]
+     ]
+    },
+    {
+     "kind": "text",
+     "text": "Closed with no change:"
+    },
+    {
+     "kind": "text",
+     "text": "none"
+    },
+    {
+     "kind": "text",
+     "text": "The same in several seats:"
+    },
+    {
+     "kind": "text",
+     "text": "none"
+    },
+    {
+     "kind": "slot",
+     "prompt": "what was solved, what waits on Jeremy, each fix that went ahead of his order, and the same thing two seats worded differently"
+    }
+   ],
+   "id": "friction",
+   "title": "7. Friction"
   }
  ],
  "verb": "week",

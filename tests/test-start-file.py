@@ -17,6 +17,7 @@ What is held:
 * The import of the machine's own rules is there unless startFileImport is false, and changes no line.
 * A number no line has fails the render, so a typo cannot leave a line loaded unnoticed.
 * Regenerating the config writes each default and keeps each value.
+* The render with every line on and home-sized values filled in is at most 12,000 characters.
 
 Skips where chezmoi is not installed.
 """
@@ -36,6 +37,13 @@ FULL = {
     "startFileOwnReposDir": '"~/work/mine/"',
     "startFileMemoryOff": "true",
     "startFileImport": "false",
+}
+LIMIT = 12000                   # characters, as rendered with every line on
+# Values as long as a home machine's: the longest the four fills are likely to be.
+HOME_SIZED = FULL | {
+    "startFileDecisionsDir": '"/home/someone/Devel/internal/records/docs/decisions/"',
+    "startFileOwnReposDir": '"/home/someone/Devel/mine/"',
+    "startFileImport": "true",
 }
 IMPORT = f"@{Path.home()}/.dotlocal/claude/CLAUDE.md"
 
@@ -143,6 +151,23 @@ def test_a_number_no_line_has_fails(tmp_path, number):
                    '{{ template "claude-start-file.md" . }}')
     assert done.returncode != 0
     assert f"startFileSkip names line {number}" in done.stderr
+
+
+def over(text, limit=LIMIT):
+    """How many characters `text` is over `limit`: zero or less when it fits."""
+    return len(text) - limit
+
+
+@pytest.mark.parametrize("length, refused", [(LIMIT, False), (LIMIT + 1, True)])
+def test_the_limit_refuses_one_character_over_and_passes_the_limit(length, refused):
+    assert (over("x" * length) > 0) is refused
+
+
+def test_the_start_file_fits_its_limit(tmp_path):
+    text = render(tmp_path, HOME_SIZED)
+    assert sorted(rules(text)) == list(range(1, LAST + 1)), "every line must be on for this measure"
+    assert over(text) <= 0, (f"the start file renders {len(text)} characters with every line on, "
+                             f"{over(text)} over the limit of {LIMIT}: cut a line, do not raise the limit")
 
 
 def regenerate(tmp, data):
