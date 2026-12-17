@@ -1,9 +1,10 @@
-# <domain> — the domain's half of ~/.claude/CLAUDE.md
+# <domain> — the domain's own rules, imported last by ~/.claude/CLAUDE.md
 
-Optional. The base's `~/.claude/CLAUDE.md` holds the operating standards true on any machine and
-imports this file after them. Put here only what is true of this domain: who the user is and what
-"good" means here (understanding or throughput), whether usage is a flat subscription or billed, how
-commits are signed and what a signing failure looks like, and any further imports (a private tooling
-list, a knowledge-base projection) as `@/absolute/path` lines. A file already kept by hand at
-`~/.claude/CLAUDE.md` is saved as `~/.claude/CLAUDE.md.before-base` on the base's first apply; move
-its domain-specific parts here.
+Optional. The base's `~/.claude/CLAUDE.md` is the start file, the numbered rules every session loads,
+and it imports this file last unless the machine's `startFileImport` is `false`. Put here only what is
+true of this domain and no skill or repository file can hold: who the user is and what "good" means
+here (understanding or throughput), whether usage is a flat subscription or billed, and how commits
+are signed. Keep it short: every session loads it. Where the start file already says a thing, say
+nothing. A machine that keeps no such file sets `startFileImport = false`. A file already kept by
+hand at `~/.claude/CLAUDE.md` is saved as `~/.claude/CLAUDE.md.before-base` on the base's first
+apply; move its domain-specific parts here.

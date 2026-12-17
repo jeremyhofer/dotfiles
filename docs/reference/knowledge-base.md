@@ -3,7 +3,8 @@
 `kb` manages a knowledge base: a directory of markdown records with YAML frontmatter and typed links
 between them. It scaffolds records with valid frontmatter, lints them, and generates the derived
 views, including the **projection**: the rules every agent session should load, flattened into one
-file that `~/.claude/CLAUDE.md` imports. `kb help` lists every command.
+file that a session can load. The base's `~/.claude/CLAUDE.md` does not import it; a machine's own
+`~/.dotlocal/claude/CLAUDE.md` can. `kb help` lists every command.
 
 A domain usually keeps its KB inside its notes repository (`<notes>/kb/`), so records are versioned
 and reviewed like the rest of its notes.
@@ -61,8 +62,9 @@ cannot be noticed from inside the task; procedure that a situation announces bel
    the regenerated `index/` together.
 
 5. **Load the projection in every session.** `kb project` writes `index/projections/CLAUDE.md`
-   (also `AGENTS.md` and `GEMINI.md`). The private layer's `~/.dotlocal/claude/CLAUDE.md`, which the
-   base's `~/.claude/CLAUDE.md` imports, imports it in turn:
+   (also `AGENTS.md` and `GEMINI.md`). The base loads none of it. A private layer's
+   `~/.dotlocal/claude/CLAUDE.md`, which the base's `~/.claude/CLAUDE.md` imports unless the machine
+   sets `startFileImport = false`, can import it in turn:
 
    ```markdown
    ## Standing rules

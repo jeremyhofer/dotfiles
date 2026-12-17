@@ -1,7 +1,7 @@
 # Tooling — public layer, the full reference
 
-Read on demand; `~/.claude/tooling.md`, which every session loads, is the one-line index of these tools.
-Each tool's `--help` is the authority where the two differ.
+A page to look tools up in; no session loads it. `~/.claude/tooling.md`, which no session loads either,
+is the one-line index of these tools. Each tool's `--help` is the authority where the two differ.
 
 Shipped by the dotfiles base; true on any machine it is installed on, including a
 managed machine with no private overlay. Never names a private tool. (Rationale and the incident that

@@ -35,3 +35,8 @@ Library/LaunchAgents/com.jeremyhofer.machine-snapshot.plist
 .config/systemd/user/scratch-expiring.service
 .config/systemd/user/scratch-expiring.timer
 .config/systemd/user/timers.target.wants/scratch-expiring.timer
+
+# The standards files retired 2026-12-17: ~/.claude/CLAUDE.md is the start file now, and nothing imports
+# these. Deleting them from the source does NOT remove them from a machine, and a deployed copy would
+# keep being read by anyone who opens it. The directory goes whole.
+.claude/standards

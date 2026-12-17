@@ -4,7 +4,8 @@
 # dependencies = ["pytest==8.4.2"]
 # ///
 """Tests for the start file, .chezmoitemplates/claude-start-file.md: the numbered rules every Claude Code
-session is to load, and the startFile* chezmoi data that fills and switches its lines.
+session loads, and the startFile* chezmoi data that fills and switches its lines. dot_claude/CLAUDE.md.tmpl,
+the source of ~/.claude/CLAUDE.md, includes it and nothing else.
 
 Run: python3 tests/apply-suites.py run suite-start-file
  or: uv run --script tests/test-start-file.py [-k <pattern>]
@@ -16,6 +17,8 @@ What is held:
 * Switching off any one line removes that line alone, and a heading only with its last line.
 * The import of the machine's own rules is there unless startFileImport is false, and changes no line.
 * A number no line has fails the render, so a typo cannot leave a line loaded unnoticed.
+* The rendered ~/.claude/CLAUDE.md is the base's marker line, then the start file with the machine's import.
+* The old standards files are gone from the source, and nothing imports them or the tool lists.
 * Regenerating the config writes each default and keeps each value.
 * The render with every line on and home-sized values filled in is at most 12,000 characters.
 
@@ -62,6 +65,17 @@ def chezmoi(tmp, data, *args, stdin=None):
 
 def render(tmp, data):
     done = chezmoi(tmp, data, "execute-template", '{{ template "claude-start-file.md" . }}')
+    assert done.returncode == 0, done.stderr
+    return done.stdout
+
+
+TARGET = ROOT / "dot_claude" / "CLAUDE.md.tmpl"
+MARKER = "<!-- dotfiles-base: ~/.claude/CLAUDE.md -->\n"
+
+
+def render_target(tmp, data):
+    """What chezmoi writes to ~/.claude/CLAUDE.md, rendered from the target's own source."""
+    done = chezmoi(tmp, data, "execute-template", stdin=TARGET.read_text())
     assert done.returncode == 0, done.stderr
     return done.stdout
 
@@ -151,6 +165,33 @@ def test_a_number_no_line_has_fails(tmp_path, number):
                    '{{ template "claude-start-file.md" . }}')
     assert done.returncode != 0
     assert f"startFileSkip names line {number}" in done.stderr
+
+
+def test_the_target_is_the_marker_then_the_start_file_and_its_import(tmp_path):
+    text = render_target(tmp_path, {})
+    assert text == MARKER + render(tmp_path, {})
+    assert text.endswith(f"\n\n{IMPORT}\n")
+    assert sorted(rules(text)) == [n for n in range(1, LAST + 1) if n not in (14, LAST)]
+
+
+def test_the_target_follows_the_machines_values(tmp_path):
+    text = render_target(tmp_path, FULL)
+    assert text == MARKER + render(tmp_path, FULL)
+    assert sorted(rules(text)) == list(range(1, LAST + 1))
+    assert "@" not in text
+
+
+def test_the_target_holds_no_other_text():
+    lines = [line for line in TARGET.read_text().splitlines() if line.strip()]
+    assert lines == [MARKER.strip(), '{{ template "claude-start-file.md" . -}}']
+
+
+def test_nothing_imports_the_retired_standards_or_the_tool_lists():
+    assert not (ROOT / "dot_claude" / "standards").exists()
+    import_line = re.compile(r"^@.*$", re.M)
+    for text in (TARGET.read_text(), (ROOT / ".chezmoitemplates" / "claude-start-file.md").read_text()):
+        for found in import_line.findall(text):
+            assert found.endswith(".dotlocal/claude/CLAUDE.md"), found
 
 
 def over(text, limit=LIMIT):
