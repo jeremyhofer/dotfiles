@@ -1,0 +1,172 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.15"
+# dependencies = ["pytest==8.4.2"]
+# ///
+"""Tests for the start file, .chezmoitemplates/claude-start-file.md: the numbered rules every Claude Code
+session is to load, and the startFile* chezmoi data that fills and switches its lines.
+
+Run: python3 tests/apply-suites.py run suite-start-file
+ or: uv run --script tests/test-start-file.py [-k <pattern>]
+
+What is held:
+
+* With no data set, lines 14 and 33 stay out, line 3 names no folder, and every other line is there.
+* Each value reaches its own line and no other.
+* Switching off any one line removes that line alone, and a heading only with its last line.
+* The import of the machine's own rules is there unless startFileImport is false, and changes no line.
+* A number no line has fails the render, so a typo cannot leave a line loaded unnoticed.
+* Regenerating the config writes each default and keeps each value.
+
+Skips where chezmoi is not installed.
+"""
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+CHEZMOI = shutil.which("chezmoi")
+LAST = 33
+FULL = {
+    "startFileDecisionsDir": '"~/work/decisions/"',
+    "startFileOwnReposDir": '"~/work/mine/"',
+    "startFileMemoryOff": "true",
+    "startFileImport": "false",
+}
+IMPORT = f"@{Path.home()}/.dotlocal/claude/CLAUDE.md"
+
+pytestmark = pytest.mark.skipif(CHEZMOI is None, reason="chezmoi not installed")
+
+
+def chezmoi(tmp, data, *args, stdin=None):
+    """Run chezmoi against this source with a scratch config and state, holding `data` as TOML."""
+    config = tmp / "chezmoi.toml"
+    lines = [f"    {key} = {value}" for key, value in data.items()]
+    config.write_text("\n".join(["[data]", *lines, ""]))
+    command = [CHEZMOI, "--config", str(config), "--source", str(ROOT),
+               "--persistent-state", str(tmp / "state.db"), *args]
+    return subprocess.run(command, input=stdin, capture_output=True, text=True)
+
+
+def render(tmp, data):
+    done = chezmoi(tmp, data, "execute-template", '{{ template "claude-start-file.md" . }}')
+    assert done.returncode == 0, done.stderr
+    return done.stdout
+
+
+def rules(text):
+    """Each numbered line's whole text, by number."""
+    found = {}
+    for part in re.split(r"\n(?=\d+\. |\n)", text):
+        match = re.match(r"(\d+)\. ", part)
+        if match:
+            found[int(match.group(1))] = part.rstrip("\n")
+    return found
+
+
+def headings(text):
+    return re.findall(r"^\*\*(.+)\*\*$", text, re.M)
+
+
+def test_no_data_leaves_out_what_needs_a_value(tmp_path):
+    text = render(tmp_path, {})
+    assert sorted(rules(text)) == [n for n in range(1, LAST + 1) if n not in (14, LAST)]
+    assert rules(text)[3].endswith("if it has any.")
+    assert "Before you finish" not in headings(text)
+
+
+def test_every_value_set_gives_every_line(tmp_path):
+    text = render(tmp_path, FULL)
+    assert sorted(rules(text)) == list(range(1, LAST + 1))
+    assert "`~/work/decisions/`" in rules(text)[3]
+    assert "`~/work/mine/`" in rules(text)[14]
+    assert text.count("~/work/") == 2
+
+
+@pytest.mark.parametrize("data", [{}, FULL])
+def test_the_text_is_clean(tmp_path, data):
+    text = render(tmp_path, data)
+    assert "{{" not in text and "<no value>" not in text
+    assert "\n\n\n" not in text
+    assert text.endswith("\n") and not text.endswith("\n\n")
+
+
+@pytest.mark.parametrize("data", [{}, {"startFileImport": "true"}])
+def test_the_import_is_the_last_line_unless_switched_off(tmp_path, data):
+    text = render(tmp_path, data)
+    assert text.endswith(f"\n\n{IMPORT}\n")
+    assert text.count("@") == 1
+
+
+def test_switching_the_import_off_removes_it_alone(tmp_path):
+    values = {key: value for key, value in FULL.items() if key != "startFileImport"}
+    assert render(tmp_path, values) == f"{render(tmp_path, FULL)}\n{IMPORT}\n"
+    assert "@" not in render(tmp_path, FULL)
+
+
+def test_the_goal_replaces_line_4_alone(tmp_path):
+    before, after = (rules(render(tmp_path, data)) for data in
+                     (FULL, FULL | {"startFileGoal": '"Give the result first."'}))
+    assert after[4] == "4. Give the result first."
+    assert [n for n in before if before[n] != after[n]] == [4]
+
+
+@pytest.mark.parametrize("number", range(1, LAST + 1))
+def test_one_line_switched_off_removes_that_line_alone(tmp_path, number):
+    before = render(tmp_path, FULL)
+    after = render(tmp_path, FULL | {"startFileSkip": f"[{number}]"})
+    expected = rules(before)
+    del expected[number]
+    assert rules(after) == expected
+    gone = set(headings(before)) - set(headings(after))
+    assert gone == ({"Before you finish"} if number == LAST else set())
+
+
+@pytest.mark.parametrize("number", range(1, LAST + 1))
+def test_one_line_left_alone_keeps_its_own_heading_and_no_other(tmp_path, number):
+    full = render(tmp_path, FULL)
+    own = headings(full[:full.index(f"\n{number}. ")])[-1]
+    others = [n for n in range(1, LAST + 1) if n != number]
+    text = render(tmp_path, FULL | {"startFileSkip": str(others)})
+    assert headings(text) == [own]
+    assert list(rules(text)) == [number]
+    assert "\n\n\n" not in text
+
+
+@pytest.mark.parametrize("number", [0, LAST + 1])
+def test_a_number_no_line_has_fails(tmp_path, number):
+    done = chezmoi(tmp_path, {"startFileSkip": f"[{number}]"}, "execute-template",
+                   '{{ template "claude-start-file.md" . }}')
+    assert done.returncode != 0
+    assert f"startFileSkip names line {number}" in done.stderr
+
+
+def regenerate(tmp, data):
+    base = {"domain": '"personal"', "overlayRepo": '""', "dpi": '"120"'}
+    done = chezmoi(tmp, base | data, "execute-template", "--init", "--no-tty",
+                   stdin=(ROOT / ".chezmoi.toml.tmpl").read_text())
+    assert done.returncode == 0, done.stderr
+    return [line.strip() for line in done.stdout.splitlines()]
+
+
+def test_regenerating_the_config_writes_the_defaults(tmp_path):
+    lines = regenerate(tmp_path, {})
+    for expected in ("startFileSkip = []", 'startFileGoal = ""', 'startFileDecisionsDir = ""',
+                     'startFileOwnReposDir = ""', "startFileMemoryOff = false",
+                     "startFileImport = true"):
+        assert expected in lines
+
+
+def test_regenerating_the_config_keeps_the_values(tmp_path):
+    values = FULL | {"startFileSkip": "[7, 28]", "startFileGoal": '"Give the result first."'}
+    lines = regenerate(tmp_path, values)
+    for key, value in values.items():
+        assert f"{key} = {value}" in lines
+
+
+if __name__ == "__main__":
+    sys.exit(pytest.main([__file__, "-q", *sys.argv[1:]]))
