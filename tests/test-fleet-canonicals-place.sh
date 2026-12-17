@@ -48,9 +48,16 @@ setup() {
   # The machine's own config file must not leak in; the cases that test the file write their own.
   export FLEET_CANONICALS_CONFIG="$TMP/case/no-config"
   unset FLEET_HUB FLEET_STAGE_CHECK
+  # The list of the handoff's parts is a fixture with names of its own, so a case passes only when
+  # `stage` reads the names from the file it is pointed at.
+  FORMS="$TMP/case/forms.json"
+  printf '{"forms": {"handoff": {"parts": ["First part", "Second part", "Third part"], "max_lines": 20}}}\n' > "$FORMS"
+  export HANDING_OVER_WORK_FORMS="$FORMS"
 }
+# A handoff in the form of the fixture list: each part a heading with a line under it.
 handoff() { # <file> <supersedes or ''>
-  { printf '# Park\n\n'; [ -n "$2" ] && printf '**Parked.** Supersedes `%s`.\n' "$2"; printf '\nbody\n'; } > "$1"
+  { printf '# Park\n\n'; [ -n "$2" ] && printf '**Parked.** Supersedes `%s`.\n' "$2"
+    printf '\n## First part\nbody\n\n## Second part\nbody\n\n## Third part\nbody\n'; } > "$1"
 }
 commits() { git -C "$R" rev-list --count HEAD; }
 lint_head() { # the latest commit's message passes commit-msg-lint; its findings go to $lint_out
@@ -430,6 +437,153 @@ SRC="$TMP/case/draft.md"; handoff "$SRC" ''
 out=$("$TOOL" stage beta-canonical "$SRC" 2>&1); rc=$?
 [ "$rc" -ne 0 ] && [ -z "$(find "$STG" -name '*.md')" ] \
   && ok "reads stage-check from the config file" || bad "the config file's stage-check was not run" "rc=$rc: $out"
+
+# `stage` refuses a draft that lacks the form the list names, so its author fixes it while the draft
+# is still theirs. Each refusal case differs from a good draft by one defect.
+BP=2026-09-01-0900-alpha-canonical-park.md
+prep() { # a fresh world, the pointer on a placed handoff, and the draft's path in $SRC
+  setup
+  SRC="$TMP/case/draft.md"; PTR="$STATE/alpha-canonical.handoff"
+  printf '%s\n# set-at 1000000000\n' "$HO/$BP" > "$PTR"
+}
+sec() { printf '\n%s %s\n' "$1" "$2"; [ -n "${3:-}" ] && printf '%s\n' "$3"; return 0; }
+draft() { # <section text>...: the draft in $SRC, naming its predecessor
+  { printf '# Park\n\nSupersedes `%s`.\n' "$BP"; for t in "$@"; do printf '%s\n' "$t"; done; } > "$SRC"
+}
+longtail() { for i in $(seq 1 30); do echo "line $i"; done; }
+# Start from the same state each time, so a draft wrongly staged cannot change the next case.
+reset() { rm -f "${STG:?}"/*; printf '%s\n# set-at 1000000000\n' "$HO/$BP" > "$PTR"; }
+# The draft in $SRC must be refused, with the text $2 in the message, nothing staged and the pointer as it was.
+refused() { # <label> <text> [stage options]
+  reset
+  out=$("$TOOL" stage alpha-canonical "$SRC" "${@:3}" 2>&1); rc=$?
+  [ "$rc" -ne 0 ] && [ -z "$(find "$STG" -name '*.md')" ] && [ "$(cat "$PTR")" = "$(printf '%s\n# set-at 1000000000' "$HO/$BP")" ] \
+    && has "$out" "$2" && ok "$1" || bad "$1" "rc=$rc: $out"
+}
+prep
+good1=$(sec '##' 'First part' 'x'); good2=$(sec '##' 'Second part' 'x'); good3=$(sec '##' 'Third part' 'x')
+
+printf '\n== stage refuses a draft that is not in the handoff form ==\n'
+draft "$good1" "$good3"
+refused "a missing part is refused, and named" 'Second part'
+draft "$good1" "$good2" "$(sec '##' 'Third part')"
+refused "an empty section is refused, and named" 'Third part'
+draft "$good1" "$good2" "$(sec '##' 'Third part' '   ')"
+refused "a section of blank lines is empty" 'Third part'
+draft "$good3" "$good2" "$good1"
+refused "parts out of order are refused" 'order'
+draft "$good1" "$good2" "$good3" "$(longtail)"
+refused "a draft over the line limit is refused, giving its count and the limit" 'has 42 lines'
+has "$out" 'at most 20' && ok "and the limit" || bad "the limit is not stated" "$out"
+draft "$good1" "$good2" "$(sec '#' 'Third part' 'x')"
+refused "a part at heading level 1 does not count" 'Third part'
+draft "$good1" "$good2" "$(sec '#####' 'Third part' 'x')"
+refused "a part at heading level 5 does not count" 'Third part'
+draft "$good1" "$good2" "$(sec '##' 'Third parts' 'x')"
+refused "a heading that only starts with the part's name does not count" 'Third part'
+draft "$good1" "$good2" "$(sec '##' 'Third part: x' 'x')"
+refused "a heading with more words than the part's name does not count" 'Third part'
+draft "$good1" "$good2" '```' "$(sec '##' 'Third part' 'x')" '```'
+refused "a part heading inside a fenced code block does not count" 'Third part'
+draft "$good1" "$good2" '~~~~' "$(sec '##' 'Third part' 'x')" '~~~' "$(sec '##' 'Third part' 'x')" '~~~~'
+refused "a shorter fence inside a longer one does not close it" 'Third part'
+refused "a checkpoint is checked as well as a park" 'Third part' --kind checkpoint
+# A section ends at the next heading of its own level or higher, so a part's only content cannot be a sibling heading.
+draft "$good1" "$good2" "$(sec '##' 'Third part')" "$(sec '##' 'Another' 'x')"
+refused "a part followed straight away by another heading is empty" 'Third part'
+# Every problem is reported in one message.
+draft "$(sec '##' 'First part')" "$good3" "$(longtail)"
+out=$("$TOOL" stage alpha-canonical "$SRC" 2>&1); rc=$?
+[ "$rc" -ne 0 ] && has "$out" 'First part' && has "$out" 'Second part' && has "$out" 'has 3[0-9] lines' && has "$out" 'handing-over-work' \
+  && ok "reports an empty part, a missing part and the line count together" || bad "reported only some of the problems" "rc=$rc: $out"
+
+printf '\n== stage accepts a draft in the handoff form ==\n'
+prep; draft "$good1" "$good2" "$good3"
+reset; out=$("$TOOL" stage alpha-canonical "$SRC" 2>&1); rc=$?
+[ "$rc" -eq 0 ] && [ -n "$(find "$STG" -name '*-alpha-canonical-park.md')" ] \
+  && ok "stages a draft that has every part in order" || bad "refused a draft in the form" "rc=$rc: $out"
+prep
+draft "$(sec '###' 'FIRST PART' 'x')" "$(sec '####' 'second part' 'x')" "$(sec '##' 'Third part' 'none')" "$(sec '##' 'An extra heading' 'y')" "$(sec '###' 'A subheading' 'z')" \
+  "$(longtail | head -2)" "$(printf '\n\n\n\n\n\n\n\n\n\n\n\n')"
+printf '   \n\t\n' >> "$SRC"
+reset; out=$(FLEET_STAGE_STAMP=2026-09-28-1000 "$TOOL" stage alpha-canonical "$SRC" --kind checkpoint 2>&1); rc=$?
+[ "$rc" -eq 0 ] && [ -f "$STG/2026-09-28-1000-alpha-canonical-checkpoint.md" ] \
+  && ok "accepts levels 3 and 4, any case, a section of only none, other headings, and trailing blank lines past the limit" \
+  || bad "refused a draft in the form" "rc=$rc: $out"
+prep
+draft "$good1" "$(sec '##' 'Second part')" "$(sec '###' 'A subsection' 'only this')" "$good3"
+out=$("$TOOL" stage alpha-canonical "$SRC" 2>&1); rc=$?
+[ "$rc" -eq 0 ] && ok "a part whose content is a subsection under a deeper heading is not empty" || bad "refused a part holding a subsection" "rc=$rc: $out"
+prep
+{ printf '# Park\n\nSupersedes `%s`.\n' "$BP"; sec '##' 'First part' 'x'; sec '##' 'Second part' 'x'; printf '\n```\n'; sec '##' 'Third part' 'in a fence'; printf '```\n'; sec '##' 'Third part' 'x'; } > "$SRC"
+reset; out=$("$TOOL" stage alpha-canonical "$SRC" 2>&1); rc=$?
+[ "$rc" -eq 0 ] && ok "a fenced heading is skipped and the real one after it counts" || bad "refused a draft with a fenced example" "rc=$rc: $out"
+prep
+{ printf '# Park\n\nSupersedes `%s`.\n' "$BP"; sec '##' 'First part' 'x'; printf '\n```\n## Second part\n```\n'; sec '##' 'Second part' 'x'; sec '##' 'Third part' 'x'; } > "$SRC"
+reset; out=$("$TOOL" stage alpha-canonical "$SRC" 2>&1); rc=$?
+[ "$rc" -eq 0 ] && has "$(cat "$STG"/*alpha-canonical-park.md)" 'Second part' && ok "a fence inside a part's section is content, and does not end it" || bad "refused a fence inside a section" "rc=$rc: $out"
+
+printf '\n== stage reads the names and the limit only from the list ==\n'
+prep; draft "$good1" "$good2" "$good3"
+printf '{"forms": {"handoff": {"parts": ["First part", "Second part", "Third part"], "max_lines": 5}}}\n' > "$FORMS"
+refused "a smaller limit in the list refuses the same draft" 'at most 5'
+printf '{"forms": {"handoff": {"parts": ["Alpha", "Beta"], "max_lines": 20}, "order": {"parts": ["Why"]}}}\n' > "$FORMS"
+refused "other names in the list are the ones required" 'Alpha'
+has "$out" 'Beta' && ok "and each is named" || bad "the second name is missing" "$out"
+for broken in '' 'not json' '[]' '{"forms": {}}' '{"forms": {"handoff": {"parts": []}}}' '{"forms": {"handoff": {"parts": ["a"]}}}' \
+  '{"forms": {"handoff": {"parts": ["a"], "max_lines": "ten"}}}' '{"forms": {"handoff": {"parts": [1], "max_lines": 9}}}' \
+  '{"forms": {"handoff": {"parts": ["a"], "max_lines": 0}}}'; do
+  printf '%s' "$broken" > "$FORMS"
+  refused "a list that cannot be used (${broken:-empty file}) refuses, naming the file" "$FORMS"
+done
+export HANDING_OVER_WORK_FORMS="$TMP/case/no-such-list.json"
+refused "a missing list refuses, naming the file it needs, and moves no pointer" 'no-such-list.json'
+has "$out" 'handing-over-work' && ok "and the skill" || bad "no pointer to the skill" "$out"
+# The unreadable case is not reachable when the tests run as root, so it is skipped there.
+if [ "$(id -u)" -ne 0 ]; then
+  printf '{}' > "$TMP/case/locked.json"; chmod 000 "$TMP/case/locked.json"; export HANDING_OVER_WORK_FORMS="$TMP/case/locked.json"
+  refused "a list that cannot be read refuses, naming the file" 'locked.json'
+  chmod 600 "$TMP/case/locked.json"
+fi
+# With no variable, the list is where the tool's other config is: under XDG_CONFIG_HOME, else ~/.config.
+unset HANDING_OVER_WORK_FORMS
+mkdir -p "$TMP/case/xdg/handing-over-work"
+printf '{"forms": {"handoff": {"parts": ["First part", "Second part", "Third part"], "max_lines": 20}}}\n' > "$TMP/case/xdg/handing-over-work/forms.json"
+reset; out=$(XDG_CONFIG_HOME="$TMP/case/xdg" "$TOOL" stage alpha-canonical "$SRC" 2>&1); rc=$?
+[ "$rc" -eq 0 ] && ok "with no variable, the list is read from the config directory" || bad "default list path not read" "rc=$rc: $out"
+prep; draft "$good1" "$good2" "$good3"; unset HANDING_OVER_WORK_FORMS
+reset; out=$(XDG_CONFIG_HOME="$TMP/case/empty-xdg" "$TOOL" stage alpha-canonical "$SRC" 2>&1); rc=$?
+[ "$rc" -ne 0 ] && has "$out" 'empty-xdg/handing-over-work/forms.json' && ok "with no list there, it refuses naming the default path" || bad "default path not named" "rc=$rc: $out"
+reset; out=$(env -u XDG_CONFIG_HOME HOME="$TMP/case/empty-home" "$TOOL" stage alpha-canonical "$SRC" 2>&1); rc=$?
+[ "$rc" -ne 0 ] && has "$out" 'empty-home/.config/handing-over-work/forms.json' && ok "and under the home directory when XDG_CONFIG_HOME is unset" || bad "home default not named" "rc=$rc: $out"
+
+printf '\n== stage with the shipped list ==\n'
+prep
+export HANDING_OVER_WORK_FORMS="$(cd "$(dirname "$0")/.." && pwd)/dot_config/handing-over-work/forms.json"
+handoff "$SRC" "$BP"
+refused "a draft without the shipped list's parts is refused, naming the first" 'What follows'
+{ printf '# Park\n\nSupersedes `%s`.\n' "$BP"; for p in 'What follows' 'Read first' 'Next step' 'Not written elsewhere'; do sec '##' "$p" x; done; } > "$SRC"
+reset; out=$("$TOOL" stage alpha-canonical "$SRC" 2>&1); rc=$?
+[ "$rc" -eq 0 ] && ok "a draft with the shipped list's four parts is staged" || bad "the shipped list refused a good draft" "rc=$rc: $out"
+
+printf '\n== the form check runs after the canonical check and before the configured check ==\n'
+prep
+draft
+out=$("$TOOL" stage no-such-canonical "$SRC" 2>&1); rc=$?
+[ "$rc" -ne 0 ] && has "$out" 'not a declared canonical' && ok "an unknown canonical is refused first" || bad "form check ran before the canonical check" "rc=$rc: $out"
+out=$("$TOOL" stage alpha-canonical "$TMP/case/no-such-draft.md" 2>&1); rc=$?
+[ "$rc" -ne 0 ] && has "$out" 'no such file' && ok "a missing draft file is refused first" || bad "no file message" "rc=$rc: $out"
+printf '#!/bin/sh\ntouch "%s"\n' "$TMP/case/check-ran" > "$TMP/case/check"; chmod +x "$TMP/case/check"
+export FLEET_STAGE_CHECK="$TMP/case/check"
+refused "a draft without the form is refused ..." 'First part'
+[ ! -e "$TMP/case/check-ran" ] && ok "... before the configured check runs" || bad "the configured check ran first"
+draft "$good1" "$good2" "$good3"
+reset; out=$("$TOOL" stage alpha-canonical "$SRC" 2>&1); rc=$?
+[ "$rc" -eq 0 ] && [ -e "$TMP/case/check-ran" ] && ok "a draft in the form goes on to the configured check" || bad "the configured check did not run" "rc=$rc: $out"
+
+printf '\n== the help says stage checks the form ==\n'
+help=$("$TOOL" --help 2>&1)
+has "$help" 'HANDING_OVER_WORK_FORMS' && has "$help" 'handing-over-work' && ok "the help names the list, its variable and the skill" || bad "help omits the form check" "$help"
 
 # `place` removes a staging copy once nothing can need it, and only then. 199 had accumulated in
 # staging on 2026-11-03, 64 of them differing from their placed copy because the placed copy was

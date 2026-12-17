@@ -32,6 +32,18 @@ Entries are newest first.
 
 ---
 
+## 2026-12-16 (handing-over-work: one page for the forms, places and checks; nothing to do)
+
+Nothing to do. The new skill `handing-over-work` holds the five forms that work passes in (order, plan,
+report, review, handoff), the four places it is kept, and the rule that each thing is checked once. The
+names of the parts are in `~/.config/handing-over-work/forms.json`, which the three tools below read.
+Two skills change with it. `parking-and-handoff`: a handoff is one page, the state of each piece of work
+goes in its tracker entry, and the kickoff block is gone. `register-standard`: an entry closes on a
+written `**Proof:**` line, and no fresh reviewer reads every entry at its close. A private layer's own
+half of either skill may still describe the old way.
+
+---
+
 ## 2026-12-16 (claude-dispatch-hook: `--order` refuses a dispatch with no "Done when"; nothing happens until a private layer adds it)
 
 **Nothing happens until a private layer adds `--order`; ACTION where you want it.** In the settings
@@ -60,6 +72,20 @@ are read from `~/.config/handing-over-work/forms.json` (override: `HANDING_OVER_
 register that opted in fails with a finding naming that file when it is missing. Everywhere the tool,
 and `register list --json`, read "Definition of done", they now read the list's name too; an entry
 with both headings is a finding. Skill `handing-over-work` explains the parts.
+
+---
+
+## 2026-12-16 (fleet-canonicals stage refuses a handoff that lacks the form; nothing to do)
+
+Nothing to do, but a session on an adopted machine now has its next handoff refused if it is not in
+the form. `fleet-canonicals stage` checks every draft, park or checkpoint, against the handoff form in
+`~/.config/handing-over-work/forms.json`. It refuses a draft with no heading (level 2 to 4, any case)
+for a part, an empty part ("none" is enough), parts out of order, or more lines than `max_lines`
+(trailing blank lines are not counted). The message lists every problem at once and points to the
+skill `handing-over-work`. Nothing is staged and no pointer moves. If the list file is missing or
+unusable, `stage` refuses and names the file; the list deploys with the tool.
+`HANDING_OVER_WORK_FORMS` names another list. `handoff --set`, `place`, stubs and first-launch
+handoffs are unchanged.
 
 ---
 

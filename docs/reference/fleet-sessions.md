@@ -213,7 +213,14 @@ From inside a sandbox, `request init <name> --handoff <kickoff>` carries the pat
    checkpoint). The tool copies it to `$FLEET_STATE/handoff-staging/<stamp>-<name>-park.md`, points
    `<name>` at that copy with a fresh `set-at`, and prints `staged`, `pointer` and `place it with`
    lines. It refuses a draft with no `Supersedes` line naming the current handoff, printing the
-   line to add, and never overwrites a staged file. When `stage-check` is configured it runs that
+   line to add, and never overwrites a staged file. It also refuses a draft that is not in the
+   handoff form, listing every problem at once: each part named in `forms.handoff.parts` must be a
+   heading of level 2 to 4 (any case, not inside a fenced block), in that order, with something
+   under it ("none" will do), and the draft may have at most `forms.handoff.max_lines` lines,
+   trailing blank lines not counted. The names and the limit come from
+   `~/.config/handing-over-work/forms.json` (`HANDING_OVER_WORK_FORMS` names another); a list that is
+   missing or unusable refuses every `stage`, naming the file. The skill `handing-over-work`
+   explains the form. When `stage-check` is configured it runs that
    check on the draft first and refuses on a non-zero exit, printing the check's findings: fix the
    draft and stage again. Nothing is staged and no pointer moves on a refusal. The draft can then
    be discarded.
