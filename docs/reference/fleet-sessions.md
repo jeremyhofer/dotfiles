@@ -215,6 +215,45 @@ tells the successor to read the kickoff first. A pointer naming any other file i
 From inside a sandbox, `request init <name> --handoff <kickoff>` carries the path to the runner;
 `up --force` would also start the seat, but only from a terminal, since the queue refuses it.
 
+### What a seat can reach: `access`
+
+The record's `canonicalWrites` (project names) and `canonicalData` (directories) become part of a seat's
+launch settings. Claude Code merges lists across settings layers, so a launch can't shrink a shared grant
+by listing less. Only a deny subtracts, and a deny beats every allow. The sandbox binds Bash only; the `Edit`
+and `Write` tools ignore it and need a `permissions.deny` rule. So a launch does this for seat S:
+
+- It adds each folder S writes to `permissions.additionalDirectories` and `sandbox.filesystem.allowWrite`. The
+  launch directory needs no entry. A folder that does not exist on this machine is left out of both.
+- It refuses each repository and data folder the record gives to another seat in two lists:
+  `sandbox.filesystem.denyWrite` (for Bash) and `permissions.deny` as `Edit(//abs/path/**)` (for the file tools).
+  A missing path stays in the `Edit` denies only, since the sandbox makes a placeholder for a path it denies.
+- It never refuses the repository that holds S's own launch directory, because a coordinating seat may start in
+  another seat's repository.
+- In each repository S writes it refuses `.git/hooks` and `.git/config` the same two ways. It does this also for
+  a launch directory that is itself listed, since that changes nothing else.
+- It refuses the launch, naming both paths, when a refusal would close a folder S writes, or S's own launch
+  directory.
+- It appends all of this to the seat's launch file and the request-queue grants, and replaces nothing. A record in
+  which no seat declares either key gives the settings it gave before.
+
+`fleet-canonicals access <name>` prints this for any declared seat, from the same function the launch uses:
+the writable folders, what is refused in each way, the commands outside the sandbox, the network hosts and the
+allow rules, each with its source (the record, the seat's launch file, the queue, or the launcher). It then shows
+apart what a launch does not pass: the grants in `~/.claude/settings.json` (`FLEET_USER_SETTINGS` moves it) and
+in the launch directory's and its repository root's `.claude/settings.local.json` and `.claude/settings.json`.
+`init --dry-run <name>` prints the same first, even for a seat it then refuses because the seat has run before.
+
+`access --all --save <file>` writes every declared seat's access, shared grants included, as JSON.
+`access --compare <before> <after>` prints per seat what it gains and then what it loses. A new allowed path,
+directory, command, host or allow rule is a gain, and so is a refusal that went away. A new seat is a gain, a
+gone seat is shown, and a gain in the shared user settings counts. It exits 1 when anything gained, 0 when
+nothing did, and 2 when a file can't be read. Run it before and after a change to the record, a launch file or
+the shared settings.
+
+**What it cannot see:** the managed settings an administrator sets, the sandbox's built-in write allowances, hooks,
+plugins and environment variables, a rule added in a running session, and the settings files of directories other
+than the launch directory and its repository root.
+
 ### The hub's own handoff
 
 1. Read the current pointer: `fleet-canonicals handoff <hub>` prints the file the hub started from.
@@ -705,7 +744,7 @@ earlier one.
    from a terminal: it should fail there with `Read-only file system` or `Operation not permitted`,
    which is what shows the check can tell the two apart.
 5. **Optionally, add the domain's halves of the skills** at `~/.dotlocal/skills/<skill>.md` for
-   `parking-and-handoff`, `canonical-takeover`, `fleet-messaging` and `kb-tier0-writes`: the hub's
+   `parking-and-handoff`, `canonical-takeover` and `fleet-messaging`: the hub's
    name, the handoffs repository, whether messaging exists, who places on this machine and when.
    Each completes its skill and does not restate it. Check: the skill's last section names the file,
    and a session that loads the skill quotes it.

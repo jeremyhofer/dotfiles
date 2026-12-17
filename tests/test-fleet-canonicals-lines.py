@@ -71,9 +71,9 @@ DIRECTOR_OWN = "entries in a piece of work's history, the checks it orders and i
 
 def seat(proj, canonical, extra=(), launch=None):
     lines = "".join("    %s\n" % l for l in extra)
-    return ("  %s:\n    scope: %s\n    canonical: %s\n    canonicalIdentity: \"the seat for %s\"\n"
+    return ("  %s:\n    path: %s\n    scope: %s\n    canonical: %s\n    canonicalIdentity: \"the seat for %s\"\n"
             "    canonicalLaunchDir: %s\n    canonicalLaunchModel: opus\n    canonicalMachines: [%s]\n%s"
-            % (proj, launch or proj, canonical, proj, launch or proj, T.HOST, lines))
+            % (proj, launch or proj, launch or proj, canonical, proj, launch or proj, T.HOST, lines))
 
 
 def fleet_text(**over):
@@ -97,8 +97,15 @@ def fleet_text(**over):
     }
     for k, v in over.items():
         seats[k] = (seats[k][0], v)
-    return T.RECORD_HEAD + "".join(seat(p, c, e) for p, (c, e) in seats.items()) + "".join(
-        "  %s:\n    scope: %s\n" % (n, n) for n in ("shared",))
+    return with_paths(T.RECORD_HEAD + "".join(seat(p, c, e) for p, (c, e) in seats.items()))
+
+
+def with_paths(text):
+    """TEXT with an entry for each repository that a seat may write and that the record lacks, because a launch
+    refuses a repository with no path (tests/test-fleet-canonicals-access.py)."""
+    have = set(re.findall(r"(?m)^  ([\w-]+):$", text))
+    named = [n.strip() for l in re.findall(r"canonicalWrites: \[([^\]]*)\]", text) for n in l.split(",")]
+    return text + "".join("  %s:\n    path: %s\n    scope: %s\n" % (n, n, n) for n in dict.fromkeys(named) if n not in have)
 
 
 NAMES = ["ops-director", "plat-manager", "atlas-builder", "bolt-builder", "solo-seat", "free-seat"]
@@ -253,13 +260,12 @@ def test_the_independent_role_loads_none_of_the_lines(fl):
 
 def test_plurals_and_lists_read_right_for_one_and_for_several(fl):
     fl.record(fleet_text(
-        plat=["canonicalRole: program-manager", "canonicalWrites: [plat, tools, extra]"],
-        solo=["canonicalRole: project", "canonicalWrites: [solo, shared, tools2]", "canonicalData: [~/d/a, ~/d/b, ~/d/c]"]))
-    # tools2 is not a project, but the launcher reads the declaration, and --check is the place that refuses it
+        plat=["canonicalRole: program-manager", "canonicalWrites: [plat, more, extra]"],
+        solo=["canonicalRole: project", "canonicalWrites: [solo, shared, tools]", "canonicalData: [~/d/a, ~/d/b, ~/d/c]"]))
     r, got = launch_one(fl, "plat-manager")
-    assert "You may write `plat`, `tools` and `extra` and no others." in got, got
+    assert "You may write `plat`, `more` and `extra` and no others." in got, got
     r, got = launch_one(fl, "solo-seat")
-    assert "You may write `solo`, `shared` and `tools2` and no others. You look after the data in `~/d/a`, `~/d/b` and `~/d/c`." in got, got
+    assert "You may write `solo`, `shared` and `tools` and no others. You look after the data in `~/d/a`, `~/d/b` and `~/d/c`." in got, got
 
 
 # ============================================================================== records without roles, and the unchanged paths
@@ -405,7 +411,7 @@ def test_a_fork_carries_the_same_file_up_does_and_refuses_the_same_faults(fx, rs
     rec = fl.d / "fork.yaml"
     body = T.RECORD_HEAD + "".join([
         T.seat_yaml("one", "one", "one-canonical", "one", "fable",
-                    "    canonicalRole: project\n    canonicalWrites: [one]\n    canonicalContext: solo.md\n"),
+                    "    path: one\n    canonicalRole: project\n    canonicalWrites: [one]\n    canonicalContext: solo.md\n"),
         T.seat_yaml("two", "two", "two-canonical", "two", "fable", "    canonicalRole: director\n    canonicalOwnFiles: its lists\n"),
         T.seat_yaml("three", "three", "three-canonical", "three", "fable", "    canonicalRole: independent\n")])
     rec.write_text(body)
@@ -462,7 +468,7 @@ def realistic_fleet():
                                       "canonicalData: [~/data/%s-one, ~/data/%s-two, ~/data/%s-three]" % ((b.split("-")[0],) * 3),
                                       "canonicalRegister: ~/work/platform/docs/register/%s/" % b.split("-")[0],
                                       "canonicalDecisions: ~/work/platform/docs/decisions/%s/" % b.split("-")[0]])
-    text = T.RECORD_HEAD + "".join(seat(p, c, e) for p, (c, e) in seats.items())
+    text = with_paths(T.RECORD_HEAD + "".join(seat(p, c, e) for p, (c, e) in seats.items()))
     return text, [c for c, _ in seats.values()], list(seats)
 
 
