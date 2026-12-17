@@ -96,6 +96,25 @@ def test_done_is_the_first_sentence_whitespace_collapsed(root):
     assert out[1]["done"] == ""
 
 
+def test_done_reads_the_list_s_name_as_another_name_for_the_section(tmp_path, monkeypatch):
+    # The names come from the list the handing-over tools share; a missing list leaves only
+    # today's heading, and an entry with both headings reads the older one.
+    r = tmp_path / "docs" / "register"
+    entry(r, "ABC-0001", "active", "New name",
+          body="### Done when\n\nIt ships. Then more.\n\n### Tasks\n")
+    entry(r, "ABC-0002", "active", "Both",
+          body="### Definition of done\n\nOld.\n\n### Done when\n\nNew.\n")
+    forms = tmp_path / "forms.json"
+    forms.write_text('{"required": {"active_entry": "Done when", "closed_entry": "Proof"}}')
+    monkeypatch.setenv("HANDING_OVER_WORK_FORMS", str(forms))
+    assert [e["done"] for e in listing(r)] == ["It ships.", "Old."]
+    monkeypatch.setenv("HANDING_OVER_WORK_FORMS", str(tmp_path / "missing.json"))
+    assert [e["done"] for e in listing(r)] == ["", "Old."]
+    forms.write_text("not json")
+    monkeypatch.setenv("HANDING_OVER_WORK_FORMS", str(forms))
+    assert [e["done"] for e in listing(r)] == ["", "Old."]
+
+
 def test_an_html_comment_is_not_content(tmp_path):
     # The register template's placeholder is an HTML comment; carried into a readout's table, a
     # stray `<!--` hides the rest of the rendered document.

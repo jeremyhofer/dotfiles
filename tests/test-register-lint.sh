@@ -43,6 +43,13 @@ _t=${TMPDIR:-/tmp}; _t=${_t%/}   # macOS sets TMPDIR WITH a trailing slash
 tmp=$(mktemp -d "$_t/register-lint-test.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 
+# The names the done-when and proof checks read come from one list file. Every run here points at a
+# fixture copy, so no case depends on what the machine has deployed.
+cat > "$tmp/forms.json" <<'EOF2'
+{"required": {"dispatch": "Done when", "active_entry": "Done when", "closed_entry": "Proof"}}
+EOF2
+export HANDING_OVER_WORK_FORMS="$tmp/forms.json"
+
 # A VALID entry, parameterized. Everything planted below is a one-field change to this.
 #   $1 dir  $2 id  $3 status  $4 extra frontmatter  $5 closure-condition body
 #   $6 verified date (default: today)   $7 next action (default: present; empty to omit)
@@ -632,6 +639,234 @@ entry "$r" "ABC-01" "active" "" "The thing is measurably finished."
 entry "$r/closed" "ABC-02" "dropped" "closed: 2026-09-01" "Dropped, superseded."
 printf '# Register\n\nClosure review required from: 2026-08-01\n' > "$r/README.md"
 assert_lacks "a dropped entry needs no closure review" "[closure-review]" "$(run "$r")"
+
+# --- done when and proof: a register opts in by a README line ---------------------------
+# The README line sets the date from which an active entry needs a real "Done when" and a done
+# entry closed on or after it needs a `**Proof:**` line. The names come from the list file only.
+FLOOR='Done when and proof required from: 2026-08-01'
+readme() { printf '# Register\n\n%s\n' "$2" > "$1/README.md"; }
+# rename_heading DIR ID NEW: the entry's "Definition of done" heading becomes NEW.
+rename_heading() {
+  f="$1/$2-a-tracked-thing.md"
+  sed "s/^### Definition of done\$/### $3/" "$f" > "$f.new" && mv "$f.new" "$f"
+}
+
+# No line, no check: nothing a register already holds starts failing.
+r="$tmp/dw-none"; mkdir -p "$r/closed"
+entry "$r" "ABC-01" "active" "" "ALIGNMENT REQUIRED
+Nobody has decided yet."
+closed_entry "$r" "ABC-02" "2026-09-01" "It is finished."
+readme "$r" "No floor here."
+out=$(run "$r")
+assert_lacks "done-when: with no README line an active sentinel entry is not refused" "[done-when]" "$out"
+assert_lacks "proof: with no README line a done entry with no proof is not refused" "[proof]" "$out"
+
+# Opted in: each way an active entry can fail to hold a real "done when".
+for case in "empty|" "sentinel|ALIGNMENT REQUIRED
+The rest needs a decision." "triage|TRIAGE REQUIRED" "todo|TODO" "absence|Not recorded in the source."; do
+  name=${case%%|*}; body=${case#*|}
+  r="$tmp/dw-$name"; mkdir -p "$r/closed"
+  entry "$r" "ABC-01" "active" "" "$body"
+  rename_heading "$r" "ABC-01" "Done when"
+  readme "$r" "$FLOOR"
+  out=$(run "$r")
+  assert_has "done-when: an active entry whose section is $name is refused" "[done-when]" "$out"
+  assert_has "done-when: the message points to the skill ($name)" "handing-over-work" "$out"
+  python3 "$lint" "$r" --quiet >/dev/null 2>&1 \
+    && bad "done-when: $name exits non-zero" || ok "done-when: $name exits non-zero"
+done
+
+# A sentinel may follow what is already known: real text first and a sentinel after it passes, in
+# either marking; a sentinel with nothing real before it, or after only an absence, is refused.
+for case in "partial|PARTIAL: raw captures stay out of version control.
+
+ALIGNMENT REQUIRED
+The rest needs a decision." "binding|Raw captures stay out of version control. That half is binding.
+
+TRIAGE REQUIRED"; do
+  name=${case%%|*}; body=${case#*|}
+  r="$tmp/dw-after-$name"; mkdir -p "$r/closed"
+  entry "$r" "ABC-01" "active" "" "$body"
+  rename_heading "$r" "ABC-01" "Done when"
+  readme "$r" "$FLOOR"
+  out=$(run "$r")
+  assert_lacks "done-when: real text before a sentinel passes ($name)" "[done-when]" "$out"
+  python3 "$lint" "$r" --quiet >/dev/null 2>&1 \
+    && ok "done-when: ($name) exits 0, the sentinel stays an advisory" || bad "done-when: ($name) exits 0, the sentinel stays an advisory"
+done
+r="$tmp/dw-after-absence"; mkdir -p "$r/closed"
+entry "$r" "ABC-01" "active" "" "TODO
+
+ALIGNMENT REQUIRED
+The rest needs a decision."
+rename_heading "$r" "ABC-01" "Done when"
+readme "$r" "$FLOOR"
+assert_has "done-when: only an absence before the sentinel is refused" "[done-when]" "$(run "$r")"
+
+r="$tmp/dw-missing"; mkdir -p "$r/closed"
+entry "$r" "ABC-01" "active" "" "x"
+sed '/^### Definition of done$/,/^### Tasks$/{/^### Tasks$/!d;}' "$r/ABC-01-a-tracked-thing.md" > "$r/n.md" && mv "$r/n.md" "$r/ABC-01-a-tracked-thing.md"
+readme "$r" "$FLOOR"
+assert_has "done-when: an active entry with no section at all is refused" "[done-when]" "$(run "$r")"
+assert_lacks "done-when: and that is one finding, not two" "[closure-condition]" "$(run "$r")"
+
+# Both headings are accepted for a real condition, opted in or not.
+for floor in "$FLOOR" "No floor here."; do
+  for heading in "Done when" "Definition of done"; do
+    r="$tmp/dw-ok-$(printf '%s%s' "$floor" "$heading" | cksum | tr -d ' ')"; mkdir -p "$r/closed"
+    entry "$r" "ABC-01" "active" "" "The thing is measurably finished."
+    rename_heading "$r" "ABC-01" "$heading"
+    readme "$r" "$floor"
+    out=$(run "$r")
+    assert_lacks "done-when: a real '$heading' is clean ($floor)" "[" "$out"
+  done
+done
+
+# The new name is read everywhere the old one was, so an absence in it is still an absence.
+r="$tmp/dw-alias-todo"; mkdir -p "$r/closed"
+entry "$r" "ABC-01" "active" "" "TODO"
+rename_heading "$r" "ABC-01" "Done when"
+readme "$r" "No floor here."
+assert_has "done-when: the list's name is read without the opt-in, so TODO under it is an absence" "[undeclared-absence]" "$(run "$r")"
+r="$tmp/dw-alias-sentinel"; mkdir -p "$r/closed"
+entry "$r" "ABC-01" "scoped" "" "ALIGNMENT REQUIRED"
+rename_heading "$r" "ABC-01" "Done when"
+readme "$r" "No floor here."
+assert_has "done-when: a sentinel under the list's name is still counted" "[alignment-owed]" "$(run "$r")"
+
+# An entry holding both headings is a finding, opted in or not.
+for floor in "$FLOOR" "No floor here."; do
+  r="$tmp/dw-both-$(printf '%s' "$floor" | cksum | tr -d ' ')"; mkdir -p "$r/closed"
+  entry "$r" "ABC-01" "active" "" "The thing is measurably finished."
+  printf '\n### Done when\nAlso written here.\n' >> "$r/ABC-01-a-tracked-thing.md"
+  readme "$r" "$floor"
+  out=$(run "$r")
+  assert_has "done-when: both headings on one entry is refused ($floor)" "[done-when-both]" "$out"
+  assert_has "done-when: and the message points to the skill ($floor)" "handing-over-work" "$out"
+done
+
+# Only active entries are owed one.
+for st in idea scoped ready blocked held; do
+  r="$tmp/dw-st-$st"; mkdir -p "$r/closed"
+  extra=""; [ "$st" = blocked ] || [ "$st" = held ] && extra="gate: waiting on a person"
+  entry "$r" "ABC-01" "$st" "$extra" "TRIAGE REQUIRED"
+  readme "$r" "$FLOOR"
+  assert_lacks "done-when: a $st entry is not owed one" "[done-when]" "$(run "$r")"
+done
+
+# The date boundary, on both sides, on an entry that would be refused after it.
+r="$tmp/dw-date"; mkdir -p "$r/closed"
+entry "$r" "ABC-01" "active" "" "TRIAGE REQUIRED"
+readme "$r" "Done when and proof required from: 2026-09-10"
+assert_lacks "done-when: the day before the floor nothing is owed" "[done-when]" "$(run_at "$r" 2026-09-09)"
+assert_has "done-when: on the floor it is owed" "[done-when]" "$(run_at "$r" 2026-09-10)"
+assert_has "done-when: after the floor it is owed" "[done-when]" "$(run_at "$r" 2026-09-11)"
+
+# A line that starts as the opt-in but holds no valid date is itself a finding.
+for line in "Done when and proof required from: soon" "Done when and proof required from:" \
+            "Done when and proof required from: 2026-13-45" "Done when and proof required from: 2026-08-01 or so"; do
+  r="$tmp/dw-badline-$(printf '%s' "$line" | cksum | tr -d ' ')"; mkdir -p "$r/closed"
+  entry "$r" "ABC-01" "active" "" "TRIAGE REQUIRED"
+  readme "$r" "$line"
+  out=$(run "$r")
+  assert_has "done-when: a malformed opt-in line is a finding: $line" "[done-when-floor]" "$out"
+  assert_lacks "done-when: and it enforces nothing: $line" "[done-when]" "$out"
+done
+r="$tmp/dw-notaline"; mkdir -p "$r/closed"
+entry "$r" "ABC-01" "active" "" "TRIAGE REQUIRED"
+readme "$r" "We said Done when and proof required from soon, in prose."
+assert_lacks "done-when: prose that merely mentions the phrase is no opt-in line" "[done-when-floor]" "$(run "$r")"
+
+# The names come from the list file alone.
+cat > "$tmp/forms-alt.json" <<'EOF2'
+{"required": {"active_entry": "Finished when", "closed_entry": "Evidence"}}
+EOF2
+r="$tmp/dw-alt"; mkdir -p "$r/closed"
+entry "$r" "ABC-01" "active" "" "TRIAGE REQUIRED"
+rename_heading "$r" "ABC-01" "Finished when"
+closed_entry "$r" "ABC-02" "2026-09-01" "It is finished.
+**Evidence:** ran the suite, green."
+readme "$r" "$FLOOR"
+out=$(HANDING_OVER_WORK_FORMS="$tmp/forms-alt.json" run "$r")
+assert_has "done-when: the name in the list is the one required" "[done-when]" "$out"
+assert_lacks "proof: and the closed name in the list is the one accepted" "[proof]" "$out"
+rename_heading "$r" "ABC-01" "Done when"
+assert_has "done-when: the old name is not accepted once the list names another" "[done-when]" "$(HANDING_OVER_WORK_FORMS="$tmp/forms-alt.json" run "$r")"
+
+# A missing or unreadable list: fatal where the register opted in, harmless where it did not.
+printf 'not json' > "$tmp/forms-bad.json"
+printf '{"required": {}}' > "$tmp/forms-nokey.json"
+for list in "$tmp/no-such-forms.json" "$tmp/forms-bad.json" "$tmp/forms-nokey.json"; do
+  r="$tmp/dw-list-$(basename "$list")"; mkdir -p "$r/closed"
+  entry "$r" "ABC-01" "active" "" "The thing is measurably finished."
+  readme "$r" "$FLOOR"
+  out=$(HANDING_OVER_WORK_FORMS="$list" run "$r")
+  assert_has "forms: an opted-in register with $(basename "$list") fails" "[forms-list]" "$out"
+  assert_has "forms: and the message names the file it needs" "$list" "$out"
+  HANDING_OVER_WORK_FORMS="$list" python3 "$lint" "$r" --quiet >/dev/null 2>&1 \
+    && bad "forms: $(basename "$list") exits non-zero" || ok "forms: $(basename "$list") exits non-zero"
+  readme "$r" "No floor here."
+  out=$(HANDING_OVER_WORK_FORMS="$list" run "$r")
+  assert_lacks "forms: a register that did not opt in is not broken by $(basename "$list")" "[" "$out"
+  rename_heading "$r" "ABC-01" "Done when"
+  assert_has "forms: without a list only today's heading is read" "[closure-condition]" "$(HANDING_OVER_WORK_FORMS="$list" run "$r")"
+done
+
+# The list that ships is a valid one.
+r="$tmp/dw-shipped"; mkdir -p "$r/closed"
+entry "$r" "ABC-01" "active" "" "The thing is measurably finished."
+rename_heading "$r" "ABC-01" "Done when"
+closed_entry "$r" "ABC-02" "2026-09-01" "It is finished.
+**Proof:** ran it."
+readme "$r" "$FLOOR"
+out=$(HANDING_OVER_WORK_FORMS="$here/../dot_config/handing-over-work/forms.json" run "$r")
+assert_lacks "forms: the shipped list gives the names the skill page gives" "[" "$out"
+
+# Proof: a done entry closed on or after the floor needs a `**Proof:**` line with text after it.
+r="$tmp/pf-missing"; mkdir -p "$r/closed"
+entry "$r" "ABC-01" "active" "" "The thing is measurably finished."
+closed_entry "$r" "ABC-02" "2026-09-01" "It is finished."
+readme "$r" "$FLOOR"
+out=$(run "$r")
+assert_has "proof: a done entry closed after the floor with no proof is refused" "[proof]" "$out"
+assert_has "proof: the message points to the skill" "handing-over-work" "$out"
+python3 "$lint" "$r" --quiet >/dev/null 2>&1 \
+  && bad "proof: exits non-zero" || ok "proof: exits non-zero"
+
+for res in "**Proof:** ran the suite, 12 passed." "Closed.
+**Proof:** opened the file and read line 4."; do
+  r="$tmp/pf-ok-$(printf '%s' "$res" | cksum | tr -d ' ')"; mkdir -p "$r/closed"
+  entry "$r" "ABC-01" "active" "" "The thing is measurably finished."
+  closed_entry "$r" "ABC-02" "2026-09-01" "$res"
+  readme "$r" "$FLOOR"
+  assert_lacks "proof: a Proof line with text is clean" "[proof]" "$(run "$r")"
+done
+for res in "**Proof:**" "**Proof:**   " "Proof: ran it." "The **Proof:** is below." "**Proof**: ran it." "**Closure review:** 2026-09-01, met."; do
+  r="$tmp/pf-bad-$(printf '%s' "$res" | cksum | tr -d ' ')"; mkdir -p "$r/closed"
+  entry "$r" "ABC-01" "active" "" "The thing is measurably finished."
+  closed_entry "$r" "ABC-02" "2026-09-01" "$res"
+  readme "$r" "$FLOOR"
+  assert_has "proof: not a Proof line with text, so refused: $res" "[proof]" "$(run "$r")"
+done
+
+# Boundary on the closing date, both sides; a dropped entry and an older one owe nothing.
+r="$tmp/pf-date"; mkdir -p "$r/closed"
+entry "$r" "ABC-01" "active" "" "The thing is measurably finished."
+closed_entry "$r" "ABC-02" "2026-07-31" "It is finished."
+readme "$r" "$FLOOR"
+assert_lacks "proof: closed the day before the floor owes none" "[proof]" "$(run "$r")"
+closed_entry "$r" "ABC-02" "2026-08-01" "It is finished."
+assert_has "proof: closed on the floor owes one" "[proof]" "$(run "$r")"
+r="$tmp/pf-dropped"; mkdir -p "$r/closed"
+entry "$r" "ABC-01" "active" "" "The thing is measurably finished."
+entry "$r/closed" "ABC-02" "dropped" "closed: 2026-09-01" "Dropped, superseded."
+readme "$r" "$FLOOR"
+assert_lacks "proof: a dropped entry owes none" "[proof]" "$(run "$r")"
+r="$tmp/pf-nofloor"; mkdir -p "$r/closed"
+entry "$r" "ABC-01" "active" "" "The thing is measurably finished."
+closed_entry "$r" "ABC-02" "2026-09-01" "It is finished."
+readme "$r" "No floor here."
+assert_lacks "proof: without the opt-in a done entry owes none" "[proof]" "$(run "$r")"
 
 # --- cadence: fortnightly, and `overdue: report` on standing only ------------------------
 r="$tmp/fortnight"; mkdir -p "$r/closed"
