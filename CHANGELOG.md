@@ -49,6 +49,20 @@ checked. A running session picks up a settings change at once.
 
 ---
 
+## 2026-12-16 (register-lint: a register can require a Done when and a Proof; nothing to do)
+
+Nothing to do. A register opts in with one line in its own README, `Done when and proof required from:
+YYYY-MM-DD`. From that date `register-lint` refuses an `active` entry with no real "Done when"
+section, and a `done` entry closed on or after it whose Resolution has no line starting `**Proof:**`
+with text after it. A register without the line is checked exactly as before. A sentinel such as
+`ALIGNMENT REQUIRED` stands for an absence, so it fails unless real text comes before it. The names
+are read from `~/.config/handing-over-work/forms.json` (override: `HANDING_OVER_WORK_FORMS`); a
+register that opted in fails with a finding naming that file when it is missing. Everywhere the tool,
+and `register list --json`, read "Definition of done", they now read the list's name too; an entry
+with both headings is a finding. Skill `handing-over-work` explains the parts.
+
+---
+
 ## 2026-12-16 (writing-standard: twelve lines for writing that other people read; nothing to do)
 
 Nothing to do. The skill `writing-standard` (`dot_claude/skills/writing-standard/SKILL.md`) gains

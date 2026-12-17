@@ -81,6 +81,26 @@ WHAT IT CHECKS — blocking
                        `Closure review required from: YYYY-MM-DD`: a `done` entry in the closed
                        directory, closed on or after that date, whose Resolution lacks
                        `**Closure review:** YYYY-MM-DD, met.` No such line, no check.
+    done-when          only where the register's README carries a line
+                       `Done when and proof required from: YYYY-MM-DD`, and today is on or after
+                       that date: an `active` entry with no real "Done when" section. The section
+                       may be headed by the name in `required.active_entry` of the list of forms
+                       (`~/.config/handing-over-work/forms.json`, or the path in
+                       HANDING_OVER_WORK_FORMS), or by "Definition of done". Not real: missing,
+                       empty, a placeholder the absence heuristic catches, or a sentinel with
+                       nothing known before it. Real text first and a sentinel after it passes,
+                       since recovery is often partial. No such line, no check.
+    proof              under the same line: a `done` entry in the closed directory, closed on or
+                       after the date, whose Resolution has no line starting `**Proof:**` (the name
+                       is `required.closed_entry`) with text after it on that line. `dropped`
+                       entries and entries closed earlier owe none.
+    done-when-floor    that line starts as the opt-in but holds no valid date.
+    forms-list         the register opted in and the list of forms is missing or unreadable. A
+                       register that did not opt in is never broken by a missing list; it then
+                       accepts "Definition of done" only.
+    done-when-both     an open entry with both a "Definition of done" and a list-named section, with
+                       or without the opt-in. Wherever "Definition of done" is read, the list's
+                       name is read as another name for the same section.
     not-renamed        the register keeps finished entries in a directory named `archive/`.
                        Build tooling commonly skips any path containing that word, because
                        an archived tree is frozen and exempt from checking; a closed entry
@@ -142,6 +162,8 @@ THE PREFIX IS DERIVED, NEVER CONFIGURED
 
 import argparse
 import datetime
+import json
+import os
 import pathlib
 import posixpath
 import re
@@ -263,6 +285,67 @@ RELATION_KEYS = ("part-of", "blocks", "duplicates", "split-from", "supersedes", 
 ANY_ID_RE = re.compile(r"[A-Z][A-Z0-9]*-[0-9]+")
 REVIEW_FLOOR_RE = re.compile(r"^\s*Closure review required from:\s*(\d{4}-\d{2}-\d{2})\s*$", re.M)
 REVIEW_LINE_RE = re.compile(r"\*\*Closure review:\*\*\s*\d{4}-\d{2}-\d{2},\s*met\.")
+# `[ \t]*`, not `\s*`: with re.M a `\s` would run across the line end and read the next line's text.
+DONE_FLOOR_RE = re.compile(r"^[ \t]*Done when and proof required from:(.*)$", re.M)
+FORMS_ENV = "HANDING_OVER_WORK_FORMS"
+FORMS_DEFAULT = "~/.config/handing-over-work/forms.json"
+SKILL_NOTE = "See the skill `handing-over-work`."
+
+
+def forms_path():
+    return os.environ.get(FORMS_ENV) or os.path.expanduser(FORMS_DEFAULT)
+
+
+def required_names():
+    """(active-entry name, closed-entry name), read from the list of forms, or None.
+
+    Unreadable means any of: no such file, not JSON, or `required` lacking either name. The names
+    are never defaulted here: a second copy of them is a second place for the answer to drift.
+    """
+    try:
+        required = json.loads(pathlib.Path(forms_path()).read_text(encoding="utf-8"))["required"]
+        names = (required["active_entry"], required["closed_entry"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return names if all(isinstance(n, str) and n.strip() for n in names) else None
+
+
+def done_floor(readme):
+    """(date, finding): the opt-in date from the README's `Done when and proof required from:`
+    line, or None; and a finding when the line starts that way but holds no valid date."""
+    if readme is None or not readme.is_file():
+        return None, None
+    found = DONE_FLOOR_RE.search(readme.read_text(encoding="utf-8", errors="replace"))
+    if not found:
+        return None, None
+    raw = found.group(1).strip()
+    try:
+        if DATE_RE.match(raw):
+            datetime.date.fromisoformat(raw)
+            return raw, None
+    except ValueError:
+        pass
+    return None, ("done-when-floor", str(readme),
+                  "the line `Done when and proof required from:` has %r after it, which is not a date. "
+                  "Write it as `Done when and proof required from: YYYY-MM-DD`, the day from which "
+                  "an active entry needs a Done when and a done entry needs a Proof. Until it holds "
+                  "a date nothing is required. %s" % (raw, SKILL_NOTE))
+
+
+def reads_as_absence(body):
+    """True when the section's prose asserts an absence instead of stating a condition.
+
+    Inline code and fenced blocks are MENTION, not use -- the same discriminator
+    the fleet's comment linter draws. `TODO` and `FIXME` are in the absence
+    vocabulary AND are ordinary code tokens, so an entry whose SUBJECT is those
+    markers ("every `it.todo` placeholder is replaced") was flagged while holding a
+    genuine condition. Stripped for the HEURISTIC only: the is-there-text check
+    reads the raw body, so a condition written entirely in code spans
+    does not become an empty section.
+    """
+    prose = re.sub(r"```.*?```", " ", body, flags=re.S)
+    prose = re.sub(r"`[^`]*`", " ", prose)
+    return ABSENCE_RE.search(prose) is not None
 
 
 def relations(entry):
@@ -334,6 +417,9 @@ class Entry:
     def status(self):
         return self.meta.get("status", "")
 
+    def has_heading(self, heading):
+        return re.search(r"^#{1,6}\s+%s\s*$" % re.escape(heading), self.text, re.M) is not None
+
     def section(self, heading):
         """Body text under a heading, to the next heading of ANY level.
 
@@ -395,6 +481,35 @@ def load(root, closed_dir):
 
 def check(entries, closed_dir, root=None, today=None):
     findings = []
+
+    today_d = None
+    if today:
+        try:
+            today_d = datetime.date.fromisoformat(today)
+        except ValueError:
+            today_d = None
+
+    # Each register opts in by a line in its own README, on a date of its own choosing, so an
+    # existing register is never asked for what it could not have written.
+    readme = root / "README.md" if root is not None else None
+    required_from, floor_finding = done_floor(readme)
+    if floor_finding:
+        findings.append(floor_finding)
+    names = required_names()
+    if required_from and names is None:
+        findings.append((
+            "forms-list", str(readme),
+            "this register requires a Done when and a Proof from %s, and the tool reads their names "
+            "from %s, which is missing or unreadable (it needs `required.active_entry` and "
+            "`required.closed_entry`). Apply the dotfiles so that file exists, or point %s at a "
+            "copy. %s" % (required_from, forms_path(), FORMS_ENV, SKILL_NOTE)))
+    # Today's heading is always read; the list's name is read as another name for the same section,
+    # when there is a list, so a register that has not opted in needs none.
+    headings = [CLOSURE_HEADING]
+    if names and names[0] != CLOSURE_HEADING:
+        headings.append(names[0])
+    done_owed = bool(required_from and names and today_d
+                     and today_d >= datetime.date.fromisoformat(required_from))
 
     def fail(kind, entry, msg):
         findings.append((kind, str(entry.path), msg))
@@ -605,14 +720,33 @@ def check(entries, closed_dir, root=None, today=None):
         # The three-state closure condition. Closed entries are out of scope on purpose;
         # see the module docstring.
         if not closed:
-            body = e.section(CLOSURE_HEADING)
+            body = next((b for b in (e.section(h) for h in headings) if b), None)
+            if sum(e.has_heading(h) for h in headings) > 1:
+                fail("done-when-both", e,
+                     "the entry has both a %s section; they are two names for one section. Keep "
+                     "one, and put the whole of it there. %s"
+                     % (" and a ".join('"%s"' % h for h in headings), SKILL_NOTE))
             declared = SENTINEL_RE.search(body) if body else None
             kind = SENTINELS[declared.group(1)] if declared else None
             if kind == "exempt" and status != "idea":
                 fail("sentinel-mismatch", e,
                      "the exempt sentinel is on an entry at %r; it means no condition is "
                      "owed, which is only true at 'idea'" % status)
-            if status != "idea" and not declared:
+            if done_owed and status == "active":
+                # One finding for every way a section can fail to be real, in place of the two
+                # that would otherwise report the empty and the absence-in-prose cases. A sentinel
+                # may follow what is already known (recovery is often partial), so only what
+                # stands BEFORE it is judged; with no sentinel the whole section is.
+                known = body[:declared.start()] if declared else body or ""
+                if not known.strip() or reads_as_absence(known):
+                    fail("done-when", e,
+                         "an active entry needs a real \"%s\" section from %s, and this one has "
+                         "none: it is missing, empty, a placeholder such as TODO or TBD, or it "
+                         "opens with a sentinel such as ALIGNMENT REQUIRED and nothing known "
+                         "stands before it. Write what will be true when the "
+                         "work is finished, so that a person can check it. %s"
+                         % (names[0], required_from, SKILL_NOTE))
+            elif status != "idea" and not declared:
                 if body is None:
                     fail("closure-condition", e,
                          "status %r has neither a closure condition nor a sentinel "
@@ -620,16 +754,7 @@ def check(entries, closed_dir, root=None, today=None):
                          "and a declared one look identical to a reader and to this check"
                          % status)
                     continue
-                # Inline code and fenced blocks are MENTION, not use -- the same discriminator
-                # the fleet's comment linter draws. `TODO` and `FIXME` are in the absence
-                # vocabulary AND are ordinary code tokens, so an entry whose SUBJECT is those
-                # markers ("every `it.todo` placeholder is replaced") was flagged while holding a
-                # genuine condition. Stripped for the HEURISTIC only: the is-there-text check
-                # above still reads the raw body, so a condition written entirely in code spans
-                # does not become an empty section.
-                prose = re.sub(r"```.*?```", " ", body, flags=re.S)
-                prose = re.sub(r"`[^`]*`", " ", prose)
-                if ABSENCE_RE.search(prose):
+                if reads_as_absence(body):
                     fail("undeclared-absence", e,
                          "the closure-condition section reads as an ABSENCE but carries no "
                          "sentinel, so it counts as written and the register reports clean "
@@ -651,13 +776,6 @@ def check(entries, closed_dir, root=None, today=None):
     # were the only part of that tool with no equivalent here, so they came across and the
     # duplicate went away.
     base = repo_root(root) if root is not None else None
-    today_d = None
-    if today:
-        try:
-            today_d = datetime.date.fromisoformat(today)
-        except ValueError:
-            today_d = None
-
     for e in entries:
         # A pointer is PATH-SHAPED if what follows the first colon contains a separator. A bare
         # token -- an id, a skill name, a label -- is not checkable from here and is left alone
@@ -749,7 +867,6 @@ def check(entries, closed_dir, root=None, today=None):
     # --- closure review ---------------------------------------------------------------------
     # The floor is a line in the register's own README, so each register opts in on a date of its
     # own choosing and an entry closed before it is never asked for a review it could not have had.
-    readme = root / "README.md" if root is not None else None
     floor = None
     if readme is not None and readme.is_file():
         found = REVIEW_FLOOR_RE.search(readme.read_text(encoding="utf-8", errors="replace"))
@@ -763,6 +880,21 @@ def check(entries, closed_dir, root=None, today=None):
                 fail("closure-review", e,
                      "closed %s, on or after the register's review floor %s, and its Resolution "
                      "has no `**Closure review:** YYYY-MM-DD, met.` line" % (closed_on, floor))
+
+    # --- proof ------------------------------------------------------------------------------
+    # By the closing date, like the review above: an entry closed earlier never could have written one.
+    if required_from and names:
+        proof_re = re.compile(r"^[ \t]*\*\*%s:\*\*[ \t]*\S" % re.escape(names[1]), re.M)
+        for e in entries:
+            if e.status != "done" or not e.in_closed_dir:
+                continue
+            closed_on = closing_date(e)
+            if closed_on and closed_on >= required_from and not proof_re.search(e.section("Resolution") or ""):
+                fail("proof", e,
+                     "closed %s, on or after %s, and its Resolution has no line that starts "
+                     "`**%s:**` with text after it. Add one that says what you ran or opened and "
+                     "what happened, so that nobody has to check the work again. %s"
+                     % (closed_on, required_from, names[1], SKILL_NOTE))
 
     # --- initiative folders ---------------------------------------------------------------
     # Only the NAME and PLACE of a directory are read here. A folder under docs/archive/ is frozen
@@ -949,7 +1081,12 @@ def check_citations(root, paths):
 
 
 def main(argv):
-    parser = argparse.ArgumentParser(description="Lint a work register against its contract.")
+    parser = argparse.ArgumentParser(
+        description="Lint a work register against its contract.",
+        epilog="A register opts in to requiring a Done when on each active entry and a Proof on each "
+               "done entry with the README line `Done when and proof required from: YYYY-MM-DD`. "
+               "The section names come from the list of forms, ~/.config/handing-over-work/forms.json "
+               "or the path in HANDING_OVER_WORK_FORMS; skill `handing-over-work` explains them.")
     parser.add_argument("root", nargs="?", default="docs/register",
                         help="the register directory (default: docs/register)")
     parser.add_argument("--quiet", action="store_true",

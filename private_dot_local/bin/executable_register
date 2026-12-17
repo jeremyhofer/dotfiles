@@ -79,7 +79,9 @@ HEALTH REPORTS, each advisory. Besides the folder and cadence reports above, `he
 JSON. `list --json` prints one array, an object per selected entry (id, status, owner, title, folder,
     tasks_open and tasks_total from the `### Tasks` subsection, last_history (the newest date
     among History's entries, each dated by a `### YYYY-MM-DD` heading, a `- **YYYY-MM-DD` list
-    item or a paragraph opening with the date), bytes, over_rolloff, done, next);`health --json` prints an array of {id, kind, text}, where text is the line the
+    item or a paragraph opening with the date), bytes, over_rolloff, done (the first sentence of the entry's Definition of done, or of the
+    section under the other name the list of forms gives it, `~/.config/handing-over-work/forms.json`
+    or the path in HANDING_OVER_WORK_FORMS), next);`health --json` prints an array of {id, kind, text}, where text is the line the
     text report prints; `stats --json` prints one object of status -> count over the selected
     entries, plus `total` (a status with no entries is absent). The text output is unchanged
     without the flag.
@@ -114,6 +116,7 @@ ROLL-HISTORY. `roll-history <id>` moves an entry's older History out once the en
 import argparse
 import collections
 import datetime
+import functools
 import json
 import os
 import pathlib
@@ -448,9 +451,26 @@ def last_history_date(e):
     return max(dates) if dates else ""
 
 
+@functools.lru_cache(maxsize=None)
+def done_headings():
+    """The names an entry's done-when section goes by: today's heading, then the one the shared list
+    of forms gives (the same file register-lint reads). No list, or an unreadable one, leaves today's
+    heading alone, so reading an entry never fails for want of it."""
+    names = ["Definition of done"]
+    path = os.environ.get("HANDING_OVER_WORK_FORMS") or os.path.expanduser(
+        "~/.config/handing-over-work/forms.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            name = json.load(f)["required"]["active_entry"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return names
+    return names + [name] if isinstance(name, str) and name.strip() and name not in names else names
+
+
 def entry_json(e):
     size = nbytes(e.text)
-    done = first_paragraph(subsection(e, "Definition of done"))
+    done = first_paragraph(next((t for t in (subsection(e, h) for h in done_headings())
+                                 if t.strip()), ""))
     opened, total = tasks_counts(e)
     return {"id": e.id, "status": e.get("status"), "owner": e.get("owner"), "title": e.get("title"),
             "folder": e.folder, "tasks_open": opened, "tasks_total": total,

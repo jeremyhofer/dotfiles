@@ -236,7 +236,7 @@ test-ntfy-inbox.sh                  private_dot_local/bin/executable_ntfy-inbox 
 test-sops-key-loader.py             private_dot_local/bin/executable_sops-key-loader dot_zshrc.tmpl .chezmoiignore dot_config/systemd/user/sops-key-loader.service dot_config/systemd/user/default.target.wants/symlink_sops-key-loader.service
 test-portability-lint.sh            private_dot_local/bin/executable_portability-lint
 test-register.sh                    private_dot_local/bin/executable_register private_dot_local/bin/executable_fleet-decl
-test-register-lint.sh               private_dot_local/bin/executable_register-lint private_dot_local/bin/executable_register
+test-register-lint.sh               private_dot_local/bin/executable_register-lint private_dot_local/bin/executable_register dot_config/handing-over-work/forms.json
 test-register-roll-history.py       private_dot_local/bin/executable_register
 test-register-json.py               private_dot_local/bin/executable_register
 test-run-repo-gates.sh              private_dot_local/bin/executable_run-repo-gates private_dot_local/bin/executable_leak-guard private_dot_local/bin/executable_hook-launcher private_dot_local/bin/executable_fleet-decl
