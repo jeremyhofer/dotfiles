@@ -3,8 +3,6 @@
 Open this when you are the hub: relaying a cross-project question, receiving an item, or arming the
 `fleet-wait` heartbeat. Path: `~/.claude/skills/fleet-messaging/references/hub-side.md`.
 
-The hub's name is `director-canonical` unless the domain's `fleet-canonicals` config names another in `request-any`, `never-touch` and `slot-arbiter`.
-
 ## 6. The hub's side
 
 When the hub relays a cross-project question it asks the human once, carries at most one open ask at a time, and returns the answer to every canonical that needed it. When the hub **receives** a single-project item it does not relay it: it tells the sender, in one line, to take it to the human in its own session.

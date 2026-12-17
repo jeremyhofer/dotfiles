@@ -5,11 +5,10 @@ description: Use before sending any cross-session message to another long-lived 
 
 # Cross-session coordination: whether, to whom, and how
 
-Terms: **canonical**: a long-lived named session that owns one project (or one asset) and its queue; whoever holds the name holds the role. **Peer**: another canonical. **Hub**: the director, the standard seat that coordinates across projects, named `director-canonical` unless the domain's `fleet-canonicals` config names another (`references/hub-side.md`); until it is declared and running, it is absent and "Before a director runs" (`references/before-a-director-runs.md`) applies. **Tier-0 writer**: the one session allowed to edit the always-on knowledge base; often the hub, and the domain half names it. **The human**: the person who decides; only they can approve.
+Terms: **canonical**: a long-lived named session that owns one project (or one asset) and its queue; whoever holds the name holds the role. **Peer**: another canonical. **Hub**: the director, the standard seat that coordinates across projects. Every setup has one once its fleet record declares it; its name is `director-canonical` unless the domain's `fleet-canonicals` config names another in `request-any`, `never-touch` and `slot-arbiter`. Until it is declared and running, it is absent, and "Before a director runs" (section 2) applies. **Tier-0 writer**: the one session allowed to edit the always-on knowledge base; often the hub, and the domain half names it. **The human**: the person who decides; only they can approve.
 
 Open a file only on its condition (`~/.claude/skills/fleet-messaging/references/`):
 - `no-messaging.md`: no-messaging mode (section 0).
-- `before-a-director-runs.md`: no director shows in `ListAgents` or `fleet-canonicals status`; send it nothing.
 - `passing-files.md`: you hand a peer a file, a tool or a log.
 - `hub-side.md`: you are the hub: relaying, receiving, the `fleet-wait` heartbeat.
 - `why.md`: the reason behind a rule here.
@@ -44,6 +43,10 @@ Decide this first. The usual answer is no.
 
 **Research inside a peer's project is asked of that project's canonical, which uses its own subagents.** Do not sweep its tree with yours (reason: `references/why.md`). Reading one file to verify a specific claim before relying on it is still right; sweeping is what moves to the owner.
 
+### Before a director runs
+
+A new machine's sessions start before its director does. Until `ListAgents` (or `fleet-canonicals status`) shows the director, send nothing to it: a cross-project question or finding goes to the human in your own session, plainly marked cross-project, and into your handoff, as in no-messaging mode. Asks of a specific peer, and the Tier-0 writer where the domain names another seat, are unaffected.
+
 ## 3. How to send (messaging mode)
 
 - **Find the address with `ListAgents`.** The name is the address. On the first message of a new exchange, qualify the name with the reference `ListAgents` shows, because a name can have recently changed hands. Later messages in the exchange may use the bare name.
@@ -73,4 +76,4 @@ The hub opens `references/hub-side.md`.
 
 ---
 
-If `~/.dotlocal/skills/fleet-messaging.md` exists, read it: it is this domain's half (the hub's name, the seats split off it, where cross-project items go, and the routing and file-exchange specifics). If it does not, the content above is the whole picture.
+If `~/.dotlocal/skills/fleet-messaging.md` exists, read it: it is this domain's half (the hub's name, the seats split off it, where cross-project items go, and the routing and file-exchange specifics). If it does not, the content above and in `references/` is the whole picture.
