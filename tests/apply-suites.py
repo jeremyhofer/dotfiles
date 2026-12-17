@@ -230,6 +230,16 @@ not as the suites' own time; the slow declaration is still held against it. A ho
 never holds the run. Without the hook `nightly` starts at once and notes nothing. This base names no
 CI system: what counts as busy is the private layer's.
 What it tests is the branch as landed, which no session, worktree or apply touches. It blocks nothing.
+WHAT STARTS IT. The timer and the LaunchAgent start an INSTALLED copy of this script,
+~/.local/libexec/dotfiles/apply-suites.py, which `chezmoi apply` writes from this file
+(private_dot_local/libexec/dotfiles/executable_apply-suites.py.tmpl) and which sits outside the
+checkout, where a session writes freely. The unit names the checkout to clone in
+DOTFILES_NIGHTLY_SOURCE (the chezmoi source directory); `nightly` clones its integration branch and
+runs the CLONE's `audit`, so the suites and the audit run as landed. Started from a checkout with the
+variable unset, the checkout is the source, as before. What still runs from content a session can
+write: the suites and the audit, which are the branch as landed (a session can land a commit
+through `land`, and the nightly exists to catch that); the checkout's git configuration (the
+integration branch name); and the machine's own alert and nightly-busy hooks under ~/.config/dotfiles.
 Every outcome but a pass (a failed suite, a gap, an untrusted measurement, a missing tool, a failed
 clone or install) calls the alert
 hook, waiting for it, since systemd stops a service's every process when its main one exits; the
@@ -1572,10 +1582,15 @@ class Contention:
             say("nightly", "ran beside: " + ", ".join(self.beside))
 
 
+NIGHTLY_SOURCE_VAR = "DOTFILES_NIGHTLY_SOURCE"   # the checkout `nightly` clones, named by the unit that starts it
+
+
 def nightly() -> int:
     """Clone the integration branch into a fresh scratch directory and run `audit` there, from that
     clone's own copy of this script: what is audited is the branch as landed, untouched by any
-    session, worktree or apply."""
+    session, worktree or apply. The timer starts an INSTALLED copy of this script, which sits outside
+    any checkout, so the checkout is named by NIGHTLY_SOURCE_VAR; started from a checkout, that is SRC."""
+    source = Path(os.environ.get(NIGHTLY_SOURCE_VAR) or SRC)
     hook = config_dir() / "nightly-busy"
     contention = None
     if hook.is_file() and os.access(hook, os.X_OK):
@@ -1591,7 +1606,7 @@ def nightly() -> int:
         contention = Contention(hook, hook_env(), note_file)
         contention.wait(env_seconds("DOTFILES_NIGHTLY_BUSY_WAIT", NIGHTLY_BUSY_WAIT))
     env = hook_env()
-    branch = git_out(env, "config", "land.branch") or "main"
+    branch = git_out(env, "config", "land.branch", root=source) or "main"
     scratch = nightly_dir()
     shutil.rmtree(str(scratch), ignore_errors=True)
     try:
@@ -1600,12 +1615,13 @@ def nightly() -> int:
         return nightly_fail(f"no scratch directory ({e})")
     # No hooks: a global core.hooksPath would otherwise run its post-checkout hook in the clone.
     rc = subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "clone", "--quiet", "--branch",
-                         branch, "--single-branch", str(SRC), str(scratch)],
+                         branch, "--single-branch", str(source), str(scratch)],
                         env=env, stdin=subprocess.DEVNULL).returncode
     if rc != 0:
-        return nightly_fail(f"git clone of {branch} from {SRC} failed (exit {rc})")
+        return nightly_fail(f"git clone of {branch} from {source} failed (exit {rc})")
     if contention is not None:
         contention.watch()
+    env.pop(NIGHTLY_SOURCE_VAR, None)   # the clone's `audit` works on the clone, never on the source
     try:
         return subprocess.run([sys.executable, str(scratch / "tests" / "apply-suites.py"), "audit"],
                               env=env, cwd=str(scratch), stdin=subprocess.DEVNULL).returncode
@@ -1697,8 +1713,8 @@ def state_dir() -> Path:
     return Path(base) / "dotfiles"
 
 
-def git_out(env: dict, *args: str) -> str | None:
-    return capture(["git", "-C", str(SRC)] + list(args), env)
+def git_out(env: dict, *args: str, root: Path | None = None) -> str | None:
+    return capture(["git", "-C", str(root or SRC)] + list(args), env)
 
 
 def lock_path(env: dict) -> Path:

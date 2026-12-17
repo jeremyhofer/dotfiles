@@ -133,6 +133,10 @@ load-machine-snapshot-agent.sh
 # gated here: they deploy everywhere and run only where the machine's owner enables the timer.
 Library/LaunchAgents/local.dotfiles.nightly-audit.plist
 load-nightly-audit-agent.sh
+{{ if eq .chezmoi.os "darwin" }}
+# The installed copy of the script the agent starts; Linux deploys it everywhere, like the unit.
+.local/libexec/dotfiles/apply-suites.py
+{{ end }}
 {{ end }}
 
 {{ if not (get . "miseActive") }}

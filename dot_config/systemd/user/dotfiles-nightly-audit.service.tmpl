@@ -1,4 +1,4 @@
-# The dotfiles base's full proof, once a night: `tests/apply-suites.py nightly` clones the
+# The dotfiles base's full proof, once a night: `apply-suites.py nightly` clones the
 # base's integration branch (main) from this machine's chezmoi source into
 # ~/.cache/dotfiles/nightly-audit, runs every suite there uncached with the mutant tests, then
 # verify-task-io over every cached suite. `land` replays from Nx's cache and audits nothing, so this
@@ -7,6 +7,11 @@
 # the result is also in ~/.local/state/dotfiles/nightly-audit.last. See `apply-suites.py`'s header.
 # Linux only: the base's .chezmoiignore skips .config/systemd on macOS, and the audit traces with
 # inotify.
+#
+# What starts it is an INSTALLED copy, ~/.local/libexec/dotfiles/apply-suites.py, written by
+# `chezmoi apply` and outside the checkout a session writes, so a session cannot change what the
+# timer runs. The checkout to clone is named below in DOTFILES_NIGHTLY_SOURCE. The suites it then
+# runs are the clone's: a check runs the code it checks.
 #
 # Not enabled by the base: the audit runs about 20 minutes under load, so it runs only on the
 # machine the base is landed from. Its owner enables the timer once, from a terminal:
@@ -25,7 +30,8 @@ Environment=DOTFILES_MISE_SHIMS=%h/{{ .mise_shims_dir }}
 # A user unit's PATH is the manager's, which lacks ~/.local/bin and fnm's default Node.
 Environment=PATH=%h/.local/bin:%h/.local/share/fnm/aliases/default/bin:/usr/local/bin:/usr/bin:/bin
 {{ end -}}
-ExecStart=/usr/bin/python3 {{ .chezmoi.sourceDir }}/tests/apply-suites.py nightly
+Environment=DOTFILES_NIGHTLY_SOURCE={{ .chezmoi.sourceDir }}
+ExecStart=/usr/bin/python3 %h/.local/libexec/dotfiles/apply-suites.py nightly
 Nice=10
 IOSchedulingClass=idle
 TimeoutStartSec=3h

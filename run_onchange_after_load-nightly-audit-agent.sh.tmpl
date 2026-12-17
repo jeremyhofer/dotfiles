@@ -4,8 +4,8 @@
 # re-runs this script when the hash below changes; it is of the plist's rendered text, so a change
 # of data alone re-runs it too):
 #   plist: {{ includeTemplate "private_Library/LaunchAgents/local.dotfiles.nightly-audit.plist.tmpl" . | sha256sum }}
-# The script the agent runs, tests/apply-suites.py, is read from the source at each start, so a
-# change to it needs no reload. Deployed only where nightlyAudit = true (.chezmoiignore). As for
+# The script the agent runs, ~/.local/libexec/dotfiles/apply-suites.py, is a copy that each apply
+# writes from tests/apply-suites.py, and is read at each start, so a change to it needs no reload. Deployed only where nightlyAudit = true (.chezmoiignore). As for
 # machine-snapshot's loader: `launchagent-status reload` boots the agent out first, so a changed
 # plist is re-read, and records the plist's hash; the gui domain is the logged-in user's, and on a
 # machine nobody is logged in to graphically this fails and the apply reports it.
