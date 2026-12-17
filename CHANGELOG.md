@@ -32,6 +32,17 @@ Entries are newest first.
 
 ---
 
+## 2026-12-16 (agents: six named subagents; ACTION where a private layer wires claude-dispatch-hook)
+
+`dot_claude/agents/` deploys six subagent definitions to `~/.claude/agents/`: `finder`, `researcher`,
+`builder`, `checker`, `critic` and `cold-reader`. Each names its own model, and the form it reports in
+(skill `handing-over-work`). **ACTION:** where the private layer runs `claude-dispatch-hook
+require-model`, add the six names to its `--exempt` list, or the hook refuses a dispatch that rightly
+leaves the model to the definition. A file of the same name already in `~/.claude/agents/` is
+replaced at the apply: `chezmoi diff` shows it first.
+
+---
+
 ## 2026-12-16 (fleet-messaging: the page is shorter and four files sit beside it; nothing to do)
 
 Nothing to do. The skill `fleet-messaging` keeps the modes, the routing, how to send, what delivery

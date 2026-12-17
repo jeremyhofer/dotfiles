@@ -259,7 +259,7 @@ test-wt-fetch-base.sh               private_dot_local/bin/executable_wt-fetch-ba
 # loads the us-spelling-lint tool as a module for its word list.
 test-writing-standard-vale.py       dot_config/writing-standard/** tools/vale/gen-us-spelling.py private_dot_local/bin/executable_us-spelling-lint
 # The list of the forms work is passed in, against the skill page that explains them.
-test-work-forms.py                  dot_config/handing-over-work/forms.json dot_claude/skills/handing-over-work/SKILL.md
+test-work-forms.py                  dot_config/handing-over-work/forms.json dot_claude/skills/handing-over-work/SKILL.md dot_claude/agents/*
 
 # --- setup/, run from the checkout -------------------------------------------------------------
 test-adopt-audit.sh                 setup/adopt-audit
