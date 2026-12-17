@@ -180,6 +180,40 @@ def test_every_folder_the_record_gives_another_seat_is_refused_both_ways(rw, sea
                 "denyWrite: %s" % got["refuseSandbox"])
 
 
+@pytest.mark.parametrize("how", ["mounted", "idle automount", "through a symlink"])
+def test_a_folder_on_a_network_mount_is_refused_to_the_file_tools_only(rw, how):
+    share, table = rw.T / "share", rw.T / "mounts"
+    data = rw.T / "data-w"
+    if how == "through a symlink":
+        data.rmdir()
+        share.mkdir()
+        data.symlink_to(share)
+    else:
+        share = data
+    kind = "nfs4" if how != "idle automount" else "nfs"
+    table.write_text("# a comment nfs\n/dev/sda1 / ext4 rw 0 0\nsystemd-1 %s autofs rw 0 0\nhost:/x %s %s rw 0 0\n"
+                     % (share, share, kind))
+    rw.env["FLEET_MOUNT_TABLES"] = "%s:%s" % (rw.T / "absent", table)
+    r, s = launch(rw, "keeper-canonical")
+    got = lists(s)
+    chk(str(data) not in got["refuseSandbox"], "the sandbox list leaves it out", "denyWrite: %s" % got["refuseSandbox"])
+    chk(edit_rule(str(data)) in got["deny"], "the file tools are denied it", "deny: %s" % got["deny"])
+    chk(str(rw.T / "site") in got["refuseSandbox"], "a local folder stays", "denyWrite: %s" % got["refuseSandbox"])
+    out = rw.run("access", "keeper-canonical").out
+    chk("no sandbox refusal: %s" % data in out, "`access` says so", out)
+
+
+def test_a_network_folder_inside_one_the_seat_writes_stays_refused_both_ways(rw):
+    inner = rw.T / "data-k" / "inner"
+    inner.mkdir()
+    reach_record(rw, {**CLAIMS, "writer-canonical": ("writer", "writer", ["site"], ["data-k/inner"])})
+    (rw.T / "mounts").write_text("host:/x %s nfs4 rw 0 0\n" % inner)
+    rw.env["FLEET_MOUNT_TABLES"] = str(rw.T / "mounts")
+    r, s = launch(rw, "keeper-canonical")
+    got = lists(s)
+    chk(str(inner) in got["refuseSandbox"], "denyWrite keeps it", "denyWrite: %s" % got["refuseSandbox"])
+
+
 def test_the_repository_holding_the_launch_directory_is_never_refused(rw):
     r, s = launch(rw, "coord-canonical")
     got = lists(s)

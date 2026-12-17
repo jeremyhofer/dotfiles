@@ -640,6 +640,43 @@ def test_reading_here_leaves_the_digests_own_mark_alone(fl):
     assert "a backup stopped" in shown, "another reader's mark still sees the message"
 
 
+def closed(path):
+    """Close a folder to writing, as a seat's sandbox does; skip where this user can write it anyway."""
+    path.mkdir(parents=True, exist_ok=True)
+    path.chmod(0o555)
+    if os.access(path, os.W_OK):
+        pytest.skip("this user writes a read-only folder")
+
+
+def test_an_alert_wakes_a_session_that_may_not_write_the_alerts_folder(fl):
+    fl.alerts([("m1", "a backup stopped")])
+    closed(fl.tmp / "xdg" / "ntfy-inbox")
+    p, header = start(*FAST)
+    assert "alerts watched" in header, header
+    assert finish(p) == (0, "event alerts 1 new")
+    p, _ = start("--heartbeat", "0.6s", "--interval", "0.2s")
+    assert finish(p) == (0, "heartbeat 0.6s"), "the mark was kept, so the same message does not wake it again"
+
+
+def test_a_read_that_fails_at_the_start_is_said_in_the_first_line_and_wakes_nothing(fl):
+    fl.alerts([("m1", "x")])
+    closed(fl.state / "alert-marks")
+    p, header = start("--heartbeat", "0.6s", "--interval", "0.2s")
+    assert "alerts NOT watched (" in header and "ermission denied" in header, header
+    assert finish(p) == (0, "heartbeat 0.6s")
+
+
+def test_a_read_that_starts_to_fail_wakes_the_wait(fl):
+    fl.alerts([("m1", "x")])
+    run("--heartbeat", "5s", "--once")
+    p, header = start(*FAST)
+    assert "alerts watched" in header, header
+    closed(fl.state / "alert-marks")
+    fl.alerts([("m1", "x"), ("m2", "y")])
+    rc, out = finish(p)
+    assert rc == 0 and out.startswith("event alerts-unread ") and "ermission denied" in out, (rc, out)
+
+
 def test_ntfy_inbox_stopping_wakes_the_wait(fl):
     fl.alerts([("m1", "x")])
     run("--heartbeat", "5s", "--once")

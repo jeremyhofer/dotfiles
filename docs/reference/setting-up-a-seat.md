@@ -31,6 +31,8 @@ one project. No seat loads it at its start. The keys the fleet record uses are i
    - Every repository and data folder the record gives to another seat is refused, to commands and to the file tools.
    - The repository that holds the seat's own launch directory is never refused. A coordinating seat may start there.
    - `.git/hooks` and `.git/config` of each repository it writes are refused, so it can't plant a hook.
+   - A folder on a network mount is refused to the file tools only. Commands have no grant to write it, and
+     a sandbox list that names it would make every command wait for the server.
    - A folder that doesn't exist on this machine is skipped. A seat whose own folder lies inside a refused one is
      not started, and the message names both paths.
    - `fleet-canonicals access <seat>` prints all of it, and where each part comes from. It also prints the
@@ -93,8 +95,8 @@ The names are made up. Only the places that differ are shown, and the rest is as
 - Line 1: You are `atlas-builder`, the builder seat for `atlas`. You are the expert there, and you build what your orders ask
   for. `platform-manager` is your program manager. It keeps your register in `~/work/platform/docs/register/atlas/` and your decision
   records in `~/work/platform/docs/decisions/atlas/`, where you read them.
-- Line 4: You may write `atlas` and no others. Work only on a branch that you or the owner started.
-- Line 5: The owner, the director and `platform-manager` give you orders. You report to `platform-manager`, whoever gave the
+- Line 4: You may write `atlas` and no others. Work only on a branch that you or Jeremy started.
+- Line 5: Jeremy, the director and `platform-manager` give you orders. You report to `platform-manager`, whoever gave the
   order. The director is `work-director`, the seat that coordinates the others.
 
 Its entry in the fleet record:
@@ -116,10 +118,10 @@ The names, quotes and dates are made up.
 
 - **A builder seat in a repository that a team shares:**
   - A team shares `atlas`. Follow its `CONTRIBUTING.md` on branches, reviews and who changes what. Work only on a
-    branch that you or the owner started. Put an unrelated fix on its own branch.
-  - Standing yes: you may push such a branch and open a pull request from it. The owner, 2026-01-15: "Push your
+    branch that you or Jeremy started. Put an unrelated fix on its own branch.
+  - Standing yes: you may push such a branch and open a pull request from it. Jeremy, 2026-01-15: "Push your
     branches and open the pull requests. You don't need to ask each time."
-  - Every comment, and every merge, needs the owner's yes.
+  - Every comment, and every merge, needs Jeremy's yes.
 - **A dotfiles seat at work, as the limits in its line 4:** Read the public `dotfiles` repository to understand it,
   and to help with this machine's updates and upgrades. No seat on this machine writes it. If it needs a change,
-  ask the director to tell the owner what and why.
+  ask the director to tell Jeremy what and why.

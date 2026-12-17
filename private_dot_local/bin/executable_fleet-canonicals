@@ -34,10 +34,12 @@ rule: sandbox.filesystem.denyWrite and permissions.deny `Edit(//abs/path/**)`. C
 across settings scopes, so only a deny subtracts, and a deny beats every allow. The repository that
 holds the seat's own launch directory is never refused, since a coordinating seat may start in another
 seat's repository. In each repository a seat writes, .git/hooks and .git/config are refused both ways
-(a repository that is not the launch directory's; Claude Code already protects the launch directory's own).
+(the launch directory's repository too, when the record lists it).
 A path missing on this machine is in no sandbox list, which would make a placeholder for it, and stays in
-the Edit denies. A launch is refused when a refusal would close a folder the seat itself may write, or its
-own launch directory. `access` prints the result from the very settings a launch passes.
+the Edit denies. So does one on a network mount: the sandbox looks up every path in its lists before each
+command, and a server that is away would hold up every seat. Commands can't write it either way, since no
+list grants it; where a folder the seat may write holds it, it stays in denyWrite. A launch is refused
+when a refusal would close a folder the seat itself may write, or its own launch directory. `access` prints the result from the very settings a launch passes.
 `access --compare` reads a seat's reach as the launch's settings, the project settings files of its launch
 directory and repository, and the shared user settings, together: a grant that only moved between them is no
 gain, paths are compared as places, a deny beats an allow in every source, and commands (allowWrite) and the
@@ -556,6 +558,8 @@ environment:
   FLEET_RECORD            the fleet record, read by fleet-decl (default ~/Devel/mani.yaml)
   FLEET_DEVEL_ROOT        root the record's scopes are relative to, for fleet-decl (default ~/Devel)
   FLEET_ROOT              root that each canonicalLaunchDir is relative to (default ~/Devel)
+  FLEET_MOUNT_TABLES      the mount tables read for network mounts, colon-separated (default
+                          /proc/self/mounts:/etc/fstab)
   FLEET_USER_SETTINGS     the shared user settings `access` reads (default ~/.claude/settings.json)
   KB_ROOT                 KB root that each canonicalContext path is relative to (default: root in
                           the kb config file, ~/.config/kb/config.toml); a seat that declares
@@ -4999,6 +5003,40 @@ def devel_root() -> str:
     return os.environ.get("FLEET_DEVEL_ROOT") or os.path.join(HOME, "Devel")
 
 
+NETWORK_TYPES = {"nfs", "nfs4", "cifs", "smb3", "smbfs", "afpfs", "webdav", "9p", "ceph", "fuse.sshfs", "fuse.rclone"}
+
+
+def network_mounts() -> list:
+    """The mount points of network filesystems, mounted now or declared in /etc/fstab. An automount that is
+    idle shows only there. It reads tables and never the mounts, because a lost server holds up any look."""
+    found = set()
+    for table in (os.environ.get("FLEET_MOUNT_TABLES") or "/proc/self/mounts:/etc/fstab").split(":"):
+        for line in (read_text(table) or "").splitlines():
+            f = line.split()
+            if len(f) >= 3 and not f[0].startswith("#") and f[2] in NETWORK_TYPES and f[1].startswith("/"):
+                found.add(re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), f[1]))
+    return sorted(found)
+
+
+def on_network(p: str, mounts: list) -> bool:
+    """Does P lead onto one of MOUNTS, through a symlink too? It follows P a name at a time and stops at
+    the mount point, so it never looks at anything on the server."""
+    done, rest, hops = "/", [n for n in p.split("/") if n], 0
+    while True:
+        if any(path_inside(done, m) for m in mounts):
+            return True
+        if not rest or hops > 40:
+            return False
+        name = rest.pop(0)
+        step = os.path.normpath(os.path.join(done, name))
+        if any(path_inside(step, m) for m in mounts) or not os.path.islink(step):
+            done = step
+            continue
+        hops += 1
+        target = os.path.join(done, os.readlink(step))
+        done, rest = "/", [n for n in os.path.normpath(target).split("/") if n] + rest
+
+
 def edit_rule(path: str, tree: bool = True) -> str:
     """The permission rule for the file tools: `Edit(//abs/path/**)` for a folder, `Edit(//abs/path)` for a
     file. The doubled slash is how a rule names an absolute path."""
@@ -5063,7 +5101,7 @@ def reach_plan(name: str):
     allowWrite and directories (each written repository and data folder that exists here, except the
     launch directory, which needs no entry), denyWrite (what the sandbox refuses: every folder the record
     gives to another seat, and .git/hooks and .git/config of each written repository, where they exist,
-    because a sandbox makes a placeholder for a path that does not), editDeny (the same refusals for the
+    because a sandbox makes a placeholder for a path that does not, and off a network mount), editDeny (the same refusals for the
     file tools, kept for a path that does not exist here). WHY maps each value to the record's reason and
     NOTES says what was left out on purpose. The one repository never refused is the one that holds the
     seat's own launch directory, because a coordinating seat may start in another seat's repository.
@@ -5086,7 +5124,7 @@ def reach_plan(name: str):
         if len(set(c["owners"])) > 1:
             return None, ("%s %s is claimed by more than one seat (%s) in the fleet record"
                           % (c["kind"], c["path"], ", ".join(sorted(set(c["owners"])))))
-    refused = []
+    refused, mounts = [], network_mounts()
     for c in others:
         who = ", ".join(sorted(set(c["owners"])))
         if c["kind"] == "repository" and path_inside(launch, c["path"]):
@@ -5125,7 +5163,11 @@ def reach_plan(name: str):
         rule = edit_rule(r["path"])
         plan["editDeny"].append(rule)
         plan["why"][rule] = "record: %s of %s" % (r["kind"], ", ".join(sorted(set(r["owners"]))))
-        if os.path.lexists(r["path"]):
+        if on_network(r["path"], mounts) and not any(path_inside(r["path"], w) for w in plan["allowWrite"] + [launch]):
+            plan["notes"].append("no sandbox refusal: %s (%s) is on a network mount, which every command would "
+                                 "wait for; no list lets a command write it, and the file tools are refused it"
+                                 % (r["path"], plan["why"][rule]))
+        elif os.path.lexists(r["path"]):
             plan["denyWrite"].append(r["path"])
             plan["why"][r["path"]] = plan["why"][rule]
     for k in ("allowWrite", "denyWrite", "directories", "editDeny"):

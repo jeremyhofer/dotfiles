@@ -62,7 +62,8 @@ order). Where the machine has a skill for alerts or for CI runs, use it for thos
 
 There is no stop tool yet. Today a stop is a message to each running seat that the stop reaches. Name what to stop
 (one repository, one tool or everything), why, and who may end it. A seat that starts later was not told, so tell it
-when you start it. Tell the human at once. A seat or tool that the stop does not reach keeps working.
+when you start it. Tell the human at once, except for the smaller stop that line 6 of your seat's lines leaves for the weekly
+report. A seat or tool that the stop does not reach keeps working.
 
 ## 5. Wait, and be woken
 
@@ -76,8 +77,8 @@ when you start it. Tell the human at once. A seat or tool that the stop does not
   Run it with `run_in_background: true`. The heartbeat is 55 minutes at most, because a wake after Claude Code's
   one-hour prompt cache has expired rewrites the whole context.
 - It exits at the earliest of the deadline or a change in the fleet, one line for each reason: a request result, a timing-slot
-  request waiting on a free slot, a staged handoff, a seat that was live and is gone, a snapshot gone stale, and with `--ci` a
-  CI run. Its first line says what it watches and what it does not.
+  request waiting on a free slot, a staged handoff, a seat that was live and is gone, a seat that passed a context level, new
+  alerts, an alerts copy that stopped or can't be read, a snapshot gone stale, and with `--ci` a CI run. Its first line says what it watches and what it does not.
 - A line that says a seat is at a percent of its context means: ask that seat to park, if it isn't parking.
 - On each wake, read its lines, sweep what they name, then arm the next one. Keep one armed at a time, and stop it
   (`TaskStop`) before you park or refresh. `fleet-wait --armed` lists what is armed.

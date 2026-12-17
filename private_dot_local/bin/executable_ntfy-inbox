@@ -7,7 +7,7 @@ that anything can read, so "what has been alerting?" is a file read.
 
     ntfy-inbox run                       subscribe and keep the file current (run as a service)
     ntfy-inbox show [--since DURATION] [--topic T] [--json]
-    ntfy-inbox show --new READER [--topic T] [--json]
+    ntfy-inbox show --new READER [--marks DIR] [--topic T] [--json]
                                          only what READER has not been shown yet, in arrival order
     ntfy-inbox status                    is the file being written; is the user service active
 
@@ -26,7 +26,8 @@ STATE, under ${XDG_STATE_HOME:-$HOME/.local/state}/ntfy-inbox/:
                      and the newest message time it has seen. A reader with no cursor is shown the
                      last 24 hours. If the cursor's id is no longer in the file (the file was
                      rewritten), the messages newer than its time are shown. The cursor moves only
-                     after the messages are printed.
+                     after the messages are printed. `--marks DIR` keeps it in DIR instead, for a
+                     reader that may read this state and not write it, such as a sandboxed session.
 
 HOW `run` WORKS. It opens GET <server>/<topic1,topic2>/json (ntfy's JSON stream: one JSON object per
 line; events `open`, `keepalive`, `message`, ...). Only `message` events are stored. The first start
@@ -233,12 +234,12 @@ READER_CHARS = set("abcdefghijklmnopqrstuvwxyz0123456789-_.")
 FIRST_LOOK = 86400  # seconds: what a reader with no cursor is shown
 
 
-def reader_path(name):
+def reader_path(name, marks=None):
     if not name or name[0] == "." or not set(name) <= READER_CHARS:
         print("ntfy-inbox: a reader name is lower-case letters, digits, '-', '_' and '.', not "
               "starting with '.': %r" % name, file=sys.stderr)
         raise SystemExit(2)
-    return os.path.join(state_dir(), "readers", name + ".json")
+    return os.path.join(marks or os.path.join(state_dir(), "readers"), name + ".json")
 
 
 def unseen(msgs, cursor, now):
@@ -269,11 +270,14 @@ def cmd_show(args):
         return 1
     now = float(os.environ.get("NTFY_INBOX_NOW") or time.time())
     advance = None
+    if args.marks and not args.new:
+        print("ntfy-inbox: --marks needs --new", file=sys.stderr)
+        return 2
     if args.new:
         if args.since:
             print("ntfy-inbox: --new and --since do not combine", file=sys.stderr)
             return 2
-        rpath = reader_path(args.new)
+        rpath = reader_path(args.new, args.marks)
         try:
             with open(rpath) as fh:
                 cursor = json.load(fh)
@@ -347,6 +351,7 @@ def main(argv=None):
     sp.add_argument("--json", action="store_true", help="print a JSON array")
     sp.add_argument("--new", metavar="READER",
                     help="only messages READER has not been shown, in arrival order; moves its cursor")
+    sp.add_argument("--marks", metavar="DIR", help="with --new: keep READER's cursor in DIR")
     sub.add_parser("status", help="is the file being written; is the service active")
     args = ap.parse_args(argv)
     if args.cmd == "run":

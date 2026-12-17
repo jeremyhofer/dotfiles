@@ -24,7 +24,7 @@ If unsure, check the tool list before promising anyone a message. Do not simulat
 
 Decide this first. The usual answer is no.
 
-- **Single-project work goes nowhere.** A decision, action, question or result confined to your own project is between you and the human, in your own session. No peer needs it.
+- **Single-project work goes to no peer.** A decision, action or result confined to your own project needs no other project's seat. A question in it follows the first row of section 2.
 - **No acks, FYIs or "confirmed" follow-ups** unless the receiver is actually waiting on them. A reply that changes nothing for the receiver is noise.
 - **Closing a loop is worth a message only when the receiver holds an open item for it.**
 
@@ -32,10 +32,10 @@ Decide this first. The usual answer is no.
 
 | What you have | Send it to |
 | --- | --- |
-| Question, action or result for the human about **your own project only** | Nobody. Ask the human in your own session |
+| Question, action or result for the human about **your own project only** | Whoever your seat's lines name: the hub or your program manager. Ask the human yourself when they are talking to you here, when the hub says to, or when your session has no seat lines |
 | Question for the human with **cross-project implications**, or a solution spanning several repositories | The hub, which consolidates and asks once |
 | A finding affecting **more than one project**: a shared tool, the machine, a fleet-wide trap | The hub |
-| A change to the rules every session loads | The seat that writes the dotfiles, where one exists; else the human |
+| A change to the rules every session loads | The program manager of the seat that writes the dotfiles, where there is one; else that seat; else the human |
 | Something you need from **one other project**, where its canonical can act without the human | That canonical directly. The hub adds nothing to a two-party exchange |
 | A handoff to place, or a successor to brief | The park/handoff and takeover procedures your setup provides |
 

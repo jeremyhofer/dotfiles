@@ -227,6 +227,9 @@ and `Write` tools ignore it and need a `permissions.deny` rule. So a launch does
 - It refuses each repository and data folder the record gives to another seat in two lists:
   `sandbox.filesystem.denyWrite` (for Bash) and `permissions.deny` as `Edit(//abs/path/**)` (for the file tools).
   A missing path stays in the `Edit` denies only, since the sandbox makes a placeholder for a path it denies.
+  So does a path on a network mount (read from `/proc/self/mounts` and `/etc/fstab`). Claude Code looks up
+  each listed folder before each command, so a server that is away would hold up every seat. No list lets a
+  command write such a path. Where a folder S writes holds it, it stays in both lists.
 - It never refuses the repository that holds S's own launch directory, because a coordinating seat may start in
   another seat's repository.
 - In each repository S writes it refuses `.git/hooks` and `.git/config` the same two ways. It does this also for

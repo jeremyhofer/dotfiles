@@ -205,6 +205,10 @@ run show --new ../x
 eq "a reader name with a path in it is refused, exit 2" "$rc" 2
 run show --new r1 --since 1h
 eq "--new with --since is refused, exit 2" "$rc" 2
+run show --new r3 --marks "$XDG_STATE_HOME/elsewhere"
+eq "--marks keeps the cursor in the folder it names" "$([ -f "$XDG_STATE_HOME/elsewhere/r3.json" ] && [ ! -e "$XDG_STATE_HOME/ntfy-inbox/readers/r3.json" ] && echo yes)" yes
+run show --marks "$XDG_STATE_HOME/elsewhere"
+eq "--marks without --new is refused, exit 2" "$rc" 2
 unset NTFY_INBOX_NOW
 
 echo "== status"
