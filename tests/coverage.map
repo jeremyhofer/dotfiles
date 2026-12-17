@@ -291,6 +291,8 @@ test-nx-suites.sh                   tools/nx/suites.js nx.json tests/coverage.ma
 test-npm-registry.py               package.json package-lock.json
 test-no-new-shell.py                tests/shell-allowlist.txt
 test-skip-skills.sh                 dot_config/fleet/toolchain.toml .chezmoiignore .chezmoi.toml.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/**
+test-chezmoiremove.py               .chezmoiremove .chezmoiignore .chezmoiexternal.toml.tmpl .chezmoidata.yaml
+tree test-chezmoiremove.py          **
 test-start-file.py                  .chezmoitemplates/claude-start-file.md dot_claude/CLAUDE.md.tmpl .chezmoi.toml.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/**
 test-mise-base.py                   dot_config/mise/** run_before_create-mise-state-dir.sh .chezmoiignore .chezmoi.toml.tmpl
 test-mise-path.py                   .chezmoidata.yaml .chezmoidata/* dot_zshenv.tmpl dot_zprofile.tmpl dot_zshrc.tmpl dot_config/environment.d/session-env.conf.tmpl dot_config/systemd/user/*.service* private_Library/LaunchAgents/*
@@ -321,7 +323,7 @@ exempt setup/chezmoi-safe-apply Brewfile
 # Install scripts chezmoi runs at apply time; no suite renders them.
 exempt run_*.sh run_*.sh.tmpl
 # chezmoi metadata and fragments no suite reads.
-exempt .chezmoidata.yaml .chezmoiexternal.toml.tmpl .chezmoiremove .chezmoitemplates/zprofile.linux
+exempt .chezmoitemplates/zprofile.linux
 exempt .gitignore .us-spelling-lint
 # The nightly audit's register (verify-task-io reads it; no suite does).
 exempt .verify-task-io.toml

@@ -197,7 +197,8 @@ after it.
 
 Each tool in `private_dot_local/bin/` deploys to `~/.local/bin`; `tooling.md` lists them. Retiring
 one takes two edits: delete the source, and add its target to `.chezmoiremove`, or the deployed copy
-stays on `PATH`.
+stays on `PATH`. Name the file there, not a directory the source still deploys into: chezmoi then refuses
+the whole apply, and `tests/test-chezmoiremove.py` refuses the commit.
 
 ### Writing standard
 
