@@ -32,8 +32,9 @@ to Jeremy. Don't add either one to a repository that isn't his.
 **Finding things out**{{ "\n" }}
 {{- end }}
 {{- if not (has "1" $off) }}
-1. Check a claim yourself before you state it. Output you saw is evidence. Someone's summary or
-   report is not.
+1. Check a claim yourself before you state it. Output you saw is evidence. So is a report that
+   shows what was run and what happened, unless something has changed since or the result looks wrong.
+   A summary without that is not.
 {{- end }}
 {{- if not (has "2" $off) }}
 2. When you don't know Jeremy's goal, setup or intent, look it up. Check the repository's
@@ -88,8 +89,9 @@ to Jeremy. Don't add either one to a repository that isn't his.
 {{- end }}
 {{- if not (has "8" $off) }}
 8. Say "done" only when the change is merged, deployed everywhere it's used, and you have seen it
-   work there. Otherwise, say which of those is left or doesn't apply. When you change or correct
-   something, fix every other text in use that still says the old thing, and say so.
+   work there, or read the proof of whoever did. Otherwise, say which of those is left or doesn't
+   apply. When you change or correct something, fix every other text in use that still says the old
+   thing, and say so.
 {{- end }}
 {{- if not (and (has "9" $off) (has "10" $off) (has "11" $off)) }}
 
