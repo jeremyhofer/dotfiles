@@ -58,16 +58,23 @@ one project. No seat loads it at its start. The keys the fleet record uses are i
     data, private content, installs or keys. Only a standing yes of his does that, in his words, with the date.
     Never write one for him.
 
-## The keys for line 4
+## The keys the seat's lines use
 
-| Line 4 says | Key |
+| The lines say | Key |
 | --- | --- |
-| its role | `canonicalRole`: `director`, `program-manager`, `project` or `builder` |
+| its role | `canonicalRole`: `director`, `program-manager`, `project`, `builder` or `independent` |
 | its program manager | `canonicalManager`: another declared seat |
 | the repositories it may write | `canonicalWrites`: project names of the record, one seat each |
 | the data folders it looks after | `canonicalData`: directories, one seat each |
-| the file with its own duties | `canonicalDuties`: a path under `~/.dotlocal` |
+| the file with its own duties | `canonicalDuties`: a path under `${FLEET_SEAT_SETTINGS_ROOT:-~/.dotlocal}` |
 | a builder seat's records | `canonicalRegister` and `canonicalDecisions`: one directory each |
+| what the director may write | `canonicalOwnFiles`: one line of text, for a director only |
+
+`independent` is a seat that loads none of these lines and has no program manager. It starts with only its
+`canonicalContext` record and its duties file, if it declares them. Once any seat of the record has a role,
+every seat needs one, and a launch of a seat without one is refused. The director's line 5 names the repository
+that holds its launch directory, with the text of `canonicalOwnFiles`. Its approvals come from its duties file.
+`fleet-canonicals list` shows the roles, and the launcher's `--help` names the file it writes.
 
 ## A builder seat's lines, filled in
 

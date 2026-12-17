@@ -487,7 +487,13 @@ environment:
   KB_ROOT                 KB root that each canonicalContext path is relative to (default: root in
                           the kb config file, ~/.config/kb/config.toml); a seat that declares
                           canonicalContext passes the record to claude with
-                          --append-system-prompt-file, and is refused if the record is missing
+                          --append-system-prompt-file, and is refused if the record is missing.
+                          A seat with a canonicalRole (or a canonicalDuties file, where any seat has
+                          a role) gets ONE file in that flag: its role's lines filled in from the
+                          record, its duties file, then its record (see the seat-lines text, below)
+  FLEET_SEAT_LINES        the text of the role lines (default ~/.local/share/fleet-canonicals/seat-lines.md)
+  FLEET_SEAT_SETTINGS_ROOT  root that each canonicalLaunchSettings and canonicalDuties path is relative
+                          to (default ~/.dotlocal)
   FLEET_STATE             handoff pointers, staging (handoff-staging/), stub handoffs and
                           per-session temp-root records (<name>.tmproot)
                           (default $XDG_STATE_HOME/fleet-canonicals, else ~/.local/state/...)
@@ -1602,6 +1608,7 @@ def cmd_list(args: list) -> int:
     if not names:
         err("fleet-canonicals: the fleet record declares no canonicals\n")
         return 1
+    tab = seat_table()[0]
     for n in names.split("\n"):
         if not n:
             continue
@@ -1611,9 +1618,26 @@ def cmd_list(args: list) -> int:
         machines = ",".join(decl_lines(DECL("--canonical-list", n, "canonicalMachines")[1]))
         rc, ctx = DECL("--canonical", n, "canonicalContext")
         ctx = ctx.rstrip("\n") if rc == 0 else ""
-        out("%-28s %s  [runs on: %s]%s\n" % (n, ident, machines or "no machine declared",
-                                           "  [seat record: %s]" % ctx if ctx else ""))
+        out("%-28s %s  [runs on: %s]%s%s\n" % (n, ident, machines or "no machine declared",
+                                             "  [seat record: %s]" % ctx if ctx else "", seat_reach(n, tab)))
     return 0
+
+
+def seat_reach(name: str, tab) -> str:
+    """What `list` adds for a seat in a record that gives seats roles: its role, its program manager, the
+    repositories it may write and, for a builder seat, whom to ask. Nothing in a record without roles."""
+    if tab is None or not tab.any:
+        return ""
+    role = tab.role.get(name, "none")
+    writes = seat_items(name, "canonicalWrites")[0] or []
+    manager = tab.manager.get(name)
+    text = "  [role: %s]" % role
+    if manager:
+        text += "  [program manager: %s]" % manager
+    text += "  [may write: %s]" % (", ".join(writes) if writes else "none")
+    if role == "builder" and manager:
+        text += "  Ask `%s` for changes here" % manager
+    return text
 
 
 def cmd_status() -> int:
@@ -4380,40 +4404,315 @@ def kb_root() -> str:
 
 class Ctx:
     """What prepare_context found: the seat record's path ("" when none is declared), the flag and
-    path handed to claude, and the sentence the prompt carries instead for a claude without the flag."""
+    path handed to claude, and the sentence the prompt carries instead for a claude without the flag.
+    TEXT is the one file composed for a seat that loads role lines or duties ("" when none), and
+    LINES_PATH is where write() puts it; prepare_context only builds it, so a dry run writes nothing."""
 
     def __init__(self) -> None:
         self.path, self.args, self.note = "", [], ""
+        self.text, self.lines_path, self.role = "", "", ""
+
+    def write(self):
+        """Put the composed file where claude reads it: None, or the reason it could not be written."""
+        if not self.text:
+            return None
+        tmp = "%s.%d.tmp" % (self.lines_path, os.getpid())
+        try:
+            os.makedirs(os.path.dirname(self.lines_path), exist_ok=True)
+            with open(tmp, "wb") as fh:
+                fh.write(self.text.encode("utf-8", "surrogateescape"))
+            os.replace(tmp, self.lines_path)
+        except OSError as e:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            return "the seat lines file %s could not be written (%s)" % (self.lines_path, e.strerror)
+        return None
+
+
+def seat_record(name: str):
+    """(path, None): the seat's canonicalContext record, "" when none is declared; (path, why) when the
+    launch must be refused: a declared record that cannot be read, because launching without it starts a
+    seat that looks right and knows nothing."""
+    rc, rel = DECL("--canonical", name, "canonicalContext")
+    if rc == 1:
+        return "", None
+    if rc != 0:
+        return "", "the fleet record could not be read for canonicalContext (fleet-decl exit %s)" % rc
+    rel = rel.rstrip("\n")
+    if not rel:
+        return "", None
+    if rel.startswith("/") or rel == ".." or rel.startswith("../") or rel.endswith("/..") or "/../" in rel:
+        return "", "canonicalContext %s must be a path inside the KB root, with no leading / or .." % rel
+    root = kb_root()
+    if not root:
+        return "", ("canonicalContext %s is declared but the KB root is not set (KB_ROOT, or root in the "
+                    "kb config file)" % rel)
+    path = "%s/%s" % (root, rel)
+    if not os.path.isfile(path):
+        return "", ("the seat record %s does not exist (canonicalContext %s under KB root %s); sync the "
+                    "KB checkout" % (path, rel, root))
+    return path, None
 
 
 def prepare_context(name: str):
-    """(Ctx, None), or (Ctx, why) when the launch must be refused: a declared record that cannot be
-    read, because launching without it starts a seat that looks right and knows nothing."""
+    """(Ctx, None), or (Ctx, why) when the launch must be refused. A seat that loads role lines or
+    duties (seat_lines) gets ONE file made of them and its record, because claude takes one
+    --append-system-prompt-file; any other seat passes its record as it always did."""
     ctx = Ctx()
-    rc, rel = DECL("--canonical", name, "canonicalContext")
-    if rc == 1:
-        return ctx, None
-    if rc != 0:
-        return ctx, "the fleet record could not be read for canonicalContext (fleet-decl exit %s)" % rc
-    rel = rel.rstrip("\n")
-    if not rel:
-        return ctx, None
-    if rel.startswith("/") or rel == ".." or rel.startswith("../") or rel.endswith("/..") or "/../" in rel:
-        return ctx, "canonicalContext %s must be a path inside the KB root, with no leading / or .." % rel
-    root = kb_root()
-    if not root:
-        return ctx, ("canonicalContext %s is declared but the KB root is not set (KB_ROOT, or root in the "
-                     "kb config file)" % rel)
-    path = "%s/%s" % (root, rel)
-    if not os.path.isfile(path):
-        return ctx, ("the seat record %s does not exist (canonicalContext %s under KB root %s); sync the "
-                     "KB checkout" % (path, rel, root))
+    path, why = seat_record(name)
+    if why is not None:
+        return ctx, why
     ctx.path = path
-    if claude_offers_context_flag():
-        ctx.args = ["--append-system-prompt-file", path]
-    else:
-        ctx.note = "This session's seat record is at %s: read it first; it describes the seat." % path
+    text, ctx.role, why = seat_lines(name, path)
+    if why is not None:
+        return ctx, why
+    if text:
+        ctx.text = text
+        ctx.lines_path = "%s/seat-lines/%s.md" % (FLEET_STATE, name)
+    target = ctx.lines_path or path
+    if target:
+        if claude_offers_context_flag():
+            ctx.args = ["--append-system-prompt-file", target]
+        else:
+            ctx.note = ("This session's seat lines are at %s: read them first; they describe the seat." % target
+                        if ctx.text else
+                        "This session's seat record is at %s: read it first; it describes the seat." % target)
     return ctx, None
+
+
+# ---- the lines a seat loads: its role's text, filled in from the fleet record ----
+# THE TEXT is a data file, seat-lines.md, deployed beside this tool's other shared data (FLEET_SEAT_LINES
+# names another): `@@ <role>` starts each role's lines 1 to 4 (the director's whole text), `@@ shared` is
+# lines 5 to 7 that every role but the director adds. Each `<...>` in it is filled from the fleet record,
+# and a launch is refused rather than start a seat whose text still holds one. THE RULE FOR WHEN IT
+# APPLIES: a record in which no seat has a canonicalRole behaves as it always did; in a record where any
+# seat has one, every seat needs one (`independent` is the role of a seat that loads none of these lines).
+
+SEAT_ROLES = ("director", "program-manager", "project", "builder", "independent")
+
+
+def seat_lines_file() -> str:
+    return os.environ.get("FLEET_SEAT_LINES") or os.path.join(HOME, ".local", "share", "fleet-canonicals",
+                                                              "seat-lines.md")
+
+
+def seat_lines_template():
+    """({section name: its text}, None), or (None, why) when the text is missing or unreadable."""
+    path = seat_lines_file()
+    text = read_text(path)
+    if text is None:
+        return None, "the seat lines text %s is missing or unreadable (FLEET_SEAT_LINES names another)" % path
+    parts: dict = {}
+    cur = None
+    for line in text.split("\n"):
+        if line.startswith("@@ "):
+            cur = line[3:].strip()
+            parts[cur] = []
+        elif cur is not None:
+            parts[cur].append(line)
+    return dict((k, "\n".join(v).strip("\n")) for k, v in parts.items()), None
+
+
+def decl_values(key: str):
+    """({project: value}, None) for every project that declares KEY, or ({}, why)."""
+    rc, text = DECL("--values", key)
+    if rc == 1:
+        return {}, None
+    if rc != 0:
+        return {}, (decl_tool_failure(rc, "reading %s" % key)
+                    or "the fleet record could not be read for %s (fleet-decl exit %s)" % (key, rc))
+    vals = {}
+    for line in decl_lines(text):
+        k, _, v = line.partition("\t")
+        vals[k] = v
+    return vals, None
+
+
+class SeatTable:
+    """The record's seats by name: SEAT -> its project (`project`), declared role, and manager seat.
+    ANY: some seat has a role, which is what makes the record one that gives seats role lines."""
+
+    def __init__(self) -> None:
+        self.project, self.role, self.manager = {}, {}, {}
+        self.any = False
+
+
+def seat_table():
+    """(SeatTable, None), or (None, why) when the record cannot be read."""
+    tab = SeatTable()
+    seat_of, why = decl_values("canonical")
+    if why:
+        return None, why
+    roles, why = decl_values("canonicalRole")
+    if why:
+        return None, why
+    managers, why = decl_values("canonicalManager")
+    if why:
+        return None, why
+    for proj, seat in seat_of.items():
+        tab.project[seat] = proj
+        if proj in roles:
+            tab.role[seat] = roles[proj]
+            tab.any = True
+        if proj in managers:
+            tab.manager[seat] = managers[proj]
+    return tab, None
+
+
+def and_list(items: list) -> str:
+    """Plain English: `a`, `a and b`, `a, b and c`."""
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
+
+
+def seat_lines_refusal(name: str, key: str, why: str) -> str:
+    return "seat %s: %s %s" % (name, key, why)
+
+
+def seat_value(name: str, key: str, role: str):
+    """(one value, None); (None, why) when the record does not declare it, which its role's lines need."""
+    rc, v = DECL("--canonical", name, key)
+    if rc == 0 and v.rstrip("\n"):
+        return v.rstrip("\n"), None
+    if rc in (0, 1):
+        return None, seat_lines_refusal(name, key, "is not declared in the fleet record, and its %s lines need it" % role)
+    return None, "the fleet record could not be read for %s of %s (fleet-decl exit %s)" % (key, name, rc)
+
+
+def seat_items(name: str, key: str):
+    """(items of a list, None); an undeclared list is []."""
+    rc, v = DECL("--canonical-list", name, key)
+    if rc in (0, 1):
+        return decl_lines(v) if rc == 0 else [], None
+    return None, "the fleet record could not be read for %s of %s (fleet-decl exit %s)" % (key, name, rc)
+
+
+def fill_seat_lines(name: str, role: str, tab):
+    """(the role's lines for NAME with every placeholder filled, None), or (None, why)."""
+    tpl, why = seat_lines_template()
+    if why:
+        return None, why
+    if role not in tpl or (role != "director" and "shared" not in tpl):
+        return None, "the seat lines text %s has no section for the %s role" % (seat_lines_file(), role)
+    text = tpl[role] if role == "director" else tpl[role] + "\n" + tpl["shared"]
+    subs = [("`<seat>`", "`%s`" % name)]
+    directors = sorted(s for s, r in tab.role.items() if r == "director")
+    if len(directors) != 1:
+        return None, ("the fleet record must give exactly one seat canonicalRole director, and %s"
+                      % ("none does" if not directors else "these do: %s" % ", ".join(directors)))
+    subs.append(("`<director>`", "`%s`" % directors[0]))
+    if role == "director":
+        own, why = seat_value(name, "canonicalOwnFiles", role)
+        if why:
+            return None, why
+        rc, ld = DECL("--canonical", name, "canonicalLaunchDir")
+        rc2, repo = DECL("--project", "%s/%s" % (FLEET_ROOT, ld.rstrip("\n"))) if rc == 0 else (rc, "")
+        if rc2 != 0 or not repo.strip():
+            return None, seat_lines_refusal(name, "canonicalLaunchDir", "is not held by a project of the fleet record, "
+                                            "which the director's lines name as its repository")
+        subs += [("`<its own files>`", own), ("`<repository>`", "`%s`" % repo.strip())]
+    else:
+        writes, why = seat_items(name, "canonicalWrites")
+        if why:
+            return None, why
+        if not writes:
+            return None, seat_lines_refusal(name, "canonicalWrites", "is not declared in the fleet record, and its %s lines need it" % role)
+        subs.append(("`<its repositories>`", and_list(["`%s`" % w for w in writes])))
+        manager = tab.manager.get(name)
+        if manager is not None and manager not in tab.project:
+            return None, seat_lines_refusal(name, "canonicalManager", "names %s, which is not a seat of the fleet record" % manager)
+        if role == "builder" and manager is None:
+            return None, seat_lines_refusal(name, "canonicalManager", "is not declared in the fleet record, and its builder lines need it")
+        subs += [("`<Jeremy and the director, or those two and the program manager>`",
+                  "Jeremy, the director and `%s`" % manager if manager else "Jeremy and the director"),
+                 ("`<the director, or the program manager>`", "`%s`" % manager if manager else "the director")]
+        if role in ("project", "builder"):
+            data, why = seat_items(name, "canonicalData")
+            if why:
+                return None, why
+            for token in ("`<Any data folders or limits.>`", "`<Any limits.>`"):
+                if data:
+                    sentence = "You look after the data in %s." % and_list(["`%s`" % d for d in data])
+                    subs.append((token, sentence))
+                else:
+                    subs.append((token + " ", ""))
+        if role == "program-manager":
+            builders = sorted((s for s, m in tab.manager.items() if m == name), key=collate_key)
+            if not builders:
+                return None, seat_lines_refusal(name, "canonicalManager", "is named by no builder seat, and the program "
+                                                "manager lines need one to name")
+            subs.append(("`<its builder seats>`", and_list(["`%s`" % b for b in builders])))
+        if role == "project":
+            subs.append(("`<project>`", "`%s`" % tab.project[name]))
+        if role == "builder":
+            subs.append(("`<program manager>`", "`%s`" % manager))
+            for key in ("canonicalRegister", "canonicalDecisions"):
+                v, why = seat_value(name, key, role)
+                if why:
+                    return None, why
+                text = text.replace("`<path>`", "`%s`" % v, 1)
+    for token, value in subs:
+        text = text.replace(token, value)
+    m = re.search(r"<[^<>\n]*>", text)
+    if m:
+        return None, "seat %s: its filled %s lines still hold the placeholder %s" % (name, role, m.group(0))
+    return text, None
+
+
+def seat_duties(name: str):
+    """(the seat's duties file text, None); ("", None) when none is declared; (None, why) when it is declared
+    and cannot be read: a seat started without its duties looks right and is not."""
+    rc, rel = DECL("--canonical", name, "canonicalDuties")
+    if rc == 1:
+        return "", None
+    if rc != 0:
+        return None, "the fleet record could not be read for canonicalDuties of %s (fleet-decl exit %s)" % (name, rc)
+    rel = rel.rstrip("\n")
+    base = os.environ.get("FLEET_SEAT_SETTINGS_ROOT") or os.path.join(HOME, ".dotlocal")
+    path = "%s/%s" % (base, rel)
+    if (not rel or rel.startswith("/") or rel.startswith("~") or rel == ".." or rel.startswith("../")
+            or rel.endswith("/..") or "/../" in rel):
+        return None, seat_lines_refusal(name, "canonicalDuties", "%s must be a path inside the seat-settings root" % rel)
+    text = read_text(path) if os.path.isfile(path) else None
+    if text is None:
+        return None, seat_lines_refusal(name, "canonicalDuties", "names %s, which is missing or unreadable" % path)
+    return text.strip("\n"), None
+
+
+def seat_lines(name: str, record_path: str):
+    """(the one file's text, the seat's role, None) for a seat that loads role lines or duties; ("", role, None)
+    for any other, which launches as it always did; (_, _, why) when the launch must be refused."""
+    tab, why = seat_table()
+    if why:
+        return "", "", why
+    if not tab.any:
+        return "", "", None
+    role = tab.role.get(name)
+    if role is None:
+        return "", "", seat_lines_refusal(name, "canonicalRole", "is not declared, and the fleet record gives other seats "
+                                          "one; declare one (independent for a seat that loads none of the role lines)")
+    if role not in SEAT_ROLES:
+        return "", role, seat_lines_refusal(name, "canonicalRole", "is %s, not one of %s" % (role, ", ".join(SEAT_ROLES)))
+    parts = []
+    if role != "independent":
+        text, why = fill_seat_lines(name, role, tab)
+        if why:
+            return "", role, why
+        parts.append(text.strip("\n"))
+    duties, why = seat_duties(name)
+    if why:
+        return "", role, why
+    if duties:
+        parts.append(duties)
+    if not parts:
+        return "", role, None
+    if record_path:
+        content = read_text(record_path)
+        if content is None:
+            return "", role, "the seat record %s could not be read" % record_path
+        parts.append(content.strip("\n"))
+    return "\n\n".join(parts) + "\n", role, None
 
 
 # ---- the launch's settings ----
@@ -4826,7 +5125,10 @@ def launch_canonical(name: str) -> int:
         err(why + "\n")
         return 1
     ctx, why = prepare_context(name)
+    if why is None:
+        why = ctx.write()
     if why is not None:
+        err("%s: %s\n" % (ARGV0, why))
         return 1
     prompt = ("This session is %s, %s. The previous session's handoff is at %s: read it first and resume the "
               "work it describes.%s Reply with one line confirming you have resumed, then begin."
@@ -5196,6 +5498,8 @@ def cmd_up(args: list, gate_done: bool = False) -> int:
             out("would start %-20s %s\n" % (name, script))
             if ctx.path:
                 out("  seat record %s\n" % ctx.path)
+            if ctx.text:
+                out("  seat lines %s (%d characters)\n" % (ctx.role, len(ctx.text)))
             fragment = read_launch_env()[0]
             if fragment:
                 out("  launch env %s (%d variables)\n" % (launch_env_path(), len(fragment)))
@@ -5843,6 +6147,8 @@ def cmd_resume(args: list) -> int:
             "carries every option `up` passes, the model among them" % (name, rc))
     model = model.rstrip("\n")
     ctx, why = prepare_context(name)
+    if why is None:
+        why = ctx.write()
     if why is not None:
         die("resume: %s" % why.rstrip("\n"))
     why = compose_settings(name, "/unused")[1]
