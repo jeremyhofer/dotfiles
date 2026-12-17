@@ -59,7 +59,9 @@ GOOD = [("a", ["canonicalRole: project", "canonicalWrites: [a, shared]",
                "canonicalData: [~/data/a, /srv/a]", "canonicalDuties: claude/seats/duties/a.md"]),
         ("m", ["canonicalRole: program-manager", "canonicalWrites: [m]"]),
         ("b", ["canonicalRole: builder", "canonicalManager: m-seat", "canonicalWrites: [b]",
-               "canonicalRegister: ~/m/register/", "canonicalDecisions: ~/m/decisions/"])]
+               "canonicalRegister: ~/m/register/", "canonicalDecisions: ~/m/decisions/"]),
+        ("d", ["canonicalRole: director", "canonicalOwnFiles: its own lists and the checks it orders"]),
+        ("i", ["canonicalRole: independent"])]
 
 
 def test_a_record_without_the_keys_is_clean(tmp_path):
@@ -113,6 +115,12 @@ REFUSALS = [
     ("canonicalRole-incomplete", swap("b", "canonicalManager: m-seat", None)),
     ("canonicalRegister-role", add("a", "canonicalRegister: ~/x/")),
     ("canonicalDecisions-value", swap("b", "canonicalDecisions: ~/m/decisions/", "canonicalDecisions: decisions")),
+    ("canonicalRole-incomplete", swap("d", "canonicalOwnFiles: its own lists and the checks it orders", None)),
+    ("canonicalOwnFiles-role", add("a", "canonicalOwnFiles: its lists")),
+    ("canonicalOwnFiles-value", swap("d", "canonicalOwnFiles: its own lists and the checks it orders", "canonicalOwnFiles: [lists]")),
+    ("canonicalOwnFiles-value", swap("d", "canonicalOwnFiles: its own lists and the checks it orders", 'canonicalOwnFiles: ""')),
+    ("canonicalOwnFiles-value", swap("d", "canonicalOwnFiles: its own lists and the checks it orders", "canonicalOwnFiles: |\n      two\n      lines")),
+    ("canonicalManager-role", add("i", "canonicalManager: m-seat")),
 ]
 
 
@@ -120,6 +128,13 @@ REFUSALS = [
 def test_a_malformed_value_is_refused_by_name(tmp_path, tag, seats):
     rc, out = check(tmp_path, seats)
     assert rc == 1 and f"[{tag}]" in out, out
+
+
+def test_a_director_and_an_independent_seat_read_and_are_clean(tmp_path):
+    p = record(tmp_path, GOOD)
+    assert fleet_decl(p, tmp_path, "--canonical", "d-seat", "canonicalOwnFiles") == (0, "its own lists and the checks it orders\n")
+    assert fleet_decl(p, tmp_path, "--canonical", "i-seat", "canonicalRole") == (0, "independent\n")
+    assert fleet_decl(p, tmp_path, "--canonical", "a-seat", "canonicalOwnFiles")[0] == 1
 
 
 def test_two_seats_claiming_one_repository_are_refused_and_naming_both(tmp_path):

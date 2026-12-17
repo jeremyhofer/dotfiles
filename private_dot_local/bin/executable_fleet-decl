@@ -927,7 +927,7 @@ def kb_findings(rec):
     return out
 
 
-SEAT_ROLES = ("director", "program-manager", "project", "builder")
+SEAT_ROLES = ("director", "program-manager", "project", "builder", "independent")
 
 
 def seat_findings(rec):
@@ -937,8 +937,11 @@ def seat_findings(rec):
     repository has at most one seat that writes it. canonicalData: the data folders it looks
     after, each absolute or ~/-relative, and a folder has one seat. canonicalRegister and
     canonicalDecisions: where a builder seat's register and decision records are, which only a
-    builder seat has and which it must have (with its manager). A record that declares none of
-    these is clean: the keys are optional, and the launcher says what a machine requires."""
+    builder seat has and which it must have (with its manager). canonicalOwnFiles: a director's
+    one-line text of the files it may write, which only a director has and which it must have.
+    The role `independent` is a seat that loads none of the role lines and is not managed, so it
+    has no canonicalManager. A record that declares none of these is clean: the keys are
+    optional, and the launcher says what a machine requires."""
     out = []
     seats = {}
     for p, v in rec.project_items():
@@ -994,6 +997,16 @@ def seat_findings(rec):
             m = one_string(p, "canonicalManager")
             if m is None or m not in names:
                 out.append("[canonicalManager-seat] %s: canonicalManager must name a declared seat\n" % p)
+            elif role == "independent":
+                out.append("[canonicalManager-role] %s: an independent seat is not managed\n" % p)
+        if has(v, "canonicalOwnFiles"):
+            x = one_string(p, "canonicalOwnFiles")
+            if x is None or "\n" in x:
+                out.append("[canonicalOwnFiles-value] %s: canonicalOwnFiles must be a one-line, non-empty string\n" % p)
+            elif role != "director":
+                out.append("[canonicalOwnFiles-role] %s: only a director has canonicalOwnFiles\n" % p)
+        if role == "director" and not has(v, "canonicalOwnFiles"):
+            out.append("[canonicalRole-incomplete] %s: a director declares no canonicalOwnFiles\n" % p)
         if has(v, "canonicalWrites"):
             for x in string_list(p, "canonicalWrites") or []:
                 if x not in rec.projects:
@@ -1137,6 +1150,7 @@ KNOWN_KEYS = frozenset((
     "canonicalLaunchSettings",  # read by fleet-canonicals (shape checked below)
     "canonicalRole", "canonicalManager", "canonicalWrites", "canonicalData",   # a seat's role and reach
     "canonicalDuties", "canonicalRegister", "canonicalDecisions",              # (checked in seat_findings)
+    "canonicalOwnFiles",
     "miseTrust", "miseIgnore",  # read by the mise trust render (checked below)
     "commitConvention",         # read by commit-msg-lint: `own` (checked below)
     "readoutKind",              # read by fleet-readout: product or tooling (checked below)
