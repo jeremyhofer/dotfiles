@@ -5,29 +5,21 @@ description: Use before sending any cross-session message to another long-lived 
 
 # Cross-session coordination: whether, to whom, and how
 
-Terms used below:
-- **Canonical:** a long-lived named session that owns one project (or one asset) and its queue. Whoever holds the name holds the role.
-- **Peer:** another canonical.
-- **Hub:** the director, the standard seat that coordinates across projects. Every setup has one once its fleet record declares it; its name is `director-canonical` unless the domain's `fleet-canonicals` config names another in `request-any`, `never-touch` and `slot-arbiter`. Until it is declared and running, it is absent, and "Before a director runs" below applies.
-- **Tier-0 writer:** the one session allowed to edit the always-on knowledge base. Often the hub, but a domain may give it to another seat; the domain half names it.
-- **The human:** the person who decides. Only they can approve.
+Terms: **canonical**: a long-lived named session that owns one project (or one asset) and its queue; whoever holds the name holds the role. **Peer**: another canonical. **Hub**: the director, the standard seat that coordinates across projects, named `director-canonical` unless the domain's `fleet-canonicals` config names another (`references/hub-side.md`); until it is declared and running, it is absent and "Before a director runs" (`references/before-a-director-runs.md`) applies. **Tier-0 writer**: the one session allowed to edit the always-on knowledge base; often the hub, and the domain half names it. **The human**: the person who decides; only they can approve.
+
+Open a file only on its condition (`~/.claude/skills/fleet-messaging/references/`):
+- `no-messaging.md`: no-messaging mode (section 0).
+- `before-a-director-runs.md`: no director shows in `ListAgents` or `fleet-canonicals status`; send it nothing.
+- `passing-files.md`: you hand a peer a file, a tool or a log.
+- `hub-side.md`: you are the hub: relaying, receiving, the `fleet-wait` heartbeat.
+- `why.md`: the reason behind a rule here.
 
 ## 0. Which mode are you in?
 
 - **Messaging mode:** your tools include `ListAgents` and `SendMessage` (or messages arrive as `<cross-session-message>`). Sections 1-5 apply as written.
-- **No-messaging mode:** neither tool exists (an older Claude Code build, a managed machine, a restricted session). There is no channel to a peer or hub, so nothing can be "sent". Coordination goes through two things only: **a handoff file** and **the human**. See the replacement table below.
+- **No-messaging mode:** neither tool exists (an older Claude Code build, a managed machine, a restricted session). There is no channel to a peer or hub, so nothing can be "sent". Coordination goes through **a handoff file** and **the human** only. Open `references/no-messaging.md`.
 
 If unsure, check the tool list before promising anyone a message. Do not simulate messaging by writing a file and saying "sent".
-
-| Messaging mode would send... | No-messaging mode does |
-| --- | --- |
-| Question or result for the human | Ask the human in your own session; same rule, no relay |
-| Cross-project question or finding for the hub | Tell the human, plainly marked cross-project, and write it into your handoff file so the next session sees it |
-| Ask of a specific peer | Write the ask in a file in the repo or a shared handoff directory that the peer's session reads, and tell the human to carry the pointer. It is a note, not a delivery: nothing says the peer will read it |
-| Knowledge-base proposal | The fallback ladder in skill `kb-tier0-writes` |
-| Reply to a peer | Not applicable. If a peer's file asks for something, answer in a file next to it and tell the human |
-
-Handoff-file rules: it must read cold (every reference resolves for a reader with none of your context), state what you need back and from whom, and name the date. Do not put it under `$TMPDIR` or the session scratch directory: those are session-lifetime, and a scratch cleanup may or may not exist on this machine, so never rely on either surviving. Put anything a successor must read in the repository (committed) or a directory you know persists.
 
 ## 1. Should this be sent at all?
 
@@ -36,8 +28,6 @@ Decide this first. The usual answer is no.
 - **Single-project work goes nowhere.** A decision, action, question or result confined to your own project is between you and the human, in your own session. No peer needs it.
 - **No acks, FYIs or "confirmed" follow-ups** unless the receiver is actually waiting on them. A reply that changes nothing for the receiver is noise.
 - **Closing a loop is worth a message only when the receiver holds an open item for it.**
-
-**Why routing matters:** every message costs the receiver a turn, and if their permission mode differs from yours it may also cost the human an approval click. A message to the wrong seat is noise in a session that owns none of it. A project-only question routed through the hub reaches the human later and stripped of the owning session's context.
 
 ## 2. To whom
 
@@ -52,11 +42,7 @@ Decide this first. The usual answer is no.
 
 **Test for "cross-project":** would another canonical act differently, or would the human decide differently for another project, because of this? If not, it is single-project, however important.
 
-**Research inside a peer's project is asked of that project's canonical, which uses its own subagents.** Do not sweep its tree with yours: an outside sweep lacks the project's context and reads whichever worktree it lands in, which may not hold the current work. Reading one file to verify a specific claim before relying on it is still right; sweeping is what moves to the owner.
-
-### Before a director runs
-
-A new machine's sessions start before its director does. Until `ListAgents` (or `fleet-canonicals status`) shows the director, send nothing to it: a cross-project question or finding goes to the human in your own session, plainly marked cross-project, and into your handoff, as in no-messaging mode. Asks of a specific peer, and the Tier-0 writer where the domain names another seat, are unaffected.
+**Research inside a peer's project is asked of that project's canonical, which uses its own subagents.** Do not sweep its tree with yours (reason: `references/why.md`). Reading one file to verify a specific claim before relying on it is still right; sweeping is what moves to the owner.
 
 ## 3. How to send (messaging mode)
 
@@ -68,10 +54,7 @@ A new machine's sessions start before its director does. Until `ListAgents` (or 
 
 ### Passing files between sessions
 
-A session's temp directory goes away when that session ends, so a `$TMPDIR` path handed to a peer can vanish before it is read. By file kind:
-- **A reusable tool:** propose it as a shared tool to whoever owns the shared tooling (the hub, unless the domain half names another seat); one passed around through scratch is a standard nobody owns.
-- **Small text** (a brief, a list, a short log excerpt): inline in the message.
-- **A larger one-off artifact:** a directory outside session scratch that persists long enough, per the domain half if one exists. Treat it as a hand-off, never a home; delete it once the receiver confirms and let the owner commit anything still needed.
+A `$TMPDIR` path handed to a peer can vanish before it is read. Open `references/passing-files.md`.
 
 ## 4. What delivery means
 
@@ -86,20 +69,8 @@ A session's temp directory goes away when that session ends, so a `$TMPDIR` path
 
 ## 6. The hub's side
 
-When the hub relays a cross-project question it asks the human once, carries at most one open ask at a time, and returns the answer to every canonical that needed it. When the hub **receives** a single-project item it does not relay it: it tells the sender, in one line, to take it to the human in its own session.
-
-### Staying awake: the hub's heartbeat
-
-An idle session does nothing until something wakes it. Where a session has neither a scheduling tool (CronCreate) nor `/loop`, the hub keeps **one** `fleet-wait` armed through its Bash tool's background mode, since a background command that exits wakes its session, idle or not:
-
-```sh
-fleet-wait --heartbeat 30m          # run with run_in_background: true
-```
-
-Keep the heartbeat at 55 minutes or under, which `fleet-wait` enforces: a wake after the main conversation's one-hour prompt cache has expired rewrites the session's whole context instead of reading it. It exits at the earliest of 30 minutes or a fleet change since it started (a request result, a slot request waiting on a free slot, a staged handoff, a live seat gone, the session snapshot going stale, and with `--ci` the CI run), one line per reason. A slot request already waiting when it starts wakes it at once, so a request left queued on purpose wakes the hub on every re-arm until it is granted or dropped. On each wake: read its lines, sweep what they name (a heartbeat line means a routine sweep), then arm the next one. Exactly one at a time: arm the next only after reading the last, and stop it (TaskStop) before a park or refresh. A second one for the same session is refused (`REFUSED`, exit 2) while the first still runs, and a stopped one, even killed, frees the way at once; `fleet-wait --armed` lists what is armed. Its first line says what it watches and what it does not; read it on the first arm on a machine. Inside a sandbox `--ci` is usually unavailable, because `ci-trigger` reaches the node only when it is the whole command, so the first line says CI is not watched, and the hub runs `ci-trigger status` bare on each wake instead. Where the hub has a scheduling tool, this still replaces a hand-rolled watcher loop.
-
-Not yet measured (2026-11-12): whether a session waiting on a background command still counts as idle for Claude Code's idle stop of an unattached session after about an hour, and whether a managed machine allows background Bash at all. A pinned session (Ctrl+T in the agents view) is exempt from the idle stop either way.
+The hub opens `references/hub-side.md`.
 
 ---
 
-If `~/.dotlocal/skills/fleet-messaging.md` exists, read it: it is this domain's half (the hub's name, any seat it splits off, and the roster, where cross-project items go in practice, the handoff directory and its aging, and the dated incidents behind the rules). If it does not, the generic content above is the whole picture.
+If `~/.dotlocal/skills/fleet-messaging.md` exists, read it: it is this domain's half (the hub's name, the seats split off it, where cross-project items go, and the routing and file-exchange specifics). If it does not, the content above is the whole picture.

@@ -32,6 +32,17 @@ Entries are newest first.
 
 ---
 
+## 2026-12-16 (fleet-messaging: the page is shorter and five files sit beside it; nothing to do)
+
+Nothing to do. The skill `fleet-messaging` keeps the modes, the routing, how to send, what delivery
+means and the authority rule in `SKILL.md`, and moves the rest into `references/` beside it:
+`no-messaging.md`, `before-a-director-runs.md`, `passing-files.md`, `hub-side.md` and `why.md`. The
+page names each file and the condition on which to open it. No rule changed. The section numbers
+other files cite are unchanged. A private layer's own half may add files beside it, and the page
+still reads that half from `~/.dotlocal/skills/fleet-messaging.md`.
+
+---
+
 ## 2026-12-16 (parking-and-handoff: the page is shorter and six files sit beside it; nothing to do)
 
 Nothing to do. The skill `parking-and-handoff` keeps the steps every park needs in `SKILL.md` and moves
