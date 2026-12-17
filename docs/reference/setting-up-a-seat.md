@@ -26,7 +26,17 @@ one project. No seat loads it at its start. The keys the fleet record uses are i
 ## What it can reach
 
 6. The launcher, the program that starts a seat, reads the fleet record. It lets the seat write its own
-   repositories, and refuses any change to another seat's repositories and data.
+   repositories and data, and refuses any change to another seat's.
+   - The seat's `canonicalWrites` and `canonicalData` folders go into the launch's allowed folders.
+   - Every repository and data folder the record gives to another seat is refused, to commands and to the file tools.
+   - The repository that holds the seat's own launch directory is never refused. A coordinating seat may start there.
+   - `.git/hooks` and `.git/config` of each repository it writes are refused, so it can't plant a hook.
+   - A folder that doesn't exist on this machine is skipped. A seat whose own folder lies inside a refused one is
+     not started, and the message names both paths.
+   - `fleet-canonicals access <seat>` prints all of it, and where each part comes from. It also prints the
+     shared grants that a launch doesn't pass, so Jeremy sees the whole reach before he says yes.
+   - After a change to the record, run `access --all --save` before and after it, then `access --compare <before>
+     <after>`. Exit 1 means a seat gained access, and the output says what.
 7. Anything more goes in the seat's launch file, which holds the settings for that seat alone. Put it in the
    settings that all seats share only when every seat needs it. Write down why it is needed. If it needed
    Jeremy's yes, add his words and the date.
