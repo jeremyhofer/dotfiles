@@ -38,6 +38,10 @@ seat's repository. In each repository a seat writes, .git/hooks and .git/config 
 A path missing on this machine is in no sandbox list, which would make a placeholder for it, and stays in
 the Edit denies. A launch is refused when a refusal would close a folder the seat itself may write, or its
 own launch directory. `access` prints the result from the very settings a launch passes.
+`access --compare` reads a seat's reach as the launch's settings, the project settings files of its launch
+directory and repository, and the shared user settings, together: a grant that only moved between them is no
+gain, paths are compared as places, a deny beats an allow in every source, and commands (allowWrite) and the
+file tools (an added directory, an Edit or Write allow) are gained apart. A case it cannot settle is a gain.
 
 THE FLEET RECORD IS READ ONLY THROUGH fleet-decl: its reader is imported (when the fleet-decl on PATH
 is the Python one; any other is run as a program, as the bash original ran it). Nothing here parses the
@@ -327,7 +331,7 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
 
   access <name> [--json]
   access --all [--save <file>] [--json]
-  access --compare <before> <after>
+  access --compare <before> <after> [--verbose]
                     what a seat can reach: what a start would pass to claude --settings, from the
                     SAME function a launch uses, so the two cannot differ. Works for every declared
                     seat, whether or not it has run, and changes nothing. It prints the folders the
@@ -342,12 +346,31 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     directory's and its repository root's .claude/settings.local.json and
                     .claude/settings.json, so the whole reach is seen. A seat a launch would refuse (a
                     refusal that would close its own folder, an unreadable record) exits 2 with why.
-                    --all --save writes every declared seat's access as JSON, shared grants included.
-                    --compare prints, per seat, what it GAINS and then what it LOSES between two saved
-                    files; the shared user settings are a part of their own. A new allowed path,
-                    directory, command, host or allow rule is a gain, and so is a refusal that went
-                    away; a seat only in the second file is new, and a new seat is a gain. Exit 1
-                    when anything gained, 0 when nothing did, 2 when a file cannot be read.
+                    --all --save writes every declared seat's access as JSON (version 2, with the
+                    home folder `~` means), shared grants included.
+                    --compare <before> <after> [--verbose] compares each seat's WHOLE reach: what
+                    its launch passes, the settings files of its launch directory and repository,
+                    and the shared user settings, taken together. Each gain says where it comes
+                    from. A grant that only moved between those sources is no gain. Moves are
+                    counted in one line. A gain from the shared settings alone that reaches every
+                    seat is printed once, first. Paths are compared as places, so `~`, an absolute
+                    path, `//x` and a trailing slash are the same place. A folder inside one the
+                    seat could already write adds nothing. A folder that widens to its parent is a
+                    gain. A folder the seat may write in the sandbox (allowWrite) counts only where
+                    no refusal in force covers it, in any source. A covered one is shown as
+                    "granted, and refused by <source>" and is no gain. When that refusal goes away,
+                    the write it uncovers is a gain. Commands through the sandbox (allowWrite) and
+                    the file tools without asking (an added directory, or an Edit or Write allow
+                    rule) are different powers and are gained apart. The file-tools line says when
+                    the commands could already write the place. A refusal that goes away is a gain
+                    only when something in the new reach, or the file tools, could reach its place.
+                    A refusal that moved between sources, or that a wider refusal now covers, is
+                    neither. Added refusals and dropped grants are counted for each seat in one
+                    line, and --verbose lists them. A new command, host or allow rule is a gain, and
+                    so is a deny rule that went away. A seat only in the second file is new, and a
+                    new seat is a gain. An uncertain case, such as a glob or a rule it cannot
+                    place, is reported as a gain. Exit 1 when anything gained, 0 when nothing did,
+                    2 when a file cannot be read or is a version this compare does not read (1, 2).
                     WHAT IT CANNOT SEE: the managed settings an administrator sets
                     (/etc/claude-code and its macOS and Windows equivalents), the sandbox's own
                     built-in write allowances, hooks, plugins and environment variables, a rule
@@ -5286,37 +5309,246 @@ def print_access(name: str) -> bool:
     return True
 
 
-def reach_sets(entry: dict) -> dict:
-    """{(scope, category): set of values} for one saved seat, or for a part made of files only."""
-    sets = {}
-    for k, vals in entry.get("grants", {}).items():
-        sets[("the launch", k)] = {v["value"] if isinstance(v, dict) else v for v in vals}
+# ---- `access --compare`: the whole reach of each seat, compared as places ----
+# A seat's reach is what its launch passes, the settings files of its launch directory and repository, and the
+# shared user settings, taken TOGETHER: where a grant comes from is shown, and one that only moved between
+# those sources is no gain. Paths are compared as places (a place is a path, whether it takes its whole tree,
+# and whether it is a glob), never as text. An uncertain case, such as a glob or a rule the compare cannot
+# place, is reported as a gain.
+
+FILE_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
+SNAPSHOT_VERSIONS = (1, 2)
+GLOB_CHARS = "*?[{"
+USER_SID = "user"
+
+
+def place_text(pl) -> str:
+    return pl[0]
+
+
+def covers(c, s) -> bool:
+    """Place C covers place S: a tree covers what lies at or under it; an exact path covers itself; a glob
+    covers only its own text, which can only over-report a gain."""
+    cp, ctree, cglob = c
+    sp, stree, sglob = s
+    if cglob:
+        return c == s
+    if sglob:
+        cut = min([sp.index(ch) for ch in GLOB_CHARS if ch in sp] or [len(sp)])
+        lit = sp[:cut].rsplit("/", 1)[0] or "/"
+        return ctree and path_inside(lit, cp)
+    if ctree:
+        return path_inside(sp, cp)
+    return cp == sp and not stree
+
+
+def sbx_place(raw: str, base: str, home: str):
+    """The place a sandbox path names: `~/x`, an absolute path or `//x`, or one relative to BASE; a trailing
+    slash is no part of it. None for an empty value."""
+    a = raw.strip()
+    if not a:
+        return None
+    if a == "~" or a.startswith("~/"):
+        p = home + a[1:]
+    elif a.startswith("/"):
+        p = "/" + a.lstrip("/")
+    else:
+        p = base + "/" + a
+    p = os.path.normpath(p)
+    p = "/" + p.lstrip("/")
+    if any(ch in p for ch in GLOB_CHARS):
+        return (p, False, True)
+    return (p, True, False)
+
+
+def rule_place(arg: str, base: str, home: str):
+    """The place inside a file-tool rule such as Edit(//abs/path/**): `//x` absolute, `~/x` under home, `/x` and
+    `./x` under BASE (the project root); `/**` ends a tree. A pattern with no anchor (`*.md`) has no place."""
+    a = arg.strip()
+    if a.startswith("//"):
+        p = "/" + a.lstrip("/")
+    elif a == "~" or a.startswith("~/"):
+        p = home + a[1:]
+    elif a.startswith("/"):
+        p = base + a
+    elif a.startswith("./"):
+        p = base + "/" + a[2:]
+    else:
+        return ("<unanchored> " + a, False, True)
+    tree = p.endswith("/**")
+    if tree:
+        p = p[:-3] or "/"
+    p = "/" + os.path.normpath(p).lstrip("/")
+    if any(ch in p for ch in GLOB_CHARS):
+        return (p, False, True)
+    return (p, tree, False)
+
+
+def parse_rule(rule: str):
+    """(tool, argument or None) of a permission rule `Tool(arg)` or a bare `Tool`; (None, None) otherwise."""
+    m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)(?:\((.*)\))?$", rule.strip(), re.S)
+    return (m.group(1), m.group(2)) if m else (None, None)
+
+
+def entry_items(entry: dict, user: dict, home: str):
+    """Every grant of one seat's reach as (category, value, source id, source words, base directory): the launch
+    first, then the project files, then the shared user settings."""
+    launch = entry.get("launchDir") or "/"
+    for cat, vals in entry.get("grants", {}).items():
+        for v in vals:
+            val, frm = (v.get("value"), v.get("from")) if isinstance(v, dict) else (v, None)
+            yield cat, val, "launch", "the launch" + (" (%s)" % frm if frm else ""), launch
     for f in entry.get("files", []):
-        for k, vals in f.get("grants", {}).items():
-            sets[("file " + f.get("path", "?"), k)] = set(vals)
-    return sets
+        d = os.path.dirname(os.path.dirname(f.get("path", "")))
+        which = "the launch directory's" if d == launch else "the repository's"
+        for cat, vals in f.get("grants", {}).items():
+            for val in vals:
+                yield cat, val, "file:" + f.get("path", "?"), "%s %s" % (which, os.path.basename(f.get("path", "?"))), d or launch
+    for cat, vals in (user or {}).get("grants", {}).items():
+        for val in vals:
+            yield cat, val, USER_SID, "the shared user settings", launch
 
 
-def reach_diff(before: dict, after: dict):
-    """([gain lines], [loss lines]) from the saved entries BEFORE and AFTER (either may be {}). An added
-    allowed path, directory, command, host or allow rule is a gain, and so is a refusal that went away."""
-    gains, losses = [], []
-    b, a = reach_sets(before), reach_sets(after)
-    names = {k: (label, widens) for k, label, widens in ACCESS_CATS}
-    for scope, cat in sorted(set(b) | set(a)):
-        label, widens = names.get(cat, (cat, True))
-        old, new = b.get((scope, cat), set()), a.get((scope, cat), set())
-        for v in sorted(new - old):
-            (gains if widens else losses).append("%s: %s%s: %s" % (
-                scope, "new " if widens else "refusal added, ", label, v))
-        for v in sorted(old - new):
-            (losses if widens else gains).append("%s: %s%s: %s" % (
-                scope, "dropped " if widens else "refusal removed, ", label, v))
-    return gains, losses
+def build_reach(entry: dict, user: dict, home: str) -> dict:
+    """The reach of one saved seat as places. grants[kind] and refuse[kind] map a place to {source id: words}
+    for kind "cmd" (commands in the sandbox) or "file" (the file tools); plain[category] maps a value (a
+    command, host, allow rule or deny rule) to its sources."""
+    r = {"grants": {"cmd": {}, "file": {}}, "refuse": {"cmd": {}, "file": {}},
+         "plain": {"commands": {}, "hosts": {}, "allow": {}, "deny": {}}, "launch": entry.get("launchDir") or ""}
+
+    def put(table, key, sid, words):
+        table.setdefault(key, {})[sid] = words
+    for cat, val, sid, words, base in entry_items(entry, user, home):
+        if cat in ("write", "refuseSandbox"):
+            pl = sbx_place(val, os.path.join(base, ".claude") if sid == USER_SID else base, home)
+            if pl:
+                put(r["grants" if cat == "write" else "refuse"]["cmd"], pl, sid, words)
+        elif cat == "directories":
+            pl = sbx_place(val, base, home)
+            if pl:
+                put(r["grants"]["file"], pl, sid, words)
+        elif cat in ("allow", "deny"):
+            tool, arg = parse_rule(val)
+            if tool in FILE_TOOLS:
+                pl = ("/", True, False) if arg is None else rule_place(arg, base, home)
+                put(r["grants" if cat == "allow" else "refuse"]["file"], pl, sid, words)
+            else:
+                put(r["plain"][cat], val.strip(), sid, words)
+        elif cat == "hosts":
+            put(r["plain"]["hosts"], val.strip().lower(), sid, words)
+        elif cat == "commands":
+            put(r["plain"]["commands"], val.strip(), sid, words)
+    return r
+
+
+def can_write(kind: str, pl, r: dict) -> bool:
+    """The seat can write place PL in the way KIND, without asking: something grants it (or it lies in the launch
+    directory) and no refusal in force covers it. A deny beats an allow in every source."""
+    granted = any(covers(g, pl) for g in r["grants"][kind]) or (r["launch"] and covers((r["launch"], True, False), pl))
+    return bool(granted) and not any(covers(d, pl) for d in r["refuse"][kind])
+
+
+def refuser(pl, table: dict) -> str:
+    """The words for the source of the first refusal in TABLE covering PL."""
+    for d in sorted(table):
+        if covers(d, pl):
+            return sorted(set(table[d].values()))[0]
+    return "?"
+
+
+def src_words(srcs: dict) -> str:
+    return ", ".join(sorted(set(srcs.values())))
+
+
+def reach_gains(b: dict, a: dict):
+    """What reach A has that reach B had not: ([(key, text, sources, kind-or-None)], [refused-note lines]). A
+    place a seat can now write is a gain unless it could already write it in that way; a refusal that went away is
+    one when something in the new reach covers its place, or the file tools could reach it."""
+    gains, notes, seen = [], [], set()
+    for kind in ("cmd", "file"):
+        other = "file" if kind == "cmd" else "cmd"
+        for pl in sorted(a["grants"][kind]):
+            srcs = a["grants"][kind][pl]
+            if any(covers(d, pl) for d in a["refuse"][kind]):
+                if pl not in b["grants"][kind]:
+                    notes.append("%s %s: granted, and refused by %s" % (
+                        "commands" if kind == "cmd" else "file tools", place_text(pl), refuser(pl, a["refuse"][kind])))
+                continue
+            if can_write(kind, pl, b):
+                continue
+            was_refused = any(covers(g, pl) for g in b["grants"][kind]) and any(covers(d, pl) for d in b["refuse"][kind])
+            if kind == "cmd":
+                text = "may now write %s with commands in the sandbox" % place_text(pl)
+                note = "a refusal that covered it is gone" if was_refused else (
+                    "its file tools could already edit it" if can_write(other, pl, b) else "")
+            else:
+                text = "may now edit %s with the file tools without asking" % place_text(pl)
+                note = "a refusal that covered it is gone" if was_refused else (
+                    "its commands could already write it" if can_write(other, pl, b) else "")
+            gains.append(((kind, pl), text + (" (%s)" % note if note else ""), srcs, kind))
+            seen.add((kind, pl))
+    gained_places = {k: [pl for (kk, pl) in seen if kk == k] for k in ("cmd", "file")}
+    for kind in ("cmd", "file"):
+        for pl in sorted(b["refuse"][kind]):
+            if any(covers(d, pl) for d in a["refuse"][kind]):
+                continue
+            if not (can_write("cmd", pl, a) or can_write("file", pl, a)):
+                continue
+            if any(covers(g, pl) for g in gained_places[kind]):
+                continue
+            text = "no longer refused to %s: %s" % ("commands in the sandbox" if kind == "cmd" else "the file tools", place_text(pl))
+            gains.append((("un" + kind, pl), text, b["refuse"][kind][pl], kind))
+    for cat, fmt in (("commands", "may now run outside the sandbox: %s"), ("hosts", "may now reach host %s"),
+                     ("allow", "new allow rule: %s")):
+        for v in sorted(a["plain"][cat]):
+            if v in b["plain"][cat]:
+                continue
+            if cat == "allow" and v in a["plain"]["deny"]:
+                notes.append("allow rule %s: granted, and refused by %s" % (v, src_words(a["plain"]["deny"][v])))
+                continue
+            gains.append(((cat, v), fmt % v, a["plain"][cat][v], None))
+    for v in sorted(b["plain"]["deny"]):
+        if v not in a["plain"]["deny"]:
+            gains.append((("deny", v), "deny rule gone: %s" % v, b["plain"]["deny"][v], None))
+    return gains, notes
+
+
+def reach_moves(b: dict, a: dict) -> int:
+    """How many grants and refusals are in both reaches under a different set of sources: they moved."""
+    n = 0
+    for part in ("grants", "refuse"):
+        for kind in ("cmd", "file"):
+            n += sum(1 for k, s in a[part][kind].items() if k in b[part][kind] and set(s) != set(b[part][kind][k]))
+    for cat in a["plain"]:
+        n += sum(1 for k, s in a["plain"][cat].items() if k in b["plain"][cat] and set(s) != set(b["plain"][cat][k]))
+    return n
+
+
+def refusals_added(b: dict, a: dict) -> list:
+    """Words for each refusal in A that no refusal of B covered (a widened one counts)."""
+    got = []
+    for kind in ("cmd", "file"):
+        for pl in sorted(a["refuse"][kind]):
+            if not any(covers(d, pl) for d in b["refuse"][kind]):
+                got.append("%s: %s" % ("commands" if kind == "cmd" else "file tools", place_text(pl)))
+    got += ["deny rule: %s" % v for v in sorted(a["plain"]["deny"]) if v not in b["plain"]["deny"]]
+    return got
+
+
+def grants_dropped(b: dict, a: dict) -> list:
+    """Words for each write, command, host or allow rule B had that A has not."""
+    got = []
+    for kind in ("cmd", "file"):
+        for pl in sorted(b["grants"][kind]):
+            if can_write(kind, pl, b) and not can_write(kind, pl, a):
+                got.append("%s: %s" % ("commands" if kind == "cmd" else "file tools", place_text(pl)))
+    for cat in ("commands", "hosts", "allow"):
+        got += ["%s: %s" % (cat, v) for v in sorted(b["plain"][cat]) if v not in a["plain"][cat]]
+    return got
 
 
 def access_snapshot():
-    """({version, user, seats}, None) or (None, why): every declared seat's access, as `--save` writes it."""
+    """({version, home, user, seats}, None) or (None, why): every declared seat's access, as `--save` writes it."""
     names, why = access_names()
     if why is not None:
         return None, why
@@ -5326,10 +5558,16 @@ def access_snapshot():
         if a is None:
             return None, "%s would be refused a launch: %s" % (n, why)
         seats[n] = a
-    return {"version": 1, "user": grants_file(user_settings_path()), "seats": seats}, None
+    return {"version": 2, "home": HOME, "user": grants_file(user_settings_path()), "seats": seats}, None
+
+
+def _lists(x) -> bool:
+    return isinstance(x, dict) and all(isinstance(v, list) for v in x.values())
 
 
 def load_snapshot(path: str):
+    """(snapshot, None) or (None, why). A file from `--save` carries version 1 (no home folder) or 2; any other
+    version, and any shape the compare could not read, is refused."""
     try:
         with open(path, "rb") as fh:
             doc = json.loads(fh.read().decode("utf-8"))
@@ -5337,44 +5575,89 @@ def load_snapshot(path: str):
         return None, "cannot read %s: %s" % (path, getattr(e, "strerror", None) or e)
     if not isinstance(doc, dict) or not isinstance(doc.get("seats"), dict) or not isinstance(doc.get("user"), dict):
         return None, "%s is not an access file written by `access --all --save`" % path
+    if doc.get("version") not in SNAPSHOT_VERSIONS:
+        return None, "%s is access file version %r; this compare reads versions %s" % (
+            path, doc.get("version"), " and ".join(str(v) for v in SNAPSHOT_VERSIONS))
+    try:
+        parts = [doc["user"]] + [f for s in doc["seats"].values() for f in s.get("files", [])]
+        ok = all(_lists(p.get("grants", {})) for p in parts) and all(
+            isinstance(s, dict) and _lists(s.get("grants", {})) and isinstance(s.get("files", []), list)
+            and all(isinstance(g, (str, dict)) for vals in s.get("grants", {}).values() for g in vals)
+            for s in doc["seats"].values())
+    except (AttributeError, TypeError):
+        ok = False
+    if not ok:
+        return None, "%s is not an access file written by `access --all --save` (its grants are malformed)" % path
     return doc, None
 
 
-def compare_access(before: dict, after: dict):
-    """(text, whether anything gained) for two snapshots: per seat, gains first, then losses. The shared
-    user settings are compared as a part of their own, and a gain there counts."""
-    lines, gained = [], False
-    pairs = [("(shared user settings)", {"files": [before["user"]]}, {"files": [after["user"]]}, "")]
-    for n in sorted(set(before["seats"]) | set(after["seats"])):
-        tag = "" if n in before["seats"] and n in after["seats"] else (
-            "  NEW SEAT (counts as a gain)" if n in after["seats"] else "  SEAT GONE")
-        pairs.append((n, before["seats"].get(n, {}), after["seats"].get(n, {}), tag))
-    for n, b, a, tag in pairs:
-        gains, losses = reach_diff(b, a)
-        if tag.startswith("  NEW"):
+def compare_access(before: dict, after: dict, verbose: bool = False):
+    """(text, whether anything gained) for two snapshots: per seat, the gains of its whole reach (launch, project
+    files and shared user settings together) first, then what is not a gain. A gain that comes only from the shared
+    user settings and reaches every seat is printed once, apart."""
+    hb, ha = before.get("home") or HOME, after.get("home") or HOME
+    names = sorted(set(before["seats"]) | set(after["seats"])) or ["(shared user settings)"]
+    rows = {}
+    for n in names:
+        eb, ea = before["seats"].get(n, {}), after["seats"].get(n, {})
+        rb, ra = build_reach(eb, before["user"], hb), build_reach(ea, after["user"], ha)
+        gains, notes = reach_gains(rb, ra)
+        if eb and ea and rb["launch"] != ra["launch"]:
+            gains.append((("launch", ""), "launch directory moved from %s to %s" % (rb["launch"], ra["launch"]), {"launch": "the launch"}, None))
+        rows[n] = {"gains": gains, "notes": notes, "moves": reach_moves(rb, ra), "added": refusals_added(rb, ra),
+                   "dropped": grants_dropped(rb, ra), "tag": "" if n in before["seats"] and n in after["seats"] else (
+                       "  NEW SEAT (counts as a gain)" if n in after["seats"] else "  SEAT GONE")}
+    shared = []
+    present = [n for n in names if rows[n]["tag"] != "  SEAT GONE"]
+    if len(present) > 1:
+        for g in rows[present[0]]["gains"]:
+            if set(g[2]) == {USER_SID} and all(any(h[0] == g[0] and h[1] == g[1] for h in rows[n]["gains"]) for n in present):
+                shared.append(g)
+        for n in present:
+            rows[n]["gains"] = [g for g in rows[n]["gains"] if not any(s[0] == g[0] and s[1] == g[1] for s in shared)]
+    lines, gained = [], bool(shared)
+    if shared:
+        lines.append("every seat (from the shared user settings)")
+        lines += ["  GAIN  %s" % g[1] for g in shared]
+    for n in names:
+        r = rows[n]
+        if r["tag"].startswith("  NEW") or r["gains"]:
             gained = True
-        if gains:
-            gained = True
-        if not (gains or losses or tag):
+        extra = []
+        if r["notes"]:
+            extra += ["  note  %s" % x for x in sorted(set(r["notes"]))]
+        if r["moves"]:
+            extra.append("  moved  %d grant%s moved between sources, no change in reach" % (r["moves"], "" if r["moves"] == 1 else "s"))
+        if r["added"]:
+            extra.append("  refusals added: %d (--verbose lists them)" % len(r["added"]) if not verbose else "  refusals added: %d" % len(r["added"]))
+            if verbose:
+                extra += ["    %s" % x for x in r["added"]]
+        if r["dropped"]:
+            extra.append("  LOSS  %d grant%s dropped (--verbose lists them)" % (len(r["dropped"]), "" if len(r["dropped"]) == 1 else "s")
+                         if not verbose else "  LOSS  %d grant%s dropped" % (len(r["dropped"]), "" if len(r["dropped"]) == 1 else "s"))
+            if verbose:
+                extra += ["    %s" % x for x in r["dropped"]]
+        if not (r["gains"] or extra or r["tag"]):
             continue
-        lines.append("%s%s" % (n, tag))
-        for g in gains:
-            lines.append("  GAIN  %s" % g)
-        for l in losses:
-            lines.append("  LOSS  %s" % l)
+        lines.append("%s%s" % (n, r["tag"]))
+        for g in r["gains"]:
+            lines.append("  GAIN  %s  [from %s]" % (g[1], src_words(g[2])))
+        lines += extra
     if not lines:
         lines.append("no seat gains or loses anything")
     return "\n".join(lines) + "\n", gained
 
 
 def cmd_access(args: list) -> int:
-    usage = "(usage: access <name> [--json] | access --all [--save <file>] | access --compare <before> <after>)"
-    name, as_json, every, save, compare = "", False, False, "", []
+    usage = "(usage: access <name> [--json] | access --all [--save <file>] | access --compare <before> <after> [--verbose])"
+    name, as_json, every, save, compare, verbose = "", False, False, "", [], False
     i = 0
     while i < len(args):
         a = args[i]
         if a == "--json":
             as_json = True
+        elif a == "--verbose":
+            verbose = True
         elif a == "--all":
             every = True
         elif a == "--save":
@@ -5394,9 +5677,11 @@ def cmd_access(args: list) -> int:
                 die("access: one name at a time")
             name = a
         i += 1
+    if verbose and not compare:
+        die("access: --verbose goes with --compare %s" % usage)
     if compare:
         if name or every or save or as_json:
-            die("access: --compare takes only the two files %s" % usage)
+            die("access: --compare takes only the two files, and --verbose %s" % usage)
         snaps = []
         for f in compare:
             doc, why = load_snapshot(f)
@@ -5404,7 +5689,7 @@ def cmd_access(args: list) -> int:
                 err("fleet-canonicals: access: %s\n" % why)
                 return 2
             snaps.append(doc)
-        text, gained = compare_access(snaps[0], snaps[1])
+        text, gained = compare_access(snaps[0], snaps[1], verbose)
         out(text)
         return 1 if gained else 0
     if every == bool(name):

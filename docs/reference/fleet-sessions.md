@@ -243,12 +243,31 @@ apart what a launch does not pass: the grants in `~/.claude/settings.json` (`FLE
 in the launch directory's and its repository root's `.claude/settings.local.json` and `.claude/settings.json`.
 `init --dry-run <name>` prints the same first, even for a seat it then refuses because the seat has run before.
 
-`access --all --save <file>` writes every declared seat's access, shared grants included, as JSON.
-`access --compare <before> <after>` prints per seat what it gains and then what it loses. A new allowed path,
-directory, command, host or allow rule is a gain, and so is a refusal that went away. A new seat is a gain, a
-gone seat is shown, and a gain in the shared user settings counts. It exits 1 when anything gained, 0 when
-nothing did, and 2 when a file can't be read. Run it before and after a change to the record, a launch file or
-the shared settings.
+`access --all --save <file>` writes every declared seat's access, shared grants included, as JSON. The file
+carries `version` 2 and the home folder its `~` means. A version 1 file, from the earlier `--save`, is still read.
+
+`access --compare <before> <after> [--verbose]` compares each seat's whole reach: what its launch passes, the
+settings files of its launch directory and repository, and the shared user settings, taken together. It prints
+the gains first, one line for each place or rule, each with where it comes from. The rules it applies:
+
+- **Moves.** A grant that only moved between those sources is no gain. Moves are counted in one line.
+- **Places.** Paths are compared as places. `~`, an absolute path, `//x` and a trailing slash are the same
+  place. A folder inside one the seat could already write adds nothing. A folder that widens to its parent is a gain.
+- **Refusals in force.** A deny beats an allow in every source. A sandbox folder (`allowWrite`) that a refusal
+  covers is shown as "granted, and refused by <source>" and is no gain. When the refusal goes away, the write
+  it uncovers is a gain.
+- **Two powers.** Commands through the sandbox (`allowWrite`) and the file tools without asking (an added
+  directory, or an `Edit` or `Write` allow rule) are gained apart. A seat whose commands could write a folder
+  and whose file tools now may edit it gets one small line that says so.
+- **Refusals that go away.** One is a gain only when something in the new reach covers its place, or the file
+  tools could reach it. One that moved between sources, or that a wider refusal now covers, is neither.
+- **Counts.** Refusals added and grants dropped are counted for each seat in one line. `--verbose` lists them.
+- **Doubt.** A glob, an unanchored rule or anything else it cannot place is reported as a gain.
+
+A new command, host or allow rule is a gain, and so is a deny rule that went away. A new seat is a gain, and a
+gone seat is shown. A gain from the shared user settings alone that reaches every seat is printed once, first.
+It exits 1 when anything gained, 0 when nothing did, and 2 when a file can't be read or has a version it does
+not know. Run it before and after a change to the record, a launch file or the shared settings.
 
 **What it cannot see:** the managed settings an administrator sets, the sandbox's built-in write allowances, hooks,
 plugins and environment variables, a rule added in a running session, and the settings files of directories other
