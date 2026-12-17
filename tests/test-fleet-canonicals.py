@@ -587,7 +587,7 @@ def test_the_entry_points_claude_bin_resolves(fx):
         chk(p.stdout.rstrip("\n") == want, label, "claude_bin gave %r (rc=%s)" % (p.stdout, p.returncode))
 
 
-USAGE_SHA256 = "9a7f129b2e5914c85a2e0b9a163de7110c562ddfbbcc4bbde7b7a99f130355c0"
+USAGE_SHA256 = "81979a0e924d59023da413fa6952e3367a26bf232f1e6fdbb4793448c83eb19a"
 
 
 def _help_run(*args):
@@ -607,7 +607,7 @@ def test_help_forms_print_the_usage_on_stdout(fx):
     # The text itself is the interface (callers and people read it), so it is pinned whole: the digest was that
     # of the usage the bash original printed, and a deliberate change to the help updates it with the text.
     digest = hashlib.sha256(first.encode("utf-8")).hexdigest()
-    chk(digest == USAGE_SHA256 and first.count("\n") == 359, "help prints the usage text the bash original printed",
+    chk(digest == USAGE_SHA256 and first.count("\n") == 366, "help prints the usage text the bash original printed",
         "help text differs from the pinned usage: sha256 %s, %d lines" % (digest, first.count("\n")))
     for args in ((), ("",), ("help",), ("-h",), ("--help",), ("help", "up"), ("-h", "--bogus")):
         rc, o, e = _help_run(*args)

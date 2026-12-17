@@ -32,6 +32,18 @@ Entries are newest first.
 
 ---
 
+## 2026-12-16 (fleet-canonicals stage refuses a handoff that lacks the form; nothing to do)
+
+Nothing to do, but a session on an adopted machine now has its next handoff refused if it is not in
+the form. `fleet-canonicals stage` checks every draft, park or checkpoint, against the handoff form in
+`~/.config/handing-over-work/forms.json`. It refuses a draft with no heading (level 2 to 4, any case)
+for a part, an empty part ("none" is enough), parts out of order, or more lines than `max_lines`
+(trailing blank lines are not counted). The message lists every problem at once and points to the
+skill `handing-over-work`. Nothing is staged and no pointer moves. If the list file is missing or
+unusable, `stage` refuses and names the file; the list deploys with the tool.
+`HANDING_OVER_WORK_FORMS` names another list. `handoff --set`, `place`, stubs and first-launch
+handoffs are unchanged.
+
 ## 2026-12-16 (writing-standard: twelve lines for writing that other people read; nothing to do)
 
 Nothing to do. The skill `writing-standard` (`dot_claude/skills/writing-standard/SKILL.md`) gains

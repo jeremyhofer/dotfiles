@@ -86,6 +86,10 @@ FLEET_STATE = os.environ.get("FLEET_STATE") or os.path.join(
     os.environ.get("XDG_STATE_HOME") or os.path.join(HOME, ".local", "state"), "fleet-canonicals")
 FLEET_CONFIG = os.environ.get("FLEET_CANONICALS_CONFIG") or os.path.join(
     os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config"), "fleet-canonicals", "config")
+# The list of the forms work is passed in (the skill handing-over-work explains them): `stage` takes the
+# handoff's part names and line limit from it and from nowhere else. Other tools read the same list.
+FORMS_FILE = os.environ.get("HANDING_OVER_WORK_FORMS") or os.path.join(
+    os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config"), "handing-over-work", "forms.json")
 SNAPSHOT_FILE = os.environ.get("FLEET_SNAPSHOT_FILE") or os.path.join(FLEET_STATE, "sessions.json")
 PID_RECORD_DIR = os.environ.get("FLEET_PID_RECORD_DIR") or os.path.join(HOME, ".claude", "sessions")
 AGENTS_CMD = os.environ.get("FLEET_AGENTS_JSON_CMD") or "claude agents --json"
@@ -250,8 +254,12 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     write a canonical's handoff into staging under the standard dated
                     name and point the canonical at it. The parking session supplies
                     WHAT and FOR WHOM; the tool picks WHERE. Refuses content that does
-                    not supersede the canonical's current handoff or that the configured
-                    stage-check refuses, and never overwrites.
+                    not supersede the canonical's current handoff, that lacks the handoff
+                    form (every part of forms.handoff.parts as a heading of level 2 to 4, in
+                    order, none empty; at most max_lines lines; skill handing-over-work), or
+                    that the configured stage-check refuses, and never overwrites. A draft
+                    that is not in the form is refused with every problem listed, and a
+                    list of the parts that is missing refuses too.
   place [--dry-run] [--accept-broken-chain [FILE]]
                     copy staged handoffs into the configured handoffs directory, commit
                     each on its own there, oldest first, when place-commit is on (never
@@ -485,6 +493,9 @@ environment:
   FLEET_TMPROOT_PREFIX    directory each launch's scratch root is made in (default /tmp)
   FLEET_TRANSCRIPT_DIR    session transcripts, read-only (default ~/.claude/projects)
   FLEET_STAGE_STAMP       the date-time part of a staged handoff's name (default: now)
+  HANDING_OVER_WORK_FORMS the list of the forms work is passed in, which `stage` reads the
+                          handoff's parts and line limit from (default
+                          $XDG_CONFIG_HOME/handing-over-work/forms.json, else ~/.config/...)
   FLEET_AGENTS_JSON_CMD   command producing the sessions JSON (default: claude agents --json)
   FLEET_AGENTS_JSON_ALL_CMD  the same including exited sessions (default: the above --all, or
                           the above unchanged when it was overridden)
@@ -2160,6 +2171,69 @@ def run_stage_check(check: str, src: str):
     return p.returncode, p.stdout
 
 
+def load_handoff_form():
+    """(part names, line limit) of the handoff form, from FORMS_FILE. A list that is missing or unusable
+    refuses: a check that silently does not run reads exactly like a clean draft."""
+    why = ""
+    try:
+        with open(FORMS_FILE, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError) as e:
+        data, why = None, "cannot be read (%s)" % (getattr(e, "strerror", None) or e)
+    forms = data.get("forms") if isinstance(data, dict) else None
+    form = forms.get("handoff") if isinstance(forms, dict) else None
+    parts = form.get("parts") if isinstance(form, dict) else None
+    limit = form.get("max_lines") if isinstance(form, dict) else None
+    if not why and not (isinstance(parts, list) and parts and all(isinstance(p, str) and p.strip() for p in parts)
+                        and isinstance(limit, int) and not isinstance(limit, bool) and limit > 0):
+        why = "has no usable forms.handoff.parts (a list of names) and forms.handoff.max_lines (a number)"
+    if why:
+        die("stage: the handoff form cannot be checked: %s %s.\n  Nothing was staged. `stage` needs this file "
+            "(the skill handing-over-work explains it); HANDING_OVER_WORK_FORMS names another." % (FORMS_FILE, why))
+    return [p.strip() for p in parts], limit
+
+
+def handoff_form_problems(lines: list, parts: list, limit: int) -> list:
+    """What a draft lacks of the handoff form, one sentence each. A part is a heading of level 2 to 4 named
+    exactly so (any case), outside a fenced block, with a non-blank line under it before the next heading of
+    its own level or higher; the parts come in the list's order."""
+    kinds, fence = [], None            # per line: (level, text) of a heading, else None
+    for ln in lines:
+        m = re.match(r"^ {0,3}(`{3,}|~{3,})", ln)
+        if fence:
+            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) and not ln.strip().strip(fence[0]):
+                fence = None
+            kinds.append(None)
+            continue
+        if m:
+            fence = m.group(1)
+            kinds.append(None)
+            continue
+        h = re.match(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*$", ln)
+        kinds.append((len(h.group(1)), re.sub(r"(^|[ \t]+)#+$", "", h.group(2) or "").strip()) if h else None)
+    problems, at = [], {}
+    for part in parts:
+        for i, k in enumerate(kinds):
+            if k and 2 <= k[0] <= 4 and k[1].casefold() == part.casefold():
+                at[part] = i
+                end = next((j for j in range(i + 1, len(lines)) if kinds[j] and kinds[j][0] <= k[0]), len(lines))
+                if not any(lines[j].strip() and not kinds[j] for j in range(i + 1, end)):
+                    problems.append('the "%s" section is empty (write "none" if there is nothing to say)' % part)
+                break
+        else:
+            problems.append('no heading "%s" (a heading of level 2 to 4, named exactly so)' % part)
+    found = [p for p in parts if p in at]
+    if sorted(found, key=lambda p: at[p]) != found:
+        problems.append("the parts are out of order")
+    body = list(lines)
+    while body and not body[-1].strip():
+        body.pop()
+    if len(body) > limit:
+        problems.append("the draft has %d lines; a handoff has at most %d (blank lines at the end are not counted)"
+                        % (len(body), limit))
+    return problems
+
+
 def cmd_stage(args: list) -> int:
     kind, name, src = "park", "", ""
     i = 0
@@ -2191,6 +2265,20 @@ def cmd_stage(args: list) -> int:
         die("stage: %s is not a declared canonical" % name)
     if not os.path.isfile(src):
         die("stage: no such file: %s" % src)
+
+    # THE FORM, so the session that wrote the draft hears what it lacks while it can still fix it.
+    parts, limit = load_handoff_form()
+    try:
+        with open(src, encoding="utf-8", errors="replace") as fh:
+            lines = fh.read().split("\n")
+    except OSError as e:
+        die("stage: cannot read %s: %s" % (src, e.strerror))
+    problems = handoff_form_problems(lines, parts, limit)
+    if problems:
+        die("stage: %s is not in the handoff form.\n%s\n  A handoff has these parts, each a heading of level 2 to 4, "
+            "in this order: %s. The skill handing-over-work explains each one.\n  Nothing was staged and no pointer "
+            "moved. Fix the draft and stage again."
+            % (src, "\n".join("  - " + p for p in problems), ", ".join(parts)))
 
     prev = read_pointer(name)
     if prev:
