@@ -1,6 +1,7 @@
 #!/bin/sh
 # test-claude-dispatch-hook.sh -- contract tests for the Claude Code hook that refuses a subagent
-# dispatch which names no model, or names Fable without the opt-in.
+# dispatch which names no model, names Fable without the opt-in, or (with --order) has a prompt that
+# lacks the "done when" name the list of work forms gives.
 #
 # The guard is also run as a DELIBERATELY BROKEN copy (its refusal removed by sed, the sed target
 # asserted to exist first), and the broken copy must let the dispatch through. A guard never seen to
@@ -22,11 +23,11 @@ pass=0; fail=0
 ok() { printf '  ok    %s\n' "$1"; pass=$((pass + 1)); }
 no() { printf '  FAIL  %s\n' "$1"; fail=$((fail + 1)); }
 
-# agent_payload <subagent_type> <model or "-" for absent> [tool_name] [agent_id]
+# agent_payload <subagent_type> <model or "-" for absent> [tool_name] [agent_id] [prompt]
 agent_payload() {
-  jq -cn --arg t "$1" --arg m "$2" --arg tool "${3:-Agent}" --arg a "${4:-}" '
+  jq -cn --arg t "$1" --arg m "$2" --arg tool "${3:-Agent}" --arg a "${4:-}" --arg p "${5:-p}" '
     {session_id: "s1", hook_event_name: "PreToolUse", tool_name: $tool, cwd: "/x",
-     tool_input: ({description: "d", prompt: "p", subagent_type: $t}
+     tool_input: ({description: "d", prompt: $p, subagent_type: $t}
                   + (if $m == "-" then {} else {model: $m} end))}
     + (if $a == "" then {} else {agent_id: $a, agent_type: "general-purpose"} end)'
 }
@@ -102,6 +103,80 @@ out=$(run "$HOOK" "$(wf_payload '' "$T/absent.js")"); expect "an unreadable scri
 out=$(printf '%s' "$(wf_payload "agent('x', {model: 'fable'})")" | CLAUDE_FABLE_OPTIN=1 "$HOOK" require-model 2>"$T/err")
 expect "with the opt-in a fable workflow passes" allow "$out" $?
 
+# The list of work forms the --order check reads, in the shape of the real one.
+cat > "$T/forms.json" <<'EOF2'
+{"forms": {"order": {"parts": ["Why", "Done when", "Limits", "Entry"]}}, "required": {"dispatch": "Done when"}}
+EOF2
+HANDING_OVER_WORK_FORMS="$T/forms.json"; export HANDING_OVER_WORK_FORMS
+good="Why. x.
+Done when. the thing is true.
+Limits. none."
+bad="Why. x. Limits. none. Entry. none."
+
+echo "order:"
+reason_of() { printf '%s' "$1" | jq -r '.hookSpecificOutput.permissionDecisionReason // ""'; }
+out=$(run "$HOOK" "$(agent_payload general-purpose sonnet Agent '' "$bad")" --order); expect "a prompt with no done-when is refused" deny "$out" $?
+reason=$(reason_of "$out")
+for w in "Done when" "Why, Done when, Limits, Entry" "handing-over-work" "4 parts"; do
+  case "$reason" in *"$w"*) ok "the refusal says: $w" ;; *) no "the refusal says: $w" ;; esac
+done
+case "$reason" in *haiku*) no "the order-only refusal leaves out the model text" ;; *) ok "the order-only refusal leaves out the model text" ;; esac
+out=$(run "$HOOK" "$(agent_payload general-purpose sonnet Agent '' "$good")" --order); expect "a prompt with done-when passes" allow "$out" $?
+out=$(run "$HOOK" "$(agent_payload general-purpose sonnet Agent '' "DONE WHEN the build is green")" --order); expect "upper case counts" allow "$out" $?
+out=$(run "$HOOK" "$(agent_payload general-purpose sonnet Agent '' "x then dOnE wHeN y")" --order); expect "mixed case, mid-line, counts" allow "$out" $?
+out=$(run "$HOOK" "$(agent_payload general-purpose sonnet Agent '' "")" --order); expect "an empty prompt is refused" deny "$out" $?
+out=$(run "$HOOK" "$(agent_payload general-purpose sonnet Agent '' "the work is done, when it is")" --order); expect "the words apart do not count" deny "$out" $?
+out=$(run "$HOOK" "$(agent_payload general-purpose sonnet Task '' "$bad")" --order); expect "the older tool name Task is checked too" deny "$out" $?
+out=$(run "$HOOK" "$(agent_payload general-purpose sonnet Agent a123 "$bad")" --order); expect "a subagent's own dispatch is checked too" deny "$out" $?
+out=$(run "$HOOK" "$(agent_payload general-purpose - Agent '' "$bad")" --order); expect "both faults are refused" deny "$out" $?
+reason=$(reason_of "$out")
+for w in haiku sonnet opus "Done when" "handing-over-work"; do
+  case "$reason" in *"$w"*) ok "the one refusal for both faults names $w" ;; *) no "the one refusal for both faults names $w" ;; esac
+done
+out=$(run "$HOOK" "$(agent_payload general-purpose - Agent '' "$good")" --order); expect "no model with done-when is refused for the model" deny "$out" $?
+case "$(reason_of "$out")" in *"Done when"*) no "a prompt with done-when is not told it lacks it" ;; *) ok "a prompt with done-when is not told it lacks it" ;; esac
+out=$(run "$HOOK" "$(agent_payload fork - Agent '' "$bad")" --order); expect "a fork passes without done-when" allow "$out" $?
+out=$(run "$HOOK" "$(agent_payload claude-code-guide - Agent '' "$good")" --order --exempt claude-code-guide); expect "an exempt type with done-when and no model passes" allow "$out" $?
+out=$(run "$HOOK" "$(agent_payload claude-code-guide - Agent '' "$bad")" --order --exempt claude-code-guide); expect "an exempt type with no model and no done-when is refused" deny "$out" $?
+reason=$(reason_of "$out")
+case "$reason" in *"Done when"*) ok "the exempt type is told what it lacks" ;; *) no "the exempt type is told what it lacks" ;; esac
+case "$reason" in *haiku*) no "the exempt type is not told to name a model" ;; *) ok "the exempt type is not told to name a model" ;; esac
+out=$(run "$HOOK" "$(agent_payload claude-code-guide sonnet Agent '' "$bad")" --order --exempt claude-code-guide); expect "an exempt type with a model and no done-when is refused" deny "$out" $?
+out=$(run "$HOOK" "$(agent_payload claude-code-guide - Agent '' "$bad")" --exempt claude-code-guide); expect "without --order an exempt type passes as before" allow "$out" $?
+out=$(run "$HOOK" "$(agent_payload general-purpose fable Agent '' "$bad")" --order); expect "fable with no done-when is refused" deny "$out" $?
+case "$(reason_of "$out")" in *"Done when"*) no "the fable refusal stays as it is, without the order text" ;; *CLAUDE_FABLE_OPTIN=1*) ok "the fable refusal stays as it is, without the order text" ;; *) no "the fable refusal names the opt-in" ;; esac
+out=$(printf '%s' "$(agent_payload general-purpose fable Agent '' "$bad")" | CLAUDE_FABLE_OPTIN=1 "$HOOK" require-model --order 2>"$T/err")
+expect "the opt-in lifts fable, not the order check" deny "$out" $?
+case "$(reason_of "$out")" in *"Done when"*) ok "the opt-in refusal is the order one" ;; *) no "the opt-in refusal is the order one" ;; esac
+out=$(printf '%s' "$(agent_payload general-purpose fable Agent '' "$good")" | CLAUDE_FABLE_OPTIN=1 "$HOOK" require-model --order 2>"$T/err")
+expect "the opt-in with done-when passes" allow "$out" $?
+out=$(run "$HOOK" "$(wf_payload "await agent('x', {model: 'sonnet'})")" --order); expect "a workflow script's own prompts are not checked" allow "$out" $?
+out=$(run "$HOOK" "$(agent_payload general-purpose sonnet Bash '' "$bad")" --order); expect "another tool is not acted on" allow "$out" $?
+out=$(run "$HOOK" "$(agent_payload general-purpose sonnet Agent '' "$bad")"); expect "without --order a prompt with no done-when passes" allow "$out" $?
+out=$(run "$HOOK" "$(agent_payload general-purpose - Agent '' "$bad")"); expect "without --order the model refusal is unchanged" deny "$out" $?
+case "$(reason_of "$out")" in *"Done when"*) no "without --order the refusal does not mention done-when" ;; *) ok "without --order the refusal does not mention done-when" ;; esac
+
+echo "order list:"
+cat > "$T/other.json" <<'EOF2'
+{"forms": {"order": {"parts": ["Aim", "Acceptance"]}}, "required": {"dispatch": "Acceptance"}}
+EOF2
+runl() { l=$1; p=$2; shift 2; printf '%s' "$p" | HANDING_OVER_WORK_FORMS="$l" "$HOOK" require-model "$@" 2>"$T/err"; }
+out=$(runl "$T/other.json" "$(agent_payload general-purpose sonnet Agent '' "Done when it works")" --order); expect "the name comes from the list: the old name no longer counts" deny "$out" $?
+case "$(reason_of "$out")" in *'"Acceptance"'*"Aim, Acceptance"*) ok "the refusal takes name and parts from the list" ;; *) no "the refusal takes name and parts from the list" ;; esac
+out=$(runl "$T/other.json" "$(agent_payload general-purpose sonnet Agent '' "the ACCEPTANCE test is x")" --order); expect "the name from the list passes in any case" allow "$out" $?
+out=$(runl "$T/absent.json" "$(agent_payload general-purpose sonnet Agent '' "$bad")" --order); expect "a missing list skips the order check" allow "$out" $?
+out=$(runl "$T/absent.json" "$(agent_payload general-purpose - Agent '' "$bad")" --order); expect "a missing list leaves the model check" deny "$out" $?
+case "$(reason_of "$out")" in *"Done when"*) no "a missing list leaves out the order text" ;; *) ok "a missing list leaves out the order text" ;; esac
+printf 'not json' > "$T/bad.json"
+out=$(runl "$T/bad.json" "$(agent_payload general-purpose sonnet Agent '' "$bad")" --order); expect "an unreadable list skips the order check" allow "$out" $?
+out=$(runl "$T/bad.json" "$(agent_payload general-purpose - Agent '' "$bad")" --order); expect "an unreadable list leaves the model check" deny "$out" $?
+printf '{"forms": {"order": {"parts": ["Why"]}}}' > "$T/noreq.json"
+out=$(runl "$T/noreq.json" "$(agent_payload general-purpose sonnet Agent '' "$bad")" --order); expect "a list with no required.dispatch skips the order check" allow "$out" $?
+printf '{"required": {"dispatch": "Done when"}}' > "$T/noparts.json"
+out=$(runl "$T/noparts.json" "$(agent_payload general-purpose sonnet Agent '' "$bad")" --order); expect "a list with no order parts skips the order check" allow "$out" $?
+: > "$T/empty.json"
+out=$(runl "$T/empty.json" "$(agent_payload general-purpose sonnet Agent '' "$bad")" --order); expect "an empty list skips the order check" allow "$out" $?
+
 echo "fail open:"
 out=$(printf 'not json' | "$HOOK" require-model 2>"$T/err"); expect "unreadable input allows" allow "$out" $?
 out=$(printf '' | "$HOOK" require-model 2>"$T/err"); expect "empty input allows" allow "$out" $?
@@ -114,7 +189,8 @@ expect "without jq it allows" allow "$out" $?
 
 echo "broken copy (the guard must be load-bearing):"
 grep -q 'deny "' "$HOOK" || no "broken-copy target not found in hook: deny \""
-b="$T/broken"; sed 's/^\([[:space:]]*\)deny "/\1: "/' "$HOOK" > "$b"; chmod +x "$b"
+grep -q '&& deny "\$reason"' "$HOOK" || no 'broken-copy target not found in hook: && deny "$reason"'
+b="$T/broken"; sed -e 's/^\([[:space:]]*\)deny "/\1: "/' -e 's/&& deny "\$reason"/\&\& : "$reason"/' "$HOOK" > "$b"; chmod +x "$b"
 cmp -s "$HOOK" "$b" && no "broken copy is identical to the hook (sed matched nothing)"
 out=$(run "$b" "$(agent_payload general-purpose -)"); expect "with the refusal removed, no model passes" allow "$out" $?
 grep -q '\*fable\*) deny "' "$HOOK" || no "broken-copy target not found in hook: *fable*) deny \""
@@ -125,6 +201,12 @@ out=$(run "$b2" "$(agent_payload general-purpose -)"); expect "removing the fabl
 b3="$T/broken-wf"; sed 's/grep -qi fable/false/' "$HOOK" > "$b3"; chmod +x "$b3"
 cmp -s "$HOOK" "$b3" && no "workflow broken copy is identical to the hook (sed matched nothing)"
 out=$(run "$b3" "$(wf_payload "agent('x', {model: 'fable'})")"); expect "with the script check removed, a fable workflow passes" allow "$out" $?
+
+grep -q '"\$has" = 0' "$HOOK" || no 'broken-copy target not found in hook: "$has" = 0'
+b4="$T/broken-order"; sed 's/"\$has" = 0/"$has" = never/' "$HOOK" > "$b4"; chmod +x "$b4"
+cmp -s "$HOOK" "$b4" && no "order broken copy is identical to the hook (sed matched nothing)"
+out=$(run "$b4" "$(agent_payload general-purpose sonnet Agent '' "$bad")" --order); expect "with the order refusal removed, no done-when passes" allow "$out" $?
+out=$(run "$b4" "$(agent_payload general-purpose - Agent '' "$bad")" --order); expect "removing the order refusal leaves the model one" deny "$out" $?
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

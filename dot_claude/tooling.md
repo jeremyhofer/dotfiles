@@ -59,7 +59,7 @@ files, caveats). Short on purpose: every session loads it on every request.
   grants; `check`: does this machine carry them) · `claude-project-settings` (writes declared repo
   and directory settings) · `claude-trust-check` (unaccepted workspace-trust prompts) ·
   `claude-mask-sweep` (stale sandbox placeholder files) · `install-claude-plugins` ·
-  `claude-dispatch-hook` (refuses a dispatch naming no model, or Fable without its opt-in) ·
+  `claude-dispatch-hook` (refuses a dispatch naming no model, or Fable without its opt-in, or with `--order` no "Done when") ·
   `claude-worklog-hook` (dispatch and work-note log) · `claude-worktree-hook` (worktree command
   guard) · `claude-mise-path-hook` (mise's shims first in a session) · `claude-scratch-hook` (scratch-tree tidying) · `skill-externals-sync` (pinned external
   skills).
