@@ -1,16 +1,31 @@
 #!/usr/bin/env bash
 # claude-dispatch-hook -- Claude Code hook on subagent dispatch: refuses a dispatch that names no
 # model, so every subagent's tier is a decision rather than an inheritance, and a dispatch that names
-# Fable unless the session was started with the opt-in.
+# Fable unless the session was started with the opt-in. With --order it also refuses a dispatch whose
+# prompt says nothing of what will be true when the work is done.
 #
 # SUBCOMMANDS (the hook's JSON input on stdin):
 #
-#   require-model [--exempt TYPE[,TYPE...]]
+#   require-model [--exempt TYPE[,TYPE...]] [--order]
 #                    PreToolUse, matcher "Agent|Task". Refuses an Agent call whose input has no
 #                    `model`, with a reason that gives the tiers to choose from. Passes a fork
 #                    (`subagent_type: "fork"`), which always runs on its parent's model and ignores
-#                    `model`, and any type named in --exempt: agents whose own definition sets
-#                    their model, where a dispatch-time model would override it.
+#                    `model`, and, for this model check only, any type named in --exempt: agents
+#                    whose own definition sets their model, where a dispatch-time model would
+#                    override it.
+#
+#                    With --order, an Agent or Task call is also refused when its `prompt` does not
+#                    contain the name that `required.dispatch` gives in the list of work forms (the
+#                    words "Done when"), in any case and anywhere in the text. A fork passes. The
+#                    --exempt types do NOT: that list lifts the model check alone, because an agent
+#                    whose own definition sets its model still needs an order, so an exempt type
+#                    with no model and no "Done when" is refused for the "Done when" alone. A
+#                    dispatch with both faults gets one refusal that names both. The reason gives
+#                    the parts of an order, taken from `forms.order.parts` in the same list.
+#                    Without --order the check does not exist, so a machine whose settings do not
+#                    pass it sees no difference. The list is ~/.config/handing-over-work/forms.json, or the file
+#                    named by HANDING_OVER_WORK_FORMS (the tests' override); the hook holds no copy
+#                    of its names. With the list missing or unreadable the check is skipped.
 #
 #                    Also matcher "Workflow". Refuses an Agent call whose `model` names Fable
 #                    (any case, any id containing it, such as claude-fable-5-2), and a Workflow
@@ -30,7 +45,9 @@
 # retry costs one turn. Fable is refused separately because a named model passes the first check:
 # the top tier is not used for delegation here unless its owner chose it for this session.
 #
-# NOT SEEN. A Workflow started by `name` (a saved workflow; its script is not in the input), a
+# NOT SEEN. The prompts of the agents a Workflow script starts, which only the script holds, and a
+# later message to a running subagent: neither is a dispatch this hook receives, so neither is
+# checked for a "Done when". A Workflow started by `name` (a saved workflow; its script is not in the input), a
 # Workflow script that builds the model name at run time, an agent type whose own definition sets
 # Fable (dispatched with no `model`, under --exempt), and a session itself running on Fable, whose
 # forks inherit it. The script check over-matches instead: a script that only mentions Fable in a
@@ -41,16 +58,19 @@
 # private layer's wiring of this hook is ignored and nothing it checks or records happens there.
 #
 # FAIL OPEN. A hook that breaks a session is worse than one that misses a case: without jq, with
-# unreadable input, or on any internal error, it exits 0 and prints nothing.
+# unreadable input, or on any internal error, it exits 0 and prints nothing. A missing or unreadable
+# list of work forms skips the --order check alone; the model check still runs.
 # Portable: bash 3.2 and BSD userland.
 set -u
 
 [ "${1:-}" = require-model ] || exit 0
 shift
 exempt=,fork,
+order=
 while [ $# -gt 0 ]; do
   case "$1" in
     --exempt) exempt="$exempt${2:-},"; shift 2 || shift ;;
+    --order) order=1; shift ;;
     *) shift ;;
   esac
 done
@@ -78,21 +98,45 @@ $(cat "$path" 2>/dev/null)"
   exit 0
 fi
 
-fields=$(printf '%s' "$input" | jq -r '
+# The name and parts come from the list of work forms, never from here: tools that read the same
+# list cannot disagree with this one. Any trouble reading it leaves $need empty, and no check.
+need=; count=; parts=
+if [ -n "$order" ]; then
+  list=${HANDING_OVER_WORK_FORMS:-${HOME:-}/.config/handing-over-work/forms.json}
+  [ -r "$list" ] && lf=$(jq -r '
+    [(.required.dispatch | if type == "string" then . else "" end),
+     (.forms.order.parts // [] | length), (.forms.order.parts // [] | join(", "))] | @tsv' "$list" 2>/dev/null) &&
+  need=${lf%%	*} && lf=${lf#*	} && count=${lf%%	*} && parts=${lf#*	}
+  [ -n "$parts" ] || need=
+fi
+
+fields=$(printf '%s' "$input" | jq -r --arg n "$need" '
   select(.tool_name == "Agent" or .tool_name == "Task")
-  | [(.tool_input.subagent_type // "general-purpose"), (.tool_input.model // "")] | @tsv' 2>/dev/null) || exit 0
+  | [(.tool_input.subagent_type // "general-purpose"),
+     (if $n == "" then "1"
+      elif ((.tool_input.prompt // "" | if type == "string" then . else "" end) | ascii_downcase | contains($n | ascii_downcase))
+      then "1" else "0" end),
+     (.tool_input.model // "")] | @tsv' 2>/dev/null) || exit 0
 [ -n "$fields" ] || exit 0
 type=${fields%%	*}
-model=${fields#*	}
+rest=${fields#*	}
+has=${rest%%	*}
+model=${rest#*	}
 
-if [ -n "$model" ]; then
-  [ "$type" = fork ] && exit 0
-  [ "${CLAUDE_FABLE_OPTIN:-}" = 1 ] && exit 0
+# A fork has the whole conversation, and ignores `model`: nothing here applies to it.
+[ "$type" = fork ] && exit 0
+if [ -n "$model" ] && [ "${CLAUDE_FABLE_OPTIN:-}" != 1 ]; then
   case "$(printf '%s' "$model" | tr '[:upper:]' '[:lower:]')" in
-    *fable*) deny "This dispatch names model \"$model\". $fable_reason" ;;
+    *fable*) deny "This dispatch names model \"$model\". $fable_reason"; exit 0 ;;
   esac
-  exit 0
 fi
-case "$exempt" in *",$type,"*) exit 0 ;; esac
 
-deny "Every subagent dispatch here names its model; this one names none, so it would inherit yours. Re-dispatch with \`model\` set to the cheapest tier that does the task well: haiku for mechanical sweeps, rote edits, enumeration and format churn; sonnet for standard search, build or code work with a clear spec; opus for judgment-heavy design, adversarial verification or ambiguous debugging. Name opus explicitly when that is the choice. A fork (subagent_type \"fork\") inherits your model by design and needs no model."
+# --exempt lifts the model check alone: such an agent sets its own model, but still needs an order.
+reason=
+case "$exempt" in *",$type,"*) ;; *) [ -n "$model" ] || reason="Every subagent dispatch here names its model; this one names none, so it would inherit yours. Re-dispatch with \`model\` set to the cheapest tier that does the task well: haiku for mechanical sweeps, rote edits, enumeration and format churn; sonnet for standard search, build or code work with a clear spec; opus for judgment-heavy design, adversarial verification or ambiguous debugging. Name opus explicitly when that is the choice. A fork (subagent_type \"fork\") inherits your model by design and needs no model." ;; esac
+if [ "$has" = 0 ]; then
+  [ -n "$reason" ] && reason="$reason "
+  reason="${reason}This dispatch's prompt does not say what will be true when the work is done: it has no \"$need\". Write the prompt as an order with $count parts, in this order: $parts. \"$need\" is what will be true at the end, so that someone can check it; the skill handing-over-work has the rest."
+fi
+[ -n "$reason" ] && deny "$reason"
+exit 0

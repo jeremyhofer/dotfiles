@@ -32,6 +32,23 @@ Entries are newest first.
 
 ---
 
+## 2026-12-16 (claude-dispatch-hook: `--order` refuses a dispatch with no "Done when"; nothing happens until a private layer adds it)
+
+**Nothing happens until a private layer adds `--order`; ACTION where you want it.** In the settings
+that wire the hook (the `PreToolUse` entry whose matcher is `Agent|Task|Workflow`), add the flag to
+the command: `claude-dispatch-hook require-model --order`, after any `--exempt` list already there.
+Without the flag the hook is unchanged, so a machine that does nothing sees no difference. With it,
+an `Agent` or `Task` call is also refused when its `prompt` lacks the name in `required.dispatch` of
+`~/.config/handing-over-work/forms.json` ("Done when"), in any case and anywhere in the text. A fork
+passes. The `--exempt` types do not: that list lifts the model check only, so an exempt type with no
+model and no "Done when" is refused for the "Done when" alone. A dispatch with both faults gets one
+refusal naming both. The names come only from that file (`HANDING_OVER_WORK_FORMS` overrides its path
+for tests); with the file missing or unreadable the new check is skipped and the model check still
+runs. A `Workflow` script's own agent prompts and a later message to a running subagent are not
+checked. A running session picks up a settings change at once.
+
+---
+
 ## 2026-12-16 (writing-standard: twelve lines for writing that other people read; nothing to do)
 
 Nothing to do. The skill `writing-standard` (`dot_claude/skills/writing-standard/SKILL.md`) gains
