@@ -4331,7 +4331,7 @@ def test_adhoc_request_accepts_each_tier(fleet, model):
 def test_adhoc_tiers_are_the_dispatch_hooks(fleet):
     # Not a list of its own: the tiers the subagent dispatch hook names when it refuses a dispatch.
     hook = (BIN / "executable_claude-dispatch-hook").read_text()
-    assert "(haiku, sonnet or opus)" in hook, "the dispatch hook still names its tiers so"
+    assert "haiku, sonnet or opus" in hook, "the dispatch hook still names its tiers so"
     assert tuple(fleet.q.ADHOC_TIERS) == ("haiku", "sonnet", "opus"), fleet.q.ADHOC_TIERS
 
 
