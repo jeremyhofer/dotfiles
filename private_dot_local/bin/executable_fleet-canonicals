@@ -256,10 +256,11 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     WHAT and FOR WHOM; the tool picks WHERE. Refuses content that does
                     not supersede the canonical's current handoff, that lacks the handoff
                     form (every part of forms.handoff.parts as a heading of level 2 to 4, in
-                    order, none empty; at most max_lines lines; skill handing-over-work), or
-                    that the configured stage-check refuses, and never overwrites. A draft
-                    that is not in the form is refused with every problem listed, and a
-                    list of the parts that is missing refuses too.
+                    order, none empty; at most max_lines lines; skill handing-over-work), that
+                    is a park (not --kind checkpoint) with no "What follows this park: (1|2|3)"
+                    line `follow` can read, or that the configured stage-check refuses, and
+                    never overwrites. A draft that is not in the form is refused with every
+                    problem listed, and a list of the parts that is missing refuses too.
   place [--dry-run] [--accept-broken-chain [FILE]]
                     copy staged handoffs into the configured handoffs directory, commit
                     each on its own there, oldest first, when place-commit is on (never
@@ -2234,6 +2235,28 @@ def handoff_form_problems(lines: list, parts: list, limit: int) -> list:
     return problems
 
 
+FOLLOW_LINE_HELP = (
+    "\n  A park also says what happens to the seat after it. Write this line within the first lines, "
+    "beginning the line and not in a list:\n"
+    "    **What follows this park: (1) refresh now.**\n"
+    "  (1) is refresh now, to keep working; (2) is stop, brought back at a named time or event; (3) is stop, "
+    "with no return planned. A seat the human is working with adds `held: the human is working live with this "
+    "seat` on that line, as in `**What follows this park: (1) refresh now, held: the human is working live "
+    "with this seat.**`. Skill parking-and-handoff, \"What follows the park\", has the rest.")
+
+
+def follow_line_fault_of(lines: list) -> tuple:
+    """("no" or "more than one", the number of lines read) when `follow` could not read the draft's
+    "What follows this park" line, else ("", n). It asks the queue's own parser, so a draft `stage`
+    passes is one `follow` reads. Without that file the check cannot run, which refuses: a check that
+    silently does not run reads exactly like a clean draft."""
+    mod = queue_module()
+    if mod is None or not hasattr(mod, "follow_line_fault"):
+        die("stage: the request queue (fleet-canonicals-queue) that reads the \"What follows this park\" line "
+            "is not installed beside %s, so the draft cannot be checked. Nothing was staged." % ARGV0)
+    return mod.follow_line_fault(lines), mod.FOLLOW_LINES
+
+
 def cmd_stage(args: list) -> int:
     kind, name, src = "park", "", ""
     i = 0
@@ -2274,11 +2297,18 @@ def cmd_stage(args: list) -> int:
     except OSError as e:
         die("stage: cannot read %s: %s" % (src, e.strerror))
     problems = handoff_form_problems(lines, parts, limit)
+    follow_note = ""
+    if kind == "park":
+        fault, nlines = follow_line_fault_of(lines)
+        if fault:
+            problems.append('%s "What follows this park" line that `follow` can read in the first %d lines (it must '
+                            "begin the line: a list item, or a line further down, does not count)" % (fault, nlines))
+            follow_note = FOLLOW_LINE_HELP
     if problems:
         die("stage: %s is not in the handoff form.\n%s\n  A handoff has these parts, each a heading of level 2 to 4, "
-            "in this order: %s. The skill handing-over-work explains each one.\n  Nothing was staged and no pointer "
+            "in this order: %s. The skill handing-over-work explains each one.%s\n  Nothing was staged and no pointer "
             "moved. Fix the draft and stage again."
-            % (src, "\n".join("  - " + p for p in problems), ", ".join(parts)))
+            % (src, "\n".join("  - " + p for p in problems), ", ".join(parts), follow_note))
 
     prev = read_pointer(name)
     if prev:

@@ -55,8 +55,11 @@ setup() {
   export HANDING_OVER_WORK_FORMS="$FORMS"
 }
 # A handoff in the form of the fixture list: each part a heading with a line under it.
+# The line a park carries so that `follow` can read what follows it (the form of it: skill parking-and-handoff).
+FOLLOWLINE='**What follows this park: (1) refresh now.**'
 handoff() { # <file> <supersedes or ''>
   { printf '# Park\n\n'; [ -n "$2" ] && printf '**Parked.** Supersedes `%s`.\n' "$2"
+    printf '%s\n' "$FOLLOWLINE"
     printf '\n## First part\nbody\n\n## Second part\nbody\n\n## Third part\nbody\n'; } > "$1"
 }
 commits() { git -C "$R" rev-list --count HEAD; }
@@ -448,7 +451,8 @@ prep() { # a fresh world, the pointer on a placed handoff, and the draft's path 
 }
 sec() { printf '\n%s %s\n' "$1" "$2"; [ -n "${3:-}" ] && printf '%s\n' "$3"; return 0; }
 draft() { # <section text>...: the draft in $SRC, naming its predecessor
-  { printf '# Park\n\nSupersedes `%s`.\n' "$BP"; for t in "$@"; do printf '%s\n' "$t"; done; } > "$SRC"
+  { printf '# Park\n\nSupersedes `%s`.\n' "$BP"; [ -z "$FOLLOWLINE" ] || printf '%s\n' "$FOLLOWLINE"
+    for t in "$@"; do printf '%s\n' "$t"; done; } > "$SRC"
 }
 longtail() { for i in $(seq 1 30); do echo "line $i"; done; }
 # Start from the same state each time, so a draft wrongly staged cannot change the next case.
@@ -473,7 +477,7 @@ refused "a section of blank lines is empty" 'Third part'
 draft "$good3" "$good2" "$good1"
 refused "parts out of order are refused" 'order'
 draft "$good1" "$good2" "$good3" "$(longtail)"
-refused "a draft over the line limit is refused, giving its count and the limit" 'has 42 lines'
+refused "a draft over the line limit is refused, giving its count and the limit" 'has 43 lines'
 has "$out" 'at most 20' && ok "and the limit" || bad "the limit is not stated" "$out"
 draft "$good1" "$good2" "$(sec '#' 'Third part' 'x')"
 refused "a part at heading level 1 does not count" 'Third part'
@@ -504,7 +508,7 @@ reset; out=$("$TOOL" stage alpha-canonical "$SRC" 2>&1); rc=$?
   && ok "stages a draft that has every part in order" || bad "refused a draft in the form" "rc=$rc: $out"
 prep
 draft "$(sec '###' 'FIRST PART' 'x')" "$(sec '####' 'second part' 'x')" "$(sec '##' 'Third part' 'none')" "$(sec '##' 'An extra heading' 'y')" "$(sec '###' 'A subheading' 'z')" \
-  "$(longtail | head -2)" "$(printf '\n\n\n\n\n\n\n\n\n\n\n\n')"
+  "$(longtail | head -1)" "$(printf '\n\n\n\n\n\n\n\n\n\n\n\n')"
 printf '   \n\t\n' >> "$SRC"
 reset; out=$(FLEET_STAGE_STAMP=2026-09-28-1000 "$TOOL" stage alpha-canonical "$SRC" --kind checkpoint 2>&1); rc=$?
 [ "$rc" -eq 0 ] && [ -f "$STG/2026-09-28-1000-alpha-canonical-checkpoint.md" ] \
@@ -515,13 +519,63 @@ draft "$good1" "$(sec '##' 'Second part')" "$(sec '###' 'A subsection' 'only thi
 out=$("$TOOL" stage alpha-canonical "$SRC" 2>&1); rc=$?
 [ "$rc" -eq 0 ] && ok "a part whose content is a subsection under a deeper heading is not empty" || bad "refused a part holding a subsection" "rc=$rc: $out"
 prep
-{ printf '# Park\n\nSupersedes `%s`.\n' "$BP"; sec '##' 'First part' 'x'; sec '##' 'Second part' 'x'; printf '\n```\n'; sec '##' 'Third part' 'in a fence'; printf '```\n'; sec '##' 'Third part' 'x'; } > "$SRC"
+{ printf '# Park\n\nSupersedes `%s`.\n%s\n' "$BP" "$FOLLOWLINE"; sec '##' 'First part' 'x'; sec '##' 'Second part' 'x'; printf '\n```\n'; sec '##' 'Third part' 'in a fence'; printf '```\n'; sec '##' 'Third part' 'x'; } > "$SRC"
 reset; out=$("$TOOL" stage alpha-canonical "$SRC" 2>&1); rc=$?
 [ "$rc" -eq 0 ] && ok "a fenced heading is skipped and the real one after it counts" || bad "refused a draft with a fenced example" "rc=$rc: $out"
 prep
-{ printf '# Park\n\nSupersedes `%s`.\n' "$BP"; sec '##' 'First part' 'x'; printf '\n```\n## Second part\n```\n'; sec '##' 'Second part' 'x'; sec '##' 'Third part' 'x'; } > "$SRC"
+{ printf '# Park\n\nSupersedes `%s`.\n%s\n' "$BP" "$FOLLOWLINE"; sec '##' 'First part' 'x'; printf '\n```\n## Second part\n```\n'; sec '##' 'Second part' 'x'; sec '##' 'Third part' 'x'; } > "$SRC"
 reset; out=$("$TOOL" stage alpha-canonical "$SRC" 2>&1); rc=$?
 [ "$rc" -eq 0 ] && has "$(cat "$STG"/*alpha-canonical-park.md)" 'Second part' && ok "a fence inside a part's section is content, and does not end it" || bad "refused a fence inside a section" "rc=$rc: $out"
+
+printf '\n== stage refuses a park whose "What follows this park" line follow could not read ==\n'
+# The line is read by the parser `follow` uses, so each case is one `follow` would refuse too.
+prep
+printf '{"forms": {"handoff": {"parts": ["First part", "Second part", "Third part"], "max_lines": 60}}}\n' > "$FORMS"
+FOLLOWLINE=
+draft "$good1" "$good2" "$good3"
+refused "a park with no line is refused, naming the line" 'What follows this park'
+has "$out" '\*\*What follows this park: (1) refresh now\.\*\*' && ok "and the exact opening to write" || bad "the opening is not given" "$out"
+has "$out" '(1) is refresh now' && has "$out" '(2) is stop, brought back' && has "$out" '(3) is stop, with no return' \
+  && ok "and what (1), (2) and (3) mean" || bad "the meanings are not given" "$out"
+has "$out" 'held: the human is working live with this seat' && ok "and the held: marker for a seat the human is working with" || bad "the held: marker is not given" "$out"
+FOLLOWLINE='**What follows this park: (1) refresh now.**'
+draft "$good1" "$good2" "$good3"
+# Line 15 is the last that counts: ten filler lines before the line, plus the title and Supersedes lines.
+filler() { for i in $(seq 1 "$1"); do printf 'filler %s\n' "$i"; done; }
+{ printf '# Park\n\nSupersedes `%s`.\n' "$BP"; filler 11; printf '%s\n' "$FOLLOWLINE"; for t in "$good1" "$good2" "$good3"; do printf '%s\n' "$t"; done; } > "$SRC"
+sed -n 15p "$SRC" | grep -q 'What follows this park' || bad "the fixture's line is not on line 15" "$(sed -n 15p "$SRC")"
+reset; out=$("$TOOL" stage alpha-canonical "$SRC" 2>&1); rc=$?
+[ "$rc" -eq 0 ] && ok "control: the line on line 15 is read" || bad "a line on line 15 was refused" "rc=$rc: $out"
+{ printf '# Park\n\nSupersedes `%s`.\n' "$BP"; filler 12; printf '%s\n' "$FOLLOWLINE"; for t in "$good1" "$good2" "$good3"; do printf '%s\n' "$t"; done; } > "$SRC"
+sed -n 16p "$SRC" | grep -q 'What follows this park' || bad "the fixture's line is not on line 16" "$(sed -n 16p "$SRC")"
+refused "a line on line 16, past the limit, is refused" 'first 15 lines'
+FOLLOWLINE='- **What follows this park: (1) refresh now.**'
+draft "$good1" "$good2" "$good3"
+refused "a line that is a list item is refused" 'What follows this park'
+FOLLOWLINE='**What follows this park: (4) refresh now.**'
+draft "$good1" "$good2" "$good3"
+refused "a number that is not 1, 2 or 3 is refused" 'What follows this park'
+FOLLOWLINE='**What follows this park: (1) refresh now.**
+**What follows this park: (2) stop, brought back tomorrow.**'
+draft "$good1" "$good2" "$good3"
+refused "two lines are refused, because follow cannot tell which to obey" 'more than one'
+FOLLOWLINE=
+draft "$good1" "$good3"
+refused "a missing part and a missing line are listed together" 'Second part'
+has "$out" 'What follows this park' && ok "... with the line problem beside the part problem" || bad "the line problem is not listed" "$out"
+draft "$good1" "$good2" "$good3"
+reset; out=$(FLEET_STAGE_STAMP=2026-09-28-1010 "$TOOL" stage alpha-canonical "$SRC" --kind checkpoint 2>&1); rc=$?
+[ "$rc" -eq 0 ] && [ -f "$STG/2026-09-28-1010-alpha-canonical-checkpoint.md" ] && ok "a checkpoint needs no such line" || bad "a checkpoint was refused for the line" "rc=$rc: $out"
+FOLLOWLINE='**What follows this park: (2) stop, brought back tomorrow morning, held: the human is working live with this seat.**'
+draft "$good1" "$good2" "$good3"
+reset; out=$("$TOOL" stage alpha-canonical "$SRC" 2>&1); rc=$?
+[ "$rc" -eq 0 ] && ok "a line carrying held: is read, since stage checks the form of the line and not its meaning" || bad "a line with held: was refused" "rc=$rc: $out"
+FOLLOWLINE='**What follows this park: (1) refresh now.**'
+# Without the file that reads the line, the check cannot run, and a check that does not run must refuse.
+prep; draft "$good1" "$good2" "$good3"
+reset; out=$(FLEET_CANONICALS_QUEUE="$TMP/case/no-such-queue" "$TOOL" stage alpha-canonical "$SRC" 2>&1); rc=$?
+[ "$rc" -ne 0 ] && [ -z "$(find "$STG" -name '*.md')" ] && has "$out" 'cannot be checked' \
+  && ok "with the queue file that reads the line missing, a park is refused, and nothing staged" || bad "the check was skipped without its parser" "rc=$rc: $out"
 
 printf '\n== stage reads the names and the limit only from the list ==\n'
 prep; draft "$good1" "$good2" "$good3"
@@ -562,7 +616,7 @@ prep
 export HANDING_OVER_WORK_FORMS="$(cd "$(dirname "$0")/.." && pwd)/dot_config/handing-over-work/forms.json"
 handoff "$SRC" "$BP"
 refused "a draft without the shipped list's parts is refused, naming the first" 'What follows'
-{ printf '# Park\n\nSupersedes `%s`.\n' "$BP"; for p in 'What follows' 'Read first' 'Next step' 'Not written elsewhere'; do sec '##' "$p" x; done; } > "$SRC"
+{ printf '# Park\n\nSupersedes `%s`.\n%s\n' "$BP" "$FOLLOWLINE"; for p in 'What follows' 'Read first' 'Next step' 'Not written elsewhere'; do sec '##' "$p" x; done; } > "$SRC"
 reset; out=$("$TOOL" stage alpha-canonical "$SRC" 2>&1); rc=$?
 [ "$rc" -eq 0 ] && ok "a draft with the shipped list's four parts is staged" || bad "the shipped list refused a good draft" "rc=$rc: $out"
 

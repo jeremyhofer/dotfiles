@@ -976,6 +976,19 @@ def says_held(line: str) -> bool:
     return False
 
 
+def follow_line_hits(lines: list[str]) -> list[tuple[str, str]]:
+    """The (number, line) pairs among a handoff's first FOLLOW_LINES lines. `follow` reads the line
+    through this, and so does `fleet-canonicals stage` (it loads this file), so the two cannot
+    disagree about what counts: a line below the limit, or one inside a list item, is no line."""
+    return [(m.group(1), ln.rstrip("\n")) for ln in lines[:FOLLOW_LINES] if (m := FOLLOWS.match(ln))]
+
+
+def follow_line_fault(lines: list[str]) -> str:
+    """"" when the first lines hold exactly one line `follow` can read; else "no" or "more than one"."""
+    hits = follow_line_hits(lines)
+    return "" if len(hits) == 1 else ("no" if not hits else "more than one")
+
+
 def read_follow_line(handoff: Path) -> tuple[str, str]:
     """The (number, line) a handoff's first lines name, or die: none, or more than one, is a seat
     that has not said what follows its park, and guessing would stop or refresh the wrong way."""
@@ -984,12 +997,12 @@ def read_follow_line(handoff: Path) -> tuple[str, str]:
             head = [fh.readline() for _ in range(FOLLOW_LINES)]
     except OSError as e:
         die(f"follow: cannot read the handoff {handoff}: {e}", 1)
-    hits = [(m.group(1), line.rstrip("\n")) for line in head if (m := FOLLOWS.match(line))]
-    if len(hits) != 1:
-        die(f"follow: the handoff names {'no' if not hits else 'more than one'} 'What follows this park' "
+    fault = follow_line_fault(head)
+    if fault:
+        die(f"follow: the handoff names {fault} 'What follows this park' "
             f"line in its first {FOLLOW_LINES} lines ({handoff}); ask the seat for it (skill "
             "parking-and-handoff, 'What follows the park'). Nothing was placed or queued.", 1)
-    return hits[0]
+    return follow_line_hits(head)[0]
 
 
 def follow_handoff(name: str) -> tuple[int, str]:
