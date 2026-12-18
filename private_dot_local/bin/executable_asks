@@ -657,7 +657,8 @@ def cmd_answer(a):
         die(f"'{a.id}' is already answered, by {flat(done['by'])} at {flat(done['at'])}; an answer is not written twice", 1)
     rec = record(seat, "answer", question=a.id, words=words, said_at=said, how=how)
     print(paste_line(rec))
-    if done is not None and replaces_spoke(0 if how == "director" else 1, rec["time"], done["time"]):
+    # A second answer that gets this far is the director's (rank 0); the check above refused any other.
+    if done is not None and replaces_spoke(0, rec["time"], done["time"]):
         print(f"note: {OVERRIDE_NOTE} (by {flat(done['by'])}, at {flat(done['at'])}); a seat shown that one "
               "is shown this one at its next start")
     return 0

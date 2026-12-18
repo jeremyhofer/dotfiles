@@ -899,6 +899,32 @@ def test_a_fork_that_succeeds_shows_the_answers_but_marks_none_and_the_next_star
     assert _shown_count(fleet, "gamma-canonical") == 1, "and that start marks them"
 
 
+def test_a_fork_takes_only_a_row_that_was_not_there_before_the_launch(fleet):
+    _answered(fleet, "gamma-canonical", "which of the two should it be?")
+    _resumable(fleet)
+    # A live row for the name that existed before the launch is not the new session, whatever its age.
+    fleet.live_row("rs000002", "gamma-canonical", "working", "s-earlier", startedAt=500)
+    r = fleet.fc("resume", "gamma-canonical", "--fork")
+    assert r.status != 0 and "no new session appeared" in r.out, r
+    assert '"rs000001"' in _agent_ids(fleet) and '"rs000002"' in _agent_ids(fleet), "nothing is closed"
+    assert _shown_count(fleet, "gamma-canonical") == 0
+
+
+def test_a_fork_never_closes_its_new_session_when_the_first_poll_misses_it(fleet):
+    _answered(fleet, "gamma-canonical", "which of the two should it be?")
+    _resumable(fleet)
+    fleet.live_row("rs000002", "gamma-canonical", "working", "s-earlier", startedAt=500)
+    fleet.mp.setenv("FORK_NEW_ID", "rs000009")
+    fleet.mp.setenv("FORK_NEW_NAME", "gamma-canonical")
+    # The live listing polled after the launch never shows the new row; the full listing read for closing does.
+    fleet.mp.setenv("FLEET_AGENTS_JSON_CMD", "jq -c map(select(.live)|select(.id!=\"rs000009\")) %s" % fleet.agents)
+    fleet.mp.setenv("FLEET_RESUME_WAIT", "0")
+    r = fleet.fc("resume", "gamma-canonical", "--fork")
+    assert r.status != 0 and "no new session appeared" in r.out, r
+    assert '"rs000009"' in _agent_ids(fleet), "the new session is never the one closed"
+    assert '"rs000001"' in _agent_ids(fleet), "and with no new session seen, the old row stays"
+
+
 def test_a_listed_row_whose_id_cannot_be_hashed_does_not_crash_a_fork(fleet):
     _answered(fleet, "gamma-canonical", "which of the two should it be?")
     _resumable(fleet)
@@ -1126,10 +1152,14 @@ def test_a_spoke_to_me_answer_timed_after_the_directors_is_not_replaced_in_any_v
     assert "replaces" not in asks.run("show", qid).stdout
 
 
-def test_one_function_decides_whether_an_answer_replaces_the_spoke_to_me_one():
-    src = TOOL.read_text()
-    assert src.count("<= r[\"time\"]") == 0 and "def replaces_spoke(" in src
-    assert src.count("replaces_spoke(") >= 3, "state and answer both call it"
+def test_answer_and_show_both_say_the_directors_answer_replaces_an_earlier_spoke_to_me_one(asks):
+    qid = asks.add("s1")
+    asked = max(json.loads(l)["time"] for l in asks.file("s1").read_text().splitlines() if l.strip())
+    _put(asks, "s2", _a("s2", "spoke-to-me", question=qid, time=asked))     # before the director's, so replaced
+    r = asks.as_seat(DIRECTOR, "answer", qid, "--words", "director", "--at", "2026-12-18T02:00")
+    assert r.returncode == 0, r
+    assert "this replaces the earlier --spoke-to-me answer" in r.stdout, "answer says it replaces"
+    assert "replaces" in asks.run("show", qid).stdout, "and show says the same"
 
 
 def test_the_clip_docstring_names_the_cut_marker_the_code_writes():

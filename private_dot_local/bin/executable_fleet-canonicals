@@ -7014,7 +7014,7 @@ def first_pid_of(rows: list, ident: str) -> str:
 
 def newest_id(rows, name: str, exclude=None) -> str:
     """`[.[]|select(.name==$n)(|select(.id != $o))] | sort_by(.startedAt) | reverse | .[0].id // empty`: the
-    id of NAME's newest row (not the excluded one), "" for none; with a listing jq cannot index, "" after
+    id of NAME's newest row (not the excluded one, or any of a set of excluded ones), "" for none; with a listing jq cannot index, "" after
     its message."""
     if rows is None:
         return ""
@@ -7024,7 +7024,9 @@ def newest_id(rows, name: str, exclude=None) -> str:
         return ""
     mine = newest_first(rows, name)
     if exclude is not None:
-        mine = [r for r in mine if r.get("id") != exclude]
+        skip = exclude if isinstance(exclude, (set, frozenset, list, tuple)) else {exclude}
+        # An id a listing gives as a list or an object can't be in the set: it is never an excluded one.
+        mine = [r for r in mine if not (isinstance(r.get("id"), str) and r.get("id") in skip)]
     if not mine or not jq_present(mine[0].get("id")):
         return ""
     return jq_str(mine[0].get("id"))
@@ -7255,6 +7257,12 @@ def cmd_resume(args: list) -> int:
     # new session is a guess, and a wrong guess would mark an answer shown to a session that did not get it. A
     # repeated answer costs a line; a lost one costs the human's answer. The next start shows them again.
     blocks_text, _blocks_done = start_blocks(name)
+    # Every row the name has before the launch, the full listing read afresh (the one read at the start when it
+    # cannot be): the new session is a row whose id is not among them, so no earlier row is taken for it, and
+    # the close below never spares an earlier row while closing the real new one.
+    before_rows = agents_list(agents_all_cmd())
+    before_ids = {r.get("id") for r in (before_rows if before_rows is not None else json_rows)
+                  if isinstance(r, dict) and r.get("name") == name and isinstance(r.get("id"), str)} | {old_id}
     prompt += blocks_text.rstrip("\n")
     argv = launch_argv(name, model, ctx.args, settings, prompt, uuid)
     if src_cwd and os.path.isdir(src_cwd):
@@ -7284,7 +7292,7 @@ def cmd_resume(args: list) -> int:
     waited = 0
     new_id = ""
     while True:
-        new_id = newest_id(agents_json(), name, old_id)
+        new_id = newest_id(agents_json(), name, before_ids)
         if new_id or waited >= limit:
             break
         time.sleep(2)
@@ -7303,7 +7311,7 @@ def cmd_resume(args: list) -> int:
             err(bad)
         else:
             for r in newest_first(rows, name):
-                if jq_str(r.get("id")) == new_id:     # the new session is never the one closed
+                if jq_str(r.get("id")) == new_id:     # the new session, a row not listed before the launch, is never closed
                     continue
                 pid, ident = pid_id("%s %s" % (row_pid(r) or "-", jq_str(r.get("id"))))
                 if not ident:
