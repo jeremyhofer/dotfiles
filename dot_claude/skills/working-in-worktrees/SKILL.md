@@ -382,17 +382,16 @@ machine where Claude Code's hooks are not available, has none of them.
   protects (settings files, shell profiles and similar), and git lists them as untracked. A session
   killed mid-command leaves them on disk as real empty files, outside any sandbox; from a normal
   shell, `claude-mask-sweep --remove` deletes those (keeping any a running session still uses).
-- **List the placeholders in the repository's `.gitignore`**, each root-anchored with no trailing
-  slash (`/.claude/launch.json`, `/.mcp.json`; a placeholder is a file, so `agents/` misses it), so
-  tracked files under `.claude/` stay visible. Read the list from `git status --porcelain` in a
-  session working in that repository: the empty, read-only untracked entries. Unlisted, they cost
-  every session: about 20 lines of noise in each `git status`; `land check` refuses, because it
-  refuses any untracked file; `git add -A` either refuses a placeholder that is a device or commits
-  a stale empty file left on disk; and whole-tree linters and formatters (`prettier .`,
-  `ruff format --check`, a spell checker, an unused-file finder) open them and fail, typically
-  `Permission denied` on `.claude/launch.json`. Most such tools read `.gitignore`; point one that
-  does not at it (prettier's `--ignore-path`, ESLint's `includeIgnoreFile`).
-- **The listing's cost: a removal must never run inside the sandbox.** git counts an ignored path as
+- **Do not add a placeholder to `.gitignore`.** The sandbox's own rules forbid staging, committing,
+  deleting, moving or ignoring one. Leave them untracked and work around them: stage by name, never
+  `git add -A`, which refuses a device placeholder or commits a stale empty file. `land` passes an
+  untracked device file, since git cannot add one; it still refuses an untracked regular file, so
+  a stale empty file left on disk needs `claude-mask-sweep --remove` from a normal shell. A
+  whole-tree linter or formatter (`prettier .`, `ruff format --check`, a spell checker) opens them
+  and fails, typically `Permission denied`: give it the file list from `git ls-files`, or have it
+  skip files that are not regular. Some repositories listed placeholders in `.gitignore` before
+  this rule; the next bullet is what that listing costs.
+- **An ignored placeholder: a removal must never run inside the sandbox.** git counts an ignored path as
   clean, so a removal run sandboxed passes its clean check and stops halfway on placeholders it
   cannot unlink, leaving a partly deleted worktree for a person to finish. Unlisted, the same
   command refuses cleanly instead. So remove only through the forms a settings exception runs
