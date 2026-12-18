@@ -31,10 +31,10 @@ machine where Claude Code's hooks are not available, has none of them.
   shell, `claude-mask-sweep --remove` deletes those (keeping any a running session still uses).
 - **Do not add a placeholder to `.gitignore`.** The sandbox's own rules forbid staging, committing,
   deleting, moving or ignoring one. Leave them untracked and work around them: stage by name, never
-  `git add -A`, which refuses a device placeholder or commits a stale empty file. `land` passes an
-  untracked device file, since git cannot add one; it still refuses an untracked regular file, so
-  a stale empty file left on disk needs `claude-mask-sweep --remove` from a normal shell. A
-  whole-tree linter or formatter (`prettier .`, `ruff format --check`, a spell checker) opens them
+  `git add -A`, which refuses a device placeholder or commits a stale empty file. `land` passes a
+  placeholder of either form, a device file or an empty unwritable file with a masked name, and
+  refuses other untracked files. A whole-tree linter or formatter (`prettier .`, `ruff format
+  --check`, a spell checker) opens them
   and fails, typically `Permission denied`: give it the file list from `git ls-files`, or have it
   skip files that are not regular. Some repositories listed placeholders in `.gitignore` before
   this rule; the next bullet is what that listing costs.
