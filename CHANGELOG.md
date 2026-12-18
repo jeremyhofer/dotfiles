@@ -32,6 +32,48 @@ Entries are newest first.
 
 ---
 
+## 2026-12-18 (ACTION: the `kb` tool, its skill and `fleet-repo link` are gone; `canonicalContext:` is an absolute path)
+
+ACTION for a private layer. The old knowledge base is retired from the base, and so is everything
+that read its root.
+
+What went:
+
+- The `kb` tool (`~/.local/bin/kb`), its twelve test suites, the skill `kb-tier0-writes` and the
+  page `docs/reference/knowledge-base.md`.
+- `fleet-repo link`, the verb that made a `CLAUDE.local.md` symlink into the knowledge base's
+  projections. `clone` and `update` no longer make that link either. `fleet-repo link` is now an
+  unknown verb (exit 2).
+- The `kbDomain:` manifest key. `fleet-decl --check` no longer knows it: a project that still
+  declares it gets `[unknown-key] <project>: kbDomain is not a declaration this fleet reads (typo?)`
+  and exit 1, so a stale key is reported rather than ignored.
+- `KB_ROOT` and the kb config file (`~/.config/kb/config.toml`) as inputs to `fleet-canonicals`. The
+  launcher no longer reads either.
+
+What changed: `canonicalContext:` is the ABSOLUTE path of the seat's record. It used to be a path
+relative to the knowledge base's root. `fleet-canonicals` now reads it as written. A relative path
+refuses the launch with a message naming `canonicalContext` and the path, and so does a declared
+record that does not exist. `fleet-decl --check` reports `[canonicalContext-value]` for a relative
+or `~`-relative path. A record that declares a relative path therefore stops every launch of that
+seat until the layer renders it absolute.
+
+What a private layer must do:
+
+- Render each seat's `canonicalContext:` as an absolute path to its record in the domain's notes
+  repository (a template that builds the path from a machine datum such as the home directory).
+- Drop `kbDomain:` from every project entry in the manifest.
+- Drop the kb config template and any apply step that runs `fleet-repo link`.
+- Remove what the old tool left on each machine: the deployed `~/.config/kb/config.toml`, and each
+  `CLAUDE.local.md` symlink it made at a repository root (a dangling link now names a file no
+  tool writes). Remove the deployed `~/.local/bin/kb` if the apply does not.
+- Drop `kb-tier0-writes` from any list of skills that read a `~/.dotlocal/skills/` fragment, and
+  delete that fragment.
+
+To check: `fleet-decl --check` reports clean, and `fleet-canonicals up --dry-run <seat>` names the
+absolute record for each seat that declares one.
+
+---
+
 ## 2026-12-18 (`fleet-canonicals request`: a model, effort and compaction override for one launch; nothing to do)
 
 Nothing to do. `request up` and `request refresh` take three optional flags that change that one start and

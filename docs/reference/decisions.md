@@ -316,7 +316,7 @@ Why:
    14 ms of its CPU each. A shell tool forks for every `grep`, `sed` and subshell. The tools under
    test launched about 161,000 programs across my eleven heaviest suites, and about half came from
    one small shell tool that read my repo manifest. Ported, `fleet-repo check` went from 127
-   launches to 4 and `kb lint` on a 40-record fixture from 1,455 to 2.
+   launches to 4.
 2. Portability. A GNU-only flag errors on a Mac's BSD tools, and `$(...)` turns the error into an
    empty string. One freshness check of mine refused every input on the Mac while its whole suite
    passed on Linux.
@@ -381,8 +381,8 @@ At the 2.8 the tool now uses, that is about 42,000.
 
 So rules moved out of the always-on set. A rule only goes always-on if its failure can't be noticed
 from inside the task. Procedures that a situation announces go in skills. A domain's own rules go in
-one file the start file imports last, or in none (`startFileImport = false`). A domain that keeps a
-knowledge base (`kb`) no longer has it generated into a file every session imports.
+one file the start file imports last, or in none (`startFileImport = false`). A domain's notes are no
+longer generated into a file every session imports.
 
 What else I looked at: distributing config as Claude Code plugins (not available on my managed work
 machine), copying config into each project (the drift I was trying to fix), and memory databases

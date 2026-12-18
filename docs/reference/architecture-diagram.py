@@ -40,7 +40,7 @@ DESC = (
     "critical test suites run through Nx, which replays the suites a change did not touch from its "
     "cache, and a failure writes nothing. The other slow suites run after the apply. A private "
     "layer, one per domain and never published, supplies identity, "
-    "secrets, hosts and the domain's own context, including its knowledge base rules, through four "
+    "secrets, hosts and the domain's own context, including its own rules, through four "
     "seams: fragment files under ~/.dotlocal, chezmoi data, the repository manifest, and "
     "environment variables. System packages are installed first, underneath both. Checks run on "
     "every commit, before a change lands, around every apply, nightly, and against the machine's "
@@ -54,8 +54,8 @@ AREAS = [
     ("Git", "config · delta · worktrunk", "secret scan · leak guard · spelling",
      "~/.dotlocal/gitconfig"),
     ("Claude Code", "standards · skills · settings merge", "sandbox grants for each tool",
-     "~/.dotlocal/claude/ · KB rules"),
-    ("Tools in ~/.local/bin", "linters · doctors · kb · land", "loop-time · seam-probe",
+     "~/.dotlocal/claude/ · domain rules"),
+    ("Tools in ~/.local/bin", "linters · doctors · land", "loop-time · seam-probe",
      "manifest · env vars"),
     ("Session fleet", "fleet-canonicals · handoffs", "request queue outside the sandbox",
      "canonicals in the manifest"),

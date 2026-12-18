@@ -199,18 +199,6 @@ test-image-bump.py                  private_dot_local/bin/executable_image-bump
 test-install-claude-plugins.sh      private_dot_local/bin/executable_install-claude-plugins
 test-install-test-gate.sh           private_dot_local/bin/executable_install-test-gate
 test-pre-commit-trigger.sh          private_dot_local/bin/executable_install-test-gate run_onchange_install-git-hooks.sh.tmpl
-test-kb.sh                          private_dot_local/bin/executable_kb
-test-kb-domain.sh                   private_dot_local/bin/executable_kb
-test-kb-domain-projection.sh        private_dot_local/bin/executable_kb
-test-kb-index.sh                    private_dot_local/bin/executable_kb
-test-kb-link.sh                     private_dot_local/bin/executable_kb
-test-kb-lint.sh                     private_dot_local/bin/executable_kb
-test-kb-new.sh                      private_dot_local/bin/executable_kb
-test-kb-precommit.sh                private_dot_local/bin/executable_kb
-test-kb-project.sh                  private_dot_local/bin/executable_kb
-test-kb-promote.sh                  private_dot_local/bin/executable_kb
-test-kb-rename.sh                   private_dot_local/bin/executable_kb
-test-kb-root.sh                     private_dot_local/bin/executable_kb
 test-land.py                        private_dot_local/bin/executable_land
 test-verify-task-io.py              private_dot_local/bin/executable_verify-task-io
 test-leak-guard.sh                  private_dot_local/bin/executable_leak-guard private_dot_local/bin/executable_run-repo-gates private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_hook-launcher tests/fixtures/leak-guard/grep-skips-invalid-utf8
@@ -321,7 +309,7 @@ refs test-context-lint.sh           docs/README.md
 refs test-register.sh               docs/README.md
 refs test-hook-doctor.sh            .githooks/pre-commit
 refs test-run-repo-gates.sh         .githooks/pre-commit
-refs test-nx-suites.sh              setup/chezmoi-safe-apply private_dot_local/bin/executable_hc-status private_dot_local/bin/executable_git-clone-worktree private_dot_local/bin/executable_kb
+refs test-nx-suites.sh              setup/chezmoi-safe-apply private_dot_local/bin/executable_hc-status private_dot_local/bin/executable_git-clone-worktree private_dot_local/bin/executable_fleet-decl
 refs test-overlay-doctor.sh       tools/nx/suites.js
 refs test-skip-skills.sh            .claude/skills/tuicr-code-review
 

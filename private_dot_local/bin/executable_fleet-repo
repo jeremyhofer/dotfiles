@@ -45,7 +45,6 @@ USAGE = r"""fleet-repo — make each repository on disk match its entry in the f
   fleet-repo clone --url <url> [target] [--filter=<spec>] [--branches=<all|default|a,b,..>]
   fleet-repo update [--project <name> | --all] [--batch]
   fleet-repo check [<project>]
-  fleet-repo link [<project>...]
   fleet-repo -h | --help
 
   exit 0  done / no drift
@@ -53,31 +52,6 @@ USAGE = r"""fleet-repo — make each repository on disk match its entry in the f
           that failed) or, for `check`, drift was found
   exit 2  the invocation or the manifest is unusable: bad usage, no manifest found, or a manifest
           `fleet-decl` cannot read. A caller enforcing anything treats 2 as a refusal.
-
-LINK. A project that declares `kbDomain:` gets a CLAUDE.local.md at its repository root (a bare
-container's default-branch worktree), a symlink to that domain's projection in the knowledge base,
-so every session in the repository, subagents and nested worktrees included, loads the project's
-private knowledge without the repository holding any of it. `fleet-repo link` with no name does
-every project that declares one; a name does just that project. The domain must be listed in the
-kb config ($XDG_CONFIG_HOME/kb/config.toml, else ~/.config/kb/config.toml, the file `kb` reads) and
-the target is <kb root>/index/projections/domains/<domain>/CLAUDE.local.md, the kb root being
-KB_ROOT, else the config's top-level `root`. One idempotent command; it NEVER replaces anything.
-Per project, one line; a report uses the `[tag] project: message` form `check` uses:
-    link P: created <file> -> <target>      a missing link was made, and the name added to the
-                                            clone's .git/info/exclude (shared by its worktrees)
-    link P: already linked                  the right link was there; nothing changed
-    link P: skipped (not cloned ...)        no checkout on this machine; an error only if named
-    [link-foreign-file] P: ...              a regular file is there; left as it was
-    [link-foreign-link] P: ...              a symlink to somewhere else; left as it was
-    [link-dangling] P: ...                  the link is right and its target is missing (no notes
-                                            checkout, or the projection not generated yet)
-    [link-unknown-domain] P: ...            the kb config does not list the domain, or is missing
-    [link-no-kb-root] P: ...                the kb root could not be resolved
-    [link-no-checkout] P: ...               named, but no checkout of its own at the path
-  exit 0 every project fine (linked, already linked, skipped, or nothing declared); exit 1 any
-  report above; exit 2 bad usage or an unreadable manifest. `clone` and `update` run it for the
-  project they act on and print the same lines, but a link problem never fails them: the clone or
-  update is complete without the link, and the report says what to fix.
 
 TWO LAYOUTS, chosen by the DECLARATION (`fleet-decl --layout <project>`), never by what is on disk:
 an entry is a bare container when it declares one (a `container:` block, a `clone:` that runs this
@@ -215,7 +189,6 @@ runner below (run_post_worktree_create_hook, run_post_clone_hook).
 """
 
 HOME = os.environ.get("HOME", "")
-LINK_NAME = "CLAUDE.local.md"
 
 
 class Exit(Exception):
@@ -1436,7 +1409,6 @@ def do_clone():
     # whatever directory it runs in.
     run_post_worktree_create_hook(abs_dir(S.TARGET + "/" + default))
     run_post_clone_hook()
-    link_after(S.PROJECT)
     return 0 if S.PROBLEMS == 0 else 1
 
 
@@ -1535,7 +1507,6 @@ def do_clone_standard():
     say("%s ready (on %s)" % (S.TARGET, cur or "a detached HEAD"))
     run_post_worktree_create_hook(abs_dir(S.TARGET))
     run_post_clone_hook()
-    link_after(S.PROJECT)
     return 0 if S.PROBLEMS == 0 else 1
 
 
@@ -1737,8 +1708,6 @@ def update_project(project, every):
         out("[bare-container] %s: %s is a bare container, but the manifest declares a standard clone; not "
             "updated (change it over by hand, or revert the manifest entry)\n" % (project, d0))
         return 1
-    # The link is a report and never fails the update; it is made first so a failed fetch leaves it.
-    link_after(project)
     if S.P_LAYOUT == "standard":
         ensure_worktrees_subvolume(d0)
     rc, _ = git(["-C", d0, "fetch", "--quiet", "origin"], check=False)
@@ -1832,222 +1801,6 @@ def cmd_update(args):
                 "with --project" % logical_pwd(), 2)
         project = v
     return 0 if update_project(project, False) == 0 else 1
-
-
-# ---- link ----------------------------------------------------------------------------------------
-# The file name is the same in the repository and in the projection directory.
-
-def kb_config_file():
-    return (os.environ.get("XDG_CONFIG_HOME") or (HOME + "/.config")) + "/kb/config.toml"
-
-
-def _trim(s):
-    return s.strip(" \t")
-
-
-def kb_root_dir():
-    """The kb root as `kb` resolves it (KB_ROOT, else the config's top-level root), a leading ~/
-    expanded. "" when neither names one. Parsed as kb parses it, so the two cannot disagree."""
-    r = ""
-    if os.environ.get("KB_ROOT"):
-        r = os.environ["KB_ROOT"]
-    else:
-        cfg = kb_config_file()
-        if os.path.isfile(cfg):
-            cur = ""
-            for line in read_text(cfg).split("\n"):
-                if re.match(r"^[ \t]*#", line):
-                    continue
-                if re.match(r"^[ \t]*\[", line):
-                    sec = _trim(line)
-                    sec = re.sub(r"^\[", "", sec, count=1)
-                    sec = re.sub(r"\][ \t]*$", "", sec, count=1)
-                    cur = sec[9:] if sec.startswith("instance.") else ""
-                    continue
-                if re.match(r"^[ \t]*root[ \t]*=", line):
-                    v = re.sub(r"^[ \t]*root[ \t]*=[ \t]*", "", line, count=1)
-                    v = _trim(v)
-                    v = re.sub(r'^"', "", v, count=1)
-                    v = re.sub(r'"$', "", v, count=1)
-                    if cur == "":
-                        r = v
-                        break
-    if r.startswith("~/"):
-        r = HOME + "/" + r[2:]
-    return r
-
-
-def kb_domain_listed(domain):
-    """Is `domain` one the kb config lists (a [domain.<slug>] section)? A missing config lists none."""
-    cfg = kb_config_file()
-    if not os.path.isfile(cfg):
-        return False
-    for line in read_text(cfg).split("\n"):
-        if re.match(r"^[ \t]*#", line):
-            continue
-        if re.match(r"^[ \t]*\[", line):
-            sec = re.sub(r"^[ \t]*\[", "", line, count=1)
-            sec = re.sub(r"\][ \t]*$", "", sec, count=1)
-            if sec.startswith("domain.") and sec[7:] == domain:
-                return True
-    return False
-
-
-def link_target(kbroot, domain):
-    """THE ONE PLACE the link's target is named: where the knowledge base writes a domain's projection."""
-    return "%s/index/projections/domains/%s/%s" % (kbroot, domain, LINK_NAME)
-
-
-def exclude_file(root):
-    """`git -C root rev-parse --git-path info/exclude`, as a path from root; None when git cannot say."""
-    gd = worktree_gitdirs(root)
-    if gd is not None:
-        if gd[0] == gd[1]:
-            if os.path.isdir(root + "/.git") and not os.path.isfile(root + "/.git"):
-                return root + "/.git/info/exclude"
-        elif os.path.isfile(gd[0] + "/commondir"):
-            return gd[1] + "/info/exclude"
-    rc, o = git(["-C", root, "rev-parse", "--git-path", "info/exclude"], check=False, capture=True, err_null=True)
-    if rc != 0:
-        return None
-    x = o.rstrip("\n")
-    return x if x.startswith("/") else root + "/" + x
-
-
-def link_exclude(p, root):
-    """Add CLAUDE.local.md to the clone's info/exclude if it is not there. A linked worktree shares its
-    repository's, a bare container's is inside the container's .git. Returns False after reporting."""
-    x = exclude_file(root)
-    if x is None:
-        out("[link-no-checkout] %s: git cannot say where %s keeps its exclude file\n" % (p, root))
-        return False
-    data = b""
-    if os.path.isfile(x):
-        with open(x, "rb") as f:
-            data = f.read()
-        if LINK_NAME.encode("utf-8", "surrogateescape") in data.split(b"\n"):
-            return True
-    mkdir_p(os.path.dirname(x))
-    # A file without a final newline would otherwise get the name glued to its last line.
-    pre = b"\n" if (len(data) > 0 and not data.endswith(b"\n")) else b""
-    try:
-        with open(x, "ab") as f:
-            f.write(pre + (LINK_NAME + "\n").encode("utf-8", "surrogateescape"))
-    except OSError as e:
-        err("fleet-repo: %s: %s\n" % (x, e.strerror))
-        raise Exit(1)
-    say("link %s: added %s to %s" % (p, LINK_NAME, x))
-    return True
-
-
-def link_project(p, named):
-    """One project's link. `named` is True when the person asked for this project by name (so an absent
-    checkout is an error, not a skip). Prints one outcome; returns True when it printed a [link-*]
-    report. Never replaces a file or a link."""
-    dom = decl("--entry", p, "kbDomain")
-    if dom is None:
-        if not named:
-            return False
-        say("link %s: declares no kbDomain; nothing to link" % p)
-        return False
-    # A project the record cannot place is reported here, not left to load_entry's exit.
-    if decl("--entry", p, "url") is None or decl("--entry", p, "path") is None:
-        out("[link-no-checkout] %s: the manifest gives it no url or path, so there is no checkout to link in\n" % p)
-        return True
-    load_entry(p)
-    root = lexnorm(S.MDIR + "/" + S.P_PATH)
-    if not os.path.isdir(root):
-        if named:
-            out("[link-no-checkout] %s: nothing at %s (run: fleet-repo clone %s)\n" % (p, root, p))
-            return True
-        say("link %s: skipped (not cloned at %s)" % (p, root))
-        return False
-    if not is_own_toplevel(root):
-        out("[link-no-checkout] %s: %s is not a git checkout of its own\n" % (p, root))
-        return True
-    if not kb_domain_listed(dom):
-        out("[link-unknown-domain] %s: kbDomain '%s' is not a domain in %s (or that config is missing)\n"
-            % (p, dom, kb_config_file()))
-        return True
-    kbroot = kb_root_dir()
-    if not kbroot:
-        out("[link-no-kb-root] %s: no knowledge-base root: KB_ROOT is unset and %s names none\n"
-            % (p, kb_config_file()))
-        return True
-    target = link_target(kbroot, dom)
-    file = root + "/" + LINK_NAME
-    dangling = ("[link-dangling] %s: %s points at %s, which does not exist (no knowledge-base checkout here, or no "
-                "projection generated for %s)\n" % (p, file, target, dom))
-    if os.path.islink(file):
-        cur = os.readlink(file).rstrip("\n")
-        if cur != target:
-            out("[link-foreign-link] %s: %s points at %s, not at %s; left as it is\n" % (p, file, cur, target))
-            return True
-        if not link_exclude(p, root):
-            return True
-        if not os.path.exists(file):
-            out(dangling)
-            return True
-        say("link %s: already linked" % p)
-        return False
-    if os.path.exists(file):
-        out("[link-foreign-file] %s: %s is a regular file, not a link to %s; left as it is\n" % (p, file, target))
-        return True
-    try:
-        os.symlink(target, file)
-    except OSError as e:
-        err("ln: failed to create symbolic link '%s': %s\n" % (file, e.strerror))
-        raise Exit(1)
-    say("link %s: created %s -> %s" % (p, file, target))
-    if not link_exclude(p, root):
-        return True
-    if not os.path.exists(file):
-        out(dangling)
-        return True
-    return False
-
-
-def link_after(project):
-    """What clone and update do: the same, for the project they act on, and a report is all it ever is."""
-    if not project:
-        return
-    link_project(project, False)
-
-
-def cmd_link(args):
-    names = []
-    for a in args:
-        if a in ("-h", "--help"):
-            out(usage_text())
-            return 0
-        if a.startswith("-"):
-            die("unknown option '%s' (see --help)" % a, 2)
-        names.append(a)
-    load_manifest()
-    named = False
-    if names:
-        named = True
-        for n in names:
-            if not n:
-                continue
-            if re.search(r"[^A-Za-z0-9_.-]", n):
-                die("'%s' is not a manifest project name" % n, 2)
-            # fleet-decl answers 1 for a project it does not know and 2 for a record it cannot read.
-            if decl("--entry", n, "path") is None:
-                die("no such project in %s (or it has no path): %s" % (S.RECORD, n), 2)
-    else:
-        text = projects_with("kbDomain")
-        if not text:
-            say("no project declares kbDomain")
-            return 0
-        names = text.split("\n")
-    rc = 0
-    for n in names:
-        if not n:
-            continue
-        if link_project(n, named):
-            rc = 1
-    return rc
 
 
 # ---- check ---------------------------------------------------------------------------------------
@@ -2273,14 +2026,12 @@ def main(argv):
             return cmd_update(rest)
         if first == "check":
             return cmd_check(rest)
-        if first == "link":
-            return cmd_link(rest)
         if first == "":
             err(usage_text())
             return 2
         if first.startswith("-"):
             die("unknown option '%s' (see --help)" % first, 2)
-        die("unknown verb '%s' (clone, update, check or link; see --help)" % first, 2)
+        die("unknown verb '%s' (clone, update or check; see --help)" % first, 2)
     except Exit as e:
         return e.code
     return 0

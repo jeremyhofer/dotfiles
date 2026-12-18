@@ -19,8 +19,7 @@ what it is for. **Before using one, read its `--help`**, or its entry in
   British spellings) · `writing-lint` (Vale with the writing standard's rules, report only; `--staged` for a commit gate) · `context-lint` (`AGENTS.md`/`CLAUDE.md` against the standard) ·
   `portability-lint` (GNU-only shell spellings) · `lint-tasknames` (task names against skill
   `naming-build-tasks`) · `register` (read a work register; skill `register-standard`) ·
-  `register-lint` (a register against its README's contract) · `kb` (markdown knowledge base with
-  typed edges; `kb project` writes a domain's projection).
+  `register-lint` (a register against its README's contract).
 - Git: `land` (the landing gate: `land check`, then `land` moves the integration branch) ·
   `git-branch-gone` (delete a merged, or superseded via `--into`, branch from every remote) ·
   `git-secret-scan` (gitleaks on staged changes) · `git-conflict-markers` (refuses a commit or push

@@ -72,7 +72,7 @@ No task runner beyond Nx; the commands are plain.
 - `docs/reference/fleet-sessions.md`: read before setting up, changing or debugging the session
   fleet's handoffs or its sandbox entries.
 - `docs/reference/replacing-your-own-tooling.md`: read before migrating a machine that has its own
-  clone, worktree, skill or context tooling; it links `knowledge-base.md` and `repository-layouts.md`.
+  clone, worktree, skill or context tooling; it links `repository-layouts.md`.
 - `CHANGELOG.md`: read before a change an adopted machine must act on. Its head explains the ACTION
   convention.
 - `setup/README.md`: read before bringing a new or already-configured machine into this setup.

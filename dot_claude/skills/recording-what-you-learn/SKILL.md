@@ -54,5 +54,5 @@ only thing to avoid; fixing old ones is not.
 ## A private layer, if this machine has one
 
 If a file named `fleet.md` sits beside this `SKILL.md`, read it now. It adds the homes that belong
-to this machine's owner (their shared knowledge base, their tracking rules, their other
+to this machine's owner (their shared notes repository, their tracking rules, their other
 repositories). Where it differs from the table above, it wins.

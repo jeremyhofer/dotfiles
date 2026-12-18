@@ -582,10 +582,10 @@ environment:
   FLEET_MOUNT_TABLES      the mount tables read for network mounts, colon-separated (default
                           /proc/self/mounts:/etc/fstab)
   FLEET_USER_SETTINGS     the shared user settings `access` reads (default ~/.claude/settings.json)
-  KB_ROOT                 KB root that each canonicalContext path is relative to (default: root in
-                          the kb config file, ~/.config/kb/config.toml); a seat that declares
-                          canonicalContext passes the record to claude with
-                          --append-system-prompt-file, and is refused if the record is missing.
+  (canonicalContext)      a key of the fleet record, not a variable: the absolute path of a seat's
+                          record. A seat that declares it passes the record to claude with
+                          --append-system-prompt-file, and is refused if the path is relative or the
+                          record is missing.
                           A seat with a canonicalRole (or a canonicalDuties file, where any seat has
                           a role) gets ONE file in that flag: its role's lines filled in from the
                           record, its duties file, then its record (see the seat-lines text, below)
@@ -4500,26 +4500,6 @@ def claude_offers_context_flag() -> bool:
     return _CTX_FLAG[0]
 
 
-def kb_root() -> str:
-    """The KB root as the kb tool resolves it: $KB_ROOT, else `root` in the kb config file."""
-    v = os.environ.get("KB_ROOT") or ""
-    cfg = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config"), "kb", "config.toml")
-    if not v and os.access(cfg, os.R_OK):
-        text = read_text(cfg)
-        for line in (text or "").split("\n"):
-            if re.match(r"^[ \t]*#", line):
-                continue
-            if re.match(r"^[ \t]*\[", line):
-                break
-            m = re.match(r"^[ \t]*root[ \t]*=[ \t]*(.*)$", line)
-            if m:
-                v = re.sub(r'^"|"[ \t]*$', "", m.group(1))
-                break
-    if v.startswith("~/"):
-        v = HOME + "/" + v[2:]
-    return v
-
-
 class Ctx:
     """What prepare_context found: the seat record's path ("" when none is declared), the flag and
     path handed to claude, and the sentence the prompt carries instead for a claude without the flag.
@@ -4550,27 +4530,22 @@ class Ctx:
 
 
 def seat_record(name: str):
-    """(path, None): the seat's canonicalContext record, "" when none is declared; (path, why) when the
-    launch must be refused: a declared record that cannot be read, because launching without it starts a
+    """(path, None): the seat's canonicalContext record (an absolute path), "" when none is declared;
+    (path, why) when the launch must be refused: a declared record that cannot be read, because launching without it starts a
     seat that looks right and knows nothing."""
     rc, rel = DECL("--canonical", name, "canonicalContext")
     if rc == 1:
         return "", None
     if rc != 0:
         return "", "the fleet record could not be read for canonicalContext (fleet-decl exit %s)" % rc
-    rel = rel.rstrip("\n")
-    if not rel:
+    path = rel.rstrip("\n")
+    if not path:
         return "", None
-    if rel.startswith("/") or rel == ".." or rel.startswith("../") or rel.endswith("/..") or "/../" in rel:
-        return "", "canonicalContext %s must be a path inside the KB root, with no leading / or .." % rel
-    root = kb_root()
-    if not root:
-        return "", ("canonicalContext %s is declared but the KB root is not set (KB_ROOT, or root in the "
-                    "kb config file)" % rel)
-    path = "%s/%s" % (root, rel)
+    if not path.startswith("/"):
+        return "", ("canonicalContext %s must be an absolute path to the seat record, not a path "
+                    "relative to anything" % path)
     if not os.path.isfile(path):
-        return "", ("the seat record %s does not exist (canonicalContext %s under KB root %s); sync the "
-                    "KB checkout" % (path, rel, root))
+        return "", "the seat record %s does not exist (canonicalContext)" % path
     return path, None
 
 

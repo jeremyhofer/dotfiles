@@ -1,11 +1,11 @@
 #!/usr/bin/env zsh
 # Test: a seat's standing context record. When a canonical's fleet-record entry declares
-# `canonicalContext:` (a path to a record, relative to the KB root), every launch and resume
+# `canonicalContext:` (the absolute path of a seat record), every launch and resume
 # fleet-canonicals composes passes `--append-system-prompt-file <absolute path>` to claude; with
 # the key absent nothing changes; a record that is not there refuses the launch; a claude that
 # does not offer the flag gets the record named in the launch prompt instead, as the handoff is.
 #
-# Everything is a fixture under one scratch directory: the fleet record, the KB root, the state
+# Everything is a fixture under one scratch directory: the fleet record, the seat records, the state
 # directory, the sessions listing, the transcripts and the `claude` stub, which records what it
 # was asked. No session is started and nothing real is read.
 set -u
@@ -37,7 +37,7 @@ projects:
     canonicalIdentity: "the canonical session for alpha"
     canonicalLaunchDir: alpha
     canonicalLaunchModel: opus
-    canonicalContext: seats/alpha.md
+    canonicalContext: $KB/seats/alpha.md
     canonicalLaunchSettings: seats/alpha.json
     canonicalMachines: [$host]
   beta:
@@ -53,7 +53,7 @@ projects:
     canonicalIdentity: "the canonical session for gamma"
     canonicalLaunchDir: gamma
     canonicalLaunchModel: opus
-    canonicalContext: seats/missing.md
+    canonicalContext: $KB/seats/missing.md
     canonicalMachines: [$host]
   delta:
     scope: delta
@@ -61,7 +61,7 @@ projects:
     canonicalIdentity: "the canonical session for delta"
     canonicalLaunchDir: delta
     canonicalLaunchModel: opus
-    canonicalContext: ../outside.md
+    canonicalContext: seats/alpha.md
     canonicalMachines: [$host]
 YAML
 for n in ls-missing ls-badjson ls-array ls-tmpdir ls-abs ls-dotdot; do
@@ -86,7 +86,6 @@ print '{"sandbox":{"enabled":true},"permissions":{"deny":["Read(~/.ssh)"]},"env"
 print '{not json' > "$SEATSET/seats/badjson.json"
 print '[1,2]' > "$SEATSET/seats/array.json"
 print '{"env":{"CLAUDE_CODE_TMPDIR":"/elsewhere"}}' > "$SEATSET/seats/tmpdir.json"
-print 'outside the KB' > "$T/outside.md"
 
 # The stub answers --help like a claude that offers the flag (unless STUB_NOFLAG) and records every
 # other call. The sessions listing grows a second row once a launch has been recorded, which is
@@ -144,7 +143,7 @@ unset SANDBOX_RUNTIME
 export FLEET_MANAGERNAME_CMD=
 fc() { FLEET_RECORD="$T/rec.yaml" FLEET_ROOT="$ROOT" FLEET_STATE="$STATE" FLEET_CLAUDE_CMD="$T/claude-stub" FLEET_REPO_CMD=true \
        FLEET_TMPROOT_PREFIX="$T/tmproots" FLEET_TRANSCRIPT_DIR="$T/transcripts" \
-       FLEET_AGENTS_JSON_CMD="$T/agents-cmd" KB_ROOT="${KB_ROOT-$KB}" XDG_CONFIG_HOME="$T/xdg" FLEET_SEAT_SETTINGS_ROOT="${FLEET_SEAT_SETTINGS_ROOT-$SEATSET}" \
+       FLEET_AGENTS_JSON_CMD="$T/agents-cmd" XDG_CONFIG_HOME="$T/xdg" FLEET_SEAT_SETTINGS_ROOT="${FLEET_SEAT_SETTINGS_ROOT-$SEATSET}" \
        "$TOOL" "$@" 2>&1 }
 for n in alpha beta gamma delta ls-missing ls-badjson ls-array ls-tmpdir ls-abs ls-dotdot; do
   # Declared seats that never ran: the handoff `init` writes (the gate accepts nothing else for a seat
@@ -161,7 +160,7 @@ reset
 out=$(fc up alpha-canonical); rc=$?
 (( rc == 0 )) || bad "up alpha failed ($rc): $out"
 [[ "$(cat $LAUNCHLOG)" == *"$FLAG $KB/seats/alpha.md"* ]] \
-  && ok "up passes the seat record, as an absolute path under the KB root" \
+  && ok "up passes the seat record, as the absolute path the record declares" \
   || bad "up did not pass the flag: $(cat $LAUNCHLOG) / $out"
 [[ "$(cat $LAUNCHLOG)" != *"seat record"* ]] \
   && ok "with the flag in use the launch prompt does not also name the record" \
@@ -175,29 +174,16 @@ out=$(fc up beta-canonical)
 
 reset
 out=$(fc up gamma-canonical); rc=$?
-(( rc != 0 )) && [[ ! -s $LAUNCHLOG && "$out" == *"REFUSED"*"seats/missing.md"* ]] \
+(( rc != 0 )) && [[ ! -s $LAUNCHLOG && "$out" == *"REFUSED"*"$KB/seats/missing.md"*"does not exist"* ]] \
   && ok "a declared record that does not exist refuses the launch, naming the path" \
   || bad "missing record: rc=$rc log=$(cat $LAUNCHLOG) out=$out"
 
 reset
-out=$(fc up delta-canonical); rc=$?
+out=$(KB_ROOT="$KB" fc up delta-canonical); rc=$?   # a KB_ROOT in the environment must not rescue a relative path
 (( rc != 0 )) && [[ ! -s $LAUNCHLOG ]] \
-  && ok "a record path that climbs out of the KB root is refused" \
-  || bad "escaping path launched: rc=$rc $(cat $LAUNCHLOG)"
-
-reset
-out=$(KB_ROOT= fc up alpha-canonical); rc=$?
-(( rc != 0 )) && [[ ! -s $LAUNCHLOG && "$out" == *"KB root"* ]] \
-  && ok "no resolvable KB root refuses rather than launching without the record" \
-  || bad "no KB root: rc=$rc $(cat $LAUNCHLOG) $out"
-
-mkdir -p "$T/xdg/kb"; print "root = \"$KB\"" > "$T/xdg/kb/config.toml"
-reset
-out=$(KB_ROOT= fc up alpha-canonical)
-[[ "$(cat $LAUNCHLOG)" == *"$FLAG $KB/seats/alpha.md"* ]] \
-  && ok "the KB root also resolves from the kb config file" \
-  || bad "config-file root: $(cat $LAUNCHLOG) / $out"
-rm -rf "$T/xdg/kb"
+  && [[ "$out" == *canonicalContext*seats/alpha.md* ]] \
+  && ok "a relative record path is refused, naming the key and the path" \
+  || bad "relative path launched or unnamed: rc=$rc $(cat $LAUNCHLOG) $out"
 
 reset
 out=$(STUB_NOFLAG=1 fc up alpha-canonical)

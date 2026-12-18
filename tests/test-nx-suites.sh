@@ -296,7 +296,7 @@ for p in private_dot_local/bin/executable_hc-status \
          tests/git-isolate.sh \
          private_dot_local/bin/executable_git-clone-worktree \
          setup/chezmoi-safe-apply \
-         tests/test-kb.sh \
+         tests/test-fleet-decl.sh \
          .chezmoiignore \
          tests/nested/x.sh; do
   expect=$(node -e '
@@ -316,18 +316,18 @@ for p in private_dot_local/bin/executable_hc-status \
 done
 
 echo "== two suite files naming one project are refused"
-# `test-kb.sh` and `test-kb.py` are both `suite-kb`: the second used to replace the first silently,
+# `test-fleet-decl.sh` and `test-fleet-decl.py` are both `suite-fleet-decl`: the second used to replace the first silently,
 # and a port passes through exactly that state.
 cp "$ws/tests/coverage.map" "$tmp/map.before"
-printf '#!/usr/bin/env -S uv run --script\n' > "$ws/tests/test-kb.py"
-printf 'test-kb.py tests/git-isolate.sh\n' >> "$ws/tests/coverage.map"
+printf '#!/usr/bin/env -S uv run --script\n' > "$ws/tests/test-fleet-decl.py"
+printf 'test-fleet-decl.py tests/git-isolate.sh\n' >> "$ws/tests/coverage.map"
 if node -e 'require(process.argv[1]).buildProjects(process.argv[2])' "$plugin" "$ws" 2> "$tmp/err"; then
-  bad "two suite files naming one project are refused" "the plugin accepted test-kb.sh and test-kb.py"
-elif grep -qF 'test-kb.py and test-kb.sh both name the project suite-kb' "$tmp/err" \
-     || grep -qF 'test-kb.sh and test-kb.py both name the project suite-kb' "$tmp/err"; then
+  bad "two suite files naming one project are refused" "the plugin accepted test-fleet-decl.sh and test-fleet-decl.py"
+elif grep -qF 'test-fleet-decl.py and test-fleet-decl.sh both name the project suite-fleet-decl' "$tmp/err" \
+     || grep -qF 'test-fleet-decl.sh and test-fleet-decl.py both name the project suite-fleet-decl' "$tmp/err"; then
   ok "two suite files naming one project are refused, naming both"
 else bad "two suite files naming one project are refused" "failed, but not naming both: $(errs)"; fi
-rm -f "$ws/tests/test-kb.py"; cp "$tmp/map.before" "$ws/tests/coverage.map"
+rm -f "$ws/tests/test-fleet-decl.py"; cp "$tmp/map.before" "$ws/tests/coverage.map"
 
 echo "== the mise input: steady across runs, changed by another mise"
 # Measured where it acts: Nx's cache directory names each entry by its task's hash, so a run that adds
@@ -377,16 +377,16 @@ trymap() { # $1 label, $2 line appended to a copy of the real map ("" for the co
   else bad "$1" "failed, but without '$3': $(errs)"; fi
 }
 trymap "the unchanged map passes through the override (control)" "" ""
-trymap "a glob that matches no tracked file is refused" "test-kb.sh no/such/file" "matches no tracked file"
+trymap "a glob that matches no tracked file is refused" "test-fleet-decl.sh no/such/file" "matches no tracked file"
 trymap "a line naming no suite is refused" "test-nope.sh tests/git-isolate.sh" "names no suite"
-trymap "a line with no globs is refused" "test-kb.sh" "a line with no globs"
-trymap "a tree line with no globs is refused" "tree test-kb.sh" "a line with no globs"
-trymap "a glob outside the translated subset is refused" "test-kb.sh tests/test-k[b].sh" "outside the subset"
-trymap "** away from the end of a glob is refused" "test-kb.sh private_dot_local/**/executable_kb" "uses **"
+trymap "a line with no globs is refused" "test-fleet-decl.sh" "a line with no globs"
+trymap "a tree line with no globs is refused" "tree test-fleet-decl.sh" "a line with no globs"
+trymap "a glob outside the translated subset is refused" "test-fleet-decl.sh tests/test-fleet-dec[l].sh" "outside the subset"
+trymap "** away from the end of a glob is refused" "test-fleet-decl.sh private_dot_local/**/executable_fleet-decl" "uses **"
 # And through Nx, in the scratch copy: the plugin's throw fails the Nx command, with its message,
 # rather than leaving a partial graph. Nx's project-graph cache is off so a cached good graph cannot
 # mask the bad map.
-cp "$ws/tests/coverage.map" "$tmp/map"; printf 'test-kb.sh no/such/file\n' >> "$tmp/map"
+cp "$ws/tests/coverage.map" "$tmp/map"; printf 'test-fleet-decl.sh no/such/file\n' >> "$tmp/map"
 if NX_CACHE_PROJECT_GRAPH=false NX_SUITES_MAP_FOR_TESTS="$tmp/map" nxin "$ws" show projects; then
   bad "Nx fails on a map the plugin refuses" "nx show projects succeeded"
 elif grep -qF 'matches no tracked file' "$tmp/err"; then ok "Nx fails on a map the plugin refuses, with the plugin's message"

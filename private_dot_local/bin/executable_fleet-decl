@@ -821,7 +821,7 @@ def form_layout(rec, proj):
     raise Exit(0)
 
 
-# --- liveDataPaths, kbDomain, mise, worktrunk: the checked declarations --------------------------
+# --- liveDataPaths, seat files, mise, worktrunk: the checked declarations --------------------------
 
 def slash_components_bad(v, empty_ok=False):
     """`case "/$v/" in */../*|*/./*|*//*`. The live-path check omits the empty-component arm: its
@@ -884,26 +884,16 @@ def live_findings(rec):
     return out
 
 
-def kb_findings(rec):
-    """kbDomain: the one knowledge-base domain whose private project records a project's
-    sessions load. canonicalContext: a path, relative to the knowledge base's root, to the
-    record describing a canonical session's standing context. canonicalLaunchSettings: a path,
-    relative to the seat-settings root, to a JSON file of Claude Code settings that the session
-    launcher merges into the --settings it passes at launch. fleet-decl cannot know the kb
-    config's domain list, so for kbDomain it checks SHAPE only (a lowercase slug); the linker
-    checks membership. A path that were absolute, `~`-relative, globbed or climbing out through
-    `..` would name a file outside its root, so each is refused here."""
+def seat_file_findings(rec):
+    """canonicalContext: the ABSOLUTE path of the record describing a canonical session's
+    standing context. canonicalLaunchSettings and canonicalDuties: a path, relative to the
+    seat-settings root, to a JSON file of Claude Code settings that the session launcher merges
+    into the --settings it passes at launch, or to the duties file. A path that were `~`-relative,
+    globbed or climbing out through `..` would name a file that moves with the caller, so each
+    is refused here; a relative canonicalContext is refused too, because the launcher reads it
+    as the path itself."""
     out = []
-    for kp, v in rec.project_items():
-        if not has(v, "kbDomain"):
-            continue
-        n = v["kbDomain"]
-        kv = rec.node_text(n, '.projects."%s".kbDomain | tostring' % kp)
-        if tag_of(n) != "!!str":
-            out.append("[kbDomain-value] %s: kbDomain must be a single domain name (a string)\n" % kp)
-        elif kv == "" or not set(kv) <= (_LOWER | _DIGIT | frozenset("-")):
-            out.append("[kbDomain-value] %s: kbDomain '%s' is not a slug (lowercase letters, digits and hyphens)\n" % (kp, kv))
-    for key, ext, root in (("canonicalContext", ".md", "the knowledge base root"),
+    for key, ext, root in (("canonicalContext", ".md", None),
                            ("canonicalLaunchSettings", ".json", "the seat-settings root"),
                            ("canonicalDuties", ".md", "the seat-settings root")):
         for kp, v in rec.project_items():
@@ -914,9 +904,11 @@ def kb_findings(rec):
             bad = "" if tag_of(n) == "!!str" else "is not a string"
             if kv == "":
                 bad = first(bad, "is empty")
-            elif kv.startswith("/") or kv.startswith("~"):
+            elif root is None and not kv.startswith("/"):
+                bad = first(bad, "is not an absolute path")
+            elif root is not None and (kv.startswith("/") or kv.startswith("~")):
                 bad = first(bad, "is not relative to %s" % root)
-            if slash_components_bad(kv):
+            if slash_components_bad(kv[1:] if root is None and kv.startswith("/") else kv):
                 bad = first(bad, "has an empty, . or .. component")
             if has_glob(kv):
                 bad = first(bad, "has a glob character")
@@ -1153,7 +1145,6 @@ KNOWN_KEYS = frozenset((
     "worktrunk", "container", "claudeTrust",
     "claudeLocalSettings", "claudeDirSettings",   # read by claude-project-settings
     "liveDataPaths",            # read through --live-data-paths by the settings layer
-    "kbDomain",                 # read by fleet-repo link (shape checked below)
     "canonicalContext",         # read by fleet-canonicals (shape checked below)
     "canonicalLaunchSettings",  # read by fleet-canonicals (shape checked below)
     "canonicalRole", "canonicalManager", "canonicalWrites", "canonicalData",   # a seat's role and reach
@@ -1163,6 +1154,8 @@ KNOWN_KEYS = frozenset((
     "commitConvention",         # read by commit-msg-lint: `own` (checked below)
     "readoutKind",              # read by fleet-readout: product or tooling (checked below)
 ))
+# "kb" stays a prefix on purpose: a record that still carries the retired kbDomain key is reported as an
+# unknown key rather than read in silence.
 TYPO_PREFIXES = ("leak", "canonical", "container", "claude", "Claude", "live", "Live", "kb", "Kb", "mise", "Mise",
                  "commit", "Commit", "readout", "Readout")
 
@@ -1219,7 +1212,7 @@ def form_check(rec):
             if k not in KNOWN_KEYS and k.startswith(TYPO_PREFIXES):
                 finding("[unknown-key] %s: %s is not a declaration this fleet reads (typo?)\n" % (p, k))
                 rc = 1
-    for f in (live_findings(rec), kb_findings(rec), seat_findings(rec)):
+    for f in (live_findings(rec), seat_file_findings(rec), seat_findings(rec)):
         if f:
             finding("".join(f))
             rc = 1

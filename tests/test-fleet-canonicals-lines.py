@@ -92,8 +92,8 @@ def fleet_text(**over):
                                   "canonicalDecisions: ~/work/plat/decisions/bolt/"]),
         "solo": ("solo-seat", ["canonicalRole: project", "canonicalWrites: [solo]",
                                "canonicalData: [~/data/one, ~/data/two]",
-                               "canonicalDuties: duties/solo.md", "canonicalContext: solo.md"]),
-        "free": ("free-seat", ["canonicalRole: independent", "canonicalContext: free.md"]),
+                               "canonicalDuties: duties/solo.md", "canonicalContext: @KB@/solo.md"]),
+        "free": ("free-seat", ["canonicalRole: independent", "canonicalContext: @KB@/free.md"]),
     }
     for k, v in over.items():
         seats[k] = (seats[k][0], v)
@@ -113,7 +113,7 @@ PROJECTS = ["ops", "plat", "atlas", "bolt", "solo", "free", "tools"]
 
 
 class Fleet:
-    """The six-seat fleet in the leak fixture's directory, with its state, duties, KB and stub."""
+    """The six-seat fleet in the leak fixture's directory, with its state, duties, seat records and stub."""
 
     def __init__(self, fx, leak):
         self.fx, self.leak, self.d = fx, leak, leak.dir
@@ -137,11 +137,11 @@ class Fleet:
 
     def record(self, text):
         self.rec = self.d / "fleet.yaml"
-        self.rec.write_text(text)
+        self.rec.write_text(text.replace("@KB@", str(self.kb)))
 
     def up(self, *args, stub="linesstub", env=None):
         (self.d / "args.log").write_text("")
-        e = {"FLEET_RECORD": self.rec, "KB_ROOT": self.kb, "FLEET_SEAT_SETTINGS_ROOT": self.duties_root,
+        e = {"FLEET_RECORD": self.rec, "FLEET_SEAT_SETTINGS_ROOT": self.duties_root,
              "FLEET_SEAT_LINES": self.template, "FLEET_DEVEL_ROOT": self.d, "FLEET_REMOTE_CONTROL": "",
              "FLEET_AGENTS_JSON_CMD": self.fx.cat(self.leak.agents)}
         e.update(env or {})
@@ -248,7 +248,7 @@ def test_the_independent_role_loads_none_of_the_lines(fl):
     assert not (fl.leak.st / "seat-lines").exists()
     # duties declared: the duties, then the record, and no role lines
     (fl.duties_root / "duties" / "free.md").write_text("- A free duty.\n")
-    fl.record(fleet_text(free=["canonicalRole: independent", "canonicalContext: free.md", "canonicalDuties: duties/free.md"]))
+    fl.record(fleet_text(free=["canonicalRole: independent", "canonicalContext: @KB@/free.md", "canonicalDuties: duties/free.md"]))
     r, got = launch_one(fl, "free-seat")
     assert r.rc == 0, r
     assert got == "- A free duty.\n\nThe free seat's record.\n"
@@ -272,7 +272,7 @@ def test_plurals_and_lists_read_right_for_one_and_for_several(fl):
 
 def test_a_record_where_no_seat_has_a_role_launches_as_it_always_did(fl):
     plain = T.RECORD_HEAD + "".join(
-        T.seat_yaml(p, p, c, p, "opus", ("    canonicalContext: solo.md\n    canonicalDuties: duties/solo.md\n" if p == "solo" else ""),
+        T.seat_yaml(p, p, c, p, "opus", ("    canonicalContext: @KB@/solo.md\n    canonicalDuties: duties/solo.md\n" if p == "solo" else ""),
                     identity="the seat for " + p)
         for p, c in (("solo", "solo-seat"), ("free", "free-seat")))
     fl.record(plain)
@@ -283,8 +283,8 @@ def test_a_record_where_no_seat_has_a_role_launches_as_it_always_did(fl):
     assert "--append-system-prompt-file %s/solo.md" % fl.kb in fl.launched()
     assert not (fl.leak.st / "seat-lines").exists()
     listing = fl.up("list").out
-    assert listing == ("solo-seat                    the seat for solo  [runs on: %s]  [seat record: solo.md]\n"
-                       "free-seat                    the seat for free  [runs on: %s]" % (T.HOST, T.HOST)), listing
+    assert listing == ("solo-seat                    the seat for solo  [runs on: %s]  [seat record: %s/solo.md]\n"
+                       "free-seat                    the seat for free  [runs on: %s]" % (T.HOST, fl.kb, T.HOST)), listing
     # the control: giving one seat a role turns the new rule on for the record
     fl.record(plain.replace("    canonicalLaunchModel: opus\n", "    canonicalLaunchModel: opus\n    canonicalRole: independent\n", 1))
     r = fl.up("up", "free-seat")
@@ -319,7 +319,7 @@ def refuses(fl, name, text=None, key="", **kw):
 
 REFUSALS = [
     ("a seat with no role in a record that gives others one", "free-seat", "canonicalRole",
-     dict(free=["canonicalContext: free.md"])),
+     dict(free=["canonicalContext: @KB@/free.md"])),
     ("a role that is not one", "solo-seat", "canonicalRole",
      dict(solo=["canonicalRole: boss", "canonicalWrites: [solo]"])),
     ("a project seat that writes nothing", "solo-seat", "canonicalWrites",
@@ -411,11 +411,11 @@ def test_a_fork_carries_the_same_file_up_does_and_refuses_the_same_faults(fx, rs
     rec = fl.d / "fork.yaml"
     body = T.RECORD_HEAD + "".join([
         T.seat_yaml("one", "one", "one-canonical", "one", "fable",
-                    "    path: one\n    canonicalRole: project\n    canonicalWrites: [one]\n    canonicalContext: solo.md\n"),
+                    "    path: one\n    canonicalRole: project\n    canonicalWrites: [one]\n    canonicalContext: @KB@/solo.md\n"),
         T.seat_yaml("two", "two", "two-canonical", "two", "fable", "    canonicalRole: director\n    canonicalOwnFiles: its lists\n"),
         T.seat_yaml("three", "three", "three-canonical", "three", "fable", "    canonicalRole: independent\n")])
-    rec.write_text(body)
-    env = {"FLEET_RECORD": rec, "KB_ROOT": fl.kb, "FLEET_SEAT_LINES": TEMPLATE, "FLEET_DEVEL_ROOT": fl.d,
+    rec.write_text(body.replace("@KB@", str(fl.kb)))
+    env = {"FLEET_RECORD": rec, "FLEET_SEAT_LINES": TEMPLATE, "FLEET_DEVEL_ROOT": fl.d,
            "FLEET_SEAT_SETTINGS_ROOT": fl.duties_root}
     rs.arm(rs.after_fork())
     r = rs.run("--fork", env=env)
@@ -425,7 +425,7 @@ def test_a_fork_carries_the_same_file_up_does_and_refuses_the_same_faults(fx, rs
     got = (rs.leak.st / "seat-lines" / "one-canonical.md").read_text()
     assert "1. You are `one-canonical`, the project seat for `one`." in got and got.rstrip().endswith("The solo seat's record.")
     # the control above forked; now the fault: the seat has no writes, and the fork starts nothing
-    rec.write_text(body.replace("    canonicalWrites: [one]\n", ""))
+    rec.write_text(body.replace("@KB@", str(fl.kb)).replace("    canonicalWrites: [one]\n", ""))
     rs.stopped()
     rs.arm(rs.after_fork())
     r = rs.run("--fork", env=env)
@@ -444,7 +444,7 @@ def test_list_shows_each_seats_role_manager_and_repositories(fl):
     assert "[role: builder]" in b and "[program manager: plat-manager]" in b and "[may write: atlas]" in b
     assert b.endswith("Ask `plat-manager` for changes here")
     assert "Ask" not in lines["solo-seat"] and "[role: independent]" in lines["free-seat"]
-    assert "[seat record: solo.md]" in lines["solo-seat"]
+    assert "[seat record: %s/solo.md]" % fl.kb in lines["solo-seat"]
 
 
 # ============================================================================== the size of each role's text
