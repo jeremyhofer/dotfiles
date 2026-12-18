@@ -1,0 +1,82 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.15"
+# dependencies = ["pytest==8.4.2", "pytest-xdist==3.8.0"]
+# ///
+"""Tests for the help text of `fleet-canonicals` (private_dot_local/bin/executable_fleet-canonicals): the
+forms that print it on stdout, and an unknown word that prints it on stderr and exits 2.
+
+Run: python3 tests/apply-suites.py run test-fleet-canonicals-help.py
+ or: uv run --script tests/test-fleet-canonicals-help.py [-k <pattern>]
+
+WHY THIS SUITE IS SEPARATE: the help text is pinned whole (by SHA-256 and line count), so a change to
+it must fail at commit, not at landing. tests/test-fleet-canonicals.py is declared slow in
+tests/coverage.map and the commit hook runs only the fast tier, so a pin held there let a changed help
+pass its own commits and fail only at landing. This suite is fast and maps to the tool's file, so the
+hook refuses a help change until the pin follows it.
+
+The tool runs as a process, by its path, with HOME pointed at $TMPDIR; no fixture world is needed.
+FLEET_CANONICALS_TOOL points the suite at a modified copy of the tool.
+"""
+import hashlib
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import pytest
+
+HERE = Path(__file__).resolve().parent
+BIN = HERE.parent / "private_dot_local" / "bin"
+TOOL = Path(os.environ.get("FLEET_CANONICALS_TOOL") or BIN / "executable_fleet-canonicals")
+
+
+def chk(cond, label, detail=""):
+    """One check: its label is the assertion message, with what the tool printed after it."""
+    assert cond, "%s: %s" % (label, detail) if detail != "" else label
+
+
+USAGE_SHA256 = "3a03673b86938d83115b19ce82aa92a5da3d9c2e786db172bb123c1928627ee9"
+
+
+def _help_run(*args):
+    """The tool with these arguments, stdout and stderr kept apart."""
+    p = subprocess.run([str(TOOL), *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                       text=True, env=dict(os.environ, HOME=os.environ.get("TMPDIR") or "/tmp"), timeout=60)
+    return p.returncode, p.stdout, p.stderr
+
+
+def test_help_forms_print_the_usage_on_stdout():
+    # Help is a request, so its text is the output: stdout, nothing on stderr, exit 0. No argument, an empty
+    # one, `help`, `-h` and `--help` are the same request, and anything after the first word is ignored.
+    first = _help_run("help")[1]
+    chk(first.startswith("usage: fleet-canonicals <command>\n"), "help starts with the usage line",
+        "help began: %r" % first[:60])
+    chk(first.endswith('an empty cache is "not cached yet"\n'), "help ends with the last variable's line", "help ended: %r" % first[-80:])
+    # The text itself is the interface (callers and people read it), so it is pinned whole: the digest was that
+    # of the usage the bash original printed, and a deliberate change to the help updates it with the text.
+    digest = hashlib.sha256(first.encode("utf-8")).hexdigest()
+    chk(digest == USAGE_SHA256 and first.count("\n") == 450, "help prints the usage text the bash original printed",
+        "help text differs from the pinned usage: sha256 %s, %d lines" % (digest, first.count("\n")))
+    for args in ((), ("",), ("help",), ("-h",), ("--help",), ("help", "up"), ("-h", "--bogus")):
+        rc, o, e = _help_run(*args)
+        chk(rc == 0 and e == "" and o == first, "help form %r prints the usage on stdout, exit 0" % (args,),
+            "help form %r: rc=%s stderr=%r stdout differs=%s" % (args, rc, e[:80], o != first))
+
+
+def test_an_unknown_word_prints_the_usage_on_stderr_and_exits_2():
+    usage = _help_run("help")[1]
+    for args in (("bogus",), ("--bogus",), ("Help",), ("status-x",), ("bogus", "up")):
+        rc, o, e = _help_run(*args)
+        chk(rc == 2 and o == "" and e == usage, "unknown word %r prints the usage on stderr, exit 2" % (args,),
+            "unknown word %r: rc=%s stdout=%r stderr is usage=%s" % (args, rc, o[:80], e == usage))
+
+
+if __name__ == "__main__":
+    base = tempfile.mkdtemp(prefix="fch-basetemp-")
+    try:
+        sys.exit(pytest.main([__file__, "-q", "-p", "no:cacheprovider", "--basetemp", base, *sys.argv[1:]]))
+    finally:
+        import shutil
+        shutil.rmtree(base, ignore_errors=True)

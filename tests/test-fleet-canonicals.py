@@ -56,7 +56,6 @@ the test that makes it now. The label of each check is the message of its assert
 """
 import contextlib
 import datetime
-import hashlib
 import json
 import os
 import re
@@ -585,42 +584,6 @@ def test_the_entry_points_claude_bin_resolves(fx):
         p = subprocess.run([sys.executable, "-c", CLAUDE_BIN_PY, str(TOOL)], stdin=subprocess.DEVNULL,
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=e)
         chk(p.stdout.rstrip("\n") == want, label, "claude_bin gave %r (rc=%s)" % (p.stdout, p.returncode))
-
-
-USAGE_SHA256 = "3a03673b86938d83115b19ce82aa92a5da3d9c2e786db172bb123c1928627ee9"
-
-
-def _help_run(*args):
-    """The tool with these arguments, stdout and stderr kept apart (the suite's `run` merges them)."""
-    p = subprocess.run([str(TOOL), *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                       text=True, env=dict(os.environ, HOME=os.environ.get("TMPDIR") or "/tmp"), timeout=60)
-    return p.returncode, p.stdout, p.stderr
-
-
-def test_help_forms_print_the_usage_on_stdout(fx):
-    # Help is a request, so its text is the output: stdout, nothing on stderr, exit 0. No argument, an empty
-    # one, `help`, `-h` and `--help` are the same request, and anything after the first word is ignored.
-    first = _help_run("help")[1]
-    chk(first.startswith("usage: fleet-canonicals <command>\n"), "help starts with the usage line",
-        "help began: %r" % first[:60])
-    chk(first.endswith('an empty cache is "not cached yet"\n'), "help ends with the last variable's line", "help ended: %r" % first[-80:])
-    # The text itself is the interface (callers and people read it), so it is pinned whole: the digest was that
-    # of the usage the bash original printed, and a deliberate change to the help updates it with the text.
-    digest = hashlib.sha256(first.encode("utf-8")).hexdigest()
-    chk(digest == USAGE_SHA256 and first.count("\n") == 450, "help prints the usage text the bash original printed",
-        "help text differs from the pinned usage: sha256 %s, %d lines" % (digest, first.count("\n")))
-    for args in ((), ("",), ("help",), ("-h",), ("--help",), ("help", "up"), ("-h", "--bogus")):
-        rc, o, e = _help_run(*args)
-        chk(rc == 0 and e == "" and o == first, "help form %r prints the usage on stdout, exit 0" % (args,),
-            "help form %r: rc=%s stderr=%r stdout differs=%s" % (args, rc, e[:80], o != first))
-
-
-def test_an_unknown_word_prints_the_usage_on_stderr_and_exits_2(fx):
-    usage = _help_run("help")[1]
-    for args in (("bogus",), ("--bogus",), ("Help",), ("status-x",), ("bogus", "up")):
-        rc, o, e = _help_run(*args)
-        chk(rc == 2 and o == "" and e == usage, "unknown word %r prints the usage on stderr, exit 2" % (args,),
-            "unknown word %r: rc=%s stdout=%r stderr is usage=%s" % (args, rc, o[:80], e == usage))
 
 
 def test_resume_at_argument_handling(fx):
