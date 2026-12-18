@@ -226,12 +226,13 @@ rm -f "$T/home/.dotlocal/context-budget"
 # --- the arithmetic, the guards and the interface, each asserted to the exact number ----------------
 # Added with the Python port. The port had to match the shell version number for number, so each case
 # here passes against that version too. A case that only the new code could pass would measure the
-# port, not the tool. Three kinds of case are the exception, all added later with the divisor of 2.8:
+# port, not the tool. Four kinds of case are the exception. Three came with the divisor of 2.8:
 #   - a case whose figure rests on the default divisor;
 #   - a case that sets a decimal divisor (1.1, 2.8.1);
 #   - the `--help` case that names CONTEXT_BYTES_PER_TOKEN, its two forms and its default.
-# The shell version divided by 4, read only integers and named no divisor in its help. So these cases
-# measure the divisor, not the port.
+# The fourth came with `da804e7`, after the port: the three cases that count a project CLAUDE.md's
+# own @imports. The shell version divided by 4, read only integers and named no divisor in its help,
+# and these cases fail against it. So they measure the later changes, not the port.
 F="$T/fx2"; mkdir -p "$F/home/.claude" "$F/proj"
 frun() { CONTEXT_FOOTPRINT_HOME="$F/home" CONTEXT_FOOTPRINT_ROOT="$F/proj" \
          CONTEXT_FOOTPRINT_STATE="$F/state.tsv" python3 "$TOOL" "$@" 2>&1 }
