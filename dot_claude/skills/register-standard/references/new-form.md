@@ -1,14 +1,13 @@
 # The register's new form
 
-This page is the standard for a register that has moved to the new form: a folder for each entry,
-and a file for each part. A register that hasn't moved keeps the form in `SKILL.md`. The clean
-start, the one-time move to this form, is on the page `clean-start.md` beside this one.
-
-For a register in this form, this page replaces `SKILL.md`. Its README holds only what is true of that
-register, such as its prefix and who files in it. It doesn't repeat this standard.
+This page is the standard for a register in the new form: a folder for each entry, and a file for
+each part. Here it replaces `SKILL.md`, which keeps the form of a register that hasn't moved. The
+clean start, the one-time move to this form, is on the page `clean-start.md` beside this one. The
+register's README holds only what is true of it, such as its prefix, and doesn't repeat this page.
 
 "The human" is the person the work is for. A private layer may name them, and name the director, the
-seat that coordinates the others (`~/.dotlocal/skills/register-standard.md`).
+seat that coordinates the others (`~/.dotlocal/skills/register-standard.md`). A seat is a
+long-running session that keeps one project. A program manager plans its builder seats' work.
 
 ## The standard
 
@@ -96,7 +95,7 @@ until it is done or dropped.
 9. Finish what is started before you start something new. A register has at most two active entries,
    and a blocked one doesn't count. Work to close one of them at a time. The human sets that number. When
    you take another, take the highest one in the file that is yours and isn't blocked or held. Friction may
-   go first where line 6 of the friction standard allows it.
+   go first where line 6 of the friction standard (page `friction.md`) allows it.
 10. Inside a part, do the smaller tasks first, unless a bigger one has to come before them.
 11. Only the human or the director can call work urgent. When urgent work comes in, or the human changes the
     order, leave the current entry clean. Write in `state.md` where it stopped and what comes next. Set it
@@ -140,25 +139,32 @@ until it is done or dropped.
 
 ## The shape the check reads
 
-`register-lint` reads these files by their labels, so write each label as shown. The labels and the
-task marks are this standard's own choice, provisional since 2026-12-17.
+`register-lint` reads these files by their labels, so write each label as shown.
 
-- **`state.md`** starts with `# <id>: <title>`. Then one line for each item of line 3, each starting
-  with its label: `- **What:**`, `- **Wanted:**`, `- **Goals:**`, `- **Non-goals:**`,
+- **`state.md`** starts with `# <id>: <title>`. Then a line for each item of line 3, the goals' item
+  split into three, each starting with its label: `- **What:**`, `- **Wanted:**`, `- **Goals:**`, `- **Non-goals:**`,
   `- **Agreed:**`, `- **Status:**`, `- **Parts:**` with one sub-line per part, `- **Where it
   stands:**` and `- **Done when:**`. `register-lint` refuses an entry with no goals, none for
   `Done when:`, or a status outside the seven. Goals not yet agreed are still written, and
-  `Agreed:` says they are not.
-- **`part-<n>.md`** starts with `# <id>.<n>: <name>`, then `- **Status:**`, from the seven, and
+  `Agreed:` says they are not. A new entry's id comes from `register next`, with no id.
+- **The status** is the first word of a `Status:` line. The rest of the line is free: whom a
+  `blocked` entry waits on and since when, what would bring a `held` one back, why one was
+  `dropped`, how often a `standing` one is looked at.
+- **`part-<n>.md`** starts with `# <id>.<n>: <name>`, then `- **Status:**`, from the seven but
+  `standing`, and
   `- **Done when:**`. Its tasks follow under `## Tasks`, one line each: `- [ ]` open, `- [x]` done,
-  `- [-]` dropped, then the task's id and what to do. `register-lint` refuses a part with no
-  `Done when:`, and a current or next part with no task. The current part is the first one
-  `active`, or else the first one not closed. The next part is the open one after it.
+  `- [-]` dropped, then the task's id and what to do. A done task ends with `Proof:` and where the
+  proof is: a run, a commit or a history line. A dropped one ends with its date and reason, and a
+  moved one with its new id. `register-lint` refuses a part with no `Done when:`, and a current or
+  next part with no task. The current part is the first one `active`, or else the first one not
+  `done` or `dropped`; a `held` or `blocked` part is open. The next part is the first open one
+  after it.
 - **`history/<YYYY-MM-DD>.md`** starts with `# <id>: <date>`. Each line is `- HH:MM what changed`,
   and points to the document with the detail.
-- **`INTENT.md`** has `## Now`, `## Next` and `## Later`. Each line is `- <id>: <title>`.
-- **A `standing` entry** has no `Done when:` and no parts. Its `Status:` line says how often it is
-  looked at.
+- **`INTENT.md`** has `## Now`, `## Next` and `## Later`, each kept when it is empty. Each line is
+  `- <id>: <title>`. A closed entry's line is taken out in the commit that closes it.
+- **A `standing` entry** has goals and a status, and no `Done when:` and no parts. Its `Status:`
+  line says how often it is looked at. It isn't in `INTENT.md`.
 
 ## A worked entry
 
@@ -182,7 +188,7 @@ File `docs/register/ABC-0012/state.md`:
   - ABC-0012.3 Switch the old runner off: queued
 - **Where it stands:** the build runs on the new runner; its cache does not yet. Next: ABC-0012.1.2.
 - **Done when:** every check of the project's main branch runs on the new runner, and the old
-  runner is off on the build machine. The proof is linked here when it is written.
+  runner is off on the build machine.
 ```
 
 File `docs/register/ABC-0012/part-1.md`:

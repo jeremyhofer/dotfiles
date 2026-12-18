@@ -45,11 +45,17 @@ human sees it. The check reads two things, and the rest of the draft is free.
   is `- <id>: <title>`. A standing entry isn't in the order.
 - **Each entry in the order**, under its own heading `## <id>: <title>`, with the labels `state.md`
   uses (`new-form.md`, "The shape the check reads"). Each part follows as `### <id>.<n>: <name>`, with
-  `- **Status:**`, `- **Done when:**` and its task lines.
+  `- **Status:**`, `- **Done when:**` and its task lines straight after them. When the change is
+  made, each part becomes its `part-<n>.md`, with the tasks under `## Tasks`.
+- **A task taken from the old register** ends with where it came from: `From <old id>, task <n>.`,
+  or `From <old id>, whole.` The map is written from these.
+- **A standing entry** isn't in the order. If it has a section, the check reads it as a standing
+  entry: goals and a status, and no "done when" or parts.
 
 The check refuses an entry in the order with no section, an entry with no goals, an entry or part with
 no "done when", a status outside the seven, an entry with no part, and a current or next part with no
-task. Write goals for every entry, not only those in Now: the human agrees to the others' goals later,
+task. A standing entry is exempt from the "done when" and the parts. An empty group may be left out of
+the draft's order. Write goals for every entry, not only those in Now: the human agrees to the others' goals later,
 before work on them starts, and the entry's `Agreed:` line says so until then.
 
 A short draft that passes:
@@ -71,7 +77,7 @@ A short draft that passes:
 - **Wanted:** *"get the docs current"* (the human, 2026-12-17). Worth one week to them.
 - **Goals:** the document checks report nothing.
 - **Non-goals:** no new documents.
-- **Agreed:** not yet; the human agrees in the sitting.
+- **Agreed:** not yet; the human agrees in the sitting, and nothing is built before.
 - **Status:** active
 - **Done when:** the document and context checks pass on the main branch, pushed to the forge.
 
