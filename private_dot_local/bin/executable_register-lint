@@ -115,6 +115,30 @@ WHAT IT CHECKS — blocking
                        being checked. Measured in one workspace: a prose gate covered three
                        fewer documents under the archived name, staying green throughout.
 
+WHAT IT CHECKS IN THE NEW FORM -- blocking, where the register directory holds entry folders
+    An entry folder is a directory named by an id (`ABC-0012`) with a `state.md`. A register that
+    holds any is read in the new form (skill `register-standard`, `references/new-form.md`, "The
+    shape the check reads"); `old/` and `closed/` are not read as entry folders. A register with
+    none is checked exactly as above. Both run if both are present. The same five rules apply to
+    a clean-start draft under `--draft`.
+    no-goals           no `- **Goals:**` line in `state.md`, or the line is empty after its label.
+    no-done-when       an entry or a part with no `- **Done when:**` line with text. A `standing`
+                       entry is exempt: it has no Done when and no parts.
+    bad-status         a `- **Status:**` whose first word is outside queued, active, blocked, held,
+                       standing, done, dropped (the rest of the line is free text), in `state.md`;
+                       in a part the first word is one of those but `standing`. A missing Status
+                       line is a finding too. A `standing` entry is still checked for goals and
+                       status, in a draft too, and needs no place in the order.
+    no-parts           an entry that is not `standing` with no `part-<n>.md`.
+    no-tasks           the current part or the next part has no task line (`- [ ]`, `- [x]` or
+                       `- [-]` then text). The current part is the first by number that is
+                       `active`, else the first not `done` or `dropped` (`held` and `blocked`
+                       count as open); the next is the first not `done` or `dropped` after it.
+    --draft only:
+    no-section         an id in the draft's `## Order` with no `## <id>: <title>` section, so it
+                       has no goals, no done when and no parts.
+    no-order           no id under `## Order`. An order that lists nothing never passes.
+
 WHAT `--citations` CHECKS — a second mode, blocking, over the register AND the documents citing it
     The entry checks above judge each entry's shape and know nothing about who cites it or whether
     the ids are allocated safely. This mode adds both. It never runs together with them: a run is
@@ -1156,13 +1180,189 @@ def check_citations(root, paths):
             % (len(defined), len(open_ids), len(closed_ids), scanned, len(sources)), True)
 
 
+# ---------------------------------------------------------------------------------------------
+# The new form: entry folders and the clean-start draft.
+
+NEW_STATUSES = ("queued", "active", "blocked", "held", "standing", "done", "dropped")
+NEW_ID = r"[A-Z][A-Z0-9]*-\d{4}"
+ENTRY_DIR_RE = re.compile(r"^%s$" % NEW_ID)
+TASK_RE = re.compile(r"^\s*[-*]\s+\[[ x-]\]\s+\S")
+PART_STATUSES = tuple(x for x in NEW_STATUSES if x != "standing")
+NEW_FORM_KINDS = ("no-goals", "no-done-when", "bad-status", "no-parts", "no-tasks",
+                  "no-section", "no-order")
+
+
+def label_text(text, label):
+    """The text of `- **<label>:**` (first such line) plus its indented continuation lines, or
+    None when the line is absent. A label may sit with the colon inside or outside the bold."""
+    lines = text.splitlines()
+    pat = re.compile(r"^\s*[-*]\s+\*\*%s:\*\*\s*(.*)$|^\s*[-*]\s+\*\*%s\*\*:\s*(.*)$"
+                     % (re.escape(label), re.escape(label)))
+    for i, line in enumerate(lines):
+        m = pat.match(line)
+        if not m:
+            continue
+        parts = [m.group(1) or m.group(2) or ""]
+        for nxt in lines[i + 1:]:
+            if nxt.strip() and nxt[:1] in " \t" and not re.match(r"^\s*[-*]\s", nxt):
+                parts.append(nxt.strip())
+            else:
+                break
+        return " ".join(p for p in parts if p).strip()
+    return None
+
+
+def status_of(text):
+    """(word, present): the first word of the Status line, lowercased, backticks and trailing
+    punctuation dropped; the rest of the line is free text."""
+    raw = label_text(text, "Status")
+    if raw is None:
+        return None, False
+    words = raw.replace("`", "").split()
+    return (words[0].rstrip(".,;:!").lower() if words else ""), True
+
+
+def check_new_entry(eid, state, parts, where, part_where):
+    """Findings for one entry. `parts` maps part number -> text; `where`(eid) and
+    `part_where`(n) name the finding's place."""
+    out = []
+    if not (label_text(state, "Goals") or "").strip():
+        out.append(("no-goals", where, "%s has no goals: no `- **Goals:**` line with text. "
+                    "Write them even when not yet agreed; `Agreed:` says so." % eid))
+    status, present = status_of(state)
+    if not present:
+        out.append(("bad-status", where, "%s has no `- **Status:**` line; it is one of: %s."
+                    % (eid, ", ".join(NEW_STATUSES))))
+    elif status not in NEW_STATUSES:
+        out.append(("bad-status", where, "%s has status `%s`, which is not one of: %s."
+                    % (eid, status or "(empty)", ", ".join(NEW_STATUSES))))
+    if status == "standing":
+        return out
+    if not (label_text(state, "Done when") or "").strip():
+        out.append(("no-done-when", where, "%s has no `- **Done when:**` line with text." % eid))
+    if not parts:
+        out.append(("no-parts", where, "%s has no part, so no tasks; an entry that is not "
+                    "`standing` has at least one." % eid))
+        return out
+    statuses = {}
+    for n in sorted(parts):
+        text = parts[n]
+        pst, ppresent = status_of(text)
+        statuses[n] = pst
+        if not ppresent:
+            out.append(("bad-status", part_where(n), "%s.%d has no `- **Status:**` line; it is "
+                        "one of: %s." % (eid, n, ", ".join(PART_STATUSES))))
+        elif pst not in PART_STATUSES:
+            out.append(("bad-status", part_where(n), "%s.%d has status `%s`, which is not one "
+                        "of: %s (a part is never `standing`)."
+                        % (eid, n, pst or "(empty)", ", ".join(PART_STATUSES))))
+        if not (label_text(text, "Done when") or "").strip():
+            out.append(("no-done-when", part_where(n), "%s.%d has no `- **Done when:**` line "
+                        "with text." % (eid, n)))
+    order = sorted(parts)
+    open_parts = [n for n in order if statuses[n] not in ("done", "dropped")]
+    current = next((n for n in order if statuses[n] == "active"), None)
+    if current is None and open_parts:
+        current = open_parts[0]
+    nxt = next((n for n in open_parts if current is not None and n > current), None)
+    for n, role in ((current, "current"), (nxt, "next")):
+        if n is None:
+            continue
+        if not any(TASK_RE.match(l) for l in parts[n].splitlines()):
+            out.append(("no-tasks", part_where(n), "%s.%d is the %s part and has no task line "
+                        "(`- [ ]`, `- [x]` or `- [-]` then text)." % (eid, n, role)))
+    return out
+
+
+def entry_folders(root):
+    return sorted(d for d in root.iterdir()
+                  if d.is_dir() and ENTRY_DIR_RE.match(d.name) and (d / "state.md").is_file())
+
+
+def check_entry_folders(folders):
+    out = []
+    for d in folders:
+        parts = {}
+        for pf in d.glob("part-*.md"):
+            m = re.fullmatch(r"part-(\d+)\.md", pf.name)
+            if m:
+                parts[int(m.group(1))] = pf.read_text(encoding="utf-8", errors="replace")
+        out += check_new_entry(
+            d.name, (d / "state.md").read_text(encoding="utf-8", errors="replace"), parts,
+            "%s/state.md" % d.name, lambda n, d=d: "%s/part-%d.md" % (d.name, n))
+    return out
+
+
+def check_draft(path):
+    """(findings, ids in the order, sections) for a clean-start draft."""
+    text = pathlib.Path(path).read_text(encoding="utf-8", errors="replace")
+    in_fence, in_order = False, False
+    order_ids, group = [], None
+    sections, cur, curpart = {}, None, None
+    entry_head = re.compile(r"^(#{2,})\s+(%s):\s*" % NEW_ID)
+    part_head = re.compile(r"^(#{2,})\s+(%s)\.(\d+):\s*" % NEW_ID)
+    for line in text.splitlines():
+        if re.match(r"^\s*(```|~~~)", line):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        h = re.match(r"^(#{1,6})\s+(.*?)\s*#*\s*$", line)
+        if h and len(h.group(1)) == 2 and h.group(2).strip().lower() == "order":
+            in_order, cur, curpart = True, None, None
+            continue
+        pm, em = part_head.match(line), entry_head.match(line)
+        if pm and cur is not None and pm.group(2) == cur:
+            curpart = int(pm.group(3))
+            sections[cur]["parts"].setdefault(curpart, "")
+            continue
+        if em and not pm:
+            in_order = False
+            cur, curpart = em.group(2), None
+            sections.setdefault(cur, {"state": "", "parts": {}})
+            continue
+        if h and len(h.group(1)) <= 2:
+            in_order, cur, curpart = False, None, None
+            continue
+        if in_order:
+            g = re.match(r"^(?:#{3}\s+|\*\*)(Now|Next|Later)\b", line.strip(), re.I)
+            if g:
+                group = g.group(1).lower()
+                continue
+            m = re.match(r"^\s*[-*]\s+(%s):\s*\S" % NEW_ID, line)
+            if m:
+                order_ids.append(m.group(1))
+            continue
+        if cur is not None:
+            if curpart is None:
+                sections[cur]["state"] += line + "\n"
+            else:
+                sections[cur]["parts"][curpart] += line + "\n"
+    findings = []
+    if not order_ids:
+        findings.append(("no-order", path, "the draft has no `- <id>: <title>` line under "
+                         "`## Order`, so nothing is checked. List every entry there."))
+    for eid in order_ids:
+        if eid not in sections:
+            findings.append(("no-section", eid, "%s is in the order but has no `## %s: <title>` "
+                             "section, so no goals, no done when and no parts." % (eid, eid)))
+    for eid, sec in sections.items():
+        findings += check_new_entry(eid, sec["state"], sec["parts"], eid,
+                                    lambda n, eid=eid: "%s.%d" % (eid, n))
+    return findings
+
+
 def main(argv):
     parser = argparse.ArgumentParser(
         description="Lint a work register against its contract.",
         epilog="A register opts in to requiring a Done when on each active entry and a Proof on each "
                "done entry with the README line `Done when and proof required from: YYYY-MM-DD`. "
                "The section names come from the list of forms, ~/.config/handing-over-work/forms.json "
-               "or the path in HANDING_OVER_WORK_FORMS; skill `handing-over-work` explains them.")
+               "or the path in HANDING_OVER_WORK_FORMS; skill `handing-over-work` explains them. "
+               "A register directory holding entry folders (`ABC-0012/state.md`) is also read in the "
+               "new form: no-goals, no-done-when, bad-status, no-parts, no-tasks (skill "
+               "`register-standard`, references/new-form.md). `--draft FILE` applies the same rules "
+               "to a clean-start draft.")
     parser.add_argument("root", nargs="?", default="docs/register",
                         help="the register directory (default: docs/register)")
     parser.add_argument("--quiet", action="store_true",
@@ -1178,7 +1378,26 @@ def main(argv):
                              "own entries. Exits 1 on a finding, and on no entries or no citations "
                              "(never a vacuous pass). Write the register directory before --citations "
                              "when PATHs follow.")
+    parser.add_argument("--draft", metavar="FILE", default=None,
+                        help="check a clean-start draft (one markdown file) instead of a register: "
+                             "the order under `## Order` (### Now/Next/Later, or **Now** lines), "
+                             "a `## <id>: <title>` section for every id in it, and `### <id>.<n>: "
+                             "<name>` parts. Refuses an id with no section, an entry with no "
+                             "goals, an entry or part with no Done when, a status outside the "
+                             "seven, an entry with no part, a current or next part with no task, "
+                             "and an order with no id. Exits 1 on a finding.")
     args = parser.parse_args(argv)
+
+    if args.draft is not None:
+        if not pathlib.Path(args.draft).is_file():
+            print("register-lint: no draft at %s." % args.draft, file=sys.stderr)
+            return 1
+        findings = check_draft(args.draft)
+        for kind, where, msg in findings:
+            print("[%s] %s: %s" % (kind, where, msg))
+        print("register-lint --draft: %s" % ("%d finding(s)." % len(findings) if findings else "OK."),
+              file=sys.stderr)
+        return 1 if findings else 0
 
     root = pathlib.Path(args.root)
     if args.citations is not None:
@@ -1198,11 +1417,14 @@ def main(argv):
 
     closed_dir, rename_finding = resolve_closed_dir(root)
     entries, skipped = load(root, closed_dir)
-    if not entries:
+    folders = entry_folders(root)
+    new_findings = check_entry_folders(folders)
+    if not entries and not folders:
         print("register-lint: %s holds no entries -- nothing checked." % root, file=sys.stderr)
         return 0
 
-    findings = check(entries, closed_dir, root, args.today)
+    findings = check(entries, closed_dir, root, args.today) if entries else []
+    findings += new_findings
     if rename_finding:
         findings.insert(0, rename_finding)
 
@@ -1222,6 +1444,9 @@ def main(argv):
         print("\nregister-lint: %d entries (%d open, %d closed) in %s%s"
               % (len(entries), len(open_entries), len(entries) - len(open_entries), root, note),
               file=sys.stderr)
+        if folders:
+            print("register-lint: %d entry folder(s) read in the new form." % len(folders),
+                  file=sys.stderr)
         print("register-lint: %d blocking, %d advisory. What this gate CANNOT check is in "
               "its module docstring; a green run is not a contract guarantee."
               % (len(blocking), len(advisory)), file=sys.stderr)
