@@ -43,10 +43,11 @@ Templates: `template-AGENTS.md` and `template-CLAUDE.md` beside this file.
 Optional sections (`## Architecture`, `## Testing`, a domain section) go **after** `## Writing
 here`, and pass the same test as every other line.
 
-**One exception: `## Goals`**, what the project is for, may come first, before `## Tasks`. It holds
-six lines at most: the purpose, the lasting goals and the non-goals, in the owner's own dated words.
-What the work aims at now belongs in the tracker, not here. `context-lint` accepts `## Goals` only
-first or after `## Writing here`, and refuses any other optional section before the required ones end.
+**One exception: `## Goals`**, what the project is for, may come first, before `## Tasks`. It is a
+short, high-level overview, and it points to `docs/reference/goals.md`. That page holds the purpose,
+the lasting goals and the non-goals in the owner's own dated words, with no line cap. What the work
+aims at now belongs in the tracker, not in either. `context-lint` accepts `## Goals` only first or
+after `## Writing here`, and refuses any other optional section before the required ones end.
 
 **Rules.** Enforce a rule with a hook or gate whose block message says why and what to do
 instead; that message teaches the rule at the moment it matters. List a rule only when no check can
