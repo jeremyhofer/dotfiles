@@ -77,13 +77,14 @@ projects, and the end of a big piece of work.
 - The end of a big piece of work: the `checker`. Work is big when more than one seat built it, when it reaches more than one
   project, or when a mistake in it could hurt money, security, the human's data or a public release.
 
-Give it the order and the work, and not your opinion of it. Fix what it finds, or
+Give it the order and the work, and not your opinion of it. After this first read, fix what it finds, or
 write down why not. Look yourself at each "can't tell".
 
 If a fix changed what was decided or how the thing works, a fresh subagent of the same kind reads the changed
-part once. It is neither the one that read first nor whoever ordered the work. Then stop. If that read finds any
-fault, small or not, the work isn't ready. Your report says so, names the fault, and goes to whoever ordered the
-work, the human included. Don't fix it and order a third read.
+part once. It is neither the one that read first nor whoever ordered the work. If that re-read finds a fault,
+small or not, the work isn't ready. Don't fix it in this round. Report each fault to whoever ordered the work;
+if the human ordered it, report to the human. The orderer decides: answer the faults and order one more read,
+or stop and change the approach (cut, split or ask).
 
 The cost is known and accepted: a small mistake will sometimes get through.
 
@@ -106,7 +107,8 @@ The cost is known and accepted: a small mistake will sometimes get through.
   - Security, data that could be lost, money and releases need more. There, break it yourself before you rely on the check, in the
     smallest way that it has to catch.
 - A check that takes under 60 seconds runs at every commit. One that takes longer runs before the change lands. A check too
-  slow for that waits for the nightly run. In the dotfiles base, those are the mutant tests and the input audit.
+  slow for that waits for the nightly run. In the dotfiles base, those are the mutant tests and the input audit. Where there
+  is no nightly run, the slow check runs before the change lands, with the others.
   The 60 seconds is the line the dotfiles base's `tests/coverage.map` and `tests/apply-suites.py` use for the fast and the slow tier. Don't make one check wait behind another: when the first fails, the second doesn't run, and nobody
   is told.
 

@@ -36,7 +36,8 @@ The queue refuses it at `request`. Its park ends when the handoff is staged and 
 `stage` wakes the hub's `fleet-wait` with the staged handoff, and the seat sends nothing more. The hub
 reads the "what follows" line and follows it (`fleet-canonicals follow <name>`), and "What follows"
 says the hub does. Where the hub runs no `fleet-wait`, the seat sends it the park message, with the
-"what follows" line. The domain's half of the skill says which case holds. Only a seat on `request-any`, the hub itself, requests
+"what follows" line. The domain's half of the skill says which case holds; where it says nothing, the seat sends the
+message. Only a seat on `request-any`, the hub itself, requests
 its own, as the next paragraph says.
 
 **Or the park requests it.** Where the machine runs the request runner and the domain has enabled
