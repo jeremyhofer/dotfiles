@@ -221,5 +221,27 @@ def test_doc_link_in_span_does_not_make_dangling_path(tmp_path):
     assert "[dangling-path]" not in doc_lint(r, "t.md", "Syntax `[x](docs/gone.md)` quoted.\n", ())
 
 
+CUT_ROW = ("| step | command | note |\n|---|---|---|\n"
+           "| one | folds into `mu | `rg -l \"a\\|b\" \\| while read -r f; do x \"['\\\"]"
+           "(red\\|blue\\|green)['\\\"]\" \"$f\"; done` | ok |\n")
+
+
+def test_doc_cut_off_span_in_one_cell_does_not_pair_into_the_next(tmp_path):
+    r = doc_repo(tmp_path)
+    assert "[broken-link]" not in doc_lint(r, "t.md", CUT_ROW)
+
+
+def test_doc_real_broken_link_in_a_cell_beside_a_cut_off_span_flagged(tmp_path):
+    r = doc_repo(tmp_path)
+    row = CUT_ROW.replace("| ok |", "| [gone](missing.md) |")
+    out = doc_lint(r, "t.md", row)
+    assert "[broken-link]" in out and "missing.md" in out and "red" not in out
+
+
+def test_doc_cut_off_span_outside_a_table_keeps_whole_line_reading(tmp_path):
+    r = doc_repo(tmp_path)
+    assert "[broken-link]" in doc_lint(r, "t.md", CUT_ROW.splitlines()[2] + "\n")
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q", "-s", *sys.argv[1:]]))

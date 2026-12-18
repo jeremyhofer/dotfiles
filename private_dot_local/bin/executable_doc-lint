@@ -112,10 +112,12 @@ SPECS
 
 CODE AND FENCES
     Code spans (a run of one or more backticks, closed by a run of the same length, so a table
-    cell's `['"](a\|b)` too) and fenced blocks are mentions: no link or path inside is read. A
+    cell's code span holding an escaped pipe and `](` too) and fenced blocks are mentions: no link or path inside is read. A
     fence closes only on a run of its own character at least as long as the one that opened it,
     so a longer fence may hold a shorter one, and a line of inline code that starts with three
-    backticks does not open one.
+    backticks does not open one. In a table (a header row, a delimiter row, body rows) each row is
+    split into cells at unescaped pipes first, and code spans are read per cell, as GFM does: a
+    backtick left open in one cell stays literal and cannot pair with one in the next cell.
 
 SCRATCH
     A document must not lean on a scratch path: a draft, result or note anything depends on
@@ -285,17 +287,52 @@ def load_config(root: pathlib.Path, explicit: str | None) -> tuple[Config, str |
     return Config({}), None
 
 
-def code_spans(line: str) -> list[tuple[int, int]]:
-    return [m.span() for m in INLINE_CODE.finditer(line)]
+CELL_SPLIT = re.compile(r"(?<!\\)\|")
+TABLE_DELIM = re.compile(r"^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$")
+
+
+def table_lines(lines: list[str]) -> set[int]:
+    """Indexes of the lines inside a GFM table: a header row, a delimiter row, then body rows
+    up to the first blank line or line with no pipe."""
+    rows: set[int] = set()
+    i = 1
+    while i < len(lines):
+        if "|" in lines[i] and TABLE_DELIM.match(lines[i]) and "|" in lines[i - 1] and \
+                lines[i - 1].strip():
+            rows.update((i - 1, i))
+            i += 1
+            while i < len(lines) and lines[i].strip() and "|" in lines[i]:
+                rows.add(i)
+                i += 1
+        else:
+            i += 1
+    return rows
+
+
+def code_spans(line: str, table: bool = False) -> list[tuple[int, int]]:
+    """Spans of inline code. In a table row each cell is read alone, after the row is split at
+    unescaped pipes (GFM splits cells before it reads inline code), so a backtick left open in
+    one cell cannot pair with one in the next."""
+    if not table:
+        return [m.span() for m in INLINE_CODE.finditer(line)]
+    out, start = [], 0
+    for cut in [m.start() for m in CELL_SPLIT.finditer(line)] + [len(line)]:
+        out.extend((start + a, start + b)
+                   for a, b in (m.span() for m in INLINE_CODE.finditer(line[start:cut])))
+        start = cut + 1
+    return out
 
 
 def inside_one_span(span: tuple[int, int], spans: list[tuple[int, int]]) -> bool:
     return any(a <= span[0] and span[1] <= b for a, b in spans)
 
 
-def mask_code(line: str) -> str:
+def mask_code(line: str, table: bool = False) -> str:
     """Blank out inline-code spans, preserving length so columns stay truthful."""
-    return INLINE_CODE.sub(lambda m: " " * len(m.group(0)), line)
+    out = list(line)
+    for a, b in code_spans(line, table):
+        out[a:b] = " " * (b - a)
+    return "".join(out)
 
 
 def git_env(cwd: pathlib.Path) -> dict[str, str] | None:
@@ -349,12 +386,13 @@ def added_lines(root: pathlib.Path, rel: str) -> set[int]:
     return added
 
 
-def path_candidates(line: str) -> list[str]:
+def path_candidates(line: str, table: bool = False) -> list[str]:
     # A code span may hold a command, not just a path (`tools/x.sh check`): the path is its first
     # word. Taking the whole span reported the argument as part of a path that does not exist.
-    out = [(m.group("body").split() or [""])[0] for m in INLINE_CODE.finditer(line)]
+    out = [(INLINE_CODE.fullmatch(line[a:b]).group("body").split() or [""])[0]
+           for a, b in code_spans(line, table)]
     # A link written inside a code span is a quotation of the syntax, not a link.
-    out += [m.group(1).strip() for m in MD_LINK.finditer(mask_code(line))]
+    out += [m.group(1).strip() for m in MD_LINK.finditer(mask_code(line, table))]
     return out
 
 
@@ -404,7 +442,10 @@ def check_file(text, rel, files, dirs, tops, cfg: Config):
     frozen = bool(cfg.frozen) and rel.startswith(cfg.frozen)
     owners = ", ".join("`%s-ADR-`" % o for o in cfg.adr_owners)
     ledger_level = 0  # >0 while inside a ledger section opened by a heading of that level
-    for n, raw in enumerate(text.splitlines(), 1):
+    all_lines = text.splitlines()
+    tables = table_lines(all_lines)
+    for n, raw in enumerate(all_lines, 1):
+        in_table = (n - 1) in tables
         if scratch:
             findings.extend(check_scratch(raw, rel, n, cfg))
         if fence:
@@ -423,8 +464,8 @@ def check_file(text, rel, files, dirs, tops, cfg: Config):
                 ledger_level = 0
             if not ledger_level and h.group(2).lower().rstrip(":") in cfg.ledgers:
                 ledger_level = level
-        spans = code_spans(raw)
-        masked = mask_code(raw)
+        spans = code_spans(raw, in_table)
+        masked = mask_code(raw, in_table)
 
         if cfg.session_path is not None:
             for m in cfg.session_path.finditer(raw):
@@ -490,7 +531,7 @@ def check_file(text, rel, files, dirs, tops, cfg: Config):
                     "described is finished or gone, say so in place and drop the link. To tell "
                     "which, check the code, the deployed setting or the repository it describes."))
 
-        for cand in path_candidates(raw):
+        for cand in path_candidates(raw, in_table):
             if cand in broken:
                 continue
             c = LINE_SUFFIX.sub("", cand.split("#")[0]).rstrip("/.,;:")
