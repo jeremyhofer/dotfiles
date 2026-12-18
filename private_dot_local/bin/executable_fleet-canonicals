@@ -189,7 +189,11 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
       passes none, a live seat is refused, and a new id coming back instead of the old one is
       reported as a copy, with nothing closed. --fork is the deliberate copy: a new session
       id, the transcript copied, carrying every option `up` passes (name, Remote Control, the
-      model, context flags, a new scratch root); closing the old rows is part of --fork. A fork shows
+      model, context flags, a new scratch root); closing the old rows is part of --fork. A seat with a
+      listed row whose id is not a string (a missing or null id counts) is refused, wake, fork and
+      dry run alike, since this tool cannot close such a row by id; a running seat is named as
+      running first. Such a row that appears after the launch is a copy to a wake, and a fork
+      leaves it listed and says it may be running. A fork shows
       the seat's unseen answers (asks) in its start text but never marks them shown; the next start does.
       FLEET_RESUME_WAIT (seconds) overrides how long either path waits for the result.
 
@@ -2638,11 +2642,13 @@ def self_session_id() -> str:
 def self_row_ids(rows) -> set:
     """The ids of the listed rows that belong to the session this command runs inside. Checked beside
     the pid: a row whose process cannot be read (a sandbox hides it) is still this session's own row,
-    and deleting it would be deleting the session the tool runs in."""
+    and deleting it would be deleting the session the tool runs in. A row whose id is not a string is
+    skipped: it cannot be held in a set, nor closed by id."""
     sid = self_session_id()
     if not sid:
         return set()
-    return {r.get("id") for r in rows if isinstance(r, dict) and r.get("sessionId") == sid and r.get("id")}
+    return {r.get("id") for r in rows
+            if isinstance(r, dict) and r.get("sessionId") == sid and isinstance(r.get("id"), str) and r.get("id")}
 
 
 def close_one(name: str, pid: str, ident: str, dry: int, verb: str = "close", ving: str = "closing") -> bool:
@@ -7144,24 +7150,14 @@ def cmd_resume(args: list) -> int:
     # could not be had: None here, read as an empty one.)
     all_rows = agents_list(agents_all_cmd())
     json_rows = all_rows if all_rows is not None else []
-    # A row for the name whose id is not a string is refused here, before anything is woken, forked or
-    # closed: such an id cannot be told from another row's, would be globbed for a transcript (a glob can
-    # match another seat's), and cannot be closed by id. So every row read from this listing below has a
-    # string id; only a listing read later (the polls, the fork's close listing) can meet one.
-    odd = [r.get("id") for r in json_rows
-           if isinstance(r, dict) and r.get("name") == name and not isinstance(r.get("id"), str)]
-    if odd:
-        err("REFUSED %-24s a listed row's id is not a string (%s); nothing is woken, forked or closed. Remove "
-            "that row (`claude rm`, or `claude agents` to find it), then retry\n" % (name, json.dumps(odd[0], separators=(",", ":"))))
-        return 1
-    # The newest row for this name is what is woken or copied; older ones are what a fork closes afterwards.
-    old_id = newest_id(json_rows, name)
-    if not old_id:
-        die("resume: no session listed for '%s' -- nothing to resume. Use `up` to launch it as the fleet "
-            "record declares it." % name)
-    old_pid = first_pid_of(json_rows, old_id)
+    # The newest row for this name with a string id is what is woken or copied; older ones are what a fork
+    # closes afterwards. The empty exclude set keeps a row whose id is not a string out of it.
+    old_id = newest_id(json_rows, name, ())
+    old_pid = first_pid_of(json_rows, old_id) if old_id else ""
     self_pid = self_pid_from_rows(json_rows)
-    if (old_pid and signal_pid(old_pid, 0)) or old_id in self_row_ids(json_rows):
+    # The live check comes first, so a running seat is named as running whatever else is listed for it.
+    # self_row_ids, first_pid_of and self_pid_from_rows take a listing that holds a row whose id is not a string.
+    if old_id and ((old_pid and signal_pid(old_pid, 0)) or old_id in self_row_ids(json_rows)):
         # REFUSED UNCONDITIONALLY, including under --fork, and for the wake too: a resume of a live session
         # starts a COPY (measured), and a fork of one is seeded from a transcript still being written, so
         # the two diverge from a point neither records. There is a real escape hatch (stop it first, then
@@ -7178,6 +7174,24 @@ def cmd_resume(args: list) -> int:
             out("  then `resume %s --fork`.\n" % name)
             return 1
         return 0
+    # A row for the name whose id is not a string is refused next, before anything is woken, forked or
+    # closed, a dry run included. Such an id cannot be told from another row's, would be globbed for a
+    # transcript (a glob can match another seat's), and cannot be closed by id. A row with no id or a null
+    # id counts: whether Claude Code lists such a row while a session starts was not checked. Below this
+    # point, every row of this name in this listing has a string id. A row of another name here, and any
+    # row in a listing read later (the polls, the fork's close listing), may still have an id that is not
+    # a string, so each of those reads checks the type before it uses an id.
+    odd = [r.get("id") for r in json_rows
+           if isinstance(r, dict) and r.get("name") == name and not isinstance(r.get("id"), str)]
+    if odd:
+        err("REFUSED %-24s a listed row's id is not a string (%s); a missing or null id counts. Nothing is "
+            "woken, forked or closed. This tool cannot close such a row by id, and the row may be a running "
+            "session. Find it with `claude agents --all --json`, and retry once it is no longer listed\n"
+            % (name, json.dumps(odd[0], separators=(",", ":"))))
+        return 1
+    if not old_id:
+        die("resume: no session listed for '%s' -- nothing to resume. Use `up` to launch it as the fleet "
+            "record declares it." % name)
 
     # Waking and forking both start a session, so both pass the launch environment's checks (the wake can
     # start the daemon); the live branch above starts nothing and is left alone.
@@ -7333,7 +7347,8 @@ def cmd_resume(args: list) -> int:
                     continue
                 if not isinstance(r.get("id"), str):
                     # Listed only since the start's refusal: an id that is not a string cannot be closed by id.
-                    out("leave    %-24s id %s is not a string; left listed\n" % (name, json.dumps(r.get("id"), separators=(",", ":"))))
+                    out("leave    %-24s id %s is not a string; left listed, and it may be a running session\n"
+                        % (name, json.dumps(r.get("id"), separators=(",", ":"))))
                     continue
                 pid, ident = pid_id("%s %s" % (row_pid(r) or "-", jq_str(r.get("id"))))
                 if not ident:
@@ -7343,6 +7358,11 @@ def cmd_resume(args: list) -> int:
                     continue
                 close_one(name, pid, ident, 0, "close", "closing")
     return 0
+
+
+def copy_id_text(ident) -> str:
+    """A listed id as the wake's copy line names it: a string as it is, any other value as its JSON text."""
+    return ident if isinstance(ident, str) else json.dumps(ident, separators=(",", ":"))
 
 
 def fresh_pid_records(name: str) -> list:
@@ -7380,7 +7400,7 @@ def wake_in_place(name: str, row_id: str, sid: str, uuid: str, src_cwd: str, pro
     # these sets. SINCE is when the launch started: a pid record begun at or after it is the process this
     # wake started.
     update_checkout(name)
-    known = {r.get("id") for r in rows if isinstance(r, dict) and r.get("name") == name}
+    known = {r.get("id") for r in rows if isinstance(r, dict) and r.get("name") == name and isinstance(r.get("id"), str)}
     known_sids = {d.get("sessionId") for d in fresh_pid_records(name)}
     since_ms = int(time.time() * 1000)
     out("waking   %-24s id %s in place (same session id and transcript, its saved launch options)\n" % (name, row_id))
@@ -7414,14 +7434,16 @@ def wake_in_place(name: str, row_id: str, sid: str, uuid: str, src_cwd: str, pro
                 done()
             return 0
         now = agents_json()
-        # A row whose id is not a string, listed only since the launch, is skipped: it cannot be told apart.
+        # A row whose id is not a string is a copy: the start's refusal left no such row for the name, so it
+        # was listed only since the launch. It is reported by its id's JSON text, and nothing closes it.
         fresh = [r.get("id") for r in newest_first(now, name)
-                 if isinstance(r.get("id"), str) and r.get("id") not in known] if now else []
+                 if not isinstance(r.get("id"), str) or r.get("id") not in known] if now else []
         fresh_sids = [d.get("sessionId") for d in recs if d.get("sessionId") != sid and d.get("sessionId") not in known_sids
                       and is_number(d.get("startedAt")) and d["startedAt"] >= since_ms]
         if fresh or fresh_sids:
             out("copy     %-24s the wake started a COPY as id %s; id %s did not come back. Nothing was closed: "
-                "decide which to keep (`down` the other)\n" % (name, jq_str(fresh[0] if fresh else fresh_sids[0]), row_id))
+                "decide which to keep (`down` the other)\n"
+                % (name, copy_id_text(fresh[0]) if fresh else jq_str(fresh_sids[0]), row_id))
             return 1
         if waited >= limit:
             break

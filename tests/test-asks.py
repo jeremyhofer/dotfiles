@@ -949,18 +949,46 @@ def _launched_or_closed(fleet):
     return [ln for ln in lines if ln.startswith("--bg") or ln.startswith("rm ")]
 
 
+def _repo_calls(fleet):
+    """A `fleet-repo` that logs its arguments, so a case can show the checkout update ran or did not."""
+    log = fleet.T / "fleet-repo.log"
+    stub = fleet.T / "fleet-repo-stub"
+    stub.write_text('#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s"\n' % log)
+    stub.chmod(0o755)
+    fleet.mp.setenv("FLEET_REPO_CMD", str(stub))
+    return lambda: log.read_text().splitlines() if log.exists() else []
+
+
+REMEDY = "Find it with `claude agents --all --json`"
+
+
+# The control for the refusal cases: the same seat, with no such row, does update its checkout through the
+# stub, so an empty log in a refusal case means the refusal came first.
+def test_a_wake_of_a_resumable_seat_runs_the_checkout_update(fleet):
+    _resumable(fleet)
+    calls = _repo_calls(fleet)
+    fleet.fc("resume", "gamma-canonical")
+    assert [c for c in calls() if c.startswith("update ")], calls()
+
+
 # A row whose id is not a string can't be told apart, globbed for a transcript or closed by id, so the
-# whole verb is refused where the sessions list is first read, before anything is launched or closed.
+# whole verb is refused where the sessions list is first read, before the checkout update and before
+# anything is launched or closed. A dry run is refused too.
 @pytest.mark.parametrize("started", [9500, 500], ids=["newest", "not-newest"])
-@pytest.mark.parametrize("verb", [(), ("--fork",)], ids=["wake", "fork"])
+@pytest.mark.parametrize("verb", [(), ("--fork",), ("--dry-run",), ("--fork", "--dry-run")],
+                         ids=["wake", "fork", "wake-dry-run", "fork-dry-run"])
 def test_resume_refuses_a_seat_with_a_row_whose_id_is_not_a_string(fleet, verb, started):
     _answered(fleet, "gamma-canonical", "which of the two should it be?")
     _resumable(fleet)
+    calls = _repo_calls(fleet)
     fleet.live_row(ODD, "gamma-canonical", "working", "s-odd", startedAt=started)
     fleet.mp.setenv("FORK_NEW_ID", "rs000009")
     fleet.mp.setenv("FORK_NEW_NAME", "gamma-canonical")
     r = fleet.fc("resume", "gamma-canonical", *verb)
     assert r.status == 1 and "REFUSED" in r.out and ODD_TEXT in r.out, r
+    assert REMEDY in r.out and "claude rm" not in r.out and "may be a running session" in r.out, r
+    assert "would wake" not in r.out and "would resume" not in r.out, r
+    assert calls() == [], "refused before the checkout update"
     assert _launched_or_closed(fleet) == [], "nothing is launched or closed"
     assert _agent_ids(fleet) == {'"rs000001"', json.dumps(ODD)}
     assert _shown_count(fleet, "gamma-canonical") == 0
@@ -974,9 +1002,62 @@ def test_resume_refuses_a_seat_whose_only_row_has_an_id_that_is_not_a_string(fle
     fleet.mp.setenv("FLEET_RESUME_WAIT", "0")
     fleet.mp.setenv("FORK_NEW_ID", "rs000009")
     fleet.mp.setenv("FORK_NEW_NAME", "gamma-canonical")
+    calls = _repo_calls(fleet)
     r = fleet.fc("resume", "gamma-canonical", "--fork")
-    assert r.status == 1 and "REFUSED" in r.out and ODD_TEXT in r.out, r
+    assert r.status == 1 and "REFUSED" in r.out and ODD_TEXT in r.out and REMEDY in r.out, r
+    assert calls() == [], "refused before the checkout update"
     assert _launched_or_closed(fleet) == [], "nothing is launched or closed"
+
+
+# A row with no id, or a null id, is refused the same way (provisional): whether Claude Code lists one
+# while a session starts was not checked.
+@pytest.mark.parametrize("bare", [True, False], ids=["no-id", "null-id"])
+def test_resume_refuses_a_seat_with_a_row_with_no_id_or_a_null_id(fleet, bare):
+    _resumable(fleet)
+    calls = _repo_calls(fleet)
+    fleet.live_row(None, "gamma-canonical", "working", "s-null", startedAt=500)
+    if bare:
+        fleet.edit_rows(lambda r: r.pop("id") if "id" in r and r["id"] is None else None)
+    r = fleet.fc("resume", "gamma-canonical", "--fork")
+    assert r.status == 1 and "REFUSED" in r.out and "(null)" in r.out and "a missing or null id counts" in r.out, r
+    assert calls() == [] and _launched_or_closed(fleet) == [], r
+
+
+# The live check comes before the refusal: a running seat is named as running, with "Attach instead",
+# whatever else is listed for it, and a fork of it is refused as a fork of a live seat.
+@pytest.mark.parametrize("verb", [(), ("--fork",)], ids=["wake", "fork"])
+def test_a_running_seat_with_a_row_whose_id_is_not_a_string_is_named_as_running(fleet, verb):
+    proc = subprocess.Popen(["sleep", "60"])
+    try:
+        fcq._resume_row(fleet, "gamma-canonical", proc.pid)
+        fleet.write_snapshot(5, "gamma-canonical", "stopped", "listed (done), but no live pid record (fixture)")
+        fleet.live_row(ODD, "gamma-canonical", "working", "s-odd", startedAt=500)
+        r = fleet.fc("resume", "gamma-canonical", *verb)
+    finally:
+        proc.kill()
+        proc.wait()
+    assert "id is not a string" not in r.out and "is already running (pid %d)" % proc.pid in r.out, r
+    assert "Attach instead" in r.out and "claude attach rs000001" in r.out, r
+    assert r.status == (1 if verb else 0), r
+    assert _launched_or_closed(fleet) == [], "nothing is launched or closed"
+
+
+# A row of another seat that carries this session's id has an id that is not a string: the start's live
+# check and the fork's close listing both read it, through self_row_ids, and neither crashes on it.
+@pytest.mark.parametrize("verb", [(), ("--fork",)], ids=["wake", "fork"])
+def test_resume_reads_past_another_seats_row_with_this_sessions_id_and_an_odd_id(fleet, verb):
+    _answered(fleet, "gamma-canonical", "which of the two should it be?")
+    _resumable(fleet)
+    fleet.live_row(["a"], "beta-canonical", "working", "s-self", startedAt=500)
+    fleet.mp.setenv("CLAUDE_CODE_SESSION_ID", "s-self")
+    fleet.mp.setenv("FORK_NEW_ID", "rs000009")
+    fleet.mp.setenv("FORK_NEW_NAME", "gamma-canonical")
+    r = fleet.fc("resume", "gamma-canonical", *verb)
+    assert "Traceback" not in r.out and "REFUSED" not in r.out, r
+    assert r.status == 0, r
+    if verb:
+        assert "id rs000009 (was rs000001)" in r.out, r
+    assert '["a"]' in _agent_ids(fleet), "another seat's row is never closed"
 
 
 def test_a_fork_leaves_listed_a_row_whose_id_is_not_a_string_that_appears_after_the_launch(fleet):
@@ -988,13 +1069,14 @@ def test_a_fork_leaves_listed_a_row_whose_id_is_not_a_string_that_appears_after_
     fleet.mp.setenv("LAUNCH_ODD_NAME", "gamma-canonical")
     r = fleet.fc("resume", "gamma-canonical", "--fork")
     assert r.status == 0 and "id rs000009 (was rs000001)" in r.out, r
-    assert "id %s is not a string; left listed" % ODD_TEXT in r.out, r
+    assert "id %s is not a string; left listed, and it may be a running session" % ODD_TEXT in r.out, r
     assert not [ln for ln in _launched_or_closed(fleet) if ln.startswith("rm ") and "not" in ln], "never closed"
     ids = _agent_ids(fleet)
     assert json.dumps(ODD) in ids and '"rs000009"' in ids and '"rs000001"' not in ids, ids
 
 
-def test_a_wake_skips_a_row_whose_id_is_not_a_string_that_appears_after_the_launch(fleet):
+# The start's refusal leaves no such row for the name, so one listed after the launch is new: a copy.
+def test_a_wake_reports_as_a_copy_a_row_whose_id_is_not_a_string_that_appears_after_the_launch(fleet):
     _answered(fleet, "gamma-canonical", "which of the two should it be?")
     _resumable(fleet)
     fleet.mp.setenv("WAKE_NO_PROCESS", "1")
@@ -1002,8 +1084,18 @@ def test_a_wake_skips_a_row_whose_id_is_not_a_string_that_appears_after_the_laun
     fleet.mp.setenv("LAUNCH_ODD_NAME", "gamma-canonical")
     r = fleet.fc("resume", "gamma-canonical")
     assert "Traceback" not in r.out, r
-    assert r.status == 1 and "no copy appeared" in r.out, r
+    assert r.status == 1 and "the wake started a COPY as id %s; id rs000001 did not come back" % ODD_TEXT in r.out, r
+    assert "no copy appeared" not in r.out, r
+    assert not [ln for ln in _launched_or_closed(fleet) if ln.startswith("rm ")], "nothing is closed"
+    assert json.dumps(ODD) in _agent_ids(fleet)
     assert _shown_count(fleet, "gamma-canonical") == 0
+
+
+def test_the_resume_help_states_the_refusal_and_the_rows_left_listed(fleet):
+    r = fleet.fc("--help")
+    text = " ".join(r.out.split())
+    assert "listed row whose id is not a string (a missing or null id counts) is refused" in text, r
+    assert "a fork leaves it listed and says it may be running" in text, r
 
 
 def test_a_wake_is_not_confirmed_by_another_row_that_was_there_before(fleet):

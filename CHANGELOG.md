@@ -76,22 +76,35 @@ line too. When the director answers after a `--spoke-to-me` answer, `show`, the 
 `answer` say that it replaces the earlier one. The help no longer says an answered question is never
 answered again: a second answer is refused except the director's after a `--spoke-to-me` one.
 
-Five faults were then fixed (all in `asks --help`). A record nested thousands deep exhausted the stack in the
-surrogate scrub. It stopped every verb, and a seat started without its answers. The scrub is now a loop, and any fault in
-reading one line skips only that line, with the warning naming the file and line. `resume --fork` showed the
-answers and marked them shown once a row that was new appeared. It now shows them in the fork's start text
-and never marks them shown, so the next `up`, `refresh` or wake shows them again. A repeated answer costs a
-line, and a lost one costs the human's answer. The fork's new session is only a row with a string id that
-wasn't listed before the launch. `resume` refuses a seat with a listed row whose id isn't a string, with or
-without `--fork`, before anything is launched or closed. Such a row that appears after the launch is never
-the new session, and a fork leaves it listed. No lock keeps a second fork or a refresh of the same name out
-of a fork's window. The window runs from its read of the list before the launch to its close listing. A row one of them starts before
-the poll counts as new, and the fork's own session may then be closed. A row one of them starts after the
-poll is closed by the fork, and that call's session is lost. The whole id rule is stated in the help, here and in the tool
-reference: a record whose id is over 100 characters, holds whitespace or a control character, or has a
-leading "-" is skipped with a warning. One function now decides whether an answer replaces the earlier
-`--spoke-to-me` one, so the director's `answer` no longer prints the note where `show` does not (a seat's
-answer stamped later than the director's). The cut marker in the `clip` docstring now reads `…`.
+Five faults were then fixed, those in `asks` stated in `asks --help` and those in `resume` in
+`fleet-canonicals --help`. A record nested thousands deep exhausted the stack in the
+surrogate scrub. It stopped every verb, and a seat started without its answers. The scrub is now a loop, and
+any fault in reading one line skips only that line, with the warning naming the file and line. The whole id
+rule is stated in `asks --help` and in the tool reference. A record is skipped with a warning when its id is
+over 100 characters, holds whitespace or a control character, or has a leading "-".
+
+One function now decides whether an answer replaces the earlier `--spoke-to-me` one. So the director's
+`answer` no longer prints the note where `show` does not (a seat's answer stamped after the director's). The
+cut marker in the `clip` docstring now reads `…`. `resume --fork` showed the answers and marked them shown
+once a row that was new appeared. It now shows them in the fork's start text and never marks them shown, so
+the next `up`, `refresh` or wake shows them again. A repeated answer costs a line, and a lost one costs the
+human's answer.
+
+`resume` and a row whose id isn't a string, stated in `fleet-canonicals --help` under `resume`. The fork's
+new session is only a row with a string id that wasn't listed before the launch. `resume` refuses a seat
+with a listed row whose id isn't a string. It refuses with or without `--fork`, and a dry run too, before
+anything is launched or closed. A row with no id, or a null id, is refused the same way (provisional).
+Whether Claude Code lists such a row while a session starts was not checked.
+
+A running seat is named as running, with "Attach instead", before the refusal is checked. The refusal names
+`claude agents --all --json` to find the row, since this tool cannot close it by id. Such a row that
+appears after the launch is never the new session. A wake reports it as a copy, by its id's JSON text. A
+fork leaves it listed and says it may be a running session.
+
+No lock keeps a second fork or a refresh of the same name out of a fork's window. The window runs from its
+read of the list before the launch to its close listing. A row one of them starts before the poll counts as
+new, and the fork's own session may then be closed. A row one of them starts after the poll is closed by the
+fork, and that call's session is lost.
 
 ## 2026-12-17 (the register's new form: `register`, `register-lint`, `adr-lint`, `doc-lint`; nothing to do)
 
