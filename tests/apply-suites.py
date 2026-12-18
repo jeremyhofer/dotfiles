@@ -19,6 +19,12 @@
     python3 tests/apply-suites.py audit        those two runs in this tree; what `nightly` runs in its clone
     python3 tests/apply-suites.py run SUITE... the named suites, uncached, their whole output here: the
                                                way to run one by hand (`test-x.sh`, `suite-x` or `x`)
+    python3 tests/apply-suites.py nested-data [ROOT]
+                                               the nested chezmoi data files `pre` refuses, one per
+                                               line, under ROOT (default: this source tree); exit 1
+                                               when there is one, 0 when none, 2 when it cannot
+                                               answer. Tests nothing. dotfiles-apply runs it on each
+                                               machine before an apply.
 
 chezmoi reaches `pre` and `post` through tests/pre-apply.sh (`hooks.apply.pre`) and
 tests/post-apply.sh (`hooks.apply.post`), both wired in .chezmoi.toml.tmpl. chezmoi aborts the apply
@@ -1083,6 +1089,24 @@ def shadowing_data(src: Path) -> list:
     return found
 
 
+def nested_data(root: Path) -> int:
+    """`nested-data [ROOT]`: shadowing_data(ROOT), one finding per line on stdout. Exit 1 when there
+    is one, 0 when none, 2 when ROOT is not a directory or a file under it cannot be read. A caller
+    that reads the exit status alone (dotfiles-apply, over SSH) tells an answer from a failure to
+    answer: an older apply-suites.py without this command exits 2 with its usage line."""
+    if not root.is_dir():
+        print(f"apply-suites: nested-data: {root} is not a directory", file=sys.stderr)
+        return 2
+    try:
+        found = shadowing_data(root.resolve())
+    except OSError as e:
+        print(f"apply-suites: nested-data: cannot read the source tree: {e}", file=sys.stderr)
+        return 2
+    for line in found:
+        print(line)
+    return 1 if found else 0
+
+
 def pre() -> int:
     ledger("start")
     # `post` reports this apply's counts from the pre profile; a pre that skips must leave none.
@@ -1932,8 +1956,10 @@ def main(argv: list) -> int:
         return audit()
     if argv[:1] == ["run"] and len(argv) > 1:
         return run_named(argv[1:])
+    if argv[:1] == ["nested-data"] and len(argv) <= 2:
+        return nested_data(Path(argv[1]) if len(argv) == 2 else SRC)
     print("usage: apply-suites.py pre | post [--run] | check [--all] | land | nightly | audit"
-          " | run SUITE...", file=sys.stderr)
+          " | run SUITE... | nested-data [ROOT]", file=sys.stderr)
     return 2
 
 

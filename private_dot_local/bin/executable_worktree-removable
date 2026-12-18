@@ -1,0 +1,230 @@
+#!/usr/bin/env python3
+"""worktree-removable -- which linked worktrees of a repository may be removed, and the command for each.
+
+    worktree-removable [REPO...]    each REPO (default: the repository of the current directory)
+
+Read-only: it removes nothing, fetches nothing and writes nothing.
+
+A linked worktree may be removed when both hold:
+  - its tree is clean: `git status` shows no staged, unstaged or untracked entry, an untracked
+    sandbox placeholder aside (the rule `land` applies: a device file of any name, or an empty
+    unwritable file under a name a Claude Code sandbox masks);
+  - its work is elsewhere: its HEAD is an ancestor of the default branch, or `git cherry` finds
+    every commit of its branch already there (a cherry-picked landing), or `origin` holds its branch
+    at its HEAD or past it (read with `git ls-remote`; the remote-tracking ref as last fetched when
+    origin cannot be reached, which the line says).
+A locked worktree, and one whose directory is gone, is kept.
+
+Output, for each REPO: one line naming it, then for each removable worktree its path, its branch
+and why its work is elsewhere, and on the next line the removal command to run from REPO, as a
+command of its own: `wt remove --no-hooks --foreground <branch>`, or `git worktree remove <path>`
+for a worktree with no branch. Then one line per kept worktree with the reason, and a count.
+
+Exit: 0 when it answered (whatever it listed); 2 on a usage error or a REPO that is not a git
+repository. The default branch is origin's HEAD where it is set, else `main`.
+"""
+import os
+import stat
+import subprocess
+import sys
+
+GIT = os.environ.get("WORKTREE_REMOVABLE_GIT", "git")
+
+# The names a Claude Code sandbox masks with a placeholder, as a path ending; the same list as
+# land's PLACEHOLDER_NAMES (private_dot_local/bin/executable_land), whose rule this applies.
+PLACEHOLDER_NAMES = (".bashrc", ".bash_profile", ".zshrc", ".zprofile", ".profile", ".gitconfig",
+                     ".gitmodules", ".ripgreprc", ".mcp.json", ".claude/settings.json",
+                     ".claude/settings.local.json")
+
+
+class NotARepo(Exception):
+    pass
+
+
+def git(where, *args):
+    return subprocess.run([GIT, "-C", where, *args], capture_output=True, text=True,
+                          stdin=subprocess.DEVNULL)
+
+
+def out(where, *args):
+    r = git(where, *args)
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def placeholder(root, name):
+    path = os.path.join(root, name)
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    if stat.S_ISCHR(st.st_mode) or stat.S_ISBLK(st.st_mode):
+        return True
+    if not any(name == p or name.endswith("/" + p) for p in PLACEHOLDER_NAMES):
+        return False
+    return stat.S_ISREG(st.st_mode) and st.st_size == 0 and not st.st_mode & 0o222
+
+
+def dirty(path):
+    """The entries that keep `path` from being its HEAD's tree, placeholders aside; None when git
+    cannot read it."""
+    r = git(path, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames")
+    if r.returncode != 0:
+        return None
+    found = []
+    for entry in r.stdout.split("\0"):
+        if not entry:
+            continue
+        code, name = entry[:2], entry[3:]
+        if code != "??" or not placeholder(path, name):
+            found.append(name)
+    return found
+
+
+def worktrees(repo):
+    """The linked worktrees: dicts of path, head, branch (or None), locked, prunable."""
+    r = git(repo, "worktree", "list", "--porcelain")
+    if r.returncode != 0:
+        raise NotARepo(r.stderr.strip())
+    found, cur = [], None
+    for line in r.stdout.splitlines() + [""]:
+        if line.startswith("worktree "):
+            cur = {"path": line[len("worktree "):], "head": "", "branch": None,
+                   "locked": False, "prunable": False, "bare": False}
+        elif cur is None:
+            continue
+        elif line.startswith("HEAD "):
+            cur["head"] = line[5:]
+        elif line.startswith("branch refs/heads/"):
+            cur["branch"] = line[len("branch refs/heads/"):]
+        elif line == "bare":
+            cur["bare"] = True
+        elif line.startswith("locked"):
+            cur["locked"] = True
+        elif line.startswith("prunable"):
+            cur["prunable"] = True
+        elif line == "":
+            found.append(cur)
+            cur = None
+    return found[1:]  # the first entry is the main worktree
+
+
+def default_branch(repo):
+    ref = out(repo, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
+    return ref.rsplit("/", 1)[-1] if ref else "main"
+
+
+def origin_heads(repo):
+    """{branch: sha} on origin, and whether it was read live (False: the remote-tracking refs)."""
+    r = git(repo, "ls-remote", "--heads", "origin")
+    if r.returncode == 0:
+        heads = {}
+        for line in r.stdout.splitlines():
+            sha, _, ref = line.partition("\t")
+            if ref.startswith("refs/heads/"):
+                heads[ref[len("refs/heads/"):]] = sha
+        return heads, True
+    heads = {}
+    for line in out(repo, "for-each-ref", "--format=%(objectname) %(refname)",
+                    "refs/remotes/origin/").splitlines():
+        sha, _, ref = line.partition(" ")
+        name = ref[len("refs/remotes/origin/"):]
+        if name != "HEAD":
+            heads[name] = sha
+    return heads, False
+
+
+def ancestor(repo, a, b):
+    return git(repo, "merge-base", "--is-ancestor", a, b).returncode == 0
+
+
+def elsewhere(repo, wt, target, heads, live):
+    """Why this worktree's work is elsewhere, or None."""
+    head, branch = wt["head"], wt["branch"]
+    if out(repo, "rev-parse", "--verify", "--quiet", target) and ancestor(repo, head, target):
+        return f"landed: in {target}"
+    if branch and out(repo, "rev-parse", "--verify", "--quiet", target):
+        r = git(repo, "cherry", target, branch)
+        lines = r.stdout.splitlines()
+        if r.returncode == 0 and lines and all(l.startswith("-") for l in lines):
+            return f"landed: every commit already in {target}"
+    if branch and branch in heads:
+        theirs = heads[branch]
+        how = "" if live else ", as last fetched"
+        if theirs == head:
+            return f"on origin{how}"
+        if out(repo, "cat-file", "-t", theirs) == "commit" and ancestor(repo, head, theirs):
+            return f"on origin, which is past it{how}"
+    return None
+
+
+def assess(repo):
+    """(removable, kept): lists of (worktree, reason)."""
+    target = default_branch(repo)
+    heads, live = origin_heads(repo)
+    removable, kept = [], []
+    for wt in worktrees(repo):
+        if wt["bare"] or wt["branch"] == target:
+            continue  # a bare container's root, or the default branch's own worktree
+        if wt["prunable"] or not os.path.isdir(wt["path"]):
+            kept.append((wt, "its directory is gone (`git worktree prune` clears the entry)"))
+            continue
+        if wt["locked"]:
+            kept.append((wt, "locked"))
+            continue
+        d = dirty(wt["path"])
+        if d is None:
+            kept.append((wt, "git cannot read its status"))
+            continue
+        if d:
+            more = f" and {len(d) - 3} more" if len(d) > 3 else ""
+            kept.append((wt, "not clean: " + ", ".join(d[:3]) + more))
+            continue
+        why = elsewhere(repo, wt, target, heads, live)
+        if why is None:
+            kept.append((wt, f"its work is on neither {target} nor origin"))
+            continue
+        removable.append((wt, why))
+    return removable, kept
+
+
+def removal(wt):
+    if wt["branch"]:
+        return f"wt remove --no-hooks --foreground {wt['branch']}"
+    return f"git worktree remove {wt['path']}"
+
+
+def main(argv):
+    if argv[:1] in (["-h"], ["--help"]):
+        print(__doc__)
+        return 0
+    if any(a.startswith("-") for a in argv):
+        print(__doc__.split("\n\n")[1], file=sys.stderr)
+        return 2
+    repos = argv or ["."]
+    status = 0
+    for given in repos:
+        root = out(given, "rev-parse", "--show-toplevel") if os.path.isdir(given) else ""
+        if not root:
+            print(f"worktree-removable: {given}: not a git repository", file=sys.stderr)
+            status = 2
+            continue
+        common = out(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        main_root = os.path.dirname(common) if common.endswith("/.git") else root
+        try:
+            removable, kept = assess(main_root)
+        except NotARepo as e:
+            print(f"worktree-removable: {given}: {e}", file=sys.stderr)
+            status = 2
+            continue
+        print(f"{main_root}: run each removal from here, as a command of its own")
+        for wt, why in removable:
+            print(f"  removable  {wt['path']}  [{wt['branch'] or 'no branch'}]  {why}")
+            print(f"             {removal(wt)}")
+        for wt, why in kept:
+            print(f"  kept       {wt['path']}  [{wt['branch'] or 'no branch'}]  {why}")
+        print(f"  {len(removable)} removable, {len(kept)} kept")
+    return status
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
