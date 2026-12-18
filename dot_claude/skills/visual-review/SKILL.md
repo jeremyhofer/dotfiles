@@ -1,6 +1,6 @@
 ---
 name: visual-review
-description: Use before claiming any UI or frontend change looks right, is done, or "looks good" — and whenever running Playwright or any browser automation. Covers rendering the page headless with `ui-shot`, why a full-page screenshot cannot show a 1px border, cropping to the changed region at native scale, probing computed styles when something looks off, the headless-only rule plus the headless debugging path (screenshots, request instrumentation, trace-after-the-fact), and how to show a capture to the user so it appears on every client they read from (SendUserFile, `proactive`, no `display`). Fires on "does this look right", "screenshot the page", "check the UI", `playwright`, `--headed`, `--ui`, `--debug`, and on any CSS/layout/token change.
+description: Use before building a screen, and before claiming any UI or frontend change looks right, is done, or "looks good" — and whenever running Playwright or any browser automation. Covers rendering the page headless with `ui-shot`, why a full-page screenshot cannot show a 1px border, cropping to the changed region at native scale, probing computed styles when something looks off, the headless-only rule plus the headless debugging path (screenshots, request instrumentation, trace-after-the-fact), and how to show a capture to the user so it appears on every client they read from (SendUserFile, `proactive`, no `display`). Fires on "does this look right", "screenshot the page", "check the UI", `playwright`, `--headed`, `--ui`, `--debug`, and on any CSS/layout/token change.
 ---
 
 # Visual review
@@ -9,6 +9,8 @@ description: Use before claiming any UI or frontend change looks right, is done,
 
 For any UI change: **render the live page, look at it critically, and judge it from a crop of the
 changed region at native scale before saying it is done.** Mandatory, not optional.
+
+Before you build or change a screen, see how the leading products in its field do it, and bring the user the comparison. Design it for low vision and screen readers too.
 
 ```sh
 ui-shot <url> --selector '.changed-thing' --probe '.changed-thing'
@@ -71,10 +73,10 @@ machine excludes from the sandbox. `ui-shot` adds no flag for this.
 
 ## Headless only — for any browser automation, not just ui-shot
 
-**Never run Playwright (or anything else) in a mode that opens visible windows without asking
-first**: no `--headed`, `--ui`, `--debug`, or `--trace=on` during a run. Windows appear on whoever's
-screen, at a moment they did not choose; the incident was six browser windows at bedtime. The same
-goes for anything else loud or long: say what it will do and get a yes first.
+**Run Playwright headless. Before a run that opens visible windows (`--headed`, `--ui`, `--debug`,
+or `--trace=on` during a run), say so.** Then go ahead: no yes is needed. Windows appear on
+whoever's screen, at a moment they did not choose; the incident was six browser windows at bedtime.
+The same goes for anything else loud or long: say what it will do, then go ahead.
 
 ### Debugging a failing e2e test without a visible browser
 

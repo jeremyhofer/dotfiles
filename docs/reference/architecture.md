@@ -52,11 +52,11 @@ generic machine.
 | `~/.ssh/config` | `Include ~/.dotlocal/ssh/config`: hosts and keys | only the generic `Host *` defaults |
 | `Brewfile` | evaluates `~/.dotlocal/Brewfile.role` | the base packages only |
 | `bootstrap-mac.sh` | runs `~/.dotlocal/bootstrap.d/*.sh` in order, after the apply | reports "core only" |
-| `~/.claude/CLAUDE.md` | imports `~/.dotlocal/claude/CLAUDE.md` | Claude Code skips the import; the generic standards stand alone |
+| `~/.claude/CLAUDE.md` | imports `~/.dotlocal/claude/CLAUDE.md` last, unless the machine sets `startFileImport = false` | Claude Code skips the import; the start file stands alone |
 | `~/.claude/settings.json` | runs `~/.dotlocal/claude/settings-declared` for the domain's keys | the base's keys only |
 | Skills | each reads `~/.dotlocal/skills/<skill>.md` for the domain's specifics | the generic procedure |
 | `skill-externals-sync` (after every apply) | `~/.dotlocal/skill-externals.yaml`: the domain's own pinned skills, fetched with git | only the base's skills and its public pinned ones |
-| `context-footprint` | `~/.dotlocal/context-budget`: the domain's token budget for always-on context | the default budget, 25000 |
+| `context-footprint` | `~/.dotlocal/context-budget`: the domain's token budget for the context every session loads | the default budget, 25000 |
 | `tests/test-mise-installed.py` (every apply, where mise is active) | `~/.dotlocal/mise/required-files`: files the domain's mise setup needs on each machine | nothing is required beyond the base's own checks |
 | `git-secret-scan` (every commit) | `~/.dotlocal/git-secret-scan/<project>/gitleaksignore`: fingerprints of findings allowed in one project, every worktree of it; `rule-allowances.json` beside it: rules switched off in named paths, each with a reason | only the repository's own allowances |
 | `leak-guard`, `hook-doctor` | `~/.dotlocal/git-leak-*`: the terms to keep out, the private push destinations, a probe token | the guard passes every commit; hook-doctor reports `NOT-CONFIGURED` |
@@ -171,11 +171,14 @@ after it.
 
 ### Claude Code
 
-- **`~/.claude/CLAUDE.md`** holds the operating standards true on any machine, then imports the
-  rules behind them from `~/.claude/standards/` (one file per subject: verification, corrections,
-  autonomy, delegation, working style, sessions), `~/.claude/tooling.md` and the domain's fragment.
-  A domain's fragment adds rules of its own and does not restate these. Claude Code resolves imports at session start,
-  so the parts never drift from an assembled copy.
+- **`~/.claude/CLAUDE.md`** is the start file: the numbered rules every session loads, rendered from
+  `.chezmoitemplates/claude-start-file.md` and nothing else, with a marker line that `preserve-claude-md`
+  reads. A machine's chezmoi data fills and switches its lines (`startFile*`,
+  [`private-layer.md`](private-layer.md#the-start-file)). It ends with one import, the machine's own
+  `~/.dotlocal/claude/CLAUDE.md`, unless the machine sets `startFileImport = false`. Nothing else is
+  imported: `~/.claude/tooling.md` and `tooling-reference.md` are pages to look tools up in, and what a
+  task needs reaches a session through a skill or the repository's own file. Claude Code resolves
+  imports at session start.
 - **`~/.claude/settings.json`** is written by Claude Code itself at runtime (`/model`, `/config`,
   permission grants), so a managed copy would fight it. The `modify_` script receives the live file
   and merges in order: live, then the base's keys, then the domain's. It never declares `model`
@@ -183,10 +186,10 @@ after it.
   a merge would replace the whole array).
 - **Skills** in `~/.claude/skills/` are procedures an agent loads by name when their trigger
   applies. A machine excludes any it does not want with `skipSkills`.
-- **`~/.claude/tooling.md`** is the inventory of every tool this repository installs, one line each,
-  imported into every session's context; `tests/test-tooling-inventory.sh` fails when a tool is
-  missing from it. **`~/.claude/tooling-reference.md`** holds each tool's full entry and is read on
-  demand, never imported, so the always-on cost stays one line a tool.
+- **`~/.claude/tooling.md`** is the inventory of every tool this repository installs, one line each.
+  `tests/test-tooling-inventory.sh` fails when a tool is missing from it. **`~/.claude/tooling-reference.md`**
+  holds each tool's full entry. Both are pages to look things up in: no session loads them, and nothing
+  imports them.
 - **The status line** (`statusline-command.sh`) shows the model, directory, branch, context use and
   usage limits.
 
@@ -194,7 +197,8 @@ after it.
 
 Each tool in `private_dot_local/bin/` deploys to `~/.local/bin`; `tooling.md` lists them. Retiring
 one takes two edits: delete the source, and add its target to `.chezmoiremove`, or the deployed copy
-stays on `PATH`.
+stays on `PATH`. Name the file there, not a directory the source still deploys into: chezmoi then refuses
+the whole apply, and `tests/test-chezmoiremove.py` refuses the commit.
 
 ### Writing standard
 
@@ -213,7 +217,7 @@ when the rule and the list differ.
 | `tests/pre-apply.sh` | every `chezmoi apply` of the base, before anything is written | the fast tier and the `critical` slow suites through Nx, each replayed from Nx's cache when its inputs (its `tests/coverage.map` paths, tool versions, and whether it ran in a sandbox) did not change; a failure, or no usable Node, aborts the apply on every OS, keeps the report in `~/.local/state/dotfiles/pre-apply-<time>.log` (newest 5) and calls the alert hook; skipped, saying so, while the suites' tools are missing; writes `start`, `skipped` and `refused` to the apply ledger |
 | `tests/post-apply.sh` | every `chezmoi apply` of the base, after it, detached | the slow suites not declared `critical`, through Nx, uncached; a failure calls the machine's alert hook (`~/.config/dotfiles/alert`) and is written to `~/.local/state/dotfiles/post-apply.last`; writes `deployed` (before it detaches), then `post-pass` or `post-FAIL`, to the apply ledger (`apply-status` reads it) |
 | `tests/apply-suites.py land` | `land check`, before a change lands on `main` (`git config land.gate`) | first, where the clone's gate names one in `DOTFILES_LAND_MACOS_JOB`, a command that runs the suites on macOS for the head commit and prints its `run-id:` (the private layer's; a failure or no run id refuses the landing before any suite); then every suite through Nx, each replayed from Nx's cache when its inputs did not change (a tree whose commit hook passed replays in seconds), without the mutant tests; no uncached run and no input audit, which run nightly |
-| `tests/apply-suites.py nightly` | nightly at 03:30, on a Linux machine whose owner enabled the user timer `dotfiles-nightly-audit`; at 05:30 on a Mac whose config sets `nightlyAudit`, by the LaunchAgent `local.dotfiles.nightly-audit` | in a fresh clone of `main`: every suite uncached with the mutant tests (`RUN_MUTANTS=1`), then, on Linux only, `verify-task-io` over every cached suite (all but `test-mise-installed.py`): each run alone under an inotify watch, refusing a read its declared inputs do not cover (a Mac skips it and says so); blocks nothing; where the private layer deploys `~/.config/dotfiles/nightly-busy`, it first waits, at most an hour, while that hook names work loading the machine, and records what the hook names during the run (`ran beside: …`) in its result and alert; a failing suite, a gap, or a run that could not happen calls the alert hook; result in `~/.local/state/dotfiles/nightly-audit.last` |
+| `apply-suites.py nightly`, started from the copy `chezmoi apply` installs at `~/.local/libexec/dotfiles/apply-suites.py`, not from the checkout | nightly at 03:30, on a Linux machine whose owner enabled the user timer `dotfiles-nightly-audit`; at 05:30 on a Mac whose config sets `nightlyAudit`, by the LaunchAgent `local.dotfiles.nightly-audit` | in a fresh clone of `main`: every suite uncached with the mutant tests (`RUN_MUTANTS=1`), then, on Linux only, `verify-task-io` over every cached suite (all but `test-mise-installed.py`): each run alone under an inotify watch, refusing a read its declared inputs do not cover (a Mac skips it and says so); blocks nothing; where the private layer deploys `~/.config/dotfiles/nightly-busy`, it first waits, at most an hour, while that hook names work loading the machine, and records what the hook names during the run (`ran beside: …`) in its result and alert; a failing suite, a gap, or a run that could not happen calls the alert hook; result in `~/.local/state/dotfiles/nightly-audit.last` |
 | `secret-scan`, `leak-guard` | every commit and push, in every repository | plaintext secrets; a domain's private terms |
 | `setup/overlay-doctor` | after pulling or changing either layer | the private layer's required pieces, its reasons to be private, both layers owning one file, the manifest's schema; `--machine` assesses git, tools and Claude Code; `--triggers` runs only the trigger check, from the source, for the layer's opt-in commit gate |
 | `hook-doctor` | on entering a worktree, once a day | whether each configured hook is live there |

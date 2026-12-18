@@ -545,6 +545,14 @@ def test_wait_usage_errors(isolated):
     assert slot("wait", "extra").returncode == 2
 
 
+def test_the_help_of_request_says_it_is_for_timing_alone(isolated):
+    r = slot("--help")
+    flat = " ".join(r.stdout.split())
+    assert r.returncode == 0, r.stderr
+    assert ("Only for a timing measurement. Checks, tests, builds and browser runs take no slot."
+            in flat), flat[:400]
+
+
 def test_unknown_command_and_option_are_usage_errors(isolated):
     assert slot("frob").returncode == 2
     assert slot("status", "--frob").returncode == 2

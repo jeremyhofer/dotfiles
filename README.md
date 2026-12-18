@@ -66,7 +66,7 @@ what each one costs, and the choices I reversed.
 | Shell | zsh with oh-my-zsh, tmux, and a prompt that tags which machine you're on. Ghostty, and sway or i3 on Linux |
 | Editor | Neovim on LazyVim, with diagram, PDF and LaTeX rendering |
 | Git | delta, shared defaults, and hooks that run in every repository: a secret scan, the leak guard, an American-spelling check, a repository's own tracked gates, and a co-author trailer for commits an AI agent made |
-| Claude Code | operating standards, a settings merge that coexists with the app writing the same file, sandbox grants for the base's own tools, a status line, and about thirty skills loaded on demand |
+| Claude Code | a start file of numbered rules that every session loads, a settings merge that coexists with the app writing the same file, sandbox grants for the base's own tools, a status line, and about thirty skills loaded on demand |
 | Tools | about seventy: linters for docs, comments, decision records, agent context files and work registers, doctors for a machine's private layer, git hooks and agent memory, a knowledge-base CLI, and worktree and checkout helpers. The full list is [`dot_claude/tooling.md`](dot_claude/tooling.md) |
 | Tests | a suite per tool and script, run on every commit that touches one and around every apply |
 
@@ -140,7 +140,7 @@ Most pieces are plain files you can read and copy without chezmoi.
 | Git hooks configured once in `~/.gitconfig` | a secret scan in every repository, fresh clones included | [`dot_gitconfig`](dot_gitconfig) |
 | A leak guard for your own private vocabulary | internal names and ids staying out of public repositories | `private_dot_local/bin/executable_leak-guard` |
 | Merging into a file an app also writes | keeping your keys in a file the app rewrites at runtime | [`dot_claude/modify_settings.json.tmpl`](dot_claude/modify_settings.json.tmpl) |
-| Agent standards as versioned files, each rule with its reason | the same agent rules on every machine | [`dot_claude/`](dot_claude/) |
+| Agent rules as one versioned start file, filled and switched per machine by data | the same agent rules on every machine | [`.chezmoitemplates/claude-start-file.md`](.chezmoitemplates/claude-start-file.md) |
 | A changelog of actions, not commits | a machine that knows what it has to do after a pull | [`CHANGELOG.md`](CHANGELOG.md) |
 
 [`replacing-your-own-tooling.md`](docs/reference/replacing-your-own-tooling.md) covers moving your

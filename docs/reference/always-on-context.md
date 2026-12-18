@@ -15,6 +15,10 @@ matter. This page records the outcome of trimming that context on one setup, in 
 The lists are kept as trims land. They are written so they apply to any machine with this base, so
 the same audit can be run elsewhere.
 
+**Dated record.** The rows below name the standards files and the tool list as they were when each trim
+landed. Those files were retired on 2026-12-17: `~/.claude/CLAUDE.md` is now the start file, and nothing
+imports the tool lists. A row stays as the history of what was cut and why.
+
 ## The test
 
 A rule earns a place in always-on context only if **its failure is invisible from inside the task**:

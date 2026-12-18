@@ -25,9 +25,10 @@
 # local.dotfiles.machine-snapshot; the loader boots the old one out. Drop once every Mac has applied.
 Library/LaunchAgents/com.jeremyhofer.machine-snapshot.plist
 
-# fleet-canonicals' bash body removed 2026-12-01: the tool is one Python file now, and the directory
-# held only that script. Nothing else reads the deployed copy; without this line it would linger.
-.local/share/fleet-canonicals
+# fleet-canonicals' bash body removed 2026-12-01: the tool is one Python file now. Nothing else reads the
+# deployed copy; without this line it would linger. The line names the file and not its directory, which holds
+# seat-lines.md since 2026-12-17: chezmoi refuses a target that is both removed and deployed.
+.local/share/fleet-canonicals/fleet-canonicals.sh
 
 # scratch-expiring's daily notice retired 2026-12-07: the owner wants no notice of scratch cleanup;
 # the report stays for the hub's park step. run_onchange_after_start-user-timers.sh stops the timer
@@ -35,3 +36,8 @@ Library/LaunchAgents/com.jeremyhofer.machine-snapshot.plist
 .config/systemd/user/scratch-expiring.service
 .config/systemd/user/scratch-expiring.timer
 .config/systemd/user/timers.target.wants/scratch-expiring.timer
+
+# The standards files retired 2026-12-17: ~/.claude/CLAUDE.md is the start file now, and nothing imports
+# these. Deleting them from the source does NOT remove them from a machine, and a deployed copy would
+# keep being read by anyone who opens it. The directory goes whole.
+.claude/standards

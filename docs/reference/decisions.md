@@ -363,20 +363,24 @@ Most changes here are made by Claude Code sessions working with me: 808 of the 8
 move to chezmoi carry an AI co-author trailer, as of 2026-12-02. So the agent is configured like
 everything else, from versioned files.
 
-Guidance goes in [`dot_claude/CLAUDE.md.tmpl`](../../dot_claude/CLAUDE.md.tmpl) and
-[`dot_claude/standards/`](../../dot_claude/standards/). Agents and subagents can ignore prose, so
+Guidance that every session needs goes in one short start file,
+[`.chezmoitemplates/claude-start-file.md`](../../.chezmoitemplates/claude-start-file.md), which
+[`dot_claude/CLAUDE.md.tmpl`](../../dot_claude/CLAUDE.md.tmpl) deploys as `~/.claude/CLAUDE.md`. Agents and subagents can ignore prose, so
 anything that has to be obeyed goes in settings, the sandbox or hooks. Procedures go in skills,
 which load by name when a situation calls for them.
 
-The standards record the incident behind each rule. The first one, verify before asserting, came out
-of thirteen false greens across two of my projects in three weeks: a check counts as evidence only
-after it's been seen to fail on a deliberate defect.
+The first rule, check a claim yourself before you state it, came out of thirteen false greens across
+two of my projects in three weeks: a check counts as evidence only after it's been seen to fail on a
+deliberate defect. Until 2026-12-17 the incident behind each rule was written beside it, in standards
+files that every session also loaded; the start file keeps the rules and leaves the incidents to the
+skills that need them.
 
 Always-on context costs tokens on every request, so it's on a budget. `context-footprint` measures
 it, and in September a session loaded about 29,400 tokens against a 25,000 budget, so rules moved
 out of the always-on set. A rule only goes always-on if its failure can't be noticed from inside the
-task. Procedures that a situation announces go in skills. A domain's own always-on rules live in a
-knowledge base (`kb`) and are generated into one file every session imports.
+task. Procedures that a situation announces go in skills. A domain's own rules go in one file the start
+file imports last, or in none (`startFileImport = false`). A domain that keeps a knowledge base (`kb`)
+no longer has it generated into a file every session imports.
 
 What else I looked at: distributing config as Claude Code plugins (not available on my managed work
 machine), copying config into each project (the drift I was trying to fix), and memory databases

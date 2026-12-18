@@ -5,7 +5,7 @@ description: Use before sending any cross-session message to another long-lived 
 
 # Cross-session coordination: whether, to whom, and how
 
-Terms: **canonical**: a long-lived named session that owns one project (or one asset) and its queue; whoever holds the name holds the role. **Peer**: another canonical. **Hub**: the director, the standard seat that coordinates across projects. Every setup has one once its fleet record declares it; its name is `director-canonical` unless the domain's `fleet-canonicals` config names another in `request-any`, `never-touch` and `slot-arbiter`. Until it is declared and running, it is absent, and "Before a director runs" (section 2) applies. **Tier-0 writer**: the one session allowed to edit the always-on knowledge base; often the hub, and the domain half names it. **The human**: the person who decides; only they can approve.
+Terms: **canonical**: a long-lived named session that owns one project (or one asset) and its queue; whoever holds the name holds the role. **Peer**: another canonical. **Hub**: the director, the standard seat that coordinates across projects. Every setup has one once its fleet record declares it; its name is `director-canonical` unless the domain's `fleet-canonicals` config names another in `request-any`, `never-touch` and `slot-arbiter`. Until it is declared and running, it is absent, and "Before a director runs" (section 2) applies. **The human**: the person who decides; only they can approve.
 
 Open a file only on its condition (`~/.claude/skills/fleet-messaging/references/`):
 - `no-messaging.md`: no-messaging mode (section 0).
@@ -24,7 +24,7 @@ If unsure, check the tool list before promising anyone a message. Do not simulat
 
 Decide this first. The usual answer is no.
 
-- **Single-project work goes nowhere.** A decision, action, question or result confined to your own project is between you and the human, in your own session. No peer needs it.
+- **Single-project work goes to no peer.** A decision, action or result confined to your own project needs no other project's seat. A question in it follows the first row of section 2.
 - **No acks, FYIs or "confirmed" follow-ups** unless the receiver is actually waiting on them. A reply that changes nothing for the receiver is noise.
 - **Closing a loop is worth a message only when the receiver holds an open item for it.**
 
@@ -32,10 +32,10 @@ Decide this first. The usual answer is no.
 
 | What you have | Send it to |
 | --- | --- |
-| Question, action or result for the human about **your own project only** | Nobody. Ask the human in your own session |
+| Question, action or result for the human about **your own project only** | Whoever your seat's lines name: the hub or your program manager. Ask the human yourself when they are talking to you here, when the hub says to, or when your session has no seat lines |
 | Question for the human with **cross-project implications**, or a solution spanning several repositories | The hub, which consolidates and asks once |
 | A finding affecting **more than one project**: a shared tool, the machine, a fleet-wide trap | The hub |
-| A proposed always-on knowledge-base change | The Tier-0 writer (the hub, unless the domain names another seat), as the envelope in skill `kb-tier0-writes` |
+| A change to the rules every session loads | The program manager of the seat that writes the dotfiles, where there is one; else that seat; else the human |
 | Something you need from **one other project**, where its canonical can act without the human | That canonical directly. The hub adds nothing to a two-party exchange |
 | A handoff to place, or a successor to brief | The park/handoff and takeover procedures your setup provides |
 
@@ -45,15 +45,16 @@ Decide this first. The usual answer is no.
 
 ### Before a director runs
 
-A new machine's sessions start before its director does. Until `ListAgents` (or `fleet-canonicals status`) shows the director, send nothing to it: a cross-project question or finding goes to the human in your own session, plainly marked cross-project, and into your handoff, as in no-messaging mode. Asks of a specific peer, and the Tier-0 writer where the domain names another seat, are unaffected.
+A new machine's sessions start before its director does. Until `ListAgents` (or `fleet-canonicals status`) shows the director, send nothing to it: a cross-project question or finding goes to the human in your own session, plainly marked cross-project, and into your handoff, as in no-messaging mode. Asks of a specific peer are unaffected.
 
 ## 3. How to send (messaging mode)
 
 - **Find the address with `ListAgents`.** The name is the address. On the first message of a new exchange, qualify the name with the reference `ListAgents` shows, because a name can have recently changed hands. Later messages in the exchange may use the bare name.
 - **To reply, copy the incoming message's `from` as your `to`.**
-- **Make the first line self-contained.** The receiving human sees only the first line until they expand it. Say what this is and whether it blocks anything.
+- **Make the first line self-contained, and put what you need in it.** The receiving human sees only the first line until they expand it. Say what this is, what you need back, and whether it blocks anything. Write about one subject, and say which register entry it belongs to.
 - **Send the text itself.** An `@path` attaches nothing on the receiving side.
-- **Say what you need back, if anything.** "No reply needed" is a useful sentence.
+- **If you need nothing back, say "No reply needed".**
+- **If the seat isn't running, send your message to the director,** who passes it on when the seat starts.
 
 ### Passing files between sessions
 

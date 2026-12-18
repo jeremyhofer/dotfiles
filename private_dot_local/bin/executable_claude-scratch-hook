@@ -189,7 +189,7 @@ case "$subcommand" in
     thresh_bytes=$((threshold_mb * 1024 * 1024))
     if [ "$bytes" -ge "$thresh_bytes" ] 2>/dev/null; then
       mb=$(mb_of "$bytes")
-      msg="Scratch check: about ${mb} MB was written under your temp directory while you ran. Delete the copies and build outputs your parent does not need, keep only the smallest thing that lets it re-check your result, and say in your final report what you kept and where."
+      msg="Scratch check: about ${mb} MB was written under your temp directory while you ran. Delete the copies and build outputs your parent does not need. Keep only the smallest thing that lets it re-check your result. In your final report, say what you kept and where."
       emit_context "SubagentStop" "$msg"
     fi
     rm -f -- "$marker" 2>/dev/null
@@ -205,7 +205,9 @@ case "$subcommand" in
     thresh_bytes=$((threshold_mb * 1024 * 1024))
     if [ "$bytes" -ge "$thresh_bytes" ] 2>/dev/null; then
       mb=$(mb_of "$bytes")
-      msg="Scratch check: your session temp directory holds about ${mb} MB. Delete the experiment copies and build outputs you created whose results are recorded; nothing meaningful may live there — it is deleted when the session ends. Subagents you dispatched share this directory: while any still runs, delete only paths you made yourself, and never sweep by age or by name pattern."
+      msg="Scratch check: your session temp directory holds about ${mb} MB. Delete the experiment copies and build outputs you made whose results are recorded. Keep nothing there that you need, because the directory is deleted when the session ends.
+
+Subagents you started share this directory. While any still runs, delete only paths you made yourself. Never delete by age or by name pattern."
       emit_context "Stop" "$msg"
     fi
     exit 0

@@ -94,7 +94,8 @@ usage: fleet-slot <command> [arguments]
               join the queue (or update your entry); one entry per holder. Parallel builders in
               one session name their own holder <session>.<builder> (for example
               alpha.typo-lint), or they overwrite each other's entry; a session may request, and
-              release, any <session>.<suffix>
+              release, any <session>.<suffix>. Only for a timing measurement. Checks, tests,
+              builds and browser runs take no slot.
   grant <holder> [--minutes N --what TEXT] [--as NAME]
               give the slot to <holder>; arbiters only. A holder that is queued keeps its
               minutes and what unless given; one that is not needs both

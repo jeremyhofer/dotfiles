@@ -67,9 +67,10 @@ well. The guard passes everything until a domain lists its terms
 Claude Code sessions make most of the changes here: 808 of the 885 commits since the move to chezmoi
 carry an AI co-author trailer, as of 2026-12-02. The base configures the agent from versioned files:
 
-1. Standards in [`dot_claude/CLAUDE.md.tmpl`](../../dot_claude/CLAUDE.md.tmpl), with the incident behind
-   each rule in [`dot_claude/standards/`](../../dot_claude/standards/). The first is to verify before
-   asserting: a passing check counts as evidence only after it's been seen to fail.
+1. A start file: about thirty numbered rules that every session loads, in
+   [`.chezmoitemplates/claude-start-file.md`](../../.chezmoitemplates/claude-start-file.md) and deployed as
+   `~/.claude/CLAUDE.md`. The first is to check a claim yourself before you state it. A machine's data fills
+   some lines and switches others off ([`private-layer.md`](private-layer.md#the-start-file)).
 2. Skills in [`dot_claude/skills/`](../../dot_claude/skills/), about thirty procedures loaded only when a
    situation calls for one.
 3. A settings merge, since Claude Code writes its own settings file at runtime.

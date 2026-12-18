@@ -80,6 +80,8 @@ put "$r" "See [the guide](missing.md)."
 out=$(run "$r")
 assert_has "a link to an untracked sibling is reported" "[broken-link] docs/t.md:1" "$out"
 assert_has "the message names where the link resolved" "docs/missing.md" "$out"
+assert_has "the message ends by saying where to look to tell a moved target from a finished one" \
+  "drop the link. To tell which, check the code, the deployed setting or the repository it describes." "$out"
 put "$r" "See [the runbook](../gone/a.md)."
 assert_has "a ../ link to an untracked path is reported" "[broken-link]" "$(run "$r")"
 put "$r" "See [the guide](real.md), [deep](sub/deep.md) and [up](../docs/real.md)."

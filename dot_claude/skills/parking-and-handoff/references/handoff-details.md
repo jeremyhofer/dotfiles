@@ -12,7 +12,6 @@ an edge the page does not cover. Headings follow the page's. Path:
 - `claude-usage-override status` exits 0 while an override is active, and its line says until when
   and why. The human sets one temporary override that stands down every usage-based throttle until a
   stated time. It expires by itself. Never set, extend or clear it on your own initiative.
-- If your domain's always-on rules give a fuller precedence order, that order is canonical.
 - A `/compact` or trim the human asks for stays allowed at any threshold.
 
 ## The five steps
@@ -38,7 +37,7 @@ an edge the page does not cover. Headings follow the page's. Path:
   seat that made a thing removes it once the work that needed it has landed, in this sitting:
   - the worktree: the bare `wt remove --no-hooks --foreground <branch>` from the owning checkout
     (skill `working-in-worktrees`);
-  - the remote branch: `git-branch-gone <branch> --delete` (the base's `~/.claude/standards/sessions.md`);
+  - the remote branch: `git-branch-gone <branch> --delete`, then confirm with `git ls-remote`;
   - one it keeps goes into the work's tracker entry with its reason; one it cannot remove goes in with
     what blocks it, for whoever can;
   - the temporary root itself needs nothing where `claude-scratch-hook` is wired: its `session-end`
@@ -47,8 +46,8 @@ an edge the page does not cover. Headings follow the page's. Path:
   the whole session, not its last hour. Findings count whether they came from you, a reviewer or a
   peer. So do changes committed but not yet applied on every machine that consumes them. The tracker is the register where the project has one.
 - **Steps 2 and 3.** The tracker entries come before the commit, so that the commit takes them and
-  nothing is left uncommitted when you stop. Your domain's always-on rules or the repository's context
-  file say whether you may push.
+  nothing is left uncommitted when you stop. The start file's standing yes covers a push in the human's
+  own repositories; any other repository's own `AGENTS.md` says whether you may push.
 - **Step 5.** A compaction costs about one full-history request, so it is cheap only at roughly 60%
   fill or less with a warm cache. Whether the agent view still reads a "Pending your decision" statement
   as asking is unmeasured; the record, not the phrasing, keeps the ask reachable.
@@ -72,6 +71,8 @@ an edge the page does not cover. Headings follow the page's. Path:
 
 ## What a handoff contains
 
+- **Starting.** The launcher shows any order given at the start first, then the handoff. Do the order first. Then read the
+  entries the handoff names.
 - **The successor trusts the handoff and the entries it names.** It checks again only what could have
   changed since they were written.
 - **Renaming.** Do not rename existing handoffs to fit the time-in-name form: they form a supersession

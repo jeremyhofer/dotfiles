@@ -1,0 +1,114 @@
+---
+name: running-the-fleet
+description: Use when you are the director, or another session that coordinates the fleet, and need a tool for it. That covers seeing what every seat is doing and how full its context is, giving a seat an order, starting, refreshing or following a seat, stopping work, waiting and being woken (`fleet-wait`), the timing slot (`fleet-slot`), the load on a machine (`machine-snapshot`), the last apply (`apply-status`), usage (`claude-usage-report`) and the weekly report (`fleet-readout`). Fires on "what are the seats doing", "start a seat", "give it an order", "who holds the slot", "what is loading the machine", "did the apply land", "how much usage is left", "write the weekly report". It names the tool for each job and what that tool does today. Each tool's `--help` has the rest.
+---
+
+# Running the fleet: the director's tools
+
+A **seat** is a long-running named session that looks after one project. The **director** is the seat that
+coordinates the others. This page is sorted by what the director needs to do. For each job it names the tool and says what
+the tool does today. Read a tool's `--help` before you use it for the first time: it is the full reference, and this page
+only says where to start.
+
+Where a job has its own skill, the line points to it: `canonical-takeover` (starting and stopping a seat),
+`parking-and-handoff` (following a park), `fleet-messaging` (messages and the wake-up) and `handing-over-work` (the form of an
+order). Where the machine has a skill for alerts or for CI runs, use it for those.
+
+## 1. See what every seat is doing
+
+- `fleet-canonicals status` prints one line for each expected seat: `OK`, `MISSING`, `DUPLICATE`, `STARTING`, `UNKNOWN`
+  or `off (on demand)`. A live seat's line shows how full its context is, its Claude Code build, and `user-active Nm ago`,
+  the age of the last prompt a human typed to it. It exits 0 only when every seat is `OK` or off.
+- `fleet-canonicals list` prints every seat the fleet record declares, with what it owns and where it runs.
+- From inside a sandbox the line is only as good as the session list Claude Code returns. Where it disagrees with a
+  terminal, the terminal is right.
+- A seat's context use comes from a snapshot that a timer writes every 15 seconds. By default a snapshot older than 45 seconds is refused.
+
+## 2. Give a seat an order, and start, refresh or stop it
+
+- A session in a sandbox cannot run `up`, `down`, `refresh` or `resume`. It asks, and a runner outside every sandbox
+  serves the request:
+
+  ```sh
+  fleet-canonicals request <up|down|refresh|resume> <seat> --reason "<why>" [--message "<text>" | --message-file <path>]
+  ```
+
+- **An order at a start** goes in `--message` of `request up`, `request refresh` or `request resume`, or in a file given
+  as `--message-file <path>`, which spares the shell quoting. It is for one seat and runs to at most 40 lines and 6,000
+  characters; a longer one is refused, so commit the text and name its path in the order. The seat sees it above its
+  handoff when it starts at `up` or `refresh`, and does it first. A result that says NOT delivered means the seat did
+  not see it (it was refused, or was already running). Write it in the form of an order (skill `handing-over-work`): Why,
+  Done when, Limits, Entry.
+- `request cancel <id|name>` withdraws a request the runner has not picked up. A second request for a seat that already
+  has one queued is refused.
+- The runner refuses a stale request (older than 10 minutes), more than 3 actions for one seat per hour, and a start,
+  refresh or resume once 7-day usage passes 85%. Its result and an audit line are written for each request.
+- A stop or a refresh of a seat that is working waits until the seat is idle. So does one for a seat a human prompted in
+  the last 5 minutes, unless the seat recorded its handoff after that prompt.
+- `refresh` starts a seat again from its handoff, and `up` starts one that is missing. Both are behind the handoff gate: a seat
+  that did not park is refused. Skill `canonical-takeover` has the sequence. Never pass `--force` or `--stub` yourself.
+- While the human is working with a seat, ask the human before you refresh or stop it.
+- A seat with `canonicalAutostart: false` is not started by a bare `up`. Name it.
+
+## 3. Follow a seat that is parking
+
+- `fleet-canonicals follow <seat>` reads the seat's handoff for its "What follows this park" line, places the handoff,
+  and queues a refresh for (1) or a stop for (2) and (3). It refuses a seat that has not parked yet and a seat whose line
+  says the human is working live with it. Pass `--human-ok` only on the human's own word.
+- `fleet-canonicals handoff --check <seat>` prints `READY` or the refusal a refresh would print. It changes nothing.
+- Skill `parking-and-handoff` has the rest.
+
+## 4. Stop work, and end a stop
+
+There is no stop tool yet. Today a stop is a message to each running seat that the stop reaches. Name what to stop
+(one repository, one tool or everything), why, and who may end it. A seat that starts later was not told, so tell it
+when you start it. Tell the human at once, except for the smaller stop that line 6 of your seat's lines leaves for the weekly
+report. A seat or tool that the stop does not reach keeps working.
+
+## 5. Wait, and be woken
+
+- A session that has no scheduling tool arms one `fleet-wait` through its Bash tool's background mode, since a background
+  command that exits wakes its session:
+
+  ```sh
+  fleet-wait --heartbeat 30m
+  ```
+
+  Run it with `run_in_background: true`. The heartbeat is 55 minutes at most, because a wake after Claude Code's
+  one-hour prompt cache has expired rewrites the whole context.
+- It exits at the earliest of the deadline or a change in the fleet, one line for each reason: a request result, a timing-slot
+  request waiting on a free slot, a staged handoff, a seat that was live and is gone, a seat that passed a context level, new
+  alerts, an alerts copy that stopped or can't be read, a snapshot gone stale, and with `--ci` a CI run. Its first line says what it watches and what it does not.
+- A line that says a seat is at a percent of its context means: ask that seat to park, if it isn't parking.
+- On each wake, read its lines, sweep what they name, then arm the next one. Keep one armed at a time, and stop it
+  (`TaskStop`) before you park or refresh. `fleet-wait --armed` lists what is armed.
+- `--heartbeat-only` wakes only at the deadline, for a session that other sessions' traffic should not cost a turn.
+- Skill `fleet-messaging` has the hub's side of waking.
+
+## 6. The timing slot, and the load on a machine
+
+- **The timing slot is held only for a timing measurement**: a timed loop, a performance sample, or any run whose
+  number depends on a quiet machine. Checks, tests, builds and browser runs take no slot and run in parallel.
+- `fleet-slot status` shows the holder, the queue, the last slots and the machine's load. A grant made under load says
+  `GRANTED-UNDER-LOAD`.
+- `fleet-slot request <holder> --minutes N --what TEXT` joins the queue. `release <holder>` ends a slot or withdraws a request.
+  `grant <holder>` is for arbiters only.
+- While a timing run holds the slot, heavy work that is not timed runs `fleet-slot wait -- COMMAND`: it waits for a free slot and
+  a quiet machine, and never takes the slot. Reading, writing and planning never wait.
+- `machine-snapshot now` shows what is loading the machine: the busiest processes, stalled tasks and sessions.
+  `machine-snapshot since MINUTES` and `machine-snapshot between START END` give totals over a window. It only reads.
+
+## 7. Alerts, CI runs and the last apply
+
+- `ntfy-inbox` is the local copy of the alerts, `alert-digest` shows what is new since a reader last looked, and
+  `hc-status` shows the monitored checks. A machine's own skill says what each alert asks of a session.
+- `apply-status` prints this machine's dotfiles applies: the time, the instance, the event and the head. `apply-status wait
+  --since <time>` blocks until an apply lands. Do not hand over an apply while a machine runs a CI build.
+
+## 8. Usage and the weekly report
+
+- `claude-usage-report` shows where tokens went, by project, day, model and subagent. `--sessions` gives one row for each
+  session, with its context, for judging when a seat should refresh. It prints counts and never transcript text.
+- `fleet-readout <week|usage|fleet|closure|trend>` prints the fixed form of a readout. Each mechanical value is filled. Each
+  judged value is a slot, `[judge: <what to write>]`, that you fill. `fleet-readout lint READOUT.md` checks the finished
+  readout against its form. Run the verb, fill every slot, then lint.

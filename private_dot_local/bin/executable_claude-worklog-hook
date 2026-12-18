@@ -96,12 +96,8 @@ case "$sub" in
   subagent-start)
     rec=$(build 'common("start") + {agent_type: ((.agent_type // null) | t)}') || exit 0
     [ -n "$rec" ] && append "$rec"
-    text='Your final report must end with this block, one line each:
-WORKNOTE: what you did, in one or two sentences
-COMPLEXITY: low|medium|high, and what made it so
-COMMITS: repo@sha for each commit you made, or none
-MODEL-FIT: right|over|under, and why your model did or did not suit the task
-The hand-back is refused without the WORKNOTE line.'
+    text='Another session started you. Do the work it gave you and nothing else. Report what you did, what you checked yourself, and what you did not check. Stop every command and agent you started before you report; if one must go on, say what it is and why. If you come near 250,000 tokens, stop. Report what is done and what is left.
+End the report with these lines: WORKNOTE: what you did, in a sentence or two. COMPLEXITY: low, medium or high, and why. COMMITS: repo@sha for each commit you made, or none. MODEL-FIT: right, over or under, and why. A report with no WORKNOTE: line is sent back to you.'
     jq -cn --arg c "$text" '{hookSpecificOutput: {hookEventName: "SubagentStart", additionalContext: $c}}' 2>/dev/null
     ;;
 
@@ -137,11 +133,11 @@ The hand-back is refused without the WORKNOTE line.'
       exit 0
     fi
     ( umask 077; mkdir -p "$DIR/refusals" && printf '%s\n' "$((count + 1))" > "$cfile" ) 2>/dev/null
-    reason='Every subagent report here ends with a work-note block, and yours has no WORKNOTE line, so it was not delivered. Add these four lines at the end of the report, one each, and hand it back again:
+    reason='Your report was not delivered, because it has no WORKNOTE: line. Add these four lines at the end of the report, one each, and hand it back again:
 WORKNOTE: what you did, in one or two sentences
-COMPLEXITY: low|medium|high, and what made it so
-COMMITS: repo@sha for each commit you made, or none
-MODEL-FIT: right|over|under, and why your model did or did not suit the task'
+COMPLEXITY: low, medium or high, and why
+COMMITS: <repo>@<sha> for each commit you made, or none
+MODEL-FIT: right, over or under, and why your model did or did not suit the task'
     deny() {
       jq -cn --arg r "$1" '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: $r}}'
     }

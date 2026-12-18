@@ -1868,6 +1868,65 @@ def test_nightly_audits_every_suite_in_a_fresh_clone_of_main(rig):
     assert not alert.exists()
 
 
+def render(rig: Rig, template: str) -> str:
+    """A base template rendered by chezmoi against this checkout, with a scratch config and state."""
+    config = rig.root / "chezmoi.toml"
+    config.write_text('[data]\n    domain = "personal"\n')
+    done = subprocess.run([shutil.which("chezmoi"), "--config", str(config), "--source", str(SRC),
+                           "--persistent-state", str(rig.root / "chezmoi-state.db"), "execute-template"],
+                          input=(SRC / template).read_text(), capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    return done.stdout
+
+
+needs_chezmoi = pytest.mark.skipif(shutil.which("chezmoi") is None, reason="chezmoi not installed")
+INSTALLED = ".local/libexec/dotfiles/apply-suites.py"
+UNIT = "dot_config/systemd/user/dotfiles-nightly-audit.service.tmpl"
+PLIST = "private_Library/LaunchAgents/local.dotfiles.nightly-audit.plist.tmpl"
+COPY = "private_dot_local/libexec/dotfiles/executable_apply-suites.py.tmpl"
+
+
+@needs_chezmoi
+def test_the_timer_and_the_agent_start_the_installed_copy_and_name_the_source_apart(rig):
+    unit = render(rig, UNIT)
+    [start] = [ln for ln in unit.splitlines() if ln.startswith("ExecStart=")]
+    assert start == f"ExecStart=/usr/bin/python3 %h/{INSTALLED} nightly"
+    assert f"Environment=DOTFILES_NIGHTLY_SOURCE={SRC}" in unit.splitlines()
+    plist = render(rig, PLIST)
+    args = re.search(r"<key>ProgramArguments</key>\s*<array>(.*?)</array>", plist, re.S).group(1)
+    assert re.findall(r"<string>(.*?)</string>", args) == [
+        "/usr/bin/env", "python3", f"{Path.home()}/{INSTALLED}", "nightly"]
+    assert f"<key>DOTFILES_NIGHTLY_SOURCE</key><string>{SRC}</string>" in plist
+
+
+@needs_chezmoi
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the audit runs on Linux only")
+def test_nightly_starts_from_an_installed_path_and_ignores_what_a_session_writes_in_the_source(rig):
+    land_rig(rig)
+    installed = rig.root / "home" / INSTALLED
+    installed.parent.mkdir(parents=True)
+    installed.write_text(render(rig, COPY))
+    assert installed.read_text() == (SRC / "tests" / "apply-suites.py").read_text(), "the copy is the script"
+    # A session writes the checkout's working tree (uncommitted): what the old unit would have started.
+    (rig.src / "tests" / "apply-suites.py").write_text("raise SystemExit(99)\n")
+    cache = {"XDG_CACHE_HOME": str(rig.root / "cache"), "RUN_MUTANTS": "0"}
+    old = rig.run("nightly", **cache)
+    assert old.returncode == 99, "the control: started from the source, a session's edit is what runs"
+    out = subprocess.run([sys.executable, str(installed), "nightly"], capture_output=True, text=True,
+                         env=rig.env(DOTFILES_NIGHTLY_SOURCE=str(rig.src), **cache),
+                         stdin=subprocess.DEVNULL, timeout=60)
+    assert out.returncode == 0, out.stdout + out.stderr
+    clone = rig.root / "cache" / "dotfiles" / "nightly-audit"
+    [uncached] = run_many_calls(rig)
+    assert uncached["argv"] == ["run-many", "-t", "test", "--skip-nx-cache", "--outputStyle=static"]
+    [audit] = audit_calls(rig)
+    assert audit["argv"][2] == str(clone / "private_dot_local" / "bin" / "executable_verify-task-io"), \
+        "the audit is the clone's, committed as landed"
+    assert "DOTFILES_NIGHTLY_SOURCE" not in audit["env"], "the clone's run works on the clone"
+    assert (clone / "tests" / "apply-suites.py").read_text() != "raise SystemExit(99)\n"
+    assert " pass " in (rig.root / "state" / "dotfiles" / "nightly-audit.last").read_text()
+
+
 def nightly_profile(rig: Rig, **seconds: float) -> None:
     """The profile the uncached run leaves: one suite-<name> task per keyword, in seconds."""
     rig.nx_profile.write_text(json.dumps([

@@ -169,6 +169,7 @@ limit rather than implying the stronger claim.
 - **A post-restart green is not a controlled comparison.** The machine state changed between the arms.
   It establishes *not present right now*, never *fixed*. If a reboot cleared it, the mechanism is still
   unidentified — say so.
+- **Before you call a fix proven, run the old and the new version again, one right after the other.**
 - **A probe that cannot reproduce the failure has not exonerated anything.** Establish the probe CAN
   detect the failure mode before believing a negative — ideally by making it fail on purpose.
 - **A tool one version behind fails in ways its source cannot explain.** Check the deployed artifact

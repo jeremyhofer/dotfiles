@@ -47,6 +47,15 @@ projects:
     # canonicalLaunchDir: internal/journal
     # canonicalLaunchModel: claude-opus-5-5
     # canonicalMachines: [workstation]          #   each exactly as `hostname` prints it on that machine
+    # A seat's role and reach (all optional; docs/reference/setting-up-a-seat.md):
+    # canonicalRole: project                       # director, program-manager, project or builder
+    # canonicalManager: platform-manager           # its program manager: another declared seat
+    # canonicalWrites: [journal]                   # the repositories it may write: project keys, one seat each
+    # canonicalData: ["~/journal-data"]            # the data folders it looks after, one seat each
+    # canonicalDuties: claude/seats/duties/journal-canonical.md   # its own duties, relative to ~/.dotlocal
+    # A builder seat also declares where its program manager keeps its records:
+    # canonicalRegister: ~/Devel/internal/journal/docs/register/atlas/
+    # canonicalDecisions: ~/Devel/internal/journal/docs/decisions/atlas/
 
   # Somebody else's repository, cloned to read or build: no policy needed, its hooks are not run.
   some-upstream-tool:

@@ -70,9 +70,16 @@ out a park. A held request is stale only past request-max-age plus the hold's 5 
 ends in a late run rather than a stale refusal. A stand-in, to be replaced if an attach signal appears.
 See typed_prompt_text for what counts as typed.
 
-A `refresh` or `resume` MAY CARRY A MESSAGE: `request refresh <name> --message <text>` (at most
-2,000 characters, refused above that) is appended to the prompt of the session the runner launches or wakes, after a
-line naming the requester, and is recorded in the request, its result and its audit line.
+AN `up`, `refresh` OR `resume` MAY CARRY A MESSAGE, an order: `request up <name> --message <text>`, or
+`--message-file <path>` to read the text from a file (the text is read when the request is made and stored
+in the request; giving both options is refused). It is at most 40 lines and 6,000 characters; either limit
+refuses the request, here and again in the runner, and nothing is cut: commit a longer text and name its
+path in the message. At `up` and `refresh` the order stands above the sentence that names the handoff, opens
+with a line naming the requester, and the prompt says to do it first and then go on with the handoff. A
+`resume` wakes a session with no handoff sentence, so its message follows the wake's prompt, after a line
+naming the requester. An order is for one seat. When it cannot be delivered (the start is refused or fails,
+or the seat is already running) the result says it was NOT delivered. It is recorded in the request, its
+result and its audit line.
 
 AN AD HOC SESSION is a background session the fleet record does not declare: `request adhoc --dir <dir>
 --model <tier> --prompt-file <file> --reason <text>`. Every bound the record gives a seat is a check
@@ -118,8 +125,9 @@ STARTING = ("up", "refresh", "resume", "init", "adhoc")  # verbs that spend usag
 REQUEST_KEYS = {"id", "time", "verb", "name", "reason", "requester"}
 ADHOC_KEYS = {"dir", "model", "prompt"}         # present on an `adhoc` request, and on no other
 OPTIONAL_KEYS = {"message", "handoff"} | ADHOC_KEYS  # present only when `request --message`/`--handoff` was given
-MESSAGE_VERBS = ("refresh", "resume")            # the verbs whose launch prompt can carry a message
-MESSAGE_MAX = 2000                              # characters; a longer one is refused, never truncated
+MESSAGE_VERBS = ("up", "refresh", "resume")      # the verbs whose launch prompt can carry a message
+MESSAGE_MAX = 6000                              # characters; a longer one is refused, never truncated
+MESSAGE_MAX_LINES = 40                          # lines; the launcher's REQUEST_MESSAGE_MAX(_LINES) match, a test checks
 HOLD_VERBS = STOPPING                           # the verbs held while a human prompted recently
 # Kept by the operator (2026-12-05), narrowed: a `down` or `refresh` is held while the target's last
 # TYPED prompt is younger than this, unless the target recorded its handoff after that prompt. The age
@@ -590,6 +598,16 @@ def who_is_asking(claimed: str, who: str) -> str:
     return requester
 
 
+def message_problem(text: str) -> str:
+    """Why TEXT is not a message a request may carry ("" when it is): over either limit, naming both."""
+    lines = len(text.splitlines())
+    if len(text) > MESSAGE_MAX or lines > MESSAGE_MAX_LINES:
+        return (f"the message is {len(text)} characters on {lines} lines; a message carries at most "
+                f"{MESSAGE_MAX} characters and {MESSAGE_MAX_LINES} lines, and is never cut. Commit a longer "
+                "text and name its path in a short message")
+    return ""
+
+
 def enqueue(verb: str, name: str, reason: str, requester: str, who: str, message: str = "",
             handoff: str = "", extra: dict | None = None) -> tuple[str, Path]:
     """Write one request, atomically, into the requester's own folder, and return its id and path.
@@ -619,7 +637,8 @@ def enqueue(verb: str, name: str, reason: str, requester: str, who: str, message
 
 def cmd_request(argv: list[str]) -> int:
     usage = ("usage: fleet-canonicals request <up|down|refresh|resume|init> <name> --reason <text> [--as <requester>]\n"
-             "                                  [--message <text, at most 2000 characters; refresh or resume>]\n"
+             "                                  [--message <text> | --message-file <path>; up, refresh or resume, one seat,\n"
+             "                                   at most 40 lines and 6000 characters]\n"
              "                                  [--handoff <the seat's written kickoff; init only>]\n"
              "       fleet-canonicals request adhoc --dir <dir> --model <tier> --prompt-file <file> --reason <text>\n"
              "                                  [--as <requester>]\n"
@@ -632,17 +651,20 @@ def cmd_request(argv: list[str]) -> int:
     reason = ""
     claimed = ""
     message = ""
+    message_file = ""
     handoff = ""
     i = 0
     while i < len(argv):
         a = argv[i]
-        if a in ("--reason", "--as", "--message", "--handoff"):
+        if a in ("--reason", "--as", "--message", "--message-file", "--handoff"):
             if i + 1 >= len(argv) or not argv[i + 1].strip():
                 die(f"request: {a} needs a value\n{usage}")
             if a == "--reason":
                 reason = argv[i + 1].strip()
             elif a == "--message":
                 message = argv[i + 1].strip()
+            elif a == "--message-file":
+                message_file = argv[i + 1].strip()
             elif a == "--handoff":
                 # Absolute now: the runner does not run in the requester's directory.
                 handoff = os.path.abspath(argv[i + 1].strip())
@@ -667,12 +689,21 @@ def cmd_request(argv: list[str]) -> int:
         die(f"request: '{verb}' cannot be requested; the queue accepts {', '.join(VERBS)}")
     if not reason:
         die(f"request: --reason is required; it is what the audit log will say this was for\n{usage}")
+    if message and message_file:
+        die(f"request: give --message or --message-file, not both\n{usage}")
+    if message_file:
+        try:
+            message = Path(message_file).read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeDecodeError) as exc:
+            die(f"request: cannot read --message-file {message_file}: {exc.strerror or exc}. Nothing was queued.", 1)
+        if not message:
+            die(f"request: --message-file {message_file} is empty. Nothing was queued.", 1)
     if message and verb not in MESSAGE_VERBS:
-        die(f"request: --message is carried only by {', '.join(MESSAGE_VERBS)}: it is appended to the prompt of the "
+        die(f"request: --message is carried only by {', '.join(MESSAGE_VERBS)}: it is put in the prompt of the "
             f"session the runner launches or wakes, and `{verb}` starts none\n{usage}")
-    if len(message) > MESSAGE_MAX:
-        die(f"request: --message is {len(message)} characters; the most it carries is {MESSAGE_MAX}. "
-            f"Nothing was queued; shorten it, or put the text in the handoff.\n{usage}")
+    why = message_problem(message)
+    if why:
+        die(f"request: {why}. Nothing was queued.\n{usage}")
     if handoff and verb != "init":
         die(f"request: --handoff is carried only by init (`init --handoff`: a never-launched seat's written "
             f"kickoff), and `{verb}` takes none\n{usage}")
@@ -1273,8 +1304,9 @@ def check_shape(req: dict, ctx: Pass, path: Path) -> str | None:
         msg = req["message"]
         if not isinstance(msg, str) or not msg.strip():
             return "malformed: 'message' is not a non-empty string"
-        if len(msg) > MESSAGE_MAX:
-            return f"malformed: 'message' is {len(msg)} characters, over the {MESSAGE_MAX} a request carries"
+        why = message_problem(msg)
+        if why:
+            return f"malformed: {why}"
         if req["verb"] not in MESSAGE_VERBS:
             return f"malformed: a '{req['verb']}' request carries no message (only {', '.join(MESSAGE_VERBS)} does)"
     if "handoff" in req:
@@ -2396,7 +2428,8 @@ def execute(req: dict, ctx: Pass) -> tuple[str, str]:
                              "FLEET_VERB_MESSAGE_FROM": req.get("requester") or "",
                              "FLEET_VERB_PROMPT": (req.get("prompt") or "") if req["verb"] == "adhoc" else ""})
     ctx.refresh_listing()
-    return ("done" if rc == 0 else "failed"), f"fleet-canonicals {req['verb']} {req['name']} exited {rc}\n{out}"
+    note = "\nthe message was NOT delivered: the verb did not complete" if rc != 0 and req.get("message") else ""
+    return ("done" if rc == 0 else "failed"), f"fleet-canonicals {req['verb']} {req['name']} exited {rc}\n{out}{note}"
 
 
 def serve_one(path: Path, ctx: Pass) -> None:
@@ -2451,6 +2484,8 @@ def serve_one(path: Path, ctx: Pass) -> None:
         # A start the usage threshold would have refused, let through by the override: said in the
         # result and the journal, so the window it ran into is on record.
         result["usage_override"] = req["_usage_override"]
+    if check and req.get("message"):
+        detail += f" (the message was NOT delivered: the request was refused by the {check} check)"
     result["detail" if check else "output"] = detail
     write_atomic(path.parent / f"{rid}.result.json", result)
     entry = {k: result[k] for k in ("at", "id", "verb", "name", "requester", "outcome", "check")}

@@ -15,6 +15,7 @@ WHAT RUNS WHERE. Every verb runs in this process:
     wait to launch: `resume` (wake in place; `--fork` for a copy) and `resume-at`;
   * the request queue's verbs `request`, `follow`, `serve-requests` and `snapshot`: the queue file,
     fleet-canonicals-queue, stays a separate file, loaded here as a module, so no interpreter starts for them;
+  * `access`: what a seat can reach, printed, saved and compared (WHAT A SEAT CAN REACH, below);
   * help (`help`, `-h`, `--help`, no argument or an empty one) prints the usage on stdout and exits 0; any
     other first word prints it on stderr and exits 2.
 
@@ -23,6 +24,26 @@ snapshot read as dead (thousands of launches), and every timer pass started bash
 interpreter, then the queue. Here each pid record is read once per process, the fleet record is
 read by the fleet-decl module (one `yq` run per process while the record is unchanged), and the
 queue runs in the process that was already started.
+
+WHAT A SEAT CAN REACH. The record says which repositories a seat may write (canonicalWrites, project
+names) and which data folders it looks after (canonicalData). A launch turns that into settings: each of
+them is added to permissions.additionalDirectories and sandbox.filesystem.allowWrite (the launch
+directory needs no entry), and every repository and data folder the record gives to ANOTHER seat is
+refused both ways, because the sandbox binds Bash only and the Edit and Write tools need their own deny
+rule: sandbox.filesystem.denyWrite and permissions.deny `Edit(//abs/path/**)`. Claude Code merges lists
+across settings scopes, so only a deny subtracts, and a deny beats every allow. The repository that
+holds the seat's own launch directory is never refused, since a coordinating seat may start in another
+seat's repository. In each repository a seat writes, .git/hooks and .git/config are refused both ways
+(the launch directory's repository too, when the record lists it).
+A path missing on this machine is in no sandbox list, which would make a placeholder for it, and stays in
+the Edit denies. So does one on a network mount: the sandbox looks up every path in its lists before each
+command, and a server that is away would hold up every seat. Commands can't write it either way, since no
+list grants it; where a folder the seat may write holds it, it stays in denyWrite. A launch is refused
+when a refusal would close a folder the seat itself may write, or its own launch directory. `access` prints the result from the very settings a launch passes.
+`access --compare` reads a seat's reach as the launch's settings, the project settings files of its launch
+directory and repository, and the shared user settings, together: a grant that only moved between them is no
+gain, paths are compared as places, a deny beats an allow in every source, and commands (allowWrite) and the
+file tools (an added directory, an Edit or Write allow) are gained apart. A case it cannot settle is a gain.
 
 THE FLEET RECORD IS READ ONLY THROUGH fleet-decl: its reader is imported (when the fleet-decl on PATH
 is the Python one; any other is run as a program, as the bash original ran it). Nothing here parses the
@@ -310,13 +331,62 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     same wait, then run `up`. For when no session will be alive to wake.
                     Run it backgrounded (`fleet-canonicals resume-at &`).
 
+  access <name> [--json]
+  access --all [--save <file>] [--json]
+  access --compare <before> <after> [--verbose]
+                    what a seat can reach: what a start would pass to claude --settings, from the
+                    SAME function a launch uses, so the two cannot differ. Works for every declared
+                    seat, whether or not it has run, and changes nothing. It prints the folders the
+                    seat can write (sandbox allowWrite) and the directories added to its session,
+                    what is refused it in the sandbox (denyWrite) and to the file tools (Edit denies,
+                    and every other deny rule), the commands outside the sandbox, the network hosts
+                    and the allow rules, each with where it comes from: the record (canonicalWrites,
+                    canonicalData), the seat's launch file, the request queue, or the launcher. The
+                    repository holding the seat's launch directory is never refused, and the output
+                    says so. Then, apart, what a launch does NOT pass: the grants in the shared user
+                    settings ($FLEET_USER_SETTINGS, default ~/.claude/settings.json) and in the launch
+                    directory's and its repository root's .claude/settings.local.json and
+                    .claude/settings.json, so the whole reach is seen. A seat a launch would refuse (a
+                    refusal that would close its own folder, an unreadable record) exits 2 with why.
+                    --all --save writes every declared seat's access as JSON (version 2, with the
+                    home folder `~` means), shared grants included.
+                    --compare <before> <after> [--verbose] compares each seat's WHOLE reach: what
+                    its launch passes, the settings files of its launch directory and repository,
+                    and the shared user settings, taken together. Each gain says where it comes
+                    from. A grant that only moved between those sources is no gain. Moves are
+                    counted in one line. A gain from the shared settings alone that reaches every
+                    seat is printed once, first. Paths are compared as places, so `~`, an absolute
+                    path, `//x` and a trailing slash are the same place. A folder inside one the
+                    seat could already write adds nothing. A folder that widens to its parent is a
+                    gain. A folder the seat may write in the sandbox (allowWrite) counts only where
+                    no refusal in force covers it, in any source. A covered one is shown as
+                    "granted, and refused by <source>" and is no gain. When that refusal goes away,
+                    the write it uncovers is a gain. Commands through the sandbox (allowWrite) and
+                    the file tools without asking (an added directory, or an Edit or Write allow
+                    rule) are different powers and are gained apart. The file-tools line says when
+                    the commands could already write the place. A refusal that goes away is a gain
+                    only when something in the new reach, or the file tools, could reach its place.
+                    A refusal that moved between sources, or that a wider refusal now covers, is
+                    neither. Added refusals and dropped grants are counted for each seat in one
+                    line, and --verbose lists them. A new command, host or allow rule is a gain, and
+                    so is a deny rule that went away. A seat only in the second file is new, and a
+                    new seat is a gain. An uncertain case, such as a glob or a rule it cannot
+                    place, is reported as a gain. Exit 1 when anything gained, 0 when nothing did,
+                    2 when a file cannot be read or is a version this compare does not read (1, 2).
+                    WHAT IT CANNOT SEE: the managed settings an administrator sets
+                    (/etc/claude-code and its macOS and Windows equivalents), the sandbox's own
+                    built-in write allowances, hooks, plugins and environment variables, a rule
+                    Claude Code or its user adds in a running session, and the settings files of
+                    directories other than the launch directory and its repository root.
+
   init [--up] [--dry-run] [--handoff <kickoff>] <name>
                     for a seat that has NEVER launched: `up` refuses a seat with no handoff,
                     and a first launch has none to inherit. Requires the seat fully declared
                     for this machine, with no `fleet-decl --check` finding on its project; refuses a
                     name that has a handoff pointer or a transcript under its launch directory.
                     Writes a first-launch handoff from the record, records the pointer, and with
-                    --up launches. --dry-run checks and writes nothing.
+                    --up launches. --dry-run checks and writes nothing, and first prints the access
+                    a start would give the seat (`access`), even for a seat it then refuses.
                     --handoff: the seat was set up from a written kickoff (a file a launch could
                     name: inside a handoff tree, committed where it is in git). The first-launch
                     handoff points at it, and a pointer already naming that same file is accepted
@@ -330,17 +400,21 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     enables once; refuses inside a sandbox. status, up and clean use a fresh one,
                     refuse a stale one, and note a missing one.
 
-  request <up|down|refresh|resume|init> <name> --reason TEXT [--as REQUESTER] [--message TEXT]
-          [--handoff KICKOFF]
+  request <up|down|refresh|resume|init> <name> --reason TEXT [--as REQUESTER]
+          [--message TEXT | --message-file PATH] [--handoff KICKOFF]
                     ask for a lifecycle action from INSIDE a sandbox, where the verbs above
                     cannot run. Writes one request into the requester's own folder,
                     $FLEET_REQUESTS/<requester>/ (default ~/.local/state/fleet-requests), the only
                     one a seat's sandbox may write; never runs anything. Refuses --force and --stub, a name not declared for this machine,
                     a never-touch name, and a second request for a canonical already queued.
-                    --message (refresh and resume, at most 2000 characters, longer is refused with exit
-                    2, never cut) is appended to the prompt of the session the runner launches or wakes
-                    ("Message from <requester>:" then the text) and recorded in the request, its
-                    result and its audit line. --handoff (init only) is stored as an absolute path
+                    --message (up, refresh or resume, for one seat; at most 40 lines and 6000 characters,
+                    either limit refuses it with exit 2, never cut: commit a longer text and name its
+                    path) is an order. At up and refresh it stands above the sentence that names the
+                    handoff ("Order from <requester>:", then the text, then "do this order first"); at
+                    resume it follows the wake's prompt ("Message from <requester>:"). --message-file
+                    reads the text from a file when the request is made (not with --message). An order
+                    the start cannot deliver is reported as NOT delivered. It is recorded in the request,
+                    its result and its audit line. --handoff (init only) is stored as an absolute path
                     and run as `init --up --handoff <path>`, which makes its own checks on the file;
                     it too is recorded in the request, its result and its audit line.
 
@@ -484,10 +558,19 @@ environment:
   FLEET_RECORD            the fleet record, read by fleet-decl (default ~/Devel/mani.yaml)
   FLEET_DEVEL_ROOT        root the record's scopes are relative to, for fleet-decl (default ~/Devel)
   FLEET_ROOT              root that each canonicalLaunchDir is relative to (default ~/Devel)
+  FLEET_MOUNT_TABLES      the mount tables read for network mounts, colon-separated (default
+                          /proc/self/mounts:/etc/fstab)
+  FLEET_USER_SETTINGS     the shared user settings `access` reads (default ~/.claude/settings.json)
   KB_ROOT                 KB root that each canonicalContext path is relative to (default: root in
                           the kb config file, ~/.config/kb/config.toml); a seat that declares
                           canonicalContext passes the record to claude with
-                          --append-system-prompt-file, and is refused if the record is missing
+                          --append-system-prompt-file, and is refused if the record is missing.
+                          A seat with a canonicalRole (or a canonicalDuties file, where any seat has
+                          a role) gets ONE file in that flag: its role's lines filled in from the
+                          record, its duties file, then its record (see the seat-lines text, below)
+  FLEET_SEAT_LINES        the text of the role lines (default ~/.local/share/fleet-canonicals/seat-lines.md)
+  FLEET_SEAT_SETTINGS_ROOT  root that each canonicalLaunchSettings and canonicalDuties path is relative
+                          to (default ~/.dotlocal)
   FLEET_STATE             handoff pointers, staging (handoff-staging/), stub handoffs and
                           per-session temp-root records (<name>.tmproot)
                           (default $XDG_STATE_HOME/fleet-canonicals, else ~/.local/state/...)
@@ -1602,6 +1685,7 @@ def cmd_list(args: list) -> int:
     if not names:
         err("fleet-canonicals: the fleet record declares no canonicals\n")
         return 1
+    tab = seat_table()[0]
     for n in names.split("\n"):
         if not n:
             continue
@@ -1611,9 +1695,26 @@ def cmd_list(args: list) -> int:
         machines = ",".join(decl_lines(DECL("--canonical-list", n, "canonicalMachines")[1]))
         rc, ctx = DECL("--canonical", n, "canonicalContext")
         ctx = ctx.rstrip("\n") if rc == 0 else ""
-        out("%-28s %s  [runs on: %s]%s\n" % (n, ident, machines or "no machine declared",
-                                           "  [seat record: %s]" % ctx if ctx else ""))
+        out("%-28s %s  [runs on: %s]%s%s\n" % (n, ident, machines or "no machine declared",
+                                             "  [seat record: %s]" % ctx if ctx else "", seat_reach(n, tab)))
     return 0
+
+
+def seat_reach(name: str, tab) -> str:
+    """What `list` adds for a seat in a record that gives seats roles: its role, its program manager, the
+    repositories it may write and, for a builder seat, whom to ask. Nothing in a record without roles."""
+    if tab is None or not tab.any:
+        return ""
+    role = tab.role.get(name, "none")
+    writes = seat_items(name, "canonicalWrites")[0] or []
+    manager = tab.manager.get(name)
+    text = "  [role: %s]" % role
+    if manager:
+        text += "  [program manager: %s]" % manager
+    text += "  [may write: %s]" % (", ".join(writes) if writes else "none")
+    if role == "builder" and manager:
+        text += "  Ask `%s` for changes here" % manager
+    return text
 
 
 def cmd_status() -> int:
@@ -4380,40 +4481,315 @@ def kb_root() -> str:
 
 class Ctx:
     """What prepare_context found: the seat record's path ("" when none is declared), the flag and
-    path handed to claude, and the sentence the prompt carries instead for a claude without the flag."""
+    path handed to claude, and the sentence the prompt carries instead for a claude without the flag.
+    TEXT is the one file composed for a seat that loads role lines or duties ("" when none), and
+    LINES_PATH is where write() puts it; prepare_context only builds it, so a dry run writes nothing."""
 
     def __init__(self) -> None:
         self.path, self.args, self.note = "", [], ""
+        self.text, self.lines_path, self.role = "", "", ""
+
+    def write(self):
+        """Put the composed file where claude reads it: None, or the reason it could not be written."""
+        if not self.text:
+            return None
+        tmp = "%s.%d.tmp" % (self.lines_path, os.getpid())
+        try:
+            os.makedirs(os.path.dirname(self.lines_path), exist_ok=True)
+            with open(tmp, "wb") as fh:
+                fh.write(self.text.encode("utf-8", "surrogateescape"))
+            os.replace(tmp, self.lines_path)
+        except OSError as e:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            return "the seat lines file %s could not be written (%s)" % (self.lines_path, e.strerror)
+        return None
+
+
+def seat_record(name: str):
+    """(path, None): the seat's canonicalContext record, "" when none is declared; (path, why) when the
+    launch must be refused: a declared record that cannot be read, because launching without it starts a
+    seat that looks right and knows nothing."""
+    rc, rel = DECL("--canonical", name, "canonicalContext")
+    if rc == 1:
+        return "", None
+    if rc != 0:
+        return "", "the fleet record could not be read for canonicalContext (fleet-decl exit %s)" % rc
+    rel = rel.rstrip("\n")
+    if not rel:
+        return "", None
+    if rel.startswith("/") or rel == ".." or rel.startswith("../") or rel.endswith("/..") or "/../" in rel:
+        return "", "canonicalContext %s must be a path inside the KB root, with no leading / or .." % rel
+    root = kb_root()
+    if not root:
+        return "", ("canonicalContext %s is declared but the KB root is not set (KB_ROOT, or root in the "
+                    "kb config file)" % rel)
+    path = "%s/%s" % (root, rel)
+    if not os.path.isfile(path):
+        return "", ("the seat record %s does not exist (canonicalContext %s under KB root %s); sync the "
+                    "KB checkout" % (path, rel, root))
+    return path, None
 
 
 def prepare_context(name: str):
-    """(Ctx, None), or (Ctx, why) when the launch must be refused: a declared record that cannot be
-    read, because launching without it starts a seat that looks right and knows nothing."""
+    """(Ctx, None), or (Ctx, why) when the launch must be refused. A seat that loads role lines or
+    duties (seat_lines) gets ONE file made of them and its record, because claude takes one
+    --append-system-prompt-file; any other seat passes its record as it always did."""
     ctx = Ctx()
-    rc, rel = DECL("--canonical", name, "canonicalContext")
-    if rc == 1:
-        return ctx, None
-    if rc != 0:
-        return ctx, "the fleet record could not be read for canonicalContext (fleet-decl exit %s)" % rc
-    rel = rel.rstrip("\n")
-    if not rel:
-        return ctx, None
-    if rel.startswith("/") or rel == ".." or rel.startswith("../") or rel.endswith("/..") or "/../" in rel:
-        return ctx, "canonicalContext %s must be a path inside the KB root, with no leading / or .." % rel
-    root = kb_root()
-    if not root:
-        return ctx, ("canonicalContext %s is declared but the KB root is not set (KB_ROOT, or root in the "
-                     "kb config file)" % rel)
-    path = "%s/%s" % (root, rel)
-    if not os.path.isfile(path):
-        return ctx, ("the seat record %s does not exist (canonicalContext %s under KB root %s); sync the "
-                     "KB checkout" % (path, rel, root))
+    path, why = seat_record(name)
+    if why is not None:
+        return ctx, why
     ctx.path = path
-    if claude_offers_context_flag():
-        ctx.args = ["--append-system-prompt-file", path]
-    else:
-        ctx.note = "This session's seat record is at %s: read it first; it describes the seat." % path
+    text, ctx.role, why = seat_lines(name, path)
+    if why is not None:
+        return ctx, why
+    if text:
+        ctx.text = text
+        ctx.lines_path = "%s/seat-lines/%s.md" % (FLEET_STATE, name)
+    target = ctx.lines_path or path
+    if target:
+        if claude_offers_context_flag():
+            ctx.args = ["--append-system-prompt-file", target]
+        else:
+            ctx.note = ("This session's seat lines are at %s: read them first; they describe the seat." % target
+                        if ctx.text else
+                        "This session's seat record is at %s: read it first; it describes the seat." % target)
     return ctx, None
+
+
+# ---- the lines a seat loads: its role's text, filled in from the fleet record ----
+# THE TEXT is a data file, seat-lines.md, deployed beside this tool's other shared data (FLEET_SEAT_LINES
+# names another): `@@ <role>` starts each role's lines 1 to 4 (the director's whole text), `@@ shared` is
+# lines 5 to 7 that every role but the director adds. Each `<...>` in it is filled from the fleet record,
+# and a launch is refused rather than start a seat whose text still holds one. THE RULE FOR WHEN IT
+# APPLIES: a record in which no seat has a canonicalRole behaves as it always did; in a record where any
+# seat has one, every seat needs one (`independent` is the role of a seat that loads none of these lines).
+
+SEAT_ROLES = ("director", "program-manager", "project", "builder", "independent")
+
+
+def seat_lines_file() -> str:
+    return os.environ.get("FLEET_SEAT_LINES") or os.path.join(HOME, ".local", "share", "fleet-canonicals",
+                                                              "seat-lines.md")
+
+
+def seat_lines_template():
+    """({section name: its text}, None), or (None, why) when the text is missing or unreadable."""
+    path = seat_lines_file()
+    text = read_text(path)
+    if text is None:
+        return None, "the seat lines text %s is missing or unreadable (FLEET_SEAT_LINES names another)" % path
+    parts: dict = {}
+    cur = None
+    for line in text.split("\n"):
+        if line.startswith("@@ "):
+            cur = line[3:].strip()
+            parts[cur] = []
+        elif cur is not None:
+            parts[cur].append(line)
+    return dict((k, "\n".join(v).strip("\n")) for k, v in parts.items()), None
+
+
+def decl_values(key: str):
+    """({project: value}, None) for every project that declares KEY, or ({}, why)."""
+    rc, text = DECL("--values", key)
+    if rc == 1:
+        return {}, None
+    if rc != 0:
+        return {}, (decl_tool_failure(rc, "reading %s" % key)
+                    or "the fleet record could not be read for %s (fleet-decl exit %s)" % (key, rc))
+    vals = {}
+    for line in decl_lines(text):
+        k, _, v = line.partition("\t")
+        vals[k] = v
+    return vals, None
+
+
+class SeatTable:
+    """The record's seats by name: SEAT -> its project (`project`), declared role, and manager seat.
+    ANY: some seat has a role, which is what makes the record one that gives seats role lines."""
+
+    def __init__(self) -> None:
+        self.project, self.role, self.manager = {}, {}, {}
+        self.any = False
+
+
+def seat_table():
+    """(SeatTable, None), or (None, why) when the record cannot be read."""
+    tab = SeatTable()
+    seat_of, why = decl_values("canonical")
+    if why:
+        return None, why
+    roles, why = decl_values("canonicalRole")
+    if why:
+        return None, why
+    managers, why = decl_values("canonicalManager")
+    if why:
+        return None, why
+    for proj, seat in seat_of.items():
+        tab.project[seat] = proj
+        if proj in roles:
+            tab.role[seat] = roles[proj]
+            tab.any = True
+        if proj in managers:
+            tab.manager[seat] = managers[proj]
+    return tab, None
+
+
+def and_list(items: list) -> str:
+    """Plain English: `a`, `a and b`, `a, b and c`."""
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
+
+
+def seat_lines_refusal(name: str, key: str, why: str) -> str:
+    return "seat %s: %s %s" % (name, key, why)
+
+
+def seat_value(name: str, key: str, role: str):
+    """(one value, None); (None, why) when the record does not declare it, which its role's lines need."""
+    rc, v = DECL("--canonical", name, key)
+    if rc == 0 and v.rstrip("\n"):
+        return v.rstrip("\n"), None
+    if rc in (0, 1):
+        return None, seat_lines_refusal(name, key, "is not declared in the fleet record, and its %s lines need it" % role)
+    return None, "the fleet record could not be read for %s of %s (fleet-decl exit %s)" % (key, name, rc)
+
+
+def seat_items(name: str, key: str):
+    """(items of a list, None); an undeclared list is []."""
+    rc, v = DECL("--canonical-list", name, key)
+    if rc in (0, 1):
+        return decl_lines(v) if rc == 0 else [], None
+    return None, "the fleet record could not be read for %s of %s (fleet-decl exit %s)" % (key, name, rc)
+
+
+def fill_seat_lines(name: str, role: str, tab):
+    """(the role's lines for NAME with every placeholder filled, None), or (None, why)."""
+    tpl, why = seat_lines_template()
+    if why:
+        return None, why
+    if role not in tpl or (role != "director" and "shared" not in tpl):
+        return None, "the seat lines text %s has no section for the %s role" % (seat_lines_file(), role)
+    text = tpl[role] if role == "director" else tpl[role] + "\n" + tpl["shared"]
+    subs = [("`<seat>`", "`%s`" % name)]
+    directors = sorted(s for s, r in tab.role.items() if r == "director")
+    if len(directors) != 1:
+        return None, ("the fleet record must give exactly one seat canonicalRole director, and %s"
+                      % ("none does" if not directors else "these do: %s" % ", ".join(directors)))
+    subs.append(("`<director>`", "`%s`" % directors[0]))
+    if role == "director":
+        own, why = seat_value(name, "canonicalOwnFiles", role)
+        if why:
+            return None, why
+        rc, ld = DECL("--canonical", name, "canonicalLaunchDir")
+        rc2, repo = DECL("--project", "%s/%s" % (FLEET_ROOT, ld.rstrip("\n"))) if rc == 0 else (rc, "")
+        if rc2 != 0 or not repo.strip():
+            return None, seat_lines_refusal(name, "canonicalLaunchDir", "is not held by a project of the fleet record, "
+                                            "which the director's lines name as its repository")
+        subs += [("`<its own files>`", own), ("`<repository>`", "`%s`" % repo.strip())]
+    else:
+        writes, why = seat_items(name, "canonicalWrites")
+        if why:
+            return None, why
+        if not writes:
+            return None, seat_lines_refusal(name, "canonicalWrites", "is not declared in the fleet record, and its %s lines need it" % role)
+        subs.append(("`<its repositories>`", and_list(["`%s`" % w for w in writes])))
+        manager = tab.manager.get(name)
+        if manager is not None and manager not in tab.project:
+            return None, seat_lines_refusal(name, "canonicalManager", "names %s, which is not a seat of the fleet record" % manager)
+        if role == "builder" and manager is None:
+            return None, seat_lines_refusal(name, "canonicalManager", "is not declared in the fleet record, and its builder lines need it")
+        subs += [("`<Jeremy and the director, or those two and the program manager>`",
+                  "Jeremy, the director and `%s`" % manager if manager else "Jeremy and the director"),
+                 ("`<the director, or the program manager>`", "`%s`" % manager if manager else "the director")]
+        if role in ("project", "builder"):
+            data, why = seat_items(name, "canonicalData")
+            if why:
+                return None, why
+            for token in ("`<Any data folders or limits.>`", "`<Any limits.>`"):
+                if data:
+                    sentence = "You look after the data in %s." % and_list(["`%s`" % d for d in data])
+                    subs.append((token, sentence))
+                else:
+                    subs.append((token + " ", ""))
+        if role == "program-manager":
+            builders = sorted((s for s, m in tab.manager.items() if m == name), key=collate_key)
+            if not builders:
+                return None, seat_lines_refusal(name, "canonicalManager", "is named by no builder seat, and the program "
+                                                "manager lines need one to name")
+            subs.append(("`<its builder seats>`", and_list(["`%s`" % b for b in builders])))
+        if role == "project":
+            subs.append(("`<project>`", "`%s`" % tab.project[name]))
+        if role == "builder":
+            subs.append(("`<program manager>`", "`%s`" % manager))
+            for key in ("canonicalRegister", "canonicalDecisions"):
+                v, why = seat_value(name, key, role)
+                if why:
+                    return None, why
+                text = text.replace("`<path>`", "`%s`" % v, 1)
+    for token, value in subs:
+        text = text.replace(token, value)
+    m = re.search(r"<[^<>\n]*>", text)
+    if m:
+        return None, "seat %s: its filled %s lines still hold the placeholder %s" % (name, role, m.group(0))
+    return text, None
+
+
+def seat_duties(name: str):
+    """(the seat's duties file text, None); ("", None) when none is declared; (None, why) when it is declared
+    and cannot be read: a seat started without its duties looks right and is not."""
+    rc, rel = DECL("--canonical", name, "canonicalDuties")
+    if rc == 1:
+        return "", None
+    if rc != 0:
+        return None, "the fleet record could not be read for canonicalDuties of %s (fleet-decl exit %s)" % (name, rc)
+    rel = rel.rstrip("\n")
+    base = os.environ.get("FLEET_SEAT_SETTINGS_ROOT") or os.path.join(HOME, ".dotlocal")
+    path = "%s/%s" % (base, rel)
+    if (not rel or rel.startswith("/") or rel.startswith("~") or rel == ".." or rel.startswith("../")
+            or rel.endswith("/..") or "/../" in rel):
+        return None, seat_lines_refusal(name, "canonicalDuties", "%s must be a path inside the seat-settings root" % rel)
+    text = read_text(path) if os.path.isfile(path) else None
+    if text is None:
+        return None, seat_lines_refusal(name, "canonicalDuties", "names %s, which is missing or unreadable" % path)
+    return text.strip("\n"), None
+
+
+def seat_lines(name: str, record_path: str):
+    """(the one file's text, the seat's role, None) for a seat that loads role lines or duties; ("", role, None)
+    for any other, which launches as it always did; (_, _, why) when the launch must be refused."""
+    tab, why = seat_table()
+    if why:
+        return "", "", why
+    if not tab.any:
+        return "", "", None
+    role = tab.role.get(name)
+    if role is None:
+        return "", "", seat_lines_refusal(name, "canonicalRole", "is not declared, and the fleet record gives other seats "
+                                          "one; declare one (independent for a seat that loads none of the role lines)")
+    if role not in SEAT_ROLES:
+        return "", role, seat_lines_refusal(name, "canonicalRole", "is %s, not one of %s" % (role, ", ".join(SEAT_ROLES)))
+    parts = []
+    if role != "independent":
+        text, why = fill_seat_lines(name, role, tab)
+        if why:
+            return "", role, why
+        parts.append(text.strip("\n"))
+    duties, why = seat_duties(name)
+    if why:
+        return "", role, why
+    if duties:
+        parts.append(duties)
+    if not parts:
+        return "", role, None
+    if record_path:
+        content = read_text(record_path)
+        if content is None:
+            return "", role, "the seat record %s could not be read" % record_path
+        parts.append(content.strip("\n"))
+    return "\n\n".join(parts) + "\n", role, None
 
 
 # ---- the launch's settings ----
@@ -4519,9 +4895,14 @@ def make_request_folder(name: str) -> None:
 
 
 def with_request_grants(name: str, seat: dict, root: str):
-    """SEAT (the seat file's settings, or {}) with the launcher's env and the request grants joined
-    in: lists are appended to, never replaced, so the seat file's own grants and denies stand."""
+    """SEAT (the seat file's settings, or {}) with the launcher's env, the request grants and the
+    record's reach (reach_plan) joined in: lists are appended to, never replaced, so the seat file's own
+    grants and denies stand. A record with no canonicalWrites or canonicalData adds nothing, so the
+    settings are what they were before the reach existed."""
     own, denies, why = request_grants(name)
+    if why is not None:
+        return None, why
+    plan, why = reach_plan(name)
     if why is not None:
         return None, why
     merged = deep_merge(seat, {"env": {"CLAUDE_CODE_TMPDIR": root}})
@@ -4531,20 +4912,32 @@ def with_request_grants(name: str, seat: dict, root: str):
     if (not isinstance(fs, dict) or not isinstance(fs.get("allowWrite", []), list)
             or not isinstance(perms, dict) or not isinstance(perms.get("deny", []), list)):
         return None, "the seat settings' sandbox.filesystem.allowWrite or permissions.deny is not a list"
-    merged["sandbox"] = dict(sb, filesystem=dict(fs, allowWrite=list(fs.get("allowWrite", [])) + [own]))
-    merged["permissions"] = dict(perms, deny=list(perms.get("deny", [])) + denies)
+    new_fs = dict(fs, allowWrite=list(fs.get("allowWrite", [])) + [own])
+    new_perms = dict(perms, deny=list(perms.get("deny", [])) + denies)
+    if plan["allowWrite"] or plan["denyWrite"] or plan["directories"] or plan["editDeny"]:
+        if (not isinstance(fs.get("denyWrite", []), list)
+                or not isinstance(perms.get("additionalDirectories", []), list)):
+            return None, ("the seat settings' sandbox.filesystem.denyWrite or permissions.additionalDirectories "
+                          "is not a list")
+        new_fs["allowWrite"] = list_join(new_fs["allowWrite"], plan["allowWrite"])
+        new_perms["deny"] = list_join(new_perms["deny"], plan["editDeny"])
+        if plan["denyWrite"]:
+            new_fs["denyWrite"] = list_join(fs.get("denyWrite", []), plan["denyWrite"])
+        if plan["directories"]:
+            new_perms["additionalDirectories"] = list_join(perms.get("additionalDirectories", []),
+                                                           plan["directories"])
+    merged["sandbox"] = dict(sb, filesystem=new_fs)
+    merged["permissions"] = new_perms
     return jq_compact(merged), None
 
 
-def compose_settings(name: str, root: str):
-    """(settings JSON, None) for --settings, or (None, why) when the launch must be refused: the
-    launch's env block and request grants (with_request_grants) alone when the seat declares no
-    `canonicalLaunchSettings`, else that file (a path under ${FLEET_SEAT_SETTINGS_ROOT:-~/.dotlocal})
-    deep-merged with them, the launcher's CLAUDE_CODE_TMPDIR winning. A seat launched without its
-    sandbox and permissions looks right and is not."""
+def seat_file_settings(name: str):
+    """(the seat's own launch file as a dict, None), {} when the seat declares none, or (None, why) when
+    the launch must be refused: a path under ${FLEET_SEAT_SETTINGS_ROOT:-~/.dotlocal}, valid JSON with an
+    object at the top, and no env.CLAUDE_CODE_TMPDIR, which the launcher owns."""
     rc, rel = DECL("--canonical", name, "canonicalLaunchSettings")
     if rc == 1:
-        return with_request_grants(name, {}, root)
+        return {}, None
     if rc != 0:
         return None, "the fleet record could not be read for canonicalLaunchSettings (fleet-decl exit %s)" % rc
     rel = rel.rstrip("\n")
@@ -4571,7 +4964,810 @@ def compose_settings(name: str, root: str):
                       "(canonicalLaunchSettings %s)" % (path, rel))
     if not isinstance(docs[0], dict):
         return None, "could not merge the seat settings file %s (canonicalLaunchSettings %s)" % (path, rel)
-    return with_request_grants(name, docs[0], root)
+    return docs[0], None
+
+
+def compose_settings(name: str, root: str):
+    """(settings JSON, None) for --settings, or (None, why) when the launch must be refused: the
+    launch's env block, request grants and reach (with_request_grants) alone when the seat declares no
+    `canonicalLaunchSettings`, else that file (seat_file_settings) deep-merged with them, the launcher's
+    CLAUDE_CODE_TMPDIR winning. A seat launched without its sandbox and permissions looks right and is
+    not. Every launch, and `access`, which prints what it passes, come through here."""
+    seat, why = seat_file_settings(name)
+    if why is not None:
+        return None, why
+    return with_request_grants(name, seat, root)
+
+
+# ---- what a seat can reach: the record's canonicalWrites and canonicalData ----
+# The record says which repositories a seat may write (canonicalWrites, project names) and which data
+# folders it looks after (canonicalData). Claude Code merges lists across settings scopes, so a launch
+# cannot shrink a shared grant by listing less: only a deny subtracts, and a deny beats every allow. The
+# sandbox binds Bash through sandbox.filesystem.allowWrite and denyWrite; the Edit and Write tools ignore
+# it and need a permissions.deny rule, Edit(//abs/path/**). So a seat's launch adds what it may write to
+# permissions.additionalDirectories and allowWrite, and refuses what the record gives to another seat in
+# both ways. reach_plan computes all of it; `access` prints what it computed.
+
+def list_join(have: list, extra: list) -> list:
+    """HAVE with each item of EXTRA not already in it, appended in order."""
+    return list(have) + [x for i, x in enumerate(extra) if x not in have and x not in extra[:i]]
+
+
+def path_inside(p: str, root: str) -> bool:
+    """P is ROOT or lies under it."""
+    return p == root or p.startswith(root.rstrip("/") + "/")
+
+
+def devel_root() -> str:
+    """The root a project's `path` is relative to, as fleet-decl reads it."""
+    return os.environ.get("FLEET_DEVEL_ROOT") or os.path.join(HOME, "Devel")
+
+
+NETWORK_TYPES = {"nfs", "nfs4", "cifs", "smb3", "smbfs", "afpfs", "webdav", "9p", "ceph", "fuse.sshfs", "fuse.rclone"}
+
+
+def network_mounts() -> list:
+    """The mount points of network filesystems, mounted now or declared in /etc/fstab. An automount that is
+    idle shows only there. It reads tables and never the mounts, because a lost server holds up any look."""
+    found = set()
+    for table in (os.environ.get("FLEET_MOUNT_TABLES") or "/proc/self/mounts:/etc/fstab").split(":"):
+        for line in (read_text(table) or "").splitlines():
+            f = line.split()
+            if len(f) >= 3 and not f[0].startswith("#") and f[2] in NETWORK_TYPES and f[1].startswith("/"):
+                found.add(re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), f[1]))
+    return sorted(found)
+
+
+def on_network(p: str, mounts: list) -> bool:
+    """Does P lead onto one of MOUNTS, through a symlink too? It follows P a name at a time and stops at
+    the mount point, so it never looks at anything on the server."""
+    done, rest, hops = "/", [n for n in p.split("/") if n], 0
+    while True:
+        if any(path_inside(done, m) for m in mounts):
+            return True
+        if not rest or hops > 40:
+            return False
+        name = rest.pop(0)
+        step = os.path.normpath(os.path.join(done, name))
+        if any(path_inside(step, m) for m in mounts) or not os.path.islink(step):
+            done = step
+            continue
+        hops += 1
+        target = os.path.join(done, os.readlink(step))
+        done, rest = "/", [n for n in os.path.normpath(target).split("/") if n] + rest
+
+
+def edit_rule(path: str, tree: bool = True) -> str:
+    """The permission rule for the file tools: `Edit(//abs/path/**)` for a folder, `Edit(//abs/path)` for a
+    file. The doubled slash is how a rule names an absolute path."""
+    return "Edit(/%s%s)" % (path, "/**" if tree else "")
+
+
+def project_dir(rel: str) -> str:
+    """A project's `path` as a directory on this machine: absolute as written, ~/ under HOME, else under
+    the devel root."""
+    if rel.startswith("/"):
+        full = rel
+    elif rel.startswith("~/"):
+        full = os.path.join(HOME, rel[2:])
+    else:
+        full = os.path.join(devel_root(), rel)
+    return os.path.normpath(full)
+
+
+def record_claims():
+    """([claim, ...], None) or (None, why): every repository and data folder the record gives to a seat.
+    A claim is {path, kind, label, owners}: PATH absolute and normalized (a project's `path` resolved by
+    project_dir, a ~/ folder under HOME), KIND "repository" or "data folder", LABEL the record's own words
+    for it, OWNERS the seats that hold it (one, unless the record is wrong). Read through fleet-decl only."""
+    rows = {}
+    for key in ("canonicalWrites", "canonicalData"):
+        rc, text = DECL("--values-list", key)
+        if rc == 1:
+            rows[key] = []
+        elif rc != 0:
+            return None, "the fleet record could not be read for %s (fleet-decl exit %s)" % (key, rc)
+        else:
+            rows[key] = [l.split("\t", 1) for l in decl_lines(text) if "\t" in l]
+    if not rows["canonicalWrites"] and not rows["canonicalData"]:
+        return [], None
+    maps = {}
+    for key in ("canonical", "path"):
+        rc, text = DECL("--values", key)
+        if rc not in (0, 1):
+            return None, "the fleet record could not be read for %s (fleet-decl exit %s)" % (key, rc)
+        maps[key] = {}
+        for line in decl_lines(text) if rc == 0 else []:
+            k, _, v = line.partition("\t")
+            maps[key][k] = v.strip()
+    claims = {}
+    for proj, item in rows["canonicalWrites"]:
+        rel = maps["path"].get(item, "")
+        if not rel:
+            return None, "canonicalWrites names project %s, which declares no path in the fleet record" % item
+        p = project_dir(rel)
+        c = claims.setdefault(p, {"path": p, "kind": "repository", "label": "canonicalWrites %s" % item,
+                                  "owners": []})
+        c["owners"].append(maps["canonical"].get(proj) or proj)
+    for proj, item in rows["canonicalData"]:
+        p = os.path.normpath(os.path.join(HOME, item[2:]) if item.startswith("~/") else item)
+        c = claims.setdefault(p, {"path": p, "kind": "data folder", "label": "canonicalData", "owners": []})
+        c["owners"].append(maps["canonical"].get(proj) or proj)
+    return sorted(claims.values(), key=lambda c: c["path"]), None
+
+
+def reach_plan(name: str):
+    """(plan, None) or (None, why): what the record adds to seat NAME's launch settings. The plan's lists:
+    allowWrite and directories (each written repository and data folder that exists here, except the
+    launch directory, which needs no entry), denyWrite (what the sandbox refuses: every folder the record
+    gives to another seat, and .git/hooks and .git/config of each written repository, where they exist,
+    because a sandbox makes a placeholder for a path that does not, and off a network mount), editDeny (the same refusals for the
+    file tools, kept for a path that does not exist here). WHY maps each value to the record's reason and
+    NOTES says what was left out on purpose. The one repository never refused is the one that holds the
+    seat's own launch directory, because a coordinating seat may start in another seat's repository.
+    The launch is refused when a refusal would close a folder the seat itself may write, or its own
+    launch directory. An unreadable record refuses the launch."""
+    claims, why = record_claims()
+    if why is not None:
+        return None, why
+    plan = {"allowWrite": [], "denyWrite": [], "directories": [], "editDeny": [], "why": {}, "notes": []}
+    if not claims:
+        return plan, None
+    rc, d = DECL("--canonical", name, "canonicalLaunchDir")
+    if rc != 0 or not d.strip():
+        return None, ("the fleet record gives '%s' no canonicalLaunchDir (fleet-decl exit %s), so what it may "
+                      "reach cannot be set" % (name, rc))
+    launch = os.path.normpath(os.path.join(os.path.abspath(FLEET_ROOT), d.strip()))
+    mine = [c for c in claims if name in c["owners"]]
+    others = [c for c in claims if name not in c["owners"]]
+    for c in mine:
+        if len(set(c["owners"])) > 1:
+            return None, ("%s %s is claimed by more than one seat (%s) in the fleet record"
+                          % (c["kind"], c["path"], ", ".join(sorted(set(c["owners"])))))
+    refused, mounts = [], network_mounts()
+    for c in others:
+        who = ", ".join(sorted(set(c["owners"])))
+        if c["kind"] == "repository" and path_inside(launch, c["path"]):
+            plan["notes"].append("not refused: %s, a repository that %s may write, holds this seat's launch directory"
+                                 % (c["path"], who))
+        else:
+            refused.append(c)
+    for r in refused:
+        who = ", ".join(sorted(set(r["owners"])))
+        if path_inside(launch, r["path"]):
+            return None, ("the launch directory %s lies inside %s, the %s of %s, which this seat must be "
+                          "refused" % (launch, r["path"], r["kind"], who))
+        for m in mine:
+            if path_inside(m["path"], r["path"]):
+                return None, ("refusing %s (the %s of %s) would close %s, which '%s' may write (%s)"
+                              % (r["path"], r["kind"], who, m["path"], name, m["label"]))
+    for m in mine:
+        p = m["path"]
+        if not os.path.exists(p):
+            plan["notes"].append("not granted: %s (%s) does not exist on this machine" % (p, m["label"]))
+            continue
+        if p != launch:
+            plan["allowWrite"].append(p)
+            plan["directories"].append(p)
+            plan["why"][p] = "record: %s" % m["label"]
+        if m["kind"] == "repository":
+            for rel, tree in ((".git/hooks", True), (".git/config", False)):
+                g = "%s/%s" % (p, rel)
+                rule = edit_rule(g, tree)
+                plan["editDeny"].append(rule)
+                plan["why"][rule] = "record: git settings of a repository it writes"
+                if os.path.lexists(g):
+                    plan["denyWrite"].append(g)
+                    plan["why"][g] = "record: git settings of a repository it writes"
+    for r in refused:
+        rule = edit_rule(r["path"])
+        plan["editDeny"].append(rule)
+        plan["why"][rule] = "record: %s of %s" % (r["kind"], ", ".join(sorted(set(r["owners"]))))
+        if on_network(r["path"], mounts) and not any(path_inside(r["path"], w) for w in plan["allowWrite"] + [launch]):
+            plan["notes"].append("no sandbox refusal: %s (%s) is on a network mount, which every command would "
+                                 "wait for; no list lets a command write it, and the file tools are refused it"
+                                 % (r["path"], plan["why"][rule]))
+        elif os.path.lexists(r["path"]):
+            plan["denyWrite"].append(r["path"])
+            plan["why"][r["path"]] = plan["why"][rule]
+    for k in ("allowWrite", "denyWrite", "directories", "editDeny"):
+        plan[k] = list_join([], plan[k])
+    return plan, None
+
+
+# ---- `access`: what a start would pass, printed from the settings the launch passes ----
+
+ACCESS_CATS = (
+    # key, what it is, True when an addition widens the reach
+    ("write", "folder it can write (sandbox allowWrite)", True),
+    ("directories", "added directory (additionalDirectories)", True),
+    ("refuseSandbox", "folder the sandbox refuses it (denyWrite)", False),
+    ("deny", "permission deny rule", False),
+    ("commands", "command outside the sandbox", True),
+    ("hosts", "network host", True),
+    ("allow", "permission allow rule", True),
+)
+ACCESS_BLIND = (
+    "What it cannot see: the managed settings an administrator sets (/etc/claude-code and its macOS and "
+    "Windows equivalents), the sandbox's own built-in write allowances, hooks, plugins and environment "
+    "variables, a rule Claude Code or its user adds in a running session, and the settings files of "
+    "directories other than the launch directory and its repository root. It reads the shared user "
+    "settings and the launch repository's project settings, but a launch does not pass them.")
+
+
+def grants_of(settings) -> dict:
+    """The access categories of one settings object: each a list of strings, in file order."""
+    got = {k: [] for k, _, _ in ACCESS_CATS}
+    if not isinstance(settings, dict):
+        return got
+
+    def strs(x):
+        return [i for i in x if isinstance(i, str)] if isinstance(x, list) else []
+
+    def sub(d, *keys):
+        for k in keys:
+            d = d.get(k) if isinstance(d, dict) else None
+        return d
+    got["write"] = strs(sub(settings, "sandbox", "filesystem", "allowWrite"))
+    got["refuseSandbox"] = strs(sub(settings, "sandbox", "filesystem", "denyWrite"))
+    got["commands"] = strs(sub(settings, "sandbox", "excludedCommands"))
+    got["hosts"] = strs(sub(settings, "sandbox", "network", "allowedDomains"))
+    got["directories"] = strs(sub(settings, "permissions", "additionalDirectories"))
+    got["allow"] = strs(sub(settings, "permissions", "allow"))
+    got["deny"] = strs(sub(settings, "permissions", "deny"))
+    return got
+
+
+def user_settings_path() -> str:
+    return os.environ.get("FLEET_USER_SETTINGS") or os.path.join(HOME, ".claude", "settings.json")
+
+
+def grants_file(path: str) -> dict:
+    """{path, present, grants} for one settings file a launch does not pass; an unreadable one is said so."""
+    entry = {"path": path, "present": False, "grants": grants_of(None)}
+    if not os.path.exists(path):
+        return entry
+    entry["present"] = True
+    try:
+        with open(path, "rb") as fh:
+            doc = json.loads(fh.read().decode("utf-8", "replace"))
+    except (OSError, ValueError):
+        entry["error"] = "not readable as JSON"
+        return entry
+    if not isinstance(doc, dict):
+        entry["error"] = "not a JSON object"
+        return entry
+    entry["grants"] = grants_of(doc)
+    return entry
+
+
+def launch_repo_root(launch: str) -> str:
+    """The nearest directory at or above LAUNCH that holds a .git (a folder, or the file a worktree has)."""
+    d = launch
+    while d and d != "/":
+        if os.path.lexists(os.path.join(d, ".git")):
+            return d
+        d = os.path.dirname(d)
+    return ""
+
+
+def project_files(launch: str) -> list:
+    """The project settings Claude Code reads for a session started in LAUNCH: the launch directory's
+    and its repository root's .claude/settings.local.json and .claude/settings.json."""
+    dirs = [launch]
+    top = launch_repo_root(launch)
+    if top and top != launch:
+        dirs.append(top)
+    return [grants_file("%s/.claude/%s" % (d, f)) for d in dirs for f in ("settings.local.json", "settings.json")]
+
+
+def seat_access(name: str):
+    """(access, None) or (None, why): the access of seat NAME, computed from the very settings a launch
+    passes (compose_settings, by way of with_request_grants), so what is printed cannot differ from what
+    is passed. Each value says where it comes from: the seat's launch file, the request queue, the record,
+    or the launcher itself. `files` is the project settings Claude Code also reads, which a launch does not pass."""
+    seat, why = seat_file_settings(name)
+    if why is not None:
+        return None, why
+    text, why = with_request_grants(name, seat, "(the launch's own scratch folder)")
+    if why is not None:
+        return None, why
+    passed = json.loads(text)
+    own, queue_denies, _ = request_grants(name)
+    plan = reach_plan(name)[0]
+    from_seat = grants_of(seat)
+    from_queue = {"write": [own], "deny": queue_denies}
+    grants = {}
+    for k, vals in grants_of(passed).items():
+        grants[k] = []
+        for v in vals:
+            if v in from_seat[k]:
+                src = "launch file"
+            elif v in from_queue.get(k, []):
+                src = "queue"
+            elif v in plan["why"]:
+                src = plan["why"][v]
+            else:
+                src = "launcher"
+            grants[k].append({"value": v, "from": src})
+    rc, d = DECL("--canonical", name, "canonicalLaunchDir")
+    launch = os.path.normpath(os.path.join(os.path.abspath(FLEET_ROOT), d.strip())) if rc == 0 and d.strip() else ""
+    return {"seat": name, "launchDir": launch, "grants": grants, "notes": plan["notes"],
+            "files": project_files(launch) if launch else []}, None
+
+
+def format_access(a: dict, user: dict) -> str:
+    """The access as text for the person who gives the one yes to it."""
+    lines = ["access of %s: what a start passes to claude --settings" % a["seat"],
+             "launch directory: %s (it needs no entry; the seat may always write it)" % (a["launchDir"] or "(none declared)")]
+    heads = {"write": "Folders it can write (sandbox allowWrite):",
+             "directories": "Directories added to the session (permissions.additionalDirectories):",
+             "refuseSandbox": "Refused to commands in the sandbox (denyWrite):",
+             "deny": "Refused to the file tools, and any other deny rule (permissions.deny):",
+             "commands": "Commands outside the sandbox (excludedCommands):",
+             "hosts": "Network hosts (allowedDomains):",
+             "allow": "Permission rules that allow (permissions.allow):"}
+    for key, _, _ in ACCESS_CATS:
+        lines.append("")
+        lines.append(heads[key])
+        if not a["grants"][key]:
+            lines.append("  none")
+        for g in a["grants"][key]:
+            lines.append("  %s    [%s]" % (g["value"], g["from"]))
+    lines.append("")
+    lines.append("Left out on purpose:")
+    for n in a["notes"] or ["none"]:
+        lines.append("  %s" % n)
+    lines.append("")
+    lines.append("Shared settings a launch does not pass (read from the files, shown so the whole reach is seen):")
+    for f in [user] + a["files"]:
+        if not f["present"]:
+            lines.append("  %s    [absent]" % f["path"])
+            continue
+        lines.append("  %s%s" % (f["path"], "    [%s]" % f["error"] if f.get("error") else ""))
+        for key, _, _ in ACCESS_CATS:
+            for v in f["grants"][key]:
+                lines.append("    %s: %s" % (key, v))
+    lines.append("")
+    lines.append(ACCESS_BLIND)
+    return "\n".join(lines) + "\n"
+
+
+def access_names():
+    """([seat names the record declares], None) or (None, why)."""
+    rc, text = all_canonical_names()
+    if rc != 0:
+        return None, "the canonical names could not be read (fleet-decl exit %d)" % rc
+    return [n for n in text.split("\n") if n], None
+
+
+def print_access(name: str) -> bool:
+    """Print seat NAME's access; False, with the reason printed, when a launch would be refused."""
+    a, why = seat_access(name)
+    if a is None:
+        out("access of %s: a launch would be REFUSED: %s\n" % (name, why))
+        return False
+    out(format_access(a, grants_file(user_settings_path())))
+    return True
+
+
+# ---- `access --compare`: the whole reach of each seat, compared as places ----
+# A seat's reach is what its launch passes, the settings files of its launch directory and repository, and the
+# shared user settings, taken TOGETHER: where a grant comes from is shown, and one that only moved between
+# those sources is no gain. Paths are compared as places (a place is a path, whether it takes its whole tree,
+# and whether it is a glob), never as text. An uncertain case, such as a glob or a rule the compare cannot
+# place, is reported as a gain.
+
+FILE_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
+SNAPSHOT_VERSIONS = (1, 2)
+GLOB_CHARS = "*?[{"
+USER_SID = "user"
+
+
+def place_text(pl) -> str:
+    return pl[0]
+
+
+def covers(c, s) -> bool:
+    """Place C covers place S: a tree covers what lies at or under it; an exact path covers itself; a glob
+    covers only its own text, which can only over-report a gain."""
+    cp, ctree, cglob = c
+    sp, stree, sglob = s
+    if cglob:
+        return c == s
+    if sglob:
+        cut = min([sp.index(ch) for ch in GLOB_CHARS if ch in sp] or [len(sp)])
+        lit = sp[:cut].rsplit("/", 1)[0] or "/"
+        return ctree and path_inside(lit, cp)
+    if ctree:
+        return path_inside(sp, cp)
+    return cp == sp and not stree
+
+
+def sbx_place(raw: str, base: str, home: str):
+    """The place a sandbox path names: `~/x`, an absolute path or `//x`, or one relative to BASE; a trailing
+    slash is no part of it. None for an empty value."""
+    a = raw.strip()
+    if not a:
+        return None
+    if a == "~" or a.startswith("~/"):
+        p = home + a[1:]
+    elif a.startswith("/"):
+        p = "/" + a.lstrip("/")
+    else:
+        p = base + "/" + a
+    p = os.path.normpath(p)
+    p = "/" + p.lstrip("/")
+    if any(ch in p for ch in GLOB_CHARS):
+        return (p, False, True)
+    return (p, True, False)
+
+
+def rule_place(arg: str, base: str, home: str):
+    """The place inside a file-tool rule such as Edit(//abs/path/**): `//x` absolute, `~/x` under home, `/x` and
+    `./x` under BASE (the project root); `/**` ends a tree. A pattern with no anchor (`*.md`) has no place."""
+    a = arg.strip()
+    if a.startswith("//"):
+        p = "/" + a.lstrip("/")
+    elif a == "~" or a.startswith("~/"):
+        p = home + a[1:]
+    elif a.startswith("/"):
+        p = base + a
+    elif a.startswith("./"):
+        p = base + "/" + a[2:]
+    else:
+        return ("<unanchored> " + a, False, True)
+    tree = p.endswith("/**")
+    if tree:
+        p = p[:-3] or "/"
+    p = "/" + os.path.normpath(p).lstrip("/")
+    if any(ch in p for ch in GLOB_CHARS):
+        return (p, False, True)
+    return (p, tree, False)
+
+
+def parse_rule(rule: str):
+    """(tool, argument or None) of a permission rule `Tool(arg)` or a bare `Tool`; (None, None) otherwise."""
+    m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)(?:\((.*)\))?$", rule.strip(), re.S)
+    return (m.group(1), m.group(2)) if m else (None, None)
+
+
+def entry_items(entry: dict, user: dict, home: str):
+    """Every grant of one seat's reach as (category, value, source id, source words, base directory): the launch
+    first, then the project files, then the shared user settings."""
+    launch = entry.get("launchDir") or "/"
+    for cat, vals in entry.get("grants", {}).items():
+        for v in vals:
+            val, frm = (v.get("value"), v.get("from")) if isinstance(v, dict) else (v, None)
+            yield cat, val, "launch", "the launch" + (" (%s)" % frm if frm else ""), launch
+    for f in entry.get("files", []):
+        d = os.path.dirname(os.path.dirname(f.get("path", "")))
+        which = "the launch directory's" if d == launch else "the repository's"
+        for cat, vals in f.get("grants", {}).items():
+            for val in vals:
+                yield cat, val, "file:" + f.get("path", "?"), "%s %s" % (which, os.path.basename(f.get("path", "?"))), d or launch
+    for cat, vals in (user or {}).get("grants", {}).items():
+        for val in vals:
+            yield cat, val, USER_SID, "the shared user settings", launch
+
+
+def build_reach(entry: dict, user: dict, home: str) -> dict:
+    """The reach of one saved seat as places. grants[kind] and refuse[kind] map a place to {source id: words}
+    for kind "cmd" (commands in the sandbox) or "file" (the file tools); plain[category] maps a value (a
+    command, host, allow rule or deny rule) to its sources."""
+    r = {"grants": {"cmd": {}, "file": {}}, "refuse": {"cmd": {}, "file": {}},
+         "plain": {"commands": {}, "hosts": {}, "allow": {}, "deny": {}}, "launch": entry.get("launchDir") or ""}
+
+    def put(table, key, sid, words):
+        table.setdefault(key, {})[sid] = words
+    for cat, val, sid, words, base in entry_items(entry, user, home):
+        if cat in ("write", "refuseSandbox"):
+            pl = sbx_place(val, os.path.join(base, ".claude") if sid == USER_SID else base, home)
+            if pl:
+                put(r["grants" if cat == "write" else "refuse"]["cmd"], pl, sid, words)
+        elif cat == "directories":
+            pl = sbx_place(val, base, home)
+            if pl:
+                put(r["grants"]["file"], pl, sid, words)
+        elif cat in ("allow", "deny"):
+            tool, arg = parse_rule(val)
+            if tool in FILE_TOOLS:
+                pl = ("/", True, False) if arg is None else rule_place(arg, base, home)
+                put(r["grants" if cat == "allow" else "refuse"]["file"], pl, sid, words)
+            else:
+                put(r["plain"][cat], val.strip(), sid, words)
+        elif cat == "hosts":
+            put(r["plain"]["hosts"], val.strip().lower(), sid, words)
+        elif cat == "commands":
+            put(r["plain"]["commands"], val.strip(), sid, words)
+    return r
+
+
+def can_write(kind: str, pl, r: dict) -> bool:
+    """The seat can write place PL in the way KIND, without asking: something grants it (or it lies in the launch
+    directory) and no refusal in force covers it. A deny beats an allow in every source."""
+    granted = any(covers(g, pl) for g in r["grants"][kind]) or (r["launch"] and covers((r["launch"], True, False), pl))
+    return bool(granted) and not any(covers(d, pl) for d in r["refuse"][kind])
+
+
+def refuser(pl, table: dict) -> str:
+    """The words for the source of the first refusal in TABLE covering PL."""
+    for d in sorted(table):
+        if covers(d, pl):
+            return sorted(set(table[d].values()))[0]
+    return "?"
+
+
+def src_words(srcs: dict) -> str:
+    return ", ".join(sorted(set(srcs.values())))
+
+
+def reach_gains(b: dict, a: dict):
+    """What reach A has that reach B had not: ([(key, text, sources, kind-or-None)], [refused-note lines]). A
+    place a seat can now write is a gain unless it could already write it in that way; a refusal that went away is
+    one when something in the new reach covers its place, or the file tools could reach it."""
+    gains, notes, seen = [], [], set()
+    for kind in ("cmd", "file"):
+        other = "file" if kind == "cmd" else "cmd"
+        for pl in sorted(a["grants"][kind]):
+            srcs = a["grants"][kind][pl]
+            if any(covers(d, pl) for d in a["refuse"][kind]):
+                if pl not in b["grants"][kind]:
+                    notes.append("%s %s: granted, and refused by %s" % (
+                        "commands" if kind == "cmd" else "file tools", place_text(pl), refuser(pl, a["refuse"][kind])))
+                continue
+            if can_write(kind, pl, b):
+                continue
+            was_refused = any(covers(g, pl) for g in b["grants"][kind]) and any(covers(d, pl) for d in b["refuse"][kind])
+            if kind == "cmd":
+                text = "may now write %s with commands in the sandbox" % place_text(pl)
+                note = "a refusal that covered it is gone" if was_refused else (
+                    "its file tools could already edit it" if can_write(other, pl, b) else "")
+            else:
+                text = "may now edit %s with the file tools without asking" % place_text(pl)
+                note = "a refusal that covered it is gone" if was_refused else (
+                    "its commands could already write it" if can_write(other, pl, b) else "")
+            gains.append(((kind, pl), text + (" (%s)" % note if note else ""), srcs, kind))
+            seen.add((kind, pl))
+    gained_places = {k: [pl for (kk, pl) in seen if kk == k] for k in ("cmd", "file")}
+    for kind in ("cmd", "file"):
+        for pl in sorted(b["refuse"][kind]):
+            if any(covers(d, pl) for d in a["refuse"][kind]):
+                continue
+            if not (can_write("cmd", pl, a) or can_write("file", pl, a)):
+                continue
+            if any(covers(g, pl) for g in gained_places[kind]):
+                continue
+            text = "no longer refused to %s: %s" % ("commands in the sandbox" if kind == "cmd" else "the file tools", place_text(pl))
+            gains.append((("un" + kind, pl), text, b["refuse"][kind][pl], kind))
+    for cat, fmt in (("commands", "may now run outside the sandbox: %s"), ("hosts", "may now reach host %s"),
+                     ("allow", "new allow rule: %s")):
+        for v in sorted(a["plain"][cat]):
+            if v in b["plain"][cat]:
+                continue
+            if cat == "allow" and v in a["plain"]["deny"]:
+                notes.append("allow rule %s: granted, and refused by %s" % (v, src_words(a["plain"]["deny"][v])))
+                continue
+            gains.append(((cat, v), fmt % v, a["plain"][cat][v], None))
+    for v in sorted(b["plain"]["deny"]):
+        if v not in a["plain"]["deny"]:
+            gains.append((("deny", v), "deny rule gone: %s" % v, b["plain"]["deny"][v], None))
+    return gains, notes
+
+
+def reach_moves(b: dict, a: dict) -> int:
+    """How many grants and refusals are in both reaches under a different set of sources: they moved."""
+    n = 0
+    for part in ("grants", "refuse"):
+        for kind in ("cmd", "file"):
+            n += sum(1 for k, s in a[part][kind].items() if k in b[part][kind] and set(s) != set(b[part][kind][k]))
+    for cat in a["plain"]:
+        n += sum(1 for k, s in a["plain"][cat].items() if k in b["plain"][cat] and set(s) != set(b["plain"][cat][k]))
+    return n
+
+
+def refusals_added(b: dict, a: dict) -> list:
+    """Words for each refusal in A that no refusal of B covered (a widened one counts)."""
+    got = []
+    for kind in ("cmd", "file"):
+        for pl in sorted(a["refuse"][kind]):
+            if not any(covers(d, pl) for d in b["refuse"][kind]):
+                got.append("%s: %s" % ("commands" if kind == "cmd" else "file tools", place_text(pl)))
+    got += ["deny rule: %s" % v for v in sorted(a["plain"]["deny"]) if v not in b["plain"]["deny"]]
+    return got
+
+
+def grants_dropped(b: dict, a: dict) -> list:
+    """Words for each write, command, host or allow rule B had that A has not."""
+    got = []
+    for kind in ("cmd", "file"):
+        for pl in sorted(b["grants"][kind]):
+            if can_write(kind, pl, b) and not can_write(kind, pl, a):
+                got.append("%s: %s" % ("commands" if kind == "cmd" else "file tools", place_text(pl)))
+    for cat in ("commands", "hosts", "allow"):
+        got += ["%s: %s" % (cat, v) for v in sorted(b["plain"][cat]) if v not in a["plain"][cat]]
+    return got
+
+
+def access_snapshot():
+    """({version, home, user, seats}, None) or (None, why): every declared seat's access, as `--save` writes it."""
+    names, why = access_names()
+    if why is not None:
+        return None, why
+    seats = {}
+    for n in names:
+        a, why = seat_access(n)
+        if a is None:
+            return None, "%s would be refused a launch: %s" % (n, why)
+        seats[n] = a
+    return {"version": 2, "home": HOME, "user": grants_file(user_settings_path()), "seats": seats}, None
+
+
+def _lists(x) -> bool:
+    return isinstance(x, dict) and all(isinstance(v, list) for v in x.values())
+
+
+def load_snapshot(path: str):
+    """(snapshot, None) or (None, why). A file from `--save` carries version 1 (no home folder) or 2; any other
+    version, and any shape the compare could not read, is refused."""
+    try:
+        with open(path, "rb") as fh:
+            doc = json.loads(fh.read().decode("utf-8"))
+    except (OSError, ValueError) as e:
+        return None, "cannot read %s: %s" % (path, getattr(e, "strerror", None) or e)
+    if not isinstance(doc, dict) or not isinstance(doc.get("seats"), dict) or not isinstance(doc.get("user"), dict):
+        return None, "%s is not an access file written by `access --all --save`" % path
+    if doc.get("version") not in SNAPSHOT_VERSIONS:
+        return None, "%s is access file version %r; this compare reads versions %s" % (
+            path, doc.get("version"), " and ".join(str(v) for v in SNAPSHOT_VERSIONS))
+    try:
+        parts = [doc["user"]] + [f for s in doc["seats"].values() for f in s.get("files", [])]
+        ok = all(_lists(p.get("grants", {})) for p in parts) and all(
+            isinstance(s, dict) and _lists(s.get("grants", {})) and isinstance(s.get("files", []), list)
+            and all(isinstance(g, (str, dict)) for vals in s.get("grants", {}).values() for g in vals)
+            for s in doc["seats"].values())
+    except (AttributeError, TypeError):
+        ok = False
+    if not ok:
+        return None, "%s is not an access file written by `access --all --save` (its grants are malformed)" % path
+    return doc, None
+
+
+def compare_access(before: dict, after: dict, verbose: bool = False):
+    """(text, whether anything gained) for two snapshots: per seat, the gains of its whole reach (launch, project
+    files and shared user settings together) first, then what is not a gain. A gain that comes only from the shared
+    user settings and reaches every seat is printed once, apart."""
+    hb, ha = before.get("home") or HOME, after.get("home") or HOME
+    names = sorted(set(before["seats"]) | set(after["seats"])) or ["(shared user settings)"]
+    rows = {}
+    for n in names:
+        eb, ea = before["seats"].get(n, {}), after["seats"].get(n, {})
+        rb, ra = build_reach(eb, before["user"], hb), build_reach(ea, after["user"], ha)
+        gains, notes = reach_gains(rb, ra)
+        if eb and ea and rb["launch"] != ra["launch"]:
+            gains.append((("launch", ""), "launch directory moved from %s to %s" % (rb["launch"], ra["launch"]), {"launch": "the launch"}, None))
+        rows[n] = {"gains": gains, "notes": notes, "moves": reach_moves(rb, ra), "added": refusals_added(rb, ra),
+                   "dropped": grants_dropped(rb, ra), "tag": "" if n in before["seats"] and n in after["seats"] else (
+                       "  NEW SEAT (counts as a gain)" if n in after["seats"] else "  SEAT GONE")}
+    shared = []
+    present = [n for n in names if rows[n]["tag"] != "  SEAT GONE"]
+    if len(present) > 1:
+        for g in rows[present[0]]["gains"]:
+            if set(g[2]) == {USER_SID} and all(any(h[0] == g[0] and h[1] == g[1] for h in rows[n]["gains"]) for n in present):
+                shared.append(g)
+        for n in present:
+            rows[n]["gains"] = [g for g in rows[n]["gains"] if not any(s[0] == g[0] and s[1] == g[1] for s in shared)]
+    lines, gained = [], bool(shared)
+    if shared:
+        lines.append("every seat (from the shared user settings)")
+        lines += ["  GAIN  %s" % g[1] for g in shared]
+    for n in names:
+        r = rows[n]
+        if r["tag"].startswith("  NEW") or r["gains"]:
+            gained = True
+        extra = []
+        if r["notes"]:
+            extra += ["  note  %s" % x for x in sorted(set(r["notes"]))]
+        if r["moves"]:
+            extra.append("  moved  %d grant%s moved between sources, no change in reach" % (r["moves"], "" if r["moves"] == 1 else "s"))
+        if r["added"]:
+            extra.append("  refusals added: %d (--verbose lists them)" % len(r["added"]) if not verbose else "  refusals added: %d" % len(r["added"]))
+            if verbose:
+                extra += ["    %s" % x for x in r["added"]]
+        if r["dropped"]:
+            extra.append("  LOSS  %d grant%s dropped (--verbose lists them)" % (len(r["dropped"]), "" if len(r["dropped"]) == 1 else "s")
+                         if not verbose else "  LOSS  %d grant%s dropped" % (len(r["dropped"]), "" if len(r["dropped"]) == 1 else "s"))
+            if verbose:
+                extra += ["    %s" % x for x in r["dropped"]]
+        if not (r["gains"] or extra or r["tag"]):
+            continue
+        lines.append("%s%s" % (n, r["tag"]))
+        for g in r["gains"]:
+            lines.append("  GAIN  %s  [from %s]" % (g[1], src_words(g[2])))
+        lines += extra
+    if not lines:
+        lines.append("no seat gains or loses anything")
+    return "\n".join(lines) + "\n", gained
+
+
+def cmd_access(args: list) -> int:
+    usage = "(usage: access <name> [--json] | access --all [--save <file>] | access --compare <before> <after> [--verbose])"
+    name, as_json, every, save, compare, verbose = "", False, False, "", [], False
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--json":
+            as_json = True
+        elif a == "--verbose":
+            verbose = True
+        elif a == "--all":
+            every = True
+        elif a == "--save":
+            if i + 1 >= len(args) or not args[i + 1]:
+                die("access: --save needs a file %s" % usage)
+            save = args[i + 1]
+            i += 1
+        elif a == "--compare":
+            if i + 2 >= len(args):
+                die("access: --compare needs two files, before and after %s" % usage)
+            compare = [args[i + 1], args[i + 2]]
+            i += 2
+        elif a.startswith("-"):
+            die("access: unknown option '%s' %s" % (a, usage))
+        else:
+            if name:
+                die("access: one name at a time")
+            name = a
+        i += 1
+    if verbose and not compare:
+        die("access: --verbose goes with --compare %s" % usage)
+    if compare:
+        if name or every or save or as_json:
+            die("access: --compare takes only the two files, and --verbose %s" % usage)
+        snaps = []
+        for f in compare:
+            doc, why = load_snapshot(f)
+            if doc is None:
+                err("fleet-canonicals: access: %s\n" % why)
+                return 2
+            snaps.append(doc)
+        text, gained = compare_access(snaps[0], snaps[1], verbose)
+        out(text)
+        return 1 if gained else 0
+    if every == bool(name):
+        die("access: name one seat, or --all %s" % usage)
+    if save and not every:
+        die("access: --save goes with --all %s" % usage)
+    if every:
+        snap, why = access_snapshot()
+        if snap is None:
+            die("access: %s" % why)
+        if save:
+            try:
+                with open(save, "w", encoding="utf-8") as fh:
+                    fh.write(json.dumps(snap, indent=1, sort_keys=True) + "\n")
+            except OSError as e:
+                die("access: cannot write %s: %s" % (save, e.strerror or e))
+            out("saved the access of %d seats to %s\n" % (len(snap["seats"]), save))
+        elif as_json:
+            out(json.dumps(snap, indent=1, sort_keys=True) + "\n")
+        else:
+            for n in sorted(snap["seats"]):
+                out(format_access(snap["seats"][n], snap["user"]) + "\n")
+        return 0
+    names, why = access_names()
+    if why is not None:
+        die("access: %s" % why)
+    if name not in names:
+        die("access: '%s' is not a canonical the fleet record declares (known: %s)" % (name, " ".join(names)))
+    a, why = seat_access(name)
+    if a is None:
+        die("access: a launch of '%s' would be refused: %s" % (name, why))
+    if as_json:
+        out(json.dumps(dict(a, user=grants_file(user_settings_path())), indent=1, sort_keys=True) + "\n")
+    else:
+        out(format_access(a, grants_file(user_settings_path())))
+    return 0
 
 
 # ---- where a launch may start, and what it carries ----
@@ -4734,21 +5930,41 @@ def launch_environ(fragment: list, cwd=None, quiet: bool = False):
     return env
 
 
-REQUEST_MESSAGE_MAX = 2000      # the queue's cap on `request --message`; re-checked where it is used
+REQUEST_MESSAGE_MAX = 6000      # the queue's MESSAGE_MAX, in characters; a test fails if the two differ
+REQUEST_MESSAGE_MAX_LINES = 40  # the queue's MESSAGE_MAX_LINES
+
+
+def runner_message_problem(text: str) -> str:
+    """Why TEXT is not an order a launch may carry ("" when it is): over either limit, naming both."""
+    lines = len(text.splitlines())
+    if len(text) > REQUEST_MESSAGE_MAX or lines > REQUEST_MESSAGE_MAX_LINES:
+        return ("the message is %d characters on %d lines; a message carries at most %d characters and %d lines. "
+                "It was NOT delivered and nothing was cut: commit a longer text and name its path in a short "
+                "message" % (len(text), lines, REQUEST_MESSAGE_MAX, REQUEST_MESSAGE_MAX_LINES))
+    return ""
+
+
+def runner_message_parts() -> tuple:
+    """The (text, requester) a queued request carried, or ("", ""). Read only when the request runner started
+    this verb (FLEET_VERB_FROM_RUNNER): a variable a person's shell happens to hold must not reach a session's
+    prompt. A message over a limit ends the verb here, loudly, because the runner's own check is not the only
+    way in and an order must never be dropped in silence."""
+    if not os.environ.get("FLEET_VERB_FROM_RUNNER"):
+        return "", ""
+    text = (os.environ.get("FLEET_VERB_MESSAGE") or "").strip()
+    if not text:
+        return "", ""
+    why = runner_message_problem(text)
+    if why:
+        die(why, 1)
+    return text, (os.environ.get("FLEET_VERB_MESSAGE_FROM") or "").strip() or "the requester"
 
 
 def runner_message() -> str:
-    """The message a queued request carried, as the lines that end a launch prompt, or "".
-    Read only when the request runner started this verb (FLEET_VERB_FROM_RUNNER): a variable a person's
-    shell happens to hold must not reach a session's prompt. The runner has already vetted the text
-    (non-empty, at most REQUEST_MESSAGE_MAX characters); a longer one here is dropped whole, not cut."""
-    if not os.environ.get("FLEET_VERB_FROM_RUNNER"):
-        return ""
-    text = (os.environ.get("FLEET_VERB_MESSAGE") or "").strip()
-    if not text or len(text) > REQUEST_MESSAGE_MAX:
-        return ""
-    who = (os.environ.get("FLEET_VERB_MESSAGE_FROM") or "").strip() or "the requester"
-    return "\n\nMessage from %s:\n%s" % (who, text)
+    """The message a queued request carried, as the lines that end a prompt that has no handoff sentence (a
+    resume), or "". See runner_message_parts for when it is read and what an over-long one does."""
+    text, who = runner_message_parts()
+    return "\n\nMessage from %s:\n%s" % (who, text) if text else ""
 
 
 def launch_argv(name: str, model: str, ctx_args: list, settings: str, prompt: str, resume_uuid=None) -> list:
@@ -4826,12 +6042,20 @@ def launch_canonical(name: str) -> int:
         err(why + "\n")
         return 1
     ctx, why = prepare_context(name)
+    if why is None:
+        why = ctx.write()
     if why is not None:
+        err("%s: %s\n" % (ARGV0, why))
         return 1
-    prompt = ("This session is %s, %s. The previous session's handoff is at %s: read it first and resume the "
+    # An order stands between the sentence that says what the session is and the sentence that names the
+    # handoff, opens with who it is from, and says to do it first. With none, the prompt is as it was.
+    order, who = runner_message_parts()
+    prompt = ("This session is %s, %s.%s The previous session's handoff is at %s: read it first and resume the "
               "work it describes.%s Reply with one line confirming you have resumed, then begin."
-              % (name, identity, handoff, (" " + ctx.note) if ctx.note else ""))
-    prompt += runner_message()
+              % (name, identity,
+                 ("\n\nOrder from %s:\n%s\n\nDo this order first, then go on with the handoff." % (who, order))
+                 if order else "",
+                 handoff, (" " + ctx.note) if ctx.note else ""))
     root = new_tmproot(name)
     settings, why = compose_settings(name, root)
     if why is not None:
@@ -5010,6 +6234,7 @@ def snapshot_state_fresh(name: str) -> str:
 
 def cmd_up(args: list, gate_done: bool = False) -> int:
     started = refused = failed = dry = 0
+    order_text = runner_message_parts()[0]       # ends the verb here when over a limit
     wanted, all_ = "", 0
     stub_set = force_set = 0
     stub_text = force_text = ""
@@ -5054,6 +6279,9 @@ def cmd_up(args: list, gate_done: bool = False) -> int:
             "  --stub REPLACES the recorded handoff with a generated 'nothing to inherit' note.\n"
             "  --force KEEPS the recorded handoff and skips the freshness comparison.\n"
             "  Pick the one that matches which of the two is actually wrong.")
+    if order_text and (all_ or len(wanted.split()) != 1):
+        die("up: an order is for one seat; this start names %s. The order was NOT delivered."
+            % (("%d seats" % len(wanted.split())) if wanted else "every seat"), 1)
     snapshot_gate("up")
     rows = agents_json()         # None: the body's `die` ended only its command substitution (see the header)
     if AUTOSTART_DEFAULT_BAD:
@@ -5077,6 +6305,9 @@ def cmd_up(args: list, gate_done: bool = False) -> int:
             if lst == "stopped":
                 err("REFUSED %-24s the sessions list still shows it, but it is not running (%s); a start would "
                     "leave its old row beside the new one. Use: fleet-canonicals refresh %s\n" % (name, lwhy, name))
+                refused = 1
+            elif order_text:
+                err("REFUSED %-24s it is already running, so its order was NOT delivered\n" % name)
                 refused = 1
             continue
         # An on-demand seat is started only when named or under --all: the one gate every unnamed path
@@ -5196,6 +6427,8 @@ def cmd_up(args: list, gate_done: bool = False) -> int:
             out("would start %-20s %s\n" % (name, script))
             if ctx.path:
                 out("  seat record %s\n" % ctx.path)
+            if ctx.text:
+                out("  seat lines %s (%d characters)\n" % (ctx.role, len(ctx.text)))
             fragment = read_launch_env()[0]
             if fragment:
                 out("  launch env %s (%d variables)\n" % (launch_env_path(), len(fragment)))
@@ -5331,6 +6564,11 @@ def cmd_init(args: list) -> int:
         die("init: need a canonical name")
     if name not in expected_names():
         die("init: '%s' is not a canonical declared for this machine (known: %s)" % (name, known_names()))
+    if dry == 1:
+        # What a start would give the seat, printed by `access` (the same function the launch uses), first:
+        # a seat that has run before is refused below, and its access is still wanted.
+        print_access(name)
+        out("\n")
     # THE SEAT'S OWN DECLARATION, by `fleet-decl --check`'s findings on its project: not the whole
     # record's, because an unrelated seat's gap would otherwise block every first launch.
     proj = ""
@@ -5408,6 +6646,7 @@ def cmd_init(args: list) -> int:
 # ---- refresh -------------------------------------------------------------------------------------
 
 def cmd_refresh(args: list) -> int:
+    runner_message_parts()      # an over-long order ends the verb before the old session is stopped
     dry = stub_set = force_set = 0
     stub_text = force_text = name = ""
     i = 0
@@ -5719,6 +6958,7 @@ def cmd_resume(args: list) -> int:
     --fork, the deliberate copy: a new session id carrying every option `up` passes (launch_argv builds both),
     from the source session's directory; the rows it copied from are closed only after the new session is
     seen listed."""
+    runner_message_parts()      # an over-long message ends the verb before anything is woken
     name, dry, prompt, force_fork = "", 0, "", 0
     i = 0
     while i < len(args):
@@ -5843,6 +7083,8 @@ def cmd_resume(args: list) -> int:
             "carries every option `up` passes, the model among them" % (name, rc))
     model = model.rstrip("\n")
     ctx, why = prepare_context(name)
+    if why is None:
+        why = ctx.write()
     if why is not None:
         die("resume: %s" % why.rstrip("\n"))
     why = compose_settings(name, "/unused")[1]
@@ -6060,7 +7302,7 @@ def main(argv: list) -> int:
     if verb in ("request", "follow", "serve-requests", "snapshot"):
         return run_queue(argv)
     if verb in ("list", "status", "handoff", "place", "stage", "dedupe", "clean", "wait-for-reset", "down", "stop",
-                "up", "start", "init", "refresh", "resume", "resume-at", "adhoc"):
+                "up", "start", "init", "refresh", "resume", "resume-at", "adhoc", "access"):
         signal.signal(signal.SIGPIPE, signal.SIG_DFL)
         if verb in ("up", "start", "init", "refresh", "resume", "resume-at") and "UP_GATE_DONE" in os.environ:
             # The bash original assigned 0 to the variable that says the gate was run, so an inherited one cannot skip
@@ -6073,7 +7315,8 @@ def main(argv: list) -> int:
         return {"list": cmd_list, "handoff": cmd_handoff, "place": cmd_place, "stage": cmd_stage,
                 "dedupe": cmd_dedupe, "clean": cmd_clean, "wait-for-reset": cmd_wait_for_reset,
                 "down": cmd_down, "stop": cmd_down, "init": cmd_init, "refresh": cmd_refresh,
-                "resume": cmd_resume, "resume-at": cmd_resume_at, "adhoc": cmd_adhoc}[verb](argv[1:])
+                "resume": cmd_resume, "resume-at": cmd_resume_at, "adhoc": cmd_adhoc,
+                "access": cmd_access}[verb](argv[1:])
     signal.signal(signal.SIGPIPE, signal.SIG_DFL)
     if verb in ("-h", "--help", "help", ""):
         print_usage(sys.stdout)

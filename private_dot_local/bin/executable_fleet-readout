@@ -361,8 +361,10 @@ VERBS = {
         "title": "Weekly review",
         "sections": [("share", "1. The share"), ("bought", "2. What it bought, by project"),
                      ("projects", "3. Each project in a few lines"),
-                     ("drivers", "4. What drives the usage"), ("waits", "5. What waits on Jeremy")],
-        "slots": ["projects", "waits"],
+                     ("drivers", "4. What drives the usage"), ("waits", "5. What waits on Jeremy"),
+                     ("provisional", "6. Provisional decisions, to confirm or reverse"),
+                     ("friction", "7. Friction")],
+        "slots": ["projects", "waits", "provisional", "friction"],
     },
     "usage": {
         "title": "Usage",
@@ -1997,6 +1999,134 @@ def _waits_blocks(src):
     return blocks + bad
 
 
+PROVISIONAL_SLOT = {"kind": "slot", "prompt": "for each topic, what Jeremy is asked: confirm or reverse, in "
+                    "one plain line, and drop any row that decides nothing"}
+FRICTION_SLOT = {"kind": "slot", "prompt": "what was solved, what waits on Jeremy, each fix that went ahead "
+                 "of his order, and the same thing two seats worded differently"}
+TRACKER_RE = re.compile(r"^\*\*([A-Za-z0-9]+-DR-\d+): (.+?)\.?\*\*\s+(\d{4}-\d{2}-\d{2}), provisional, "
+                        r"([^.]+)\.\s+Subjects: (.+?)\.?\s*$")
+HISTORY_RE = re.compile(r"^###\s+(\d{4}-\d{2}-\d{2})\b")
+PROVISIONAL_WORD = re.compile(r"\bprovisional(ly)?\b", re.I)
+DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+NO_CHANGE = re.compile(r"no change|change nothing|nothing to change|unchanged|left as it is", re.I)
+ITEM_RE = re.compile(r"^\s*[-*]\s+\[( |x|X)\]\s*(.*)$")
+
+
+def _md_files(folder):
+    """Every .md file in a folder and its `closed` folder, sorted; none when there is no folder."""
+    out = []
+    for d in (folder, os.path.join(folder, "closed")):
+        if os.path.isdir(d):
+            out += [os.path.join(d, n) for n in sorted(os.listdir(d)) if n.endswith(".md")]
+    return out
+
+
+def _front(text):
+    """(id, title, body) of a register entry file: the front matter's two keys and what follows it."""
+    meta = {}
+    body = text
+    if text.startswith("---\n"):
+        head, sep, rest = text[4:].partition("\n---\n")
+        if sep:
+            body = rest
+            for line in head.splitlines():
+                k, _, v = line.partition(":")
+                meta[k.strip()] = v.strip()
+    return meta.get("id", ""), meta.get("title", ""), body
+
+
+def _provisional_rows(proj, repo, dates):
+    """The provisional-decision rows of one repository: [topic, project, date, decision, decided by]."""
+    first, last = dates
+    rows = []
+    for path in _md_files(os.path.join(repo, "docs", "decisions")):
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                m = TRACKER_RE.match(line.strip())
+                if m and first <= m.group(3) <= last:
+                    topic = m.group(5).split(",")[0].strip()
+                    rows.append([_clean(topic), _clean(proj), m.group(3),
+                                 _clean("%s: %s" % (m.group(1), m.group(2))), _clean(m.group(4))])
+    for path in _md_files(os.path.join(repo, "docs", "register")):
+        with open(path, encoding="utf-8") as fh:
+            eid, title, body = _front(fh.read())
+        when, found = None, {}
+        for n, line in enumerate(body.splitlines()):
+            h = HISTORY_RE.match(line)
+            if h:
+                when, heading = h.group(1), n
+            elif when and first <= when <= last and PROVISIONAL_WORD.search(line):
+                found.setdefault(heading, (when, line))       # the first such line of each History entry
+        for when, line in found.values():
+            text = _clean(line.lstrip("-* ").strip())
+            text = text if len(text) <= CELL_CAP else text[:CELL_CAP - 3] + "..."
+            rows.append([_clean("%s: %s" % (eid, title)), _clean(proj), when, text, "-"])
+    return rows
+
+
+def _provisional_blocks(src):
+    if src.repos_err is not None:
+        return [_unreadable("manifest", src.repos_err)]
+    rows, bad = [], []
+    for proj, repo in src.repos:
+        try:
+            rows += _provisional_rows(proj, repo, src.dates)
+        except (OSError, UnicodeDecodeError) as exc:
+            bad.append(_unreadable(repo, CollectError(str(exc))))
+    rows.sort(key=lambda r: (r[0].lower(), r[1], r[2], r[3]))
+    if rows:
+        blocks = [{"kind": "table", "columns": ["topic", "project", "date", "the decision", "decided by"],
+                   "rows": rows}]
+    else:
+        blocks = [{"kind": "text", "text": "no decision marked provisional has a date in the window"}]
+    return blocks + bad
+
+
+def _friction_items(repo):
+    """[(checked, text)] of the Friction entry of one repository's register, [] when it has none."""
+    items = []
+    for path in _md_files(os.path.join(repo, "docs", "register")):
+        with open(path, encoding="utf-8") as fh:
+            _eid, title, body = _front(fh.read())
+        if title.strip().lower() != "friction":
+            continue
+        for line in body.split("\n## History")[0].splitlines():
+            m = ITEM_RE.match(line)
+            if m:
+                items.append((m.group(1) != " ", _clean(m.group(2))))
+    return items
+
+
+def _same_text(text):
+    return " ".join(re.sub(r"[^\w\s]", " ", DATE_RE.sub(" ", text)).lower().split())
+
+
+def _friction_blocks(src):
+    if src.repos_err is not None:
+        return [_unreadable("manifest", src.repos_err)]
+    twice, closed, seen, bad = [], [], {}, []
+    for proj, repo in src.repos:
+        try:
+            items = _friction_items(repo)
+        except (OSError, UnicodeDecodeError) as exc:
+            bad.append(_unreadable(repo, CollectError(str(exc))))
+            continue
+        for checked, text in items:
+            if not checked and len(set(DATE_RE.findall(text))) >= 2:
+                twice.append([_clean(proj), text])
+            if checked and NO_CHANGE.search(text):
+                closed.append([_clean(proj), text])
+            seen.setdefault(_same_text(text), []).append([_clean(proj), text])
+    several = [r for rows in seen.values() if len({r[0] for r in rows}) >= 2 for r in rows]
+    blocks = []
+    for label, rows in (("Happened twice and still open", twice), ("Closed with no change", closed),
+                        ("The same in several seats", several)):
+        blocks.append({"kind": "text", "text": label + ":"})
+        blocks.append({"kind": "table", "columns": ["project", "the item"], "rows": rows} if rows
+                      else {"kind": "text", "text": "none"})
+    return blocks + bad
+
+
 def collect_week(frm, to, now_dt, humans, apply_files=()):
     """The week readout's data: the usage read, the usage join, the apply ledger and the registers."""
     frm, to, t0, t1, week = _resolve_window(frm, to, now_dt)
@@ -2026,7 +2156,10 @@ def collect_week(frm, to, now_dt, humans, apply_files=()):
             "Dispatches recorded: %d (the work log records no model tier for a dispatch; subagents by "
             "model are above)." % int(join["window_total"]["total"]["dispatches"])}])
     blocks = {"share": share, "bought": bought, "projects": projects, "drivers": drivers,
-              "waits": _guard("registers", lambda: _waits_blocks(src)) + [dict(WAITS_SLOT)]}
+              "waits": _guard("registers", lambda: _waits_blocks(src)) + [dict(WAITS_SLOT)],
+              "provisional": _guard("provisional decisions", lambda: _provisional_blocks(src))
+              + [dict(PROVISIONAL_SLOT)],
+              "friction": _guard("friction", lambda: _friction_blocks(src)) + [dict(FRICTION_SLOT)]}
     return {"schema": SCHEMA, "verb": "week",
             "window": {"start": frm.strftime(ISO_FMT), "end": to.strftime(ISO_FMT)},
             "generated": now_dt.strftime(ISO_FMT),

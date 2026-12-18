@@ -1,12 +1,16 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  The dotfiles base's full proof on macOS, once a night: `tests/apply-suites.py nightly` clones the
+  The dotfiles base's full proof on macOS, once a night: `apply-suites.py nightly` clones the
   base's integration branch (main) from this machine's chezmoi source into
   ~/.cache/dotfiles/nightly-audit and runs every suite there uncached with the mutant tests. The
   launchd counterpart of the Linux user timer dotfiles-nightly-audit, without its second step: the
   input audit (verify-task-io) traces with inotify, so it runs on Linux only, and the run says so.
   A failure calls ~/.config/dotfiles/alert; the result is in ~/.local/state/dotfiles/nightly-audit.last.
+  What starts it is an INSTALLED copy, ~/.local/libexec/dotfiles/apply-suites.py, written by
+  `chezmoi apply` and outside the checkout a session writes, so a session cannot change what the
+  agent runs. DOTFILES_NIGHTLY_SOURCE names the checkout to clone; the suites it runs are the
+  clone's, so a check runs the code it checks.
   Deployed only where the machine's config sets nightlyAudit = true, and loaded by
   run_onchange_after_load-nightly-audit-agent.sh, which re-reads it when it changes.
 
@@ -39,11 +43,12 @@
   <array>
     <string>/usr/bin/env</string>
     <string>python3</string>
-    <string>{{ .chezmoi.sourceDir }}/tests/apply-suites.py</string>
+    <string>{{ .chezmoi.homeDir }}/.local/libexec/dotfiles/apply-suites.py</string>
     <string>nightly</string>
   </array>
   <key>EnvironmentVariables</key>
   <dict>
+    <key>DOTFILES_NIGHTLY_SOURCE</key><string>{{ .chezmoi.sourceDir }}</string>
 {{- if get . "miseActive" }}
     <key>PATH</key><string>{{ .chezmoi.homeDir }}/{{ .mise_shims_dir }}:{{ .chezmoi.homeDir }}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
     <key>MISE_SOPS_ROPS</key><string>true</string>

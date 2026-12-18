@@ -83,6 +83,28 @@ that should start only when someone asks sets `canonicalAutostart: false` in its
   a usage reset and so skips it; `refresh`, `resume` and every queued request take a name. `dedupe`,
   `down --all`, `clean` and `wait-for-reset` start nothing, so they are unchanged.
 
+## The lines a seat loads
+
+A seat whose record gives it a `canonicalRole` loads a short text for that role, filled in from the
+fleet record. `up`, `refresh` and `resume --fork` compose it at each launch. Claude Code takes one
+`--append-system-prompt-file`, so the launcher writes one file. It holds the role's lines, then the
+seat's `canonicalDuties` file, then its `canonicalContext` record.
+
+The file is `$FLEET_STATE/seat-lines/<name>.md`, not the launch's scratch root. A scratch root belongs to
+one launch and goes with its session. This file is one per seat, and only that seat's next launch
+replaces it, so it is still there while the session lives. A `claude` without the flag is told the
+file's path in its first prompt, as it is for a record.
+
+The text is a data file, `~/.local/share/fleet-canonicals/seat-lines.md`; `FLEET_SEAT_LINES` names
+another. It has one section for each of four roles, and the lines 5 to 7 that every role but the
+director shares. The launcher fills each `<...>` from the record. It refuses the launch, naming the seat
+and the key, when a value is missing or unreadable or a placeholder is left.
+
+The `independent` role loads none of these lines and is not managed. A record where no seat has a role
+launches every seat as it always did. In a record with roles, `fleet-canonicals list` also shows each
+seat's role, its program manager and the repositories it may write. A builder seat's line ends with
+"Ask `<program manager>` for changes here". Setting up a seat: [`setting-up-a-seat.md`](setting-up-a-seat.md).
+
 ## Where every file lives
 
 | Path | Written by | Holds | Backed up |
@@ -96,6 +118,8 @@ that should start only when someone asks sets `canonicalAutostart: false` in its
 | `$FLEET_REQUESTS/<requester>/<id>.result.json` | `serve-requests`; `request cancel` | the outcome (`done`, `failed`, `refused` or `cancelled`), the check that refused it, the verb's output; or `waiting`, with the time the wait began, while a request for a working session stays queued; removed after seven days | no |
 | `$FLEET_REQUESTS/PAUSED` | the human | while it exists, the runner refuses every request | no |
 | `$FLEET_REQUESTS/audit.jsonl` | `serve-requests` | one line per served or withdrawn request; the rate limits are counted from it. In the root, which no seat may write, so a grant to write a request is not one to rewrite the history. Until 2026-12-05 it was `$FLEET_STATE/requests-audit.jsonl`, which the first pass copies here | no |
+| `$FLEET_STATE/seat-lines/<name>.md` | each launch of a seat that has role lines or duties | the one file handed to `claude` as `--append-system-prompt-file`: role lines, duties, record | no |
+| `~/.local/share/fleet-canonicals/seat-lines.md` | the apply | the text of the role lines, with its `<...>` placeholders | with the dotfiles |
 | `$FLEET_STATE/<name>.tmproot` | each launch | the path of that launch's scratch root | no |
 | `/tmp/c-<short>-XXXXXX` (`$FLEET_TMPROOT_PREFIX`) | each launch | the session's scratch root, passed as `CLAUDE_CODE_TMPDIR`; the session's `$TMPDIR` is `<root>/claude-<uid>`. `<short>` is the name without `-canonical`, cut to 8 characters, because a longer root is silently replaced by the shared default | no |
 | the `handoffs` directory | the hub, `place` | committed handoffs | with its repository |
@@ -190,6 +214,67 @@ sits in git), a pointer already naming that same file is accepted, and the first
 tells the successor to read the kickoff first. A pointer naming any other file is still refused.
 From inside a sandbox, `request init <name> --handoff <kickoff>` carries the path to the runner;
 `up --force` would also start the seat, but only from a terminal, since the queue refuses it.
+
+### What a seat can reach: `access`
+
+The record's `canonicalWrites` (project names) and `canonicalData` (directories) become part of a seat's
+launch settings. Claude Code merges lists across settings layers, so a launch can't shrink a shared grant
+by listing less. Only a deny subtracts, and a deny beats every allow. The sandbox binds Bash only; the `Edit`
+and `Write` tools ignore it and need a `permissions.deny` rule. So a launch does this for seat S:
+
+- It adds each folder S writes to `permissions.additionalDirectories` and `sandbox.filesystem.allowWrite`. The
+  launch directory needs no entry. A folder that does not exist on this machine is left out of both.
+- It refuses each repository and data folder the record gives to another seat in two lists:
+  `sandbox.filesystem.denyWrite` (for Bash) and `permissions.deny` as `Edit(//abs/path/**)` (for the file tools).
+  A missing path stays in the `Edit` denies only, since the sandbox makes a placeholder for a path it denies.
+  So does a path on a network mount (read from `/proc/self/mounts` and `/etc/fstab`). Claude Code looks up
+  each listed folder before each command, so a server that is away would hold up every seat. No list lets a
+  command write such a path. Where a folder S writes holds it, it stays in both lists.
+- It never refuses the repository that holds S's own launch directory, because a coordinating seat may start in
+  another seat's repository.
+- In each repository S writes it refuses `.git/hooks` and `.git/config` the same two ways. It does this also for
+  a launch directory that is itself listed, since that changes nothing else.
+- It refuses the launch, naming both paths, when a refusal would close a folder S writes, or S's own launch
+  directory.
+- It appends all of this to the seat's launch file and the request-queue grants, and replaces nothing. A record in
+  which no seat declares either key gives the settings it gave before.
+
+`fleet-canonicals access <name>` prints this for any declared seat, from the same function the launch uses:
+the writable folders, what is refused in each way, the commands outside the sandbox, the network hosts and the
+allow rules, each with its source (the record, the seat's launch file, the queue, or the launcher). It then shows
+apart what a launch does not pass: the grants in `~/.claude/settings.json` (`FLEET_USER_SETTINGS` moves it) and
+in the launch directory's and its repository root's `.claude/settings.local.json` and `.claude/settings.json`.
+`init --dry-run <name>` prints the same first, even for a seat it then refuses because the seat has run before.
+
+`access --all --save <file>` writes every declared seat's access, shared grants included, as JSON. The file
+carries `version` 2 and the home folder its `~` means. A version 1 file, from the earlier `--save`, is still read.
+
+`access --compare <before> <after> [--verbose]` compares each seat's whole reach: what its launch passes, the
+settings files of its launch directory and repository, and the shared user settings, taken together. It prints
+the gains first, one line for each place or rule, each with where it comes from. The rules it applies:
+
+- **Moves.** A grant that only moved between those sources is no gain. Moves are counted in one line.
+- **Places.** Paths are compared as places. `~`, an absolute path, `//x` and a trailing slash are the same
+  place. A folder inside one the seat could already write adds nothing. A folder that widens to its parent is a gain.
+- **Refusals in force.** A deny beats an allow in every source. A sandbox folder (`allowWrite`) that a refusal
+  covers is shown as "granted, and refused by <source>" and is no gain. When the refusal goes away, the write
+  it uncovers is a gain.
+- **Two powers.** Commands through the sandbox (`allowWrite`) and the file tools without asking (an added
+  directory, or an `Edit` or `Write` allow rule) are gained apart. A seat whose commands could write a folder
+  and whose file tools now may edit it gets one small line that says so.
+- **Refusals that go away.** One is a gain only when something in the new reach covers its place, or the file
+  tools could reach it. One that moved between sources, or that a wider refusal now covers, is neither.
+- **Counts.** Refusals added and grants dropped are counted for each seat in one line. `--verbose` lists them.
+- **Doubt.** A glob, an unanchored rule or anything else it cannot place is reported as a gain.
+
+A new command, host or allow rule is a gain, and so is a deny rule that went away. A new seat is a gain, and a
+gone seat is shown. A gain from the shared user settings alone that reaches every seat is printed once, first.
+It exits 1 when anything gained, 0 when nothing did, and 2 when a file can't be read or has a version it does
+not know. Run it before and after a change to the record, a launch file or the shared settings.
+
+**What it cannot see:** the managed settings an administrator sets, the sandbox's built-in write allowances, hooks,
+plugins and environment variables, a rule added in a running session, and the settings files of directories other
+than the launch directory and its repository root.
 
 ### The hub's own handoff
 
@@ -535,10 +620,17 @@ before the prompt's second leaves the hold in place. A held request goes stale o
 `request-max-age` plus the hold's 5 minutes, so a hold ends in a late run, not a stale refusal. Where
 the session or its transcript cannot be read, nothing is held on this account.
 
-**A `refresh` or `resume` may carry a message**: `fleet-canonicals request refresh
-<name> --message <text>`, at most 2,000 characters (a longer one is refused, never truncated), is
-appended to the prompt of the session the runner launches or wakes, after a line naming the
-requester, and is recorded in the request, its result and its audit line.
+**An `up`, `refresh` or `resume` may carry a message, an order**: `fleet-canonicals request up
+<name> --message <text>`, or `--message-file <path>` to read the text from a file when the request
+is made (giving both is refused). It is for one seat and runs to at most 40 lines and 6,000
+characters. Either limit refuses the request, at `request` and again in the runner, and nothing is
+cut: commit a longer text and name its path in the message. At `up` and `refresh` the order stands
+above the sentence that names the handoff, opens with a line naming the requester, and the prompt
+says to do it first and then go on with the handoff. With no message the prompt is unchanged. A
+`resume` wakes a session with no handoff sentence, so its message follows the wake's prompt, after a
+line naming the requester. An order that cannot be delivered (the start is refused or fails, or the
+seat is already running) is reported in the request's result as NOT delivered. It is recorded in the
+request, its result and its audit line.
 
 **An ad hoc session** is a background session the fleet record does not declare, started through
 the queue for a one-off task: `fleet-canonicals request adhoc --dir <dir> --model <tier>
@@ -681,7 +773,7 @@ earlier one.
    from a terminal: it should fail there with `Read-only file system` or `Operation not permitted`,
    which is what shows the check can tell the two apart.
 5. **Optionally, add the domain's halves of the skills** at `~/.dotlocal/skills/<skill>.md` for
-   `parking-and-handoff`, `canonical-takeover`, `fleet-messaging` and `kb-tier0-writes`: the hub's
+   `parking-and-handoff`, `canonical-takeover` and `fleet-messaging`: the hub's
    name, the handoffs repository, whether messaging exists, who places on this machine and when.
    Each completes its skill and does not restate it. Check: the skill's last section names the file,
    and a session that loads the skill quotes it.

@@ -1,6 +1,6 @@
 ---
 name: register-standard
-description: Use when creating, filing, editing, closing, migrating or linting a work-register entry in any repository — an `ABC-0012`-style entry under `docs/register/`, the register's README, its `closed/` directory, its `folder:` artifact, its relations to other entries (`part-of:`, `blocks:`, `duplicates:`, `split-from:`, `supersedes:`, `relates:`), or its lint. Fires on "file a register entry", "close this entry", "definition of done", "closure condition", "ALIGNMENT REQUIRED", "TRIAGE REQUIRED", "standing status", `docs/register/`, `register next`, `register list`, `register show`, `register related`, `register health`, `register-lint`, "closure review", "cross-project review", and on the question "is this done?" asked of a tracked item. Covers the nine statuses and which need which fields, the recoverability rule for closure conditions and the three sentinels that declare an absence, the initiative folder an entry names, why the finished-entry directory is `closed/` and never `archive/`, why each register's README must repeat the rules in full rather than cite them, who may file at all, how relations are stated once and read from both ends, the recorded search and the written proof at closing, the periodic cross-project review, and how a separate limitations register folds in as `held` entries.
+description: Use when creating, filing, editing, closing, migrating or linting a work-register entry in any repository — an `ABC-0012`-style entry under `docs/register/`, the register's README, its `closed/` directory, its `folder:` artifact, its relations to other entries (`part-of:`, `blocks:`, `duplicates:`, `split-from:`, `supersedes:`, `relates:`), or its lint. Fires on "file a register entry", "close this entry", "definition of done", "closure condition", "ALIGNMENT REQUIRED", "TRIAGE REQUIRED", "standing status", `docs/register/`, `register next`, `register list`, `register show`, `register related`, `register health`, `register-lint`, "closure review", "cross-project review", and on the question "is this done?" asked of a tracked item. Covers the nine statuses and which need which fields, the recoverability rule for closure conditions and the three sentinels that declare an absence, the initiative folder an entry names, why the finished-entry directory is `closed/` and never `archive/`, why each register's README must repeat the rules in full rather than cite them, who may file at all, how relations are stated once and read from both ends, the recorded search and the written proof at closing, the periodic cross-project review, and how a separate limitations register folds in as `held` entries. A page beside it holds the friction standard: recording, solving and the Friction entry.
 ---
 
 # The register standard
@@ -12,6 +12,9 @@ standard a register's README is written from.
 
 **Scope: register entries only.** The documents an initiative produces (decision records, specs,
 plans, runbooks) are skill `project-documentation`'s subject, including the initiative's folder.
+
+**Friction.** Open `~/.claude/skills/register-standard/references/friction.md` when you record friction
+or work on a register's Friction entry.
 
 **A private layer, if this machine has one.** If `~/.dotlocal/skills/register-standard.md` exists,
 read it now. It names this machine's registers, their prefixes, and who files in each; where it
@@ -102,7 +105,7 @@ part-of: <PREFIX>-0002   # relations: §2, "Relations"
 | `status` | yes | One of the nine in §3. |
 | `gate` | iff `blocked` / `held` | What must happen before it can move. |
 | `cadence` | iff `standing` | `weekly`, `fortnightly`, `monthly`, `quarterly`, `biannual` or `annual`. |
-| `overdue` | only on `standing` | `report` is its only value: past its cadence, the entry is reported instead of refused (§5). |
+| `overdue` | only on `standing` | `report` is its only value: past its cadence, the entry is reported instead of refused (§5). Only the review entry and the Friction entry carry it. |
 | `owner` | yes | Who decides. |
 | `verified` | yes | When someone last confirmed the entry true, `YYYY-MM-DD`. |
 | `closed` | iff `done` / `dropped` | When it closed. |
@@ -281,12 +284,12 @@ the review, in the register that holds the list of registers. Each cycle:
    re-verify what went quiet.
 3. Send each finding in another register to whoever authors that register. **Never edit another
    project's register from here**: only its own maintainer authors it.
-4. File nothing new except through §6's three tests.
+4. File nothing new except through §6's two tests.
 5. Record in the entry's History what was reconciled, and re-set `verified:`.
 
 It carries **`overdue: report`**: a late review is reported by `register health` and as a lint
 advisory, and never blocks a commit, because stopping every commit in the register over one missed
-cycle costs more than the lateness does. No other entry takes `overdue:`. The cadence is the
+cycle costs more than the lateness does. No other entry takes `overdue:`, except the Friction entry (`references/friction.md`). The cadence is the
 register's choice; `weekly` suits a busy team's register, `fortnightly` a personal fleet's.
 
 ### Closing: the proof is written once
@@ -304,19 +307,20 @@ maintainer takes the line out.
 
 ## 6. Who may file
 
-**Three tests, each able to fail alone:**
+The session that keeps a register adds entries to it without asking. In a repository that no
+long-running session keeps, any session may. A finding still needs no entry to be useful: if it is
+small enough to finish now, do it. Never add an entry to put off work that is yours to do now.
 
-1. **Did the human who decides indicate it should be tracked?** In any words: *"back-burner it"*,
-   *"can be a backlog item"* count. An agent deciding something deserves an entry does not: a finding
-   needs no entry to be useful; fix it now, or report it and let them choose.
-2. **Does an entry already cover it?** Search before authoring, every time; approval to track says
-   nothing about duplicates. Where a related entry exists, extend it: two entries for one concern
-   split its history, and neither knows about the other.
+**Two tests, each able to fail alone:**
+
+1. **Does an entry already cover it?** Search before authoring, every time. Where a related entry
+   exists, extend it: two entries for one concern split its history, and neither knows about the
+   other.
    `register related <words>` searches every entry, open and closed, by title, body and
    `artifacts:`, most matches first. **Record the search** in the new entry's first History entry:
    `**Searched:** <ids checked>; none covers this because <reason>.` A search nobody can see did not
    visibly happen, and the duplicates this test exists for were each one search away.
-3. **Is it an initiative?** A beginning, an end, a state worth seeing. A finding, defect or task is
+2. **Is it an initiative?** A beginning, an end, a state worth seeing. A finding, defect or task is
    content inside one (its checklist or history). If you cannot honestly write a closure condition
    and a task list, it is not an entry. Chores are not entries; a recurring obligation someone must
    keep doing is a `standing` entry (§5), not a new entry each time.
