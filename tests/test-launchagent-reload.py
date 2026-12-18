@@ -30,6 +30,8 @@ from pathlib import Path
 
 import pytest
 
+from source_copy import chezmoi_source  # noqa: E402  (a placeholder-free copy for chezmoi's --source)
+
 ROOT = Path(__file__).resolve().parent.parent
 AGENT_DIR = ROOT / "private_Library" / "LaunchAgents"
 LOADERS = [ROOT / "run_onchange_after_load-disk-audit-agent.sh.tmpl",
@@ -82,7 +84,7 @@ def render(tmp: Path, source: Path, os_name: str, flag: str) -> str:
     cfg = tmp / ("c-%s.toml" % flag)
     cfg.write_text('[data]\n    domain = "personal"\n    overlayRepo = ""\n    dpi = "120"\n'
                    + FLAGS[flag])
-    out = subprocess.run([CHEZMOI, "--config", str(cfg), "--source", str(ROOT),
+    out = subprocess.run([CHEZMOI, "--config", str(cfg), "--source", str(chezmoi_source(ROOT)),
                           "--refresh-externals=never", "--persistent-state", str(tmp / "s.db"),
                           "--override-data", '{"chezmoi":{"os":"%s"}}' % os_name,
                           "execute-template"],

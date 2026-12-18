@@ -43,6 +43,8 @@ from pathlib import Path
 
 import pytest
 
+from source_copy import chezmoi_source  # noqa: E402  (a placeholder-free copy for chezmoi's --source)
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 TOOL = ROOT / "private_dot_local" / "bin" / "executable_worktrees-subvolume"
@@ -222,9 +224,9 @@ def render_worktrunk_config(dest, claude_worktrees):
     """dot_config/worktrunk/base.toml.tmpl rendered against a scratch chezmoi config, never the
     machine's, with the per-machine flag that chooses .claude/worktrees set as asked."""
     cfg = dest.parent / "chezmoi.toml"
-    cfg.write_text('sourceDir = "%s"\n[data]\nclaudeWorktrees = %s\n' % (ROOT, "true" if claude_worktrees else "false"))
+    cfg.write_text('sourceDir = "%s"\n[data]\nclaudeWorktrees = %s\n' % (chezmoi_source(ROOT), "true" if claude_worktrees else "false"))
     with open(WT_TEMPLATE) as src, open(dest, "w") as out:
-        subprocess.run(["chezmoi", "--config", str(cfg), "--source", str(ROOT), "--persistent-state",
+        subprocess.run(["chezmoi", "--config", str(cfg), "--source", str(chezmoi_source(ROOT)), "--persistent-state",
                         str(dest.parent / "chezmoi.db"), "execute-template"], stdin=src, stdout=out, check=True)
 
 

@@ -41,6 +41,8 @@ from pathlib import Path
 
 import pytest
 
+from source_copy import chezmoi_source  # noqa: E402  (a placeholder-free copy for chezmoi's --source)
+
 REPO = Path(__file__).resolve().parent.parent
 DATA = REPO / ".chezmoidata" / "sandbox-grants.toml"
 TOOL = REPO / "private_dot_local" / "bin" / "executable_sandbox-grants"
@@ -94,7 +96,8 @@ def test_every_row_is_well_formed():
 
 # --- the two templates -----------------------------------------------------------------------------
 
-def render(tmp, template, source=REPO):
+def render(tmp, template, source=None):
+    source = chezmoi_source(REPO) if source is None else source
     (tmp / "chezmoi.toml").touch()
     p = subprocess.run(["chezmoi", "--config", str(tmp / "chezmoi.toml"), "--persistent-state",
                         str(tmp / "state.boltdb"), "--source", str(source), "--destination", str(tmp / "dest"),

@@ -52,6 +52,8 @@ from pathlib import Path
 
 import pytest
 
+from source_copy import chezmoi_source  # noqa: E402  (a placeholder-free copy for chezmoi's --source)
+
 HERE = Path(__file__).resolve().parent
 SRC = HERE.parent
 KEEP_PROFILES = 30   # apply-suites.py's count of dated profiles kept per mode
@@ -1872,7 +1874,7 @@ def render(rig: Rig, template: str) -> str:
     """A base template rendered by chezmoi against this checkout, with a scratch config and state."""
     config = rig.root / "chezmoi.toml"
     config.write_text('[data]\n    domain = "personal"\n')
-    done = subprocess.run([shutil.which("chezmoi"), "--config", str(config), "--source", str(SRC),
+    done = subprocess.run([shutil.which("chezmoi"), "--config", str(config), "--source", str(chezmoi_source(SRC)),
                            "--persistent-state", str(rig.root / "chezmoi-state.db"), "execute-template"],
                           input=(SRC / template).read_text(), capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
@@ -1891,12 +1893,12 @@ def test_the_timer_and_the_agent_start_the_installed_copy_and_name_the_source_ap
     unit = render(rig, UNIT)
     [start] = [ln for ln in unit.splitlines() if ln.startswith("ExecStart=")]
     assert start == f"ExecStart=/usr/bin/python3 %h/{INSTALLED} nightly"
-    assert f"Environment=DOTFILES_NIGHTLY_SOURCE={SRC}" in unit.splitlines()
+    assert f"Environment=DOTFILES_NIGHTLY_SOURCE={chezmoi_source(SRC)}" in unit.splitlines()
     plist = render(rig, PLIST)
     args = re.search(r"<key>ProgramArguments</key>\s*<array>(.*?)</array>", plist, re.S).group(1)
     assert re.findall(r"<string>(.*?)</string>", args) == [
         "/usr/bin/env", "python3", f"{Path.home()}/{INSTALLED}", "nightly"]
-    assert f"<key>DOTFILES_NIGHTLY_SOURCE</key><string>{SRC}</string>" in plist
+    assert f"<key>DOTFILES_NIGHTLY_SOURCE</key><string>{chezmoi_source(SRC)}</string>" in plist
 
 
 @needs_chezmoi
@@ -2371,14 +2373,14 @@ def test_the_chezmoi_config_names_both_hooks(tmp_path):
     old = tmp_path / "old.toml"
     old.write_text('[data]\n    domain = "personal"\n    overlayRepo = ""\n    dpi = "120"\n')
     with open(SRC / ".chezmoi.toml.tmpl") as tmpl:
-        cfg = subprocess.run(["chezmoi", "--config", str(old), "--source", str(SRC),
+        cfg = subprocess.run(["chezmoi", "--config", str(old), "--source", str(chezmoi_source(SRC)),
                               "--persistent-state", str(tmp_path / "s.db"), "execute-template",
                               "--init", "--no-tty"], stdin=tmpl, capture_output=True, text=True,
                              check=True).stdout
     for hook in ("pre", "post"):
         block = cfg.split(f"[hooks.apply.{hook}]\n")[1].split("\n\n")[0]
         assert '    command = "sh"' in block.splitlines(), cfg
-        assert f'    args = ["{SRC}/tests/{hook}-apply.sh"]' in block.splitlines(), cfg
+        assert f'    args = ["{chezmoi_source(SRC)}/tests/{hook}-apply.sh"]' in block.splitlines(), cfg
 
 
 def uv_calls(rig):
