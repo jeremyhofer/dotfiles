@@ -85,7 +85,7 @@ line, and a lost one costs the human's answer. The fork's new session is only a 
 wasn't listed before the launch. `resume` refuses a seat with a listed row whose id isn't a string, with or
 without `--fork`, before anything is launched or closed. Such a row that appears after the launch is never
 the new session, and a fork leaves it listed. No lock keeps a second fork or a refresh of the same name out
-between the fork's read of the list before the launch and its close listing. A row one of them starts before
+of a fork's window. The window runs from its read of the list before the launch to its close listing. A row one of them starts before
 the poll counts as new, and the fork's own session may then be closed. A row one of them starts after the
 poll is closed by the fork, and that call's session is lost. The whole id rule is stated in the help, here and in the tool
 reference: a record whose id is over 100 characters, holds whitespace or a control character, or has a
