@@ -106,3 +106,35 @@ an edge the page does not cover. Headings follow the page's. Path:
   `--human-ok`, which the hub passes only on the human's OK. The hub then asks the human before acting
   on the park. `fleet-canonicals status` shows each live seat's `user-active` age (the last prompt a
   human typed to it) for a seat that has not said.
+
+## Stamp, scratch and workarounds
+
+The full text of the three rules summarized on the page, moved from it unchanged.
+
+#### A time, not just a date
+
+Read the clock with its own command (`date +%H:%M`) before typing the header stamp; never estimate
+it. A stamp later than the staging moment dates the park before it happened. Write absolute times in
+the body ("committed at 18:32", not "earlier"), and cite when another document was written. A new
+staged file's name carries local `HHMM` after the date, as `stage` writes it.
+
+#### State goes in the entry, and nothing is deferred to another handoff
+
+Put the state of each piece of work in its register entry, with any branch that isn't merged and anything you promised another seat, and for work in phases the plan's path and current phase. Then write the handoff, which only points to the entries. **Don't copy anything from the handoff you started from.** If it still matters, put it in the entry it belongs to. If it belongs to no entry, finish it, add an entry for it, or drop it.
+
+**Never send the successor to an earlier handoff**: not "the 13:17 handoff stands except where this
+one updates it", not a file name of an earlier park. A handoff names no other handoff; Git history is
+the chain.
+
+#### Nothing the successor needs lives in scratch
+
+Cite no scratch path (session scratch, an exchange folder, `$TMPDIR`) for anything the successor
+needs: commit the draft, result or measurement first, and cite that. A scratch line nothing depends
+on carries `scratch-ok: <why nothing depends on it>`. "Held for approval" is not a reason.
+
+#### A workaround is reported as a defect, never taught as the method
+
+When the sitting got past a block by a route a standing rule forbids or never sanctions (a second
+clone, an unsigned commit, a hand-edited deployed file), the handoff names it as a defect, with the
+rule it broke and the sanctioned route; the block goes to whoever owns the rule. It never reads as
+instructions to repeat.

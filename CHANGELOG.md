@@ -32,6 +32,24 @@ Entries are newest first.
 
 ---
 
+## 2026-12-18 (skills: how an order, a message, a park and a start work; nothing to do)
+
+Three skills carry the accepted text on handing work over. Lines 11 to 14, 27 and 28 of that text (a subagent's job, and adding a check) were already in
+`handing-over-work`. It is unchanged.
+
+- `fleet-messaging` gains "Giving a seat an order" (the seat answers once with its own "done when", then starts; it reports at the end, not
+  at each step) and "Messages between seats" (send only what the receiver must act on; questions for the human go through `asks add`;
+  a seat that isn't running gets `fleet-canonicals leave <seat>`, which replaces "send it to the director"). Four new pages in its
+  `references/` hold detail moved out of the page.
+- `parking-and-handoff`: a park stops what it leaves running and no longer asks first; the handoff is written in `$TMPDIR` and staged, and
+  the tool tells the director, so no park message is sent; a start reads the order, then the messages left, then the handoff. Detail on
+  the stamp, scratch paths and workarounds moved to `references/handoff-details.md`.
+- The tools `asks`, `fleet-canonicals leave` and `fleet-stop` that these texts name are built separately.
+
+Nothing to do: no private layer changes.
+
+---
+
 ## 2026-12-17 (fleet-canonicals: one handoff file for each seat; ACTION where a handoff gate or private skill text names Supersedes)
 
 `place` now writes a seat's handoff to `<handoffs>/<seat>.md`, replacing the one before, and commits it. Git history is the

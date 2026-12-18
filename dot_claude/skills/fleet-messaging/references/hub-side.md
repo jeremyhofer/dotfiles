@@ -3,9 +3,11 @@
 Open this when you are the hub: relaying a cross-project question, receiving an item, or arming the
 `fleet-wait` heartbeat. Path: `~/.claude/skills/fleet-messaging/references/hub-side.md`.
 
-## 6. The hub's side
+## 8. The hub's side
 
-When the hub relays a cross-project question it asks the human once, groups what it brings by topic, finishes one topic before it starts another and tells the human when it changes topic, and returns the answer to every canonical that needed it. When a seat sends the hub a question for the human about its own project, the hub checks it and takes it to the human the same way. It sends the question back when it has no `Searched:` line, and tells the seat to decide when the decision is the seat's own.
+Seats file their questions for the human with `asks add`, which refuses one with no search recorded. The hub reads them from `asks list`. It takes them to the human grouped by topic, and asks once for a question that more than one seat shares. It finishes one topic before it starts another, and tells the human when it changes topic.
+
+It records each answer with `asks answer`, in the human's words with the time. Each seat the question names is shown the answer at its next start. When the decision is the seat's own, the hub tells the seat to decide.
 
 ### Staying awake: the hub's heartbeat
 
