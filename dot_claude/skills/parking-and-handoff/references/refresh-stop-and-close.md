@@ -30,14 +30,11 @@ launch, stops the outgoing session, checks its row cleared, and launches the suc
 inside the target session, so the parking canonical cannot run it; the human does. The by-hand launch,
 if the tool is unavailable, is in skill `canonical-takeover`.
 
-**Or the park hands it to the hub.** Where the domain's `request-own-verbs` (`fleet-canonicals`' config)
-leaves out `refresh` and `down`, a seat outside `request-any` may not request its own refresh or stop.
-The queue refuses it at `request`. Its park ends when the handoff is staged and recorded:
-`stage` wakes the hub's `fleet-wait` with the staged handoff, and the seat sends nothing more. The hub
-reads the "what follows" line and follows it (`fleet-canonicals follow <name>`), and "What follows"
-says the hub does. Where the hub runs no `fleet-wait`, the seat sends it the park message, with the
-"what follows" line. The domain's half of the skill says which case holds; where it says nothing, the seat sends the
-message. Only a seat on `request-any`, the hub itself, requests
+**Or the park hands it to the hub.** Where the domain's `request-own-verbs` leaves out `refresh` and
+`down` (`fleet-canonicals`' config), a seat outside `request-any` may not request its own refresh or
+stop: the queue refuses it at `request`. Its park's last action, after the handoff is recorded, is the
+park message to the hub, with the "what follows" line; the hub follows it (`fleet-canonicals follow
+<name>`), and "What follows" says the hub does. Only a seat on `request-any`, the hub itself, requests
 its own, as the next paragraph says.
 
 **Or the park requests it.** Where the machine runs the request runner and the domain has enabled

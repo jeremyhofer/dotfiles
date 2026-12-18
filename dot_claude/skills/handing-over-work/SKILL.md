@@ -77,14 +77,12 @@ projects, and the end of a big piece of work.
 - The end of a big piece of work: the `checker`. Work is big when more than one seat built it, when it reaches more than one
   project, or when a mistake in it could hurt money, security, the human's data or a public release.
 
-Give it the order and the work, and not your opinion of it. After this first read, fix what it finds, or
+Give it the order and the work, and not your opinion of it. Fix what it finds, or
 write down why not. Look yourself at each "can't tell".
 
-If a fix changed what was decided or how the thing works, a fresh subagent of the same kind reads the changed
-part once. It is neither the one that read first nor whoever ordered the work. If that re-read finds a fault,
-small or not, the work isn't ready. Don't fix it in this round. Report each fault to whoever ordered the work;
-if the human ordered it, report to the human. The orderer decides: answer the faults and order one more read,
-or stop and change the approach (cut, split or ask).
+If a fix changed what was decided or how the thing works, it reads that
+part once more. Then stop. If that read finds another such fault, the work isn't ready. Your report says so,
+names the fault, and goes to whoever ordered the work.
 
 The cost is known and accepted: a small mistake will sometimes get through.
 

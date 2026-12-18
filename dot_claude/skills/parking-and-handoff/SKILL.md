@@ -184,12 +184,8 @@ in every report to the hub too: `**What follows this park: (1) refresh now, held
 live with this seat.**` A prose note does not count: the hub follows the line.
 
 **A refresh is for a seat that keeps working now.** A park at the end of the day, or at the human's
-word to stop, is (2) or (3), never (1).
-
-Where the hub acts on parks, `stage` tells it, and you
-send nothing more: the hub's `fleet-wait` wakes on the staged handoff. A hub that runs no
-`fleet-wait` gets the park message from you; the domain's half says which case holds. Where it
-says nothing, send the park message: an extra message costs less than a park nobody follows. Where the human acts on them, or the seat may request its own refresh, open
+word to stop, is (2) or (3), never (1). Where the hub acts on parks, `stage` tells it, and you
+send nothing more. Where the human acts on them, or the seat may request its own refresh, open
 `references/refresh-stop-and-close.md`. End that turn on a statement.
 
 ## When the coordinating seat parks

@@ -45,21 +45,11 @@ Three skills carry the accepted text on handing work over. Lines 11 to 14, 27 an
   the tool tells the director, so no park message is sent; a start reads the order, then the messages left, then the handoff. Detail on
   the stamp, scratch paths and workarounds moved to `references/handoff-details.md`.
 - The tools `asks`, `fleet-canonicals leave` and `fleet-stop` that these texts name are built separately.
-- Eight rules are settled, each in the skill named:
-  1. Park message (`parking-and-handoff`): where the hub runs `fleet-wait`, `stage` wakes it, and the seat sends nothing. Where it
-     runs none, or the domain's half doesn't say, the seat sends the park message.
-  2. Re-read (`handing-over-work`): a fresh subagent reads the changed part once. A fault it finds makes the work not ready, and the
-     orderer decides what comes next.
-  3. Two checks (`handing-over-work`): the `checker` checks big work, and the hub reads only its proof.
-  4. Cross-project (`fleet-messaging`): would a third canonical act differently? A need from one other
-     project goes to its canonical, or to its program manager if one is named.
-  5. Relayed answers (`fleet-messaging`): an `asks answer` with the human's words and the time counts once, for the act it names.
-     The director or the seat the human spoke to writes it. It never counts for a change to access.
-  6. Background session (`parking-and-handoff`): one started with `claude --bg`. Each turn ends on a statement, except
-     one that answers the human's own prompt.
-  7. Exchange folder (`fleet-messaging`): one home. On Linux its files age out after seven days. On macOS the receiver
-     deletes a file once it has copied what it needs.
-  8. Nightly tier (`handing-over-work`): a check too slow to run before landing waits for the nightly run. Where there is
+- Three rules are settled, each in the skill named:
+  1. One check and one read (`handing-over-work`): the `checker` checks big work, and the hub reads only its proof.
+  2. Background session (`parking-and-handoff`, `fleet-messaging`): one started with `claude --bg`. Each turn ends on a
+     statement, except one that answers the human's own prompt.
+  3. Nightly tier (`handing-over-work`): a check too slow to run before landing waits for the nightly run. Where there is
      none, it runs before landing.
 
 Nothing to do: no private layer changes.
