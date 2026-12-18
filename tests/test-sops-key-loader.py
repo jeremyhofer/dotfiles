@@ -306,6 +306,8 @@ def source_copy(tmp: Path) -> Path:
         s = SRC / rel
         if not (s.exists() or s.is_symlink()) or rel.startswith(".chezmoiexternal"):
             continue
+        if stat.S_ISCHR(s.lstat().st_mode):  # a sandbox placeholder, never source: unreadable
+            continue
         d = dst / rel
         d.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(s, d, follow_symlinks=False)

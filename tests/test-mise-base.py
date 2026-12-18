@@ -278,6 +278,8 @@ def scratch_source(tmp: Path) -> Path:
         s = ROOT / rel
         if not (s.exists() or s.is_symlink()) or rel.startswith(".chezmoiexternal"):
             continue
+        if stat.S_ISCHR(s.lstat().st_mode):  # a sandbox placeholder, never source: unreadable
+            continue
         d = src / rel
         d.parent.mkdir(parents=True, exist_ok=True)
         if s.is_symlink():

@@ -28,6 +28,7 @@ Skips where chezmoi is not installed.
 import json
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -46,11 +47,21 @@ HEAVY = {".git", ".nx", ".claude", "node_modules", "tests", "docs"}  # never dep
 pytestmark = pytest.mark.skipif(CHEZMOI is None, reason="chezmoi not installed")
 
 
+def placeholder(path):
+    """A device file: what the Claude Code sandbox mounts at a protected name the checkout lacks. A
+    source tree never holds one, and it cannot be read, so a copy leaves it out."""
+    return stat.S_ISCHR(path.lstat().st_mode)
+
+
+def skip_in_copy(folder, names):
+    heavy = HEAVY & set(names) if Path(folder) == ROOT else set()
+    return heavy | {n for n in names if placeholder(Path(folder) / n)}
+
+
 def copy_source(tmp):
     """A copy of this source whose downloads are one local archive."""
     tree = tmp / "source"
-    shutil.copytree(ROOT, tree, symlinks=True,
-                    ignore=lambda folder, names: HEAVY & set(names) if Path(folder) == ROOT else ())
+    shutil.copytree(ROOT, tree, symlinks=True, ignore=skip_in_copy)
     archive = tmp / "stand-in.tar.gz"
     with tarfile.open(archive, "w:gz") as tar:
         (tmp / "stand-in").mkdir()
