@@ -47,7 +47,10 @@ access: the tool writes only the folder the queue already grants each seat.
 Rules fixed before it was used, all in `asks --help`. Which answer counts (provisional): the director's
 outranks one from a seat with `--spoke-to-me`; within each kind the earliest time wins; an answer dated
 before its question does not count. A `--spoke-to-me` answer counts only from the seat that asked the
-question; one from any other seat counts for nothing, a seat its `--seat` names included. Names: `--as`,
+question; one from any other seat counts for nothing, a seat its `--seat` names included. A question id
+held in two or more folders is disputed (provisional), since `add` never makes one. `list` and `show` name
+each folder. No `--spoke-to-me` answer counts for it, and `answer --spoke-to-me` refuses it. The director's
+answer counts as for any question. Names: `--as`,
 every `--seat` and the folder a record is read from must be a seat the fleet record declares, or
 `jeremy`; refused at write, skipped with a warning at read; the `jeremy` folder may hold questions but
 not answers. `resume` now shows the same answers as a start, and a start or wake marks them shown only

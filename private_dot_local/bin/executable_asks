@@ -60,8 +60,13 @@ THE DIRECTOR is read from the fleet record (the seat whose canonicalRole is dire
 names none, the name the request queue defaults to, director-canonical, is used. $ASKS_DIRECTOR (a seat
 name) overrides both, for tests. When `fleet-decl` fails or the record cannot be read, every verb prints one
 warning naming the command and its error; `add` and `answer` then refuse (exit 2), since the names they check
-are unknown, and `list`, `show` and the launcher go on with that default. When two folders hold a question
-with the same id, every verb warns naming both files, and the earlier question is used.
+are unknown, and `list`, `show` and the launcher go on with that default.
+
+A DISPUTED ID (provisional rule): `add` never makes an id that is already in use, so a question id held in two
+or more folders was written by hand. Every verb warns naming both files, and the earlier question is used
+for display; `list` and `show` name every folder that holds it. No `spoke-to-me` answer counts for a
+disputed id, from any folder, and `answer --spoke-to-me` refuses one (exit 1, naming each folder), since the
+question's writer cannot be told. The director's answer counts as for any other question.
 
 EXIT CODES. 0 done; 1 refused by the rules (what is missing is said); 2 usage or read error (an
 argument that is not UTF-8, or a fleet record that cannot be read when writing).
@@ -115,6 +120,8 @@ the question names is shown it when it next starts.
         more than one answer exists, the director's outranks a --spoke-to-me one, then the earliest
         wins; one dated before its question does not count. The director may answer after a
         --spoke-to-me answer (his then counts), but not twice. `jeremy` may not answer.
+        A question id held in two or more folders is disputed: list and show name each folder, no
+        --spoke-to-me answer counts for it and --spoke-to-me is refused on it; the director's counts.
         --at is when he said it (it must hold a digit). A second answer is refused, except the director's
         after a --spoke-to-me one, which says it replaces that one. Prints the line to paste into the
         entry or record: his words as a JSON string, the time, and who wrote it down.
@@ -440,17 +447,23 @@ def state():
     """(questions, answers, shown): questions in time order as {id: record}; answers {question id: the
     answer that counts}; shown {(seat, answer id)}. WHICH ANSWER COUNTS (provisional): an answer from the
     director outranks one from a seat with --spoke-to-me; within each kind the earliest time wins; an
-    answer whose time is before its question's time counts for nothing."""
+    answer whose time is before its question's time counts for nothing. Each question carries `held_in`, the
+    folders that hold its id; no --spoke-to-me answer counts for a disputed one."""
     boss = director()
     records = read_all()
-    questions, where = {}, {}
+    questions, where, held = {}, {}, {}
     for f, r in sorted(((f, r) for f, r in records if r["kind"] == "question"), key=lambda x: (x[1]["time"], x[1]["id"])):
+        held.setdefault(r["id"], set()).add(f)
         if r["id"] in questions:
             print(f"asks: warning: question id {flat(r['id'])} is in both {REQUESTS / where[r['id']] / FILE} and "
                   f"{REQUESTS / f / FILE}; the earlier one is used", file=sys.stderr)
             continue
         questions[r["id"]] = r
         where[r["id"]] = f
+    for qid in questions:
+        # `held_in` is set here and nowhere else (a hand-written key of that name is overwritten): each folder
+        # that holds the id, the copy used first. Two or more make the id disputed (see `disputed`).
+        questions[qid] = dict(questions[qid], held_in=[where[qid]] + sorted(held[qid] - {where[qid]}))
     answers, best, spoke = {}, {}, {}
     for f, r in records:
         if r["kind"] != "answer" or r["question"] not in questions:
@@ -458,6 +471,8 @@ def state():
         rank = answer_rank(r, f, boss, where[r["question"]])
         if rank is None or r["time"] < questions[r["question"]]["time"]:
             continue
+        if rank == 1 and disputed(questions[r["question"]]):
+            continue        # the question's writer cannot be told, so no --spoke-to-me answer counts
         if rank == 1:
             spoke[r["question"]] = min(r["time"], spoke.get(r["question"], r["time"]))
         key = (rank, r["time"], r["id"])
@@ -472,6 +487,16 @@ def state():
     return questions, answers, shown
 
 
+def disputed(q):
+    """Whether question Q's id is held in two or more folders. `add` never makes such an id, so one copy at
+    least was written by hand, and which seat asked the question cannot be told."""
+    return len(q["held_in"]) > 1
+
+
+def held_note(q):
+    return "held in " + ", ".join(flat(f) for f in q["held_in"]) + " (disputed: no --spoke-to-me answer counts)"
+
+
 def involves(q, seat):
     return q["by"] == seat or seat in q["seats"]
 
@@ -483,6 +508,8 @@ def describe(q):
     parts = [flat(q["id"]), "by " + flat(q["by"]), "entry " + flat(q["entry"]), flat(q.get("at", ""))]
     if q["seats"]:
         parts.append("also for " + ", ".join(flat(x) for x in q["seats"]))
+    if disputed(q):
+        parts.append(held_note(q))
     return "  ".join(p for p in parts if p) + "  -- " + flat(q["text"])
 
 
@@ -642,7 +669,8 @@ def cmd_answer(a):
         die(f"--at '{said}' holds no digit: say when he said it, with a date or a time", 1)
     seat = writer(a.as_, "answer")
     if seat == JEREMY:
-        die("'jeremy' may not write his own answer here: only the director, or a seat he spoke to, writes it", 1)
+        die("'jeremy' may not write his own answer here: only the director, or the seat that asked the question, "
+            "writes it", 1)
     need_declared("--as", seat)
     boss = director()
     if seat == boss:
@@ -650,11 +678,15 @@ def cmd_answer(a):
     elif a.spoke_to_me:
         how = "spoke-to-me"
     else:
-        die(f"'{seat}' may not write Jeremy's answer: only the director ({boss}) may, or a seat that he "
-            "spoke to himself, which says so with --spoke-to-me", 1)
+        die(f"'{seat}' may not write Jeremy's answer: only the director ({boss}) may, for any question, or the "
+            "seat that asked the question, which says with --spoke-to-me that he spoke to it", 1)
     questions, answers, _shown = state()
     if a.id not in questions:
         die(f"no question '{a.id}' (see `asks list`)", 1)
+    if how == "spoke-to-me" and disputed(questions[a.id]):
+        die(f"'{a.id}' may not be answered with --spoke-to-me: its id is held in "
+            f"{', '.join(flat(f) for f in questions[a.id]['held_in'])}, so which seat asked it cannot be told; "
+            "only the director may answer it", 1)
     if how == "spoke-to-me" and questions[a.id]["by"] != seat:
         die(f"'{seat}' may not answer '{a.id}' with --spoke-to-me: {flat(questions[a.id]['by'])} asked it, and only "
             "the seat that asked a question records his answer to it; the director may answer any question", 1)
@@ -679,6 +711,8 @@ def cmd_show(a):
     print(f"{flat(q['id'])}  asked by {flat(q['by'])} at {flat(q.get('at', ''))}  entry {flat(q['entry'])}")
     if q["seats"]:
         print("also for: " + ", ".join(flat(x) for x in q["seats"]))
+    if disputed(q):
+        print("held in:  " + held_note(q)[len("held in "):])
     print("searched: " + flat(q["searched"]))
     print("question: " + flat(q["text"]))
     reply = answers.get(a.id)

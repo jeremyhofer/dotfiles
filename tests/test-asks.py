@@ -35,6 +35,9 @@ session id unless the case plants one. What it must do, each check seen to fail 
         show go on; a duplicate question id is warned about naming both files; add warns about a skipped line;
       - a non-UTF-8 argument exits 2 with a message; one director `answer` reads the fleet record once;
       - `resume --fork` shows the answers and never marks them shown.
+  * a question id held in two or more folders is disputed: `list` and `show` name each folder, no
+    --spoke-to-me answer counts for it in any view (refused at write, ignored when hand-written), and the
+    director's answer counts and replaces nothing.
 """
 import importlib.machinery
 import importlib.util
@@ -219,6 +222,7 @@ def test_answer_is_refused_for_a_seat_that_is_neither_director_nor_spoken_to(ask
     qid = asks.add("s1")
     r = asks.as_seat("s2", "answer", qid, "--words", "yes", "--at", "2026-12-17T21:30")
     assert r.returncode == 1 and "--spoke-to-me" in r.stderr and DIRECTOR in r.stderr
+    assert "the seat that asked the question" in r.stderr and "spoke to himself" not in r.stderr, r.stderr
     assert not asks.file("s2").exists() and asks.listed() == [qid]
 
 
@@ -439,9 +443,10 @@ def test_an_unreadable_file_or_folder_is_skipped_with_a_warning_and_the_rest_lis
 
 def test_the_directors_answer_outranks_a_spoke_to_me_one_whatever_the_time(asks):
     _put(asks, "s1", _q())
-    _put(asks, "s2", _a("s2", "spoke-to-me", time=1500))
+    _put(asks, "s1", _a("s1", "spoke-to-me", time=1500))      # from the asker, so it counts until outranked
     _put(asks, DIRECTOR, _a(DIRECTOR, "director", time=3000))
-    assert "boss-seat says yes" in asks.run("show", "20261217T000000Z-q0000001").stdout
+    out = asks.run("show", "20261217T000000Z-q0000001").stdout
+    assert "boss-seat says yes" in out and "s1 says yes" not in out, out
 
 
 def test_within_a_kind_the_earliest_answer_wins(asks):
@@ -508,6 +513,7 @@ def test_jeremys_folder_may_hold_questions_but_not_answers(asks):
     assert asks.listed() == ["jq-1"], "a question in his folder is a question"
     r = asks.run("answer", "jq-1", "--words", "w", "--at", "2026-12-17T21:30", "--spoke-to-me", as_="jeremy")
     assert r.returncode == 1 and "jeremy" in r.stderr and not asks.file("jeremy").read_text().count("answer")
+    assert "the seat that asked the question" in r.stderr and "a seat he spoke to" not in r.stderr, r.stderr
     _put(asks, "jeremy", _a("jeremy", "spoke-to-me", question="jq-1"))
     assert asks.listed() == ["jq-1"], "an answer record in his folder does not count"
     r = asks.run("answer", "jq-1", "--words", "w", "--at", "2026-12-17T21:30", as_="jeremy")
@@ -871,6 +877,66 @@ def test_a_duplicate_question_id_is_warned_about_naming_both_files(asks):
     assert r.returncode == 0 and "dup-1" in r.stderr
     r = asks.as_seat(DIRECTOR, "answer", "dup-1", "--words", "w", "--at", "2026-12-18T01:00")
     assert r.returncode == 0 and "dup-1" in r.stderr
+
+
+# A disputed id (provisional rule of 2026-12-18): a question id held in two or more folders. `add` never makes
+# one, so a copy was written by hand, and which seat asked cannot be told.
+def _disputed(asks):
+    """s1 asks a question; s2's folder holds a hand-written copy of it, back-dated so that it is the one used."""
+    qid = asks.add("s1")
+    asked = asks.lines("s1")[0]["time"]
+    _put(asks, "s2", dict(asks.lines("s1")[0], by="s2", time=asked - 100, text="planted"))
+    return qid, asked
+
+
+def test_a_spoke_to_me_answer_to_a_disputed_id_is_refused_and_a_hand_written_one_counts_for_nothing(asks):
+    qid, asked = _disputed(asks)
+    for seat in ("s2", "s1"):
+        r = asks.as_seat(seat, "answer", qid, "--words", "yes", "--at", "2026-12-18T01:00", "--spoke-to-me")
+        assert r.returncode == 1 and "held in s2, s1," in r.stderr and "only the director" in r.stderr, (seat, r)
+    assert [x["kind"] for x in asks.lines("s2")] == ["question"] and len(asks.lines("s1")) == 1, "nothing written"
+    for seat in ("s2", "s1"):
+        _put(asks, seat, _a(seat, "spoke-to-me", question=qid, time=asked + 10))
+    assert asks.listed() == [qid], "list counts neither"
+    out = asks.run("show", qid).stdout
+    assert "none yet" in out and "says yes" not in out, out
+
+
+def test_list_and_show_of_a_disputed_id_name_both_folders(asks):
+    qid, _asked = _disputed(asks)
+    listed = asks.run("list").stdout
+    assert "held in s2, s1 (disputed" in listed and len(listed.splitlines()) == 1, listed
+    shown = asks.run("show", qid).stdout
+    assert "held in:  s2, s1 (disputed" in shown, shown
+    one = asks.add("s3")
+    assert "held in" not in asks.run("show", one).stdout and "held in" not in asks.run("list", "--mine", as_="s3").stdout
+
+
+def test_the_directors_answer_to_a_disputed_id_counts_and_replaces_nothing(asks):
+    qid, asked = _disputed(asks)
+    _put(asks, "s2", _a("s2", "spoke-to-me", question=qid, time=asked))
+    r = asks.as_seat(DIRECTOR, "answer", qid, "--words", "director", "--at", "2026-12-18T02:00")
+    assert r.returncode == 0 and "replaces" not in r.stdout, r
+    assert asks.listed() == []
+    out = asks.run("show", qid).stdout
+    assert '"director"' in out and "replaces" not in out and "s2 says yes" not in out, out
+
+
+def test_the_start_block_counts_no_spoke_to_me_answer_to_a_disputed_id(fleet):
+    fleet.mp.setenv("ASKS_DIRECTOR", DIRECTOR)
+    qid = _asks(fleet, "add", "--entry", "E-9", "--searched", "x", "which?", as_="gamma-canonical")
+    q = json.loads((fleet.Q / "gamma-canonical" / "asks.jsonl").read_text().splitlines()[0])
+    for seat in ("alpha-canonical", "gamma-canonical"):
+        folder = fleet.Q / seat
+        folder.mkdir(parents=True, exist_ok=True)
+        with open(folder / "asks.jsonl", "a") as f:     # hand-written, since `answer` refuses them
+            if seat == "alpha-canonical":
+                f.write(json.dumps(dict(q, by=seat, time=q["time"] - 100, seats=["gamma-canonical"])) + "\n")
+            f.write(json.dumps(_a(seat, "spoke-to-me", question=qid, time=q["time"] + 1, words="from " + seat)) + "\n")
+    for seat in ("gamma-canonical", "alpha-canonical"):
+        _reset(fleet)
+        assert fleet.fc("up", seat).status == 0
+        assert HEADING not in _prompt(fleet) and "from " not in _prompt(fleet), (seat, _prompt(fleet))
 
 
 def test_add_warns_about_a_skipped_line_too(asks):
@@ -1356,7 +1422,7 @@ def test_a_start_shows_its_answers_beside_a_deeply_nested_line(fleet):
 def test_a_spoke_to_me_answer_timed_after_the_directors_is_not_replaced_in_any_view(asks):
     qid = asks.add("s1")
     far = 99999999999       # the seat's answer is stamped later than the director's will be
-    _put(asks, "s2", _a("s2", "spoke-to-me", question=qid, time=far))
+    _put(asks, "s1", _a("s1", "spoke-to-me", question=qid, time=far))     # from the asker, so it counts
     r = asks.as_seat(DIRECTOR, "answer", qid, "--words", "director", "--at", "2026-12-18T02:00")
     assert r.returncode == 0, r
     assert "replaces" not in r.stdout, "answer says what show says"
