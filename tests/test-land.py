@@ -85,6 +85,54 @@ def test_happy_path_no_ff_merge_commit_tree_equals_passed_tree(repo):
     assert git(main, "rev-parse", "main^{tree}") == tree
 
 
+def signing_key(tmp_path):
+    """A throwaway ssh key with no passphrase, made for the test; it opens nothing."""
+    key = tmp_path / "signing-key"
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "test", "-f", str(key)],
+                   check=True, capture_output=True)
+    return key
+
+
+def signed(root, rev):
+    return "\ngpgsig " in git(root, "cat-file", "commit", rev)
+
+
+@pytest.mark.parametrize("setting", ["true", "false", None])
+def test_a_no_ff_merge_made_with_commit_tree_is_signed_only_when_commit_gpgsign_is_true(
+        repo, tmp_path, setting):
+    main, feat = repo
+    git(main, "config", "land.merge", "no-ff")
+    git(main, "config", "gpg.format", "ssh")
+    git(main, "config", "user.signingkey", str(signing_key(tmp_path)))
+    git(main, "checkout", "-q", "-b", "other")  # main checked out nowhere: the commit-tree path
+    commit(feat, "a.txt")
+    assert land(feat, "check").returncode == 0
+    if setting is None:
+        git(main, "config", "--unset", "commit.gpgsign")
+    else:
+        git(main, "config", "commit.gpgsign", setting)
+    r = land(feat)
+    assert r.returncode == 0, r.stderr
+    assert len(git(main, "rev-list", "--parents", "-n1", "main").split()) == 3
+    assert signed(main, "main") == (setting == "true")
+
+
+def test_a_merge_that_cannot_be_signed_is_refused_and_never_made_unsigned(repo, tmp_path):
+    main, feat = repo
+    git(main, "config", "land.merge", "no-ff")
+    git(main, "config", "gpg.format", "ssh")
+    git(main, "config", "user.signingkey", str(tmp_path / "no-such-key"))
+    git(main, "checkout", "-q", "-b", "other")
+    commit(feat, "a.txt")
+    assert land(feat, "check").returncode == 0
+    git(main, "config", "commit.gpgsign", "true")
+    before = git(main, "rev-parse", "main")
+    r = land(feat)
+    assert r.returncode == 1
+    assert "commit-tree" in r.stderr
+    assert git(main, "rev-parse", "main") == before
+
+
 def test_branch_not_checked_out_anywhere(repo):
     main, feat = repo
     git(main, "checkout", "-q", "-b", "other")

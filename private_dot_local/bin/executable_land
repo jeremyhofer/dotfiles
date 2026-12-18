@@ -35,7 +35,8 @@ commands:
 configuration (git config; nothing is committed):
   land.gate     the gate command, run by the shell in the repository root (required)
   land.branch   the integration branch (default: main)
-  land.merge    ff (default: fast-forward) or no-ff (a merge commit; its tree must equal HEAD's)
+  land.merge    ff (default: fast-forward) or no-ff (a merge commit; its tree must equal HEAD's,
+                and it is signed when commit.gpgSign is true, as `git merge` would sign it)
 Inside a Claude Code sandbox .git/config is read-only, so `git config land.gate ...` fails there:
 set the keys once from a terminal, or for one command with GIT_CONFIG_COUNT, GIT_CONFIG_KEY_<n>
 and GIT_CONFIG_VALUE_<n>, which git (and so land) reads like any other config.
@@ -315,7 +316,12 @@ def cmd_merge(repo):
         if repo.mode == "ff":
             new = head
         else:
-            new = out(repo.root, "commit-tree", tree, "-p", tip, "-p", head, "-m", msg)
+            # commit-tree ignores commit.gpgSign, which `git merge` obeys, so ask for the signature
+            # here. If signing fails, git() refuses with git's error and no commit is made.
+            sign = git(repo.root, "config", "--bool", "--get", "commit.gpgsign",
+                       check=False).stdout.strip() == "true"
+            new = out(repo.root, "commit-tree", *(["-S"] if sign else []), tree, "-p", tip,
+                      "-p", head, "-m", msg)
         git(repo.root, "update-ref", "-m", "land", f"refs/heads/{repo.branch}", new, tip)
     new_tip = out(repo.root, "rev-parse", f"refs/heads/{repo.branch}")
     got = out(repo.root, "rev-parse", f"{new_tip}^{{tree}}")
