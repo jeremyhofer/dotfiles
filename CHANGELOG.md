@@ -32,6 +32,31 @@ Entries are newest first.
 
 ---
 
+## 2026-12-17 (the writing check: `writing-lint` and a session hook; ACTION to turn the hook on)
+
+The writing standard now covers every document, record, handoff, message and report, with one
+exception: a website's copy, the text its visitors read. The start file's rule 32 and skill
+`writing-standard` say so.
+
+Two new tools run the standard's Vale rules (`~/.config/writing-standard/`). Both only report and
+never refuse anything.
+
+- `writing-lint` checks markdown files, or with `--staged` the added lines of a commit. This
+  repository's `.githooks/pre-commit` runs it, through `run-repo-gates`.
+- `claude-writing-hook` is a Claude Code `PostToolUse` hook. It shows a session the report on a
+  markdown file it has written.
+- A repository may ship `.writing-standard` at its root, with `copy: <glob>` lines naming its website
+  copy; both tools skip those files. `docs/reference/private-layer.md` has the format.
+
+- **ACTION, to turn the session hook on:** the base does not declare it. List it in the private
+  layer's settings fragment (`settings-declared`) as a `PostToolUse` hook, matcher
+  `Write|Edit|MultiEdit`, command `~/.local/bin/claude-writing-hook`. Leave it out where the machine
+  may not run Claude Code hooks.
+- **Vale must be installed** for either tool to report. Without it, `writing-lint` prints one line
+  saying the check did not run, and the hook prints nothing.
+
+---
+
 ## 2026-12-17 (context-lint: `## Goals` may come first; nothing to do)
 
 Nothing to do. `context-lint` accepts one optional section, `## Goals`, as the first `##` section, before
