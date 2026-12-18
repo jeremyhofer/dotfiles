@@ -79,11 +79,11 @@ answered again: a second answer is refused except the director's after a `--spok
 Five faults were then fixed (all in `asks --help`). A record nested thousands deep exhausted the stack in the
 surrogate scrub. It stopped every verb, and a seat started without its answers. The scrub is now a loop, and any fault in
 reading one line skips only that line, with the warning naming the file and line. `resume --fork` showed the
-answers and marked them shown once a row that was new appeared; it now shows them in the fork's start text
-and never marks them shown, so the next `up`, `refresh` or wake shows them again: a repeated answer costs a
-line, and a lost one costs the human's answer. The fork's new session is still
-only a row that wasn't listed before the launch. So an earlier row is never taken for it, and the new session
-is never closed. The whole id rule is stated in the help, here and in the tool
+answers and marked them shown once a row that was new appeared. It now shows them in the fork's start text
+and never marks them shown, so the next `up`, `refresh` or wake shows them again. A repeated answer costs a
+line, and a lost one costs the human's answer. The fork's new session is only a row with a string id that
+wasn't listed before the launch. A row whose id isn't a string is never taken. So an earlier row is
+never taken for it, and the new session is never closed. The whole id rule is stated in the help, here and in the tool
 reference: a record whose id is over 100 characters, holds whitespace or a control character, or has a
 leading "-" is skipped with a warning. One function now decides whether an answer replaces the earlier
 `--spoke-to-me` one, so the director's `answer` no longer prints the note where `show` does not (a seat's

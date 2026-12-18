@@ -910,7 +910,7 @@ def test_a_fork_takes_only_a_row_that_was_not_there_before_the_launch(fleet):
     assert _shown_count(fleet, "gamma-canonical") == 0
 
 
-def test_a_fork_never_closes_its_new_session_when_the_first_poll_misses_it(fleet):
+def test_a_fork_whose_one_poll_misses_the_new_row_closes_nothing_with_no_wait(fleet):
     _answered(fleet, "gamma-canonical", "which of the two should it be?")
     _resumable(fleet)
     fleet.live_row("rs000002", "gamma-canonical", "working", "s-earlier", startedAt=500)
@@ -923,6 +923,31 @@ def test_a_fork_never_closes_its_new_session_when_the_first_poll_misses_it(fleet
     assert r.status != 0 and "no new session appeared" in r.out, r
     assert '"rs000009"' in _agent_ids(fleet), "the new session is never the one closed"
     assert '"rs000001"' in _agent_ids(fleet), "and with no new session seen, the old row stays"
+
+
+# A string id newer than the forked row would itself be the row forked, so only the other kind starts later
+# than the new row (9000), where the newest-first order alone would take it.
+@pytest.mark.parametrize("earlier,started", [("rs000002", 500), (["not", "a", "string"], 9500)])
+def test_a_fork_with_an_earlier_row_takes_the_new_row_that_appears(fleet, earlier, started):
+    _answered(fleet, "gamma-canonical", "which of the two should it be?")
+    _resumable(fleet)
+    fleet.live_row(earlier, "gamma-canonical", "working", "s-earlier", startedAt=started)
+    fleet.mp.setenv("FORK_NEW_ID", "rs000009")
+    fleet.mp.setenv("FORK_NEW_NAME", "gamma-canonical")
+    r = fleet.fc("resume", "gamma-canonical", "--fork")
+    assert r.status == 0 and "id rs000009 (was" in r.out, r
+    assert '"rs000009"' in _agent_ids(fleet), "the new session is never the one closed"
+
+
+def test_a_fork_never_takes_an_earlier_row_whose_id_is_not_a_string(fleet):
+    _answered(fleet, "gamma-canonical", "which of the two should it be?")
+    _resumable(fleet)
+    fleet.live_row(["not", "a", "string"], "gamma-canonical", "working", "s-odd", startedAt=9500)
+    r = fleet.fc("resume", "gamma-canonical", "--fork")
+    assert r.status != 0 and "no new session appeared" in r.out, r
+    assert '"rs000001"' in _agent_ids(fleet), "with no new session seen, the old row stays"
+    assert json.dumps(["not", "a", "string"]) in _agent_ids(fleet), "and nothing else is closed"
+    assert _shown_count(fleet, "gamma-canonical") == 0
 
 
 def test_a_listed_row_whose_id_cannot_be_hashed_does_not_crash_a_fork(fleet):

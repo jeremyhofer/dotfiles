@@ -6018,8 +6018,8 @@ LAUNCH_TIMES: dict = {}   # name -> (checkout update seconds, claude launch seco
 
 # ---- the blocks a start text carries, each under its own heading ------------------------------------
 # A block function returns (heading, body, done) or None. `done` records that the block was shown, and is
-# called only after the launch returns success (a wake: once the woken session is seen; a fork: once the new
-# session appears), so a start that fails earlier shows it again.
+# called only after the launch returns success (a wake: once the woken session is seen; a fork never calls it),
+# so a start that fails earlier shows it again.
 # A new block is one function added to START_BLOCKS below.
 
 def asks_tool():
@@ -7015,7 +7015,7 @@ def first_pid_of(rows: list, ident: str) -> str:
 def newest_id(rows, name: str, exclude=None) -> str:
     """`[.[]|select(.name==$n)(|select(.id != $o))] | sort_by(.startedAt) | reverse | .[0].id // empty`: the
     id of NAME's newest row (not the excluded one, or any of a set of excluded ones), "" for none; with a listing jq cannot index, "" after
-    its message."""
+    its message. With EXCLUDE given, a row whose id is not a string is never returned."""
     if rows is None:
         return ""
     bad = jq_index_error(rows, "name")
@@ -7025,8 +7025,9 @@ def newest_id(rows, name: str, exclude=None) -> str:
     mine = newest_first(rows, name)
     if exclude is not None:
         skip = exclude if isinstance(exclude, (set, frozenset, list, tuple)) else {exclude}
-        # An id a listing gives as a list or an object can't be in the set: it is never an excluded one.
-        mine = [r for r in mine if not (isinstance(r.get("id"), str) and r.get("id") in skip)]
+        # A row whose id is not a string can't be in the set, so it is never the row sought: the fork
+        # asks for a new session, and a row it cannot tell from an earlier one is not taken for it.
+        mine = [r for r in mine if isinstance(r.get("id"), str) and r.get("id") not in skip]
     if not mine or not jq_present(mine[0].get("id")):
         return ""
     return jq_str(mine[0].get("id"))
@@ -7257,9 +7258,11 @@ def cmd_resume(args: list) -> int:
     # new session is a guess, and a wrong guess would mark an answer shown to a session that did not get it. A
     # repeated answer costs a line; a lost one costs the human's answer. The next start shows them again.
     blocks_text, _blocks_done = start_blocks(name)
-    # Every row the name has before the launch, the full listing read afresh (the one read at the start when it
-    # cannot be): the new session is a row whose id is not among them, so no earlier row is taken for it, and
-    # the close below never spares an earlier row while closing the real new one.
+    # The string ids of the name's rows before the launch, the full listing read afresh (the one read at the
+    # start when it cannot be). The new session is a row with a string id not among them: newest_id never
+    # takes a row whose id is not a string, so no earlier row is taken for it, and the close below never
+    # spares an earlier row while closing the real new one. No lock keeps a second fork or a refresh of the
+    # same name out between this read and the poll; a row one of them starts would count as new.
     before_rows = agents_list(agents_all_cmd())
     before_ids = {r.get("id") for r in (before_rows if before_rows is not None else json_rows)
                   if isinstance(r, dict) and r.get("name") == name and isinstance(r.get("id"), str)} | {old_id}
