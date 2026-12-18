@@ -517,6 +517,12 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
   five_hour_resets_at and seven_day_resets_at (epoch seconds), written from the status line by a
   recorder the domain installs, if it has one. Nothing here writes it.
 
+seat record: canonicalContext, a key of the fleet record, is the absolute path of a seat's record.
+A seat that declares it passes the record to claude with --append-system-prompt-file. The launch is
+refused if the path is relative or the record is missing. A seat with a canonicalRole (or a
+canonicalDuties file, where any seat has a role) gets ONE file in that flag: its role's lines filled
+in from the record, its duties file, then its record (see the seat-lines text, below).
+
 configuration (file, then the variable that overrides each key):
   $FLEET_CANONICALS_CONFIG, default ${XDG_CONFIG_HOME:-~/.config}/fleet-canonicals/config,
   written by the domain's private layer. One `key = value` per line, # comment lines,
@@ -582,13 +588,6 @@ environment:
   FLEET_MOUNT_TABLES      the mount tables read for network mounts, colon-separated (default
                           /proc/self/mounts:/etc/fstab)
   FLEET_USER_SETTINGS     the shared user settings `access` reads (default ~/.claude/settings.json)
-  (canonicalContext)      a key of the fleet record, not a variable: the absolute path of a seat's
-                          record. A seat that declares it passes the record to claude with
-                          --append-system-prompt-file, and is refused if the path is relative or the
-                          record is missing.
-                          A seat with a canonicalRole (or a canonicalDuties file, where any seat has
-                          a role) gets ONE file in that flag: its role's lines filled in from the
-                          record, its duties file, then its record (see the seat-lines text, below)
   FLEET_SEAT_LINES        the text of the role lines (default ~/.local/share/fleet-canonicals/seat-lines.md)
   FLEET_SEAT_SETTINGS_ROOT  root that each canonicalLaunchSettings and canonicalDuties path is relative
                           to (default ~/.dotlocal)

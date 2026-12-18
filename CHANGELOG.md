@@ -64,10 +64,15 @@ What a private layer must do:
 - Drop `kbDomain:` from every project entry in the manifest.
 - Drop the kb config template and any apply step that runs `fleet-repo link`.
 - Remove what the old tool left on each machine: the deployed `~/.config/kb/config.toml`, and each
-  `CLAUDE.local.md` symlink it made at a repository root (a dangling link now names a file no
-  tool writes). The base's apply removes the deployed `~/.local/bin/kb` and
+  `CLAUDE.local.md` symlink it made at a repository root, which now dangles. The base's apply removes the deployed `~/.local/bin/kb` and
   `~/.claude/skills/kb-tier0-writes` itself.
-- Drop `kb-tier0-writes` from the machine's `skipSkills`, where it is listed: it is inert now.
+- Before applying, remove each hook or script that runs `kb`: the apply deletes the tool, so it
+  fails from then on. `kb install-hooks` wrote a `.git/hooks/pre-commit` marked
+  `kb-precommit (generated)` that runs `kb lint` on every commit. A repository's own tracked gate
+  may call `kb` too.
+- Drop `kb-tier0-writes` from the machine's `skipSkills`, where it is listed. While it is listed,
+  the base ignores the skill's target, so its removal line does not act there. A private layer that
+  lists the skill in its own removal list removes the copy either way.
 - Drop `kb-tier0-writes` from any list of skills that read a `~/.dotlocal/skills/` fragment, and
   delete that fragment.
 

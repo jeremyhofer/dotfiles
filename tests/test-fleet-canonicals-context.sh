@@ -25,9 +25,9 @@ ok()  { print "ok:   $1" }
 bad() { print "FAIL: $1"; fail=1 }
 
 host=$(hostname)
-KB="$T/kb"; ROOT="$T/root"; STATE="$T/state"
-mkdir -p "$KB/seats" "$ROOT" "$STATE" "$T/tmproots" "$T/pids" "$T/proc" "$T/xdg"
-print 'the seat alpha is...' > "$KB/seats/alpha.md"
+RECORDS="$T/records"; ROOT="$T/root"; STATE="$T/state"
+mkdir -p "$RECORDS/seats" "$ROOT" "$STATE" "$T/tmproots" "$T/pids" "$T/proc" "$T/xdg"
+print 'the seat alpha is...' > "$RECORDS/seats/alpha.md"
 for n in alpha beta gamma delta; do mkdir -p "$ROOT/$n"; done
 cat > "$T/rec.yaml" <<YAML
 projects:
@@ -37,7 +37,7 @@ projects:
     canonicalIdentity: "the canonical session for alpha"
     canonicalLaunchDir: alpha
     canonicalLaunchModel: opus
-    canonicalContext: $KB/seats/alpha.md
+    canonicalContext: $RECORDS/seats/alpha.md
     canonicalLaunchSettings: seats/alpha.json
     canonicalMachines: [$host]
   beta:
@@ -53,7 +53,7 @@ projects:
     canonicalIdentity: "the canonical session for gamma"
     canonicalLaunchDir: gamma
     canonicalLaunchModel: opus
-    canonicalContext: $KB/seats/missing.md
+    canonicalContext: $RECORDS/seats/missing.md
     canonicalMachines: [$host]
   delta:
     scope: delta
@@ -159,7 +159,7 @@ FLAG='--append-system-prompt-file'
 reset
 out=$(fc up alpha-canonical); rc=$?
 (( rc == 0 )) || bad "up alpha failed ($rc): $out"
-[[ "$(cat $LAUNCHLOG)" == *"$FLAG $KB/seats/alpha.md"* ]] \
+[[ "$(cat $LAUNCHLOG)" == *"$FLAG $RECORDS/seats/alpha.md"* ]] \
   && ok "up passes the seat record, as the absolute path the record declares" \
   || bad "up did not pass the flag: $(cat $LAUNCHLOG) / $out"
 [[ "$(cat $LAUNCHLOG)" != *"seat record"* ]] \
@@ -174,12 +174,12 @@ out=$(fc up beta-canonical)
 
 reset
 out=$(fc up gamma-canonical); rc=$?
-(( rc != 0 )) && [[ ! -s $LAUNCHLOG && "$out" == *"REFUSED"*"$KB/seats/missing.md"*"does not exist"* ]] \
+(( rc != 0 )) && [[ ! -s $LAUNCHLOG && "$out" == *"REFUSED"*"$RECORDS/seats/missing.md"*"does not exist"* ]] \
   && ok "a declared record that does not exist refuses the launch, naming the path" \
   || bad "missing record: rc=$rc log=$(cat $LAUNCHLOG) out=$out"
 
 reset
-out=$(KB_ROOT="$KB" fc up delta-canonical); rc=$?   # a KB_ROOT in the environment must not rescue a relative path
+out=$(KB_ROOT="$RECORDS" fc up delta-canonical); rc=$?   # a KB_ROOT in the environment must not rescue a relative path
 (( rc != 0 )) && [[ ! -s $LAUNCHLOG ]] \
   && [[ "$out" == *canonicalContext*seats/alpha.md* ]] \
   && ok "a relative record path is refused, naming the key and the path" \
@@ -187,23 +187,23 @@ out=$(KB_ROOT="$KB" fc up delta-canonical); rc=$?   # a KB_ROOT in the environme
 
 reset
 out=$(STUB_NOFLAG=1 fc up alpha-canonical)
-[[ "$(cat $LAUNCHLOG)" != *"$FLAG"* && "$(cat $LAUNCHLOG)" == *"seat record is at $KB/seats/alpha.md"* ]] \
+[[ "$(cat $LAUNCHLOG)" != *"$FLAG"* && "$(cat $LAUNCHLOG)" == *"seat record is at $RECORDS/seats/alpha.md"* ]] \
   && ok "a claude without the flag gets the record named in the launch prompt instead" \
   || bad "fallback: $(cat $LAUNCHLOG) / $out"
 
 reset
 out=$(STUB_BRACKET=1 fc up alpha-canonical)
-[[ "$(cat $LAUNCHLOG)" == *"$FLAG $KB/seats/alpha.md"* ]] \
+[[ "$(cat $LAUNCHLOG)" == *"$FLAG $RECORDS/seats/alpha.md"* ]] \
   && ok "a claude that names the flag only as --append-system-prompt[-file] (2.1.322) gets the flag" \
   || bad "bracketed help form fell back: $(cat $LAUNCHLOG) / $out"
 
 out=$(fc up --dry-run alpha-canonical)
-[[ "$out" == *"$KB/seats/alpha.md"* ]] && ok "up --dry-run shows the seat record" || bad "dry run: $out"
+[[ "$out" == *"$RECORDS/seats/alpha.md"* ]] && ok "up --dry-run shows the seat record" || bad "dry run: $out"
 
 # ---- refresh (not running: falls through to up) ---------------------------------------------------
 reset
 out=$(fc refresh alpha-canonical)
-[[ "$(cat $LAUNCHLOG)" == *"$FLAG $KB/seats/alpha.md"* ]] \
+[[ "$(cat $LAUNCHLOG)" == *"$FLAG $RECORDS/seats/alpha.md"* ]] \
   && ok "refresh launches with the seat record" || bad "refresh: $(cat $LAUNCHLOG) / $out"
 
 reset
@@ -215,12 +215,12 @@ out=$(fc refresh --dry-run gamma-canonical); rc=$?
 # ---- resume (the fork path is the only one that composes a launch) --------------------------------
 reset
 out=$(FORK_MODE=1 fc resume alpha-canonical --fork); rc=$?
-[[ "$(grep -- '--resume' $LAUNCHLOG)" == *"$FLAG $KB/seats/alpha.md"* ]] \
+[[ "$(grep -- '--resume' $LAUNCHLOG)" == *"$FLAG $RECORDS/seats/alpha.md"* ]] \
   && ok "resume --fork passes the seat record" || bad "resume: rc=$rc $(cat $LAUNCHLOG) / $out"
 
 reset
 out=$(FORK_MODE=1 STUB_NOFLAG=1 fc resume alpha-canonical --fork)
-[[ "$(grep -- '--resume' $LAUNCHLOG)" == *"seat record is at $KB/seats/alpha.md"* ]] \
+[[ "$(grep -- '--resume' $LAUNCHLOG)" == *"seat record is at $RECORDS/seats/alpha.md"* ]] \
   && ok "resume --fork names the record in the prompt when the flag is unavailable" \
   || bad "resume fallback: $(cat $LAUNCHLOG) / $out"
 
