@@ -830,6 +830,29 @@ Resolve the second by moving its sandbox grants into
 the directory's declared file and deleting it. Skill `claude-config-layers` (§5a) has the file
 table.
 
+## The writing check: `.writing-standard` and the PostToolUse hook
+
+The writing standard's limits ship as Vale rules (`~/.config/writing-standard/`). Two callers run
+them, and each has a seam. Both only report; neither refuses anything.
+
+- **`.writing-standard`, supplied by a repository.** A file at a repository's root that marks
+  website copy, which the standard does not govern. `key: value` lines and `#` comments; the one key
+  is `copy: <glob>`, repeatable. A glob is relative to the repository root and may use `**`; a glob
+  without a slash matches the file name at any depth. `writing-lint` (and so the hook and a commit
+  gate that runs `writing-lint --staged`) skips a file that matches. An unknown key is an error that
+  names the line, so a mistyped key cannot switch the check off. With no such file nothing is skipped.
+  The base's own `.githooks/pre-commit` runs `writing-lint --staged`; a repository that wants the
+  same ships its own `.githooks/pre-commit` (run by `run-repo-gates`).
+- **`claude-writing-hook`, declared by the private layer.** The base does not wire it. A layer that
+  wants the report shown to a session right after it writes markdown lists it in its settings
+  fragment (`settings-declared`, above) as a `PostToolUse` hook with matcher `Write|Edit|MultiEdit`
+  and command `~/.local/bin/claude-writing-hook`. The base declares no `PostToolUse` hook, so the
+  layer's list is the whole list for that event. On a machine that may not run Claude Code hooks,
+  leave it out.
+
+`WRITING_LINT_CONFIG` overrides the Vale config path (the suites use it). Without Vale installed,
+`writing-lint` prints one line saying the check did not run, and the hook prints nothing.
+
 ## Spelling (Neovim)
 
 nvim's spell files are `~/.config/nvim/spell/private.utf-8.add` (the domain's words) and

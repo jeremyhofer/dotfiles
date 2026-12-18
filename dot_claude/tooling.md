@@ -16,7 +16,7 @@ what it is for. **Before using one, read its `--help`**, or its entry in
 - Docs and repos: `adr-lint` (decision records against their declared shape) · `doc-lint` (markdown
   references a cold reader cannot resolve) · `comment-lint` (source comments needing outside
   context) · `prose-lint` (a repo's mechanical voice rules) · `us-spelling-lint` (commit gate on new
-  British spellings) · `context-lint` (`AGENTS.md`/`CLAUDE.md` against the standard) ·
+  British spellings) · `writing-lint` (Vale with the writing standard's rules, report only; `--staged` for a commit gate) · `context-lint` (`AGENTS.md`/`CLAUDE.md` against the standard) ·
   `portability-lint` (GNU-only shell spellings) · `lint-tasknames` (task names against skill
   `naming-build-tasks`) · `register` (read a work register; skill `register-standard`) ·
   `register-lint` (a register against its README's contract) · `kb` (markdown knowledge base with
@@ -61,6 +61,7 @@ what it is for. **Before using one, read its `--help`**, or its entry in
   and directory settings) · `claude-trust-check` (unaccepted workspace-trust prompts) ·
   `claude-mask-sweep` (stale sandbox placeholder files) · `install-claude-plugins` ·
   `claude-dispatch-hook` (refuses a dispatch naming no model, or Fable without its opt-in, or with `--order` no "Done when") ·
+  `claude-writing-hook` (shows a session the writing report on a markdown file it wrote) ·
   `claude-worklog-hook` (dispatch and work-note log) · `claude-worktree-hook` (worktree command
   guard) · `claude-mise-path-hook` (mise's shims first in a session) · `claude-scratch-hook` (scratch-tree tidying) · `skill-externals-sync` (pinned external
   skills).

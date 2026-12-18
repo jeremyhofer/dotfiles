@@ -262,6 +262,8 @@ test-wt-fetch-base.sh               private_dot_local/bin/executable_wt-fetch-ba
 # The Vale rules of the writing standard, and the generator of the American-spelling rule, which
 # loads the us-spelling-lint tool as a module for its word list.
 test-writing-standard-vale.py       dot_config/writing-standard/** tools/vale/gen-us-spelling.py private_dot_local/bin/executable_us-spelling-lint
+# The write-time hook and the commit-gate wrapper that run the writing standard's Vale rules.
+test-writing-lint.py               private_dot_local/bin/executable_writing-lint private_dot_local/bin/executable_claude-writing-hook dot_config/writing-standard/** .githooks/pre-commit
 # The list of the forms work is passed in, against the skill page that explains them.
 test-work-forms.py                  dot_config/handing-over-work/forms.json dot_claude/skills/handing-over-work/SKILL.md dot_claude/agents/*
 
@@ -308,6 +310,8 @@ refs test-mise-installed.py        docs/reference/private-layer.md
 refs test-mise-strict.py           docs/reference/private-layer.md
 refs test-context-lint.sh           docs/README.md
 refs test-register.sh               docs/README.md
+refs test-hook-doctor.sh            .githooks/pre-commit
+refs test-run-repo-gates.sh         .githooks/pre-commit
 refs test-nx-suites.sh              setup/chezmoi-safe-apply private_dot_local/bin/executable_hc-status private_dot_local/bin/executable_git-clone-worktree private_dot_local/bin/executable_kb
 refs test-overlay-doctor.sh       tools/nx/suites.js
 refs test-skip-skills.sh            .claude/skills/tuicr-code-review
