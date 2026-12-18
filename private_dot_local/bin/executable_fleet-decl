@@ -939,6 +939,8 @@ def seat_findings(rec):
     canonicalDecisions: where a builder seat's register and decision records are, which only a
     builder seat has and which it must have (with its manager). canonicalOwnFiles: a director's
     one-line text of the files it may write, which only a director has and which it must have.
+    canonicalActiveLimit: how many active entries the seat may hold in a register, a positive
+    integer (register-lint reads it; a seat with none has 2).
     The role `independent` is a seat that loads none of the role lines and is not managed, so it
     has no canonicalManager. A record that declares none of these is clean: the keys are
     optional, and the launcher says what a machine requires."""
@@ -999,6 +1001,12 @@ def seat_findings(rec):
                 out.append("[canonicalManager-seat] %s: canonicalManager must name a declared seat\n" % p)
             elif role == "independent":
                 out.append("[canonicalManager-role] %s: an independent seat is not managed\n" % p)
+        if has(v, "canonicalActiveLimit"):
+            n = v["canonicalActiveLimit"]
+            t = rec.node_text(n, '.projects."%s".canonicalActiveLimit | tostring' % p)
+            if tag_of(n) != "!!int" or not t.isdigit() or int(t) < 1:
+                out.append("[canonicalActiveLimit-value] %s: canonicalActiveLimit must be a positive integer, "
+                           "unquoted\n" % p)
         if has(v, "canonicalOwnFiles"):
             x = one_string(p, "canonicalOwnFiles")
             if x is None or "\n" in x:
@@ -1150,7 +1158,7 @@ KNOWN_KEYS = frozenset((
     "canonicalLaunchSettings",  # read by fleet-canonicals (shape checked below)
     "canonicalRole", "canonicalManager", "canonicalWrites", "canonicalData",   # a seat's role and reach
     "canonicalDuties", "canonicalRegister", "canonicalDecisions",              # (checked in seat_findings)
-    "canonicalOwnFiles",
+    "canonicalOwnFiles", "canonicalActiveLimit",   # (canonicalActiveLimit: read by register-lint)
     "miseTrust", "miseIgnore",  # read by the mise trust render (checked below)
     "commitConvention",         # read by commit-msg-lint: `own` (checked below)
     "readoutKind",              # read by fleet-readout: product or tooling (checked below)
