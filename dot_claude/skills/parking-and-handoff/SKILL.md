@@ -176,9 +176,9 @@ It opens exactly `**What follows this park: (N)` and names one of three:
 
 For example: `**What follows this park: (2) stop, brought back up tomorrow morning.**`
 
-**A seat the human is working with live says so on the line, whichever of the three it names,** and in
-every report to the hub: `**What follows this park: (1) refresh now, held: the human is working live
-with this seat.**` A prose note does not count: the hub follows the line.
+**A seat the human is working with live says so on the line, whichever of the three it names.** Say it
+in every report to the hub too: `**What follows this park: (1) refresh now, held: the human is working
+live with this seat.**` A prose note does not count: the hub follows the line.
 
 **A refresh is for a seat that keeps working now.** A park at the end of the day, or at the human's
 word to stop, is (2) or (3), never (1). Where the hub acts on parks, `stage` tells it, and you
@@ -188,7 +188,7 @@ send nothing more. Where the human acts on them, or the seat may request its own
 ## When the coordinating seat parks
 
 Before its refresh it tells every live canonical to hold messages for it: `references/coordinating-seat.md`.
-That hold notice asks each peer to act, so it is sent; it is not a park message and does not say the park is done.
+That hold notice asks each peer to act, so it is sent. It is not a park message. It does not say the park is done.
 
 ## Closing the outgoing session
 
