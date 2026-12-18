@@ -15,6 +15,7 @@ import argparse
 import datetime
 import os
 import shutil
+import stat
 import subprocess
 import sys
 
@@ -41,6 +42,9 @@ and GIT_CONFIG_VALUE_<n>, which git (and so land) reads like any other config.
 
 `merge` lands only when the working tree is clean, HEAD's tree has a recorded pass, and the
 integration branch is an ancestor of HEAD (otherwise rebase onto it and run `land check` again).
+An untracked device file does not make the tree dirty: git cannot add one, so it cannot be part of
+any tree. A Claude Code sandbox mounts such files (/dev/null) over the protected names it masks.
+An untracked regular file, and any change to a tracked file, still refuse.
 When the branch is checked out in another worktree the update is made there, and refused if that
 worktree is dirty or cannot write a path the merge changes (a file on a read-only mount, as a
 sandbox makes some, or in a directory without write permission): git would write the others and
@@ -100,7 +104,22 @@ class Repo:
             raise Usage("no land.gate set; run: git config land.gate '<your full gate command>'")
 
     def dirty(self, where=None):
-        return bool(out(where or self.root, "status", "--porcelain"))
+        """The paths that keep the working tree at `where` from being HEAD's tree: every staged,
+        unstaged or untracked entry, except an untracked device file. Every untracked file is
+        listed one by one, so a directory that holds only device files is not dirty either."""
+        where = where or self.root
+        # Not out(): it strips the output, and with it the leading space of " M name".
+        entries = git(where, "status", "--porcelain=v1", "-z", "--untracked-files=all").stdout.split("\0")
+        found = []
+        for entry in entries:
+            if not entry:
+                continue
+            code, name = entry[:2], entry[3:]
+            if code != "??":
+                return found + [name]  # a rename's next field is its old name; stop before it
+            if not device(os.path.join(where, name)):
+                found.append(name)
+        return found
 
     def tree(self):
         return out(self.root, "rev-parse", "HEAD^{tree}")
@@ -130,10 +149,25 @@ class Repo:
         return None
 
 
+def device(path):
+    try:
+        mode = os.lstat(path).st_mode
+    except OSError:
+        return False
+    return stat.S_ISCHR(mode) or stat.S_ISBLK(mode)
+
+
+def named(paths):
+    more = f" and {len(paths) - 5} more" if len(paths) > 5 else ""
+    return f" ({', '.join(paths[:5])}{more})"
+
+
 def require_clean(repo):
-    if repo.dirty():
-        raise Refused("the working tree has uncommitted or untracked changes, so its content is not "
-                      "HEAD's tree. Commit them (or ignore or remove them), then run again.")
+    dirty = repo.dirty()
+    if dirty:
+        raise Refused("the working tree has uncommitted or untracked changes" + named(dirty) +
+                      ", so its content is not HEAD's tree. Commit them (or ignore or remove them), "
+                      "then run again.")
 
 
 def wait_for_slot():
@@ -202,8 +236,10 @@ def plan(repo):
     if tip == head:
         info["nothing"] = True
         return problems, info
-    if repo.dirty():
-        problems.append("the working tree has uncommitted or untracked changes; commit them first")
+    dirty = repo.dirty()
+    if dirty:
+        problems.append("the working tree has uncommitted or untracked changes" + named(dirty) +
+                        "; commit them first")
     if not repo.passed(tree):
         problems.append(f"tree {tree[:12]} has no recorded pass; run `land check` (the gate must pass "
                         "on exactly this tree)")

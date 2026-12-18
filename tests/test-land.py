@@ -259,6 +259,69 @@ def test_untracked_file_counts_as_dirty_but_ignored_does_not(repo):
     assert land(feat, "check").returncode != 0
 
 
+def load_land():
+    """land as a module, so a test can make os.lstat report a device file: making a real one needs
+    root (mknod) or a user namespace (a bind mount of /dev/null), and a sandbox allows neither."""
+    from importlib.machinery import SourceFileLoader
+    from importlib.util import module_from_spec, spec_from_loader
+    loader = SourceFileLoader("land_under_test", str(TOOL))
+    mod = module_from_spec(spec_from_loader(loader.name, loader))
+    loader.exec_module(mod)
+    return mod
+
+
+@pytest.fixture
+def placeholders(repo, monkeypatch):
+    """The feature worktree with two empty untracked files that os.lstat reports as character
+    devices, the way a sandbox's /dev/null placeholders look: one at the root, and one alone in an
+    untracked directory, which git would list as the directory unless every file is listed."""
+    import stat
+    main, feat = repo
+    (feat / ".bashrc").write_text("")
+    (feat / ".claude").mkdir()
+    (feat / ".claude" / "settings.json").write_text("")
+    devices = {str(feat / ".bashrc"), str(feat / ".claude" / "settings.json")}
+    real = os.lstat
+
+    def lstat(path, *a, **k):
+        st = real(path, *a, **k)
+        if os.fspath(path) in devices:
+            return os.stat_result((stat.S_IFCHR | 0o666, *tuple(st)[1:]))
+        return st
+
+    monkeypatch.setattr(os, "lstat", lstat)
+    monkeypatch.chdir(feat)
+    return main, feat, load_land()
+
+
+def test_untracked_device_files_are_not_dirty_at_check_or_merge(placeholders, capsys):
+    main, feat, mod = placeholders
+    commit(feat, "a.txt")
+    assert mod.main(["check"]) == 0, capsys.readouterr().err
+    assert mod.main(["merge"]) == 0, capsys.readouterr().err
+    assert git(main, "rev-parse", "main") == git(feat, "rev-parse", "HEAD")
+
+
+def test_an_untracked_regular_file_beside_device_files_is_still_refused_and_named(placeholders, capsys):
+    main, feat, mod = placeholders
+    commit(feat, "a.txt")
+    (feat / "new.txt").write_text("n\n")
+    assert mod.main(["check"]) == 1
+    err = capsys.readouterr().err
+    assert "untracked" in err and "new.txt" in err and ".bashrc" not in err
+
+
+def test_a_modified_tracked_file_beside_device_files_is_still_refused(placeholders, capsys):
+    main, feat, mod = placeholders
+    commit(feat, "a.txt")
+    assert mod.main(["check"]) == 0
+    (feat / "a.txt").write_text("changed\n")
+    before = git(main, "rev-parse", "main")
+    assert mod.main(["merge"]) == 1
+    assert "a.txt" in capsys.readouterr().err
+    assert git(main, "rev-parse", "main") == before
+
+
 def test_dirty_tree_refused_at_land(repo):
     main, feat = repo
     commit(feat, "a.txt")
