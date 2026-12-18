@@ -570,6 +570,31 @@ FOLLOWLINE='**What follows this park: (2) stop, brought back tomorrow morning, h
 draft "$good1" "$good2" "$good3"
 reset; out=$("$TOOL" stage alpha-canonical "$SRC" 2>&1); rc=$?
 [ "$rc" -eq 0 ] && ok "a line carrying held: is read, since stage checks the form of the line and not its meaning" || bad "a line with held: was refused" "rc=$rc: $out"
+! has "$out" 'warning' && ok "... and gives no warning, since the line itself holds the seat" || bad "a held line was warned of" "$out"
+
+printf '\n== stage warns of a held marker below the "What follows this park" line ==\n'
+# `follow` reads the hold only on that line, so a marker on the next line holds nothing.
+for below in 'held: the human is working live with this seat.' 'Jeremy is working live with this seat.'; do
+  FOLLOWLINE="**What follows this park: (1) refresh now.**
+$below"
+  prep; draft "$good1" "$good2" "$good3"
+  reset; out=$("$TOOL" stage alpha-canonical "$SRC" 2>&1); rc=$?
+  [ "$rc" -eq 0 ] && [ -n "$(find "$STG" -name '*.md')" ] && ok "a marker below the line is staged, not refused ($below)" || bad "a marker below the line was refused" "rc=$rc: $out"
+  has "$out" 'warning  stage: line 5 says the seat is held' && has "$out" "$below" && has "$out" 'Move the marker onto that line' \
+    && ok "... with a warning naming the line, quoting it, and saying to move it" || bad "no warning for a marker below the line" "$out"
+done
+FOLLOWLINE='**What follows this park: (1) refresh now.**
+Jeremy is not working live with this seat tonight.'
+prep; draft "$good1" "$good2" "$good3"
+reset; out=$("$TOOL" stage alpha-canonical "$SRC" 2>&1); rc=$?
+[ "$rc" -eq 0 ] && ! has "$out" 'warning' && ok "a line below saying the human is not working live gives no warning" || bad "a negated line was warned of" "rc=$rc: $out"
+FOLLOWLINE='**What follows this park: (1) refresh now.**'
+prep
+printf '{"forms": {"handoff": {"parts": ["First part", "Second part", "Third part"], "max_lines": 60}}}\n' > "$FORMS"
+{ printf '# Park\n\nSupersedes `%s`.\n%s\n' "$BP" "$FOLLOWLINE"; filler 11; printf 'held: the human is working live with this seat.\n'; for t in "$good1" "$good2" "$good3"; do printf '%s\n' "$t"; done; } > "$SRC"
+sed -n 16p "$SRC" | grep -q '^held:' || bad "the fixture's marker is not on line 16" "$(sed -n 16p "$SRC")"
+reset; out=$("$TOOL" stage alpha-canonical "$SRC" 2>&1); rc=$?
+[ "$rc" -eq 0 ] && ! has "$out" 'warning' && ok "a marker past the first 15 lines gives no warning" || bad "a marker on line 16 was warned of" "rc=$rc: $out"
 FOLLOWLINE='**What follows this park: (1) refresh now.**'
 # Without the file that reads the line, the check cannot run, and a check that does not run must refuse.
 prep; draft "$good1" "$good2" "$good3"

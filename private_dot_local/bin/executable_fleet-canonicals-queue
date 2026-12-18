@@ -1014,6 +1014,18 @@ def follow_line_hits(lines: list[str]) -> list[tuple[str, str]]:
     return [(m.group(1), ln.rstrip("\n")) for ln in lines[:FOLLOW_LINES] if (m := FOLLOWS.match(ln))]
 
 
+def held_off_follow_line(lines: list[str]) -> list[tuple[int, str]]:
+    """The (line number, line) pairs among a handoff's first FOLLOW_LINES lines that say the seat is
+    held while its one "What follows" line does not. `follow` reads the hold only on that line, so a
+    `held:` marker on the line below holds nothing; `fleet-canonicals stage` warns of each. [] when the
+    line itself holds the seat, or when there is not exactly one line to read."""
+    head = lines[:FOLLOW_LINES]
+    at = [i for i, ln in enumerate(head) if FOLLOWS.match(ln)]
+    if len(at) != 1 or says_held(head[at[0]]):
+        return []
+    return [(i + 1, ln.rstrip("\n")) for i, ln in enumerate(head) if i != at[0] and says_held(ln)]
+
+
 def follow_line_fault(lines: list[str]) -> str:
     """"" when the first lines hold exactly one line `follow` can read; else "no" or "more than one"."""
     hits = follow_line_hits(lines)
