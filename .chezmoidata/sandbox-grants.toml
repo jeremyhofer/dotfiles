@@ -35,7 +35,7 @@
 tool = "asks"
 kind = "write"
 value = "~/.local/state/fleet-requests"
-reason = "The record of questions to Jeremy and his answers: each writer appends only to its own folder's asks.jsonl, under the same root as the request queue (the fleet-canonicals-queue row). No session is granted it here: each seat's own folder is granted at launch, and the tool reads every folder. Only the director, or a seat that says Jeremy spoke to it, writes an answer."
+reason = "The record of questions to Jeremy and his answers: each writer appends only to its own folder's asks.jsonl, under the same root as the request queue (the fleet-canonicals-queue row). No session is granted it here: each seat's own folder is granted at launch, and the tool reads every folder."
 inSession = false
 
 [[sandboxGrants]]

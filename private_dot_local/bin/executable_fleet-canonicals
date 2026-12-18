@@ -6038,6 +6038,9 @@ def asks_tool():
         return None
 
 
+ASKS_BLOCK_MAX = 10
+
+
 def asks_block(name: str):
     """The answers to NAME's questions (asked by it, or naming it) that it has not been shown, or None. A
     seat's start never fails for this: a record that cannot be read shows nothing and warns."""
@@ -6051,10 +6054,16 @@ def asks_block(name: str):
         return None
     if not found:
         return None
+    # At most ASKS_BLOCK_MAX answers in one start text, oldest first; the rest wait for the next start, and
+    # only those shown are marked.
+    shown, more = found[:ASKS_BLOCK_MAX], len(found) - ASKS_BLOCK_MAX
     body = "\n".join("- %s (entry %s, asked by %s): %s\n  Answer: %s"
                      % (q["id"], q["entry"], q["by"], " ".join(q["text"].split()), mod.paste_line(a))
-                     for a, q in found)
-    ids = [a["id"] for a, _q in found]
+                     for a, q in shown)
+    if more > 0:
+        body += "\n(%d more answer%s; %s at the next start.)" % (more, "" if more == 1 else "s",
+                                                                  "it shows" if more == 1 else "they show")
+    ids = [a["id"] for a, _q in shown]
 
     def done():
         try:
@@ -6134,12 +6143,16 @@ def launch_canonical(name: str) -> int:
     make_request_folder(name)
     if not record_tmproot(name, root):
         return 1
-    for done in blocks_done:
-        done()
     t_update = time.monotonic()
     update_checkout(name)
     t_update = time.monotonic() - t_update
-    return run_launch(name, "%s/%s" % (FLEET_ROOT, d), model, ctx.args, settings, prompt, fragment, t_update)
+    rc = run_launch(name, "%s/%s" % (FLEET_ROOT, d), model, ctx.args, settings, prompt, fragment, t_update)
+    # `claude --bg` returns once it has started the session, so success is known here: an answer is marked
+    # shown only after the launch command itself returned 0. A failed launch leaves it to the next start.
+    if rc == 0:
+        for done in blocks_done:
+            done()
+    return rc
 
 
 def run_launch(name: str, cwd: str, model: str, ctx_args: list, settings: str, prompt: str, fragment: list,
@@ -7285,6 +7298,8 @@ def wake_in_place(name: str, row_id: str, sid: str, uuid: str, src_cwd: str, pro
     if not prompt:
         prompt = RESUME_PROMPT
     prompt += runner_message()
+    blocks_text, blocks_done = start_blocks(name)
+    prompt += blocks_text.rstrip("\n")
     argv = ["--bg", "--resume", uuid, prompt]
     if dry == 1:
         out("would wake %s id %s in place: claude --bg --resume %s %s from %s\n"
@@ -7324,6 +7339,8 @@ def wake_in_place(name: str, row_id: str, sid: str, uuid: str, src_cwd: str, pro
                 and (signal_pid(jq_str(d.get("pid")), 0) or (is_number(d.get("startedAt")) and d["startedAt"] >= since_ms))]
         if mine:
             out("up       %-24s id %s pid %s (woken in place, same id)\n" % (name, row_id, jq_str(mine[0].get("pid"))))
+            for done in blocks_done:     # the wake is confirmed: only now were the answers seen
+                done()
             return 0
         now = agents_json()
         fresh = [r.get("id") for r in newest_first(now, name) if r.get("id") not in known] if now else []

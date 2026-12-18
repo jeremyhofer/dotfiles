@@ -43,6 +43,15 @@ only to the director or a seat that says Jeremy spoke to it, and prints the line
 director is read from the fleet record. No private layer has to change, and no session is granted new
 access: the tool writes only the folder the queue already grants each seat.
 
+Rules fixed before it was used, all in `asks --help`. Which answer counts (provisional): the director's
+outranks one from a seat with `--spoke-to-me`; within each kind the earliest time wins; an answer dated
+before its question does not count. Names: `--as`, every `--seat` and the folder a record is read from must
+be a seat the fleet record declares, or `jeremy`; refused at write, skipped with a warning at read; the
+`jeremy` folder may hold questions but not answers. `resume` now shows the same answers as a start, and a
+start or wake marks them shown only once it succeeded; at most 10 show at a time, with a last line saying
+how many more show at the next start. A damaged line, a file that is not UTF-8, or a folder that cannot be
+read is skipped with a warning naming the file and line, and the other records still list.
+
 ## 2026-12-17 (the register's new form: `register`, `register-lint`, `adr-lint`, `doc-lint`; nothing to do)
 
 Nothing to do. Skill `register-standard` describes a new form for a register entry: a folder holding

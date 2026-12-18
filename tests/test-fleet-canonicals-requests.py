@@ -124,6 +124,8 @@ case "$1" in
            # The launch's arguments one per NUL, so a case can read the prompt whole (the log line above
            # splits a multi-line prompt across lines).
            printf '%s\0' "$@" > "$CLAUDE_LOG.argv"
+           # A launch that fails, for the case that shows a failed start is not counted as seen.
+           [ -n "${CLAUDE_STUB_FAIL:-}" ] && exit "$CLAUDE_STUB_FAIL"
            rid=$3
            # A started process leaves Claude Code's pid record, begun now (second precision plus 999, so
            # never before the launch) with a pid above pid_max, so only its start time can show it live.

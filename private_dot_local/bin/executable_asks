@@ -16,8 +16,19 @@ FOLDER, never from the record: a record whose `by` is not its folder is ignored 
   shown     {kind, id, time, at, by, answer}   written by the launcher into the folder of the seat it
             showed `answer` to, so that the seat is shown it once
 An answer counts only when it says how it came: `director` from the seat the fleet record gives the director
-role, or `spoke-to-me` from any seat that says Jeremy spoke to it. The first counting answer to a question
-is its answer; the reader checks this again, so a hand-written answer by anyone else answers nothing.
+role, or `spoke-to-me` from any seat that says Jeremy spoke to it. WHICH ANSWER COUNTS (provisional rule): an
+answer from the director outranks one from a seat with --spoke-to-me; within each kind the earliest `time`
+wins; an answer whose `time` is earlier than its question's `time` does not count. The reader checks this
+again, so a hand-written answer by anyone else answers nothing.
+
+NAMES. `--as`, every `--seat` and the folder a record is read from must be a seat the fleet record declares,
+or `jeremy`: refused at write (exit 1, saying which name), skipped with a warning at read. The `jeremy`
+folder may hold questions but not answers: `answer --as jeremy` is refused, and an answer record in that
+folder does not count.
+
+READING. A record is one line, split on "\\n" only, so text may hold any Unicode. A line that is torn, not
+UTF-8, not JSON or has a missing or wrongly typed field, and a folder or file that cannot be read, is skipped
+with a warning on stderr naming the file and line; the rest still list. `append` ends a torn last line first.
 
 WHO IS WRITING is decided as `fleet-canonicals request` decides it, by that file's own code: the calling
 session's name when it can be read, else --as, and --as cannot contradict it. From a terminal, say who
@@ -72,19 +83,24 @@ the question names is shown it when it next starts.
         the entry. --mine shows only your own questions and those whose --seat names you.
   answer <id> --words "<his words>" --at <time> [--spoke-to-me] [--as <seat>]
         Write Jeremy's answer to a question, as a record in your own folder. Only the director may,
-        or a seat that says it is the one Jeremy spoke to (--spoke-to-me); the record shows which.
-        --at is when he said it. An answered question is not answered again. Prints the line to paste
-        into the entry or record: his words in quotes, the time, and who wrote it down.
+        or a seat that says it is the one Jeremy spoke to (--spoke-to-me); the record shows which. If
+        more than one answer exists, the director's outranks a --spoke-to-me one, then the earliest
+        wins; one dated before its question does not count. `jeremy` may not answer.
+        --at is when he said it (it must hold a digit). An answered question is not answered again. Prints the line to paste
+        into the entry or record: his words as a JSON string, the time, and who wrote it down.
   show <id>
         The question, and its answer if it has one.
 
 Exit 0 done; 1 refused by the rules (the message says what is missing); 2 usage or read error.
 
+--as, every --seat and every record's folder must be a seat the fleet record declares, or `jeremy`.
 --as says who you are from a terminal; inside a named session the session's name is used and --as
 cannot contradict it. Records live in $FLEET_REQUESTS/<seat>/asks.jsonl, one folder for each writer;
 Jeremy's own is `jeremy`. The director is the seat the fleet record gives the director role.
 When a seat starts, the launcher shows it each answer to its questions (asked by it, or naming it with
---seat) that it has not been shown, under "Answers to your questions", once.
+--seat) that it has not been shown, under "Answers to your questions", once; `resume` shows them too (the wake is marked shown only when
+confirmed, a start only when the launch command succeeded). At most 10 answers show in one start, oldest
+first, and a last line says how many more show at the next start.
 """
 
 
@@ -137,44 +153,107 @@ def decl_tool():
     return None
 
 
-def decl_values(exe, key):
-    p = subprocess.run([exe, "--values", key], stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                       timeout=60)
-    if p.returncode == 1:
-        return {}
-    if p.returncode != 0:
-        raise OSError(f"fleet-decl exit {p.returncode}")
-    out = {}
-    for line in p.stdout.splitlines():
-        k, _, v = line.partition("\t")
-        out[k] = v
-    return out
+_FLEET = None
+
+
+def fleet():
+    """(the seats the fleet record declares, the director), read once per run: one `fleet-decl` call for the
+    seat names and their roles. $ASKS_DIRECTOR overrides the director. When the record cannot be read or
+    names no director, the director is the queue's default; the declared seats are then only that one."""
+    global _FLEET
+    if _FLEET is not None:
+        return _FLEET
+    seats, roles = {}, {}
+    exe = decl_tool()
+    if exe:
+        try:
+            p = subprocess.run([exe, "--values-keyed", "canonical", "canonicalRole"], stdin=subprocess.DEVNULL,
+                               capture_output=True, text=True, timeout=60)
+            if p.returncode == 0:
+                for line in p.stdout.splitlines():
+                    key, _, rest = line.partition("\t")
+                    proj, _, val = rest.partition("\t")
+                    if key == "canonical":
+                        seats[proj] = val.strip()
+                    elif key == "canonicalRole":
+                        roles[proj] = val.strip()
+        except (OSError, subprocess.SubprocessError):
+            pass
+    found = sorted(seats[k] for k, r in roles.items() if r == "director" and k in seats)
+    boss = os.environ.get("ASKS_DIRECTOR") or (found[0] if found else DEFAULT_DIRECTOR)
+    declared = {v for v in seats.values() if v} | {boss}
+    _FLEET = (declared, boss)
+    return _FLEET
 
 
 def director():
     """The seat the fleet record gives the director role; the queue's default when the record cannot be
     read or names none."""
-    given = os.environ.get("ASKS_DIRECTOR")
-    if given:
-        return given
-    exe = decl_tool()
-    if exe:
-        try:
-            roles = decl_values(exe, "canonicalRole")
-            seats = decl_values(exe, "canonical")
-            found = sorted(seats[p] for p, r in roles.items() if r == "director" and p in seats)
-            if found:
-                return found[0]
-        except (OSError, subprocess.SubprocessError):
-            pass
-    return DEFAULT_DIRECTOR
+    return fleet()[1]
+
+
+def declared_name(name):
+    """A seat the fleet record declares, or jeremy."""
+    return name == JEREMY or name in fleet()[0]
+
+
+def need_declared(label, name):
+    if not declared_name(name):
+        die(f"{label} '{name}' is not a seat the fleet record declares (or jeremy)", 1)
 
 
 # ---- reading the record ----------------------------------------------------------------------
 
-def read_all():
-    """Every valid record, as (folder, record) in folder then file order. A line that is not a JSON
-    object is skipped; a folder that cannot be read is an error, never read as empty."""
+def warn(where, why):
+    print(f"asks: warning: {where}: {why}; skipped", file=sys.stderr)
+
+
+def is_int(v):
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def is_str(v):
+    return isinstance(v, str)
+
+
+def problem(r):
+    """Why a parsed record is not usable (a missing or wrongly typed field), or None."""
+    if not isinstance(r, dict):
+        return "not a JSON object"
+    for k in ("kind", "id", "at", "by"):
+        if not is_str(r.get(k)) or (k != "at" and not r[k]):
+            return f"field {k} missing or not a string"
+    if not is_int(r.get("time")):
+        return "field time missing or not an integer"
+    kind = r["kind"]
+    if kind == "question":
+        for k in ("entry", "searched", "text"):
+            if not is_str(r.get(k)) or not r[k].strip():
+                return f"field {k} missing or not a string"
+        if not (isinstance(r.get("seats"), list) and all(is_str(x) for x in r["seats"])):
+            return "field seats missing or not a list of strings"
+    elif kind == "answer":
+        for k in ("question", "said_at", "how"):
+            if not is_str(r.get(k)):
+                return f"field {k} missing or not a string"
+        if not is_str(r.get("words")) or not r["words"].strip():
+            return "field words missing or not a string"
+    elif kind == "shown":
+        if not is_str(r.get("answer")):
+            return "field answer missing or not a string"
+    else:
+        return "unknown kind"
+    return None
+
+
+def read_all(declared_only=True, quiet=False):
+    """Every valid record, as (folder, record) in folder then file order. Records are split on "\\n" only: a
+    question may hold U+2028, U+2029 or U+0085. A line that is not UTF-8, not JSON, or has a missing or
+    wrongly typed field is skipped with a warning naming the file and line; so is a folder or file that
+    cannot be read, and (when DECLARED_ONLY) a folder that is not a declared seat or jeremy."""
+    def note(where, why):
+        if not quiet:
+            warn(where, why)
     out = []
     try:
         folders = sorted(p for p in REQUESTS.iterdir() if p.is_dir() and FOLDER.fullmatch(p.name))
@@ -183,52 +262,73 @@ def read_all():
     except OSError as e:
         die(f"cannot read {REQUESTS}: {e.strerror or e}")
     for d in folders:
+        f = d / FILE
         try:
-            text = (d / FILE).read_text(encoding="utf-8")
+            data = f.read_bytes()
         except FileNotFoundError:
             continue
-        except (OSError, UnicodeDecodeError) as e:
-            die(f"cannot read {d / FILE}: {getattr(e, 'strerror', None) or e}")
-        for line in text.splitlines():
-            try:
-                rec = json.loads(line)
-            except ValueError:
+        except OSError as e:
+            note(f, f"cannot be read ({e.strerror or e})")
+            continue
+        if declared_only and not declared_name(d.name):
+            note(f, f"folder {d.name} is not a seat the fleet record declares (or jeremy)")
+            continue
+        for n, raw in enumerate(data.split(b"\n"), 1):
+            if not raw.strip():
                 continue
-            if isinstance(rec, dict) and rec.get("by") == d.name and isinstance(rec.get("id"), str):
-                out.append((d.name, rec))
+            where = f"{f}:{n}"
+            try:
+                rec = json.loads(raw.decode("utf-8"))
+            except UnicodeDecodeError:
+                note(where, "not UTF-8")
+                continue
+            except ValueError:
+                note(where, "not JSON")
+                continue
+            why = problem(rec)
+            if why is None and rec["by"] != d.name:
+                why = f"by is {rec['by']}, not the folder {d.name}"
+            if why:
+                note(where, why)
+                continue
+            out.append((d.name, rec))
     return out
 
 
-def valid_question(r):
-    return (r.get("kind") == "question" and isinstance(r.get("text"), str) and isinstance(r.get("time"), int)
-            and isinstance(r.get("entry"), str) and r["entry"].strip() and isinstance(r.get("searched"), str)
-            and r["searched"].strip() and isinstance(r.get("seats"), list))
-
-
-def answer_counts(r, boss):
-    """Whether an answer record is one a reader accepts: from the director, or from a seat that says
-    Jeremy spoke to it."""
-    if r.get("kind") != "answer" or not isinstance(r.get("question"), str):
-        return False
-    if not (isinstance(r.get("words"), str) and r["words"].strip() and isinstance(r.get("said_at"), str)):
-        return False
-    return (r.get("how") == "director" and r["by"] == boss) or r.get("how") == "spoke-to-me"
+def answer_rank(r, folder, boss):
+    """0 for an answer from the director, 1 for one from a seat that says Jeremy spoke to it, None for one
+    that counts for nothing (his own folder, a director claim from another seat, no stated way)."""
+    if folder == JEREMY:
+        return None
+    if r["how"] == "director" and r["by"] == boss:
+        return 0
+    if r["how"] == "spoke-to-me":
+        return 1
+    return None
 
 
 def state():
-    """(questions, answers, shown): questions in time order as {id: record}; answers {question id: its
-    first counting answer}; shown {(seat, answer id)}."""
+    """(questions, answers, shown): questions in time order as {id: record}; answers {question id: the
+    answer that counts}; shown {(seat, answer id)}. WHICH ANSWER COUNTS (provisional): an answer from the
+    director outranks one from a seat with --spoke-to-me; within each kind the earliest time wins; an
+    answer whose time is before its question's time counts for nothing."""
     boss = director()
     records = read_all()
     questions = {}
-    for _f, r in sorted(((f, r) for f, r in records if valid_question(r)), key=lambda x: (x[1]["time"], x[1]["id"])):
+    for _f, r in sorted(((f, r) for f, r in records if r["kind"] == "question"), key=lambda x: (x[1]["time"], x[1]["id"])):
         questions.setdefault(r["id"], r)
-    answers = {}
-    for _f, r in sorted(((f, r) for f, r in records if answer_counts(r, boss)),
-                        key=lambda x: (x[1]["time"], x[1]["id"])):
-        if r["question"] in questions:
-            answers.setdefault(r["question"], r)
-    shown = {(r["by"], r.get("answer")) for _f, r in records if r.get("kind") == "shown"}
+    answers, best = {}, {}
+    for f, r in records:
+        if r["kind"] != "answer" or r["question"] not in questions:
+            continue
+        rank = answer_rank(r, f, boss)
+        if rank is None or r["time"] < questions[r["question"]]["time"]:
+            continue
+        key = (rank, r["time"], r["id"])
+        if r["question"] not in best or key < best[r["question"]]:
+            best[r["question"]] = key
+            answers[r["question"]] = r
+    shown = {(r["by"], r["answer"]) for _f, r in records if r["kind"] == "shown"}
     return questions, answers, shown
 
 
@@ -246,17 +346,30 @@ def describe(q):
 
 # ---- writing ---------------------------------------------------------------------------------
 
-def new_id():
-    return time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(now())) + "-" + secrets.token_hex(2)
+def new_id(taken=()):
+    """A new id: the second plus 32 random bits, regenerated while it is already in use in any folder."""
+    while True:
+        i = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(now())) + "-" + secrets.token_hex(4)
+        if i not in taken:
+            return i
 
 
 def append(seat, rec):
     folder = REQUESTS / seat
     try:
         folder.mkdir(parents=True, exist_ok=True)
-        fd = os.open(folder / FILE, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+        fd = os.open(folder / FILE, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o644)
         try:
-            os.write(fd, (json.dumps(rec, ensure_ascii=False) + "\n").encode("utf-8"))
+            size = os.fstat(fd).st_size
+            data = (json.dumps(rec, ensure_ascii=False) + "\n").encode("utf-8")
+            if size and os.pread(fd, 1, size - 1) != b"\n":
+                data = b"\n" + data         # a torn last line: end it, so this record is on a line of its own
+            view = memoryview(data)
+            while view:                     # a short write is continued, never dropped
+                n = os.write(fd, view)
+                if n <= 0:
+                    raise OSError("write returned no progress")
+                view = view[n:]
         finally:
             os.close(fd)
     except OSError as e:
@@ -267,7 +380,8 @@ def append(seat, rec):
 
 def record(seat, kind, **fields):
     t = now()
-    rec = {"kind": kind, "id": new_id(), "time": t, "at": iso(t), "by": seat}
+    taken = {r["id"] for _f, r in read_all(declared_only=False, quiet=True)}
+    rec = {"kind": kind, "id": new_id(taken), "time": t, "at": iso(t), "by": seat}
     rec.update(fields)
     append(seat, rec)
     return rec
@@ -296,7 +410,7 @@ def mark_shown(seat, answer_ids):
 
 def paste_line(a):
     who = "the director" if a["how"] == "director" else "the seat he spoke to"
-    return f'"{a["words"]}" -- Jeremy, {a["said_at"]}; written down by {a["by"]} ({who}), {a["at"]}'
+    return f'{json.dumps(a["words"], ensure_ascii=False)} -- Jeremy, {a["said_at"]}; written down by {a["by"]} ({who}), {a["at"]}'
 
 
 # ---- verbs -----------------------------------------------------------------------------------
@@ -330,6 +444,9 @@ def cmd_add(a):
         if s not in seats:
             seats.append(s)
     seat = writer(a.as_, "add")
+    need_declared("--as", seat)
+    for s in seats:
+        need_declared("--seat", s)
     seats = [s for s in seats if s != seat]
     rec = record(seat, "question", entry=entry, searched=searched, seats=seats, text=text)
     print(rec["id"])
@@ -355,7 +472,12 @@ def cmd_answer(a):
     if not said:
         die("--at is required: when he said it", 1)
     one_line("--at", said, 100)
+    if not any(c.isdigit() for c in said):
+        die(f"--at '{said}' holds no digit: say when he said it, with a date or a time", 1)
     seat = writer(a.as_, "answer")
+    if seat == JEREMY:
+        die("'jeremy' may not write his own answer here: only the director, or a seat he spoke to, writes it", 1)
+    need_declared("--as", seat)
     boss = director()
     if seat == boss:
         how = "director"

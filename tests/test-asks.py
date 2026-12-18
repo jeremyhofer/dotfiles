@@ -23,12 +23,14 @@ session id unless the case plants one. What it must do, each check seen to fail 
   * the launcher shows an unseen answer to a seat's question once, under its own heading, and not at the next
     start, and a start with no answer has the prompt it had before.
 """
+import importlib.machinery
 import importlib.util
 import json
 import os
 import subprocess
 import tempfile
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -60,11 +62,20 @@ class Asks:
         (self.run_dir / "claude-usage").mkdir(parents=True)
         self.extra = {}
         self.director_env = True     # False: leave the director to the fleet record
+        self.record = root / "fleet.yaml"
+        self.declare("s1", "s2", "s3", "alpha", "alpha-canonical", "zeta", "mid", "mine", "someone", "plat-seat", "ops-chief",
+                     "director-canonical", DIRECTOR)
+
+    def declare(self, *seats):
+        """The fleet record every case reads: one project for each declared seat."""
+        self.record.write_text("projects:\n" + "".join(
+            f"  p{i}:\n    path: p{i}\n    scope: p{i}\n    canonical: {s}\n    canonicalRole: project\n"
+            for i, s in enumerate(seats)))
 
     def env(self, session=None):
         env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_CODE", "FLEET_", "ASKS_"))}
         env.update(FLEET_REQUESTS=str(self.req), XDG_RUNTIME_DIR=str(self.run_dir), HOME=str(self.root),
-                   FLEET_QUEUE_TOOL=str(QUEUE), FLEET_DECL_TOOL=str(DECL))
+                   FLEET_QUEUE_TOOL=str(QUEUE), FLEET_DECL_TOOL=str(DECL), FLEET_RECORD=str(self.record))
         if self.director_env:
             env["ASKS_DIRECTOR"] = DIRECTOR
         env.update(self.extra)
@@ -193,7 +204,7 @@ def test_add_names_other_seats_once_and_never_the_caller(asks):
 
 def test_answer_is_refused_for_a_seat_that_is_neither_director_nor_spoken_to(asks):
     qid = asks.add("s1")
-    r = asks.as_seat("s2", "answer", qid, "--words", "yes", "--at", "now")
+    r = asks.as_seat("s2", "answer", qid, "--words", "yes", "--at", "2026-12-17T21:30")
     assert r.returncode == 1 and "--spoke-to-me" in r.stderr and DIRECTOR in r.stderr
     assert not asks.file("s2").exists() and asks.listed() == [qid]
 
@@ -210,12 +221,12 @@ def test_a_seat_he_spoke_to_may_answer_and_the_record_says_so(asks):
 
 def test_the_director_answers_as_director_even_with_the_flag(asks):
     qid = asks.add("s1")
-    asks.as_seat(DIRECTOR, "answer", qid, "--words", "yes", "--at", "t", "--spoke-to-me")
+    asks.as_seat(DIRECTOR, "answer", qid, "--words", "yes", "--at", "2026-12-17T21:30", "--spoke-to-me")
     assert asks.lines(DIRECTOR)[0]["how"] == "director"
 
 
-@pytest.mark.parametrize("flags,missing", [(["--at", "t"], "--words"), (["--words", "w"], "--at"),
-                                           (["--words", " ", "--at", "t"], "--words")])
+@pytest.mark.parametrize("flags,missing", [(["--at", "2026-12-17T21:30"], "--words"), (["--words", "w"], "--at"),
+                                           (["--words", " ", "--at", "2026-12-17T21:30"], "--words")])
 def test_answer_needs_his_words_and_the_time(asks, flags, missing):
     qid = asks.add("s1")
     r = asks.as_seat(DIRECTOR, "answer", qid, *flags)
@@ -224,10 +235,10 @@ def test_answer_needs_his_words_and_the_time(asks, flags, missing):
 
 def test_an_answer_is_not_written_twice_and_needs_a_real_question(asks):
     qid = asks.add("s1")
-    assert asks.as_seat(DIRECTOR, "answer", qid, "--words", "a", "--at", "t").returncode == 0
-    r = asks.as_seat(DIRECTOR, "answer", qid, "--words", "b", "--at", "t")
+    assert asks.as_seat(DIRECTOR, "answer", qid, "--words", "a", "--at", "2026-12-17T21:30").returncode == 0
+    r = asks.as_seat(DIRECTOR, "answer", qid, "--words", "b", "--at", "2026-12-17T21:30")
     assert r.returncode == 1 and "already answered" in r.stderr and len(asks.lines(DIRECTOR)) == 1
-    assert asks.as_seat(DIRECTOR, "answer", "nonesuch", "--words", "b", "--at", "t").returncode == 1
+    assert asks.as_seat(DIRECTOR, "answer", "nonesuch", "--words", "b", "--at", "2026-12-17T21:30").returncode == 1
 
 
 def test_a_hand_written_answer_by_someone_else_answers_nothing(asks):
@@ -262,12 +273,13 @@ def test_the_director_is_the_seat_the_fleet_record_gives_the_role(asks, tmp_path
     rec = tmp_path / "rec.yaml"
     rec.write_text("projects:\n"
                    "  ops:\n    path: ops\n    scope: ops\n    canonical: ops-chief\n    canonicalRole: director\n"
-                   "  plat:\n    path: plat\n    scope: plat\n    canonical: plat-seat\n    canonicalRole: project\n")
+                   "  plat:\n    path: plat\n    scope: plat\n    canonical: plat-seat\n    canonicalRole: project\n"
+                   "  one:\n    path: one\n    scope: one\n    canonical: s1\n    canonicalRole: project\n")
     asks.director_env = False
     asks.extra.update(FLEET_RECORD=str(rec))
     qid = asks.add("s1")
-    assert asks.as_seat("plat-seat", "answer", qid, "--words", "w", "--at", "t").returncode == 1
-    r = asks.as_seat("ops-chief", "answer", qid, "--words", "w", "--at", "t")
+    assert asks.as_seat("plat-seat", "answer", qid, "--words", "w", "--at", "2026-12-17T21:30").returncode == 1
+    r = asks.as_seat("ops-chief", "answer", qid, "--words", "w", "--at", "2026-12-17T21:30")
     assert r.returncode == 0, r.stderr
     assert asks.lines("ops-chief")[0]["how"] == "director"
 
@@ -275,9 +287,9 @@ def test_the_director_is_the_seat_the_fleet_record_gives_the_role(asks, tmp_path
 def test_with_no_readable_record_the_director_is_the_queues_default(asks, tmp_path):
     asks.director_env = False
     asks.extra.update(FLEET_RECORD=str(tmp_path / "missing.yaml"))
-    qid = asks.add("s1")
-    assert asks.as_seat("someone", "answer", qid, "--words", "w", "--at", "t").returncode == 1
-    assert asks.as_seat("director-canonical", "answer", qid, "--words", "w", "--at", "t").returncode == 0
+    qid = asks.add("director-canonical")
+    assert asks.as_seat("someone", "answer", qid, "--words", "w", "--at", "2026-12-17T21:30").returncode == 1
+    assert asks.as_seat("director-canonical", "answer", qid, "--words", "w", "--at", "2026-12-17T21:30").returncode == 0
 
 
 # ---- the help ---------------------------------------------------------------------------------
@@ -288,6 +300,236 @@ def test_help_says_what_each_verb_does_and_who_may_answer(asks):
                  "--spoke-to-me", "director", "paste", "once"):
         assert word in h, word
     assert asks.run().returncode == 2
+
+
+# ---- the critic's faults ----------------------------------------------------------------------
+
+def _put(asks, seat, rec, raw=None):
+    """Hand-write one line into SEAT's file (a record, or RAW bytes)."""
+    (asks.req / seat).mkdir(exist_ok=True)
+    with open(asks.file(seat), "ab") as fh:
+        fh.write(raw if raw is not None else (json.dumps(rec, ensure_ascii=False) + "\n").encode("utf-8"))
+
+
+def _q(by="s1", id="20261217T000000Z-q0000001", time=1000, **kw):
+    return dict({"kind": "question", "id": id, "time": time, "at": "x", "by": by, "entry": "E-1", "searched": "x",
+                 "seats": [], "text": "may it?"}, **kw)
+
+
+def _a(by, how, question="20261217T000000Z-q0000001", time=2000, id=None, **kw):
+    return dict({"kind": "answer", "id": id or f"a-{by}-{time}", "time": time, "at": "x", "by": by,
+                 "question": question, "words": f"{by} says yes", "said_at": "2026-12-17T21:30", "how": how}, **kw)
+
+
+def _load_tool(monkeypatch, req):
+    monkeypatch.setenv("FLEET_REQUESTS", str(req))
+    loader = importlib.machinery.SourceFileLoader("asks_under_test", str(TOOL))
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("asks_under_test", loader))
+    loader.exec_module(mod)
+    return mod
+
+
+# 1. Unicode line separators
+
+def test_unicode_line_separators_in_a_question_and_an_answer_round_trip(asks):
+    text = "one\u2028two\u2029three\u0085four\x0bfive\x1csix"
+    qid = asks.add("s1", text)
+    r = asks.as_seat(DIRECTOR, "answer", qid, "--words", "yes\u2028and\u2029no\u0085end", "--at", "2026-12-17T21:30")
+    assert r.returncode == 0, r.stderr
+    assert len(asks.file("s1").read_bytes().split(b"\n")) == 2, "one record, one line"
+    assert asks.listed() == [], "the answer was read back, so the question is answered"
+    shown = asks.run("show", qid)
+    assert shown.returncode == 0 and "yes\u2028and\u2029no\u0085end" in shown.stdout and text in shown.stdout
+    q2 = asks.add("s2", text)
+    assert asks.listed() == [q2] and asks.run("list").stderr == ""
+
+
+# 2. torn last line, short write
+
+def test_a_torn_last_line_is_ended_before_the_next_record_and_warned_about(asks):
+    _put(asks, "s1", None, raw=b'{"kind": "question", "id": "x", "ti')
+    qid = asks.add("s1", "after the tear")
+    lines = asks.file("s1").read_bytes().split(b"\n")
+    assert lines[0].startswith(b'{"kind": "question", "id": "x"') and json.loads(lines[1])["id"] == qid
+    r = asks.run("list")
+    assert qid in r.stdout and f"{asks.file('s1')}:1" in r.stderr and "warning" in r.stderr, r.stderr
+    for verb in (["show", qid], ["list", "--mine", "--as", "s1"]):
+        assert f"{asks.file('s1')}:1" in asks.run(*verb).stderr, verb
+
+
+def test_a_short_write_is_continued_and_a_failed_one_is_loud(asks, monkeypatch):
+    mod = _load_tool(monkeypatch, asks.req)
+    real = os.write
+    monkeypatch.setattr(mod.os, "write", lambda fd, data: real(fd, bytes(data)[:5]))
+    mod.append("s1", {"kind": "question", "id": "x", "text": "a long enough record to need several writes"})
+    assert json.loads(asks.file("s1").read_bytes())["text"].startswith("a long enough")
+    monkeypatch.setattr(mod.os, "write", lambda fd, data: 0)
+    with pytest.raises(SystemExit) as e:
+        mod.append("s2", {"kind": "question", "id": "y"})
+    assert e.value.code == 2
+
+
+# 3. one bad record never stops the tool
+
+BAD = [
+    ("not utf8", b'\xff\xfe{"kind": "question"}\n'),
+    ("not json", b"this is not json\n"),
+    ("not an object", b"[1, 2]\n"),
+    ("time a string", (json.dumps(_q(id="bad1", time="1000")) + "\n").encode()),
+    ("time a bool", (json.dumps(_q(id="bad1", time=True)) + "\n").encode()),
+    ("text not a string", (json.dumps(_q(id="bad1", text=7)) + "\n").encode()),
+    ("entry missing", (json.dumps({k: v for k, v in _q(id="bad1").items() if k != "entry"}) + "\n").encode()),
+    ("seats wrong type", (json.dumps(_q(id="bad1", seats="s2")) + "\n").encode()),
+    ("seats holds a number", (json.dumps(_q(id="bad1", seats=[1])) + "\n").encode()),
+]
+
+
+@pytest.mark.parametrize("why,raw", BAD, ids=[b[0] for b in BAD])
+def test_a_bad_record_is_skipped_with_a_warning_and_the_rest_still_list(asks, why, raw):
+    _put(asks, "s1", None, raw=raw)
+    good = asks.add("s1", "the good one")
+    for verb in (["list"], ["show", good], ["list", "--mine", "--as", "s1"]):
+        r = asks.run(*verb)
+        assert r.returncode == 0 and good in r.stdout and "Traceback" not in r.stderr, (verb, r.stderr)
+        assert f"{asks.file('s1')}:1" in r.stderr and "warning" in r.stderr, r.stderr
+    assert asks.run("list").stdout.count("\n") == 1, "the bad record is not listed"
+
+
+def test_an_unreadable_file_or_folder_is_skipped_with_a_warning_and_the_rest_list(asks):
+    if os.geteuid() == 0:
+        pytest.skip("root reads everything")
+    good = asks.add("s1", "readable")
+    asks.add("s2", "locked file")
+    asks.add("s3", "locked folder")
+    asks.file("s2").chmod(0)
+    (asks.req / "s3").chmod(0)
+    try:
+        r = asks.run("list")
+    finally:
+        (asks.req / "s3").chmod(0o755)
+        asks.file("s2").chmod(0o644)
+    assert r.returncode == 0 and good in r.stdout and "Traceback" not in r.stderr, r.stderr
+    assert str(asks.file("s2")) in r.stderr and str(asks.file("s3")) in r.stderr, r.stderr
+    assert len(r.stdout.splitlines()) == 1
+
+
+# 4. which answer counts
+
+def test_the_directors_answer_outranks_a_spoke_to_me_one_whatever_the_time(asks):
+    _put(asks, "s1", _q())
+    _put(asks, "s2", _a("s2", "spoke-to-me", time=1500))
+    _put(asks, DIRECTOR, _a(DIRECTOR, "director", time=3000))
+    assert "boss-seat says yes" in asks.run("show", "20261217T000000Z-q0000001").stdout
+
+
+def test_within_a_kind_the_earliest_answer_wins(asks):
+    _put(asks, "s1", _q())
+    _put(asks, "s3", _a("s3", "spoke-to-me", time=2500))
+    _put(asks, "s2", _a("s2", "spoke-to-me", time=2000))
+    out = asks.run("show", "20261217T000000Z-q0000001").stdout
+    assert "s2 says yes" in out and "s3 says yes" not in out
+
+
+def test_an_answer_dated_before_its_question_does_not_count(asks):
+    _put(asks, "s1", _q(time=1000))
+    _put(asks, DIRECTOR, _a(DIRECTOR, "director", time=999))
+    assert asks.listed() == ["20261217T000000Z-q0000001"]
+    _put(asks, "s2", _a("s2", "spoke-to-me", time=1000))
+    assert asks.listed() == [] and "s2 says yes" in asks.run("show", "20261217T000000Z-q0000001").stdout
+
+
+def test_help_records_the_rule_for_which_answer_counts(asks):
+    h = asks.run("--help").stdout
+    assert "outranks" in h and "earliest" in h and "before its question" in h
+
+
+# 5. names
+
+def test_an_undeclared_as_or_seat_is_refused_at_write_saying_which(asks):
+    r = asks.run("add", "--entry", "E", "--searched", "x", "q", as_="ghost")
+    assert r.returncode == 1 and "ghost" in r.stderr and not list(asks.req.glob("*/asks.jsonl"))
+    r = asks.as_seat("s1", "add", "--entry", "E", "--searched", "x", "--seat", "phantom", "q")
+    assert r.returncode == 1 and "phantom" in r.stderr and not list(asks.req.glob("*/asks.jsonl"))
+    qid = asks.add("s1")
+    r = asks.run("answer", qid, "--words", "w", "--at", "2026-12-17T21:30", "--spoke-to-me", as_="ghost")
+    assert r.returncode == 1 and "ghost" in r.stderr and not asks.file("ghost").exists()
+    assert asks.as_seat("s1", "add", "--entry", "E", "--searched", "x", "--seat", "jeremy", "q").returncode == 0
+
+
+def test_a_folder_that_is_no_declared_seat_is_skipped_with_a_warning(asks):
+    _put(asks, "stranger", _q(by="stranger", id="stranger-q"))
+    good = asks.add("s1")
+    r = asks.run("list")
+    assert r.returncode == 0 and r.stdout.split()[0] == good and "stranger" in r.stderr and "warning" in r.stderr
+
+
+def test_jeremys_folder_may_hold_questions_but_not_answers(asks):
+    _put(asks, "jeremy", _q(by="jeremy", id="jq-1"))
+    assert asks.listed() == ["jq-1"], "a question in his folder is a question"
+    r = asks.run("answer", "jq-1", "--words", "w", "--at", "2026-12-17T21:30", "--spoke-to-me", as_="jeremy")
+    assert r.returncode == 1 and "jeremy" in r.stderr and not asks.file("jeremy").read_text().count("answer")
+    _put(asks, "jeremy", _a("jeremy", "spoke-to-me", question="jq-1"))
+    assert asks.listed() == ["jq-1"], "an answer record in his folder does not count"
+    r = asks.run("answer", "jq-1", "--words", "w", "--at", "2026-12-17T21:30", as_="jeremy")
+    assert r.returncode == 1
+
+
+# 6. one fleet-record read per run
+
+def test_state_reads_the_fleet_record_once(asks, tmp_path):
+    log = tmp_path / "decl.log"
+    wrapper = tmp_path / "decl-wrapper"
+    wrapper.write_text(f"#!{sys.executable}\nimport os, sys\nopen({str(log)!r}, 'a').write('x\\n')\n"
+                       f"os.execv(sys.executable, [sys.executable, {str(DECL)!r}] + sys.argv[1:])\n")
+    wrapper.chmod(0o755)
+    asks.extra["FLEET_DECL_TOOL"] = str(wrapper)
+    asks.director_env = False
+    asks.add("s1")
+    log.write_text("")
+    assert asks.run("list").returncode == 0
+    assert len(log.read_text().splitlines()) == 1, log.read_text()
+    qid = asks.listed()[0]
+    log.write_text("")
+    assert asks.as_seat(DIRECTOR, "answer", qid, "--words", "w", "--at", "2026-12-17T21:30").returncode in (0, 1)
+    assert len(log.read_text().splitlines()) == 1, "answer reads the director and the questions from one read"
+
+
+# 7. ids
+
+def test_an_id_has_at_least_32_random_bits(asks):
+    suffix = asks.add("s1").split("-")[-1]
+    assert len(suffix) >= 8 and int(suffix, 16) >= 0
+
+
+def test_add_regenerates_an_id_already_present_in_any_folder(asks, monkeypatch):
+    mod = _load_tool(monkeypatch, asks.req)
+    monkeypatch.setenv("ASKS_NOW", "1800000000")
+    taken = mod.new_id()
+    _put(asks, "s2", _q(by="s2", id=taken))
+    draws = iter(["aaaaaaaa", "bbbbbbbb"])
+    first = taken.rsplit("-", 1)[0] + "-aaaaaaaa"
+    _put(asks, "s3", _q(by="s3", id=first))
+    monkeypatch.setattr(mod.secrets, "token_hex", lambda n: next(draws))
+    rec = mod.record("s1", "question", entry="E", searched="x", seats=[], text="q")
+    assert rec["id"].endswith("-bbbbbbbb"), rec["id"]
+
+
+# 8. the paste line and --at
+
+def test_the_paste_line_quotes_his_words_as_one_json_string(asks):
+    qid = asks.add("s1")
+    words = 'he said "no"\nthen\u2028"yes"'
+    r = asks.as_seat(DIRECTOR, "answer", qid, "--words", words, "--at", "2026-12-17T21:30")
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.count("\n") == 1, "the line stays one line"
+    assert json.JSONDecoder().raw_decode(r.stdout)[0] == words
+
+
+@pytest.mark.parametrize("at", ["noon", "yesterday evening", "  "])
+def test_at_without_a_digit_is_refused(asks, at):
+    qid = asks.add("s1")
+    r = asks.as_seat(DIRECTOR, "answer", qid, "--words", "w", "--at", at)
+    assert r.returncode == 1 and "--at" in r.stderr and not asks.file(DIRECTOR).exists()
 
 
 # ---- the launcher -----------------------------------------------------------------------------
@@ -358,6 +600,95 @@ def test_an_open_question_is_not_shown_and_the_prompt_is_as_it_was(fleet):
     assert p.startswith("This session is gamma-canonical, the canonical session for gamma. "
                         "The previous session's handoff is at ")
     assert p.rstrip().endswith("then begin.")
+
+
+def _shown_count(fleet, seat):
+    f = fleet.Q / seat / "asks.jsonl"
+    return sum(1 for x in f.read_text().splitlines() if json.loads(x)["kind"] == "shown") if f.exists() else 0
+
+
+@pytest.mark.parametrize("rc", [1, 126, 127])
+def test_a_launch_that_fails_leaves_the_answers_unshown(fleet, rc):
+    _answered(fleet, "gamma-canonical", "which of the two should it be?")
+    fleet.mp.setenv("CLAUDE_STUB_FAIL", str(rc))
+    assert fleet.fc("up", "gamma-canonical").status != 0
+    assert HEADING in _prompt(fleet), "the launch was attempted with the answer in its prompt"
+    assert _shown_count(fleet, "gamma-canonical") == 0
+    fleet.mp.delenv("CLAUDE_STUB_FAIL")
+    _reset(fleet)
+    assert fleet.fc("up", "gamma-canonical").status == 0
+    assert HEADING in _prompt(fleet) and _shown_count(fleet, "gamma-canonical") == 1, "shown at the start that worked"
+
+
+def test_a_failure_before_the_launch_command_leaves_the_answers_unshown(fleet):
+    _answered(fleet, "gamma-canonical", "which of the two should it be?")
+    fleet.mp.setenv("FLEET_CLAUDE_CMD", str(fleet.Q / "no-such-claude"))
+    fleet.fc("up", "gamma-canonical")
+    assert _shown_count(fleet, "gamma-canonical") == 0
+
+
+def _resumable(fleet, seat="gamma-canonical"):
+    fcq._resume_row(fleet, seat, None)
+    fleet.write_snapshot(5, seat, "stopped", "listed (done), but no live pid record (fixture)")
+    fleet.mp.setenv("FLEET_RESUME_WAIT", "0")
+
+
+def test_resume_shows_the_answers_beside_the_runner_message_and_marks_them_once_the_wake_is_confirmed(fleet):
+    _answered(fleet, "gamma-canonical", "which of the two should it be?")
+    _resumable(fleet)
+    fleet.mp.setenv("FLEET_VERB_MESSAGE", "read the new plan first")
+    r = fleet.fc("resume", "gamma-canonical", "--dry-run")
+    assert r.status == 0 and HEADING in r.out and "use the second one" in r.out, r.out
+    assert _shown_count(fleet, "gamma-canonical") == 0, "a dry run shows nothing to the seat"
+    r = fleet.fc("resume", "gamma-canonical")
+    assert r.status == 0, r
+    p = _prompt(fleet)
+    assert HEADING in p and "use the second one" in p
+    assert _shown_count(fleet, "gamma-canonical") == 1
+    _reset(fleet)
+    _resumable(fleet)
+    assert fleet.fc("resume", "gamma-canonical").status == 0
+    assert HEADING not in _prompt(fleet), "not shown twice"
+
+
+def test_a_resume_whose_wake_is_not_confirmed_leaves_the_answers_unshown(fleet):
+    _answered(fleet, "gamma-canonical", "which of the two should it be?")
+    _resumable(fleet)
+    fleet.mp.setenv("WAKE_NO_PROCESS", "1")
+    assert fleet.fc("resume", "gamma-canonical").status != 0
+    assert HEADING in _prompt(fleet)
+    assert _shown_count(fleet, "gamma-canonical") == 0
+
+
+def test_a_start_shows_at_most_ten_answers_oldest_first_and_says_how_many_more(fleet):
+    fleet.mp.setenv("ASKS_DIRECTOR", DIRECTOR)
+    ids = []
+    for i in range(13):
+        qid = _asks(fleet, "add", "--entry", "E-9", "--searched", "x", f"question number {i:02d}", as_="gamma-canonical")
+        _asks(fleet, "answer", qid, "--words", f"answer number {i:02d}", "--at", "2026-12-17T21:30", as_=DIRECTOR)
+        ids.append(qid)
+        time.sleep(0.01)
+    # the tool stamps whole seconds, so make the order explicit
+    f = fleet.Q / DIRECTOR / "asks.jsonl"
+    recs = [json.loads(x) for x in f.read_text().splitlines()]
+    for i, r in enumerate(recs):
+        r["time"] = 1_800_000_000 + i
+    f.write_text("".join(json.dumps(r) + "\n" for r in recs))
+    g = fleet.Q / "gamma-canonical" / "asks.jsonl"
+    qs = [json.loads(x) for x in g.read_text().splitlines()]
+    for i, r in enumerate(qs):
+        r["time"] = 1_700_000_000 + i
+    g.write_text("".join(json.dumps(r) + "\n" for r in qs))
+    assert fleet.fc("up", "gamma-canonical").status == 0
+    p = _prompt(fleet)
+    assert all(f"answer number {i:02d}" in p for i in range(10)) and "answer number 10" not in p
+    assert p.index("answer number 00") < p.index("answer number 09")
+    assert "3 more answers" in p and "next start" in p
+    assert _shown_count(fleet, "gamma-canonical") == 10, "only those shown are marked"
+    _reset(fleet)
+    assert fleet.fc("up", "gamma-canonical").status == 0
+    p = _prompt(fleet)
+    assert all(f"answer number {i:02d}" in p for i in (10, 11, 12)) and "more answer" not in p
 
 
 if __name__ == "__main__":
