@@ -288,6 +288,9 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     line `follow` can read, or that the configured stage-check refuses, and
                     never overwrites. A draft that is not in the form is refused with every
                     problem listed, and a list of the parts that is missing refuses too.
+                    A park warns, and still stages, when one of its first lines says the seat
+                    is held (`held:`, or "working live" not negated) but the "What follows"
+                    line does not: `follow` reads the hold only on that line.
   place [--dry-run] [--accept-broken-chain [FILE]]
                     copy staged handoffs into the configured handoffs directory, commit
                     each on its own there, oldest first, when place-commit is on (never
@@ -2364,6 +2367,17 @@ def follow_line_fault_of(lines: list) -> tuple:
     return mod.follow_line_fault(lines), mod.FOLLOW_LINES
 
 
+def held_off_follow_line_of(lines: list) -> list:
+    """The (line number, line) pairs of the draft's first lines that say the seat is held while its
+    "What follows this park" line does not, by the queue's own reading (`follow` holds a seat only on
+    that line). Called after follow_line_fault_of, which has already refused a missing queue file."""
+    mod = queue_module()
+    if mod is None or not hasattr(mod, "held_off_follow_line"):
+        die("stage: the request queue (fleet-canonicals-queue) beside %s cannot read a held marker, so the "
+            "draft cannot be checked. Nothing was staged." % ARGV0)
+    return mod.held_off_follow_line(lines)
+
+
 def cmd_stage(args: list) -> int:
     kind, name, src = "park", "", ""
     i = 0
@@ -2411,6 +2425,13 @@ def cmd_stage(args: list) -> int:
             problems.append('%s "What follows this park" line that `follow` can read in the first %d lines (it must '
                             "begin the line: a list item, or a line further down, does not count)" % (fault, nlines))
             follow_note = FOLLOW_LINE_HELP
+        else:
+            # A warning, not a refusal: the draft is in the form, and the seat may mean what it wrote.
+            for n, held in held_off_follow_line_of(lines):
+                err("warning  stage: line %d says the seat is held, but its \"What follows this park\" line does "
+                    "not, and `follow` reads the hold only on that line:\n           %s\n  Move the marker onto "
+                    "that line, as in `**What follows this park: (1) refresh now, held: the human is working live "
+                    "with this seat.**`, then stage the draft again.\n" % (n, held))
     if problems:
         die("stage: %s is not in the handoff form.\n%s\n  A handoff has these parts, each a heading of level 2 to 4, "
             "in this order: %s. The skill handing-over-work explains each one.%s\n  Nothing was staged and no pointer "
