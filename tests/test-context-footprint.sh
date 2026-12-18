@@ -224,11 +224,14 @@ out=$(CONTEXT_BUDGET_TOKENS=5000 run --no-delta)
 rm -f "$T/home/.dotlocal/context-budget"
 
 # --- the arithmetic, the guards and the interface, each asserted to the exact number ----------------
-# Added with the Python port. Each case passes against the shell version too, with two kinds of
-# exception: the port had to match it number for number, and a case that only the new code could pass
-# would measure the port, not the tool. The exceptions came later, with the divisor of 2.8: a case whose
-# figure rests on the default divisor, and a case that sets a decimal one (1.1, 2.8.1). The shell version
-# divided by 4 and read only integers, so those cases measure the divisor, not the port.
+# Added with the Python port. The port had to match the shell version number for number, so each case
+# here passes against that version too. A case that only the new code could pass would measure the
+# port, not the tool. Three kinds of case are the exception, all added later with the divisor of 2.8:
+#   - a case whose figure rests on the default divisor;
+#   - a case that sets a decimal divisor (1.1, 2.8.1);
+#   - the `--help` case that names CONTEXT_BYTES_PER_TOKEN, its two forms and its default.
+# The shell version divided by 4, read only integers and named no divisor in its help. So these cases
+# measure the divisor, not the port.
 F="$T/fx2"; mkdir -p "$F/home/.claude" "$F/proj"
 frun() { CONTEXT_FOOTPRINT_HOME="$F/home" CONTEXT_FOOTPRINT_ROOT="$F/proj" \
          CONTEXT_FOOTPRINT_STATE="$F/state.tsv" python3 "$TOOL" "$@" 2>&1 }
@@ -271,8 +274,15 @@ out=$(CONTEXT_BYTES_PER_TOKEN=010 CONTEXT_BUDGET_TOKENS=100 frun --no-delta)
 out=$(CONTEXT_BYTES_PER_TOKEN=2.8.1 frun --no-delta); rc=$?
 [[ $rc == 1 && "$out" == *"context-footprint: 2.8.1: not a number of bytes per token: an integer, or a decimal such as 2.8"* ]] \
     && ok "a malformed decimal divisor is named, with the forms it takes, and exits 1" || bad "malformed divisor (rc=$rc): $out"
-# At 1.1 bytes a token, every figure that rests on the budget truncates, and exactly. At 2.8 a float
-# never truncates low (2.8 as a float is just under 2.8), so these cases set 1.1, where it does.
+# These cases set 1.1 bytes a token, and they test one of two things.
+#   - Truncation against rounding: the budget's bytes (6 x 1.1 is 6.6, 38 x 1.1 is 41.8) and the
+#     headroom (2 / 1.1 is 1.8). A float gives the exact figure in each, so they don't test that.
+#     The negative delta at 1.1, further down, is of this kind too.
+#   - Float against exact: the over-budget figure, since (39 - 6) / 1.1 in floating point is
+#     29.999999999999996.
+# 2.8 as a float is just under 2.8. So at 2.8 a float truncates low only in multiplication, as
+# 45 x 2.8 is 125.99999999999999 (the case above), and never in division. 1.1 as a float is just
+# over 1.1, so the reverse holds: only division comes out low.
 print -n 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n' > "$F/home/.claude/CLAUDE.md"   # 39 bytes
 out=$(CONTEXT_BYTES_PER_TOKEN=1.1 CONTEXT_BUDGET_TOKENS=6 frun --no-delta)
 [[ "$out" == *"budget"*" 6  (~6 bytes)"* ]] \

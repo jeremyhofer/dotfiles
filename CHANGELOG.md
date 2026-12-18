@@ -36,14 +36,17 @@ Entries are newest first.
 
 Nothing to do. `~/.local/bin/context-footprint` now divides bytes by 2.8 to estimate tokens, where
 it divided by 4. Session transcripts record the tokens each first request was charged, and a whole
-first request ran at about 2.8 characters a token. The rules files alone ran at 2.96, so 2.8 may
-over-report them by about 5%.
+first request ran at about 2.8 characters a token. The rules files alone ran at 2.96, and the skill
+list at 2.8 once or 2.2 by a fit. So the total is within about 4% either way. The skill list's row
+alone may be low by up to 21%.
 
 What changes in its report:
 
 - The estimated token totals rise by about 43%. The bytes of each component don't change.
-- The budget stays 25000 tokens, read from `CONTEXT_BUDGET_TOKENS`, then
-  `~/.dotlocal/context-budget`, as before. Its row's bytes fall from 100000 to 70000.
+- The budget in tokens doesn't change. It is read from `CONTEXT_BUDGET_TOKENS`, then
+  `~/.dotlocal/context-budget`, else 25000, as before.
+- The budget row's bytes fall by 30%. At the default of 25000 tokens, they fall from 100000 to
+  70000; a domain's own budget falls by the same share.
 - So a total that was under its budget may now read as over it. The tool still only reports.
 
 `CONTEXT_BYTES_PER_TOKEN` now also takes a decimal such as `2.8`, and every integer form it took

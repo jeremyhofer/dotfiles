@@ -23,9 +23,9 @@
 # so `sh context-footprint` and `bash context-footprint` run the same file under Python.
 #
 # WHAT IT KEEPS FROM THE SHELL VERSION ON PURPOSE. A size is the number of BYTES read from the file
-# (a multibyte character is several). A skill or agent description is counted in CHARACTERS when the
-# locale is UTF-8 and in bytes otherwise, as the awk it replaced did. Integer arithmetic truncates
-# toward zero, as the shell's does. The "seen" guard on @imports covers a file's ANCESTORS only, so a
+# (a multibyte character is several). Two rows count CHARACTERS when the locale is UTF-8 and bytes
+# otherwise, as the shell version did: skill and agent descriptions (its awk) and a plugin hook's
+# output (its `${#out}`). Integer arithmetic truncates toward zero, as the shell's does. The "seen" guard on @imports covers a file's ANCESTORS only, so a
 # file imported twice from different places counts twice (it is loaded twice), while a cycle
 # stops at the file already on the current path. Environment values that feed arithmetic
 # (CONTEXT_BYTES_PER_TOKEN, CONTEXT_BUDGET_TOKENS) are read as the shell read them: an integer
@@ -796,12 +796,13 @@ def run(argv):
     # session transcripts record each session's first request and the tokens it was charged; the
     # whole request ran at 2.80 characters to a token, and pairs of session starts that differ in
     # one part gave 2.96 for the rules files, 2.69 for the system prompt and 2.85 for the tools. The
-    # system prompt and the tools are not rows here. Of the rows here, the rules files measured 2.96,
-    # and the skill listing 2.8 once and 2.2 by a fit over many starts; the other rows have no rate
-    # of their own. So one divisor of 2.8 serves every row, and it may over-report by about 5% at
-    # most, within the measure's own 5 to 10% either way. The measure counted characters. This
-    # counts skill and agent descriptions in characters under a UTF-8 locale and everything else in
-    # bytes; the text read is nearly all ASCII, where the two are the same.
+    # system prompt and the tools are not rows here. Of the rows here, the rules files measured 2.96.
+    # The skill listing measured 2.8 once and 2.2 by a fit over many starts. The other rows have no
+    # rate of their own. So one divisor of 2.8 serves every row, and the total is within about 4%
+    # either way, inside the measure's own 5 to 10%. The skill listing's row alone may be low by up
+    # to 21% (2.2 / 2.8 is 0.79). The measure counted characters. This counts skill and agent
+    # descriptions and a plugin hook's output in characters under a UTF-8 locale, and everything
+    # else in bytes; the text read is nearly all ASCII, where the two are the same.
     # Every token figure printed is an ESTIMATE and is labeled as one -- this is not a tokenizer.
     bpt_raw = "2.8"
     if env_set("CONTEXT_BYTES_PER_TOKEN"):
