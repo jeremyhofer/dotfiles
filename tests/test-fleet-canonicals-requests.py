@@ -126,6 +126,11 @@ case "$1" in
            printf '%s\0' "$@" > "$CLAUDE_LOG.argv"
            # A launch that fails, for the case that shows a failed start is not counted as seen.
            [ -n "${CLAUDE_STUB_FAIL:-}" ] && exit "$CLAUDE_STUB_FAIL"
+           # A row whose id is not a string (LAUNCH_ODD_ID, as JSON), listed only from the launch on, for the
+           # cases that meet one in a listing read after it.
+           if [ -n "${LAUNCH_ODD_ID:-}" ]; then
+             jq --argjson id "$LAUNCH_ODD_ID" --arg n "$LAUNCH_ODD_NAME" '. + [{id: $id, name: $n, state: "working", sessionId: "odd-sid", cwd: .[0].cwd, kind: "background", startedAt: 9600, live: true}]' "$AGENTS" > "$AGENTS.n" && mv "$AGENTS.n" "$AGENTS"
+           fi
            rid=$3
            # A started process leaves Claude Code's pid record, begun now (second precision plus 999, so
            # never before the launch) with a pid above pid_max, so only its start time can show it live.

@@ -926,70 +926,84 @@ def test_a_fork_whose_one_poll_misses_the_new_row_closes_nothing_with_no_wait(fl
 
 
 # The earlier row starts after the new one, so the newest-first order alone would take it: only the
-# exclusion of the rows listed before the launch picks the new row. A string id is older than the row
-# forked from (1000), or it would itself be the row forked from; the other kind starts after both.
-@pytest.mark.parametrize("earlier,started,new_started",
-                         [("rs000002", 500, 100), (["not", "a", "string"], 9500, 9000)])
-def test_a_fork_with_an_earlier_row_takes_the_new_row_that_appears(fleet, earlier, started, new_started):
+# exclusion of the rows listed before the launch picks the new row. It is older than the row forked from
+# (1000), or it would itself be the row forked from.
+def test_a_fork_with_an_earlier_row_takes_the_new_row_that_appears(fleet):
     _answered(fleet, "gamma-canonical", "which of the two should it be?")
     _resumable(fleet)
-    fleet.live_row(earlier, "gamma-canonical", "working", "s-earlier", startedAt=started)
+    fleet.live_row("rs000002", "gamma-canonical", "working", "s-earlier", startedAt=500)
     fleet.mp.setenv("FORK_NEW_ID", "rs000009")
     fleet.mp.setenv("FORK_NEW_NAME", "gamma-canonical")
-    fleet.mp.setenv("FORK_NEW_STARTED", str(new_started))
+    fleet.mp.setenv("FORK_NEW_STARTED", "100")
     r = fleet.fc("resume", "gamma-canonical", "--fork")
     assert r.status == 0 and "id rs000009 (was rs000001)" in r.out, r
     assert '"rs000009"' in _agent_ids(fleet), "the new session is never the one closed"
 
 
-def test_a_fork_takes_the_newest_string_row_to_fork_from_never_a_newer_row_whose_id_is_not_one(fleet):
+ODD = ["not", "a", "string"]
+ODD_TEXT = '["not","a","string"]'
+
+
+def _launched_or_closed(fleet):
+    lines = fleet.log.read_text().splitlines()
+    return [ln for ln in lines if ln.startswith("--bg") or ln.startswith("rm ")]
+
+
+# A row whose id is not a string can't be told apart, globbed for a transcript or closed by id, so the
+# whole verb is refused where the sessions list is first read, before anything is launched or closed.
+@pytest.mark.parametrize("started", [9500, 500], ids=["newest", "not-newest"])
+@pytest.mark.parametrize("verb", [(), ("--fork",)], ids=["wake", "fork"])
+def test_resume_refuses_a_seat_with_a_row_whose_id_is_not_a_string(fleet, verb, started):
     _answered(fleet, "gamma-canonical", "which of the two should it be?")
     _resumable(fleet)
-    # The odd row is the newest; its id would be globbed for a transcript, and `[...]` matches rs000001's.
-    fleet.live_row(["not", "a", "string"], "gamma-canonical", "working", "s-odd", startedAt=9500)
+    fleet.live_row(ODD, "gamma-canonical", "working", "s-odd", startedAt=started)
     fleet.mp.setenv("FORK_NEW_ID", "rs000009")
     fleet.mp.setenv("FORK_NEW_NAME", "gamma-canonical")
-    r = fleet.fc("resume", "gamma-canonical", "--fork")
-    assert r.status == 0 and "id rs000009 (was rs000001)" in r.out, r
-    assert "source cwd unknown" not in r.out, "the fork starts from the forked row's own directory"
+    r = fleet.fc("resume", "gamma-canonical", *verb)
+    assert r.status == 1 and "REFUSED" in r.out and ODD_TEXT in r.out, r
+    assert _launched_or_closed(fleet) == [], "nothing is launched or closed"
+    assert _agent_ids(fleet) == {'"rs000001"', json.dumps(ODD)}
+    assert _shown_count(fleet, "gamma-canonical") == 0
 
 
-def test_a_fork_whose_only_row_has_an_id_that_is_not_a_string_forks_nothing(fleet):
+def test_resume_refuses_a_seat_whose_only_row_has_an_id_that_is_not_a_string(fleet):
     _answered(fleet, "gamma-canonical", "which of the two should it be?")
-    fleet.done_row(["not", "a", "string"], "gamma-canonical", "s-odd")
+    fleet.done_row(ODD, "gamma-canonical", "s-odd")
     fleet.transcript("rs000001", "ended")    # a transcript the odd id's glob would match
     fleet.write_snapshot(5, "gamma-canonical", "stopped", "listed (done), but no live pid record (fixture)")
     fleet.mp.setenv("FLEET_RESUME_WAIT", "0")
     fleet.mp.setenv("FORK_NEW_ID", "rs000009")
     fleet.mp.setenv("FORK_NEW_NAME", "gamma-canonical")
     r = fleet.fc("resume", "gamma-canonical", "--fork")
-    assert r.status != 0 and "no session listed for 'gamma-canonical'" in r.out, r
-    assert "transcript" not in r.out, "no id is globbed for a transcript"
-    assert '"rs000009"' not in _agent_ids(fleet), "nothing is launched"
+    assert r.status == 1 and "REFUSED" in r.out and ODD_TEXT in r.out, r
+    assert _launched_or_closed(fleet) == [], "nothing is launched or closed"
 
 
-def test_a_fork_never_takes_an_earlier_row_whose_id_is_not_a_string(fleet):
+def test_a_fork_leaves_listed_a_row_whose_id_is_not_a_string_that_appears_after_the_launch(fleet):
     _answered(fleet, "gamma-canonical", "which of the two should it be?")
     _resumable(fleet)
-    fleet.live_row(["not", "a", "string"], "gamma-canonical", "working", "s-odd", startedAt=9500)
-    r = fleet.fc("resume", "gamma-canonical", "--fork")
-    assert r.status != 0 and "no new session appeared" in r.out, r
-    assert '"rs000001"' in _agent_ids(fleet), "with no new session seen, the old row stays"
-    assert json.dumps(["not", "a", "string"]) in _agent_ids(fleet), "and nothing else is closed"
-    assert _shown_count(fleet, "gamma-canonical") == 0
-
-
-def test_a_listed_row_whose_id_cannot_be_hashed_does_not_crash_a_fork(fleet):
-    _answered(fleet, "gamma-canonical", "which of the two should it be?")
-    _resumable(fleet)
-    fleet.live_row(["not", "hashable"], "gamma-canonical", "working", "s-odd", startedAt=500)
     fleet.mp.setenv("FORK_NEW_ID", "rs000009")
     fleet.mp.setenv("FORK_NEW_NAME", "gamma-canonical")
+    fleet.mp.setenv("LAUNCH_ODD_ID", json.dumps(ODD))
+    fleet.mp.setenv("LAUNCH_ODD_NAME", "gamma-canonical")
     r = fleet.fc("resume", "gamma-canonical", "--fork")
+    assert r.status == 0 and "id rs000009 (was rs000001)" in r.out, r
+    assert "id %s is not a string; left listed" % ODD_TEXT in r.out, r
+    assert not [ln for ln in _launched_or_closed(fleet) if ln.startswith("rm ") and "not" in ln], "never closed"
+    ids = _agent_ids(fleet)
+    assert json.dumps(ODD) in ids and '"rs000009"' in ids and '"rs000001"' not in ids, ids
+
+
+def test_a_wake_skips_a_row_whose_id_is_not_a_string_that_appears_after_the_launch(fleet):
+    _answered(fleet, "gamma-canonical", "which of the two should it be?")
+    _resumable(fleet)
+    fleet.mp.setenv("WAKE_NO_PROCESS", "1")
+    fleet.mp.setenv("LAUNCH_ODD_ID", json.dumps(ODD))
+    fleet.mp.setenv("LAUNCH_ODD_NAME", "gamma-canonical")
+    r = fleet.fc("resume", "gamma-canonical")
     assert "Traceback" not in r.out, r
-    assert r.status == 0, r
+    assert r.status == 1 and "no copy appeared" in r.out, r
     assert _shown_count(fleet, "gamma-canonical") == 0
-    assert '"rs000009"' in _agent_ids(fleet)
 
 
 def test_a_wake_is_not_confirmed_by_another_row_that_was_there_before(fleet):

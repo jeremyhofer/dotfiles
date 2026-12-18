@@ -82,10 +82,12 @@ reading one line skips only that line, with the warning naming the file and line
 answers and marked them shown once a row that was new appeared. It now shows them in the fork's start text
 and never marks them shown, so the next `up`, `refresh` or wake shows them again. A repeated answer costs a
 line, and a lost one costs the human's answer. The fork's new session is only a row with a string id that
-wasn't listed before the launch. A row whose id isn't a string is never the new row, nor the row woken or
-forked from. A fork closes it with the other old rows. No lock keeps a second fork or a refresh of the same
-name out between a fork's launch and its close. A row one of them starts counts as new, and the fork's own
-session may then be closed. The whole id rule is stated in the help, here and in the tool
+wasn't listed before the launch. `resume` refuses a seat with a listed row whose id isn't a string, with or
+without `--fork`, before anything is launched or closed. Such a row that appears after the launch is never
+the new session, and a fork leaves it listed. No lock keeps a second fork or a refresh of the same name out
+between the fork's read of the list before the launch and its close listing. A row one of them starts before
+the poll counts as new, and the fork's own session may then be closed. A row one of them starts after the
+poll is closed by the fork, and that call's session is lost. The whole id rule is stated in the help, here and in the tool
 reference: a record whose id is over 100 characters, holds whitespace or a control character, or has a
 leading "-" is skipped with a warning. One function now decides whether an answer replaces the earlier
 `--spoke-to-me` one, so the director's `answer` no longer prints the note where `show` does not (a seat's

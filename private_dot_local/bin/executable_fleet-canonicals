@@ -7144,10 +7144,18 @@ def cmd_resume(args: list) -> int:
     # could not be had: None here, read as an empty one.)
     all_rows = agents_list(agents_all_cmd())
     json_rows = all_rows if all_rows is not None else []
-    # The newest row for this name with a string id is what is woken or copied; older ones are what a fork
-    # closes afterwards. An empty exclude set keeps a row whose id is not a string out: its id would be
-    # globbed for a transcript, and a glob can match another seat's.
-    old_id = newest_id(json_rows, name, ())
+    # A row for the name whose id is not a string is refused here, before anything is woken, forked or
+    # closed: such an id cannot be told from another row's, would be globbed for a transcript (a glob can
+    # match another seat's), and cannot be closed by id. So every row read from this listing below has a
+    # string id; only a listing read later (the polls, the fork's close listing) can meet one.
+    odd = [r.get("id") for r in json_rows
+           if isinstance(r, dict) and r.get("name") == name and not isinstance(r.get("id"), str)]
+    if odd:
+        err("REFUSED %-24s a listed row's id is not a string (%s); nothing is woken, forked or closed. Remove "
+            "that row (`claude rm`, or `claude agents` to find it), then retry\n" % (name, json.dumps(odd[0], separators=(",", ":"))))
+        return 1
+    # The newest row for this name is what is woken or copied; older ones are what a fork closes afterwards.
+    old_id = newest_id(json_rows, name)
     if not old_id:
         die("resume: no session listed for '%s' -- nothing to resume. Use `up` to launch it as the fleet "
             "record declares it." % name)
@@ -7264,11 +7272,12 @@ def cmd_resume(args: list) -> int:
     # start when it cannot be). The new session is a row with a string id not among them: newest_id never
     # takes a row whose id is not a string, so no earlier row is taken for it, and the close below never
     # spares an earlier row while closing the real new one. No lock keeps a second fork or a refresh of the
-    # same name out between this read and the close listing below. A row one of them starts counts as new,
-    # and the fork's own session may then be the one closed. Verbs the request runner serves hold its
-    # `.serve.lock` and run one at a time, so the race needs a direct call. Whether `up` can start a row in
-    # this window was not checked: it skips a seat the live listing or the snapshot shows, and the
-    # snapshot can be stale.
+    # same name out between this read and the close listing below. A row one of them starts before the poll
+    # counts as new, and the fork's own session may then be the one closed. A row one of them starts after
+    # the poll is not new, so the close below closes it, and that call's session is lost. Verbs the request
+    # runner serves hold its `.serve.lock` and run one at a time, so the race needs a direct call. Whether
+    # `up` can start a row in this window was not checked: it skips a seat the live listing or the snapshot
+    # shows, and the snapshot can be stale.
     before_rows = agents_list(agents_all_cmd())
     before_ids = {r.get("id") for r in (before_rows if before_rows is not None else json_rows)
                   if isinstance(r, dict) and r.get("name") == name and isinstance(r.get("id"), str)} | {old_id}
@@ -7321,6 +7330,10 @@ def cmd_resume(args: list) -> int:
         else:
             for r in newest_first(rows, name):
                 if jq_str(r.get("id")) == new_id:     # the new session, a row not listed before the launch, is never closed
+                    continue
+                if not isinstance(r.get("id"), str):
+                    # Listed only since the start's refusal: an id that is not a string cannot be closed by id.
+                    out("leave    %-24s id %s is not a string; left listed\n" % (name, json.dumps(r.get("id"), separators=(",", ":"))))
                     continue
                 pid, ident = pid_id("%s %s" % (row_pid(r) or "-", jq_str(r.get("id"))))
                 if not ident:
@@ -7401,7 +7414,9 @@ def wake_in_place(name: str, row_id: str, sid: str, uuid: str, src_cwd: str, pro
                 done()
             return 0
         now = agents_json()
-        fresh = [r.get("id") for r in newest_first(now, name) if r.get("id") not in known] if now else []
+        # A row whose id is not a string, listed only since the launch, is skipped: it cannot be told apart.
+        fresh = [r.get("id") for r in newest_first(now, name)
+                 if isinstance(r.get("id"), str) and r.get("id") not in known] if now else []
         fresh_sids = [d.get("sessionId") for d in recs if d.get("sessionId") != sid and d.get("sessionId") not in known_sids
                       and is_number(d.get("startedAt")) and d["startedAt"] >= since_ms]
         if fresh or fresh_sids:
