@@ -106,7 +106,7 @@ The cost is known and accepted: a small mistake will sometimes get through.
     smallest way that it has to catch.
 - A check that takes under 60 seconds runs at every commit. One that takes longer runs before the change lands. Only a check
   that cannot run at either point waits for the nightly run (in the dotfiles base: the mutant tests and the input audit).
-  The 60 seconds is the line `tests/coverage.map` and `tests/apply-suites.py` use for the fast and the slow tier. Don't make one check wait behind another: when the first fails, the second doesn't run, and nobody
+  The 60 seconds is the line the dotfiles base's `tests/coverage.map` and `tests/apply-suites.py` use for the fast and the slow tier. Don't make one check wait behind another: when the first fails, the second doesn't run, and nobody
   is told.
 
 ## What the tools check
