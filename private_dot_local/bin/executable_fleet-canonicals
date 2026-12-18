@@ -6085,8 +6085,9 @@ def _asks_block(name: str):
     for a, q in found[:ASKS_BLOCK_MAX]:
         qid = field(q["id"])
         a_view = dict(a, by=field(a["by"]), said_at=field(a["said_at"]), at=field(a["at"]), question=qid)
+        asker = mod.asked_by(q) if hasattr(mod, "asked_by") else q["by"]
         item = "- %s (entry %s, asked by %s): %s\n  Answer: %s" % (
-            qid, field(q["entry"]), field(q["by"]), mod.clip(q["text"], ASKS_QUESTION_CHARS, qid),
+            qid, field(q["entry"]), field(asker), mod.clip(q["text"], ASKS_QUESTION_CHARS, qid),
             mod.paste_line(a_view, ASKS_WORDS_CHARS))
         if a.get("replaces"):
             item += "\n  Note: %s." % mod.OVERRIDE_NOTE
@@ -6112,7 +6113,48 @@ def _asks_block(name: str):
     return "Answers to your questions", body, done
 
 
-START_BLOCKS = (asks_block,)
+def asks_disputed_block(name: str):
+    """NAME's disputed questions (a question id two or more folders hold) that the director has not answered, or
+    None. Shown at every start while they stay so, never marked: no --spoke-to-me answer counts for one, and the
+    seat that asked must know it waits for the director. A fault warns and starts the seat without it."""
+    try:
+        return _asks_disputed_block(name)
+    except (Exception, SystemExit):
+        err("warning: could not read %s's disputed questions (asks); starting it without them\n" % name)
+        return None
+
+
+def _asks_disputed_block(name: str):
+    mod = asks_tool()
+    if mod is None or not hasattr(mod, "disputed_for"):
+        return None
+    found = mod.disputed_for(name)
+    if not found:
+        return None
+
+    def field(v):
+        return mod.clip(v, ASKS_FIELD_CHARS)
+
+    parts, used = [], 0
+    for q in found[:ASKS_BLOCK_MAX]:
+        qid = field(q["id"])
+        item = "- %s (entry %s, held in %s): %s. Question: %s (asks show %s prints each copy)" % (
+            qid, field(q["entry"]), ", ".join(field(f) for f in q["held_in"]), mod.DISPUTED_NOTE,
+            mod.clip(q["text"], ASKS_QUESTION_CHARS, qid), qid)
+        size = len(item.encode("utf-8")) + (1 if parts else 0)
+        if used + size > ASKS_BLOCK_BYTES - ASKS_MORE_RESERVE:
+            break
+        parts.append(item)
+        used += size
+    more = len(found) - len(parts)
+    body = "\n".join(parts)
+    if more > 0:
+        body += "\n(%d more disputed question%s; see `asks list`.)" % (more, "" if more == 1 else "s")
+    body.encode("utf-8")
+    return "Disputed questions", body, (lambda: None)
+
+
+START_BLOCKS = (asks_block, asks_disputed_block)
 
 
 def start_blocks(name: str) -> tuple:

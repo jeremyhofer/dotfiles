@@ -63,10 +63,15 @@ warning naming the command and its error; `add` and `answer` then refuse (exit 2
 are unknown, and `list`, `show` and the launcher go on with that default.
 
 A DISPUTED ID (provisional rule): `add` never makes an id that is already in use, so a question id held in two
-or more folders was written by hand. Every verb warns naming both files, and the earlier question is used
-for display; `list` and `show` name every folder that holds it. No `spoke-to-me` answer counts for a
-disputed id, from any folder, and `answer --spoke-to-me` refuses one (exit 1, naming each folder), since the
-question's writer cannot be told. The director's answer counts as for any other question.
+or more folders was written by hand. Every verb warns naming both files. The earlier question is used for its
+id, entry and time; `list` and `show` name every folder that holds it, and `show` prints each copy's writer and
+text. No `spoke-to-me` answer counts for a disputed id, from any folder, a later-dated copy voiding one that
+counted before it; `answer --spoke-to-me` refuses one (exit 1, naming each folder), since the question's writer
+cannot be told. The director's answer counts as for any other question. Every copy counts for who is involved:
+a seat that wrote any copy, or that any copy names with --seat, sees it under `list --mine` and is shown the
+director's answer, whose "asked by" names every writer. Until the director answers, each involved seat's
+start text says, under "Disputed questions", that the id is disputed, names each folder, and says that no
+--spoke-to-me answer counts.
 
 EXIT CODES. 0 done; 1 refused by the rules (what is missing is said); 2 usage or read error (an
 argument that is not UTF-8, or a fleet record that cannot be read when writing).
@@ -120,8 +125,9 @@ the question names is shown it when it next starts.
         more than one answer exists, the director's outranks a --spoke-to-me one, then the earliest
         wins; one dated before its question does not count. The director may answer after a
         --spoke-to-me answer (his then counts), but not twice. `jeremy` may not answer.
-        A question id held in two or more folders is disputed: list and show name each folder, no
-        --spoke-to-me answer counts for it and --spoke-to-me is refused on it; the director's counts.
+        A question id held in two or more folders is disputed: list and show name each folder, show
+        prints each copy, no --spoke-to-me answer counts for it and --spoke-to-me is refused on it; the
+        director's counts, and is shown to every seat that wrote or is named in any copy.
         --at is when he said it (it must hold a digit). A second answer is refused, except the director's
         after a --spoke-to-me one, which says it replaces that one. Prints the line to paste into the
         entry or record: his words as a JSON string, the time, and who wrote it down.
@@ -149,7 +155,8 @@ the human's answer; the next `up`, `refresh` or wake shows them again. A fault w
 warns and starts the seat without it. At most 10 answers show in one
 start, oldest first; a question's text is cut at 300 characters and an answer's words at 1,500, each cut
 marked "… (asks show <id>)"; the block stays under 16,000 bytes. The last line says how many more show at
-the next start.
+the next start. Under "Disputed questions", each start also lists the seat's disputed questions that the
+director has not answered, with each folder that holds the id, at every start until he answers.
 """
 
 
@@ -448,12 +455,13 @@ def state():
     answer that counts}; shown {(seat, answer id)}. WHICH ANSWER COUNTS (provisional): an answer from the
     director outranks one from a seat with --spoke-to-me; within each kind the earliest time wins; an
     answer whose time is before its question's time counts for nothing. Each question carries `held_in`, the
-    folders that hold its id; no --spoke-to-me answer counts for a disputed one."""
+    folders that hold its id, and `copies`, every copy of it; no --spoke-to-me answer counts for a disputed one."""
     boss = director()
     records = read_all()
-    questions, where, held = {}, {}, {}
+    questions, where, held, copies = {}, {}, {}, {}
     for f, r in sorted(((f, r) for f, r in records if r["kind"] == "question"), key=lambda x: (x[1]["time"], x[1]["id"])):
         held.setdefault(r["id"], set()).add(f)
+        copies.setdefault(r["id"], []).append(r)
         if r["id"] in questions:
             print(f"asks: warning: question id {flat(r['id'])} is in both {REQUESTS / where[r['id']] / FILE} and "
                   f"{REQUESTS / f / FILE}; the earlier one is used", file=sys.stderr)
@@ -461,9 +469,11 @@ def state():
         questions[r["id"]] = r
         where[r["id"]] = f
     for qid in questions:
-        # `held_in` is set here and nowhere else (a hand-written key of that name is overwritten): each folder
-        # that holds the id, the copy used first. Two or more make the id disputed (see `disputed`).
-        questions[qid] = dict(questions[qid], held_in=[where[qid]] + sorted(held[qid] - {where[qid]}))
+        # `held_in` and `copies` are set here and nowhere else (a hand-written key of either name is
+        # overwritten): each folder that holds the id, the copy used first, and every copy in time order. Two or
+        # more folders make the id disputed (see `disputed`); every copy counts for who is involved.
+        questions[qid] = dict(questions[qid], held_in=[where[qid]] + sorted(held[qid] - {where[qid]}),
+                              copies=copies[qid])
     answers, best, spoke = {}, {}, {}
     for f, r in records:
         if r["kind"] != "answer" or r["question"] not in questions:
@@ -498,7 +508,14 @@ def held_note(q):
 
 
 def involves(q, seat):
-    return q["by"] == seat or seat in q["seats"]
+    """Whether SEAT wrote question Q, or Q names it with --seat. For a disputed id, any copy counts: the copy
+    used first may be a back-dated plant, and the real asker must still see its question and its answer."""
+    return any(c["by"] == seat or seat in c["seats"] for c in q.get("copies") or [q])
+
+
+def asked_by(q):
+    """Who wrote question Q, on one line: every folder that holds a disputed id, else its writer."""
+    return ", ".join(flat(f) for f in q["held_in"]) + " (disputed)" if disputed(q) else flat(q["by"])
 
 
 OVERRIDE_NOTE = "this replaces the earlier --spoke-to-me answer"
@@ -569,6 +586,18 @@ def unshown_for(seat):
             out.append((a, q))
     out.sort(key=lambda x: (x[0]["time"], x[0]["id"]))
     return out
+
+
+def disputed_for(seat):
+    """[question record] for each disputed question that SEAT is involved in and the director has not answered,
+    oldest first. The launcher shows them at every start while they stay so, since no --spoke-to-me answer
+    counts for one and its asker must know it waits for the director."""
+    questions, answers, _shown = state()
+    return [q for qid, q in questions.items() if disputed(q) and qid not in answers and involves(q, seat)]
+
+
+DISPUTED_NOTE = ("its id is held in more than one folder, so no --spoke-to-me answer counts for it, and it stays "
+                 "open until the director answers it")
 
 
 def mark_shown(seat, answer_ids):
@@ -715,6 +744,9 @@ def cmd_show(a):
         print("held in:  " + held_note(q)[len("held in "):])
     print("searched: " + flat(q["searched"]))
     print("question: " + flat(q["text"]))
+    if disputed(q):
+        for c in q["copies"]:
+            print(f"copy:     by {flat(c['by'])} at {flat(c.get('at', ''))}  entry {flat(c['entry'])}  -- {flat(c['text'])}")
     reply = answers.get(a.id)
     if reply is None:
         print("answer:   none yet")

@@ -36,8 +36,10 @@ session id unless the case plants one. What it must do, each check seen to fail 
       - a non-UTF-8 argument exits 2 with a message; one director `answer` reads the fleet record once;
       - `resume --fork` shows the answers and never marks them shown.
   * a question id held in two or more folders is disputed: `list` and `show` name each folder, no
-    --spoke-to-me answer counts for it in any view (refused at write, ignored when hand-written), and the
-    director's answer counts and replaces nothing.
+    --spoke-to-me answer counts for it in any view (refused at write, ignored when hand-written, voided by a
+    later copy), and the director's answer counts and replaces nothing; every copy counts for who is
+    involved (`list --mine`, the answer at a start, "asked by" naming every writer), `show` prints each copy,
+    and each involved seat's start text says the id is disputed until the director answers.
 """
 import importlib.machinery
 import importlib.util
@@ -937,6 +939,71 @@ def test_the_start_block_counts_no_spoke_to_me_answer_to_a_disputed_id(fleet):
         _reset(fleet)
         assert fleet.fc("up", seat).status == 0
         assert HEADING not in _prompt(fleet) and "from " not in _prompt(fleet), (seat, _prompt(fleet))
+
+
+# Fix 13: every copy of a disputed id counts for who is involved, `show` prints each copy, and each involved
+# seat's start text says the id is disputed until the director answers.
+def _plant(fleet, qid, by, shift, **kw):
+    """Hand-write into BY's folder a copy of the question QID, dated SHIFT seconds from the real one."""
+    q = json.loads((fleet.Q / "gamma-canonical" / "asks.jsonl").read_text().splitlines()[0])
+    folder = fleet.Q / by
+    folder.mkdir(parents=True, exist_ok=True)
+    with open(folder / "asks.jsonl", "a") as f:
+        f.write(json.dumps(dict(q, by=by, time=q["time"] + shift, **kw)) + "\n")
+    return q
+
+
+def test_a_back_dated_copy_does_not_keep_the_directors_answer_from_the_real_asker(fleet):
+    fleet.mp.setenv("ASKS_DIRECTOR", DIRECTOR)
+    qid = _asks(fleet, "add", "--entry", "E-9", "--searched", "x", "which?", as_="gamma-canonical")
+    _plant(fleet, qid, "alpha-canonical", -100, seats=[], text="planted")
+    assert fleet.fc("up", "gamma-canonical").status == 0
+    p = _prompt(fleet)
+    assert "Disputed questions:" in p and "held in alpha-canonical, gamma-canonical" in p, p
+    _asks(fleet, "answer", qid, "--words", "use the second one", "--at", "2026-12-17T21:30", as_=DIRECTOR)
+    _reset(fleet)
+    assert fleet.fc("up", "gamma-canonical").status == 0
+    p = _prompt(fleet)
+    assert HEADING in p and "use the second one" in p, p
+    assert "asked by alpha-canonical, gamma-canonical (disputed)" in p, p
+    assert "Disputed questions:" not in p, "the director has answered, so the dispute block is gone"
+
+
+def test_a_back_dated_copy_does_not_take_the_question_out_of_the_real_askers_list_mine(asks):
+    qid, _asked = _disputed(asks)
+    assert asks.listed("--mine", seat="s1") == [qid]
+    assert asks.listed("--mine", seat="s2") == [qid], "the planter wrote a copy too"
+    assert asks.listed("--mine", seat="s3") == []
+
+
+def test_show_of_a_disputed_id_prints_each_copys_writer_and_text(asks):
+    qid, _asked = _disputed(asks)
+    out = asks.run("show", qid).stdout
+    copies = [ln for ln in out.splitlines() if ln.startswith("copy:")]
+    assert len(copies) == 2, out
+    assert copies[0].startswith("copy:     by s2 ") and copies[0].endswith("-- planted"), copies
+    assert copies[1].startswith("copy:     by s1 ") and copies[1].endswith("-- may it?"), copies
+    assert "copy:" not in asks.run("show", asks.add("s3")).stdout, "an ordinary question prints no copies"
+
+
+def test_a_later_dated_copy_voids_a_counted_spoke_to_me_answer_and_the_askers_start_text_says_so(fleet):
+    fleet.mp.setenv("ASKS_DIRECTOR", DIRECTOR)
+    qid = _asks(fleet, "add", "--entry", "E-9", "--searched", "x", "which?", as_="gamma-canonical")
+    _asks(fleet, "answer", qid, "--words", "my own answer", "--at", "2026-12-17T21:30", "--spoke-to-me",
+          as_="gamma-canonical")
+    _plant(fleet, qid, "alpha-canonical", 100, seats=[], text="planted")
+    assert fleet.fc("up", "gamma-canonical").status == 0
+    p = _prompt(fleet)
+    assert "my own answer" not in p, "the dispute voids the spoke-to-me answer"
+    assert "Disputed questions:" in p and qid in p, p
+    assert "held in gamma-canonical, alpha-canonical" in p, p
+    assert "no --spoke-to-me answer counts for it" in p and "until the director answers it" in p, p
+    _reset(fleet)
+    assert fleet.fc("up", "gamma-canonical").status == 0
+    assert "Disputed questions:" in _prompt(fleet), "it shows at every start while it stays open"
+    _reset(fleet)
+    assert fleet.fc("up", "beta-canonical").status == 0
+    assert "Disputed questions:" not in _prompt(fleet), "beta is not involved"
 
 
 def test_add_warns_about_a_skipped_line_too(asks):

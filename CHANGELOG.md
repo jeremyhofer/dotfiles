@@ -49,8 +49,11 @@ outranks one from a seat with `--spoke-to-me`; within each kind the earliest tim
 before its question does not count. A `--spoke-to-me` answer counts only from the seat that asked the
 question; one from any other seat counts for nothing, a seat its `--seat` names included. A question id
 held in two or more folders is disputed (provisional), since `add` never makes one. `list` and `show` name
-each folder. No `--spoke-to-me` answer counts for it, and `answer --spoke-to-me` refuses it. The director's
-answer counts as for any question. Names: `--as`,
+each folder, and `show` prints each copy's writer and text. No `--spoke-to-me` answer counts for it, and
+`answer --spoke-to-me` refuses it. A later-dated copy voids one that counted before it. The director's answer
+counts, and every seat that wrote or is named in any copy is shown it, its "asked by" naming every writer.
+Until he answers, each such seat's start text lists the question under "Disputed questions", with each
+folder. Names: `--as`,
 every `--seat` and the folder a record is read from must be a seat the fleet record declares, or
 `jeremy`; refused at write, skipped with a warning at read; the `jeremy` folder may hold questions but
 not answers. `resume` now shows the same answers as a start, and a start or wake marks them shown only
