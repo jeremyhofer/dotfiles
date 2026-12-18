@@ -45,6 +45,12 @@ Three skills carry the accepted text on handing work over. Lines 11 to 14, 27 an
   the tool tells the director, so no park message is sent; a start reads the order, then the messages left, then the handoff. Detail on
   the stamp, scratch paths and workarounds moved to `references/handoff-details.md`.
 - The tools `asks`, `fleet-canonicals leave` and `fleet-stop` that these texts name are built separately.
+- Eight rules settled. A park whose hub runs `fleet-wait` sends no message; one whose hub doesn't sends it. A re-read is a fresh
+  subagent's, once, and any fault it finds makes the work not ready. The hub reads the `checker`'s proof, not the work. The
+  cross-project test asks about a third canonical.
+- An `asks answer` with the human's words and time counts once, never for access.
+  A background session is one started with `claude --bg`. Exchange files age out after seven days, on Linux, and nobody deletes
+  them by hand. Only a check too slow to run before landing waits for the nightly run.
 
 Nothing to do: no private layer changes.
 

@@ -97,7 +97,9 @@ every turn of a background session. Update the tracker before the commit.
 5. **Stop**, when recycling or handing over. Open no new threads. Do not `/compact` at high context
    fill (cheap only at about 60% or less with a warm cache); a fresh session beats it.
 
-   **Every turn of a background session ends with a statement, never a question.** Record what needs
+   **Every turn of a background session ends with a statement, never a question.** A background
+   session is one started with `claude --bg`, as every seat is. The one exception is a turn that
+   answers the human's own prompt in that session: there, ask them directly. Record what needs
    the human in the tracker (step 1b) and state it: "Pending your decision, recorded in <entry>: A or
    B." The record keeps the ask reachable after a stop. Where `asks` exists, put the question there
    too, with `asks add` (skill `fleet-messaging`, section 7).
@@ -183,7 +185,8 @@ live with this seat.**` A prose note does not count: the hub follows the line.
 
 **A refresh is for a seat that keeps working now.** A park at the end of the day, or at the human's
 word to stop, is (2) or (3), never (1). Where the hub acts on parks, `stage` tells it, and you
-send nothing more. Where the human acts on them, or the seat may request its own refresh, open
+send nothing more: the hub's `fleet-wait` wakes on the staged handoff. A hub that runs no
+`fleet-wait` gets the park message from you; the domain's half says which case holds. Where the human acts on them, or the seat may request its own refresh, open
 `references/refresh-stop-and-close.md`. End that turn on a statement.
 
 ## When the coordinating seat parks
