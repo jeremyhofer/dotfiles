@@ -19,8 +19,9 @@ An answer counts only when it says how it came: `director` from the seat the fle
 role, or `spoke-to-me` from any seat that says Jeremy spoke to it. WHICH ANSWER COUNTS (provisional rule): an
 answer from the director outranks one from a seat with --spoke-to-me; within each kind the earliest `time`
 wins; an answer whose `time` is earlier than its question's `time` does not count. The director may
-answer after a `--spoke-to-me` answer, and then his counts; a second director answer, or any answer after
-a director answer, is refused. The reader checks this again, so a hand-written answer by anyone else
+answer after a `--spoke-to-me` answer, and then his counts and `show`, the start text and his `answer` say
+that it replaces the earlier `--spoke-to-me` one; a second director answer, or any answer after a director
+answer, is refused. The reader checks this again, so a hand-written answer by anyone else
 answers nothing.
 
 ONE LINE. Every field a record supplies (id, entry, by, at, the question, searched, the words) is shown
@@ -38,6 +39,10 @@ folder does not count.
 READING. A record is one line, split on "\\n" only, so text may hold any Unicode. A line that is torn, not
 UTF-8, not JSON or has a missing or wrongly typed field, and a folder or file that cannot be read, is skipped
 with a warning on stderr naming the file and line; the rest still list. `append` ends a torn last line first.
+LONE SURROGATES: a lone UTF-16 surrogate (a JSON escape such as "\\ud800" that no pair completes) in any
+stored field is read as U+FFFD, so every display and message gets valid UTF-8. IDS: a record whose id is over
+100 characters or holds whitespace or a control character is skipped with the same warning, because it
+could not be named to `show` once cut or put on one line.
 
 WHO IS WRITING is decided as `fleet-canonicals request` decides it, by that file's own code: the calling
 session's name when it can be read, else --as, and --as cannot contradict it. From a terminal, say who
@@ -78,6 +83,7 @@ ENTRY = re.compile(r"\S{1,100}")
 TEXT_MAX = 2000
 SEARCHED_MAX = 1000
 WORDS_MAX = 4000
+ID_MAX = 100
 
 HELP = """\
 usage: asks <verb> [options]
@@ -100,8 +106,9 @@ the question names is shown it when it next starts.
         more than one answer exists, the director's outranks a --spoke-to-me one, then the earliest
         wins; one dated before its question does not count. The director may answer after a
         --spoke-to-me answer (his then counts), but not twice. `jeremy` may not answer.
-        --at is when he said it (it must hold a digit). An answered question is not answered again. Prints the line to paste
-        into the entry or record: his words as a JSON string, the time, and who wrote it down.
+        --at is when he said it (it must hold a digit). A second answer is refused, except the director's
+        after a --spoke-to-me one, which says it replaces that one. Prints the line to paste into the
+        entry or record: his words as a JSON string, the time, and who wrote it down.
   show <id>
         The question, and its answer if it has one.
 
@@ -113,6 +120,8 @@ cannot contradict it. Records live in $FLEET_REQUESTS/<seat>/asks.jsonl, one fol
 Jeremy's own is `jeremy`. The director is the seat the fleet record gives the director role.
 Every field is shown on one line (whitespace and control characters become a space); --at, --entry,
 --searched and --seat may not hold a newline or other control character; the question text and --words may.
+A lone UTF-16 surrogate in a stored field shows as U+FFFD. A record whose id is over 100 characters or
+holds whitespace is skipped with a warning when read (a cut marker must name an id `show` can find).
 When a seat starts, the launcher shows it each answer to its questions (asked by it, or naming it with
 --seat) that it has not been shown, under "Answers to your questions", once. `up`, `refresh`, `resume`
 (in place: marked shown when the woken session is seen) and `resume --fork` (marked once the new session
@@ -310,6 +319,21 @@ def problem(r):
     return None
 
 
+_SURROGATE = re.compile("[\ud800-\udfff]")
+
+
+def scrub(v):
+    """V with every lone UTF-16 surrogate in any string, key or value, read as U+FFFD: json.loads keeps one
+    that a hand-written \\ud800 escape leaves unpaired, and it cannot be encoded as UTF-8 for output."""
+    if isinstance(v, str):
+        return _SURROGATE.sub("\ufffd", v)
+    if isinstance(v, list):
+        return [scrub(x) for x in v]
+    if isinstance(v, dict):
+        return {scrub(k): scrub(x) for k, x in v.items()}
+    return v
+
+
 def read_all(declared_only=True, quiet=False):
     """Every valid record, as (folder, record) in folder then file order. Records are split on "\\n" only: a
     question may hold U+2028, U+2029 or U+0085. A line that is not UTF-8, not JSON, or has a missing or
@@ -342,7 +366,7 @@ def read_all(declared_only=True, quiet=False):
                 continue
             where = f"{f}:{n}"
             try:
-                rec = json.loads(raw.decode("utf-8"))
+                rec = scrub(json.loads(raw.decode("utf-8")))
             except UnicodeDecodeError:
                 note(where, "not UTF-8")
                 continue
@@ -350,8 +374,10 @@ def read_all(declared_only=True, quiet=False):
                 note(where, "not JSON")
                 continue
             why = problem(rec)
+            if why is None and (len(rec["id"]) > ID_MAX or _FLAT.search(rec["id"])):
+                why = f"id is over {ID_MAX} characters or holds whitespace"
             if why is None and rec["by"] != d.name:
-                why = f"by is {rec['by']}, not the folder {d.name}"
+                why = f"by is {flat(rec['by'])}, not the folder {d.name}"
             if why:
                 note(where, why)
                 continue
@@ -386,23 +412,32 @@ def state():
             continue
         questions[r["id"]] = r
         where[r["id"]] = f
-    answers, best = {}, {}
+    answers, best, spoke = {}, {}, {}
     for f, r in records:
         if r["kind"] != "answer" or r["question"] not in questions:
             continue
         rank = answer_rank(r, f, boss)
         if rank is None or r["time"] < questions[r["question"]]["time"]:
             continue
+        if rank == 1:
+            spoke[r["question"]] = min(r["time"], spoke.get(r["question"], r["time"]))
         key = (rank, r["time"], r["id"])
         if r["question"] not in best or key < best[r["question"]]:
             best[r["question"]] = key
             answers[r["question"]] = r
+    for qid, r in list(answers.items()):
+        # `replaces` is set here and nowhere else (a hand-written key of that name is overwritten): the
+        # director's answer counts over a --spoke-to-me one given at or before its time.
+        answers[qid] = dict(r, replaces=best[qid][0] == 0 and qid in spoke and spoke[qid] <= r["time"])
     shown = {(r["by"], r["answer"]) for _f, r in records if r["kind"] == "shown"}
     return questions, answers, shown
 
 
 def involves(q, seat):
     return q["by"] == seat or seat in q["seats"]
+
+
+OVERRIDE_NOTE = "this replaces the earlier --spoke-to-me answer"
 
 
 def describe(q):
@@ -584,9 +619,12 @@ def cmd_answer(a):
     done = answers.get(a.id)
     # The director may answer after a --spoke-to-me answer, and then his counts. Anything else is a second answer.
     if done is not None and not (how == "director" and done["how"] == "spoke-to-me"):
-        die(f"'{a.id}' is already answered, by {done['by']} at {done['at']}; an answer is not written twice", 1)
+        die(f"'{a.id}' is already answered, by {flat(done['by'])} at {flat(done['at'])}; an answer is not written twice", 1)
     rec = record(seat, "answer", question=a.id, words=words, said_at=said, how=how)
     print(paste_line(rec))
+    if done is not None:
+        print(f"note: {OVERRIDE_NOTE} (by {flat(done['by'])}, at {flat(done['at'])}); a seat shown that one "
+              "is shown this one at its next start")
     return 0
 
 
@@ -605,6 +643,8 @@ def cmd_show(a):
         print("answer:   none yet")
     else:
         print("answer:   " + paste_line(reply))
+        if reply.get("replaces"):
+            print("note:     " + OVERRIDE_NOTE)
     return 0
 
 

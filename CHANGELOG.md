@@ -57,7 +57,7 @@ question, searched, the words) is shown on one line in `list`, `show` and the st
 whitespace or control characters becoming one space, so no field can start a line or forge an order; `add`
 and `answer` refuse a newline or other control character in `--at`, `--entry`, `--searched` and `--seat`;
 the question text and `--words` may hold newlines. Size: in a start text a question is cut at 300
-characters and an answer's words at 1,500, each cut marked `... (asks show <id>)`, and the whole block stays
+characters and an answer's words at 1,500, each cut marked `… (asks show <id>)`, and the whole block stays
 under 16,000 bytes; answers that do not fit count in the last line and are shown at the next start. The
 director may now answer after a `--spoke-to-me` answer, and his then counts; a second director answer, or
 any answer after his, is still refused. An unreadable fleet record is said: every verb prints one warning
@@ -65,6 +65,18 @@ naming the failed command and its error, `add` and `answer` then exit 2 and writ
 and the launcher go on with the default director. A duplicate question id is warned about, naming both files;
 `add` warns about skipped lines like the other verbs; an argument that is not UTF-8 exits 2 with a message.
 `resume --fork` now shows the answers too, marked shown once the new session appears.
+
+Seven faults were then fixed (all in `asks --help`). A lone UTF-16 surrogate in a stored field (a hand-written
+`\ud800` escape) is read as U+FFFD, so `list`, `show`, the start text and every message get valid UTF-8, and
+the other questions still list; before, it made `fleet-canonicals` fail and the seat not start. Building the
+start block is now one guarded step: any fault in it warns and starts the seat without the block. A record
+whose id is over 100 characters or holds whitespace is skipped with the warning for a bad line, because a cut
+marker must name an id that `show` finds. Every stored field in a warning or refusal is flattened to one
+line too. When the director answers after a `--spoke-to-me` answer, `show`, the start text and the director's
+`answer` say that it replaces the earlier one. `resume --fork` counts as the new session only a row that was
+not listed for the name before the launch, so an earlier row is not taken for it (and is not closed); the
+new session is never the one closed. The help no longer says an answered question is never answered again:
+a second answer is refused except the director's after a `--spoke-to-me` one.
 
 ## 2026-12-17 (the register's new form: `register`, `register-lint`, `adr-lint`, `doc-lint`; nothing to do)
 
