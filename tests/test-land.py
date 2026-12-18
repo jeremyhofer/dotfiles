@@ -370,6 +370,43 @@ def test_a_modified_tracked_file_beside_device_files_is_still_refused(placeholde
     assert git(main, "rev-parse", "main") == before
 
 
+def empty_read_only(path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("")
+    path.chmod(0o444)
+
+
+def test_untracked_empty_read_only_placeholders_are_not_dirty_at_check_or_merge(repo):
+    """The other form a sandbox's placeholders take: empty regular files with no write bit, under
+    the masked names, at the root and inside an untracked directory."""
+    main, feat = repo
+    commit(feat, "a.txt")
+    for name in (".bashrc", ".gitconfig", ".zshrc", ".claude/settings.json", "sub/.profile"):
+        empty_read_only(feat / name)
+    r = land(feat, "check")
+    assert r.returncode == 0, r.stderr
+    r = land(feat, "merge")
+    assert r.returncode == 0, r.stderr
+    assert git(main, "rev-parse", "main") == git(feat, "rev-parse", "HEAD")
+
+
+@pytest.mark.parametrize("name,content,mode", [
+    (".bashrc", "", 0o644),          # writable: a real file someone may still write
+    (".zshrc", "export X=1\n", 0o444),  # not empty: it holds content
+    ("notes.txt", "", 0o444),        # empty and read-only, but not a masked name
+    ("x.bashrc", "", 0o444),         # a masked name only as a suffix of the file name
+])
+def test_a_file_that_only_resembles_a_placeholder_is_still_refused_and_named(repo, name, content, mode):
+    main, feat = repo
+    commit(feat, "a.txt")
+    empty_read_only(feat / ".gitconfig")
+    (feat / name).write_text(content)
+    (feat / name).chmod(mode)
+    r = land(feat, "check")
+    assert r.returncode == 1, r.stderr
+    assert name in r.stderr and ".gitconfig" not in r.stderr
+
+
 def test_dirty_tree_refused_at_land(repo):
     main, feat = repo
     commit(feat, "a.txt")

@@ -43,9 +43,12 @@ and GIT_CONFIG_VALUE_<n>, which git (and so land) reads like any other config.
 
 `merge` lands only when the working tree is clean, HEAD's tree has a recorded pass, and the
 integration branch is an ancestor of HEAD (otherwise rebase onto it and run `land check` again).
-An untracked device file does not make the tree dirty: git cannot add one, so it cannot be part of
-any tree. A Claude Code sandbox mounts such files (/dev/null) over the protected names it masks.
-An untracked regular file, and any change to a tracked file, still refuse.
+An untracked sandbox placeholder does not make the tree dirty. A Claude Code sandbox masks a set of
+protected names (.bashrc, .gitconfig, .mcp.json, .claude/settings.json and others) with either a
+device file (/dev/null), which git cannot add, or an empty file without write permission. So an
+untracked device file passes, and so does an empty file with no write bit under one of those names.
+Any other untracked file, a writable or non-empty one included, and any change to a tracked file,
+still refuse.
 When the branch is checked out in another worktree the update is made there, and refused if that
 worktree is dirty or cannot write a path the merge changes (a file on a read-only mount, as a
 sandbox makes some, or in a directory without write permission): git would write the others and
@@ -106,8 +109,9 @@ class Repo:
 
     def dirty(self, where=None):
         """The paths that keep the working tree at `where` from being HEAD's tree: every staged,
-        unstaged or untracked entry, except an untracked device file. Every untracked file is
-        listed one by one, so a directory that holds only device files is not dirty either."""
+        unstaged or untracked entry, except an untracked sandbox placeholder (placeholder()).
+        Every untracked file is listed one by one, so a directory that holds only placeholders is
+        not dirty either."""
         where = where or self.root
         # Not out(): it strips the output, and with it the leading space of " M name".
         entries = git(where, "status", "--porcelain=v1", "-z", "--untracked-files=all").stdout.split("\0")
@@ -118,7 +122,7 @@ class Repo:
             code, name = entry[:2], entry[3:]
             if code != "??":
                 return found + [name]  # a rename's next field is its old name; stop before it
-            if not device(os.path.join(where, name)):
+            if not placeholder(where, name):
                 found.append(name)
         return found
 
@@ -156,6 +160,29 @@ def device(path):
     except OSError:
         return False
     return stat.S_ISCHR(mode) or stat.S_ISBLK(mode)
+
+
+# The names a Claude Code sandbox masks with a placeholder, as a path ending: a file of this name
+# at any depth (the sandbox masks the folders between the session's start and its current one).
+PLACEHOLDER_NAMES = (".bashrc", ".bash_profile", ".zshrc", ".zprofile", ".profile", ".gitconfig",
+                     ".gitmodules", ".ripgreprc", ".mcp.json", ".claude/settings.json",
+                     ".claude/settings.local.json")
+
+
+def placeholder(root, name):
+    """Is untracked NAME a sandbox placeholder, which holds no work? A device file of any name
+    (git cannot add one), or a regular file that is empty, has no write bit for anyone, and has a
+    masked name. A writable or non-empty file, or one with another name, is not."""
+    path = os.path.join(root, name)
+    if device(path):
+        return True
+    if not any(name == p or name.endswith("/" + p) for p in PLACEHOLDER_NAMES):
+        return False
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISREG(st.st_mode) and st.st_size == 0 and not st.st_mode & 0o222
 
 
 def named(paths):
