@@ -32,6 +32,21 @@ Entries are newest first.
 
 ---
 
+## 2026-12-18 (`context-footprint` estimates 2.8 bytes a token, not 4; nothing to do)
+
+Nothing to do. `~/.local/bin/context-footprint` now divides bytes by 2.8 to estimate tokens, where
+it divided by 4. Session transcripts record the tokens each first request was charged, and this
+setup's text ran at about 2.8 characters a token. The bytes it reports don't change.
+
+Every token figure it reports rises by about 43%. A budget in tokens now stands for fewer bytes:
+25000 tokens is 70000 bytes, where it was 100000. The default budget of 25000,
+`CONTEXT_BUDGET_TOKENS` and `~/.dotlocal/context-budget` are read as before. A domain whose total
+sat under its budget may now read as over it; the tool still only reports.
+`CONTEXT_BYTES_PER_TOKEN` now also takes a decimal such as `2.8`, and every integer form it took
+before.
+
+---
+
 ## 2026-12-17 (the register's new form: `register`, `register-lint`, `adr-lint`, `doc-lint`; nothing to do)
 
 Nothing to do. Skill `register-standard` describes a new form for a register entry: a folder holding

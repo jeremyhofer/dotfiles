@@ -234,14 +234,38 @@ frc()  { CONTEXT_FOOTPRINT_HOME="$F/home" CONTEXT_FOOTPRINT_ROOT="$F/proj" \
 print -n 'aaaaaaaaa\n' > "$F/home/.claude/CLAUDE.md"           # 10 bytes
 rm -f "$F/state.tsv"
 
-# Token figures truncate toward zero: 10 bytes at 4 per token is 2, not 3; over by 6 bytes is 1 token.
+# Token figures truncate toward zero, at the default of 2.8 bytes a token: 10 bytes is 3 tokens, not 4.
 out=$(CONTEXT_BUDGET_TOKENS=100 frun --no-delta)
-[[ "$out" == *"est. tokens"*"~2  (estimate at 4 bytes/token)"* ]] \
-    && ok "the token estimate truncates (10 bytes / 4 = 2)" || bad "token estimate not truncated: $out"
-[[ "$(CONTEXT_BUDGET_TOKENS=1 frun --no-delta)" == *"OVER BUDGET by ~1 tokens."* ]] \
-    && ok "the over-budget figure truncates ((10-4)/4 = 1)" || bad "over-budget figure wrong"
-[[ "$(CONTEXT_BUDGET_TOKENS=3 frun --no-delta)" == *"Within budget: ~0 tokens of headroom."* ]] \
-    && ok "the headroom figure truncates ((12-10)/4 = 0)" || bad "headroom figure wrong"
+[[ "$out" == *"est. tokens"*"~3  (estimate at 2.8 bytes/token)"* ]] \
+    && ok "the token estimate truncates at the default (10 bytes / 2.8 = 3)" || bad "token estimate not truncated: $out"
+# A budget of 1 token is 2 bytes (2.8 truncated); over by 8 bytes is 2 tokens (8 / 2.8 = 2.86), not 3.
+[[ "$(CONTEXT_BUDGET_TOKENS=1 frun --no-delta)" == *"OVER BUDGET by ~2 tokens."* ]] \
+    && ok "the over-budget figure truncates ((10-2)/2.8 = 2)" || bad "over-budget figure wrong"
+# A budget of 4 tokens is 11 bytes (11.2 truncated); 1 byte of headroom is 0 tokens.
+[[ "$(CONTEXT_BUDGET_TOKENS=4 frun --no-delta)" == *"Within budget: ~0 tokens of headroom."* ]] \
+    && ok "the headroom figure truncates ((11-10)/2.8 = 0)" || bad "headroom figure wrong"
+# The divisor is exact, not a float: 45 tokens at 2.8 is 126 bytes, where 45 * 2.8 in floating point is
+# 125.99999999999999 and truncates to 125.
+out=$(CONTEXT_BUDGET_TOKENS=45 frun --no-delta)
+[[ "$out" == *"budget"*"45  (~126 bytes)"* ]] \
+    && ok "the budget in bytes is exact at the default (45 x 2.8 = 126, not 125)" || bad "budget bytes not exact: $out"
+
+# CONTEXT_BYTES_PER_TOKEN takes a decimal, exactly (33 / 1.1 in floating point is 29.999999999999996),
+# and still takes every integer literal the shell read, as it read it: 010 is octal 8, not 10.
+print -n 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n' > "$F/home/.claude/CLAUDE.md"   # 33 bytes
+out=$(CONTEXT_BYTES_PER_TOKEN=1.1 CONTEXT_BUDGET_TOKENS=100 frun --no-delta)
+[[ "$out" == *"est. tokens"*"~30  (estimate at 1.1 bytes/token)"* ]] \
+    && ok "a decimal divisor is read exactly and printed as written (33 / 1.1 = 30)" || bad "decimal divisor wrong: $out"
+out=$(CONTEXT_BYTES_PER_TOKEN=4 CONTEXT_BUDGET_TOKENS=100 frun --no-delta)
+[[ "$out" == *"est. tokens"*"~8  (estimate at 4 bytes/token)"* ]] \
+    && ok "an integer divisor still works (33 / 4 = 8)" || bad "integer divisor wrong: $out"
+out=$(CONTEXT_BYTES_PER_TOKEN=010 CONTEXT_BUDGET_TOKENS=100 frun --no-delta)
+[[ "$out" == *"est. tokens"*"~4  (estimate at 010 bytes/token)"* ]] \
+    && ok "a leading-zero divisor is still octal (33 / 010 = 33 / 8 = 4)" || bad "octal divisor wrong: $out"
+out=$(CONTEXT_BYTES_PER_TOKEN=2.8.1 frun --no-delta); rc=$?
+[[ $rc == 1 && "$out" == *"context-footprint: 2.8.1: not a number of bytes per token: an integer, or a decimal such as 2.8"* ]] \
+    && ok "a malformed decimal divisor is named, with the forms it takes, and exits 1" || bad "malformed divisor (rc=$rc): $out"
+print -n 'aaaaaaaaa\n' > "$F/home/.claude/CLAUDE.md"           # back to 10 bytes
 
 # The boundary of --check: equal to the budget is not over it.
 (( $(CONTEXT_BYTES_PER_TOKEN=1 CONTEXT_BUDGET_TOKENS=10 frc --check --no-delta) == 0 )) \
@@ -256,13 +280,13 @@ out=$(frun --no-delta)
     && ok "shares are truncated whole percents (33% and 66%, not 33% and 67%)" || bad "share figures wrong: $out"
 rm -f "$F/proj/CLAUDE.md"
 
-# A delta toward zero truncates: 15 fewer bytes is -3 tokens, not -4.
+# A delta toward zero truncates: 15 fewer bytes is -5 tokens (-15 / 2.8 = -5.36), not -6.
 print -n 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n' > "$F/home/.claude/CLAUDE.md"                  # 30 bytes
 rm -f "$F/state.tsv"; frun >/dev/null
 print -n 'aaaaaaaaaaaaaa\n' > "$F/home/.claude/CLAUDE.md"                  # 15 bytes
 out=$(frun)
-[[ "$out" == *"Delta since last run: -15 bytes (~-3 tokens)."* ]] \
-    && ok "a negative delta truncates toward zero (-15 bytes is -3 tokens, not -4)" || bad "negative delta wrong: $out"
+[[ "$out" == *"Delta since last run: -15 bytes (~-5 tokens)."* ]] \
+    && ok "a negative delta truncates toward zero (-15 bytes is -5 tokens, not -6)" || bad "negative delta wrong: $out"
 
 # An import cycle terminates and counts the files on its path once: mid.md (14) + CLAUDE.md (13) = 27.
 print -n 'AAAA\n@mid.md\n'  > "$F/home/.claude/CLAUDE.md"
