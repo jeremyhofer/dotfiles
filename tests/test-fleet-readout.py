@@ -1,12 +1,15 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.15"
-# dependencies = ["pytest==8.4.2"]
+# dependencies = ["pytest==8.4.2", "pytest-xdist==3.8.0"]
 # ///
 """Tests for fleet-readout, the fixed format of the week, usage, fleet and closure readouts.
 
 Run: python3 tests/apply-suites.py run suite-fleet-readout
  or: uv run --script tests/test-fleet-readout.py [-k <pattern>]
+The cases run on pytest-xdist workers (DOTFILES_SUITE_WORKERS, else min(8, CPUs)): each case starts
+several child tools (fleet-readout, register, fleet-decl, git, yq), so the suite is bound by process
+starts, and parallel workers bring it under the per-suite budget. The cases share no state.
 
 What is held: each verb renders its fixture data (tests/fixtures/fleet-readout/<verb>.json) to the
 byte-for-byte expected markdown (<verb>.md); the output is the same on a second run; `--json` prints
@@ -38,6 +41,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -2393,7 +2397,17 @@ def test_lint_without_a_file_exits_2():
 
 
 if __name__ == "__main__":
-    sys.exit(pytest.main([__file__, "-q", *sys.argv[1:]]))
+    # apply-suites.py's share of the CPUs when it runs this suite beside others; alone, up to 8.
+    workers = os.environ.get("DOTFILES_SUITE_WORKERS") or str(min(8, os.cpu_count() or 2))
+    # tmp_path is used, so basetemp is one directory of this run's own, removed afterwards, not the
+    # shared pytest-of-<user> directory under $TMPDIR.
+    base = tempfile.mkdtemp(prefix="fleet-readout-basetemp-")
+    try:
+        status = pytest.main([__file__, "-q", "-p", "no:cacheprovider", "--basetemp", base,
+                              "-n", workers, *sys.argv[1:]])
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+    sys.exit(status)
 
 
 def test_fleet_first_in_flight_joins_a_wrapped_item():
