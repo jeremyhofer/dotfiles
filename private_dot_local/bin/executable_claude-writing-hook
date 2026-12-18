@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""claude-writing-hook -- Claude Code PostToolUse hook: shows a session the writing report on the
+markdown file it just wrote.
+
+EVENT AND MATCHER. PostToolUse, matcher "Write|Edit|MultiEdit". The hook JSON arrives on stdin. This
+tool does not add itself to any settings file; a private layer declares it.
+
+WHAT IT DOES. For a `.md` file_path it runs `writing-lint` on the file: the whole file for Write;
+for Edit and MultiEdit only the lines the new text now occupies, found by locating each new_string
+in the file (every occurrence for replace_all), falling back to the whole file when it is not found.
+An edit whose new_string is empty deleted text and adds nothing to read, so it is not checked
+(provisional). A file under a repository's copy path (`.writing-standard`) is skipped by
+`writing-lint` itself, so the hook and the commit gate agree. A file that is not markdown is
+ignored.
+
+OUTPUT. When there are alerts it prints one JSON object,
+`{"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "<report>"}}`,
+which Claude Code gives the writing session on its next turn. With no alerts, with Vale missing,
+or for another file it prints nothing.
+
+NEVER BLOCKS. Exit 0 always, also on its own errors, which it reports as one additionalContext
+line naming the failure (provisional: a failure that only reached stderr would never be seen).
+
+Where `writing-lint` is found: beside this script (deployed as `writing-lint`, in the source
+checkout as `executable_writing-lint`), else on PATH.
+"""
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+TOOL = "writing-lint"
+
+
+def find_tool():
+    here = Path(__file__).resolve().parent
+    for name in (TOOL, f"executable_{TOOL}"):
+        if (here / name).is_file():
+            return [sys.executable, str(here / name)]
+    found = shutil.which(TOOL)
+    return [found] if found else None
+
+
+def line_ranges(text, needles, every):
+    """Line ranges (1-based, inclusive) that the NEEDLES occupy in TEXT (every occurrence when EVERY,
+    else the first); None when one is missing."""
+    ranges = []
+    for needle in needles:
+        pos = text.find(needle)
+        if pos < 0:
+            return None
+        while pos >= 0:
+            first = text.count("\n", 0, pos) + 1
+            last = first + needle.count("\n")
+            if needle.endswith("\n"):
+                last -= 1
+            ranges.append((first, max(first, last)))
+            pos = text.find(needle, pos + len(needle))
+            if not every:
+                break
+    return ranges
+
+
+def edits_of(tool_name, tool_input):
+    if tool_name == "Edit":
+        return [tool_input], bool(tool_input.get("replace_all"))
+    return list(tool_input.get("edits") or []), False
+
+
+def run(payload):
+    """The context text to show the session, or None."""
+    tool_name = payload.get("tool_name")
+    tool_input = payload.get("tool_input") or {}
+    file_path = tool_input.get("file_path")
+    if tool_name not in ("Write", "Edit", "MultiEdit") or not file_path:
+        return None
+    path = Path(file_path)
+    if not path.is_absolute() and payload.get("cwd"):
+        path = Path(payload["cwd"]) / path
+    if path.suffix.lower() != ".md" or not path.is_file():
+        return None
+    tool = find_tool()
+    if tool is None:
+        return None
+    args = [str(path)]
+    if tool_name != "Write":
+        edits, replace_all = edits_of(tool_name, tool_input)
+        news = [e.get("new_string") or "" for e in edits]
+        if news and not any(news):
+            return None
+        text = path.read_text(encoding="utf-8", errors="replace")
+        ranges = line_ranges(text, [n for n in news if n], replace_all)
+        if ranges:
+            args += ["--lines", ",".join(f"{a}-{b}" for a, b in sorted(set(ranges)))]
+    p = subprocess.run(tool + args, capture_output=True, text=True, timeout=60)
+    out = p.stdout.strip()
+    if p.returncode != 0:
+        return f"writing-lint hook: writing-lint failed (exit {p.returncode}): " \
+               f"{(p.stderr or out).strip().splitlines()[0] if (p.stderr or out).strip() else ''}"
+    lines = out.splitlines()
+    if len(lines) < 2:  # the header alone: no alert, or Vale not installed
+        return None
+    return out
+
+
+def main():
+    try:
+        payload = json.load(sys.stdin)
+        context = run(payload)
+    except Exception as e:  # never block the session
+        context = f"writing-lint hook: {type(e).__name__}: {e}"
+    if context:
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse",
+                                                 "additionalContext": context}}))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -17,7 +17,8 @@ WHAT IT CHECKS, at the repository root
     title             BLOCKING. AGENTS.md does not open with a `# <repo name>` heading.
     sections          BLOCKING. A required section is missing or out of order, or an optional
                       section sits before the last required one. Required, in order:
-                      Tasks, Layout, Deeper context, Rules, Writing here.
+                      Tasks, Layout, Deeper context, Rules, Writing here. One exception:
+                      `## Goals` (what the project is for) may come first, before Tasks.
     size              BLOCKING. What loads unconditionally exceeds 200 lines or 14,000 bytes:
                       AGENTS.md, the rest of CLAUDE.md, every file either imports (followed
                       transitively), and every .claude/rules file without a `paths:` scope.
@@ -100,6 +101,7 @@ import sys
 MAX_LINES = 200
 MAX_BYTES = 14000
 REQUIRED = ["Tasks", "Layout", "Deeper context", "Rules", "Writing here"]
+GOALS = "Goals"  # the one optional section that may come first: what the project is for
 DOCS_LAYOUT = {"adr", "register", "specs", "plans", "runbooks", "research", "reference", "policies", "compliance", "initiatives", "archive"}
 # The type subdirectories an initiative folder may hold, and the three whose entries are dated.
 INITIATIVE_SUBDIRS = {"specs", "plans", "runbooks", "research", "reference", "policies", "compliance"}
@@ -266,7 +268,11 @@ def main(argv):
             pos = max(pos, i)
         last_req = max((names.index(r) for r in REQUIRED if r in names), default=-1)
         for i, (n, h) in enumerate(h2[:last_req]):
-            if h not in REQUIRED:
+            if h == GOALS and i == 0:
+                continue
+            if h == GOALS:
+                blocking.append(("sections", "AGENTS.md", n, f"`## {GOALS}` goes first, before `## Tasks`, or after `## Writing here`"))
+            elif h not in REQUIRED:
                 blocking.append(("sections", "AGENTS.md", n, f"optional section `## {h}` comes before the required ones end; move it after `## Writing here`"))
 
     # What loads unconditionally: the two files, their imports transitively, unscoped rules.

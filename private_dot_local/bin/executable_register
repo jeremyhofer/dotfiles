@@ -34,6 +34,13 @@ NEXT ID IS READ NUMERICALLY, OVER EVERY ENTRY -- closed ones included, because a
     getting four-digit ids. Mixed widths are reported on stderr, since they are exactly the
     condition under which any other listing of the register gives the wrong answer.
 
+NEW FORM. A register may hold entry folders (`ABC-0040/state.md`, `part-<n>.md`, `history/<date>.md`;
+    skill `register-standard`, references/new-form.md) beside single-file entries. `log <id> <text>`
+    appends `- HH:MM <text>` to the entry's `history/<today>.md`; `next <id>` prints the next free
+    part id and task id (`next <id>.<n>`: the task id in part n). `old/`, the archive a clean start
+    leaves, is read by `next` (an archived id is never reused), `show` (with that id's lines from
+    `old/MAP.md`) and `list --match`; `list --open`, a plain `list` and `stats` leave it out.
+
 FOLDERS. An entry that is an initiative names its folder as a `folder:` artifact. `list` shows it
     beside the status, and `show` lists the folder's files by type and the decision records its
     README names, so "where is this work, and what is in it" is one command. `health` is the
@@ -143,6 +150,9 @@ ORDER = ("active", "ready", "blocked", "held", "standing", "scoped", "idea", "do
 
 
 class Entry:
+    new_form = False      # True for an entry folder (`FolderEntry`)
+    archived = False      # True for an entry read from `old/`, the archive of the old form
+
     def __init__(self, path, closed):
         self.path = path
         self.closed = closed
@@ -223,6 +233,106 @@ class Entry:
         return " ".join(m.group(1).split()) if m else ""
 
 
+# --- the new form: an entry is a folder ---------------------------------------------------------
+# The reading rules below (the label line, the first word of Status, the id shape, the task line)
+# are copied from register-lint, which reads the same files; the two tools are installed
+# separately, so each carries its own copy and test-register-new-form.py checks they agree.
+
+NEW_ID = r"[A-Z][A-Z0-9]*-\d{4}"
+ENTRY_DIR_RE = re.compile(r"^%s$" % NEW_ID)
+TASK_LINE = re.compile(r"^\s*[-*]\s+\[([ x-])\]\s+\S")
+
+
+def label_text(text, label):
+    """The text of `- **<label>:**` (first such line) plus its indented continuation lines, or
+    None when the line is absent. A label may sit with the colon inside or outside the bold."""
+    lines = text.splitlines()
+    pat = re.compile(r"^\s*[-*]\s+\*\*%s:\*\*\s*(.*)$|^\s*[-*]\s+\*\*%s\*\*:\s*(.*)$"
+                     % (re.escape(label), re.escape(label)))
+    for i, line in enumerate(lines):
+        m = pat.match(line)
+        if not m:
+            continue
+        parts = [m.group(1) or m.group(2) or ""]
+        for nxt in lines[i + 1:]:
+            if nxt.strip() and nxt[:1] in " \t" and not re.match(r"^\s*[-*]\s", nxt):
+                parts.append(nxt.strip())
+            else:
+                break
+        return " ".join(p for p in parts if p).strip()
+    return None
+
+
+def status_word(text):
+    """The first word of the Status line, lowercased, backticks and trailing punctuation dropped."""
+    words = (label_text(text, "Status") or "").replace("`", "").split()
+    return words[0].rstrip(".,;:!").lower() if words else ""
+
+
+def part_files(folder):
+    """{part number: path} for the `part-<n>.md` files of an entry folder."""
+    out = {}
+    for pf in folder.glob("part-*.md"):
+        m = re.fullmatch(r"part-(\d+)\.md", pf.name)
+        if m:
+            out[int(m.group(1))] = pf
+    return out
+
+
+class FolderEntry(Entry):
+    """An entry in the new form: the folder `<id>/`, whose `state.md` carries the entry. Its text
+    is state.md; the part files are read for the task counts."""
+    new_form = True
+
+    def __init__(self, folder):
+        super().__init__(folder / "state.md", False)
+        self.dir = folder
+        head = re.match(r"#\s*(.*?)\s*$", self.text.splitlines()[0]) if self.text.strip() else None
+        title = head.group(1) if head else ""
+        if title.startswith(folder.name):
+            title = title[len(folder.name):].lstrip(": ").strip()
+        self.meta = {"id": folder.name, "status": status_word(self.text), "title": title,
+                     "owner": ""}
+        self.parts = {n: p.read_text(encoding="utf-8", errors="replace")
+                      for n, p in part_files(folder).items()}
+        self.closed = self.meta["status"] in CLOSED_STATUSES
+
+    def task_counts(self):
+        """(open, total): `- [ ]` is open, `- [x]` done; a dropped `- [-]` is neither."""
+        boxes = [m.group(1) for t in self.parts.values() for l in t.splitlines()
+                 for m in [TASK_LINE.match(l)] if m]
+        return boxes.count(" "), boxes.count(" ") + boxes.count("x")
+
+    def last_history(self):
+        days = [f.stem for f in (self.dir / "history").glob("*.md")
+                if re.fullmatch(r"\d{4}-\d{2}-\d{2}", f.stem)] if (self.dir / "history").is_dir() else []
+        return max(days) if days else ""
+
+
+def load_folders(root):
+    return [FolderEntry(d) for d in sorted(root.iterdir())
+            if d.is_dir() and ENTRY_DIR_RE.match(d.name) and (d / "state.md").is_file()]
+
+
+def load_archive(root):
+    """The entries of `old/`, the archive a clean start leaves (open and closed together): read
+    only so that an id is never reused and an old entry can be found."""
+    old = root / "old"
+    out = load(old) if old.is_dir() else []
+    for e in out:
+        e.archived = True
+    return out
+
+
+def map_lines(root, eid):
+    """The lines of `old/MAP.md` that name `eid`, whole ids only (`ABC-0007` is not `ABC-00071`)."""
+    f = root / "old" / "MAP.md"
+    if not f.is_file():
+        return []
+    pat = re.compile(r"(?<![\w-])%s(?![\w])" % re.escape(eid))
+    return [l for l in f.read_text(encoding="utf-8", errors="replace").splitlines() if pat.search(l)]
+
+
 def load(root):
     """Every entry, actionable and closed. An entry is identified by CONTENT -- frontmatter
     carrying an id -- not by filename, so a register may hold a README, a mapping table or a
@@ -235,6 +345,7 @@ def load(root):
             e = Entry(f, closed)
             if e.id:
                 out.append(e)
+    out += load_folders(root)
     out.sort(key=lambda e: e.num)
     return out
 
@@ -385,6 +496,8 @@ def show_relations(e, entries, res):
 def tasks_counts(e):
     """(open, total) of the `- [ ]` and `- [x]` lines inside the entry's `### Tasks` subsection
     only; a task list elsewhere in the entry is not this entry's task list."""
+    if e.new_form:
+        return e.task_counts()
     m = re.search(r"^###\s+Tasks\s*$(.*?)(?=^#{1,3}\s|\Z)", e.text, re.M | re.S)
     if not m:
         return 0, 0
@@ -472,12 +585,16 @@ def entry_json(e):
     done = first_paragraph(next((t for t in (subsection(e, h) for h in done_headings())
                                  if t.strip()), ""))
     opened, total = tasks_counts(e)
+    if e.new_form:
+        done = first_sentence(label_text(e.text, "Done when") or "")
     return {"id": e.id, "status": e.get("status"), "owner": e.get("owner"), "title": e.get("title"),
             "folder": e.folder, "tasks_open": opened, "tasks_total": total,
-            "last_history": last_history_date(e), "bytes": size,
+            "last_history": e.last_history() if e.new_form else last_history_date(e),
+            "bytes": size,
             "over_rolloff": max(0, size - HISTORY_LIMIT_KB * 1024),
             "done": first_sentence(done),
-            "next": first_paragraph(subsection(e, "Next action"))}
+            "next": (label_text(e.text, "Where it stands") or "") if e.new_form
+            else first_paragraph(subsection(e, "Next action"))}
 
 
 def cmd_list(entries, args):
@@ -535,11 +652,26 @@ def cmd_stats(entries, args):
 
 def cmd_show(entries, args):
     hits = [e for e in entries if e.id == args.words[0]]
-    if not hits:
+    mapped = map_lines(pathlib.Path(args.root), args.words[0])
+    if not hits and not mapped:
         print("no entry with id %r" % args.words[0], file=sys.stderr)
         return 1
+    if mapped:
+        # Printed first, so an old entry's fate (the new ids its work went to) is the first thing read.
+        print("old/MAP.md:")
+        for l in mapped:
+            print("  " + l)
+        if hits:
+            print()
+    if not hits:
+        return 0
     e = hits[0]
     sys.stdout.write(e.text)
+    if e.new_form:
+        for n in sorted(e.parts):
+            print("\n--- part-%d.md ---" % n)
+            sys.stdout.write(e.parts[n])
+        return 0
     show_relations(e, entries, Resolver(entries))
     if e.folder:
         show_folder(e, args)
@@ -587,7 +719,8 @@ def cmd_index(entries, args):
             "| ID | Status | Title | Gate |",
             "| --- | --- | --- | --- |"]
     for e in entries:
-        rel = e.path.name if not e.closed else "closed/" + e.path.name
+        rel = (e.id + "/state.md" if e.new_form
+               else e.path.name if not e.closed else "closed/" + e.path.name)
         title = e.get("title").replace("|", r"\|")
         gate = e.get("gate", "").replace("|", r"\|") or "—"
         rows.append("| [%s](%s%s) | %s | %s | %s |"
@@ -806,6 +939,85 @@ def cmd_next(entries, args):
         print("register: the next id is wider than every existing id -- from here a lexical "
               "listing disagrees with a numeric one; pad the register", file=sys.stderr)
     print("%s%0*d" % (prefixes[0], width, nxt))
+    return 0
+
+
+def entry_folder_of(entries, eid, verb):
+    """The new-form entry `eid`, or None after saying why it is not one."""
+    e = next((x for x in entries if x.id == eid), None)
+    if e is None or not e.new_form:
+        print("register %s: %s is %s" % (verb, eid, "an old-form entry or in the archive, which "
+              "have no entry folder" if e else "not an entry folder of this register"),
+              file=sys.stderr)
+        return None
+    return e
+
+
+def cmd_next_parts(entries, args):
+    """`next <id>` prints the next free part id and, in the current part, the next free task id;
+    `next <id>.<n>` prints the next free task id in part n. Numbers are read over every id the
+    entry's files name, so a dropped or moved task's number is never given again."""
+    m = re.fullmatch(r"(%s)(?:\.(\d+))?" % NEW_ID, args.words[0])
+    if not m:
+        print("register next: %r is not an entry id (`ABC-0012`) or a part id (`ABC-0012.2`)"
+              % args.words[0], file=sys.stderr)
+        return 1
+    e = entry_folder_of(entries, m.group(1), "next")
+    if e is None:
+        return 1
+    eid = e.id
+    named = [int(n) for t in [e.text] + list(e.parts.values())
+             for n in re.findall(r"(?<![\w-])%s\.(\d+)(?![\w])" % re.escape(eid), t)]
+    next_part = max(list(e.parts) + named + [0]) + 1
+
+    def next_task(n):
+        used = [int(k) for t in (e.text, e.parts.get(n, "")) for k in
+                re.findall(r"(?<![\w-])%s\.%d\.(\d+)(?![\w])" % (re.escape(eid), n), t)]
+        return "%s.%d.%d" % (eid, n, max(used + [0]) + 1)
+
+    if m.group(2):
+        n = int(m.group(2))
+        if n not in e.parts:
+            print("register next: %s has no part %d" % (eid, n), file=sys.stderr)
+            return 1
+        print(next_task(n))
+        return 0
+    order = sorted(e.parts)
+    stat = {n: status_word(e.parts[n]) for n in order}
+    open_parts = [n for n in order if stat[n] not in ("done", "dropped")]
+    current = next((n for n in order if stat[n] == "active"), None)
+    if current is None:
+        current = open_parts[0] if open_parts else (order[-1] if order else 1)
+    print("part %s.%d" % (eid, next_part))
+    print("task %s" % next_task(current))
+    return 0
+
+
+def cmd_log(entries, args):
+    """Append `- HH:MM <text>` to the entry's `history/<today>.md`, creating the file with its
+    `# <id>: <date>` heading. The clock is local time; REGISTER_NOW (`YYYY-MM-DDTHH:MM`) sets it
+    for a test."""
+    if len(args.words) < 2:
+        print("register log needs an id and the text", file=sys.stderr)
+        return 1
+    e = entry_folder_of(entries, args.words[0], "log")
+    if e is None:
+        return 1
+    text = " ".join(" ".join(args.words[1:]).split())
+    stamp = os.environ.get("REGISTER_NOW")
+    try:
+        now = datetime.datetime.strptime(stamp, "%Y-%m-%dT%H:%M") if stamp else datetime.datetime.now()
+    except ValueError:
+        print("register log: REGISTER_NOW must be YYYY-MM-DDTHH:MM", file=sys.stderr)
+        return 1
+    day = now.strftime("%Y-%m-%d")
+    f = e.dir / "history" / (day + ".md")
+    f.parent.mkdir(exist_ok=True)
+    body = f.read_text(encoding="utf-8") if f.is_file() else "# %s: %s\n\n" % (e.id, day)
+    if not body.endswith("\n"):
+        body += "\n"
+    f.write_text(body + "- %s %s\n" % (now.strftime("%H:%M"), text), encoding="utf-8")
+    print("logged to %s" % f)
     return 0
 
 
@@ -1176,8 +1388,8 @@ def cmd_roll_history(entries, args):
 def main(argv=None):
     p = argparse.ArgumentParser(description="Read a work register.")
     p.add_argument("command", choices=("list", "stats", "show", "index", "next", "health", "related",
-                                       "roll-history"))
-    p.add_argument("words", nargs="*", help="an entry id for `show`; the words for `related`")
+                                       "roll-history", "log"))
+    p.add_argument("words", nargs="*", help="an entry id for `show`, `next` and `log` (then the text, for `log`); the words for `related`")
     p.add_argument("--root", default="docs/register", help="the register directory")
     p.add_argument("--status", help="comma-separated statuses to include")
     p.add_argument("--open", action="store_true", help="actionable entries only")
@@ -1200,6 +1412,7 @@ def main(argv=None):
         print("register: no register at %s" % root, file=sys.stderr)
         return 1
     entries = load(root)
+    archive = load_archive(root)
     if not entries:
         # NOT an empty list quietly returned. A directory holding no readable entries is a fact
         # about the directory, and reporting it as "nothing matched" would hide a wrong --root.
@@ -1209,7 +1422,7 @@ def main(argv=None):
         if not a.words:
             print("register show needs an id", file=sys.stderr)
             return 1
-        return cmd_show(entries, a)
+        return cmd_show(sorted(entries + archive, key=lambda e: e.num), a)
     if a.command == "related":
         if not a.words:
             print("register related needs at least one word", file=sys.stderr)
@@ -1223,12 +1436,21 @@ def main(argv=None):
         return cmd_roll_history(entries, a)
     if a.command == "next":
         # Over EVERY entry: filters would hide the closed ids that must never be reused.
-        return cmd_next(entries, a)
+        if a.words:
+            return cmd_next_parts(entries, a)
+        return cmd_next(entries + archive, a)
+    if a.command == "log":
+        return cmd_log(entries, a)
     if a.command == "health":
         # Over EVERY entry, like `next`: a filter would hide the claimants a document is named by.
         return cmd_health(entries, a)
+    pool = entries
+    if a.command == "list" and a.match and not a.open:
+        # The archive is searched by `--match` only; `--open`, `stats` and every plain list leave it
+        # out, so a count of the live register (and `fleet-readout`, which reads it) never holds it.
+        pool = sorted(entries + archive, key=lambda e: e.num)
     return {"list": cmd_list, "stats": cmd_stats, "index": cmd_index}[a.command](
-        select(entries, a), a)
+        select(pool, a), a)
 
 
 if __name__ == "__main__":

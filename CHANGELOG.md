@@ -50,6 +50,66 @@ chain, so no handoff names the one it replaces. The pointer file keeps its `set-
 
 ---
 
+## 2026-12-17 (the register's new form: `register`, `register-lint`, `adr-lint`, `doc-lint`; nothing to do)
+
+Nothing to do. Skill `register-standard` describes a new form for a register entry: a folder holding
+`state.md` and one `part-<n>.md` per part, beside single-file entries. Its pages
+`references/new-form.md`, `new-form-readings.md`, `clean-start.md` and `lint-refusals.md` hold the
+detail.
+
+`register` reads entry folders and the archive `old/` that a clean start leaves. It adds
+`log <id> <text>` and `next <id>`. `register-lint` checks the new form's parts and a draft
+(`--draft`). It also checks each seat's limit of active entries, set by the optional manifest key
+`canonicalActiveLimit` (default 2; `docs/reference/fleet-manifest.md`).
+
+`adr-lint` and `doc-lint` resolve ids in the new form. `doc-lint` no longer reports a link-shaped
+code span in a table cell, or inside a fence nested in a longer one, as a broken link. A register in
+the old form reads as before.
+
+---
+
+## 2026-12-17 (three skills cut under 14,000 bytes; nothing to do)
+
+Nothing to do. Skills `working-in-worktrees`, `project-documentation` and `writing-zsh-commands` each
+keep their rules in `SKILL.md`, now under 14,000 bytes. The detail moved, word for word, to new pages
+in each skill's `references/` folder, and `SKILL.md` says when to read each page. `land` now also
+passes an empty file with no write bit under a name the sandbox masks, as `working-in-worktrees` says.
+
+---
+
+## 2026-12-17 (the writing check: `writing-lint` and a session hook; ACTION to turn the hook on)
+
+The writing standard now covers every document, record, handoff, message and report, with one
+exception: a website's copy, the text its visitors read. The start file's rule 32 and skill
+`writing-standard` say so.
+
+Two new tools run the standard's Vale rules (`~/.config/writing-standard/`). Both only report and
+never refuse anything.
+
+- `writing-lint` checks markdown files, or with `--staged` the added lines of a commit. This
+  repository's `.githooks/pre-commit` runs it, through `run-repo-gates`.
+- `claude-writing-hook` is a Claude Code `PostToolUse` hook. It shows a session the report on a
+  markdown file it has written.
+- A repository may ship `.writing-standard` at its root, with `copy: <glob>` lines naming its website
+  copy; both tools skip those files. `docs/reference/private-layer.md` has the format.
+
+- **ACTION, to turn the session hook on:** the base does not declare it. List it in the private
+  layer's settings fragment (`settings-declared`) as a `PostToolUse` hook, matcher
+  `Write|Edit|MultiEdit`, command `~/.local/bin/claude-writing-hook`. Leave it out where the machine
+  may not run Claude Code hooks.
+- **Vale must be installed** for either tool to report. Without it, `writing-lint` prints one line
+  saying the check did not run, and the hook prints nothing.
+
+---
+
+## 2026-12-17 (context-lint: `## Goals` may come first; nothing to do)
+
+Nothing to do. `context-lint` accepts one optional section, `## Goals`, as the first `##` section, before
+`## Tasks`. Any other optional section before `## Writing here` is still refused, and so is `## Goals`
+anywhere else before it. The skill `project-context-file` says the same.
+
+---
+
 ## 2026-12-17 (the start file replaces the old rules; ACTION on every machine)
 
 `~/.claude/CLAUDE.md` is now the start file: one page of numbered rules, rendered from this machine's own
