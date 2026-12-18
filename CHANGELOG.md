@@ -32,6 +32,15 @@ Entries are newest first.
 
 ---
 
+## 2026-12-17 (three skills cut under 14,000 bytes; nothing to do)
+
+Nothing to do. Skills `working-in-worktrees`, `project-documentation` and `writing-zsh-commands` each
+keep their rules in `SKILL.md`, now under 14,000 bytes. The detail moved, word for word, to new pages
+in each skill's `references/` folder, and `SKILL.md` says when to read each page. `land` now also
+passes an empty file with no write bit under a name the sandbox masks, as `working-in-worktrees` says.
+
+---
+
 ## 2026-12-17 (the writing check: `writing-lint` and a session hook; ACTION to turn the hook on)
 
 The writing standard now covers every document, record, handoff, message and report, with one
