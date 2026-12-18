@@ -187,7 +187,8 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
       (model, settings, added directories). Any flag passed with a resume makes a COPY under a
       new id that carries only those flags, and so does a resume of a live session; so the wake
       passes none, a live seat is refused, and a new id coming back instead of the old one is
-      reported as a copy, with nothing closed. --fork is the deliberate copy: a new session
+      reported as a copy, with nothing closed and no step named that would close the original
+      (`down <name>` stops every row of the name). --fork is the deliberate copy: a new session
       id, the transcript copied, carrying every option `up` passes (name, Remote Control, the
       model, context flags, a new scratch root); closing the old rows is part of --fork. A seat with a
       listed row whose id is not a string (a missing or null id counts) is refused, wake, fork and
@@ -7441,9 +7442,16 @@ def wake_in_place(name: str, row_id: str, sid: str, uuid: str, src_cwd: str, pro
         fresh_sids = [d.get("sessionId") for d in recs if d.get("sessionId") != sid and d.get("sessionId") not in known_sids
                       and is_number(d.get("startedAt")) and d["startedAt"] >= since_ms]
         if fresh or fresh_sids:
-            out("copy     %-24s the wake started a COPY as id %s; id %s did not come back. Nothing was closed: "
-                "decide which to keep (`down` the other)\n"
-                % (name, copy_id_text(fresh[0]) if fresh else jq_str(fresh_sids[0]), row_id))
+            # The line names no step that closes: `down <name>` stops every row of the name, the original
+            # among them, and would pass an id that is not a string to `claude rm` as its JSON text.
+            if fresh and not isinstance(fresh[0], str):
+                then = ("Nothing was closed, and this tool cannot close a row whose id is not a string. Find it with "
+                        "`claude agents --all --json`")
+            else:
+                then = ("Nothing was closed, and this tool closes neither: decide which to keep (`claude agents --all "
+                        "--json` lists both)")
+            out("copy     %-24s the wake started a COPY as id %s; id %s did not come back. %s\n"
+                % (name, copy_id_text(fresh[0]) if fresh else jq_str(fresh_sids[0]), row_id, then))
             return 1
         if waited >= limit:
             break

@@ -98,8 +98,11 @@ Whether Claude Code lists such a row while a session starts was not checked.
 
 A running seat is named as running, with "Attach instead", before the refusal is checked. The refusal names
 `claude agents --all --json` to find the row, since this tool cannot close it by id. Such a row that
-appears after the launch is never the new session. A wake reports it as a copy, by its id's JSON text. A
-fork leaves it listed and says it may be a running session.
+appears after the launch is never the new session. A fork leaves it listed and says it may be a running
+session. A wake reports it as a copy, by its id's JSON text, and points to `claude agents --all --json`.
+
+A wake's copy line no longer says "`down` the other": `down <name>` stops every row of the name, the
+original among them. The line now names no step that closes anything.
 
 No lock keeps a second fork or a refresh of the same name out of a fork's window. The window runs from its
 read of the list before the launch to its close listing. A row one of them starts before the poll counts as

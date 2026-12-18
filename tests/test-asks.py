@@ -1086,9 +1086,23 @@ def test_a_wake_reports_as_a_copy_a_row_whose_id_is_not_a_string_that_appears_af
     assert "Traceback" not in r.out, r
     assert r.status == 1 and "the wake started a COPY as id %s; id rs000001 did not come back" % ODD_TEXT in r.out, r
     assert "no copy appeared" not in r.out, r
+    assert "this tool cannot close a row whose id is not a string. Find it with `claude agents --all --json`" in r.out, r
+    assert "`down`" not in r.out and "down " not in r.out, "the line names no step that closes the original"
     assert not [ln for ln in _launched_or_closed(fleet) if ln.startswith("rm ")], "nothing is closed"
     assert json.dumps(ODD) in _agent_ids(fleet)
     assert _shown_count(fleet, "gamma-canonical") == 0
+
+
+# `down <name>` stops every row of the name, the original among them, so the copy line names no such step.
+def test_a_wake_that_starts_a_copy_with_a_string_id_names_no_step_that_closes_the_original(fleet):
+    _answered(fleet, "gamma-canonical", "which of the two should it be?")
+    _resumable(fleet)
+    fleet.mp.setenv("WAKE_STARTS_COPY", "1")
+    r = fleet.fc("resume", "gamma-canonical")
+    assert r.status == 1 and "the wake started a COPY as id cp-new; id rs000001 did not come back" in r.out, r
+    assert "this tool closes neither: decide which to keep (`claude agents --all --json` lists both)" in r.out, r
+    assert "`down`" not in r.out and "down " not in r.out, "the line names no step that closes the original"
+    assert not [ln for ln in _launched_or_closed(fleet) if ln.startswith("rm ")], "nothing is closed"
 
 
 def test_the_resume_help_states_the_refusal_and_the_rows_left_listed(fleet):
@@ -1096,6 +1110,7 @@ def test_the_resume_help_states_the_refusal_and_the_rows_left_listed(fleet):
     text = " ".join(r.out.split())
     assert "listed row whose id is not a string (a missing or null id counts) is refused" in text, r
     assert "a fork leaves it listed and says it may be running" in text, r
+    assert "reported as a copy, with nothing closed and no step named that would close the original" in text, r
 
 
 def test_a_wake_is_not_confirmed_by_another_row_that_was_there_before(fleet):
