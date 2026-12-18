@@ -80,9 +80,9 @@ every turn of a background session. Update the tracker before the commit.
 1b. **Sweep for loose ends and give each a durable home.** Walk the whole session: unanswered
    questions, findings, promises, "later" items, unverified claims, changes not applied on every
    machine that consumes them, replies you owe. Each goes to its tracker entry, a decision record or a
-   committed file (where a project has no register, one file named under "Read first"); only what fits
-   none goes under "Not written elsewhere". Record a reply you owe; do not write it now, since step 1
-   starts nothing new. Add any friction you met to the Friction entry in the register
+   committed file. Where a project has no register, that file is the one named under "Read first". Only
+   what fits none goes under "Not written elsewhere". Send a reply a peer is blocked on before the stop: a reply
+   is not new work. Record any other reply you owe in the handoff. Add any friction you met to the Friction entry in the register
    (skill `register-standard`, `references/friction.md`). **Nothing lives only in chat.**
 
 2. **Update the tracker entries you touched**, including those from step 1b.
@@ -117,8 +117,9 @@ refuses a draft that fails the handoffs repository's commit gates. It records th
 or `on <event>`. Parking while the hub is down is fine, but `$FLEET_STATE` is backed up
 nowhere, so **say in the handoff that it is still staged**.
 
-**Never use `Write` or `Edit` to reach a repository your Bash sandbox cannot write.** A sandbox refusal is the
-block, whatever a tool lets through.
+**Never use `Write` or `Edit` to reach a repository your Bash sandbox cannot write.** A block holds for every
+route to the same action: a sandbox refusal, a deny rule, a hook. Don't do the blocked action another way,
+even when another tool lets it through.
 
 **Cite every decision record with its log's prefix** (`ACME-ADR-0015`, not `ADR-0015`) where the
 handoffs repository cites several logs. **Type a pointer path; never resolve it with a glob.**

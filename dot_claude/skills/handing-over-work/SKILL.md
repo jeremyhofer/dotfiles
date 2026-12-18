@@ -23,7 +23,8 @@ A part means the same in every form.
 - **Why**: what the work is for, with the human's own words if they spoke about it.
 - **Done when**: what will be true at the end, so that someone can check it. Name each project and machine it must reach.
 - **Limits**: what the work may change, and what it must leave alone.
-- **Entry**: the id of the register entry the work belongs to. With no register, the one committed file that holds the work's state, as for Read first.
+- **Entry**: the id of the register entry the work belongs to. With no register, the one committed file that holds the work's state, as for Read first. With no such file,
+  write "none" and put the state in the order itself.
 - **Left out**: what the plan won't do.
 - **Steps**: in order, with who does each.
 - **Result**: what is true now, for each "done when".
@@ -77,8 +78,11 @@ projects, and the end of a big piece of work.
   project, or when a mistake in it could hurt money, security, the human's data or a public release.
 
 Give it the order and the work, and not your opinion of it. Fix what it finds, or
-write down why not. Look yourself at each "can't tell". If a fix changed what was decided or how the thing works, it reads that
-part once more. Then stop. If that read finds another such fault, the work isn't ready. Say so in your report.
+write down why not. Look yourself at each "can't tell".
+
+If a fix changed what was decided or how the thing works, it reads that
+part once more. Then stop. If that read finds another such fault, the work isn't ready. Your report says so,
+names the fault, and goes to whoever ordered the work.
 
 The cost is known and accepted: a small mistake will sometimes get through.
 
