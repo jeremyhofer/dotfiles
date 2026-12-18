@@ -81,8 +81,8 @@ every turn of a background session. Update the tracker before the commit.
    questions, findings, promises, "later" items, unverified claims, changes not applied on every
    machine that consumes them, replies you owe. Each goes to its tracker entry, a decision record or a
    committed file. Where a project has no register, that file is the one named under "Read first". Only
-   what fits none goes under "Not written elsewhere". Send a reply a peer is blocked on before the stop: a reply
-   is not new work. Record any other reply you owe in the handoff. Add any friction you met to the Friction entry in the register
+   what fits none goes under "Not written elsewhere". One exception: a reply a peer is blocked on is
+   sent now, before the park ends, since a reply is not new work. Add any friction you met to the Friction entry in the register
    (skill `register-standard`, `references/friction.md`). **Nothing lives only in chat.**
 
 2. **Update the tracker entries you touched**, including those from step 1b.
@@ -119,7 +119,7 @@ nowhere, so **say in the handoff that it is still staged**.
 
 **Never use `Write` or `Edit` to reach a repository your Bash sandbox cannot write.** A block holds for every
 route to the same action: a sandbox refusal, a deny rule, a hook. Don't do the blocked action another way,
-even when another tool lets it through.
+even when another tool lets it through. Leave that step undone and name the block in the handoff.
 
 **Cite every decision record with its log's prefix** (`ACME-ADR-0015`, not `ADR-0015`) where the
 handoffs repository cites several logs. **Type a pointer path; never resolve it with a glob.**
