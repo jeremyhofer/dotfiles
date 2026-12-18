@@ -241,7 +241,7 @@ test-sops-key-loader.py             private_dot_local/bin/executable_sops-key-lo
 test-portability-lint.sh            private_dot_local/bin/executable_portability-lint
 test-register.sh                    private_dot_local/bin/executable_register private_dot_local/bin/executable_fleet-decl
 test-register-lint.sh               private_dot_local/bin/executable_register-lint private_dot_local/bin/executable_register dot_config/handing-over-work/forms.json
-test-register-lint-new-form.py       private_dot_local/bin/executable_register-lint dot_claude/skills/register-standard/references/new-form.md dot_claude/skills/register-standard/references/clean-start.md
+test-register-lint-new-form.py       private_dot_local/bin/executable_register-lint dot_claude/skills/register-standard/references/new-form.md dot_claude/skills/register-standard/references/clean-start.md dot_claude/skills/register-standard/references/lint-refusals.md
 test-register-lint-parts.py          private_dot_local/bin/executable_register-lint private_dot_local/bin/executable_fleet-decl
 test-register-roll-history.py       private_dot_local/bin/executable_register
 test-register-json.py               private_dot_local/bin/executable_register

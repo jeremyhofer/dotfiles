@@ -281,7 +281,13 @@ def with_task(tmp_path, task):
 @pytest.mark.parametrize("task", [
     "- [ ] ABC-0040.1.1 Task. From ABC-0007, task 3.",
     "- [ ] ABC-0040.1.1 Task. From ABC-0007, whole.",
-    "- [ ] ABC-0040.1.1 Task with no source."])
+    "- [ ] ABC-0040.1.1 Task with no source.",
+    "- [ ] ABC-0040.1.1 Task. From ABC-0007, task 3. More.",
+    "- [ ] ABC-0040.1.1 From ABC-0007's notes, write the plan.",
+    "- [ ] ABC-0040.1.1 Write the plan from the notes in From ABC-0007's file.",
+    "- [x] ABC-0040.1.1 Task. From ABC-0007, task 3. Proof: run 12.",
+    "- [x] ABC-0040.1.1 Task. From ABC-0007, whole. Proof: commit abc123.",
+    "- [-] ABC-0040.1.1 Task. From ABC-0007, task 3. Dropped 2026-12-17: not needed."])
 def test_draft_from_good_endings_pass(tmp_path, task):
     clean(lint("--draft", with_task(tmp_path, task)))
 
@@ -290,8 +296,9 @@ def test_draft_from_good_endings_pass(tmp_path, task):
     "- [ ] ABC-0040.1.1 Task. From ABC-0007.",
     "- [ ] ABC-0040.1.1 Task. From ABC-0007, task 3",
     "- [ ] ABC-0040.1.1 Task. From ABC-0007, parts.",
-    "- [ ] ABC-0040.1.1 Task. From ABC-0007, task 3. More.",
-    "- [ ] ABC-0040.1.1 Task. From XYZ-0007, whole."])
+    "- [ ] ABC-0040.1.1 Task. From XYZ-0007, whole.",
+    "- [x] ABC-0040.1.1 Task. From ABC-0007. Proof: run 12.",
+    "- [-] ABC-0040.1.1 Task. From ABC-0007, parts. Dropped 2026-12-17: not needed."])
 def test_draft_from_bad_endings_refused(tmp_path, task):
     r = lint("--draft", with_task(tmp_path, task))
     refused(r, "draft-from", "ABC-0040.1")
@@ -311,7 +318,7 @@ SEAT = """  {name}:
 {extra}"""
 
 
-def fleet_record(tmp_path, reg, limit=None, builder_limit=None, builder=True, raw=None):
+def fleet_record(tmp_path, reg, limit=None, builder_limit=None, builder=True, raw=None, own=True):
     """A record: a project `proj` holding the register, with a seat `proj-seat`, and a builder
     seat `bld-seat` whose canonicalRegister is the register's directory."""
     path = tmp_path / "mani.yaml"
@@ -319,8 +326,9 @@ def fleet_record(tmp_path, reg, limit=None, builder_limit=None, builder=True, ra
         path.write_text(raw)
         return path
     body = "projects:\n"
-    body += SEAT.format(name="proj", scope="proj", extra=(
-        "    canonicalActiveLimit: %s\n" % limit if limit is not None else ""))
+    if own:
+        body += SEAT.format(name="proj", scope="proj", extra=(
+            "    canonicalActiveLimit: %s\n" % limit if limit is not None else ""))
     if builder:
         extra = ["canonicalRole: builder", "canonicalManager: proj-seat",
                  "canonicalRegister: %s" % reg, "canonicalDecisions: %s" % (reg.parent / "adr")]
@@ -416,7 +424,7 @@ def test_a_seat_name_is_matched_as_a_whole_word(tmp_path):
     # None names the builder seat, so all three count for the own seat (limit 2).
     r = run(tmp_path, reg, fleet_record(tmp_path, reg))
     refused(r, "active-limit")
-    assert "proj-seat" in r.stdout and "bld-seat:" not in r.stdout
+    assert "proj-seat has 3 active entries" in r.stdout and "bld-seat has" not in r.stdout
 
 
 def test_an_unusable_record_fails_closed(tmp_path):
@@ -425,6 +433,69 @@ def test_an_unusable_record_fails_closed(tmp_path):
     r = run(tmp_path, reg, rec)
     assert r.returncode == 1, r.stdout + r.stderr
     assert "unusable" in r.stderr and "[active-limit]" not in r.stdout
+
+
+def worktree_copy(tmp_path, reg, name="w1"):
+    """A git worktree of the register's repository, under <repo>/.claude/worktrees/<name>, with
+    the register copied in and a `.git` file naming the main checkout's worktree directory."""
+    import shutil
+    top = reg.parent.parent
+    wt = top / ".claude" / "worktrees" / name
+    wt.mkdir(parents=True)
+    (top / ".git" / "worktrees" / name).mkdir(parents=True)
+    (wt / ".git").write_text("gitdir: %s\n" % (top / ".git" / "worktrees" / name))
+    shutil.copytree(reg, wt / "docs" / "register")
+    return wt / "docs" / "register"
+
+
+def test_builder_seats_are_found_in_a_worktree_as_in_the_main_checkout(tmp_path):
+    reg = three_active(tmp_path, ("bld-seat", "bld-seat", "bld-seat"))
+    rec = fleet_record(tmp_path, reg, builder_limit=3)
+    clean(run(tmp_path, reg, rec))
+    wt = worktree_copy(tmp_path, reg)
+    r = run(tmp_path, wt, rec)
+    clean(r)
+    # And the limit still bites there: a builder at 2 refuses three entries naming it.
+    r = run(tmp_path, wt, fleet_record(tmp_path, reg, builder_limit=2))
+    refused(r, "active-limit")
+    assert "bld-seat has 3 active entries" in r.stdout
+
+
+def test_builder_with_no_own_seat_does_not_crash(tmp_path):
+    reg = three_active(tmp_path, ("bld-seat", "bld-seat", ""))
+    rec = fleet_record(tmp_path, reg, own=False)
+    r = run(tmp_path, reg, rec)
+    clean(r)      # the entry naming no seat has no seat to count for; the builder has two of three
+    assert "Traceback" not in r.stderr
+    reg2 = three_active(tmp_path / "q", ("bld-seat", "bld-seat", "bld-seat"))
+    r = run(tmp_path / "q", reg2, fleet_record(tmp_path / "q", reg2, own=False))
+    refused(r, "active-limit")
+    assert "bld-seat has 3 active entries" in r.stdout and "Traceback" not in r.stderr
+
+
+# ---- tasks inside a fenced code block ------------------------------------------------------
+
+def test_task_lines_in_a_fence_are_not_counted_or_checked(tmp_path):
+    reg = make(tmp_path)
+    fenced = ["", "```markdown"] + tasks("ABC-0001", 1, 25) + ["- [ ] Bad id line.", "```"]
+    (reg / "ABC-0001" / "part-1.md").write_text(
+        part_text("ABC-0001", 1, tasks=["- [ ] ABC-0001.1.1 Real."] + fenced))
+    clean(lint(str(reg)))
+
+
+def test_a_fence_does_not_supply_the_tasks_a_current_part_needs(tmp_path):
+    reg = make(tmp_path)
+    (reg / "ABC-0001" / "part-1.md").write_text(
+        part_text("ABC-0001", 1, tasks=["```", "- [ ] ABC-0001.1.1 Example.", "```"]))
+    refused(lint(str(reg)), "no-tasks", "ABC-0001/part-1.md")
+
+
+def test_an_open_task_in_a_fence_does_not_hold_a_done_part_open(tmp_path):
+    reg = make(tmp_path)
+    add_entry(reg, "ABC-0001", parts={1: part_text(
+        "ABC-0001", 1, "done", ["- [x] ABC-0001.1.1 A. Proof: run.", "```", "- [ ] ABC-0001.1.2 Ex.",
+                                "```"]), 2: part_text("ABC-0001", 2, "active")})
+    clean(lint(str(reg)))
 
 
 # ---- fleet-decl --check: the key ----------------------------------------------------------
@@ -466,7 +537,6 @@ def test_open_entry_not_in_intent_refused(tmp_path):
 
 def test_open_entry_under_a_different_heading_not_counted(tmp_path):
     reg = make(tmp_path)
-    write_intent(reg, extra="\n## Notes\n\n- ABC-0001: A piece of work\n")
     (reg / "INTENT.md").write_text("## Now\n\n## Next\n\n## Later\n\n## Notes\n\n"
                                    "- ABC-0001: A piece of work\n")
     refused(lint(str(reg)), "intent-absent")
@@ -583,11 +653,10 @@ def test_register_without_entry_folders_has_no_new_form_findings(tmp_path):
         "---\nid: ABC-0001\ntitle: t\nstatus: active\nowner: o\nverified: 2026-12-01\n---\n"
         "## Body\n\n### Definition of done\n\nit works, `register show` prints it.\n\n"
         "## Next action\n\nDo it.\n")
-    for k in ("INTENT", "intent"):
-        assert not (reg / ("%s.md" % k)).exists()
+    assert not (reg / "INTENT.md").exists()
     r = lint(str(reg), "--quiet")
+    assert r.returncode == 0, r.stdout + r.stderr
     assert "intent-" not in r.stdout and "active-limit" not in r.stdout and "part-" not in r.stdout
-
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q", *sys.argv[1:]]))

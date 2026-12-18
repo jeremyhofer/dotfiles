@@ -34,7 +34,8 @@ the old work in them. The human reads the draft in one sitting.
    lines with the old entry.
 9. One word from the human brings back anything that was left out. It gets a new number, and the map
    gives it.
-10. At most two entries in each register are active at the start: the first two in Now.
+10. At most two entries for each seat are active at the start, or the number the fleet record's
+    `canonicalActiveLimit` gives that seat: the first ones in Now that are the seat's.
 
 ## The draft's form
 
@@ -52,9 +53,8 @@ human sees it. The check reads two things, and the rest of the draft is free.
 - **A standing entry** isn't in the order. If it has a section, the check reads it as a standing
   entry: goals and a status, and no "done when" or parts.
 
-The check refuses an entry in the order with no section, an entry with no goals, an entry or part with
-no "done when", a status outside the seven, an entry with no part, and a current or next part with no
-task. A standing entry is exempt from the "done when" and the parts. An empty group may be left out of
+The draft's refusals are on page `lint-refusals.md`; read it when the check refuses a draft. A standing
+entry is exempt from the "done when" and the parts. An empty group may be left out of
 the draft's order. Write goals for every entry, not only those in Now: the human agrees to the others' goals later,
 before work on them starts, and the entry's `Agreed:` line says so until then.
 

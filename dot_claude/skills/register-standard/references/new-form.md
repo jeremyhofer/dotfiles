@@ -62,7 +62,7 @@ until it is done or dropped.
      enough.
    - **Ticking a task.** Do it in the same commit as the work, and point to the proof. If the work is in
      another repository, or the proof comes after the commit, tick it in the next commit to the register.
-   - **Too many.** At about 15 open tasks, split the part or trim it.
+   - **Too many.** At about 15 open tasks, split the part or trim it. The check refuses above 20.
    - **Closing a part.** A part is done when its "done when" is true and no task in it is open. An entry
      can't close while a part is open. When a part closes, go through what is left in the entry, and drop
      what no longer matters.
@@ -93,8 +93,10 @@ until it is done or dropped.
    on their word. A new entry goes at the end of Later. When they or the director orders you to work on an
    entry, do that first. The director orders work ahead of the human's order only when it is urgent. The order
    in the file stays as it is.
-9. Finish what is started before you start something new. A register has at most two active entries,
-   and a blocked one doesn't count. Work to close one of them at a time. The human sets that number. When
+9. Finish what is started before you start something new. Each seat has at most two active entries
+   by default (the fleet record's `canonicalActiveLimit` sets it per seat), and a blocked one doesn't
+   count. An active entry counts for the seat its `Status:` line names, else the register's own seat.
+   Work to close one at a time. When
    you take another, take the highest one in the file that is yours and isn't blocked or held. Friction may
    go first where line 6 of the friction standard (page `friction.md`) allows it.
 10. Inside a part, do the smaller tasks first, unless a bigger one has to come before them.
@@ -140,13 +142,13 @@ until it is done or dropped.
 
 ## The shape the check reads
 
-`register-lint` reads these files by their labels, so write each as shown.
+`register-lint` reads these files by their labels, so write each as shown. Read page
+`lint-refusals.md`, the list of what it refuses, when a commit is refused.
 
 - **`state.md`** starts with `# <id>: <title>`. Then a line for each item of line 3, the goals' item
   split into three, each starting with its label: `- **What:**`, `- **Wanted:**`, `- **Goals:**`, `- **Non-goals:**`,
   `- **Agreed:**`, `- **Status:**`, `- **Parts:**` with one sub-line per part, `- **Where it
-  stands:**` and `- **Done when:**`. `register-lint` refuses an entry with no goals, none for
-  `Done when:`, or a status outside the seven. Goals not yet agreed are still written, and
+  stands:**` and `- **Done when:**`. Goals not yet agreed are still written, and
   `Agreed:` says they are not.
 - **The status** is the first word of a `Status:` line. The rest of the line is free: whom a
   `blocked` entry waits on and since when, what would bring a `held` one back, why one was
@@ -156,16 +158,13 @@ until it is done or dropped.
   `- **Done when:**`. Its tasks follow under `## Tasks`, one line each: `- [ ]` open, `- [x]` done,
   `- [-]` dropped, then the task's id and what to do. A done task ends with `Proof:` and where the
   proof is: a run, a commit or a history line. A dropped one ends with its date and reason, and a
-  moved one with its new id. `register-lint` refuses a part with no `Done when:`, and a current or
-  next part with no task. The current part is the first one `active`, or else the first one not
-  `done` or `dropped`; a `held` or `blocked` part is open. The next part is the first open one
-  after it.
+  moved one with its new id. The current part is the first one `active`, or else
+  the first one not `done` or `dropped`; a `held` or `blocked` part is open. The next part is the
+  first open one after it. A line inside a fenced code block is not a task.
 - **`history/<YYYY-MM-DD>.md`** starts with `# <id>: <date>`. Each line is `- HH:MM what changed`,
   and points to the document with the detail.
 - **`INTENT.md`** has `## Now`, `## Next` and `## Later`, each kept when it is empty. Each line is
   `- <id>: <title>`. A closed entry's line is taken out in the commit that closes it.
-- **A `standing` entry** has goals and a status, and no `Done when:` and no parts. Its `Status:`
-  line says how often it is looked at. It isn't in `INTENT.md`.
 
 ## A worked entry
 
