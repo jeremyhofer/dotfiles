@@ -35,7 +35,8 @@ Entries are newest first.
 ## 2026-12-17 (the start file replaces the old rules; ACTION on every machine)
 
 `~/.claude/CLAUDE.md` is now the start file: one page of numbered rules, rendered from this machine's own
-values. The apply deletes `~/.claude/standards/`. `tooling.md` and `tooling-reference.md` stay as pages to look tools
+values. The apply deletes `~/.claude/standards/`. That removes its six files: `autonomy.md`, `corrections.md`,
+`delegation.md`, `sessions.md`, `verification.md` and `working-style.md`. `tooling.md` and `tooling-reference.md` stay as pages to look tools
 up in, and no session loads them.
 
 - **ACTION, before the apply:** read the rendered page (`docs/reference/private-layer.md`, "The start file") and set the
@@ -56,7 +57,7 @@ Nothing to do where the fleet record gives no seat a `canonicalRole`: seats star
 you want the roles, `docs/reference/setting-up-a-seat.md` has the steps.
 
 - **A seat's lines.** A seat with a role loads that role's lines, filled in from the fleet record, then its own
-  `canonicalDuties` file. **Once one seat has a role, every seat needs one,** and a start is refused where a value is missing.
+  `canonicalDuties` file. The lines live in `~/.local/share/fleet-canonicals/seat-lines.md`. **Once one seat has a role, every seat needs one,** and a start is refused where a value is missing.
   `independent` is the role of a seat that loads none of the lines.
 - **What a seat can reach.** `canonicalWrites` and `canonicalData` become its grants, and every other seat's repositories and
   data are refused to it. `fleet-canonicals access` prints the result. Save it before a change (`access --all --save <file>`), and compare
@@ -71,7 +72,8 @@ you want the roles, `docs/reference/setting-up-a-seat.md` has the steps.
 Nothing to do. The hooks say the same things in plain words, in at most 600 characters, so a private test
 that matches an old message needs its new one. `fleet-wait` also wakes on a seat that passes a context level, and on a new alert.
 The nightly check starts from an installed copy at `~/.local/libexec/dotfiles/apply-suites.py`. `fleet-readout`'s weekly form
-names provisional decisions and the friction lists. `running-the-fleet` is a new skill.
+names provisional decisions and the friction lists. `running-the-fleet` is a new skill. The skill `register-standard` gains
+`references/friction.md`, the standard for recording and solving friction.
 
 ---
 
