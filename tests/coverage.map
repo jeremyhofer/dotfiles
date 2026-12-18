@@ -82,6 +82,8 @@ slow test-hook-doctor.sh
 # fleet-readout: 146 s in the workstation's nightly of 2026-12-12 03:59 and 266 s in the home Mac's of
 # 05:36, both uncached among the night's other suites (Nx flagged it flaky on the Mac); 58 s alone at
 # rest on the workstation (2026-12-12 06:27). Declared on the loaded figure, as hook-doctor's is.
+# On pytest-xdist workers (DOTFILES_SUITE_WORKERS, else min(8, CPUs)): 22 s alone, 295 cases, 4 workers on
+# 16 CPUs (2026-12-18, indicative: the timing slot was not held).
 slow test-fleet-readout.py
 # git-lockfile-lint: slow on the Mac only, 63 s in the home Mac's nightly of 2026-12-12 05:36; under 60 s
 # in the workstation's of 03:59, so `nightly` there may print that this declaration measured fast.
