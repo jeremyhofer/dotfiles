@@ -32,6 +32,24 @@ Entries are newest first.
 
 ---
 
+## 2026-12-17 (fleet-canonicals: one handoff file for each seat; ACTION where a handoff gate or private skill text names Supersedes)
+
+`place` now writes a seat's handoff to `<handoffs>/<seat>.md`, replacing the one before, and commits it. Git history is the
+chain, so no handoff names the one it replaces. The pointer file keeps its `set-at` stamp and names that path.
+
+- `stage` no longer asks for a `Supersedes` line, and `place` no longer reports `BROKEN-CHAIN`; `place --accept-broken-chain` is
+  removed. A later handoff of a seat whose earlier one was refused stays in staging (`NOT-PLACED`), so an older park never
+  replaces a newer one. Every other check of `stage` stays.
+- Handoffs placed earlier keep their dated names, and a pointer that names one still resolves. Nothing is renamed or deleted.
+- `stage` records a park's "What follows this park" line in `$FLEET_STATE/<seat>.follows`. `fleet-canonicals status` adds
+  `[follows: back at 06:00]`, `[follows: on Jeremy]` or `[follows: on <event>]` to a stopped seat. A refresh shows nothing.
+- **ACTION, where the handoffs repository gates its commits:** the gate now sees a changed file where it saw a new one. A check that
+  refuses a handoff for a `Supersedes` line, or only reads files that were added, needs the new shape. `place --dry-run` in a copy
+  of the repository shows it before the first real run. Private skill text that tells a seat to write a `Supersedes` line or a
+  dated handoff name is out of date.
+
+---
+
 ## 2026-12-17 (the start file replaces the old rules; ACTION on every machine)
 
 `~/.claude/CLAUDE.md` is now the start file: one page of numbered rules, rendered from this machine's own

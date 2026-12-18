@@ -1,6 +1,6 @@
 ---
 name: parking-and-handoff
-description: Use when a session is stopping, pausing, handing over, or being recycled — on any pause/stop/bedtime signal, when a usage ramp-down warning or gate fires, when writing or refreshing a dated handoff, when staging, placing or recording a canonical's handoff pointer, or when arming a resume for after a usage window resets. Also fires on "park", "wrap up", "checkpoint", "hand over", "recycle this session", `fleet-canonicals stage`, `place`, `handoff --set`, `handoff --check`, `wait-for-reset`, `resume-at`, `request refresh`. Covers the park steps and the handoff; files beside it hold the rest.
+description: Use when a session is stopping, pausing, handing over, or being recycled — on any pause/stop/bedtime signal, when a usage ramp-down warning or gate fires, when writing or refreshing a handoff, when staging, placing or recording a canonical's handoff pointer, or when arming a resume for after a usage window resets. Also fires on "park", "wrap up", "checkpoint", "hand over", "recycle this session", `fleet-canonicals stage`, `place`, `handoff --set`, `handoff --check`, `wait-for-reset`, `resume-at`, `request refresh`. Covers the park steps and the handoff; files beside it hold the rest.
 ---
 
 # Parking, checkpointing and handoff
@@ -80,7 +80,7 @@ every turn of a background session. Update the tracker before the commit.
 3. **Commit everything**, then push only where the repository's push policy allows. Where it needs
    the human first, commit and stop.
 
-4. **Write or refresh a dated handoff and record it as the pointer**, when recycling or handing over.
+4. **Write or refresh the handoff and record it as the pointer**, when recycling or handing over.
    It is not ready until `fleet-canonicals handoff --check <name>` prints `READY`. A pause that ends
    with the same session continuing needs no handoff.
 
@@ -93,16 +93,18 @@ every turn of a background session. Update the tracker before the commit.
 
 ## Where the handoff goes
 
-Read the handoff you started from first (`fleet-canonicals handoff <name>`). The new one names its
-basename in its first 15 lines: ``Supersedes `<basename>`.`` The hub, whose shell can write the
-handoffs repository, commits the handoff there: `references/placing-and-pointers.md`.
+Read the handoff you started from first (`fleet-canonicals handoff <name>`). Each seat has one
+handoff file, `<handoffs>/<name>.md`; the new one replaces it and Git keeps the old one, so the new
+one names no earlier handoff. The hub, whose shell can write the handoffs repository, commits the
+handoff there: `references/placing-and-pointers.md`.
 
 **Any other seat stages.** Draft under `$TMPDIR`, never the shared temporary root (`/tmp/claude/`).
 Run `fleet-canonicals stage <name> <draft> [--kind checkpoint]`: it copies the draft to
 `$FLEET_STATE/handoff-staging/` and records the pointer. A refusal means nothing was staged: fix the
-draft and stage again. `stage` refuses a `Supersedes` line that does not name the current handoff (it
-prints the line to add) and, where `stage-check` is configured, a draft that fails the handoffs
-repository's commit gates. Parking while the hub is down is fine, but `$FLEET_STATE` is backed up
+draft and stage again. Where `stage-check` is configured, `stage` refuses a draft that fails the
+handoffs repository's commit gates. It records the draft's "What follows this park" line, and
+`fleet-canonicals status` shows it beside the seat while it is stopped: `back at 06:00`, `on Jeremy`
+or `on <event>`. Parking while the hub is down is fine, but `$FLEET_STATE` is backed up
 nowhere, so **say in the handoff that it is still staged**.
 
 **Never use `Write` or `Edit` to reach a repository your Bash sandbox cannot write.** The test is
@@ -130,7 +132,6 @@ Four parts, as headings, in this order (skill `handing-over-work`), on one page 
 # project-a-canonical park, 2026-01-14 (20:14)
 
 **Parked 2026-01-14 20:14 EST.**
-Supersedes `2026-01-14-0930-project-a-canonical-park.md`.
 
 ## What follows
 **What follows this park: (1) refresh now.** The hub acts on it.
@@ -150,7 +151,7 @@ Supersedes `2026-01-14-0930-project-a-canonical-park.md`.
 Read the clock with its own command (`date +%H:%M`) before typing the header stamp; never estimate
 it. A stamp later than the staging moment dates the park before it happened. Write absolute times in
 the body ("committed at 18:32", not "earlier"), and cite when another document was written. A new
-file's name carries local `HHMM` after the date, as `stage` writes it.
+staged file's name carries local `HHMM` after the date, as `stage` writes it.
 
 ### State goes in the entry, and nothing is deferred to another handoff
 
@@ -161,7 +162,8 @@ still matters, put it in its entry; if it fits none, finish it, add an entry whe
 under "Not written elsewhere", or drop it.
 
 **Never send the successor to an earlier handoff**: not "the 13:17 handoff stands except where this
-one updates it", not a file name of an earlier park. Only the `Supersedes` line names another handoff.
+one updates it", not a file name of an earlier park. A handoff names no other handoff; Git history is
+the chain.
 
 ### Nothing the successor needs lives in scratch
 

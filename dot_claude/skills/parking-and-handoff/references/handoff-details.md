@@ -60,8 +60,8 @@ an edge the page does not cover. Headings follow the page's. Path:
   --help`, "configuration"). Handoffs are committed to it so they are versioned and read cold.
 - Draft under `$TMPDIR`, never under the shared temporary root (`/tmp/claude/`, `/private/tmp/claude/`
   on macOS): every sandboxed session can write there, so one session's draft can overwrite another's.
-- `stage` writes `YYYY-MM-DD-HHMM-<name>-park.md`, or `-checkpoint.md` with `--kind checkpoint`, and
-  never overwrites a staged file. Staging needs your Bash sandbox to write `$FLEET_STATE` (default
+- `stage` writes `YYYY-MM-DD-HHMM-<name>-park.md` into staging, or `-checkpoint.md` with `--kind
+  checkpoint`, and never overwrites a staged file; `place` puts it in the handoffs directory as `<name>.md`. Staging needs your Bash sandbox to write `$FLEET_STATE` (default
   `~/.local/state/fleet-canonicals`), not the handoffs repository. Where `stage-check` is configured,
   it runs the handoffs repository's commit gates on the draft and refuses with their findings.
 - A bare decision-record number is ambiguous where the handoffs repository cites several logs.
@@ -91,7 +91,7 @@ an edge the page does not cover. Headings follow the page's. Path:
   can be one such as "when the human starts the release work".
 - **`handoff --check` runs last** because a check at staging cannot see work done after the park.
 - **Deferral is gated.** Where the handoffs repository gates it, a draft that defers (a reference to
-  another handoff, outside the `Supersedes` line) is refused at `stage` and at the commit that places it.
+  another handoff) is refused at `stage` and at the commit that places it.
 - **Scratch.** A handoff cites no scratch path for anything its successor needs: not a session's
   scratch area, an exchange folder between sessions, nor `$TMPDIR`. A draft, review note, result or
   measurement the successor will read goes into a committed document first (its initiative's

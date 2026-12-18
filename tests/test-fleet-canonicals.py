@@ -421,6 +421,33 @@ def test_status_reports_each_session_state(fx):
     chk(r.rc == 1, "status exits non-zero when the fleet is not healthy", "status exit %s" % r.rc)
 
 
+def test_status_shows_what_follows_a_stopped_seat_s_park(fx):
+    # `stage` records the "What follows this park" line; `status` shows it beside a seat that is stopped, in
+    # one of three forms, and nothing for a seat that runs or a park that was a refresh.
+    def gamma():
+        r = fx.run("status", env=rost(fx))
+        return next((l for l in r.out.splitlines() if l.startswith("gamma-canonical")), ""), r.out
+
+    rec = fx.state / "gamma-canonical.follows"
+    chk("[follows:" not in gamma()[0], "a stopped seat with no record shows nothing", "gamma: %s" % gamma()[0])
+    for line, want in (("**What follows this park: (2) stop, back at 06:00.**", "[follows: back at 06:00]"),
+                       ("**What follows this park: (2) stop, brought back at 7:30 tomorrow.**", "[follows: back at 07:30]"),
+                       ("**What follows this park: (3) stop, no return planned.**", "[follows: on Jeremy]"),
+                       ("**What follows this park: (2) stop until Jeremy answers the question.**", "[follows: on Jeremy]"),
+                       ("**What follows this park: (2) stop, back when the CI run ends.**", "[follows: on the CI run ends]")):
+        rec.write_text(line + "\n")
+        got = gamma()[0]
+        chk(got.startswith("gamma-canonical") and "MISSING" in got and got.endswith(want),
+            "a stopped seat's line ends %s for: %s" % (want, line), "gamma: %s" % got)
+    rec.write_text("**What follows this park: (1) refresh now.**\n")
+    chk("[follows:" not in gamma()[0], "a refresh leaves nothing stopped, so nothing is shown", "gamma: %s" % gamma()[0])
+    rec.write_text("**What follows this park: (2) stop, back at 06:00.**\n")
+    (fx.state / "alpha-canonical.follows").write_text("**What follows this park: (2) stop, back at 06:00.**\n")
+    out = gamma()[1]
+    alpha = next((l for l in out.splitlines() if l.startswith("alpha-canonical")), "")
+    chk("[follows:" not in alpha, "a seat that is running shows no follows text, whatever the record says", "alpha: %s" % alpha)
+
+
 def test_dedupe_dry_run_targets_only_the_older_duplicate(fx):
     # dedupe must target the OLDER duplicate only, and must never touch a name with one session.
     out = fx.run("dedupe", "--dry-run", env=rost(fx)).out
@@ -587,7 +614,7 @@ def test_the_entry_points_claude_bin_resolves(fx):
         chk(p.stdout.rstrip("\n") == want, label, "claude_bin gave %r (rc=%s)" % (p.stdout, p.returncode))
 
 
-USAGE_SHA256 = "d9e1c37fccbab918ba730ebf64f512f1b0654f57197ca838531f3f15aa3b5dc6"
+USAGE_SHA256 = "78da0c7e3a7448d5bb20c54dd4defbd2e3c53dc6d5f8e62aef8c817a8b3fff87"
 
 
 def _help_run(*args):
@@ -607,7 +634,7 @@ def test_help_forms_print_the_usage_on_stdout(fx):
     # The text itself is the interface (callers and people read it), so it is pinned whole: the digest was that
     # of the usage the bash original printed, and a deliberate change to the help updates it with the text.
     digest = hashlib.sha256(first.encode("utf-8")).hexdigest()
-    chk(digest == USAGE_SHA256 and first.count("\n") == 429, "help prints the usage text the bash original printed",
+    chk(digest == USAGE_SHA256 and first.count("\n") == 435, "help prints the usage text the bash original printed",
         "help text differs from the pinned usage: sha256 %s, %d lines" % (digest, first.count("\n")))
     for args in ((), ("",), ("help",), ("-h",), ("--help",), ("help", "up"), ("-h", "--bogus")):
         rc, o, e = _help_run(*args)

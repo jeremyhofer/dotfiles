@@ -207,6 +207,8 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     when its transcript holds none, `?` when there is no transcript to read;
                     a seat's own kickoff is not counted). A live ad hoc session (`request adhoc`
                     below) gets an ADHOC line, which does not change the exit status
+                    A stopped seat whose last park recorded what follows adds `[follows: back
+                    at 06:00]`, `[follows: on Jeremy]` or `[follows: on <event>]`
   up | start [--dry-run] [--stub [reason] | --force [reason]] [--all | name...]
                     launch MISSING sessions as the fleet record declares them, each behind the
                     handoff freshness gate below (compared against the seat's most recent
@@ -274,29 +276,33 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
   stage <name> <content-file> [--kind park|checkpoint]
                     write a canonical's handoff into staging under the standard dated
                     name and point the canonical at it. The parking session supplies
-                    WHAT and FOR WHOM; the tool picks WHERE. Refuses content that does
-                    not supersede the canonical's current handoff, that lacks the handoff
-                    form (every part of forms.handoff.parts as a heading of level 2 to 4, in
-                    order, none empty; at most max_lines lines; skill handing-over-work), that
-                    is a park (not --kind checkpoint) with no "What follows this park: (1|2|3)"
-                    line `follow` can read, or that the configured stage-check refuses, and
-                    never overwrites. A draft that is not in the form is refused with every
-                    problem listed, and a list of the parts that is missing refuses too.
-  place [--dry-run] [--accept-broken-chain [FILE]]
-                    copy staged handoffs into the configured handoffs directory, commit
-                    each on its own there, oldest first, when place-commit is on (never
-                    push), then repoint any canonical whose pointer names a copy placed,
-                    keeping its set-at stamp. Run by the hub, or whichever session can
-                    write that directory. A handoff the repository refuses to commit (a
-                    commit gate) is taken back and stays in staging, with any successor
-                    staged beside it (NOT-PLACED); the others are placed.
-                    Refuses a handoff whose predecessor resolves nowhere (BROKEN-CHAIN; the
-                    handoffs-search tree and the first-launch stub folder are searched).
-                    --accept-broken-chain places such handoffs anyway; given a FILE name
-                    (repeatable) it accepts only that missing predecessor, so any other
-                    gap still refuses. Also leaves non-handoff drafts for a judgment call (NEEDS-JUDGMENT);
-                    any of the three makes the exit status 1. A staged handoff edited after its
-                    placement is placed again (re-placed) when the placed copy is clean
+                    WHAT and FOR WHOM; the tool picks WHERE. Refuses content that lacks
+                    the handoff form (every part of forms.handoff.parts as a heading of
+                    level 2 to 4, in order, none empty; at most max_lines lines; skill
+                    handing-over-work), that is a park (not --kind checkpoint) with no
+                    "What follows this park: (1|2|3)" line `follow` can read, or that the
+                    configured stage-check refuses, and never overwrites. A park also
+                    records that line for the seat ($FLEET_STATE/<name>.follows), which
+                    `status` shows beside a stopped seat: "back at 06:00", "on Jeremy"
+                    or "on <event>". A draft that is not in the form is refused with
+                    every problem listed, and a list of the parts that is missing refuses
+                    too.
+  place [--dry-run]
+                    copy each staged handoff into the configured handoffs directory as
+                    <name>.md, replacing the one before (Git keeps it), and commit each
+                    on its own there, oldest first, when place-commit is on (never
+                    push), then repoint any canonical whose pointer names a copy placed
+                    at that file, keeping its set-at stamp. Run by the hub, or whichever
+                    session can write that directory. A handoff the repository refuses
+                    to commit (a commit gate), or whose <name>.md has uncommitted
+                    changes, is taken back and stays in staging, with any later handoff
+                    of the same seat staged beside it (NOT-PLACED); the others are
+                    placed. Handoffs placed earlier under dated names stay where they
+                    are, and a pointer naming one still resolves. Also leaves
+                    non-handoff drafts for a judgment call (NEEDS-JUDGMENT);
+                    either of the two makes the exit status 1. A staged handoff edited
+                    after a placement under its dated name is placed again (re-placed) there
+                    when the placed copy is clean
                     and its latest commit is a placement; otherwise NEEDS-JUDGMENT. Then removes each staging copy that
                     is no longer needed: its content is in a commit of its placed copy
                     and no pointer names it. Every other staging copy stays, counted.
@@ -1520,26 +1526,38 @@ def is_canonical_handoff(base: str, names: list) -> bool:
     return False
 
 
-def predecessors(path: str) -> list:
-    """The `*.md` names in backticks on a "Supersedes" line among a file's first 15 lines, as bare
-    names, sorted and without repeats. Prose that merely uses the word is not such a line."""
-    found = set()
-    try:
-        with open(path, "rb") as fh:
-            lines = [fh.readline() for _ in range(15)]
-    except OSError:
-        return []
-    for raw in lines:
-        line = raw.decode("utf-8", "surrogateescape").rstrip("\n")
-        # A Supersedes line, not prose that uses the word: "supersedes" opens the line (after list or
-        # emphasis marks) or a sentence (`**Parked.** Supersedes `x.md`.`), and a backticked name
-        # follows it directly. Names count from there on, never ones earlier on the line.
-        lead = re.search(r"(?:^[\s>*_#-]*|[.!?*_]\s+)supersedes\s+`", line, re.I | re.A)
-        if not lead:
-            continue
-        for m in re.finditer(r"`[^`]+\.md`", line[lead.end() - 1:]):
-            found.add(m.group(0).replace("`", "").rsplit("/", 1)[-1])
-    return sorted(found, key=collate_key)
+STAGED_NAME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{4}-(.+)-(?:park|checkpoint)\.md", re.S)
+
+
+def seat_of(base: str, names=None) -> str:
+    """The canonical a staged handoff's dated name belongs to, "" when it is no handoff name. With NAMES
+    (the declared canonicals) the longest name that fits wins, so a name that is the start of another
+    does not claim its files; without them the shape `stage` writes is read."""
+    if names:
+        fits = [n for n in names if n and re.fullmatch(
+            r"[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{4}-" + re.escape(n) + r"-.*\.md", base, re.S)]
+        return max(fits, key=len) if fits else ""
+    m = STAGED_NAME.fullmatch(base)
+    return m.group(1) if m else ""
+
+
+def placed_name(seat: str) -> str:
+    """The one file a seat's handoff is placed in, replaced by each placement; Git keeps the earlier ones."""
+    return seat + ".md"
+
+
+def placed_copy(tree, base: str, staged: str, dest: str):
+    """Where a staged handoff already is, or None. A copy under its own dated name in the handoffs tree
+    (the way handoffs were placed before there was one file for each seat) counts; so does the seat's
+    one file in DEST when some commit of it holds exactly this content."""
+    p = tree.first(base)
+    if p is not None:
+        return p
+    seat = seat_of(base)
+    one = "%s/%s" % (dest, placed_name(seat)) if seat and dest else ""
+    if one and os.path.isfile(one) and in_placed_history_one(staged, one):
+        return one
+    return None
 
 
 # ---- git, for the placing verbs ---------------------------------------------------------------------
@@ -1668,7 +1686,9 @@ def unplaced_handoffs(handoffs_search: str) -> list:
     if not staged:
         return []
     tree = tree_of(handoffs_search)
-    return [n for n in staged if tree.first(n) is None and not declares_placed(staging_dir() + "/" + n)]
+    dest = handoff_config()[0]
+    return [n for n in staged if not declares_placed(staging_dir() + "/" + n)
+            and placed_copy(tree, n, staging_dir() + "/" + n, dest) is None]
 
 
 # ---- the verbs -----------------------------------------------------------------------------------------
@@ -1726,7 +1746,7 @@ def cmd_status() -> int:
     unhealthy = 0
     for name in expected_names():
         line = report_line(name, rows)
-        out(line + "\n")
+        out(line + follows_suffix(name, line) + "\n")
         if any(w in line for w in ("MISSING", "DUPLICATE", "LIVE-UNLISTED", "UNKNOWN", "LISTED-STOPPED", "STARTING")):
             unhealthy = 1
     for line in adhoc_lines(rows):
@@ -1833,6 +1853,9 @@ def prune_staging(dry: int) -> None:
     items = []
     for base in staged_files():
         placed = tree.first(base) if tree is not None else None
+        seat = seat_of(base)
+        if placed is None and seat and _hdir and os.path.isfile("%s/%s" % (_hdir, placed_name(seat))):
+            placed = "%s/%s" % (_hdir, placed_name(seat))
         if placed is None or base in named:
             continue
         items.append((base, staging + "/" + base, placed))
@@ -2032,23 +2055,13 @@ def place_message(fresh: list, again: list) -> str:
 
 
 def cmd_place(args: list) -> int:
-    dry = accept = 0
-    accept_names: list = []     # --accept-broken-chain NAME: only these predecessors may be missing
+    dry = 0
     i = 0
     while i < len(args):
         a = args[i]
         i += 1
         if a == "--dry-run":
             dry = 1
-        elif a == "--accept-broken-chain":
-            # A following word that is not an option names one predecessor to accept; none accepts all.
-            if i < len(args) and not args[i].startswith("-"):
-                accept_names.append(args[i].rsplit("/", 1)[-1])
-                i += 1
-            else:
-                accept = 1
-        elif a.startswith("--accept-broken-chain="):
-            accept_names.append(a.split("=", 1)[1].rsplit("/", 1)[-1])
         else:
             die("place: unknown argument %s" % a)
     staging = staging_dir()
@@ -2126,33 +2139,7 @@ def cmd_place(args: list) -> int:
         out("NEEDS-JUDGMENT  %s  (not a declared canonical's dated handoff; place it by hand)\n" % base)
         left = 1
 
-    # Resolve the chain to a fixpoint. A predecessor counts as resolved if it is anywhere in the
-    # handoffs-search tree, or is being placed in this same run -- so removing one broken handoff can
-    # break a successor that leaned on it, which is why this loops until nothing changes. A pass walks
-    # the list as it stood when the pass began, but each test reads the list as it stands.
     cur = list(cands)
-    changed, reported = True, []
-    tree = tree_of(prog)
-    preds: dict = {}
-    while changed:
-        changed = False
-        for base in list(cur):
-            if base not in preds:
-                preds[base] = predecessors("%s/%s" % (staging, base))
-            # The first-launch stub `init` writes is outside the handoffs tree, and a seat's first park
-            # names it, so a predecessor in the stub folder is resolved.
-            missing = [p for p in preds[base] if p not in cur and tree.first(p) is None
-                       and not os.path.isfile("%s/%s" % (stub_dir(), p))]
-            if not missing:
-                continue
-            if base not in reported:
-                out("BROKEN-CHAIN    %s  supersedes %s, which resolves nowhere in %s\n"
-                    % (base, " ".join(missing), prog))
-                reported.append(base)
-            if accept == 0 and any(p not in accept_names for p in missing):
-                cur = [x for x in cur if x != base]
-                left = 1
-                changed = True
 
     placing = [x for x in cur if x]
     if not placing:
@@ -2166,7 +2153,7 @@ def cmd_place(args: list) -> int:
             if base in replacing:
                 out("would re-place  %s -> %s/  (edited in staging after placement)\n" % (base, dest))
             else:
-                out("would place     %s -> %s/\n" % (base, dest))
+                out("would place     %s -> %s/%s\n" % (base, dest, placed_name(seat_of(base, names))))
         prune_staging(dry)
         return left
 
@@ -2180,14 +2167,19 @@ def cmd_place(args: list) -> int:
     refused: list = []   # left in staging this run
     lock_msg = ""
     for base in sorted(placing):
-        gone = [p for p in preds.get(base, []) if p in refused]
+        seat = seat_of(base, names)
+        # An earlier handoff of the same seat that was not placed holds this one back: placed first, this
+        # one would be replaced by the older one at the next place.
+        gone = [p for p in refused if seat_of(p, names) == seat and p < base]
         if gone:
-            out("NOT-PLACED      %s  (supersedes %s, which was not placed; it stays in staging)\n"
-                % (base, " ".join(gone)))
+            out("NOT-PLACED      %s  (an earlier handoff of %s, %s, was not placed; it stays in staging)\n"
+                % (base, seat, " ".join(gone)))
             refused.append(base)
             left = 1
             continue
-        target = "%s/%s" % (dest, base)
+        # The seat's one file, replaced by each placement; a staged copy edited after it was placed
+        # under a dated name (a handoff placed before there was one file for each seat) goes back there.
+        target = "%s/%s" % (dest, base if base in replacing else placed_name(seat))
         before = None    # what the target held before this run (None: it did not exist)
         if os.path.isfile(target) and not os.path.islink(target):
             try:
@@ -2196,6 +2188,13 @@ def cmd_place(args: list) -> int:
             except OSError:
                 before = None
         saved = {target: before}
+        if commit == 1 and before is not None \
+                and git_capture(["-C", repo, "diff", "--quiet", "HEAD", "--", target])[0] != 0:
+            out("NOT-PLACED      %s  (%s has uncommitted changes that placing would lose; commit or "
+                "discard them; it stays in staging)\n" % (base, target))
+            refused.append(base)
+            left = 1
+            continue
         if not cp_file("%s/%s" % (staging, base), target):
             place_rollback(saved, "", [])
             out("NOT-PLACED      %s  (could not copy it into %s; it stays in staging)\n" % (base, dest))
@@ -2246,11 +2245,14 @@ def cmd_place(args: list) -> int:
         if cd_pwd_p(dirname(target)) != staging_abs:
             continue
         stamp = handoff_set_at(pname) or ""
+        # The pointer always names the seat's one file (a copy edited in staging after a dated placement
+        # names that dated file, where it was put back).
+        placed = base if base in replacing else placed_name(seat_of(base, names))
         # The write's status is that of its last command, so an empty stamp fails it, as it did.
-        ok = write_text(ptr, "%s/%s\n%s" % (dest, base, "# set-at %s\n" % stamp if stamp else ""))
+        ok = write_text(ptr, "%s/%s\n%s" % (dest, placed, "# set-at %s\n" % stamp if stamp else ""))
         if not ok or not stamp:
             die("place: could not rewrite the pointer %s" % ptr)
-        out("repointed       %s -> %s/%s (set-at kept)\n" % (pname, dest, base))
+        out("repointed       %s -> %s/%s (set-at kept)\n" % (pname, dest, placed))
     if lock_msg:
         die(lock_msg)
     prune_staging(dry)
@@ -2358,6 +2360,56 @@ def follow_line_fault_of(lines: list) -> tuple:
     return mod.follow_line_fault(lines), mod.FOLLOW_LINES
 
 
+def follows_path(name: str) -> str:
+    return "%s/%s.follows" % (FLEET_STATE, name)
+
+
+def follows_record(name: str, lines: list) -> None:
+    """Record what follows a park: the draft's "What follows this park" line, as `follow` reads it, in
+    one file for the seat, replaced by each park. `status` shows it for a seat that is stopped. A line the
+    queue cannot read leaves the old record alone (the form check has refused a park without one)."""
+    mod = queue_module()
+    hits = mod.follow_line_hits(lines) if mod is not None and hasattr(mod, "follow_line_hits") else []
+    if len(hits) == 1 and not write_text(follows_path(name), hits[0][1] + "\n"):
+        err("note     could not record what follows the park in %s\n" % follows_path(name))
+
+
+FOLLOW_TIME = re.compile(r"(?<![0-9:])([01]?[0-9]|2[0-3]):([0-5][0-9])(?![0-9:])")
+FOLLOW_HUMAN = re.compile(r"\b(?:jeremy|the human)\b", re.I)
+FOLLOW_EVENT = re.compile(r"\b(?:until|when|after|once|on)\s+(.+)", re.I)
+
+
+def follows_summary(line: str) -> str:
+    """How a recorded "What follows this park" line reads in `status`: "back at 06:00" for a stop with a
+    time, "on Jeremy" for one that waits for him (or for a stop with no return planned), "on <event>" for
+    another event; "" for a refresh, which leaves nothing stopped."""
+    m = re.match(r"\*\*What follows this park: \(([123])\)(.*)$", line)
+    if not m or m.group(1) == "1":
+        return ""
+    rest = re.sub(r"[*_`]", "", m.group(2))
+    rest = re.sub(r",?\s*held:.*$", "", rest).strip(" .,;:-")
+    t = FOLLOW_TIME.search(rest)
+    if m.group(1) == "2" and t:
+        return "back at %02d:%s" % (int(t.group(1)), t.group(2))
+    if m.group(1) == "3" or FOLLOW_HUMAN.search(rest):
+        return "on Jeremy"
+    e = FOLLOW_EVENT.search(rest)
+    event = (e.group(1) if e else re.sub(r"^(?:stop\w*|brought back|back)\b[ ,:;-]*", "", rest, flags=re.I)).strip(" .,;:-")
+    event = event if len(event) <= 40 else event[:37].rstrip() + "..."
+    return "on %s" % (event or "an event")
+
+
+def follows_suffix(name: str, line: str) -> str:
+    """What `status` adds after a stopped seat's line: where it is, or "" for a seat that runs, a refresh,
+    or no record."""
+    if not any(w in line for w in ("MISSING", "LISTED-STOPPED", "off (on demand)")):
+        return ""
+    text = read_text(follows_path(name))
+    first = (text or "").split("\n", 1)[0]
+    summary = follows_summary(first)
+    return "  [follows: %s]" % summary if summary else ""
+
+
 def cmd_stage(args: list) -> int:
     kind, name, src = "park", "", ""
     i = 0
@@ -2411,12 +2463,6 @@ def cmd_stage(args: list) -> int:
             "moved. Fix the draft and stage again."
             % (src, "\n".join("  - " + p for p in problems), ", ".join(parts), follow_note))
 
-    prev = read_pointer(name)
-    if prev:
-        if basename(prev) not in predecessors(src):
-            die("stage: %s does not supersede %s's current handoff.\n  Add this line near the top of it:  "
-                "Supersedes `%s`." % (src, name, basename(prev)))
-
     # THE HANDOFFS REPOSITORY'S GATES, RUN NOW. `place` commits there, and its commit hooks refuse what
     # they refuse; met at `place`, a refusal lands on the hub and holds every handoff staged with it.
     # Run here, it reaches the session that wrote the draft while the draft is still its own to fix. A
@@ -2445,6 +2491,8 @@ def cmd_stage(args: list) -> int:
     if not cp_file(src, dest):
         die("stage: could not write %s" % dest)
     handoff_set(name, dest)
+    if kind == "park":
+        follows_record(name, lines)
     hub = config_value("FLEET_HUB", "hub")
     out("staged          %s\npointer         %s -> it\nplace it with   fleet-canonicals place%s\n"
         % (dest, name, " (run by %s)" % hub if hub else ""))
