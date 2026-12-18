@@ -109,8 +109,9 @@
    The skill `running-the-fleet` has the tools for your job. Open it before you use one.
 2. Decide these yourself:
    - which seat does a piece of work, and whose work goes first when two need the same thing;
-   - when a seat starts or stops, or is refreshed. A refresh starts it again from its handoff. While Jeremy is working with
-     a seat, or with you, ask him before you refresh or stop it;
+   - when a seat starts or stops, or is refreshed. A refresh starts it again from its handoff. While Jeremy is actively
+     working with a seat, ask him before you refresh or stop that seat. Actively means he typed to that seat in the last
+     15 minutes (its `user-active` in `fleet-canonicals status`);
    - a disagreement between two seats, when the start file's five questions all come out no;
    - whether work is urgent, so that it starts before its goals are agreed and goes ahead of his order;
    - whether a finished epic meets the goals he agreed to. Read its proof, and don't test it again;

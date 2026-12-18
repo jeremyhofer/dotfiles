@@ -56,7 +56,8 @@ order). Where the machine has a skill for alerts or for CI runs, use it for thos
   the last 5 minutes, unless the seat recorded its handoff after that prompt.
 - `refresh` starts a seat again from its handoff, and `up` starts one that is missing. Both are behind the handoff gate: a seat
   that did not park is refused. Skill `canonical-takeover` has the sequence. Never pass `--force` or `--stub` yourself.
-- While the human is working with a seat, ask the human before you refresh or stop it.
+- While the human is actively working with a seat, ask the human before you refresh or stop that seat. Actively means the
+  human typed to that seat in the last 15 minutes: its `user-active` in `fleet-canonicals status`.
 - A seat with `canonicalAutostart: false` is not started by a bare `up`. Name it.
 
 ## 3. Follow a seat that is parking
