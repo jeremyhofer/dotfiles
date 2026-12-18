@@ -65,7 +65,9 @@ What a private layer must do:
 - Drop the kb config template and any apply step that runs `fleet-repo link`.
 - Remove what the old tool left on each machine: the deployed `~/.config/kb/config.toml`, and each
   `CLAUDE.local.md` symlink it made at a repository root (a dangling link now names a file no
-  tool writes). Remove the deployed `~/.local/bin/kb` if the apply does not.
+  tool writes). The base's apply removes the deployed `~/.local/bin/kb` and
+  `~/.claude/skills/kb-tier0-writes` itself.
+- Drop `kb-tier0-writes` from the machine's `skipSkills`, where it is listed: it is inert now.
 - Drop `kb-tier0-writes` from any list of skills that read a `~/.dotlocal/skills/` fragment, and
   delete that fragment.
 
