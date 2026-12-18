@@ -4,6 +4,7 @@ This page is the standard for a register in the new form: a folder for each entr
 each part. Here it replaces `SKILL.md`, which keeps the form of a register that hasn't moved. The
 clean start, the one-time move to this form, is on the page `clean-start.md` beside this one. The
 register's README holds only what is true of it, such as its prefix, and doesn't repeat this page.
+Page `new-form-readings.md` answers five questions from a cold read.
 
 "The human" is the person the work is for. A private layer may name them, and name the director, the
 seat that coordinates the others (`~/.dotlocal/skills/register-standard.md`). A seat is a
@@ -137,33 +138,16 @@ until it is done or dropped.
     included, and says why. For each register that changed, the director asks them whether Now is still
     right. `fleet-readout` prints all of this but the reasons. No report says how long an entry took.
 
-## How to read five lines
-
-Each answers a question that a cold read of the standard raised. The standard's text stays as it is.
-
-- **Line 11, "the top of Now".** It doesn't break line 8 or line 9. It applies only when the human
-  calls the work urgent, so the human is the one who changes the order. The limit of two holds,
-  because line 11 sets the current entry to `queued` first.
-- **Line 7, `asks`.** `asks` is a tool that holds the questions for the human, each naming its entry.
-  Where it isn't installed yet, write the question in the entry's `state.md`.
-- **Lines 3 and 12, "weeks it is worth".** It is the human's own estimate. The seat compares it with
-  the calendar weeks since the entry first went `active`. It is a check for the seat, not a figure
-  in the weekly report of line 18.
-- **Line 9, "the highest one in the file".** The first line from the top: Now, then Next, then Later.
-- **Line 3, "build nothing for a new entry".** It doesn't conflict with line 10 of the clean start,
-  which makes the first two entries in Now active. At the clean start the sitting agrees the goals of
-  the entries in Now, so those two have agreed goals when they go active.
-
 ## The shape the check reads
 
-`register-lint` reads these files by their labels, so write each label as shown.
+`register-lint` reads these files by their labels, so write each as shown.
 
 - **`state.md`** starts with `# <id>: <title>`. Then a line for each item of line 3, the goals' item
   split into three, each starting with its label: `- **What:**`, `- **Wanted:**`, `- **Goals:**`, `- **Non-goals:**`,
   `- **Agreed:**`, `- **Status:**`, `- **Parts:**` with one sub-line per part, `- **Where it
   stands:**` and `- **Done when:**`. `register-lint` refuses an entry with no goals, none for
   `Done when:`, or a status outside the seven. Goals not yet agreed are still written, and
-  `Agreed:` says they are not. A new entry's id comes from `register next`, with no id.
+  `Agreed:` says they are not.
 - **The status** is the first word of a `Status:` line. The rest of the line is free: whom a
   `blocked` entry waits on and since when, what would bring a `held` one back, why one was
   `dropped`, how often a `standing` one is looked at.
