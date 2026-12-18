@@ -25,6 +25,7 @@ for a refresh:
    not). An agent-scratch folder is named for a session's temporary root; name it in the handoff.
    Where nothing is listed, say nothing. Nothing else sends this report: this step is its only reader.
 
-A peer that receives the hold keeps what it would have sent and sends it after the announcement.
+The hold notice asks each peer to do something (hold its messages), so it is sent; a message that only
+says a seat parked is not (skill `fleet-messaging`, section 7). A peer that receives the hold keeps what it would have sent and sends it after the announcement.
 Neither message needs a reply. Where sessions cannot message each other, there is nothing to hold,
 and this does not apply.

@@ -23,7 +23,7 @@ A part means the same in every form.
 - **Why**: what the work is for, with the human's own words if they spoke about it.
 - **Done when**: what will be true at the end, so that someone can check it. Name each project and machine it must reach.
 - **Limits**: what the work may change, and what it must leave alone.
-- **Entry**: the id of the register entry the work belongs to.
+- **Entry**: the id of the register entry the work belongs to. With no register, the one committed file that holds the work's state, as for Read first.
 - **Left out**: what the plan won't do.
 - **Steps**: in order, with who does each.
 - **Result**: what is true now, for each "done when".
@@ -61,7 +61,7 @@ Each thing is checked once, by one named session, which writes down the proof. T
 
 - Whoever builds it tests it, sees it working, and writes the proof.
 - Whoever ordered it reads the proof, and confirms that the result is what was asked for. They don't run the tests again.
-- The coordinating session, where there is one, checks that the result of a big piece of work meets the human's goals.
+- The coordinating session (the hub of skill `fleet-messaging`: the director, or the seat that coordinates across projects), where there is one, checks that the result of a big piece of work meets the human's goals.
 - The human never has to check work for correctness.
 
 Check again only when the proof is missing, when something has changed since, or when the result looks wrong.
@@ -69,7 +69,7 @@ Check again only when the proof is missing, when something has changed since, or
 A fresh subagent that didn't do the work reads three things, and nothing else: a major design, a change that affects other
 projects, and the end of a big piece of work.
 
-- A major design, before it goes to the human or is built: the `critic`. A design is major when it needs a full decision record.
+- A major design, before it goes to the human or is built: the `critic`. A design is major when it needs a decision record filed in `docs/adr/` (skill `project-documentation`).
   An old decision that is only written again in a new form needs no reader.
 - A change that alters how something works for other projects, before it lands: the `critic`. If the change is only text that
   other sessions follow, use the `cold-reader` instead.
@@ -100,18 +100,19 @@ The cost is known and accepted: a small mistake will sometimes get through.
   - A small change whose result you can see directly needs no deliberate break.
   - Security, data that could be lost, money and releases need more. There, break it yourself before you rely on the check, in the
     smallest way that it has to catch.
-- A check that takes seconds runs at every commit, and one that takes minutes runs before the change lands. Only the slowest
-  waits for the nightly run. Don't make one check wait behind another: when the first fails, the second doesn't run, and nobody
+- A check that takes under 60 seconds runs at every commit. One that takes longer runs before the change lands. Only a check
+  that cannot run at either point waits for the nightly run (in the dotfiles base: the mutant tests and the input audit).
+  The 60 seconds is the line `tests/coverage.map` and `tests/apply-suites.py` use for the fast and the slow tier. Don't make one check wait behind another: when the first fails, the second doesn't run, and nobody
   is told.
 
 ## What the tools check
 
-A tool sees that a part is there, and not that it is true. The one named check judges that.
+A tool sees that a part is there, and not that it is true. The one named session that checks each thing (above) judges that.
 
 - `fleet-canonicals stage` refuses a handoff with a part missing or empty, or with more than 40 lines. It also refuses a park with no
-  "What follows this park" line that `follow` can read. A checkpoint needs no such line.
-- `register-lint` refuses an active entry with no real "done when", and a closed one with no real proof, from the date that the
-  register's README sets. Text that is only `none`, `TBD` or `n/a` is not real.
+  "What follows this park" line that `fleet-canonicals follow` can read (the hub's command that acts on a park). A checkpoint needs no such line.
+- `register-lint` refuses an active entry with no real "done when", and a closed one with no real proof, from the date on the register README's line
+  `Done when and proof required from: YYYY-MM-DD`. Text that is only `none`, `TBD` or `n/a` is not real.
 - `claude-dispatch-hook` refuses a dispatch whose prompt lacks the words "Done when", where the domain's settings turn that on.
   It does not see the prompts that a Workflow script starts, or a later message to a running subagent.
 - `fleet-readout` shows each seat's "Next step", for a handoff that has every part.

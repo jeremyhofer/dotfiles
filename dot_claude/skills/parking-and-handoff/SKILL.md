@@ -7,7 +7,13 @@ description: Use when a session is stopping, pausing, handing over, or being rec
 
 Terms: **Canonical**: a long-lived, named session that owns one project. **Hub**: the canonical that
 places handoffs (the `hub` key of `fleet-canonicals`' config), usually the director, else the one the
-domain's half names; where none runs, the human places. **Handoff**: a dated file that tells a cold successor what it
+domain's half names; where none runs, the human places. **Domain's half**: the file
+`~/.dotlocal/skills/parking-and-handoff.md`, this skill's private part; without it this skill is whole.
+**Handoffs directory** (`<handoffs>` below): the `handoffs` key of `fleet-canonicals`' config, the
+repository that holds each seat's handoff. **`$FLEET_STATE`**: where `fleet-canonicals` keeps pointers
+and staging (default `~/.local/state/fleet-canonicals`). **Tracker**: the work register where the
+project has one (skill `register-standard`), else the one committed file named under "Read first"; "the
+register" and "tracker entry" mean it. **Handoff**: a dated file that tells a cold successor what it
 needs. **Pointer**: the record of the handoff the next launch reads (`fleet-canonicals handoff <name>`
 prints it, `--set <path>` records it). **The human**: the person who decides; only they approve.
 
@@ -34,12 +40,13 @@ impede wrapping up", not "never compact": a `/compact` or trim the human asks fo
 
 ## Checkpointing is not parking, and most pauses are checkpoints
 
-- A usage window, a break, the end of a working day: **checkpoint**, preserving the work while the
-  session continues. Finish, update the tracker, commit, start nothing new, leave the session up.
+- A usage window, a break, the end of a working day with the session left up: **checkpoint**,
+  preserving the work while the session continues. Finish, update the tracker, commit, start nothing new, leave the session up.
   **Commit is the step that matters**: it makes any stop safe.
 - A deliberate recycle or a handover: **park**, ending the session so a successor takes over. Take
-  all five steps. A park at the end of the day, or at the human's word to stop, ends in a stop, not
-  a refresh. Before an idle gap longer than the prompt-cache lifetime, shed context depth instead.
+  all five steps. A park at the end of the day (the session is to end), or at the human's word to stop,
+  ends in a stop, not a refresh. Before an idle gap longer than the prompt-cache lifetime (one hour on
+  a subscription), shed context depth instead.
 
 ## The five steps
 
@@ -51,7 +58,7 @@ every turn of a background session. Update the tracker before the commit.
    just surfaced: write it as a one-line next-session item.
 
    **Leave any worktree this session entered**: a canonical parks from its primary checkout
-   (`canonicalLaunchDir`). Merge the branch if done (skill `working-in-worktrees`), or keep it and say
+   (the directory its declared launch starts in, `canonicalLaunchDir` in the fleet record). Merge the branch if done (skill `working-in-worktrees`), or keep it and say
    so in its tracker entry; then `ExitWorktree` either way. Left undecided, the stop can fail
    (`references/refresh-stop-and-close.md`, "A worktree wedges the stop").
 
@@ -74,13 +81,14 @@ every turn of a background session. Update the tracker before the commit.
    questions, findings, promises, "later" items, unverified claims, changes not applied on every
    machine that consumes them, replies you owe. Each goes to its tracker entry, a decision record or a
    committed file (where a project has no register, one file named under "Read first"); only what fits
-   none goes under "Not written elsewhere". Add any friction you met to the Friction entry in the register
+   none goes under "Not written elsewhere". Record a reply you owe; do not write it now, since step 1
+   starts nothing new. Add any friction you met to the Friction entry in the register
    (skill `register-standard`, `references/friction.md`). **Nothing lives only in chat.**
 
-2. **Update the work-tracker entries you touched**, including those from step 1b.
+2. **Update the tracker entries you touched**, including those from step 1b.
 
 3. **Commit everything**, then push only where the repository's push policy allows. Where it needs
-   the human first, commit and stop.
+   the human first, commit and do not push; a park still takes steps 4 and 5.
 
 4. **Write or refresh the handoff and record it as the pointer**, when recycling or handing over.
    It is not ready until `fleet-canonicals handoff --check <name>` prints `READY`. A pause that ends
@@ -103,14 +111,14 @@ handoff there: `references/placing-and-pointers.md`.
 and run `fleet-canonicals stage <seat> <file> [--kind checkpoint]`. The tool puts it in its place and tells the director, so don't send a message. Run the check below,
 then end your turn. It copies the draft to
 `$FLEET_STATE/handoff-staging/` and records the pointer. A refusal means nothing was staged: fix the
-draft and stage again. Where `stage-check` is configured, `stage` refuses a draft that fails the
-handoffs repository's commit gates. It records the draft's "What follows this park" line, and
+draft and stage again. Where `stage-check` is configured (a check the domain sets, run on the draft at `stage`), `stage`
+refuses a draft that fails the handoffs repository's commit gates. It records the draft's "What follows this park" line, and
 `fleet-canonicals status` shows it beside the seat while it is stopped: `back at 06:00`, `on Jeremy`
 or `on <event>`. Parking while the hub is down is fine, but `$FLEET_STATE` is backed up
 nowhere, so **say in the handoff that it is still staged**.
 
-**Never use `Write` or `Edit` to reach a repository your Bash sandbox cannot write.** The test is
-whether the human intended the block, not whether the gate let you.
+**Never use `Write` or `Edit` to reach a repository your Bash sandbox cannot write.** A sandbox refusal is the
+block, whatever a tool lets through.
 
 **Cite every decision record with its log's prefix** (`ACME-ADR-0015`, not `ADR-0015`) where the
 handoffs repository cites several logs. **Type a pointer path; never resolve it with a glob.**
@@ -168,9 +176,9 @@ It opens exactly `**What follows this park: (N)` and names one of three:
 
 For example: `**What follows this park: (2) stop, brought back up tomorrow morning.**`
 
-**A seat the human is working with live says so on the line** and in every report to the hub:
-`**What follows this park: (1) refresh now, held: the human is working live with this seat.**` A prose
-note does not count: the hub follows the line.
+**A seat the human is working with live says so on the line, whichever of the three it names,** and in
+every report to the hub: `**What follows this park: (1) refresh now, held: the human is working live
+with this seat.**` A prose note does not count: the hub follows the line.
 
 **A refresh is for a seat that keeps working now.** A park at the end of the day, or at the human's
 word to stop, is (2) or (3), never (1). Where the hub acts on parks, `stage` tells it, and you
@@ -180,6 +188,7 @@ send nothing more. Where the human acts on them, or the seat may request its own
 ## When the coordinating seat parks
 
 Before its refresh it tells every live canonical to hold messages for it: `references/coordinating-seat.md`.
+That hold notice asks each peer to act, so it is sent; it is not a park message and does not say the park is done.
 
 ## Closing the outgoing session
 
