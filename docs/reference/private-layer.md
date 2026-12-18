@@ -749,12 +749,10 @@ the `probe-marker=` token from `git-leak-policy` to prove the guard refuses it.
 `~/Devel/mani.yaml`, the domain's repository set and the declarations about each repository:
 [`fleet-manifest.md`](fleet-manifest.md).
 
-A seat's standing context is `canonicalContext:`, the ABSOLUTE path of a seat record in the domain's
-notes repository. The launcher reads the path as written and refuses a relative one, so the layer
-renders it from the machine's own data. The base reads no notes-tool config (the old `kb` config
-under `~/.config/kb/`, with its `root`) and no `KB_ROOT`, and it has no `kbDomain:` key or
-`fleet-repo link` verb: a layer that still carries any of them drops them (the changelog entry of
-2026-12-18).
+A seat's own text is its duties file: the file `canonicalDuties:` names, relative to the seat-settings
+root. The base reads no notes-tool config (the old `kb` config under `~/.config/kb/`, with its `root`)
+and no `KB_ROOT`, and it has no key for a seat's own record, no `kbDomain:` key and no `fleet-repo link` verb: a
+layer that still carries any of them drops them (the changelog entry of 2026-12-18).
 
 A project's own Claude Code settings, such as the extra directories its sessions may write, live in
 one plain JSON file per project, in settings.json's own shape, which the project's entry points at:

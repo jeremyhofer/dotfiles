@@ -32,7 +32,7 @@ Entries are newest first.
 
 ---
 
-## 2026-12-18 (ACTION: the `kb` tool, its skill and `fleet-repo link` are gone; `canonicalContext:` is an absolute path)
+## 2026-12-18 (ACTION: the `kb` tool, its skill and `fleet-repo link` are gone; `canonicalContext:` is gone too)
 
 ACTION for a private layer. The old knowledge base is retired from the base, and so is everything
 that read its root.
@@ -49,18 +49,20 @@ What went:
   and exit 1, so a stale key is reported rather than ignored.
 - `KB_ROOT` and the kb config file (`~/.config/kb/config.toml`) as inputs to `fleet-canonicals`. The
   launcher no longer reads either.
-
-What changed: `canonicalContext:` is the ABSOLUTE path of the seat's record. It used to be a path
-relative to the knowledge base's root. `fleet-canonicals` now reads it as written. A relative path
-refuses the launch with a message naming `canonicalContext` and the path, and so does a declared
-record that does not exist. `fleet-decl --check` reports `[canonicalContext-value]` for a relative
-or `~`-relative path. A record that declares a relative path therefore stops every launch of that
-seat until the layer renders it absolute.
+- The `canonicalContext:` manifest key, the path of a seat's own record. `fleet-decl --check` no
+  longer knows it: a project that still declares it gets `[unknown-key] <project>:
+  canonicalContext is not a declaration this fleet reads (typo?)` and exit 1, as for `kbDomain:`,
+  and `[canonicalContext-value]` is gone. `fleet-canonicals` no longer appends a record to a seat's
+  file, and `list` no longer shows a `[seat record: ...]` column. A seat's own text has one home: the
+  duties file `canonicalDuties:` names, relative to the seat-settings root. A seat with a role, or a
+  duties file where any seat has a role, still gets one file in `--append-system-prompt-file`: its
+  role's lines, then its duties.
 
 What a private layer must do:
 
-- Render each seat's `canonicalContext:` as an absolute path to its record in the domain's notes
-  repository (a template that builds the path from a machine datum such as the home directory).
+- Move each seat's record text into a duties file under the seat-settings root, name it with
+  `canonicalDuties:`, and drop `canonicalContext:`. A record that still declares the key fails
+  `fleet-decl --check` and every launch that reads the manifest.
 - Drop `kbDomain:` from every project entry in the manifest.
 - Drop the kb config template and any apply step that runs `fleet-repo link`.
 - Remove what the old tool left on each machine: the deployed `~/.config/kb/config.toml`, and each
@@ -76,8 +78,8 @@ What a private layer must do:
 - Drop `kb-tier0-writes` from any list of skills that read a `~/.dotlocal/skills/` fragment, and
   delete that fragment.
 
-To check: `fleet-decl --check` reports clean, and `fleet-canonicals up --dry-run <seat>` names the
-absolute record for each seat that declares one.
+To check: `fleet-decl --check` reports clean, and `fleet-canonicals up --dry-run <seat>` shows a
+`seat lines` line for each seat that has a role or a duties file.
 
 ---
 

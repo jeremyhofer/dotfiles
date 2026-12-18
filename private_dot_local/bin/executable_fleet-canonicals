@@ -517,11 +517,9 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
   five_hour_resets_at and seven_day_resets_at (epoch seconds), written from the status line by a
   recorder the domain installs, if it has one. Nothing here writes it.
 
-seat record: canonicalContext, a key of the fleet record, is the absolute path of a seat's record.
-A seat that declares it passes the record to claude with --append-system-prompt-file. The launch is
-refused if the path is relative or the record is missing. A seat with a canonicalRole (or a
-canonicalDuties file, where any seat has a role) gets ONE file in that flag: its role's lines filled
-in from the record, its duties file, then its record (see the seat-lines text, below).
+seat text: a seat with a canonicalRole (or a canonicalDuties file, where any seat has a role) gets
+ONE file in claude's --append-system-prompt-file: its role's lines filled in from the fleet record,
+then its duties file (see the seat-lines text, below). A seat's own text goes in that duties file.
 
 configuration (file, then the variable that overrides each key):
   $FLEET_CANONICALS_CONFIG, default ${XDG_CONFIG_HOME:-~/.config}/fleet-canonicals/config,
@@ -1713,10 +1711,7 @@ def cmd_list(args: list) -> int:
         ident = ident.rstrip("\n") if rc == 0 else "(%s)" % (decl_tool_failure(rc, "reading canonicalIdentity")
                                                              or "no canonicalIdentity declared")
         machines = ",".join(decl_lines(DECL("--canonical-list", n, "canonicalMachines")[1]))
-        rc, ctx = DECL("--canonical", n, "canonicalContext")
-        ctx = ctx.rstrip("\n") if rc == 0 else ""
-        out("%-28s %s  [runs on: %s]%s%s\n" % (n, ident, machines or "no machine declared",
-                                             "  [seat record: %s]" % ctx if ctx else "", seat_reach(n, tab)))
+        out("%-28s %s  [runs on: %s]%s\n" % (n, ident, machines or "no machine declared", seat_reach(n, tab)))
     return 0
 
 
@@ -4500,13 +4495,12 @@ def claude_offers_context_flag() -> bool:
 
 
 class Ctx:
-    """What prepare_context found: the seat record's path ("" when none is declared), the flag and
-    path handed to claude, and the sentence the prompt carries instead for a claude without the flag.
+    """What prepare_context found: the flag and path handed to claude, and the sentence the prompt carries instead for a claude without the flag.
     TEXT is the one file composed for a seat that loads role lines or duties ("" when none), and
     LINES_PATH is where write() puts it; prepare_context only builds it, so a dry run writes nothing."""
 
     def __init__(self) -> None:
-        self.path, self.args, self.note = "", [], ""
+        self.args, self.note = [], ""
         self.text, self.lines_path, self.role = "", "", ""
 
     def write(self):
@@ -4528,49 +4522,22 @@ class Ctx:
         return None
 
 
-def seat_record(name: str):
-    """(path, None): the seat's canonicalContext record (an absolute path), "" when none is declared;
-    (path, why) when the launch must be refused: a declared record that cannot be read, because launching without it starts a
-    seat that looks right and knows nothing."""
-    rc, rel = DECL("--canonical", name, "canonicalContext")
-    if rc == 1:
-        return "", None
-    if rc != 0:
-        return "", "the fleet record could not be read for canonicalContext (fleet-decl exit %s)" % rc
-    path = rel.rstrip("\n")
-    if not path:
-        return "", None
-    if not path.startswith("/"):
-        return "", ("canonicalContext %s must be an absolute path to the seat record, not a path "
-                    "relative to anything" % path)
-    if not os.path.isfile(path):
-        return "", "the seat record %s does not exist (canonicalContext)" % path
-    return path, None
-
-
 def prepare_context(name: str):
     """(Ctx, None), or (Ctx, why) when the launch must be refused. A seat that loads role lines or
-    duties (seat_lines) gets ONE file made of them and its record, because claude takes one
-    --append-system-prompt-file; any other seat passes its record as it always did."""
+    duties (seat_lines) gets ONE file made of them, because claude takes one --append-system-prompt-file;
+    any other seat gets none."""
     ctx = Ctx()
-    path, why = seat_record(name)
-    if why is not None:
-        return ctx, why
-    ctx.path = path
-    text, ctx.role, why = seat_lines(name, path)
+    text, ctx.role, why = seat_lines(name)
     if why is not None:
         return ctx, why
     if text:
         ctx.text = text
         ctx.lines_path = "%s/seat-lines/%s.md" % (FLEET_STATE, name)
-    target = ctx.lines_path or path
-    if target:
+        target = ctx.lines_path
         if claude_offers_context_flag():
             ctx.args = ["--append-system-prompt-file", target]
         else:
-            ctx.note = ("This session's seat lines are at %s: read them first; they describe the seat." % target
-                        if ctx.text else
-                        "This session's seat record is at %s: read it first; it describes the seat." % target)
+            ctx.note = "This session's seat lines are at %s: read them first; they describe the seat." % target
     return ctx, None
 
 
@@ -4772,7 +4739,7 @@ def seat_duties(name: str):
     return text.strip("\n"), None
 
 
-def seat_lines(name: str, record_path: str):
+def seat_lines(name: str):
     """(the one file's text, the seat's role, None) for a seat that loads role lines or duties; ("", role, None)
     for any other, which launches as it always did; (_, _, why) when the launch must be refused."""
     tab, why = seat_table()
@@ -4799,11 +4766,6 @@ def seat_lines(name: str, record_path: str):
         parts.append(duties)
     if not parts:
         return "", role, None
-    if record_path:
-        content = read_text(record_path)
-        if content is None:
-            return "", role, "the seat record %s could not be read" % record_path
-        parts.append(content.strip("\n"))
     return "\n\n".join(parts) + "\n", role, None
 
 
@@ -6597,8 +6559,6 @@ def cmd_up(args: list, gate_done: bool = False) -> int:
             continue
         if dry == 1:
             out("would start %-20s %s\n" % (name, script))
-            if ctx.path:
-                out("  seat record %s\n" % ctx.path)
             if ctx.text:
                 out("  seat lines %s (%d characters)\n" % (ctx.role, len(ctx.text)))
             fragment = read_launch_env()[0]
@@ -6865,7 +6825,7 @@ def cmd_refresh(args: list) -> int:
         fail = decl_tool_failure(LAST_LAUNCH_DESC_RC[0], "reading the launch declaration")
         die("refresh: %s\n  Refusing to stop a session this machine has no way to start again."
             % (fail or "'%s' is not a canonical declared for this machine (known: %s)" % (name, known_names())))
-    # A seat record that cannot be read would refuse the relaunch after the stop; refuse before it.
+    # A seat's duties file that cannot be read would refuse the relaunch after the stop; refuse before it.
     why = prepare_context(name)[1]
     if why is not None:
         die("refresh: %s\n  Refusing to stop a session whose successor cannot be launched." % why.rstrip("\n"))

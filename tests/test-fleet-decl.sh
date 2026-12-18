@@ -798,10 +798,9 @@ printf 'projects:\n  alpha:\n    scope: internal/alpha\n    leakPolicy: private\
 out=$(FLEET_RECORD="$TMP/live-typo.yaml" FLEET_DEVEL_ROOT="$ROOT" "$TOOL" --check 2>&1); rc=$?
 [ "$rc" -eq 1 ] && [[ "$out" == *"[unknown-key] alpha: liveDatapaths"* ]] && ok "--check flags a near-miss of liveDataPaths" || bad "liveDataPaths typo" "rc=$rc $out"
 
-# canonicalContext and canonicalLaunchSettings: the keys that deliver a seat's standing context.
-# canonicalContext is the ABSOLUTE path of a seat record: it must end in .md and be free of `..`, `.`
-# and globs, and a relative or `~` path is refused. canonicalLaunchSettings is relative to the
-# seat-settings root. kbDomain is a key of a retired tool: no longer known, it is flagged as a stray key.
+# canonicalLaunchSettings is relative to the seat-settings root. A seat's own text lives in its
+# canonicalDuties file. kbDomain and the seat-record key are keys of retired features: no longer
+# known, each is flagged as a stray key.
 cat > "$TMP/kb.yaml" <<'YAML'
 projects:
   alpha:
@@ -812,16 +811,13 @@ projects:
     canonicalLaunchDir: internal/alpha
     canonicalLaunchModel: m
     canonicalMachines: [h]
-    canonicalContext: /var/records/seats/alpha-canonical.md
     canonicalLaunchSettings: seats/alpha-canonical.json
   beta:
     scope: internal/beta
     leakPolicy: private
 YAML
 out=$(FLEET_RECORD="$TMP/kb.yaml" FLEET_DEVEL_ROOT="$ROOT" "$TOOL" --check 2>&1); rc=$?
-[ "$rc" -eq 0 ] && ok "--check accepts an absolute canonicalContext path" || bad "--check on valid seat keys" "rc=$rc $out"
-out=$(FLEET_RECORD="$TMP/kb.yaml" FLEET_DEVEL_ROOT="$ROOT" "$TOOL" --canonical alpha-canonical canonicalContext 2>&1); rc=$?
-[ "$rc" -eq 0 ] && [ "$out" = /var/records/seats/alpha-canonical.md ] && ok "--canonical reads canonicalContext" || bad "--canonical canonicalContext" "rc=$rc out=[$out]"
+[ "$rc" -eq 0 ] && ok "--check accepts a seat's canonicalLaunchSettings" || bad "--check on valid seat keys" "rc=$rc $out"
 out=$(FLEET_RECORD="$TMP/kb.yaml" FLEET_DEVEL_ROOT="$ROOT" "$TOOL" --canonical alpha-canonical canonicalLaunchSettings 2>&1); rc=$?
 [ "$rc" -eq 0 ] && [ "$out" = seats/alpha-canonical.json ] && ok "--canonical reads canonicalLaunchSettings" || bad "--canonical canonicalLaunchSettings" "rc=$rc out=[$out]"
 while IFS='|' read -r label key value finding; do
@@ -829,14 +825,6 @@ while IFS='|' read -r label key value finding; do
   out=$(FLEET_RECORD="$TMP/kb-bad.yaml" FLEET_DEVEL_ROOT="$ROOT" "$TOOL" --check 2>&1); rc=$?
   [ "$rc" -eq 1 ] && [[ "$out" == *"$finding"* ]] && ok "--check refuses $key: $label" || bad "--check $key: $label" "rc=$rc $out"
 done <<'CASES'
-a relative path|canonicalContext|seats/x.md|[canonicalContext-value] alpha: canonicalContext 'seats/x.md' is not an absolute path
-a home path|canonicalContext|"~/x.md"|[canonicalContext-value] alpha: canonicalContext
-a parent reference|canonicalContext|/a/../b.md|[canonicalContext-value] alpha: canonicalContext
-a dot component|canonicalContext|/a/./b.md|[canonicalContext-value] alpha: canonicalContext
-a glob|canonicalContext|/a/*.md|[canonicalContext-value] alpha: canonicalContext
-no .md ending|canonicalContext|/a/b.txt|[canonicalContext-value] alpha: canonicalContext
-an empty string|canonicalContext|""|[canonicalContext-value] alpha: canonicalContext
-a list|canonicalContext|[a.md]|[canonicalContext-value] alpha: canonicalContext
 an absolute path|canonicalLaunchSettings|/etc/x.json|[canonicalLaunchSettings-value] alpha: canonicalLaunchSettings
 a home path|canonicalLaunchSettings|"~/x.json"|[canonicalLaunchSettings-value] alpha: canonicalLaunchSettings
 a parent reference|canonicalLaunchSettings|a/../b.json|[canonicalLaunchSettings-value] alpha: canonicalLaunchSettings
@@ -846,7 +834,7 @@ no .json ending|canonicalLaunchSettings|a/b.md|[canonicalLaunchSettings-value] a
 an empty string|canonicalLaunchSettings|""|[canonicalLaunchSettings-value] alpha: canonicalLaunchSettings
 a list|canonicalLaunchSettings|[a.json]|[canonicalLaunchSettings-value] alpha: canonicalLaunchSettings
 CASES
-for key in kbDomain kbDomains; do
+for key in kbDomain kbDomains canonicalContext; do
   printf 'projects:\n  alpha:\n    scope: internal/alpha\n    leakPolicy: private\n    %s: x\n' "$key" > "$TMP/kb-typo.yaml"
   out=$(FLEET_RECORD="$TMP/kb-typo.yaml" FLEET_DEVEL_ROOT="$ROOT" "$TOOL" --check 2>&1); rc=$?
   [ "$rc" -eq 1 ] && [[ "$out" == *"[unknown-key] alpha: $key"* ]] && ok "--check flags $key as an unknown key" || bad "$key stray key" "rc=$rc $out"

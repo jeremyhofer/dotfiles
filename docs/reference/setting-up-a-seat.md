@@ -83,7 +83,7 @@ one project. No seat loads it at its start. The keys the fleet record uses are i
 | what the director may write | `canonicalOwnFiles`: one line of text, for a director only |
 
 `independent` is a seat that loads none of these lines and has no program manager. It starts with only its
-`canonicalContext` record and its duties file, if it declares them. Once any seat of the record has a role,
+duties file, if it declares one. Once any seat of the record has a role,
 every seat needs one, and a launch of a seat without one is refused. The director's line 5 names the repository
 that holds its launch directory, with the text of `canonicalOwnFiles`. Its approvals come from its duties file.
 `fleet-canonicals list` shows the roles, and the launcher's `--help` names the file it writes.

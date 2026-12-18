@@ -4,8 +4,8 @@
 # dependencies = ["pytest==8.4.2"]
 # ///
 """Tests for the lines a seat loads: `fleet-canonicals` fills the text for the seat's role from the
-fleet record (private_dot_local/share/fleet-canonicals/seat-lines.md), adds the seat's duties file and
-its canonicalContext record, and hands claude the one file. Also `list`'s role columns, the refusals,
+fleet record (private_dot_local/share/fleet-canonicals/seat-lines.md), adds the seat's duties file,
+and hands claude the one file. Also `list`'s role columns, the refusals,
 and the size limit of a role's filled text.
 
 Run: python3 tests/apply-suites.py run suite-fleet-canonicals-lines
@@ -92,8 +92,8 @@ def fleet_text(**over):
                                   "canonicalDecisions: ~/work/plat/decisions/bolt/"]),
         "solo": ("solo-seat", ["canonicalRole: project", "canonicalWrites: [solo]",
                                "canonicalData: [~/data/one, ~/data/two]",
-                               "canonicalDuties: duties/solo.md", "canonicalContext: @RECORDS@/solo.md"]),
-        "free": ("free-seat", ["canonicalRole: independent", "canonicalContext: @RECORDS@/free.md"]),
+                               "canonicalDuties: duties/solo.md"]),
+        "free": ("free-seat", ["canonicalRole: independent"]),
     }
     for k, v in over.items():
         seats[k] = (seats[k][0], v)
@@ -113,16 +113,12 @@ PROJECTS = ["ops", "plat", "atlas", "bolt", "solo", "free", "tools"]
 
 
 class Fleet:
-    """The six-seat fleet in the leak fixture's directory, with its state, duties, seat records and stub."""
+    """The six-seat fleet in the leak fixture's directory, with its state, duties and stub."""
 
     def __init__(self, fx, leak):
         self.fx, self.leak, self.d = fx, leak, leak.dir
-        self.records = self.d / "records"
         self.duties_root = self.d / "dot"
-        (self.records).mkdir()
         (self.duties_root / "duties").mkdir(parents=True)
-        (self.records / "solo.md").write_text("The solo seat's record.\n")
-        (self.records / "free.md").write_text("The free seat's record.\n")
         (self.duties_root / "duties" / "solo.md").write_text("- Solo duty one.\n- Solo duty two.\n")
         for p in PROJECTS:
             (self.d / p).mkdir(exist_ok=True)
@@ -137,7 +133,7 @@ class Fleet:
 
     def record(self, text):
         self.rec = self.d / "fleet.yaml"
-        self.rec.write_text(text.replace("@RECORDS@", str(self.records)))
+        self.rec.write_text(text)
 
     def up(self, *args, stub="linesstub", env=None):
         (self.d / "args.log").write_text("")
@@ -184,7 +180,7 @@ def test_the_text_is_the_accepted_one_with_the_bold_markers_gone():
 
 # ============================================================================== filling each role
 
-def test_a_project_seat_gets_its_lines_its_duties_and_its_record_in_one_file(fl):
+def test_a_project_seat_gets_its_lines_and_its_duties_in_one_file(fl):
     r, got = launch_one(fl, "solo-seat")
     assert r.rc == 0, r
     assert got is not None, r
@@ -194,8 +190,8 @@ def test_a_project_seat_gets_its_lines_its_duties_and_its_record_in_one_file(fl)
     assert "The director is `ops-director`, the seat that coordinates the others." in got
     assert "ask the director first" in got and "Tell the director you are idle" in got
     assert not re.search(r"<[^<>\n]*>", got)
-    assert got.index("1. You are") < got.index("- Solo duty one.") < got.index("The solo seat's record.")
-    assert got.count("\n\n") >= 2
+    assert got.index("1. You are") < got.index("- Solo duty one.")
+    assert got.count("\n\n") >= 1
     # one flag, naming the one file, which is in the state folder and outlives the launch's temp root
     flag = "--append-system-prompt-file %s/seat-lines/solo-seat.md" % fl.leak.st
     assert flag in fl.launched()
@@ -242,20 +238,16 @@ def test_a_director_gets_its_own_files_and_the_project_holding_its_directory(fl)
 def test_the_independent_role_loads_none_of_the_lines(fl):
     r, got = launch_one(fl, "free-seat")
     assert r.rc == 0, r
-    # no duties declared: exactly today, the record itself is the file
-    assert got == "The free seat's record.\n"
-    assert "--append-system-prompt-file %s/free.md" % fl.records in fl.launched()
+    # no duties declared: no file and no flag at all
+    assert got is None and "--append-system-prompt-file" not in fl.launched()
     assert not (fl.leak.st / "seat-lines").exists()
-    # duties declared: the duties, then the record, and no role lines
+    # duties declared: the duties alone are the one file, and no role lines come with them
     (fl.duties_root / "duties" / "free.md").write_text("- A free duty.\n")
-    fl.record(fleet_text(free=["canonicalRole: independent", "canonicalContext: @RECORDS@/free.md", "canonicalDuties: duties/free.md"]))
+    fl.record(fleet_text(free=["canonicalRole: independent", "canonicalDuties: duties/free.md"]))
     r, got = launch_one(fl, "free-seat")
     assert r.rc == 0, r
-    assert got == "- A free duty.\n\nThe free seat's record.\n"
-    # no record and no duties: no flag at all
-    fl.record(fleet_text(free=["canonicalRole: independent"]))
-    r, got = launch_one(fl, "free-seat")
-    assert r.rc == 0 and got is None and "--append-system-prompt-file" not in fl.launched(), r
+    assert got == "- A free duty.\n"
+    assert "--append-system-prompt-file %s/seat-lines/free-seat.md" % fl.leak.st in fl.launched()
 
 
 def test_plurals_and_lists_read_right_for_one_and_for_several(fl):
@@ -272,19 +264,18 @@ def test_plurals_and_lists_read_right_for_one_and_for_several(fl):
 
 def test_a_record_where_no_seat_has_a_role_launches_as_it_always_did(fl):
     plain = T.RECORD_HEAD + "".join(
-        T.seat_yaml(p, p, c, p, "opus", ("    canonicalContext: @RECORDS@/solo.md\n    canonicalDuties: duties/solo.md\n" if p == "solo" else ""),
+        T.seat_yaml(p, p, c, p, "opus", ("    canonicalDuties: duties/solo.md\n" if p == "solo" else ""),
                     identity="the seat for " + p)
         for p, c in (("solo", "solo-seat"), ("free", "free-seat")))
     fl.record(plain)
     r, got = launch_one(fl, "solo-seat")
     assert r.rc == 0, r
-    # the record itself is the file, the duties key is ignored as it was, and nothing is composed
-    assert got == "The solo seat's record.\n"
-    assert "--append-system-prompt-file %s/solo.md" % fl.records in fl.launched()
+    # the duties key is ignored as it was, and nothing is composed
+    assert got is None and "--append-system-prompt-file" not in fl.launched()
     assert not (fl.leak.st / "seat-lines").exists()
     listing = fl.up("list").out
-    assert listing == ("solo-seat                    the seat for solo  [runs on: %s]  [seat record: %s/solo.md]\n"
-                       "free-seat                    the seat for free  [runs on: %s]" % (T.HOST, fl.records, T.HOST)), listing
+    assert listing == ("solo-seat                    the seat for solo  [runs on: %s]\n"
+                       "free-seat                    the seat for free  [runs on: %s]" % (T.HOST, T.HOST)), listing
     # the control: giving one seat a role turns the new rule on for the record
     fl.record(plain.replace("    canonicalLaunchModel: opus\n", "    canonicalLaunchModel: opus\n    canonicalRole: independent\n", 1))
     r = fl.up("up", "free-seat")
@@ -319,7 +310,7 @@ def refuses(fl, name, text=None, key="", **kw):
 
 REFUSALS = [
     ("a seat with no role in a record that gives others one", "free-seat", "canonicalRole",
-     dict(free=["canonicalContext: @RECORDS@/free.md"])),
+     dict(free=["canonicalDuties: duties/solo.md"])),
     ("a role that is not one", "solo-seat", "canonicalRole",
      dict(solo=["canonicalRole: boss", "canonicalWrites: [solo]"])),
     ("a project seat that writes nothing", "solo-seat", "canonicalWrites",
@@ -411,10 +402,10 @@ def test_a_fork_carries_the_same_file_up_does_and_refuses_the_same_faults(fx, rs
     rec = fl.d / "fork.yaml"
     body = T.RECORD_HEAD + "".join([
         T.seat_yaml("one", "one", "one-canonical", "one", "fable",
-                    "    path: one\n    canonicalRole: project\n    canonicalWrites: [one]\n    canonicalContext: @RECORDS@/solo.md\n"),
+                    "    path: one\n    canonicalRole: project\n    canonicalWrites: [one]\n    canonicalDuties: duties/solo.md\n"),
         T.seat_yaml("two", "two", "two-canonical", "two", "fable", "    canonicalRole: director\n    canonicalOwnFiles: its lists\n"),
         T.seat_yaml("three", "three", "three-canonical", "three", "fable", "    canonicalRole: independent\n")])
-    rec.write_text(body.replace("@RECORDS@", str(fl.records)))
+    rec.write_text(body)
     env = {"FLEET_RECORD": rec, "FLEET_SEAT_LINES": TEMPLATE, "FLEET_DEVEL_ROOT": fl.d,
            "FLEET_SEAT_SETTINGS_ROOT": fl.duties_root}
     rs.arm(rs.after_fork())
@@ -423,9 +414,9 @@ def test_a_fork_carries_the_same_file_up_does_and_refuses_the_same_faults(fx, rs
     flag = "--append-system-prompt-file %s/seat-lines/one-canonical.md" % rs.leak.st
     assert r.rc == 0 and len(forks) == 1 and flag in forks[0], (r, rs.calls())
     got = (rs.leak.st / "seat-lines" / "one-canonical.md").read_text()
-    assert "1. You are `one-canonical`, the project seat for `one`." in got and got.rstrip().endswith("The solo seat's record.")
+    assert "1. You are `one-canonical`, the project seat for `one`." in got and got.rstrip().endswith("- Solo duty two.")
     # the control above forked; now the fault: the seat has no writes, and the fork starts nothing
-    rec.write_text(body.replace("@RECORDS@", str(fl.records)).replace("    canonicalWrites: [one]\n", ""))
+    rec.write_text(body.replace("    canonicalWrites: [one]\n", ""))
     rs.stopped()
     rs.arm(rs.after_fork())
     r = rs.run("--fork", env=env)
@@ -444,7 +435,7 @@ def test_list_shows_each_seats_role_manager_and_repositories(fl):
     assert "[role: builder]" in b and "[program manager: plat-manager]" in b and "[may write: atlas]" in b
     assert b.endswith("Ask `plat-manager` for changes here")
     assert "Ask" not in lines["solo-seat"] and "[role: independent]" in lines["free-seat"]
-    assert "[seat record: %s/solo.md]" % fl.records in lines["solo-seat"]
+    assert "seat record" not in out
 
 
 # ============================================================================== the size of each role's text

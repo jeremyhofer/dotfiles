@@ -88,7 +88,7 @@ that should start only when someone asks sets `canonicalAutostart: false` in its
 A seat whose record gives it a `canonicalRole` loads a short text for that role, filled in from the
 fleet record. `up`, `refresh` and `resume --fork` compose it at each launch. Claude Code takes one
 `--append-system-prompt-file`, so the launcher writes one file. It holds the role's lines, then the
-seat's `canonicalDuties` file, then its `canonicalContext` record.
+seat's `canonicalDuties` file. A seat's own text goes in that file.
 
 The file is `$FLEET_STATE/seat-lines/<name>.md`, not the launch's scratch root. A scratch root belongs to
 one launch and goes with its session. This file is one per seat, and only that seat's next launch

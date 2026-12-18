@@ -885,16 +885,13 @@ def live_findings(rec):
 
 
 def seat_file_findings(rec):
-    """canonicalContext: the ABSOLUTE path of the record describing a canonical session's
-    standing context. canonicalLaunchSettings and canonicalDuties: a path, relative to the
+    """canonicalLaunchSettings and canonicalDuties: a path, relative to the
     seat-settings root, to a JSON file of Claude Code settings that the session launcher merges
     into the --settings it passes at launch, or to the duties file. A path that were `~`-relative,
     globbed or climbing out through `..` would name a file that moves with the caller, so each
-    is refused here; a relative canonicalContext is refused too, because the launcher reads it
-    as the path itself."""
+    is refused here."""
     out = []
-    for key, ext, root in (("canonicalContext", ".md", None),
-                           ("canonicalLaunchSettings", ".json", "the seat-settings root"),
+    for key, ext, root in (("canonicalLaunchSettings", ".json", "the seat-settings root"),
                            ("canonicalDuties", ".md", "the seat-settings root")):
         for kp, v in rec.project_items():
             if not has(v, key):
@@ -904,11 +901,9 @@ def seat_file_findings(rec):
             bad = "" if tag_of(n) == "!!str" else "is not a string"
             if kv == "":
                 bad = first(bad, "is empty")
-            elif root is None and not kv.startswith("/"):
-                bad = first(bad, "is not an absolute path")
-            elif root is not None and (kv.startswith("/") or kv.startswith("~")):
+            elif kv.startswith("/") or kv.startswith("~"):
                 bad = first(bad, "is not relative to %s" % root)
-            if slash_components_bad(kv[1:] if root is None and kv.startswith("/") else kv):
+            if slash_components_bad(kv):
                 bad = first(bad, "has an empty, . or .. component")
             if has_glob(kv):
                 bad = first(bad, "has a glob character")
@@ -1145,7 +1140,6 @@ KNOWN_KEYS = frozenset((
     "worktrunk", "container", "claudeTrust",
     "claudeLocalSettings", "claudeDirSettings",   # read by claude-project-settings
     "liveDataPaths",            # read through --live-data-paths by the settings layer
-    "canonicalContext",         # read by fleet-canonicals (shape checked below)
     "canonicalLaunchSettings",  # read by fleet-canonicals (shape checked below)
     "canonicalRole", "canonicalManager", "canonicalWrites", "canonicalData",   # a seat's role and reach
     "canonicalDuties", "canonicalRegister", "canonicalDecisions",              # (checked in seat_findings)

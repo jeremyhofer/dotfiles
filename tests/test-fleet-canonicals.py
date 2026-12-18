@@ -2780,31 +2780,34 @@ def _launch_head(line):
 
 
 def test_resume_fork_carries_the_context_flags_up_passes(fx, rs):
-    # The seat's record (canonicalContext) reaches a launch as --append-system-prompt-file; a fork is a
+    # The seat's duties file (canonicalDuties) reaches a launch as --append-system-prompt-file; a fork is a
     # launch of the seat, so it carries it too, and a flagless wake (which keeps the session's saved
-    # options) does not.
-    kb = fx.T / "records"
-    kb.mkdir()
-    (kb / "seat.md").write_text("the seat record\n")
-    seats = lambda extra: RECORD_HEAD + "".join(seat_yaml(n, n, n + "-canonical", n, "fable", extra if n == "one" else "") for n in ("one", "two", "three"))
+    # options) does not. Every seat has the independent role, so the duties are the whole file.
+    kb = fx.T / "seatroot"
+    (kb / "duties").mkdir(parents=True)
+    (kb / "duties" / "seat.md").write_text("the seat duties\n")
+    seats = lambda extra: RECORD_HEAD + "".join(
+        seat_yaml(n, n, n + "-canonical", n, "fable", "    canonicalRole: independent\n" + (extra if n == "one" else ""))
+        for n in ("one", "two", "three"))
     rec = fx.T / "rec-ctx.yaml"
-    rec.write_text(seats("    canonicalContext: %s/seat.md\n" % kb))
+    rec.write_text(seats("    canonicalDuties: duties/seat.md\n"))
     ctxstub = rs.leak.dir / "ctxstub"
     ctxstub.write_text('#!/bin/sh\n[ "$1" = --help ] && { echo "  --append-system-prompt-file <file>"; exit 0; }\nprintf \'%s\\n\' "$*" >> "$LEAKDIR/args.log"\n')
     ctxstub.chmod(0o755)
     empty = fx.agents("leak/agents-empty2.json", [])
     rs.leak.up("up", "one-canonical", stub="ctxstub", rec=rec, env={"FLEET_AGENTS_JSON_CMD": fx.cat(empty),
-                                                                    "FLEET_AGENTS_JSON_ALL_CMD": fx.cat(empty)})
+                                                                    "FLEET_AGENTS_JSON_ALL_CMD": fx.cat(empty),
+                                                                    "FLEET_SEAT_SETTINGS_ROOT": kb})
     ups = [l for l in rs.leak.args_log().split("\n") if "-n one-canonical " in l]
     rs.arm(rs.after_fork())
-    r = rs.run("--fork", env={"FLEET_RECORD": rec})
+    r = rs.run("--fork", env={"FLEET_RECORD": rec, "FLEET_SEAT_SETTINGS_ROOT": kb})
     forks = [c[len("fork: "):] for c in rs.calls() if c.startswith("fork:")]
-    flag = "--append-system-prompt-file %s/seat.md" % kb
+    flag = "--append-system-prompt-file %s/seat-lines/one-canonical.md" % rs.leak.st
     chk(r.rc == 0 and len(ups) == 1 and len(forks) == 1 and flag in ups[0] and flag in forks[0] and _launch_head(forks[0]) == _launch_head(ups[0]),
         "the fork carries the context flag up carries", "up: %s / fork: %s (rc=%s): %s" % (ups, forks, r.rc, r.out))
     rs.stopped()
     rs.arm(rs.after_wake())
-    r = rs.run(env={"FLEET_RECORD": rec})
+    r = rs.run(env={"FLEET_RECORD": rec, "FLEET_SEAT_SETTINGS_ROOT": kb})
     chk(r.rc == 0 and len(rs.calls()) == 1 and "--append-system-prompt-file" not in rs.calls()[0],
         "a wake carries no context flag (control)", "the wake carried a context flag (rc=%s): %s" % (r.rc, rs.calls()))
 
