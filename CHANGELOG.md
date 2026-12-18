@@ -32,6 +32,14 @@ Entries are newest first.
 
 ---
 
+## 2026-12-17 (context-lint: `## Goals` may come first; nothing to do)
+
+Nothing to do. `context-lint` accepts one optional section, `## Goals`, as the first `##` section, before
+`## Tasks`. Any other optional section before `## Writing here` is still refused, and so is `## Goals`
+anywhere else before it. The skill `project-context-file` says the same.
+
+---
+
 ## 2026-12-17 (the start file replaces the old rules; ACTION on every machine)
 
 `~/.claude/CLAUDE.md` is now the start file: one page of numbered rules, rendered from this machine's own

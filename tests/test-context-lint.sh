@@ -92,6 +92,38 @@ EOF
 out=$(run "$d"); rc=$?
 [ "$rc" -eq 1 ] && grep -q 'optional section `## Architecture`' <<< "$out" && ok "refused" || bad "early optional section not caught" "$out"
 
+printf '\n== a Goals section may come first, and nowhere else before the required ones end ==\n'
+d="$TMP/goals-first"; good "$d"
+python3 - "$d/AGENTS.md" <<'EOF'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1])
+p.write_text(p.read_text().replace("## Tasks", "## Goals\n\nA small widget, kept small.\n\n## Tasks", 1))
+EOF
+out=$(run "$d"); rc=$?
+[ "$rc" -eq 0 ] && ok "## Goals before ## Tasks passes" || bad "a first ## Goals was refused" "$out"
+
+for before in "Layout" "Writing here"; do
+  d="$TMP/goals-before-${before% *}"; good "$d"
+  python3 - "$d/AGENTS.md" "$before" <<'EOF'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1])
+p.write_text(p.read_text().replace(f"## {sys.argv[2]}", f"## Goals\n\nA small widget, kept small.\n\n## {sys.argv[2]}", 1))
+EOF
+  out=$(run "$d"); rc=$?
+  [ "$rc" -eq 1 ] && grep -q '`## Goals` goes first' <<< "$out" && ok "## Goals before ## $before is refused" \
+    || bad "## Goals before ## $before was not refused" "$out"
+done
+
+d="$TMP/other-first"; good "$d"
+python3 - "$d/AGENTS.md" <<'EOF'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1])
+p.write_text(p.read_text().replace("## Tasks", "## Purpose\n\nA small widget, kept small.\n\n## Tasks", 1))
+EOF
+out=$(run "$d"); rc=$?
+[ "$rc" -eq 1 ] && grep -q 'optional section `## Purpose`' <<< "$out" && ok "another optional section first is still refused" \
+  || bad "an optional section other than Goals passed before ## Tasks" "$out"
+
 printf '\n== no title heading ==\n'
 d="$TMP/title"; good "$d"; sed '1s/^# widget$/widget/' "$d/AGENTS.md" > "$d/a.tmp" && mv "$d/a.tmp" "$d/AGENTS.md"
 out=$(run "$d"); rc=$?
