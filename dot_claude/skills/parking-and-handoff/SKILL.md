@@ -12,8 +12,8 @@ domain's half names; where none runs, the human places. **Domain's half**: the f
 **Handoffs directory** (`<handoffs>` below): the `handoffs` key of `fleet-canonicals`' config, the
 repository that holds each seat's handoff. **`$FLEET_STATE`**: where `fleet-canonicals` keeps pointers
 and staging (default `~/.local/state/fleet-canonicals`). **Tracker**: the work register where the
-project has one (skill `register-standard`), else the one committed file that holds the work's state,
-the file a handoff later names under "Read first". "The register" and "tracker entry" mean it. **Handoff**: a dated file that tells a cold successor what it
+project has one (skill `register-standard`). Without one, it is the committed file that holds the
+work's state, which the handoff names under "Read first". "The register" and "tracker entry" mean it. **Handoff**: a dated file that tells a cold successor what it
 needs. **Pointer**: the record of the handoff the next launch reads (`fleet-canonicals handoff <name>`
 prints it, `--set <path>` records it). **The human**: the person who decides; only they approve.
 
