@@ -1,0 +1,428 @@
+#!/usr/bin/env python3
+"""asks -- the questions that seats put to Jeremy, and his answers, in one record instead of messages.
+
+A seat that needs a decision from Jeremy adds a question, naming the entry or record it belongs to and
+where it already searched for the answer. The director, who sees every open question in one list, asks him
+and writes his answer down once, in his words and with the time. Every seat the question names is shown the
+answer when it next starts. The record is not kept for good: the answer is written into the entry or record,
+and `answer` prints the line to paste there.
+
+FILES. Under $FLEET_REQUESTS (default ~/.local/state/fleet-requests), the same root the request queue and
+`fleet-stop` use. Each writer appends only to its own folder, <writer>/asks.jsonl: JSON Lines, one record
+a line, appended and never rewritten. Jeremy's own folder is `jeremy`. The reader takes the writer from the
+FOLDER, never from the record: a record whose `by` is not its folder is ignored as forged. Records:
+  question  {kind, id, time, at, by, entry, searched, seats, text}
+  answer    {kind, id, time, at, by, question, words, said_at, how}   how: director | spoke-to-me
+  shown     {kind, id, time, at, by, answer}   written by the launcher into the folder of the seat it
+            showed `answer` to, so that the seat is shown it once
+An answer counts only when it says how it came: `director` from the seat the fleet record gives the director
+role, or `spoke-to-me` from any seat that says Jeremy spoke to it. The first counting answer to a question
+is its answer; the reader checks this again, so a hand-written answer by anyone else answers nothing.
+
+WHO IS WRITING is decided as `fleet-canonicals request` decides it, by that file's own code: the calling
+session's name when it can be read, else --as, and --as cannot contradict it. From a terminal, say who
+with --as.
+
+THE DIRECTOR is read from the fleet record (the seat whose canonicalRole is director). When the record
+cannot be read or names none, the name the request queue defaults to, director-canonical, is used.
+$ASKS_DIRECTOR (a seat name) overrides both, for tests.
+
+EXIT CODES. 0 done; 1 refused by the rules (what is missing is said); 2 usage or read error.
+
+Plain python3 (3.9 or later), standard library only.
+"""
+import argparse
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import secrets
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+REQUESTS = Path(os.environ.get("FLEET_REQUESTS") or
+                Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "fleet-requests")
+DEFAULT_DIRECTOR = "director-canonical"
+JEREMY = "jeremy"
+FILE = "asks.jsonl"
+NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
+FOLDER = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]*")
+ENTRY = re.compile(r"\S{1,100}")
+TEXT_MAX = 2000
+SEARCHED_MAX = 1000
+WORDS_MAX = 4000
+
+HELP = """\
+usage: asks <verb> [options]
+
+Questions that seats put to Jeremy, and his answers. Send a question with `add`, not as a message;
+the director sees it in `list`. His answer is written once, with his words and the time, and each seat
+the question names is shown it when it next starts.
+
+  add --entry <id> --searched "<where>" [--seat <name>]... [--as <seat>] "<question>"
+        Record a question. --entry names the register entry or record it belongs to. --searched says
+        where you already looked for the answer (the entry, the decision records, the handoff); a
+        question with no entry or no search is refused. --seat, once for each, names another seat
+        that needs the answer too. Prints the new question's id.
+  list [--mine] [--as <seat>]
+        Every open (unanswered) question in every seat's folder, oldest first, with who asked and
+        the entry. --mine shows only your own questions and those whose --seat names you.
+  answer <id> --words "<his words>" --at <time> [--spoke-to-me] [--as <seat>]
+        Write Jeremy's answer to a question, as a record in your own folder. Only the director may,
+        or a seat that says it is the one Jeremy spoke to (--spoke-to-me); the record shows which.
+        --at is when he said it. An answered question is not answered again. Prints the line to paste
+        into the entry or record: his words in quotes, the time, and who wrote it down.
+  show <id>
+        The question, and its answer if it has one.
+
+Exit 0 done; 1 refused by the rules (the message says what is missing); 2 usage or read error.
+
+--as says who you are from a terminal; inside a named session the session's name is used and --as
+cannot contradict it. Records live in $FLEET_REQUESTS/<seat>/asks.jsonl, one folder for each writer;
+Jeremy's own is `jeremy`. The director is the seat the fleet record gives the director role.
+When a seat starts, the launcher shows it each answer to its questions (asked by it, or naming it with
+--seat) that it has not been shown, under "Answers to your questions", once.
+"""
+
+
+def die(msg, code=2):
+    print(f"asks: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def now():
+    v = os.environ.get("ASKS_NOW")
+    return int(v) if v else int(time.time())
+
+
+def iso(t):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+
+
+# ---- who is writing, and who the director is -------------------------------------------------
+
+def queue_module():
+    """The request queue's own code, so the identity rule is that file's and not a copy of it."""
+    here = Path(__file__).resolve().parent
+    cands = [os.environ.get("FLEET_QUEUE_TOOL"), here / "fleet-canonicals-queue",
+             here / "executable_fleet-canonicals-queue"]
+    for c in cands:
+        if c and Path(c).is_file():
+            loader = importlib.machinery.SourceFileLoader("fleet_canonicals_queue", str(c))
+            spec = importlib.util.spec_from_loader("fleet_canonicals_queue", loader)
+            mod = importlib.util.module_from_spec(spec)
+            loader.exec_module(mod)
+            return mod
+    die("cannot find fleet-canonicals-queue, which decides who is writing; it is installed beside "
+        "asks (set FLEET_QUEUE_TOOL to its path)")
+
+
+def writer(claimed, verb):
+    mod = queue_module()
+    mod.die = lambda msg, code=2: die(msg.replace("fleet-canonicals: ", ""), code)
+    return mod.who_is_asking(claimed or "", f"asks {verb}")
+
+
+def decl_tool():
+    here = Path(__file__).resolve().parent
+    for c in (os.environ.get("FLEET_DECL_TOOL"), here / "fleet-decl", here / "executable_fleet-decl"):
+        if c and Path(c).is_file():
+            return str(c)
+    for d in os.environ.get("PATH", "").split(os.pathsep):
+        if d and os.access(os.path.join(d, "fleet-decl"), os.X_OK):
+            return os.path.join(d, "fleet-decl")
+    return None
+
+
+def decl_values(exe, key):
+    p = subprocess.run([exe, "--values", key], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                       timeout=60)
+    if p.returncode == 1:
+        return {}
+    if p.returncode != 0:
+        raise OSError(f"fleet-decl exit {p.returncode}")
+    out = {}
+    for line in p.stdout.splitlines():
+        k, _, v = line.partition("\t")
+        out[k] = v
+    return out
+
+
+def director():
+    """The seat the fleet record gives the director role; the queue's default when the record cannot be
+    read or names none."""
+    given = os.environ.get("ASKS_DIRECTOR")
+    if given:
+        return given
+    exe = decl_tool()
+    if exe:
+        try:
+            roles = decl_values(exe, "canonicalRole")
+            seats = decl_values(exe, "canonical")
+            found = sorted(seats[p] for p, r in roles.items() if r == "director" and p in seats)
+            if found:
+                return found[0]
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return DEFAULT_DIRECTOR
+
+
+# ---- reading the record ----------------------------------------------------------------------
+
+def read_all():
+    """Every valid record, as (folder, record) in folder then file order. A line that is not a JSON
+    object is skipped; a folder that cannot be read is an error, never read as empty."""
+    out = []
+    try:
+        folders = sorted(p for p in REQUESTS.iterdir() if p.is_dir() and FOLDER.fullmatch(p.name))
+    except FileNotFoundError:
+        return out
+    except OSError as e:
+        die(f"cannot read {REQUESTS}: {e.strerror or e}")
+    for d in folders:
+        try:
+            text = (d / FILE).read_text(encoding="utf-8")
+        except FileNotFoundError:
+            continue
+        except (OSError, UnicodeDecodeError) as e:
+            die(f"cannot read {d / FILE}: {getattr(e, 'strerror', None) or e}")
+        for line in text.splitlines():
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(rec, dict) and rec.get("by") == d.name and isinstance(rec.get("id"), str):
+                out.append((d.name, rec))
+    return out
+
+
+def valid_question(r):
+    return (r.get("kind") == "question" and isinstance(r.get("text"), str) and isinstance(r.get("time"), int)
+            and isinstance(r.get("entry"), str) and r["entry"].strip() and isinstance(r.get("searched"), str)
+            and r["searched"].strip() and isinstance(r.get("seats"), list))
+
+
+def answer_counts(r, boss):
+    """Whether an answer record is one a reader accepts: from the director, or from a seat that says
+    Jeremy spoke to it."""
+    if r.get("kind") != "answer" or not isinstance(r.get("question"), str):
+        return False
+    if not (isinstance(r.get("words"), str) and r["words"].strip() and isinstance(r.get("said_at"), str)):
+        return False
+    return (r.get("how") == "director" and r["by"] == boss) or r.get("how") == "spoke-to-me"
+
+
+def state():
+    """(questions, answers, shown): questions in time order as {id: record}; answers {question id: its
+    first counting answer}; shown {(seat, answer id)}."""
+    boss = director()
+    records = read_all()
+    questions = {}
+    for _f, r in sorted(((f, r) for f, r in records if valid_question(r)), key=lambda x: (x[1]["time"], x[1]["id"])):
+        questions.setdefault(r["id"], r)
+    answers = {}
+    for _f, r in sorted(((f, r) for f, r in records if answer_counts(r, boss)),
+                        key=lambda x: (x[1]["time"], x[1]["id"])):
+        if r["question"] in questions:
+            answers.setdefault(r["question"], r)
+    shown = {(r["by"], r.get("answer")) for _f, r in records if r.get("kind") == "shown"}
+    return questions, answers, shown
+
+
+def involves(q, seat):
+    return q["by"] == seat or seat in q["seats"]
+
+
+def describe(q):
+    parts = [q["id"], "by " + q["by"], "entry " + q["entry"], q.get("at", "")]
+    if q["seats"]:
+        parts.append("also for " + ", ".join(q["seats"]))
+    text = " ".join(q["text"].split())
+    return "  ".join(p for p in parts if p) + "  -- " + text
+
+
+# ---- writing ---------------------------------------------------------------------------------
+
+def new_id():
+    return time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(now())) + "-" + secrets.token_hex(2)
+
+
+def append(seat, rec):
+    folder = REQUESTS / seat
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        fd = os.open(folder / FILE, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+        try:
+            os.write(fd, (json.dumps(rec, ensure_ascii=False) + "\n").encode("utf-8"))
+        finally:
+            os.close(fd)
+    except OSError as e:
+        die(f"cannot write {folder / FILE} ({e.strerror or e}). A seat writes only its own folder; a "
+            "session not launched as a seat has no grant for it, and its operator can run this from "
+            "a terminal with --as.")
+
+
+def record(seat, kind, **fields):
+    t = now()
+    rec = {"kind": kind, "id": new_id(), "time": t, "at": iso(t), "by": seat}
+    rec.update(fields)
+    append(seat, rec)
+    return rec
+
+
+# ---- what the launcher uses ------------------------------------------------------------------
+
+def unshown_for(seat):
+    """[(answer record, question record)] for each counting answer to a question that SEAT asked or that
+    names it, which SEAT has not been shown, oldest answer first."""
+    questions, answers, shown = state()
+    out = []
+    for qid, a in answers.items():
+        q = questions[qid]
+        if involves(q, seat) and (seat, a["id"]) not in shown:
+            out.append((a, q))
+    out.sort(key=lambda x: (x[0]["time"], x[0]["id"]))
+    return out
+
+
+def mark_shown(seat, answer_ids):
+    """Record, in SEAT's own folder, that it was shown each answer."""
+    for aid in answer_ids:
+        record(seat, "shown", answer=aid)
+
+
+def paste_line(a):
+    who = "the director" if a["how"] == "director" else "the seat he spoke to"
+    return f'"{a["words"]}" -- Jeremy, {a["said_at"]}; written down by {a["by"]} ({who}), {a["at"]}'
+
+
+# ---- verbs -----------------------------------------------------------------------------------
+
+def one_line(label, text, limit):
+    s = (text or "").strip()
+    if len(s) > limit:
+        die(f"{label} is {len(s)} characters; at most {limit}", 1)
+    return s
+
+
+def cmd_add(a):
+    entry = (a.entry or "").strip()
+    if not entry:
+        die("--entry is required: name the register entry or record the question belongs to", 1)
+    if not ENTRY.fullmatch(entry):
+        die(f"--entry '{entry}' must be one word of at most 100 characters (an entry id or a record name)", 1)
+    searched = (a.searched or "").strip()
+    if not searched:
+        die("--searched is required and must say where you already looked for the answer (the entry, "
+            "the decision records, the handoff); a question with no search is refused", 1)
+    one_line("--searched", searched, SEARCHED_MAX)
+    text = (a.question or "").strip()
+    if not text:
+        die("the question is empty: give it as the last argument", 1)
+    one_line("the question", text, TEXT_MAX)
+    seats = []
+    for s in a.seat or []:
+        if not NAME.fullmatch(s):
+            die(f"--seat '{s}' is not a plain seat name", 2)
+        if s not in seats:
+            seats.append(s)
+    seat = writer(a.as_, "add")
+    seats = [s for s in seats if s != seat]
+    rec = record(seat, "question", entry=entry, searched=searched, seats=seats, text=text)
+    print(rec["id"])
+    return 0
+
+
+def cmd_list(a):
+    me = writer(a.as_, "list") if a.mine else None
+    questions, answers, _shown = state()
+    for qid, q in questions.items():
+        if qid in answers or (me is not None and not involves(q, me)):
+            continue
+        print(describe(q))
+    return 0
+
+
+def cmd_answer(a):
+    words = (a.words or "").strip()
+    if not words:
+        die("--words is required: Jeremy's own words, as he said them", 1)
+    one_line("--words", words, WORDS_MAX)
+    said = (a.at or "").strip()
+    if not said:
+        die("--at is required: when he said it", 1)
+    one_line("--at", said, 100)
+    seat = writer(a.as_, "answer")
+    boss = director()
+    if seat == boss:
+        how = "director"
+    elif a.spoke_to_me:
+        how = "spoke-to-me"
+    else:
+        die(f"'{seat}' may not write Jeremy's answer: only the director ({boss}) may, or a seat that he "
+            "spoke to himself, which says so with --spoke-to-me", 1)
+    questions, answers, _shown = state()
+    if a.id not in questions:
+        die(f"no question '{a.id}' (see `asks list`)", 1)
+    if a.id in answers:
+        done = answers[a.id]
+        die(f"'{a.id}' is already answered, by {done['by']} at {done['at']}; an answer is not written twice", 1)
+    rec = record(seat, "answer", question=a.id, words=words, said_at=said, how=how)
+    print(paste_line(rec))
+    return 0
+
+
+def cmd_show(a):
+    questions, answers, _shown = state()
+    q = questions.get(a.id)
+    if q is None:
+        die(f"no question '{a.id}' (see `asks list`)", 1)
+    print(f"{q['id']}  asked by {q['by']} at {q.get('at', '')}  entry {q['entry']}")
+    if q["seats"]:
+        print("also for: " + ", ".join(q["seats"]))
+    print("searched: " + q["searched"])
+    print("question: " + q["text"])
+    reply = answers.get(a.id)
+    if reply is None:
+        print("answer:   none yet")
+    else:
+        print("answer:   " + paste_line(reply))
+    return 0
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help", "help"):
+        print(HELP, end="")
+        return 0 if argv else 2
+    p = argparse.ArgumentParser(prog="asks", add_help=False)
+    sub = p.add_subparsers(dest="verb", required=True)
+    s = sub.add_parser("add", add_help=False)
+    s.add_argument("--entry")
+    s.add_argument("--searched")
+    s.add_argument("--seat", action="append")
+    s.add_argument("--as", dest="as_")
+    s.add_argument("question", nargs="?")
+    s.set_defaults(fn=cmd_add)
+    ls = sub.add_parser("list", add_help=False)
+    ls.add_argument("--mine", action="store_true")
+    ls.add_argument("--as", dest="as_")
+    ls.set_defaults(fn=cmd_list)
+    an = sub.add_parser("answer", add_help=False)
+    an.add_argument("id")
+    an.add_argument("--words")
+    an.add_argument("--at")
+    an.add_argument("--spoke-to-me", action="store_true")
+    an.add_argument("--as", dest="as_")
+    an.set_defaults(fn=cmd_answer)
+    sh = sub.add_parser("show", add_help=False)
+    sh.add_argument("id")
+    sh.set_defaults(fn=cmd_show)
+    a = p.parse_args(argv)
+    return a.fn(a)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

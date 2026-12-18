@@ -32,6 +32,17 @@ Entries are newest first.
 
 ---
 
+## 2026-12-18 (`asks`, the questions seats put to Jeremy; nothing to do)
+
+A new tool, `asks`, deploys to `~/.local/bin`. It keeps the questions that seats put to Jeremy, and his
+answers, in each writer's own `asks.jsonl` under the request queue's folder: `add`, `list` (`--mine`),
+`answer` and `show`. `add` refuses a question with no `--entry` or no `--searched`; `answer` is allowed
+only to the director or a seat that says Jeremy spoke to it, and prints the line to paste into the entry.
+`fleet-canonicals` now shows a starting seat each answer to its questions that it was not shown, under
+"Answers to your questions", once. A start with no such answer gives the same prompt as before. The
+director is read from the fleet record. No private layer has to change, and no session is granted new
+access: the tool writes only the folder the queue already grants each seat.
+
 ## 2026-12-17 (the register's new form: `register`, `register-lint`, `adr-lint`, `doc-lint`; nothing to do)
 
 Nothing to do. Skill `register-standard` describes a new form for a register entry: a folder holding

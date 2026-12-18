@@ -6015,6 +6015,71 @@ def update_checkout(name: str) -> None:
 LAUNCH_TIMES: dict = {}   # name -> (checkout update seconds, claude launch seconds), for up's report
 
 
+# ---- the blocks a start text carries, each under its own heading ------------------------------------
+# A block function returns (heading, body, done) or None. `done` records that the block was shown, and is
+# called only once the launch is composed and about to start, so a start that fails earlier shows it again.
+# A new block is one function added to START_BLOCKS below.
+
+def asks_tool():
+    """The `asks` tool as a module (FLEET_ASKS_TOOL, else beside this tool), or None when it is absent or does
+    not load. Its request root is the queue's, so the two cannot differ."""
+    q = os.environ.get("FLEET_ASKS_TOOL") or ""
+    if not q:
+        here = os.path.dirname(os.path.abspath(ARGV0))
+        q = next((c for c in (os.path.join(here, "asks"), os.path.join(here, "executable_asks"))
+                  if os.path.isfile(c)), "")
+    if not q or not os.path.isfile(q):
+        return None
+    try:
+        mod = load_module(q, "asks_tool")
+        mod.REQUESTS = type(mod.REQUESTS)(request_root())
+        return mod
+    except (Exception, SystemExit):
+        return None
+
+
+def asks_block(name: str):
+    """The answers to NAME's questions (asked by it, or naming it) that it has not been shown, or None. A
+    seat's start never fails for this: a record that cannot be read shows nothing and warns."""
+    mod = asks_tool()
+    if mod is None:
+        return None
+    try:
+        found = mod.unshown_for(name)
+    except (Exception, SystemExit):
+        err("warning: could not read the answers to %s's questions (asks); starting it without them\n" % name)
+        return None
+    if not found:
+        return None
+    body = "\n".join("- %s (entry %s, asked by %s): %s\n  Answer: %s"
+                     % (q["id"], q["entry"], q["by"], " ".join(q["text"].split()), mod.paste_line(a))
+                     for a, q in found)
+    ids = [a["id"] for a, _q in found]
+
+    def done():
+        try:
+            mod.mark_shown(name, ids)
+        except (Exception, SystemExit):
+            err("warning: could not record that %s was shown its answers; it may be shown them again\n" % name)
+    return "Answers to your questions", body, done
+
+
+START_BLOCKS = (asks_block,)
+
+
+def start_blocks(name: str) -> tuple:
+    """(the text of every block that has something, "\n\n<heading>:\n<body>\n\n" each, or "" when none
+    has; the `done` calls to make once the launch goes ahead)."""
+    text, dones = "", []
+    for fn in START_BLOCKS:
+        got = fn(name)
+        if got:
+            heading, body, done = got
+            text += "\n\n%s:\n%s\n\n" % (heading, body)
+            dones.append(done)
+    return text, dones
+
+
 def launch_canonical(name: str) -> int:
     """Compose and run the launch from the declaration; its exit status. The prompt is composed here, from
     one template: it describes what the session is and names the handoff as the previous session's record
@@ -6050,11 +6115,13 @@ def launch_canonical(name: str) -> int:
     # An order stands between the sentence that says what the session is and the sentence that names the
     # handoff, opens with who it is from, and says to do it first. With none, the prompt is as it was.
     order, who = runner_message_parts()
-    prompt = ("This session is %s, %s.%s The previous session's handoff is at %s: read it first and resume the "
+    blocks_text, blocks_done = start_blocks(name)
+    prompt = ("This session is %s, %s.%s%sThe previous session's handoff is at %s: read it first and resume the "
               "work it describes.%s Reply with one line confirming you have resumed, then begin."
               % (name, identity,
                  ("\n\nOrder from %s:\n%s\n\nDo this order first, then go on with the handoff." % (who, order))
                  if order else "",
+                 blocks_text or " ",
                  handoff, (" " + ctx.note) if ctx.note else ""))
     root = new_tmproot(name)
     settings, why = compose_settings(name, root)
@@ -6067,6 +6134,8 @@ def launch_canonical(name: str) -> int:
     make_request_folder(name)
     if not record_tmproot(name, root):
         return 1
+    for done in blocks_done:
+        done()
     t_update = time.monotonic()
     update_checkout(name)
     t_update = time.monotonic() - t_update
