@@ -52,6 +52,20 @@ start or wake marks them shown only once it succeeded; at most 10 show at a time
 how many more show at the next start. A damaged line, a file that is not UTF-8, or a folder that cannot be
 read is skipped with a warning naming the file and line, and the other records still list.
 
+Four rules were then tightened (all in `asks --help`). One line: every stored field (id, entry, by, at, the
+question, searched, the words) is shown on one line in `list`, `show` and the start text, each run of
+whitespace or control characters becoming one space, so no field can start a line or forge an order; `add`
+and `answer` refuse a newline or other control character in `--at`, `--entry`, `--searched` and `--seat`;
+the question text and `--words` may hold newlines. Size: in a start text a question is cut at 300
+characters and an answer's words at 1,500, each cut marked `... (asks show <id>)`, and the whole block stays
+under 16,000 bytes; answers that do not fit count in the last line and are shown at the next start. The
+director may now answer after a `--spoke-to-me` answer, and his then counts; a second director answer, or
+any answer after his, is still refused. An unreadable fleet record is said: every verb prints one warning
+naming the failed command and its error, `add` and `answer` then exit 2 and write nothing, and `list`, `show`
+and the launcher go on with the default director. A duplicate question id is warned about, naming both files;
+`add` warns about skipped lines like the other verbs; an argument that is not UTF-8 exits 2 with a message.
+`resume --fork` now shows the answers too, marked shown once the new session appears.
+
 ## 2026-12-17 (the register's new form: `register`, `register-lint`, `adr-lint`, `doc-lint`; nothing to do)
 
 Nothing to do. Skill `register-standard` describes a new form for a register entry: a folder holding

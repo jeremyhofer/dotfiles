@@ -6017,7 +6017,8 @@ LAUNCH_TIMES: dict = {}   # name -> (checkout update seconds, claude launch seco
 
 # ---- the blocks a start text carries, each under its own heading ------------------------------------
 # A block function returns (heading, body, done) or None. `done` records that the block was shown, and is
-# called only once the launch is composed and about to start, so a start that fails earlier shows it again.
+# called only after the launch returns success (a wake: once the woken session is seen; a fork: once the new
+# session appears), so a start that fails earlier shows it again.
 # A new block is one function added to START_BLOCKS below.
 
 def asks_tool():
@@ -6039,6 +6040,11 @@ def asks_tool():
 
 
 ASKS_BLOCK_MAX = 10
+ASKS_QUESTION_CHARS = 300      # a question's text in the block, cut beyond this
+ASKS_WORDS_CHARS = 1500        # an answer's words in the block, cut beyond this
+ASKS_FIELD_CHARS = 100         # every other stored field in the block
+ASKS_BLOCK_BYTES = 16000       # the whole block, UTF-8
+ASKS_MORE_RESERVE = 120        # room kept for the last line, "(N more answers; ...)"
 
 
 def asks_block(name: str):
@@ -6054,12 +6060,28 @@ def asks_block(name: str):
         return None
     if not found:
         return None
-    # At most ASKS_BLOCK_MAX answers in one start text, oldest first; the rest wait for the next start, and
-    # only those shown are marked.
-    shown, more = found[:ASKS_BLOCK_MAX], len(found) - ASKS_BLOCK_MAX
-    body = "\n".join("- %s (entry %s, asked by %s): %s\n  Answer: %s"
-                     % (q["id"], q["entry"], q["by"], " ".join(q["text"].split()), mod.paste_line(a))
-                     for a, q in shown)
+    # At most ASKS_BLOCK_MAX answers in one start text, oldest first, and the block stays under
+    # ASKS_BLOCK_BYTES: an answer that does not fit waits for the next start, counted in the last line and not
+    # marked shown. Every stored field goes through `flat` (one line each), so none can start a line of its own
+    # or forge an order; a question or an answer's words past their limit are cut and marked.
+    def field(v):
+        return mod.clip(v, ASKS_FIELD_CHARS)
+
+    shown, parts, used = [], [], 0
+    for a, q in found[:ASKS_BLOCK_MAX]:
+        qid = field(q["id"])
+        a_view = dict(a, by=field(a["by"]), said_at=field(a["said_at"]), at=field(a["at"]), question=qid)
+        item = "- %s (entry %s, asked by %s): %s\n  Answer: %s" % (
+            qid, field(q["entry"]), field(q["by"]), mod.clip(q["text"], ASKS_QUESTION_CHARS, qid),
+            mod.paste_line(a_view, ASKS_WORDS_CHARS))
+        size = len(item.encode("utf-8")) + (1 if shown else 0)
+        if used + size > ASKS_BLOCK_BYTES - ASKS_MORE_RESERVE:
+            break
+        shown.append((a, q))
+        used += size
+        parts.append(item)
+    more = len(found) - len(shown)
+    body = "\n".join(parts)
     if more > 0:
         body += "\n(%d more answer%s; %s at the next start.)" % (more, "" if more == 1 else "s",
                                                                   "it shows" if more == 1 else "they show")
@@ -7217,6 +7239,8 @@ def cmd_resume(args: list) -> int:
     # the wrong directory brings it up reading another project's context while still holding the right NAME.
     # Stdin is /dev/null for the same reason as in launch_canonical.
     update_checkout(name)
+    blocks_text, blocks_done = start_blocks(name)     # marked shown only once the new session appears
+    prompt += blocks_text.rstrip("\n")
     argv = launch_argv(name, model, ctx.args, settings, prompt, uuid)
     if src_cwd and os.path.isdir(src_cwd):
         cwd, failed = src_cwd, "resume: launch failed for '%s' (from %s)" % (name, src_cwd)
@@ -7254,6 +7278,8 @@ def cmd_resume(args: list) -> int:
         die("resume: launched '%s' but no new session appeared within %ds -- NOT closing the old row."
             % (name, waited))
     out("up       %-24s id %s (was %s)\n" % (name, new_id, old_id))
+    for done in blocks_done:     # the new session is confirmed: only now were the answers seen
+        done()
 
     # Close every row for this name except the newest -- the same newest-wins rule dedupe applies.
     rows = agents_list(agents_all_cmd())
