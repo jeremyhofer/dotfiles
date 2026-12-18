@@ -11,8 +11,10 @@ A linked worktree may be removed when both hold:
     unwritable file under a name a Claude Code sandbox masks);
   - its work is elsewhere: its HEAD is an ancestor of the default branch, or `git cherry` finds
     every commit of its branch already there (a cherry-picked landing), or `origin` holds its branch
-    at its HEAD or past it (read with `git ls-remote`; the remote-tracking ref as last fetched when
-    origin cannot be reached, which the line says).
+    at its HEAD or past it, or another origin branch does (a commit pushed under a different name:
+    a tip equal to HEAD is preferred, then one past it, the first by name; read with
+    `git ls-remote`, the remote-tracking refs as last fetched when origin cannot be reached, which
+    the line says).
 A locked worktree, and one whose directory is gone, is kept.
 
 Output, for each REPO: one line naming it, then for each removable worktree its path, its branch
@@ -154,6 +156,18 @@ def elsewhere(repo, wt, target, heads, live):
             return f"on origin{how}"
         if out(repo, "cat-file", "-t", theirs) == "commit" and ancestor(repo, head, theirs):
             return f"on origin, which is past it{how}"
+    how = "" if live else ", as last fetched"
+    past = None
+    for name in sorted(heads):
+        tip = heads[name]
+        if name == branch or out(repo, "cat-file", "-t", tip) != "commit":
+            continue
+        if tip == head:
+            return f"on origin as {name}{how}"
+        if past is None and ancestor(repo, head, tip):
+            past = name
+    if past:
+        return f"on origin in {past}, which is past it{how}"
     return None
 
 

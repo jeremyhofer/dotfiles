@@ -6,8 +6,9 @@
 """Tests for worktree-removable, which lists the linked worktrees that may be removed.
 
 Real git, against a bare origin in a scratch directory. Held: a clean worktree whose branch landed
-in main, one whose branch is on origin, one cherry-picked into main and a detached one at a landed
-commit are listed with their removal commands; a dirty one and an unpushed one are kept with the
+in main, one whose branch is on origin, one whose commit is on origin under another branch name (at its
+HEAD or past it), one cherry-picked into main and a detached one at a landed
+commit are listed with their removal commands; a dirty one and an unpushed one (even while origin holds unrelated branches) are kept with the
 reason; an untracked sandbox placeholder does not make a tree dirty, any other untracked file does;
 a locked one is kept; the tool removes nothing; a directory outside any repository exits 2."""
 import os
@@ -107,6 +108,47 @@ def test_an_unpushed_worktree_is_kept(repo: Path) -> None:
     wt = add(repo, "unpushed")
     commit(wt, "d")
     assert "its work is on neither main nor origin" in entry(lister(repo), "kept", "unpushed")
+
+
+def test_a_commit_pushed_under_another_name_is_listed(repo: Path) -> None:
+    wt = add(repo, "renamed")
+    commit(wt, "g")
+    git("push", "-q", "origin", "HEAD:refs/heads/other-name", cwd=wt)
+    got = entry(lister(repo), "removable", "renamed")
+    assert got.endswith("on origin as other-name"), got
+
+
+def test_a_commit_under_another_name_which_is_past_it_is_listed(repo: Path) -> None:
+    wt = add(repo, "behind")
+    commit(wt, "h")
+    other = add(repo, "further", "--detach")
+    git("reset", "-q", "--hard", "behind", cwd=other)
+    commit(other, "i")
+    git("push", "-q", "origin", "HEAD:refs/heads/later-name", cwd=other)
+    got = entry(lister(repo), "removable", "behind")
+    assert got.endswith("on origin in later-name, which is past it"), got
+
+
+def test_an_equal_tip_is_preferred_to_one_past_it(repo: Path) -> None:
+    wt = add(repo, "pick")
+    commit(wt, "j")
+    git("push", "-q", "origin", "HEAD:refs/heads/a-equal", cwd=wt)
+    git("push", "-q", "origin", "HEAD:refs/heads/b-equal", cwd=wt)
+    commit(wt, "k")
+    git("push", "-q", "origin", "HEAD:refs/heads/00-past", cwd=wt)
+    git("reset", "-q", "--hard", "HEAD~1", cwd=wt)
+    got = entry(lister(repo), "removable", "pick")
+    assert got.endswith("on origin as a-equal"), got
+
+
+def test_a_commit_on_no_origin_branch_is_kept_among_unrelated_ones(repo: Path) -> None:
+    wt = add(repo, "lonely")
+    commit(wt, "l")
+    side = add(repo, "side")
+    commit(side, "m")
+    git("push", "-q", "origin", "side", cwd=side)
+    git("push", "-q", "origin", "side:refs/heads/side-two", cwd=side)
+    assert "its work is on neither main nor origin" in entry(lister(repo), "kept", "lonely")
 
 
 def test_a_worktree_with_commits_past_origin_is_kept(repo: Path) -> None:
