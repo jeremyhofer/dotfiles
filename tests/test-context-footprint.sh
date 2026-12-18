@@ -224,8 +224,11 @@ out=$(CONTEXT_BUDGET_TOKENS=5000 run --no-delta)
 rm -f "$T/home/.dotlocal/context-budget"
 
 # --- the arithmetic, the guards and the interface, each asserted to the exact number ----------------
-# Added with the Python port. Each case passes against the shell version too: the port had to match it
-# number for number, and a case that only the new code could pass would measure the port, not the tool.
+# Added with the Python port. Each case passes against the shell version too, with two kinds of
+# exception: the port had to match it number for number, and a case that only the new code could pass
+# would measure the port, not the tool. The exceptions came later, with the divisor of 2.8: a case whose
+# figure rests on the default divisor, and a case that sets a decimal one (1.1, 2.8.1). The shell version
+# divided by 4 and read only integers, so those cases measure the divisor, not the port.
 F="$T/fx2"; mkdir -p "$F/home/.claude" "$F/proj"
 frun() { CONTEXT_FOOTPRINT_HOME="$F/home" CONTEXT_FOOTPRINT_ROOT="$F/proj" \
          CONTEXT_FOOTPRINT_STATE="$F/state.tsv" python3 "$TOOL" "$@" 2>&1 }
@@ -239,8 +242,11 @@ out=$(CONTEXT_BUDGET_TOKENS=100 frun --no-delta)
 [[ "$out" == *"est. tokens"*"~3  (estimate at 2.8 bytes/token)"* ]] \
     && ok "the token estimate truncates at the default (10 bytes / 2.8 = 3)" || bad "token estimate not truncated: $out"
 # A budget of 1 token is 2 bytes (2.8 truncated); over by 8 bytes is 2 tokens (8 / 2.8 = 2.86), not 3.
-[[ "$(CONTEXT_BUDGET_TOKENS=1 frun --no-delta)" == *"OVER BUDGET by ~2 tokens."* ]] \
-    && ok "the over-budget figure truncates ((10-2)/2.8 = 2)" || bad "over-budget figure wrong"
+out=$(CONTEXT_BUDGET_TOKENS=1 frun --no-delta)
+[[ "$out" == *"OVER BUDGET by ~2 tokens."* ]] \
+    && ok "the over-budget figure truncates ((10-2)/2.8 = 2)" || bad "over-budget figure wrong: $out"
+[[ "$out" == *"budget"*" 1  (~2 bytes)"* ]] \
+    && ok "the budget's bytes truncate at the default (1 x 2.8 = 2, not 3)" || bad "budget bytes not truncated: $out"
 # A budget of 4 tokens is 11 bytes (11.2 truncated); 1 byte of headroom is 0 tokens.
 [[ "$(CONTEXT_BUDGET_TOKENS=4 frun --no-delta)" == *"Within budget: ~0 tokens of headroom."* ]] \
     && ok "the headroom figure truncates ((11-10)/2.8 = 0)" || bad "headroom figure wrong"
@@ -265,6 +271,18 @@ out=$(CONTEXT_BYTES_PER_TOKEN=010 CONTEXT_BUDGET_TOKENS=100 frun --no-delta)
 out=$(CONTEXT_BYTES_PER_TOKEN=2.8.1 frun --no-delta); rc=$?
 [[ $rc == 1 && "$out" == *"context-footprint: 2.8.1: not a number of bytes per token: an integer, or a decimal such as 2.8"* ]] \
     && ok "a malformed decimal divisor is named, with the forms it takes, and exits 1" || bad "malformed divisor (rc=$rc): $out"
+# At 1.1 bytes a token, every figure that rests on the budget truncates, and exactly. At 2.8 a float
+# never truncates low (2.8 as a float is just under 2.8), so these cases set 1.1, where it does.
+print -n 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n' > "$F/home/.claude/CLAUDE.md"   # 39 bytes
+out=$(CONTEXT_BYTES_PER_TOKEN=1.1 CONTEXT_BUDGET_TOKENS=6 frun --no-delta)
+[[ "$out" == *"budget"*" 6  (~6 bytes)"* ]] \
+    && ok "the budget's bytes truncate at 1.1 (6 x 1.1 = 6.6 is 6, not 7)" || bad "budget bytes at 1.1 wrong: $out"
+[[ "$out" == *"OVER BUDGET by ~30 tokens."* ]] \
+    && ok "the over-budget figure is exact at 1.1 ((39-6)/1.1 = 30; a float gives 29)" || bad "over-budget at 1.1 wrong: $out"
+out=$(CONTEXT_BYTES_PER_TOKEN=1.1 CONTEXT_BUDGET_TOKENS=38 frun --no-delta)
+[[ "$out" == *"budget"*" 38  (~41 bytes)"* && "$out" == *"Within budget: ~1 tokens of headroom."* ]] \
+    && ok "the headroom truncates at 1.1 (38 x 1.1 = 41.8 is 41; (41-39)/1.1 = 1.8 is 1, not 2)" \
+    || bad "headroom at 1.1 wrong: $out"
 print -n 'aaaaaaaaa\n' > "$F/home/.claude/CLAUDE.md"           # back to 10 bytes
 
 # The boundary of --check: equal to the budget is not over it.
@@ -287,6 +305,13 @@ print -n 'aaaaaaaaaaaaaa\n' > "$F/home/.claude/CLAUDE.md"                  # 15 
 out=$(frun)
 [[ "$out" == *"Delta since last run: -15 bytes (~-5 tokens)."* ]] \
     && ok "a negative delta truncates toward zero (-15 bytes is -5 tokens, not -6)" || bad "negative delta wrong: $out"
+# At 2.8, -15 bytes rounds to -5 as well, so this case sets 1.1: -15 / 1.1 = -13.6 is -13, where rounding gives -14.
+print -n 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n' > "$F/home/.claude/CLAUDE.md"                  # 30 bytes
+rm -f "$F/state.tsv"; frun >/dev/null
+print -n 'aaaaaaaaaaaaaa\n' > "$F/home/.claude/CLAUDE.md"                  # 15 bytes
+out=$(CONTEXT_BYTES_PER_TOKEN=1.1 frun)
+[[ "$out" == *"Delta since last run: -15 bytes (~-13 tokens)."* ]] \
+    && ok "a negative delta truncates toward zero at 1.1 (-15 bytes is -13 tokens, not -14)" || bad "negative delta at 1.1 wrong: $out"
 
 # An import cycle terminates and counts the files on its path once: mid.md (14) + CLAUDE.md (13) = 27.
 print -n 'AAAA\n@mid.md\n'  > "$F/home/.claude/CLAUDE.md"
@@ -323,6 +348,8 @@ out=$(sh "$TOOL" --help 2>&1); rc=$?
    && "$out" == *"IT REPORTS, IT DOES NOT GATE"* && "$out" == *"Usage: context-footprint [--json] [--check] [--no-delta] [--no-hook-probe]"* \
    && "$out" == *"--no-hook-probe  do not execute plugin SessionStart hooks"* ]] \
     && ok "--help prints the header text and the usage, and exits 0" || bad "--help wrong (rc=$rc): $out"
+[[ "$out" == *"bytes per token  CONTEXT_BYTES_PER_TOKEN, an integer or a decimal such as 2.8,"*"else 2.8: the rate every token figure is estimated at."* ]] \
+    && ok "--help names CONTEXT_BYTES_PER_TOKEN, its two forms and its default" || bad "--help lacks the divisor: $out"
 out=$(python3 "$TOOL" --bogus 2>&1); rc=$?
 [[ $rc == 2 && "$out" == "context-footprint: unknown argument '--bogus' (see --help)" ]] \
     && ok "an unknown argument exits 2 with the one-line message" || bad "unknown argument handled wrong (rc=$rc): $out"

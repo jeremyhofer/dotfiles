@@ -325,6 +325,8 @@ USAGE = (
     "\nUsage: context-footprint [--json] [--check] [--no-delta] [--no-hook-probe]\n"
     "  budget (tokens)  CONTEXT_BUDGET_TOKENS, else the one integer in\n"
     "                   ~/.dotlocal/context-budget (a domain's own target), else 25000.\n"
+    "  bytes per token  CONTEXT_BYTES_PER_TOKEN, an integer or a decimal such as 2.8,\n"
+    "                   else 2.8: the rate every token figure is estimated at.\n"
     "  --no-hook-probe  do not execute plugin SessionStart hooks to size their\n"
     "                   injected output; that row then reports UNMEASURED.\n"
     "\nSkill listing: a session carries one skill listing built under a character budget (1% of\n"
@@ -794,8 +796,12 @@ def run(argv):
     # session transcripts record each session's first request and the tokens it was charged; the
     # whole request ran at 2.80 characters to a token, and pairs of session starts that differ in
     # one part gave 2.96 for the rules files, 2.69 for the system prompt and 2.85 for the tools. The
-    # measure counted characters and this reads bytes; the text read is nearly all ASCII, where the
-    # two are the same. One divisor serves every row: most rows have no measured rate of their own.
+    # system prompt and the tools are not rows here. Of the rows here, the rules files measured 2.96,
+    # and the skill listing 2.8 once and 2.2 by a fit over many starts; the other rows have no rate
+    # of their own. So one divisor of 2.8 serves every row, and it may over-report by about 5% at
+    # most, within the measure's own 5 to 10% either way. The measure counted characters. This
+    # counts skill and agent descriptions in characters under a UTF-8 locale and everything else in
+    # bytes; the text read is nearly all ASCII, where the two are the same.
     # Every token figure printed is an ESTIMATE and is labeled as one -- this is not a tokenizer.
     bpt_raw = "2.8"
     if env_set("CONTEXT_BYTES_PER_TOKEN"):

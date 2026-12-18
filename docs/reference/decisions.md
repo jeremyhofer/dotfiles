@@ -376,11 +376,13 @@ files that every session also loaded; the start file keeps the rules and leaves 
 skills that need them.
 
 Always-on context costs tokens on every request, so it's on a budget. `context-footprint` measures
-it, and in September a session loaded about 29,400 tokens against a 25,000 budget, so rules moved
-out of the always-on set. A rule only goes always-on if its failure can't be noticed from inside the
-task. Procedures that a situation announces go in skills. A domain's own rules go in one file the start
-file imports last, or in none (`startFileImport = false`). A domain that keeps a knowledge base (`kb`)
-no longer has it generated into a file every session imports.
+it. In September a session loaded about 29,400 tokens, at 4 bytes a token, against a 25,000 budget.
+At the 2.8 the tool now uses, that is about 42,000.
+
+So rules moved out of the always-on set. A rule only goes always-on if its failure can't be noticed
+from inside the task. Procedures that a situation announces go in skills. A domain's own rules go in
+one file the start file imports last, or in none (`startFileImport = false`). A domain that keeps a
+knowledge base (`kb`) no longer has it generated into a file every session imports.
 
 What else I looked at: distributing config as Claude Code plugins (not available on my managed work
 machine), copying config into each project (the drift I was trying to fix), and memory databases
