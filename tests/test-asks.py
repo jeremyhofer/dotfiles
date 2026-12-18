@@ -33,7 +33,7 @@ session id unless the case plants one. What it must do, each check seen to fail 
       - an unreadable fleet record is warned about once by every verb, add and answer then exit 2, list and
         show go on; a duplicate question id is warned about naming both files; add warns about a skipped line;
       - a non-UTF-8 argument exits 2 with a message; one director `answer` reads the fleet record once;
-      - `resume --fork` shows the answers and marks them only once the new session appears.
+      - `resume --fork` shows the answers and never marks them shown.
 """
 import importlib.machinery
 import importlib.util
@@ -868,38 +868,48 @@ def test_a_non_utf8_argument_is_refused_with_exit_two_and_no_traceback(asks):
     assert not asks.file("s1").exists()
 
 
-def test_resume_fork_shows_the_answers_and_marks_them_only_once_the_new_session_appears(fleet):
+def test_resume_fork_shows_the_answers_and_never_marks_them_shown(fleet):
     _answered(fleet, "gamma-canonical", "which of the two should it be?")
     _resumable(fleet)
     r = fleet.fc("resume", "gamma-canonical", "--fork")
     assert r.status != 0, "no new session appears in the fixture"
     assert HEADING in _prompt(fleet) and "use the second one" in _prompt(fleet)
-    assert _shown_count(fleet, "gamma-canonical") == 0, "a fork whose new session never appeared shows nothing"
+    assert _shown_count(fleet, "gamma-canonical") == 0, "a fork whose new session never appeared marks nothing"
 
 
 def _agent_ids(fleet):
-    return {r["id"] for r in fleet._rows()}
+    return {json.dumps(r["id"]) for r in fleet._rows()}
 
 
-def test_a_fork_takes_only_a_row_that_was_not_there_before_the_launch(fleet):
+def test_a_fork_that_succeeds_shows_the_answers_but_marks_none_and_the_next_start_shows_them_again(fleet):
     _answered(fleet, "gamma-canonical", "which of the two should it be?")
-    _resumable(fleet)
-    # A live row for the name that existed before the launch is not the new session, whatever its age.
-    fleet.live_row("rs000002", "gamma-canonical", "working", "s-earlier", startedAt=500)
-    r = fleet.fc("resume", "gamma-canonical", "--fork")
-    assert r.status != 0 and "no new session appeared" in r.out, r
-    assert HEADING in _prompt(fleet)
-    assert _shown_count(fleet, "gamma-canonical") == 0, "no new session: nothing was shown"
-    assert "rs000002" in _agent_ids(fleet), "the earlier row is not closed as if it were the old one's copy"
-    # A row that appears only after the launch is the new session.
-    _reset(fleet)
     _resumable(fleet)
     fleet.mp.setenv("FORK_NEW_ID", "rs000009")
     fleet.mp.setenv("FORK_NEW_NAME", "gamma-canonical")
     r = fleet.fc("resume", "gamma-canonical", "--fork")
     assert r.status == 0, r
-    assert HEADING in _prompt(fleet) and _shown_count(fleet, "gamma-canonical") == 1
-    assert "rs000009" in _agent_ids(fleet), "the new session is never the one closed"
+    assert HEADING in _prompt(fleet) and "use the second one" in _prompt(fleet), "the fork's start text has them"
+    assert _shown_count(fleet, "gamma-canonical") == 0, "a fork never marks an answer shown"
+    assert '"rs000009"' in _agent_ids(fleet), "the new session is never the one closed"
+    _reset(fleet)
+    fleet._default_snapshot()      # the snapshot the case's `_resumable` wrote said the seat was stopped
+    r = fleet.fc("up", "gamma-canonical", "--stub", "a fork left the old row; nothing to hand over")
+    assert r.status == 0, r
+    assert HEADING in _prompt(fleet) and "use the second one" in _prompt(fleet), "the next start shows them again"
+    assert _shown_count(fleet, "gamma-canonical") == 1, "and that start marks them"
+
+
+def test_a_listed_row_whose_id_cannot_be_hashed_does_not_crash_a_fork(fleet):
+    _answered(fleet, "gamma-canonical", "which of the two should it be?")
+    _resumable(fleet)
+    fleet.live_row(["not", "hashable"], "gamma-canonical", "working", "s-odd", startedAt=500)
+    fleet.mp.setenv("FORK_NEW_ID", "rs000009")
+    fleet.mp.setenv("FORK_NEW_NAME", "gamma-canonical")
+    r = fleet.fc("resume", "gamma-canonical", "--fork")
+    assert "Traceback" not in r.out, r
+    assert r.status == 0, r
+    assert _shown_count(fleet, "gamma-canonical") == 0
+    assert '"rs000009"' in _agent_ids(fleet)
 
 
 def test_a_wake_is_not_confirmed_by_another_row_that_was_there_before(fleet):
@@ -1023,7 +1033,7 @@ def test_the_tool_docstring_states_the_surrogate_and_id_rules():
     assert "U+FFFD" in doc and "100 characters" in doc
 
 
-@pytest.mark.parametrize("bad_id", ["x" * 101, "has space", "line\nbreak", "tab\there", "\u2028ls"])
+@pytest.mark.parametrize("bad_id", ["x" * 101, "has space", "line\nbreak", "tab\there", "\u2028ls", "-lead", "-", "--help"])
 def test_an_id_over_100_characters_or_holding_whitespace_is_skipped_with_a_warning(asks, bad_id):
     _put(asks, "s1", _q(by="s1", id=bad_id, time=1000, text="bad id"))
     _put(asks, "s2", _q(by="s2", id="q-good", time=1500, text="good id"))
@@ -1038,6 +1048,107 @@ def test_an_id_of_exactly_100_characters_is_read(asks):
     r = asks.run("list")
     assert "long but fine" in r.stdout and not r.stderr, r
     assert "long but fine" in asks.run("show", "y" * 100).stdout
+
+
+# ---- the fourth round of the critic's faults --------------------------------------------------
+
+def _nested(depth):
+    return b"[" * depth + b"]" * depth
+
+
+def _deep_record(depth, **kw):
+    """A valid question line whose extra field is nested DEPTH deep."""
+    base = json.dumps(_q(**kw)).encode()
+    return base[:-1] + b', "x": ' + _nested(depth) + b"}\n"
+
+
+@pytest.mark.parametrize("depth", [2000, 100000])
+def test_a_deeply_nested_line_is_skipped_or_read_and_never_stops_a_verb(asks, depth):
+    _put(asks, "s1", None, raw=_nested(depth) + b"\n")
+    _put(asks, "s1", None, raw=_deep_record(depth, by="s1", id="deep-one", text="deep one"))
+    good = asks.add("s1", "the good one")
+    for verb in (["list"], ["show", good], ["list", "--mine", "--as", "s1"]):
+        r = asks.run(*verb)
+        assert r.returncode == 0 and good in r.stdout and "Traceback" not in r.stderr, (verb, r.stderr[-300:])
+        assert f"{asks.file('s1')}:1" in r.stderr and "warning" in r.stderr, r.stderr[-300:]
+    r = asks.add("s2", "another", "E-2", "x")
+    assert r
+    r = asks.as_seat(DIRECTOR, "answer", good, "--words", "yes", "--at", "2026-12-18T01:00")
+    assert r.returncode == 0 and "Traceback" not in r.stderr, r.stderr[-300:]
+    assert "yes" in asks.run("show", good).stdout
+
+
+def test_any_fault_while_one_line_is_read_skips_that_line_with_the_warning_and_reads_the_rest(asks, monkeypatch, capsys):
+    _put(asks, "s1", _q(by="s1", id="boom", text="bad one"))
+    _put(asks, "s1", _q(by="s1", id="fine", time=1500, text="good one"))
+    mod = _load_tool(monkeypatch, asks.req)
+    monkeypatch.setattr(mod, "declared_name", lambda n: True)
+    real = mod.problem
+
+    def problem(rec):
+        if rec.get("id") == "boom":
+            raise ZeroDivisionError("planted")
+        return real(rec)
+    monkeypatch.setattr(mod, "problem", problem)
+    got = mod.read_all()
+    assert [r["id"] for _f, r in got] == ["fine"]
+    assert f"{asks.file('s1')}:1" in capsys.readouterr().err
+
+
+def test_scrub_is_a_loop_not_a_recursion(monkeypatch, tmp_path):
+    mod = _load_tool(monkeypatch, tmp_path)
+    deep = []
+    for _ in range(200000):
+        deep = [deep]
+    out = mod.scrub({"k\ud800": deep, "list": ["a\ud800b", {"n\udfff": 1}]})
+    assert "k\ufffd" in out and out["list"] == ["a\ufffdb", {"n\ufffd": 1}]
+    assert list(out) == ["k\ufffd", "list"], "order is kept"
+
+
+def test_a_start_shows_its_answers_beside_a_deeply_nested_line(fleet):
+    _answered(fleet, "gamma-canonical", "which of the two should it be?")
+    (fleet.Q / "alpha-canonical").mkdir(exist_ok=True)
+    with open(fleet.Q / "alpha-canonical" / "asks.jsonl", "ab") as fh:
+        fh.write(_nested(2000) + b"\n" + _nested(100000) + b"\n")
+    r = fleet.fc("up", "gamma-canonical")
+    assert r.status == 0, r
+    assert HEADING in _prompt(fleet) and "use the second one" in _prompt(fleet)
+    assert _shown_count(fleet, "gamma-canonical") == 1
+
+
+def test_a_spoke_to_me_answer_timed_after_the_directors_is_not_replaced_in_any_view(asks):
+    qid = asks.add("s1")
+    far = 99999999999       # the seat's answer is stamped later than the director's will be
+    _put(asks, "s2", _a("s2", "spoke-to-me", question=qid, time=far))
+    r = asks.as_seat(DIRECTOR, "answer", qid, "--words", "director", "--at", "2026-12-18T02:00")
+    assert r.returncode == 0, r
+    assert "replaces" not in r.stdout, "answer says what show says"
+    assert "replaces" not in asks.run("show", qid).stdout
+
+
+def test_one_function_decides_whether_an_answer_replaces_the_spoke_to_me_one():
+    src = TOOL.read_text()
+    assert src.count("<= r[\"time\"]") == 0 and "def replaces_spoke(" in src
+    assert src.count("replaces_spoke(") >= 3, "state and answer both call it"
+
+
+def test_the_clip_docstring_names_the_cut_marker_the_code_writes():
+    doc = TOOL.read_text().split("def clip(", 1)[1].split('"""')[1]
+    assert "\u2026 (asks show <id>)" in doc and "..." not in doc, doc
+
+
+def test_help_and_docs_state_the_fork_rule_the_guarded_block_and_the_whole_id_rule(asks):
+    h = asks.run("--help").stdout
+    root = HERE.parent
+    docs = {"help": h, "tooling-reference": (root / "dot_claude" / "tooling-reference.md").read_text(),
+            "changelog": (root / "CHANGELOG.md").read_text().split("## 2026-12-18 (`asks`", 1)[1].split("\n## ", 1)[0]}
+    for label, text in docs.items():
+        flat = " ".join(text.split())
+        assert "never marks" in flat and "fork" in flat, (label, "fork rule")
+        assert "leading \"-\"" in flat, (label, "id rule")
+        for part in ("100 characters", "whitespace", "control character"):
+            assert part in flat, (label, part)
+    assert "starts the seat without" in " ".join(h.split()), "the guarded block, in the help"
 
 
 if __name__ == "__main__":

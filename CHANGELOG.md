@@ -64,19 +64,29 @@ any answer after his, is still refused. An unreadable fleet record is said: ever
 naming the failed command and its error, `add` and `answer` then exit 2 and write nothing, and `list`, `show`
 and the launcher go on with the default director. A duplicate question id is warned about, naming both files;
 `add` warns about skipped lines like the other verbs; an argument that is not UTF-8 exits 2 with a message.
-`resume --fork` now shows the answers too, marked shown once the new session appears.
+`resume --fork` now shows the answers too (it never marks them shown; see the last paragraph).
 
-Seven faults were then fixed (all in `asks --help`). A lone UTF-16 surrogate in a stored field (a hand-written
+Six faults were then fixed (all in `asks --help`). A lone UTF-16 surrogate in a stored field (a hand-written
 `\ud800` escape) is read as U+FFFD, so `list`, `show`, the start text and every message get valid UTF-8, and
 the other questions still list; before, it made `fleet-canonicals` fail and the seat not start. Building the
 start block is now one guarded step: any fault in it warns and starts the seat without the block. A record
 whose id is over 100 characters or holds whitespace is skipped with the warning for a bad line, because a cut
 marker must name an id that `show` finds. Every stored field in a warning or refusal is flattened to one
 line too. When the director answers after a `--spoke-to-me` answer, `show`, the start text and the director's
-`answer` say that it replaces the earlier one. `resume --fork` counts as the new session only a row that was
-not listed for the name before the launch, so an earlier row is not taken for it (and is not closed); the
-new session is never the one closed. The help no longer says an answered question is never answered again:
-a second answer is refused except the director's after a `--spoke-to-me` one.
+`answer` say that it replaces the earlier one. The help no longer says an answered question is never
+answered again: a second answer is refused except the director's after a `--spoke-to-me` one.
+
+Five faults were then fixed (all in `asks --help`). A record nested thousands deep exhausted the stack in the
+surrogate scrub and stopped every verb and every seat's start; the scrub is now a loop, and any fault in
+reading one line skips only that line, with the warning naming the file and line. `resume --fork` showed the
+answers and marked them shown once a row that was new appeared; it now shows them in the fork's start text
+and never marks them shown, so the next `up`, `refresh` or wake shows them again: a repeated answer costs a
+line, and a lost one costs the human's answer. (The round that matched rows to mark them is removed; the fork
+still never closes the new session.) The whole id rule is stated in the help, here and in the tool
+reference: a record whose id is over 100 characters, holds whitespace or a control character, or has a
+leading "-" is skipped with a warning. One function now decides whether an answer replaces the earlier
+`--spoke-to-me` one, so the director's `answer` no longer prints the note where `show` does not (a seat's
+answer stamped later than the director's). The cut marker in the `clip` docstring now reads `…`.
 
 ## 2026-12-17 (the register's new form: `register`, `register-lint`, `adr-lint`, `doc-lint`; nothing to do)
 

@@ -189,7 +189,8 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
       passes none, a live seat is refused, and a new id coming back instead of the old one is
       reported as a copy, with nothing closed. --fork is the deliberate copy: a new session
       id, the transcript copied, carrying every option `up` passes (name, Remote Control, the
-      model, context flags, a new scratch root); closing the old rows is part of --fork.
+      model, context flags, a new scratch root); closing the old rows is part of --fork. A fork shows
+      the seat's unseen answers (asks) in its start text but never marks them shown; the next start does.
       FLEET_RESUME_WAIT (seconds) overrides how long either path waits for the result.
 
   list              every canonical the fleet record declares, with what it owns and where it
@@ -7013,7 +7014,7 @@ def first_pid_of(rows: list, ident: str) -> str:
 
 def newest_id(rows, name: str, exclude=None) -> str:
     """`[.[]|select(.name==$n)(|select(.id != $o))] | sort_by(.startedAt) | reverse | .[0].id // empty`: the
-    id of NAME's newest row (not the excluded one, or any of a set of excluded ones), "" for none; with a listing jq cannot index, "" after
+    id of NAME's newest row (not the excluded one), "" for none; with a listing jq cannot index, "" after
     its message."""
     if rows is None:
         return ""
@@ -7023,8 +7024,7 @@ def newest_id(rows, name: str, exclude=None) -> str:
         return ""
     mine = newest_first(rows, name)
     if exclude is not None:
-        skip = exclude if isinstance(exclude, (set, frozenset, list, tuple)) else {exclude}
-        mine = [r for r in mine if r.get("id") not in skip]
+        mine = [r for r in mine if r.get("id") != exclude]
     if not mine or not jq_present(mine[0].get("id")):
         return ""
     return jq_str(mine[0].get("id"))
@@ -7071,7 +7071,9 @@ def cmd_resume(args: list) -> int:
 
     --fork, the deliberate copy: a new session id carrying every option `up` passes (launch_argv builds both),
     from the source session's directory; the rows it copied from are closed only after the new session is
-    seen listed."""
+    seen listed. The fork's start text shows the seat's unseen answers (asks) but NEVER marks them shown: the
+    new session is a guess at a row, and a wrongly marked answer is lost to the seat (and the human's answer
+    with it), while a repeated one costs a line; the next start (`up`, `refresh`, wake) shows them again."""
     runner_message_parts()      # an over-long message ends the verb before anything is woken
     name, dry, prompt, force_fork = "", 0, "", 0
     i = 0
@@ -7249,12 +7251,10 @@ def cmd_resume(args: list) -> int:
     # the wrong directory brings it up reading another project's context while still holding the right NAME.
     # Stdin is /dev/null for the same reason as in launch_canonical.
     update_checkout(name)
-    blocks_text, blocks_done = start_blocks(name)     # marked shown only once the new session appears
-    # Every row the name has before the launch, the full listing read afresh (the one read at the start when it
-    # cannot be): the new session is a row whose id is not among them, so no earlier row is taken for it.
-    before_rows = agents_list(agents_all_cmd())
-    before_ids = {r.get("id") for r in (before_rows if before_rows is not None else json_rows)
-                  if isinstance(r, dict) and r.get("name") == name} | {old_id}
+    # The fork's start text carries the unseen answers, but they are NEVER marked shown here: which row is the
+    # new session is a guess, and a wrong guess would mark an answer shown to a session that did not get it. A
+    # repeated answer costs a line; a lost one costs the human's answer. The next start shows them again.
+    blocks_text, _blocks_done = start_blocks(name)
     prompt += blocks_text.rstrip("\n")
     argv = launch_argv(name, model, ctx.args, settings, prompt, uuid)
     if src_cwd and os.path.isdir(src_cwd):
@@ -7284,7 +7284,7 @@ def cmd_resume(args: list) -> int:
     waited = 0
     new_id = ""
     while True:
-        new_id = newest_id(agents_json(), name, before_ids)
+        new_id = newest_id(agents_json(), name, old_id)
         if new_id or waited >= limit:
             break
         time.sleep(2)
@@ -7293,8 +7293,6 @@ def cmd_resume(args: list) -> int:
         die("resume: launched '%s' but no new session appeared within %ds -- NOT closing the old row."
             % (name, waited))
     out("up       %-24s id %s (was %s)\n" % (name, new_id, old_id))
-    for done in blocks_done:     # the new session is confirmed: only now were the answers seen
-        done()
 
     # Close every row for this name except the newest -- the same newest-wins rule dedupe applies.
     rows = agents_list(agents_all_cmd())

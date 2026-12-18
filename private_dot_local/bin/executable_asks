@@ -41,8 +41,14 @@ UTF-8, not JSON or has a missing or wrongly typed field, and a folder or file th
 with a warning on stderr naming the file and line; the rest still list. `append` ends a torn last line first.
 LONE SURROGATES: a lone UTF-16 surrogate (a JSON escape such as "\\ud800" that no pair completes) in any
 stored field is read as U+FFFD, so every display and message gets valid UTF-8. IDS: a record whose id is over
-100 characters or holds whitespace or a control character is skipped with the same warning, because it
-could not be named to `show` once cut or put on one line.
+100 characters, holds whitespace or a control character, or has a leading "-" is skipped with the same
+warning, because it could not be named to `show` once cut or put on one line, or would read as an option.
+ANY FAULT in reading one line (a record nested so deep that it exhausts the stack, among them) skips that
+line with the same warning; the other lines are still read.
+FORK: `resume --fork` shows a seat its unseen answers in the fork's start text but never marks them shown:
+the launcher cannot tell which row is the new session without guessing, a wrongly marked answer is lost
+to the seat and its answer from the human with it, and an answer shown twice only costs a line. The next
+start (`up`, `refresh`, wake) shows them again and marks them.
 
 WHO IS WRITING is decided as `fleet-canonicals request` decides it, by that file's own code: the calling
 session's name when it can be read, else --as, and --as cannot contradict it. From a terminal, say who
@@ -120,12 +126,17 @@ cannot contradict it. Records live in $FLEET_REQUESTS/<seat>/asks.jsonl, one fol
 Jeremy's own is `jeremy`. The director is the seat the fleet record gives the director role.
 Every field is shown on one line (whitespace and control characters become a space); --at, --entry,
 --searched and --seat may not hold a newline or other control character; the question text and --words may.
-A lone UTF-16 surrogate in a stored field shows as U+FFFD. A record whose id is over 100 characters or
-holds whitespace is skipped with a warning when read (a cut marker must name an id `show` can find).
+A lone UTF-16 surrogate in a stored field shows as U+FFFD. A record whose id is over 100 characters,
+holds whitespace or a control character, or has a leading "-" is skipped with a warning when read (a cut
+marker must name an id `show` can find, and `show` takes it as an argument). A fault in one line skips
+only that line, with the same warning.
 When a seat starts, the launcher shows it each answer to its questions (asked by it, or naming it with
 --seat) that it has not been shown, under "Answers to your questions", once. `up`, `refresh`, `resume`
-(in place: marked shown when the woken session is seen) and `resume --fork` (marked once the new session
-appears) show them; a start is marked only when its launch command succeeded. At most 10 answers show in one
+(in place: marked shown when the woken session is seen) and `resume --fork` show them; a start is marked
+only when its launch command succeeded. A fork shows them but never marks them shown, because the new
+session cannot be told from an earlier row for certain: a repeated answer costs a line, a lost one costs
+the human's answer; the next `up`, `refresh` or wake shows them again. A fault while the block is built
+warns and starts the seat without it. At most 10 answers show in one
 start, oldest first; a question's text is cut at 300 characters and an answer's words at 1,500, each cut
 marked "… (asks show <id>)"; the block stays under 16,000 bytes. The last line says how many more show at
 the next start.
@@ -144,7 +155,7 @@ def flat(text):
 
 
 def clip(text, limit, show_id=None):
-    """flat(TEXT), cut to LIMIT characters; a cut is marked `... (asks show <id>)`."""
+    """flat(TEXT), cut to LIMIT characters; a cut is marked `… (asks show <id>)`."""
     s = flat(text)
     if len(s) <= limit:
         return s
@@ -324,14 +335,31 @@ _SURROGATE = re.compile("[\ud800-\udfff]")
 
 def scrub(v):
     """V with every lone UTF-16 surrogate in any string, key or value, read as U+FFFD: json.loads keeps one
-    that a hand-written \\ud800 escape leaves unpaired, and it cannot be encoded as UTF-8 for output."""
-    if isinstance(v, str):
-        return _SURROGATE.sub("\ufffd", v)
-    if isinstance(v, list):
-        return [scrub(x) for x in v]
-    if isinstance(v, dict):
-        return {scrub(k): scrub(x) for k, x in v.items()}
-    return v
+    that a hand-written \\ud800 escape leaves unpaired, and it cannot be encoded as UTF-8 for output. A loop
+    over an explicit stack, not a recursion: a record nested thousands deep must not exhaust the call stack."""
+    def fix(x):
+        return _SURROGATE.sub("\ufffd", x) if isinstance(x, str) else x
+
+    def fresh(x):
+        return [] if isinstance(x, list) else {}
+
+    if not isinstance(v, (list, dict)):
+        return fix(v)
+    root = fresh(v)
+    stack = [(v, root)]
+    while stack:
+        src, dst = stack.pop()
+        for k, x in (enumerate(src) if isinstance(src, list) else src.items()):
+            if isinstance(x, (list, dict)):
+                child = fresh(x)
+                stack.append((x, child))
+            else:
+                child = fix(x)
+            if isinstance(src, list):
+                dst.append(child)
+            else:
+                dst[fix(k)] = child
+    return root
 
 
 def read_all(declared_only=True, quiet=False):
@@ -367,17 +395,17 @@ def read_all(declared_only=True, quiet=False):
             where = f"{f}:{n}"
             try:
                 rec = scrub(json.loads(raw.decode("utf-8")))
+                why = problem(rec)
+                if why is None and (len(rec["id"]) > ID_MAX or _FLAT.search(rec["id"]) or rec["id"].startswith("-")):
+                    why = f"id is over {ID_MAX} characters, holds whitespace or a control character, or has a leading \"-\""
+                if why is None and rec["by"] != d.name:
+                    why = f"by is {flat(rec['by'])}, not the folder {d.name}"
             except UnicodeDecodeError:
-                note(where, "not UTF-8")
-                continue
+                why = "not UTF-8"
             except ValueError:
-                note(where, "not JSON")
-                continue
-            why = problem(rec)
-            if why is None and (len(rec["id"]) > ID_MAX or _FLAT.search(rec["id"])):
-                why = f"id is over {ID_MAX} characters or holds whitespace"
-            if why is None and rec["by"] != d.name:
-                why = f"by is {flat(rec['by'])}, not the folder {d.name}"
+                why = "not JSON"
+            except Exception as e:       # whatever else a line does (a RecursionError among it) costs only that line
+                why = f"could not be read ({type(e).__name__})"
             if why:
                 note(where, why)
                 continue
@@ -395,6 +423,13 @@ def answer_rank(r, folder, boss):
     if r["how"] == "spoke-to-me":
         return 1
     return None
+
+
+def replaces_spoke(rank, time_, spoke_time):
+    """Whether an answer of RANK (0 director, 1 spoke-to-me) stamped TIME_ replaces the earliest --spoke-to-me
+    answer (stamped SPOKE_TIME, None for none): only a director's, given at or after it. The one rule behind
+    `state`, `show`, the start text and the director's `answer`."""
+    return rank == 0 and spoke_time is not None and spoke_time <= time_
 
 
 def state():
@@ -428,7 +463,7 @@ def state():
     for qid, r in list(answers.items()):
         # `replaces` is set here and nowhere else (a hand-written key of that name is overwritten): the
         # director's answer counts over a --spoke-to-me one given at or before its time.
-        answers[qid] = dict(r, replaces=best[qid][0] == 0 and qid in spoke and spoke[qid] <= r["time"])
+        answers[qid] = dict(r, replaces=replaces_spoke(best[qid][0], r["time"], spoke.get(qid)))
     shown = {(r["by"], r["answer"]) for _f, r in records if r["kind"] == "shown"}
     return questions, answers, shown
 
@@ -622,7 +657,7 @@ def cmd_answer(a):
         die(f"'{a.id}' is already answered, by {flat(done['by'])} at {flat(done['at'])}; an answer is not written twice", 1)
     rec = record(seat, "answer", question=a.id, words=words, said_at=said, how=how)
     print(paste_line(rec))
-    if done is not None:
+    if done is not None and replaces_spoke(0 if how == "director" else 1, rec["time"], done["time"]):
         print(f"note: {OVERRIDE_NOTE} (by {flat(done['by'])}, at {flat(done['at'])}); a seat shown that one "
               "is shown this one at its next start")
     return 0
