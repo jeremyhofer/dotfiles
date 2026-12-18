@@ -47,6 +47,8 @@ from pathlib import Path
 
 import pytest
 
+from source_copy import chezmoi_source  # noqa: E402  (a placeholder-free copy for chezmoi's --source)
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 CHEZMOI = shutil.which("chezmoi")
@@ -78,7 +80,7 @@ def chezmoi_argv(tmp: Path, os_name: str, flag: str) -> list[str]:
     cfg = tmp / f"c-{flag}.toml"
     cfg.write_text('[data]\n    domain = "personal"\n    overlayRepo = ""\n    dpi = "120"\n'
                    '    machineSnapshot = true\n    nightlyAudit = true\n' + FLAGS[flag])
-    return [CHEZMOI, "--config", str(cfg), "--source", str(ROOT), "--refresh-externals=never",
+    return [CHEZMOI, "--config", str(cfg), "--source", str(chezmoi_source(ROOT)), "--refresh-externals=never",
             "--persistent-state", str(tmp / f"s-{flag}.db"),
             "--override-data", '{"chezmoi":{"os":"%s"}}' % os_name]
 
@@ -413,7 +415,7 @@ def rel(source: Path) -> str:
 def outside_the_checkout(text: str) -> str:
     """Rendered text with this checkout's own path taken out: a unit that runs a tool from the source
     tree names that path, and a worktree whose name holds "mise" would otherwise read as naming it."""
-    for root in sorted({str(ROOT), str(ROOT.resolve())}, key=len, reverse=True):
+    for root in sorted({str(ROOT), str(ROOT.resolve()), str(chezmoi_source(ROOT))}, key=len, reverse=True):
         text = text.replace(root, "<source>")
     return text
 

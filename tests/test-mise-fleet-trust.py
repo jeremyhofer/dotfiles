@@ -46,6 +46,8 @@ from pathlib import Path
 
 import pytest
 
+from source_copy import chezmoi_source  # noqa: E402  (a placeholder-free copy for chezmoi's --source)
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 BIN = ROOT / "private_dot_local" / "bin"
@@ -468,7 +470,7 @@ def render(tmp: Path, template: Path, data_lines: str, path_dirs: list[Path]) ->
     env = dict(os.environ, PATH=os.pathsep.join(str(d) for d in path_dirs))
     with open(template) as stdin:
         out = subprocess.run(
-            [CHEZMOI, "--config", str(cfg), "--source", str(ROOT),
+            [CHEZMOI, "--config", str(cfg), "--source", str(chezmoi_source(ROOT)),
              "--persistent-state", str(tmp / "s.db"), "execute-template"],
             stdin=stdin, env=env, capture_output=True, text=True, timeout=60)
     assert out.returncode == 0, out.stderr
@@ -516,7 +518,7 @@ def test_active_without_mise_skips_only_the_script(tmp_path):
 def test_script_hashes_the_tool_and_passes_the_source(tmp_path):
     text = render(tmp_path, SCRIPT, "    miseActive = true\n", [stub_bin(tmp_path)])
     assert hashlib.sha256(TOOL.read_bytes()).hexdigest() in text, "the tool's hash is not rendered"
-    assert f'--base-source "{ROOT}"' in text, text
+    assert f'--base-source "{chezmoi_source(ROOT)}"' in text, text
 
 
 def run_rendered(tmp: Path, with_mise: bool) -> tuple[subprocess.CompletedProcess, Path]:
@@ -544,7 +546,7 @@ def run_rendered(tmp: Path, with_mise: bool) -> tuple[subprocess.CompletedProces
 def test_rendered_script_runs_the_tool(tmp_path):
     out, log = run_rendered(tmp_path, with_mise=True)
     assert out.returncode == 0, out.stderr
-    assert log.read_text() == f"--base-source {ROOT}", log.read_text()
+    assert log.read_text() == f"--base-source {chezmoi_source(ROOT)}", log.read_text()
 
 
 @needs_chezmoi

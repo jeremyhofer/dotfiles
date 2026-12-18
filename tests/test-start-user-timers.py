@@ -20,6 +20,8 @@ from pathlib import Path
 
 import pytest
 
+from source_copy import chezmoi_source  # noqa: E402  (a placeholder-free copy for chezmoi's --source)
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 SCRIPT = ROOT / "run_onchange_after_start-user-timers.sh.tmpl"
@@ -42,7 +44,7 @@ sys.exit(0)
 def render(tmp: Path, os_name: str) -> str:
     cfg = tmp / "c.toml"
     cfg.write_text('[data]\n    domain = "personal"\n    overlayRepo = ""\n    dpi = "120"\n')
-    out = subprocess.run([CHEZMOI, "--config", str(cfg), "--source", str(ROOT),
+    out = subprocess.run([CHEZMOI, "--config", str(cfg), "--source", str(chezmoi_source(ROOT)),
                           "--refresh-externals=never", "--persistent-state", str(tmp / "s.db"),
                           "--override-data", '{"chezmoi":{"os":"%s"}}' % os_name,
                           "execute-template"],

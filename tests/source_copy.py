@@ -1,0 +1,90 @@
+"""A copy of the source checkout for a suite to point chezmoi at, free of sandbox placeholders.
+
+While any sandboxed command of a Claude Code session runs, the sandbox puts placeholders at its
+protected names (.bashrc, .gitconfig, .mcp.json, a .vscode folder and others) in the directory the
+session started in, and removes them when the command ends. chezmoi that lists a checkout in which a
+session started can see a placeholder and find it gone by the time it reads it ("lstat ...: no such
+file or directory"), so a suite that gives chezmoi the live checkout as its source depends on what
+another session is running. A suite asks `chezmoi_source(ROOT)` instead: one copy per process, of
+the tracked and the untracked-but-not-ignored files (uncommitted edits are still tested), taken
+without the placeholders, and removed when the process exits. A placeholder that vanishes while the
+copy is made is skipped, not an error.
+
+A suite still reads a file of the checkout by its own path (a template it pipes in, a tool it runs).
+Only the directory chezmoi lists, its `--source`, must be the copy. The copy leaves out `.git` (it is
+not listed), so a rendering that asks chezmoi for a git fact about its source is not covered.
+
+The placeholder rule is the one `land` applies to an untracked file (private_dot_local/bin/executable_land):
+a character or block device, or an empty regular file with no write bit whose name is on the fixed
+list of the sandbox's protected names. Keep the two lists the same.
+"""
+import atexit
+import os
+import shutil
+import stat
+import subprocess
+import tempfile
+from pathlib import Path
+
+# The names a Claude Code sandbox masks, as a path ending (the sandbox masks the folders between the
+# session's start and its current one too, so a name can sit at any depth). The same list as land's.
+PLACEHOLDER_NAMES = (".bashrc", ".bash_profile", ".zshrc", ".zprofile", ".profile", ".gitconfig",
+                     ".gitmodules", ".ripgreprc", ".mcp.json", ".claude/settings.json",
+                     ".claude/settings.local.json")
+
+
+def placeholder(root, rel):
+    """Is REL (a path relative to ROOT) a sandbox placeholder? True for a device file of any name,
+    or an empty regular file with no write bit for anyone and a name on PLACEHOLDER_NAMES. A path
+    that is gone is not one: the caller decides what a vanished file means."""
+    try:
+        st = os.lstat(os.path.join(root, rel))
+    except OSError:
+        return False
+    if stat.S_ISCHR(st.st_mode) or stat.S_ISBLK(st.st_mode):
+        return True
+    if not any(rel == p or rel.endswith("/" + p) for p in PLACEHOLDER_NAMES):
+        return False
+    return stat.S_ISREG(st.st_mode) and st.st_size == 0 and not st.st_mode & 0o222
+
+
+def listed(root):
+    """The paths of ROOT's working tree that are tracked, or untracked and not ignored, relative to
+    ROOT, in git's order. A tracked file deleted in the working tree is still listed; the copy skips it."""
+    out = subprocess.run(["git", "-C", str(root), "ls-files", "-z", "--cached", "--others",
+                          "--exclude-standard"], capture_output=True, check=True).stdout
+    return sorted(set(p for p in out.decode().split("\0") if p))
+
+
+def copy_source(root, dest):
+    """Copy ROOT's listed files to DEST, leaving out placeholders and anything that vanishes while
+    the copy is made. Returns DEST. Symbolic links are copied as links."""
+    root, dest = Path(root), Path(dest)
+    dest.mkdir(parents=True, exist_ok=True)
+    for rel in listed(root):
+        if placeholder(root, rel):
+            continue
+        src, dst = root / rel, dest / rel
+        try:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst, follow_symlinks=False)
+        except OSError:
+            # A file deleted since the listing, or a placeholder the sandbox mounted or removed
+            # between the check and the read. A file that is there and no placeholder is an error.
+            if placeholder(root, rel) or not os.path.lexists(src):
+                continue
+            raise
+    return dest
+
+
+_copies = {}
+
+
+def chezmoi_source(root):
+    """The one copy of ROOT for this process, made on first use under $TMPDIR and removed at exit."""
+    key = str(Path(root).resolve())
+    if key not in _copies:
+        tmp = Path(tempfile.mkdtemp(prefix="source-copy-"))
+        atexit.register(shutil.rmtree, tmp, ignore_errors=True)
+        _copies[key] = copy_source(root, tmp / "source")
+    return _copies[key]
