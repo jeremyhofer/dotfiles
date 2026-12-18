@@ -252,8 +252,10 @@ to Jeremy. Don't add either one to a repository that isn't his.
     for it.
 {{- end }}
 {{- if not (has "32" $off) }}
-32. Before you write anything that a colleague will read, such as a pull request, a comment or a
-    spec, open the skill `writing-standard` and follow its section 11.
+32. Before you write a document, a record, a handoff, a message, a report or similar text, open the
+    skill `writing-standard` and follow it. For text a colleague will read, follow its section 11
+    too. The one exception: copy on a website, the text its visitors read, where that project's own
+    rules govern.
 {{- end }}
 {{- if not (has "33" $off) }}
 

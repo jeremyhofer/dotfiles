@@ -1,6 +1,6 @@
 ---
 name: writing-standard
-description: Use before writing or editing text that a person or another session reads. That covers text that instructs: a rule in a context file or a skill, an agent definition, a dispatch prompt. It covers records: a decision record, a work entry, a handoff, a spec, a research note, a procedure or runbook. It covers reports and messages: a subagent's report, a pull request description, a commit message body, a code comment, a message to the user. It covers anything a colleague will read: a pull request, a comment, a document, a feature spec, an epic, an update. It also fires on "too wordy", "make this shorter", "tighten this" and "state it as a rule". The skill gives the limits for every sentence and the banned words. It gives the forms of a rule, a procedure, a decision record and a work entry. It says where a rule's reason goes and what brevity must not cut. It gives the rules for rewriting existing text without losing a fact, and for writing that other people read.
+description: Use before you write a document, a record, a handoff, a message, a report or similar text, and before editing text that a person or another session reads. That covers text that instructs: a rule in a context file or a skill, an agent definition, a dispatch prompt. It covers records: a decision record, a work entry, a handoff, a spec, a research note, a procedure or runbook. It covers reports and messages: a subagent's report, a pull request description, a commit message body, a code comment, a message to the user. It covers anything a colleague will read: a pull request, a comment, a document, a feature spec, an epic, an update. It also fires on "too wordy", "make this shorter", "tighten this" and "state it as a rule". The skill gives the limits for every sentence and the banned words. It gives the forms of a rule, a procedure, a decision record and a work entry. It says where a rule's reason goes and what brevity must not cut. It gives the rules for rewriting existing text without losing a fact, and for writing that other people read. The one exception: copy on a website, the text its visitors read, where that project's own rules govern.
 ---
 
 # Writing standard: short sentences, one reading each
@@ -16,7 +16,10 @@ requirement rules. This is an adaptation, not a certified form of any of them.
 
 Scope:
 
-- Apply it to text you write or edit.
+- Apply it before you write a document, a record, a handoff, a message, a report or similar text,
+  and to any text you edit.
+- The one exception: copy on a website, the text its visitors read, where that project's own rules
+  govern.
 - Do not rewrite other text to it unless that is the task.
 - Do not apply it to a quotation or to code.
 - When you record the user's words, correct the spelling, punctuation and capitals. Keep the meaning and the choice of words.
