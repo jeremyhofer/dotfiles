@@ -134,7 +134,33 @@ WHAT IT CHECKS IN THE NEW FORM -- blocking, where the register directory holds e
                        `- [-]` then text). The current part is the first by number that is
                        `active`, else the first not `done` or `dropped` (`held` and `blocked`
                        count as open); the next is the first not `done` or `dropped` after it.
-    --draft only:
+    part-number        part files not numbered 1..n with no gap.
+    heading-id         a `state.md` or part heading whose id does not match its folder, file and entry
+                       (`# <ID>: <name>`, `# <ID>.<n>: <name>`).
+    part-tasks         a part with more than 20 open tasks (the standard says about 15).
+    task-id            a task id not of its part (`<ID>.<n>.<k>`), or used twice in it.
+    entry-closed-open-part  an entry `done` or `dropped` while a part is not done or dropped.
+    part-done-open-task     a part that is `done` while a task in it is `- [ ]`.
+    active-limit       a seat holding more `active` entries than its limit. The limit is
+                       `canonicalActiveLimit` on the project declaring the seat, read through
+                       `fleet-decl` (2 where none). The seats are the register's own (the project
+                       holding the register) and each builder seat whose `canonicalRegister` is this
+                       directory; an active entry counts for the seats its Status line names after
+                       the status word (whole words), else for the register's own. With no fleet-decl
+                       or no record the limit is 2 for the register as a whole, said on stderr; when
+                       fleet-decl exits 2 the run fails closed. Read only if an entry is active.
+    intent-missing / intent-absent / intent-standing / intent-unknown
+                       `INTENT.md` absent; an open non-standing entry with no `- <ID>: <title>` line
+                       under `## Now`, `## Next` or `## Later`; a standing entry listed; a line
+                       naming no entry or a closed one.
+    id-reused          a new entry using the id of an entry in the archive `docs/register/old/`.
+                       The archive is checked for neither form (only its ids are read, from file and
+                       folder names and an `id:` line), counts for the one-prefix rule, and an
+                       initiative folder named for an archived entry is accepted. `old/` is neither
+                       `closed/` nor the legacy `archive/`.
+    --draft only (the part-number and part-tasks rules also apply to a draft):
+    draft-from         a task line containing `From <ID>` that does not end `From <old id>, task <n>.`
+                       or `From <old id>, whole.`, or whose id has another prefix than the draft's.
     no-section         an id in the draft's `## Order` with no `## <id>: <title>` section, so it
                        has no goals, no done when and no parts.
     no-order           no id under `## Order`. An order that lists nothing never passes.
@@ -571,7 +597,7 @@ def load(root, closed_dir):
     return entries, [p.name for p in (e.path for e in skipped)]
 
 
-def check(entries, closed_dir, root=None, today=None):
+def check(entries, closed_dir, root=None, today=None, known_ids=frozenset()):
     findings = []
 
     today_d = None
@@ -1017,6 +1043,8 @@ def check(entries, closed_dir, root=None, today=None):
                 rel = "%s/%s" % (tree, d.name)
                 lead = re.match(r"^([A-Z][A-Z0-9]*-[0-9]+)(?:-|$)", d.name)
                 owner = by_id.get(lead.group(1)) if lead else None
+                if owner is None and lead and norm_id(lead.group(1)) in known_ids:
+                    continue    # an archived entry's folder, or a new-form entry's: not read here
                 if owner is None:
                     findings.append((
                         "initiative-id", rel,
@@ -1189,7 +1217,13 @@ ENTRY_DIR_RE = re.compile(r"^%s$" % NEW_ID)
 TASK_RE = re.compile(r"^\s*[-*]\s+\[[ x-]\]\s+\S")
 PART_STATUSES = tuple(x for x in NEW_STATUSES if x != "standing")
 NEW_FORM_KINDS = ("no-goals", "no-done-when", "bad-status", "no-parts", "no-tasks",
-                  "no-section", "no-order")
+                  "no-section", "no-order", "part-number", "heading-id", "part-tasks", "task-id",
+                  "entry-closed-open-part", "part-done-open-task", "draft-from", "active-limit", "intent-missing",
+                  "intent-absent", "intent-standing", "intent-unknown", "id-reused")
+MAX_OPEN_TASKS = 20          # the standard says "about 15"; the check refuses past this
+DEFAULT_ACTIVE_LIMIT = 2
+OPEN_TASK_RE = re.compile(r"^\s*[-*]\s+\[ \]\s+\S")
+TASK_ID_RE = re.compile(r"^\s*[-*]\s+\[[ x-]\]\s+(\S+)")
 
 
 def label_text(text, label):
@@ -1222,10 +1256,18 @@ def status_of(text):
     return (words[0].rstrip(".,;:!").lower() if words else ""), True
 
 
-def check_new_entry(eid, state, parts, where, part_where):
-    """Findings for one entry. `parts` maps part number -> text; `where`(eid) and
-    `part_where`(n) name the finding's place."""
+def first_line(text):
+    return next((l.strip() for l in text.splitlines() if l.strip()), "")
+
+
+def check_new_entry(eid, state, parts, where, part_where, folder=True):
+    """Findings for one entry. `parts` maps part number -> text; `where` and `part_where`(n) name
+    the finding's place. `folder` is False for a clean-start draft, whose headings and task ids
+    are not yet in their final files: only the part-number and open-task rules apply there."""
     out = []
+    if folder and not re.match(r"^#\s+%s:\s*\S" % re.escape(eid), first_line(state)):
+        out.append(("heading-id", where, "the first line of %s must be `# %s: <name>`; its id "
+                    "is the folder's." % (where, eid)))
     if not (label_text(state, "Goals") or "").strip():
         out.append(("no-goals", where, "%s has no goals: no `- **Goals:**` line with text. "
                     "Write them even when not yet agreed; `Agreed:` says so." % eid))
@@ -1245,10 +1287,43 @@ def check_new_entry(eid, state, parts, where, part_where):
                     "`standing` has at least one." % eid))
         return out
     statuses = {}
+    expected = list(range(1, len(parts) + 1))
+    if sorted(parts) != expected:
+        out.append(("part-number", where, "%s has parts %s; they are numbered 1..n with no gap. "
+                    "Renumber the files and the ids in them (never reuse a dropped number: keep "
+                    "its part, marked dropped)." % (eid, ", ".join(str(n) for n in sorted(parts)))))
     for n in sorted(parts):
         text = parts[n]
         pst, ppresent = status_of(text)
         statuses[n] = pst
+        if folder and not re.match(r"^#\s+%s\.%d:\s*\S" % (re.escape(eid), n), first_line(text)):
+            out.append(("heading-id", part_where(n), "the first line of %s.%d must be `# %s.%d: "
+                        "<name>`; the id is the entry's and the number is the file's."
+                        % (eid, n, eid, n)))
+        open_tasks = [l for l in text.splitlines() if OPEN_TASK_RE.match(l)]
+        if len(open_tasks) > MAX_OPEN_TASKS:
+            out.append(("part-tasks", part_where(n), "%s.%d has %d open tasks; the most is %d (the "
+                        "standard says about 15). Split the part, or drop what no longer matters."
+                        % (eid, n, len(open_tasks), MAX_OPEN_TASKS)))
+        if folder:
+            seen = set()
+            for l in text.splitlines():
+                if not TASK_RE.match(l):
+                    continue
+                tid = TASK_ID_RE.match(l).group(1).rstrip(".,:;")
+                if not re.fullmatch(r"%s\.%d\.\d+" % (re.escape(eid), n), tid):
+                    out.append(("task-id", part_where(n), "task `%s` in %s.%d does not carry an id "
+                                "of that part (`%s.%d.<k>`). Number it in the part it is in."
+                                % (tid, eid, n, eid, n)))
+                elif tid in seen:
+                    out.append(("task-id", part_where(n), "task id %s is used twice in %s.%d. Never "
+                                "reuse a number: give the second its own." % (tid, eid, n)))
+                seen.add(tid)
+        if folder and pst == "done" and open_tasks:
+            out.append(("part-done-open-task", part_where(n), "%s.%d is `done` but %d task(s) are "
+                        "still open (`- [ ]`): %s. Close or drop them, or set the part back."
+                        % (eid, n, len(open_tasks),
+                           ", ".join(TASK_ID_RE.match(l).group(1) for l in open_tasks[:5]))))
         if not ppresent:
             out.append(("bad-status", part_where(n), "%s.%d has no `- **Status:**` line; it is "
                         "one of: %s." % (eid, n, ", ".join(PART_STATUSES))))
@@ -1261,6 +1336,10 @@ def check_new_entry(eid, state, parts, where, part_where):
                         "with text." % (eid, n)))
     order = sorted(parts)
     open_parts = [n for n in order if statuses[n] not in ("done", "dropped")]
+    if folder and status in ("done", "dropped") and open_parts:
+        out.append(("entry-closed-open-part", where, "%s is `%s` while %s is not done or dropped. "
+                    "Close or drop each part first, or set the entry back to `active`."
+                    % (eid, status, ", ".join("%s.%d" % (eid, n) for n in open_parts))))
     current = next((n for n in order if statuses[n] == "active"), None)
     if current is None and open_parts:
         current = open_parts[0]
@@ -1291,6 +1370,189 @@ def check_entry_folders(folders):
             d.name, (d / "state.md").read_text(encoding="utf-8", errors="replace"), parts,
             "%s/state.md" % d.name, lambda n, d=d: "%s/part-%d.md" % (d.name, n))
     return out
+
+
+# ---- the register as a whole: order file, archive, limit of active entries -----------------
+
+class FleetUnusable(Exception):
+    """fleet-decl exited 2: the record cannot be read, so a limit cannot be known."""
+
+
+def norm_id(text):
+    m = re.match(r"^([A-Z][A-Z0-9]*)-(\d+)$", text)
+    return (m.group(1), int(m.group(2))) if m else None
+
+
+def archived_ids(root):
+    """The ids of the archive `old/`, read from its file and folder names and an `id:` line, and
+    nothing else: its entries are checked for neither form, only their ids count as taken."""
+    old = root / "old"
+    found = set()
+    if not old.is_dir():
+        return found
+    for p in old.rglob("*"):
+        m = re.match(r"^([A-Z][A-Z0-9]*-\d+)(?:[-.]|$)", p.name)
+        if m:
+            found.add(norm_id(m.group(1)))
+        if p.is_file() and p.suffix == ".md":
+            try:
+                head = p.read_text(encoding="utf-8", errors="replace").splitlines()[:30]
+            except OSError:
+                continue
+            for line in head:
+                m = re.match(r"^id:\s*['\"]?([A-Z][A-Z0-9]*-\d+)", line)
+                if m:
+                    found.add(norm_id(m.group(1)))
+    found.discard(None)
+    return found
+
+
+def fleet_decl_command():
+    """The argv prefix for fleet-decl (FLEET_DECL_CMD, else `fleet-decl` on PATH), or None."""
+    import shlex
+    import shutil
+    cmd = shlex.split(os.environ.get("FLEET_DECL_CMD", "")) or ["fleet-decl"]
+    if cmd[0] == "fleet-decl" or not os.path.isabs(cmd[0]):
+        found = shutil.which(cmd[0])
+        return [found] + cmd[1:] if found else None
+    return cmd if os.access(cmd[0], os.X_OK) or (len(cmd) > 1 and os.path.isfile(cmd[1])) else None
+
+
+def fleet_seats(root):
+    """(own seat or None, {seat: limit}, note or None) from the fleet record, read only through
+    fleet-decl. note is set (and the seat map empty) when there is no fleet-decl or no record:
+    the limit is then DEFAULT_ACTIVE_LIMIT for the register as a whole. Raises FleetUnusable when
+    fleet-decl exits 2 on a record that exists."""
+    import subprocess
+    cmd = fleet_decl_command()
+    if cmd is None:
+        return None, {}, "no fleet-decl found"
+    record = os.environ.get("FLEET_RECORD") or (os.environ.get("HOME", "") + "/Devel/mani.yaml")
+    if not os.path.isfile(record):
+        return None, {}, "no fleet record at %s" % record
+
+    def ask(*args):
+        try:
+            p = subprocess.run(cmd + list(args), capture_output=True, text=True)
+        except OSError:
+            raise FleetUnusable("fleet-decl could not be run")
+        if p.returncode == 1:
+            return None
+        if p.returncode != 0:
+            raise FleetUnusable("fleet-decl exited %d: %s" % (p.returncode, p.stderr.strip()
+                                                              or p.stdout.strip()))
+        return p.stdout
+
+    own = None
+    top = initiative_root(root)
+    if top is not None:
+        out = ask(str(top), "canonical")
+        own = out.strip() if out and out.strip() else None
+    seats = [own] if own else []
+    here = os.path.realpath(str(root))
+    out = ask("--values", "canonicalRegister")
+    for line in (out or "").splitlines():
+        proj, _, value = line.partition("\t")
+        if value and os.path.realpath(os.path.expanduser(value.strip())) == here:
+            seat = ask("--entry", proj, "canonical")
+            if seat and seat.strip() and seat.strip() not in seats:
+                seats.append(seat.strip())
+    limits = {}
+    for seat in seats:
+        raw = ask("--canonical", seat, "canonicalActiveLimit")
+        text = raw.strip() if raw else ""
+        if not text:
+            limits[seat] = DEFAULT_ACTIVE_LIMIT
+        elif text.isdigit() and int(text) >= 1:
+            limits[seat] = int(text)
+        else:
+            raise FleetUnusable("%s declares canonicalActiveLimit %r, not a positive integer"
+                                % (seat, text))
+    return own, limits, (None if seats else "no seat declared for this register in the record")
+
+
+def check_active_limit(infos, root):
+    """(findings, stderr notes). `infos` maps entry id -> (status word, Status line text)."""
+    active = sorted(e for e, (st, _) in infos.items() if st == "active")
+    if not active:
+        return [], []
+    own, limits, note = fleet_seats(root)
+    notes = []
+    if not limits:
+        notes.append("register-lint: %s; the limit of active entries is %d for the register as a "
+                     "whole." % (note, DEFAULT_ACTIVE_LIMIT))
+        limits = {"the register": DEFAULT_ACTIVE_LIMIT}
+        own = "the register"
+    counts = {}
+    for eid in active:
+        rest = infos[eid][1].split(None, 1)
+        rest = rest[1] if len(rest) > 1 else ""
+        named = [seat for seat in limits
+                 if re.search(r"(?<![\w-])%s(?![\w-])" % re.escape(seat), rest)]
+        for seat in (named or [own]):
+            counts.setdefault(seat, []).append(eid)
+    findings = []
+    for seat in sorted(counts):
+        if len(counts[seat]) > limits[seat]:
+            findings.append((
+                "active-limit", str(root), "%s has %d active entries (%s), over its limit of %d. "
+                "Finish one, or set another to `queued` or `blocked` and say why in its state.md; "
+                "the limit is `canonicalActiveLimit` in the fleet record, 2 where it has none."
+                % (seat, len(counts[seat]), ", ".join(counts[seat]), limits[seat])))
+    return findings, notes
+
+
+def check_intent(root, infos):
+    path = root / "INTENT.md"
+    if not path.is_file():
+        return [("intent-missing", "INTENT.md", "a register in the new form has `docs/register/"
+                 "INTENT.md`, with `## Now`, `## Next` and `## Later`, one `- <id>: <title>` line "
+                 "for each open entry that is not standing.")]
+    listed, group = [], None
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        h = re.match(r"^##\s+(.*?)\s*#*\s*$", line)
+        if h:
+            group = h.group(1).strip().lower()
+            continue
+        m = re.match(r"^\s*[-*]\s+([A-Z][A-Z0-9]*-\d+):", line)
+        if m and group in ("now", "next", "later"):
+            listed.append(m.group(1))
+    out = []
+    for eid in listed:
+        st = infos.get(eid, (None, ""))[0] if eid in infos else None
+        if eid not in infos or st in ("done", "dropped"):
+            out.append(("intent-unknown", "INTENT.md", "%s is listed but is %s. Take the line "
+                        "out." % (eid, "closed" if eid in infos else "no entry of this register")))
+        elif st == "standing":
+            out.append(("intent-standing", "INTENT.md", "%s is a standing entry, which is not "
+                        "in the order. Take the line out." % eid))
+    for eid in sorted(infos):
+        st = infos[eid][0]
+        if st in NEW_STATUSES and st not in ("done", "dropped", "standing") and eid not in listed:
+            out.append(("intent-absent", "INTENT.md", "%s is open (%s) and is not under Now, Next "
+                        "or Later. Add `- %s: <title>`; a new entry goes at the end of Later."
+                        % (eid, st, eid)))
+    return out
+
+
+def check_new_register(root, folders, archived):
+    """(findings, notes) for the register as a whole, in the new form."""
+    infos = {}
+    for d in folders:
+        text = (d / "state.md").read_text(encoding="utf-8", errors="replace")
+        infos[d.name] = (status_of(text)[0], label_text(text, "Status") or "")
+    out, notes = [], []
+    for eid in sorted(infos):
+        if norm_id(eid) in archived:
+            out.append(("id-reused", eid, "%s is the id of an entry in the archive `old/`; an id "
+                        "is never used again. Give the new entry the next free number." % eid))
+    prefixes = {norm_id(e)[0] for e in infos if norm_id(e)} | {i[0] for i in archived}
+    if len(prefixes) > 1:
+        out.append(("id-integrity", str(root), "entries and the archive carry more than one "
+                    "prefix (%s); a register has exactly one." % ", ".join(sorted(prefixes))))
+    out += check_intent(root, infos)
+    lim, notes = check_active_limit(infos, root)
+    return out + lim, notes
 
 
 def check_draft(path):
@@ -1348,7 +1610,21 @@ def check_draft(path):
                              "section, so no goals, no done when and no parts." % (eid, eid)))
     for eid, sec in sections.items():
         findings += check_new_entry(eid, sec["state"], sec["parts"], eid,
-                                    lambda n, eid=eid: "%s.%d" % (eid, n))
+                                    lambda n, eid=eid: "%s.%d" % (eid, n), folder=False)
+    prefixes = {m.group(1) for m in (re.match(r"^([A-Z][A-Z0-9]*)-", i) for i in
+                                      list(order_ids) + list(sections)) if m}
+    for eid, sec in sections.items():
+        for n, text in sec["parts"].items():
+            for line in text.splitlines():
+                if not TASK_RE.match(line) or not re.search(r"\bFrom\s+[A-Z][A-Z0-9]*-\d+", line):
+                    continue
+                m = re.search(r"\bFrom\s+([A-Z][A-Z0-9]*)-\d+,\s+(?:task\s+\d+|whole)\.\s*$", line)
+                if not m or (prefixes and m.group(1) not in prefixes):
+                    findings.append((
+                        "draft-from", "%s.%d" % (eid, n),
+                        "a task that names its source ends in `From <old id>, task <n>.` or "
+                        "`From <old id>, whole.`, the old id with the register's prefix: %s"
+                        % line.strip()[:100]))
     return findings
 
 
@@ -1423,8 +1699,21 @@ def main(argv):
         print("register-lint: %s holds no entries -- nothing checked." % root, file=sys.stderr)
         return 0
 
-    findings = check(entries, closed_dir, root, args.today) if entries else []
+    archived = archived_ids(root)
+    known = set(archived) | {norm_id(d.name) for d in folders}
+    findings = check(entries, closed_dir, root, args.today, known) if (entries or folders) else []
     findings += new_findings
+    if folders:
+        try:
+            more, notes = check_new_register(root, folders, archived)
+        except FleetUnusable as exc:
+            print("register-lint: the fleet record is unusable (%s), so the limit of active "
+                  "entries cannot be read and nothing is passed. Fix it (`fleet-decl --check`)."
+                  % exc, file=sys.stderr)
+            return 1
+        findings += more
+        for n in notes:
+            print(n, file=sys.stderr)
     if rename_finding:
         findings.insert(0, rename_finding)
 

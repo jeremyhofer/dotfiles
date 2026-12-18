@@ -242,6 +242,7 @@ test-portability-lint.sh            private_dot_local/bin/executable_portability
 test-register.sh                    private_dot_local/bin/executable_register private_dot_local/bin/executable_fleet-decl
 test-register-lint.sh               private_dot_local/bin/executable_register-lint private_dot_local/bin/executable_register dot_config/handing-over-work/forms.json
 test-register-lint-new-form.py       private_dot_local/bin/executable_register-lint dot_claude/skills/register-standard/references/new-form.md dot_claude/skills/register-standard/references/clean-start.md
+test-register-lint-parts.py          private_dot_local/bin/executable_register-lint private_dot_local/bin/executable_fleet-decl
 test-register-roll-history.py       private_dot_local/bin/executable_register
 test-register-json.py               private_dot_local/bin/executable_register
 test-run-repo-gates.sh              private_dot_local/bin/executable_run-repo-gates private_dot_local/bin/executable_leak-guard private_dot_local/bin/executable_hook-launcher private_dot_local/bin/executable_fleet-decl
