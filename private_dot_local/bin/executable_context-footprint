@@ -23,16 +23,20 @@
 # so `sh context-footprint` and `bash context-footprint` run the same file under Python.
 #
 # WHAT IT KEEPS FROM THE SHELL VERSION ON PURPOSE. A size is the number of BYTES read from the file
-# (a multibyte character is several). A skill or agent description is counted in CHARACTERS when the
-# locale is UTF-8 and in bytes otherwise, as the awk it replaced did. Integer arithmetic truncates
-# toward zero, as the shell's does. The "seen" guard on @imports covers a file's ANCESTORS only, so a
-# file imported twice from different places counts twice (it is loaded twice), while a cycle
-# stops at the file already on the current path. Environment values that feed arithmetic
-# (CONTEXT_BYTES_PER_TOKEN, CONTEXT_BUDGET_TOKENS) are read as the shell read them: an integer
-# literal (decimal, leading-zero octal, 0x hex, base#digits), and printed back as written.
+# (a multibyte character is several). Five rows count CHARACTERS when the locale is UTF-8 and bytes
+# otherwise, as the shell version did: the four rows of skill and agent descriptions (its awk) and a
+# plugin hook's output (its `${#out}`). Integer arithmetic truncates toward zero, as the shell's
+# does. The "seen" guard on @imports covers a file's ANCESTORS only, so a file imported twice from
+# different places counts twice (it is loaded twice), while a cycle stops at the file already on the
+# current path. Environment values that feed arithmetic (CONTEXT_BYTES_PER_TOKEN,
+# CONTEXT_BUDGET_TOKENS) are read as the shell read them: an integer literal (decimal, leading-zero
+# octal, 0x hex, base#digits), and printed back as written. The one addition is that
+# CONTEXT_BYTES_PER_TOKEN also takes a decimal such as 2.8, since the measured rate is not a whole
+# number; it is kept as an exact fraction, so figures still truncate toward zero.
 from __future__ import annotations
 
 import errno
+from fractions import Fraction
 import json
 import os
 import re
@@ -187,6 +191,36 @@ def tdiv(a, b):
     return _wrap(-q if (a < 0) != (b < 0) else q)
 
 
+_DECIMAL = re.compile(r"^[ \t\n]*([+-]?)[ \t\n]*([0-9]+\.[0-9]+)[ \t\n]*$")
+
+
+def per_token(s):
+    """CONTEXT_BYTES_PER_TOKEN as an exact fraction: a decimal such as 2.8, or any integer literal
+    arith() reads, as it read it (010 is 8). Exact, not a float, so each figure truncates as it does
+    on paper: 45 tokens at 2.8 is 126 bytes, where 45 * 2.8 in floating point is 125.99999999999999."""
+    m = _DECIMAL.match(s)
+    if m:
+        q = Fraction(m.group(2))
+        return -q if m.group(1) == "-" else q
+    try:
+        return Fraction(arith(s))
+    except ArithError as e:
+        if e.fatal or "." not in s:
+            raise
+        raise ArithError("%s: not a number of bytes per token: an integer, or a decimal such as 2.8"
+                         % s.strip(" \t\n"))
+
+
+def bytes_to_tokens(n, q):
+    """n bytes at q bytes per token, truncated toward zero."""
+    return tdiv(n * q.denominator, q.numerator)
+
+
+def tokens_to_bytes(n, q):
+    """n tokens at q bytes per token, truncated toward zero."""
+    return tdiv(n * q.numerator, q.denominator)
+
+
 # --- small path helpers (the coreutils spellings, in process) --------------------------------------
 def dirname(p):
     if not p:
@@ -292,6 +326,8 @@ USAGE = (
     "\nUsage: context-footprint [--json] [--check] [--no-delta] [--no-hook-probe]\n"
     "  budget (tokens)  CONTEXT_BUDGET_TOKENS, else the one integer in\n"
     "                   ~/.dotlocal/context-budget (a domain's own target), else 25000.\n"
+    "  bytes per token  CONTEXT_BYTES_PER_TOKEN, an integer or a decimal such as 2.8,\n"
+    "                   else 2.8: the rate every token figure is estimated at.\n"
     "  --no-hook-probe  do not execute plugin SessionStart hooks to size their\n"
     "                   injected output; that row then reports UNMEASURED.\n"
     "\nSkill listing: a session carries one skill listing built under a character budget (1% of\n"
@@ -757,9 +793,21 @@ def logical_cwd():
 
 
 def run(argv):
-    # Bytes per token: a rough divisor for English markdown; tables and code run denser. Every
-    # token figure printed is an ESTIMATE and is labeled as one -- this is not a tokenizer.
-    bpt_raw = "4"
+    # Bytes per token. 2.8 is the rate measured on 2026-12-16 for this setup's text. Claude Code's
+    # session transcripts record each session's first request and the tokens it was charged; the
+    # whole request ran at 2.80 characters to a token, and pairs of session starts that differ in
+    # one part gave 2.96 for the rules files, 2.69 for the system prompt and 2.85 for the tools. The
+    # system prompt and the tools are not rows here. Of the rows here, the rules files measured
+    # 2.96. The skill listing measured 2.8 once and 2.2 by a fit over many starts. The other rows
+    # have no rate of their own. So one divisor of 2.8 serves every row. For this setup's mix, about
+    # 93,000 characters of rules files and 30,000 of skill listing, the total is within about 4%
+    # either way, inside the measure's own 5 to 10%. A mix with more skill listing reads lower:
+    # 30,000 of rules and 60,000 of listing reads low by 14%. The skill listing's row alone may be
+    # low by up to 21% (2.2 / 2.8 is 0.79). The measure counted characters. This counts skill and
+    # agent descriptions and a plugin hook's output in characters under a UTF-8 locale, and
+    # everything else in bytes; the text read is nearly all ASCII, where the two are the same.
+    # Every token figure printed is an ESTIMATE and is labeled as one -- this is not a tokenizer.
+    bpt_raw = "2.8"
     if env_set("CONTEXT_BYTES_PER_TOKEN"):
         bpt_raw = os.environ["CONTEXT_BYTES_PER_TOKEN"]
 
@@ -842,8 +890,8 @@ def run(argv):
             sys.exit(1)
         return v
 
-    tokens = figure(lambda: tdiv(total, arith(bpt_raw)))
-    budget_bytes = figure(lambda: _wrap(arith(budget_raw) * arith(bpt_raw)))
+    tokens = figure(lambda: bytes_to_tokens(total, per_token(bpt_raw)))
+    budget_bytes = figure(lambda: tokens_to_bytes(arith(budget_raw), per_token(bpt_raw)))
 
     prev_total = ""
     if readable(state):
@@ -893,9 +941,9 @@ def run(argv):
         out("  %-30s %10s  (~%d bytes)\n" % ("budget", budget_raw, need("budget_bytes", budget_bytes)))
         if total > budget_bytes:
             out("\n  OVER BUDGET by ~%d tokens. Reporting only -- nothing is blocked.\n"
-                % tdiv(total - budget_bytes, arith(bpt_raw)))
+                % bytes_to_tokens(total - budget_bytes, per_token(bpt_raw)))
         else:
-            out("\n  Within budget: ~%d tokens of headroom.\n" % tdiv(budget_bytes - total, arith(bpt_raw)))
+            out("\n  Within budget: ~%d tokens of headroom.\n" % bytes_to_tokens(budget_bytes - total, per_token(bpt_raw)))
         sl = meter.listing
         out("  Skill basis: %s.\n" % ("the delivered listing from the newest transcript" if sl["basis"] == "listing"
                                       else "the installed descriptions (no usable transcript; an upper bound)"))
@@ -910,7 +958,7 @@ def run(argv):
             elif dd == 0:
                 out("  Unchanged since last run.\n")
             else:
-                out("  Delta since last run: %+d bytes (~%+d tokens).\n" % (dd, tdiv(dd, arith(bpt_raw))))
+                out("  Delta since last run: %+d bytes (~%+d tokens).\n" % (dd, bytes_to_tokens(dd, per_token(bpt_raw))))
         # Repeated at the bottom because a reader scanning for a total would otherwise take it as
         # measured. With anything unreadable the total is a FLOOR, not a measurement.
         if complete:

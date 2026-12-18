@@ -32,6 +32,30 @@ Entries are newest first.
 
 ---
 
+## 2026-12-18 (`context-footprint` estimates 2.8 bytes a token, not 4; nothing to do)
+
+Nothing to do. `~/.local/bin/context-footprint` now divides bytes by 2.8 to estimate tokens, where
+it divided by 4. Session transcripts record the tokens each first request was charged, and a whole
+first request ran at about 2.8 characters a token.
+
+The rules files alone ran at 2.96, and the skill list at 2.8 once or 2.2 by a fit. For this setup's
+mix, about 93,000 characters of rules and 30,000 of skill list, the total is within about 4% either
+way. A mix with more skill list reads lower. The skill list's row alone may be low by up to 21%.
+
+What changes in its report:
+
+- The estimated token totals rise by about 43%. The bytes of each component don't change.
+- The budget in tokens doesn't change. It is read from `CONTEXT_BUDGET_TOKENS`, then
+  `~/.dotlocal/context-budget`, else 25000, as before.
+- The budget row's bytes fall by 30%. At the default of 25000 tokens, they fall from 100000 to
+  70000. A domain's own budget stays in tokens, and its row's bytes fall by the same 30%.
+- So a total that was under its budget may now read as over it. The tool still only reports.
+
+`CONTEXT_BYTES_PER_TOKEN` now also takes a decimal such as `2.8`, and every integer form it took
+before.
+
+---
+
 ## 2026-12-18 (`asks`, the questions seats put to Jeremy; nothing to do)
 
 A new tool, `asks`, deploys to `~/.local/bin`. It keeps the questions that seats put to Jeremy, and his
@@ -114,6 +138,8 @@ No lock keeps a second fork or a refresh of the same name out of a fork's window
 read of the list before the launch to its close listing. A row one of them starts before the poll counts as
 new, and the fork's own session may then be closed. A row one of them starts after the poll is closed by the
 fork, and that call's session is lost.
+
+---
 
 ## 2026-12-17 (the register's new form: `register`, `register-lint`, `adr-lint`, `doc-lint`; nothing to do)
 
