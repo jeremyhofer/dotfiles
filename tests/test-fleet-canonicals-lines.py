@@ -423,6 +423,52 @@ def test_a_fork_carries_the_same_file_up_does_and_refuses_the_same_faults(fx, rs
     assert r.rc != 0 and "canonicalWrites" in r.out and not [c for c in rs.calls() if c.startswith("fork:")], (r, rs.calls())
 
 
+def fork_world(fx, rs, stub_help):
+    """The resume world with a record that gives its forked seat duties, and a claude whose --help line is
+    STUB_HELP. Returns (the Fleet, the env of a run)."""
+    fl = Fleet(fx, rs.leak)
+    rec = fl.d / "fork2.yaml"
+    rec.write_text(T.RECORD_HEAD + "".join([
+        T.seat_yaml("one", "one", "one-canonical", "one", "fable",
+                    "    path: one\n    canonicalRole: independent\n    canonicalDuties: duties/solo.md\n"),
+        T.seat_yaml("two", "two", "two-canonical", "two", "fable", "    canonicalRole: independent\n"),
+        T.seat_yaml("three", "three", "three-canonical", "three", "fable", "    canonicalRole: independent\n")]))
+    stub = fl.d / "fork-stub"
+    stub.write_text(T.STUB_RESUME.replace('echo "  --append-system-prompt-file <file>"', 'echo "%s"' % stub_help))
+    stub.chmod(0o755)
+    return fl, {"FLEET_RECORD": rec, "FLEET_SEAT_LINES": TEMPLATE, "FLEET_DEVEL_ROOT": fl.d,
+                "FLEET_SEAT_SETTINGS_ROOT": fl.duties_root, "FLEET_CLAUDE_CMD": stub}
+
+
+def test_a_fork_with_a_claude_that_has_the_flag_gets_the_flag_and_no_note(fx, rs):
+    fl, env = fork_world(fx, rs, "  --append-system-prompt-file <file>")
+    rs.arm(rs.after_fork())
+    r = rs.run("--fork", env=env)
+    forks = [c for c in rs.calls() if c.startswith("fork:")]
+    assert r.rc == 0 and len(forks) == 1, (r, rs.calls())
+    assert "--append-system-prompt-file %s/seat-lines/one-canonical.md" % rs.leak.st in forks[0]
+    assert "seat lines are at" not in forks[0], forks[0]
+
+
+def test_a_fork_with_a_claude_that_lacks_the_flag_carries_the_note_in_its_prompt(fx, rs):
+    fl, env = fork_world(fx, rs, "  --model <model>")
+    rs.arm(rs.after_fork())
+    r = rs.run("--fork", env=env)
+    forks = [c for c in rs.calls() if c.startswith("fork:")]
+    assert r.rc == 0 and len(forks) == 1, (r, rs.calls())
+    assert "--append-system-prompt-file" not in forks[0], forks[0]
+    assert "This session's seat lines are at %s/seat-lines/one-canonical.md: read them first; they describe the seat." % rs.leak.st in forks[0]
+    assert (rs.leak.st / "seat-lines" / "one-canonical.md").read_text() == "- Solo duty one.\n- Solo duty two.\n"
+
+
+def test_a_real_refresh_of_a_seat_that_is_not_running_carries_the_file(fl):
+    r = fl.up("refresh", "solo-seat")
+    assert r.rc == 0, r
+    assert "--append-system-prompt-file %s/seat-lines/solo-seat.md" % fl.leak.st in fl.launched(), (fl.launched(), r)
+    got = fl.lines("solo-seat")
+    assert got is not None and "1. You are `solo-seat`" in got and got.rstrip().endswith("- Solo duty two."), got
+
+
 # ============================================================================== list
 
 def test_list_shows_each_seats_role_manager_and_repositories(fl):

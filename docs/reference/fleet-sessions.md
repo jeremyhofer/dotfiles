@@ -85,15 +85,15 @@ that should start only when someone asks sets `canonicalAutostart: false` in its
 
 ## The lines a seat loads
 
-A seat whose record gives it a `canonicalRole` loads a short text for that role, filled in from the
+A seat whose entry in the fleet record gives it a `canonicalRole` loads a short text for that role, filled in from the
 fleet record. `up`, `refresh` and `resume --fork` compose it at each launch. Claude Code takes one
 `--append-system-prompt-file`, so the launcher writes one file. It holds the role's lines, then the
-seat's `canonicalDuties` file. A seat's own text goes in that file.
+seat's `canonicalDuties` file. A seat's own text goes in that file, ten lines at most.
 
 The file is `$FLEET_STATE/seat-lines/<name>.md`, not the launch's scratch root. A scratch root belongs to
 one launch and goes with its session. This file is one per seat, and only that seat's next launch
 replaces it, so it is still there while the session lives. A `claude` without the flag is told the
-file's path in its first prompt, as it is for a record.
+file's path in its first prompt.
 
 The text is a data file, `~/.local/share/fleet-canonicals/seat-lines.md`; `FLEET_SEAT_LINES` names
 another. It has one section for each of four roles, and the lines 5 to 7 that every role but the
@@ -118,7 +118,7 @@ seat's role, its program manager and the repositories it may write. A builder se
 | `$FLEET_REQUESTS/<requester>/<id>.result.json` | `serve-requests`; `request cancel` | the outcome (`done`, `failed`, `refused` or `cancelled`), the check that refused it, the verb's output; or `waiting`, with the time the wait began, while a request for a working session stays queued; removed after seven days | no |
 | `$FLEET_REQUESTS/PAUSED` | the human | while it exists, the runner refuses every request | no |
 | `$FLEET_REQUESTS/audit.jsonl` | `serve-requests` | one line per served or withdrawn request; the rate limits are counted from it. In the root, which no seat may write, so a grant to write a request is not one to rewrite the history. Until 2026-12-05 it was `$FLEET_STATE/requests-audit.jsonl`, which the first pass copies here | no |
-| `$FLEET_STATE/seat-lines/<name>.md` | each launch of a seat that has role lines or duties | the one file handed to `claude` as `--append-system-prompt-file`: role lines, duties, record | no |
+| `$FLEET_STATE/seat-lines/<name>.md` | each launch of a seat that has role lines or duties | the one file handed to `claude` as `--append-system-prompt-file`: role lines, then duties | no |
 | `~/.local/share/fleet-canonicals/seat-lines.md` | the apply | the text of the role lines, with its `<...>` placeholders | with the dotfiles |
 | `$FLEET_STATE/<name>.tmproot` | each launch | the path of that launch's scratch root | no |
 | `/tmp/c-<short>-XXXXXX` (`$FLEET_TMPROOT_PREFIX`) | each launch | the session's scratch root, passed as `CLAUDE_CODE_TMPDIR`; the session's `$TMPDIR` is `<root>/claude-<uid>`. `<short>` is the name without `-canonical`, cut to 8 characters, because a longer root is silently replaced by the shared default | no |

@@ -1196,7 +1196,7 @@ def cmd_seats(args):
     if not found:
         out("  (no canonical store over the limit)\n")
     else:
-        out("    Each memory is an inbox item: move its knowledge to its home (seat record, repository docs, the notes repository) and delete it.\n")
+        out("    Each memory is an inbox item: move its knowledge to its home (repository docs, the notes repository) and delete it.\n")
 
 
 USAGE = """usage: memory-doctor <command>

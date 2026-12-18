@@ -517,9 +517,11 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
   five_hour_resets_at and seven_day_resets_at (epoch seconds), written from the status line by a
   recorder the domain installs, if it has one. Nothing here writes it.
 
-seat text: a seat with a canonicalRole (or a canonicalDuties file, where any seat has a role) gets
-ONE file in claude's --append-system-prompt-file: its role's lines filled in from the fleet record,
-then its duties file (see the seat-lines text, below). A seat's own text goes in that duties file.
+seat text: a seat with role lines (any role but independent) or a canonicalDuties file, in a record
+where any seat has a role, gets ONE file in claude's --append-system-prompt-file: its role's lines
+filled in from the fleet record, then its duties file (see the seat-lines text, below). A seat's own
+text goes in that duties file, ten lines at most; longer standing context belongs in the repository's
+own context file or its register.
 
 configuration (file, then the variable that overrides each key):
   $FLEET_CANONICALS_CONFIG, default ${XDG_CONFIG_HOME:-~/.config}/fleet-canonicals/config,
@@ -4473,7 +4475,7 @@ def resolve_handoff(name: str):
     return target, None
 
 
-# ---- the seat's standing context record ----
+# ---- the flag that hands claude the seat's lines file ----
 
 _CTX_FLAG: list = []
 

@@ -54,15 +54,22 @@ What went:
   canonicalContext is not a declaration this fleet reads (typo?)` and exit 1, as for `kbDomain:`,
   and `[canonicalContext-value]` is gone. `fleet-canonicals` no longer appends a record to a seat's
   file, and `list` no longer shows a `[seat record: ...]` column. A seat's own text has one home: the
-  duties file `canonicalDuties:` names, relative to the seat-settings root. A seat with a role, or a
-  duties file where any seat has a role, still gets one file in `--append-system-prompt-file`: its
-  role's lines, then its duties.
+  duties file `canonicalDuties:` names, relative to the seat-settings root, ten lines at most. Longer
+  standing context belongs in the repository's own context file or its register. A seat with role
+  lines or a duties file still gets one file in `--append-system-prompt-file`: its role's lines, then
+  its duties. An `independent` seat with no duties gets none.
 
 What a private layer must do:
 
-- Move each seat's record text into a duties file under the seat-settings root, name it with
-  `canonicalDuties:`, and drop `canonicalContext:`. A record that still declares the key fails
-  `fleet-decl --check` and every launch that reads the manifest.
+- Move each seat's own text into a duties file under the seat-settings root (ten lines at most; move
+  anything longer to the repository's own context file or its register), name it with
+  `canonicalDuties:`, and drop `canonicalContext:`.
+- Give every seat a `canonicalRole` (`independent` at least). Duties are read only in a record where
+  seats have roles, so without one a seat's duties file is ignored.
+- Apply this change in the same sitting as the base, before any launch of a seat that declared
+  `canonicalContext:`. After the base is applied, `up`, `refresh` and `resume --fork` ignore the
+  stale key and start the seat without its text; only `fleet-decl --check` (which `init` runs)
+  reports it. Run `fleet-decl --check` after the apply.
 - Drop `kbDomain:` from every project entry in the manifest.
 - Drop the kb config template and any apply step that runs `fleet-repo link`.
 - Remove what the old tool left on each machine: the deployed `~/.config/kb/config.toml`, and each
@@ -78,8 +85,9 @@ What a private layer must do:
 - Drop `kb-tier0-writes` from any list of skills that read a `~/.dotlocal/skills/` fragment, and
   delete that fragment.
 
-To check: `fleet-decl --check` reports clean, and `fleet-canonicals up --dry-run <seat>` shows a
-`seat lines` line for each seat that has a role or a duties file.
+To check: `fleet-decl --check` reports clean, every seat declares a `canonicalRole`, and
+`fleet-canonicals up --dry-run <seat>` shows a `seat lines` line for each seat that has role lines or a
+duties file (an `independent` seat with no duties shows none).
 
 ---
 
