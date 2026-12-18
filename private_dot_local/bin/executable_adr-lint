@@ -45,6 +45,11 @@ WHAT IS BLOCKING, and it is the narrow set that is wrong under ANY convention:
                     pointing at nothing, this catches an entry pointing at nothing. Both are
                     the same defect seen from opposite ends, and a tool holding both
                     directories is the only place either can be checked.
+    WHERE ENTRIES ARE FOUND. Both register checks read the one-file entries of the register, its
+    `closed/`, the archive `old/` and `old/closed/`, and the new form, a folder `<ID>/` holding
+    `state.md`. A `Tracked by` naming an id found in none of them is still reported. A new-form
+    entry has no artifacts field, so it counts as existing and its reciprocal citation is not
+    checked (provisional); an `adr:` pointer is read only in one-file entries.
     review          a decided record at or above --review-floor with no fresh-eyes Review
                     section, or one missing a date or a dimension, or a dimension that says
                     nothing. See REVIEW below.
@@ -442,6 +447,18 @@ def check(records, adr_dir, register, floor, review_floor=None, dimensions=()):
     return out
 
 
+ENTRY_DIR = re.compile(r"^[A-Z][A-Z0-9]*-\d+$")
+
+
+def old_form_entries(register):
+    """The one-file entries: the register, its `closed/`, and the archive `old/` with its own
+    `old/closed/` (the old register, kept whole when the register moves to the new form)."""
+    out = []
+    for d in (register, register / "closed", register / "old", register / "old" / "closed"):
+        out.extend(sorted(d.glob("*.md")))
+    return out
+
+
 def check_artifact_records(records, register):
     """Every `adr:` pointer in the register names a record that exists.
 
@@ -456,7 +473,7 @@ def check_artifact_records(records, register):
     out = []
     have = {r.number for r in records if r.number}
     try:
-        entries = sorted(register.glob("*.md")) + sorted((register / "closed").glob("*.md"))
+        entries = old_form_entries(register)
     except OSError:
         return out
     for f in entries:
@@ -488,7 +505,7 @@ def register_citations(register_dir):
     if not register_dir.is_dir():
         raise OSError(2, "No such directory", str(register_dir))
     cites = {}
-    for f in sorted(register_dir.glob("*.md")) + sorted((register_dir / "closed").glob("*.md")):
+    for f in old_form_entries(register_dir):
         text = f.read_text(encoding="utf-8", errors="replace")
         if not text.startswith("---"):
             continue
@@ -502,6 +519,12 @@ def register_citations(register_dir):
         block = re.search(r"^artifacts:\s*$(.*?)(?=^\S|\Z)", head, re.M | re.S)
         nums = set(re.findall(r"ADR-(\d{4})", block.group(1))) if block else set()
         cites[ident.group(1)] = nums
+    # The new form: a folder `<ID>/` holding `state.md`. It has no artifacts field to read, so its
+    # value is None: the entry EXISTS (a `Tracked by` naming it resolves), and the reciprocal
+    # citation is not checked (provisional: the new form has no field for it yet).
+    for d in sorted(register_dir.iterdir()):
+        if ENTRY_DIR.match(d.name) and (d / "state.md").is_file():
+            cites.setdefault(d.name, None)
     return cites
 
 
@@ -555,7 +578,7 @@ def check_tracking(records, register, floor):
             if entry not in cites:
                 out.append(("tracking-drift", str(r.path),
                             "names %s as its tracker, and no such entry exists" % entry))
-            elif num and num not in cites[entry]:
+            elif num and cites[entry] is not None and num not in cites[entry]:
                 out.append(("tracking-drift", str(r.path),
                             "%s does not cite this record back in its artifacts -- the link is "
                             "one-way, so a register-side sweep cannot see it" % entry))

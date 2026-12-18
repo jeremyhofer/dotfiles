@@ -97,13 +97,25 @@ SPECS
                                   the text after the last ` — `, optionally in backticks:
                                   a tracked path (never another spec), `<repo>:<path>`, an ADR
                                   id (`ADR-0007` or `ABC-ADR-0007`), a register id
-                                  (`ABC-0012`), `pending` or `dropped`. A spec deciding
+                                  (`ABC-0012`; see below), `pending` or `dropped`. A spec deciding
                                   nothing says `None.` and nothing else.
+    A register id resolves when the register holds a file named for it anywhere under
+    register-dir (`<ID>-<slug>.md` or `<ID>.md`, so the old form, `closed/` and the archive
+    `old/` all count), or the new-form folder `<register-dir>/<ID>/`. A part or task id
+    (`<ID>.2`, `<ID>.2.3`) resolves to its entry (provisional reading: the part's own file is
+    not checked). An id found nowhere is still reported.
     A finished document may hold no `pending` home, and neither may one being moved out of
     spec-dirs or deleted (found from the staged changes under --added-only). The whole
     document is read even under --added-only, because finishing a spec can leave its
     decisions untouched. Ids with another owner's prefix, and `<repo>:<path>` homes, are
     accepted by their form: another repository's index is not visible from here.
+
+CODE AND FENCES
+    Code spans (a run of one or more backticks, closed by a run of the same length, so a table
+    cell's `['"](a\|b)` too) and fenced blocks are mentions: no link or path inside is read. A
+    fence closes only on a run of its own character at least as long as the one that opened it,
+    so a longer fence may hold a shorter one, and a line of inline code that starts with three
+    backticks does not open one.
 
 SCRATCH
     A document must not lean on a scratch path: a draft, result or note anything depends on
@@ -200,7 +212,11 @@ PLACEHOLDER = re.compile(r"[<>*?{}]|\bNN\b|\bnn\b|\bN\b|\bXX\b|\bYY\b")
 # A trailing line or line-range suffix on a cited path: `x.ts:128`, `x.ts:32-37`, and a comma
 # list of either, `x.ts:89-106,143-196`.
 LINE_SUFFIX = re.compile(r":\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*$")
-FENCE = re.compile(r"^\s*(```|~~~)")
+# A fenced block opens with a run of three or more backticks or tildes (CommonMark). A backtick
+# run's info string holds no backtick, so a line of inline code that starts with three of them
+# is not an opener. It closes only on a run of the same character, at least as long.
+FENCE_OPEN = re.compile(r"^\s*(?P<run>`{3,}(?=[^`]*$)|~{3,})")
+FENCE_CLOSE = re.compile(r"^\s*(`{3,}|~{3,})\s*$")
 HEADING = re.compile(r"^(#{1,6})\s+(\S+)")
 HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 ADVISORY = {"dangling-path", "id-shorthand", "spec-undated"}
@@ -215,7 +231,9 @@ STATUS_LEAD = re.compile(r"^(?:\s|[-*+>]\s|>|\*\*|__|\*|_)+")
 STATUS_LINE = re.compile(r"^status(?:\s*\([^)]*\))?[*_]*\s*:[*_]*\s*(.*)$", re.IGNORECASE)
 FINISHED = {"executed", "superseded", "abandoned"}
 OWNED_ADR = re.compile(r"^(?:([A-Z][A-Z0-9]*)-)?ADR-(\d{1,4})$")
-REGISTER_ID = re.compile(r"^([A-Z][A-Z0-9]*)-(\d{1,4})$")
+# A register id, with the optional part and task suffix of the new form: `ABC-0012`, `ABC-0012.2`
+# (a part), `ABC-0012.2.3` (a task). All three resolve to the entry `ABC-0012`.
+REGISTER_ID = re.compile(r"^([A-Z][A-Z0-9]*)-(\d{1,4})(?:\.\d+){0,2}$")
 OTHER_REPO = re.compile(r"^[A-Za-z0-9._-]+:[^\s:]+$")
 SPEC_FORMAT = ("the section is `## Decisions`; each entry is `- <decision> — <home>`, the home "
                "being a tracked path, `<repo>:<path>`, an ADR or register id, `pending` or "
@@ -335,7 +353,8 @@ def path_candidates(line: str) -> list[str]:
     # A code span may hold a command, not just a path (`tools/x.sh check`): the path is its first
     # word. Taking the whole span reported the argument as part of a path that does not exist.
     out = [(m.group("body").split() or [""])[0] for m in INLINE_CODE.finditer(line)]
-    out += [m.group(1).strip() for m in MD_LINK.finditer(line)]
+    # A link written inside a code span is a quotation of the syntax, not a link.
+    out += [m.group(1).strip() for m in MD_LINK.finditer(mask_code(line))]
     return out
 
 
@@ -380,7 +399,7 @@ def check_scratch(raw: str, rel: str, n: int, cfg: Config) -> list[tuple[str, st
 
 def check_file(text, rel, files, dirs, tops, cfg: Config):
     findings = []
-    in_fence = False
+    fence = ""  # the run that opened the fenced block being read, or empty outside one
     scratch = cfg.scratch_path is not None and not scratch_defines(rel, cfg)
     frozen = bool(cfg.frozen) and rel.startswith(cfg.frozen)
     owners = ", ".join("`%s-ADR-`" % o for o in cfg.adr_owners)
@@ -388,10 +407,14 @@ def check_file(text, rel, files, dirs, tops, cfg: Config):
     for n, raw in enumerate(text.splitlines(), 1):
         if scratch:
             findings.extend(check_scratch(raw, rel, n, cfg))
-        if FENCE.match(raw):
-            in_fence = not in_fence
+        if fence:
+            m = FENCE_CLOSE.match(raw)
+            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence):
+                fence = ""
             continue
-        if in_fence:
+        m = FENCE_OPEN.match(raw)
+        if m:
+            fence = m.group("run")
             continue
         h = HEADING.match(raw)
         if h:
@@ -536,9 +559,15 @@ def home_problem(home: str, files: set[str], dirs: set[str], cfg: Config) -> str
             return None
         if not cfg.register_dir:
             return f"`{home}` names this repository's register, but no register-dir: is configured"
-        if any(f.startswith(cfg.register_dir + "/") and
-               (f.rsplit("/", 1)[-1].startswith(home + "-") or f.endswith("/" + home + ".md"))
-               for f in files):
+        entry = "%s-%s" % (m.group(1), m.group(2))
+        base = cfg.register_dir + "/"
+        # Three forms, and a part or task id resolves to its entry (provisional reading): a file
+        # named for the entry anywhere under the register (`<ID>-<slug>.md`, `<ID>.md`: the old
+        # form, `closed/`, the archive `old/`), or a new-form folder `<register>/<ID>/`.
+        if any(f.startswith(base) and
+               (f.rsplit("/", 1)[-1].startswith(entry + "-") or f.endswith("/" + entry + ".md")
+                or f.startswith(base + entry + "/"))
+               for f in files) or base + entry in dirs:
             return None
         return f"`{home}` does not resolve to an entry under {cfg.register_dir}/"
     if OTHER_REPO.match(home):
