@@ -60,8 +60,9 @@ every turn of a background session. Update the tracker before the commit.
    jobs, work dispatched to a peer still expected to report, and every watch it promised a peer (the
    tracker entry names each). Mark each meaningful work or residue. Kill residue, orphans, and
    anything at a natural stopping point; let meaningful work run when the park only protects the
-   session against a usage limit.
-   To park is to end your session so that a fresh one can go on. First wait for a subagent whose result you need, and stop the others, because the fresh session can't reach them. **State the audit's limit:** the Bash sandbox hides other processes
+   session against a usage limit. A park ends your session so that a fresh one can go
+   on; a checkpoint, where the session stays up, does not. **At a park, wait for a subagent whose
+   result you need, and stop the others.** The fresh session can't reach them. **State the audit's limit:** the Bash sandbox hides other processes
    from `ps`, so the list is what the session started, not proof the machine is quiet.
 
    **Then audit what this session made and leaves behind:** each worktree, pushed branch and scratch
@@ -90,7 +91,8 @@ every turn of a background session. Update the tracker before the commit.
 
    **Every turn of a background session ends with a statement, never a question.** Record what needs
    the human in the tracker (step 1b) and state it: "Pending your decision, recorded in <entry>: A or
-   B." The record keeps the ask reachable after a stop.
+   B." The record keeps the ask reachable after a stop. Where `asks` exists, put the question there
+   too, with `asks add` (skill `fleet-messaging`, section 7).
 
 ## Where the handoff goes
 
@@ -98,7 +100,8 @@ Each seat has one handoff file, `<handoffs>/<name>.md`. A new handoff replaces i
 handoff there: `references/placing-and-pointers.md`.
 
 **Any other seat stages.** Write the handoff in `$TMPDIR`, never the shared temporary root (`/tmp/claude/`),
-and run `fleet-canonicals stage <seat> <file> [--kind checkpoint]`. The tool puts it in its place and tells the director, so don't send a message. Then end your turn. It copies the draft to
+and run `fleet-canonicals stage <seat> <file> [--kind checkpoint]`. The tool puts it in its place and tells the director, so don't send a message. Run the check below,
+then end your turn. It copies the draft to
 `$FLEET_STATE/handoff-staging/` and records the pointer. A refusal means nothing was staged: fix the
 draft and stage again. Where `stage-check` is configured, `stage` refuses a draft that fails the
 handoffs repository's commit gates. It records the draft's "What follows this park" line, and
@@ -118,9 +121,10 @@ The launcher shows you any order first, then the messages left for you, then the
 
 ## Check it before calling it ready
 
-**No seat tells the human or the hub its handoff is ready until `fleet-canonicals handoff --check
-<own name>` prints `READY`.** It changes nothing. Run it as the last step before the message that
-says ready, not at staging: the commonest refusal is work done after the park. `NOT READY` prints the
+**A handoff is not ready until `fleet-canonicals handoff --check <own name>` prints `READY`.** It
+changes nothing. Run it last, after `stage` and any work done since, then end your turn. Where you
+tell the human yourself that the park is ready, run it first. The commonest refusal is work
+done after the park. `NOT READY` prints the
 refusal a refresh would print and exits nonzero; answer it with a new park (a fresh `stage`, so a
 fresh stamp). An addendum or a re-recorded `--set` does not move the stamp.
 
@@ -169,7 +173,8 @@ For example: `**What follows this park: (2) stop, brought back up tomorrow morni
 note does not count: the hub follows the line.
 
 **A refresh is for a seat that keeps working now.** A park at the end of the day, or at the human's
-word to stop, is (2) or (3), never (1). Where the hub acts on parks, `stage` tells it. Where the human does, or the seat may request its own refresh:
+word to stop, is (2) or (3), never (1). Where the hub acts on parks, `stage` tells it, and you
+send nothing more. Where the human acts on them, or the seat may request its own refresh, open
 `references/refresh-stop-and-close.md`. End that turn on a statement.
 
 ## When the coordinating seat parks

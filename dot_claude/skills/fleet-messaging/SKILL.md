@@ -5,7 +5,12 @@ description: Use before sending any cross-session message to another long-lived 
 
 # Cross-session coordination: whether, to whom, and how
 
-Terms: **canonical**: a long-lived named session that owns one project (or one asset) and its queue; whoever holds the name holds the role. **Peer**: another canonical. **Hub**: the director, the standard seat that coordinates across projects. Its name and what to do while none runs: `references/before-a-director.md`. **The human**: the person who decides; only they can approve.
+Terms:
+- **Canonical**: a long-lived named session that owns one project (or one asset) and its queue; whoever holds the name holds the role. **Peer**: another canonical.
+- **Seat**: a canonical started by `fleet-canonicals`. Its **launch lines** are the lines its start text gives it. They name who orders it and who gets its reports.
+- **Program manager**: a seat that a seat's launch lines name to plan its work and order it.
+- **Hub**: the director, the standard seat that coordinates across projects. Its name and what to do while none runs: `references/before-a-director.md`.
+- **The human**: the person who decides; only they can approve.
 
 Open a file only on its condition (`~/.claude/skills/fleet-messaging/references/`):
 - `no-messaging.md`: no-messaging mode (section 0).
@@ -19,7 +24,7 @@ Open a file only on its condition (`~/.claude/skills/fleet-messaging/references/
 
 ## 0. Which mode are you in?
 
-- **Messaging mode:** your tools include `ListAgents` and `SendMessage` (or messages arrive as `<cross-session-message>`). Sections 1-7 apply as written.
+- **Messaging mode:** your tools include `ListAgents` and `SendMessage` (or messages arrive as `<cross-session-message>`). Sections 1-8 apply as written.
 - **No-messaging mode:** neither tool exists (an older build, a managed machine, a restricted session): nothing can be "sent". Coordination goes through **a handoff file** and **the human** only. Open `references/no-messaging.md`.
 
 If unsure, check the tool list before promising anyone a message. Do not simulate messaging by writing a file and saying "sent".
@@ -62,7 +67,7 @@ Two rows (a rules change; a handoff or a successor) and research in a peer's pro
 
 ## 6. Giving a seat an order
 
-Rules 1 to 3 here are for a seat that has launch lines. If you have none, ask the human and report to them directly.
+This section is for a seat that has launch lines. If you have none, ask the human and report to them directly.
 
 - **An order holds one group of related work.**
 - **When an order starts a new piece of work, the seat that will do it answers once.** It sends back "done when" in its own words, and the same words go in the register entry. Then it starts, without waiting for a reply.
@@ -74,12 +79,12 @@ Rules 1 to 3 here are for a seat that has launch lines. If you have none, ask th
 ## 7. Messages between seats
 
 - **Send a message when the other seat has to do something or would decide differently, or when you finish something it asked you for.** Don't send one to say that you got a message, recorded an answer, parked or started again.
-- **Put what you need in the first sentence.** Write about one subject, and say which entry it belongs to. To pass a file that nobody needs afterward, use the folder `~/.local/state/fleet-exchange/<from>-to-<to>/`. Its files are deleted after seven days. <!-- scratch-ok: the rule names the area; nothing here depends on a file in it -->
+- **Put what you need in the first line.** Write about one subject, and say which entry it belongs to. To pass a file that nobody needs afterward, use the folder `~/.local/state/fleet-exchange/<from>-to-<to>/`. Its files are deleted after seven days. <!-- scratch-ok: the rule names the area; nothing here depends on a file in it -->
 - **`asks` is the tool that carries the questions for the human and their answers.**
   - Send them a question with `asks add`, and name the entry or the record it belongs to. The director sees it there, so don't send a message as well. `asks list` is the one list of what waits on them.
-  - The director writes their answer there once, in their words with the time. Every seat the question names gets it.
+  - The director, or the seat they are talking to, writes their answer there once with `asks answer`, in their words with the time. Every seat the question names gets it.
   - If they are talking to you, ask them yourself, once they have finished the topic they are on. If another seat needs the answer too, put the question and their answer in `asks`.
-  - Write their answer in the entry or the record, because `asks` isn't kept for good. It prints the line to paste.
+  - Write their answer in the entry or the record, because `asks` isn't kept for good. `asks answer` prints the line to paste.
 - **Send a message to a seat by its name.** If the message tool says that it isn't running, leave the message with `fleet-canonicals leave <seat>`. The seat gets it when it next starts.
 
 ## 8. The hub's side
