@@ -1,0 +1,765 @@
+#!/usr/bin/env python3
+"""asks -- the questions that seats put to Jeremy, and his answers, in one record instead of messages.
+
+A seat that needs a decision from Jeremy adds a question, naming the entry or record it belongs to and
+where it already searched for the answer. The director, who sees every open question in one list, asks him
+and writes his answer down once, in his words and with the time. Every seat the question names is shown the
+answer when it next starts. The record is not kept for good: the answer is written into the entry or record,
+and `answer` prints the line to paste there.
+
+FILES. Under $FLEET_REQUESTS (default ~/.local/state/fleet-requests), the same root the request queue and
+`fleet-stop` use. Each writer appends only to its own folder, <writer>/asks.jsonl: JSON Lines, one record
+a line, appended and never rewritten. Jeremy's own folder is `jeremy`. The reader takes the writer from the
+FOLDER, never from the record: a record whose `by` is not its folder is ignored as forged. Records:
+  question  {kind, id, time, at, by, entry, searched, seats, text}
+  answer    {kind, id, time, at, by, question, words, said_at, how}   how: director | spoke-to-me
+  shown     {kind, id, time, at, by, answer}   written by the launcher into the folder of the seat it
+            showed `answer` to, so that the seat is shown it once
+An answer counts only when it says how it came: `director` from the seat the fleet record gives the director
+role, for any question, or `spoke-to-me` from the seat that asked the question, which says Jeremy spoke to it.
+A seat records his answer only to its own question: a `spoke-to-me` answer from any other seat counts for
+nothing, a seat named in the question's --seat included, and `answer` refuses it. WHICH ANSWER COUNTS
+(provisional rule): an answer from the director outranks one from a seat with --spoke-to-me; within each kind
+the earliest `time` wins; an answer whose `time` is earlier than its question's `time` does not count. The
+director may answer after a `--spoke-to-me` answer, and then his counts and `show`, the start text and his
+`answer` say that it replaces the earlier `--spoke-to-me` one; a second director answer, or any answer after a
+director answer, is refused. The reader checks this again, so a hand-written answer by anyone else answers
+nothing.
+
+ONE LINE. Every field a record supplies (id, entry, by, at, the question, searched, the words) is shown
+on one line: in `list`, in `show` and in the launcher's start text, each run of whitespace or control
+characters (newline, tab, U+0085, U+2028, U+2029, any C0 or C1 control) becomes one space, so no field
+can start a line of its own. The words stay a JSON string in the paste line. At write, `add` and `answer`
+refuse (exit 1, naming the option) a newline or other control character in --at, --entry, --searched and
+--seat. The question text and --words may hold newlines: they are stored as given and flattened when shown.
+
+NAMES. `--as`, every `--seat` and the folder a record is read from must be a seat the fleet record declares,
+or `jeremy`: refused at write (exit 1, saying which name), skipped with a warning at read. The `jeremy`
+folder may hold questions but not answers: `answer --as jeremy` is refused, and an answer record in that
+folder does not count.
+
+READING. A record is one line, split on "\\n" only, so text may hold any Unicode. A line that is torn, not
+UTF-8, not JSON or has a missing or wrongly typed field, and a folder or file that cannot be read, is skipped
+with a warning on stderr naming the file and line; the rest still list. `append` ends a torn last line first.
+LONE SURROGATES: a lone UTF-16 surrogate (a JSON escape such as "\\ud800" that no pair completes) in any
+stored field is read as U+FFFD, so every display and message gets valid UTF-8. IDS: a record whose id is over
+100 characters, holds whitespace or a control character, or has a leading "-" is skipped with the same
+warning, because it could not be named to `show` once cut or put on one line, or would read as an option.
+ANY FAULT in reading one line (a record nested so deep that it exhausts the stack, among them) skips that
+line with the same warning; the other lines are still read.
+FORK: `resume --fork` shows a seat its unseen answers in the fork's start text but never marks them shown:
+the launcher cannot tell which row is the new session without guessing, a wrongly marked answer is lost
+to the seat and its answer from the human with it, and an answer shown twice only costs a line. The next
+start (`up`, `refresh`, wake) shows them again and marks them.
+
+WHO IS WRITING is decided as `fleet-canonicals request` decides it, by that file's own code: the calling
+session's name when it can be read, else --as, and --as cannot contradict it. From a terminal, say who
+with --as.
+
+THE DIRECTOR is read from the fleet record (the seat whose canonicalRole is director). When the record
+names none, the name the request queue defaults to, director-canonical, is used. $ASKS_DIRECTOR (a seat
+name) overrides both, for tests. When `fleet-decl` fails or the record cannot be read, every verb prints one
+warning naming the command and its error; `add` and `answer` then refuse (exit 2), since the names they check
+are unknown, and `list`, `show` and the launcher go on with that default.
+
+A DISPUTED ID (provisional rule): `add` never makes an id that is already in use, so a question id held in two
+or more folders was written by hand. Every verb warns naming both files, and the earlier question is used
+for display; `list` and `show` name every folder that holds it. No `spoke-to-me` answer counts for a
+disputed id, from any folder, and `answer --spoke-to-me` refuses one (exit 1, naming each folder), since the
+question's writer cannot be told. The director's answer counts as for any other question.
+
+EXIT CODES. 0 done; 1 refused by the rules (what is missing is said); 2 usage or read error (an
+argument that is not UTF-8, or a fleet record that cannot be read when writing).
+
+Plain python3 (3.9 or later), standard library only.
+"""
+import argparse
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import secrets
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+REQUESTS = Path(os.environ.get("FLEET_REQUESTS") or
+                Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "fleet-requests")
+DEFAULT_DIRECTOR = "director-canonical"
+JEREMY = "jeremy"
+FILE = "asks.jsonl"
+NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
+FOLDER = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]*")
+ENTRY = re.compile(r"\S{1,100}")
+TEXT_MAX = 2000
+SEARCHED_MAX = 1000
+WORDS_MAX = 4000
+ID_MAX = 100
+
+HELP = """\
+usage: asks <verb> [options]
+
+Questions that seats put to Jeremy, and his answers. Send a question with `add`, not as a message;
+the director sees it in `list`. His answer is written once, with his words and the time, and each seat
+the question names is shown it when it next starts.
+
+  add --entry <id> --searched "<where>" [--seat <name>]... [--as <seat>] "<question>"
+        Record a question. --entry names the register entry or record it belongs to. --searched says
+        where you already looked for the answer (the entry, the decision records, the handoff); a
+        question with no entry or no search is refused. --seat, once for each, names another seat
+        that needs the answer too. Prints the new question's id.
+  list [--mine] [--as <seat>]
+        Every open (unanswered) question in every seat's folder, oldest first, with who asked and
+        the entry. --mine shows only your own questions and those whose --seat names you.
+  answer <id> --words "<his words>" --at <time> [--spoke-to-me] [--as <seat>]
+        Write Jeremy's answer to a question, as a record in your own folder. Only the director may,
+        for any question, or the seat that asked it, which says Jeremy spoke to it (--spoke-to-me); the
+        record shows which. --spoke-to-me is refused on a question another seat asked. If
+        more than one answer exists, the director's outranks a --spoke-to-me one, then the earliest
+        wins; one dated before its question does not count. The director may answer after a
+        --spoke-to-me answer (his then counts), but not twice. `jeremy` may not answer.
+        A question id held in two or more folders is disputed: list and show name each folder, no
+        --spoke-to-me answer counts for it and --spoke-to-me is refused on it; the director's counts.
+        --at is when he said it (it must hold a digit). A second answer is refused, except the director's
+        after a --spoke-to-me one, which says it replaces that one. Prints the line to paste into the
+        entry or record: his words as a JSON string, the time, and who wrote it down.
+  show <id>
+        The question, and its answer if it has one.
+
+Exit 0 done; 1 refused by the rules (the message says what is missing); 2 usage or read error.
+
+--as, every --seat and every record's folder must be a seat the fleet record declares, or `jeremy`.
+--as says who you are from a terminal; inside a named session the session's name is used and --as
+cannot contradict it. Records live in $FLEET_REQUESTS/<seat>/asks.jsonl, one folder for each writer;
+Jeremy's own is `jeremy`. The director is the seat the fleet record gives the director role.
+Every field is shown on one line (whitespace and control characters become a space); --at, --entry,
+--searched and --seat may not hold a newline or other control character; the question text and --words may.
+A lone UTF-16 surrogate in a stored field shows as U+FFFD. A record whose id is over 100 characters,
+holds whitespace or a control character, or has a leading "-" is skipped with a warning when read (a cut
+marker must name an id `show` can find, and `show` takes it as an argument). A fault in one line skips
+only that line, with the same warning.
+When a seat starts, the launcher shows it each answer to its questions (asked by it, or naming it with
+--seat) that it has not been shown, under "Answers to your questions", once. `up`, `refresh`, `resume`
+(in place: marked shown when the woken session is seen) and `resume --fork` show them; a start is marked
+only when its launch command succeeded. A fork shows them but never marks them shown, because the new
+session cannot be told from an earlier row for certain: a repeated answer costs a line, a lost one costs
+the human's answer; the next `up`, `refresh` or wake shows them again. A fault while the block is built
+warns and starts the seat without it. At most 10 answers show in one
+start, oldest first; a question's text is cut at 300 characters and an answer's words at 1,500, each cut
+marked "… (asks show <id>)"; the block stays under 16,000 bytes. The last line says how many more show at
+the next start.
+"""
+
+
+_FLAT = re.compile(r"[\s\x00-\x1f\x7f-\x9f\u2028\u2029]+")
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+
+
+def flat(text):
+    """TEXT on one line: each run of whitespace or control characters (\\n, \\r, \\t, U+0085, U+2028,
+    U+2029 and other C0 and C1 controls) is one space. Every stored field is shown through this, so no
+    field can start a line of its own in a start text or in `show`."""
+    return _FLAT.sub(" ", text if isinstance(text, str) else str(text)).strip()
+
+
+def clip(text, limit, show_id=None):
+    """flat(TEXT), cut to LIMIT characters; a cut is marked `… (asks show <id>)`."""
+    s = flat(text)
+    if len(s) <= limit:
+        return s
+    return s[:limit] + "\u2026" + (f" (asks show {flat(show_id)})" if show_id else "")
+
+
+def no_control(label, value):
+    if value is not None and _CONTROL.search(value):
+        die(f"{label} holds a newline or other control character; give it on one line", 1)
+
+
+def die(msg, code=2):
+    print(f"asks: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def now():
+    v = os.environ.get("ASKS_NOW")
+    return int(v) if v else int(time.time())
+
+
+def iso(t):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+
+
+# ---- who is writing, and who the director is -------------------------------------------------
+
+def queue_module():
+    """The request queue's own code, so the identity rule is that file's and not a copy of it."""
+    here = Path(__file__).resolve().parent
+    cands = [os.environ.get("FLEET_QUEUE_TOOL"), here / "fleet-canonicals-queue",
+             here / "executable_fleet-canonicals-queue"]
+    for c in cands:
+        if c and Path(c).is_file():
+            loader = importlib.machinery.SourceFileLoader("fleet_canonicals_queue", str(c))
+            spec = importlib.util.spec_from_loader("fleet_canonicals_queue", loader)
+            mod = importlib.util.module_from_spec(spec)
+            loader.exec_module(mod)
+            return mod
+    die("cannot find fleet-canonicals-queue, which decides who is writing; it is installed beside "
+        "asks (set FLEET_QUEUE_TOOL to its path)")
+
+
+def writer(claimed, verb):
+    mod = queue_module()
+    mod.die = lambda msg, code=2: die(msg.replace("fleet-canonicals: ", ""), code)
+    return mod.who_is_asking(claimed or "", f"asks {verb}")
+
+
+def decl_tool():
+    here = Path(__file__).resolve().parent
+    for c in (os.environ.get("FLEET_DECL_TOOL"), here / "fleet-decl", here / "executable_fleet-decl"):
+        if c and Path(c).is_file():
+            return str(c)
+    for d in os.environ.get("PATH", "").split(os.pathsep):
+        if d and os.access(os.path.join(d, "fleet-decl"), os.X_OK):
+            return os.path.join(d, "fleet-decl")
+    return None
+
+
+_FLEET = None
+_FLEET_FAILED = None     # why the fleet record could not be read, or None
+
+
+def fleet():
+    """(the seats the fleet record declares, the director), read once per run: one `fleet-decl` call for the
+    seat names and their roles. $ASKS_DIRECTOR overrides the director. When the record cannot be read or
+    names no director, the director is the queue's default; the declared seats are then only that one."""
+    global _FLEET
+    if _FLEET is not None:
+        return _FLEET
+    global _FLEET_FAILED
+    seats, roles = {}, {}
+    exe = decl_tool()
+    failed = None
+    if not exe:
+        failed = "fleet-decl: not found (it is installed beside asks; set FLEET_DECL_TOOL to its path)"
+    else:
+        cmd = [exe, "--values-keyed", "canonical", "canonicalRole"]
+        try:
+            p = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+            if p.returncode != 0:
+                failed = "%s exited %d: %s" % (" ".join(cmd), p.returncode,
+                                               flat((p.stderr or p.stdout).strip()) or "no message")
+            else:
+                for line in p.stdout.splitlines():
+                    key, _, rest = line.partition("\t")
+                    proj, _, val = rest.partition("\t")
+                    if key == "canonical":
+                        seats[proj] = val.strip()
+                    elif key == "canonicalRole":
+                        roles[proj] = val.strip()
+        except (OSError, subprocess.SubprocessError) as e:
+            failed = "%s: %s" % (" ".join(cmd), getattr(e, "strerror", None) or e)
+    if failed:
+        _FLEET_FAILED = failed
+        print(f"asks: warning: the fleet record could not be read ({failed}); only the director "
+              "and jeremy are taken as declared, and the director is the default one", file=sys.stderr)
+    found = sorted(seats[k] for k, r in roles.items() if r == "director" and k in seats)
+    boss = os.environ.get("ASKS_DIRECTOR") or (found[0] if found else DEFAULT_DIRECTOR)
+    declared = {v for v in seats.values() if v} | {boss}
+    _FLEET = (declared, boss)
+    return _FLEET
+
+
+def need_fleet_record():
+    """Write verbs end with exit 2 when the fleet record could not be read: the names and the director
+    they check against are then a guess. (The warning was printed when the record was read.)"""
+    fleet()
+    if _FLEET_FAILED:
+        die("the fleet record could not be read, so names and the director cannot be checked; nothing "
+            "written (" + _FLEET_FAILED + ")", 2)
+
+
+def director():
+    """The seat the fleet record gives the director role; the queue's default when the record cannot be
+    read or names none."""
+    return fleet()[1]
+
+
+def declared_name(name):
+    """A seat the fleet record declares, or jeremy."""
+    return name == JEREMY or name in fleet()[0]
+
+
+def need_declared(label, name):
+    if not declared_name(name):
+        die(f"{label} '{name}' is not a seat the fleet record declares (or jeremy)", 1)
+
+
+# ---- reading the record ----------------------------------------------------------------------
+
+def warn(where, why):
+    print(f"asks: warning: {where}: {why}; skipped", file=sys.stderr)
+
+
+def is_int(v):
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def is_str(v):
+    return isinstance(v, str)
+
+
+def problem(r):
+    """Why a parsed record is not usable (a missing or wrongly typed field), or None."""
+    if not isinstance(r, dict):
+        return "not a JSON object"
+    for k in ("kind", "id", "at", "by"):
+        if not is_str(r.get(k)) or (k != "at" and not r[k]):
+            return f"field {k} missing or not a string"
+    if not is_int(r.get("time")):
+        return "field time missing or not an integer"
+    kind = r["kind"]
+    if kind == "question":
+        for k in ("entry", "searched", "text"):
+            if not is_str(r.get(k)) or not r[k].strip():
+                return f"field {k} missing or not a string"
+        if not (isinstance(r.get("seats"), list) and all(is_str(x) for x in r["seats"])):
+            return "field seats missing or not a list of strings"
+    elif kind == "answer":
+        for k in ("question", "said_at", "how"):
+            if not is_str(r.get(k)):
+                return f"field {k} missing or not a string"
+        if not is_str(r.get("words")) or not r["words"].strip():
+            return "field words missing or not a string"
+    elif kind == "shown":
+        if not is_str(r.get("answer")):
+            return "field answer missing or not a string"
+    else:
+        return "unknown kind"
+    return None
+
+
+_SURROGATE = re.compile("[\ud800-\udfff]")
+
+
+def scrub(v):
+    """V with every lone UTF-16 surrogate in any string, key or value, read as U+FFFD: json.loads keeps one
+    that a hand-written \\ud800 escape leaves unpaired, and it cannot be encoded as UTF-8 for output. A loop
+    over an explicit stack, not a recursion: a record nested thousands deep must not exhaust the call stack."""
+    def fix(x):
+        return _SURROGATE.sub("\ufffd", x) if isinstance(x, str) else x
+
+    def fresh(x):
+        return [] if isinstance(x, list) else {}
+
+    if not isinstance(v, (list, dict)):
+        return fix(v)
+    root = fresh(v)
+    stack = [(v, root)]
+    while stack:
+        src, dst = stack.pop()
+        for k, x in (enumerate(src) if isinstance(src, list) else src.items()):
+            if isinstance(x, (list, dict)):
+                child = fresh(x)
+                stack.append((x, child))
+            else:
+                child = fix(x)
+            if isinstance(src, list):
+                dst.append(child)
+            else:
+                dst[fix(k)] = child
+    return root
+
+
+def read_all(declared_only=True, quiet=False):
+    """Every valid record, as (folder, record) in folder then file order. Records are split on "\\n" only: a
+    question may hold U+2028, U+2029 or U+0085. A line that is not UTF-8, not JSON, or has a missing or
+    wrongly typed field is skipped with a warning naming the file and line; so is a folder or file that
+    cannot be read, and (when DECLARED_ONLY) a folder that is not a declared seat or jeremy."""
+    def note(where, why):
+        if not quiet:
+            warn(where, why)
+    out = []
+    try:
+        folders = sorted(p for p in REQUESTS.iterdir() if p.is_dir() and FOLDER.fullmatch(p.name))
+    except FileNotFoundError:
+        return out
+    except OSError as e:
+        die(f"cannot read {REQUESTS}: {e.strerror or e}")
+    for d in folders:
+        f = d / FILE
+        try:
+            data = f.read_bytes()
+        except FileNotFoundError:
+            continue
+        except OSError as e:
+            note(f, f"cannot be read ({e.strerror or e})")
+            continue
+        if declared_only and not declared_name(d.name):
+            note(f, f"folder {d.name} is not a seat the fleet record declares (or jeremy)")
+            continue
+        for n, raw in enumerate(data.split(b"\n"), 1):
+            if not raw.strip():
+                continue
+            where = f"{f}:{n}"
+            try:
+                rec = scrub(json.loads(raw.decode("utf-8")))
+                why = problem(rec)
+                if why is None and (len(rec["id"]) > ID_MAX or _FLAT.search(rec["id"]) or rec["id"].startswith("-")):
+                    why = f"id is over {ID_MAX} characters, holds whitespace or a control character, or has a leading \"-\""
+                if why is None and rec["by"] != d.name:
+                    why = f"by is {flat(rec['by'])}, not the folder {d.name}"
+            except UnicodeDecodeError:
+                why = "not UTF-8"
+            except ValueError:
+                why = "not JSON"
+            except Exception as e:       # whatever else a line does (a RecursionError among it) costs only that line
+                why = f"could not be read ({type(e).__name__})"
+            if why:
+                note(where, why)
+                continue
+            out.append((d.name, rec))
+    return out
+
+
+def answer_rank(r, folder, boss, asker):
+    """0 for an answer from the director, 1 for one from the seat that asked the question (ASKER, its writer
+    folder) and says Jeremy spoke to it, None for one that counts for nothing (his own folder, a director
+    claim from another seat, a --spoke-to-me answer from any seat but the asker, no stated way)."""
+    if folder == JEREMY:
+        return None
+    if r["how"] == "director" and r["by"] == boss:
+        return 0
+    if r["how"] == "spoke-to-me" and folder == asker:
+        return 1
+    return None
+
+
+def replaces_spoke(rank, time_, spoke_time):
+    """Whether an answer of RANK (0 director, 1 spoke-to-me) stamped TIME_ replaces the earliest --spoke-to-me
+    answer (stamped SPOKE_TIME, None for none): only a director's, given at or after it. The one rule behind
+    `state`, `show`, the start text and the director's `answer`."""
+    return rank == 0 and spoke_time is not None and spoke_time <= time_
+
+
+def state():
+    """(questions, answers, shown): questions in time order as {id: record}; answers {question id: the
+    answer that counts}; shown {(seat, answer id)}. WHICH ANSWER COUNTS (provisional): an answer from the
+    director outranks one from a seat with --spoke-to-me; within each kind the earliest time wins; an
+    answer whose time is before its question's time counts for nothing. Each question carries `held_in`, the
+    folders that hold its id; no --spoke-to-me answer counts for a disputed one."""
+    boss = director()
+    records = read_all()
+    questions, where, held = {}, {}, {}
+    for f, r in sorted(((f, r) for f, r in records if r["kind"] == "question"), key=lambda x: (x[1]["time"], x[1]["id"])):
+        held.setdefault(r["id"], set()).add(f)
+        if r["id"] in questions:
+            print(f"asks: warning: question id {flat(r['id'])} is in both {REQUESTS / where[r['id']] / FILE} and "
+                  f"{REQUESTS / f / FILE}; the earlier one is used", file=sys.stderr)
+            continue
+        questions[r["id"]] = r
+        where[r["id"]] = f
+    for qid in questions:
+        # `held_in` is set here and nowhere else (a hand-written key of that name is overwritten): each folder
+        # that holds the id, the copy used first. Two or more make the id disputed (see `disputed`).
+        questions[qid] = dict(questions[qid], held_in=[where[qid]] + sorted(held[qid] - {where[qid]}))
+    answers, best, spoke = {}, {}, {}
+    for f, r in records:
+        if r["kind"] != "answer" or r["question"] not in questions:
+            continue
+        rank = answer_rank(r, f, boss, where[r["question"]])
+        if rank is None or r["time"] < questions[r["question"]]["time"]:
+            continue
+        if rank == 1 and disputed(questions[r["question"]]):
+            continue        # the question's writer cannot be told, so no --spoke-to-me answer counts
+        if rank == 1:
+            spoke[r["question"]] = min(r["time"], spoke.get(r["question"], r["time"]))
+        key = (rank, r["time"], r["id"])
+        if r["question"] not in best or key < best[r["question"]]:
+            best[r["question"]] = key
+            answers[r["question"]] = r
+    for qid, r in list(answers.items()):
+        # `replaces` is set here and nowhere else (a hand-written key of that name is overwritten): the
+        # director's answer counts over a --spoke-to-me one given at or before its time.
+        answers[qid] = dict(r, replaces=replaces_spoke(best[qid][0], r["time"], spoke.get(qid)))
+    shown = {(r["by"], r["answer"]) for _f, r in records if r["kind"] == "shown"}
+    return questions, answers, shown
+
+
+def disputed(q):
+    """Whether question Q's id is held in two or more folders. `add` never makes such an id, so one copy at
+    least was written by hand, and which seat asked the question cannot be told."""
+    return len(q["held_in"]) > 1
+
+
+def held_note(q):
+    return "held in " + ", ".join(flat(f) for f in q["held_in"]) + " (disputed: no --spoke-to-me answer counts)"
+
+
+def involves(q, seat):
+    return q["by"] == seat or seat in q["seats"]
+
+
+OVERRIDE_NOTE = "this replaces the earlier --spoke-to-me answer"
+
+
+def describe(q):
+    parts = [flat(q["id"]), "by " + flat(q["by"]), "entry " + flat(q["entry"]), flat(q.get("at", ""))]
+    if q["seats"]:
+        parts.append("also for " + ", ".join(flat(x) for x in q["seats"]))
+    if disputed(q):
+        parts.append(held_note(q))
+    return "  ".join(p for p in parts if p) + "  -- " + flat(q["text"])
+
+
+# ---- writing ---------------------------------------------------------------------------------
+
+def new_id(taken=()):
+    """A new id: the second plus 32 random bits, regenerated while it is already in use in any folder."""
+    while True:
+        i = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(now())) + "-" + secrets.token_hex(4)
+        if i not in taken:
+            return i
+
+
+def append(seat, rec):
+    folder = REQUESTS / seat
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        fd = os.open(folder / FILE, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o644)
+        try:
+            size = os.fstat(fd).st_size
+            data = (json.dumps(rec, ensure_ascii=False) + "\n").encode("utf-8")
+            if size and os.pread(fd, 1, size - 1) != b"\n":
+                data = b"\n" + data         # a torn last line: end it, so this record is on a line of its own
+            view = memoryview(data)
+            while view:                     # a short write is continued, never dropped
+                n = os.write(fd, view)
+                if n <= 0:
+                    raise OSError("write returned no progress")
+                view = view[n:]
+        finally:
+            os.close(fd)
+    except OSError as e:
+        die(f"cannot write {folder / FILE} ({e.strerror or e}). A seat writes only its own folder; a "
+            "session not launched as a seat has no grant for it, and its operator can run this from "
+            "a terminal with --as.")
+
+
+def record(seat, kind, **fields):
+    t = now()
+    taken = {r["id"] for _f, r in read_all(declared_only=False, quiet=True)}
+    rec = {"kind": kind, "id": new_id(taken), "time": t, "at": iso(t), "by": seat}
+    rec.update(fields)
+    append(seat, rec)
+    return rec
+
+
+# ---- what the launcher uses ------------------------------------------------------------------
+
+def unshown_for(seat):
+    """[(answer record, question record)] for each counting answer to a question that SEAT asked or that
+    names it, which SEAT has not been shown, oldest answer first."""
+    questions, answers, shown = state()
+    out = []
+    for qid, a in answers.items():
+        q = questions[qid]
+        if involves(q, seat) and (seat, a["id"]) not in shown:
+            out.append((a, q))
+    out.sort(key=lambda x: (x[0]["time"], x[0]["id"]))
+    return out
+
+
+def mark_shown(seat, answer_ids):
+    """Record, in SEAT's own folder, that it was shown each answer."""
+    for aid in answer_ids:
+        record(seat, "shown", answer=aid)
+
+
+_JSON_LINE_BREAKS = re.compile(r"[\x7f-\x9f\u2028\u2029]")
+
+
+def quote(words):
+    """WORDS as one JSON string on one line: \\n and the other C0 controls are escaped by JSON, and the C1
+    controls, U+2028 and U+2029, which it leaves as they are, are written as \\u escapes."""
+    return _JSON_LINE_BREAKS.sub(lambda m: "\\u%04x" % ord(m.group()), json.dumps(words, ensure_ascii=False))
+
+
+def paste_line(a, words_max=None):
+    """The line to paste into the entry: his words JSON-quoted, when he said it, who wrote it down. Every
+    other field is flattened to one line. With WORDS_MAX, longer words are cut and the cut is marked."""
+    who = "the director" if a["how"] == "director" else "the seat he spoke to"
+    words, cut = a["words"], ""
+    if words_max is not None and len(words) > words_max:
+        words, cut = words[:words_max], f" \u2026 (asks show {flat(a['question'])})"
+    return (f'{quote(words)}{cut} -- Jeremy, {flat(a["said_at"])}; written down by {flat(a["by"])} ({who}), '
+            f'{flat(a["at"])}')
+
+
+# ---- verbs -----------------------------------------------------------------------------------
+
+def one_line(label, text, limit):
+    s = (text or "").strip()
+    if len(s) > limit:
+        die(f"{label} is {len(s)} characters; at most {limit}", 1)
+    return s
+
+
+def cmd_add(a):
+    for label, value in (("--entry", a.entry), ("--searched", a.searched), ("--as", a.as_)):
+        no_control(label, value)
+    for s in a.seat or []:
+        no_control("--seat", s)
+    need_fleet_record()
+    state()      # reads every folder with its warnings (a skipped line, a duplicate id) before writing
+    entry = (a.entry or "").strip()
+    if not entry:
+        die("--entry is required: name the register entry or record the question belongs to", 1)
+    if not ENTRY.fullmatch(entry):
+        die(f"--entry '{entry}' must be one word of at most 100 characters (an entry id or a record name)", 1)
+    searched = (a.searched or "").strip()
+    if not searched:
+        die("--searched is required and must say where you already looked for the answer (the entry, "
+            "the decision records, the handoff); a question with no search is refused", 1)
+    one_line("--searched", searched, SEARCHED_MAX)
+    text = (a.question or "").strip()
+    if not text:
+        die("the question is empty: give it as the last argument", 1)
+    one_line("the question", text, TEXT_MAX)
+    seats = []
+    for s in a.seat or []:
+        if not NAME.fullmatch(s):
+            die(f"--seat '{s}' is not a plain seat name", 2)
+        if s not in seats:
+            seats.append(s)
+    seat = writer(a.as_, "add")
+    need_declared("--as", seat)
+    for s in seats:
+        need_declared("--seat", s)
+    seats = [s for s in seats if s != seat]
+    rec = record(seat, "question", entry=entry, searched=searched, seats=seats, text=text)
+    print(rec["id"])
+    return 0
+
+
+def cmd_list(a):
+    me = writer(a.as_, "list") if a.mine else None
+    questions, answers, _shown = state()
+    for qid, q in questions.items():
+        if qid in answers or (me is not None and not involves(q, me)):
+            continue
+        print(describe(q))
+    return 0
+
+
+def cmd_answer(a):
+    no_control("--at", a.at)
+    no_control("--as", a.as_)
+    need_fleet_record()
+    words = (a.words or "").strip()
+    if not words:
+        die("--words is required: Jeremy's own words, as he said them", 1)
+    one_line("--words", words, WORDS_MAX)
+    said = (a.at or "").strip()
+    if not said:
+        die("--at is required: when he said it", 1)
+    one_line("--at", said, 100)
+    if not any(c.isdigit() for c in said):
+        die(f"--at '{said}' holds no digit: say when he said it, with a date or a time", 1)
+    seat = writer(a.as_, "answer")
+    if seat == JEREMY:
+        die("'jeremy' may not write his own answer here: only the director, or the seat that asked the question, "
+            "writes it", 1)
+    need_declared("--as", seat)
+    boss = director()
+    if seat == boss:
+        how = "director"
+    elif a.spoke_to_me:
+        how = "spoke-to-me"
+    else:
+        die(f"'{seat}' may not write Jeremy's answer: only the director ({boss}) may, for any question, or the "
+            "seat that asked the question, which says with --spoke-to-me that he spoke to it", 1)
+    questions, answers, _shown = state()
+    if a.id not in questions:
+        die(f"no question '{a.id}' (see `asks list`)", 1)
+    if how == "spoke-to-me" and disputed(questions[a.id]):
+        die(f"'{a.id}' may not be answered with --spoke-to-me: its id is held in "
+            f"{', '.join(flat(f) for f in questions[a.id]['held_in'])}, so which seat asked it cannot be told; "
+            "only the director may answer it", 1)
+    if how == "spoke-to-me" and questions[a.id]["by"] != seat:
+        die(f"'{seat}' may not answer '{a.id}' with --spoke-to-me: {flat(questions[a.id]['by'])} asked it, and only "
+            "the seat that asked a question records his answer to it; the director may answer any question", 1)
+    done = answers.get(a.id)
+    # The director may answer after a --spoke-to-me answer, and then his counts. Anything else is a second answer.
+    if done is not None and not (how == "director" and done["how"] == "spoke-to-me"):
+        die(f"'{a.id}' is already answered, by {flat(done['by'])} at {flat(done['at'])}; an answer is not written twice", 1)
+    rec = record(seat, "answer", question=a.id, words=words, said_at=said, how=how)
+    print(paste_line(rec))
+    # A second answer that gets this far is the director's (rank 0); the check above refused any other.
+    if done is not None and replaces_spoke(0, rec["time"], done["time"]):
+        print(f"note: {OVERRIDE_NOTE} (by {flat(done['by'])}, at {flat(done['at'])}); a seat shown that one "
+              "is shown this one at its next start")
+    return 0
+
+
+def cmd_show(a):
+    questions, answers, _shown = state()
+    q = questions.get(a.id)
+    if q is None:
+        die(f"no question '{a.id}' (see `asks list`)", 1)
+    print(f"{flat(q['id'])}  asked by {flat(q['by'])} at {flat(q.get('at', ''))}  entry {flat(q['entry'])}")
+    if q["seats"]:
+        print("also for: " + ", ".join(flat(x) for x in q["seats"]))
+    if disputed(q):
+        print("held in:  " + held_note(q)[len("held in "):])
+    print("searched: " + flat(q["searched"]))
+    print("question: " + flat(q["text"]))
+    reply = answers.get(a.id)
+    if reply is None:
+        print("answer:   none yet")
+    else:
+        print("answer:   " + paste_line(reply))
+        if reply.get("replaces"):
+            print("note:     " + OVERRIDE_NOTE)
+    return 0
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help", "help"):
+        print(HELP, end="")
+        return 0 if argv else 2
+    for n, arg in enumerate(argv, 1):
+        try:
+            arg.encode("utf-8")
+        except UnicodeEncodeError:
+            die(f"argument {n} is not valid UTF-8; records are UTF-8 text")
+    p = argparse.ArgumentParser(prog="asks", add_help=False)
+    sub = p.add_subparsers(dest="verb", required=True)
+    s = sub.add_parser("add", add_help=False)
+    s.add_argument("--entry")
+    s.add_argument("--searched")
+    s.add_argument("--seat", action="append")
+    s.add_argument("--as", dest="as_")
+    s.add_argument("question", nargs="?")
+    s.set_defaults(fn=cmd_add)
+    ls = sub.add_parser("list", add_help=False)
+    ls.add_argument("--mine", action="store_true")
+    ls.add_argument("--as", dest="as_")
+    ls.set_defaults(fn=cmd_list)
+    an = sub.add_parser("answer", add_help=False)
+    an.add_argument("id")
+    an.add_argument("--words")
+    an.add_argument("--at")
+    an.add_argument("--spoke-to-me", action="store_true")
+    an.add_argument("--as", dest="as_")
+    an.set_defaults(fn=cmd_answer)
+    sh = sub.add_parser("show", add_help=False)
+    sh.add_argument("id")
+    sh.set_defaults(fn=cmd_show)
+    a = p.parse_args(argv)
+    return a.fn(a)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

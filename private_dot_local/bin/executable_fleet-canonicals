@@ -187,9 +187,15 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
       (model, settings, added directories). Any flag passed with a resume makes a COPY under a
       new id that carries only those flags, and so does a resume of a live session; so the wake
       passes none, a live seat is refused, and a new id coming back instead of the old one is
-      reported as a copy, with nothing closed. --fork is the deliberate copy: a new session
+      reported as a copy, with nothing closed and no step named that would close the original
+      (`down <name>` stops every row of the name). --fork is the deliberate copy: a new session
       id, the transcript copied, carrying every option `up` passes (name, Remote Control, the
-      model, context flags, a new scratch root); closing the old rows is part of --fork.
+      model, context flags, a new scratch root); closing the old rows is part of --fork. A seat with a
+      listed row whose id is not a string (a missing or null id counts) is refused, wake, fork and
+      dry run alike, since this tool cannot close such a row by id; a running seat is named as
+      running first. Such a row that appears after the launch is a copy to a wake, and a fork
+      leaves it listed and says it may be running. A fork shows
+      the seat's unseen answers (asks) in its start text but never marks them shown; the next start does.
       FLEET_RESUME_WAIT (seconds) overrides how long either path waits for the result.
 
   list              every canonical the fleet record declares, with what it owns and where it
@@ -2637,11 +2643,13 @@ def self_session_id() -> str:
 def self_row_ids(rows) -> set:
     """The ids of the listed rows that belong to the session this command runs inside. Checked beside
     the pid: a row whose process cannot be read (a sandbox hides it) is still this session's own row,
-    and deleting it would be deleting the session the tool runs in."""
+    and deleting it would be deleting the session the tool runs in. A row whose id is not a string is
+    skipped: it cannot be held in a set, nor closed by id."""
     sid = self_session_id()
     if not sid:
         return set()
-    return {r.get("id") for r in rows if isinstance(r, dict) and r.get("sessionId") == sid and r.get("id")}
+    return {r.get("id") for r in rows
+            if isinstance(r, dict) and r.get("sessionId") == sid and isinstance(r.get("id"), str) and r.get("id")}
 
 
 def close_one(name: str, pid: str, ident: str, dry: int, verb: str = "close", ving: str = "closing") -> bool:
@@ -6015,6 +6023,111 @@ def update_checkout(name: str) -> None:
 LAUNCH_TIMES: dict = {}   # name -> (checkout update seconds, claude launch seconds), for up's report
 
 
+# ---- the blocks a start text carries, each under its own heading ------------------------------------
+# A block function returns (heading, body, done) or None. `done` records that the block was shown, and is
+# called only after the launch returns success (a wake: once the woken session is seen; a fork never calls it),
+# so a start that fails earlier shows it again.
+# A new block is one function added to START_BLOCKS below.
+
+def asks_tool():
+    """The `asks` tool as a module (FLEET_ASKS_TOOL, else beside this tool), or None when it is absent or does
+    not load. Its request root is the queue's, so the two cannot differ."""
+    q = os.environ.get("FLEET_ASKS_TOOL") or ""
+    if not q:
+        here = os.path.dirname(os.path.abspath(ARGV0))
+        q = next((c for c in (os.path.join(here, "asks"), os.path.join(here, "executable_asks"))
+                  if os.path.isfile(c)), "")
+    if not q or not os.path.isfile(q):
+        return None
+    try:
+        mod = load_module(q, "asks_tool")
+        mod.REQUESTS = type(mod.REQUESTS)(request_root())
+        return mod
+    except (Exception, SystemExit):
+        return None
+
+
+ASKS_BLOCK_MAX = 10
+ASKS_QUESTION_CHARS = 300      # a question's text in the block, cut beyond this
+ASKS_WORDS_CHARS = 1500        # an answer's words in the block, cut beyond this
+ASKS_FIELD_CHARS = 100         # every other stored field in the block
+ASKS_BLOCK_BYTES = 16000       # the whole block, UTF-8
+ASKS_MORE_RESERVE = 120        # room kept for the last line, "(N more answers; ...)"
+
+
+def asks_block(name: str):
+    """The answers to NAME's questions (asked by it, or naming it) that it has not been shown, or None. A
+    seat's start never fails for this: any fault while the block is read or built (a record that cannot be
+    read, a field of an unexpected shape, an encoding error) warns and starts the seat without it."""
+    try:
+        return _asks_block(name)
+    except (Exception, SystemExit):
+        err("warning: could not read the answers to %s's questions (asks); starting it without them\n" % name)
+        return None
+
+
+def _asks_block(name: str):
+    mod = asks_tool()
+    if mod is None:
+        return None
+    found = mod.unshown_for(name)
+    if not found:
+        return None
+    # At most ASKS_BLOCK_MAX answers in one start text, oldest first, and the block stays under
+    # ASKS_BLOCK_BYTES: an answer that does not fit waits for the next start, counted in the last line and not
+    # marked shown. Every stored field goes through `flat` (one line each), so none can start a line of its own
+    # or forge an order; a question or an answer's words past their limit are cut and marked. The tool reads
+    # a lone surrogate as U+FFFD, so what is built here is valid UTF-8.
+    def field(v):
+        return mod.clip(v, ASKS_FIELD_CHARS)
+
+    shown, parts, used = [], [], 0
+    for a, q in found[:ASKS_BLOCK_MAX]:
+        qid = field(q["id"])
+        a_view = dict(a, by=field(a["by"]), said_at=field(a["said_at"]), at=field(a["at"]), question=qid)
+        item = "- %s (entry %s, asked by %s): %s\n  Answer: %s" % (
+            qid, field(q["entry"]), field(q["by"]), mod.clip(q["text"], ASKS_QUESTION_CHARS, qid),
+            mod.paste_line(a_view, ASKS_WORDS_CHARS))
+        if a.get("replaces"):
+            item += "\n  Note: %s." % mod.OVERRIDE_NOTE
+        size = len(item.encode("utf-8")) + (1 if shown else 0)
+        if used + size > ASKS_BLOCK_BYTES - ASKS_MORE_RESERVE:
+            break
+        shown.append((a, q))
+        used += size
+        parts.append(item)
+    more = len(found) - len(shown)
+    body = "\n".join(parts)
+    if more > 0:
+        body += "\n(%d more answer%s; %s at the next start.)" % (more, "" if more == 1 else "s",
+                                                                  "it shows" if more == 1 else "they show")
+    body.encode("utf-8")      # a block that cannot be written out is a fault here, not at the launch
+    ids = [a["id"] for a, _q in shown]
+
+    def done():
+        try:
+            mod.mark_shown(name, ids)
+        except (Exception, SystemExit):
+            err("warning: could not record that %s was shown its answers; it may be shown them again\n" % name)
+    return "Answers to your questions", body, done
+
+
+START_BLOCKS = (asks_block,)
+
+
+def start_blocks(name: str) -> tuple:
+    """(the text of every block that has something, "\n\n<heading>:\n<body>\n\n" each, or "" when none
+    has; the `done` calls to make once the launch goes ahead)."""
+    text, dones = "", []
+    for fn in START_BLOCKS:
+        got = fn(name)
+        if got:
+            heading, body, done = got
+            text += "\n\n%s:\n%s\n\n" % (heading, body)
+            dones.append(done)
+    return text, dones
+
+
 def launch_canonical(name: str) -> int:
     """Compose and run the launch from the declaration; its exit status. The prompt is composed here, from
     one template: it describes what the session is and names the handoff as the previous session's record
@@ -6050,11 +6163,13 @@ def launch_canonical(name: str) -> int:
     # An order stands between the sentence that says what the session is and the sentence that names the
     # handoff, opens with who it is from, and says to do it first. With none, the prompt is as it was.
     order, who = runner_message_parts()
-    prompt = ("This session is %s, %s.%s The previous session's handoff is at %s: read it first and resume the "
+    blocks_text, blocks_done = start_blocks(name)
+    prompt = ("This session is %s, %s.%s%sThe previous session's handoff is at %s: read it first and resume the "
               "work it describes.%s Reply with one line confirming you have resumed, then begin."
               % (name, identity,
                  ("\n\nOrder from %s:\n%s\n\nDo this order first, then go on with the handoff." % (who, order))
                  if order else "",
+                 blocks_text or " ",
                  handoff, (" " + ctx.note) if ctx.note else ""))
     root = new_tmproot(name)
     settings, why = compose_settings(name, root)
@@ -6070,7 +6185,13 @@ def launch_canonical(name: str) -> int:
     t_update = time.monotonic()
     update_checkout(name)
     t_update = time.monotonic() - t_update
-    return run_launch(name, "%s/%s" % (FLEET_ROOT, d), model, ctx.args, settings, prompt, fragment, t_update)
+    rc = run_launch(name, "%s/%s" % (FLEET_ROOT, d), model, ctx.args, settings, prompt, fragment, t_update)
+    # `claude --bg` returns once it has started the session, so success is known here: an answer is marked
+    # shown only after the launch command itself returned 0. A failed launch leaves it to the next start.
+    if rc == 0:
+        for done in blocks_done:
+            done()
+    return rc
 
 
 def run_launch(name: str, cwd: str, model: str, ctx_args: list, settings: str, prompt: str, fragment: list,
@@ -6900,8 +7021,8 @@ def first_pid_of(rows: list, ident: str) -> str:
 
 def newest_id(rows, name: str, exclude=None) -> str:
     """`[.[]|select(.name==$n)(|select(.id != $o))] | sort_by(.startedAt) | reverse | .[0].id // empty`: the
-    id of NAME's newest row (not the excluded one), "" for none; with a listing jq cannot index, "" after
-    its message."""
+    id of NAME's newest row (not the excluded one, or any of a set of excluded ones), "" for none; with a listing jq cannot index, "" after
+    its message. With EXCLUDE given, a row whose id is not a string is never returned."""
     if rows is None:
         return ""
     bad = jq_index_error(rows, "name")
@@ -6910,7 +7031,10 @@ def newest_id(rows, name: str, exclude=None) -> str:
         return ""
     mine = newest_first(rows, name)
     if exclude is not None:
-        mine = [r for r in mine if r.get("id") != exclude]
+        skip = exclude if isinstance(exclude, (set, frozenset, list, tuple)) else {exclude}
+        # A row whose id is not a string can't be in the set, so it is never the row sought: the fork
+        # asks for a new session, and a row it cannot tell from an earlier one is not taken for it.
+        mine = [r for r in mine if isinstance(r.get("id"), str) and r.get("id") not in skip]
     if not mine or not jq_present(mine[0].get("id")):
         return ""
     return jq_str(mine[0].get("id"))
@@ -6957,7 +7081,9 @@ def cmd_resume(args: list) -> int:
 
     --fork, the deliberate copy: a new session id carrying every option `up` passes (launch_argv builds both),
     from the source session's directory; the rows it copied from are closed only after the new session is
-    seen listed."""
+    seen listed. The fork's start text shows the seat's unseen answers (asks) but NEVER marks them shown: the
+    new session is a guess at a row, and a wrongly marked answer is lost to the seat (and the human's answer
+    with it), while a repeated one costs a line; the next start (`up`, `refresh`, wake) shows them again."""
     runner_message_parts()      # an over-long message ends the verb before anything is woken
     name, dry, prompt, force_fork = "", 0, "", 0
     i = 0
@@ -7025,14 +7151,14 @@ def cmd_resume(args: list) -> int:
     # could not be had: None here, read as an empty one.)
     all_rows = agents_list(agents_all_cmd())
     json_rows = all_rows if all_rows is not None else []
-    # The newest row for this name is what is woken or copied; older ones are what a fork closes afterwards.
-    old_id = newest_id(json_rows, name)
-    if not old_id:
-        die("resume: no session listed for '%s' -- nothing to resume. Use `up` to launch it as the fleet "
-            "record declares it." % name)
-    old_pid = first_pid_of(json_rows, old_id)
+    # The newest row for this name with a string id is what is woken or copied; older ones are what a fork
+    # closes afterwards. The empty exclude set keeps a row whose id is not a string out of it.
+    old_id = newest_id(json_rows, name, ())
+    old_pid = first_pid_of(json_rows, old_id) if old_id else ""
     self_pid = self_pid_from_rows(json_rows)
-    if (old_pid and signal_pid(old_pid, 0)) or old_id in self_row_ids(json_rows):
+    # The live check comes first, so a running seat is named as running whatever else is listed for it.
+    # self_row_ids, first_pid_of and self_pid_from_rows take a listing that holds a row whose id is not a string.
+    if old_id and ((old_pid and signal_pid(old_pid, 0)) or old_id in self_row_ids(json_rows)):
         # REFUSED UNCONDITIONALLY, including under --fork, and for the wake too: a resume of a live session
         # starts a COPY (measured), and a fork of one is seeded from a transcript still being written, so
         # the two diverge from a point neither records. There is a real escape hatch (stop it first, then
@@ -7049,6 +7175,24 @@ def cmd_resume(args: list) -> int:
             out("  then `resume %s --fork`.\n" % name)
             return 1
         return 0
+    # A row for the name whose id is not a string is refused next, before anything is woken, forked or
+    # closed, a dry run included. Such an id cannot be told from another row's, would be globbed for a
+    # transcript (a glob can match another seat's), and cannot be closed by id. A row with no id or a null
+    # id counts: whether Claude Code lists such a row while a session starts was not checked. Below this
+    # point, every row of this name in this listing has a string id. A row of another name here, and any
+    # row in a listing read later (the polls, the fork's close listing), may still have an id that is not
+    # a string, so each of those reads checks the type before it uses an id.
+    odd = [r.get("id") for r in json_rows
+           if isinstance(r, dict) and r.get("name") == name and not isinstance(r.get("id"), str)]
+    if odd:
+        err("REFUSED %-24s a listed row's id is not a string (%s); a missing or null id counts. Nothing is "
+            "woken, forked or closed. This tool cannot close such a row by id, and the row may be a running "
+            "session. Find it with `claude agents --all --json`, and retry once it is no longer listed\n"
+            % (name, json.dumps(odd[0], separators=(",", ":"))))
+        return 1
+    if not old_id:
+        die("resume: no session listed for '%s' -- nothing to resume. Use `up` to launch it as the fleet "
+            "record declares it." % name)
 
     # Waking and forking both start a session, so both pass the launch environment's checks (the wake can
     # start the daemon); the live branch above starts nothing and is left alone.
@@ -7135,6 +7279,24 @@ def cmd_resume(args: list) -> int:
     # the wrong directory brings it up reading another project's context while still holding the right NAME.
     # Stdin is /dev/null for the same reason as in launch_canonical.
     update_checkout(name)
+    # The fork's start text carries the unseen answers, but they are NEVER marked shown here: which row is the
+    # new session is a guess, and a wrong guess would mark an answer shown to a session that did not get it. A
+    # repeated answer costs a line; a lost one costs the human's answer. The next start shows them again.
+    blocks_text, _blocks_done = start_blocks(name)
+    # The string ids of the name's rows before the launch, the full listing read afresh (the one read at the
+    # start when it cannot be). The new session is a row with a string id not among them: newest_id never
+    # takes a row whose id is not a string, so no earlier row is taken for it, and the close below never
+    # spares an earlier row while closing the real new one. No lock keeps a second fork or a refresh of the
+    # same name out between this read and the close listing below. A row one of them starts before the poll
+    # counts as new, and the fork's own session may then be the one closed. A row one of them starts after
+    # the poll is not new, so the close below closes it, and that call's session is lost. Verbs the request
+    # runner serves hold its `.serve.lock` and run one at a time, so the race needs a direct call. Whether
+    # `up` can start a row in this window was not checked: it skips a seat the live listing or the snapshot
+    # shows, and the snapshot can be stale.
+    before_rows = agents_list(agents_all_cmd())
+    before_ids = {r.get("id") for r in (before_rows if before_rows is not None else json_rows)
+                  if isinstance(r, dict) and r.get("name") == name and isinstance(r.get("id"), str)} | {old_id}
+    prompt += blocks_text.rstrip("\n")
     argv = launch_argv(name, model, ctx.args, settings, prompt, uuid)
     if src_cwd and os.path.isdir(src_cwd):
         cwd, failed = src_cwd, "resume: launch failed for '%s' (from %s)" % (name, src_cwd)
@@ -7163,7 +7325,7 @@ def cmd_resume(args: list) -> int:
     waited = 0
     new_id = ""
     while True:
-        new_id = newest_id(agents_json(), name, old_id)
+        new_id = newest_id(agents_json(), name, before_ids)
         if new_id or waited >= limit:
             break
         time.sleep(2)
@@ -7181,7 +7343,14 @@ def cmd_resume(args: list) -> int:
         if bad:
             err(bad)
         else:
-            for r in newest_first(rows, name)[1:]:
+            for r in newest_first(rows, name):
+                if jq_str(r.get("id")) == new_id:     # the new session, a row not listed before the launch, is never closed
+                    continue
+                if not isinstance(r.get("id"), str):
+                    # Listed only since the start's refusal: an id that is not a string cannot be closed by id.
+                    out("leave    %-24s id %s is not a string; left listed, and it may be a running session\n"
+                        % (name, json.dumps(r.get("id"), separators=(",", ":"))))
+                    continue
                 pid, ident = pid_id("%s %s" % (row_pid(r) or "-", jq_str(r.get("id"))))
                 if not ident:
                     continue
@@ -7190,6 +7359,11 @@ def cmd_resume(args: list) -> int:
                     continue
                 close_one(name, pid, ident, 0, "close", "closing")
     return 0
+
+
+def copy_id_text(ident) -> str:
+    """A listed id as the wake's copy line names it: a string as it is, any other value as its JSON text."""
+    return ident if isinstance(ident, str) else json.dumps(ident, separators=(",", ":"))
 
 
 def fresh_pid_records(name: str) -> list:
@@ -7216,6 +7390,8 @@ def wake_in_place(name: str, row_id: str, sid: str, uuid: str, src_cwd: str, pro
     if not prompt:
         prompt = RESUME_PROMPT
     prompt += runner_message()
+    blocks_text, blocks_done = start_blocks(name)
+    prompt += blocks_text.rstrip("\n")
     argv = ["--bg", "--resume", uuid, prompt]
     if dry == 1:
         out("would wake %s id %s in place: claude --bg --resume %s %s from %s\n"
@@ -7225,7 +7401,7 @@ def wake_in_place(name: str, row_id: str, sid: str, uuid: str, src_cwd: str, pro
     # these sets. SINCE is when the launch started: a pid record begun at or after it is the process this
     # wake started.
     update_checkout(name)
-    known = {r.get("id") for r in rows if isinstance(r, dict) and r.get("name") == name}
+    known = {r.get("id") for r in rows if isinstance(r, dict) and r.get("name") == name and isinstance(r.get("id"), str)}
     known_sids = {d.get("sessionId") for d in fresh_pid_records(name)}
     since_ms = int(time.time() * 1000)
     out("waking   %-24s id %s in place (same session id and transcript, its saved launch options)\n" % (name, row_id))
@@ -7255,14 +7431,27 @@ def wake_in_place(name: str, row_id: str, sid: str, uuid: str, src_cwd: str, pro
                 and (signal_pid(jq_str(d.get("pid")), 0) or (is_number(d.get("startedAt")) and d["startedAt"] >= since_ms))]
         if mine:
             out("up       %-24s id %s pid %s (woken in place, same id)\n" % (name, row_id, jq_str(mine[0].get("pid"))))
+            for done in blocks_done:     # the wake is confirmed: only now were the answers seen
+                done()
             return 0
         now = agents_json()
-        fresh = [r.get("id") for r in newest_first(now, name) if r.get("id") not in known] if now else []
+        # A row whose id is not a string is a copy: the start's refusal left no such row for the name, so it
+        # was listed only since the launch. It is reported by its id's JSON text, and nothing closes it.
+        fresh = [r.get("id") for r in newest_first(now, name)
+                 if not isinstance(r.get("id"), str) or r.get("id") not in known] if now else []
         fresh_sids = [d.get("sessionId") for d in recs if d.get("sessionId") != sid and d.get("sessionId") not in known_sids
                       and is_number(d.get("startedAt")) and d["startedAt"] >= since_ms]
         if fresh or fresh_sids:
-            out("copy     %-24s the wake started a COPY as id %s; id %s did not come back. Nothing was closed: "
-                "decide which to keep (`down` the other)\n" % (name, jq_str(fresh[0] if fresh else fresh_sids[0]), row_id))
+            # The line names no step that closes: `down <name>` stops every row of the name, the original
+            # among them, and would pass an id that is not a string to `claude rm` as its JSON text.
+            if fresh and not isinstance(fresh[0], str):
+                then = ("Nothing was closed, and this tool cannot close a row whose id is not a string. Find it with "
+                        "`claude agents --all --json`")
+            else:
+                then = ("Nothing was closed, and this tool closes neither: decide which to keep (`claude agents --all "
+                        "--json` lists both)")
+            out("copy     %-24s the wake started a COPY as id %s; id %s did not come back. %s\n"
+                % (name, copy_id_text(fresh[0]) if fresh else jq_str(fresh_sids[0]), row_id, then))
             return 1
         if waited >= limit:
             break

@@ -124,6 +124,13 @@ case "$1" in
            # The launch's arguments one per NUL, so a case can read the prompt whole (the log line above
            # splits a multi-line prompt across lines).
            printf '%s\0' "$@" > "$CLAUDE_LOG.argv"
+           # A launch that fails, for the case that shows a failed start is not counted as seen.
+           [ -n "${CLAUDE_STUB_FAIL:-}" ] && exit "$CLAUDE_STUB_FAIL"
+           # A row whose id is not a string (LAUNCH_ODD_ID, as JSON), listed only from the launch on, for the
+           # cases that meet one in a listing read after it.
+           if [ -n "${LAUNCH_ODD_ID:-}" ]; then
+             jq --argjson id "$LAUNCH_ODD_ID" --arg n "$LAUNCH_ODD_NAME" '. + [{id: $id, name: $n, state: "working", sessionId: "odd-sid", cwd: .[0].cwd, kind: "background", startedAt: 9600, live: true}]' "$AGENTS" > "$AGENTS.n" && mv "$AGENTS.n" "$AGENTS"
+           fi
            rid=$3
            # A started process leaves Claude Code's pid record, begun now (second precision plus 999, so
            # never before the launch) with a pid above pid_max, so only its start time can show it live.
@@ -143,6 +150,11 @@ case "$1" in
                rec "$sid"
                jq --arg sid "$sid" '.workers[$sid] = {pid: 1, sessionId: $sid}' "$ROSTER" > "$ROSTER.n" && mv "$ROSTER.n" "$ROSTER"
              fi
+           fi
+           # A copy launched by `resume --fork` (more than the wake's four arguments): when a case names a new
+           # row, the launch adds it, begun now, as a started session does (at 9000, or FORK_NEW_STARTED).
+           if [ "$#" -ne 4 ] && [ -n "${FORK_NEW_ID:-}" ]; then
+             jq --arg id "$FORK_NEW_ID" --arg n "$FORK_NEW_NAME" --argjson s "${FORK_NEW_STARTED:-9000}" '. + [{id: $id, name: $n, state: "working", sessionId: ($id + "-sid"), cwd: .[0].cwd, kind: "background", startedAt: $s, live: true}]' "$AGENTS" > "$AGENTS.n" && mv "$AGENTS.n" "$AGENTS"
            fi ;;
   rm)      # A slow stop, for the case that reproduces a loaded machine (seconds; default none).
            sleep "${CLAUDE_STUB_RM_DELAY:-0}"

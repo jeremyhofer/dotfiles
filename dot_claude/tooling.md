@@ -46,7 +46,7 @@ what it is for. **Before using one, read its `--help`**, or its entry in
   a btrfs subvolume, so snapshots skip worktrees).
 - The fleet: `fleet-canonicals` (the long-running named sessions: status, up/down, refresh,
   handoffs, the request queue; skill `canonical-takeover`) · `fleet-canonicals-queue` (behind
-  `fleet-canonicals request`) · `fleet-slot` (the timing slot, held only for timing measurements) · `fleet-wait` (a
+  `fleet-canonicals request`) · `asks` (the questions seats put to Jeremy and his answers; `add`, `list`, `answer`, `show`) · `fleet-slot` (the timing slot, held only for timing measurements) · `fleet-wait` (a
   coordinating session's heartbeat, at most 55m) · `machine-snapshot` (what is loading the machine)
   · `fleet-readout` (the fixed format of the week, usage, fleet and closure readouts: mechanical values filled, judged ones left as `[judge: ...]` slots; `lint` checks a finished readout; `trend` charts usage by day, week or month)
   · `disk-audit` (read-only: where the disk is going, down to the size of each home directory; `report`, `record`, `history`)
