@@ -32,6 +32,24 @@ Entries are newest first.
 
 ---
 
+## 2026-12-17 (the register's new form: `register`, `register-lint`, `adr-lint`, `doc-lint`; nothing to do)
+
+Nothing to do. Skill `register-standard` describes a new form for a register entry: a folder holding
+`state.md` and one `part-<n>.md` per part, beside single-file entries. Its pages
+`references/new-form.md`, `new-form-readings.md`, `clean-start.md` and `lint-refusals.md` hold the
+detail.
+
+`register` reads entry folders and the archive `old/` that a clean start leaves. It adds
+`log <id> <text>` and `next <id>`. `register-lint` checks the new form's parts and a draft
+(`--draft`). It also checks each seat's limit of active entries, set by the optional manifest key
+`canonicalActiveLimit` (default 2; `docs/reference/fleet-manifest.md`).
+
+`adr-lint` and `doc-lint` resolve ids in the new form. `doc-lint` no longer reports a link-shaped
+code span in a table cell, or inside a fence nested in a longer one, as a broken link. A register in
+the old form reads as before.
+
+---
+
 ## 2026-12-17 (three skills cut under 14,000 bytes; nothing to do)
 
 Nothing to do. Skills `working-in-worktrees`, `project-documentation` and `writing-zsh-commands` each
