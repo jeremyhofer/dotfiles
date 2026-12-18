@@ -7144,8 +7144,10 @@ def cmd_resume(args: list) -> int:
     # could not be had: None here, read as an empty one.)
     all_rows = agents_list(agents_all_cmd())
     json_rows = all_rows if all_rows is not None else []
-    # The newest row for this name is what is woken or copied; older ones are what a fork closes afterwards.
-    old_id = newest_id(json_rows, name)
+    # The newest row for this name with a string id is what is woken or copied; older ones are what a fork
+    # closes afterwards. An empty exclude set keeps a row whose id is not a string out: its id would be
+    # globbed for a transcript, and a glob can match another seat's.
+    old_id = newest_id(json_rows, name, ())
     if not old_id:
         die("resume: no session listed for '%s' -- nothing to resume. Use `up` to launch it as the fleet "
             "record declares it." % name)
@@ -7262,7 +7264,11 @@ def cmd_resume(args: list) -> int:
     # start when it cannot be). The new session is a row with a string id not among them: newest_id never
     # takes a row whose id is not a string, so no earlier row is taken for it, and the close below never
     # spares an earlier row while closing the real new one. No lock keeps a second fork or a refresh of the
-    # same name out between this read and the poll; a row one of them starts would count as new.
+    # same name out between this read and the close listing below. A row one of them starts counts as new,
+    # and the fork's own session may then be the one closed. Verbs the request runner serves hold its
+    # `.serve.lock` and run one at a time, so the race needs a direct call. Whether `up` can start a row in
+    # this window was not checked: it skips a seat the live listing or the snapshot shows, and the
+    # snapshot can be stale.
     before_rows = agents_list(agents_all_cmd())
     before_ids = {r.get("id") for r in (before_rows if before_rows is not None else json_rows)
                   if isinstance(r, dict) and r.get("name") == name and isinstance(r.get("id"), str)} | {old_id}

@@ -147,9 +147,9 @@ case "$1" in
              fi
            fi
            # A copy launched by `resume --fork` (more than the wake's four arguments): when a case names a new
-           # row, the launch adds it, begun now, as a started session does.
+           # row, the launch adds it, begun now, as a started session does (at 9000, or FORK_NEW_STARTED).
            if [ "$#" -ne 4 ] && [ -n "${FORK_NEW_ID:-}" ]; then
-             jq --arg id "$FORK_NEW_ID" --arg n "$FORK_NEW_NAME" '. + [{id: $id, name: $n, state: "working", sessionId: ($id + "-sid"), cwd: .[0].cwd, kind: "background", startedAt: 9000, live: true}]' "$AGENTS" > "$AGENTS.n" && mv "$AGENTS.n" "$AGENTS"
+             jq --arg id "$FORK_NEW_ID" --arg n "$FORK_NEW_NAME" --argjson s "${FORK_NEW_STARTED:-9000}" '. + [{id: $id, name: $n, state: "working", sessionId: ($id + "-sid"), cwd: .[0].cwd, kind: "background", startedAt: $s, live: true}]' "$AGENTS" > "$AGENTS.n" && mv "$AGENTS.n" "$AGENTS"
            fi ;;
   rm)      # A slow stop, for the case that reproduces a loaded machine (seconds; default none).
            sleep "${CLAUDE_STUB_RM_DELAY:-0}"

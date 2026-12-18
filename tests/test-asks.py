@@ -925,18 +925,47 @@ def test_a_fork_whose_one_poll_misses_the_new_row_closes_nothing_with_no_wait(fl
     assert '"rs000001"' in _agent_ids(fleet), "and with no new session seen, the old row stays"
 
 
-# A string id newer than the forked row would itself be the row forked, so only the other kind starts later
-# than the new row (9000), where the newest-first order alone would take it.
-@pytest.mark.parametrize("earlier,started", [("rs000002", 500), (["not", "a", "string"], 9500)])
-def test_a_fork_with_an_earlier_row_takes_the_new_row_that_appears(fleet, earlier, started):
+# The earlier row starts after the new one, so the newest-first order alone would take it: only the
+# exclusion of the rows listed before the launch picks the new row. A string id is older than the row
+# forked from (1000), or it would itself be the row forked from; the other kind starts after both.
+@pytest.mark.parametrize("earlier,started,new_started",
+                         [("rs000002", 500, 100), (["not", "a", "string"], 9500, 9000)])
+def test_a_fork_with_an_earlier_row_takes_the_new_row_that_appears(fleet, earlier, started, new_started):
     _answered(fleet, "gamma-canonical", "which of the two should it be?")
     _resumable(fleet)
     fleet.live_row(earlier, "gamma-canonical", "working", "s-earlier", startedAt=started)
     fleet.mp.setenv("FORK_NEW_ID", "rs000009")
     fleet.mp.setenv("FORK_NEW_NAME", "gamma-canonical")
+    fleet.mp.setenv("FORK_NEW_STARTED", str(new_started))
     r = fleet.fc("resume", "gamma-canonical", "--fork")
-    assert r.status == 0 and "id rs000009 (was" in r.out, r
+    assert r.status == 0 and "id rs000009 (was rs000001)" in r.out, r
     assert '"rs000009"' in _agent_ids(fleet), "the new session is never the one closed"
+
+
+def test_a_fork_takes_the_newest_string_row_to_fork_from_never_a_newer_row_whose_id_is_not_one(fleet):
+    _answered(fleet, "gamma-canonical", "which of the two should it be?")
+    _resumable(fleet)
+    # The odd row is the newest; its id would be globbed for a transcript, and `[...]` matches rs000001's.
+    fleet.live_row(["not", "a", "string"], "gamma-canonical", "working", "s-odd", startedAt=9500)
+    fleet.mp.setenv("FORK_NEW_ID", "rs000009")
+    fleet.mp.setenv("FORK_NEW_NAME", "gamma-canonical")
+    r = fleet.fc("resume", "gamma-canonical", "--fork")
+    assert r.status == 0 and "id rs000009 (was rs000001)" in r.out, r
+    assert "source cwd unknown" not in r.out, "the fork starts from the forked row's own directory"
+
+
+def test_a_fork_whose_only_row_has_an_id_that_is_not_a_string_forks_nothing(fleet):
+    _answered(fleet, "gamma-canonical", "which of the two should it be?")
+    fleet.done_row(["not", "a", "string"], "gamma-canonical", "s-odd")
+    fleet.transcript("rs000001", "ended")    # a transcript the odd id's glob would match
+    fleet.write_snapshot(5, "gamma-canonical", "stopped", "listed (done), but no live pid record (fixture)")
+    fleet.mp.setenv("FLEET_RESUME_WAIT", "0")
+    fleet.mp.setenv("FORK_NEW_ID", "rs000009")
+    fleet.mp.setenv("FORK_NEW_NAME", "gamma-canonical")
+    r = fleet.fc("resume", "gamma-canonical", "--fork")
+    assert r.status != 0 and "no session listed for 'gamma-canonical'" in r.out, r
+    assert "transcript" not in r.out, "no id is globbed for a transcript"
+    assert '"rs000009"' not in _agent_ids(fleet), "nothing is launched"
 
 
 def test_a_fork_never_takes_an_earlier_row_whose_id_is_not_a_string(fleet):
