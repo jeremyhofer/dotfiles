@@ -16,13 +16,15 @@ FOLDER, never from the record: a record whose `by` is not its folder is ignored 
   shown     {kind, id, time, at, by, answer}   written by the launcher into the folder of the seat it
             showed `answer` to, so that the seat is shown it once
 An answer counts only when it says how it came: `director` from the seat the fleet record gives the director
-role, or `spoke-to-me` from any seat that says Jeremy spoke to it. WHICH ANSWER COUNTS (provisional rule): an
-answer from the director outranks one from a seat with --spoke-to-me; within each kind the earliest `time`
-wins; an answer whose `time` is earlier than its question's `time` does not count. The director may
-answer after a `--spoke-to-me` answer, and then his counts and `show`, the start text and his `answer` say
-that it replaces the earlier `--spoke-to-me` one; a second director answer, or any answer after a director
-answer, is refused. The reader checks this again, so a hand-written answer by anyone else
-answers nothing.
+role, for any question, or `spoke-to-me` from the seat that asked the question, which says Jeremy spoke to it.
+A seat records his answer only to its own question: a `spoke-to-me` answer from any other seat counts for
+nothing, a seat named in the question's --seat included, and `answer` refuses it. WHICH ANSWER COUNTS
+(provisional rule): an answer from the director outranks one from a seat with --spoke-to-me; within each kind
+the earliest `time` wins; an answer whose `time` is earlier than its question's `time` does not count. The
+director may answer after a `--spoke-to-me` answer, and then his counts and `show`, the start text and his
+`answer` say that it replaces the earlier `--spoke-to-me` one; a second director answer, or any answer after a
+director answer, is refused. The reader checks this again, so a hand-written answer by anyone else answers
+nothing.
 
 ONE LINE. Every field a record supplies (id, entry, by, at, the question, searched, the words) is shown
 on one line: in `list`, in `show` and in the launcher's start text, each run of whitespace or control
@@ -108,7 +110,8 @@ the question names is shown it when it next starts.
         the entry. --mine shows only your own questions and those whose --seat names you.
   answer <id> --words "<his words>" --at <time> [--spoke-to-me] [--as <seat>]
         Write Jeremy's answer to a question, as a record in your own folder. Only the director may,
-        or a seat that says it is the one Jeremy spoke to (--spoke-to-me); the record shows which. If
+        for any question, or the seat that asked it, which says Jeremy spoke to it (--spoke-to-me); the
+        record shows which. --spoke-to-me is refused on a question another seat asked. If
         more than one answer exists, the director's outranks a --spoke-to-me one, then the earliest
         wins; one dated before its question does not count. The director may answer after a
         --spoke-to-me answer (his then counts), but not twice. `jeremy` may not answer.
@@ -413,14 +416,15 @@ def read_all(declared_only=True, quiet=False):
     return out
 
 
-def answer_rank(r, folder, boss):
-    """0 for an answer from the director, 1 for one from a seat that says Jeremy spoke to it, None for one
-    that counts for nothing (his own folder, a director claim from another seat, no stated way)."""
+def answer_rank(r, folder, boss, asker):
+    """0 for an answer from the director, 1 for one from the seat that asked the question (ASKER, its writer
+    folder) and says Jeremy spoke to it, None for one that counts for nothing (his own folder, a director
+    claim from another seat, a --spoke-to-me answer from any seat but the asker, no stated way)."""
     if folder == JEREMY:
         return None
     if r["how"] == "director" and r["by"] == boss:
         return 0
-    if r["how"] == "spoke-to-me":
+    if r["how"] == "spoke-to-me" and folder == asker:
         return 1
     return None
 
@@ -451,7 +455,7 @@ def state():
     for f, r in records:
         if r["kind"] != "answer" or r["question"] not in questions:
             continue
-        rank = answer_rank(r, f, boss)
+        rank = answer_rank(r, f, boss, where[r["question"]])
         if rank is None or r["time"] < questions[r["question"]]["time"]:
             continue
         if rank == 1:
@@ -651,6 +655,9 @@ def cmd_answer(a):
     questions, answers, _shown = state()
     if a.id not in questions:
         die(f"no question '{a.id}' (see `asks list`)", 1)
+    if how == "spoke-to-me" and questions[a.id]["by"] != seat:
+        die(f"'{seat}' may not answer '{a.id}' with --spoke-to-me: {flat(questions[a.id]['by'])} asked it, and only "
+            "the seat that asked a question records his answer to it; the director may answer any question", 1)
     done = answers.get(a.id)
     # The director may answer after a --spoke-to-me answer, and then his counts. Anything else is a second answer.
     if done is not None and not (how == "director" and done["how"] == "spoke-to-me"):

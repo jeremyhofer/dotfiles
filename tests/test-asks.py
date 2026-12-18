@@ -17,7 +17,8 @@ session id unless the case plants one. What it must do, each check seen to fail 
   * `list` shows open questions across all folders, oldest first; `list --mine` only the caller's own and
     those that name it with --seat; an answered question leaves the list;
   * `answer` is refused for a seat that is neither the director nor says Jeremy spoke to it; the record shows
-    which; an answer is not written twice; a hand-written answer by anyone else answers nothing;
+    which; --spoke-to-me is refused, and a hand-written one ignored, from any seat but the question's
+    writer; an answer is not written twice; a hand-written answer by anyone else answers nothing;
   * the writer is the calling session's name, `--as` cannot contradict it, and with neither it refuses;
   * the director is read from the fleet record (canonicalRole: director);
   * the launcher shows an unseen answer to a seat's question once, under its own heading, and not at the next
@@ -221,13 +222,13 @@ def test_answer_is_refused_for_a_seat_that_is_neither_director_nor_spoken_to(ask
     assert not asks.file("s2").exists() and asks.listed() == [qid]
 
 
-def test_a_seat_he_spoke_to_may_answer_and_the_record_says_so(asks):
+def test_the_seat_that_asked_may_answer_with_spoke_to_me_and_the_record_says_so(asks):
     qid = asks.add("s1")
-    r = asks.as_seat("s2", "answer", qid, "--words", "go ahead", "--at", "2026-12-17T22:00", "--spoke-to-me")
+    r = asks.as_seat("s1", "answer", qid, "--words", "go ahead", "--at", "2026-12-17T22:00", "--spoke-to-me")
     assert r.returncode == 0, r.stderr
-    rec = asks.lines("s2")[0]
-    assert rec["how"] == "spoke-to-me" and rec["by"] == "s2"
-    assert "s2" in r.stdout and "the seat he spoke to" in r.stdout and '"go ahead"' in r.stdout
+    rec = asks.lines("s1")[-1]
+    assert rec["how"] == "spoke-to-me" and rec["by"] == "s1"
+    assert "s1" in r.stdout and "the seat he spoke to" in r.stdout and '"go ahead"' in r.stdout
     assert asks.listed() == []
 
 
@@ -445,18 +446,36 @@ def test_the_directors_answer_outranks_a_spoke_to_me_one_whatever_the_time(asks)
 
 def test_within_a_kind_the_earliest_answer_wins(asks):
     _put(asks, "s1", _q())
-    _put(asks, "s3", _a("s3", "spoke-to-me", time=2500))
-    _put(asks, "s2", _a("s2", "spoke-to-me", time=2000))
+    _put(asks, "s1", _a("s1", "spoke-to-me", time=2500, words="the later one"))
+    _put(asks, "s1", _a("s1", "spoke-to-me", time=2000, words="the earlier one"))
     out = asks.run("show", "20261217T000000Z-q0000001").stdout
-    assert "s2 says yes" in out and "s3 says yes" not in out
+    assert "the earlier one" in out and "the later one" not in out
+
+
+# Jeremy's rule of 2026-12-18: a seat records his answer only to its own question. A seat named in the
+# question's `seats`, but not its writer, gets no exception.
+def test_a_spoke_to_me_answer_from_a_seat_that_did_not_ask_counts_for_nothing(asks):
+    _put(asks, "s1", _q(seats=["s2"]))
+    _put(asks, "s2", _a("s2", "spoke-to-me"))
+    assert asks.listed() == ["20261217T000000Z-q0000001"]
+    out = asks.run("show", "20261217T000000Z-q0000001").stdout
+    assert "s2 says yes" not in out and "none yet" in out, out
+
+
+def test_answer_spoke_to_me_is_refused_on_a_question_another_seat_asked(asks):
+    qid = asks.add("s1", "may it?", "E-1", "x", "--seat", "s2")
+    r = asks.as_seat("s2", "answer", qid, "--words", "yes", "--at", "2026-12-18T01:00", "--spoke-to-me")
+    assert r.returncode == 1 and "s1 asked it" in r.stderr, r
+    assert not asks.file("s2").exists(), "nothing is written"
+    assert asks.listed() == [qid]
 
 
 def test_an_answer_dated_before_its_question_does_not_count(asks):
     _put(asks, "s1", _q(time=1000))
     _put(asks, DIRECTOR, _a(DIRECTOR, "director", time=999))
     assert asks.listed() == ["20261217T000000Z-q0000001"]
-    _put(asks, "s2", _a("s2", "spoke-to-me", time=1000))
-    assert asks.listed() == [] and "s2 says yes" in asks.run("show", "20261217T000000Z-q0000001").stdout
+    _put(asks, "s1", _a("s1", "spoke-to-me", time=1000))
+    assert asks.listed() == [] and "s1 says yes" in asks.run("show", "20261217T000000Z-q0000001").stdout
 
 
 def test_help_records_the_rule_for_which_answer_counts(asks):
@@ -809,16 +828,16 @@ def test_a_start_block_cuts_a_question_at_300_and_an_answer_at_1500_characters_a
 
 def test_the_director_may_answer_after_a_spoke_to_me_answer_and_it_counts(asks):
     qid = asks.add("s1")
-    spoke = asks.as_seat("s2", "answer", qid, "--words", "spoke", "--at", "2026-12-18T01:00", "--spoke-to-me")
+    spoke = asks.as_seat("s1", "answer", qid, "--words", "spoke", "--at", "2026-12-18T01:00", "--spoke-to-me")
     assert spoke.returncode == 0, spoke.stderr
-    assert asks.as_seat("s3", "answer", qid, "--words", "again", "--at", "2026-12-18T01:00", "--spoke-to-me").returncode == 1
+    assert asks.as_seat("s1", "answer", qid, "--words", "again", "--at", "2026-12-18T01:00", "--spoke-to-me").returncode == 1
     r = asks.as_seat(DIRECTOR, "answer", qid, "--words", "director", "--at", "2026-12-18T02:00")
     assert r.returncode == 0, r.stderr
     assert "director" in asks.run("show", qid).stdout.split("answer:")[1]
     # a second director answer, and any answer after the director's, are refused
     assert asks.as_seat(DIRECTOR, "answer", qid, "--words", "twice", "--at", "2026-12-18T03:00").returncode == 1
-    assert asks.as_seat("s3", "answer", qid, "--words", "late", "--at", "2026-12-18T03:00", "--spoke-to-me").returncode == 1
-    assert len(asks.lines(DIRECTOR)) == 1 and not asks.file("s3").exists()
+    assert asks.as_seat("s1", "answer", qid, "--words", "late", "--at", "2026-12-18T03:00", "--spoke-to-me").returncode == 1
+    assert len(asks.lines(DIRECTOR)) == 1 and len(asks.lines("s1")) == 2, "the question and the one spoke-to-me answer"
 
 
 def test_an_unreadable_fleet_record_is_said_once_by_every_verb_and_writes_are_refused(asks, tmp_path):
@@ -1187,17 +1206,34 @@ def test_a_stored_field_in_a_warning_is_on_one_line(asks):
     assert not [ln for ln in r.stderr.splitlines() if ln.startswith("FORGED")], r.stderr
     assert "FORGED: by line" in r.stderr, "still said, on the warning's line"
     qid = asks.add("s1")
-    assert asks.as_seat("s2", "answer", qid, "--words", "w", "--at", "2026-12-18T01:00", "--spoke-to-me").returncode == 0
-    f = asks.file("s2")
-    f.write_text(f.read_text().replace('"at": "', '"at": "line one\\nFORGED: at line ', 1))
-    r = asks.as_seat("s3", "answer", qid, "--words", "w2", "--at", "2026-12-18T02:00", "--spoke-to-me")
+    assert asks.as_seat("s1", "answer", qid, "--words", "w", "--at", "2026-12-18T01:00", "--spoke-to-me").returncode == 0
+    f = asks.file("s1")
+    text = f.read_text()
+    i = text.rindex('"at": "')                          # the answer's, the last record in s1's file
+    f.write_text(text[:i] + '"at": "line one\\nFORGED: at line ' + text[i + len('"at": "'):])
+    r = asks.as_seat("s1", "answer", qid, "--words", "w2", "--at", "2026-12-18T02:00", "--spoke-to-me")
     assert r.returncode == 1 and "already answered" in r.stderr, r
     assert not [ln for ln in r.stderr.splitlines() if ln.startswith("FORGED")], r.stderr
 
 
+def test_the_start_block_omits_a_spoke_to_me_answer_from_a_seat_that_did_not_ask(fleet):
+    fleet.mp.setenv("ASKS_DIRECTOR", DIRECTOR)
+    qid = _asks(fleet, "add", "--entry", "E-9", "--searched", "x", "--seat", "alpha-canonical", "which?",
+                as_="gamma-canonical")
+    asked = max(json.loads(l)["time"] for l in (fleet.Q / "gamma-canonical" / "asks.jsonl").read_text().splitlines()
+                if l.strip())
+    folder = fleet.Q / "alpha-canonical"
+    folder.mkdir(parents=True, exist_ok=True)
+    with open(folder / "asks.jsonl", "a") as f:     # hand-written, since `answer` refuses it
+        f.write(json.dumps(_a("alpha-canonical", "spoke-to-me", question=qid, time=asked + 1,
+                              words="from alpha")) + "\n")
+    assert fleet.fc("up", "gamma-canonical").status == 0
+    assert "from alpha" not in _prompt(fleet)
+
+
 def test_a_director_answer_after_a_spoke_to_me_one_says_it_replaces_it(asks):
     qid = asks.add("s1")
-    assert asks.as_seat("s2", "answer", qid, "--words", "spoke", "--at", "2026-12-18T01:00",
+    assert asks.as_seat("s1", "answer", qid, "--words", "spoke", "--at", "2026-12-18T01:00",
                         "--spoke-to-me").returncode == 0
     plain = asks.run("show", qid).stdout
     assert "replaces" not in plain
@@ -1216,7 +1252,7 @@ def test_a_director_only_answer_has_no_override_note(asks):
 def test_the_start_block_marks_a_director_answer_that_replaces_a_spoke_to_me_one(fleet):
     fleet.mp.setenv("ASKS_DIRECTOR", DIRECTOR)
     qid = _asks(fleet, "add", "--entry", "E-9", "--searched", "x", "which?", as_="gamma-canonical")
-    _asks(fleet, "answer", qid, "--words", "first", "--at", "2026-12-17T21:30", "--spoke-to-me", as_="alpha-canonical")
+    _asks(fleet, "answer", qid, "--words", "first", "--at", "2026-12-17T21:30", "--spoke-to-me", as_="gamma-canonical")
     _asks(fleet, "answer", qid, "--words", "final", "--at", "2026-12-17T22:30", as_=DIRECTOR)
     assert fleet.fc("up", "gamma-canonical").status == 0
     p = _prompt(fleet)
@@ -1330,7 +1366,7 @@ def test_a_spoke_to_me_answer_timed_after_the_directors_is_not_replaced_in_any_v
 def test_answer_and_show_both_say_the_directors_answer_replaces_an_earlier_spoke_to_me_one(asks):
     qid = asks.add("s1")
     asked = max(json.loads(l)["time"] for l in asks.file("s1").read_text().splitlines() if l.strip())
-    _put(asks, "s2", _a("s2", "spoke-to-me", question=qid, time=asked))     # before the director's, so replaced
+    _put(asks, "s1", _a("s1", "spoke-to-me", question=qid, time=asked))     # before the director's, so replaced
     r = asks.as_seat(DIRECTOR, "answer", qid, "--words", "director", "--at", "2026-12-18T02:00")
     assert r.returncode == 0, r
     assert "this replaces the earlier --spoke-to-me answer" in r.stdout, "answer says it replaces"
