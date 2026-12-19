@@ -119,6 +119,29 @@ def test_folder_rule_refused(tmp_path, name):
     assert "[%s] ABC-0012" % kind in r.stdout, r.stdout
 
 
+
+def test_closed_worked_entry_with_the_pages_proof_label_passes(tmp_path):
+    # The label the page names for a closed entry's proof is the one the check reads.
+    shape = NEW_FORM.split("## The shape the check reads")[1].split("## A worked entry")[0]
+    label = re.search(r"A closed entry adds `(- \*\*Proof:\*\*)`", shape).group(1)
+    done = {"state.md": sub(STATE, "- **Status:** active", "- **Status:** done")}
+    for n in (1, 2, 3):
+        done["part-%d.md" % n] = "# ABC-0012.%d: p\n\n- **Status:** done\n- **Done when:** d.\n" % n
+    r = lint(str(write_register(tmp_path, done)))
+    assert r.returncode == 1 and "[no-proof] ABC-0012/state.md" in r.stdout, r.stdout
+    done["state.md"] += "%s [2026-12-13](history/2026-12-13.md)\n" % label
+    reg = write_register(tmp_path / "b", done)
+    (reg / "INTENT.md").write_text("## Now\n\n## Next\n\n## Later\n")  # a closed entry has no line
+    r = lint(str(reg))
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_the_page_states_the_state_limit_the_check_uses(tmp_path):
+    assert "the check refuses above 25" in NEW_FORM
+    long = STATE + "".join("- **Note %d:** n.\n" % k for k in range(25))
+    r = lint(str(write_register(tmp_path, {"state.md": long})))
+    assert r.returncode == 1 and "[state-long] ABC-0012/state.md" in r.stdout, r.stdout
+
 def test_task_marks_all_count(tmp_path):
     p1 = PART1.split("## Tasks")[0] + "## Tasks\n\n- [-] ABC-0012.1.1 dropped one.\n"
     assert lint(str(write_register(tmp_path, {"part-1.md": p1}))).returncode == 0

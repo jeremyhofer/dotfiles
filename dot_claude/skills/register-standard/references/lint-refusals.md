@@ -19,6 +19,13 @@ printed as `[kind] place: message`.
 - `part-done-open-task`: a part is `done` while a task in it is open.
 - `entry-closed-open-part`: an entry is `done` or `dropped` while a part is neither.
 - `no-tasks`: the current or the next part has no task line.
+- `state-long`: an open entry's `state.md` has more than 25 lines that are not blank. The
+  standard's aim is about 15. Under `--draft`, an entry's section counts, with its heading.
+- `no-proof`: a `done` or `dropped` entry's `state.md` has no line starting `**Proof:**` (or
+  `- **Proof:**`) with a markdown link to a file under the entry's own `history/`, or the linked
+  file is missing. Only an entry folder is checked for it, not a draft.
+- `part-number`, also: a file `part-*.md` not named `part-<n>.md` with no leading zero, such as
+  `part-01.md`. It is not read as a part.
 
 A line inside a fenced code block is not a task, and is not counted. A `standing` entry has goals and
 a status, and no `Done when:` and no parts. Its `Status:` line says how often it is looked at.
@@ -29,6 +36,13 @@ a status, and no `Done when:` and no parts. Its `Status:` line says how often it
 - `intent-absent`: an open entry that is not `standing` has no line under Now, Next or Later.
 - `intent-unknown`: a line names an entry the register lacks, or a closed one.
 - `intent-standing`: a line names a `standing` entry.
+- `intent-missing`, also: `INTENT.md` lacks `## Now`, `## Next` or `## Later`.
+- `intent-twice`: an entry has two lines under Now, Next and Later.
+- `map-missing`: an entry of the archive `old/` with an open status has no line in `old/MAP.md`.
+  A line covers it when it names the id whole, as `register show` reads the map: `ABC-0007` is not
+  `ABC-00071`. The status is the entry's own, in `old/` or `old/closed/`; one with none is skipped.
+  An archive entry is a file `<id>-<slug>.md`, or one with an `id:` line, directly in either
+  folder. So is a folder named by an id directly in `old/`. No other name there is an id.
 - `id-reused`: an entry has the id of one in the archive `old/`.
 - `id-integrity`: the entries and the archive carry more than one prefix.
 - `active-limit`: a seat has more active entries than its limit. The limit is the fleet record's
@@ -51,3 +65,7 @@ the main checkout.
   task <n>.` or `From <old id>, whole.`, or whose id has another prefix than the register's. The
   ending may be followed by `Proof: ...` or `Dropped <date>: ...`. `From <id>'s notes` inside a
   sentence is not an ending.
+- `order-no-id`: a list line under Now, Next or Later names no id, such as work that has none
+  yet. A line indented under another is a note on it, and is not read.
+- `draft-heading`: a part heading outside its entry's section or with another entry's id, a part
+  number given twice in a section, or an entry given two sections. The lines under it are not read.

@@ -29,8 +29,8 @@ until it is done or dropped.
    - `part-1.md` is part 1 of the work: its "done when" and its tasks. Each part has its own file.
    - `history/` says what changed and when, in one file for each day.
    - `specs/`, `plans/`, `research/` and `runbooks/` hold the documents.
-3. Keep `state.md` to about 15 lines. Write over what is out of date, because the history keeps the
-   past. It holds, in this order:
+3. Keep `state.md` to about 15 lines; the check refuses above 25. Write over what is out of
+   date, because the history keeps the past. It holds, in this order:
    - what the work is;
    - what the human wants from it: one sentence of theirs, with its date, and how many weeks it is
      worth to them. If they haven't spoken about it yet, say so there;
@@ -149,10 +149,10 @@ until it is done or dropped.
   split into three, each starting with its label: `- **What:**`, `- **Wanted:**`, `- **Goals:**`, `- **Non-goals:**`,
   `- **Agreed:**`, `- **Status:**`, `- **Parts:**` with one sub-line per part, `- **Where it
   stands:**` and `- **Done when:**`. Goals not yet agreed are still written, and
-  `Agreed:` says they are not.
-- **The status** is the first word of a `Status:` line. The rest of the line is free: whom a
-  `blocked` entry waits on and since when, what would bring a `held` one back, why one was
-  `dropped`, how often a `standing` one is looked at.
+  `Agreed:` says they are not. A closed entry adds `- **Proof:**`, linking the history day that
+  holds its proof.
+- **The status** is the first word of a `Status:` line. The rest is free text, such as
+  what line 7 asks of a `blocked` or `held` entry.
 - **`part-<n>.md`** starts with `# <id>.<n>: <name>`, then `- **Status:**`, from the seven but
   `standing`, and
   `- **Done when:**`. Its tasks follow under `## Tasks`, one line each: `- [ ]` open, `- [x]` done,
@@ -169,7 +169,7 @@ until it is done or dropped.
 ## A worked entry
 
 An entry part way through its first part. Parts 2 and 3 have files too: part 2, the next part, with
-its tasks, and part 3 with its "done when" and no tasks yet.
+its tasks, and part 3 with only its "done when".
 
 File `docs/register/ABC-0012/state.md`:
 

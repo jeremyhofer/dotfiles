@@ -32,6 +32,32 @@ Entries are newest first.
 
 ---
 
+## 2026-12-19 (`register-lint`: the new form's last checks before a move; nothing to do)
+
+Nothing to do. No register is in the new form yet, so no register gains a finding. A register that moves
+meets these at its first commit after the move.
+
+`register-lint` now refuses, in a register of entry folders:
+
+- an open entry's `state.md` with more than 25 lines that are not blank (`state-long`);
+- a `done` or `dropped` entry whose `state.md` has no `**Proof:**` line linking to a file under its own
+  `history/` (`no-proof`);
+- an open entry of the archive `old/` with no line in `old/MAP.md` that names its id whole (`map-missing`). The
+  status is read from the old entry itself;
+- an `INTENT.md` without one of its three groups (`intent-missing`), and an entry with two lines in it
+  (`intent-twice`);
+- a part file not named `part-<n>.md`, such as `part-01.md`, which was read as part 1 (`part-number`).
+
+Only an archive's entries count as ids now: a name deeper in `old/` no longer counts toward the one-prefix rule.
+`--draft` also refuses a state section over 25 lines, and an order line with no id (`order-no-id`). It refuses a
+part heading of another entry, and a part or an entry given twice (`draft-heading`). The lines under such a
+heading used to fold into the section above it. `--citations` reads entry folders and the archive, where it
+found no entry before.
+Skill `register-standard` lists each refusal in `references/lint-refusals.md`, and `references/new-form.md`
+names the `Proof:` label and the 25-line limit.
+
+---
+
 ## 2026-12-19 (`follow` and a launch override, `apply-status wait --since`, `writing-lint`; nothing to do)
 
 Nothing to do. Four changes, and no private layer supplies or changes anything for them.
