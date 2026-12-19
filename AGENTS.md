@@ -84,6 +84,9 @@ No task runner beyond Nx; the commands are plain.
 
 ## Rules
 
+- **Work in a worktree; keep each source checkout on `main`, clean.** `chezmoi apply` deploys the working tree as it
+  stands, so a branch or an uncommitted edit in the base's or the private layer's checkout ships half-done. A
+  private layer's apply wrapper may refuse such a checkout, and one behind `origin/main`.
 - **Describe the general case.** A domain's leak guard refuses only the terms that domain lists, so
   write every comment, document and commit message as if read by a stranger: what the thing does and
   why, with no machine, person, project or private document named.

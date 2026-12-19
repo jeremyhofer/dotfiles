@@ -21,6 +21,9 @@ investigation with nothing underneath it.
 2. **State the requirements from the record and the user's values before naming candidates** —
    non-negotiables first (config model, self-hosting, license posture). Candidates are judged
    against stated requirements, not general goodness. Weigh the end state first, and test the tool in place as hard as the new one.
+   Switching cost is a planning input, never the reason to keep a weaker or extra tool. Where an option
+   is kept because it is already in place, say so, and name what else holds it up. Put migration work in the
+   plan, not in the cons.
 
 3. **Derive the shortlist; never assume it.** Run a discovery sweep beyond the names that came to
    mind or were suggested, and keep a dismissals list — one line per rejected candidate. A reader

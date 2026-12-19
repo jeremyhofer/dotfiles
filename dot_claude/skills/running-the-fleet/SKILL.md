@@ -43,6 +43,9 @@ order). Where the machine has a skill for alerts or for CI runs, use it for thos
   has one queued is refused.
 - The runner refuses a stale request (older than 10 minutes), more than 3 actions for one seat per hour, and a start,
   refresh or resume once 7-day usage passes 85%. Its result and an audit line are written for each request.
+  The 85% refusal holds for every requester except those in `request-any` (the default is `director-canonical`;
+  the config can add names). A request from those names is never refused for
+  usage.
 - A stop or a refresh of a seat that is working waits until the seat is idle. So does one for a seat a human prompted in
   the last 5 minutes, unless the seat recorded its handoff after that prompt.
 - `refresh` starts a seat again from its handoff, and `up` starts one that is missing. Both are behind the handoff gate: a seat
@@ -97,6 +100,10 @@ report. A seat or tool that the stop does not reach keeps working.
   a quiet machine, and never takes the slot. Reading, writing and planning never wait.
 - `machine-snapshot now` shows what is loading the machine: the busiest processes, stalled tasks and sessions.
   `machine-snapshot since MINUTES` and `machine-snapshot between START END` give totals over a window. It only reads.
+- **A node hold.** The director announces a hold on the CI node. Until the director releases it, seats fire nothing on
+  the CI node. A hold covers a dotfiles apply on the CI node's machine with its post-apply suites, and a timing
+  measurement that needs a quiet node. A queue cannot keep a window idle, and an apply during a run swaps scripts
+  under a live build.
 
 ## 7. Alerts, CI runs and the last apply
 

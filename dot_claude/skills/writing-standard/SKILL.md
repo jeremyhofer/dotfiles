@@ -145,6 +145,9 @@ Write decision text that binds other work as rules (section 3).
 ## 7. A message to the user
 
 - Put the answer or the conclusion first.
+- Put a command in the message only when the user can run it at once, and only the step that is ready. Do not
+  write a runbook ahead of its preconditions.
+- Put a wait on its own line, apart from any command.
 - Where your instructions say the user hears messages read aloud, use no table and no nested
   list.
 
