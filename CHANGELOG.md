@@ -59,6 +59,41 @@ What went:
   lines or a duties file still gets one file in `--append-system-prompt-file`: its role's lines, then
   its duties. An `independent` seat with no duties gets none.
 
+Before the apply: list each use on this machine.
+
+Run this on each machine before its first apply of this change. It only reads: it changes, deletes
+and sends nothing. It is POSIX `sh`, so it runs the same from zsh.
+
+```sh
+sh <<'EOF'
+echo "== 1 kb tool"; command -v kb || echo "not on PATH"; ls -l "$HOME/.local/bin/kb" 2>&1
+echo "== 2 kb config"; c="$HOME/.config/kb/config.toml"; if [ -f "$c" ]; then grep -n -E '^\[|^root' "$c"; else echo "none: $c"; fi
+echo "== 3 KB_ROOT"; printenv KB_ROOT || echo "unset"
+echo "== 4 each kb root: seat records, projections, other records, its commit gate"
+roots=$( { printenv KB_ROOT; grep -h -E '^root *=' "$c" 2>/dev/null | sed -E 's/^root *= *"?([^"]*)"?.*/\1/'; } | sort -u )
+for r in $roots; do
+  echo "-- root $r"
+  ls -l "$r/context/seats" 2>&1
+  find "$r/index/projections" -type f 2>/dev/null
+  echo "files outside index/: $(find "$r" -type f -not -path "$r/index/*" 2>/dev/null | wc -l | tr -d ' ')"
+  grep -n -E 'kb (lint|project|index)' "$(dirname "$r")/.githooks/pre-commit" 2>/dev/null
+done
+echo "== 5 CLAUDE.local.md files and links"
+find "$HOME" -maxdepth 6 \( -path "$HOME/Library" -o -name node_modules -o -name .cache -o -name .git \) -prune -o -name CLAUDE.local.md -print 2>/dev/null | while read -r p; do ls -l "$p"; done
+echo "== 6 manifest keys"; grep -n -E 'kbDomain|canonicalContext' "$HOME/Devel/mani.yaml" 2>&1
+echo "== 7 skill copies and skipSkills"; ls -d "$HOME/.claude/skills/kb-tier0-writes" "$HOME/.dotlocal/skills/kb-tier0-writes.md" 2>&1; grep -n skipSkills "$HOME/.config/chezmoi/chezmoi.toml" 2>&1
+echo "== 8 the private layer's source"
+if s=$(chezmoi-overlay source-path 2>/dev/null); then grep -rn -I -E 'kbDomain|config/kb|KB_ROOT|canonicalContext|fleet-repo link|kb-tier0|projections/' --exclude-dir=.git --exclude-dir=.claude "$s"; else echo "no chezmoi-overlay"; fi
+echo "== 9 git hooks that run kb (the apply deletes the tool)"
+find "$HOME" -maxdepth 7 \( -path "$HOME/Library" -o -name node_modules -o -name .cache \) -prune -o -type f \( -path '*/.git/hooks/*' -o -path '*/.githooks/*' \) -print 2>/dev/null | while read -r h; do grep -l -E 'kb-precommit|(^|[^a-z_-])kb (lint|project|index)' "$h" 2>/dev/null; done
+echo "== 10 other callers"; crontab -l 2>/dev/null | grep -n -w kb; grep -rl -w kb "$HOME/Library/LaunchAgents" 2>/dev/null; grep -n -E 'kb (lint|project|index|new)' "$HOME/.claude/CLAUDE.md" 2>/dev/null; echo "end"
+EOF
+```
+
+Move each use it lists to its new home by the bullets below, and drop none. Keep the output on the
+machine that printed it. It names that machine's paths, files and private-layer lines, so none of it
+goes into a commit, a message or a report.
+
 What a private layer must do:
 
 - Move each seat's own text into a duties file under the seat-settings root (ten lines at most; move
