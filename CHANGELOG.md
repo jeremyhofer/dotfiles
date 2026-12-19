@@ -32,6 +32,27 @@ Entries are newest first.
 
 ---
 
+## 2026-12-19 (`follow` and a launch override, `apply-status wait --since`, `writing-lint`; nothing to do)
+
+Nothing to do. Four changes, and no private layer supplies or changes anything for them.
+
+`fleet-canonicals follow` takes `--model`, `--effort` and `--compact-pct`, and passes them to the refresh it
+queues, as `request refresh` does. Where the seat's last launch carried an override, `follow` never carries
+or drops it on its own. Given none of its flags, or only some, `follow` refuses before `place` and names
+each flag left out. `--drop-override`, passed alone, refreshes the seat on what the manifest and the seat
+file declare. `follow --help` states the two limits of the audit record it reads.
+
+`apply-status wait --since` reads a time with no zone, as `2026-12-18 21:05`, in the machine's zone. A time
+with a zone works as before.
+
+`writing-lint` hides a quotation whose opening mark follows one or two asterisks, as in `*"…"*`, from every
+rule. Before, each long quotation written in emphasis raised a sentence-length alert.
+
+Skill `writing-zsh-commands` says that the sandbox refuses a background job's `$CLAUDE_JOB_DIR/tmp`, so
+temporary files go in `$TMPDIR`.
+
+---
+
 ## 2026-12-19 (`fleet-canonicals resume`: a row whose id isn't a string, and the copy line; nothing to do)
 
 Nothing to do. `resume` changes what it prints and when it reports a copy. No private layer supplies or
@@ -49,6 +70,8 @@ string by its JSON text, with non-ASCII escaped.
 A fork's close loop checks an id's type before it compares the id with the new session's. A row whose id is
 the number 9 is no longer taken for a new session "9". The refusal for such a row says this tool has no
 step that removes it. It says that a row that stays listed goes to the human.
+
+---
 
 ## 2026-12-18 (`worktree-removable` and `apply-suites.py nested-data`; nothing to do)
 
