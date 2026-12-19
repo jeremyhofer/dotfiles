@@ -1162,7 +1162,7 @@ def test_a_fork_leaves_listed_a_row_whose_id_is_not_a_string_that_appears_after_
     assert json.dumps(ODD) in ids and '"rs000009"' in ids and '"rs000001"' not in ids, ids
 
 
-# The start's refusal leaves no such row for the name, so one listed after the launch is new: a copy once
+# The start's refusal leaves no such row for the name, so one listed after the start's read is new: a copy once
 # the wait has run out (here at once).
 def test_a_wakes_copy_line_for_a_row_whose_id_is_not_a_string_says_this_tool_cannot_close_it(fleet):
     _answered(fleet, "gamma-canonical", "which of the two should it be?")
@@ -1188,9 +1188,9 @@ def test_a_wake_that_starts_a_copy_with_a_string_id_names_no_step_that_closes_th
     fleet.mp.setenv("WAKE_STARTS_COPY", "1")
     r = fleet.fc("resume", "gamma-canonical")
     assert r.status == 1 and "the wake started a COPY as id cp-new; id rs000001 did not come back" in r.out, r
-    assert ("this tool cannot close one without the other: decide which to keep (`claude agents --all --json` "
+    assert ("did not come back. Nothing was closed: decide which to keep (`claude agents --all --json` "
             "lists both)") in r.out, r
-    assert "closes neither" not in r.out, r
+    assert "closes neither" not in r.out and "cannot close one without the other" not in r.out, r
     assert "`down`" not in r.out and "down " not in r.out, "the line names no step that closes the original"
     assert not [ln for ln in _launched_or_closed(fleet) if ln.startswith("rm ")], "nothing is closed"
 
@@ -1290,7 +1290,8 @@ def test_a_copy_seen_only_by_a_pid_record_is_named_by_its_session_id_and_may_not
     assert r.status == 1, r
     assert ("the wake started a COPY: a pid record names it under session id cp-new-sid, and the listing may not "
             "show it yet; id rs000001 did not come back") in r.out, r
-    assert "this tool cannot close one without the other" in r.out and "lists both" not in r.out, r
+    assert "did not come back. Nothing was closed: decide which to keep" in r.out, r
+    assert "cannot close one without the other" not in r.out and "lists both" not in r.out, r
     assert "`down`" not in r.out and "down " not in r.out, r
 
 
@@ -1303,9 +1304,58 @@ def test_a_wakes_copy_line_for_two_new_rows_gives_the_count_and_names_each(fleet
     r = fleet.fc("resume", "gamma-canonical")
     assert r.status == 1, r
     assert "the wake started 2 new rows, ids %s and cp-new; id rs000001 did not come back" % ODD_TEXT in r.out, r
-    assert ("this tool cannot close one row of the name without the others, nor any row whose id is not a string. "
+    assert ("did not come back. Nothing was closed, and this tool cannot close a row whose id is not a string. "
             "Find them with `claude agents --all --json`") in r.out, r
+    assert "without the others" not in r.out, r
     assert "lists both" not in r.out and "`down`" not in r.out and "down " not in r.out, r
+
+
+def _polls_after_launch(fleet):
+    """The live listing as a script that counts each read made once the wake has launched (the stub has
+    written its argv file), in a file whose line count the case reads back."""
+    script = fleet.T / "agents-counted"
+    count = fleet.T / "polls-after-launch"
+    script.write_text("#!%s\n" % sys.executable + "\n".join([
+        "import json, os",
+        "if os.path.exists(os.environ['CLAUDE_LOG'] + '.argv'):",
+        "    open(%r, 'a').write('poll\\n')" % str(count),
+        "rows = json.load(open(os.environ['AGENTS']))",
+        "print(json.dumps([r for r in rows if r.get('live')]))", ""]))
+    script.chmod(0o755)
+    fleet.mp.setenv("FLEET_AGENTS_JSON_CMD", str(script))
+    return count
+
+
+# Fault B at a wait that is not 0: a row whose id is not a string, with no pid record to confirm the wake, is
+# reported as a copy only at the poll where the wait has run out, never at the first.
+def test_a_row_whose_id_is_not_a_string_is_a_copy_only_once_a_wait_that_is_not_0_has_run_out(fleet):
+    _resumable(fleet)
+    fleet.mp.setenv("WAKE_NO_PROCESS", "1")
+    fleet.mp.setenv("LAUNCH_ODD_ID", json.dumps(ODD))
+    fleet.mp.setenv("LAUNCH_ODD_NAME", "gamma-canonical")
+    fleet.mp.setenv("FLEET_RESUME_WAIT", "2")
+    count = _polls_after_launch(fleet)
+    r = fleet.fc("resume", "gamma-canonical")
+    assert r.status == 1 and "the wake started a COPY as id %s; id rs000001 did not come back" % ODD_TEXT in r.out, r
+    assert "no copy appeared" not in r.out, r
+    polls = count.read_text().count("poll") if count.exists() else 0
+    assert polls >= 2, "reported at poll %d; the first poll comes before the wait runs out\n%s" % (polls, r)
+
+
+# Fault L at a wait that is not 0: two new rows, both with string ids, are counted and each named, with no
+# clause about a row whose id is not a string.
+def test_two_new_rows_with_string_ids_at_a_wait_that_is_not_0_are_counted_and_each_named(fleet):
+    _resumable(fleet)
+    fleet.mp.setenv("WAKE_STARTS_COPY", "1")
+    fleet.mp.setenv("LAUNCH_ODD_ID", json.dumps("cp-two"))
+    fleet.mp.setenv("LAUNCH_ODD_NAME", "gamma-canonical")
+    fleet.mp.setenv("FLEET_RESUME_WAIT", "4")
+    r = fleet.fc("resume", "gamma-canonical")
+    assert r.status == 1, r
+    assert "the wake started 2 new rows, ids cp-two and cp-new; id rs000001 did not come back" in r.out, r
+    assert ("did not come back. Nothing was closed. Find them with `claude agents --all --json`, and decide "
+            "which to keep") in r.out, r
+    assert "not a string" not in r.out and "`down`" not in r.out and "down " not in r.out, r
 
 
 # Fault F: the fork's close loop checks the type first, so the number 9 is not taken for the new session "9".
