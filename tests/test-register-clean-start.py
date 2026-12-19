@@ -1275,7 +1275,7 @@ def test_read5_an_ignore_answer_of_the_wrong_shape_stops_the_run(tmp_path):
 
 
 def test_read5_a_glob_of_moved_files_with_no_id_is_listed(tmp_path):
-    # A real register's README holds `docs/register/*.md` and `docs/register/MOD-*.md`. After
+    # A real register's README holds `docs/register/*.md` and `docs/register/ABC-*.md`. After
     # the move each matches no entry, so the run lists it, and corrects nothing.
     repo = make_repo(tmp_path)
     more = "\n".join([
