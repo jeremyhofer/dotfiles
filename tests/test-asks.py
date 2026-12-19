@@ -1108,15 +1108,17 @@ def test_resume_refuses_a_seat_with_a_row_with_no_id_or_a_null_id(fleet, bare):
     assert calls() == [] and _launched_or_closed(fleet) == [], r
 
 
-# The live check comes before the refusal: a running seat is named as running, with "Attach instead",
-# whatever else is listed for it, and a fork of it is refused as a fork of a live seat.
+# The live check comes before the refusal: a seat whose newest row with a string id is running is named as
+# running, with "Attach instead", whatever else is listed for it, and a fork of it is refused as a fork of a
+# live seat. The odd row newer than the running one (9500) is the case the start's empty exclude set decides.
+@pytest.mark.parametrize("started", [500, 9500], ids=["odd-older", "odd-newer"])
 @pytest.mark.parametrize("verb", [(), ("--fork",)], ids=["wake", "fork"])
-def test_a_running_seat_with_a_row_whose_id_is_not_a_string_is_named_as_running(fleet, verb):
+def test_a_running_seat_with_a_row_whose_id_is_not_a_string_is_named_as_running(fleet, verb, started):
     proc = subprocess.Popen(["sleep", "60"])
     try:
         fcq._resume_row(fleet, "gamma-canonical", proc.pid)
         fleet.write_snapshot(5, "gamma-canonical", "stopped", "listed (done), but no live pid record (fixture)")
-        fleet.live_row(ODD, "gamma-canonical", "working", "s-odd", startedAt=500)
+        fleet.live_row(ODD, "gamma-canonical", "working", "s-odd", startedAt=started)
         r = fleet.fc("resume", "gamma-canonical", *verb)
     finally:
         proc.kill()
@@ -1160,8 +1162,9 @@ def test_a_fork_leaves_listed_a_row_whose_id_is_not_a_string_that_appears_after_
     assert json.dumps(ODD) in ids and '"rs000009"' in ids and '"rs000001"' not in ids, ids
 
 
-# The start's refusal leaves no such row for the name, so one listed after the launch is new: a copy.
-def test_a_wake_reports_as_a_copy_a_row_whose_id_is_not_a_string_that_appears_after_the_launch(fleet):
+# The start's refusal leaves no such row for the name, so one listed after the launch is new: a copy once
+# the wait has run out (here at once).
+def test_a_wakes_copy_line_for_a_row_whose_id_is_not_a_string_says_this_tool_cannot_close_it(fleet):
     _answered(fleet, "gamma-canonical", "which of the two should it be?")
     _resumable(fleet)
     fleet.mp.setenv("WAKE_NO_PROCESS", "1")
@@ -1185,17 +1188,139 @@ def test_a_wake_that_starts_a_copy_with_a_string_id_names_no_step_that_closes_th
     fleet.mp.setenv("WAKE_STARTS_COPY", "1")
     r = fleet.fc("resume", "gamma-canonical")
     assert r.status == 1 and "the wake started a COPY as id cp-new; id rs000001 did not come back" in r.out, r
-    assert "this tool closes neither: decide which to keep (`claude agents --all --json` lists both)" in r.out, r
+    assert ("this tool cannot close one without the other: decide which to keep (`claude agents --all --json` "
+            "lists both)") in r.out, r
+    assert "closes neither" not in r.out, r
     assert "`down`" not in r.out and "down " not in r.out, "the line names no step that closes the original"
     assert not [ln for ln in _launched_or_closed(fleet) if ln.startswith("rm ")], "nothing is closed"
 
 
-def test_the_resume_help_states_the_refusal_and_the_rows_left_listed(fleet):
+def test_the_resume_help_states_the_refusal_the_rows_left_listed_and_that_a_copy_line_names_no_closing_step(fleet):
     r = fleet.fc("--help")
     text = " ".join(r.out.split())
     assert "listed row whose id is not a string (a missing or null id counts) is refused" in text, r
     assert "a fork leaves it listed and says it may be running" in text, r
     assert "reported as a copy, with nothing closed and no step named that would close the original" in text, r
+
+
+def test_the_resume_help_says_no_step_removes_such_a_row_and_when_a_wake_counts_it_as_a_copy(fleet):
+    text = " ".join(fleet.fc("--help").out.split())
+    assert "This tool has no step that removes such a row" in text, text
+    assert "counts as a copy to a wake only once the wait runs out with the woken session unseen" in text, text
+    assert "A seat whose newest row with a string id is running is named as running before that refusal" in text
+    assert "cannot close such a row by id" not in text
+
+
+def test_the_refusal_says_no_step_removes_the_row_and_a_row_that_stays_listed_goes_to_the_human(fleet):
+    _resumable(fleet)
+    fleet.live_row(ODD, "gamma-canonical", "working", "s-odd", startedAt=500)
+    r = fleet.fc("resume", "gamma-canonical")
+    assert r.status == 1 and "REFUSED" in r.out, r
+    assert "this tool has no step that removes a row with no string id" in r.out, r
+    assert "if it stays listed, take it to the human" in r.out, r
+    assert "retry once it is no longer listed" not in r.out, r
+
+
+# One helper renders an id that is not a string in the refusal, the fork's "leave" line and the wake's copy
+# line: its JSON text with non-ASCII escaped, which jq_str (the raw text) is not.
+@pytest.mark.parametrize("line", ["refusal", "leave", "copy"])
+def test_each_resume_line_names_an_id_that_is_not_a_string_by_its_json_text_with_non_ascii_escaped(fleet, line):
+    _resumable(fleet)
+    odd = ["\u00e9"]
+    if line == "refusal":
+        fleet.live_row(odd, "gamma-canonical", "working", "s-odd", startedAt=500)
+        r = fleet.fc("resume", "gamma-canonical")
+        want = "id is not a string ([\"\\u00e9\"])"
+    else:
+        fleet.mp.setenv("LAUNCH_ODD_ID", json.dumps(odd))
+        fleet.mp.setenv("LAUNCH_ODD_NAME", "gamma-canonical")
+        if line == "leave":
+            fleet.mp.setenv("FORK_NEW_ID", "rs000009")
+            fleet.mp.setenv("FORK_NEW_NAME", "gamma-canonical")
+            r = fleet.fc("resume", "gamma-canonical", "--fork")
+            want = "id [\"\\u00e9\"] is not a string; left listed"
+        else:
+            fleet.mp.setenv("WAKE_NO_PROCESS", "1")
+            r = fleet.fc("resume", "gamma-canonical")
+            want = "the wake started a COPY as id [\"\\u00e9\"];"
+    assert "Traceback" not in r.out and want in r.out and "\u00e9" not in r.out, r
+
+
+def _poll_writes_pid_record(fleet, sid):
+    """The live listing as a script that, once the wake has launched (the stub has written its argv file),
+    also writes a pid record for gamma-canonical under SID, begun now. The wake reads the pid records before
+    the listing, so the record is first seen at the second poll."""
+    script = fleet.T / "agents-then-record"
+    script.write_text("#!%s\n" % sys.executable + "\n".join([
+        "import json, os, sys, time",
+        "if os.path.exists(os.environ['CLAUDE_LOG'] + '.argv'):",
+        "    rec = {'pid': 4999956, 'sessionId': %r, 'name': 'gamma-canonical', 'kind': 'bg', 'status': 'idle'," % sid,
+        "           'startedAt': int(time.time() * 1000) + 999}",
+        "    with open(os.path.join(os.environ['FLEET_PID_RECORD_DIR'], 'poll-%s.json'), 'w') as fh:" % sid,
+        "        json.dump(rec, fh)",
+        "rows = json.load(open(os.environ['AGENTS']))",
+        "print(json.dumps([r for r in rows if r.get('live')]))", ""]))
+    script.chmod(0o755)
+    fleet.mp.setenv("FLEET_AGENTS_JSON_CMD", str(script))
+
+
+# Fault B: a row whose id is not a string, listed before the woken session's pid record shows, is not yet a
+# copy; the record at the next poll confirms the wake.
+def test_a_wake_whose_pid_record_shows_after_a_row_whose_id_is_not_a_string_is_listed_is_confirmed(fleet):
+    _answered(fleet, "gamma-canonical", "which of the two should it be?")
+    _resumable(fleet)
+    fleet.mp.setenv("WAKE_NO_PROCESS", "1")
+    fleet.mp.setenv("LAUNCH_ODD_ID", json.dumps(ODD))
+    fleet.mp.setenv("LAUNCH_ODD_NAME", "gamma-canonical")
+    _poll_writes_pid_record(fleet, "s-rs")
+    fleet.mp.setenv("FLEET_RESUME_WAIT", "4")
+    r = fleet.fc("resume", "gamma-canonical")
+    assert r.status == 0 and "pid 4999956 (woken in place, same id)" in r.out, r
+    assert "COPY" not in r.out, r
+    assert _shown_count(fleet, "gamma-canonical") == 1
+
+
+# Fault I: a copy seen only by its pid record is not in the listing, so the line does not say it lists both.
+def test_a_copy_seen_only_by_a_pid_record_is_named_by_its_session_id_and_may_not_be_listed_yet(fleet):
+    _resumable(fleet)
+    fleet.mp.setenv("WAKE_NO_PROCESS", "1")
+    _poll_writes_pid_record(fleet, "cp-new-sid")
+    fleet.mp.setenv("FLEET_RESUME_WAIT", "2")
+    r = fleet.fc("resume", "gamma-canonical")
+    assert r.status == 1, r
+    assert ("the wake started a COPY: a pid record names it under session id cp-new-sid, and the listing may not "
+            "show it yet; id rs000001 did not come back") in r.out, r
+    assert "this tool cannot close one without the other" in r.out and "lists both" not in r.out, r
+    assert "`down`" not in r.out and "down " not in r.out, r
+
+
+# Fault L: two new rows, one with a string id and a newer one whose id is not a string, are counted and named.
+def test_a_wakes_copy_line_for_two_new_rows_gives_the_count_and_names_each(fleet):
+    _resumable(fleet)
+    fleet.mp.setenv("WAKE_STARTS_COPY", "1")
+    fleet.mp.setenv("LAUNCH_ODD_ID", json.dumps(ODD))
+    fleet.mp.setenv("LAUNCH_ODD_NAME", "gamma-canonical")
+    r = fleet.fc("resume", "gamma-canonical")
+    assert r.status == 1, r
+    assert "the wake started 2 new rows, ids %s and cp-new; id rs000001 did not come back" % ODD_TEXT in r.out, r
+    assert ("this tool cannot close one row of the name without the others, nor any row whose id is not a string. "
+            "Find them with `claude agents --all --json`") in r.out, r
+    assert "lists both" not in r.out and "`down`" not in r.out and "down " not in r.out, r
+
+
+# Fault F: the fork's close loop checks the type first, so the number 9 is not taken for the new session "9".
+def test_a_forks_close_loop_leaves_a_row_whose_id_is_the_number_that_reads_as_the_new_sessions_id(fleet):
+    _resumable(fleet)
+    fleet.mp.setenv("FORK_NEW_ID", "9")
+    fleet.mp.setenv("FORK_NEW_NAME", "gamma-canonical")
+    fleet.mp.setenv("LAUNCH_ODD_ID", "9")
+    fleet.mp.setenv("LAUNCH_ODD_NAME", "gamma-canonical")
+    r = fleet.fc("resume", "gamma-canonical", "--fork")
+    assert r.status == 0 and "id 9 (was rs000001)" in r.out, r
+    assert "id 9 is not a string; left listed, and it may be a running session" in r.out, r
+    assert not [ln for ln in _launched_or_closed(fleet) if ln.startswith("rm 9")], "neither row 9 is closed"
+    ids = _agent_ids(fleet)
+    assert "9" in ids and '"9"' in ids and '"rs000001"' not in ids, ids
 
 
 def test_a_wake_is_not_confirmed_by_another_row_that_was_there_before(fleet):

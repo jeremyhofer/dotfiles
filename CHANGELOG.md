@@ -234,8 +234,8 @@ line too. When the director answers after a `--spoke-to-me` answer, `show`, the 
 `answer` say that it replaces the earlier one. The help no longer says an answered question is never
 answered again: a second answer is refused except the director's after a `--spoke-to-me` one.
 
-Five faults were then fixed, those in `asks` stated in `asks --help` and those in `resume` in
-`fleet-canonicals --help`. A record nested thousands deep exhausted the stack in the
+More faults were then fixed, in the paragraphs below: those in `asks` are stated in `asks --help`, and
+those in `resume` in `fleet-canonicals --help`. A record nested thousands deep exhausted the stack in the
 surrogate scrub. It stopped every verb, and a seat started without its answers. The scrub is now a loop, and
 any fault in reading one line skips only that line, with the warning naming the file and line. The whole id
 rule is stated in `asks --help` and in the tool reference. A record is skipped with a warning when its id is
@@ -248,16 +248,19 @@ once a row that was new appeared. It now shows them in the fork's start text and
 the next `up`, `refresh` or wake shows them again. A repeated answer costs a line, and a lost one costs the
 human's answer.
 
-`resume` and a row whose id isn't a string, stated in `fleet-canonicals --help` under `resume`. The fork's
-new session is only a row with a string id that wasn't listed before the launch. `resume` refuses a seat
+`resume` now handles a row whose id isn't a string, as `fleet-canonicals --help` states under `resume`.
+The fork's new session is only a row with a string id that wasn't listed before the launch. `resume` refuses a seat
 with a listed row whose id isn't a string. It refuses with or without `--fork`, and a dry run too, before
 anything is launched or closed. A row with no id, or a null id, is refused the same way (provisional).
 Whether Claude Code lists such a row while a session starts was not checked.
 
-A running seat is named as running, with "Attach instead", before the refusal is checked. The refusal names
-`claude agents --all --json` to find the row, since this tool cannot close it by id. Such a row that
-appears after the launch is never the new session. A fork leaves it listed and says it may be a running
-session. A wake reports it as a copy, by its id's JSON text, and points to `claude agents --all --json`.
+A seat whose newest row with a string id is running is named as running, with "Attach instead", before the
+refusal is checked. A running row whose id isn't a string is refused like any such row. The refusal names
+`claude agents --all --json` to find the row, since this tool cannot close it by id.
+
+A fork never takes such a row, listed after the launch, for its new session. It leaves the row listed and
+says it may be a running session. A wake reports such a row as a copy, by its id's JSON text, once its wait
+runs out with the woken session unseen. The line points to `claude agents --all --json`.
 
 A wake's copy line no longer says "`down` the other": `down <name>` stops every row of the name, the
 original among them. The line now names no step that closes anything.
