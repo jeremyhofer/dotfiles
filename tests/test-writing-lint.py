@@ -31,6 +31,9 @@ By hand, `writing-lint FILE [--lines]`:
     comment, a blank line and a repeated `copy:` accepted.
 Without Vale (always run; PATH holds no `vale`):
 12. one line says Vale is not installed and the check did not run, exit 0, from the tool and the hook.
+With Vale, after 11: a quotation in emphasis is hidden from the sentence-length rule (12), and a
+config Vale rejects (13) is named by its `Text`, from FILE, `--staged` and the hook, with exit 1
+from the tool and no "0 alerts".
 
 Where `vale` is not installed, one `SKIP:` line names it and checks 1 to 11 are skipped.
 
@@ -313,6 +316,30 @@ def run_checks(env, scratch):
     p = env.run(TOOL, str(q), cwd=work)
     check(p.stdout.count(LONG_RULE) == 1 and f"quote.md:7: {LONG_RULE}" in p.stdout,
           "a long sentence outside any quote, on the same page, still raises one alert", p.stdout)
+
+    # 13. a config Vale rejects: the tool names Vale's error and exits nonzero, never "0 alerts"
+    bad_dir = scratch / "bad-config"
+    bad_dir.mkdir()
+    bad_ini = bad_dir / "vale.ini"
+    bad_ini.write_text("StylesPath = nowhere\n[*.md]\nBasedOnStyles = Writing\n", encoding="utf-8")
+    broken = dict(env.env, WRITING_LINT_CONFIG=str(bad_ini))
+    doc = work / "unchecked.md"
+    doc.write_text(f"# U\n\n{SHORT}\n", encoding="utf-8")
+    p = env.run(TOOL, str(doc), cwd=work, env=broken)
+    check(p.returncode == 1 and "Vale failed on" in p.stdout and "doesn't exist" in p.stdout
+          and "0 alerts" not in p.stdout,
+          "a config Vale rejects: its Text is named, exit 1, no \"0 alerts\"",
+          f"{p.returncode} {p.stdout!r}")
+    repo = new_repo(env, scratch, "repo-broken-vale")
+    (repo / "a.md").write_text(f"# A\n\n{SHORT}\n", encoding="utf-8")
+    git(env, repo, "add", "a.md")
+    p = env.run(TOOL, "--staged", cwd=repo, env=broken)
+    check(p.returncode == 1 and "doesn't exist" in p.stdout and "0 alerts" not in p.stdout,
+          "a config Vale rejects: --staged names its Text and exits 1", f"{p.returncode} {p.stdout!r}")
+    p = env.run(HOOK, cwd=work, env=broken, stdin=json.dumps(write_payload(doc, "")))
+    ctx = json.loads(p.stdout)["hookSpecificOutput"]["additionalContext"] if p.stdout.strip() else ""
+    check(p.returncode == 0 and "doesn't exist" in ctx,
+          "a config Vale rejects: the hook exits 0 and shows Vale's Text", f"{p.returncode} {ctx!r}")
 
 
 def run_without_vale(env, scratch):
