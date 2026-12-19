@@ -852,4 +852,14 @@ out=$(PATH="$_fs:$PATH" gate "$r" pre-commit 2>&1) && { echo "FAIL: 28j: a crash
 case "$out" in *"fleet record is unusable"*) : ;;
   *) echo "FAIL: 28j: a crashing fleet-decl refused for another reason: $out"; exit 1 ;; esac
 
+# 36) range <base> <head>: every commit in base..head, whole diff and message, as a push would be.
+#     A marker in a middle commit is caught though a later commit removes it; a clean range passes.
+r=$(newrepo rangerepo); b=$(mkpush "$r" "base commit" "clean base")
+m=$(mkpush "$r" "middle" "see ZZP-4242 here"); h=$(mkpush "$r" "later" "clean again")
+out=$(gate "$r" range "$b" "$h" 2>&1) && { echo "FAIL: 36: range let a marker through that a later commit removed"; exit 1; }
+case "$out" in *ZZP-4242*) : ;; *) echo "FAIL: 36: range did not name the marker: $out"; exit 1 ;; esac
+gate "$r" range "$m" "$h" >/dev/null 2>&1 || { echo "FAIL: 36: a clean range was refused"; exit 1; }
+r=$(newrepo rangemsg); b=$(mkpush "$r" "base commit" "clean base"); h=$(mkpush "$r" "note ZZQ-77" "clean")
+if gate "$r" range "$b" "$h" >/dev/null 2>&1; then echo "FAIL: 36: range let a marker in a message through"; exit 1; fi
+
 echo PASS

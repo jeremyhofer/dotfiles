@@ -32,6 +32,27 @@ Entries are newest first.
 
 ---
 
+## 2026-12-19 (`land check` scans the branch's commits for a leak-guard marker; nothing to do)
+
+Nothing to do. `land check` now refuses a commit that adds a leak-guard marker, which the commit hook
+misses when it was skipped (a rebase, a cherry-pick, `--no-verify`).
+
+- `leak-guard range <base> <head>` scans every commit in `base..head`: each commit's whole diff, so a
+  commit that removes the line afterwards does not hide it. It scans each commit's message too. It
+  reads a merge commit's diff against each parent, so a change made in the merge itself is seen. The
+  pre-push hook still reads no merge diff. It applies the same exemptions as the hooks (no pattern files,
+  `leakDisable`, notes or internal policy, own prefix, warn mode). In a strict repository it refuses a
+  sensitive term too, as the hooks do.
+- `land check` runs it from the integration branch's tip to `HEAD`, before the gate, and refuses
+  with exit 1 and nothing recorded. `land merge` and `land status` run it again, so a message
+  amended after a passing check is refused. With no integration branch, nothing changes.
+- land finds `leak-guard` on `PATH`, else beside itself, and refuses when it finds none.
+  `LAND_LEAK_CMD` replaces the command (for tests). Every refusal shows leak-guard's own report. A
+  deployed `leak-guard` older than this change has no `range` mode (exit 2): land says so, and refuses
+  until the base is applied. A scan that runs past 300 seconds refuses.
+
+---
+
 ## 2026-12-19 (`register clean-start` moves a register to the new form; nothing to do)
 
 Nothing to do. A register's seat runs the move once, by hand, when its draft is agreed.

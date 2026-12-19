@@ -25,7 +25,11 @@ EXIT_GATE_FAILED = 3
 
 EPILOG = """\
 commands:
-  check     refuse a dirty tree, run the gate, and on success record HEAD's tree as passed;
+  check     refuse a dirty tree, refuse a commit since the integration branch that adds a leak-guard
+            marker, or in a strict repository a sensitive term (`leak-guard range`: every
+            commit's whole diff and message, a merge's against each parent, even one a later
+            commit undoes, and even one made with the commit hook skipped), run the gate, and on
+            success record HEAD's tree as passed;
             while another session holds the timing slot (fleet-slot), it first waits for the slot,
             up to $LAND_SLOT_WAIT_MIN minutes (default 45; 0 does not wait), and past that runs
             the gate with a warning; it never refuses over the slot, but it can block that long
@@ -40,6 +44,10 @@ configuration (git config; nothing is committed):
 Inside a Claude Code sandbox .git/config is read-only, so `git config land.gate ...` fails there:
 set the keys once from a terminal, or for one command with GIT_CONFIG_COUNT, GIT_CONFIG_KEY_<n>
 and GIT_CONFIG_VALUE_<n>, which git (and so land) reads like any other config.
+
+leak-guard is found on PATH, else beside land itself; $LAND_LEAK_CMD replaces the command, for tests.
+`merge` and `status` run the same scan, so a history rewritten after the check (an amended message)
+is refused again.
 
 `merge` lands only when the working tree is clean, HEAD's tree has a recorded pass, and the
 integration branch is an ancestor of HEAD (otherwise rebase onto it and run `land check` again).
@@ -232,9 +240,64 @@ def wait_for_slot():
               "(fleet-slot status)", file=sys.stderr)
 
 
+LEAK_TIMEOUT_S = 300
+
+
+def leak_cmd():
+    """The leak-guard command as an argument list: $LAND_LEAK_CMD (split on whitespace, for tests),
+    else leak-guard on PATH, else the one beside land's own real path (land runs under `uv run
+    --script`, whose PATH may lack ~/.local/bin). Refuses, naming it, when none is found."""
+    cmd = os.environ.get("LAND_LEAK_CMD", "").split()
+    if cmd:
+        return cmd
+    found = shutil.which("leak-guard")
+    if not found:
+        beside = os.path.join(os.path.dirname(os.path.realpath(__file__)), "leak-guard")
+        if os.path.isfile(beside) and os.access(beside, os.X_OK):
+            found = beside
+    if not found:
+        raise Refused("leak-guard is not installed (not on PATH, and not beside land), so the commits "
+                      "cannot be checked for a leak marker; it ships with the public dotfiles base: "
+                      "apply that.")
+    return [found]
+
+
+def leak_scan(repo, show):
+    """Scan every commit since the integration branch for a leak-guard marker. Returns None when
+    clean, or when there is no integration branch (nothing to be 'since'); else a message that
+    carries leak-guard's own report. With `show` that report also reaches the user's stderr as it
+    is printed. Exit 1 is any refusal (a marker, a sensitive term in a strict repository, or a
+    pattern file it could not read); exit 2 is a leak-guard older than its `range` mode."""
+    if git(repo.root, "rev-parse", "--verify", "-q", f"refs/heads/{repo.branch}", check=False).returncode:
+        return None
+    tip = out(repo.root, "rev-parse", f"refs/heads/{repo.branch}")
+    try:
+        p = subprocess.run([*leak_cmd(), "range", tip, "HEAD"], cwd=repo.root, stdout=subprocess.DEVNULL,
+                           stderr=None if show else subprocess.PIPE, text=True,
+                           timeout=LEAK_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        raise Refused(f"leak-guard did not finish in {LEAK_TIMEOUT_S} s, so the commits since "
+                      f"'{repo.branch}' are not checked for a leak marker")
+    except OSError as e:
+        raise Refused(f"leak-guard could not run ({e}), so the commits cannot be checked for a leak marker")
+    if p.returncode == 0:
+        return None
+    report = "" if show else "".join(f"\n  {l}" for l in (p.stderr or "").splitlines()[-6:])
+    if p.returncode == 2:
+        return ("the deployed leak-guard has no `range` mode (exit 2), so the commits since "
+                f"'{repo.branch}' cannot be checked for a leak marker; apply the public dotfiles base, "
+                "which ships both tools, then run `land check` again." + report)
+    return (f"leak-guard refused the commits since '{repo.branch}' (exit {p.returncode}); its report "
+            "says why. For a marker or a term, rewrite those commits (an amend or a rebase that "
+            "removes it, from the message too), then run `land check` again." + report)
+
+
 def cmd_check(repo):
     repo.need_gate()
     require_clean(repo)
+    leak = leak_scan(repo, show=True)
+    if leak:
+        raise Refused(leak)
     wait_for_slot()
     tree = repo.tree()
     print(f"land: running the gate on tree {tree[:12]}: {repo.gate}", flush=True)
@@ -271,6 +334,12 @@ def plan(repo):
     if not repo.passed(tree):
         problems.append(f"tree {tree[:12]} has no recorded pass; run `land check` (the gate must pass "
                         "on exactly this tree)")
+    try:
+        leak = leak_scan(repo, show=False)
+    except Refused as e:
+        leak = str(e)
+    if leak:
+        problems.append(leak)
     if git(repo.root, "merge-base", "--is-ancestor", tip, head, check=False).returncode != 0:
         problems.append(f"'{repo.branch}' is not an ancestor of HEAD; rebase onto it, then run "
                         "`land check` again")

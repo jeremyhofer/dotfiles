@@ -5,6 +5,8 @@ Invoked by git as configured hooks, hook.publish-guard-<event> in the base ~/.gi
 guarded event.
 
     usage: leak-guard pre-commit | commit-msg <msgfile> | pre-push <remote> <url>   (refs on stdin)
+                       | range <base> <head>   (every commit in base..head: whole diffs, a merge's
+                                                against each parent, and messages)
     exit   0 allowed; 1 leak (blocks); 2 unknown mode
 
 THE MECHANISM IS PUBLIC; WHAT IT GUARDS IS EACH DOMAIN'S OWN. The patterns and the push policy are
@@ -624,6 +626,57 @@ def push_destination_public(g, remote, dest_url):
         return True
 
 
+def scan_revs(g, revs, bs, msg_label, verb="pushed", merges=False):
+    """Scan every commit a revision set names: each commit's whole diff (diff-tree per commit, so a
+    later commit that removes a line does not hide it) and each commit's message. `revs` is a list
+    of rev-list arguments, one per line. `verb` begins each hit's label. With `merges`, a merge
+    commit's diff against each parent is read too (`-m`), so a change made in the merge itself is
+    seen. Returns True when anything was found."""
+    hit = False
+    revs_in = ("\n".join(revs) + "\n").encode("utf-8", "surrogateescape")
+    # Failures of the walk itself stay quiet and read as "nothing in range", as before: a
+    # remote sha this clone lacks is ordinary on a non-fast-forward push.
+    listing = lines_of(git_bytes(["rev-list", "--stdin", "--format=%h"], data=revs_in,
+                                 quiet=True, check=False))
+    commits = []    # (full sha bytes, short bytes) in rev-list order
+    i = 0
+    while i + 1 < len(listing):
+        if listing[i].startswith(b"commit "):
+            commits.append((listing[i][7:], listing[i + 1]))
+            i += 2
+        else:
+            i += 1
+    # Content of changed blobs across every commit in the range (skipping ignored paths).
+    # Walk via rev-list + diff-tree --root, which handles both the new-ref and update cases:
+    # `git diff <zero-sha> <sha>` is no object, so a new-branch push would silently yield
+    # nothing. Without `merges` a merge commit shows no diff here (no -m/-c), as before, so a
+    # change made in the merge itself is not seen. With it (range mode), -m prints the merge's
+    # id before its diff against each parent, a form parse_patch already reads; the side that
+    # is already on the base is read again, which costs time.
+    for start in range(0, len(commits), PUSH_BATCH):
+        chunk = commits[start:start + PUSH_BATCH]
+        out = git_bytes(["diff-tree", "--stdin", "-r", "--root", "-p"] + (["-m"] if merges else [])
+                        + diff_args(),
+                        data=b"\n".join(c for (c, _s) in chunk) + b"\n",
+                        quiet=True, check=False)
+        short = dict(chunk)
+        blobs = []
+        for commit, path, recs in merge_sections(parse_patch(out, commits=True)):
+            if g.ignore.search(path):
+                continue
+            label = "%s %s @%s" % (verb, text(path), text(short.get(commit, commit)))
+            blobs.append(Blob(label, path, recs))
+        if g.scan(blobs, bs):
+            hit = True
+    # Commit messages in the range (line-numbered within the concatenated log).
+    log = git_bytes(["log", "--format=%H %s%n%b", "--stdin"], data=revs_in, quiet=True,
+                    check=False)
+    recs = [(n + 1, l) for n, l in enumerate(lines_of(log))]
+    if g.scan([Blob(msg_label, None, recs)], bs):
+        hit = True
+    return hit
+
+
 def pre_push(g, remote, dest_url, stdin_data):
     bs = 1 if push_destination_public(g, remote, dest_url) else 0
     hit = False
@@ -661,44 +714,16 @@ def pre_push(g, remote, dest_url, stdin_data):
                         revs.append("^" + text(parts[0]))
         else:
             revs = ["%s..%s" % (rsha, lsha)]
-        revs_in = ("\n".join(revs) + "\n").encode("utf-8", "surrogateescape")
-        # Failures of the walk itself stay quiet and read as "nothing in range", as before: a
-        # remote sha this clone lacks is ordinary on a non-fast-forward push.
-        listing = lines_of(git_bytes(["rev-list", "--stdin", "--format=%h"], data=revs_in,
-                                     quiet=True, check=False))
-        commits = []    # (full sha bytes, short bytes) in rev-list order
-        i = 0
-        while i + 1 < len(listing):
-            if listing[i].startswith(b"commit "):
-                commits.append((listing[i][7:], listing[i + 1]))
-                i += 2
-            else:
-                i += 1
-        # Content of changed blobs across every commit in the range (skipping ignored paths).
-        # Walk via rev-list + diff-tree --root, which handles both the new-ref and update cases:
-        # `git diff <zero-sha> <sha>` is no object, so a new-branch push would silently yield
-        # nothing. A merge commit shows no diff here (no -m/-c), as before; its parents' changes
-        # are in the range.
-        for start in range(0, len(commits), PUSH_BATCH):
-            chunk = commits[start:start + PUSH_BATCH]
-            out = git_bytes(["diff-tree", "--stdin", "-r", "--root", "-p"] + diff_args(),
-                            data=b"\n".join(c for (c, _s) in chunk) + b"\n",
-                            quiet=True, check=False)
-            short = dict(chunk)
-            blobs = []
-            for commit, path, recs in merge_sections(parse_patch(out, commits=True)):
-                if g.ignore.search(path):
-                    continue
-                label = "pushed %s @%s" % (text(path), text(short.get(commit, commit)))
-                blobs.append(Blob(label, path, recs))
-            if g.scan(blobs, bs):
-                hit = True
-        # Commit messages in the range (line-numbered within the concatenated log).
-        log = git_bytes(["log", "--format=%H %s%n%b", "--stdin"], data=revs_in, quiet=True,
-                        check=False)
-        recs = [(n + 1, l) for n, l in enumerate(lines_of(log))]
-        if g.scan([Blob(msg_label, None, recs)], bs):
+        if scan_revs(g, revs, bs, msg_label):
             hit = True
+    return hit or refused
+
+
+def range_scan(g, base, head, bs):
+    """`range <base> <head>`: scan every commit in base..head, as a push of that range would."""
+    refused = g.refuse_missing_patterns("range message", bs)
+    hit = scan_revs(g, ["%s..%s" % (base, head)], bs, "range message", verb="range",
+                    merges=True)
     return hit or refused
 
 
@@ -867,6 +892,8 @@ def main(argv):
     elif mode == "pre-push":
         hit = pre_push(g, argv[2] if len(argv) > 2 else "", argv[3] if len(argv) > 3 else "",
                        sys.stdin.buffer.read())
+    elif mode == "range" and len(argv) > 3:
+        hit = range_scan(g, argv[2], argv[3], bs)
     else:
         err("leak-guard: unknown mode '%s'\n" % mode)
         raise Exit(2)
