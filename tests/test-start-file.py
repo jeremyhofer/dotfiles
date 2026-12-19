@@ -196,6 +196,25 @@ def test_nothing_imports_the_retired_standards_or_the_tool_lists():
             assert found.endswith(".dotlocal/claude/CLAUDE.md"), found
 
 
+LEAST_ACCESS = "Give a session, a seat, a service or a tool only the access its work needs."
+LISTENS = "He sometimes listens to replies read aloud, in the Claude app on his phone."
+
+
+def flat(rule):
+    """A rule's text on one line, its wrapping undone."""
+    return " ".join(rule.split())
+
+
+def test_line_15_states_least_access_before_its_bullets(tmp_path):
+    rule = flat(rules(render(tmp_path, FULL))[15])
+    assert LEAST_ACCESS in rule and rule.index(LEAST_ACCESS) < rule.index("- A session can run"), rule
+
+
+def test_line_30_says_he_sometimes_listens_before_the_tables_rule(tmp_path):
+    rule = flat(rules(render(tmp_path, FULL))[30])
+    assert LISTENS in rule and rule.index(LISTENS) < rule.index("Don't use tables"), rule
+
+
 def over(text, limit=LIMIT):
     """How many characters `text` is over `limit`: zero or less when it fits."""
     return len(text) - limit
