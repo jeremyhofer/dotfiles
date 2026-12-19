@@ -26,7 +26,7 @@ USAGE
 REPORT
     A first line naming Vale's version and the alert count, then one line per alert:
     `file:line: Rule: message`. A file outside a git repository is shown as given. Report only:
-    the exit status is 0 after any report, whatever it found. It is 2 for bad usage (an
+    the exit status is 0 after a report of alerts, whatever they are. It is 2 for bad usage (an
     unknown option, no files, a bad --lines, a `.writing-standard` file with an unknown key).
 
 VALE FAILS

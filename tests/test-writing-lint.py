@@ -33,7 +33,8 @@ Without Vale (always run; PATH holds no `vale`):
 12. one line says Vale is not installed and the check did not run, exit 0, from the tool and the hook.
 With Vale, after 11: a quotation in emphasis is hidden from the sentence-length rule (12), and a
 config Vale rejects (13) is named by its `Text`, from FILE, `--staged` and the hook, with exit 1
-from the tool and no "0 alerts".
+from the tool and no "0 alerts". The base's `.githooks/pre-commit` refuses that commit, and lets a
+commit with alerts go on (14); without Vale it lets the commit go on (with 12).
 
 Where `vale` is not installed, one `SKIP:` line names it and checks 1 to 11 are skipped.
 
@@ -54,6 +55,7 @@ ROOT = Path(__file__).resolve().parent.parent
 BIN = ROOT / "private_dot_local" / "bin"
 TOOL = BIN / "executable_writing-lint"
 HOOK = BIN / "executable_claude-writing-hook"
+PRECOMMIT = ROOT / ".githooks" / "pre-commit"
 CONFIG = ROOT / "dot_config" / "writing-standard" / "vale.ini"
 
 passed = 0
@@ -341,6 +343,24 @@ def run_checks(env, scratch):
     check(p.returncode == 0 and "doesn't exist" in ctx,
           "a config Vale rejects: the hook exits 0 and shows Vale's Text", f"{p.returncode} {ctx!r}")
 
+    # 14. the base's pre-commit refuses a commit Vale could not check, and only that
+    gate_bin = scratch / "gate-bin"
+    gate_bin.mkdir()
+    shim = gate_bin / "writing-lint"
+    shim.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{TOOL}" "$@"\n', encoding="utf-8")
+    shim.chmod(0o755)
+    on_path = f"{gate_bin}{os.pathsep}{env.env['PATH']}"
+    p = subprocess.run(["sh", str(PRECOMMIT)], cwd=repo, capture_output=True, text=True,
+                       env=dict(broken, PATH=on_path))
+    check(p.returncode == 1 and "doesn't exist" in p.stdout and "commit refused" in p.stderr,
+          "pre-commit: a config Vale rejects refuses the commit", f"{p.returncode} {p.stdout!r} {p.stderr!r}")
+    (repo / "a.md").write_text(f"# A\n\n{LONG}\n", encoding="utf-8")
+    git(env, repo, "add", "a.md")
+    p = subprocess.run(["sh", str(PRECOMMIT)], cwd=repo, capture_output=True, text=True,
+                       env=dict(env.env, PATH=on_path))
+    check(p.returncode == 0 and LONG_RULE in p.stdout,
+          "pre-commit: a report of alerts refuses nothing", f"{p.returncode} {p.stdout!r} {p.stderr!r}")
+
 
 def run_without_vale(env, scratch):
     empty = scratch / "empty-path"
@@ -358,6 +378,15 @@ def run_without_vale(env, scratch):
     p = env.run(HOOK, cwd=scratch, env=bare, stdin=json.dumps(write_payload(doc, "")))
     check(p.returncode == 0 and p.stdout.strip() == "", "no Vale: the hook prints nothing, exit 0",
           p.stdout)
+    gate_bin = scratch / "gate-bin-novale"
+    gate_bin.mkdir()
+    shim = gate_bin / "writing-lint"
+    shim.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{TOOL}" "$@"\n', encoding="utf-8")
+    shim.chmod(0o755)
+    p = subprocess.run(["/bin/sh", str(PRECOMMIT)], cwd=scratch, capture_output=True, text=True,
+                       env=dict(bare, PATH=str(gate_bin)))
+    check(p.returncode == 0 and "Vale is not installed" in p.stdout,
+          "no Vale: the base's pre-commit says so and lets the commit go on", f"{p.returncode} {p.stdout!r}")
 
 
 def main():
