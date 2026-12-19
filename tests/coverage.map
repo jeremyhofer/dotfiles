@@ -140,6 +140,7 @@ test-bing-webmaster.py              private_dot_local/bin/executable_bing-webmas
 test-chezmoi-overlay.sh             private_dot_local/bin/executable_chezmoi-overlay dot_zshrc.tmpl
 test-claude-context-probe.sh        private_dot_local/bin/executable_claude-context-probe
 test-claude-context-probe-fleet.sh  private_dot_local/bin/executable_claude-context-probe
+test-claude-context-probe-subagent.py  private_dot_local/bin/executable_claude-context-probe private_dot_local/bin/executable_claude-dispatch-hook dot_config/handing-over-work/forms.json
 test-claude-dispatch-hook.sh        private_dot_local/bin/executable_claude-dispatch-hook
 test-claude-mask-sweep.sh           private_dot_local/bin/executable_claude-mask-sweep
 test-claude-project-settings.sh     private_dot_local/bin/executable_claude-project-settings private_dot_local/bin/executable_fleet-decl

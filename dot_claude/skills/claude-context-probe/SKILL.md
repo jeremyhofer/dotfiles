@@ -123,6 +123,23 @@ root's `CLAUDE.md` seen by the subagent. `INCONCLUSIVE (the dispatch prompt carr
 `CLAUDE.local.md ... loaded` means project-private instructions reach subagents as well as the main
 session. Measured `loaded` on 2.1.322, 2026-11-10.
 
+Three more reasons say the subagent never reported, so no row is measured. Each asks something
+different of the reader:
+
+- `INCONCLUSIVE (the dispatch was refused)`: the Agent call came back as an error or a hook's
+  refusal, so a hook on this machine (a `PreToolUse` hook on `Agent`) refused the dispatch and no
+  subagent ran. Look at the machine's hooks, not at context loading. The probe prints none of the
+  refusal's text and takes no exemption from the hook.
+- `INCONCLUSIVE (no line of the subagent came back)`: the dispatch went through, but the stream holds
+  no line of the subagent: no line with the call's id as `parent_tool_use_id`, and a result that is
+  only a launch notice (the report was to arrive after the launch as a message of its own) or is missing.
+  Re-run once; if it repeats, read `out-f` (run with `--keep`) to see how this version delivers a
+  subagent's answer in a `-p` session.
+- `INCONCLUSIVE (the subagent did not report the repository-root codeword)`: the subagent answered,
+  but without the positive control, so a missing `CLAUDE.local.md` would prove nothing. Re-run; if
+  it repeats, the subagent's context lacks the repository root's `CLAUDE.md`, which is itself the
+  finding to look into.
+
 **Skills and MCP.** A listed project skill means skills in `.claude/skills` are an on-demand
 channel on this machine. A listed MCP tool means a stdio MCP server can be attached, which is what
 on-demand retrieval over MCP would need. `NOT loaded` on either usually means a managed policy.

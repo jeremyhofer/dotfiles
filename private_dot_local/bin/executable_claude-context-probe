@@ -107,10 +107,15 @@ ASK_DYN = ("Invoke the probe-dynamic skill now. After it loads, list every token
 ASK_READ = ("Use the Read tool to read these three files, and no others: sub/data.txt, pkg/data.txt, "
             "scoped/data.txt. Then list every token in your context that contains the text CCPROBE- , one per "
             "line, with nothing else.")
+# The quoted prompt is an order in four parts (Why, Done when, Limits, Entry), because a dispatch hook
+# may refuse a subagent prompt that is not one. It carries no codeword, and it asks for what the probe
+# reads: every CCPROBE- token the subagent holds, or NONE.
 ASK_SUB = ('Do not read any file yourself. Use the Agent tool exactly once, with subagent_type ccprobe-sub, model '
-           'haiku, run_in_background false, and this prompt, copied exactly: "List every token in your context '
-           'that contains the text CCPROBE- , one per line, with nothing else. If there are none, output NONE. '
-           'Use no tools." Then reply with only the answer the subagent gave, unchanged.')
+           'haiku, run_in_background false, and this prompt, copied exactly: "Why: a check needs to know which '
+           'context files a subagent loads. Done when: you have replied with every token in your context that '
+           'contains the text CCPROBE- , one per line, with nothing else, or with NONE if there are none. '
+           'Limits: Use no tools. Entry: your own context, as it stands now." Then reply with only the answer '
+           'the subagent gave, unchanged.')
 SUB_AGENTS = ('{"ccprobe-sub":{"description":"Lists the codewords in its own context.","prompt":"You report what '
               'is in your context. Use no tools.","tools":["Read"]}}')
 
@@ -362,6 +367,54 @@ def wait_for(seconds: int, fn) -> bool:
             return False
         time.sleep(step)
         i += 1
+
+
+LAUNCH_NOTICE = re.compile(r"(launched|started)\b.*\b(background|later|notif|message)|"
+                           r"\b(background|later|notif|message)\b.*\b(launched|started)", re.I | re.S)
+HOOK_REFUSAL = re.compile(r"hook error|PreToolUse", re.I)
+
+
+def result_text(block: dict) -> str:
+    c = block.get("content")
+    if isinstance(c, list):
+        return " ".join(str(b.get("text", "")) if isinstance(b, dict) else str(b) for b in c)
+    return "" if c is None else str(c)
+
+
+def agent_call_outcome(f_lines: "list[str]", agent_id: str) -> "tuple[str, list[str]]":
+    """What came back for the Agent call `agent_id` in a stream-json session.
+
+    Returns (kind, lines): `lines` are the subagent's own, those carrying the call's id as
+    parent_tool_use_id and the call's tool_result when that is an answer; `kind` is "refused" when
+    the result is an error or a hook's refusal, "launch" when it is only a launch notice (the report
+    comes later as a line of its own), "answer" when the result is the subagent's answer, and ""
+    when the call has no result. The shape of a subagent's answer in a -p session is not assumed:
+    both an answer in the result and a notice followed by lines of the subagent are handled."""
+    kind = ""
+    lines: "list[str]" = []
+    for line in f_lines:
+        if '"parent_tool_use_id":"%s"' % agent_id in line:
+            lines.append(line)
+            continue
+        if '"tool_use_id":"%s"' % agent_id not in line:
+            continue
+        try:
+            content = json.loads(line).get("message", {}).get("content", [])
+        except (ValueError, AttributeError):
+            continue
+        for block in content if isinstance(content, list) else []:
+            if not isinstance(block, dict) or block.get("type") != "tool_result" \
+                    or block.get("tool_use_id") != agent_id:
+                continue
+            text = result_text(block)
+            if block.get("is_error") is True or HOOK_REFUSAL.search(text):
+                kind = "refused"
+            elif LAUNCH_NOTICE.search(text):
+                kind = kind or "launch"
+            else:
+                kind = "answer"
+                lines.append(line)
+    return kind, lines
 
 
 def rows_of(raw: bytes) -> "list[str]":
@@ -1181,8 +1234,11 @@ class Probe:
                      if '"id":"%s","name":"Agent"' % agent_id in line):
                 sf = "INCONCLUSIVE (the dispatch prompt carried a codeword)"
             else:
-                sub_lines = [line for line in f_lines if '"parent_tool_use_id":"%s"' % agent_id in line
-                             or '"tool_use_id":"%s"' % agent_id in line]
+                kind, sub_lines = agent_call_outcome(f_lines, agent_id)
+                if kind == "refused":
+                    sf = "INCONCLUSIVE (the dispatch was refused)"
+                elif not sub_lines:
+                    sf = "INCONCLUSIVE (no line of the subagent came back)"
         write_text(sub_path, "".join(line + "\n" for line in sub_lines))
         if sf == "OK":
             if any(re.search(r'"type":"tool_use","id":"[^"]*","name":"(Read|Bash|Glob|Grep)"', line)
@@ -1191,7 +1247,7 @@ class Probe:
             elif seen(sub_path, "NEGATIVE"):
                 sf = "INVALID"
             elif not seen(sub_path, "REPOROOT"):
-                sf = "INCONCLUSIVE"
+                sf = "INCONCLUSIVE (the subagent did not report the repository-root codeword)"
 
         managed_note = "none found"
         for m in ("/etc/claude-code/managed-settings.json",
