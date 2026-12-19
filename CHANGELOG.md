@@ -32,6 +32,24 @@ Entries are newest first.
 
 ---
 
+## 2026-12-19 (`fleet-canonicals resume`: a row whose id isn't a string, and the copy line; nothing to do)
+
+Nothing to do. `resume` changes what it prints and when it reports a copy. No private layer supplies or
+changes anything. `fleet-canonicals --help`, under `resume`, states the whole rule.
+
+A wake counts a new row whose id isn't a string as a copy only once its wait runs out. Before that, such a row
+may be the woken session listed before its pid record is written. When that record shows, the wake is
+confirmed in place and exits 0.
+
+The copy line says nothing was closed, and names no step that closes a row. It names each new row and gives
+the count when more than one is new. A copy seen only by its pid record is named by that record's session
+id. The line then says the listing may not show it yet. Every line of `resume` names an id that isn't a
+string by its JSON text, with non-ASCII escaped.
+
+A fork's close loop checks an id's type before it compares the id with the new session's. A row whose id is
+the number 9 is no longer taken for a new session "9". The refusal for such a row says this tool has no
+step that removes it. It says that a row that stays listed goes to the human.
+
 ## 2026-12-18 (`worktree-removable` and `apply-suites.py nested-data`; nothing to do)
 
 Nothing to do. Two additions, and no private layer has to supply or change anything for either.
