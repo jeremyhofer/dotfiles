@@ -584,7 +584,10 @@ def real_guard(tmp_path, monkeypatch):
 
 
 def ledger(main):
-    return Path(git(main, "rev-parse", "--git-common-dir")).joinpath("land", "passed")
+    # Absolute: a bare --git-common-dir prints ".git", which Python resolves against the test's own
+    # working directory, not the fixture, and finds the real ledger of the checkout it runs from.
+    return Path(git(main, "rev-parse", "--path-format=absolute", "--git-common-dir")).joinpath(
+        "land", "passed")
 
 
 def commit_unchecked(root, name, text, msg=None):
@@ -625,7 +628,9 @@ def test_a_marker_only_in_a_commit_message_is_refused(repo, real_guard):
 def test_a_clean_branch_passes_the_real_guard_and_lands(repo, real_guard):
     main, feat = repo
     commit(feat, "a.txt")
+    assert not ledger(main).exists()
     assert land(feat, "check").returncode == 0
+    assert ledger(main).exists()           # the control: ledger() names the fixture's ledger
     assert land(feat).returncode == 0
 
 
