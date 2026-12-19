@@ -81,6 +81,16 @@ naming the requester. An order is for one seat. When it cannot be delivered (the
 or the seat is already running) the result says it was NOT delivered. It is recorded in the request, its
 result and its audit line.
 
+AN `up` OR `refresh` MAY CARRY A LAUNCH OVERRIDE, for that one launch: `--model <tier>`, `--effort <level>`,
+`--compact-pct <N>`. Only a requester in request-override may pass one (code default director-canonical);
+the request is refused otherwise, naming the key (check `override`, again in the runner). The model is a
+tier of ADHOC_TIERS or `fable`, each with an optional `[1m]`, or a model the fleet record declares for a
+canonical; the effort is one of EFFORT_LEVELS; the percent is a whole number from 1 to 100. The values are
+checked at `request` and again by the runner (checks `shape` and `override`) and by the launcher. They travel
+in the runner's environment, are never written to the manifest or the seat file, and the served request's
+audit line carries each as `override_model`, `override_effort`, `override_compact_pct`. A `resume` wakes a
+session with its saved options and takes none. The ad hoc rule against Fable is not touched.
+
 AN AD HOC SESSION is a background session the fleet record does not declare: `request adhoc --dir <dir>
 --model <tier> --prompt-file <file> --reason <text>`. Every bound the record gives a seat is a check
 here instead, made at `request` and again by the runner, which is the one that counts:
@@ -124,7 +134,13 @@ STOPPING = ("down", "refresh")                  # verbs that end a running sessi
 STARTING = ("up", "refresh", "resume", "init", "adhoc")  # verbs that spend usage (init runs with --up)
 REQUEST_KEYS = {"id", "time", "verb", "name", "reason", "requester"}
 ADHOC_KEYS = {"dir", "model", "prompt"}         # present on an `adhoc` request, and on no other
-OPTIONAL_KEYS = {"message", "handoff"} | ADHOC_KEYS  # present only when `request --message`/`--handoff` was given
+OVERRIDE_KEYS = ("override_model", "override_effort", "override_compact_pct")  # on an up or refresh only
+OVERRIDE_VERBS = ("up", "refresh")              # the verbs a launch override can ride on
+# The values Claude Code accepts for the `effortLevel` setting, read 2026-12-18 from
+# https://code.claude.com/docs/en/settings-reference.md ("effortLevel"). `max` is accepted only by
+# `maxEffortLevel`, not by this key.
+EFFORT_LEVELS = ("low", "medium", "high", "xhigh")
+OPTIONAL_KEYS = {"message", "handoff"} | ADHOC_KEYS | set(OVERRIDE_KEYS)  # present only when given
 MESSAGE_VERBS = ("up", "refresh", "resume")      # the verbs whose launch prompt can carry a message
 MESSAGE_MAX = 6000                              # characters; a longer one is refused, never truncated
 MESSAGE_MAX_LINES = 40                          # lines; the launcher's REQUEST_MESSAGE_MAX(_LINES) match, a test checks
@@ -158,6 +174,7 @@ DEFAULTS = {
     "request-usage-threshold": "85",      # 7-day usage percent at which starting verbs stop
     "request-usage-exempt": "",           # canonicals that may still be started above it
     "request-any": "director-canonical",  # requesters who may act on any canonical
+    "request-override": "director-canonical",  # requesters who may pass --model, --effort, --compact-pct
     "never-touch": "director-canonical",  # canonicals the queue never acts on, for any verb
     "allow-self-refresh": "false",        # true: a canonical may request its own refresh
     "request-own-verbs": "up down refresh resume init",  # verbs a canonical outside request-any may
@@ -388,6 +405,52 @@ def adhoc_model_problem(model: str) -> str | None:
     accepted = adhoc_models()
     if model not in accepted:
         return f"--model {model} is not a tier the fleet accepts ({', '.join(sorted(accepted))})"
+    return None
+
+
+def override_model_problem(model: str) -> str | None:
+    """Why MODEL is not a launch-override model, or None: a tier of ADHOC_TIERS or `fable`, with an optional
+    `[1m]`, or a model the fleet record declares for a canonical. Fable is allowed here, unlike an ad hoc
+    session, whose own rule is untouched."""
+    if not isinstance(model, str) or not model.strip():
+        return "--model needs a value"
+    tiers = {t + sfx for t in (*ADHOC_TIERS, "fable") for sfx in ("", "[1m]")}
+    for _p, m in decl_pairs("--values", "canonicalLaunchModel") or []:
+        if m.strip():
+            tiers.add(m.strip())
+    if model not in tiers:
+        return f"--model {model} is not a tier the fleet accepts ({', '.join(sorted(tiers))})"
+    return None
+
+
+def override_effort_problem(level: str) -> str | None:
+    if level not in EFFORT_LEVELS:
+        return f"--effort {level} is not an effort level Claude Code accepts ({', '.join(EFFORT_LEVELS)})"
+    return None
+
+
+def override_pct_problem(pct: str) -> str | None:
+    if not isinstance(pct, str) or not re.fullmatch(r"[0-9]{1,3}", pct) or not 1 <= int(pct) <= 100:
+        return f"--compact-pct {pct} is not a whole number from 1 to 100"
+    return None
+
+
+def override_value_problem(model: str | None, effort: str | None, pct: str | None) -> str | None:
+    """The first problem among the override values given (None for one not given)."""
+    if model is not None and (why := override_model_problem(model)):
+        return why
+    if effort is not None and (why := override_effort_problem(effort)):
+        return why
+    if pct is not None and (why := override_pct_problem(pct)):
+        return why
+    return None
+
+
+def override_requester_problem(requester: str, cfg: dict[str, str]) -> str | None:
+    allowed = as_list(cfg["request-override"])
+    if requester not in allowed:
+        return (f"'{requester}' is not in request-override ({', '.join(allowed) or 'empty'}); only those "
+                "requesters may pass --model, --effort or --compact-pct")
     return None
 
 
@@ -640,6 +703,8 @@ def cmd_request(argv: list[str]) -> int:
              "                                  [--message <text> | --message-file <path>; up, refresh or resume, one seat,\n"
              "                                   at most 40 lines and 6000 characters]\n"
              "                                  [--handoff <the seat's written kickoff; init only>]\n"
+             "                                  [--model <tier>] [--effort <level>] [--compact-pct <N>]\n"
+             "                                   (up or refresh, for that launch only; request-override requesters)\n"
              "       fleet-canonicals request adhoc --dir <dir> --model <tier> --prompt-file <file> --reason <text>\n"
              "                                  [--as <requester>]\n"
              "       fleet-canonicals request cancel <id|name> [--as <requester>]")
@@ -653,9 +718,16 @@ def cmd_request(argv: list[str]) -> int:
     message = ""
     message_file = ""
     handoff = ""
+    ov: dict[str, str] = {}
     i = 0
     while i < len(argv):
         a = argv[i]
+        if a in ("--model", "--effort", "--compact-pct"):
+            if i + 1 >= len(argv) or not argv[i + 1].strip():
+                die(f"request: {a} needs a value\n{usage}")
+            ov["override_" + a[2:].replace("-", "_")] = argv[i + 1].strip()
+            i += 2
+            continue
         if a in ("--reason", "--as", "--message", "--message-file", "--handoff"):
             if i + 1 >= len(argv) or not argv[i + 1].strip():
                 die(f"request: {a} needs a value\n{usage}")
@@ -707,6 +779,12 @@ def cmd_request(argv: list[str]) -> int:
     if handoff and verb != "init":
         die(f"request: --handoff is carried only by init (`init --handoff`: a never-launched seat's written "
             f"kickoff), and `{verb}` takes none\n{usage}")
+    if ov and verb not in OVERRIDE_VERBS:
+        why_not = ("a `resume` wakes the session with the options it saved, and a flag would start a copy; "
+                   "for a new model, effort or compaction, use `request refresh`"
+                   if verb == "resume" else f"`{verb}` starts no launch")
+        die(f"request: --model, --effort and --compact-pct ride only on {' or '.join(OVERRIDE_VERBS)}: "
+            f"{why_not}\n{usage}")
     if name.startswith(ADHOC_PREFIX):
         requester = vet_adhoc_target(name, verb, claimed, "request")
     else:
@@ -714,8 +792,17 @@ def cmd_request(argv: list[str]) -> int:
         why = own_verb_problem(verb, name, requester, config())
         if why:
             die(f"request: {why}. Nothing was queued.", 1)
-    rid, path = enqueue(verb, name, reason, requester, "request", message, handoff)
+    if ov:
+        why = (override_requester_problem(requester, config())
+               or override_value_problem(ov.get("override_model"), ov.get("override_effort"),
+                                         ov.get("override_compact_pct")))
+        if why:
+            die(f"request: {why}. Nothing was queued.", 1)
+    rid, path = enqueue(verb, name, reason, requester, "request", message, handoff, ov)
     print(f"queued   {verb} {name} (from {requester})")
+    for k in OVERRIDE_KEYS:
+        if k in ov:
+            print(f"override {k[len('override_'):].replace('_', '-')} {ov[k]} (this launch only)")
     if message:
         print(f"message  {message}")
     if handoff:
@@ -1330,6 +1417,12 @@ def check_shape(req: dict, ctx: Pass, path: Path) -> str | None:
             return f"malformed: 'handoff' is not an absolute path: {h}"
         if req["verb"] != "init":
             return f"malformed: a '{req['verb']}' request carries no handoff (only init does)"
+    if keys & set(OVERRIDE_KEYS):
+        if req["verb"] not in OVERRIDE_VERBS:
+            return f"malformed: a '{req['verb']}' request carries no launch override (only {', '.join(OVERRIDE_VERBS)} does)"
+        for k in OVERRIDE_KEYS:
+            if k in req and (not isinstance(req[k], str) or not req[k].strip()):
+                return f"malformed: '{k}' is not a non-empty string"
     if req["verb"] == "adhoc" or keys & ADHOC_KEYS:
         if req["verb"] != "adhoc":
             return f"malformed: a '{req['verb']}' request carries no {', '.join(sorted(keys & ADHOC_KEYS))} (only adhoc does)"
@@ -1419,6 +1512,16 @@ def check_requester(req: dict, ctx: Pass, path: Path) -> str | None:
         return None
     return (f"'{req['requester']}' asked to {req['verb']} '{req['name']}': a canonical requests only "
             f"its own lifecycle actions (request-any: {ctx.cfg['request-any'] or 'none'})")
+
+
+def check_override(req: dict, ctx: Pass, path: Path) -> str | None:
+    """A launch override is the requester's to ask only from request-override, and its values are checked
+    again here, whatever `request` checked: the file is the requester's to write."""
+    if not any(k in req for k in OVERRIDE_KEYS):
+        return None
+    return (override_requester_problem(req["requester"], ctx.cfg)
+            or override_value_problem(req.get("override_model"), req.get("override_effort"),
+                                      req.get("override_compact_pct")))
 
 
 def check_adhoc(req: dict, ctx: Pass, path: Path) -> str | None:
@@ -2384,6 +2487,7 @@ CHECKS = [
     ("never-touch", check_never_touch),
     ("declared", check_declared),
     ("requester", check_requester),
+    ("override", check_override),
     ("adhoc", check_adhoc),
     ("self-refresh", check_self_refresh),
     ("one-per-canonical", check_one_per_canonical),
@@ -2438,6 +2542,9 @@ def execute(req: dict, ctx: Pass) -> tuple[str, str]:
                   extra_env={"FLEET_VERB_FROM_RUNNER": "1",
                              "FLEET_VERB_MESSAGE": req.get("message") or "",
                              "FLEET_VERB_MESSAGE_FROM": req.get("requester") or "",
+                             "FLEET_VERB_OVERRIDE_MODEL": req.get("override_model") or "",
+                             "FLEET_VERB_OVERRIDE_EFFORT": req.get("override_effort") or "",
+                             "FLEET_VERB_OVERRIDE_COMPACT_PCT": req.get("override_compact_pct") or "",
                              "FLEET_VERB_PROMPT": (req.get("prompt") or "") if req["verb"] == "adhoc" else ""})
     ctx.refresh_listing()
     note = "\nthe message was NOT delivered: the verb did not complete" if rc != 0 and req.get("message") else ""
@@ -2479,6 +2586,9 @@ def serve_one(path: Path, ctx: Pass) -> None:
         result["message"] = req["message"]
     if req.get("handoff"):
         result["handoff"] = req["handoff"]
+    for k in OVERRIDE_KEYS:
+        if isinstance(req.get(k), str):
+            result[k] = req[k]
     if req.get("verb") == "adhoc":
         # The prompt's hash and length, not its text (the header, AN AD HOC SESSION): the served request
         # file keeps the text for the retention period, the audit keeps what identifies it for good.
@@ -2507,7 +2617,7 @@ def serve_one(path: Path, ctx: Pass) -> None:
         entry["message"] = result["message"]
     if "handoff" in result:
         entry["handoff"] = result["handoff"]
-    for k in ("dir", "model", "prompt_sha256", "prompt_chars"):
+    for k in ("dir", "model", "prompt_sha256", "prompt_chars", *OVERRIDE_KEYS):
         if k in result:
             entry[k] = result[k]
     if "usage_override" in result:

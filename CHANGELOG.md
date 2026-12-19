@@ -32,6 +32,21 @@ Entries are newest first.
 
 ---
 
+## 2026-12-18 (`fleet-canonicals request`: a model, effort and compaction override for one launch; nothing to do)
+
+Nothing to do. `request up` and `request refresh` take three optional flags that change that one start and
+are never saved: `--model <tier>`, `--effort <level>` (`low`, `medium`, `high`, `xhigh`, the values Claude Code
+accepts for `effortLevel`) and `--compact-pct <N>` (1 to 100, set as `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`). The
+manifest and the seat file are not written, so the next start without flags uses the declared values.
+
+Only a requester in the new config key `request-override` may pass them; its default is `director-canonical`
+and the config can add names. Another requester is refused with a reason naming the key. `--model` accepts
+`fable` here; an ad hoc session still refuses it. The values are checked at `request` and again by the runner
+and the launcher. A `resume` takes none, since a wake keeps the session's saved options. The audit line of a
+served request names each override. What `request-any` and `request-own-verbs` allow is unchanged.
+
+---
+
 ## 2026-12-18 (`context-footprint` estimates 2.8 bytes a token, not 4; nothing to do)
 
 Nothing to do. `~/.local/bin/context-footprint` now divides bytes by 2.8 to estimate tokens, where

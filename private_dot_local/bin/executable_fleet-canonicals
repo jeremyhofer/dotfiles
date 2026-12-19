@@ -411,6 +411,7 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
 
   request <up|down|refresh|resume|init> <name> --reason TEXT [--as REQUESTER]
           [--message TEXT | --message-file PATH] [--handoff KICKOFF]
+          [--model TIER] [--effort LEVEL] [--compact-pct N]
                     ask for a lifecycle action from INSIDE a sandbox, where the verbs above
                     cannot run. Writes one request into the requester's own folder,
                     $FLEET_REQUESTS/<requester>/ (default ~/.local/state/fleet-requests), the only
@@ -426,6 +427,15 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     its result and its audit line. --handoff (init only) is stored as an absolute path
                     and run as `init --up --handoff <path>`, which makes its own checks on the file;
                     it too is recorded in the request, its result and its audit line.
+                    --model, --effort and --compact-pct (up or refresh) change ONE launch and are never
+                    saved: the manifest and the seat file are not written, and the next start uses what
+                    they declare. --model replaces the declared model (haiku, sonnet, opus or fable, each
+                    with an optional [1m], or a model the fleet record declares); --effort sets the
+                    settings' effortLevel (low, medium, high, xhigh) over the seat file's;
+                    --compact-pct (1 to 100) sets CLAUDE_AUTOCOMPACT_PCT_OVERRIDE. Only a requester in
+                    request-override may pass them, else exit 1 naming the key; a bad value is exit 1
+                    and the runner checks again. Resume takes none: a wake keeps the session's saved
+                    options. The audit line names each override.
 
   request cancel <id|name> [--as REQUESTER]
                     withdraw a request the runner has not picked up: by request id, or by canonical
@@ -547,6 +557,8 @@ configuration (file, then the variable that overrides each key):
                                         a request-any requester's requests are never refused for it
   request-usage-exempt = <names>  [none]  canonicals that may still be started above it
   request-any = <names>      [director-canonical]  requesters who may act on any canonical
+  request-override = <names> [director-canonical]  requesters who may pass --model, --effort or
+                             --compact-pct to `request up` or `request refresh`
   never-touch = <names>      [director-canonical]  canonicals the queue never acts on, any verb
   allow-self-refresh = true|false [false]  let a canonical request its own refresh
   request-own-verbs = <verbs> [up down refresh resume init]  what a canonical outside request-any
@@ -5996,6 +6008,44 @@ def runner_message() -> str:
     return "\n\nMessage from %s:\n%s" % (who, text) if text else ""
 
 
+def runner_override_parts() -> dict:
+    """The launch override a queued `up` or `refresh` carried, as {"model", "effort", "compact_pct"} with only
+    the keys given, or {}. Read only when the request runner started this verb (FLEET_VERB_FROM_RUNNER), like
+    the message, so a variable in a person's shell never changes a launch. Each value is checked again here
+    with the queue's own checks (an override is never taken on trust, nor dropped in silence): a bad one ends
+    the verb before anything is stopped or started. Nothing here is written anywhere; it shapes one launch."""
+    if not os.environ.get("FLEET_VERB_FROM_RUNNER"):
+        return {}
+    got = {k: (os.environ.get("FLEET_VERB_OVERRIDE_" + k.upper()) or "").strip()
+           for k in ("model", "effort", "compact_pct")}
+    got = {k: v for k, v in got.items() if v}
+    if not got:
+        return {}
+    q = queue_module()
+    if q is None or not hasattr(q, "override_value_problem"):
+        die("a launch override was asked for, but the request queue (fleet-canonicals-queue) could not be "
+            "loaded to check it; NOT applied and nothing was launched", 1)
+    why = q.override_value_problem(got.get("model"), got.get("effort"), got.get("compact_pct"))
+    if why:
+        die("%s; the launch override was NOT applied and nothing was launched" % why, 1)
+    return got
+
+
+def apply_override_settings(settings: str, ov: dict) -> str:
+    """SETTINGS (the --settings JSON) with a launch override laid over it: `effortLevel` over the seat file's
+    value, env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE over its env. The model is not a setting here: it replaces the
+    declared one in `claude --model`."""
+    if not ov.get("effort") and not ov.get("compact_pct"):
+        return settings
+    doc = parse_docs_exact(settings.encode("utf-8"))[-1]
+    if ov.get("effort"):
+        doc["effortLevel"] = ov["effort"]
+    if ov.get("compact_pct"):
+        env = doc.get("env")
+        doc["env"] = dict(env if isinstance(env, dict) else {}, CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=ov["compact_pct"])
+    return jq_compact(doc)
+
+
 def launch_argv(name: str, model: str, ctx_args: list, settings: str, prompt: str, resume_uuid=None) -> list:
     """The arguments `claude` is started with for a seat, built in the one place both `up` and `resume --fork`
     use, so a fork cannot drift from a launch: the name, Remote Control, the declared model, (for a fork) the
@@ -6171,6 +6221,9 @@ def launch_canonical(name: str) -> int:
     if rc != 0:
         return 1
     d, model, identity = d.rstrip("\n"), model.rstrip("\n"), identity.rstrip("\n")
+    # A launch override of the request that started this verb: for this launch only, never written back.
+    ov = runner_override_parts()
+    model = ov.get("model", model)
     handoff, why = resolve_handoff(name)
     if handoff is None:
         err(why + "\n")
@@ -6194,6 +6247,8 @@ def launch_canonical(name: str) -> int:
                  handoff, (" " + ctx.note) if ctx.note else ""))
     root = new_tmproot(name)
     settings, why = compose_settings(name, root)
+    if why is None:
+        settings = apply_override_settings(settings, ov)
     if why is not None:
         try:
             os.rmdir(root)
@@ -6377,6 +6432,7 @@ def snapshot_state_fresh(name: str) -> str:
 def cmd_up(args: list, gate_done: bool = False) -> int:
     started = refused = failed = dry = 0
     order_text = runner_message_parts()[0]       # ends the verb here when over a limit
+    runner_override_parts()                      # and here when an override is not one a launch may carry
     wanted, all_ = "", 0
     stub_set = force_set = 0
     stub_text = force_text = ""
@@ -6789,6 +6845,7 @@ def cmd_init(args: list) -> int:
 
 def cmd_refresh(args: list) -> int:
     runner_message_parts()      # an over-long order ends the verb before the old session is stopped
+    runner_override_parts()     # so does an override that is not one (nothing is stopped for it)
     dry = stub_set = force_set = 0
     stub_text = force_text = name = ""
     i = 0
@@ -7106,6 +7163,10 @@ def cmd_resume(args: list) -> int:
     new session is a guess at a row, and a wrongly marked answer is lost to the seat (and the human's answer
     with it), while a repeated one costs a line; the next start (`up`, `refresh`, wake) shows them again."""
     runner_message_parts()      # an over-long message ends the verb before anything is woken
+    if runner_override_parts():
+        die("resume: a launch override (--model, --effort, --compact-pct) rides only on up or refresh: a wake "
+            "keeps the options the session saved, and a flag would start a copy; nothing was woken. For a new "
+            "model, effort or compaction, use `request refresh`", 1)
     name, dry, prompt, force_fork = "", 0, "", 0
     i = 0
     while i < len(args):

@@ -1,0 +1,330 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.15"
+# dependencies = ["pytest==8.4.2", "pytest-xdist==3.8.0"]
+# ///
+"""Tests for a launch override: `request up|refresh <name> --model <tier> --effort <level> --compact-pct <N>`
+changes ONE launch (private_dot_local/bin/executable_fleet-canonicals-queue and executable_fleet-canonicals).
+
+Run: python3 tests/apply-suites.py run suite-fleet-canonicals-override
+ or: uv run --script tests/test-fleet-canonicals-override.py [-k <pattern>]
+
+It reuses the fixtures of test-fleet-canonicals-requests.py (a scratch fleet record, queue, and a `claude`
+stub that records its arguments), as test-fleet-canonicals-orders.py does. What an override must do:
+  * only a requester in `request-override` (default director-canonical) may pass one, refused at `request`
+    and again by the runner, naming the key;
+  * a model, effort level or percent that is not valid is refused at `request`, by the runner, and by the
+    launcher itself; `fable` is a valid override model, and an ad hoc session still refuses it;
+  * the launch's argv carries the model, and its --settings JSON the effort and the percent, over the seat
+    file's values; the manifest and the seat file are never written, and the next launch without flags
+    uses the declared values;
+  * a hand-typed `up` ignores the variables the runner sets; a `resume` takes no override;
+  * the served request's audit line names each override.
+"""
+import json
+import os
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+import pytest
+
+import importlib.util
+
+HERE = Path(__file__).resolve().parent
+_spec = importlib.util.spec_from_file_location("fcq_requests", HERE / "test-fleet-canonicals-requests.py")
+fcq = importlib.util.module_from_spec(_spec)
+sys.modules["fcq_requests"] = fcq
+_spec.loader.exec_module(fcq)
+
+world = fcq.world
+fleet = fcq.fleet
+audit_for = fcq.audit_for
+TOOL = fcq.TOOL
+
+DIRECTOR = "director-canonical"
+SEAT = "gamma-canonical"
+RUNNER = {"FLEET_VERB_FROM_RUNNER": "1"}
+SEAT_FILE = {"effortLevel": "low", "env": {"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "70", "KEEP": "me"}}
+
+
+def _plant(fleet, rid, verb, name, requester=DIRECTOR, **extra):
+    doc = {"id": rid, "time": int(time.time()), "verb": verb, "name": name, "reason": "test", "requester": requester}
+    doc.update(extra)
+    fleet.qp(rid, "request", requester).write_text(json.dumps(doc))
+
+
+def _argv(fleet):
+    raw = Path(str(fleet.log) + ".argv").read_bytes().split(b"\0")
+    return [a.decode() for a in raw[:-1]]
+
+
+def _after(argv, flag):
+    return argv[argv.index(flag) + 1]
+
+
+def _settings(fleet):
+    return json.loads(_after(_argv(fleet), "--settings"))
+
+
+@pytest.fixture
+def seated(fleet):
+    """The fleet with a seat settings file for gamma that sets an effort level and a compaction percent."""
+    root = fleet.T / "seat-settings"
+    root.mkdir()
+    (root / "gamma.json").write_text(json.dumps(SEAT_FILE))
+    rec = fleet.T / "rec-seat.yaml"
+    rec.write_text((fleet.S / "rec.yaml").read_text().replace(
+        "    canonicalLaunchModel: opus\n    canonicalMachines: [%s]\n    leakPolicy: private\n" % fcq.HOST,
+        "    canonicalLaunchModel: opus\n    canonicalLaunchSettings: gamma.json\n"
+        "    canonicalMachines: [%s]\n    leakPolicy: private\n" % fcq.HOST))
+    assert "gamma.json" in rec.read_text(), "the fixture record gave gamma a seat file"
+    fleet.mp.setenv("FLEET_RECORD", str(rec))
+    fleet.mp.setenv("FLEET_SEAT_SETTINGS_ROOT", str(root))
+    fleet.seat_file = root / "gamma.json"
+    fleet.record = rec
+    return fleet
+
+
+# ================================================================= who may ask
+
+def test_the_director_may_pass_each_flag_and_the_request_stores_them(fleet):
+    r = fleet.request("up", SEAT, "--reason", "r", "--model", "fable", "--effort", "xhigh", "--compact-pct", "60",
+                      "--as", DIRECTOR)
+    assert r.status == 0 and "this launch only" in r.out, r
+    doc = json.loads(fleet.queued()[0].read_text())
+    assert (doc["override_model"], doc["override_effort"], doc["override_compact_pct"]) == ("fable", "xhigh", "60"), doc
+
+
+def test_a_requester_outside_request_override_is_refused_naming_the_key(fleet):
+    r = fleet.request("up", SEAT, "--reason", "r", "--effort", "high", "--as", SEAT)
+    assert r.status == 1 and "request-override" in r.out and not fleet.queued(), r
+    ok = fleet.request("up", SEAT, "--reason", "r", "--as", SEAT)
+    assert ok.status == 0, "(control) the same requester without a flag is queued: %s" % ok
+
+
+def test_request_any_alone_does_not_grant_an_override(fleet):
+    fleet.set_config("request-any = %s alpha-canonical" % DIRECTOR)
+    r = fleet.request("up", SEAT, "--reason", "r", "--model", "sonnet", "--as", "alpha-canonical")
+    assert r.status == 1 and "request-override" in r.out and not fleet.queued(), r
+
+
+def test_the_config_can_add_a_requester(fleet):
+    fleet.set_config("request-any = %s alpha-canonical\nrequest-override = %s alpha-canonical" % (DIRECTOR, DIRECTOR))
+    r = fleet.request("up", SEAT, "--reason", "r", "--model", "sonnet", "--as", "alpha-canonical")
+    assert r.status == 0 and len(fleet.queued()) == 1, r
+
+
+def test_the_code_default_is_the_director(fleet):
+    assert fleet.q.DEFAULTS["request-override"] == DIRECTOR and fleet.q.DEFAULTS["request-any"] == DIRECTOR
+
+
+def test_the_runner_refuses_a_planted_override_from_outside_the_key(fleet):
+    _plant(fleet, "r-ov1", "up", SEAT, requester=SEAT, override_effort="high")
+    fleet.serve()
+    fleet.expect("r-ov1", "refused", "override", "a planted override from a seat outside request-override")
+    assert "request-override" in fleet.result("r-ov1", "detail")
+    assert fleet.claude_calls() == "", "nothing was launched"
+
+
+# ================================================================= the values
+
+BAD = [
+    pytest.param("--model", "gpt-5", id="model-unknown"),
+    pytest.param("--model", "OPUS", id="model-case"),
+    pytest.param("--effort", "max", id="effort-max"),
+    pytest.param("--effort", "ultra", id="effort-unknown"),
+    pytest.param("--compact-pct", "0", id="pct-0"),
+    pytest.param("--compact-pct", "101", id="pct-101"),
+    pytest.param("--compact-pct", "5.5", id="pct-fraction"),
+    pytest.param("--compact-pct", "abc", id="pct-text"),
+    pytest.param("--compact-pct", "-5", id="pct-negative"),
+]
+
+
+@pytest.mark.parametrize("flag,value", BAD)
+def test_a_bad_value_is_refused_at_request(fleet, flag, value):
+    r = fleet.request("up", SEAT, "--reason", "r", flag, value, "--as", DIRECTOR)
+    assert r.status != 0 and not fleet.queued() and flag in r.out, r
+
+
+@pytest.mark.parametrize("flag,value", BAD)
+def test_a_bad_value_is_refused_by_the_runner(fleet, flag, value):
+    key = "override_" + flag[2:].replace("-", "_")
+    _plant(fleet, "r-ov2", "up", SEAT, **{key: value})
+    fleet.serve()
+    fleet.expect("r-ov2", "refused", "override", "a planted bad %s %s" % (flag, value))
+    assert fleet.claude_calls() == ""
+
+
+@pytest.mark.parametrize("flag,value", BAD)
+def test_a_bad_value_is_refused_by_the_launcher_itself(fleet, flag, value):
+    env = dict(RUNNER, **{"FLEET_VERB_OVERRIDE_" + flag[2:].upper().replace("-", "_"): value})
+    r = fleet.fc("up", SEAT, env=env)
+    assert r.status != 0 and "NOT applied" in r.out and fleet.claude_calls() == "", r
+
+
+@pytest.mark.parametrize("model", ["haiku", "sonnet", "opus", "fable", "opus[1m]", "fable[1m]"])
+def test_each_tier_including_fable_is_accepted(fleet, model):
+    r = fleet.request("up", SEAT, "--reason", "r", "--model", model, "--as", DIRECTOR)
+    assert r.status == 0, (model, r)
+
+
+@pytest.mark.parametrize("effort", ["low", "medium", "high", "xhigh"])
+def test_each_effort_level_is_accepted(fleet, effort):
+    assert fleet.request("up", SEAT, "--reason", "r", "--effort", effort, "--as", DIRECTOR).status == 0
+
+
+@pytest.mark.parametrize("pct", ["1", "50", "100"])
+def test_the_percent_bounds_are_accepted(fleet, pct):
+    assert fleet.request("up", SEAT, "--reason", "r", "--compact-pct", pct, "--as", DIRECTOR).status == 0
+
+
+def test_a_declared_model_is_accepted(fleet):
+    rec = fleet.T / "rec-odd.yaml"
+    rec.write_text((fleet.S / "rec.yaml").read_text().replace("canonicalLaunchModel: opus\n", "canonicalLaunchModel: odd-model\n", 1))
+    fleet.mp.setenv("FLEET_RECORD", str(rec))
+    assert fleet.request("up", SEAT, "--reason", "r", "--model", "odd-model", "--as", DIRECTOR).status == 0
+
+
+@pytest.mark.parametrize("verb", ["resume", "down", "init"])
+def test_a_verb_that_launches_no_fresh_session_takes_no_flag(fleet, verb):
+    r = fleet.request(verb, SEAT, "--reason", "r", "--effort", "high", "--as", DIRECTOR)
+    assert r.status == 2 and "only on up or refresh" in r.out and not fleet.queued(), (verb, r)
+
+
+def test_the_launcher_refuses_an_override_on_a_resume(fleet):
+    fleet.stopped_row("ov000001", "beta-canonical"); fleet.transcript("ov000001", "ended")
+    r = fleet.fc("resume", "beta-canonical", env=dict(RUNNER, FLEET_VERB_OVERRIDE_EFFORT="high"))
+    assert r.status != 0 and "up or refresh" in r.out and fleet.claude_calls() == "", r
+
+
+# ================================================================= the launch
+
+def test_up_carries_each_flag_in_argv_and_settings(seated):
+    f = seated
+    _plant(f, "r-ov3", "up", SEAT, override_model="fable", override_effort="xhigh", override_compact_pct="60")
+    f.serve()
+    f.expect("r-ov3", "done", "", "an up with all three overrides is served")
+    argv = _argv(f)
+    assert _after(argv, "--model") == "fable" and argv.count("--model") == 1, argv
+    s = _settings(f)
+    assert s["effortLevel"] == "xhigh", "the seat file's low is overridden: %s" % s
+    assert s["env"]["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"] == "60" and s["env"]["KEEP"] == "me", s
+    assert s["env"]["CLAUDE_CODE_TMPDIR"], "the launcher's own scratch root stands: %s" % s
+
+
+def test_each_flag_alone_leaves_the_others_as_declared(seated):
+    f = seated
+    for rid, key, val in (("r-a", "override_model", "sonnet"), ("r-b", "override_effort", "high"),
+                          ("r-c", "override_compact_pct", "40")):
+        _plant(f, rid, "up", SEAT, **{key: val})
+        f.serve()
+        f.expect(rid, "done", "", "only %s" % key)
+        argv, s = _argv(f), _settings(f)
+        assert _after(argv, "--model") == ("sonnet" if key == "override_model" else "opus"), (key, argv)
+        assert s["effortLevel"] == ("high" if key == "override_effort" else "low"), (key, s)
+        assert s["env"]["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"] == ("40" if key == "override_compact_pct" else "70"), (key, s)
+        fleet_down(f)
+
+
+def fleet_down(f):
+    """Forget the started session so the next `up` of the same seat is served."""
+    f.agents.write_text("[]")
+
+
+def test_the_next_launch_without_flags_uses_the_declared_values_and_nothing_was_written(seated):
+    f = seated
+    before = (f.seat_file.read_text(), f.record.read_text())
+    _plant(f, "r-ov4", "up", SEAT, override_model="fable", override_effort="xhigh", override_compact_pct="60")
+    f.serve()
+    f.expect("r-ov4", "done", "", "the overridden launch")
+    assert (f.seat_file.read_text(), f.record.read_text()) == before, "the seat file and the manifest are untouched"
+    fleet_down(f)
+    _plant(f, "r-ov5", "up", SEAT)
+    f.serve()
+    f.expect("r-ov5", "done", "", "the following launch")
+    argv, s = _argv(f), _settings(f)
+    assert _after(argv, "--model") == "opus", argv
+    assert s["effortLevel"] == "low" and s["env"]["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"] == "70", s
+
+
+def test_with_no_seat_file_the_override_still_lands_in_the_settings(fleet):
+    _plant(fleet, "r-ov6", "up", SEAT, override_effort="medium", override_compact_pct="55")
+    fleet.serve()
+    fleet.expect("r-ov6", "done", "", "an up with no seat file")
+    s = _settings(fleet)
+    assert s["effortLevel"] == "medium" and s["env"]["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"] == "55", s
+
+
+def test_without_an_override_the_launch_has_no_effort_or_percent_of_its_own(fleet):
+    _plant(fleet, "r-ov7", "up", SEAT)
+    fleet.serve()
+    s = _settings(fleet)
+    assert "effortLevel" not in s and "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE" not in s.get("env", {}), s
+
+
+def test_refresh_carries_the_override(fleet):
+    fleet.live_row("ov000002", "beta-canonical", "done", "s-ov2"); fleet.transcript("s-ov2", "ended")
+    _plant(fleet, "r-ov8", "refresh", "beta-canonical", override_model="sonnet", override_effort="high")
+    fleet.serve()
+    fleet.expect("r-ov8", "done", "", "a refresh with an override")
+    argv = _argv(fleet)
+    assert _after(argv, "--model") == "sonnet" and _settings(fleet)["effortLevel"] == "high", argv
+
+
+def test_an_override_in_the_environment_of_a_hand_typed_up_is_ignored(fleet):
+    fleet.fc("up", SEAT, env={"FLEET_VERB_OVERRIDE_MODEL": "fable", "FLEET_VERB_OVERRIDE_EFFORT": "xhigh"})
+    assert _after(_argv(fleet), "--model") == "opus" and "effortLevel" not in _settings(fleet)
+
+
+def test_no_launch_passes_the_fable_opt_in(fleet):
+    assert "CLAUDE_FABLE_OPTIN" not in TOOL.read_text() and "CLAUDE_FABLE_OPTIN" not in fleet.q.__file__ and \
+        "CLAUDE_FABLE_OPTIN" not in Path(fleet.q.__file__).read_text()
+
+
+# ================================================================= ad hoc and the audit
+
+def test_adhoc_still_refuses_fable(fleet):
+    for model in ("fable", "fable[1m]", "claude-fable-5"):
+        assert fleet.q.adhoc_model_problem(model), model
+    assert not fleet.q.override_model_problem("fable"), "(control) the override accepts it"
+
+
+def test_the_audit_line_names_each_override(fleet):
+    _plant(fleet, "r-ov9", "up", SEAT, override_model="fable", override_effort="xhigh", override_compact_pct="60")
+    fleet.serve()
+    e = audit_for(fleet, "r-ov9")[0]
+    assert (e["override_model"], e["override_effort"], e["override_compact_pct"]) == ("fable", "xhigh", "60"), e
+    assert fleet.result("r-ov9", "override_effort") == "xhigh"
+
+
+def test_the_audit_line_of_a_plain_request_names_none(fleet):
+    _plant(fleet, "r-ov10", "up", SEAT)
+    fleet.serve()
+    assert not [k for k in audit_for(fleet, "r-ov10")[0] if k.startswith("override")]
+
+
+def test_help_documents_the_flags_and_the_key(fleet):
+    h = fleet.fc("help").out
+    for word in ("--model TIER", "--effort LEVEL", "--compact-pct N", "request-override", "xhigh"):
+        assert word in h, word
+
+
+def test_the_effort_list_cites_its_source(fleet):
+    src = Path(fleet.q.__file__).read_text()
+    assert "https://code.claude.com/docs/en/settings-reference.md" in src
+    assert fleet.q.EFFORT_LEVELS == ("low", "medium", "high", "xhigh")
+
+
+if __name__ == "__main__":
+    workers = os.environ.get("DOTFILES_SUITE_WORKERS") or str(min(8, os.cpu_count() or 2))
+    base = tempfile.mkdtemp(prefix="fco-basetemp-", dir=fcq.ORIGINAL_TMP)
+    try:
+        status = pytest.main([__file__, "-q", "-p", "no:cacheprovider", "--basetemp", base,
+                              "-n", workers, *sys.argv[1:]])
+    finally:
+        import shutil
+        shutil.rmtree(base, ignore_errors=True)
+    sys.exit(status)
