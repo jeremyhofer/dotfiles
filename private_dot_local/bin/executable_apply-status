@@ -22,7 +22,8 @@ trim cannot lose a line). One line per event, seven tab-separated columns:
     4 event     start | skipped | refused | deployed | post-start | post-pass | post-FAIL | dry-run |
                 by-hand | targeted
     5 head      the source checkout's short HEAD, `-dirty` appended when its working tree has
-                changes (what an apply deploys), or `unknown` when git cannot say
+                changes (what an apply deploys; an untracked sandbox placeholder, which holds no
+                work, is not a change, as for `land`), or `unknown` when git cannot say
     6 source    the source checkout's directory (so `status` can compare its HEAD now)
     7 detail    free text; tabs and newlines are replaced by spaces
 
@@ -113,6 +114,7 @@ import json
 import os
 import re
 import socket
+import stat
 import subprocess
 import sys
 import time
@@ -210,12 +212,52 @@ def git_head(source):
 
     try:
         head = git("rev-parse", "--short", "HEAD")
-        dirty = git("status", "--porcelain")
+        dirty = changes(source, env)
     except (OSError, subprocess.SubprocessError):
         return "unknown"
     if not head or dirty is None:
         return "unknown"
     return head + "-dirty" if dirty else head
+
+
+def changes(source, env):
+    """Does the working tree at SOURCE differ from HEAD's tree, as an apply would deploy it? Every
+    staged, unstaged or untracked entry counts, except an untracked sandbox placeholder. An apply
+    deploys untracked files too, so only a placeholder, which holds no work, is left out. The rule
+    is land's (private_dot_local/bin/executable_land), and so is the list; a test holds them
+    equal. None when git cannot say."""
+    out = subprocess.run(["git", "-C", source, "status", "--porcelain=v1", "-z",
+                          "--untracked-files=all"], env=env, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True,
+                         timeout=30)
+    if out.returncode != 0:
+        return None
+    for entry in out.stdout.split("\0"):
+        if entry and (entry[:2] != "??" or not placeholder(source, entry[3:])):
+            return True
+    return False
+
+
+# The names a Claude Code sandbox masks with a placeholder, as a path ending: a file of this name
+# at any depth. The same list as land's PLACEHOLDER_NAMES.
+PLACEHOLDER_NAMES = (".bashrc", ".bash_profile", ".zshrc", ".zprofile", ".profile", ".gitconfig",
+                     ".gitmodules", ".ripgreprc", ".mcp.json", ".claude/settings.json",
+                     ".claude/settings.local.json")
+
+
+def placeholder(root, name):
+    """Is untracked NAME a sandbox placeholder? A device file of any name (git cannot add one), or
+    a regular file that is empty, has no write bit for anyone, and has a masked name."""
+    path = os.path.join(root, name)
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    if stat.S_ISCHR(st.st_mode) or stat.S_ISBLK(st.st_mode):
+        return True
+    if not any(name == p or name.endswith("/" + p) for p in PLACEHOLDER_NAMES):
+        return False
+    return stat.S_ISREG(st.st_mode) and st.st_size == 0 and not st.st_mode & 0o222
 
 
 def flat(text):

@@ -141,6 +141,84 @@ def test_append_marks_a_dirty_tree(e):
     assert e.lines()[0].split("\t")[4] == e.head(src) + "-dirty"
 
 
+def empty_read_only(path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("")
+    path.chmod(0o444)
+
+
+def test_untracked_sandbox_placeholders_do_not_mark_a_tree_dirty(e):
+    """A Claude Code sandbox masks protected names with empty files that have no write bit, at
+    the root and in untracked directories. They hold no work, so the head stays clean, as `land`
+    and `worktree-removable` read the same tree."""
+    src = e.repo()
+    for name in (".bashrc", ".bash_profile", ".gitconfig", ".claude/settings.json", "sub/.profile"):
+        empty_read_only(src / name)
+    assert e.run("head", str(src)).stdout.strip() == e.head(src)
+    e.run("append", "--source", str(src), "base", "start")
+    assert e.lines()[0].split("\t")[4] == e.head(src)
+
+
+@pytest.mark.parametrize("name,content,mode", [
+    (".bashrc", "", 0o644),             # writable: a real file someone may still write
+    (".zshrc", "export X=1\n", 0o444),  # not empty: it holds content
+    ("notes.txt", "", 0o444),           # empty and read-only, but not a masked name
+    ("x.bashrc", "", 0o444),            # a masked name only as a suffix of the file name
+    ("sub/new.txt", "x\n", 0o644),      # a real untracked file in an untracked directory
+])
+def test_an_untracked_file_that_is_not_a_placeholder_still_marks_it_dirty(e, name, content, mode):
+    """An apply deploys untracked files too, so any one that holds work keeps the mark."""
+    src = e.repo()
+    empty_read_only(src / ".gitconfig")
+    (src / name).parent.mkdir(parents=True, exist_ok=True)
+    (src / name).write_text(content)
+    (src / name).chmod(mode)
+    assert e.run("head", str(src)).stdout.strip() == e.head(src) + "-dirty"
+
+
+def test_a_tracked_change_beside_placeholders_still_marks_it_dirty(e):
+    src = e.repo()
+    empty_read_only(src / ".bashrc")
+    (src / "f").write_text("changed\n")
+    assert e.run("head", str(src)).stdout.strip() == e.head(src) + "-dirty"
+
+
+def load(path: Path, name: str):
+    import importlib.machinery
+    import importlib.util
+    loader = importlib.machinery.SourceFileLoader(name, str(path))
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(mod)
+    return mod
+
+
+def test_an_untracked_device_file_does_not_mark_a_tree_dirty(e, monkeypatch):
+    """The other form a placeholder takes: a character device (/dev/null) of any name. A test
+    cannot make one, so os.lstat reports an empty file as one, in-process."""
+    import stat
+    src = e.repo()
+    (src / "anything").write_text("")
+    devices = {str(src / "anything")}
+    real = os.lstat
+
+    def lstat(path, *a, **k):
+        st = real(path, *a, **k)
+        if os.fspath(path) in devices:
+            return os.stat_result((stat.S_IFCHR | 0o666, *tuple(st)[1:]))
+        return st
+
+    mod = load(TOOL, "apply_status_device")
+    assert mod.git_head(str(src)) == e.head(src) + "-dirty"
+    monkeypatch.setattr(os, "lstat", lstat)
+    assert mod.git_head(str(src)) == e.head(src)
+
+
+def test_the_placeholder_names_are_lands():
+    """apply-status applies land's rule, so the two lists must not drift apart."""
+    land = load(HERE.parent / "private_dot_local" / "bin" / "executable_land", "land_names")
+    assert load(TOOL, "apply_status_names").PLACEHOLDER_NAMES == land.PLACEHOLDER_NAMES
+
+
 def test_append_marks_a_source_that_is_not_a_repository_unknown(e):
     plain = e.tmp / "plain"
     plain.mkdir()
