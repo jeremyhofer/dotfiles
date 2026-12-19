@@ -198,7 +198,8 @@ not an alias; `whence -w <name>` says what a name is. Full text: `references/ali
 
 `> /tmp/out.txt` fails with `read-only file system: /tmp/out.txt`. The sandbox gives each session a
 writable scratch directory in `$TMPDIR`; write there (`"$TMPDIR/out.txt"`), and pass it to tools that
-take a temp-directory flag. The most frequent trap here, and avoidable.
+take a temp-directory flag. The most frequent trap here, and avoidable. A background job's launch
+text may name `$CLAUDE_JOB_DIR/tmp`; the sandbox refuses that folder too, so use `$TMPDIR` there.
 
 ## 15. LOUD — prose inside single quotes ends at its first apostrophe
 
