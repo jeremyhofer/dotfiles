@@ -32,6 +32,21 @@ Entries are newest first.
 
 ---
 
+## 2026-12-19 (`writing-lint` reports a Vale failure, and the commit is refused; nothing to do)
+
+Nothing to do. A machine where Vale checks the staged markdown sees no change.
+
+- `writing-lint` now names Vale's own error when Vale checks nothing, such as when it rejects its
+  config. It prints the error's `Text` and `Code` and exits 1. Before, it printed `{` as the reason,
+  then "0 alerts", and exited 0, so an unchecked file read as a clean one. A report of alerts still
+  exits 0, and a machine without Vale still gets one line and exit 0.
+- The base's `.githooks/pre-commit` now refuses a commit when `writing-lint --staged` exits nonzero.
+  Alerts still refuse nothing. Without Vale, the commit goes on, as before.
+- `register-lint`: a `dropped` entry owes no `**Proof:**` line. `no-proof` reads `done` entries only.
+- The start file gains two sentences: line 15 states least access, and line 30 says replies are
+  sometimes read aloud on a phone. Skill `parking-and-handoff`: a session decides what becomes of its
+  own subagents at a park, and reports it.
+
 ## 2026-12-19 (`register-lint`: the new form's last checks before a move; nothing to do)
 
 Nothing to do. No register is in the new form yet, so no register gains a finding. A register that moves

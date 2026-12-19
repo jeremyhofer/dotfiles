@@ -55,13 +55,17 @@ every turn of a background session. Update the tracker before the commit.
    so in its tracker entry; then `ExitWorktree` either way. Left undecided, the stop can fail
    (`references/refresh-stop-and-close.md`, "A worktree wedges the stop").
 
-   **Audit what this session leaves running, report it, and ask**; never decide its fate silently.
-   List its subagents (`ListAgents` where it exists; peers are not yours to stop), its background
-   jobs, work dispatched to a peer still expected to report, and every watch it promised a peer (the
-   tracker entry names each). Mark each meaningful work or residue. Kill residue, orphans, and
-   anything at a natural stopping point; let meaningful work run when the park only protects the
-   session against a usage limit. When a refresh or a stop follows this park, wait for your subagents or stop them first, because it ends them. Wait for one whose result you need; stop the others, because the fresh session can't reach them. **State the audit's limit:** the Bash sandbox hides other processes
-   from `ps`, so the list is what the session started, not proof the machine is quiet.
+   **Audit what this session leaves running, decide what becomes of each, and report it**; never
+   decide its fate silently. List its subagents (`ListAgents` where it exists; peers are not yours
+   to stop), its background jobs, work dispatched to a peer still expected to report, and every
+   watch it promised a peer (the tracker entry names each). Mark each meaningful work or residue.
+   Kill residue, orphans, and anything at a natural stopping point; let meaningful work run when the
+   park only protects the session against a usage limit. You may stop a subagent whose result you
+   no longer need. Park only when that is safe. When a refresh or a stop follows this park, wait
+   for your subagents or stop them first, because it ends them. Wait for one whose result you need;
+   stop the others, because the fresh session can't reach them. **State the audit's limit:** the
+   Bash sandbox hides other processes from `ps`, so the list is what the session started, not proof
+   the machine is quiet.
 
    **Then audit what this session made and leaves behind:** each worktree, pushed branch and scratch
    tree outside its temporary root. Remove each once the work that needed it has landed, in this
