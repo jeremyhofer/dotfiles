@@ -171,7 +171,7 @@ WHAT IT CHECKS IN THE NEW FORM -- blocking, where the register directory holds e
                        initiative folder named for an archived entry is accepted. `old/` is neither
                        `closed/` nor the legacy `archive/`. Only its entries are read: a file
                        `<ID>-<slug>.md` or one with an `id:` line directly in `old/` or
-                       `old/closed/`, and a folder named by an id directly in `old/`. No deeper
+                       `old/closed/`, and an entry folder (with `state.md`) directly in `old/`. No deeper
                        file, and no other name (`SHA-256.md`), is an id.
     --draft only (the part-number and part-tasks rules also apply to a draft):
     draft-from         a task line containing `From <ID>` that does not end `From <old id>, task <n>.`
@@ -1509,10 +1509,9 @@ def archive_entries(root):
             continue
         for p in sorted(sub.iterdir()):
             if p.is_dir():
-                if place == "old" and re.match(r"^[A-Z][A-Z0-9]*-\d+$", p.name):
-                    st = p / "state.md"
-                    status = status_of(st.read_text(encoding="utf-8", errors="replace"))[0] \
-                        if st.is_file() else None
+                st = p / "state.md"
+                if place == "old" and ENTRY_DIR_RE.match(p.name) and st.is_file():
+                    status = status_of(st.read_text(encoding="utf-8", errors="replace"))[0]
                     out.append({"ids": {p.name}, "id": p.name, "status": status, "place": place,
                                 "path": p, "name_digits": None})
                 continue
@@ -1531,9 +1530,10 @@ def archive_entries(root):
                 if m and front_id is None:
                     front_id = m.group(1)
                     ids.add(front_id)
-                m = re.match(r"^status:\s*['\"]?([A-Za-z]+)", line)
-                if m and status is None and head and head[0].startswith("---"):
-                    status = m.group(1).lower()
+            if ids:
+                # The status is the frontmatter's own, never a `status:` line in the body.
+                raw = Entry(p, "closed").meta.get("status", "").strip("'\" ").lower()
+                status = raw or None
             if ids:
                 out.append({"ids": ids, "id": front_id or sorted(ids)[0], "status": status,
                             "place": place, "path": p,
@@ -1698,7 +1698,8 @@ def check_intent(root, infos):
                  "INTENT.md`, with `## Now`, `## Next` and `## Later`, one `- <id>: <title>` line "
                  "for each open entry that is not standing.")]
     listed, group, groups = [], None, set()
-    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+    text = outside_fences(path.read_text(encoding="utf-8", errors="replace"))
+    for line in text.splitlines():
         h = re.match(r"^##\s+(.*?)\s*#*\s*$", line)
         if h:
             group = h.group(1).strip().lower()

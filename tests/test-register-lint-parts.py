@@ -927,6 +927,33 @@ def test_id_shaped_names_inside_old_entries_do_not_count_as_ids(tmp_path):
     clean(lint(str(reg)))
 
 
+
+@pytest.mark.parametrize("name", ["XYZ-123.md", "XYZ-123.txt", "XYZ-0123", "XYZ-0123.d"])
+def test_an_id_shaped_name_that_is_no_entry_does_not_count(tmp_path, name):
+    # A file with no slug and no `id:` line, or a folder with no state.md, is not an entry.
+    reg = make(tmp_path, entries=("ABC-0201",))
+    old = archive(reg)
+    if "." in name and not name.endswith(".d"):
+        (old / name).write_text("a note\n")
+    else:
+        (old / name).mkdir()
+    clean(lint(str(reg)))
+
+
+def test_a_status_line_in_the_body_is_not_the_old_entrys_status(tmp_path):
+    reg = mapped_archive(tmp_path, "ABC-0101 ABC-0103\n")
+    (reg / "old" / "ABC-0106-x.md").write_text("---\nid: ABC-0106\ntitle: t\n---\nstatus: active\n")
+    (reg / "old" / "ABC-0107-y.md").write_text("id: ABC-0107\nstatus: active\n")
+    clean(lint(str(reg)))
+
+
+def test_intent_lines_and_groups_in_a_fence_do_not_count(tmp_path):
+    reg = make(tmp_path)
+    (reg / "INTENT.md").write_text("## Now\n\n## Next\n\n```\n## Later\n\n- ABC-0001: x\n```\n")
+    r = lint(str(reg))
+    refused(r, "intent-missing")
+    refused(r, "intent-absent")
+
 def test_a_foreign_entry_at_the_archive_top_still_counts(tmp_path):
     reg = make(tmp_path, entries=("ABC-0201",))
     old = archive(reg)

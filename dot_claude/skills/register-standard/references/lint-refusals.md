@@ -40,9 +40,11 @@ a status, and no `Done when:` and no parts. Its `Status:` line says how often it
 - `intent-twice`: an entry has two lines under Now, Next and Later.
 - `map-missing`: an entry of the archive `old/` with an open status has no line in `old/MAP.md`.
   A line covers it when it names the id whole, as `register show` reads the map: `ABC-0007` is not
-  `ABC-00071`. The status is the entry's own, in `old/` or `old/closed/`; one with none is skipped.
+  `ABC-00071`. The status is the entry's own frontmatter's (a folder's `Status:`), in `old/` or
+  `old/closed/`; one with none is skipped.
   An archive entry is a file `<id>-<slug>.md`, or one with an `id:` line, directly in either
-  folder. So is a folder named by an id directly in `old/`. No other name there is an id.
+  folder. So is an entry folder, with its `state.md`, directly in `old/`. No other name there is
+  an id.
 - `id-reused`: an entry has the id of one in the archive `old/`.
 - `id-integrity`: the entries and the archive carry more than one prefix.
 - `active-limit`: a seat has more active entries than its limit. The limit is the fleet record's
