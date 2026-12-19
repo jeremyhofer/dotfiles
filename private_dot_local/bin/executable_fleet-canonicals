@@ -190,12 +190,16 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
       reported as a copy, with nothing closed and no step named that would close the original
       (`down <name>` stops every row of the name). --fork is the deliberate copy: a new session
       id, the transcript copied, carrying every option `up` passes (name, Remote Control, the
-      model, context flags, a new scratch root); closing the old rows is part of --fork. A seat with a
-      listed row whose id is not a string (a missing or null id counts) is refused, wake, fork and
-      dry run alike, since this tool cannot close such a row by id; a running seat is named as
-      running first. Such a row that appears after the launch is a copy to a wake, and a fork
-      leaves it listed and says it may be running. A fork shows
-      the seat's unseen answers (asks) in its start text but never marks them shown; the next start does.
+      model, context flags, a new scratch root); closing the old rows is part of --fork. A
+      seat with a listed row whose id is not a string (a missing or null id counts) is
+      refused, wake, fork and dry run alike: such an id cannot be told from another row's, a
+      glob for its transcript can match another seat's, and it cannot be closed by id. This
+      tool has no step that removes such a row. A seat whose newest row with a string id is
+      running is named as running before that refusal. Such a row that appears after the
+      start's read counts as a copy to a wake only once the wait runs out with the woken
+      session unseen; a fork leaves it listed and says it may be running. A fork shows the
+      seat's unseen answers (asks) in its start text but never marks them shown; the next
+      start does.
       FLEET_RESUME_WAIT (seconds) overrides how long either path waits for the result.
 
   list              every canonical the fleet record declares, with what it owns and where it
@@ -7185,7 +7189,8 @@ def cmd_resume(args: list) -> int:
     old_id = newest_id(json_rows, name, ())
     old_pid = first_pid_of(json_rows, old_id) if old_id else ""
     self_pid = self_pid_from_rows(json_rows)
-    # The live check comes first, so a running seat is named as running whatever else is listed for it.
+    # The live check comes first, so a seat whose newest row with a string id is running is named as running
+    # whatever else is listed for it. A running row whose id is not a string is refused below like any such row.
     # self_row_ids, first_pid_of and self_pid_from_rows take a listing that holds a row whose id is not a string.
     if old_id and ((old_pid and signal_pid(old_pid, 0)) or old_id in self_row_ids(json_rows)):
         # REFUSED UNCONDITIONALLY, including under --fork, and for the wake too: a resume of a live session
@@ -7215,9 +7220,9 @@ def cmd_resume(args: list) -> int:
            if isinstance(r, dict) and r.get("name") == name and not isinstance(r.get("id"), str)]
     if odd:
         err("REFUSED %-24s a listed row's id is not a string (%s); a missing or null id counts. Nothing is "
-            "woken, forked or closed. This tool cannot close such a row by id, and the row may be a running "
-            "session. Find it with `claude agents --all --json`, and retry once it is no longer listed\n"
-            % (name, json.dumps(odd[0], separators=(",", ":"))))
+            "woken, forked or closed. The row may be a running session, and this tool has no step that "
+            "removes a row with no string id. Find it with `claude agents --all --json`; if it stays listed, "
+            "take it to the human\n" % (name, id_text(odd[0])))
         return 1
     if not old_id:
         die("resume: no session listed for '%s' -- nothing to resume. Use `up` to launch it as the fleet "
@@ -7373,12 +7378,13 @@ def cmd_resume(args: list) -> int:
             err(bad)
         else:
             for r in newest_first(rows, name):
-                if jq_str(r.get("id")) == new_id:     # the new session, a row not listed before the launch, is never closed
-                    continue
                 if not isinstance(r.get("id"), str):
-                    # Listed only since the start's refusal: an id that is not a string cannot be closed by id.
+                    # Listed only since the start's read: an id that is not a string cannot be closed by id. The
+                    # type is checked first, so the number 9 is never taken for the new session's "9".
                     out("leave    %-24s id %s is not a string; left listed, and it may be a running session\n"
-                        % (name, json.dumps(r.get("id"), separators=(",", ":"))))
+                        % (name, id_text(r.get("id"))))
+                    continue
+                if r.get("id") == new_id:     # the new session, a row not listed before the launch, is never closed
                     continue
                 pid, ident = pid_id("%s %s" % (row_pid(r) or "-", jq_str(r.get("id"))))
                 if not ident:
@@ -7390,9 +7396,45 @@ def cmd_resume(args: list) -> int:
     return 0
 
 
-def copy_id_text(ident) -> str:
-    """A listed id as the wake's copy line names it: a string as it is, any other value as its JSON text."""
+def id_text(ident) -> str:
+    """A listed id as `resume`'s lines name it (the refusal, the fork's "leave" line, the wake's copy line): a
+    string as it is, any other value as its JSON text. Unlike jq_str, the JSON text escapes non-ASCII, so an
+    id that is not a string and holds a lone surrogate (a `\\ud800` escape in the listing) prints instead of
+    raising. A string id is returned as it is, so this guards only ids that are not strings. The guard matters
+    on stdout, where the "leave" and copy lines go: the refusal goes to stderr, which escapes such text."""
     return ident if isinstance(ident, str) else json.dumps(ident, separators=(",", ":"))
+
+
+def and_list(items: list) -> str:
+    """`a`, `a and b`, `a, b and c`."""
+    return items[0] if len(items) == 1 else "%s and %s" % (", ".join(items[:-1]), items[-1])
+
+
+def copy_line(name: str, row_id: str, copies: list, sids: list) -> str:
+    """The wake's line for a copy: COPIES are the new rows' ids, newest first; SIDS, used only when no new row
+    is listed, the session ids of the new pid records. It says the wake closed no row, and names no step that
+    closes: `down <name>` stops every row of the name, the original among them, and would pass an id that is
+    not a string to `claude rm` as its JSON text."""
+    head = "copy     %-24s the wake started " % name
+    tail = "; id %s did not come back. Nothing was closed" % row_id
+    odd = any(not isinstance(i, str) for i in copies)
+    if len(copies) > 1:
+        return (head + "%d new rows, ids %s" % (len(copies), and_list([id_text(i) for i in copies])) + tail
+                + "%s. Find them with `claude agents --all --json`, and decide which to keep\n"
+                % (", and this tool cannot close a row whose id is not a string" if odd else ""))
+    if copies and odd:
+        return (head + "a COPY as id %s" % id_text(copies[0]) + tail + ", and this tool cannot close a row whose "
+                "id is not a string. Find it with `claude agents --all --json`\n")
+    if copies:
+        return (head + "a COPY as id %s" % copies[0] + tail + ": decide which to keep (`claude agents --all "
+                "--json` lists both)\n")
+    if len(sids) > 1:
+        return (head + "%d copies: pid records name them under session ids %s, and the listing may not show them "
+                "yet" % (len(sids), and_list([jq_str(s) for s in sids])) + tail + ": decide which to keep "
+                "(`claude agents --all --json` lists each copy once it shows it)\n")
+    return (head + "a COPY: a pid record names it under session id %s, and the listing may not show it yet"
+            % jq_str(sids[0]) + tail + ": decide which to keep (`claude agents --all --json` lists the copy "
+            "once it shows it)\n")
 
 
 def fresh_pid_records(name: str) -> list:
@@ -7430,7 +7472,8 @@ def wake_in_place(name: str, row_id: str, sid: str, uuid: str, src_cwd: str, pro
     # these sets. SINCE is when the launch started: a pid record begun at or after it is the process this
     # wake started.
     update_checkout(name)
-    known = {r.get("id") for r in rows if isinstance(r, dict) and r.get("name") == name and isinstance(r.get("id"), str)}
+    # The start's refusal left only string ids for the name in ROWS, so every id here can be hashed.
+    known = {r.get("id") for r in rows if isinstance(r, dict) and r.get("name") == name}
     known_sids = {d.get("sessionId") for d in fresh_pid_records(name)}
     since_ms = int(time.time() * 1000)
     out("waking   %-24s id %s in place (same session id and transcript, its saved launch options)\n" % (name, row_id))
@@ -7464,23 +7507,17 @@ def wake_in_place(name: str, row_id: str, sid: str, uuid: str, src_cwd: str, pro
                 done()
             return 0
         now = agents_json()
-        # A row whose id is not a string is a copy: the start's refusal left no such row for the name, so it
-        # was listed only since the launch. It is reported by its id's JSON text, and nothing closes it.
+        # A new row is one not listed at the start's read; a row whose id is not a string is new, as the start's
+        # refusal left no such row for the name. Such a row counts as a copy only once the wait has run out, as
+        # it may be the woken session listed before its pid record is written: whether Claude Code lists a
+        # starting session with no string id was not checked.
         fresh = [r.get("id") for r in newest_first(now, name)
                  if not isinstance(r.get("id"), str) or r.get("id") not in known] if now else []
+        copies = [i for i in fresh if isinstance(i, str) or waited >= limit]
         fresh_sids = [d.get("sessionId") for d in recs if d.get("sessionId") != sid and d.get("sessionId") not in known_sids
                       and is_number(d.get("startedAt")) and d["startedAt"] >= since_ms]
-        if fresh or fresh_sids:
-            # The line names no step that closes: `down <name>` stops every row of the name, the original
-            # among them, and would pass an id that is not a string to `claude rm` as its JSON text.
-            if fresh and not isinstance(fresh[0], str):
-                then = ("Nothing was closed, and this tool cannot close a row whose id is not a string. Find it with "
-                        "`claude agents --all --json`")
-            else:
-                then = ("Nothing was closed, and this tool closes neither: decide which to keep (`claude agents --all "
-                        "--json` lists both)")
-            out("copy     %-24s the wake started a COPY as id %s; id %s did not come back. %s\n"
-                % (name, copy_id_text(fresh[0]) if fresh else jq_str(fresh_sids[0]), row_id, then))
+        if copies or fresh_sids:
+            out(copy_line(name, row_id, copies, fresh_sids))
             return 1
         if waited >= limit:
             break

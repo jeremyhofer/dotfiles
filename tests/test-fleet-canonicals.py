@@ -2687,7 +2687,7 @@ def test_a_wake_is_seen_in_the_pid_records_not_in_a_row_pid(fx, rs):
     rs.pidrec("wake", "someone-else")
     rs.arm(("wake", json.loads((rs.d / "live.json").read_text()), json.loads((rs.d / "all.json").read_text())))
     r = rs.run()
-    chk(r.rc != 0 and "up       " not in r.out and "COPY as id someone-else" in r.out,
+    chk(r.rc != 0 and "up       " not in r.out and "a pid record names it under session id someone-else" in r.out,
         "a pid record for another session id is a copy, not the woken session", "another session's record was taken for the wake (rc=%s): %s" % (r.rc, r.out))
     # (4) Control: the fresh record for the right id is a wake, with no pid field on any row.
     rs.stopped()
