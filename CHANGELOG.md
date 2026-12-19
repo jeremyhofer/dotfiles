@@ -32,6 +32,25 @@ Entries are newest first.
 
 ---
 
+## 2026-12-18 (`worktree-removable` and `apply-suites.py nested-data`; nothing to do)
+
+Nothing to do. Two additions, and no private layer has to supply or change anything for either.
+
+`worktree-removable [REPO...]` (new, `~/.local/bin/worktree-removable`) lists the linked worktrees of each
+repository that may be removed. It removes nothing, fetches nothing and writes nothing. A worktree is
+removable when its tree is clean and its work is elsewhere. That holds in three cases. Its commit is an
+ancestor of the default branch. Every commit of its branch was cherry-picked there. Or `origin` holds its
+commit under its own branch name or any other. A locked worktree and one whose directory is gone are kept. For each removable
+worktree it prints the path, the branch, the reason and the removal command to run; for each kept one, the
+reason. With no argument it reads the current directory's repository.
+
+`python3 tests/apply-suites.py nested-data [ROOT]` runs the nested-data guard on its own, without the suite
+run. It prints each nested chezmoi data file that `pre` would refuse, one per line, under ROOT (default:
+this source tree). Exit 0 when there is none, 1 when there is one, 2 when it cannot answer. An older
+`apply-suites.py` without the command exits 2 with its usage line, so a caller can tell the two apart.
+
+---
+
 ## 2026-12-18 (ACTION: the `kb` tool, its skill and `fleet-repo link` are gone; `canonicalContext:` is gone too)
 
 ACTION for a private layer. The old knowledge base is retired from the base, and so is everything
