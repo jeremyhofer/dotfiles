@@ -121,9 +121,9 @@ def test_folder_rule_refused(tmp_path, name):
 
 
 def test_closed_worked_entry_with_the_pages_proof_label_passes(tmp_path):
-    # The label the page names for a closed entry's proof is the one the check reads.
+    # The label the page names for a done entry's proof is the one the check reads.
     shape = NEW_FORM.split("## The shape the check reads")[1].split("## A worked entry")[0]
-    label = re.search(r"A closed entry adds `(- \*\*Proof:\*\*)`", shape).group(1)
+    label = re.search(r"A `done` entry adds `(- \*\*Proof:\*\*)`", shape).group(1)
     done = {"state.md": sub(STATE, "- **Status:** active", "- **Status:** done")}
     for n in (1, 2, 3):
         done["part-%d.md" % n] = "# ABC-0012.%d: p\n\n- **Status:** done\n- **Done when:** d.\n" % n

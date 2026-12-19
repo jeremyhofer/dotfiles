@@ -745,11 +745,14 @@ def test_proof_line_spellings_pass(tmp_path, line):
     clean(lint(str(closed_entry(tmp_path, proof=line))))
 
 
-@pytest.mark.parametrize("status", ["done", "dropped"])
-def test_closed_entry_without_proof_refused(tmp_path, status):
-    r = lint(str(closed_entry(tmp_path, status, proof=None)))
+def test_done_entry_without_proof_refused(tmp_path):
+    r = lint(str(closed_entry(tmp_path, "done", proof=None)))
     refused(r, "no-proof", "ABC-0001/state.md")
     assert "**Proof:**" in r.stdout and "history/" in r.stdout
+
+
+def test_dropped_entry_owes_no_proof(tmp_path):
+    clean(lint(str(closed_entry(tmp_path, "dropped", proof=None, history=False))))
 
 
 @pytest.mark.parametrize("line", [

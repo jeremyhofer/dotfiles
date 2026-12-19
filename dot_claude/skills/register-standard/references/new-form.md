@@ -149,7 +149,7 @@ until it is done or dropped.
   split into three, each starting with its label: `- **What:**`, `- **Wanted:**`, `- **Goals:**`, `- **Non-goals:**`,
   `- **Agreed:**`, `- **Status:**`, `- **Parts:**` with one sub-line per part, `- **Where it
   stands:**` and `- **Done when:**`. Goals not yet agreed are still written, and
-  `Agreed:` says they are not. A closed entry adds `- **Proof:**`, linking the history day that
+  `Agreed:` says they are not. A `done` entry adds `- **Proof:**`, linking the history day that
   holds its proof.
 - **The status** is the first word of a `Status:` line. The rest is free text, such as
   what line 7 asks of a `blocked` or `held` entry.

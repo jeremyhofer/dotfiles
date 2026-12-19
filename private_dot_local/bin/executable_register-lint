@@ -145,10 +145,10 @@ WHAT IT CHECKS IN THE NEW FORM -- blocking, where the register directory holds e
                        zero), which is not read as a part, so `part-01.md` cannot shadow `part-1.md`.
     state-long         an open entry's `state.md` over 25 lines that are not blank (the standard
                        says about 15). Under --draft, an entry's section plus its heading.
-    no-proof           a `done` or `dropped` entry whose `state.md` has no line starting
+    no-proof           a `done` entry whose `state.md` has no line starting
                        `**Proof:**` (or `- **Proof:**`), outside a fence, with a markdown link to an
                        existing file under the entry's own `history/` (a fragment is dropped).
-                       Folders only: a draft holds no closed entry.
+                       A `dropped` entry owes none. Folders only: a draft holds no closed entry.
     active-limit       a seat holding more `active` entries than its limit. The limit is
                        `canonicalActiveLimit` on the project declaring the seat, read through
                        `fleet-decl` (2 where none). The seats are the register's own (the project
@@ -1432,7 +1432,7 @@ def entry_folders(root):
 
 
 def check_proof(d, state):
-    """A finding when the closed entry in folder `d` has no `**Proof:**` line in `state.md` that
+    """A finding when the done entry in folder `d` has no `**Proof:**` line in `state.md` that
     links to a file under its own `history/`, else None. Links are markdown links, relative to
     the folder; a fragment is dropped."""
     where = "%s/state.md" % d.name
@@ -1451,9 +1451,9 @@ def check_proof(d, state):
                 return None
             missing.append(path)
     if missing:
-        return ("no-proof", where, "%s is closed and its `**Proof:**` line links to %s, which is "
+        return ("no-proof", where, "%s is done and its `**Proof:**` line links to %s, which is "
                 "no file. Link the history day that holds the proof." % (d.name, ", ".join(missing)))
-    return ("no-proof", where, "%s is closed and %s. A closed entry's state.md has a line "
+    return ("no-proof", where, "%s is done and %s. A done entry's state.md has a line "
             "starting `**Proof:**` that links to the file under its `history/` holding the proof, "
             "such as `- **Proof:** [2026-12-18](history/2026-12-18.md)`." % (
                 d.name, "its `**Proof:**` line links into no file under `history/`" if lines
@@ -1476,7 +1476,7 @@ def check_entry_folders(folders):
         out += check_new_entry(
             d.name, state, parts,
             "%s/state.md" % d.name, lambda n, d=d: "%s/part-%d.md" % (d.name, n))
-        if status_of(state)[0] in CLOSED_STATUSES:
+        if status_of(state)[0] == "done":
             finding = check_proof(d, state)
             if finding:
                 out.append(finding)

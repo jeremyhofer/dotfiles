@@ -21,7 +21,7 @@ printed as `[kind] place: message`.
 - `no-tasks`: the current or the next part has no task line.
 - `state-long`: an open entry's `state.md` has more than 25 lines that are not blank. The
   standard's aim is about 15. Under `--draft`, an entry's section counts, with its heading.
-- `no-proof`: a `done` or `dropped` entry's `state.md` has no line starting `**Proof:**` (or
+- `no-proof`: a `done` entry's `state.md` has no line starting `**Proof:**` (or
   `- **Proof:**`) with a markdown link to a file under the entry's own `history/`, or the linked
   file is missing. Only an entry folder is checked for it, not a draft.
 - `part-number`, also: a file `part-*.md` not named `part-<n>.md` with no leading zero, such as
