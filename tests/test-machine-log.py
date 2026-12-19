@@ -565,14 +565,23 @@ def _covers(value, target):
 
 def test_grants_exclude_the_tool_and_never_grant_its_log_folder():
     rows = tomllib.loads(GRANTS.read_text())["sandboxGrants"]
-    mine = [r for r in rows if r["tool"] == "machine-log"]
+    mine = [r for r in rows if r["tool"] == "machine-log" and r["kind"] == "command"]
     assert len(mine) == 1, mine
     r = mine[0]
-    assert r["kind"] == "command" and r["value"] == "machine-log *" and r["inSession"] is True, r
+    assert r["value"] == "machine-log *" and r["inSession"] is True, r
     assert "outside the sandbox" in r["reason"]
+    # The log folder is classified by a row that grants nothing (inSession = false), and no row that
+    # does grant (inSession = true) covers it or any parent.
+    classified = [w for w in rows if w["tool"] == "machine-log" and w["kind"] == "write"]
+    assert [(w["value"], w["inSession"]) for w in classified] == [("~/.local/state/machine-log", False)]
     for w in rows:
-        if w["kind"] == "write":
+        if w["kind"] == "write" and w["inSession"]:
             assert not _covers(w["value"], "~/.local/state/machine-log"), w
+
+
+def test_the_call_log_path_is_written_out_in_the_source():
+    # The grants suite reads the state paths a tool's source names; this one must be visible to it.
+    assert "~/.local/state/machine-log/calls.jsonl" in TOOL.read_text()
 
 
 if __name__ == "__main__":

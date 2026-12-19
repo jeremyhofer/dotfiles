@@ -43,12 +43,11 @@ entries were left out, the first line says how many and why.
 A line is `<ISO time> <SYSLOG_IDENTIFIER>[<_PID>]: <MESSAGE>`, the shape of `journalctl -o short-iso`:
 local time to the second with a colon offset. Control characters in a field are shown escaped.
 
-EVERY CALL IS LOGGED, refusals included, to calls.jsonl in a machine-log folder under the user's local state
-directory (the path is built in log_call, not written out here: the grants suite demands a write row
-for any state path a tool's source names, and this folder must have none): the time, the
+EVERY CALL IS LOGGED, refusals included, to ~/.local/state/machine-log/calls.jsonl: the time, the
 calling seat (from fleet-canonicals' sessions.json, by CLAUDE_CODE_SESSION_ID, else "unknown"), the
 session id, the caller's working directory, the argv and the exit status. The folder is deliberately
-not in any sandbox write grant, so a session cannot edit its own record. A log write failure goes to
+not in any sandbox write grant, so a session cannot edit its own record: its row in
+.chezmoidata/sandbox-grants.toml has inSession = false, which records the folder and grants nothing. A log write failure goes to
 stderr and does not change the exit status.
 
 On a machine with no journalctl (macOS) it says so and exits 2.

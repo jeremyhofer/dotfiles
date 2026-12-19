@@ -283,3 +283,10 @@ kind = "command"
 value = "machine-log *"
 reason = "Shows a session the systemd journal and two status answers (a unit's state, when the timers run). It runs outside the sandbox, because the journal and the user's service manager are out of the sandbox's reach, and that is safe because its input is fixed: four log choices, a window from five words, and a unit name matched whole against the machine's own unit lists. It calls journalctl and systemctl by absolute path under a cleared environment from a fixed folder, and prints only allowlisted fields, never a program's environment or command line. It writes only its own call log, in a folder of its own under the state directory, which is deliberately not granted to any session, so no session can edit it."
 inSession = true
+
+[[sandboxGrants]]
+tool = "machine-log"
+kind = "write"
+value = "~/.local/state/machine-log"
+reason = "Its call log, one line per call. Only the tool writes it, and the tool runs outside the sandbox (the machine-log command row). No session is granted it, so a session cannot edit or empty the record of its own calls."
+inSession = false
