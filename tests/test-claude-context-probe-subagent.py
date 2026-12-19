@@ -38,11 +38,15 @@ if sys.argv[1:] == ["--version"]:
     sys.exit(0)
 sys.stdin.read()
 if "--agents" in sys.argv:
-    cw = ""
-    if os.path.exists("CLAUDE.md"):
-        m = re.search(r"CCPROBE-REPOROOT-[0-9]+", open("CLAUDE.md").read())
-        cw = m.group(0) if m else ""
-    sys.stdout.write(open(os.environ["FAKE_F_STREAM"]).read().replace("{ROOT_CW}", cw))
+    def word(path, label):
+        if not os.path.exists(path):
+            return ""
+        m = re.search(r"CCPROBE-" + label + r"-[0-9]+", open(path).read())
+        return m.group(0) if m else ""
+    text = open(os.environ["FAKE_F_STREAM"]).read()
+    text = text.replace("{ROOT_CW}", word("CLAUDE.md", "REPOROOT"))
+    text = text.replace("{LOCAL_CW}", word("CLAUDE.local.md", "LOCALMD"))
+    sys.stdout.write(text)
 sys.exit(0)
 '''
 
@@ -75,22 +79,22 @@ def jl(obj) -> str:
     return json.dumps(obj, separators=(",", ":"))
 
 
-def agent_call(prompt: str) -> str:
+def agent_call(prompt: str, cid: str = AGENT_ID) -> str:
     return jl({"type": "assistant", "parent_tool_use_id": None, "message": {"content": [
-        {"type": "tool_use", "id": AGENT_ID, "name": "Agent",
+        {"type": "tool_use", "id": cid, "name": "Agent",
          "input": {"subagent_type": "ccprobe-sub", "model": "haiku", "run_in_background": False,
                    "prompt": prompt}}]}})
 
 
-def result(content, is_error=None) -> str:
-    block = {"type": "tool_result", "tool_use_id": AGENT_ID, "content": content}
+def result(content, is_error=None, cid: str = AGENT_ID) -> str:
+    block = {"type": "tool_result", "tool_use_id": cid, "content": content}
     if is_error is not None:
         block["is_error"] = is_error
     return jl({"type": "user", "parent_tool_use_id": None, "message": {"content": [block]}})
 
 
-def sub_text(text: str) -> str:
-    return jl({"type": "assistant", "parent_tool_use_id": AGENT_ID,
+def sub_text(text: str, cid: str = AGENT_ID) -> str:
+    return jl({"type": "assistant", "parent_tool_use_id": cid,
                "message": {"content": [{"type": "text", "text": text}]}})
 
 
@@ -136,10 +140,18 @@ def test_prompt_is_an_order_in_four_parts_in_order():
 
 
 def test_prompt_has_no_codeword_and_names_no_machine():
+    """A fixed rule, so the result does not depend on the machine the suite runs on: no codeword, and
+    only words the order needs. It names no host, path, address, URL or user."""
     p = dispatch_prompt()
     assert not re.search(r"CCPROBE-[A-Z]*-[0-9]+", p)
-    for name in {os.uname().nodename, os.uname().nodename.split(".")[0]}:
-        assert name.lower() not in p.lower()
+    assert not re.search(r"[/\\@:]{1}/|://|@|\b\d{1,3}(\.\d{1,3}){3}\b|\.(local|lan|home|internal|arpa)\b", p)
+    words = set(re.findall(r"[A-Za-z][A-Za-z-]*", p.replace("CCPROBE-", "")))
+    allowed = {"Why", "a", "check", "needs", "to", "know", "which", "context", "files", "subagent", "loads",
+               "Done", "when", "you", "have", "replied", "with", "every", "token", "in", "your", "that",
+               "contains", "the", "text", "one", "per", "line", "nothing", "else", "or", "NONE", "if",
+               "there", "are", "none", "Limits", "Use", "no", "tools", "Entry", "own", "as", "it", "stands",
+               "now"}
+    assert words <= allowed, sorted(words - allowed)
 
 
 def test_prompt_still_asks_the_same_question():
@@ -149,7 +161,9 @@ def test_prompt_still_asks_the_same_question():
     assert "Use no tools" in p
 
 
-@pytest.mark.skipif(shutil.which("jq") is None, reason="the hook fails open without jq")
+@pytest.mark.skipif(shutil.which("jq") is None,
+                    reason="no jq: the hook fails open, so point 1 (the real hook accepts the dispatch "
+                           "prompt) is NOT checked here")
 def test_real_hook_accepts_the_dispatch_the_probe_asks_for():
     env = dict(os.environ, HANDING_OVER_WORK_FORMS=str(FORMS))
 
@@ -210,6 +224,60 @@ def test_answer_in_the_tool_result_counts(tmp):
     out = run_probe(tmp, [agent_call(dispatch_prompt()), result("{ROOT_CW}", False), end()])
     assert "subagent=OK" in summary(out)
     assert re.search(r"positive control\)\s+loaded", section(out)), section(out)
+
+
+# ---- an answer is never misread as a notice or a refusal ----------------------------------------
+@pytest.mark.parametrize("text", [
+    "I started by looking at my context; no message was sent.\nCCPROBE-REPOROOT-1\nCCPROBE-LOCALMD-1",
+    "CCPROBE-REPOROOT-1 (launched later)",
+    "CCPROBE-REPOROOT-1\nCCPROBE-HOOKPreToolUse-1",
+    "CCPROBE-REPOROOT-1 hook error",
+])
+def test_result_with_a_codeword_is_an_answer(tmp, text):
+    out = run_probe(tmp, [agent_call(dispatch_prompt()), result(text.replace("CCPROBE-REPOROOT-1", "{ROOT_CW}"), False), end()])
+    assert "subagent=OK" in summary(out), summary(out)
+
+
+# ---- a refusal does not hide a subagent that ran --------------------------------------------------
+def test_error_result_with_subagent_lines_is_judged_from_the_lines(tmp):
+    out = run_probe(tmp, [agent_call(dispatch_prompt()), sub_text("{ROOT_CW}"),
+                          result("the call failed", True), end()])
+    assert "subagent=OK" in summary(out), summary(out)
+
+
+# ---- every Agent call is read ---------------------------------------------------------------------
+def test_second_call_answers_after_a_refused_first(tmp):
+    out = run_probe(tmp, [agent_call(dispatch_prompt(), "toolu_A"), result(HOOK_ERROR, True, "toolu_A"),
+                          agent_call(dispatch_prompt(), "toolu_B"), result("{ROOT_CW}", False, "toolu_B"),
+                          end()])
+    assert "subagent=OK" in summary(out), summary(out)
+
+
+def test_codeword_in_the_second_calls_prompt_is_caught(tmp):
+    leaked = dispatch_prompt() + " {LOCAL_CW}"
+    out = run_probe(tmp, [agent_call(dispatch_prompt(), "toolu_A"), result(HOOK_ERROR, True, "toolu_A"),
+                          agent_call(leaked, "toolu_B"), result("{ROOT_CW}", False, "toolu_B"), end()])
+    assert "subagent=INCONCLUSIVE (the dispatch prompt carried a codeword)" in summary(out), summary(out)
+
+
+# ---- shapes the first version kept still count -----------------------------------------------------
+def test_task_notification_line_counts(tmp):
+    note = jl({"type": "system", "subtype": "task_notification", "tool_use_id": AGENT_ID,
+               "summary": "{ROOT_CW}"})
+    out = run_probe(tmp, [agent_call(dispatch_prompt()), result(LAUNCH_NOTICE, False), note, end()])
+    assert "subagent=OK" in summary(out), summary(out)
+
+
+def test_line_that_is_not_json_counts(tmp):
+    raw = 'not json "tool_use_id":"%s" {ROOT_CW}' % AGENT_ID
+    out = run_probe(tmp, [agent_call(dispatch_prompt()), raw, end()])
+    assert "subagent=OK" in summary(out), summary(out)
+
+
+@pytest.mark.parametrize("empty", ["", []])
+def test_empty_result_is_no_line(tmp, empty):
+    out = run_probe(tmp, [agent_call(dispatch_prompt()), result(empty, False), end()])
+    assert "subagent=" + NO_LINE in summary(out), summary(out)
 
 
 # ---- point 4: answered without the positive control ---------------------------------------------

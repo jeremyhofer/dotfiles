@@ -123,22 +123,25 @@ root's `CLAUDE.md` seen by the subagent. `INCONCLUSIVE (the dispatch prompt carr
 `CLAUDE.local.md ... loaded` means project-private instructions reach subagents as well as the main
 session. Measured `loaded` on 2.1.322, 2026-11-10.
 
-Three more reasons say the subagent never reported, so no row is measured. Each asks something
-different of the reader:
+Three more reasons mean no subagent row was measured, each for its own cause and each asking
+something different of the reader:
 
-- `INCONCLUSIVE (the dispatch was refused)`: the Agent call came back as an error or a hook's
-  refusal, so a hook on this machine (a `PreToolUse` hook on `Agent`) refused the dispatch and no
-  subagent ran. Look at the machine's hooks, not at context loading. The probe prints none of the
-  refusal's text and takes no exemption from the hook.
-- `INCONCLUSIVE (no line of the subagent came back)`: the dispatch went through, but the stream holds
-  no line of the subagent: no line with the call's id as `parent_tool_use_id`, and a result that is
-  only a launch notice (the report was to arrive after the launch as a message of its own) or is missing.
-  Re-run once; if it repeats, read `out-f` (run with `--keep`) to see how this version delivers a
-  subagent's answer in a `-p` session.
-- `INCONCLUSIVE (the subagent did not report the repository-root codeword)`: the subagent answered,
-  but without the positive control, so a missing `CLAUDE.local.md` would prove nothing. Re-run; if
-  it repeats, the subagent's context lacks the repository root's `CLAUDE.md`, which is itself the
-  finding to look into.
+- `INCONCLUSIVE (the dispatch was refused)`: the Agent call failed or a hook refused it, and no
+  line of a subagent exists. Look at the machine's hooks first, then at the kept stream (`--keep`,
+  file `out-f`). The probe prints none of the refusal's text and takes no exemption from a hook.
+  A refused call that still has subagent lines is judged from those lines.
+- `INCONCLUSIVE (no line of the subagent came back)`: the dispatch went through, but the stream has
+  no line of the subagent. A subagent line carries the call's id as `parent_tool_use_id`, or is a
+  result that is no error and no launch notice. A launch notice returns at once and says the report
+  will follow as a message. Re-run once. If it repeats, read `out-f` to see how this version
+  delivers a subagent's answer in a `-p` session.
+- `INCONCLUSIVE (the subagent did not report the repository-root codeword)`: the subagent answered
+  without the positive control, so a missing `CLAUDE.local.md` would prove nothing. Re-run once. If
+  it repeats, the subagent's context lacks the repository root's `CLAUDE.md`: look into that.
+
+A result whose text holds a `CCPROBE-` token is always an answer. When a session makes several
+Agent calls, the last one that was not refused counts, and every call's prompt is checked for a
+codeword.
 
 **Skills and MCP.** A listed project skill means skills in `.claude/skills` are an on-demand
 channel on this machine. A listed MCP tool means a stdio MCP server can be attached, which is what

@@ -372,25 +372,44 @@ def wait_for(seconds: int, fn) -> bool:
 LAUNCH_NOTICE = re.compile(r"(launched|started)\b.*\b(background|later|notif|message)|"
                            r"\b(background|later|notif|message)\b.*\b(launched|started)", re.I | re.S)
 HOOK_REFUSAL = re.compile(r"hook error|PreToolUse", re.I)
+ANY_CODEWORD = re.compile(r"CCPROBE-")
 
 
-def result_text(block: dict) -> str:
-    c = block.get("content")
-    if isinstance(c, list):
-        return " ".join(str(b.get("text", "")) if isinstance(b, dict) else str(b) for b in c)
-    return "" if c is None else str(c)
+def strings_of(value) -> str:
+    """Every string inside a decoded JSON value, joined by spaces."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict):
+        return " ".join(strings_of(v) for v in value.values())
+    if isinstance(value, list):
+        return " ".join(strings_of(v) for v in value)
+    return ""
 
 
-def agent_call_outcome(f_lines: "list[str]", agent_id: str) -> "tuple[str, list[str]]":
-    """What came back for the Agent call `agent_id` in a stream-json session.
+def result_kind(text: str, is_error: bool) -> str:
+    """"answer", "launch", "refused" or "empty" for the text of a result. A text that carries a
+    CCPROBE- token is an answer, whatever else it says: a notice or a refusal never holds one."""
+    if not text.strip():
+        return "empty"
+    if ANY_CODEWORD.search(text):
+        return "answer"
+    if is_error or HOOK_REFUSAL.search(text):
+        return "refused"
+    if LAUNCH_NOTICE.search(text):
+        return "launch"
+    return "answer"
 
-    Returns (kind, lines): `lines` are the subagent's own, those carrying the call's id as
-    parent_tool_use_id and the call's tool_result when that is an answer; `kind` is "refused" when
-    the result is an error or a hook's refusal, "launch" when it is only a launch notice (the report
-    comes later as a line of its own), "answer" when the result is the subagent's answer, and ""
-    when the call has no result. The shape of a subagent's answer in a -p session is not assumed:
-    both an answer in the result and a notice followed by lines of the subagent are handled."""
-    kind = ""
+
+def agent_call_outcome(f_lines: "list[str]", agent_id: str) -> "tuple[bool, list[str]]":
+    """What came back for the Agent call `agent_id` in a stream-json session: (refused, lines).
+
+    `lines` are the subagent's own: lines carrying the call's id as parent_tool_use_id, and any other
+    line carrying `"tool_use_id":"<id>"` (its result, a task notification, a line that is not JSON)
+    unless it is empty, an error or only a launch notice. `refused` is true when the call's result is
+    an error or a hook's refusal and no line of the subagent exists: a subagent that ran is judged
+    from its lines whatever its result says. The shape of a subagent's answer in a -p session is not
+    assumed, so an answer in the result and a notice followed by the subagent's lines both work."""
+    refused = False
     lines: "list[str]" = []
     for line in f_lines:
         if '"parent_tool_use_id":"%s"' % agent_id in line:
@@ -399,22 +418,25 @@ def agent_call_outcome(f_lines: "list[str]", agent_id: str) -> "tuple[str, list[
         if '"tool_use_id":"%s"' % agent_id not in line:
             continue
         try:
-            content = json.loads(line).get("message", {}).get("content", [])
-        except (ValueError, AttributeError):
+            obj = json.loads(line)
+        except ValueError:
+            lines.append(line)
             continue
-        for block in content if isinstance(content, list) else []:
-            if not isinstance(block, dict) or block.get("type") != "tool_result" \
-                    or block.get("tool_use_id") != agent_id:
-                continue
-            text = result_text(block)
-            if block.get("is_error") is True or HOOK_REFUSAL.search(text):
-                kind = "refused"
-            elif LAUNCH_NOTICE.search(text):
-                kind = kind or "launch"
-            else:
-                kind = "answer"
+        content = obj.get("message", {}).get("content", []) if isinstance(obj, dict) else []
+        blocks = [b for b in content if isinstance(b, dict) and b.get("type") == "tool_result"
+                  and b.get("tool_use_id") == agent_id] if isinstance(content, list) else []
+        if blocks:
+            pairs = [(strings_of(b.get("content")), b.get("is_error") is True) for b in blocks]
+        else:
+            pairs = [(strings_of(obj), isinstance(obj, dict) and obj.get("is_error") is True)]
+        for text, err in pairs:
+            kind = result_kind(text, err)
+            if kind == "refused":
+                refused = True
+            elif kind == "answer":
                 lines.append(line)
-    return kind, lines
+                break
+    return (refused and not lines), lines
 
 
 def rows_of(raw: bytes) -> "list[str]":
@@ -1222,20 +1244,20 @@ class Probe:
         sub_lines: "list[str]" = []
         if sf == "OK":
             f_lines = lines_of(self.text(o("out-f")) or "")
-            agent_id = ""
-            for line in f_lines:
-                m = re.search(r'"id":"([^"]*)","name":"Agent"', line)
-                if m:
-                    agent_id = m.group(1)
-                    break
-            if not agent_id:
+            agent_ids = [m.group(1) for line in f_lines
+                         for m in re.finditer(r'"id":"([^"]*)","name":"Agent"', line)]
+            if not agent_ids:
                 sf = "INCONCLUSIVE (no subagent was dispatched)"
             elif any(re.search("CCPROBE-[A-Z]*-" + nonce, line) for line in f_lines
-                     if '"id":"%s","name":"Agent"' % agent_id in line):
+                     if any('"id":"%s","name":"Agent"' % i in line for i in agent_ids)):
                 sf = "INCONCLUSIVE (the dispatch prompt carried a codeword)"
             else:
-                kind, sub_lines = agent_call_outcome(f_lines, agent_id)
-                if kind == "refused":
+                # The dispatch that counts is the last call that was not refused; with every call
+                # refused, the last one.
+                outcomes = [(i,) + agent_call_outcome(f_lines, i) for i in agent_ids]
+                kept = [o_ for o_ in outcomes if not o_[1]] or outcomes
+                _, refused, sub_lines = kept[-1]
+                if refused:
                     sf = "INCONCLUSIVE (the dispatch was refused)"
                 elif not sub_lines:
                     sf = "INCONCLUSIVE (no line of the subagent came back)"
