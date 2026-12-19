@@ -547,16 +547,46 @@ def test_a_refusal_after_the_latest_start_still_fails_the_wait(e):
     assert out.returncode == 1, out.stdout
 
 
-def test_a_zoneless_since_is_refused_naming_the_fix(e):
-    out = e.run("wait", "--since", "2026-11-15T10:09:00", "--timeout", "1s")
+# A fixed zone five hours behind UTC, in the POSIX form both Linux and macOS read, with no daylight saving.
+FIXED_ZONE = "UTC+05"
+
+
+def test_a_since_with_no_zone_is_read_in_the_machines_zone(e):
+    h = "abc1234"
+    now = int(time.time())
+    e.plant((iso(now), "base", "deployed", h, ""), (iso(now), "overlay", "deployed", h, ""))
+    earlier = time.strftime("%Y-%m-%d %H:%M", time.gmtime(now - 60 - 5 * 3600))
+    later = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now + 100 - 5 * 3600))
+    out = e.run("wait", "--since", earlier, "--timeout", "5s", "--interval", "1s", TZ=FIXED_ZONE)
+    assert out.returncode == 0, (out.stdout, out.stderr)
+    out = e.run("wait", "--since", later, "--timeout", "0.5s", "--interval", "0.1s", TZ=FIXED_ZONE)
+    assert out.returncode == 3, (out.stdout, out.stderr)
+
+
+def test_a_since_with_a_zone_is_read_in_that_zone_whatever_the_machines(e):
+    h = "abc1234"
+    now = int(time.time())
+    e.plant((iso(now), "base", "deployed", h, ""), (iso(now), "overlay", "deployed", h, ""))
+    later = iso(now + 100)
+    assert e.run("wait", "--since", iso(now - 5), "--timeout", "5s", "--interval", "1s",
+                 TZ=FIXED_ZONE).returncode == 0
+    assert e.run("wait", "--since", later, "--timeout", "0.5s", "--interval", "0.1s",
+                 TZ=FIXED_ZONE).returncode == 3
+
+
+def test_a_since_that_is_no_time_is_refused_naming_the_fix(e):
+    out = e.run("wait", "--since", "yesterday", "--timeout", "1s")
     assert out.returncode == 2
+    assert "is not a time" in out.stderr, out.stderr
     assert "date -u +%Y-%m-%dT%H:%M:%SZ" in out.stderr and "epoch" in out.stderr
 
 
 @pytest.mark.parametrize("since", ["2026-11-15 10:09:00Z", "2026-11-15T10:09Z", "2026-11-15T10:09:00+0000",
-                                   "2026-11-15T10:09:00.5Z", "2026-13-15T10:09:00Z", "yesterday"])
-def test_only_z_an_hh_mm_offset_or_epoch_is_a_time(e, since):
-    ok = since in ("2026-11-15T10:09Z", "2026-11-15T10:09:00.5Z", "2026-11-15 10:09:00Z")
+                                   "2026-11-15T10:09:00.5Z", "2026-13-15T10:09:00Z", "yesterday",
+                                   "2026-11-15T10:09:00", "2026-11-15 10:09", "2026-11-15T25:09"])
+def test_only_z_an_hh_mm_offset_no_zone_or_epoch_is_a_time(e, since):
+    ok = since in ("2026-11-15T10:09Z", "2026-11-15T10:09:00.5Z", "2026-11-15 10:09:00Z", "2026-11-15T10:09:00",
+                   "2026-11-15 10:09")
     out = e.run("wait", "--since", since, "--timeout", "0.5s", "--interval", "0.1s")
     assert (out.returncode == 3) if ok else (out.returncode == 2), (since, out.stdout, out.stderr)
 

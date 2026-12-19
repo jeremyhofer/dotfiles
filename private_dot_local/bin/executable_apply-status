@@ -83,8 +83,8 @@ once every instance named by --instances (default `base,overlay`; `base` for a m
 overlay) has a `deployed` after --since, 1 on a `refused` (an overlay never starts after a base
 refusal), 3 on --timeout (default 30m). Each instance is judged from its LATEST `start` after
 --since, so a refusal that a retry superseded does not fail the wait. --since is `YYYY-MM-DDTHH:MM[:SS]`
-with Z or a +HH:MM offset (`date -u +%Y-%m-%dT%H:%M:%SZ` prints one), or epoch seconds; a time with
-no zone is a usage error (exit 2), since local wall-clock time read as UTC lands hours off. The
+(a space may stand for the T) with Z or a +HH:MM offset (`date -u +%Y-%m-%dT%H:%M:%SZ` prints one),
+or with no zone, read in this machine's zone (as `2026-12-18 21:05`), or epoch seconds. The
 same hand-written parser reads the ledger's own times on every Python. DURATION is a number with an
 optional s, m or h (bare seconds). WAIT reads only the local file (STATUS also asks launchd on a
 Mac) and builds in no ssh: a session reaches another machine by running
@@ -164,15 +164,17 @@ def iso(epoch):
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(epoch))
 
 
-TIME_RE = re.compile(r"(\d{4})-(\d\d)-(\d\d)[T ](\d\d):(\d\d)(?::(\d\d)(\.\d+)?)?(Z|[+-]\d\d:\d\d)")
+TIME_RE = re.compile(r"(\d{4})-(\d\d)-(\d\d)[T ](\d\d):(\d\d)(?::(\d\d)(\.\d+)?)?(Z|[+-]\d\d:\d\d)?")
 ZONE_HELP = ("give the time with a zone: Z or a +HH:MM offset (`date -u +%Y-%m-%dT%H:%M:%SZ` prints "
              "one), or epoch seconds")
 
 
-def parse_time(text):
+def parse_time(text, local=False):
     """Epoch seconds from `YYYY-MM-DDTHH:MM[:SS[.f]]` plus Z or +HH:MM, or from epoch seconds; None
-    for anything else. Parsed by hand, not by fromisoformat, whose accepted forms differ between
-    Python 3.9 and 3.12 (one input must not be fine on one machine and an error on the other)."""
+    for anything else. With LOCAL, a time with no zone is read in this machine's zone (the `--since` a
+    person types); without it, as for the ledger's own times, such a time is None. Parsed by hand, not
+    by fromisoformat, whose accepted forms differ between Python 3.9 and 3.12 (one input must not be
+    fine on one machine and an error on the other)."""
     text = text.strip()
     if re.fullmatch(r"\d+(\.\d+)?", text):
         return float(text)
@@ -183,12 +185,18 @@ def parse_time(text):
     sec = int(m.group(6) or 0)
     if not (1 <= mo <= 12 and 1 <= d <= 31 and h < 24 and mi < 60 and sec < 61):
         return None
+    zone = m.group(8)
+    if zone is None and not local:
+        return None
     try:
-        epoch = calendar.timegm((y, mo, d, h, mi, sec, 0, 0, 0))
+        if zone is None:
+            # The machine's zone, its daylight saving time decided by the C library (isdst -1).
+            epoch = time.mktime((y, mo, d, h, mi, sec, 0, 0, -1))
+        else:
+            epoch = calendar.timegm((y, mo, d, h, mi, sec, 0, 0, 0))
     except (ValueError, OverflowError):
         return None
-    zone = m.group(8)
-    if zone != "Z":
+    if zone is not None and zone != "Z":
         offset = (int(zone[1:3]) * 60 + int(zone[4:6])) * 60
         epoch -= offset if zone[0] == "+" else -offset
     return epoch + float(m.group(7) or 0)
@@ -669,7 +677,7 @@ def cmd_wait(argv):
     p.add_argument("--interval", default="30s")
     p.add_argument("--instances", default="base,overlay")
     args = p.parse_args(argv)
-    since = parse_time(args.since)
+    since = parse_time(args.since, local=True)
     if since is None:
         raise Usage("--since %r is not a time: %s" % (args.since, ZONE_HELP))
     timeout, interval = parse_duration(args.timeout), parse_duration(args.interval)

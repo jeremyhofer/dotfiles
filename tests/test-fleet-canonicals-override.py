@@ -19,7 +19,9 @@ stub that records its arguments), as test-fleet-canonicals-orders.py does. What 
     file's values; the manifest and the seat file are never written, and the next launch without flags
     uses the declared values;
   * a hand-typed `up` ignores the variables the runner sets; a `resume` takes no override;
-  * the served request's audit line names each override.
+  * the served request's audit line names each override;
+  * `follow` passes the flags to the refresh it queues, and refuses a refresh with none where the seat's
+    last served launch carried one, naming the flags that keep it.
 """
 import json
 import os
@@ -316,6 +318,90 @@ def test_the_effort_list_cites_its_source(fleet):
     src = Path(fleet.q.__file__).read_text()
     assert "https://code.claude.com/docs/en/settings-reference.md" in src
     assert fleet.q.EFFORT_LEVELS == ("low", "medium", "high", "xhigh")
+
+
+# ================================================================= follow carries an override only when told
+
+FSEAT = "alpha-canonical"
+
+
+def _launch_audit(fleet, at, verb="refresh", rid="r-1", outcome="done", **ov):
+    fleet.add_audit(at=at, id=rid, verb=verb, name=FSEAT, requester=DIRECTOR, outcome=outcome, check=None, **ov)
+
+
+def test_follow_passes_each_override_flag_to_the_refresh_it_queues(fleet, monkeypatch):
+    fcq._follow_setup(fleet, monkeypatch, fcq.LINE1)
+    r = fcq._follow(fleet, FSEAT, "--as", DIRECTOR, "--wait", "0",
+                    "--model", "sonnet", "--effort", "high", "--compact-pct", "60")
+    assert r.status == 0, r
+    doc = fcq._queued_doc(fleet)
+    assert doc["verb"] == "refresh"
+    assert (doc["override_model"], doc["override_effort"], doc["override_compact_pct"]) == ("sonnet", "high", "60"), doc
+    assert "override model sonnet (this launch only)" in r.out, r
+
+
+def test_follow_refuses_a_refresh_with_no_override_after_a_launch_that_carried_one(fleet, monkeypatch):
+    fcq._follow_setup(fleet, monkeypatch, fcq.LINE1)
+    _launch_audit(fleet, 100, rid="r-old")
+    _launch_audit(fleet, 200, rid="r-ov", override_model="opus[1m]", override_effort="high")
+    r = fcq._follow(fleet, FSEAT, "--as", DIRECTOR, "--wait", "0")
+    assert r.status == 1 and not fleet.queued(), r
+    assert "--model 'opus[1m]' --effort high" in r.out and "r-ov" in r.out, r
+    assert "Nothing was placed or queued" in r.out and fleet.place_log.read_text() == "", "refused before place"
+
+
+def test_follow_given_the_flags_after_a_launch_that_carried_an_override_queues_them(fleet, monkeypatch):
+    fcq._follow_setup(fleet, monkeypatch, fcq.LINE1)
+    _launch_audit(fleet, 200, rid="r-ov", override_model="opus[1m]", override_effort="high")
+    r = fcq._follow(fleet, FSEAT, "--as", DIRECTOR, "--wait", "0", "--model", "opus[1m]", "--effort", "high")
+    assert r.status == 0, r
+    doc = fcq._queued_doc(fleet)
+    assert doc["override_model"] == "opus[1m]" and doc["override_effort"] == "high" and "override_compact_pct" not in doc
+
+
+# Only the latest served launch counts: a plain refresh after the override one, or an override launch that
+# failed, leaves nothing to carry.
+@pytest.mark.parametrize("later", ["plain-refresh", "failed-override", "other-seat"])
+def test_follow_reads_only_the_seats_latest_launch_that_was_done(fleet, monkeypatch, later):
+    fcq._follow_setup(fleet, monkeypatch, fcq.LINE1)
+    if later == "plain-refresh":
+        _launch_audit(fleet, 100, rid="r-ov", override_model="sonnet")
+        _launch_audit(fleet, 200, verb="up", rid="r-plain")
+    elif later == "failed-override":
+        _launch_audit(fleet, 100, rid="r-plain")
+        _launch_audit(fleet, 200, rid="r-ov", outcome="failed", override_model="sonnet")
+    else:
+        fleet.add_audit(at=200, id="r-ov", verb="refresh", name="beta-canonical", requester=DIRECTOR,
+                        outcome="done", check=None, override_model="sonnet")
+    r = fcq._follow(fleet, FSEAT, "--as", DIRECTOR, "--wait", "0")
+    assert r.status == 0 and fcq._queued_doc(fleet)["verb"] == "refresh", r
+
+
+def test_follow_refuses_an_override_on_a_down(fleet, monkeypatch):
+    fcq._follow_setup(fleet, monkeypatch, fcq.LINE3)
+    r = fcq._follow(fleet, FSEAT, "--as", DIRECTOR, "--wait", "0", "--model", "sonnet")
+    assert r.status == 1 and "ride only on a refresh" in r.out and not fleet.queued(), r
+    assert fleet.place_log.read_text() == "", "refused before place"
+
+
+def test_follow_refuses_an_override_from_a_hub_outside_request_override(fleet, monkeypatch):
+    fcq._follow_setup(fleet, monkeypatch, fcq.LINE1)
+    fleet.set_config("request-any = %s\nrequest-override = beta-canonical" % DIRECTOR)
+    r = fcq._follow(fleet, FSEAT, "--as", DIRECTOR, "--wait", "0", "--effort", "high")
+    assert r.status == 1 and "request-override" in r.out and not fleet.queued(), r
+
+
+def test_follow_refuses_a_bad_override_value(fleet, monkeypatch):
+    fcq._follow_setup(fleet, monkeypatch, fcq.LINE1)
+    r = fcq._follow(fleet, FSEAT, "--as", DIRECTOR, "--wait", "0", "--compact-pct", "101")
+    assert r.status == 1 and not fleet.queued(), r
+
+
+def test_follow_dry_run_names_the_override_it_would_carry(fleet, monkeypatch):
+    fcq._follow_setup(fleet, monkeypatch, fcq.LINE1)
+    r = fcq._follow(fleet, FSEAT, "--as", DIRECTOR, "--dry-run", "--model", "sonnet")
+    assert r.status == 0 and "would request refresh %s" % FSEAT in r.out, r
+    assert "with --model sonnet (this launch only)" in r.out and not fleet.queued(), r
 
 
 if __name__ == "__main__":

@@ -121,6 +121,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import shutil
 import signal
 import socket
@@ -1140,16 +1141,46 @@ def follow_handoff(name: str) -> tuple[int, str]:
     return rc, out.strip()
 
 
+LAUNCH_VERBS = ("up", "refresh", "init")     # the served verbs that start a seat's session
+
+
+def last_launch_override(name: str) -> tuple[dict[str, str], str]:
+    """The launch override NAME's last launch carried, as {"override_model": ..., ...} with only the keys it
+    had, and that request's id; ({}, "") for none. Read from the audit: the latest line for NAME whose verb
+    starts a session and whose outcome is `done`. The audit holds only what the runner served, so a launch
+    typed in a terminal is not in it; such a launch carries no override, as only the runner passes one."""
+    last: dict = {}
+    for d in read_audit():
+        if d.get("name") == name and d.get("verb") in LAUNCH_VERBS and d.get("outcome") == "done" \
+                and isinstance(d.get("at"), (int, float)) and (not last or d["at"] >= last["at"]):
+            last = d
+    ov = {k: last[k] for k in OVERRIDE_KEYS if isinstance(last.get(k), str) and last[k]}
+    return ov, (str(last.get("id") or "") if ov else "")
+
+
+def override_flags(ov: dict[str, str]) -> str:
+    """`--model 'opus[1m]' --effort high`: the flags that give OV, quoted for a shell."""
+    return " ".join(f"--{k[len('override_'):].replace('_', '-')} {shlex.quote(ov[k])}" for k in OVERRIDE_KEYS if k in ov)
+
+
 def cmd_follow(argv: list[str]) -> int:
     """Run the chain the hub ran by hand after a seat parked: read the handoff's line, place,
     queue the refresh or down it names, and wait for the runner's result. It stops at the first
     failure; every step before the request is queued is one that leaves the queue untouched."""
-    usage = "usage: fleet-canonicals follow <name> [--dry-run] [--human-ok] [--wait SECONDS] [--as <requester>]"
+    usage = ("usage: fleet-canonicals follow <name> [--dry-run] [--human-ok] [--wait SECONDS] [--as <requester>]\n"
+             "                                 [--model <tier>] [--effort <level>] [--compact-pct <N>]")
     pos: list[str] = []
     dry, claimed, wait, human_ok = False, "", float(FOLLOW_WAIT), False
+    ov: dict[str, str] = {}
     i = 0
     while i < len(argv):
         a = argv[i]
+        if a in ("--model", "--effort", "--compact-pct"):
+            if i + 1 >= len(argv) or not argv[i + 1].strip():
+                die(f"follow: {a} needs a value\n{usage}")
+            ov["override_" + a[2:].replace("-", "_")] = argv[i + 1].strip()
+            i += 2
+            continue
         if a in ("--as", "--wait"):
             if i + 1 >= len(argv) or not argv[i + 1].strip():
                 die(f"follow: {a} needs a value\n{usage}")
@@ -1188,6 +1219,13 @@ def cmd_follow(argv: list[str]) -> int:
     if requester not in hubs:
         die(f"follow: '{requester}' is not in request-any ({', '.join(hubs) or 'empty'}); following "
             "another seat's park is the hub's. Nothing was placed or queued.", 1)
+    # 1b. A launch override is checked as `request` checks it: the requester, then each value.
+    if ov:
+        why = (override_requester_problem(requester, config())
+               or override_value_problem(ov.get("override_model"), ov.get("override_effort"),
+                                         ov.get("override_compact_pct")))
+        if why:
+            die(f"follow: {why}. Nothing was placed or queued.", 1)
 
     # 2. Cheap and certain before the side effects: a request already held.
     pend = pending_for(name)
@@ -1221,6 +1259,22 @@ def cmd_follow(argv: list[str]) -> int:
         die(f"follow: '{name}' says its human is working live with it ({line.strip()}); ask the human "
             "before acting on its park, and on their OK run follow again with --human-ok. Nothing was "
             "placed or queued.", 1)
+    verb = "refresh" if num == "1" else "down"
+
+    # 3b. A launch override rides on the refresh only, and is never carried on its own: where the seat's last
+    # launch had one and none is given, the refresh would start on what the manifest and the seat file
+    # declare, so follow refuses and names the flags that keep it. Which model a seat runs stays a stated choice.
+    if ov and verb != "refresh":
+        die(f"follow: --model, --effort and --compact-pct ride only on a refresh, and the handoff says ({num}), "
+            "a down. Nothing was placed or queued.", 1)
+    if verb == "refresh" and not ov:
+        last, last_id = last_launch_override(name)
+        if last:
+            die(f"follow: the last launch of '{name}' the runner served carried a launch override "
+                f"({override_flags(last)}; request {last_id}), and a refresh with none starts on what the "
+                "manifest and the seat file declare. To keep it, follow again with "
+                f"{override_flags(last)}; to change it, pass the values you choose. Nothing was placed or "
+                "queued.", 1)
 
     # 4. Place. Its exit is 1 when ANY staged file needs judgment, another seat's included, so the
     # exit is not the test: this seat's pointer is.
@@ -1238,9 +1292,9 @@ def cmd_follow(argv: list[str]) -> int:
             print("note     place reported items needing judgment (not this seat's); continuing")
 
     # 5. The request.
-    verb = "refresh" if num == "1" else "down"
     if dry:
-        print(f"would request {verb} {name} (the handoff says ({num}))")
+        print(f"would request {verb} {name} (the handoff says ({num}))"
+              + (f" with {override_flags(ov)} (this launch only)" if ov else ""))
         print(line)
         return 0
     # Interrupted while the request is queued: withdraw it, or it would fire at a moment nobody
@@ -1261,12 +1315,15 @@ def cmd_follow(argv: list[str]) -> int:
         saved = {}
     rid = ""
     try:
-        rid, path = enqueue(verb, name, f"follow: {handoff.name} says ({num})", requester, "follow")
+        rid, path = enqueue(verb, name, f"follow: {handoff.name} says ({num})", requester, "follow", extra=ov)
         armed[0] = True
         if held:
             raise FollowInterrupted(held[0])
         result = path.parent / f"{rid}.result.json"
         print(f"queued   {verb} {name} (from {requester}; the handoff says ({num}))")
+        for k in OVERRIDE_KEYS:
+            if k in ov:
+                print(f"override {k[len('override_'):].replace('_', '-')} {ov[k]} (this launch only)")
         if name == requester:
             # A seat following its own park: waiting would keep this session `working`, which the
             # runner never acts on, so the request would go stale unserved (2026-12-07). So it never

@@ -465,6 +465,7 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     environment); refused when not started by the runner.
 
   follow <name> [--dry-run] [--human-ok] [--wait SECONDS] [--as REQUESTER]
+         [--model TIER] [--effort LEVEL] [--compact-pct N]
                     the hub's chain after a seat parks, as one command: read the seat's handoff
                     (first 15 lines) for its "What follows this park: (1|2|3)" line, run `place`,
                     queue refresh for (1) or down for (2) and (3), and wait (default 900 s; 0 =
@@ -486,6 +487,11 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     holding the seat ("held:", or "working live" not negated) is refused,
                     nothing placed or queued, until --human-ok: pass it only on the human's OK.
                     The requester is the calling session's name when it can be read, else --as.
+                    --model, --effort and --compact-pct ride on the refresh as on `request refresh`
+                    (one launch, a requester in request-override); a (2) or (3) line refuses them.
+                    Where the last launch the runner served for the seat (its audit line) carried
+                    an override and none is given, follow REFUSES, nothing placed or queued, and
+                    names the flags that keep it: it never carries an override on its own.
   serve-requests [--loop [--interval SECONDS]]
                     serve the queue once, outside every sandbox (a systemd user timer or a
                     LaunchAgent runs it every minute). With --loop it serves, then serves
