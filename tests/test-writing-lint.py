@@ -302,6 +302,18 @@ def run_checks(env, scratch):
     check(rc == 0 and ctx.startswith("writing-lint hook"),
           "the hook exits 0 and reports a refused .writing-standard in one line", f"{rc} {ctx!r}")
 
+    # 12. a quotation in emphasis is hidden from the sentence-length rule
+    q = work / "quote.md"
+    q.write_text(f'# Q\n\nA note: *"{words(40)}."*\n\nAnother note: **"{words(40, 3)}."**\n', encoding="utf-8")
+    p = env.run(TOOL, str(q), cwd=work)
+    check(p.returncode == 0 and LONG_RULE not in p.stdout,
+          "a long quotation in *\"...\"* and in **\"...\"** raises no sentence-length alert", p.stdout)
+    q.write_text(f'# Q\n\nA note: *"{words(40)}."*\n\nAnother note: **"{words(40, 3)}."**\n\n{LONG}\n',
+                 encoding="utf-8")
+    p = env.run(TOOL, str(q), cwd=work)
+    check(p.stdout.count(LONG_RULE) == 1 and f"quote.md:7: {LONG_RULE}" in p.stdout,
+          "a long sentence outside any quote, on the same page, still raises one alert", p.stdout)
+
 
 def run_without_vale(env, scratch):
     empty = scratch / "empty-path"
