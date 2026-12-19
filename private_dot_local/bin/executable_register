@@ -39,7 +39,9 @@ NEW FORM. A register may hold entry folders (`ABC-0040/state.md`, `part-<n>.md`,
     appends `- HH:MM <text>` to the entry's `history/<today>.md`; `next <id>` prints the next free
     part id and task id (`next <id>.<n>`: the task id in part n). `old/`, the archive a clean start
     leaves, is read by `next` (an archived id is never reused), `show` (with that id's lines from
-    `old/MAP.md`) and `list --match`; `list --open`, a plain `list` and `stats` leave it out.
+    `old/MAP.md`), `list --match` and `related`; `list --open`, a plain `list` and `stats` leave it
+    out. `health` reads it and reports nothing about it: a document an archived entry names counts
+    as named, and a relation or gate to an archived id resolves.
 
 FOLDERS. An entry that is an initiative names its folder as a `folder:` artifact. `list` shows it
     beside the status, and `show` lists the folder's files by type and the decision records its
@@ -99,6 +101,38 @@ JSON. `list --json` prints one array, an object per selected entry (id, status, 
     them by hand. The one exception, `roll-history`, authors nothing an entry says: it MOVES
     History an entry already holds, verbatim, and writes only the pointers to where it went.
 
+CLEAN-START. `clean-start --draft FILE [--dry-run [--write]] [--tag NAME]` makes the one-time
+    move of a register to the new form (skill `register-standard`, references/clean-start.md).
+    It reads the draft by running `register-lint --draft FILE --json`, found on PATH or named by
+    REGISTER_LINT_CMD, and keeps no copy of its rules. It moves each entry's file and `closed/` into
+    `old/`, and leaves every other file of the register in place, naming it. It writes a folder for
+    each entry of the draft, `INTENT.md`, `old/MAP.md` (from the draft's `## Mapping` table, else
+    from its `From` endings), and `<new id>/friction.md` where a map row sends an old standing
+    entry with a `### Friction` list whole to a new one: its open lines, each with its number. It
+    corrects each markdown link, code-span path and bare path to a moved file, in every tracked
+    markdown file outside the `.doc-lint` `frozen:` list. A path in a fenced block, in a frozen
+    file or in a file that is not markdown is left alone and printed with its file and line. A
+    code-span path in the draft that names no file from the repository root is tried from the
+    draft's folder, then the folder above it, and written from the root.
+
+    The real run refuses, and writes nothing, in nine cases: a tracked file is changed or staged;
+    the draft has a `--draft` finding; the tag (default `register-old-form`) is missing or not at
+    HEAD; the folders written are not the order's lines plus the standing sections; a task row of
+    the mapping section has no quote, is past the open tasks, or has a quote that does not start
+    the open task in its place (unless its old entry has closed); a draft path names no file
+    under plans/, research/, specs/, reference/ or runbooks/; a file, tracked or not, is already
+    at a path the move writes, or where it makes a folder, or a symlink is there; the repository
+    ignores a path the move writes; the draft maps two standing entries with a Friction list. Any
+    other untracked file stops nothing.
+    A From ending names no words, so a row read from one has no quote, and is reported for the
+    seat to check by hand. After the corrections, each line that still names a moved file's old
+    path is listed with its file and line, for the seat to correct by hand; it refuses nothing. The real run stages each path it moves, writes or corrects,
+    by name, and sets no tag and commits nothing. `--dry-run` prints what the real run would do
+    and refuse, and writes nothing. `--dry-run --write` also renders the tree, unstaged, for a
+    scratch clone; it stops at a tracked change or an occupied path, and at nothing else.
+    Exit 0 when the real run staged the move, or a dry run found nothing the real run refuses; 1
+    when a dry run found such a thing; 2 when refused or unable to run.
+
 ROLL-HISTORY. `roll-history <id>` moves an entry's older History out once the entry passes
     `--limit-kb` (default 250, half the 500 KB a commit gate refuses), into
     `reference/history-<first>-to-<last>.md` files in the entry's initiative folder (its `folder:`
@@ -127,7 +161,9 @@ import functools
 import json
 import os
 import pathlib
+import posixpath
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -726,6 +762,9 @@ def cmd_index(entries, args):
         rows.append("| [%s](%s%s) | %s | %s | %s |"
                     % (e.id, args.link_base, rel, e.get("status"), title, gate))
     text = "\n".join(rows) + "\n"
+    if args.write is True:
+        print("register index: --write needs a path", file=sys.stderr)
+        return 2
     if args.write:
         pathlib.Path(args.write).write_text(text, encoding="utf-8")
         print("wrote %s (%d entries)" % (args.write, len(entries)), file=sys.stderr)
@@ -745,9 +784,12 @@ def dir_named_in(name, text):
     return re.search(r"(?<![\w.-])" + re.escape(name) + "/", text) is not None
 
 
-def cmd_health(entries, args):
+def cmd_health(entries, args, archive=()):
     """Advisory report of what has gone quiet or unowned. Always exits 0. Each finding is made once
-    as (entry id or None, kind slug, text); the text report prints the text, `--json` all three."""
+    as (entry id or None, kind slug, text); the text report prints the text, `--json` all three.
+    The archive `old/` is read, never reported on: a document an archived entry names is named,
+    and a relation to an archived entry resolves. Its own entries are never findings, since the
+    archive does not change after the move."""
     base = repo_root(pathlib.Path(args.root))
     findings = []
     now = datetime.datetime.now(datetime.timezone.utc).timestamp()
@@ -774,9 +816,9 @@ def cmd_health(entries, args):
                     findings.append((e.id, label,
                                      "%s: %s, last verified %s, %dd ago, past its %s cadence"
                                      % (e.id, label, verified, age, cadence)))
-    findings += relation_findings(entries, args)
+    findings += relation_findings(entries, args, archive)
     if base is not None:
-        findings += unclaimed_documents(base, entries)
+        findings += unclaimed_documents(base, list(entries) + list(archive))
     if args.json:
         print(json.dumps([{"id": i, "kind": k, "text": t} for i, k, t in findings],
                          sort_keys=True))
@@ -788,9 +830,11 @@ def cmd_health(entries, args):
     return 0
 
 
-def relation_findings(entries, args):
-    """What the typed relations and the prose around them do not yet agree on. Advisory."""
-    res = Resolver(entries)
+def relation_findings(entries, args, archive=()):
+    """What the typed relations and the prose around them do not yet agree on. Advisory. An id
+    of the archive resolves; a mention of one is not counted, and an archived entry is not asked
+    to list what it blocks, since the archive is not edited."""
+    res = Resolver(list(entries) + list(archive))
     out = []
     typed = set()       # unordered pairs of entry keys joined by any relation
     for e in entries:
@@ -803,7 +847,8 @@ def relation_findings(entries, args):
         for m in ID_TOKEN.finditer(e.body):
             k = (m.group(1), int(m.group(2)))
             other = res.own.get(k)
-            if other is not None and k != me and k not in seen and frozenset((me, k)) not in typed:
+            if (other is not None and not other.archived and k != me and k not in seen
+                    and frozenset((me, k)) not in typed):
                 seen.add(k)
                 mentions.append((e, other))
     if mentions:
@@ -825,7 +870,8 @@ def relation_findings(entries, args):
                 if is_closed(gated):
                     out.append((e.id, "gate-closed", "[gate-closed] %s: %s, gated on %s, which is %s"
                                 % (e.id, e.get("status"), gated.id, gated.get("status"))))
-                if key_of(e.id) not in {key_of(t) for t in gated.relations().get("blocks", [])}:
+                if not gated.archived and key_of(e.id) not in {
+                        key_of(t) for t in gated.relations().get("blocks", [])}:
                     out.append((e.id, "gate-untyped",
                                 "[gate-untyped] %s: gated on %s, which does not list it under blocks"
                                 % (e.id, gated.id)))
@@ -879,7 +925,8 @@ def unclaimed_documents(base, entries):
     docs = base / "docs"
     claimants = []      # (initiative id or None, text)
     for e in entries:
-        claimants.append((e.id, e.text))
+        # An archived entry names a document as a decision record does, without claiming it.
+        claimants.append((None if e.archived else e.id, e.text))
     for adr in sorted((docs / "adr").glob("*.md")) if (docs / "adr").is_dir() else []:
         claimants.append((None, adr.read_text(encoding="utf-8", errors="replace")))
     readmes = [docs / "README.md"] if (docs / "README.md").is_file() else []
@@ -1385,10 +1432,1000 @@ def cmd_roll_history(entries, args):
     return 0
 
 
+# ---------------------------------------------------------------------------------------------
+# CLEAN-START: the one-time move of a register to the new form, rendered from its draft. The draft
+# is read by running `register-lint --draft FILE --json`, which holds its heading rules; this file
+# keeps no copy of them.
+
+DEFAULT_TAG = "register-old-form"
+MD_LINK = re.compile(r"(\[[^\]]*\]\(\s*<?)([^)\s>]+)(>?(?:\s+[\"'(][^)]*)?\))")
+CODE_SPAN = re.compile(r"(`+)(.+?)\1")
+# A code span that may be a path: relative, one token of path characters, holding a `/`.
+PATH_SPAN = re.compile(r"^(?![/~])[\w.@+-]+(?:/[\w.@+-]+)*/?(?::\d+(?:-\d+)?)?(?:#[\w.-]*)?$")
+FRICTION_ITEM = re.compile(r"^(\d+)\.\s+\[([ xX-])\]\s")
+ID_IN = re.compile(r"[A-Z][A-Z0-9]*-\d+(?:\.\d+)*")
+# A reference-style link definition, `[label]: target "title"`; a footnote (`[^1]:`) is not one.
+LINK_DEF = re.compile(r"^(\s{0,3}\[(?!\^)[^\]]+\]:\s*<?)([^\s>]+)"
+                      r"(>?(?:\s+(?:\"[^\"]*\"|'[^']*'|\([^)]*\)))?\s*)$")
+
+
+class DraftUnread(Exception):
+    pass
+
+
+def register_lint_command():
+    """The argv prefix for register-lint (REGISTER_LINT_CMD, else `register-lint` on PATH), or None.
+    Found the way register-lint finds fleet-decl through FLEET_DECL_CMD."""
+    cmd = shlex.split(os.environ.get("REGISTER_LINT_CMD", "")) or ["register-lint"]
+    if not os.path.isabs(cmd[0]):
+        found = shutil.which(cmd[0])
+        return [found] + cmd[1:] if found else None
+    return cmd if os.access(cmd[0], os.X_OK) or (len(cmd) > 1 and os.path.isfile(cmd[1])) else None
+
+
+def read_draft(path):
+    """(findings, model) of the draft, as `register-lint --draft FILE --json` prints them."""
+    cmd = register_lint_command()
+    if cmd is None:
+        raise DraftUnread("register-lint was not found. Put it on PATH, or name it in "
+                          "REGISTER_LINT_CMD.")
+    try:
+        r = subprocess.run(cmd + ["--draft", str(path), "--json"], capture_output=True, text=True)
+    except OSError as exc:
+        raise DraftUnread("register-lint could not run: %s" % exc)
+    if r.returncode not in (0, 1):
+        raise DraftUnread("register-lint exited %d: %s" % (r.returncode, r.stderr.strip()[-400:]))
+    try:
+        obj = json.loads(r.stdout)
+        return obj["findings"], obj["model"]
+    except (ValueError, KeyError, TypeError):
+        raise DraftUnread("register-lint printed no model of the draft; it may be older than "
+                          "`--draft FILE --json`. Its output began: %r" % r.stdout[:200])
+
+
+def trim_blank(pairs):
+    while pairs and not pairs[0][1].strip():
+        pairs = pairs[1:]
+    while pairs and not pairs[-1][1].strip():
+        pairs = pairs[:-1]
+    return pairs
+
+
+def split_tasks(pairs):
+    """(head, tasks, trailing) of a part's lines: the lines before its first task, each task
+    with its indented continuation lines, and any other line after the first task."""
+    head, tasks, trailing, in_task, fence = [], [], [], False, None
+    for n, line in pairs:
+        before = fence
+        fence, is_fence = fence_step(fence, line)
+        if before or is_fence:
+            # A fenced line, blank or not, stays with what holds the fence.
+            (tasks[-1] if in_task else trailing if tasks else head).append((n, line))
+            continue
+        if TASK_LINE.match(line):
+            tasks.append([(n, line)])
+            in_task = True
+        elif in_task and line.strip() and line[:1] in " \t":
+            tasks[-1].append((n, line))
+        elif not line.strip():
+            in_task = False
+        elif tasks:
+            trailing.append((n, line))
+            in_task = False
+        else:
+            head.append((n, line))
+    return trim_blank(head), tasks, trailing
+
+
+def old_tasks(entry):
+    """[(open?, text)] of an old entry's `### Tasks` lines, nested ones included."""
+    sec = re.search(r"^###\s+Tasks\s*$(.*?)(?=^#{1,3}\s|\Z)", entry.text, re.M | re.S)
+    out = []
+    for line in (sec.group(1) if sec else "").splitlines():
+        t = re.match(r"^\s*[-*]\s+\[([ xX-])\]\s+(.*)$", line)
+        if t:
+            out.append((t.group(1) == " ", t.group(2)))
+    return out
+
+
+def friction_items(entry):
+    """[(number, open?, lines)] of an old entry's `### Friction` list, or None when it has no
+    such section. An item is a line `<n>. [ ] text` (or `[x]`, `[-]`) and the indented lines
+    under it."""
+    sec = re.search(r"^###\s+Friction\s*$(.*?)(?=^#{1,3}\s|\Z)", entry.text, re.M | re.S)
+    if not sec:
+        return None
+    items, cur = [], None
+    for line in sec.group(1).splitlines():
+        m = FRICTION_ITEM.match(line)
+        if m:
+            cur = (int(m.group(1)), m.group(2) == " ", [line])
+            items.append(cur)
+        elif cur and (not line.strip() or line[:1] in " \t"):
+            cur[2].append(line)
+        elif line.strip():
+            cur = None               # a line of prose ends the item above it
+    return [(n, o, [l for _, l in trim_blank([(0, x) for x in ls])]) for n, o, ls in items]
+
+
+DOC_FOLDERS = ("plans", "research", "specs", "reference", "runbooks")
+# Any indentation: under a list item a fence is indented with the item, and an indented block
+# is code as well. `read_draft` in register-lint reads a fence the same way.
+FENCE_LINE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
+
+
+def fence_step(fence, line):
+    """(fence, is a fence line): the open fence after `line`, given the one open before it.
+    A fence closes on a run of its own character at least as long as its opening, with nothing
+    after it, as CommonMark has it; so a four-backtick fence holds a three-backtick line."""
+    f = FENCE_LINE.match(line)
+    if not f:
+        return fence, False
+    run, rest = f.group(1), f.group(2)
+    indent = len(line.expandtabs(4)) - len(line.expandtabs(4).lstrip())
+    if fence is None:
+        if run[0] == "`" and "`" in rest:
+            return None, False          # backticks in the info string: not a fence
+        return (run, indent), True
+    # A closing fence is indented at most three spaces more than its opening one: a line
+    # indented further is the fence's content, as a list item's fence is inside a top-level one.
+    opening, at = fence
+    if (run[0] == opening[0] and len(run) >= len(opening) and not rest.strip()
+            and indent <= at + 3):
+        return None, True
+    return fence, False
+
+
+class CleanStart:
+    """One run of the move: its plan, what it reports and what refuses it, its counts, and then
+    its writes. Nothing is written until the plan is whole, so a refused real run writes nothing.
+    A finding is (kind, draft line or None, text)."""
+
+    def __init__(self, root, draft, tag, real):
+        self.root, self.draft, self.tag, self.real = root.resolve(), draft.resolve(), tag, real
+        self.repo = repo_root(self.root)
+        self.findings, self.refusals, self.left = [], [], []
+        self.counts = collections.Counter()
+        self.moved, self.files, self.changed, self.stayed = {}, {}, {}, []
+        self.friction = None
+        self.dirty = []
+        self.broken, self.stale = [], []
+        self.src_file = {}      # a written file's text came from here, so its links are re-based
+
+    def find(self, kind, line, text, refuse=False):
+        item = (kind, line, text)
+        (self.refusals if refuse else self.findings).append(item)
+
+    # -- before anything: the inputs --
+    def input_error(self):
+        if self.repo is None:
+            return "%s is not in a git repository; the move is one commit." % self.root
+        self.reg = self.root.relative_to(self.repo).as_posix()
+        self.draft_rel = (self.draft.relative_to(self.repo).as_posix()
+                          if self.draft.is_relative_to(self.repo) else str(self.draft))
+        if self.draft.is_relative_to(self.root):
+            return "the draft is inside the register it moves."
+        if (git_out(self.repo, "ls-files", "--", self.reg + "/old") or "").strip():
+            return ("%s/old holds tracked files: this register has moved already." % self.reg)
+        return None
+
+    def load(self):
+        lint, self.model = read_draft(self.draft)
+        for f in lint:
+            self.find(f["kind"], None, "%s: %s" % (f["where"], f["text"]), refuse=True)
+
+    # -- refusals read from git --
+    def check_tree(self):
+        out = git_out(self.repo, "status", "--porcelain", "--untracked-files=no")
+        if out is None:
+            # A status that cannot be read is no proof of a clean tree.
+            self.dirty = ["(git status failed)"]
+            self.find("tracked-change", None, "git status failed, so the tree cannot be shown "
+                      "clean. The move starts from a tree that is the tag.", refuse=True)
+            return
+        self.dirty = [l[3:] for l in out.splitlines() if l.strip()]
+        if self.dirty:
+            self.find("tracked-change", None, "a tracked file is changed or staged: %s. The move "
+                      "starts from a tree that is the tag." % ", ".join(self.dirty[:10]
+                                                                         + (["..."] if len(self.dirty) > 10 else [])),
+                      refuse=True)
+
+    def check_tag(self):
+        self.head = (git_out(self.repo, "rev-parse", "HEAD") or "").strip()
+        at = (git_out(self.repo, "rev-parse", "-q", "--verify", "refs/tags/%s^{commit}" % self.tag)
+              or "").strip()
+        if not at:
+            self.tag_state = "missing"
+            self.find("tag", None, "tag %s is missing. The seat sets it at HEAD, and pushes it, "
+                      "before the move." % self.tag, refuse=True)
+        elif at != self.head:
+            self.tag_state = "at %s, not at HEAD %s" % (at[:10], self.head[:10])
+            self.find("tag", None, "tag %s is at %s, not at HEAD %s." % (self.tag, at[:10],
+                                                                        self.head[:10]), refuse=True)
+        else:
+            self.tag_state = "at HEAD"
+
+    # -- 1. each entry's file and closed/ into old/; every other file stays --
+    def plan_moves(self):
+        listed = git_out(self.repo, "ls-files", "-z", "--", self.reg) or ""
+        closed = self.reg + "/closed/"
+        for rel in sorted(p for p in listed.split("\0") if p):
+            sub = rel[len(self.reg) + 1:]
+            direct = "/" not in sub
+            if rel.startswith(closed) or (direct and rel.endswith(".md")
+                                          and Entry(self.repo / rel, False).id):
+                self.moved[rel] = "%s/old/%s" % (self.reg, sub)
+            else:
+                self.stayed.append(rel)
+        self.moved_dirs = {self.reg + "/closed": self.reg + "/old/closed"}
+        self.counts["moved"] = len(self.moved)
+        self.counts["moved_closed"] = sum(1 for s in self.moved if s.startswith(closed))
+
+    def future(self):
+        """The repository paths the move writes or moves to, and their folders."""
+        paths = set(self.moved.values()) | {"%s/INTENT.md" % self.reg, "%s/old/MAP.md" % self.reg}
+        for eid, e in self.model["entries"].items():
+            paths.add("%s/%s/state.md" % (self.reg, eid))
+            paths |= {"%s/%s/part-%d.md" % (self.reg, eid, p["n"]) for p in e["parts"]}
+        if self.friction:
+            paths.add(self.friction[0])
+        dirs = {posix_parent(p) for p in paths}
+        while True:
+            more = {posix_parent(d) for d in dirs if d} - dirs
+            if not more:
+                break
+            dirs |= more
+        return paths | dirs
+
+    def check_targets(self):
+        """A path the move writes that holds a file already, other than one the move takes away:
+        an untracked file there is another's work, and a tracked one would be lost. Either stops
+        the run before anything is written."""
+        files = set(self.files) | set(self.moved.values())
+        dirs = set()
+        for rel in files:
+            d = posix_parent(rel)
+            while d and d != self.reg:
+                dirs.add(d)
+                d = posix_parent(d)
+        # A folder the move makes must be a folder, or nothing yet.
+        self.occupied = sorted(
+            [rel for rel in files if rel not in self.moved and os.path.lexists(self.repo / rel)]
+            + [d for d in dirs if os.path.lexists(self.repo / d)
+               and (os.path.islink(self.repo / d) or not (self.repo / d).is_dir())])
+        if self.occupied:
+            tracked = set((git_out(self.repo, "ls-files", "-z", "--", *self.occupied) or "")
+                          .split("\0"))
+            names = ["%s (%s)" % (r, "tracked" if r in tracked else "untracked")
+                     for r in self.occupied]
+            self.find("occupied", None, "a file is already at a path the move writes: %s. It is "
+                      "not overwritten; move it aside, or commit it elsewhere." % ", ".join(names),
+                      refuse=True)
+        self.check_ignored(files)
+
+    def check_ignored(self, files):
+        """A path the move writes that the repository ignores: staging it would fail after every
+        file had moved, and forcing it would commit against the repository's own rule."""
+        r = subprocess.run(["git", "-C", str(self.repo), "check-ignore", "-v", "-z", "--stdin"],
+                           input="".join(p + "\0" for p in sorted(files)), capture_output=True,
+                           text=True,
+                           env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")})
+        # `-v -z` ends each of a match's four fields with a NUL: source, line, pattern, path. With
+        # `-v`, git exits 0 only when it printed a match.
+        fields = r.stdout.split("\0")[:-1]
+        if r.returncode not in (0, 1):
+            why = "exit %d" % r.returncode
+        elif r.stdout and not r.stdout.endswith("\0"):
+            why = "an answer that no NUL ends"
+        elif len(fields) % 4:
+            why = "%d fields, not four to a path" % len(fields)
+        elif r.returncode == 0 and not fields:
+            why = "exit 0 and no match"
+        else:
+            why = None
+        if why:
+            self.find("ignored", None, "git check-ignore could not say which paths the repository "
+                      "ignores (%s): %s" % (why, r.stderr.strip() or "no message"), refuse=True)
+            return
+        # `-v` prints a path that a `!` rule keeps too, with that rule; such a path is not ignored.
+        # The pattern is its own field, so a source path that holds `:1:!` reads as no rule.
+        hits = [("%s:%s:%s" % tuple(fields[i:i + 3]), fields[i + 3])
+                for i in range(0, len(fields), 4) if not fields[i + 2].startswith("!")]
+        if hits:
+            rules = sorted({rule for rule, _ in hits})
+            self.find("ignored", None, "the repository ignores %d path%s the move writes, by %s; "
+                      "first %s. Change the rule before the move." % (
+                          len(hits), "" if len(hits) == 1 else "s", ", ".join(rules), hits[0][1]),
+                      refuse=True)
+
+    # -- 2. a folder for each entry --
+    def draft_path(self, line_no, body):
+        """A code span's text, its path written from the repository root when it names a file
+        from the draft's folder or the folder above it and none from the root. A path that names
+        a file from none of the three refuses the real run when its first folder is one of
+        DOC_FOLDERS; any other is printed and refuses nothing."""
+        if "/" not in body or "://" in body or not PATH_SPAN.match(body):
+            return body
+        path, hash_, frag = body.partition("#")
+        suffix = re.search(r":\d+(?:-\d+)?$", path)
+        if suffix:
+            path, frag = path[:suffix.start()], suffix.group(0) + hash_ + frag
+            hash_ = ""
+        clean = path.rstrip("/")
+        if not clean:
+            return body
+        if (self.repo / clean).exists() or os.path.normpath(clean) in self.future_paths:
+            return body
+        for base in (self.draft.parent, self.draft.parent.parent):
+            cand = pathlib.Path(os.path.normpath(base / clean))
+            if cand.is_relative_to(self.repo) and cand.exists():
+                self.counts["draft_paths"] += 1
+                new = cand.relative_to(self.repo).as_posix() + ("/" if path.endswith("/") else "")
+                return new + hash_ + frag
+        # Under these folders a path names a document of this repository, so one that names no
+        # file is a fault in the draft. Any other may name a file of another repository, or one
+        # the move makes: it is printed and refuses nothing.
+        refuse = clean.split("/", 1)[0] in DOC_FOLDERS
+        self.find("draft-path", line_no, "`%s` names no file from the repository root, the "
+                  "draft's folder or the folder above it.%s" % (
+                      body, " Write it from the root, or not as a path." if refuse else
+                      " It is left as written."), refuse=refuse)
+        return body
+
+    def own_refs(self, line_no, text):
+        heads = {h["text"].lower(): h["line"] for h in self.model["headings"]}
+        for q in re.findall(r"\"([^\"]{3,80})\"", text):
+            k = q.strip().lower()
+            if k in heads and k not in ("now", "next", "later"):
+                self.find("draft-section", line_no, "names the draft's own section \"%s\" (draft "
+                          "line %d), which does not move into the entry." % (q, heads[k]))
+        for q in re.findall(r"\bquestions?\s+\d+(?:(?:,\s*|\s+(?:and|to)\s+)\d+)*", text):
+            self.find("draft-question", line_no, "names the sitting's %s, which is in the draft "
+                      "and not in the entry." % q)
+
+    def render_lines(self, pairs):
+        """The draft's lines as they go into an entry, each code-span path written from the
+        root. A fenced line is copied as it is: it holds a command or captured output."""
+        out, fence = [], None
+        for n, line in pairs:
+            fence, is_fence = fence_step(fence, line)
+            if fence or is_fence:
+                out.append(line)
+                continue
+            self.own_refs(n, line)
+            out.append(CODE_SPAN.sub(lambda m: m.group(1) + self.draft_path(n, m.group(2))
+                                     + m.group(1), line))
+        return out
+
+    def plan_entries(self):
+        m = self.model
+        in_order = [o["id"] for items in m["order"].values() for o in items]
+        for eid, e in m["entries"].items():
+            standing = e["status"] == "standing"
+            if eid not in in_order and not standing:
+                self.find("not-in-order", e["line"], "%s has a section, is not in the order, and "
+                          "is %s, not standing." % (eid, e["status"] or "without a status"))
+            if eid in in_order and standing:
+                self.find("standing-in-order", e["line"], "%s is standing and in the order." % eid)
+            d = "%s/%s" % (self.reg, eid)
+            state = trim_blank(e["state"])
+            self.files["%s/state.md" % d] = "# %s: %s\n\n%s\n" % (
+                eid, e["title"], "\n".join(self.render_lines(state)))
+            self.counts["standing" if standing else "folders_ordered"] += 1
+            for p in e["parts"]:
+                head, tasks, trailing = split_tasks(p["lines"])
+                for ln, text in trailing:
+                    self.find("part-trailing", ln, "a line after %s.%d's tasks that is not a "
+                              "task; kept after them: %s" % (eid, p["n"], text.strip()[:80]))
+                text = "# %s.%d: %s\n\n%s\n\n## Tasks\n\n%s\n" % (
+                    eid, p["n"], p["name"], "\n".join(self.render_lines(head)),
+                    "\n".join("\n".join(self.render_lines(t)) for t in tasks)
+                    + ("\n\n" + "\n".join(self.render_lines(trailing)) if trailing else ""))
+                self.files["%s/part-%d.md" % (d, p["n"])] = text
+                self.counts["parts"] += 1
+                self.counts["tasks"] += len(tasks)
+        lines, standing, folders = len(in_order), self.counts["standing"], len(m["entries"])
+        self.count_line = ("count: %d order lines + %d standing sections = %d; folders written: %d"
+                           % (lines, standing, lines + standing, folders))
+        if folders != lines + standing:
+            self.find("count", None, "count: %d order lines + %d standing sections = %d, and %d "
+                      "folders would be written. Each section is in the order or standing, once."
+                      % (lines, standing, lines + standing, folders), refuse=True)
+
+    # -- 3. INTENT.md --
+    def plan_intent(self):
+        m, out = self.model, ["# The order", "",
+                              "Now, Next and Later, one line for each open entry that is not "
+                              "standing. Written at the clean start from `%s`." % self.draft_rel]
+        for g in ("now", "next", "later"):
+            out += ["", "## %s" % g.capitalize(), ""]
+            for o in m["order"][g]:
+                if o["id"] in m["entries"]:
+                    out.append("- %s: %s" % (o["id"], m["entries"][o["id"]]["title"]))
+        self.files["%s/INTENT.md" % self.reg] = re.sub(r"\n{3,}", "\n\n", "\n".join(out)).rstrip() + "\n"
+
+    # -- 4. old/MAP.md, from the mapping section or else the From endings --
+    def map_rows(self):
+        m = self.model
+        if m["map"]["line"] is not None:
+            self.map_source = "the draft's mapping section"
+            return m["map"]["rows"]
+        self.map_source = "the draft's From endings"
+        if not m.get("from"):
+            self.find("no-map", None, "the draft has no `## Mapping` section and no `From` "
+                      "ending, so old/MAP.md has no lines.")
+        groups = collections.OrderedDict()
+        for f in m.get("from", []):
+            key = (f["old"], f["task"])
+            g = groups.setdefault(key, {"line": f["line"], "to": []})
+            if f["to"] not in g["to"]:
+                g["to"].append(f["to"])
+        rows = []
+        for (old, task), g in sorted(groups.items(), key=lambda kv: (key_of(kv[0][0]) or ("", 0),
+                                                                      kv[0][1] or 0)):
+            rows.append({"line": g["line"], "old": old if task is None else "%s task %d" % (old, task),
+                         "to": ", ".join(g["to"]), "note": ""})
+        return rows
+
+    def plan_map(self, entries):
+        m = self.model
+        old = {e.id: e for e in entries}
+        open_old = {e.id for e in entries if not is_closed(e)}
+        targets = set(m["entries"]) | {"%s.%d" % (i, p["n"]) for i, e in m["entries"].items()
+                                       for p in e["parts"]}
+        rows = self.map_rows()
+        self.rows = rows
+        out = ["# The old register's map", "",
+               "Each entry that was open in the old register, and where its work went. A task line "
+               "is an open task that went elsewhere than its entry, named by its place among the "
+               "entry's open tasks at the tag. Written at the clean start from %s of `%s`, at tag "
+               "`%s`." % (self.map_source, self.draft_rel, self.tag), ""]
+        placed = set()
+        norm = lambda s: re.sub(r"[`*_\s]+", " ", s).strip().lower()
+        for r in rows:
+            tm = re.match(r"^([A-Z][A-Z0-9]*-\d+)(?:\s+task\s+(\d+))?$", r["old"])
+            if not tm:
+                self.find("map-row", r["line"], "the old item `%s` is neither an id nor "
+                          "`<id> task <n>`; no line written." % r["old"])
+                continue
+            oid, task = tm.group(1), tm.group(2)
+            if oid not in old:
+                self.find("map-unknown", r["line"], "%s is no entry of the old register." % oid)
+            elif oid not in open_old:
+                self.find("map-closed", r["line"], "%s is %s now, closed since the draft; its line "
+                          "is still written." % (oid, old[oid].get("status")))
+            if not r["to"].lower().startswith("left out"):
+                for t in ID_IN.findall(r["to"]):
+                    if t not in targets:
+                        self.find("map-target", r["line"], "%s goes to %s, which the draft does "
+                                  "not define." % (r["old"], t))
+            note = " (%s)" % r["note"] if r["note"] else ""
+            if task is None:
+                placed.add(oid)
+                out.append("- %s: %s%s" % (oid, r["to"], note))
+                self.counts["map_entries"] += 1
+                continue
+            placed.add(oid)
+            quote = re.search(r"starts\s+\"([^\"]+)\"", r["note"])
+            tasks = old_tasks(old[oid]) if oid in old else []
+            opens = [t for o, t in tasks if o]
+            k = int(task)
+            nth = opens[k - 1] if 0 < k <= len(opens) else None
+            # A row whose old entry has closed since the draft refuses nothing (Q7).
+            live = oid in open_old
+            if nth is None:
+                self.find("map-task", r["line"], "%s task %s: %s has %d open tasks at the tag, so "
+                          "none is in that place." % (oid, task, oid, len(opens)), refuse=live)
+            elif quote is None and self.map_source == "the draft's From endings":
+                # A From ending names no words, so nothing shows that its number still names the
+                # task the draft meant. The row has no quote, and the seat checks it by hand.
+                self.find("map-from-row", r["line"], "%s task %s comes from a From ending, which "
+                          "names no words: check by hand that the draft meant the open task that "
+                          "starts \"%s\"." % (oid, task, nth[:50]))
+            elif quote is None:
+                self.find("map-task", r["line"], "%s task %s has no quote. A task row's note names "
+                          "the task's first words, `starts \"...\"`; the open task in that place "
+                          "starts \"%s\"." % (oid, task, nth[:50]), refuse=live)
+            if quote and nth and not norm(nth).startswith(norm(quote.group(1))):
+                where = [o for o, t in tasks if norm(t).startswith(norm(quote.group(1)))]
+                now = ("open, in another place now" if where and where[0] else
+                       "ticked or dropped" if where else "found nowhere in %s's tasks" % oid)
+                self.find("map-task", r["line"], "%s task %s: the open task in that place starts "
+                          "\"%s\", not \"%s\". The quoted task is %s." % (
+                              oid, task, nth[:50], quote.group(1), now), refuse=live)
+            out.append("- %s task %s: %s%s" % (oid, task, r["to"], note))
+            self.counts["map_tasks"] += 1
+        for oid in sorted(open_old - placed, key=key_of):
+            self.find("map-unplaced", None, "%s is open in the old register (%s) and has no row "
+                      "in the draft's map: added or reopened since the draft, so it is placed "
+                      "before the move." % (oid, old[oid].get("status")))
+        self.files["%s/old/MAP.md" % self.reg] = "\n".join(out) + "\n"
+        self.old = old
+
+    # -- 5. the friction list: an old standing entry sent whole to one new entry --
+    def plan_friction(self):
+        m = self.model
+        lists = [r["old"] for r in self.rows
+                 if (e := self.old.get(r["old"])) is not None and e.get("status") == "standing"
+                 and friction_items(e) is not None]
+        if len(set(lists)) > 1:
+            # One friction file is carried; a second list would be lost, or its numbers collide.
+            self.find("friction", None, "the draft maps %d standing entries with a Friction list: "
+                      "%s. The move carries one; merge the others into it first." % (
+                          len(set(lists)), ", ".join(sorted(set(lists)))), refuse=True)
+        for r in self.rows:
+            e = self.old.get(r["old"])
+            ids = ID_IN.findall(r["to"])
+            if (e is None or e.get("status") != "standing" or len(ids) != 1 or "." in ids[0]
+                    or ids[0] not in m["entries"]):
+                continue
+            items = friction_items(e)
+            if items is None:
+                continue
+            new = ids[0]
+            path = "%s/%s/friction.md" % (self.reg, new)
+            opens = [(n, ls) for n, o, ls in items if o]
+            top = max((n for n, _, _ in items), default=0)
+            archived = self.moved.get(e.path.resolve().relative_to(self.repo).as_posix(), "")
+            head = ["# %s: %s, the friction list" % (new, m["entries"][new]["title"]), "",
+                    "The open lines of %s's Friction list, each with the number it had there, as "
+                    "at tag `%s`. Its done lines stay in the archive, `%s`. The old list's highest "
+                    "is %d. A new line takes the next number after the highest." % (
+                        e.id, self.tag, archived, top), ""]
+            body = [l for _, ls in opens for l in ls]
+            self.files[path] = "\n".join(head + body) + "\n"
+            self.src_file[path] = e.path.resolve()
+            self.friction = (path, len(opens), e.id, top)
+            self.friction_from = e.id
+            return
+
+    def plan_unmoved_lists(self):
+        """An old entry's own sections that have no place in the standing entry it went to."""
+        m = self.model
+        common = collections.Counter(h.strip().lower() for e in self.old.values() for h in set(
+            re.findall(r"^#{2,3}\s+(.+?)\s*$", e.text, re.M)))
+        common = {h for h, c in common.items() if c * 2 > len(self.old)}
+        skip = {"done when"} | ({"friction"} if self.friction else set())
+        for r in self.rows:
+            if not re.fullmatch(r"[A-Z][A-Z0-9]*-\d+", r["old"]) or r["old"] not in self.old:
+                continue
+            e = self.old[r["old"]]
+            gone = [t for t in ID_IN.findall(r["to"]) if t in m["entries"]
+                    and m["entries"][t]["status"] == "standing"]
+            if not gone:
+                continue
+            for h in re.findall(r"^#{2,3}\s+(.+?)\s*$", e.text, re.M):
+                k = h.strip().lower()
+                if (k in common or k in skip or re.match(r"\d{4}-\d{2}-\d{2}", h)
+                        or h.startswith(e.id)):
+                    continue
+                if k == "friction" and self.friction and self.friction_from == e.id:
+                    continue
+                n = sum(1 for l in subsection(e, h).splitlines() if l.strip())
+                self.find("list-not-moved", r["line"], "%s's section \"%s\" (%d lines that are "
+                          "not blank) has no place in %s: the draft holds none of it, so it "
+                          "stays in the archive." % (e.id, h, n, gone[0]))
+
+    # -- 6. references to a moved file --
+    def frozen(self):
+        cfg = self.repo / ".doc-lint"
+        if not cfg.is_file():
+            return ()
+        for line in cfg.read_text(encoding="utf-8", errors="replace").splitlines():
+            m = re.match(r"^frozen:\s*(.*)$", line)
+            if m:
+                return tuple(m.group(1).split())
+        return ()
+
+    def new_of(self, rel):
+        """The path a repository-relative path names after the move, or None if it did not move."""
+        rel = rel.rstrip("/")
+        if rel in self.moved:
+            return self.moved[rel]
+        # A moved folder is corrected as itself. A name under it is corrected only when it is a
+        # file that moved: another repository's register has the same layout, and a reference
+        # into it names a file this move does not touch.
+        for src, dst in self.moved_dirs.items():
+            if rel == src:
+                return dst
+        return None
+
+    def fix_token(self, tok, kind, hits, n):
+        # The path is path characters only, so what follows it (`:12`, `#anchor`, `**`, `),`)
+        # stays as written after the corrected path.
+        # Not after `:`, which makes it a path in another repository (`repo:docs/register/...`),
+        # and not after `/` or `~`: a path under another checkout, or in a URL, which may be
+        # pinned to a commit. The list reports such a line, and the seat corrects it by hand.
+        m = re.search(r"(?:^|(?<=[^\w.@+:/~-]))%s(?:/[\w.@+-]+)*/?" % re.escape(self.reg), tok)
+        if not m:
+            return tok
+        path = m.group(0)
+        while path.endswith(".") and not path.endswith(".."):
+            path = path[:-1]             # the full stop of a sentence
+        new = self.new_of(path)
+        if new is None:
+            return tok
+        if path.endswith("/") and not new.endswith("/"):
+            new += "/"
+        hits.append((kind, n, path))
+        return tok[:m.start()] + new + tok[m.start() + len(path):]
+
+    def fix_link(self, target, old_dir, new_dir, hits, n, src=None):
+        """A link's target, corrected for the move. `src` is the file the text came from, when
+        it is written into another file: an anchor-only link then names that file."""
+        if target.startswith("#") and src is not None:
+            if not src.is_relative_to(self.repo):
+                # A draft outside the repository: its heading is in no file the move writes.
+                hits.append(("broken", n, target))
+                return target
+            rel_src = src.relative_to(self.repo).as_posix()
+            hits.append(("link", n, target))
+            return os.path.relpath(self.repo / self.moved.get(rel_src, rel_src), new_dir) + target
+        # A file name with a line suffix (`x.md:12`, `x.md:3-5`) is a path, not a URL scheme.
+        line_ref = re.match(r"^([^:#]*\.[A-Za-z0-9]+)(:\d+(?:-\d+)?)$", target)
+        if line_ref:
+            return self.fix_link(line_ref.group(1), old_dir, new_dir, hits, n, src) + line_ref.group(2)
+        if re.match(r"^[a-z][a-z0-9+.-]*:|^#", target, re.I):
+            return target
+        path, _, anchor = target.partition("#")
+        base = self.repo if path.startswith("/") else old_dir
+        abs_old = pathlib.Path(os.path.normpath(base / path.lstrip("/")))
+        if not abs_old.is_relative_to(self.repo):
+            return target
+        rel_old = abs_old.relative_to(self.repo).as_posix()
+        moved = self.new_of(rel_old)
+        abs_new = self.repo / moved if moved else abs_old
+        if moved is None and old_dir == new_dir:
+            return target
+        if not (abs_old.exists() or moved or rel_old.rstrip("/") in self.future_paths):
+            hits.append(("broken", n, target))
+            return target
+        if path.startswith("/"):
+            if moved is None:
+                return target            # from the root, so the file's own move changes nothing
+            new = "/" + moved
+        else:
+            new = os.path.relpath(abs_new, new_dir)
+        if path.endswith("/") and not new.endswith("/"):
+            new += "/"
+        if new == path:
+            return target
+        hits.append(("link", n, target))
+        return new + ("#" + anchor if anchor else "")
+
+    @staticmethod
+    def split_code(text):
+        out, last = [], 0
+        for cm in CODE_SPAN.finditer(text):
+            out += [("prose", text[last:cm.start()]), ("code", cm.group(0))]
+            last = cm.end()
+        return out + [("prose", text[last:])]
+
+    def fix_text(self, text, old_dir, new_dir, src=None):
+        """(text, hits): the text with each reference to a moved file corrected, and each
+        reference found as (kind, line, path as written). A path in a fenced block is found as
+        `fence` and left as written: a fenced block holds a command or captured output."""
+        out, fence, hits = [], None, []
+        for n, line in enumerate(text.split("\n"), 1):
+            fence, is_fence = fence_step(fence, line)
+            if is_fence:
+                out.append(line)
+                continue
+            if fence:
+                for t in re.finditer(r"\S+", line):
+                    self.fix_token(t.group(0), "fence", hits, n)
+                out.append(line)
+                continue
+            d = LINK_DEF.match(line)
+            if d:
+                out.append(d.group(1) + self.fix_link(d.group(2), old_dir, new_dir, hits, n, src)
+                           + d.group(3))
+                continue
+            # A link is found first, since its text may hold a code span (`[`ABC-0001`](x.md)`);
+            # a link that starts inside a code span is code, not a link.
+            spans = [(c.start(), c.end()) for c in CODE_SPAN.finditer(line)]
+            links = [lm for lm in MD_LINK.finditer(line)
+                     if not any(s <= lm.start() < e for s, e in spans)]
+            pieces, last = [], 0
+            for lm in links:
+                pieces += self.split_code(line[last:lm.start()])
+                pieces.append(("link", lm))
+                last = lm.end()
+            pieces += self.split_code(line[last:])
+            res = []
+            for kind, seg in pieces:
+                if kind == "link":
+                    label = "".join(re.sub(r"[^`\s]+", lambda t: self.fix_token(
+                        t.group(0), "code", hits, n), x) if k == "code" else x
+                        for k, x in self.split_code(seg.group(1)))
+                    res.append(label + self.fix_link(seg.group(2), old_dir, new_dir, hits, n, src)
+                               + seg.group(3))
+                elif kind == "code":
+                    res.append(re.sub(r"[^`\s]+", lambda t: self.fix_token(t.group(0), "code",
+                                                                           hits, n), seg))
+                else:
+                    res.append(re.sub(r"\S+", lambda t: self.fix_token(t.group(0), "bare", hits, n),
+                                      seg))
+            out.append("".join(res))
+        return "\n".join(out), hits
+
+    def plan_references(self):
+        frozen = self.frozen()
+        finals = []
+        listed = git_out(self.repo, "ls-files", "-z") or ""
+        todo = [(p, self.moved.get(p, p)) for p in listed.split("\0") if p]
+        for cur, new in sorted(todo, key=lambda t: t[1]):
+            full = self.repo / cur
+            if not full.is_file() or full.is_symlink():
+                continue
+            try:
+                text = full.read_text(encoding="utf-8")
+            except (UnicodeDecodeError, OSError):
+                continue
+            fixed, hits = self.fix_text(text, full.parent, (self.repo / new).parent)
+            finals.append((new, fixed, cur.startswith(frozen) if frozen else False))
+            why = ("frozen" if frozen and cur.startswith(frozen) else
+                   "not markdown" if not cur.endswith(".md") else None)
+            self.tally(new, hits, why, cur in self.moved)
+            if why is None and fixed != text:
+                self.changed[new] = fixed
+                self.counts["ref_files"] += 1
+        for rel in list(self.files):
+            # The rest is the draft's text: its relative links are written from the draft's folder.
+            d = (self.repo / rel).parent
+            src = self.src_file.get(rel, self.draft)
+            fixed, hits = self.fix_text(self.files[rel], src.parent, d, src)
+            self.tally(rel, hits, None, False)
+            self.files[rel] = fixed
+            finals.append((rel, fixed, False))
+        self.plan_stale(finals)
+
+    def plan_stale(self, finals):
+        """Each line that still names a moved file by its old path once the corrections are made,
+        and that `left alone` does not report: a form the corrections do not read. The seat
+        corrects each by hand; it refuses nothing."""
+        old_names = {rel[len(self.reg) + 1:] for rel in self.moved}
+        # A name cut short (`ID-...md`, `ID-…`), a glob that starts with an id (`ID*.md`) or a
+        # bare id matches no whole name; its moved entry's id does. The id is read from the name's
+        # last part, so a name nested under `closed/` is read too, and a longer number is another
+        # id. A glob with no id is `old_glob`'s; any other shape is not listed.
+        id_of = re.compile(r"([A-Z][A-Z0-9]*-\d+)(?!\d)")
+        old_ids = {m.group(1) for m in (id_of.match(o.rsplit("/", 1)[-1]) for o in old_names) if m}
+        name = re.escape(self.reg.rsplit("/", 1)[-1])
+        pat = re.compile(r"(?<![\w.@+-])%s/([\w.@+-]+(?:/[\w.@+-]+)*/?)" % name)
+        # A register file that stays names a moved file from its own folder.
+        rel_pat = re.compile(r"(?<![\w.@+-])((?:\.\.?/)*[\w.@+-]+(?:/[\w.@+-]+)*/?)")
+        # Every folder a moved file was in: `closed`, and each folder under it.
+        old_dirs = {d[len(self.reg) + 1:] for d in self.moved_dirs}
+        for o in old_names:
+            parts = o.split("/")[:-1]
+            old_dirs |= {"/".join(parts[:i]) for i in range(1, len(parts) + 1)}
+        stayed = set(self.stayed)
+        left = {(rel, n) for _, rel, n, _ in self.left}
+
+        def is_old(g):
+            if g == "old" or g.startswith("old/"):
+                return False  # where the move put it: a corrected name
+            short = id_of.match(g.rsplit("/", 1)[-1])
+            return g in old_names or g in old_dirs or bool(short and short.group(1) in old_ids)
+        # A glob whose last part holds `*` and ends `.md`, in the register folder or a moved one,
+        # matches no entry once each has its own folder. Its last part starts with `*` or with
+        # this register's prefix: another prefix names another repository's register. A register
+        # file that stays writes it from its own folder, with the prefix. A bare `*.md` and `**`
+        # are left.
+        prefixes = "|".join(sorted({re.escape(i.rsplit("-", 1)[0]) for i in old_ids})) or "(?!)"
+        glob_pat = re.compile(r"(?<![\w.@+*-])%s/((?:[\w.@+-]+/)*)((?:\*|(?:%s)-[\w.@+-]*\*)"
+                              r"[\w.@+*-]*\.md)(?![\w*])" % (name, prefixes))
+        rel_glob = re.compile(r"(?<![\w.@+*/-])(?:%s)-[\w.@+-]*\*[\w.@+*-]*\.md(?![\w*])"
+                              % prefixes)
+
+        def old_glob(line):
+            for m in glob_pat.finditer(line):
+                if not m.group(1) or m.group(1).rstrip("/") in old_dirs:
+                    return m.group(0)
+            if inside is not None:
+                m = rel_glob.search(line)
+                return m and m.group(0)
+            return None
+        self.stale = []
+        for rel, text, frozen in finals:
+            here = posixpath.dirname(rel)
+            inside = rel in stayed and posixpath.relpath(here, self.reg) or None
+            for n, line in enumerate(text.split("\n"), 1):
+                if (rel, n) in left:
+                    continue
+                # A name char class takes in the `_` of emphasis and a sentence's last `.`.
+                hit = next((m.group(0) for m in pat.finditer(line)
+                            if is_old(m.group(1).rstrip("/_."))), None)
+                if hit is None and inside is not None:
+                    for m in rel_pat.finditer(line):
+                        g = posixpath.normpath(posixpath.join(inside, m.group(1).rstrip("/_.")))
+                        if not g.startswith("..") and is_old(g):
+                            hit = m.group(0)
+                            break
+                if hit is None:
+                    hit = old_glob(line)
+                if hit is not None:
+                    self.stale.append((rel, n, hit, frozen))
+
+    def tally(self, rel, hits, why, archive):
+        for kind, n, path in hits:
+            if kind == "broken":
+                self.counts["left_broken"] += 1
+                self.broken.append((rel, n, path))
+            elif why or kind == "fence":
+                reason = why or "fenced"
+                self.counts["left_" + reason.replace(" ", "_")] += 1
+                self.left.append((reason, rel, n, path))
+            else:
+                self.counts["ref_" + kind] += 1
+                if archive:
+                    self.counts["ref_archive_" + kind] += 1
+
+    def plan(self, entries):
+        self.plan_moves()
+        self.plan_map(entries)
+        self.plan_friction()
+        self.plan_unmoved_lists()
+        self.future_paths = self.future()
+        self.plan_entries()
+        self.plan_intent()
+        self.plan_references()
+        self.check_targets()
+
+    # -- the writes, and the staging by name --
+    def apply(self, stage=True):
+        for src, dst in self.moved.items():
+            (self.repo / dst).parent.mkdir(parents=True, exist_ok=True)
+            os.replace(self.repo / src, self.repo / dst)
+        for d in sorted({(self.repo / s).parent for s in self.moved}, key=lambda p: -len(p.parts)):
+            if d != self.root and d.is_dir() and not any(d.iterdir()):
+                d.rmdir()
+        for rel, text in list(self.changed.items()) + list(self.files.items()):
+            p = self.repo / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(text, encoding="utf-8")
+        paths = sorted(set(self.moved) | set(self.moved.values()) | set(self.changed)
+                       | set(self.files))
+        self.staged = 0
+        if not stage:
+            return True, ""
+        r = subprocess.run(["git", "-C", str(self.repo), "--literal-pathspecs", "add", "-A",
+                            "--pathspec-from-file=-", "--pathspec-file-nul"],
+                           input="\0".join(paths), capture_output=True, text=True,
+                           env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")})
+        self.staged = len(paths)
+        return r.returncode == 0, r.stderr.strip()
+
+
+def posix_parent(p):
+    return p.rsplit("/", 1)[0] if "/" in p else ""
+
+
+def cmd_clean_start(entries, a):
+    if not a.draft:
+        print("register clean-start needs --draft FILE", file=sys.stderr)
+        return 2
+    draft = pathlib.Path(a.draft)
+    if not draft.is_file():
+        print("register clean-start: no draft at %s" % draft, file=sys.stderr)
+        return 2
+    if a.write is not None and a.write is not True:
+        print("register clean-start: --write takes no value; it renders a dry run's tree in "
+              "place", file=sys.stderr)
+        return 2
+    if a.write is not None and not a.dry_run:
+        print("register clean-start: --write renders a dry run's tree, so it needs --dry-run; "
+              "the real run always writes", file=sys.stderr)
+        return 2
+    cs = CleanStart(pathlib.Path(a.root), draft, a.tag, not a.dry_run)
+    cs.render = cs.real or a.write is True
+    why = cs.input_error()
+    if why is None:
+        try:
+            cs.load()
+        except DraftUnread as exc:
+            why = str(exc)
+    if why:
+        print("register clean-start: cannot run: %s Nothing is written." % why, file=sys.stderr)
+        return 2
+    cs.check_tree()
+    cs.check_tag()
+    cs.plan(entries)
+    # The real run stops at any refusal. A rendered dry run stops where its writes would harm:
+    # at a tracked change, which the tree would mix with the move, and at a file already at a
+    # path it writes. A dry run alone writes nothing, so nothing stops it.
+    if cs.real:
+        stopping = cs.refusals
+    elif cs.render:
+        stopping = [f for f in cs.refusals if f[0] in ("tracked-change", "occupied")]
+    else:
+        stopping = []
+    stop = bool(stopping)
+    if cs.render and not stop:
+        ok, err = cs.apply(stage=cs.real)
+        if not ok:
+            print("register clean-start: the files are written, and staging them failed: %s"
+                  % err, file=sys.stderr)
+            return 2
+    report(cs, stop)
+    if stop:
+        print("register clean-start: refused, and nothing is written:", file=sys.stderr)
+        for kind, line, text in stopping:
+            print("  [%s] %s%s" % (kind, "draft:%d " % line if line else "", text), file=sys.stderr)
+        return 2
+    return 1 if cs.refusals else 0
+
+
+def report(cs, stop):
+    c = cs.counts
+    say = print
+    say("register clean-start (%s): %s into %s, at %s." % (
+        "the real run" if cs.real else "a dry run", cs.draft_rel, cs.reg, cs.head[:10] or "?"))
+    say("tag %s: %s" % (cs.tag, cs.tag_state))
+    say("moved: %d files into %s/old/ (%d of them from closed/)" % (c["moved"], cs.reg,
+                                                                   c["moved_closed"]))
+    say("left in place: %s" % (", ".join(cs.stayed) or "none"))
+    say(cs.count_line)
+    say("folders: %d written (%d in the order, %d standing), with %d parts and %d task lines"
+        % (c["folders_ordered"] + c["standing"], c["folders_ordered"], c["standing"],
+           c["parts"], c["tasks"]))
+    say("INTENT.md: %s" % ", ".join("%s %d" % (g, len([o for o in cs.model["order"][g]
+                                                        if o["id"] in cs.model["entries"]]))
+                                    for g in ("now", "next", "later")))
+    say("old/MAP.md: %d entry lines, %d task lines, from %s" % (c["map_entries"], c["map_tasks"],
+                                                                cs.map_source))
+    if cs.friction:
+        say("friction: %s, %d open lines of %s, numbers kept; the old list's highest is %d"
+            % cs.friction)
+    say("draft paths written from the root: %d" % c["draft_paths"])
+    total = sum(c["ref_%s" % k] for k in ("link", "code", "bare"))
+    say("references corrected: %d in %d files (markdown links %d, code spans %d, bare text %d); "
+        "in the archive's own files: links %d, code spans %d, bare %d" % (
+            total, c["ref_files"], c["ref_link"], c["ref_code"], c["ref_bare"],
+            c["ref_archive_link"], c["ref_archive_code"], c["ref_archive_bare"]))
+    say("references left alone: %d (fenced %d, frozen %d, not markdown %d), and links already "
+        "broken: %d" % (len(cs.left), c["left_fenced"], c["left_frozen"], c["left_not_markdown"],
+                        c["left_broken"]))
+    for why, rel, n, path in cs.left:
+        say("  left alone (%s): %s:%d %s" % (why, rel, n, path))
+    for rel, n, path in cs.broken:
+        say("  link already broken: %s:%d %s" % (rel, n, path))
+    say("lines that still name a moved file's old path, for the seat to correct by hand: %d"
+        % len(cs.stale))
+    for rel, n, text, frozen in cs.stale:
+        say("  still names an old path: %s:%d %s%s" % (rel, n, text, " (frozen)" if frozen else ""))
+    say("reported, refusing nothing: %d" % len(cs.findings))
+    for kind, line, text in cs.findings:
+        say("  [%s] %s%s" % (kind, "draft:%d " % line if line else "", text))
+    if not cs.real:
+        say("the real run would refuse: %s" % (len(cs.refusals) or "nothing"))
+        for kind, line, text in cs.refusals:
+            say("  [%s] %s%s" % (kind, "draft:%d " % line if line else "", text))
+    if stop:
+        # Nothing is staged, so there is no commit for the remotes reminder to guard.
+        say("nothing is written or staged.")
+        return
+    elif not cs.render:
+        say("a dry run: nothing is written or staged. `--dry-run --write` renders the tree, in "
+            "a scratch clone only.")
+    elif not cs.real:
+        # A rendered tree is for reading in a scratch clone, whose origin is the source checkout:
+        # it is never committed, so the reminder about the remotes does not apply to it.
+        say("the tree is rendered and not staged. This is for a scratch clone, made with `git "
+            "clone --shared`; delete the clone after the read.")
+        return
+    else:
+        say("staged by name: %d paths. Nothing is committed, and no tag is set." % cs.staged)
+    remotes = (git_out(cs.repo, "remote") or "").split()
+    say("Before the commit, check that each remote holds tag %s at HEAD (`git ls-remote <remote> "
+        "refs/tags/%s`): %s." % (cs.tag, cs.tag, ", ".join(remotes) or "no remote is set"))
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description="Read a work register.")
     p.add_argument("command", choices=("list", "stats", "show", "index", "next", "health", "related",
-                                       "roll-history", "log"))
+                                       "roll-history", "log", "clean-start"))
     p.add_argument("words", nargs="*", help="an entry id for `show`, `next` and `log` (then the text, for `log`); the words for `related`")
     p.add_argument("--root", default="docs/register", help="the register directory")
     p.add_argument("--status", help="comma-separated statuses to include")
@@ -1398,9 +2435,14 @@ def main(argv=None):
     p.add_argument("--mentions", action="store_true", help="list untyped mentions, for `health`")
     p.add_argument("--json", action="store_true", help="JSON output, for `list`, `stats` and `health`")
     p.add_argument("--long", action="store_true", help="include the gate, for `list`")
-    p.add_argument("--write", help="write to this path, for `index`")
+    p.add_argument("--write", nargs="?", const=True,
+                   help="write to this path, for `index`; with `--dry-run`, render the tree "
+                        "unstaged, for `clean-start` in a scratch clone")
     p.add_argument("--link-base", default="", help="path prefix for links, for `index`")
-    p.add_argument("--dry-run", action="store_true", help="print the plan only, for `roll-history`")
+    p.add_argument("--dry-run", action="store_true",
+                   help="print the plan only, for `roll-history` and `clean-start`")
+    p.add_argument("--draft", help="the clean-start draft, for `clean-start`")
+    p.add_argument("--tag", default=DEFAULT_TAG, help="the tag set before the move, for `clean-start`")
     p.add_argument("--limit-kb", type=int, default=HISTORY_LIMIT_KB,
                    help="an entry over this moves History out, for `roll-history` (default 250)")
     p.add_argument("--keep-kb", type=int, default=HISTORY_KEEP_KB,
@@ -1427,8 +2469,8 @@ def main(argv=None):
         if not a.words:
             print("register related needs at least one word", file=sys.stderr)
             return 1
-        # Over EVERY entry: a closed entry is the likeliest duplicate.
-        return cmd_related(entries, a)
+        # Over EVERY entry, the archive's too: a closed or archived entry is the likeliest duplicate.
+        return cmd_related(sorted(entries + archive, key=lambda e: e.num), a)
     if a.command == "roll-history":
         if len(a.words) != 1:
             print("register roll-history needs one id", file=sys.stderr)
@@ -1441,9 +2483,12 @@ def main(argv=None):
         return cmd_next(entries + archive, a)
     if a.command == "log":
         return cmd_log(entries, a)
+    if a.command == "clean-start":
+        return cmd_clean_start(entries, a)
     if a.command == "health":
         # Over EVERY entry, like `next`: a filter would hide the claimants a document is named by.
-        return cmd_health(entries, a)
+        # The archive is read as claimants and as the ends of relations, never reported on.
+        return cmd_health(entries, a, archive)
     pool = entries
     if a.command == "list" and a.match and not a.open:
         # The archive is searched by `--match` only; `--open`, `stats` and every plain list leave it

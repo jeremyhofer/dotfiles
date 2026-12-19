@@ -184,6 +184,10 @@ WHAT IT CHECKS IN THE NEW FORM -- blocking, where the register directory holds e
     draft-heading      a part heading outside its entry's section or naming another entry, a part
                        number twice in one section, or a second section for one entry. Its lines
                        are read into nothing, so they never fold into the section above.
+    `--draft FILE --json` prints one JSON object, {draft, findings, model}, with the same exit
+    status. The model is the draft as `register clean-start` reads it, each item with its line: the
+    order's lines, the lines with no id, the entries with their status and parts, the other
+    headings, the `## Mapping` table's rows and the `From` endings (`read_draft`).
 
 WHAT `--citations` CHECKS — a second mode, blocking, over the register AND the documents citing it
     The entry checks above judge each entry's shape and know nothing about who cites it or whether
@@ -1754,27 +1758,76 @@ def check_new_register(root, folders, archived):
     return out + lim, notes
 
 
-def check_draft(path):
-    """(findings, ids in the order, sections) for a clean-start draft."""
-    text = pathlib.Path(path).read_text(encoding="utf-8", errors="replace")
-    in_fence, in_order = False, False
+# A task's source ending, `From <old id>, task <n>.` or `From <old id>, whole.`; it may come before
+# the Proof or Dropped ending of a closed task.
+FROM_END = re.compile(r"\bFrom\s+([A-Z][A-Z0-9]*-\d+),\s+(?:task\s+(\d+)|whole)\.\s*$")
+FROM_BEFORE = r"\s+(?:Proof:|Dropped\s+\d{4}-\d{2}-\d{2}:)"
+
+
+def read_draft(path):
+    """(findings, model) for a clean-start draft, read in one pass. The findings are the check's.
+    The model is what `register clean-start` renders the move from, each item with its 1-based
+    line in the draft:
+      order     {now, next, later}: [{id, line, text}], the `- <id>: <text>` lines of each group;
+      no_id     [{group, line, text}], the list lines of a group that name no entry;
+      entries   {id: {title, line, status, state: [[line, text]], parts: [{n, name, line,
+                lines: [[line, text]]}]}}, each `## <id>: <title>` section and its parts;
+      headings  [{text, line}], every other heading outside an entry's section;
+      map       {line, rows: [{line, old, to, note}]}, the table rows under the first heading
+                that starts `## Mapping`, its header row left out (line None when there is none);
+      from      [{line, old, task, to}], each task line of a part that ends in a well-formed
+                `From <old id>, task <n>.` (task n) or `From <old id>, whole.` (task None), `to`
+                being the part's id. `register` reads the map from these when there is no table.
+    A fenced line stays in its section's lines in the model, and is never read as a heading or
+    a task; the check reads each section without its fenced lines. The lines after a heading the
+    check refuses (draft-heading) go nowhere, in the model too."""
+    lines = pathlib.Path(path).read_text(encoding="utf-8", errors="replace").splitlines()
+    in_fence, in_order, in_map = False, False, False
     order_ids, group = [], None
     sections, cur, curpart = {}, None, None
     findings = []
+    model = {"order": {"now": [], "next": [], "later": []}, "no_id": [], "entries": {},
+             "headings": [], "map": {"line": None, "rows": []}, "from": []}
     # Lines after a heading the draft cannot place (a part of another entry, a part or an entry
     # given twice) go nowhere, so they never fold into the section above it.
     discard = False
     entry_head = re.compile(r"^(#{2,})\s+(%s):\s*" % NEW_ID)
     part_head = re.compile(r"^(#{2,})\s+(%s)\.(\d+):\s*" % NEW_ID)
-    for line in text.splitlines():
-        if re.match(r"^\s*(```|~~~)", line):
-            in_fence = not in_fence
+
+    def keep(n, line):
+        """The line into the model's current section, fenced or not."""
+        if discard or cur is None:
+            return
+        e = model["entries"][cur]
+        (e["parts"][-1]["lines"] if curpart is not None else e["state"]).append([n, line])
+
+    for n, line in enumerate(lines, 1):
+        # A fence closes on a run of its own character at least as long as its opening, with
+        # nothing after it, as in `outside_fences`; so a four-backtick fence holds a ``` line.
+        # Any indentation opens one, since a fence under a list item is indented with it, and a
+        # backtick in a backtick fence's info string makes it no fence. `fence_step` in
+        # `register` reads a fence the same way, so the lint and the move agree on what is code.
+        fm = re.match(r"^\s*(`{3,}|~{3,})(.*)$", line)
+        if fm and not in_fence and fm.group(1)[0] == "`" and "`" in fm.group(2):
+            fm = None
+        indent = len(line.expandtabs(4)) - len(line.expandtabs(4).lstrip())
+        if fm and not in_fence:
+            in_fence, fence_at = fm.group(1), indent
+            keep(n, line)
+            continue
+        # A closing fence is indented at most three spaces more than its opening one.
+        if (fm and in_fence and fm.group(1)[0] == in_fence[0] and len(fm.group(1)) >= len(in_fence)
+                and not line.strip().strip(in_fence[0]) and indent <= fence_at + 3):
+            in_fence = False
+            keep(n, line)
             continue
         if in_fence:
+            keep(n, line)
             continue
         h = re.match(r"^(#{1,6})\s+(.*?)\s*#*\s*$", line)
         if h and len(h.group(1)) == 2 and h.group(2).strip().lower() == "order":
-            in_order, cur, curpart, discard = True, None, None, False
+            in_order, in_map, cur, curpart, discard = True, False, None, None, False
+            model["headings"].append({"text": h.group(2).strip(), "line": n})
             continue
         pm, em = part_head.match(line), entry_head.match(line)
         if pm:
@@ -1784,7 +1837,7 @@ def check_draft(path):
                                  "heading is `### <id>.<n>: <name>` inside its entry's `## <id>: "
                                  "<title>` section, with that entry's id. Its lines are not read."
                                  % (pid, "under %s" % cur if cur else "outside every entry's section")))
-                in_order, curpart, discard = False, None, True
+                in_order, in_map, curpart, discard = False, False, None, True
                 continue
             if int(pm.group(3)) in sections[cur]["parts"]:
                 findings.append(("draft-heading", pid, "%s is given twice; a part has one heading. "
@@ -1794,9 +1847,11 @@ def check_draft(path):
                 continue
             curpart, discard = int(pm.group(3)), False
             sections[cur]["parts"][curpart] = ""
+            model["entries"][cur]["parts"].append({"n": curpart, "name": line[pm.end():].strip(),
+                                                   "line": n, "lines": []})
             continue
         if em:
-            in_order = False
+            in_order, in_map = False, False
             if em.group(2) in sections:
                 findings.append(("draft-heading", em.group(2), "%s has two `## %s: <title>` "
                                  "sections; an entry has one. Merge them. The second's lines are "
@@ -1805,10 +1860,20 @@ def check_draft(path):
                 continue
             cur, curpart, discard = em.group(2), None, False
             sections[cur] = {"state": "", "parts": {}}
+            model["entries"][cur] = {"title": line[em.end():].strip(), "line": n, "status": None,
+                                     "state": [], "parts": []}
             continue
         if h and len(h.group(1)) <= 2:
             in_order, cur, curpart, discard = False, None, None, False
+            title = h.group(2).strip()
+            model["headings"].append({"text": title, "line": n})
+            in_map = (len(h.group(1)) == 2 and title.lower().startswith("mapping")
+                      and model["map"]["line"] is None)
+            if in_map:
+                model["map"]["line"] = n
             continue
+        if h and cur is None:
+            model["headings"].append({"text": h.group(2).strip(), "line": n})
         if in_order:
             g = re.match(r"^(?:#{3}\s+|\*\*)(Now|Next|Later)\b", line.strip(), re.I)
             if g:
@@ -1820,16 +1885,33 @@ def check_draft(path):
             m = re.match(r"^\s*[-*]\s+(%s):\s*\S" % NEW_ID, line)
             if m:
                 order_ids.append(m.group(1))
+                if group:
+                    model["order"][group].append({"id": m.group(1), "line": n,
+                                                  "text": line[m.end(1) + 1:].strip()})
             elif group and re.match(r"^ ?[-*]\s+\S", line):
                 findings.append(("order-no-id", "## Order", "a line under %s names no entry: %s. "
                                  "Each line under Now, Next and Later is `- <id>: <title>`; give "
                                  "the work its id (`register next`), or take it out of the order."
                                  % (group.capitalize(), line.strip()[:100]
                                     + ("..." if len(line.strip()) > 100 else ""))))
+                model["no_id"].append({"group": group, "line": n, "text": line.strip()})
+            continue
+        if in_map:
+            if line.strip().startswith("|"):
+                cells = [c.strip() for c in line.strip().strip("|").split("|")]
+                rows = model["map"]["rows"]
+                if "-" in "".join(cells) and set("".join(cells)) <= set("-: "):
+                    # A separator row: the row straight above it is the table's header.
+                    if rows and rows[-1]["line"] == n - 1:
+                        rows.pop()
+                elif len(cells) >= 2:
+                    rows.append({"line": n, "old": cells[0], "to": cells[1],
+                                 "note": cells[2] if len(cells) > 2 else ""})
             continue
         if discard:
             continue
         if cur is not None:
+            keep(n, line)
             if curpart is None:
                 sections[cur]["state"] += line + "\n"
             else:
@@ -1852,21 +1934,41 @@ def check_draft(path):
                 if not TASK_RE.match(line):
                     continue
                 # A From ending may come before the Proof or Dropped ending of a closed task.
-                body = re.split(r"\s+(?:Proof:|Dropped\s+\d{4}-\d{2}-\d{2}:)", line, maxsplit=1)[0]
+                body = re.split(FROM_BEFORE, line, maxsplit=1)[0]
                 # The ending is the last sentence, and a From ending names an old id straight
                 # after `From` (then `,`, `.`, the line's end, `task` or `whole`). `From ABC-0007's
                 # notes` in the middle of a sentence is not an ending.
                 if not re.search(r"\bFrom\s+[A-Z][A-Z0-9]*-\d+(?:[,.;:]|\s+(?:task|whole)\b|\s*$)"
                                  r"[^.]*\.?\s*$", body):
                     continue
-                m = re.search(r"\bFrom\s+([A-Z][A-Z0-9]*)-\d+,\s+(?:task\s+\d+|whole)\.\s*$", body)
-                if not m or (prefixes and m.group(1) not in prefixes):
+                m = FROM_END.search(body)
+                if not m or (prefixes and m.group(1).split("-")[0] not in prefixes):
                     findings.append((
                         "draft-from", "%s.%d" % (eid, n),
                         "a task that names its source ends in `From <old id>, task <n>.` or "
                         "`From <old id>, whole.`, the old id with the register's prefix: %s"
                         % line.strip()[:100]))
-    return findings
+    for eid, e in model["entries"].items():
+        e["status"] = status_of(sections[eid]["state"])[0]
+        for part in e["parts"]:
+            fence = False
+            for n, line in part["lines"]:
+                if re.match(r"^\s*(```|~~~)", line):
+                    fence = not fence
+                    continue
+                if fence or not TASK_RE.match(line):
+                    continue
+                m = FROM_END.search(re.split(FROM_BEFORE, line, maxsplit=1)[0])
+                if m:
+                    model["from"].append({"line": n, "old": m.group(1),
+                                          "task": int(m.group(2)) if m.group(2) else None,
+                                          "to": "%s.%d" % (eid, part["n"])})
+    return findings, model
+
+
+def check_draft(path):
+    """The findings for a clean-start draft (see `read_draft`)."""
+    return read_draft(path)[0]
 
 
 def main(argv):
@@ -1911,14 +2013,26 @@ def main(argv):
                              "draft-heading, no-order, no-section and the rest; see "
                              "references/lint-refusals.md). Exits 1 on a finding."
                              % (MAX_OPEN_TASKS, MAX_STATE_LINES))
+    parser.add_argument("--json", action="store_true",
+                        help="with --draft: print one JSON object, {draft, findings: [{kind, "
+                             "where, text}], model}, where the model is the draft as `register "
+                             "clean-start` reads it, each item with its draft line (see "
+                             "read_draft). The exit status is the same.")
     args = parser.parse_args(argv)
+    if args.json and args.draft is None:
+        parser.error("--json goes with --draft FILE")
 
     if args.draft is not None:
         if not pathlib.Path(args.draft).is_file():
             print("register-lint: no draft at %s." % args.draft, file=sys.stderr)
             return 1
-        findings = check_draft(args.draft)
-        for kind, where, msg in findings:
+        findings, model = read_draft(args.draft)
+        if args.json:
+            print(json.dumps({"draft": str(args.draft),
+                              "findings": [{"kind": k, "where": str(w), "text": t}
+                                           for k, w, t in findings],
+                              "model": model}))
+        for kind, where, msg in ([] if args.json else findings):
             print("[%s] %s: %s" % (kind, where, msg))
         print("register-lint --draft: %s" % ("%d finding(s)." % len(findings) if findings else "OK."),
               file=sys.stderr)

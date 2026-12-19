@@ -32,6 +32,45 @@ Entries are newest first.
 
 ---
 
+## 2026-12-19 (`register clean-start` moves a register to the new form; nothing to do)
+
+Nothing to do. A register's seat runs the move once, by hand, when its draft is agreed.
+
+- `register clean-start --draft FILE` moves a register to the new form, and stages it by name. It
+  sets no tag and makes no commit. `--dry-run` prints what the real run would do and refuse, and
+  writes nothing. `--dry-run --write` also renders the tree, unstaged, in a scratch clone only.
+  Skill `register-standard`, page `references/clean-start.md`, has the steps.
+- The real run refuses in nine cases, and then writes nothing. The cases are a tracked change, a
+  `--draft` finding, and the tag `register-old-form` (`--tag NAME`) missing or not at `HEAD`. The
+  others are a failed count, and a task row with no quote, past the open tasks or with a quote
+  that doesn't match. Then a draft path under `plans/`, `research/`, `specs/`, `reference/` or
+  `runbooks/` that names no file. The seventh is a file or a symlink already at a path the move
+  writes, which is never overwritten. The eighth is a path the move writes that the repository
+  ignores. The ninth is a draft that maps two standing entries with a Friction list.
+- The eighth stop also refuses on an answer from `git check-ignore` that it cannot read:
+  - an exit other than 0 or 1;
+  - output that no NUL ends, or fields not four to a path;
+  - exit 0 with no match.
+- A path that a `!` rule keeps is not ignored.
+- After the corrections, the run lists each line that still names a moved file's old path, for
+  the seat to correct by hand. It lists four shapes under the register folder, and no other:
+  - a name that starts with a moved entry's id: cut short (`ID-...md`), a glob (`ID*.md`) or a
+    bare id;
+  - a moved folder: `closed/`, or a folder under it;
+  - a glob in the register folder or a moved one, such as `docs/register/*.md`. Its last part
+    starts with `*` or with this register's prefix, and ends `.md`;
+  - in a register file that stays, each of these written from its own folder. A glob counts there
+    only when it starts with an id's prefix, such as `ABC-*.md`.
+- The page lists the shapes the run is known to miss or list wrongly.
+- `register-lint --draft` reads a fence as CommonMark does: a four-backtick fence holds a
+  three-backtick line.
+- `register-lint --draft FILE --json` prints the findings and the draft's model in one object.
+  `register` reads the draft through it, found on `PATH` or named by `REGISTER_LINT_CMD`.
+- `register related` and `register health` read the archive, `docs/register/old/`. `health`
+  reports nothing about an archived entry itself.
+- An old standing Friction entry's open lines move to `<new id>/friction.md`, each with its number.
+  Page `references/friction.md` names the file.
+
 ## 2026-12-19 (`writing-lint` reports a Vale failure, and the commit is refused; nothing to do)
 
 Nothing to do. A machine where Vale checks the staged markdown sees no change.

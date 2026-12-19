@@ -239,6 +239,7 @@ test-register-lint-new-form.py       private_dot_local/bin/executable_register-l
 test-register-lint-parts.py          private_dot_local/bin/executable_register-lint private_dot_local/bin/executable_fleet-decl
 test-lint-new-register.py            private_dot_local/bin/executable_adr-lint private_dot_local/bin/executable_doc-lint
 test-register-roll-history.py       private_dot_local/bin/executable_register
+test-register-clean-start.py         private_dot_local/bin/executable_register private_dot_local/bin/executable_register-lint dot_claude/skills/register-standard/references/clean-start.md dot_claude/skills/register-standard/references/friction.md dot_claude/skills/register-standard/references/new-form.md CHANGELOG.md dot_claude/tooling-reference.md
 test-register-json.py               private_dot_local/bin/executable_register
 test-register-new-form.py            private_dot_local/bin/executable_register private_dot_local/bin/executable_register-lint
 test-run-repo-gates.sh              private_dot_local/bin/executable_run-repo-gates private_dot_local/bin/executable_leak-guard private_dot_local/bin/executable_hook-launcher private_dot_local/bin/executable_fleet-decl

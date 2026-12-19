@@ -18,7 +18,8 @@ What is held:
      a dropped task's number is not given again.
   4. `next`, `show` and `list --match` read `old/`, so an archived id is never reused and can be
      found; `show <old id>` prints that id's lines from `old/MAP.md`.
-  5. `list --open`, `list` and `stats` leave the archive out.
+  5. `list --open`, `list` and `stats` leave the archive out; `related` and `health` read it,
+     and `health` reports nothing about an archived entry itself.
   6. `register-lint` and `register` agree on what an entry folder is."""
 import json
 import os
@@ -213,6 +214,36 @@ def test_a_register_of_only_folders_and_an_archive_works(tmp_path):
     folder_entry(root, "ABC-0040")
     old_entry(root / "old", "ABC-0007")
     assert json.loads(reg(root, "stats", "--json").stdout)["total"] == 1
+
+
+# 7. related and health read the archive
+def test_related_finds_archived_entries(r):
+    out = reg(r, "related", "archived").stdout
+    assert "ABC-0007" in out and "ABC-0009" in out
+
+
+def test_health_reads_the_archive_and_reports_nothing_about_it(tmp_path):
+    (tmp_path / ".git").mkdir()
+    root = tmp_path / "docs" / "register"
+    root.mkdir(parents=True)
+    (root / "ABC-0002-gated.md").write_text(
+        "---\nid: ABC-0002\ntitle: Gated\nstatus: blocked\nowner: x\ngate: ABC-0009\n---\n\n# x\n")
+    folder_entry(root, "ABC-0040")
+    old = root / "old"
+    old_entry(old / "closed", "ABC-0009", "done", "Archived closed")
+    old.joinpath("ABC-0007-slug.md").write_text(
+        "---\nid: ABC-0007\ntitle: Old standing\nstatus: standing\nowner: x\ncadence: weekly\n"
+        "verified: 2026-01-01\n---\n\n# ABC-0007\n\nIts plan is x-plan.md.\n")
+    plans = tmp_path / "docs" / "plans"
+    plans.mkdir()
+    (plans / "x-plan.md").write_text("# x\n")
+    (plans / "y-plan.md").write_text("# y\n")
+    out = reg(root, "health").stdout
+    assert "y-plan.md: named by nothing" in out
+    assert "x-plan.md" not in out
+    assert "[gate-closed] ABC-0002: blocked, gated on ABC-0009, which is done" in out
+    assert "gate-untyped" not in out
+    assert "ABC-0007" not in out
 
 
 # 6. agreement with register-lint

@@ -17,7 +17,8 @@ check that caught a real mistake did its job, so that isn't friction.
    - The human had to help you past it, or says it got in their way.
    - You skipped a check on their yes.
    - It cost you more than ten minutes.
-2. Each register has one entry named "Friction", with a list. If yours has none, add it. Put one line
+2. Each register has one entry named "Friction", with a list. In the new form the list is the entry's
+   `<new id>/friction.md`, where each line keeps its number. If yours has none, add it. Put one line
    in the list as soon as you can go on with your work. If the repository has no register, or you are a
    subagent, put the line in your report. The seat that gets the report records it.
 3. Say what you were doing, what got in the way, and what it cost. Quote the message you saw, without
