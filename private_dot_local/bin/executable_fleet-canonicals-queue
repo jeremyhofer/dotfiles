@@ -1168,9 +1168,10 @@ def cmd_follow(argv: list[str]) -> int:
     queue the refresh or down it names, and wait for the runner's result. It stops at the first
     failure; every step before the request is queued is one that leaves the queue untouched."""
     usage = ("usage: fleet-canonicals follow <name> [--dry-run] [--human-ok] [--wait SECONDS] [--as <requester>]\n"
-             "                                 [--model <tier>] [--effort <level>] [--compact-pct <N>]")
+             "                                 [--model <tier>] [--effort <level>] [--compact-pct <N>] | "
+             "[--drop-override]")
     pos: list[str] = []
-    dry, claimed, wait, human_ok = False, "", float(FOLLOW_WAIT), False
+    dry, claimed, wait, human_ok, drop = False, "", float(FOLLOW_WAIT), False, False
     ov: dict[str, str] = {}
     i = 0
     while i < len(argv):
@@ -1197,6 +1198,8 @@ def cmd_follow(argv: list[str]) -> int:
             continue
         if a == "--dry-run":
             dry = True
+        elif a == "--drop-override":
+            drop = True
         elif a == "--human-ok":
             human_ok = True
         elif a in ("-h", "--help"):
@@ -1209,6 +1212,9 @@ def cmd_follow(argv: list[str]) -> int:
         i += 1
     if len(pos) != 1:
         die(f"follow: need one canonical name\n{usage}")
+    if drop and ov:
+        die("follow: --drop-override starts the refresh on what the manifest and the seat file declare, so it "
+            f"cannot be passed with --model, --effort or --compact-pct; pass one or the other\n{usage}")
     name = pos[0]
 
     # 1. Who may follow, before anything is read or moved. Following another seat's park is the hub's:
@@ -1264,17 +1270,28 @@ def cmd_follow(argv: list[str]) -> int:
     # 3b. A launch override rides on the refresh only, and is never carried on its own: where the seat's last
     # launch had one and none is given, the refresh would start on what the manifest and the seat file
     # declare, so follow refuses and names the flags that keep it. Which model a seat runs stays a stated choice.
-    if ov and verb != "refresh":
-        die(f"follow: --model, --effort and --compact-pct ride only on a refresh, and the handoff says ({num}), "
+    # A partial set is refused too: given --model alone after a model and effort override, the refresh would drop
+    # the effort without a word. --drop-override is the stated choice to start on the declared values.
+    if (ov or drop) and verb != "refresh":
+        flags = "--drop-override" if drop else "--model, --effort and --compact-pct"
+        die(f"follow: {flags} ride{'s' if drop else ''} only on a refresh, and the handoff says ({num}), "
             "a down. Nothing was placed or queued.", 1)
-    if verb == "refresh" and not ov:
+    if verb == "refresh" and not drop:
         last, last_id = last_launch_override(name)
-        if last:
+        left = {k: v for k, v in last.items() if k not in ov}
+        if last and not ov:
             die(f"follow: the last launch of '{name}' the runner served carried a launch override "
                 f"({override_flags(last)}; request {last_id}), and a refresh with none starts on what the "
                 "manifest and the seat file declare. To keep it, follow again with "
-                f"{override_flags(last)}; to change it, pass the values you choose. Nothing was placed or "
-                "queued.", 1)
+                f"{override_flags(last)}; to change it, pass the values you choose; to start on the declared "
+                "values, pass --drop-override. Nothing was placed or queued.", 1)
+        if left:
+            names = " and ".join(f"--{k[len('override_'):].replace('_', '-')}" for k in OVERRIDE_KEYS if k in left)
+            die(f"follow: the last launch of '{name}' the runner served carried a launch override "
+                f"({override_flags(last)}; request {last_id}), and this follow leaves out {names}, which the "
+                f"refresh would drop without a word. Pass {names} too: {override_flags(left)} keeps "
+                f"{'them' if len(left) > 1 else 'it'}, or give the value you choose. To start on the declared "
+                "values, pass --drop-override alone. Nothing was placed or queued.", 1)
 
     # 4. Place. Its exit is 1 when ANY staged file needs judgment, another seat's included, so the
     # exit is not the test: this seat's pointer is.
@@ -1294,7 +1311,8 @@ def cmd_follow(argv: list[str]) -> int:
     # 5. The request.
     if dry:
         print(f"would request {verb} {name} (the handoff says ({num}))"
-              + (f" with {override_flags(ov)} (this launch only)" if ov else ""))
+              + (f" with {override_flags(ov)} (this launch only)" if ov else "")
+              + (" on the declared values (--drop-override)" if drop else ""))
         print(line)
         return 0
     # Interrupted while the request is queued: withdraw it, or it would fire at a moment nobody

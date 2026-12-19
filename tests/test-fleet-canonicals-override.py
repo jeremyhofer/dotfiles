@@ -404,6 +404,70 @@ def test_follow_dry_run_names_the_override_it_would_carry(fleet, monkeypatch):
     assert "with --model sonnet (this launch only)" in r.out and not fleet.queued(), r
 
 
+# --drop-override is the stated choice to refresh on the declared values, so the override is not carried.
+def test_follow_drop_override_refreshes_on_the_declared_values_after_a_launch_that_carried_one(fleet, monkeypatch):
+    fcq._follow_setup(fleet, monkeypatch, fcq.LINE1)
+    _launch_audit(fleet, 200, rid="r-ov", override_model="opus[1m]", override_effort="high")
+    r = fcq._follow(fleet, FSEAT, "--as", DIRECTOR, "--wait", "0", "--drop-override")
+    assert r.status == 0, r
+    doc = fcq._queued_doc(fleet)
+    assert doc["verb"] == "refresh" and not [k for k in doc if k.startswith("override")], doc
+
+
+@pytest.mark.parametrize("flag", [("--model", "sonnet"), ("--effort", "high"), ("--compact-pct", "60")])
+def test_follow_refuses_drop_override_together_with_an_override_flag(fleet, monkeypatch, flag):
+    fcq._follow_setup(fleet, monkeypatch, fcq.LINE1)
+    r = fcq._follow(fleet, FSEAT, "--as", DIRECTOR, "--wait", "0", "--drop-override", *flag)
+    assert r.status == 2 and "--drop-override" in r.out and "cannot be passed with" in r.out, r
+    assert not fleet.queued() and fleet.place_log.read_text() == "", "refused before place"
+
+
+def test_follow_refuses_drop_override_on_a_down(fleet, monkeypatch):
+    fcq._follow_setup(fleet, monkeypatch, fcq.LINE3)
+    r = fcq._follow(fleet, FSEAT, "--as", DIRECTOR, "--wait", "0", "--drop-override")
+    assert r.status == 1 and "--drop-override rides only on a refresh" in r.out and not fleet.queued(), r
+    assert fleet.place_log.read_text() == "", "refused before place"
+
+
+def test_follow_dry_run_says_it_would_refresh_on_the_declared_values(fleet, monkeypatch):
+    fcq._follow_setup(fleet, monkeypatch, fcq.LINE1)
+    _launch_audit(fleet, 200, rid="r-ov", override_model="sonnet")
+    r = fcq._follow(fleet, FSEAT, "--as", DIRECTOR, "--dry-run", "--drop-override")
+    assert r.status == 0 and "on the declared values (--drop-override)" in r.out and not fleet.queued(), r
+
+
+# A partial set would drop the flags left out without a word, so follow refuses and names each one.
+@pytest.mark.parametrize("given,left", [
+    (("--model", "sonnet"), "--effort"),
+    (("--effort", "high"), "--model and --compact-pct"),
+])
+def test_follow_refuses_a_partial_override_and_names_each_flag_left_out(fleet, monkeypatch, given, left):
+    fcq._follow_setup(fleet, monkeypatch, fcq.LINE1)
+    if left == "--effort":
+        _launch_audit(fleet, 200, rid="r-ov", override_model="opus[1m]", override_effort="high")
+    else:
+        _launch_audit(fleet, 200, rid="r-ov", override_model="opus[1m]", override_effort="low",
+                      override_compact_pct="60")
+    r = fcq._follow(fleet, FSEAT, "--as", DIRECTOR, "--wait", "0", *given)
+    assert r.status == 1 and not fleet.queued(), r
+    assert "this follow leaves out %s" % left in r.out and "--drop-override" in r.out and "r-ov" in r.out, r
+    assert "Nothing was placed or queued" in r.out and fleet.place_log.read_text() == "", "refused before place"
+
+
+def test_the_no_flag_refusal_names_drop_override(fleet, monkeypatch):
+    fcq._follow_setup(fleet, monkeypatch, fcq.LINE1)
+    _launch_audit(fleet, 200, rid="r-ov", override_model="sonnet")
+    r = fcq._follow(fleet, FSEAT, "--as", DIRECTOR, "--wait", "0")
+    assert r.status == 1 and "pass --drop-override" in r.out, r
+
+
+def test_the_follow_help_states_drop_override_and_the_two_limits_of_the_audit(fleet):
+    text = " ".join(fleet.fc("help").out.split())
+    assert "[--drop-override]" in text and "--drop-override, alone, refreshes on what the manifest" in text
+    assert "A launch typed in a terminal is not in the audit, so follow may refuse where no override" in text
+    assert "An `up` served for a seat already running launched nothing, and its audit line hides" in text
+
+
 if __name__ == "__main__":
     workers = os.environ.get("DOTFILES_SUITE_WORKERS") or str(min(8, os.cpu_count() or 2))
     base = tempfile.mkdtemp(prefix="fco-basetemp-", dir=fcq.ORIGINAL_TMP)
