@@ -213,6 +213,7 @@ test-lint-tasknames-mise.py        private_dot_local/bin/executable_lint-tasknam
 test-lint-tasknames-staged.py      private_dot_local/bin/executable_lint-tasknames
 test-loop-time.py                   private_dot_local/bin/executable_loop-time private_dot_local/bin/executable_fleet-slot
 test-loop-declarations.py           private_dot_local/bin/executable_loop-time loops/*.toml tests/test-* tools/nx/suites.js
+test-machine-log.py                private_dot_local/bin/executable_machine-log .chezmoidata/sandbox-grants.toml
 test-seam-probe.py                  private_dot_local/bin/executable_seam-probe private_dot_local/share/seam-probe/** tests/seam_probe_lib.py
 test-seam-probe-lifecycle.py        private_dot_local/bin/executable_seam-probe private_dot_local/share/seam-probe/** tests/seam_probe_lib.py
 test-seam-probe-takeover.py         private_dot_local/bin/executable_seam-probe private_dot_local/share/seam-probe/** tests/seam_probe_lib.py

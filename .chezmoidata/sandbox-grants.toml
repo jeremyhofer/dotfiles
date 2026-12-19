@@ -274,3 +274,12 @@ kind = "write"
 value = "~/.local/state/image-bump"
 reason = "Runs on a service's host, by its operator, not in a session; its signature-verification cache (TUF_ROOT) is that host's grant."
 inSession = false
+
+# --- in a session: reading the machine ---------------------------------------------------------------
+
+[[sandboxGrants]]
+tool = "machine-log"
+kind = "command"
+value = "machine-log *"
+reason = "Shows a session the systemd journal and two status answers (a unit's state, when the timers run). It runs outside the sandbox, because the journal and the user's service manager are out of the sandbox's reach, and that is safe because its input is fixed: four log choices, a window from five words, and a unit name matched whole against the machine's own unit lists. It calls journalctl and systemctl by absolute path under a cleared environment from a fixed folder, and prints only allowlisted fields, never a program's environment or command line. It writes only its own call log, in a folder of its own under the state directory, which is deliberately not granted to any session, so no session can edit it."
+inSession = true

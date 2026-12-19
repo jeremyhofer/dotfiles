@@ -32,6 +32,22 @@ Entries are newest first.
 
 ---
 
+## 2026-12-19 (`machine-log`: the journal and unit state for a session, outside the sandbox; nothing to do)
+
+Nothing to do. A new tool and one new sandbox row; the row reaches every session's user settings at
+the next apply.
+
+- `machine-log` shows a session the systemd journal (`unit NAME WINDOW`, `kernel WINDOW`, `wifi WINDOW`,
+  `crashes WINDOW`), a unit's state (`state NAME`) and the next timers (`timers`), read-only. A window is
+  `boot`, `1h`, `1d`, `7d` or `30d`. A name must match a unit the machine lists, whole. It never prints a
+  program's environment or command line, takes no other option, and keeps the newest 2000 entries of a read
+  (a provisional cap). Every call is logged to a folder that no sandbox grant covers. On a machine without
+  `journalctl` it says so and exits 2.
+- `.chezmoidata/sandbox-grants.toml` gains the row `machine-log *` (kind `command`, in session): the tool
+  runs outside the sandbox, so its checking is the boundary. It has no write row, on purpose.
+
+---
+
 ## 2026-12-19 (`land check` scans the branch's commits for a leak-guard marker; nothing to do)
 
 Nothing to do. `land check` now refuses a commit that adds a leak-guard marker, which the commit hook

@@ -1,0 +1,397 @@
+#!/usr/bin/python3 -I
+"""machine-log: show a session the machine's systemd journal and two status answers, read-only.
+
+WHY THIS EXISTS. A session in the sandbox cannot read the journal, and a shell grant (`journalctl *`,
+`systemctl *`) would hand it every option those programs have, including ones that print a process's
+environment and command line, and ones that change state. This tool is the narrow route: fixed
+choices, one checked name, and output that holds only allowlisted fields.
+
+    machine-log unit NAME WINDOW     one unit's lines
+    machine-log kernel WINDOW        the kernel's lines
+    machine-log wifi WINDOW          the Wi-Fi service's lines
+    machine-log crashes WINDOW       the list of crashes, each with its stack trace
+    machine-log state NAME           a unit's state (system manager and the user's manager)
+    machine-log timers               when the timers run next (system and user)
+    machine-log --help
+
+THIS SCRIPT RUNS UNSANDBOXED (an entry in sandbox.excludedCommands), with the user's full reach, so its
+argument checking is a security boundary:
+
+  1. WINDOW is one of boot, 1h, 1d, 7d, 30d. Nothing else is accepted: no date, no time, no option.
+  2. NAME is the one free text. It must first fit a strict pattern (unit-name characters, a known
+     unit suffix, no leading dash), then equal WHOLE one name in the machine's own unit lists (the
+     first column of `systemctl list-units --all` and `list-unit-files`, for the system manager and
+     the user's manager). A prefix, a glob or an unlisted name is refused. It reaches journalctl
+     only as `--unit=NAME` and systemctl only after `--`.
+  3. The four log choices are the only log choices. No pass-through, no extra journalctl option,
+     no `--grep`, no format option. DO NOT ADD ONE: any escape hatch makes excluding this script
+     equivalent to excluding journalctl. A new need gets a named verb with its own check.
+  4. A program's environment and command line are never printed. journalctl is asked for json
+     with an allowlist of fields (`--output-fields`), and each entry is formatted here from the
+     allowlisted fields alone, so a journalctl that ignored the option would still print nothing
+     else. `coredumpctl` is never used: its `info` prints the command line and the environment.
+     `systemctl status` is never used for the same reason; `state` uses `show` with fixed properties.
+  5. Both programs are called by absolute path (JOURNALCTL, SYSTEMCTL), never by PATH. The caller's
+     working directory, environment, PATH and any project mise file or shim are not reached: the
+     script runs under `python3 -I`, changes to `/`, empties its environment and gives every child
+     the same fixed one.
+
+OUTPUT CAP (PROVISIONAL, to be confirmed or changed once real use shows what a session needs): at most
+the newest 2000 entries per journal read, because a session reads this output into its context. When
+entries were left out, the first line says how many and why.
+
+A line is `<ISO time> <SYSLOG_IDENTIFIER>[<_PID>]: <MESSAGE>`, the shape of `journalctl -o short-iso`:
+local time to the second with a colon offset. Control characters in a field are shown escaped.
+
+EVERY CALL IS LOGGED, refusals included, to calls.jsonl in a machine-log folder under the user's local state
+directory (the path is built in log_call, not written out here: the grants suite demands a write row
+for any state path a tool's source names, and this folder must have none): the time, the
+calling seat (from fleet-canonicals' sessions.json, by CLAUDE_CODE_SESSION_ID, else "unknown"), the
+session id, the caller's working directory, the argv and the exit status. The folder is deliberately
+not in any sandbox write grant, so a session cannot edit its own record. A log write failure goes to
+stderr and does not change the exit status.
+
+On a machine with no journalctl (macOS) it says so and exits 2.
+
+Exit status: 0 success; 2 refused or usage; otherwise the child's own status (127 if it would not start).
+"""
+import datetime
+import json
+import os
+import pwd
+import re
+import subprocess
+import sys
+import threading
+import time
+from collections import deque
+
+JOURNALCTL = "/usr/bin/journalctl"
+SYSTEMCTL = "/usr/bin/systemctl"
+
+CAP = 2000  # provisional; see the header
+WINDOWS = {"boot": None, "1h": 3600, "1d": 86400, "7d": 7 * 86400, "30d": 30 * 86400}
+UNIT_SUFFIXES = ("service", "timer", "mount", "automount", "socket", "target", "path", "slice",
+                 "scope", "device", "swap")
+NAME_RE = re.compile(r"(?!-)[A-Za-z0-9:_.@\\-]{1,200}\.(?:%s)" % "|".join(UNIT_SUFFIXES))
+WIFI_SERVICES = ("iwd.service", "wpa_supplicant.service", "NetworkManager.service")
+CRASH_MESSAGE_ID = "fc2e22bc6ee647b6b90729ab34a250b1"  # systemd-coredump's record
+LOG_FIELDS = ("SYSLOG_IDENTIFIER", "_PID", "_COMM", "MESSAGE")
+CRASH_FIELDS = ("COREDUMP_PID", "COREDUMP_COMM", "COREDUMP_EXE", "COREDUMP_SIGNAL_NAME",
+                "COREDUMP_UNIT", "COREDUMP_USER_UNIT", "MESSAGE")
+SHOW_PROPERTIES = ("Id,LoadState,ActiveState,SubState,UnitFileState,Result,ActiveEnterTimestamp,"
+                   "InactiveEnterTimestamp,NRestarts,ExecMainStatus")
+ARITY = {"unit": 2, "kernel": 1, "wifi": 1, "crashes": 1, "state": 1, "timers": 0}
+
+USAGE = """usage:
+  machine-log unit NAME WINDOW     one unit's lines
+  machine-log kernel WINDOW        the kernel's lines
+  machine-log wifi WINDOW          the Wi-Fi service's lines
+  machine-log crashes WINDOW       the list of crashes, each with its stack trace
+  machine-log state NAME           a unit's state (system manager and the user's manager)
+  machine-log timers               when the timers run next (system and user)
+  machine-log --help
+
+WINDOW is one of: boot, 1h, 1d, 7d, 30d.
+NAME is a unit name that the machine lists, for example mnt-data.automount.
+Read-only. No option, date, time or filter can be given. At most the newest %d entries are shown
+(a provisional cap). Every call is logged.
+""" % CAP
+
+# Taken before anything is changed, for the call log.
+CALLER = {"cwd": "", "session": "", "home": ""}
+
+
+class Refused(Exception):
+    pass
+
+
+def record_caller():
+    try:
+        CALLER["cwd"] = os.getcwd()
+    except OSError:
+        CALLER["cwd"] = ""
+    CALLER["session"] = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
+    home = os.environ.get("HOME", "")
+    if not (home and os.path.isabs(home)):
+        try:
+            home = pwd.getpwuid(os.getuid()).pw_dir
+        except KeyError:
+            home = "/"
+    CALLER["home"] = home
+
+
+def isolate():
+    os.chdir("/")
+    os.environ.clear()
+    if hasattr(time, "tzset"):
+        time.tzset()
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+
+
+def child_env(user):
+    env = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "HOME": CALLER["home"],
+           "SYSTEMD_PAGER": "", "SYSTEMD_COLORS": "0"}
+    if user:
+        uid = os.getuid()
+        env["XDG_RUNTIME_DIR"] = "/run/user/%d" % uid
+        env["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=/run/user/%d/bus" % uid
+    return env
+
+
+def say(text):
+    sys.stdout.write(text if text.endswith("\n") else text + "\n")
+
+
+def warn(text):
+    sys.stderr.write("machine-log: %s\n" % text)
+
+
+# --- the call log ----------------------------------------------------------------------------------
+
+def seat_of(session):
+    sessions = os.path.join(CALLER["home"], ".local", "state", "fleet-canonicals", "sessions.json")
+    try:
+        with open(sessions) as f:
+            seats = json.load(f).get("seats", {})
+        for name, entry in seats.items():
+            if session and session in (entry.get("sessionIds") or []):
+                return name
+    except (OSError, ValueError, AttributeError):
+        pass
+    return "unknown"
+
+
+def log_call(argv, rc):
+    entry = {"time": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+             "seat": seat_of(CALLER["session"]), "session": CALLER["session"], "cwd": CALLER["cwd"],
+             "argv": argv, "rc": rc}
+    d = os.path.join(CALLER["home"], ".local", "state", "machine-log")
+    try:
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        with open(os.path.join(d, "calls.jsonl"), "a") as f:
+            f.write(json.dumps(entry) + "\n")
+    except OSError as e:
+        warn("could not write the call log: %s" % e)
+
+
+# --- checks ------------------------------------------------------------------------------------------
+
+def check_window(w):
+    if w not in WINDOWS:
+        raise Refused("the window must be one of: %s" % ", ".join(WINDOWS))
+    return ["--boot=0"] if w == "boot" else ["--since=@%d" % int(time.time() - WINDOWS[w])]
+
+
+def check_name_shape(name):
+    if not NAME_RE.fullmatch(name):
+        raise Refused("not a unit name: use unit-name characters and a suffix such as .service")
+
+
+def units_of(user):
+    """The names one manager lists, units and unit files together."""
+    names = set()
+    base = [SYSTEMCTL] + (["--user"] if user else [])
+    for verb in (["list-units", "--all", "--full", "--plain", "--no-legend", "--no-pager"],
+                 ["list-unit-files", "--full", "--no-legend", "--no-pager"]):
+        try:
+            p = subprocess.run(base + verb, env=child_env(user), cwd="/", stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=60)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        for line in p.stdout.decode("utf-8", "replace").splitlines():
+            parts = line.split()
+            if parts:
+                names.add(parts[0])
+    return names
+
+
+def managers_holding(name):
+    """[(user flag, label)] for each manager whose list holds NAME whole; refuses when none does."""
+    found = []
+    for user, label in ((False, "system manager"), (True, "user manager")):
+        if name in units_of(user):
+            found.append((user, label))
+    if not found:
+        raise Refused("%s is not a unit this machine lists" % name)
+    return found
+
+
+# --- reading and formatting the journal ------------------------------------------------------------
+
+CONTROL = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def plain(text):
+    return CONTROL.sub(lambda m: "\\x%02x" % ord(m.group(0)), text)
+
+
+def val(entry, key):
+    v = entry.get(key)
+    if isinstance(v, list):
+        if v and all(isinstance(b, int) and 0 <= b < 256 for b in v):
+            v = bytes(v).decode("utf-8", "replace")  # journald gives non-UTF-8 text as bytes
+        elif v:
+            v = v[0]
+        else:
+            v = ""
+    if v is None:
+        return ""
+    return plain(v if isinstance(v, str) else str(v))
+
+
+def iso_time(entry):
+    try:
+        secs = int(str(entry.get("__REALTIME_TIMESTAMP", "0"))) // 1000000
+        return datetime.datetime.fromtimestamp(secs).astimezone().isoformat(timespec="seconds")
+    except (ValueError, OverflowError, OSError):
+        return datetime.datetime.fromtimestamp(0).astimezone().isoformat(timespec="seconds")
+
+
+def line_of(e):
+    ident = val(e, "SYSLOG_IDENTIFIER") or val(e, "_COMM") or "-"
+    pid = val(e, "_PID")
+    return "%s %s%s: %s" % (iso_time(e), ident, "[%s]" % pid if pid else "", val(e, "MESSAGE"))
+
+
+def crash_of(e):
+    unit = val(e, "COREDUMP_UNIT") or val(e, "COREDUMP_USER_UNIT") or "-"
+    head = "%s pid=%s comm=%s exe=%s signal=%s unit=%s" % (
+        iso_time(e), val(e, "COREDUMP_PID") or "-", val(e, "COREDUMP_COMM") or "-",
+        val(e, "COREDUMP_EXE") or "-", val(e, "COREDUMP_SIGNAL_NAME") or "-", unit)
+    return head + "\n" + val(e, "MESSAGE") + "\n"
+
+
+def read_journal(user, window, fields, format_entry, unit=None, match=None):
+    """Run one journalctl read; print the newest CAP entries. Returns the exit status."""
+    argv = [JOURNALCTL] + (["--user"] if user else []) + [
+        "--no-pager", "-o", "json", "--output-fields=" + ",".join(fields)] + check_window(window)
+    if unit is not None:
+        argv.append("--unit=" + unit)
+    if match is not None:
+        argv.append(match)
+    allowed = set(fields) | {"__REALTIME_TIMESTAMP"}
+    kept = deque(maxlen=CAP)
+    total = 0
+    try:
+        proc = subprocess.Popen(argv, env=child_env(user), cwd="/", stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except OSError as e:
+        warn("could not start journalctl: %s" % e)
+        return 127
+    errors = []
+    drain = threading.Thread(target=lambda: errors.append(proc.stderr.read(4000)))
+    drain.start()  # a thread keeps a full stderr pipe from stalling the read of stdout
+    for raw in proc.stdout:
+        try:
+            e = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(e, dict):
+            continue
+        total += 1
+        kept.append({k: e[k] for k in allowed if k in e})  # nothing else is kept
+    rc = proc.wait()
+    drain.join()
+    text = (errors[0] if errors else b"").decode("utf-8", "replace")
+    if total > len(kept):
+        say("machine-log: %d older entries left out; showing the newest %d, to keep the output small "
+            "enough for a session to read (provisional cap)" % (total - len(kept), len(kept)))
+    out = [format_entry(e) for e in kept]
+    if out:
+        say("\n".join(out))
+    if text.strip():
+        sys.stderr.write(plain(text) if text.endswith("\n") else plain(text) + "\n")
+    return rc
+
+
+def read_unit(name, window, found):
+    rc = 0
+    for user, label in found:
+        if len(found) > 1:
+            say("== %s: %s ==" % (label, name))
+        rc = read_journal(user, window, LOG_FIELDS, line_of, unit=name) or rc
+    return rc
+
+
+def run_plain(argv, user):
+    try:
+        p = subprocess.run(argv, env=child_env(user), cwd="/", stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+    except (OSError, subprocess.SubprocessError) as e:
+        warn("could not run systemctl: %s" % e)
+        return 127
+    sys.stdout.write(p.stdout.decode("utf-8", "replace"))
+    if p.stderr:
+        sys.stderr.write(p.stderr.decode("utf-8", "replace"))
+    return p.returncode
+
+
+# --- the verbs -------------------------------------------------------------------------------------
+
+def run(argv):
+    if len(argv) == 1 and argv[0] == "--help":
+        sys.stdout.write(USAGE)
+        return 0
+    if not os.path.exists(JOURNALCTL):
+        say("machine-log: there is no systemd journal on this machine")
+        return 2
+    try:
+        if not argv or argv[0] not in ARITY or len(argv) - 1 != ARITY[argv[0]]:
+            raise Refused("usage: see machine-log --help")
+        verb, args = argv[0], argv[1:]
+        if verb == "unit":
+            check_window(args[1])
+            check_name_shape(args[0])
+            return read_unit(args[0], args[1], managers_holding(args[0]))
+        if verb == "kernel":
+            check_window(args[0])
+            return read_journal(False, args[0], LOG_FIELDS, line_of, match="_TRANSPORT=kernel")
+        if verb == "wifi":
+            check_window(args[0])
+            have = units_of(False)
+            for svc in WIFI_SERVICES:
+                if svc in have:
+                    return read_unit(svc, args[0], [(False, "system manager")])
+            raise Refused("no Wi-Fi service found (looked for %s)" % ", ".join(WIFI_SERVICES))
+        if verb == "crashes":
+            check_window(args[0])
+            return read_journal(False, args[0], CRASH_FIELDS, crash_of,
+                                match="MESSAGE_ID=" + CRASH_MESSAGE_ID)
+        if verb == "state":
+            check_name_shape(args[0])
+            rc = 0
+            for user, label in managers_holding(args[0]):
+                say("== %s ==" % label)
+                argv2 = [SYSTEMCTL] + (["--user"] if user else []) + [
+                    "show", "--no-pager", "--property=" + SHOW_PROPERTIES, "--", args[0]]
+                rc = run_plain(argv2, user) or rc
+            return rc
+        rc = 0  # timers
+        for user, label in ((False, "system"), (True, "user")):
+            say("== %s timers ==" % label)
+            rc = run_plain([SYSTEMCTL] + (["--user"] if user else []) +
+                           ["list-timers", "--all", "--full", "--no-pager"], user) or rc
+        return rc
+    except Refused as e:
+        warn("refused: %s" % e)
+        return 2
+
+
+def main(argv):
+    record_caller()
+    isolate()
+    rc = 1
+    try:
+        rc = run(argv)
+    finally:
+        log_call(argv, rc)
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

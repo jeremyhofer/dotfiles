@@ -51,6 +51,7 @@ what it is for. **Before using one, read its `--help`**, or its entry in
   · `fleet-readout` (the fixed format of the week, usage, fleet and closure readouts: mechanical values filled, judged ones left as `[judge: ...]` slots; `lint` checks a finished readout; `trend` charts usage by day, week or month)
   · `disk-audit` (read-only: where the disk is going, down to the size of each home directory; `report`, `record`, `history`)
   · `scratch-expiring` (scratch-area files about to age out, by folder)
+  · `machine-log` (read-only: the systemd journal by unit, kernel, Wi-Fi or crashes over a fixed window, a unit's state, the next timers; no environment or command line is ever printed)
   · `apply-status` (the dotfiles apply ledger; `wait --since T`) · `launchagent-status` (macOS:
   agents not loaded or stale; `reload`) · `chezmoi-overlay` (runs the private chezmoi instance).
 - Claude Code: `claude-usage-report` (where tokens went; `--sessions` per session) ·
