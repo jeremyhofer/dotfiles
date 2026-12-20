@@ -983,7 +983,8 @@ or the clone holds a `.chezmoi*` entry, the tool's own unchanged file is removed
 tool's own unchanged file, the file stays, its record entry stays, and the line says the index holds the
 tool's private text. A text that leaves the folder has the tool's unchanged file removed, also where the
 folder's Git entry is gone, because Claude Code loads the file by folder, Git or not. There a `.git`
-entry (a folder or a file, valid or not) in any folder above, up to `/`, keeps the file, with one line,
+entry (a folder or a file, valid or not) in any folder above it, up to `/`, on the path as given or on the
+path it really leads to, keeps the file, with one line,
 and the run fails, because a repository there may track it. The tool looks for the entry itself: Git
 skips a corrupt `.git` and walks on, so asking Git would read a corrupt repository that tracks the file
 as none. The cost: a stale file inside a clone stays until a hand removes it. A text that cannot be read is refused alone, and its
@@ -1043,7 +1044,7 @@ of a folder above it would let a session mark its own edit as the tool's. A sess
 folder or a folder above it can write it, through the write grant every session has on its own start
 folder. One started in the home folder can write every clone and the texts as well, so the record guards
 nothing against it. One started in `~/.local`, `~/.local/state` or the record's own folder cannot write
-the clones or the texts, but it can set a recorded hash to that of a hand-edited file, and so make the
+the texts or a clone outside that folder, but it can set a recorded hash to that of a hand-edited file, and so make the
 tool overwrite or remove that file. No guard closes this.
 
 A layer that wants the feature adds its texts and an apply step that runs `local-context-sync`, after

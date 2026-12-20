@@ -53,13 +53,14 @@ A TEXT THAT LEFT the folder has the tool's own unchanged file removed. A foreign
 left, with one line, and the run fails. Where Git tracks the tool's own unchanged file, the line says
 the index holds the tool's private text, and the record entry is kept. The removal is made also where
 the folder's Git entry is gone, because the file loads by folder, Git or not. There a `.git` entry (a
-folder or a file, valid or not) in any folder above, up to `/`, keeps the file, with one line, and the
-run fails, because a repository there may track it. The tool looks for the entry itself: Git skips a
-corrupt `.git` and walks on, so asking Git would read a corrupt repository that tracks the file as none.
-The cost: a stale file inside a clone stays until a hand removes it. A record entry whose file is gone
-is dropped. While a text stays, an entry whose file stands is kept, even when its clone is absent for
-now, so the file is still the tool's own when the clone returns. A refused text (its size, its name, or
-a text that cannot be read) leaves its file as it was.
+folder or a file, valid or not) in any folder above it, up to `/`, on the path as given or on the path
+it really leads to, keeps the file, with one line, and the run fails, because a repository there may
+track it. The tool looks for the entry itself: Git skips a corrupt `.git` and walks on, so asking Git
+would read a corrupt repository that tracks the file as none. The cost: a stale file inside a clone
+stays until a hand removes it. A record entry whose file is gone is dropped. While a text stays, an
+entry whose file stands is kept, even when its clone is absent for now, so the file is still the tool's
+own when the clone returns. A refused text (its size, its name, or a text that cannot be read) leaves
+its file as it was.
 
 EXIT. 0 every text handled; 1 at least one failure (each clone is handled on its own, so one failing
 clone does not stop the others; a failure of the tool's own record, a save that fails, stops the run,
@@ -81,10 +82,10 @@ user settings covers it: a session that could write it could mark its own edit a
 started in the record's folder or a folder above it can still write it, through the write grant every
 session has on its own start folder. One started in the home folder can write every clone and the texts
 as well, so the record guards nothing against it. One started in ~/.local, ~/.local/state or the
-record's own folder cannot write the clones or the texts, but it can set a recorded hash to that of a
-hand-edited file, and so make the tool overwrite or remove that file. No guard closes this. A record key
-that is absolute or holds an empty, `.` or `..` component is refused, so no key names ~/CLAUDE.local.md
-or a path outside home.
+record's own folder cannot write the texts or a clone outside that folder, but it can set a recorded
+hash to that of a hand-edited file, and so make the tool overwrite or remove that file. No guard closes
+this. A record key that is absolute or holds an empty, `.` or `..` component is refused, so no key names
+~/CLAUDE.local.md or a path outside home.
 LOCAL_CONTEXT_SYNC_HOME (the home folder) and LOCAL_CONTEXT_SYNC_TEXTS (the texts folder) override the
 other two locations, for tests.
 """
@@ -353,23 +354,27 @@ def negating_line(clone):
 def git_entry_above(folder):
     """The first `.git` entry (a folder or a file) in a folder above `folder`, up to `/`, or None.
 
-    The tool looks for the entry itself, and does not ask Git: Git skips a `.git` it judges invalid
-    and walks on, so a corrupt repository that tracks the file would read as none. An entry that
-    cannot be looked at counts as one."""
-    cur = os.path.dirname(os.path.abspath(folder))
-    while True:
-        entry = os.path.join(cur, ".git")
-        try:
-            os.lstat(entry)
-            return entry
-        except (FileNotFoundError, NotADirectoryError):
-            pass
-        except OSError:
-            return entry
-        parent = os.path.dirname(cur)
-        if parent == cur:
-            return None
-        cur = parent
+    Both walks are made: the folders above the path as given, and those above where it really leads,
+    since a link at or above home moves the folder under another repository. The tool looks for the
+    entry itself, and does not ask Git: Git skips a `.git` it judges invalid and walks on, so a
+    corrupt repository that tracks the file would read as none. An entry that cannot be looked at
+    counts as one."""
+    for start in (os.path.abspath(folder), os.path.realpath(folder)):
+        cur = os.path.dirname(start)
+        while True:
+            entry = os.path.join(cur, ".git")
+            try:
+                os.lstat(entry)
+                return entry
+            except (FileNotFoundError, NotADirectoryError):
+                pass
+            except OSError:
+                return entry
+            parent = os.path.dirname(cur)
+            if parent == cur:
+                break
+            cur = parent
+    return None
 
 
 def has_git_entry(clone):
@@ -633,7 +638,7 @@ def sync_gone(home, rel, rec):
         above = git_entry_above(clone)
         if above:
             fail_line(clone, "its text left, but a .git entry stands above this folder (%s), so a repository "
-                      "may track %s; left alone; if none tracks it, delete the file by hand" % (above, NAME))
+                      "may track %s; left alone; if none tracks it, delete the file by hand, then run again" % (above, NAME))
             return False
         tracked = False
     state = classify(path, recorded)

@@ -898,6 +898,68 @@ def test_a_git_file_above_counts_as_a_git_entry(e):
     assert (c / NAME).exists()
 
 
+def test_a_git_entry_two_folders_up_keeps_the_file(e):
+    c = e.clone("w/outer/mid/repo")
+    t = e.text("w/outer/mid/repo")
+    assert e.run().returncode == 0
+    t.unlink()
+    import shutil
+    shutil.rmtree(c / ".git")
+    outer = e.home / "w" / "outer"
+    e.git(outer, "init", "-q")
+    e.git(outer, "add", "-f", "mid/repo/" + NAME)
+    failed(e.run(), str(c), ABOVE, str(outer / ".git"))
+    assert (c / NAME).exists()
+
+
+def test_a_git_entry_above_the_home_folder_keeps_the_file(e):
+    # The walk goes on past home, up to `/`: here the entry is seven folders above the clone.
+    c = e.clone("a/b/c/d/e/repo")
+    t = e.text("a/b/c/d/e/repo")
+    assert e.run().returncode == 0
+    t.unlink()
+    import shutil
+    shutil.rmtree(c / ".git")
+    (e.tmp / ".git").write_text("gitdir: /nowhere\n")
+    failed(e.run(), str(c), ABOVE, str(e.tmp / ".git"))
+    assert (c / NAME).exists()
+
+
+def test_a_home_reached_through_a_link_is_walked_where_it_really_is(e):
+    # The path's own folders hold no `.git`; the folders above where the home really lies do, and
+    # that repository tracks the file.
+    real = e.tmp / "y" / "data" / "home"
+    real.parent.mkdir(parents=True)
+    e.home.rmdir()
+    real.mkdir()
+    e.home.symlink_to(real)
+    c = e.clone()
+    t = e.text()
+    assert e.run().returncode == 0
+    t.unlink()
+    import shutil
+    shutil.rmtree(c / ".git")
+    data = e.tmp / "y" / "data"
+    e.git(data, "init", "-q")
+    e.git(data, "add", "-f", "home/w/repo/" + NAME)
+    failed(e.run(), str(c), ABOVE, str(data / ".git"))
+    assert (c / NAME).read_text() == "rule one\n"
+
+
+def test_a_git_entry_that_cannot_be_looked_at_counts_as_one(e, monkeypatch):
+    mod = tool_module(e, monkeypatch)
+    folder = e.home / "w" / "repo"
+    real = os.lstat
+
+    def eio_on_git(p, *a, **k):
+        if os.path.basename(str(p)) == ".git" and os.path.dirname(str(p)) == str(e.home / "w"):
+            raise OSError(errno.EIO, "injected")
+        return real(p, *a, **k)
+
+    monkeypatch.setattr(mod.os, "lstat", eio_on_git)
+    assert mod.git_entry_above(str(folder)) == str(e.home / "w" / ".git")
+
+
 def test_no_git_entry_anywhere_above_the_fixture(e):
     # The removal tests with no `.git` rely on this: the tool looks up to `/`.
     d = e.home
