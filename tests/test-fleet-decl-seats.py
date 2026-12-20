@@ -147,3 +147,83 @@ def test_two_seats_claiming_one_repository_are_refused_and_naming_both(tmp_path)
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, *sys.argv[1:]]))
+
+
+# ---- a write folder over a liveDataPaths path: [liveDataPaths-overlap] -----------------------------
+
+def overlap_record(tmp_path, live, data=(), repos=None):
+    """A record with a project `vault` that declares LIVE (record paths) as liveDataPaths, a seat `a` that
+    looks after the data folders DATA and writes the repositories REPOS ({project: path})."""
+    body = "projects:\n  vault:\n    scope: internal/vault\n    leakPolicy: private\n"
+    body += "    liveDataPaths: [%s]\n" % ", ".join('"%s"' % x for x in live)
+    repos = repos or {}
+    for name, path in repos.items():
+        body += "  %s:\n    path: %s\n    scope: internal/%s\n    leakPolicy: private\n" % (name, path, name)
+    body += SEAT.format(name="a", extra="".join("    %s\n" % l for l in (
+        ["canonicalData: [%s]" % ", ".join('"%s"' % d for d in data)] if data else []) + (
+        ["canonicalWrites: [%s]" % ", ".join(repos)] if repos else [])))
+    path = tmp_path / "mani.yaml"
+    path.write_text(body)
+    return path
+
+
+def overlaps(tmp_path, *a, **k):
+    rc, out = fleet_decl(overlap_record(tmp_path, *a, **k), tmp_path, "--check")
+    return rc, [l for l in out.splitlines() if l.startswith("[liveDataPaths-overlap]")], out
+
+
+@pytest.mark.parametrize("data,live", [
+    ("/srv/db", "/srv/db"), ("/srv/db/", "/srv/db"), ("/srv/db/inner", "/srv/db"), ("/srv/db/inner/", "/srv/db/"),
+    ("/srv/db//inner", "/srv/db"), ("~/db", "~/db"), ("~/db/inner", "~/db"), ("~/db", "/home-x/db"),
+])
+def test_a_data_folder_over_a_live_data_path_is_a_finding(tmp_path, monkeypatch, data, live):
+    monkeypatch.setenv("HOME", "/home-x")
+    rc, found, out = overlaps(tmp_path, [live], data=[data])
+    assert rc == 1 and len(found) == 1, out
+    assert "a:" in found[0] and data in found[0] and "'%s'" % live in found[0] and "vault" in found[0], found
+
+
+@pytest.mark.parametrize("repo,live", [("tools", "{T}/tools"), ("grp/tools", "{T}/grp"), ("{T}/tools/sub", "{T}/tools"),
+                                       ("{T}/x/../tools/./sub/", "{T}/tools"), ("~/tools", "~/tools"), ("tools", "{T}/tools/")])
+def test_a_written_repository_over_a_live_data_path_is_a_finding(tmp_path, monkeypatch, repo, live):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    rc, found, out = overlaps(tmp_path, [live.format(T=tmp_path)],
+                              repos={"tools": repo.format(T=tmp_path)})
+    assert rc == 1 and len(found) == 1 and "canonicalWrites" in found[0], out
+
+
+def test_no_overlap_is_clean(tmp_path):
+    rc, found, out = overlaps(tmp_path, ["/srv/db", "/srv/other"], data=["/srv/db2", "/srv", "/srv/dbx/db"],
+                              repos={"tools": "/work/tools"})
+    assert rc == 0 and not found, out
+    rc, found, out = overlaps(tmp_path, [], data=["/srv/db"])
+    assert rc == 0 and not found, out
+
+
+def test_a_write_folder_that_only_contains_a_live_data_path_is_no_finding(tmp_path):
+    rc, found, out = overlaps(tmp_path, ["/srv/db/inner"], data=["/srv/db"])
+    assert rc == 0 and not found, out
+
+
+def test_a_symlinked_data_folder_over_a_live_data_path_is_a_finding(tmp_path):
+    real, link = tmp_path / "real", tmp_path / "link"
+    (real / "inner").mkdir(parents=True)
+    link.symlink_to(real)
+    for data in (link, link / "inner"):
+        rc, found, out = overlaps(tmp_path, [str(real)], data=[str(data)])
+        assert rc == 1 and len(found) == 1, out
+    rc, found, out = overlaps(tmp_path, [str(link)], data=[str(real / "inner")])
+    assert rc == 1 and len(found) == 1, out
+
+
+def test_a_symlink_that_leads_elsewhere_is_no_finding(tmp_path):
+    (tmp_path / "real").mkdir()
+    (tmp_path / "other").mkdir()
+    (tmp_path / "link").symlink_to(tmp_path / "other")
+    rc, found, out = overlaps(tmp_path, [str(tmp_path / "real")], data=[str(tmp_path / "link")])
+    assert rc == 0 and not found, out
+
+
+def test_the_live_data_paths_form_is_unchanged_by_an_overlap(tmp_path):
+    p = overlap_record(tmp_path, ["/srv/db"], data=["/srv/db"])
+    assert fleet_decl(p, tmp_path, "--live-data-paths") == (0, "/srv/db\n")

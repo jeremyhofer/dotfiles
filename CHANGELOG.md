@@ -32,6 +32,26 @@ Entries are newest first.
 
 ---
 
+## 2026-12-20 (the live-data refusal covers the launch directory, symlinks and globs; `fleet-decl --check` reports an overlap)
+
+**ACTION if a private layer's fleet record lists a `canonicalData` path or a `canonicalWrites` repository
+inside a `liveDataPaths` path (or equal to one).** `fleet-decl --check` now prints `[liveDataPaths-overlap]`
+for each such pair, so `overlay-doctor` (its manifest check gates on exit 1) reports it. Nothing else in the
+base fails on it: `wt-config-gen` reads only its `[worktrunk-` lines, no `run_*` script or apply hook runs
+`--check`, and `fleet-canonicals init` stops only on a finding of the seat's own project. Change the record
+so no seat writes a live-data path.
+
+`fleet-canonicals` refuses more at a launch (`up`, `init`, `refresh`, `resume`, `--dry-run`, a queued request;
+`access` prints the same line). A launch directory that equals a live-data path or lies inside one is refused:
+the sandbox lets a session write it with no list entry, so it was never checked. Each write folder and
+live-data path is compared as written and with symlinks resolved; an overlap in either refuses. A glob
+`allowWrite` entry that can match a live-data path or a path inside one is refused, and one that matches a
+folder holding one is a note; the match is on the text, never an expansion on the disk, and a trailing `/**`
+is the folder before it. A record with no overlap starts as before. `liveDataPaths` may name a file as well
+as a directory; the reference pages say so. `mutant-text-check --help` now prints the map's line forms.
+
+---
+
 ## 2026-12-20 (skill register-standard: SKILL.md holds the new form, the old form moves to three pages)
 
 Nothing to do after the apply. In skill `register-standard`, `SKILL.md` now holds the standard of a

@@ -109,11 +109,21 @@ A project's `liveDataPaths` become a `denyRead` and a `denyWrite` in every sessi
 that a seat's launch also lists in `allowWrite` (a `canonicalData` path, a `canonicalWrites` repository, or
 an `allowWrite` of its launch file) then has all three, and the sandbox leaves it readable, not closed.
 So `fleet-canonicals` refuses to start a seat with such a folder, whether the folder equals the live-data
-path or lies inside it, and names the seat, the folder and the path. A write folder that contains a
+path or lies inside it, and names the seat, the folder and the path. The launch directory counts as a
+write folder: the sandbox lets a session write it with no list entry, so a launch directory that equals a
+live-data path or lies inside one is refused too, with or without `canonicalWrites` or `canonicalData`. Each
+write folder and live-data path is compared twice, as written and with every symlink resolved
+(`os.path.realpath`, which reads no file content); an overlap in either counts, and a path that does not
+exist is compared as written only. A glob entry in `allowWrite` is matched as text, component by component,
+against the live-data path and its ancestors (`*`, `?`, `[...]` and `{a,b}` within a component, `**` across
+components), never by expanding it on the disk. It is refused when it can match a live-data path or a path
+inside one, and noted when it matches a folder that holds one. A trailing `/**` is read as the folder before
+it, as the sandbox does on Linux, where no other wildcard works in a write list. A write folder that contains a
 live-data path is not refused: the live-data path inside it is an empty mount, and `access` notes it. A
-record that `fleet-decl --live-data-paths` cannot read refuses the launch. Nothing at an apply checks this:
-`fleet-decl --check`, `sandbox-grants check` and `overlay-doctor` do not compare the two lists, so the
-refusal shows at the next start of the seat.
+record that `fleet-decl --live-data-paths` cannot read refuses the launch. `fleet-decl --check` reports the
+overlap of a record's own `canonicalData` and `canonicalWrites` paths as `[liveDataPaths-overlap]`; it does
+not read a launch file's `allowWrite`, the launch directory or a glob, and `sandbox-grants check` and
+`overlay-doctor` do not compare the two lists, so those show at the next start of the seat.
 
 ## Checking a machine
 

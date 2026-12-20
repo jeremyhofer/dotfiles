@@ -25,7 +25,7 @@
          fleet-decl --entry-map <project> <key>  # <map key><TAB><value> for each pair of a map on <project>
          fleet-decl --layout <project>         # `bare` or `standard`: how <project> is laid out on disk
          fleet-decl --live-data-paths          # every project's liveDataPaths, ~/ expanded, sorted, once each
-         fleet-decl --check                    # validate the record; print findings
+         fleet-decl --check                    # validate the record; print findings (a seat's write folder over a liveDataPaths path too)
          fleet-decl --help                     # this text (also -h); reads neither the record nor yq
 
   exit 0  value printed on stdout (empty output means the key is declared empty)
@@ -849,7 +849,7 @@ def tag_text_rows(rec, node_list, expr):
 
 
 def live_findings(rec):
-    """liveDataPaths: directories holding real, non-reproducible data (a live database, a state
+    """liveDataPaths: paths (directories or files) holding real, non-reproducible data (a live database, a state
     file), which every session's sandbox is denied writing. A project may declare several. A
     test that ran a project's real purge script from its main checkout deleted a live database
     on 2026-11-07; nothing stood between an agent's command and the file. Each entry must be
@@ -881,6 +881,64 @@ def live_findings(rec):
                 bad = first(bad, "has a glob character")
             if bad:
                 out.append("[liveDataPaths-value] %s: liveDataPaths entry '%s' %s\n" % (lp, lv, bad))
+    return out
+
+
+def place_of(raw):
+    """A record path as a place: `~/` under HOME, an absolute path as written, anything else under the
+    devel root; `.`, `..` and a trailing `/` change nothing."""
+    if raw.startswith("~/"):
+        raw = HOME + raw[1:]
+    elif not raw.startswith("/"):
+        raw = DEVEL_ROOT + "/" + raw
+    return os.path.normpath(raw)
+
+
+def inside(path, tree):
+    return path == tree or path.startswith(tree.rstrip("/") + "/")
+
+
+def live_overlap_findings(rec):
+    """[liveDataPaths-overlap]: a seat's write folder (a canonicalData path, or the path of a repository in
+    canonicalWrites) that equals a liveDataPaths path of any project or lies inside one. Every session's
+    settings deny reading and writing a live-data path, and the sandbox leaves a folder that is also
+    granted for writing readable, so fleet-canonicals refuses the launch; this reports it before. Compared as
+    places, and again with symlinks resolved where both paths exist. An entry another finding already
+    reports as invalid is skipped. A write folder that only CONTAINS a live-data path is no finding."""
+    def strings(p, v, key):
+        node = v.get(key) if isinstance(v, dict) else None
+        if node is None or not isinstance(node, list):
+            return []
+        expr = '.projects."%s".%s[] | (tag) + "\\t" + (. | tostring)' % (p, key)
+        return [x for t, x in tag_text_rows(rec, node, expr) if t == "!!str" and x]
+
+    def valid(x):
+        return ((x.startswith("/") or x.startswith("~/")) and x not in ("/", "~/") and not has_glob(x)
+                and not slash_components_bad(x, True))
+
+    lives = [(lp, x) for lp, v in rec.project_items() for x in strings(lp, v, "liveDataPaths") if valid(x)]
+    if not lives:
+        return []
+    paths = {}
+    for p, v in rec.project_items():
+        if isinstance(v, dict) and has(v, "path"):
+            paths[p] = rec.node_text(v["path"], '.projects."%s".path // "" | tostring' % p)
+    out = []
+    for p, v in rec.project_items():
+        if not isinstance(v, dict):
+            continue
+        folders = [("canonicalData", x, place_of(x)) for x in strings(p, v, "canonicalData") if valid(x)]
+        folders += [("canonicalWrites", x, place_of(paths[x])) for x in strings(p, v, "canonicalWrites") if paths.get(x)]
+        for key, item, fp in folders:
+            for lp, lv in lives:
+                lpl = place_of(lv)
+                hit = inside(fp, lpl)
+                if not hit and os.path.exists(fp) and os.path.exists(lpl):
+                    hit = inside(os.path.realpath(fp), os.path.realpath(lpl))
+                if hit:
+                    out.append("[liveDataPaths-overlap] %s: %s '%s' (%s) equals or lies inside the liveDataPaths "
+                               "entry '%s' of %s; fleet-canonicals refuses to start a seat that writes it\n"
+                               % (p, key, item, fp, lv, lp))
     return out
 
 
@@ -1206,7 +1264,7 @@ def form_check(rec):
             if k not in KNOWN_KEYS and k.startswith(TYPO_PREFIXES):
                 finding("[unknown-key] %s: %s is not a declaration this fleet reads (typo?)\n" % (p, k))
                 rc = 1
-    for f in (live_findings(rec), seat_file_findings(rec), seat_findings(rec)):
+    for f in (live_findings(rec), seat_file_findings(rec), seat_findings(rec), live_overlap_findings(rec)):
         if f:
             finding("".join(f))
             rc = 1

@@ -41,9 +41,11 @@ command, and a server that is away would hold up every seat. Commands can't writ
 list grants it; where a folder the seat may write holds it, it stays in denyWrite. A launch is refused
 when a refusal would close a folder the seat itself may write, or its own launch directory, or when a write
 folder of the seat (a canonicalData path, a canonicalWrites repository, an allowWrite path of its launch file)
-is a liveDataPaths path of ANY project or lies inside one: every session's settings deny reading and writing
-a live-data path, and the sandbox leaves a folder that is also granted for writing readable. A write folder
-that CONTAINS a live-data path is no refusal (`access` notes it). A record whose live-data paths cannot be
+is a liveDataPaths path of ANY project or lies inside one (so is the launch directory, which needs no entry,
+and a glob allowWrite entry that can match one, matched as text and never expanded; a trailing /** is the folder
+before it): every session's settings deny reading and writing a live-data path, and the sandbox leaves a folder
+that is also granted for writing readable. Each pair is compared as written and with symlinks resolved, and
+either overlap counts. A write folder that CONTAINS a live-data path is no refusal (`access` notes it). A record whose live-data paths cannot be
 read refuses the launch too. Every verb that starts a seat goes through this one check. `access` prints the result from the very settings a launch passes.
 `access --compare` reads a seat's reach as the launch's settings, the project settings files of its launch
 directory and repository, and the shared user settings, together: a grant that only moved between them is no
@@ -377,9 +379,9 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     settings ($FLEET_USER_SETTINGS, default ~/.claude/settings.json) and in the launch
                     directory's and its repository root's .claude/settings.local.json and
                     .claude/settings.json, so the whole reach is seen. A seat a launch would refuse (a
-                    refusal that would close its own folder, a write folder that is or lies inside a live-data path, an
-                    unreadable record) exits 2 with why. A write folder that contains a live-data
-                    path is a `note:` line under "Left out on purpose", one for each pair.
+                    refusal that would close its own folder, a write folder, the launch directory or a glob entry that is, lies inside or can match a
+                    live-data path, also through a symlink, an unreadable record) exits 2 with why. A write
+                    folder that contains a live-data path is a `note:` line under "Left out on purpose", one for each pair.
                     --all --save writes every declared seat's access as JSON (version 2, with the
                     home folder `~` means), shared grants included.
                     --compare <before> <after> [--verbose] compares each seat's WHOLE reach: what
@@ -5101,14 +5103,102 @@ def seat_fs_writes(fs: dict) -> list:
     return [x for x in fs.get("allowWrite", []) if isinstance(x, str)]
 
 
+def brace_alts(s: str) -> list:
+    """S with every `{a,b}` group expanded to its alternatives (nested groups too). A group with no
+    top-level comma, or an unbalanced brace, stays as written."""
+    i = s.find("{")
+    if i < 0:
+        return [s]
+    depth, j, parts, start = 0, None, [], i + 1
+    for k in range(i, len(s)):
+        if s[k] == "{":
+            depth += 1
+        elif s[k] == "}":
+            depth -= 1
+            if depth == 0:
+                parts.append(s[start:k])
+                j = k
+                break
+        elif s[k] == "," and depth == 1:
+            parts.append(s[start:k])
+            start = k + 1
+    if j is None:
+        return [s]
+    head, tail = s[:i], brace_alts(s[j + 1:])
+    opts = ["{" + o + "}" for o in brace_alts(parts[0])] if len(parts) == 1 else [o for p in parts for o in brace_alts(p)]
+    return [head + o + t for o in opts for t in tail]
+
+
+def place_forms(text: str, is_glob: bool) -> list:
+    """The component lists a write folder or live-data path TEXT (a normalized absolute path) stands for:
+    as written, and with every symlink resolved when the path exists (a glob: its literal prefix, when that
+    exists). Never expands a glob on the disk, and reads no file content. A trailing `/**` is dropped first:
+    on Linux the sandbox reads it as the folder before it, and a mid-path glob is no more than text there."""
+    while is_glob and text.endswith("/**"):
+        text = text[:-3] or "/"
+    out = []
+    for alt in (brace_alts(text) if is_glob else [text]):
+        comps = [c for c in alt.split("/") if c]
+        out.append(comps)
+        k = 0
+        while k < len(comps) and not any(ch in comps[k] for ch in "*?["):
+            k += 1
+        pre = "/" + "/".join(comps[:k])
+        if k and os.path.exists(pre):
+            res = [c for c in os.path.realpath(pre).split("/") if c] + comps[k:]
+            if res != comps:
+                out.append(res)
+    return out
+
+
+def glob_consumes(pat: list, path: list) -> bool:
+    """PAT (components; `**` is any number of them, other components fnmatch patterns) can match PATH or a
+    path inside it: every component of PATH is matched by a leading part of PAT."""
+    def go(i, j):
+        if j == len(path):
+            return True
+        if i == len(pat):
+            return False
+        if pat[i] == "**":
+            return go(i + 1, j) or go(i, j + 1)
+        return fnmatch.fnmatchcase(path[j], pat[i]) and go(i + 1, j + 1)
+    return go(0, 0)
+
+
+def glob_matches(pat: list, path: list) -> bool:
+    """PAT matches the whole of PATH."""
+    def go(i, j):
+        if i == len(pat):
+            return j == len(path)
+        if pat[i] == "**":
+            return go(i + 1, j) or (j < len(path) and go(i, j + 1))
+        return j < len(path) and fnmatch.fnmatchcase(path[j], pat[i]) and go(i + 1, j + 1)
+    return go(0, 0)
+
+
+def write_reach(wp, lp):
+    """How the write folder place WP stands to the live-data place LP: "inside" (it can match LP or a path
+    inside it), "contains" (it matches a folder that holds LP), or None. Compared as written and with symlinks
+    resolved, both ways round; one overlap in any pairing counts."""
+    ws = place_forms(wp[0], wp[2])
+    ls = place_forms(lp[0], False)
+    if any(glob_consumes(w, l) for w in ws for l in ls):
+        return "inside"
+    if any(glob_matches(w, l[:k]) for w in ws for l in ls for k in range(len(l))):
+        return "contains"
+    return None
+
+
 def live_overlaps(name: str, writes: list, why_of: dict, from_file: list):
-    """(refusal, notes, None) or (None, None, why): seat NAME's write folders WRITES, the allowWrite list a
-    launch would pass, set against every project's liveDataPaths. A live-data path is denied reading and
-    writing in every session, and the sandbox leaves a folder that is also granted for writing READABLE, so
-    a write folder that equals a live-data path or lies inside one is a REFUSAL (a line naming the seat,
-    the folder and the path). A write folder that CONTAINS a live-data path is only a note. Paths are
-    compared as places (sbx_place, covers). FAILS CLOSED: a record fleet-decl cannot read is `why`; exit 1
-    there means none declared. WHY_OF says which record entry gave a folder, FROM_FILE are the launch file's."""
+    """(refusal, notes, None) or (None, None, why): seat NAME's write folders WRITES (the allowWrite list a
+    launch would pass) and its launch directory, set against every project's liveDataPaths. A live-data path
+    is denied reading and writing in every session, and the sandbox leaves a folder that is also granted for
+    writing READABLE, and a launch directory is writable with no list entry, so a write folder that equals a
+    live-data path or lies inside one is a REFUSAL (a line naming the seat, the folder and the path). A write
+    folder that CONTAINS a live-data path is only a note. A glob entry is matched as text against the path
+    and its ancestors (write_reach), never expanded on the disk. Paths are compared as places (sbx_place) as
+    written and with symlinks resolved. FAILS CLOSED: a record fleet-decl cannot read is `why`; exit 1 there
+    means none declared. WHY_OF says which record entry gave a folder, FROM_FILE are the launch file's."""
     rc, text = DECL("--live-data-paths")
     if rc == 1:
         return "", [], None
@@ -5116,26 +5206,34 @@ def live_overlaps(name: str, writes: list, why_of: dict, from_file: list):
         return None, None, ("the live-data paths could not be read from the fleet record (fleet-decl exit %s), "
                             "so a write folder of '%s' cannot be checked against them" % (rc, name))
     rc, d = DECL("--canonical", name, "canonicalLaunchDir")
-    base = os.path.normpath(os.path.join(os.path.abspath(FLEET_ROOT), d.strip())) if rc == 0 and d.strip() else HOME
+    declared = rc == 0 and d.strip()
+    base = os.path.normpath(os.path.join(os.path.abspath(FLEET_ROOT), d.strip())) if declared else HOME
     lives = [(l, sbx_place(l, base, HOME)) for l in decl_lines(text)]
+    folders = [(w, "launch file allowWrite" if w in from_file else why_of.get(w, "launcher grant")) for w in writes]
+    if declared:
+        folders.insert(0, (base, "launch directory"))
     refusal, notes = "", []
-    for w in writes:
+    for w, label in folders:
         wp = sbx_place(w, base, HOME) if isinstance(w, str) else None
         if wp is None:
             continue
-        label = "launch file allowWrite" if w in from_file else why_of.get(w, "launcher grant")
+        what = "write glob" if wp[2] else "write folder"
         for l, lp in lives:
             if lp is None:
                 continue
-            if covers(lp, wp):
+            reach = write_reach(wp, lp)
+            if reach == "inside":
                 refusal = refusal or (
-                    "refusing to start '%s': its write folder %s (%s) is, or lies inside, the live-data path %s; "
+                    "refusing to start '%s': its %s %s (%s) is, or lies inside, the live-data path %s "
+                    "(or can match it, for a glob); "
                     "the sandbox leaves a folder that is granted for writing and denied reading and writing "
-                    "readable, so list that folder in no canonicalData, canonicalWrites or allowWrite of this seat"
-                    % (name, w, label, l))
-            elif covers(wp, lp):
-                notes.append("note: its write folder %s (%s) contains the live-data path %s, which stays denied "
-                             "reading and writing inside it" % (w, label, l))
+                    "readable, so list that folder in no canonicalData, canonicalWrites or allowWrite of this seat "
+                    "and do not launch it there" % (name, what, w, label, l))
+            elif reach == "contains":
+                note = ("note: its %s %s (%s) contains the live-data path %s, which stays denied "
+                        "reading and writing inside it" % (what, w, label, l))
+                if note not in notes:
+                    notes.append(note)
     return refusal, notes, None
 
 

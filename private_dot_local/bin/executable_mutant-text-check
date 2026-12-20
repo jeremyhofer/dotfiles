@@ -367,7 +367,8 @@ def check(root, map_path):
 
 def main(argv):
     parser = argparse.ArgumentParser(prog="mutant-text-check", add_help=True,
-                                     description="Refuse a mutant whose planted text is gone from its tool.")
+                                     formatter_class=argparse.RawDescriptionHelpFormatter,
+                                     description=__doc__)
     parser.add_argument("--root", default=".", help="the repository root (default: the current directory)")
     parser.add_argument("--map", help="the map (default: tests/mutants.map under --root)")
     args = parser.parse_args(argv)

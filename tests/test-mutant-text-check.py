@@ -314,3 +314,12 @@ def test_every_mutant_of_this_repository_names_text_in_its_tool():
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, *sys.argv[1:]]))
+
+
+def test_help_prints_the_map_line_forms(tmp_path):
+    p = subprocess.run([sys.executable, str(TOOL), "--help"], capture_output=True, text=True)
+    assert p.returncode == 0
+    for form in ("<test file> <tool> <form> <selector> name=<template> find=<template> count=once|some [unread=N]",
+                 "<test file> none <reason>...", "list   a module-level Python list", "call   every call",
+                 "sh     every line of a shell file", "count=once", "UNREAD-COUNT"):
+        assert form in p.stdout, form
