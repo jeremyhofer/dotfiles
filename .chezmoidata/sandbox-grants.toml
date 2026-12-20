@@ -124,20 +124,6 @@ value = "~/.local/state/context-footprint"
 reason = "The last total, so the next run reports the change; a failed write is ignored, so without the grant only the change is lost."
 inSession = true
 
-[[sandboxGrants]]
-tool = "claude-worktree-hook"
-kind = "command"
-value = "git worktree remove *"
-reason = "A worktree is removed outside the sandbox, which mounts placeholder files over protected paths in every worktree; the hook refuses the other removal forms (skill working-in-worktrees)."
-inSession = true
-
-[[sandboxGrants]]
-tool = "claude-worktree-hook"
-kind = "command"
-value = "wt remove --no-hooks --foreground *"
-reason = "worktrunk's removal, the other form the hook accepts; it too must run outside the sandbox."
-inSession = true
-
 # --- in a session: third-party tools the base's own practice runs ---------------------------------
 
 [[sandboxGrants]]

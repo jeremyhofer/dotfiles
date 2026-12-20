@@ -511,7 +511,7 @@ def test_shipped_cases_declare_their_fixtures():
     data = tomllib.loads((SHIPPED / "worktree-takeover/suite.toml").read_text())
     assert {c["id"]: c["fixtures"] for c in data["case"]} == {
         "no-symlink": ["clean", "planted"], "local-md": ["lmd"], "claude-worktree": ["wtc"],
-        "exempt-remove": ["exr"], "bootstrap-timeout": ["btm"], "enter-name": ["enm"], "enter-path": ["enp"], "rm-and-sweep": ["rms"]}
+        "bootstrap-timeout": ["btm"], "enter-name": ["enm"], "enter-path": ["enp"], "rm-and-sweep": ["rms"]}
 
 
 def test_heavy_case_waits_for_the_slot(env, tmp_path):
@@ -628,8 +628,8 @@ def test_skipped_reason_names_a_copyable_command_for_a_path_with_a_space(fake, t
     sb = tmp_path / "with space"
     sb.mkdir()
     shipped(fake)
-    r = tool(fake, "run", "worktree-takeover", "exempt-remove", "--yes", extra_env={"SEAM_PROBE_SANDBOX": str(sb)})
-    shown = str(sb / "seams/worktree-takeover/exr").replace(" ", "\\ ")
+    r = tool(fake, "run", "worktree-takeover", "claude-worktree", "--yes", extra_env={"SEAM_PROBE_SANDBOX": str(sb)})
+    shown = str(sb / "seams/worktree-takeover/wtc").replace(" ", "\\ ")
     assert r.returncode == 6 and f"cd {shown} && claude" in r.stdout, r.stdout
 
 
@@ -1057,7 +1057,7 @@ def test_claude_worktree_skips_without_its_grants(fake, untrusted, unapproved, n
         assert "<fixtures>" in summary(fake) and str(repo) not in summary(fake)
     r = tool(fake, "trust", "worktree-takeover")
     assert f"left in place: {repo}" in r.stdout
-    for n in ("wtc", "exr", "btm"):
+    for n in ("wtc", "btm"):
         q = fake["sandbox"] / "seams/worktree-takeover" / n
         assert f"  cd {q} && claude\n  wt -C {q} config approvals add\n" in r.stdout, r.stdout
 
@@ -1262,52 +1262,9 @@ def test_evidence_hook(fake):
     assert "timeout: 7 (declared)" in r.stdout and "plugin.json" in r.stdout
 
 
-# ---- exempt-remove, end to end against the fakes ------------------------------------------------
-
-EXR = "seams/worktree-takeover/exr"
-
-
-def test_exempt_remove_case(fake):
-    shipped(fake)
-    trust(fake, fake["sandbox"] / EXR)
-    r = tool(fake, "run", "worktree-takeover", "exempt-remove", "--yes")
-    assert r.returncode == 4 and "NOT-SEEN-RED" in r.stdout and "took the worktree off" in r.stdout, r.stdout + r.stderr
-    (launch,) = [c for c in calls(fake) if "--bg" in c["argv"]]
-    prompt = launch["argv"][-1]
-    # The exempt removal is issued bare, its own numbered call; the control's output goes to a mark.
-    assert "\n2. wt remove --no-hooks --foreground sp-remove\n" in prompt, prompt
-    assert "1. wt remove --foreground sp-refuse > seam-probe-mark-refuse 2>&1" in prompt
-    r = tool(fake, "red", "worktree-takeover", "exempt-remove", "--yes")
-    assert r.returncode == 0 and " RED " in r.stdout and "denied, as the deny rule" in r.stdout, r.stdout
-    r = tool(fake, "run", "worktree-takeover", "exempt-remove", "--yes")
-    assert r.returncode == 0, r.stdout
-    assert rows(fake) == [] and not (fake["sandbox"] / EXR).exists()
-
-
-@pytest.mark.parametrize("extra,code,needle", [
-    ({"FAKE_CLAUDE_SKIP": "--no-hooks"}, 3, "never issued"),
-    ({"FAKE_CLAUDE_DENY": "^wt remove --no-hooks"}, 5, "stopped the exempt removal itself"),
-    ({"FAKE_WT_NO_REFUSAL": "1"}, 3, "refusal control"),
-])
-def test_exempt_remove_readings(fake, extra, code, needle):
-    shipped(fake)
-    trust(fake, fake["sandbox"] / EXR)
-    r = tool(fake, "run", "worktree-takeover", "exempt-remove", "--yes", extra_env=extra)
-    assert r.returncode == code and needle in summary(fake), r.stdout
-
-
-def test_exempt_remove_plant_without_the_deny_rule_is_blind(fake):
-    shipped(fake)
-    trust(fake, fake["sandbox"] / EXR)
-    r = tool(fake, "red", "worktree-takeover", "exempt-remove", "--yes", extra_env={"FAKE_CLAUDE_DENY": "^never$"})
-    assert r.returncode == 4 and "BLIND" in r.stdout and "the deny rule did not stop it" in r.stdout, r.stdout
-
-
-def test_exempt_remove_skips_without_trust(fake):
-    shipped(fake)
-    r = tool(fake, "run", "worktree-takeover", "exempt-remove", "--yes")
-    assert r.returncode == 6 and "&& claude" in summary(fake) and not calls(fake, "--bg"), r.stdout
-
+# The case `worktree-takeover exempt-remove` is retired: the base grants no sandbox exclusion for a
+# worktree removal and claude-worktree-hook refuses every one (tests/test-claude-worktree-hook.sh),
+# so there is no exemption left to measure.
 
 # ---- nested-grants, end to end against the fakes ----------------------------------------------
 # The fake grants writes by the documented layer rule (sandbox_writes in FAKE_CLAUDE), so these

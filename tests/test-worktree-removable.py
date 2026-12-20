@@ -82,6 +82,14 @@ def test_a_landed_clean_worktree_is_listed_with_its_removal_command(repo: Path) 
     assert out[out.index(entry(r, "removable", "landed")) + 1] == "wt remove --no-hooks --foreground landed"
 
 
+def test_the_commands_are_marked_as_the_users_to_run_in_their_terminal(repo: Path) -> None:
+    wt = add(repo, "landed2")
+    commit(wt, "a2")
+    git("merge", "-q", "--ff-only", "landed2", cwd=repo)
+    head = lines(lister(repo))[0]
+    assert "for the user's terminal" in head and "a session does not run them" in head, head
+
+
 def test_a_clean_worktree_whose_branch_is_on_origin_is_listed(repo: Path) -> None:
     wt = add(repo, "pushed")
     commit(wt, "b")

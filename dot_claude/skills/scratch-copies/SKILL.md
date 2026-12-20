@@ -100,10 +100,10 @@ in it.
 signed commits, that is a signed commit for every experiment. Skipping hooks or signing to make it
 cheap is not acceptable either.
 
-**Removing a worktree:** `git worktree remove "$work/wt"`. Git refuses without `--force` when the
-worktree holds untracked files, such as build output, and permission rules often deny `--force`,
-because on a real worktree it destroys uncommitted work. For a scratch worktree, delete the directory
-(`rm -rf "$work"`) and then run `git worktree prune` in the repository. Deleting without pruning
+**Removing a worktree:** a session can't run `git worktree remove` (the base grants no sandbox
+exclusion for it, and `claude-worktree-hook` refuses it); a real worktree's removal is the person's.
+For a scratch worktree, delete the directory (`rm -rf "$work"`) and then run `git worktree prune` in
+the repository. Deleting without pruning
 leaves a stale entry, shown as `prunable` in `git worktree list`, until a prune runs. That was
 measured, and `prune` was checked to work inside the Claude Code sandbox.
 

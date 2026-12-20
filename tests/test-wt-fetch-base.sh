@@ -93,6 +93,11 @@ create "$C" w-mirror && [ "$(at "$C" w-mirror)" = "$(tip "$T/b/mirror.git" main)
   && ok "starts at the mirror's main" || no "fallback not used: $(cat "$T/err")"
 grep -q 'fetched from mirror' "$T/err" && ok "says it fell back" || no "fallback not reported: $(cat "$T/err")"
 
+echo "== a message that names a removal says a session does not run it =="
+grep -n 'remove it with' "$SCRIPT" >/dev/null \
+  && no "a message still tells its reader to run a removal" || ok "no message tells its reader to run a removal"
+grep -q "a session does not run" "$SCRIPT" && ok "the removal message says a session does not run it" || no "the removal message does not say a session does not run it"
+
 echo "== both unreachable: loud refusal, nothing created =="
 mv "$T/b/mirror.git" "$T/b/mirror.down"
 if create "$C" w-none; then no "creation succeeded with no remote reachable"; else ok "wt exits non-zero"; fi

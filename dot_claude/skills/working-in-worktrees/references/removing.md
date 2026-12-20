@@ -26,37 +26,37 @@ from where the layout says to stand.
    resolve every line by committing it to the branch, or by reviewing it and reverting it. In one
    another session left behind, revert nothing you did not write: report what is there and hand it
    to the person.
-4. **Leave it, then remove it with worktrunk, without force.** A session that entered it leaves with
+4. **Leave it, then hand the removal to the person.** A session that entered it leaves with
    ExitWorktree, action `keep`; never ExitWorktree's `remove`, which refuses inside the sandbox and
-   does not go through worktrunk. Then, from where the layout says to stand:
+   does not go through worktrunk. A session can't remove a worktree: the base grants no sandbox
+   exclusion for a removal, so one runs sandboxed and stops halfway (`.git/worktrees` is read-only
+   there, and git counts an ignored placeholder as clean), and `claude-worktree-hook` refuses it in
+   every form. The removal is the person's, run in their own terminal. Run `worktree-removable` (it is
+   read-only: it lists each removable worktree with the command for their terminal) and hand its
+   commands to your program manager (the session that gives you your work; with none, the person).
+   The commands it prints:
 
    ```sh
    wt remove --no-hooks --foreground <branch> --format=json
    ```
 
    `<branch>` is the worktree's branch, which is usually also its directory's name; for a detached
-   worktree, which has none, pass its path (worktrunk takes either). Read `branch_outcome`:
-   `deleted` means done, and a `retained_*` value says why the branch was kept. Without `--foreground` the removal runs in the background and its result goes to a log.
-   `--no-hooks` is part of the form on purpose: where a setup lets exactly this command run outside a
-   session's sandbox (so git sees a true clean check, below), the repository's removal hooks must not
-   run there too. Never `-y`, `-D`, `-f`/`--force`, `--reap` or `rm -rf`: a refusal means something is
+   worktree, which has none, the command is a plain `git worktree remove <path>`. After the person
+   runs it, `branch_outcome` says what happened: `deleted` means done, and a `retained_*` value says
+   why the branch was kept. Without `--foreground` the removal runs in the background and its result
+   goes to a log. `--no-hooks` is part of the form on purpose: the repository's removal hooks must
+   not run. Never `-y`, `-D`, `-f`/`--force`, `--reap` or `rm -rf`: a refusal means something is
    still there, and forcing it loses it.
 
-   **Fallback:** a plain `git worktree remove <path>`, run alone, where a setup exempts it from the
-   sandbox too; git's own clean check still refuses a worktree holding uncommitted work. Use it when
-   the standard form cannot run; a hook warns when it is used. Where neither is exempt, removal from a
-   session is the person's step.
-
-   **A worktree the session entered, removed by the same session.** Measured on Linux, Claude Code
-   2.1.346, 2026-12-11: after ExitWorktree `keep`, the standard form above, run from the checkout
-   root, removed a worktree the session had made with EnterWorktree by name, branch included. The
-   session's sandbox still listed the removed path as writable afterward, and its next sandboxed
-   command mounted an empty read-only directory there, so `ls .claude/worktrees` inside the session
-   still shows the name; `git worktree list` is the reading that counts. A managed machine reported the
-   same removal failing with `EPERM` on the entered worktree's `.claude/` (2026-12-11, platform and
-   build not recorded). Where that happens, do not retry or force it: remove the worktree from a
-   fresh session started at the checkout root, or hand the person the exact `wt remove` command
-   after steps 1 to 3.
+   **History: a session's own removal, before the exemption was withdrawn.** Measured on Linux, Claude Code
+   2.1.346, 2026-12-11, when the base still exempted the standard form: after ExitWorktree `keep`,
+   that form, run from the checkout root, removed a worktree the session had made with EnterWorktree
+   by name, branch included. The session's sandbox still listed the removed path as writable
+   afterward, and its next sandboxed command mounted an empty read-only directory there, so
+   `ls .claude/worktrees` inside the session still shows the name; `git worktree list` is the
+   reading that counts. A managed machine reported the same removal failing with `EPERM` on the
+   entered worktree's `.claude/` (2026-12-11, platform and build not recorded). The base no longer
+   exempts the removal, so a session does not repeat it: the person removes the worktree from their terminal.
 5. **Delete the branch on every remote it reached** (`git push <remote> --delete <branch>` for each),
    then confirm with `git ls-remote`. A branch only ever local needs nothing.
 

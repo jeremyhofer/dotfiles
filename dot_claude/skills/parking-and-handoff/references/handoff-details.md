@@ -34,9 +34,11 @@ an edge the page does not cover. Headings follow the page's. Path:
 - **What the session made** (none of it is running, so the running-list does not reach it): each
   worktree it created, entered or not (`wt list` in each repository it worked in); each branch it
   pushed; each scratch tree outside its temporary root (a scratch clone, a probe run directory). The
-  seat that made a thing removes it once the work that needed it has landed, in this sitting:
-  - the worktree: the bare `wt remove --no-hooks --foreground <branch>` from the owning checkout
-    (skill `working-in-worktrees`);
+  seat that made a thing removes it once the work that needed it has landed, in this sitting, except
+  a worktree, which a session can't remove:
+  - the worktree: the removal is the person's, in their own terminal. Run `worktree-removable` in the
+    owning checkout and hand its commands to your program manager, who passes them on, so the handoff
+    names each leftover worktree with its command (skill `working-in-worktrees`);
   - the remote branch: `git-branch-gone <branch> --delete`, then confirm with `git ls-remote`;
   - one it keeps goes into the work's tracker entry with its reason; one it cannot remove goes in with
     what blocks it, for whoever can;

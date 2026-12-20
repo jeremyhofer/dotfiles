@@ -1,6 +1,6 @@
 ---
 name: working-in-worktrees
-description: Use when deciding whether to work in a git worktree, and whenever creating, entering, landing, cleaning up or removing one — `wt switch --create`, `git worktree add`, the EnterWorktree or ExitWorktree tools, giving a subagent `isolation: worktree`, merging, cherry-picking or opening a pull request for a finished branch, deleting it on the remotes, or a worktree left behind. Also fires on the failure signatures — "is already used by worktree", "contains modified or untracked files", "Read-only file system" after leaving a worktree, a new worktree that starts weeks behind, tests that pass in one worktree and fail in another, a port already in use by another worktree, a cherry-picked branch that still reads as unmerged, a hook refusing a raw `git worktree` command, and a commit refused with `index.lock: Read-only file system` in a worktree the session did not create. Covers when a worktree is warranted, one per stream of work, a named fresh base, a frozen install before any gate, landing into the branch it was cut from, by a local merge or a pull request as the repository, the domain or the host of `origin` decides, removing only what is provably elsewhere, and how this differs inside a sandboxed Claude Code session from a plain shell with no hooks.
+description: Use when deciding whether to work in a git worktree, and whenever creating, entering, landing, cleaning up or removing one — `wt switch --create`, `git worktree add`, the EnterWorktree or ExitWorktree tools, giving a subagent worktree isolation, merging, cherry-picking or opening a pull request for a finished branch, deleting it on the remotes, or a worktree left behind. Also fires on the failure signatures — "is already used by worktree", "contains modified or untracked files", "Read-only file system" after leaving a worktree, a new worktree that starts weeks behind, tests that pass in one worktree and fail in another, a port already in use by another worktree, a cherry-picked branch that still reads as unmerged, a hook refusing a raw `git worktree` command, and a commit refused with "Read-only file system" on `index.lock` in a worktree the session did not create. Covers when a worktree is warranted, one per stream of work, a named fresh base, a frozen install before any gate, landing into the branch it was cut from, by a local merge or a pull request as the repository, the domain or the host of `origin` decides, removing only what is provably elsewhere, and how this differs inside a sandboxed Claude Code session from a plain shell with no hooks.
 ---
 
 # Working in worktrees
@@ -12,12 +12,11 @@ procedure for the whole life of one: whether to make it, making it, working in i
 removing it.
 
 **Every worktree operation goes through worktrunk (`wt`)**: `wt switch --create` to create,
-`wt switch` to move between them, `wt remove` to remove. Worktrunk places a worktree where the
-repository's layout says, runs the creation hooks (among them, where enabled, the fetch of the base),
-and removes without force. Read state with `wt list`, or `git worktree list` where a tool needs its
+`wt switch` to move between them. Removal is the person's, in their own terminal (Removing it). Worktrunk places a worktree where the
+repository's layout says, and runs the creation hooks (among them, where enabled, the fetch of the base). Read state with `wt list`, or `git worktree list` where a tool needs its
 porcelain output. Where this setup's Claude Code hooks are installed, a session's raw
-`git worktree add` or `move` is refused with the `wt` command to use instead, and a raw
-`git worktree remove` is let through with a warning naming the standard form (Removing it, step 4). Tooling that
+`git worktree add` or `move` is refused with the `wt` command to use instead, and every removal
+(`git worktree remove`, `wt remove`, in any form) is refused (Removing it, step 4). Tooling that
 manages worktrees itself (a clone tool, a CI runner) keeps calling git directly.
 
 **`wt` is a shell function as well as a binary, and only the function can change directory.** In a
@@ -178,28 +177,27 @@ target, and you are not inside it. Stand where the layout says.
    `references/removing.md`); move what it prints somewhere durable.
 3. **Prove it is clean**: `git -C <path> status --porcelain` prints nothing but sandbox placeholders.
    Resolve every line in a worktree you made; in another session's, revert nothing you did not write.
-4. **Leave it (ExitWorktree `keep`, never its `remove`), then remove it without force**:
-
-   ```sh
-   wt remove --no-hooks --foreground <branch> --format=json
-   ```
-
-   Read `branch_outcome` (`deleted` is done). Never `-y`, `-D`,
-   `-f`/`--force`, `--reap` or `rm -rf`. Fallback: a plain `git worktree remove <path>`, alone.
-   Where neither is exempt from the sandbox, removal is the person's step.
+4. **Leave it (ExitWorktree `keep`, never its `remove`), then hand the removal over.** A session
+   can't remove a worktree: the base grants no sandbox exclusion for a removal, so one runs
+   sandboxed and stops halfway (`.git/worktrees` is read-only there), and `claude-worktree-hook`
+   refuses it. The removal is the person's, run in their own terminal. Run `worktree-removable` (it
+   lists each removable worktree and the command for their terminal; read-only), and hand its
+   commands to your program manager (the session that gives you your work; with none, the person).
+   The command is `wt remove --no-hooks --foreground <branch>`,
+   or `git worktree remove <path>` for a worktree with no branch. Never `-y`, `-D`,
+   `-f`/`--force`, `--reap` or `rm -rf`.
 5. **Delete the branch on every remote it reached** (`git push <remote> --delete <branch>`), then
    confirm with `git ls-remote`.
 
-If a removal is refused and you cannot see why, stop and hand it over with the exact plain command,
-after running steps 1 to 3 yourself; if a leftover must be forced, snapshot it first
-(`git-snapshot --untracked -C <path>`) and name the ref.
+If the person's removal is refused and you cannot see why, run steps 1 to 3 again and hand over the
+refusal with the command `worktree-removable` printed. If a leftover must be forced, snapshot it first
+(`git-snapshot --untracked -C <path>`) and name the ref; the forced removal is the person's too.
 
 ## Subagents and the sandbox
 
 A subagent's `isolation: worktree` base is whatever the remote has: push first and name the expected
 base commit in its prompt. It installs before any gate. A builder that cannot commit stages its work
 and keeps everything else outside its worktree, which is auto-cleaned if unchanged. The dispatching
-session owns the cleanup: review, land, then remove. In a sandboxed session a removal runs only as
-the exact command form a settings exception runs outside the sandbox, as a command of its own, never
-in a compound or loop. Stage by name; leave placeholders untracked. See `references/subagents.md`
+session owns the cleanup: review, land, then hand the removal over (Removing it, step 4). No session
+runs a removal, its subagents included. Stage by name; leave placeholders untracked. See `references/subagents.md`
 and `references/sandbox-session.md`.

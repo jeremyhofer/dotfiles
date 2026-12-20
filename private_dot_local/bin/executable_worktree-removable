@@ -18,8 +18,9 @@ A linked worktree may be removed when both hold:
 A locked worktree, and one whose directory is gone, is kept.
 
 Output, for each REPO: one line naming it, then for each removable worktree its path, its branch
-and why its work is elsewhere, and on the next line the removal command to run from REPO, as a
-command of its own: `wt remove --no-hooks --foreground <branch>`, or `git worktree remove <path>`
+and why its work is elsewhere, and on the next line the removal command for the user's terminal, run from REPO as a
+command of its own (a session does not run it: the base grants no sandbox exclusion for a removal, and
+claude-worktree-hook refuses one; a session hands these lines to its program manager): `wt remove --no-hooks --foreground <branch>`, or `git worktree remove <path>`
 for a worktree with no branch. Then one line per kept worktree with the reason, and a count.
 
 Exit: 0 when it answered (whatever it listed); 2 on a usage error or a REPO that is not a git
@@ -232,7 +233,8 @@ def main(argv):
             print(f"worktree-removable: {given}: {e}", file=sys.stderr)
             status = 2
             continue
-        print(f"{main_root}: run each removal from here, as a command of its own")
+        print(f"{main_root}: commands for the user's terminal, each run from here as a command of its own; "
+              "a session does not run them, it hands them to its program manager")
         for wt, why in removable:
             print(f"  removable  {wt['path']}  [{wt['branch'] or 'no branch'}]  {why}")
             print(f"             {removal(wt)}")

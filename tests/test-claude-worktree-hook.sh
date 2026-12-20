@@ -36,6 +36,12 @@ WITH_WT="$T/bin:$PATH"
 NO_WT=$(printf '%s' "$PATH" | tr ':' '\n' | while IFS= read -r d; do
   [ -n "$d" ] && [ ! -x "$d/wt" ] && printf '%s:' "$d"; done)
 NO_WT=${NO_WT%:}
+# The real PATH may keep wt beside jq (one directory), so that PATH loses jq and the hook fails open
+# for the wrong reason. This one holds links to the tools the hook needs, and no wt.
+for t in jq awk cat bash env sed grep; do
+  p=$(command -v "$t" 2>/dev/null) && case "$p" in /*) ln -sf "$p" "$T/nowt/$t" ;; esac
+done
+NO_WT="$T/nowt"
 
 bash_payload() { jq -cn --arg c "$1" '{session_id: "s1", hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: {command: $c}, cwd: "/x"}'; }
 enter_payload() { jq -cn --arg s "$1" --arg cwd "$2" '{session_id: $s, hook_event_name: "PreToolUse", tool_name: "EnterWorktree", tool_input: {name: "w"}, cwd: $cwd}'; }
@@ -94,7 +100,6 @@ for c in \
   'git -C /r worktree prune' \
   'git status' \
   'wt switch --create x' \
-  'wt remove --no-hooks --foreground x' \
   'git commit -m "use git worktree add instead"' \
   'echo "git worktree add x"' \
   'rg -n "git worktree remove" docs/' \
@@ -112,24 +117,19 @@ out=$(run "$HOOK" bash "$(bash_payload 'git worktree add x')")
 printf '%s' "$out" | jq -r '.hookSpecificOutput.permissionDecisionReason' | grep -q 'wt switch --create' \
   && ok "add names wt switch --create" || no "add reason does not name wt switch --create: $out"
 
-echo "== Bash guard: a bare raw git worktree remove is allowed, with a warning naming wt remove =="
-for c in 'git worktree remove x' 'git worktree remove "/path with space"'; do
-  out=$(run "$HOOK" bash "$(bash_payload "$c")")
-  if [ "$(decision "$out")" = allow ] && printf '%s' "$out" | jq -r '.systemMessage, .hookSpecificOutput.additionalContext' | grep -q 'wt remove --no-hooks --foreground'; then
-    ok "warned, not refused: $c"
-  else no "remove not allowed-with-warning: $c :: $out"; fi
-  printf '%s' "$out" | jq -e '.hookSpecificOutput.permissionDecision' >/dev/null 2>&1 \
-    && no "the warning must not set a permission decision: $c"
-done
-out=$(run "$HOOK" bash "$(bash_payload 'git worktree remove a; git worktree add b')")
-[ "$(decision "$out")" = deny ] && ok "a line that removes and adds is refused (the add wins)" || no "remove masked an add: $out"
-
-echo "== Bash guard: wt remove without --foreground is refused =="
-# A background removal moves the worktree into worktrunk's trash and deletes it from a detached
-# process; a session's command ending (a sandboxed one especially) can kill that process, so the
-# trash is never emptied. --foreground finishes inside the command.
-for c in 'wt remove x' 'wt remove --no-hooks x' 'cd /r && wt remove x' 'bash -c "wt remove x"' \
-         'wt -C /r remove x' 'wt remove'; do
+echo "== Bash guard: every worktree removal is refused, bare forms included =="
+# A session cannot remove a worktree: the base grants no sandbox exclusion for either removal, so the
+# removal is the user's, run in their own terminal. Every spelling is refused with one message.
+for c in 'git worktree remove x' 'git worktree remove "/path with space"' \
+         'wt remove x' 'wt remove --no-hooks x' 'wt remove' 'wt remove --no-hooks --foreground x' \
+         'wt remove --no-hooks --foreground agent-a1b2' 'wt remove --foreground x' \
+         'cd /r && wt remove --no-hooks --foreground x' 'wt remove --no-hooks --foreground x 2>&1 | tail -4' \
+         'for w in a b; do wt remove --no-hooks --foreground "$w"; done' 'wt remove --no-hooks --foreground $W' \
+         'wt -C /r remove --no-hooks --foreground x' 'bash -c "wt remove x"' \
+         'git -C "/path with space" worktree remove x' 'git --no-pager worktree remove z' \
+         'true; git worktree remove q' 'sh -ec '"'"'git worktree remove q'"'"'' 'X=1 git worktree remove q' \
+         'cd /r && git worktree remove x' "git worktree remove x
+ls"; do
   expect_bash "$HOOK" deny "$c" "refused: $c"
 done
 for c in 'echo "wt remove x"' 'wt list' 'wt switch --create remove'; do
@@ -139,53 +139,28 @@ done
 for c in 'wt remove --help' 'wt remove -h' 'wt remove --help 2>&1 | head -40'; do
   expect_bash "$HOOK" allow "$c" "help allowed: $c"
 done
-
-echo "== Bash guard: a removal that is not the whole command is refused =="
-# Only the two bare forms are exempt from the sandbox; any other spelling runs sandboxed and refuses
-# or stops halfway on the placeholders (measured 2026-11-22).
-for c in 'cd /r && wt remove --no-hooks --foreground x' 'wt remove --no-hooks --foreground x 2>&1 | tail -4' \
-         'for w in a b; do wt remove --no-hooks --foreground "$w"; done' 'wt remove --no-hooks --foreground $W' \
-         'wt -C /r remove --no-hooks --foreground x' 'wt remove --foreground x' \
-         'git -C "/path with space" worktree remove x' 'git --no-pager worktree remove z' \
-         'true; git worktree remove q' 'sh -ec '"'"'git worktree remove q'"'"'' 'X=1 git worktree remove q' \
-         'cd /r && git worktree remove x' "git worktree remove x
-ls"; do
-  expect_bash "$HOOK" deny "$c" "refused: $c"
+out=$(run "$HOOK" bash "$(bash_payload 'git worktree remove a; git worktree add b')")
+[ "$(decision "$out")" = deny ] && ok "a line that removes and adds is refused" || no "remove masked an add: $out"
+reason=$(run "$HOOK" bash "$(bash_payload 'git worktree remove x')" | jq -r '.hookSpecificOutput.permissionDecisionReason')
+for w in 'cannot remove a worktree' "the user's, run in their own terminal" 'worktree-removable' 'program manager'; do
+  case "$reason" in *"$w"*) ok "the removal refusal says: $w" ;; *) no "the removal refusal lacks \"$w\": $reason" ;; esac
 done
-for c in 'wt remove --no-hooks --foreground x' 'wt remove --no-hooks --foreground agent-a1b2'; do
-  out=$(run "$HOOK" bash "$(bash_payload "$c")")
-  [ -z "$out" ] && ok "bare wt remove allowed silently: $c" || no "bare wt remove not silent: $c :: $out"
-done
-out=$(run "$HOOK" bash "$(bash_payload 'cd /r && wt remove --no-hooks --foreground x')")
-printf '%s' "$out" | jq -r '.hookSpecificOutput.permissionDecisionReason' | grep -q 'as a Bash call of its own' \
-  && ok "the compound-removal refusal names the bare form" || no "compound-removal reason does not name the bare form: $out"
-out=$(run "$HOOK" bash "$(bash_payload 'wt remove x')")
-printf '%s' "$out" | jq -r '.hookSpecificOutput.permissionDecisionReason' | grep -q -- '--foreground' \
-  && ok "the wt remove refusal names --foreground" || no "wt remove reason does not name --foreground: $out"
 
 echo "== Bash guard: stands down where worktrunk is not installed =="
 out=$(run "$HOOK" bash "$(bash_payload 'git worktree add x')" "$NO_WT")
-[ "$(decision "$out")" = allow ] && ok "no wt on PATH: allowed (no wt command to name)" || no "refused although wt is absent: $out"
+[ "$(decision "$out")" = allow ] && ok "no wt on PATH: an add is allowed (no wt command to name)" || no "refused although wt is absent: $out"
+out=$(run "$HOOK" bash "$(bash_payload 'git worktree remove x')" "$NO_WT")
+[ "$(decision "$out")" = deny ] && ok "no wt on PATH: a removal is still refused" || no "removal allowed where wt is absent: $out"
 
 echo "== Bash guard RED: with the check removed, the forbidden call goes through =="
 broken 's/^        add|move) printf .%s. "\$sub"; exit 0 ;;$/        add|move) ;;/' 'add|move) printf'
 expect_bash "$b" allow 'git worktree add x' "broken copy (add/move match removed) allows git worktree add"
 expect_bash "$b" allow 'git -C /r worktree move x y' "broken copy allows git -C worktree move"
-broken 's/^        wt-remove-bg) printf .%s. "\$sub"; exit 0 ;;$/        wt-remove-bg) ;;/' 'wt-remove-bg) printf'
-expect_bash "$b" allow 'wt remove x' "broken copy (wt-remove-bg match removed) allows a background wt remove"
 broken 's/\*worktree\* | \*remove\*)/*worktree*)/' '*worktree\* | \*remove\*)'
 expect_bash "$b" allow 'wt remove x' "broken copy (fast path without remove) lets wt remove through unscanned"
-broken 's/^      bare_removal "\$cmd" || deny /      true || deny /' 'bare_removal "$cmd" || deny'
-expect_bash "$b" allow 'cd /r && wt remove --no-hooks --foreground x' "broken copy (bare check removed) allows a compound wt remove"
-expect_bash "$b" allow 'git -C /r worktree remove x' "broken copy (bare check removed) allows git -C worktree remove"
-broken "s/^  case \"\$1\" in \*\[';&|<>()\$\`'\]\* | \*\"\$nl\"\*) return 1 ;; esac\$/  :/" "case \"\$1\" in \*\[';&|<>()"
-expect_bash "$b" allow 'wt remove --no-hooks --foreground x | tail -4' "broken copy (operator test removed) allows a piped bare-prefixed removal"
-echo "== Remove RED: making remove refuse again turns the warning test red =="
-broken 's/^    remove) warn .*/    remove) how=x ;;/' "    remove) warn '"
-expect_bash "$b" deny 'git worktree remove x' "broken copy (warning turned into a refusal) denies git worktree remove"
-out=$(run "$b" bash "$(bash_payload 'git worktree remove x')")
-printf '%s' "$out" | jq -r '.systemMessage // empty' | grep -q 'wt remove' \
-  && no "broken copy still warned" || ok "and the allowed-with-warning assertion would fail against it"
+broken 's/^    remove) deny .*/    remove) ;;/' '^    remove) deny '
+expect_bash "$b" allow 'git worktree remove x' "broken copy (removal refusal removed) allows git worktree remove"
+expect_bash "$b" allow 'cd /r && wt remove --no-hooks --foreground x' "broken copy (removal refusal removed) allows wt remove"
 
 echo "== EnterWorktree: open everywhere, including where sessions work in place =="
 # Until 2026-11-19 an `enter-worktree` subcommand refused the tool wherever the effective
@@ -240,16 +215,11 @@ text_is() { # <label> <want> <got>
   if [ "$2" = "$3" ] && [ "${#3}" -le 600 ]; then ok "$1 (${#3} characters)"; else no "$1: $3"; fi
 }
 reason_of() { run "$HOOK" bash "$(bash_payload "$1")" | jq -r '.hookSpecificOutput.permissionDecisionReason'; }
-text_is "compound removal" 'Refused: a worktree removal must be the whole command. The sandbox exempts only two bare forms. Any other form runs sandboxed, then fails or stops halfway and leaves a partly deleted worktree.
-
-Run exactly wt remove --no-hooks --foreground <branch> from the checkout root, as a Bash call of its own. Use no cd, &&, pipe, loop, -C or variable. If this session entered the worktree, first run ExitWorktree with action "keep". For several worktrees, make one call each. The fallback is git worktree remove <path>, also as a call of its own. Never force a removal.' "$(reason_of 'cd /r && wt remove --no-hooks --foreground x')"
+text_is "removal" "Refused: a session cannot remove a worktree. The removal is the user's, run in their own terminal. Run worktree-removable and hand the commands it prints to your program manager. Do not retry in another form." "$(reason_of 'cd /r && wt remove --no-hooks --foreground x')"
 text_is "raw add" 'Refused: raw git worktree add. worktrunk (the wt command) creates worktrees here.
 
 In a session, create one with the EnterWorktree tool and a name, or start a subagent with isolation "worktree". For an existing branch, enter by name, then run git switch <branch> in the new worktree. Do not run wt switch --create from a sandboxed session in the repository where it started: the sandbox holds .git/worktrees read-only, so it fails after it creates the branch. A person runs wt switch --create <branch> --base <base> --no-cd. Never clone the repository a second time. git worktree list stays allowed.' "$(reason_of 'git worktree add x')"
-text_is "raw move" 'Refused: raw git worktree move. worktrunk (the wt command) has no move command. Create the new worktree: use the EnterWorktree tool in a session, or wt switch --create <branch> outside the sandbox. Carry the work across by committing it. Then run wt remove --no-hooks --foreground <old name>. git worktree list stays allowed.' "$(reason_of 'git worktree move x y')"
-text_is "wt remove without --foreground" "Refused: wt remove needs --foreground. A background removal moves the worktree to worktrunk's trash and deletes it from a detached process. The end of this command can kill that process, so the trash never empties. Run wt remove --no-hooks --foreground <branch>." "$(reason_of 'wt remove x')"
-text_is "bare git worktree remove" 'Allowed, as the fallback: git worktree remove. The standard removal is wt remove --no-hooks --foreground <branch>. Run either one after you leave the worktree, with ExitWorktree and action "keep" if this session entered it. Never force either one.' "$(run "$HOOK" bash "$(bash_payload 'git worktree remove x')" | jq -r '.systemMessage')"
-
+text_is "raw move" 'Refused: raw git worktree move. worktrunk (the wt command) has no move command. Create the new worktree: use the EnterWorktree tool in a session, or wt switch --create <branch> outside the sandbox. Carry the work across by committing it. Removing the old worktree is for the user, in their own terminal. git worktree list stays allowed.' "$(reason_of 'git worktree move x y')"
 echo "== SubagentStart warns about commits not on any remote =="
 command -v git >/dev/null 2>&1 || { echo "SKIP: git not present"; exit 1; }
 R="$T/repo"

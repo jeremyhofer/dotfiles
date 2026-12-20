@@ -41,19 +41,13 @@ machine where Claude Code's hooks are not available, has none of them.
 - **An ignored placeholder: a removal must never run inside the sandbox.** git counts an ignored path as
   clean, so a removal run sandboxed passes its clean check and stops halfway on placeholders it
   cannot unlink, leaving a partly deleted worktree for a person to finish. Unlisted, the same
-  command refuses cleanly instead. So remove only through the forms a settings exception runs
-  outside the sandbox, where the placeholders do not exist: exactly
-  `wt remove --no-hooks --foreground <branch>` (the standard) or a plain `git worktree remove <path>`
-  (the fallback), each as a command of its own. A compound command, a `git -C <path>` spelling or
-  any other variant runs sandboxed; so does ExitWorktree's `remove`, which is never used. Several
-  worktrees take one call each, never a loop. Where `claude-worktree-hook` is installed it refuses
-  any removal that is not the whole command. Never force a removal. Where no exception is set up,
-  removal is the person's step.
-- **Claude Code's own sandbox note is generic, and an exception overrides it.** Its always-on text
-  says `git worktree remove` fails in the sandbox and to give the person the command. That holds
-  only where no exception is set up: with one, the bare form above runs outside the sandbox, and
-  removing the worktree is the session's step. Check `sandbox.excludedCommands` in the user
-  settings before handing a removal over.
+  command refuses cleanly instead. The base grants no sandbox exclusion for a removal
+  (`git worktree remove`, `wt remove`), so a session never runs one, ExitWorktree's `remove`
+  included, and `claude-worktree-hook` refuses every form. The removal is the person's step, in their
+  own terminal: run `worktree-removable` and hand its commands to your program manager.
+- **Claude Code's own sandbox note is right here.** Its always-on text says `git worktree remove`
+  fails in the sandbox and to give the person the command. The base sets up no exception, so that
+  holds: removing the worktree is never the session's step.
 - **Inside a worktree Claude Code gave the session, its isolation guard refuses compound
   commands**, whatever `worktree.bgIsolation` says: that key decides only whether a session must
   enter a worktree before writing, not what the guard does once it has. It applies to a session

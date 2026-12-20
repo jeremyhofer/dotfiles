@@ -32,6 +32,34 @@ Entries are newest first.
 
 ---
 
+## 2026-12-19 (no session removes a worktree: the base grants no removal exclusion; ACTION only for a private layer that grants one)
+
+Nothing to do after the apply, unless a private layer grants a removal (below). The base no longer lists `git worktree remove *` or
+`wt remove --no-hooks --foreground *` in `sandbox.excludedCommands`: the two rows with
+`tool = "claude-worktree-hook"` are gone from `.chezmoidata/sandbox-grants.toml`, so the merged
+`~/.claude/settings.json` holds neither. A measurement on 2026-12-19 showed why: git runs a program that the
+repository's own configuration names (`core.fsmonitor`), so a session's excluded removal ran that
+program outside the sandbox, as the user. Changes:
+
+- `claude-worktree-hook` refuses every worktree removal in a session (`git worktree remove`,
+  `wt remove`, any form, bare ones too), with or without worktrunk installed. The message says that a
+  session can't remove a worktree, that the removal is the user's in their own terminal, and to run
+  `worktree-removable` and hand its commands to the program manager. It used to allow the bare forms.
+- `worktree-removable` and `wt-fetch-base` print their removal commands as commands for the user's
+  terminal and say that a session does not run them. A session hands the user its leftover worktrees as
+  those commands, and the user runs each in their own terminal. That is a new step for the user: before,
+  a session removed its own worktrees.
+- The seam-probe case `worktree-takeover exempt-remove` is retired with its fixture `exr`: there is no
+  exemption left to measure. `seam-probe trust worktree-takeover` no longer lists `exr`.
+- The skills `working-in-worktrees`, `parking-and-handoff`, `fault-isolation` and `scratch-copies`
+  and `dot_claude/tooling-reference.md` no longer tell a session to run a removal.
+
+**ACTION, only for a private layer that lists either command in its own `excludedCommands`:** delete
+those rows. Until then its sessions keep the route outside the sandbox. The hook still refuses the
+command line, but a hook is a weaker guard than the sandbox.
+
+---
+
 ## 2026-12-19 (oh-my-zsh's cache moves to `~/.local/state/oh-my-zsh`; one step, recommended)
 
 One step, after the apply: once every open shell has been restarted, remove the old

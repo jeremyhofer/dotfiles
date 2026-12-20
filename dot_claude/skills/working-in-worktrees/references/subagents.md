@@ -16,7 +16,7 @@ Giving a subagent `isolation: worktree` creates a worktree on a fresh branch for
   managed machine on 2026-12-11 (platform and build not recorded): such an output was deleted at
   hand-back.
 - **The dispatching session owns the cleanup**: review, land, then remove, as above. A subagent's
-  finished worktree is left behind in the worktree directory; once its work is landed, remove it with
-  `wt remove --no-hooks --foreground <branch>` (or the `git worktree remove <path>` fallback where
-  the standard form cannot run), after the checks in Removing it. A session that ends with unlanded
+  finished worktree is left behind in the worktree directory; once its work is landed, the removal is
+  the person's, in their own terminal: after the checks in Removing it, run `worktree-removable` and
+  hand its commands to your program manager. A session that ends with unlanded
   work in a worktree it created names that worktree in its handoff.

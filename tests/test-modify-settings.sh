@@ -54,6 +54,11 @@ printf '%s' "$out" | jq -e . >/dev/null 2>&1 || { echo "FAIL: empty input must y
   || { echo "FAIL: the base must declare only grants under sandbox: $(val "$out" '.sandbox')"; fail=1; }
 val "$out" '.sandbox.filesystem.allowWrite[]' | grep -qx '~/.local/state/fleet-canonicals' \
   || { echo "FAIL: an in-session base grant must reach the merged file"; fail=1; }
+# No session holds a worktree removal as an excluded command: the removal is the user's, in their own
+# terminal, and the worktree hook refuses it in a session. Neither form may reach the merged file.
+if val "$out" '(.sandbox.excludedCommands // [])[]' | grep -Eq '^(git worktree remove|wt remove)'; then
+  echo "FAIL: the merged settings must not exclude a worktree removal from the sandbox: $(val "$out" '.sandbox.excludedCommands | tojson')"; fail=1
+fi
 val "$out" '.sandbox.filesystem.allowWrite[]' | grep -qx '~/.local/state/disk-audit' \
   && { echo "FAIL: a base row with inSession = false must not reach the merged file"; fail=1; }
 # Nx in every Claude Code session runs with no daemon and with plugins in process, so it needs no

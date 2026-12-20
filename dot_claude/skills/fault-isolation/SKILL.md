@@ -1,6 +1,6 @@
 ---
 name: fault-isolation
-description: Use when something is slow, broken, unreachable or intermittent and the layer at fault is not yet established — "X is slow", "can't reach Y", "it works from here but not there", "this worked yesterday", a timeout, a hang, a connection refused, a failed push, a performance gate that regressed with no code change. Also use when a test fails or slows only sometimes and might be the shared machine's load rather than the code. Also use before believing any single measurement that localizes a fault, and before instrumenting a misbehaving third-party tool (a browser engine, test runner, library or OS service): first check the pinned version against the latest and search its tracker for the symptom. Covers the rung order (process → host → link → LAN → WAN → remote service), the one cheap command and explicit discriminator per rung, and — most importantly — which rungs are STRUCTURALLY BLIND from which context, so a session does not produce a confident wrong answer from a place that cannot see the fault.
+description: Use when something is slow, broken, unreachable or intermittent and the layer at fault is not yet established — "X is slow", "can't reach Y", "it works from here but not there", "this worked yesterday", a timeout, a hang, a connection refused, a failed push, a performance gate that regressed with no code change. Also use when a test fails or slows only sometimes and might be the shared machine's load rather than the code. Also use before believing any single measurement that localizes a fault, and before instrumenting a misbehaving third-party tool (a browser engine, test runner, library or OS service); first check the pinned version against the latest and search its tracker for the symptom. Covers the rung order (process → host → link → LAN → WAN → remote service), the one cheap command and explicit discriminator per rung, and — most importantly — which rungs are STRUCTURALLY BLIND from which context, so a session does not produce a confident wrong answer from a place that cannot see the fault.
 ---
 
 # Fault isolation
@@ -22,8 +22,8 @@ Ask this first, always, because it is the cheapest and it invalidates everything
   sandbox, that silently moves a command from unsandboxed to sandboxed, and the resulting failure
   **names the remote host**, so it reads as the host being down.
   **An excluded command escapes the sandbox only when it runs ALONE**: no `;` or `&&` chain, no
-  `$(…)` in its arguments, and no environment prefix (`export X=1; cmd` or `X=1 cmd`). Three instances
-  of it: a chained `git worktree remove`, a chained CI-trigger command ("Network is unreachable" for
+  `$(…)` in its arguments, and no environment prefix (`export X=1; cmd` or `X=1 cmd`). Two instances
+  of it: a chained CI-trigger command ("Network is unreachable" for
   the remote node), and `export NX_DAEMON=false; npx nx run …:serve` (served inside a network
   namespace, so the browser could not reach it, and the session concluded serving was impossible).
   The live list is `sandbox.excludedCommands` in `~/.claude/settings.json`; read it, do not guess it.
