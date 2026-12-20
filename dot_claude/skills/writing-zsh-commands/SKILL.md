@@ -21,6 +21,8 @@ ones are the ones that **fail silently**, producing a plausible wrong answer ins
 | **Silent** | An empty result, a loop that never iterates, a check that passes | **This is the one to fear.** It looks like an answer. A silent zsh failure inside a verification makes the verification *pass* — you then report something as confirmed that was never tested. |
 
 Everything below is marked **LOUD** or **SILENT** so you know which you are dealing with.
+A section marked **LOUD, THEN SILENT** prints an error, and then the command goes on: what runs
+after the error is the silent part.
 
 ## 1. SILENT — a variable holding several values is ONE word
 
@@ -189,10 +191,16 @@ Without `:(glob)`, `**/` demands one more directory level. Use `docs/*.md` for t
 
 Sections 9 to 12 in full, with examples and the measurements: `references/colon-equals-backtick-pathspec.md`.
 
-## 13. LOUD — a function cannot take a name that is already an alias
+## 13. LOUD, THEN SILENT — a function cannot take a name that is already an alias
 
-`g() { git status; }` with `alias g=…` loaded is a `parse error near` the `()`. Pick a name that is
-not an alias; `whence -w <name>` says what a name is. Full text: `references/aliases-quotes-and-bounds.md`.
+**Before you name a function or a helper, run `whence -w <name>`. Use no name that it reports as an
+alias.** oh-my-zsh's git plugin defines short aliases such as `g`, `ga`, `gg`, `gp` and `gst`, and the shell that runs
+your command has them.
+
+A definition under an alias's name fails with `defining function based on alias` and `parse error
+near` the `()`. That message is the loud half. The command goes on, and each call of that name after it
+runs the alias: the silent half. `gg` is `git gui citool`, which opens a window on the person's
+display. `gp` is `git push`. Full text and the incident: `references/aliases-quotes-and-bounds.md`.
 
 ## 14. LOUD — `/tmp` is read-only inside the agent's Bash sandbox
 
@@ -256,7 +264,7 @@ argument.
 
 The rest of the list (a path missing one letter, `== not found`, a commit message missing a phrase,
 `command not found` only over SSH, `read-only variable: status`, `bad substitution`, `defining
-function based on alias`, `read-only file system: /tmp/…`, `unmatched '`, a `wait` that never
+function based on alias`, a program the command did not name, `read-only file system: /tmp/…`, `unmatched '`, a `wait` that never
 returns, `Blocked: sleep …`, `Dangerous rm operation …`) is in `references/how-you-can-tell.md`.
 
 ## Pages beside this one

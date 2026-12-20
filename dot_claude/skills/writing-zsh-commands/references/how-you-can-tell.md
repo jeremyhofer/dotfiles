@@ -21,6 +21,8 @@ This page holds the whole list of symptoms and the section each one points to, m
 - **`read-only variable: status`** — `status` is `$?` under another name (§5b).
 - **`bad substitution`** on `${!…}` — bash indirect expansion; zsh spells it `${(P)…}` / `${(k)…}` (§6).
 - **`defining function based on alias`** — the function name is an alias (§13).
+- **After `defining function based on alias`, a program started that the command did not name** (a
+  window opened, a push ran) — the call ran the alias in place of the function (§13).
 - **`read-only file system: /tmp/…`** — write to `$TMPDIR` (§14).
 - **`unmatched '`** — an apostrophe in prose closed a single-quoted string (§15).
 - **A command that runs jobs in parallel finishes them but never prints what follows `wait`**, or a
