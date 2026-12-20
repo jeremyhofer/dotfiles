@@ -478,3 +478,36 @@ if __name__ == "__main__":
         import shutil
         shutil.rmtree(base, ignore_errors=True)
     sys.exit(status)
+
+
+# ================================================================= the lines that name the model
+
+def _model_in_line(out, verb):
+    """The parenthesised model on the first output line that starts with VERB and names the seat."""
+    for line in out.splitlines():
+        if line.startswith(verb) and SEAT in line:
+            return line.rsplit("(", 1)[1].rstrip(")")
+    raise AssertionError("no '%s %s' line in: %s" % (verb, SEAT, out))
+
+
+def test_the_starting_line_names_the_overriding_model(fleet):
+    r = fleet.fc("up", SEAT, env=dict(RUNNER, FLEET_VERB_OVERRIDE_MODEL="fable"))
+    assert _model_in_line(r.out, "starting") == "fable", r.out
+    assert _after(_argv(fleet), "--model") == "fable", "the line and the launch name one model"
+
+
+def test_the_would_start_line_names_the_overriding_model(fleet):
+    r = fleet.fc("up", SEAT, "--dry-run", env=dict(RUNNER, FLEET_VERB_OVERRIDE_MODEL="sonnet"))
+    assert _model_in_line(r.out, "would start") == "sonnet", r.out
+
+
+def test_the_lines_without_an_override_name_the_declared_model(fleet):
+    r = fleet.fc("up", SEAT)
+    assert _model_in_line(r.out, "starting") == "opus", r.out
+    r = fleet.fc("up", SEAT, "--dry-run")
+    assert _model_in_line(r.out, "would start") == "opus", r.out
+
+
+def test_an_override_without_a_model_leaves_the_line_on_the_declared_one(fleet):
+    r = fleet.fc("up", SEAT, env=dict(RUNNER, FLEET_VERB_OVERRIDE_EFFORT="high"))
+    assert _model_in_line(r.out, "starting") == "opus", r.out

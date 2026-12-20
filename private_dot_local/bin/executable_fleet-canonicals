@@ -4581,7 +4581,9 @@ LAST_LAUNCH_DESC_RC = [0]     # the status of the read that made launch_desc ans
 
 
 def launch_desc(name: str):
-    """Where a launch would land, "<directory> (<model>)"; None when the record does not say."""
+    """Where a launch would land, "<directory> (<model>)"; None when the record does not say. The model is
+    the one `claude --model` gets: the launch override's when the request runner carried one, else the
+    declared one. Only the text changes; no argument of a launch is built here."""
     rc, d = DECL("--canonical", name, "canonicalLaunchDir")
     if rc != 0:
         LAST_LAUNCH_DESC_RC[0] = rc
@@ -4590,7 +4592,7 @@ def launch_desc(name: str):
     if rc != 0:
         LAST_LAUNCH_DESC_RC[0] = rc
         return None
-    return "%s (%s)" % (d.rstrip("\n"), m.rstrip("\n"))
+    return "%s (%s)" % (d.rstrip("\n"), runner_override_parts().get("model", m.rstrip("\n")))
 
 
 def launch_desc_refusal(default: str) -> str:
