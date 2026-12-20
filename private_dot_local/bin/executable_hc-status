@@ -8,6 +8,11 @@ check states with READ-ONLY API keys, which can list checks but not change or pi
 
     hc-status [--problems] [--json]
 
+TABLE MARK. A check whose JSON has `started: true` has begun a run that has not finished (a job
+that pings `/start`). Its STATUS cell reads `<status> (run started)`, so a monthly check in `grace`
+with last month's ping is not mistaken for a run that never began. `--json` is unchanged: the
+`started` field is there, and the exit status does not depend on it.
+
 Exit status: 0 when no check is `down` or `grace`; 1 when one is; 2 on a configuration or network
 error (a project that cannot be read is reported and forces 2, but the other projects still print).
 
@@ -138,7 +143,8 @@ def render(rows, now):
         name = r["name"] or "(unnamed)"
         if r.get("slug"):
             name += " [%s]" % r["slug"]
-        table.append((r["project"], name, r["status"],
+        status = r["status"] + (" (run started)" if r.get("started") is True else "")
+        table.append((r["project"], name, status,
                       describe(r.get("last_ping"), now, True),
                       describe(r.get("next_ping"), now, False)))
     widths = [max(len(row[i]) for row in table) for i in range(5)]
@@ -146,7 +152,10 @@ def render(rows, now):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="hc-status", description="Healthchecks.io check states.")
+    ap = argparse.ArgumentParser(
+        prog="hc-status", description="Healthchecks.io check states.",
+        epilog="In the table, a check whose run has started (`started: true` in --json) shows "
+               "'(run started)' after its status.")
     ap.add_argument("--problems", action="store_true",
                     help="show only checks that are not up, new or paused")
     ap.add_argument("--json", action="store_true", help="print the data as JSON (never keys)")
