@@ -969,7 +969,7 @@ refused too. Where the folder is not a clone it writes nothing and prints nothin
 ignore, a file Git tracks, a foreign file (made by hand, edited since the last write, or a link), a
 refused path and a Git failure each leave the file and fail the run, with one line naming the clone;
 the tool's own unchanged file is removed first where the path is not ignored or the clone is refused for
-a `.chezmoi*` entry. A text that leaves the folder has the tool's unchanged file removed. One clone's
+a `.chezmoi*` entry. Where Git tracks the tool's own unchanged file, the file is kept, its record entry stays, and the line says the index holds the tool's private text. A text that leaves the folder has the tool's unchanged file removed. One clone's
 failure does not stop the others.
 
 The tool replaces its own file by a rename of a temporary file from the clone's Git folder, after

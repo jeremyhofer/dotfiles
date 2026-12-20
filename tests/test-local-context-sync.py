@@ -878,5 +878,42 @@ def test_a_name_listed_only_in_the_clones_info_exclude_is_written(e):
     assert (c / NAME).read_text() == "rule one\n"
 
 
+
+# --- a tracked file that is the tool's own -------------------------------------------------------
+
+def test_a_tracked_own_file_is_left_and_the_line_names_the_index(e):
+    c = e.clone()
+    e.text()
+    assert e.run().returncode == 0
+    e.git(c, "add", "-f", NAME)
+    e.git(c, "commit", "-q", "-m", "one")
+    out = failed(e.run(), str(c), "index", "private text")
+    assert len(out.splitlines()) == 1
+    assert (c / NAME).read_text() == "rule one\n"
+    assert "w/repo/" + NAME in (e.state / "record.json").read_text()
+
+
+def test_a_text_that_left_with_a_tracked_own_file_names_the_index_and_keeps_the_entry(e):
+    c = e.clone()
+    t = e.text()
+    assert e.run().returncode == 0
+    e.git(c, "add", "-f", NAME)
+    e.git(c, "commit", "-q", "-m", "one")
+    t.unlink()
+    out = failed(e.run(), str(c), "index", "private text")
+    assert (c / NAME).read_text() == "rule one\n"
+    assert "w/repo/" + NAME in (e.state / "record.json").read_text()
+
+
+def test_a_tracked_foreign_file_does_not_claim_the_index_holds_the_tools_text(e):
+    c = e.clone(ignore=None)
+    (c / NAME).write_text("tracked\n")
+    e.git(c, "add", NAME)
+    e.git(c, "commit", "-q", "-m", "one")
+    e.text()
+    out = failed(e.run(), str(c))
+    assert "private text" not in out
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q", *sys.argv[1:]]))

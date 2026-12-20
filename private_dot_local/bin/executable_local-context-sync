@@ -40,7 +40,8 @@ is removed first (unless Git tracks it). A foreign file (anything the tool did n
 its own file edited since) is left, with one line, and the run fails.
 
 A TEXT THAT LEFT the folder has the tool's own unchanged file removed. A foreign or tracked file is
-left, with one line, and the run fails. A record entry whose file is gone is dropped; an entry whose
+left, with one line, and the run fails. Where Git tracks the tool's own unchanged file, the line says
+the index holds the tool's private text, and the record entry is kept. A record entry whose file is gone is dropped; an entry whose
 file stands is kept, even when its clone is absent for now, so the file is still the tool's own when
 the clone returns. A text refused for its size or name leaves its file as it was.
 
@@ -77,6 +78,7 @@ NAME = "CLAUDE.local.md"
 MAX_LINES = 10
 PROG = "local-context-sync"
 LOCK_WAIT = 30.0
+INDEX_NOTE = " (the file is the tool's own, so the index holds the tool's private text; remove it from the index)"
 
 
 def home_dir():
@@ -406,7 +408,7 @@ def sync_text(home, rel, data, rec):
         return False
     state = classify(path, recorded)
     if tracked:
-        fail_line(clone, "Git tracks %s; left alone" % NAME)
+        fail_line(clone, "Git tracks %s; left alone%s" % (NAME, INDEX_NOTE if state == "own" else ""))
         return False
     if not ignored:
         return refuse_clone(clone, path, rel, recorded, state, rec, "Git does not ignore %s in this clone; add the line %s to .git/info/exclude" % (NAME, NAME))
@@ -460,10 +462,11 @@ def sync_gone(home, rel, rec):
     except GitFailed as e:
         fail_line(clone, "%s; left %s" % (e, NAME))
         return False
+    state = classify(path, recorded)
     if tracked:
-        fail_line(clone, "its text left, but Git tracks %s; left alone" % NAME)
+        fail_line(clone, "its text left, but Git tracks %s; left alone%s" % (NAME, INDEX_NOTE if state == "own" else ""))
         return False
-    if classify(path, recorded) != "own":
+    if state != "own":
         fail_line(clone, "its text left, but %s is not the tool's file or was edited since; left alone" % NAME)
         return False
     try:
