@@ -51,16 +51,20 @@ only the `.chezmoi*` names at the clone's root.
 
 A TEXT THAT LEFT the folder has the tool's own unchanged file removed. A foreign or tracked file is
 left, with one line, and the run fails. Where Git tracks the tool's own unchanged file, the line says
-the index holds the tool's private text, and the record entry is kept. A record entry whose file is gone is dropped; an entry whose
-file stands is kept, even when its clone is absent for now, so the file is still the tool's own when
-the clone returns. A text refused for its size or name leaves its file as it was.
+the index holds the tool's private text, and the record entry is kept. The removal is made also where the
+folder's Git entry is gone, because the file loads by folder, Git or not; a repository above the folder
+that tracks the file keeps it there. A record entry whose file is gone is dropped. While a text stays,
+an entry whose file stands is kept, even when its clone is absent for now, so the file is still the
+tool's own when the clone returns. A refused text (its size, its name, or a text that cannot be read)
+leaves its file as it was.
 
 EXIT. 0 every text handled; 1 at least one failure (each clone is handled on its own, so one failing
 clone does not stop the others; a failure of the tool's own record, a save that fails, stops the run,
 because no later write could be recorded: the clones handled before keep their file and record entry,
 the file of the failed write is removed again, and no later clone is written); 2 a usage error. A failure line goes to stderr, as
 `local-context-sync: <folder>: <reason>`; a file written or removed is one line on stdout. An
-unreadable texts folder or a corrupt record stops the run before anything is written or removed.
+unreadable texts folder or a corrupt record stops the run before anything is written or removed; one
+unreadable text is refused alone.
 
 LOCK. A run holds an exclusive flock on `record.lock` in the record's folder, and a second run waits
 up to 30 seconds (LOCAL_CONTEXT_SYNC_LOCK_WAIT, in seconds, overrides) and then fails with one line,
@@ -69,8 +73,11 @@ makes it read-only the run stops before it writes any clone. With no text for a 
 the run takes no lock and makes no folder.
 
 RECORD. ${LOCAL_CONTEXT_SYNC_STATE:-${XDG_STATE_HOME:-~/.local/state}/local-context-sync}/record.json
-maps each file's path below home to the hash of the tool's last write. It lives where no session's
-sandbox grants a write: a session that could write it could mark its own edit as the tool's.
+maps each file's path below home to the hash of the tool's last write. No grant of the base's or of
+the user settings covers it: a session that could write it could mark its own edit as the tool's. A
+session started in the home folder, or in a folder above the record, can still write it through the
+write grant every session has on its own start folder; such a session can write every clone and the
+texts as well, so the record guards nothing against it.
 LOCAL_CONTEXT_SYNC_HOME (the home folder) and LOCAL_CONTEXT_SYNC_TEXTS (the texts folder) override the
 other two locations, for tests.
 """
@@ -162,8 +169,12 @@ def scan_texts(folder):
             if not stat.S_ISREG(st.st_mode):
                 refusals.append((rel, "a text must be a regular file, not a link; replace it with a regular file, then run again"))
                 continue
-            with open(full, "rb") as f:
-                data = f.read()
+            try:
+                with open(full, "rb") as f:
+                    data = f.read()
+            except OSError as e:
+                refusals.append((rel, "cannot read the text: %s; make it readable, then run again" % (e.strerror or e)))
+                continue
             n = line_count(data)
             if n > MAX_LINES:
                 refusals.append((rel, "%d lines; a text may hold at most %d; shorten it, then run again" % (n, MAX_LINES)))
@@ -297,8 +308,10 @@ def is_ignored(clone):
     """True when the clone's own ignore files (`.gitignore`, `.git/info/exclude`) ignore the name.
 
     No global or per-user ignore file counts: a Git run under another HOME would not see it, and
-    would list the file as untracked. Git reads $XDG_CONFIG_HOME/git/ignore even with no global
-    config, so core.excludesFile is also emptied on the command line."""
+    would list the file as untracked. `-c core.excludesFile=/dev/null` is what keeps them out: it
+    outranks every config file, and Git reads $XDG_CONFIG_HOME/git/ignore even with no global
+    config. Emptying the global and system config as well keeps any other setting of theirs from
+    changing the answer; the tests do not tell the two apart."""
     env = git_env()
     env["GIT_CONFIG_GLOBAL"] = os.devnull
     env["GIT_CONFIG_NOSYSTEM"] = "1"
@@ -328,6 +341,20 @@ def negating_line(clone):
         if pattern.startswith("!"):
             return "%s:%s" % (src, num)
     return None
+
+
+def tracked_above(folder):
+    """For a folder with no Git entry of its own: True when a repository above it tracks the file.
+
+    False when no repository encloses the folder. Raises GitFailed for any other Git failure."""
+    env = git_env()
+    env["LC_ALL"] = "C"
+    p = git(folder, "rev-parse", "--show-toplevel", env=env)
+    if p.returncode != 0:
+        if b"not a git repository" in p.stderr:
+            return False
+        raise GitFailed("git rev-parse failed: %s" % p.stderr.decode("utf-8", "replace").strip().replace("\n", " "))
+    return is_tracked(folder)
 
 
 def has_git_entry(clone):
@@ -572,16 +599,20 @@ def sync_gone(home, rel, rec):
         del rec.files[rel]
         rec.dirty = True
         return True
-    if not has_git_entry(clone):
-        return True          # the file stands but the clone is absent now: keep the entry
     recorded = rec.files[rel]
     link = link_below_home(home, clone)
     if link:
         fail_line(clone, "its text left, but %s is a link; left alone; delete the file by hand, then run again" % link)
         return False
     try:
-        is_clone_root(clone)
-        tracked = is_tracked(clone)
+        if has_git_entry(clone):
+            is_clone_root(clone)
+            tracked = is_tracked(clone)
+        else:
+            # The clone's Git entry is gone, but Claude Code loads the file by walking up the
+            # folders, Git or not, so the withdrawn text would keep loading: the file goes, unless a
+            # repository above the folder tracks it.
+            tracked = tracked_above(clone)
     except GitFailed as e:
         fail_line(clone, "%s; left %s; check the clone with git status, then run again" % (e, NAME))
         return False

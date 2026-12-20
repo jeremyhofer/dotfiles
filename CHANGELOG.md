@@ -104,7 +104,9 @@ Git does not track it, and only over nothing or its own unchanged last write; an
 one line and exit 1. Where a `.gitignore` line un-ignores the name, the line names that file and line
 instead of telling the user to add an exclude line, which a `.gitignore` line would outrank. A text at the
 root of the texts folder and a linked folder inside it are refused with a line (a refused text's file is
-never removed as a text that left). A failed record save removes the file just written. A deleted text
+never removed as a text that left), and so is a text that cannot be read, alone. A text that left has the
+tool's unchanged file removed, also where the folder's `.git` entry is gone, since the file loads by folder.
+A failed record save removes the file just written. A deleted text
 leaves the deployed texts folder only through the layer's source layout (see the ACTION above). The file
 is created with mode 0600 and reset to it on every run. A failed record save stops the run. It refuses a clone whose root holds a `.chezmoi*` entry (a chezmoi source checkout,
 where the file would be deployed to home) and any path with a link in a folder from home down to the clone.

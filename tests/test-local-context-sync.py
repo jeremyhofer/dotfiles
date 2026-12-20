@@ -92,6 +92,10 @@ def sha(s: str) -> str:
     return hashlib.sha256(s.encode()).hexdigest()
 
 
+# The reason a foreign file gets: not "changed while it was read" (a race) or "writing failed".
+FOREIGN = "is not the tool's file or was edited since the last write"
+
+
 def failed(r, *words):
     """A failure: exit 1 and, on one line in the output, the clone and every word given."""
     out = (r.stdout + r.stderr).strip()
@@ -223,7 +227,7 @@ def test_a_hand_made_file_is_left_with_a_failure(e):
     c = e.clone()
     (c / NAME).write_text("mine\n")
     e.text()
-    out = failed(e.run(), str(c))
+    out = failed(e.run(), str(c), FOREIGN)
     assert len(out.splitlines()) == 1
     assert (c / NAME).read_text() == "mine\n"
 
@@ -234,7 +238,7 @@ def test_the_tools_file_edited_in_place_is_left_with_a_failure(e):
     assert e.run().returncode == 0
     (c / NAME).write_text("one\nand mine\n")
     e.text(body="two\n")
-    out = failed(e.run(), str(c))
+    out = failed(e.run(), str(c), FOREIGN)
     assert len(out.splitlines()) == 1
     assert (c / NAME).read_text() == "one\nand mine\n"
 
@@ -245,7 +249,8 @@ def test_a_link_at_the_path_is_left_with_a_failure(e):
     target.write_text("untouched\n")
     (c / NAME).symlink_to(target)
     e.text()
-    failed(e.run(), str(c))
+    out = failed(e.run(), str(c), FOREIGN)
+    assert len(out.splitlines()) == 1
     assert (c / NAME).is_symlink()
     assert target.read_text() == "untouched\n"
 
@@ -260,7 +265,7 @@ def test_a_link_never_stands_in_for_the_tools_own_file(e):
     target.write_text(body)          # same content, so only the lstat check can refuse it
     (c / NAME).symlink_to(target)
     e.text(body="two\n")
-    failed(e.run(), str(c))
+    failed(e.run(), str(c), FOREIGN)
     assert (c / NAME).is_symlink()
     assert target.read_text() == body
 
@@ -769,18 +774,47 @@ def test_a_record_entry_stays_while_its_file_stands_and_the_git_entry_is_absent(
     assert (c / NAME).read_text() == "two\n"
 
 
-def test_a_text_that_left_keeps_its_entry_while_the_git_entry_is_absent(e):
+def test_a_text_that_left_has_its_unchanged_file_removed_while_the_git_entry_is_absent(e):
+    # Claude Code loads the file by walking up the folders, Git or not, so a withdrawn text must not
+    # keep loading because the clone's Git entry went first.
     c = e.clone()
     t = e.text()
     assert e.run().returncode == 0
     t.unlink()
     (c / ".git").rename(c / "git.off")
     r = e.run()
-    assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
-    (c / "git.off").rename(c / ".git")
-    r = e.run()
     assert r.returncode == 0, r.stderr
+    assert "removed" in r.stdout and str(c) in r.stdout, r.stdout
     assert not (c / NAME).exists()
+    assert "w/repo/" + NAME not in (e.state / "record.json").read_text()
+
+
+def test_a_text_that_left_leaves_an_edited_file_while_the_git_entry_is_absent(e):
+    c = e.clone()
+    t = e.text()
+    assert e.run().returncode == 0
+    t.unlink()
+    (c / NAME).write_text("rule one\nand mine\n")
+    (c / ".git").rename(c / "git.off")
+    out = failed(e.run(), str(c), "its text left")
+    assert len(out.splitlines()) == 1
+    assert (c / NAME).read_text() == "rule one\nand mine\n"
+
+
+def test_a_text_that_left_never_removes_a_file_an_enclosing_repository_tracks(e):
+    # The folder lost its own Git entry and now sits inside another repository, which tracks the file.
+    c = e.clone("w/outer/repo")
+    t = e.text("w/outer/repo")
+    assert e.run().returncode == 0
+    t.unlink()
+    import shutil
+    shutil.rmtree(c / ".git")
+    outer = e.home / "w" / "outer"
+    e.git(outer, "init", "-q")
+    e.git(outer, "add", "-f", "repo/" + NAME)
+    out = failed(e.run(), str(c), "tracks")
+    assert len(out.splitlines()) == 1
+    assert (c / NAME).read_text() == "rule one\n"
 
 
 def test_the_run_holds_a_lock_and_a_second_run_waits_then_fails(e):
@@ -1383,3 +1417,31 @@ def test_a_bad_lock_wait_is_a_usage_error(e, wait):
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q", *sys.argv[1:]]))
+
+
+def test_an_unreadable_text_is_refused_and_the_other_clones_are_written(e):
+    a = e.clone("w/one")
+    b = e.clone("w/two")
+    ta = e.text("w/one", body="one\n")
+    assert e.run().returncode == 0
+    ta.write_text("one, changed\n")
+    ta.chmod(0)
+    e.text("w/two", body="two\n")
+    try:
+        r = e.run()
+        failed(r, "w/one/" + NAME, "cannot read")
+        assert len(r.stderr.strip().splitlines()) == 1, r.stderr
+        assert (a / NAME).read_text() == "one\n"        # refused, so kept, never counted as left
+        assert (b / NAME).read_text() == "two\n"
+    finally:
+        ta.chmod(0o644)
+
+
+# --- the base's own ignore lines ----------------------------------------------------------------
+
+@pytest.mark.parametrize("rel", [".chezmoiignore", "overlay-skeleton/dot-chezmoiignore.example"])
+def test_the_base_and_the_skeleton_never_deploy_a_root_claude_local_md(rel):
+    # A CLAUDE.local.md at a source checkout's root would deploy to ~/CLAUDE.local.md and load in
+    # every session under home; the line keeps chezmoi from managing it.
+    lines = [ln.strip() for ln in (HERE.parent / rel).read_text().splitlines()]
+    assert NAME in lines, rel
