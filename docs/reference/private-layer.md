@@ -979,7 +979,10 @@ for one path into another clone, so it is refused too. Where the folder is not a
 nothing and prints nothing; a text that left is handled there too, as below. Each of these fails the run, with one line naming the clone: a path Git does not
 ignore, a file Git tracks, a foreign file (made by hand, edited since the last write, or a link), a
 refused path and a Git failure. Each leaves the file, with one exception: where the path is not ignored
-or the clone holds a `.chezmoi*` entry, the tool's own unchanged file is removed first. It never removes a file Git tracks: where Git tracks the
+or the clone holds a `.chezmoi*` entry, the tool's own unchanged file is removed first. It never removes a file tracked by a repository the walk can see,
+one with a `.git` entry in the clone or above it. A bare repository whose `core.worktree` names the clone
+or a folder above it has no such entry. The walk does not see it, and a file only it tracks can be
+removed. Where a repository it sees tracks the
 tool's own unchanged file, the file stays, its record entry stays, and the line says the index holds the
 tool's private text. A text that leaves the folder has the tool's unchanged file removed, also where the
 folder's Git entry is gone, because Claude Code loads the file by folder, Git or not. There a `.git`

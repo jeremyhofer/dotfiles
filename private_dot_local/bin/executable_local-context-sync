@@ -42,7 +42,10 @@ but Git fails, or names another top level, nothing is written and the run fails.
 home down to the clone is a link, nothing is written, one line says why, and the run fails. Where the
 root holds a `.chezmoi*` entry, or Git does not ignore the path, nothing is written, one line says why,
 and the run fails; in these two cases the tool's own unchanged file is removed first. It never removes a
-file Git tracks: the line then says the index holds the tool's private text. A foreign file (anything
+file tracked by a repository the walk can see: the line then says the index holds the tool's private
+text. The walk sees a repository by a `.git` entry in the clone or a folder above it. A bare repository
+whose `core.worktree` names the clone or a folder above it has no such entry. The walk does not see it,
+and a file only it tracks can be removed. A foreign file (anything
 the tool did not write, a link, or its own file edited since) is left, with one line, and the run fails.
 
 KNOWN LIMITS. A clone whose Git folder is on another filesystem than its root cannot have its file

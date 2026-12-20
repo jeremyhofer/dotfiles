@@ -112,7 +112,9 @@ A failed record save removes the file just written. A deleted text
 leaves the deployed texts folder only through the layer's source layout (see the ACTION above). The file
 is created with mode 0600 and reset to it on every run. A failed record save stops the run. It refuses a clone whose root holds a `.chezmoi*` entry (a chezmoi source checkout,
 where the file would be deployed to home) and any path with a link in a folder from home down to the clone.
-It never removes a file Git tracks. It replaces its own file by a rename after re-checking the inode and
+It never removes a file tracked by a repository the walk can see, one with a `.git` entry in the clone or
+above it. A bare repository whose `core.worktree` names the clone or a folder above it is not seen. A file
+only it tracks can be removed. It replaces its own file by a rename after re-checking the inode and
 hash, which narrows the window for a swap but does not close it. It keeps a record entry while its file
 stands, and holds a lock (`record.lock`) for the run. The lock also proves the record's folder is writable
 before any clone is written. The record of its writes is in `~/.local/state/local-context-sync/`.
