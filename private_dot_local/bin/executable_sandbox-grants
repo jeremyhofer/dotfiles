@@ -15,7 +15,11 @@ the rows to ~/.local/share/dotfiles/sandbox-grants.json, which this tool reads. 
      since the row was added, or something rewrote the file;
   2. on Linux, each in-session write path that does not exist: there a grant for a missing path has no
      effect (Claude Code's sandboxing page), and the apply creates them;
-  3. where managed settings make the sandbox ADMIN-REQUIRED, each grant in a repository settings file
+  3. (EXPOSED) each row with kind write and inSession false, whose path a user-settings allowWrite entry
+     equals or lies above (after expanding ~): the row records a path no session may write, such as a
+     record a tool keeps for itself, and the entry lets a session write it. An entry below the row's
+     path does not cover it, and a path another in-session row grants is not kept out. Only the user settings are read; a seat's launch file is not;
+  4. where managed settings make the sandbox ADMIN-REQUIRED, each grant in a repository settings file
      the fleet record declares, which Claude Code then ignores (below).
 
 ADMIN-REQUIRED. Claude Code's name for a sandbox whose escape hatch an administrator has closed: any
@@ -214,6 +218,18 @@ def cmd_check(a):
         if r["value"] not in have:
             findings.append("MISSING  %s grant %s (%s) is not in %s sandbox.%s; apply the base (chezmoi apply)"
                             % (r["kind"], r["value"], r["tool"], home_path(a.settings), ".".join(ARRAYS[r["kind"]])))
+    granted = [e for e in dig(settings, ("sandbox", "filesystem", "allowWrite")) or [] if isinstance(e, str)]
+    for r in rows:
+        # A path another row grants to sessions on purpose is not kept out of them.
+        if r["kind"] == "write" and not r["inSession"] and not any(
+                o["kind"] == "write" and o["inSession"] and o["value"] == r["value"] for o in rows):
+            value = os.path.expanduser(r["value"]).rstrip("/")
+            for e in granted:
+                cover = os.path.expanduser(e).rstrip("/")
+                if value == cover or value.startswith(cover + "/"):
+                    findings.append("EXPOSED  %s (%s) is kept out of sessions, but %s sandbox.filesystem.allowWrite holds %s, "
+                                    "which covers it; remove or narrow that entry"
+                                    % (r["value"], r["tool"], home_path(a.settings), e))
     if platform.system() == "Linux":
         seen = set()
         for r in live_rows:

@@ -241,6 +241,40 @@ def test_a_missing_write_directory_is_reported(tmp_path):
     assert p.returncode == 1 and "NO DIR   ~/.local/state/a" in p.stdout, p.stdout
 
 
+def settings_granting(*extra):
+    s = settings_for(GRANTS)
+    s["sandbox"]["filesystem"]["allowWrite"].extend(extra)
+    return s
+
+
+@pytest.mark.parametrize("entry", ["~/.local/state", "~/.local/state/d", "~/.local/state/d/"])
+def test_a_session_grant_at_or_above_a_row_kept_out_of_sessions_is_reported(tmp_path, entry):
+    p = Machine(tmp_path, settings=settings_granting(entry)).check()
+    lines = [x for x in p.stdout.splitlines() if x.startswith("EXPOSED")]
+    assert p.returncode == 1 and len(lines) == 1, p.stdout + p.stderr
+    assert "~/.local/state/d" in lines[0] and "(d)" in lines[0] and entry in lines[0], lines[0]
+
+
+def test_an_absolute_session_grant_above_a_row_kept_out_of_sessions_is_reported(tmp_path):
+    m = Machine(tmp_path)
+    m.settings.write_text(json.dumps(settings_granting(str(m.home / ".local/state"))))
+    p = m.check()
+    assert p.returncode == 1 and "EXPOSED" in p.stdout, p.stdout + p.stderr
+
+
+def test_a_row_kept_out_of_sessions_is_not_reported_where_another_row_grants_the_same_path_in_sessions(tmp_path):
+    grants = GRANTS + [row("e", "write", "~/.local/state/d")]
+    m = Machine(tmp_path, grants=grants, settings=settings_for(grants))
+    (m.home / ".local/state/d").mkdir()
+    p = m.check()
+    assert p.returncode == 0 and "EXPOSED" not in p.stdout, p.stdout + p.stderr
+
+
+def test_a_session_grant_below_a_row_kept_out_of_sessions_is_not_reported(tmp_path):
+    p = Machine(tmp_path, settings=settings_granting("~/.local/state/d/seat", "~/.local/state/dd")).check()
+    assert p.returncode == 0 and "EXPOSED" not in p.stdout, p.stdout + p.stderr
+
+
 @pytest.mark.parametrize("dropin", [False, True], ids=["managed-settings.json", "managed-settings.d"])
 def test_a_repository_grant_is_inert_under_an_admin_required_sandbox(tmp_path, dropin):
     m = Machine(tmp_path)

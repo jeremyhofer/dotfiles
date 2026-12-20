@@ -89,6 +89,7 @@ settings. Exit 0 means every grant the base declares for a session is live. Each
 | --- | --- | --- |
 | `MISSING` | a base grant is not in `~/.claude/settings.json` | apply the base, then re-run |
 | `NO DIR` | a granted directory does not exist (Linux), so the grant does nothing | apply the base (it creates them), then re-run |
+| `EXPOSED` | an `allowWrite` entry in the user settings equals or covers a path a row keeps out of sessions | remove or narrow the entry |
 | `INERT` | under an admin-required sandbox, a declared repository file holds a grant Claude Code ignores | move it to the fragment (every seat) or the seat's launch file (one seat), §3 |
 
 Exit 2 means an input is unreadable; its message names the file. `sh setup/overlay-doctor`

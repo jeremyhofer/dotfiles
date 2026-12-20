@@ -196,7 +196,8 @@ stands, and holds a lock (`record.lock`) for the run. The lock also proves the r
 before any clone is written. The record of its writes is in `~/.local/state/local-context-sync/`.
 `context-footprint` now counts `CLAUDE.local.md` (and its imports) beside each `CLAUDE.md` in the chain, so
 a machine whose clones carry one reads a larger total. The base's own `.chezmoiignore` and the overlay
-skeleton's now list `CLAUDE.local.md`. See `docs/reference/private-layer.md`.
+skeleton's now list `CLAUDE.local.md`. `sandbox-grants check` gains the finding `EXPOSED`: an `allowWrite` entry in the user settings that equals or
+covers a write row kept out of sessions (the record's folder is one). It reads the user settings only. See `docs/reference/private-layer.md`.
 
 ---
 
