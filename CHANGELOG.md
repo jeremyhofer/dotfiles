@@ -32,17 +32,23 @@ Entries are newest first.
 
 ---
 
-## 2026-12-19 (the worktree hook refuses `wt done` in a session too)
+## 2026-12-19 (the worktree hook refuses `wt done`, `wt merge`, `wt step prune` and `wt step relocate` in a session)
 
-Nothing to do after the apply. `wt done <branch>` is the base's worktrunk alias for `wt remove`, then
-`git-branch-gone`. `claude-worktree-hook` reads only the command line a session typed, so it did not
-see the removal inside the alias. A session's `wt done` passed the hook, and its removal stopped
-halfway in the sandbox.
+Nothing to do after the apply. Each of these worktrunk commands removes or moves a worktree, and
+`claude-worktree-hook` let a session run it. Each one then stopped halfway in the sandbox, as a
+session's `wt remove` does. A removal or a move is the user's, in their own terminal.
 
-- The hook now refuses `wt done` and `wt step done` in a session, with the refusal it gives a removal.
-- `--help` and `-h` still pass: they remove nothing.
+- `wt done` and `wt step done` are the base's alias for `wt remove`, then `git-branch-gone`. The hook
+  reads only the command line a session typed, so it did not see the removal inside the alias. It
+  now refuses the alias by name, with the refusal it gives a removal.
+- `wt merge` is refused unless it carries `--no-remove`, and `wt step prune` unless it carries
+  `--dry-run`, with the same refusal. A session that lands with `wt merge` adds `--no-remove`. The
+  skill `working-in-worktrees` says so.
+- `wt step relocate` is refused with its own text: a session cannot move a worktree.
+- The scanner now skips the values of the global options `--config` and `--config-set`, as it did
+  for `-C`. Before, `wt --config <file> remove x` read the file as the subcommand and passed.
+- `--help` and `-h` pass for each command: they remove nothing.
 - An alias that a private layer defines around `wt remove` is still not seen.
-  The alias stays for a person at a terminal.
 
 ---
 

@@ -33,7 +33,8 @@ This page holds the section 'Landing it' of the skill, whole, moved from SKILL.m
 **Then land by the repository's own route**, which this domain's half names: a fast-forward into the main
 branch, a merge commit, a cherry-pick of reviewed commits, or a separate integration branch with the
 main branch reserved for releases. `wt merge` squashes, rebases and removes the worktree by default,
-so use it only where that is the route, or with the flags that make it so.
+so use it only where that is the route, or with the flags that make it so. In a session, `wt merge`
+takes `--no-remove`: the worktree hook refuses it without that flag, since the removal is the user's.
 
 - **Land from the checkout of the target branch**: the main checkout of a standard clone, or the
   target branch's own worktree in a bare container (`<repo>/main/`). Leave the worktree you worked

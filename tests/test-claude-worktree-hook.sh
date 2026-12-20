@@ -145,6 +145,21 @@ for c in 'echo "wt done x"' 'wt step prune --dry-run' 'wt switch --create done' 
          'wt done --help' 'wt step done -h'; do
   expect_bash "$HOOK" allow "$c" "allowed: $c"
 done
+# `wt merge` and `wt step prune` remove worktrees unless told not to; `wt step relocate` moves them.
+# Each has a form with global options before the subcommand; --config and --config-set take a value.
+for c in 'wt merge' 'wt merge main' 'wt -C /r merge' 'wt --config /c.toml merge main' 'cd /r && wt merge --no-squash' \
+         'wt step prune' 'wt -y step prune' 'wt --config-set list.full=true step prune' 'wt step prune --min-age 0' \
+         'bash -c "wt step prune"' 'wt --config /c.toml remove x' 'wt -v --config /c.toml done x'; do
+  expect_bash "$HOOK" deny "$c" "refused as a removal: $c"
+done
+for c in 'wt step relocate' 'wt step relocate x' 'wt -C /r step relocate' 'wt -y --config /c.toml step relocate x'; do
+  expect_bash "$HOOK" deny "$c" "refused as a move: $c"
+done
+for c in 'wt merge --no-remove' 'wt merge main --no-remove' 'wt step prune --dry-run' 'wt merge --help' \
+         'wt step relocate -h' 'wt step merge' 'git merge x' 'wt list --branches | grep merge' \
+         'wt -C /r merge --no-remove' 'wt -y step prune --dry-run' 'wt step promote x' 'wt --config /c.toml list'; do
+  expect_bash "$HOOK" allow "$c" "allowed: $c"
+done
 # Asking for help removes nothing, so it is not a removal (it was refused until 2026-11-24).
 for c in 'wt remove --help' 'wt remove -h' 'wt remove --help 2>&1 | head -40'; do
   expect_bash "$HOOK" allow "$c" "help allowed: $c"
@@ -170,11 +185,21 @@ expect_bash "$b" allow 'git worktree add x' "broken copy (add/move match removed
 expect_bash "$b" allow 'git -C /r worktree move x y' "broken copy allows git -C worktree move"
 broken 's/\*worktree\* | \*remove\* |/*worktree* |/' '*worktree\* | \*remove\* |'
 expect_bash "$b" allow 'wt remove x' "broken copy (fast path without remove) lets wt remove through unscanned"
-broken 's/ | \*wt\*done\*)/)/' '| \*wt\*done\*)'
+broken 's/ | \*wt\*done\* |/ |/' '| \*wt\*done\* |'
 expect_bash "$b" allow 'wt done x' "broken copy (fast path without wt done) lets wt done through unscanned"
-broken 's/ || u == "done")/)/' '|| u == "done")'
+broken 's/ || u == "done" ||/ ||/' '|| u == "done" ||'
 expect_bash "$b" allow 'wt done x' "broken copy (scanner without done) allows wt done"
 expect_bash "$b" allow 'wt step done x' "broken copy (scanner without done) allows wt step done"
+broken 's/ || u == "merge" \&\& !st//' '|| u == "merge" && !st'
+expect_bash "$b" allow 'wt merge main' "broken copy (scanner without merge) allows wt merge"
+broken 's/ || u == "prune" \&\& st//' '|| u == "prune" && st'
+expect_bash "$b" allow 'wt step prune' "broken copy (scanner without prune) allows wt step prune"
+broken 's/ || u == "relocate" \&\& st//' '|| u == "relocate" && st'
+expect_bash "$b" allow 'wt step relocate' "broken copy (scanner without relocate) allows wt step relocate"
+broken 's/ | \*wt\*merge\* | \*wt\*prune\* | \*wt\*relocate\*)/)/' '| \*wt\*merge\*'
+expect_bash "$b" allow 'wt merge main' "broken copy (fast path without merge) lets wt merge through unscanned"
+broken 's/ || u == "--config" || u == "--config-set")/)/' '|| u == "--config" || u == "--config-set")'
+expect_bash "$b" allow 'wt --config /c.toml merge main' "broken copy (no value skip for --config) reads the path as the subcommand"
 broken 's/^    remove) deny .*/    remove) ;;/' '^    remove) deny '
 expect_bash "$b" allow 'git worktree remove x' "broken copy (removal refusal removed) allows git worktree remove"
 expect_bash "$b" allow 'cd /r && wt remove --no-hooks --foreground x' "broken copy (removal refusal removed) allows wt remove"
@@ -236,6 +261,7 @@ text_is "removal" "Refused: a session cannot remove a worktree. The removal is t
 text_is "raw add" 'Refused: raw git worktree add. worktrunk (the wt command) creates worktrees here.
 
 In a session, create one with the EnterWorktree tool and a name, or start a subagent with isolation "worktree". For an existing branch, enter by name, then run git switch <branch> in the new worktree. Do not run wt switch --create from a sandboxed session in the repository where it started: the sandbox holds .git/worktrees read-only, so it fails after it creates the branch. A person runs wt switch --create <branch> --base <base> --no-cd. Never clone the repository a second time. git worktree list stays allowed.' "$(reason_of 'git worktree add x')"
+text_is "relocate" "Refused: a session cannot move a worktree. wt step relocate is the user's, run in their own terminal. Do not retry in another form." "$(reason_of 'wt step relocate')"
 text_is "raw move" 'Refused: raw git worktree move. worktrunk (the wt command) has no move command. Create the new worktree: use the EnterWorktree tool in a session, or wt switch --create <branch> outside the sandbox. Carry the work across by committing it. Removing the old worktree is for the user, in their own terminal. git worktree list stays allowed.' "$(reason_of 'git worktree move x y')"
 echo "== SubagentStart warns about commits not on any remote =="
 command -v git >/dev/null 2>&1 || { echo "SKIP: git not present"; exit 1; }

@@ -5,8 +5,9 @@
 #
 #   bash             PreToolUse, matcher "Bash". Refuses a raw `git worktree add` or `move` typed
 #                    by the session, naming the worktrunk command to use instead; refuses every
-#                    worktree removal, `git worktree remove`, `wt remove` and the base's alias
-#                    `wt done`, in any form (below).
+#                    worktree removal, `git worktree remove`, `wt remove`, the base's alias
+#                    `wt done`, `wt merge` without --no-remove and `wt step prune` without
+#                    --dry-run, in any form (below), and `wt step relocate`, which moves worktrees.
 #                    `git worktree list` and the other subcommands pass silently. It never rewrites
 #                    the command.
 #   subagent-start   SubagentStart. Warns when the session's checkout has commits that are on no
@@ -59,7 +60,7 @@ input=$(cat 2>/dev/null) || exit 0
 # Cheap exit for the hottest path: this runs before every Bash call, and almost none mention
 # worktrees or a removal. Checked on the raw JSON before anything is spawned.
 if [ "$subcommand" = bash ]; then
-  case "$input" in *worktree* | *remove* | *wt*done*) ;; *) exit 0 ;; esac
+  case "$input" in *worktree* | *remove* | *wt*done* | *wt*merge* | *wt*prune* | *wt*relocate*) ;; *) exit 0 ;; esac
 fi
 
 command -v jq >/dev/null 2>&1 || exit 0
@@ -184,7 +185,7 @@ function subs(t, d,    L, i, j, dep, q) {
   }
 }
 function rescan(s, d) { if (d > 8) return; tokenize(s, d); scan(d) }
-function scan(d,    k, m, t, b, j, u, inner, q, fg, hp, st) {
+function scan(d,    k, m, t, b, j, u, inner, q, fg, hp, st, kp) {
   m = ntok[d]
   for (k = 0; k < m; k++) {
     t = tok[d, k]
@@ -206,25 +207,29 @@ function scan(d,    k, m, t, b, j, u, inner, q, fg, hp, st) {
     if (b == "wt") {
       # `wt remove` without --foreground: worktrunk moves the worktree into its trash and deletes it
       # from a detached process, which the end of a session's command can kill, leaving the trash
-      # full. The first non-option word is the subcommand; -C takes a value.
+      # full. The first non-option word is the subcommand; -C, --config and --config-set take a value.
       # `done` is the base's own alias for `wt remove` then git-branch-gone (worktrunk's base.toml),
       # reached as `wt done` or `wt step done`. The hook sees the alias's name, not the removal inside
       # it, so the name is a removal here. An alias a private layer defines is not seen.
       st = 0
       for (j = k + 1; j < m && tok[d, j] != SEP; j++) {
         u = tok[d, j]
-        if (u == "-C") { j++; continue }
+        if (u == "-C" || u == "--config" || u == "--config-set") { j++; continue }
         if (u ~ /^-/) continue
         if (u == "step" && !st) { st = 1; continue }
-        if (u == "remove" && !st || u == "done") {
+        # `wt merge` removes the source worktree after it merges, unless --no-remove. `wt step prune`
+        # removes every merged worktree, unless --dry-run. `wt step relocate` moves worktrees.
+        if (u == "remove" && !st || u == "done" || u == "merge" && !st || u == "prune" && st || u == "relocate" && st) {
           # `--help` or `-h` prints usage and removes nothing, so it is not a removal.
-          fg = 0; hp = 0
+          fg = 0; hp = 0; kp = 0
           for (q = j + 1; q < m && tok[d, q] != SEP; q++) {
             if (tok[d, q] == "--foreground") fg = 1
             if (tok[d, q] == "--help" || tok[d, q] == "-h") hp = 1
+            if (u == "merge" && tok[d, q] == "--no-remove" || u == "prune" && tok[d, q] == "--dry-run") kp = 1
           }
-          if (hp) break
-          if (!fg) print "wt-remove-bg"; else print "wt-remove-fg"
+          if (hp || kp) break
+          if (u == "relocate") print "relocate"
+          else if (!fg) print "wt-remove-bg"; else print "wt-remove-fg"
         }
         break
       }
@@ -255,6 +260,7 @@ worktree_verdict() {
       case "$sub" in
         add|move) printf '%s' "$sub"; exit 0 ;;
         remove | wt-remove-bg | wt-remove-fg) seen=remove ;;
+        relocate) [ "$seen" = remove ] || seen=relocate ;;
       esac
     done
     printf '%s' "$seen"
@@ -267,6 +273,7 @@ guard_bash() {
   sub=$(worktree_verdict "$cmd")
   # A removal is refused even where worktrunk is absent: the refusal names no wt command.
   case "$sub" in
+    relocate) deny 'Refused: a session cannot move a worktree. wt step relocate is the user'"'"'s, run in their own terminal. Do not retry in another form.' ;;
     remove) deny 'Refused: a session cannot remove a worktree. The removal is the user'"'"'s, run in their own terminal. Run worktree-removable and hand the commands it prints to your program manager. Do not retry in another form.' ;;
   esac
   command -v wt >/dev/null 2>&1 || exit 0

@@ -154,7 +154,8 @@ and against which target, and stop. A direct merge and push to such a branch is 
 review (`protected branch`, `GH006`, `pre-receive hook declined`).
 
 **Then land by the repository's own route** (fast-forward, merge commit, cherry-pick, integration
-branch). `wt merge` squashes, rebases and removes the worktree: only where that is the route.
+branch). `wt merge` squashes, rebases and removes the worktree: only where that is the route. In a
+session, `wt merge` takes `--no-remove`: the worktree hook refuses it without that flag.
 
 - **Land from the checkout of the target branch**, after leaving the worktree you worked in.
 - **Never reach the main branch another way** (a push to the remote's main, moving its ref).
