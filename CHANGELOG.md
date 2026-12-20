@@ -44,8 +44,8 @@ planted in it ran in the next shell outside the sandbox.
 
 - The cache is now `~/.local/state/oh-my-zsh`, made by `~/.zshrc` with mode 0700 before oh-my-zsh
   starts. No sandbox write list holds it. A looser mode is tightened to 0700.
-- `~/.zshrc` refuses that folder if it is a link or lies behind one, is a file, is missing and can't
-  be made, is not yours, or is not writable. It then prints one line and keeps the cache in a fresh
+- `~/.zshrc` refuses that folder if it is a link or lies behind one, or is a file. It also refuses a
+  missing folder it can't make, and one not yours or not writable. It then prints one line and keeps the cache in a fresh
   folder under `$TMPDIR`, removed on exit. Where even that fails, oh-my-zsh is not loaded.
 - It never lets oh-my-zsh fall back to `~/.cache/oh-my-zsh`. It also drops that folder from `fpath`
   and unsets an inherited `ZSH_COMPDUMP`. A shell inside a sandbox takes the throwaway path wherever
