@@ -1132,6 +1132,134 @@ def test_a_failed_record_save_after_a_rewrite_removes_the_file_and_the_next_run_
     assert (c / NAME).read_text() == "new\n"
 
 
+
+# --- third read: surviving mutants, modes, next steps ---------------------------------------------
+
+def test_prove_writable_replaces_record_json_and_fails_when_that_replace_fails(e, monkeypatch):
+    mod = tool_module(e, monkeypatch)
+    e.state.mkdir()
+    (e.state / "record.json").write_text('{"version": 1, "files": {}}\n')
+
+    def refuse(src, dst):
+        raise OSError(errno.EACCES, "injected")
+
+    monkeypatch.setattr(os, "replace", refuse)
+    with pytest.raises(OSError):
+        mod.Record(str(e.state)).prove_writable()
+    assert [p.name for p in e.state.iterdir() if ".probe." in p.name] == []
+
+
+def test_the_negation_check_ignores_a_global_ignore_file(e):
+    c = e.clone(ignore=None)
+    ex = e.tmp / "global-excludes"
+    ex.write_text(f"!{NAME}\n")
+    cfg = e.tmp / "global-config"
+    cfg.write_text(f"[core]\n\texcludesFile = {ex}\n")
+    e.text()
+    out = failed(e.run(GIT_CONFIG_GLOBAL=str(cfg)), str(c), "add the line")
+    assert "remove or change" not in out and "global-excludes" not in out
+
+
+def test_a_record_entry_whose_file_was_deleted_and_whose_clone_is_gone_is_pruned(e):
+    import shutil
+    c = e.clone()
+    e.text()
+    assert e.run().returncode == 0
+    (c / NAME).unlink()
+    shutil.rmtree(c / ".git")           # the text stays, the clone is gone, so only prune can drop the entry
+    r = e.run()
+    assert r.returncode == 0, r.stderr
+    assert "w/repo/" + NAME not in (e.state / "record.json").read_text()
+
+
+def test_open_regular_does_not_block_on_a_pipe(e, monkeypatch):
+    import signal
+    mod = tool_module(e, monkeypatch)
+    fifo = e.tmp / "pipe"
+    os.mkfifo(fifo)
+
+    def timed_out(*a):
+        raise AssertionError("open blocked on a pipe with no writer")
+
+    old = signal.signal(signal.SIGALRM, timed_out)
+    signal.alarm(5)
+    try:
+        with pytest.raises(OSError):
+            mod.open_regular(str(fifo), os.O_RDONLY)
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, old)
+
+
+def test_the_file_is_created_with_mode_0600_and_a_rewrite_keeps_it(e):
+    c = e.clone()
+    e.text(body="one\n")
+    assert e.run().returncode == 0
+    assert (c / NAME).stat().st_mode & 0o777 == 0o600
+    e.text(body="two\n")
+    assert e.run().returncode == 0
+    assert (c / NAME).read_text() == "two\n"
+    assert (c / NAME).stat().st_mode & 0o777 == 0o600
+
+
+def test_a_failed_record_save_never_removes_a_file_that_git_now_tracks(e, monkeypatch):
+    mod = tool_module(e, monkeypatch)
+    c = e.clone()
+    e.text()
+
+    def track_then_fail(self):
+        e.git(c, "add", "-f", NAME)
+        raise OSError(errno.EIO, "injected")
+
+    monkeypatch.setattr(mod.Record, "save", track_then_fail)
+    assert mod.sync() == 1
+    assert (c / NAME).read_text() == "rule one\n"
+
+
+def test_a_tracked_file_is_never_written_or_removed_when_the_save_would_fail(e, monkeypatch):
+    mod = tool_module(e, monkeypatch)
+    c = e.clone(ignore=None)
+    (c / NAME).write_text("tracked\n")
+    e.git(c, "add", NAME)
+    e.git(c, "commit", "-q", "-m", "one")
+    e.text()
+    failing_save(mod, monkeypatch)
+    assert mod.sync() == 1
+    assert (c / NAME).read_text() == "tracked\n"
+
+
+def test_each_failure_line_names_a_next_step(e):
+    # a foreign file
+    c = e.clone("a/foreign")
+    (c / NAME).write_text("mine\n")
+    e.text("a/foreign")
+    out = failed(e.run(), str(c), "run again")
+    assert len(out.splitlines()) == 1
+    # a link above the clone
+    real = e.clone("real/repo")
+    (e.home / "b").symlink_to(e.home / "real")
+    e.text("b/repo")
+    # a chezmoi entry
+    z = e.clone("c/chez")
+    (z / ".chezmoiignore").write_text("")
+    e.text("c/chez")
+    # a Git failure
+    g = e.clone("d/broken")
+    (g / ".git" / "HEAD").write_text("garbage\n")
+    e.text("d/broken")
+    # a tracked foreign file
+    t = e.clone("f/tracked", ignore=None)
+    (t / NAME).write_text("tracked\n")
+    e.git(t, "add", NAME)
+    e.git(t, "commit", "-q", "-m", "one")
+    e.text("f/tracked")
+    r = e.run()
+    lines = (r.stdout + r.stderr).splitlines()
+    for where in (str(e.home / "b" / "repo"), str(z), str(g), str(t)):
+        mine = [x for x in lines if where in x]
+        assert len(mine) == 1 and "run again" in mine[0], (where, mine)
+
+
 @pytest.mark.parametrize("wait", ["nan", "inf", "-1", "-0.5", "soon", "1e999"])
 def test_a_bad_lock_wait_is_a_usage_error(e, wait):
     c = e.clone()

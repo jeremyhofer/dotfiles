@@ -956,7 +956,8 @@ text with any other file name, a text that is not a regular file, a text of more
 at the folder's own root (it would map to `~/CLAUDE.local.md`, which loads in every session under home)
 and a linked folder inside the folder are refused with a line, and the run fails. A refused text is not
 a text that left: its file, and every file below a refused linked folder, stays as it was.
-`local-context-sync --check [FOLDER]` runs those tests and writes nothing.
+`local-context-sync --check [FOLDER]` runs those tests (name, regular file, ten lines, not at the
+folder's root, not below a linked folder) and writes nothing.
 
 `local-context-sync` writes a file only where the folder is the root of a Git clone, no folder from home
 down to it is a link, the root holds no entry whose name starts `.chezmoi`, `git check-ignore` says the
@@ -981,14 +982,18 @@ with one line naming the clone. The tool's own unchanged file is removed first w
 ignored or the clone holds a `.chezmoi*` entry. It never removes a file Git tracks: where Git tracks the
 tool's own unchanged file, the file stays, its record entry stays, and the line says the index holds the
 tool's private text. A text that leaves the folder has the tool's unchanged file removed. One clone's
-failure does not stop the others.
+failure does not stop the others, except that a failed record save stops every clone after it.
 
 A text that leaves the folder leaves only when its file is gone from the deployed folder, and chezmoi
 does not delete a target whose source was deleted. A layer that deploys the folder must make the removal
-happen: declare the folder `exact_` in its source (chezmoi then removes every file in it that the source
-does not hold), or list each deleted path in `.chezmoiremove`. Without one of these the old text stays,
-the tool keeps writing it, and the clone keeps its rule. This follows chezmoi's documentation
-(`exact_` directories, `.chezmoiremove`); it has not been run against an apply.
+happen in one of two ways. Put `exact_` on every folder from the texts folder down to the text
+(`exact_local-context/exact_Devel/exact_repo/CLAUDE.local.md`), because `exact_` does not pass to
+subfolders: with it on the top folder only, a deleted text in a deeper folder stays. Or list each deleted
+path in `.chezmoiremove`. Without one of these the old text stays, the tool keeps writing it, and the
+clone keeps its rule. Checked with chezmoi 2.74.2, with `chezmoi status` against a scratch source and
+destination: `exact_` on the top folder alone reported nothing for a deleted text two folders down,
+`exact_` on every folder reported it for removal, and a `.chezmoiremove` line reported the path for
+removal. No `chezmoi apply` was run.
 
 The tool replaces its own file by a rename of a temporary file from the clone's Git folder. It checks
 that the path still holds the inode and hash it read, and unlinks only the inode it hashed. A file
@@ -1010,7 +1015,8 @@ rewritten, because the rename fails; the run fails with a line and leaves the fi
 reads only the `.chezmoi*` names at the clone's root.
 
 The record of last writes is `${XDG_STATE_HOME:-~/.local/state}/local-context-sync/record.json`.
-No sandbox write grant covers it, so a session cannot mark its own edit as the tool's.
+No grant in the base's rows or the user settings covers it today, and no check enforces that. A grant
+of a folder above it would let a session mark its own edit as the tool's.
 
 A layer that wants the feature adds its texts and an apply step that runs `local-context-sync`, after
 the apply and on a machine that has the clones. The base ships no texts and never runs the tool by

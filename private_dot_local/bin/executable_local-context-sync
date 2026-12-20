@@ -7,12 +7,14 @@ CLAUDE.md. This tool writes that file into each clone from a text the private la
 manages no path inside a clone; this tool does, behind a guard.
 
     local-context-sync                  write, update and remove files to match the texts
-    local-context-sync --check [FOLDER] run the three text tests (name, regular file, at most ten lines); write nothing
+    local-context-sync --check [FOLDER] run the text tests (name, regular file, at most ten lines, not at the folder's root,
+                                        not below a linked folder); write nothing
 
 TEXTS. One folder, ~/.dotlocal/local-context/. A text's path below it is its file's path below the
 home folder: <folder>/a/b/repo/CLAUDE.local.md is written to ~/a/b/repo/CLAUDE.local.md. No record
 lists the texts. A text with any other file name, a text that is not a regular file and a text of more
-than 10 lines are refused with a line, and fail the run.
+than 10 lines, a text at the folder's own root and a linked folder inside it are refused with a line,
+and fail the run.
 
 A FILE IS WRITTEN ONLY WHERE ALL OF THESE HOLD.
   1. The file's folder is the root of a Git clone (a `.git` entry exists and `git rev-parse
@@ -54,7 +56,8 @@ file stands is kept, even when its clone is absent for now, so the file is still
 the clone returns. A text refused for its size or name leaves its file as it was.
 
 EXIT. 0 every text handled; 1 at least one failure (each clone is handled on its own, so one failing
-clone never stops the others); 2 a usage error. A failure line goes to stderr, as
+clone does not stop the others, except that a failed record save stops every clone after it); 2 a
+usage error. A failure line goes to stderr, as
 `local-context-sync: <folder>: <reason>`; a file written or removed is one line on stdout. An
 unreadable texts folder or a corrupt record stops the run before anything is written or removed.
 
@@ -87,7 +90,7 @@ NAME = "CLAUDE.local.md"
 MAX_LINES = 10
 PROG = "local-context-sync"
 LOCK_WAIT = 30.0
-INDEX_NOTE = " (the file is the tool's own, so the index holds the tool's private text; remove it from the index)"
+INDEX_NOTE = " (the file is the tool's own, so the index holds the tool's private text; remove it from the index, then run again)"
 
 
 def home_dir():
@@ -386,7 +389,7 @@ def classify(path, recorded):
 
 
 def create(path, data):
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | NOFOLLOW, 0o644)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | NOFOLLOW, 0o600)
     with os.fdopen(fd, "wb") as f:
         f.write(data)
 
@@ -409,7 +412,7 @@ def rewrite_own(path, data, recorded, gitdir):
             first = identity(os.fstat(f.fileno()))
             if sha(f.read()) != recorded:
                 return False
-            tfd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | NOFOLLOW, 0o644)
+            tfd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | NOFOLLOW, 0o600)
             made = True
             with os.fdopen(tfd, "wb") as t:
                 t.write(data)
@@ -466,7 +469,7 @@ def sync_text(home, rel, data, rec):
         return True
     link = link_below_home(home, clone)
     if link:
-        fail_line(clone, "%s is a link, so the path may lead into another clone; nothing written" % link)
+        fail_line(clone, "%s is a link, so the path may lead into another clone; nothing written; use a real folder, then run again" % link)
         return False
     recorded = rec.files.get(rel)
     entry = chezmoi_entry(clone)
@@ -474,21 +477,22 @@ def sync_text(home, rel, data, rec):
         is_clone_root(clone)
         tracked = is_tracked(clone)
     except GitFailed as e:
-        fail_line(clone, "%s; nothing written" % e)
+        fail_line(clone, "%s; nothing written; check the clone with git status, then run again" % e)
         return False
     state = classify(path, recorded)
     # Where Git tracks the path, nothing is removed on any refusal path below.
     if tracked:
-        fail_line(clone, "Git tracks %s in its index; left alone%s" % (NAME, INDEX_NOTE if state == "own" else ""))
+        fail_line(clone, "Git tracks %s in its index; left alone%s" % (NAME, INDEX_NOTE if state == "own" else
+                                                                           "; remove it from the index (git rm --cached), then run again"))
         return False
     if entry:
         return refuse_clone(clone, path, rel, recorded, state, rec,
                             "the clone holds %s, so it is a chezmoi source checkout and a file here "
-                            "would be deployed to the home folder" % entry)
+                            "would be deployed to the home folder; move the file aside or use another clone, then run again" % entry)
     try:
         ignored = is_ignored(clone)
     except GitFailed as e:
-        fail_line(clone, "%s; nothing written" % e)
+        fail_line(clone, "%s; nothing written; check the clone with git status, then run again" % e)
         return False
     if not ignored:
         try:
@@ -502,7 +506,7 @@ def sync_text(home, rel, data, rec):
             how = "add the line %s to %s" % (NAME, exclude_file(clone))
         return refuse_clone(clone, path, rel, recorded, state, rec, "Git does not ignore %s in this clone; %s" % (NAME, how))
     if state == "foreign":
-        fail_line(clone, "%s is not the tool's file or was edited since the last write; left alone" % NAME)
+        fail_line(clone, "%s is not the tool's file or was edited since the last write; left alone; move it aside or delete it, then run again" % NAME)
         return False
     want = sha(data)
     if state == "own" and want == recorded:
@@ -528,12 +532,14 @@ def sync_text(home, rel, data, rec):
         # The file now holds text the saved record does not name, so a later run would call it
         # foreign: take the file back, as it is still the inode just written.
         try:
-            undone = remove_own(path, want)
-        except OSError:
-            undone = False
+            tracked_now = is_tracked(clone)
+            undone = False if tracked_now else remove_own(path, want)
+        except (OSError, GitFailed):
+            tracked_now, undone = False, False
         fail_line(clone, "wrote %s but could not save the record: %s; %s; no further clone is written"
-                  % (NAME, e, "removed the file again" if undone else "could not remove the file again, "
-                     "so remove it by hand"))
+                  % (NAME, e, "removed the file again" if undone else
+                     "Git tracks it now, so it is left; remove it from the index" if tracked_now else
+                     "could not remove the file again, so remove it by hand"))
         return False
     say("%s: wrote %s" % (clone, NAME))
     return True
