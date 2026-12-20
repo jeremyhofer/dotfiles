@@ -956,7 +956,7 @@ text with any other file name, a text that is not a regular file, a text of more
 at the folder's own root (it would map to `~/CLAUDE.local.md`, which loads in every session under home)
 and a linked folder inside the folder are refused with a line, and the run fails. A refused text is not
 a text that left: its file, and every file below a refused linked folder, stays as it was.
-`local-context-sync --check [FOLDER]` runs those tests (name, regular file, ten lines, not at the
+`local-context-sync --check [FOLDER]` runs those tests (name, regular file, readable, ten lines, not at the
 folder's root, not below a linked folder) and writes nothing.
 
 `local-context-sync` writes a file only where the folder is the root of a Git clone, no folder from home
@@ -975,15 +975,18 @@ context, can still pick it up.
 
 A `.chezmoi*` entry marks a chezmoi source checkout, where a `CLAUDE.local.md` would be deployed to the
 home folder and read by every session, so the tool refuses it. A link above the clone could lead a text
-for one path into another clone, so it is refused too. Where the folder is not a clone it writes nothing
-and prints nothing. Each of these fails the run, with one line naming the clone: a path Git does not
+for one path into another clone, so it is refused too. Where the folder is not a clone, a text for it writes
+nothing and prints nothing; a text that left is handled there too, as below. Each of these fails the run, with one line naming the clone: a path Git does not
 ignore, a file Git tracks, a foreign file (made by hand, edited since the last write, or a link), a
 refused path and a Git failure. Each leaves the file, with one exception: where the path is not ignored
 or the clone holds a `.chezmoi*` entry, the tool's own unchanged file is removed first. It never removes a file Git tracks: where Git tracks the
 tool's own unchanged file, the file stays, its record entry stays, and the line says the index holds the
 tool's private text. A text that leaves the folder has the tool's unchanged file removed, also where the
-folder's Git entry is gone, because Claude Code loads the file by folder, Git or not; there a repository
-above the folder that tracks the file keeps it. A text that cannot be read is refused alone, and its
+folder's Git entry is gone, because Claude Code loads the file by folder, Git or not. There a `.git`
+entry (a folder or a file, valid or not) in any folder above, up to `/`, keeps the file, with one line,
+and the run fails, because a repository there may track it. The tool looks for the entry itself: Git
+skips a corrupt `.git` and walks on, so asking Git would read a corrupt repository that tracks the file
+as none. The cost: a stale file inside a clone stays until a hand removes it. A text that cannot be read is refused alone, and its
 file stays. One clone's failure does not stop the others. A failure of the tool's own record is different: a record save that
 fails stops the run, because no later write could be recorded.
 
@@ -1016,7 +1019,8 @@ that the path still holds the inode and hash it read, and unlinks only the inode
 swapped in between is left and fails the run. These checks narrow the window for a swap between the check
 and the write; they do not close it. While a text stays, a record entry whose file stands is kept
 while its clone is absent, so the file is still the tool's when the clone returns. A record whose shape is wrong, or whose key is
-absolute, holds a `..` component or does not end in `/CLAUDE.local.md`, is refused and nothing is done.
+absolute, holds an empty, `.` or `..` component or does not end in `/CLAUDE.local.md`, is refused and
+nothing is done.
 A run holds `record.lock` in the record's folder, and a second run waits up to 30 seconds, then fails.
 `LOCAL_CONTEXT_SYNC_LOCK_WAIT` overrides the wait; a value that is not a finite number of 0 or more is a
 usage error (exit 2). With the lock held, the tool creates and removes a probe file in the folder and
@@ -1035,10 +1039,12 @@ reads only the `.chezmoi*` names at the clone's root.
 
 The record of last writes is `${XDG_STATE_HOME:-~/.local/state}/local-context-sync/record.json`.
 No grant in the base's rows or the user settings covers it today, and no check enforces that. A grant
-of a folder above it would let a session mark its own edit as the tool's. A session started in the home
-folder, or in a folder above the record, can write it through the write grant every session has on its
-own start folder. Such a session can write every clone and the texts as well, so the record guards
-nothing against it.
+of a folder above it would let a session mark its own edit as the tool's. A session started in the record's
+folder or a folder above it can write it, through the write grant every session has on its own start
+folder. One started in the home folder can write every clone and the texts as well, so the record guards
+nothing against it. One started in `~/.local`, `~/.local/state` or the record's own folder cannot write
+the clones or the texts, but it can set a recorded hash to that of a hand-edited file, and so make the
+tool overwrite or remove that file. No guard closes this.
 
 A layer that wants the feature adds its texts and an apply step that runs `local-context-sync`, after
 the apply and on a machine that has the clones. The base ships no texts and never runs the tool by

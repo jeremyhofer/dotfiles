@@ -105,7 +105,8 @@ one line and exit 1. Where a `.gitignore` line un-ignores the name, the line nam
 instead of telling the user to add an exclude line, which a `.gitignore` line would outrank. A text at the
 root of the texts folder and a linked folder inside it are refused with a line (a refused text's file is
 never removed as a text that left), and so is a text that cannot be read, alone. A text that left has the
-tool's unchanged file removed, also where the folder's `.git` entry is gone, since the file loads by folder.
+tool's unchanged file removed, also where the folder's `.git` entry is gone, since the file loads by folder; there a `.git` entry in
+any folder above keeps the file, with a line, because a repository there may track it.
 A failed record save removes the file just written. A deleted text
 leaves the deployed texts folder only through the layer's source layout (see the ACTION above). The file
 is created with mode 0600 and reset to it on every run. A failed record save stops the run. It refuses a clone whose root holds a `.chezmoi*` entry (a chezmoi source checkout,

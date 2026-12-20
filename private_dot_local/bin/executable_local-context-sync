@@ -7,7 +7,7 @@ CLAUDE.md. This tool writes that file into each clone from a text the private la
 manages no path inside a clone; this tool does, behind a guard.
 
     local-context-sync                  write, update and remove files to match the texts
-    local-context-sync --check [FOLDER] run the text tests (name, regular file, at most ten lines, not at the folder's root,
+    local-context-sync --check [FOLDER] run the text tests (name, regular file, readable, at most ten lines, not at the folder's root,
                                         not below a linked folder); write nothing
 
 TEXTS. One folder, ~/.dotlocal/local-context/. A text's path below it is its file's path below the
@@ -36,14 +36,14 @@ before the rename the path must still be the inode that was read, holding the re
 removed only if the path still names the inode whose hash was checked. Where a swap shows, the file
 is left, one line says so, and the run fails.
 
-WHERE A FOLDER IS NOT A CLONE (it does not exist, or has no `.git` entry) nothing is written, made or
-printed. Where `.git` exists but Git fails, or names another top level, nothing is written and the run
-fails. Where a folder from home down to the clone is a link, nothing is written, one line says why,
-and the run fails. Where the root holds a `.chezmoi*` entry, or Git does not ignore the path, nothing
-is written, one line says why, and the run fails; in these two cases the tool's own unchanged file
-is removed first. It never removes a file Git tracks: the line then says the index holds the tool's
-private text. A foreign file (anything the tool did not write, a link, or its own file edited since)
-is left, with one line, and the run fails.
+WHERE A FOLDER IS NOT A CLONE (it does not exist, or has no `.git` entry), a text for it writes, makes
+and prints nothing. A text that left is handled there too (A TEXT THAT LEFT, below). Where `.git` exists
+but Git fails, or names another top level, nothing is written and the run fails. Where a folder from
+home down to the clone is a link, nothing is written, one line says why, and the run fails. Where the
+root holds a `.chezmoi*` entry, or Git does not ignore the path, nothing is written, one line says why,
+and the run fails; in these two cases the tool's own unchanged file is removed first. It never removes a
+file Git tracks: the line then says the index holds the tool's private text. A foreign file (anything
+the tool did not write, a link, or its own file edited since) is left, with one line, and the run fails.
 
 KNOWN LIMITS. A clone whose Git folder is on another filesystem than its root cannot have its file
 rewritten (the rename fails): the run fails with a line and leaves the file. Chezmoi detection reads
@@ -51,12 +51,15 @@ only the `.chezmoi*` names at the clone's root.
 
 A TEXT THAT LEFT the folder has the tool's own unchanged file removed. A foreign or tracked file is
 left, with one line, and the run fails. Where Git tracks the tool's own unchanged file, the line says
-the index holds the tool's private text, and the record entry is kept. The removal is made also where the
-folder's Git entry is gone, because the file loads by folder, Git or not; a repository above the folder
-that tracks the file keeps it there. A record entry whose file is gone is dropped. While a text stays,
-an entry whose file stands is kept, even when its clone is absent for now, so the file is still the
-tool's own when the clone returns. A refused text (its size, its name, or a text that cannot be read)
-leaves its file as it was.
+the index holds the tool's private text, and the record entry is kept. The removal is made also where
+the folder's Git entry is gone, because the file loads by folder, Git or not. There a `.git` entry (a
+folder or a file, valid or not) in any folder above, up to `/`, keeps the file, with one line, and the
+run fails, because a repository there may track it. The tool looks for the entry itself: Git skips a
+corrupt `.git` and walks on, so asking Git would read a corrupt repository that tracks the file as none.
+The cost: a stale file inside a clone stays until a hand removes it. A record entry whose file is gone
+is dropped. While a text stays, an entry whose file stands is kept, even when its clone is absent for
+now, so the file is still the tool's own when the clone returns. A refused text (its size, its name, or
+a text that cannot be read) leaves its file as it was.
 
 EXIT. 0 every text handled; 1 at least one failure (each clone is handled on its own, so one failing
 clone does not stop the others; a failure of the tool's own record, a save that fails, stops the run,
@@ -73,11 +76,15 @@ makes it read-only the run stops before it writes any clone. With no text for a 
 the run takes no lock and makes no folder.
 
 RECORD. ${LOCAL_CONTEXT_SYNC_STATE:-${XDG_STATE_HOME:-~/.local/state}/local-context-sync}/record.json
-maps each file's path below home to the hash of the tool's last write. No grant of the base's or of
-the user settings covers it: a session that could write it could mark its own edit as the tool's. A
-session started in the home folder, or in a folder above the record, can still write it through the
-write grant every session has on its own start folder; such a session can write every clone and the
-texts as well, so the record guards nothing against it.
+maps each file's path below home to the hash of the tool's last write. No grant of the base's or of the
+user settings covers it: a session that could write it could mark its own edit as the tool's. A session
+started in the record's folder or a folder above it can still write it, through the write grant every
+session has on its own start folder. One started in the home folder can write every clone and the texts
+as well, so the record guards nothing against it. One started in ~/.local, ~/.local/state or the
+record's own folder cannot write the clones or the texts, but it can set a recorded hash to that of a
+hand-edited file, and so make the tool overwrite or remove that file. No guard closes this. A record key
+that is absolute or holds an empty, `.` or `..` component is refused, so no key names ~/CLAUDE.local.md
+or a path outside home.
 LOCAL_CONTEXT_SYNC_HOME (the home folder) and LOCAL_CONTEXT_SYNC_TEXTS (the texts folder) override the
 other two locations, for tests.
 """
@@ -226,7 +233,7 @@ class Record(object):
             raise ValueError("%s is not a record of this tool" % self.path)
         for k in files:
             parts = k.split("/")
-            if k.startswith("/") or ".." in parts or not k.endswith("/" + NAME):
+            if k.startswith("/") or any(c in ("", ".", "..") for c in parts) or not k.endswith("/" + NAME):
                 raise ValueError("%s holds the key %r, which is not a text path below home; remove that entry from the record, then run again" % (self.path, k))
         self.files = files
 
@@ -343,18 +350,26 @@ def negating_line(clone):
     return None
 
 
-def tracked_above(folder):
-    """For a folder with no Git entry of its own: True when a repository above it tracks the file.
+def git_entry_above(folder):
+    """The first `.git` entry (a folder or a file) in a folder above `folder`, up to `/`, or None.
 
-    False when no repository encloses the folder. Raises GitFailed for any other Git failure."""
-    env = git_env()
-    env["LC_ALL"] = "C"
-    p = git(folder, "rev-parse", "--show-toplevel", env=env)
-    if p.returncode != 0:
-        if b"not a git repository" in p.stderr:
-            return False
-        raise GitFailed("git rev-parse failed: %s" % p.stderr.decode("utf-8", "replace").strip().replace("\n", " "))
-    return is_tracked(folder)
+    The tool looks for the entry itself, and does not ask Git: Git skips a `.git` it judges invalid
+    and walks on, so a corrupt repository that tracks the file would read as none. An entry that
+    cannot be looked at counts as one."""
+    cur = os.path.dirname(os.path.abspath(folder))
+    while True:
+        entry = os.path.join(cur, ".git")
+        try:
+            os.lstat(entry)
+            return entry
+        except (FileNotFoundError, NotADirectoryError):
+            pass
+        except OSError:
+            return entry
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return None
+        cur = parent
 
 
 def has_git_entry(clone):
@@ -604,18 +619,23 @@ def sync_gone(home, rel, rec):
     if link:
         fail_line(clone, "its text left, but %s is a link; left alone; delete the file by hand, then run again" % link)
         return False
-    try:
-        if has_git_entry(clone):
+    if has_git_entry(clone):
+        try:
             is_clone_root(clone)
             tracked = is_tracked(clone)
-        else:
-            # The clone's Git entry is gone, but Claude Code loads the file by walking up the
-            # folders, Git or not, so the withdrawn text would keep loading: the file goes, unless a
-            # repository above the folder tracks it.
-            tracked = tracked_above(clone)
-    except GitFailed as e:
-        fail_line(clone, "%s; left %s; check the clone with git status, then run again" % (e, NAME))
-        return False
+        except GitFailed as e:
+            fail_line(clone, "%s; left %s; check the clone with git status, then run again" % (e, NAME))
+            return False
+    else:
+        # The clone's Git entry is gone, but Claude Code loads the file by walking up the folders,
+        # Git or not, so the withdrawn text would keep loading: the file goes, unless a `.git` entry
+        # stands in any folder above, where a repository may track it.
+        above = git_entry_above(clone)
+        if above:
+            fail_line(clone, "its text left, but a .git entry stands above this folder (%s), so a repository "
+                      "may track %s; left alone; if none tracks it, delete the file by hand" % (above, NAME))
+            return False
+        tracked = False
     state = classify(path, recorded)
     if tracked:
         fail_line(clone, "its text left, but Git tracks %s; left alone%s" % (NAME, INDEX_NOTE if state == "own" else

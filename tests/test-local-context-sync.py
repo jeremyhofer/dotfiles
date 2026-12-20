@@ -94,6 +94,8 @@ def sha(s: str) -> str:
 
 # The reason a foreign file gets: not "changed while it was read" (a race) or "writing failed".
 FOREIGN = "is not the tool's file or was edited since the last write"
+# The reason a foreign file gets when its text left: not "changed while it was read", "tracks" or "a link".
+GONE_FOREIGN = "its text left, but %s is not the tool's file or was edited since; left alone" % NAME
 
 
 def failed(r, *words):
@@ -318,7 +320,7 @@ def test_a_text_that_left_leaves_an_edited_file_with_a_failure(e):
     assert e.run().returncode == 0
     (c / NAME).write_text("edited\n")
     t.unlink()
-    out = failed(e.run(), str(c))
+    out = failed(e.run(), str(c), GONE_FOREIGN)
     assert len(out.splitlines()) == 1
     assert (c / NAME).read_text() == "edited\n"
 
@@ -796,7 +798,7 @@ def test_a_text_that_left_leaves_an_edited_file_while_the_git_entry_is_absent(e)
     t.unlink()
     (c / NAME).write_text("rule one\nand mine\n")
     (c / ".git").rename(c / "git.off")
-    out = failed(e.run(), str(c), "its text left")
+    out = failed(e.run(), str(c), GONE_FOREIGN)
     assert len(out.splitlines()) == 1
     assert (c / NAME).read_text() == "rule one\nand mine\n"
 
@@ -812,9 +814,98 @@ def test_a_text_that_left_never_removes_a_file_an_enclosing_repository_tracks(e)
     outer = e.home / "w" / "outer"
     e.git(outer, "init", "-q")
     e.git(outer, "add", "-f", "repo/" + NAME)
-    out = failed(e.run(), str(c), "tracks")
+    out = failed(e.run(), str(c), ABOVE, str(outer / ".git"))
     assert len(out.splitlines()) == 1
     assert (c / NAME).read_text() == "rule one\n"
+
+
+# The line for a withdrawn text's file kept because a `.git` entry stands in a folder above.
+ABOVE = "its text left, but a .git entry stands above this folder"
+
+
+def corrupt_head_gone(g):
+    (g / "HEAD").unlink()
+
+
+def corrupt_head_garbage(g):
+    (g / "HEAD").write_text("garbage\n")
+
+
+def corrupt_objects_gone(g):
+    import shutil
+    shutil.rmtree(g / "objects")
+
+
+def corrupt_refs_gone(g):
+    import shutil
+    shutil.rmtree(g / "refs")
+
+
+def corrupt_mode_0(g):
+    g.chmod(0)
+
+
+@pytest.mark.parametrize("corrupt", [corrupt_head_gone, corrupt_head_garbage, corrupt_objects_gone,
+                                     corrupt_refs_gone, pytest.param(corrupt_mode_0, marks=pytest.mark.skipif(
+                                         os.geteuid() == 0, reason="root reads any folder"))])
+def test_a_corrupt_enclosing_repository_never_has_its_tracked_file_removed(e, corrupt):
+    # Git skips a `.git` it judges invalid and walks on, so asking Git would read this as no
+    # repository above; the tool looks for the entry itself.
+    c = e.clone("w/outer/repo")
+    t = e.text("w/outer/repo")
+    assert e.run().returncode == 0
+    t.unlink()
+    import shutil
+    shutil.rmtree(c / ".git")
+    outer = e.home / "w" / "outer"
+    e.git(outer, "init", "-q")
+    e.git(outer, "add", "-f", "repo/" + NAME)
+    corrupt(outer / ".git")
+    try:
+        out = failed(e.run(), str(c), ABOVE, NAME, "by hand")
+        assert len(out.splitlines()) == 1
+        assert (c / NAME).read_text() == "rule one\n"
+        assert "w/outer/repo/" + NAME in (e.state / "record.json").read_text()
+    finally:
+        (outer / ".git").chmod(0o755)
+
+
+def test_a_git_entry_above_keeps_a_withdrawn_file_even_where_nothing_tracks_it(e):
+    # The cost of not asking Git: an untracked stale file inside a clone stays, with one line.
+    c = e.clone("w/outer/repo")
+    t = e.text("w/outer/repo")
+    assert e.run().returncode == 0
+    t.unlink()
+    import shutil
+    shutil.rmtree(c / ".git")
+    outer = e.home / "w" / "outer"
+    e.git(outer, "init", "-q")
+    out = failed(e.run(), str(c), ABOVE, str(outer / ".git"))
+    assert len(out.splitlines()) == 1
+    assert (c / NAME).exists()
+
+
+def test_a_git_file_above_counts_as_a_git_entry(e):
+    # A linked worktree's `.git` is a file; one above the folder keeps the file too.
+    c = e.clone("w/outer/repo")
+    t = e.text("w/outer/repo")
+    assert e.run().returncode == 0
+    t.unlink()
+    import shutil
+    shutil.rmtree(c / ".git")
+    (e.home / "w" / "outer" / ".git").write_text("gitdir: /nowhere\n")
+    failed(e.run(), str(c), ABOVE)
+    assert (c / NAME).exists()
+
+
+def test_no_git_entry_anywhere_above_the_fixture(e):
+    # The removal tests with no `.git` rely on this: the tool looks up to `/`.
+    d = e.home
+    while True:
+        assert not os.path.lexists(d / ".git"), "a .git entry stands at %s, above the fixture" % d
+        if d.parent == d:
+            break
+        d = d.parent
 
 
 def test_the_run_holds_a_lock_and_a_second_run_waits_then_fails(e):
@@ -1038,7 +1129,8 @@ def test_a_wrongly_shaped_record_is_refused_and_not_treated_as_empty(e, doc):
 # --- record keys, the worktree exclude path, the lock wait ----------------------------------------
 
 @pytest.mark.parametrize("key", ["/abs/repo/CLAUDE.local.md", "w/../x/CLAUDE.local.md", "w/repo/other.md",
-                                 "../x/CLAUDE.local.md"])
+                                 "../x/CLAUDE.local.md", "./CLAUDE.local.md", "w/./repo/CLAUDE.local.md",
+                                 "w//repo/CLAUDE.local.md", "w/repo/./CLAUDE.local.md", "/CLAUDE.local.md"])
 def test_a_record_key_that_is_not_a_relative_text_path_is_refused(e, key):
     c = e.clone()
     e.text()
@@ -1115,6 +1207,18 @@ def test_a_record_that_holds_a_home_root_key_is_refused_with_its_key_and_a_next_
     assert not (c / NAME).exists()
     assert (e.home / NAME).read_text() == "old\n"
     assert (e.state / "record.json").read_text() == doc
+
+
+def test_a_record_key_through_dot_never_removes_the_home_root_file(e):
+    # A tampered record whose key is `./CLAUDE.local.md` names ~/CLAUDE.local.md; the folder has no
+    # `.git`, so without the refusal a withdrawn text's removal would reach it.
+    (e.home / NAME).write_text("old\n")
+    e.state.mkdir()
+    doc = '{"version": 1, "files": {"./%s": "%s"}}' % (NAME, sha("old\n"))
+    (e.state / "record.json").write_text(doc)
+    out = failed(e.run(), "record.json", repr("./" + NAME), "run again")
+    assert len(out.splitlines()) == 1
+    assert (e.home / NAME).read_text() == "old\n"
 
 
 def test_a_linked_folder_of_texts_is_refused_and_its_file_is_not_removed(e):
@@ -1415,10 +1519,7 @@ def test_a_bad_lock_wait_is_a_usage_error(e, wait):
     assert not (c / NAME).exists()
 
 
-if __name__ == "__main__":
-    sys.exit(pytest.main([__file__, "-q", *sys.argv[1:]]))
-
-
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads any file")
 def test_an_unreadable_text_is_refused_and_the_other_clones_are_written(e):
     a = e.clone("w/one")
     b = e.clone("w/two")
@@ -1445,3 +1546,7 @@ def test_the_base_and_the_skeleton_never_deploy_a_root_claude_local_md(rel):
     # every session under home; the line keeps chezmoi from managing it.
     lines = [ln.strip() for ln in (HERE.parent / rel).read_text().splitlines()]
     assert NAME in lines, rel
+
+
+if __name__ == "__main__":
+    sys.exit(pytest.main([__file__, "-q", *sys.argv[1:]]))
