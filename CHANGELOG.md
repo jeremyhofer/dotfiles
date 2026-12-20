@@ -32,10 +32,13 @@ Entries are newest first.
 
 ---
 
-## 2026-12-19 (`machine-log`: the journal and unit state for a session, outside the sandbox; nothing to do)
+## 2026-12-19 (`machine-log`: the journal and unit state for named seats, outside the sandbox; ACTION)
 
-Nothing to do. A new tool and two new sandbox rows. The command row reaches every session's user
-settings at the next apply; the write row grants nothing.
+ACTION, for a domain whose seats should read the journal: add `machine-log *` to
+`sandbox.excludedCommands` in each such seat's launch settings. A new tool and two new sandbox rows,
+neither of which grants anything: the tool reaches no session from the base. A session without the
+exclusion runs it sandboxed: it warns that it could not write its call log, and where the sandbox
+denies the journal it reads nothing.
 
 - `machine-log` shows a session the systemd journal (`unit NAME WINDOW`, `kernel WINDOW`, `wifi WINDOW`,
   `crashes WINDOW`), a unit's state (`state NAME`) and the next timers (`timers`), read-only. A window is
@@ -46,7 +49,8 @@ settings at the next apply; the write row grants nothing.
   message shape can still print. It takes no other option, and keeps the newest 2000 entries of a read
   (a provisional cap). Every call is logged to a folder that no sandbox grant covers. On a machine without
   `journalctl` it says so on stderr and exits 2.
-- `.chezmoidata/sandbox-grants.toml` gains the row `machine-log *` (kind `command`, in session). The tool
+- `.chezmoidata/sandbox-grants.toml` gains the row `machine-log *` (kind `command`, `inSession = false`):
+  it records the tool and grants nothing, so only a seat whose launch settings name it runs it. There it
   runs outside the sandbox, so its checking is the boundary. Its call-log folder,
   `~/.local/state/machine-log`, gets a write row with `inSession = false`: the row records the folder
   and grants nothing, so no session can edit its own record.

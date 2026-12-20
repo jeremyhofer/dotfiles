@@ -591,13 +591,14 @@ def _covers(value, target):
     return v in ("~", "") or target == v or target.startswith(v + "/")
 
 
-def test_grants_exclude_the_tool_and_never_grant_its_log_folder():
+def test_grants_classify_the_tool_grant_no_session_and_never_its_log_folder():
     rows = tomllib.loads(GRANTS.read_text())["sandboxGrants"]
     mine = [r for r in rows if r["tool"] == "machine-log" and r["kind"] == "command"]
     assert len(mine) == 1, mine
     r = mine[0]
-    assert r["value"] == "machine-log *" and r["inSession"] is True, r
-    assert "outside the sandbox" in r["reason"]
+    # The base grants the exclusion to no session: only named seats get it, from their launch files.
+    assert r["value"] == "machine-log *" and r["inSession"] is False, r
+    assert "outside the sandbox" in r["reason"] and "launch settings" in r["reason"]
     # The log folder is classified by a row that grants nothing (inSession = false), and no row that
     # does grant (inSession = true) covers it or any parent.
     classified = [w for w in rows if w["tool"] == "machine-log" and w["kind"] == "write"]
