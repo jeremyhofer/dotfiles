@@ -952,7 +952,8 @@ Never push this repository's branches to a remote other than origin.
 ```
 
 A text's path below the folder is its file's path below the home folder. No record lists the texts. A
-text with any other file name, a text that is not a regular file, a text of more than ten lines, a text
+file named exactly `.DS_Store` (Finder adds one to a folder it opens), at any depth, is skipped with no
+line. A text with any other file name, a text that is not a regular file, a text of more than ten lines, a text
 at the folder's own root (it would map to `~/CLAUDE.local.md`, which loads in every session under home)
 and a linked folder inside the folder are refused with a line, and the run fails. A refused text is not
 a text that left: its file, and every file below a refused linked folder, stays as it was.
@@ -988,7 +989,8 @@ tool's private text. A text that leaves the folder has the tool's unchanged file
 folder's Git entry is gone, because Claude Code loads the file by folder, Git or not. There a `.git`
 entry (a folder or a file, valid or not) in any folder above it, up to `/`, on the path as given or on the
 path it really leads to, keeps the file, with one line,
-and the run fails, because a repository there may track it. The tool looks for the entry itself: Git
+and the run fails, because a repository there may track it. Where the file is not the tool's own unchanged
+write, the line says it was edited since the last write and must be kept or moved, not deleted by hand. The tool looks for the entry itself: Git
 skips a corrupt `.git` and walks on, so asking Git would read a corrupt repository that tracks the file
 as none. The cost: a stale file inside a clone stays until a hand removes it. A text that cannot be read is refused alone, and its
 file stays. One clone's failure does not stop the others. A failure of the tool's own record is different: a record save that
@@ -1022,7 +1024,9 @@ The tool replaces its own file by a rename of a temporary file from the clone's 
 that the path still holds the inode and hash it read, and unlinks only the inode it hashed. A file
 swapped in between is left and fails the run. These checks narrow the window for a swap between the check
 and the write; they do not close it. While a text stays, a record entry whose file stands is kept
-while its clone is absent, so the file is still the tool's when the clone returns. A record whose shape is wrong, or whose key is
+while its clone is absent, so the file is still the tool's when the clone returns. An entry whose file
+lstat reports as ENOENT or ENOTDIR is dropped. Any other lstat error (a clone folder that cannot be
+read) keeps the entry, prints one line naming the clone and the error, and fails the run. A record whose shape is wrong, or whose key is
 absolute, holds an empty, `.` or `..` component or does not end in `/CLAUDE.local.md`, is refused and
 nothing is done.
 A run holds `record.lock` in the record's folder, and a second run waits up to 30 seconds, then fails.

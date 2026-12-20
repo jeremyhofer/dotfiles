@@ -32,6 +32,19 @@ Entries are newest first.
 
 ---
 
+## 2026-12-20 (local-context-sync: `.DS_Store` skipped, an unreadable clone no longer drops its record entry)
+
+No private-layer change. `local-context-sync` now skips a file named exactly `.DS_Store` in the texts
+folder, at any depth, with no line (Finder writes one into any folder it opens, and every run failed on
+it); every other wrongly named file is still refused. An lstat error other than "not found" (a clone
+folder that cannot be read) keeps the record entry, prints one line and fails the run; before, the entry
+was dropped and the withdrawn file stayed loading. A withdrawn text whose file was edited since the last
+write, under a `.git` entry above, now gets a line saying keep or move it, not "delete it by hand". A
+record key that is absolute was already refused; the check is now written once. See
+`docs/reference/private-layer.md`.
+
+---
+
 ## 2026-12-20 (the sandbox placeholder rule lists ten more `.claude/` names; ACTION if a private layer keeps its own copy)
 
 Claude Code 2.1.353 makes an empty read-only placeholder at ten more names under `.claude/` (`agents`,

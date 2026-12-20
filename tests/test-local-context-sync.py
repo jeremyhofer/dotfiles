@@ -1612,3 +1612,141 @@ def test_the_base_and_the_skeleton_never_deploy_a_root_claude_local_md(rel):
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q", *sys.argv[1:]]))
+
+
+# --- review follow-ups: lstat errors, the as-given walk, the edited file's line, `/`, .DS_Store -------
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads any folder")
+def test_a_withdrawn_file_in_an_unreadable_clone_keeps_its_entry_and_fails(e):
+    # lexists() answers False for EACCES, which dropped the entry and left the file loading for good.
+    c = e.clone()
+    t = e.text()
+    assert e.run().returncode == 0
+    t.unlink()
+    c.chmod(0)
+    try:
+        out = failed(e.run(), str(c), "Permission denied")
+        assert len(out.splitlines()) == 1
+        assert "w/repo/" + NAME in (e.state / "record.json").read_text()
+    finally:
+        c.chmod(0o755)
+    assert (c / NAME).read_text() == "rule one\n"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads any folder")
+def test_prune_keeps_the_entry_of_a_file_in_an_unreadable_clone_and_fails(e):
+    # The text stays; the clone cannot be looked into. The entry is kept and the run fails.
+    c = e.clone()
+    e.text()
+    assert e.run().returncode == 0
+    c.chmod(0)
+    try:
+        out = failed(e.run(), str(c), "Permission denied")
+        assert len(out.splitlines()) == 1
+        assert "w/repo/" + NAME in (e.state / "record.json").read_text()
+    finally:
+        c.chmod(0o755)
+    assert e.run().returncode == 0
+    assert (c / NAME).read_text() == "rule one\n"
+
+
+def test_a_file_under_a_path_that_became_a_file_counts_as_gone(e):
+    # ENOTDIR is "gone" like ENOENT: the entry is dropped and the run passes.
+    c = e.clone()
+    t = e.text()
+    assert e.run().returncode == 0
+    t.unlink()
+    import shutil
+    shutil.rmtree(c)
+    c.write_text("now a file\n")
+    r = e.run()
+    assert r.returncode == 0, r.stderr
+    assert "w/repo/" + NAME not in (e.state / "record.json").read_text()
+
+
+def test_a_home_below_a_link_is_refused_for_a_git_entry_above_the_link_only(e):
+    # The real path of home holds no `.git` above it; the as-given path crosses a folder that does.
+    # Git cannot track a file beyond a link, but the entry is still refused, the cautious side.
+    real = e.tmp / "z" / "home"
+    real.parent.mkdir()
+    e.home.rmdir()
+    real.mkdir()
+    (e.tmp / "a" / "b").mkdir(parents=True)
+    e.home = e.tmp / "a" / "b" / "home"
+    e.home.symlink_to(real)
+    c = e.clone("w/outer/repo")
+    t = e.text("w/outer/repo")
+    assert e.run().returncode == 0
+    t.unlink()
+    import shutil
+    shutil.rmtree(c / ".git")
+    (e.tmp / "a" / ".git").write_text("gitdir: /nowhere\n")
+    out = failed(e.run(), str(c), ABOVE, str(e.tmp / "a" / ".git"))
+    assert len(out.splitlines()) == 1
+    assert (c / NAME).exists()
+
+
+def test_the_edited_file_of_a_withdrawn_text_under_a_git_entry_above_is_told_it_was_edited(e):
+    c = e.clone("w/outer/repo")
+    t = e.text("w/outer/repo")
+    assert e.run().returncode == 0
+    t.unlink()
+    import shutil
+    shutil.rmtree(c / ".git")
+    (c / NAME).write_text("rule one\nand mine\n")
+    (e.home / "w" / "outer" / ".git").write_text("gitdir: /nowhere\n")
+    out = failed(e.run(), str(c), "was edited since the tool's last write", "keep it or move it")
+    assert "delete the file by hand" not in out and ABOVE not in out
+    assert len(out.splitlines()) == 1
+    assert (c / NAME).read_text() == "rule one\nand mine\n"
+
+
+def test_the_own_file_of_a_withdrawn_text_under_a_git_entry_above_still_gets_the_tracking_line(e):
+    c = e.clone("w/outer/repo")
+    t = e.text("w/outer/repo")
+    assert e.run().returncode == 0
+    t.unlink()
+    import shutil
+    shutil.rmtree(c / ".git")
+    (e.home / "w" / "outer" / ".git").write_text("gitdir: /nowhere\n")
+    out = failed(e.run(), str(c), ABOVE, "if none tracks it, delete the file by hand")
+    assert "edited" not in out
+
+
+def test_a_git_entry_at_the_root_of_the_filesystem_is_found(e, monkeypatch):
+    # No fixture can plant /.git: stub the lookup of that one path.
+    mod = tool_module(e, monkeypatch)
+    real = os.lstat
+
+    def root_git(p, *a, **k):
+        if str(p) == "/.git":
+            return real("/")
+        return real(p, *a, **k)
+
+    monkeypatch.setattr(mod.os, "lstat", root_git)
+    assert mod.git_entry_above(str(e.home / "w" / "repo")) == "/.git"
+    monkeypatch.setattr(mod.os, "lstat", real)
+    assert mod.git_entry_above(str(e.home / "w" / "repo")) is None
+
+
+def test_a_ds_store_file_in_the_texts_folder_is_skipped_silently_at_any_depth(e):
+    c = e.clone()
+    e.text()
+    (e.texts / ".DS_Store").write_bytes(b"\0\0")
+    (e.texts / "w" / ".DS_Store").write_bytes(b"\0\0")
+    (e.texts / "w" / "repo" / ".DS_Store").write_bytes(b"\0\0")
+    r = e.run()
+    assert r.returncode == 0 and r.stderr == "", r.stderr
+    assert (c / NAME).read_text() == "rule one\n"
+    r = e.run("--check")
+    assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
+
+
+@pytest.mark.parametrize("name", [".DS_Store.bak", ".ds_store", "DS_Store", "x.DS_Store", "._.DS_Store"])
+def test_every_other_wrongly_named_file_is_still_refused(e, name):
+    e.clone()
+    e.text()
+    (e.texts / "w" / "repo" / name).write_text("x\n")
+    r = e.run()
+    failed(r, name)
+    assert len(r.stderr.splitlines()) == 1
