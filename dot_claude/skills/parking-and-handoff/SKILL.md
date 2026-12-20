@@ -116,7 +116,8 @@ Run `fleet-canonicals stage <name> <draft> [--kind checkpoint]`: it copies the d
 `$FLEET_STATE/handoff-staging/` and records the pointer. A refusal means nothing was staged: fix the
 draft and stage again. `stage` refuses a `Supersedes` line that does not name the current handoff (it
 prints the line to add) and, where `stage-check` is configured, a draft that fails the handoffs
-repository's commit gates. Parking while the hub is down is fine, but `$FLEET_STATE` is backed up
+repository's commit gates. A real word the spelling check refuses, such as a file name, passes when its
+line ends with `<!-- codespell:ignore <word> -->`. Parking while the hub is down is fine, but `$FLEET_STATE` is backed up
 nowhere, so **say in the handoff that it is still staged**.
 
 **Never use `Write` or `Edit` to reach a repository your Bash sandbox cannot write.** The test is

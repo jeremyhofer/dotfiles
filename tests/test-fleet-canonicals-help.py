@@ -37,7 +37,7 @@ def chk(cond, label, detail=""):
     assert cond, "%s: %s" % (label, detail) if detail != "" else label
 
 
-USAGE_SHA256 = "301cfb3d0b3ee542599065a0354cf2263a8d3bade6c73d027483e0cb0431a865"
+USAGE_SHA256 = "f8bd1bbafea2963564d7b4824aa2be6a3f574ac02664f0822dd32dd52d8f5a73"
 
 
 def _help_run(*args):
@@ -57,12 +57,23 @@ def test_help_forms_print_the_usage_on_stdout():
     # The text itself is the interface (callers and people read it), so it is pinned whole: the digest was that
     # of the usage the bash original printed, and a deliberate change to the help updates it with the text.
     digest = hashlib.sha256(first.encode("utf-8")).hexdigest()
-    chk(digest == USAGE_SHA256 and first.count("\n") == 500, "help prints the usage text the bash original printed",
+    chk(digest == USAGE_SHA256 and first.count("\n") == 503, "help prints the usage text the bash original printed",
         "help text differs from the pinned usage: sha256 %s, %d lines" % (digest, first.count("\n")))
     for args in ((), ("",), ("help",), ("-h",), ("--help",), ("help", "up"), ("-h", "--bogus")):
         rc, o, e = _help_run(*args)
         chk(rc == 0 and e == "" and o == first, "help form %r prints the usage on stdout, exit 0" % (args,),
             "help form %r: rc=%s stderr=%r stdout differs=%s" % (args, rc, e[:80], o != first))
+
+
+def test_stage_help_names_the_way_through_a_spelling_refusal():
+    # A stage-check that runs codespell refuses a real word it does not know (a file name, a term). The seat that
+    # stages cannot edit the handoffs repository's word list, so the one way through it can use is the inline
+    # comment on the line; the help of `stage` names it, so a refused seat need not search for it.
+    usage = _help_run("help")[1]
+    start = usage.index("  stage <name> <content-file>")
+    block = usage[start:usage.index("\n  place ", start)]
+    chk("<!-- codespell:ignore <word> -->" in block, "the help of stage names the inline codespell comment",
+        "stage's help: %r" % block)
 
 
 def test_an_unknown_word_prints_the_usage_on_stderr_and_exits_2():

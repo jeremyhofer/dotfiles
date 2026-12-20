@@ -298,6 +298,9 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     line `follow` can read, or that the configured stage-check refuses, and
                     never overwrites. A draft that is not in the form is refused with every
                     problem listed, and a list of the parts that is missing refuses too.
+                    Where the stage-check runs codespell, a real word it refuses (a file
+                    name, a term) passes when its line ends with the comment
+                    <!-- codespell:ignore <word> -->; the word list is not the seat's to edit.
                     A park warns, and still stages, when one of its first lines says the seat
                     is held (`held:`, or "working live" not negated) but the "What follows"
                     line does not: `follow` reads the hold only on that line.

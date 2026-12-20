@@ -105,6 +105,9 @@ order). Where the machine has a skill for alerts or for CI runs, use it for thos
   `--drop-override` alone.
 - `follow` takes `--message TEXT` or `--message-file PATH` for the refresh, as `request refresh` does. The new
   session's prompt carries it, at most 40 lines and 6,000 characters. A stop line refuses it.
+- A seat's `stage` runs the configured `stage-check`, so a draft the handoffs repository would refuse at `place` is
+  not staged. The refusal names the word and the line. A real word that the spelling check refuses, such as a file
+  name, passes when its line ends with `<!-- codespell:ignore <word> -->`. The seat cannot edit the word list.
 - `fleet-canonicals handoff --check <seat>` prints `READY` or the refusal a refresh would print. It changes nothing.
 - Skill `parking-and-handoff` has the rest.
 
