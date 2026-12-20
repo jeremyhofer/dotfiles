@@ -31,7 +31,8 @@ Each section below keeps the rule; these pages hold detail, measurements and com
 
 - `references/layouts.md`: standard clone against bare container, side by side.
 - `references/entered-worktrees.md`: you use EnterWorktree or ExitWorktree, enter one while a
-  subagent runs, or commit on another branch's worktree by path (`index.lock`).
+  subagent runs, or commit on another branch's worktree by path (`index.lock`); holds the
+  measurement behind the absolute-path rule.
 - `references/creating.md`: creating one: the fetch step, EnterWorktree against `wt switch
   --create` in a sandbox, the measurements.
 - `references/working.md`: the three port rules, ignored inputs, shared build caches.
@@ -62,6 +63,10 @@ Where one long-running session owns a repository, and subagents or a person work
   one that exists) and leaves it with ExitWorktree. While it is inside, its write set is that
   worktree, so the checkout it left is read-only to it and to its subagents until ExitWorktree. Land
   into the checkout only after leaving.
+  - **Give EnterWorktree an absolute path.** The tool reads a relative path against the worktree the
+    session is in, not against the main checkout. A relative path from inside a worktree also raises a
+    permission prompt, and a background session's prompt is answered only in the terminal. The
+    measurement: `references/entered-worktrees.md`.
   - **Never enter, leave or switch worktrees while a subagent of the session runs**: it moves the
     subagent's write set mid-task and its next write or commit fails. Wait for every report first.
   - **A subagent started inside an entered worktree is held to it**: dispatch a delegate that must
@@ -159,6 +164,8 @@ session, `wt merge` takes `--no-remove`: the worktree hook refuses it without th
 
 - **Land from the checkout of the target branch**, after leaving the worktree you worked in.
 - **Never reach the main branch another way** (a push to the remote's main, moving its ref).
+- **Push to a public remote from the main checkout.** The pre-push publish check refuses a push from
+  a worktree, with "checked out: not main".
 - **Verify on the remotes**: `git ls-remote <remote> refs/heads/<branch>` on each (ahead/behind
   counts can be stale).
 - **Cite the landed commit** on the target; a cherry-pick makes a new commit.

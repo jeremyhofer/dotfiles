@@ -42,6 +42,8 @@ takes `--no-remove`: the worktree hook refuses it without that flag, since the r
 - **Never reach the main branch another way**: not by pushing the branch to the remote's main branch,
   and not by moving the main branch's ref from inside the worktree. Both skip the checkout that
   serves it.
+- **Push to a public remote from the main checkout.** The pre-push publish check refuses a push from
+  a worktree, with "checked out: not main".
 - **Verify on the remotes**: `git ls-remote <remote> refs/heads/<branch>` on each remote names the
   new commit. Ahead/behind counts read local tracking refs, which can be stale.
 - **Cite the landed commit**, the one on the target branch. A cherry-pick makes a new commit; the
