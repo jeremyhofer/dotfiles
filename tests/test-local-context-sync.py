@@ -49,7 +49,10 @@ class Env:
         env.update({"LOCAL_CONTEXT_SYNC_HOME": str(self.home),
                     "LOCAL_CONTEXT_SYNC_TEXTS": str(self.texts),
                     "LOCAL_CONTEXT_SYNC_STATE": str(self.state),
-                    "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
+                    "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
+                    # Hermetic: the machine's own ~/.config/git/ignore must not reach any Git run.
+                    "HOME": str(self.tmp / "fixture-home"),
+                    "XDG_CONFIG_HOME": str(self.tmp / "fixture-xdg")})
         env.update({k: v for k, v in extra.items() if v is not None})
         for k, v in extra.items():
             if v is None:
@@ -169,7 +172,7 @@ def test_a_tracked_file_of_that_name_is_left_with_a_failure(e):
     e.git(c, "add", NAME)
     e.git(c, "commit", "-q", "-m", "one")
     e.text()
-    out = failed(e.run(), str(c))
+    out = failed(e.run(), str(c), "Git tracks", "index")
     assert len(out.splitlines()) == 1
     assert (c / NAME).read_text() == "tracked\n"
 
@@ -181,7 +184,7 @@ def test_a_tracked_file_that_an_ignore_line_names_is_still_left(e):
     e.git(c, "commit", "-q", "-m", "one")
     (c / ".gitignore").write_text(f"{NAME}\n")
     e.text()
-    failed(e.run(), str(c))
+    failed(e.run(), str(c), "Git tracks", "index")
     assert (c / NAME).read_text() == "tracked\n"
 
 
@@ -1001,7 +1004,7 @@ def test_a_wrongly_shaped_record_is_refused_and_not_treated_as_empty(e, doc):
 # --- record keys, the worktree exclude path, the lock wait ----------------------------------------
 
 @pytest.mark.parametrize("key", ["/abs/repo/CLAUDE.local.md", "w/../x/CLAUDE.local.md", "w/repo/other.md",
-                                 "CLAUDE.local.md", "../x/CLAUDE.local.md"])
+                                 "../x/CLAUDE.local.md"])
 def test_a_record_key_that_is_not_a_relative_text_path_is_refused(e, key):
     c = e.clone()
     e.text()
@@ -1028,6 +1031,105 @@ def test_the_failure_line_names_the_real_exclude_file_of_a_worktree(e):
     assert real in out or str(main / ".git" / "info" / "exclude") in out
     assert str(wt / ".git" / "info" / "exclude") not in out
     assert not (wt / NAME).exists()
+
+
+# --- review faults: negated names, a root text, hermetic fixture, linked folders, a failed save ----
+
+def test_the_fixture_gives_git_no_home_of_the_machine(e):
+    env = e.env()
+    for k in ("HOME", "XDG_CONFIG_HOME"):
+        assert Path(env[k]).is_relative_to(e.tmp), (k, env[k])
+
+
+@pytest.mark.parametrize("extra", [False, True])
+def test_a_gitignore_that_negates_the_name_is_named_not_an_exclude_line(e, extra):
+    c = e.clone(ignore=f"*.md\n!{NAME}\n")
+    if extra:      # an info/exclude line cannot outrank the .gitignore line
+        (c / ".git" / "info").mkdir(exist_ok=True)
+        (c / ".git" / "info" / "exclude").write_text(f"{NAME}\n")
+    e.text()
+    out = failed(e.run(), str(c), ".gitignore:2", "remove or change")
+    assert "add the line" not in out and len(out.splitlines()) == 1
+    assert not (c / NAME).exists()
+
+
+def test_a_text_at_the_root_of_the_texts_folder_is_refused_and_nothing_is_written(e):
+    e.git(e.home, "init", "-q")
+    (e.home / ".gitignore").write_text(f"{NAME}\n")
+    other = e.clone()
+    e.text("")
+    e.text()
+    out = failed(e.run(), NAME, "every session")
+    assert not (e.home / NAME).exists()
+    assert (other / NAME).read_text() == "rule one\n"
+    rec = (e.state / "record.json").read_text()
+    assert '"%s"' % NAME not in rec
+    assert e.run().returncode == 1          # the record still loads: the same refusal, not a stuck record
+    r = e.run("--check")
+    assert r.returncode == 1 and "every session" in r.stderr
+
+
+def test_a_record_that_holds_a_home_root_key_still_loads_and_reports_the_file(e):
+    c = e.clone()
+    e.text()
+    (e.home / NAME).write_text("old\n")
+    e.state.mkdir()
+    (e.state / "record.json").write_text('{"version": 1, "files": {"%s": "abc"}}' % NAME)
+    out = failed(e.run(), str(e.home / NAME), "by hand")
+    assert (c / NAME).read_text() == "rule one\n"
+    assert (e.home / NAME).read_text() == "old\n"
+    (e.home / NAME).unlink()
+    assert e.run().returncode == 0
+
+
+def test_a_linked_folder_of_texts_is_refused_and_its_file_is_not_removed(e):
+    c = e.clone()
+    e.text()
+    assert e.run().returncode == 0
+    real = e.tmp / "elsewhere" / "repo"
+    real.mkdir(parents=True)
+    (real / NAME).write_text("rule one\n")
+    for item in (e.texts / "w" / "repo" / NAME,):
+        item.unlink()
+    (e.texts / "w" / "repo").rmdir()
+    (e.texts / "w" / "repo").symlink_to(real)
+    out = failed(e.run(), "w/repo", "link")
+    assert len(out.splitlines()) == 1
+    assert (c / NAME).read_text() == "rule one\n"
+    assert "w/repo/" + NAME in (e.state / "record.json").read_text()
+    r = e.run("--check")
+    assert r.returncode == 1 and "w/repo" in r.stderr
+
+
+def failing_save(mod, monkeypatch):
+    def broken(self):
+        raise OSError(errno.EIO, "injected")
+    monkeypatch.setattr(mod.Record, "save", broken)
+
+
+def test_a_failed_record_save_after_a_create_removes_the_file_just_made(e, monkeypatch, capsys):
+    mod = tool_module(e, monkeypatch)
+    c = e.clone()
+    e.text()
+    failing_save(mod, monkeypatch)
+    assert mod.sync() == 1
+    assert not (c / NAME).exists()
+    assert len(capsys.readouterr().err.strip().splitlines()) == 1
+
+
+def test_a_failed_record_save_after_a_rewrite_removes_the_file_and_the_next_run_recreates_it(e, monkeypatch):
+    c = e.clone()
+    e.text(body="old\n")
+    assert e.run().returncode == 0
+    e.text(body="new\n")
+    mod = tool_module(e, monkeypatch)
+    failing_save(mod, monkeypatch)
+    assert mod.sync() == 1
+    assert not (c / NAME).exists()
+    monkeypatch.undo()
+    r = e.run()
+    assert r.returncode == 0, r.stderr
+    assert (c / NAME).read_text() == "new\n"
 
 
 @pytest.mark.parametrize("wait", ["nan", "inf", "-1", "-0.5", "soon", "1e999"])

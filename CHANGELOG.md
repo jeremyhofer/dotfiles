@@ -96,7 +96,11 @@ New tool `local-context-sync` writes `CLAUDE.local.md` at the root of Git clones
 `~/.dotlocal/local-context/`, where a text's path below that folder is the file's path below home. It
 writes only where the clone's own ignore files (`.gitignore` files and `info/exclude`) ignore the name and
 Git does not track it, and only over nothing or its own unchanged last write; anything else is left with
-one line and exit 1. It refuses a clone whose root holds a `.chezmoi*` entry (a chezmoi source checkout,
+one line and exit 1. Where a `.gitignore` line un-ignores the name, the line names that file and line
+instead of telling the user to add an exclude line, which a `.gitignore` line would outrank. A text at the
+root of the texts folder and a linked folder inside it are refused with a line (a refused text's file is
+never removed as a text that left). A failed record save removes the file just written. The deployed
+texts folder must be `exact_` or list a deleted text in `.chezmoiremove`, or a deleted text stays. It refuses a clone whose root holds a `.chezmoi*` entry (a chezmoi source checkout,
 where the file would be deployed to home) and any path with a link in a folder from home down to the clone.
 It never removes a file Git tracks. It replaces its own file by a rename after re-checking the inode and
 hash, which narrows the window for a swap but does not close it. It keeps a record entry while its file

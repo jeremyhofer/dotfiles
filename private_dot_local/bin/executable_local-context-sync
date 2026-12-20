@@ -140,11 +140,19 @@ def scan_texts(folder):
 
     for top, dirs, files in os.walk(folder, onerror=onerr):
         dirs.sort()
+        for d in dirs:
+            if os.path.islink(os.path.join(top, d)):
+                refusals.append((os.path.relpath(os.path.join(top, d), folder),
+                                 "a folder of texts must not be a link; its texts are not read"))
         for fn in sorted(files):
             full = os.path.join(top, fn)
             rel = os.path.relpath(full, folder)
             if fn != NAME:
                 refusals.append((rel, "a text must be named %s" % NAME))
+                continue
+            if rel == NAME:
+                refusals.append((rel, "a text at the root of the texts folder would be written to the home "
+                                 "folder's root, where it loads in every session under home"))
                 continue
             st = os.lstat(full)
             if not stat.S_ISREG(st.st_mode):
@@ -203,6 +211,8 @@ class Record(object):
             raise ValueError("%s is not a record of this tool" % self.path)
         for k in files:
             parts = k.split("/")
+            if k == NAME:
+                continue     # written by an earlier version; run_locked reports it while its file stands
             if k.startswith("/") or ".." in parts or not k.endswith("/" + NAME):
                 raise ValueError("%s holds the key %r, which is not a text path below home" % (self.path, k))
         self.files = files
@@ -296,6 +306,26 @@ def is_ignored(clone):
     if p.returncode == 1:
         return False
     raise GitFailed("git check-ignore failed")
+
+
+def negating_line(clone):
+    """'FILE:LINE' of an ignore line of the clone's own files that un-ignores the name, or None.
+
+    Same isolation as is_ignored. --no-index so a tracked path is still judged by the patterns."""
+    env = git_env()
+    env["GIT_CONFIG_GLOBAL"] = os.devnull
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    p = git(clone, "check-ignore", "-v", "--no-index", "--", NAME, env=env,
+            config=("core.excludesFile=" + os.devnull,))
+    if p.returncode != 0:
+        return None
+    for out in p.stdout.decode("utf-8", "replace").splitlines():
+        meta = out.split("\t", 1)[0]
+        src, _, rest = meta.partition(":")
+        num, _, pattern = rest.partition(":")
+        if pattern.startswith("!"):
+            return "%s:%s" % (src, num)
+    return None
 
 
 def has_git_entry(clone):
@@ -449,7 +479,7 @@ def sync_text(home, rel, data, rec):
     state = classify(path, recorded)
     # Where Git tracks the path, nothing is removed on any refusal path below.
     if tracked:
-        fail_line(clone, "Git tracks %s; left alone%s" % (NAME, INDEX_NOTE if state == "own" else ""))
+        fail_line(clone, "Git tracks %s in its index; left alone%s" % (NAME, INDEX_NOTE if state == "own" else ""))
         return False
     if entry:
         return refuse_clone(clone, path, rel, recorded, state, rec,
@@ -461,7 +491,16 @@ def sync_text(home, rel, data, rec):
         fail_line(clone, "%s; nothing written" % e)
         return False
     if not ignored:
-        return refuse_clone(clone, path, rel, recorded, state, rec, "Git does not ignore %s in this clone; add the line %s to %s" % (NAME, NAME, exclude_file(clone)))
+        try:
+            neg = negating_line(clone)
+        except GitFailed:
+            neg = None
+        if neg:
+            # A .gitignore line outranks info/exclude, so an exclude line would change nothing.
+            how = "the ignore line %s un-ignores it; remove or change that line" % neg
+        else:
+            how = "add the line %s to %s" % (NAME, exclude_file(clone))
+        return refuse_clone(clone, path, rel, recorded, state, rec, "Git does not ignore %s in this clone; %s" % (NAME, how))
     if state == "foreign":
         fail_line(clone, "%s is not the tool's file or was edited since the last write; left alone" % NAME)
         return False
@@ -486,7 +525,15 @@ def sync_text(home, rel, data, rec):
         rec.save()
     except OSError as e:
         rec.broken = True
-        fail_line(clone, "wrote %s but could not save the record: %s; no further clone is written" % (NAME, e))
+        # The file now holds text the saved record does not name, so a later run would call it
+        # foreign: take the file back, as it is still the inode just written.
+        try:
+            undone = remove_own(path, want)
+        except OSError:
+            undone = False
+        fail_line(clone, "wrote %s but could not save the record: %s; %s; no further clone is written"
+                  % (NAME, e, "removed the file again" if undone else "could not remove the file again, "
+                     "so remove it by hand"))
         return False
     say("%s: wrote %s" % (clone, NAME))
     return True
@@ -634,6 +681,10 @@ def run_locked(home, texts, refusals, rec, ok):
     except (OSError, ValueError) as e:
         fail_line(rec.path, "cannot read the record: %s; nothing done" % e)
         return 1
+    if NAME in rec.files and os.path.lexists(os.path.join(home, NAME)):
+        fail_line(os.path.join(home, NAME), "an earlier version wrote this file at the home folder's root, where "
+                  "it loads in every session under home; remove it by hand")
+        ok = False
     for rel in sorted(texts):
         if rec.broken:
             return 1
@@ -648,7 +699,7 @@ def run_locked(home, texts, refusals, rec, ok):
     # only an entry whose own text name is not among the refused paths is a leaver.
     refused = set(r for r, _ in refusals)
     for rel in sorted(rec.files):
-        if rel in texts or rel in refused:
+        if rel in texts or rel in refused or any(rel.startswith(r + "/") for r in refused):
             continue
         try:
             ok = sync_gone(home, rel, rec) and ok
