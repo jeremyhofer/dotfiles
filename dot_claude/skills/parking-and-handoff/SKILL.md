@@ -215,6 +215,11 @@ word to stop, is (2) or (3), never (1). Where the hub acts on parks, the last ac
 the park message to it with the line. Where the human does, or the seat may request its own refresh:
 `references/refresh-stop-and-close.md`. End that turn on a statement.
 
+- Send the park message after your last staging.
+- When your handoff must change after the park message, tell the hub before you stage again.
+
+The reason: `references/why.md`, "What follows the park".
+
 ## When the coordinating seat parks
 
 Before its refresh it tells every live canonical to hold messages for it: `references/coordinating-seat.md`.

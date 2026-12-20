@@ -420,9 +420,12 @@ grant a machine is missing or one that has no effect.
 
 A few details from setting it up:
 
-1. The sandbox needs `enabled`, `failIfUnavailable` and `allowUnsandboxedCommands: false` together.
-   With `socat` missing, `enabled: true` alone let a session write outside its directory without any
-   notice.
+1. The design sets `enabled`, `failIfUnavailable` and `allowUnsandboxedCommands: false` together.
+   `failIfUnavailable` is the one not set yet. I turn it on last, once both machines are validated.
+   It is a hard stop: on a machine with missing dependencies, no sandboxed command runs.
+   With `socat` missing and `enabled: true` alone, a session wrote outside its directory without any
+   notice, before Claude Code 2.1.328. Since 2.1.328, with `failIfUnavailable` unset, the next
+   sandboxed command is refused, and the refusal says that the sandbox is off for the session.
 2. Allow lists merge across settings scopes, so I put the boundary in deny rules.
 3. Each project declares its live data paths in my manifest, and they're denied to every session,
    the owning project's included. Only the application, its scheduled jobs or me at a terminal touch
