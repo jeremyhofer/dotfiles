@@ -915,5 +915,21 @@ def test_a_tracked_foreign_file_does_not_claim_the_index_holds_the_tools_text(e)
     assert "private text" not in out
 
 
+
+# --- a refusal never removes a tracked file -------------------------------------------------------
+
+def test_a_chezmoi_entry_never_removes_a_tracked_own_file(e):
+    c = e.clone()
+    e.text()
+    assert e.run().returncode == 0
+    e.git(c, "add", "-f", NAME)
+    e.git(c, "commit", "-q", "-m", "one")
+    (c / ".chezmoiignore").write_text("")
+    out = failed(e.run(), str(c), "index")
+    assert len(out.splitlines()) == 1
+    assert (c / NAME).read_text() == "rule one\n"
+    assert "w/repo/" + NAME in (e.state / "record.json").read_text()
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q", *sys.argv[1:]]))

@@ -395,20 +395,25 @@ def sync_text(home, rel, data, rec):
         return False
     recorded = rec.files.get(rel)
     entry = chezmoi_entry(clone)
-    if entry:
-        return refuse_clone(clone, path, rel, recorded, classify(path, recorded), rec,
-                            "the clone holds %s, so it is a chezmoi source checkout and a file here "
-                            "would be deployed to the home folder" % entry)
     try:
         is_clone_root(clone)
         tracked = is_tracked(clone)
-        ignored = is_ignored(clone)
     except GitFailed as e:
         fail_line(clone, "%s; nothing written" % e)
         return False
     state = classify(path, recorded)
+    # Where Git tracks the path, nothing is removed on any refusal path below.
     if tracked:
         fail_line(clone, "Git tracks %s; left alone%s" % (NAME, INDEX_NOTE if state == "own" else ""))
+        return False
+    if entry:
+        return refuse_clone(clone, path, rel, recorded, state, rec,
+                            "the clone holds %s, so it is a chezmoi source checkout and a file here "
+                            "would be deployed to the home folder" % entry)
+    try:
+        ignored = is_ignored(clone)
+    except GitFailed as e:
+        fail_line(clone, "%s; nothing written" % e)
         return False
     if not ignored:
         return refuse_clone(clone, path, rel, recorded, state, rec, "Git does not ignore %s in this clone; add the line %s to .git/info/exclude" % (NAME, NAME))
