@@ -19,6 +19,7 @@ than ten lines or with another name is refused; `--check` tests that and writes 
 Everything runs in scratch homes and scratch clones under the test's temp dir, with the texts folder,
 the home and the record redirected by LOCAL_CONTEXT_SYNC_TEXTS, _HOME and _STATE.
 """
+import errno
 import hashlib
 import os
 import subprocess
@@ -929,6 +930,44 @@ def test_a_chezmoi_entry_never_removes_a_tracked_own_file(e):
     assert len(out.splitlines()) == 1
     assert (c / NAME).read_text() == "rule one\n"
     assert "w/repo/" + NAME in (e.state / "record.json").read_text()
+
+
+
+# --- the record's folder is proved writable; a failed save stops the run --------------------------
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes anywhere")
+def test_a_read_only_state_folder_that_holds_the_lock_and_record_gets_no_clone_a_file(e):
+    a = e.clone("a/first")
+    b = e.clone("b/second")
+    e.text("a/first")
+    e.text("b/second")
+    e.state.mkdir()
+    (e.state / "record.lock").write_text("")
+    (e.state / "record.json").write_text('{"version": 1, "files": {}}\n')
+    e.state.chmod(0o555)
+    try:
+        out = failed(e.run(), "nothing done")
+        assert len(out.splitlines()) == 1
+    finally:
+        e.state.chmod(0o755)
+    assert not (a / NAME).exists() and not (b / NAME).exists()
+
+
+def test_a_failed_record_save_stops_writing_further_clones(e, monkeypatch, capsys):
+    mod = tool_module(e, monkeypatch)
+    a = e.clone("a/first")
+    b = e.clone("b/second")
+    e.text("a/first")
+    e.text("b/second")
+
+    def broken(self):
+        raise OSError(errno.EIO, "injected")
+
+    monkeypatch.setattr(mod.Record, "save", broken)
+    assert mod.sync() == 1
+    err = capsys.readouterr().err
+    assert len(err.strip().splitlines()) == 1 and "record" in err
+    assert not (b / NAME).exists()
 
 
 if __name__ == "__main__":

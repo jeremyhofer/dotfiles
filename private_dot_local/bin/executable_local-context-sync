@@ -159,6 +159,29 @@ class Record(object):
         self.path = os.path.join(folder, "record.json")
         self.files = {}
         self.dirty = False
+        self.broken = False      # a save failed: no further clone is written
+
+    def prove_writable(self):
+        """Prove the folder takes a new file and a replacement of record.json, changing nothing."""
+        probe = "%s.probe.%d" % (self.path, os.getpid())
+        try:
+            try:
+                with open(self.path, "rb") as f:
+                    kept = f.read()
+            except FileNotFoundError:
+                kept = None
+            with open(probe, "wb") as f:
+                f.write(kept or b"")
+            if kept is None:
+                os.unlink(probe)
+            else:
+                os.replace(probe, self.path)
+        except OSError:
+            try:
+                os.unlink(probe)
+            except OSError:
+                pass
+            raise
 
     def load(self):
         try:
@@ -440,7 +463,8 @@ def sync_text(home, rel, data, rec):
     try:
         rec.save()
     except OSError as e:
-        fail_line(clone, "wrote %s but could not save the record: %s" % (NAME, e))
+        rec.broken = True
+        fail_line(clone, "wrote %s but could not save the record: %s; no further clone is written" % (NAME, e))
         return False
     say("%s: wrote %s" % (clone, NAME))
     return True
@@ -502,7 +526,8 @@ class LockFailed(Exception):
 def take_lock(folder):
     """Create the record's folder, then lock `record.lock` there for the rest of the run.
 
-    This also proves the folder is writable, so no clone is written when the record cannot be saved.
+    Once the lock is held, a probe file is created and removed in the folder and record.json is
+    replaced by its own content, so no clone is written when the record cannot be saved.
     Returns the open file; closing it releases the lock."""
     try:
         wait = float(os.environ.get("LOCAL_CONTEXT_SYNC_LOCK_WAIT") or LOCK_WAIT)
@@ -517,6 +542,11 @@ def take_lock(folder):
     while True:
         try:
             fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try:
+                Record(folder).prove_writable()
+            except OSError as e:
+                f.close()
+                raise LockFailed("cannot write in %s: %s" % (folder, e))
             return f
         except OSError as e:
             if e.errno not in (errno.EAGAIN, errno.EACCES, errno.EWOULDBLOCK):
@@ -575,11 +605,15 @@ def run_locked(home, texts, refusals, rec, ok):
         fail_line(rec.path, "cannot read the record: %s; nothing done" % e)
         return 1
     for rel in sorted(texts):
+        if rec.broken:
+            return 1
         try:
             ok = sync_text(home, rel, texts[rel], rec) and ok
         except OSError as e:
             fail_line(os.path.dirname(os.path.join(home, rel)), "%s" % e)
             ok = False
+    if rec.broken:
+        return 1
     # A refused text (wrong name, too long) is not a text that left: its file stays as it was, and
     # only an entry whose own text name is not among the refused paths is a leaver.
     refused = set(r for r, _ in refusals)
