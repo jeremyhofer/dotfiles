@@ -91,6 +91,15 @@ every turn of a background session. Update the tracker before the commit.
 5. **Stop**, when recycling or handing over. Open no new threads. Do not `/compact` at high context
    fill (cheap only at about 60% or less with a warm cache); a fresh session beats it.
 
+   **Clear the presence mark when the human ordered the park or said he is leaving**: run
+   `fleet-canonicals presence clear <your name>` before you stop. The mark says the human is in this seat
+   (the tool reads it from his typed prompts here and from `set` and `clear` records, and ends it 15
+   minutes after his last prompt), and while it is live the hub's `follow`, `request refresh` and `request down`
+   for this seat are refused, so a park he ordered would otherwise wait out the 15 minutes. A pointer you
+   record does not end it: the tool cannot tell a park he ordered from a park at the context gate while he
+   types his answer, and that second park must keep the mark. So at the gate you do not clear it. Only
+   his word, to park or that he is leaving, does.
+
    **Every turn of a background session ends with a statement, never a question.** Record what needs
    the human in the tracker (step 1b) and state it: "Pending your decision, recorded in <entry>: A or
    B." The record keeps the ask reachable after a stop.
@@ -194,6 +203,10 @@ For example: `**What follows this park: (2) stop, brought back up tomorrow morni
 **A seat the human is working with live says so on the line** and in every report to the hub:
 `**What follows this park: (1) refresh now, held: the human is working live with this seat.**` A prose
 note does not count: the hub follows the line.
+
+**A seat the human is in is refused a refresh or a stop while its presence mark is live**, whatever its line
+says: a requester in `request-any` who has the human's OK passes it with `--human-ok`, which also passes a
+`held:` line (`fleet-canonicals --help`, `presence`). A refused `follow` names the mark's age; ask again once it has ended.
 
 **A refresh is for a seat that keeps working now.** A park at the end of the day, or at the human's
 word to stop, is (2) or (3), never (1). Where the hub acts on parks, the last action, once the handoff is recorded, is

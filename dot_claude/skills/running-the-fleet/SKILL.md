@@ -18,7 +18,8 @@ order). Where the machine has a skill for alerts or for CI runs, use it for thos
 
 - `fleet-canonicals status` prints one line for each expected seat: `OK`, `MISSING`, `DUPLICATE`, `STARTING`, `UNKNOWN`
   or `off (on demand)`. A live seat's line shows how full its context is, its Claude Code build, and `user-active Nm ago`,
-  the age of the last prompt a human typed to it. It exits 0 only when every seat is `OK` or off.
+  the age of the last prompt a human typed to it. The seat the human is in ends its line with `present Nm`, the
+  presence mark's age in whole minutes (section 2). It exits 0 only when every seat is `OK` or off.
 - `fleet-canonicals list` prints every seat the fleet record declares, with what it owns and where it runs.
 - From inside a sandbox the line is only as good as the session list Claude Code returns. Where it disagrees with a
   terminal, the terminal is right.
@@ -58,13 +59,32 @@ order). Where the machine has a skill for alerts or for CI runs, use it for thos
   that did not park is refused. Skill `canonical-takeover` has the sequence. Never pass `--force` or `--stub` yourself.
 - While the human is actively working with a seat, ask the human before you refresh or stop that seat. Actively means the
   human typed to that seat in the last 15 minutes: its `user-active` in `fleet-canonicals status`.
+- **The presence mark** says which seat the human is in now, at most one. The tool reads it each time and stores no
+  value: from the human's typed prompts in each seat's transcript (a message from another session and a seat's start text
+  are not typed), and from `set` and `clear` records each requester appends to its own folder under the request root. A
+  prompt to the director moves the mark to the director, as the director is a seat for it. Its clock starts at a typed
+  prompt or a `set`, and the mark ends 15 minutes later, or at a `clear` after it. `status` shows a live mark as
+  `present Nm`; `fleet-canonicals presence show` prints it, each clock start it read and each record it ignored.
+  - While a seat holds a live mark, `follow`, `request refresh` and `request down` for it are refused, nothing queued;
+    the message names the seat and the mark's age. Ask again when it has ended. The runner refuses the same when it takes
+    a request up, whenever it was queued, and holds none to run when the mark ends. Its 5-minute hold for a recent prompt
+    stays, and acts once the mark has moved or ended.
+  - `--human-ok` on those three commands passes it, from a requester in `request-any`, on the human's own word. It
+    passes the handoff's `held:` line as well, and the line it prints says which it passed: the handoff line, the mark,
+    or both. A `refresh` or `down` typed in a plain terminal is never refused by the mark, and prints a line.
+  - **Set it when you send the human to a seat:** `fleet-canonicals presence set <seat>` (a requester in `request-any` may
+    set any seat's). The tool cannot see a prompt he is typing and has not sent, so this covers the gap. A seat sets or
+    clears only its own mark, and sets it once for each prompt of his; it clears it when he orders its park or says he
+    leaves (skill `parking-and-handoff`). A seat's own request passes its own mark unless he typed to it after the request
+    was queued.
 - A seat with `canonicalAutostart: false` is not started by a bare `up`. Name it.
 
 ## 3. Follow a seat that is parking
 
 - `fleet-canonicals follow <seat>` reads the seat's handoff for its "What follows this park" line, places the handoff,
   and queues a refresh for (1) or a stop for (2) and (3). It refuses a seat that has not parked yet and a seat whose line
-  says the human is working live with it. Pass `--human-ok` only on the human's own word.
+  says the human is working live with it, and a seat that holds a live presence mark (section 2). Pass `--human-ok` only on
+  the human's own word: it passes both.
 - `follow` takes `--model`, `--effort` and `--compact-pct` for the refresh, as `request refresh` does. Where the
   seat's last launch carried such an override and you give none, it refuses and names the flags that keep it.
   It refuses a partial set too, and names each flag left out. To refresh on the declared values, pass

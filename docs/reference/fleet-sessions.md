@@ -620,6 +620,26 @@ before the prompt's second leaves the hold in place. A held request goes stale o
 `request-max-age` plus the hold's 5 minutes, so a hold ends in a late run, not a stale refusal. Where
 the session or its transcript cannot be read, nothing is held on this account.
 
+**A `down` or `refresh` of the seat a human is in is refused: the presence mark.** The hold above is
+a fallback. The mark says which seat the human is in now, at most one, and is read each time from two
+sources and stored as no single value: the human's last typed prompt in each seat's transcript (the
+reading `status` shows as `user-active`), and `set` and `clear` records that each writer appends to its
+own `<request root>/<writer>/presence.jsonl`. The writer is the folder, never a field, as for a request,
+so a seat's own-folder grant is all it needs and no session gains access. A seat's clock starts at a
+typed prompt or an accepted `set`; the mark is the seat whose clock started last, and it ends 15
+minutes after that start or at a `clear` after it. The reader ignores a record in a seat's folder that
+names another seat (only a `request-any` folder may), every self-`set` after the first since the
+human's last prompt to that seat (whoever wrote the line), a record dated ahead of its own clock, and a
+file that is a link or not a regular file (`presence show` names each). While a seat holds a live mark,
+`follow`, `request refresh` and `request down` for it are refused with nothing queued, and the runner
+refuses the same at take-up, whenever the request was queued; none is held to run when the mark ends.
+A seat's own request passes its own mark, unless the human typed to that seat after the request was
+queued. `--human-ok` from a `request-any` requester passes it, and passes `follow`'s `held:` line too.
+The hold above still acts, once the mark has moved to another seat or been cleared. A handoff pointer
+does not end the mark, since a park at a seat's context gate looks the same as one the human ordered;
+the seat clears its own mark when he orders the park or says he is leaving. Each machine has its own
+mark: a prompt to a seat on another machine moves nothing here.
+
 **An `up`, `refresh` or `resume` may carry a message, an order**: `fleet-canonicals request up
 <name> --message <text>`, or `--message-file <path>` to read the text from a file when the request
 is made (giving both is refused). It is for one seat and runs to at most 40 lines and 6,000

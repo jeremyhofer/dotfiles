@@ -32,6 +32,29 @@ Entries are newest first.
 
 ---
 
+## 2026-12-20 (a presence mark refuses a seat's refresh or stop while the human is in that seat)
+
+Nothing to do after the apply: no private layer supplies anything new, and no session gains access (a seat
+writes its own request folder, which its launch already grants). `fleet-canonicals` has a new verb, `presence set
+<name>`, `presence clear <name>` and `presence show`, and a new flag, `--human-ok` on `request refresh` and
+`request down`. The mark says which seat the human is in, at most one. It is read each time, from the human's typed
+prompts in each seat's transcript and from records in each writer's own `presence.jsonl`, and it ends 15 minutes
+after the last prompt there.
+
+What changes for a machine:
+- While a seat holds a live mark, `follow`, `request refresh` and `request down` for it are refused, and the runner
+  refuses a queued one when it takes it up. Before, the runner held such a request for 5 minutes after the human's
+  last prompt and then ran it. That hold stays, and now acts once the mark has moved or ended. A request that waited
+  for it before is refused now, so ask again after the mark has ended.
+- `--human-ok`, from a requester in `request-any`, passes the mark. On `follow` the one flag passes the handoff's
+  `held:` line too, and the line it prints names each guard it passed.
+- `fleet-canonicals status` shows `present Nm` on the live seat's line. A `refresh` or `down` typed in a terminal is
+  never refused by the mark, and prints a line.
+- Skills `running-the-fleet` and `parking-and-handoff` say when a seat clears its own mark: when the human orders its
+  park or says he is leaving.
+
+---
+
 ## 2026-12-19 (`mutant-text-check`: a commit-time check that each mutant's text is still in its tool)
 
 Nothing to do after the apply. A new tool, `~/.local/bin/mutant-text-check`, reads a repository's

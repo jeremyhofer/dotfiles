@@ -107,4 +107,5 @@ an edge the page does not cover. Headings follow the page's. Path:
   does not negate it ("the human is not working live with this seat" is followed), until it is passed
   `--human-ok`, which the hub passes only on the human's OK. The hub then asks the human before acting
   on the park. `fleet-canonicals status` shows each live seat's `user-active` age (the last prompt a
-  human typed to it) for a seat that has not said.
+  human typed to it) for a seat that has not said. A seat that holds a live
+  presence mark (`status` shows `present Nm`) is refused by `follow` too; the same `--human-ok` passes both.
