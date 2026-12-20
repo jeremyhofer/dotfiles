@@ -88,7 +88,9 @@ as a directory; the reference pages say so. `mutant-text-check --help` now print
 
 Nothing to do after the apply. New tool `local-context-sync` writes `CLAUDE.local.md` at the root of
 Git clones from texts in `~/.dotlocal/local-context/`, where a text's path below that folder is the
-file's path below home. It writes only where the clone ignores the name and Git does not track it, and
+file's path below home. It writes only where the clone's own ignore files (`.gitignore`, `.git/info/exclude`; no global or per-user
+ignore file counts) ignore the name and Git does not track it, so each clone needs the line `CLAUDE.local.md`
+added to its `.git/info/exclude` once, and
 only over nothing or its own unchanged last write; anything else is left with one line and exit 1. It
 refuses a clone whose root holds a `.chezmoi*` entry (a chezmoi source checkout, where the file would be
 deployed to the home folder) and any path with a link in a folder from home down to the clone. It replaces

@@ -49,7 +49,10 @@ class Env:
                     "LOCAL_CONTEXT_SYNC_TEXTS": str(self.texts),
                     "LOCAL_CONTEXT_SYNC_STATE": str(self.state),
                     "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
-        env.update(extra)
+        env.update({k: v for k, v in extra.items() if v is not None})
+        for k, v in extra.items():
+            if v is None:
+                env.pop(k, None)
         return env
 
     def run(self, *args, **extra):
@@ -816,6 +819,63 @@ def test_a_read_only_state_folder_means_no_clone_gets_a_file(e):
     finally:
         e.state.chmod(0o755)
     assert not (a / NAME).exists() and not (b / NAME).exists()
+
+
+
+# --- the ignore check counts only the clone's own ignore files -----------------------------------
+
+def outside_global(e):
+    """A global config whose core.excludesFile lists the name; returns its path."""
+    ex = e.tmp / "global-excludes"
+    ex.write_text(f"{NAME}\n")
+    cfg = e.tmp / "global-config"
+    cfg.write_text(f"[core]\n\texcludesFile = {ex}\n")
+    return cfg
+
+
+def outside_xdg(e):
+    """The default per-user ignore file, under HOME with XDG_CONFIG_HOME unset; returns the env."""
+    d = e.home / ".config" / "git"
+    d.mkdir(parents=True)
+    (d / "ignore").write_text(f"{NAME}\n")
+    return {"HOME": str(e.home), "XDG_CONFIG_HOME": None}
+
+
+def test_a_name_listed_only_in_a_global_excludes_file_gets_nothing(e):
+    c = e.clone(ignore=None)
+    e.text()
+    out = failed(e.run(GIT_CONFIG_GLOBAL=str(outside_global(e))), str(c), "does not ignore", ".git/info/exclude")
+    assert len(out.splitlines()) == 1
+    assert not (c / NAME).exists()
+
+
+def test_a_name_listed_only_in_the_default_xdg_ignore_gets_nothing(e):
+    c = e.clone(ignore=None)
+    env = outside_xdg(e)
+    e.text()
+    out = failed(e.run(**env), str(c), "does not ignore", ".git/info/exclude")
+    assert len(out.splitlines()) == 1
+    assert not (c / NAME).exists()
+
+
+def test_the_tools_own_file_is_removed_when_only_outside_files_ignore_the_name(e):
+    c = e.clone()
+    e.text()
+    assert e.run().returncode == 0
+    (c / ".gitignore").unlink()
+    out = failed(e.run(GIT_CONFIG_GLOBAL=str(outside_global(e))), str(c), "removed")
+    assert len(out.splitlines()) == 1
+    assert not (c / NAME).exists()
+
+
+def test_a_name_listed_only_in_the_clones_info_exclude_is_written(e):
+    c = e.clone(ignore=None)
+    (c / ".git" / "info").mkdir(exist_ok=True)
+    (c / ".git" / "info" / "exclude").write_text(f"{NAME}\n")
+    e.text()
+    r = e.run()
+    assert r.returncode == 0, r.stderr
+    assert (c / NAME).read_text() == "rule one\n"
 
 
 if __name__ == "__main__":

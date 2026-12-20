@@ -19,8 +19,10 @@ A FILE IS WRITTEN ONLY WHERE ALL OF THESE HOLD.
      --show-toplevel` names the folder), no folder from home down to it is a link, and its root holds
      no entry whose name starts `.chezmoi` (a chezmoi source checkout: `chezmoi apply` would deploy
      the file to the home folder).
-  2. `git check-ignore` says the clone ignores the path, and Git does not track it (a tracked file
-     and a negated ignore line both answer no).
+  2. `git check-ignore` says the clone's own ignore files (`.gitignore` files and `.git/info/exclude`;
+     no global or per-user ignore file counts) ignore the path, and Git does not track it (a tracked
+     file and a negated ignore line both answer no). A clone that needs the name ignored has the
+     line `CLAUDE.local.md` added to its `.git/info/exclude`.
   3. Nothing stands at the path, or the tool's own last write stands there unchanged: a regular file
      (never a link) whose SHA-256 is the one recorded at the last write.
 The file is created with O_EXCL and O_NOFOLLOW. The tool's own file is replaced by a rename: the new
@@ -194,10 +196,13 @@ def git_env():
     return env
 
 
-def git(clone, *args):
+def git(clone, *args, env=None, config=()):
+    cmd = ["git", "-c", "core.fsmonitor=false"]
+    for c in config:
+        cmd += ["-c", c]
     try:
-        p = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", clone] + list(args),
-                           env=git_env(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        p = subprocess.run(cmd + ["-C", clone] + list(args),
+                           env=env or git_env(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                            stderr=subprocess.PIPE, timeout=60)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise GitFailed(str(e))
@@ -230,7 +235,15 @@ def is_tracked(clone):
 
 
 def is_ignored(clone):
-    p = git(clone, "check-ignore", "-q", "--", NAME)
+    """True when the clone's own ignore files (`.gitignore`, `.git/info/exclude`) ignore the name.
+
+    No global or per-user ignore file counts: a Git run under another HOME would not see it, and
+    would list the file as untracked. Git reads $XDG_CONFIG_HOME/git/ignore even with no global
+    config, so core.excludesFile is also emptied on the command line."""
+    env = git_env()
+    env["GIT_CONFIG_GLOBAL"] = os.devnull
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    p = git(clone, "check-ignore", "-q", "--", NAME, env=env, config=("core.excludesFile=" + os.devnull,))
     if p.returncode == 0:
         return True
     if p.returncode == 1:
@@ -396,7 +409,7 @@ def sync_text(home, rel, data, rec):
         fail_line(clone, "Git tracks %s; left alone" % NAME)
         return False
     if not ignored:
-        return refuse_clone(clone, path, rel, recorded, state, rec, "Git does not ignore %s" % NAME)
+        return refuse_clone(clone, path, rel, recorded, state, rec, "Git does not ignore %s in this clone; add the line %s to .git/info/exclude" % (NAME, NAME))
     if state == "foreign":
         fail_line(clone, "%s is not the tool's file or was edited since the last write; left alone" % NAME)
         return False

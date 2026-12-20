@@ -958,9 +958,11 @@ name, a regular file, ten lines) and writes nothing.
 
 `local-context-sync` writes a file only where the folder is the root of a Git clone, no folder from home
 down to it is a link, the root holds no entry whose name starts `.chezmoi`, `git check-ignore` says the
-clone ignores the path, and nothing stands there but the tool's own last write, unchanged (a content hash
-in its record, a regular file, never a link). The clone must ignore the name itself, for example through
-`.git/info/exclude`; the tool never edits an ignore file. A `.chezmoi*` entry marks a chezmoi source
+clone's own ignore files ignore the path, and nothing stands there but the tool's own last write, unchanged
+(a content hash in its record, a regular file, never a link). Only the clone's `.gitignore` files and
+`.git/info/exclude` count: the check runs with no global or per-user ignore file, because a Git run under
+another HOME would not see one and would list the file as untracked. Each clone needs the line
+`CLAUDE.local.md` added to its `.git/info/exclude` once; the tool never edits an ignore file. A `.chezmoi*` entry marks a chezmoi source
 checkout, where a `CLAUDE.local.md` would be deployed to the home folder and read by every session, so
 the tool refuses it. A link above the clone could lead a text for one path into another clone, so it is
 refused too. Where the folder is not a clone it writes nothing and prints nothing. A path Git does not
