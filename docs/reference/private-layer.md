@@ -958,27 +958,42 @@ name, a regular file, ten lines) and writes nothing.
 
 `local-context-sync` writes a file only where the folder is the root of a Git clone, no folder from home
 down to it is a link, the root holds no entry whose name starts `.chezmoi`, `git check-ignore` says the
-clone's own ignore files ignore the path, and nothing stands there but the tool's own last write, unchanged
-(a content hash in its record, a regular file, never a link). Only the clone's `.gitignore` files and
-`.git/info/exclude` count: the check runs with no global or per-user ignore file, because a Git run under
-another HOME would not see one and would list the file as untracked. Each clone needs the line
-`CLAUDE.local.md` added to its `.git/info/exclude` once; the tool never edits an ignore file. A `.chezmoi*` entry marks a chezmoi source
-checkout, where a `CLAUDE.local.md` would be deployed to the home folder and read by every session, so
-the tool refuses it. A link above the clone could lead a text for one path into another clone, so it is
-refused too. Where the folder is not a clone it writes nothing and prints nothing. A path Git does not
-ignore, a file Git tracks, a foreign file (made by hand, edited since the last write, or a link), a
-refused path and a Git failure each leave the file and fail the run, with one line naming the clone;
-the tool's own unchanged file is removed first where the path is not ignored or the clone is refused for
-a `.chezmoi*` entry. Where Git tracks the tool's own unchanged file, the file is kept, its record entry stays, and the line says the index holds the tool's private text. A text that leaves the folder has the tool's unchanged file removed. One clone's
+clone's own ignore files ignore the path, and nothing stands there but the tool's own last write,
+unchanged (a content hash in its record, a regular file, never a link). Only the clone's `.gitignore`
+files and its `info/exclude` count. The check runs with no global or per-user ignore file, because a Git
+run under another HOME would not see one and would list the file as untracked. Each clone needs the line
+`CLAUDE.local.md` added to the clone's `info/exclude` (`git rev-parse --git-path info/exclude`, which names
+the real file in a linked worktree) once; the tool never edits an ignore file. `info/exclude` keeps the
+file out of Git only. A packaging tool that reads `.gitignore` alone, such as npm, or a container build
+context, can still pick it up.
+
+A `.chezmoi*` entry marks a chezmoi source checkout, where a `CLAUDE.local.md` would be deployed to the
+home folder and read by every session, so the tool refuses it. A link above the clone could lead a text
+for one path into another clone, so it is refused too. Where the folder is not a clone it writes nothing
+and prints nothing. A path Git does not ignore, a file Git tracks, a foreign file (made by hand, edited
+since the last write, or a link), a refused path and a Git failure each leave the file and fail the run,
+with one line naming the clone. The tool's own unchanged file is removed first where the path is not
+ignored or the clone holds a `.chezmoi*` entry. It never removes a file Git tracks: where Git tracks the
+tool's own unchanged file, the file stays, its record entry stays, and the line says the index holds the
+tool's private text. A text that leaves the folder has the tool's unchanged file removed. One clone's
 failure does not stop the others.
 
-The tool replaces its own file by a rename of a temporary file from the clone's Git folder, after
-checking that the path still holds the inode and hash it read, and unlinks only the inode it hashed; a
-file swapped in between is left and fails the run. A record entry whose file stands is kept while its
-clone is absent, so the file is still the tool's when the clone returns. A run holds `record.lock` in the
-record's folder and a second run waits up to 30 seconds, then fails. Creating and locking that file
-proves the folder is writable before any clone is written; in a sandbox that cannot write it, the run
-stops with one line.
+The tool replaces its own file by a rename of a temporary file from the clone's Git folder. It checks
+that the path still holds the inode and hash it read, and unlinks only the inode it hashed. A file
+swapped in between is left and fails the run. These checks narrow the window for a swap between the check
+and the write; they do not close it. A record entry whose file stands is kept while its clone is absent,
+so the file is still the tool's when the clone returns. A record whose shape is wrong, or whose key is
+absolute, holds a `..` component or does not end in `/CLAUDE.local.md`, is refused and nothing is done.
+A run holds `record.lock` in the record's folder, and a second run waits up to 30 seconds, then fails.
+`LOCAL_CONTEXT_SYNC_LOCK_WAIT` overrides the wait; a value that is not a finite number of 0 or more is a
+usage error (exit 2). With the lock held, the tool creates and removes a probe file in the folder and
+replaces `record.json` by its own content, so a folder that cannot be written stops the run with one
+line before any clone is written. If a record save fails during the run, the tool writes no further
+clone.
+
+Known limits. A clone whose Git folder is on another filesystem than its root cannot have its file
+rewritten, because the rename fails; the run fails with a line and leaves the file. Chezmoi detection
+reads only the `.chezmoi*` names at the clone's root.
 
 The record of last writes is `${XDG_STATE_HOME:-~/.local/state}/local-context-sync/record.json`.
 No sandbox write grant covers it, so a session cannot mark its own edit as the tool's.

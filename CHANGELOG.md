@@ -86,21 +86,25 @@ as a directory; the reference pages say so. `mutant-text-check --help` now print
 
 ## 2026-12-20 (local-context-sync: private CLAUDE.local.md files written into clones)
 
-Nothing to do after the apply. New tool `local-context-sync` writes `CLAUDE.local.md` at the root of
-Git clones from texts in `~/.dotlocal/local-context/`, where a text's path below that folder is the
-file's path below home. It writes only where the clone's own ignore files (`.gitignore`, `.git/info/exclude`; no global or per-user
-ignore file counts) ignore the name and Git does not track it, so each clone needs the line `CLAUDE.local.md`
-added to its `.git/info/exclude` once, and
-only over nothing or its own unchanged last write; anything else is left with one line and exit 1. It
-refuses a clone whose root holds a `.chezmoi*` entry (a chezmoi source checkout, where the file would be
-deployed to the home folder) and any path with a link in a folder from home down to the clone. It replaces
-its own file by a rename after re-checking the inode and hash, keeps a record entry while its file stands,
-and holds a lock (`record.lock`) for the run, which also proves the record's folder is writable before any
-clone is written. The record of its writes is in `~/.local/state/local-context-sync/`. `context-footprint` now counts
-`CLAUDE.local.md` (and its imports) beside each `CLAUDE.md` in the chain, so a machine whose clones carry
-one reads a larger total. A layer that wants the feature adds its texts and an apply step that runs the
-tool; see `docs/reference/private-layer.md`. The base's `.chezmoiignore` now lists `CLAUDE.local.md`, so a
-hand-made file at the checkout's root is never deployed to home. Not ACTION: without texts the tool does nothing.
+**ACTION if a private layer wants private `CLAUDE.local.md` texts in clones.** Add `CLAUDE.local.md` to
+the layer's root `.chezmoiignore`, so a file of that name at its checkout's root is never deployed to home.
+Before a text can be written, add the line `CLAUDE.local.md` to each target clone's own `info/exclude`
+(`git rev-parse --git-path info/exclude` names it, also in a linked worktree). The tool counts only the
+clone's own ignore files, so a global ignore file does not satisfy it. Without texts the tool does nothing.
+
+New tool `local-context-sync` writes `CLAUDE.local.md` at the root of Git clones from texts in
+`~/.dotlocal/local-context/`, where a text's path below that folder is the file's path below home. It
+writes only where the clone's own ignore files (`.gitignore` files and `info/exclude`) ignore the name and
+Git does not track it, and only over nothing or its own unchanged last write; anything else is left with
+one line and exit 1. It refuses a clone whose root holds a `.chezmoi*` entry (a chezmoi source checkout,
+where the file would be deployed to home) and any path with a link in a folder from home down to the clone.
+It never removes a file Git tracks. It replaces its own file by a rename after re-checking the inode and
+hash, which narrows the window for a swap but does not close it. It keeps a record entry while its file
+stands, and holds a lock (`record.lock`) for the run. The lock also proves the record's folder is writable
+before any clone is written. The record of its writes is in `~/.local/state/local-context-sync/`.
+`context-footprint` now counts `CLAUDE.local.md` (and its imports) beside each `CLAUDE.md` in the chain, so
+a machine whose clones carry one reads a larger total. The base's own `.chezmoiignore` and the overlay
+skeleton's now list `CLAUDE.local.md`. See `docs/reference/private-layer.md`.
 
 ---
 
