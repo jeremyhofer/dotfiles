@@ -1311,9 +1311,11 @@ def prim_session_launch(a) -> int:
     if a.worktree:
         args += ["--worktree", a.worktree]
     if a.allow:
-        args += ["--allowedTools", *a.allow]
-    # The prompt always follows `--`: --add-dir and --allowedTools take several values and would
-    # take a prompt after them for one more.
+        # One value, comma-joined: Claude Code 2.1.333 stops a launch on some lists given as
+        # several values.
+        args += ["--allowedTools", ",".join(a.allow)]
+    # The prompt always follows `--`: --add-dir takes several values and would take a prompt
+    # after it for one more.
     args += ["--", a.prompt]
     # Recorded before the call, so a launch interrupted half way is still found by its name.
     ledger_append({"kind": "session", "name": name, "display": display, "cwd": str(cwd),

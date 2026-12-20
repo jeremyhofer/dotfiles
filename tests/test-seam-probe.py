@@ -550,13 +550,16 @@ def test_launch_argument_shapes(fake, regime, tmp_path):
     (src / "private_dot_local/bin").mkdir(parents=True)
     (src / sp.CANDIDATE_HOOK).write_text("#!/bin/sh\n")
     body = LAUNCH + (f'"$sp" session launch s1 --regime {regime} --cwd "$repo" --add-dir "$repo" '
-                     f'--allow Bash --candidate-source {src} -- "--not a flag"\n"$sp" verdict FAIL x\n')
+                     f'--allow Bash --allow "Read,Edit" --candidate-source {src} -- "--not a flag"\n"$sp" verdict FAIL x\n')
     make_suite(fake, {"c": (body, f'"{regime}"')})
     tool(fake, "run", "s", "--yes")
     (launch,) = [c for c in calls(fake) if "--bg" in c["argv"]]
     a = launch["argv"]
     assert a[-2:] == ["--", "--not a flag"], a
     assert a[a.index("--model") + 1] == "haiku" and "--add-dir" in a[:a.index("--")]
+    # Claude Code 2.1.333 stops a launch on some lists given as several values: one value, comma-joined.
+    i = a.index("--allowedTools")
+    assert a[i + 1] == "Bash,Read,Edit" and a[i + 2].startswith("--"), a
     if regime == "real":
         assert "--setting-sources" not in a and "--settings" not in a and launch["project_settings"] is None
     else:
