@@ -60,13 +60,15 @@ Skill `running-the-fleet` says to run it at each wake.
 ## 2026-12-20 (`fleet-readout week` reports on a register in the new form; `register intent` and `parts`)
 
 Nothing to do after the apply. `fleet-readout week` gains an eighth section for each register in the new
-form (an entry as a folder holding `state.md`). It compares the register at two commits, the last dated at
-or before the window's end and the last dated before its start. It prints the entries closed and opened,
-the parts finished, the started work that no commit changed in 14 days, the work done ahead of the order in
-`INTENT.md`, and, for a register that changed, its Now group with the question whether it is still right.
-It prints no count of tasks. A register in today's form prints what it printed before, with no eighth
-section. The Friction and Provisional decisions sections now also read `friction.md` and `history/<date>.md`
-in each entry folder.
+form (an entry as a folder holding `state.md`). It compares the register at two commits: the last dated at
+or before the window's end and the last dated before its start. It prints the entries closed and opened and
+the parts finished. It prints the started work that no commit changed in 14 days. It prints the work done
+ahead of the order in `INTENT.md`. For a register that changed, it prints the Now group and asks whether
+it is still right.
+
+The section prints no count of tasks. A register in today's form prints what it printed before, with no
+eighth section. The Friction and Provisional decisions sections now also read `friction.md` and
+`history/<date>.md` in each entry folder.
 
 `register` gains what the report reads. `list --json` gives an entry folder a `parts` list, with each part's
 status and each task's id and state. `intent [--json]` prints the ids under each group of `INTENT.md`.
