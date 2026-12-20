@@ -997,5 +997,48 @@ def test_a_wrongly_shaped_record_is_refused_and_not_treated_as_empty(e, doc):
     assert (e.state / "record.json").read_text() == doc
 
 
+
+# --- record keys, the worktree exclude path, the lock wait ----------------------------------------
+
+@pytest.mark.parametrize("key", ["/abs/repo/CLAUDE.local.md", "w/../x/CLAUDE.local.md", "w/repo/other.md",
+                                 "CLAUDE.local.md", "../x/CLAUDE.local.md"])
+def test_a_record_key_that_is_not_a_relative_text_path_is_refused(e, key):
+    c = e.clone()
+    e.text()
+    e.state.mkdir()
+    doc = '{"version": 1, "files": {"%s": "abc"}}' % key
+    (e.state / "record.json").write_text(doc)
+    out = failed(e.run(), "record", "nothing done")
+    assert len(out.splitlines()) == 1
+    assert not (c / NAME).exists()
+    assert (e.state / "record.json").read_text() == doc
+
+
+def test_the_failure_line_names_the_real_exclude_file_of_a_worktree(e):
+    main = e.clone("w/main", ignore=None)
+    (main / "f").write_text("x")
+    e.git(main, "add", "f")
+    e.git(main, "commit", "-q", "-m", "one")
+    wt = e.home / "w" / "wt"
+    e.git(main, "worktree", "add", "-q", str(wt))
+    assert (wt / ".git").is_file()
+    e.text("w/wt")
+    out = failed(e.run(), str(wt))
+    real = os.path.realpath(main / ".git" / "info" / "exclude")
+    assert real in out or str(main / ".git" / "info" / "exclude") in out
+    assert str(wt / ".git" / "info" / "exclude") not in out
+    assert not (wt / NAME).exists()
+
+
+@pytest.mark.parametrize("wait", ["nan", "inf", "-1", "-0.5", "soon", "1e999"])
+def test_a_bad_lock_wait_is_a_usage_error(e, wait):
+    c = e.clone()
+    e.text()
+    r = e.run(LOCAL_CONTEXT_SYNC_LOCK_WAIT=wait)
+    assert r.returncode == 2, (r.returncode, r.stderr)
+    assert "LOCK_WAIT" in r.stderr and len(r.stderr.strip().splitlines()) == 1
+    assert not (c / NAME).exists()
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q", *sys.argv[1:]]))

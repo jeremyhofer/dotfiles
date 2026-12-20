@@ -68,6 +68,7 @@ import errno
 import fcntl
 import hashlib
 import json
+import math
 import os
 import stat
 import subprocess
@@ -192,6 +193,10 @@ class Record(object):
         files = doc.get("files") if isinstance(doc, dict) else None
         if not isinstance(files, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in files.items()):
             raise ValueError("%s is not a record of this tool" % self.path)
+        for k in files:
+            parts = k.split("/")
+            if k.startswith("/") or ".." in parts or not k.endswith("/" + NAME):
+                raise ValueError("%s holds the key %r, which is not a text path below home" % (self.path, k))
         self.files = files
 
     def save(self):
@@ -250,6 +255,15 @@ def git_dir(clone):
     if p.returncode != 0:
         raise GitFailed("git rev-parse --absolute-git-dir failed")
     return p.stdout.decode("utf-8", "replace").rstrip("\n")
+
+
+def exclude_file(clone):
+    """The absolute path of the clone's info/exclude (a linked worktree's `.git` is a file)."""
+    p = git(clone, "rev-parse", "--git-path", "info/exclude")
+    out = p.stdout.decode("utf-8", "replace").rstrip("\n") if p.returncode == 0 else ""
+    if not out:
+        return "the clone's info/exclude"
+    return os.path.normpath(os.path.join(clone, out))
 
 
 def is_tracked(clone):
@@ -439,7 +453,7 @@ def sync_text(home, rel, data, rec):
         fail_line(clone, "%s; nothing written" % e)
         return False
     if not ignored:
-        return refuse_clone(clone, path, rel, recorded, state, rec, "Git does not ignore %s in this clone; add the line %s to .git/info/exclude" % (NAME, NAME))
+        return refuse_clone(clone, path, rel, recorded, state, rec, "Git does not ignore %s in this clone; add the line %s to %s" % (NAME, NAME, exclude_file(clone)))
     if state == "foreign":
         fail_line(clone, "%s is not the tool's file or was edited since the last write; left alone" % NAME)
         return False
@@ -523,16 +537,24 @@ class LockFailed(Exception):
     pass
 
 
+def lock_wait():
+    """The seconds a run waits for the lock. Raises ValueError for anything but a finite number >= 0."""
+    raw = os.environ.get("LOCAL_CONTEXT_SYNC_LOCK_WAIT")
+    if not raw:
+        return LOCK_WAIT
+    wait = float(raw)
+    if not math.isfinite(wait) or wait < 0:
+        raise ValueError(raw)
+    return wait
+
+
 def take_lock(folder):
     """Create the record's folder, then lock `record.lock` there for the rest of the run.
 
     Once the lock is held, a probe file is created and removed in the folder and record.json is
     replaced by its own content, so no clone is written when the record cannot be saved.
     Returns the open file; closing it releases the lock."""
-    try:
-        wait = float(os.environ.get("LOCAL_CONTEXT_SYNC_LOCK_WAIT") or LOCK_WAIT)
-    except ValueError:
-        wait = LOCK_WAIT
+    wait = lock_wait()
     try:
         os.makedirs(folder, exist_ok=True)
         f = open(os.path.join(folder, "record.lock"), "a")
@@ -641,6 +663,11 @@ def main(argv):
         sys.stdout.write(__doc__)
         return 0
     if not args:
+        try:
+            lock_wait()
+        except ValueError:
+            sys.stderr.write("%s: LOCAL_CONTEXT_SYNC_LOCK_WAIT must be a finite number of seconds, 0 or more\n" % PROG)
+            return 2
         return sync()
     if args[0] == "--check" and len(args) <= 2:
         return check(args[1] if len(args) == 2 else texts_dir())
