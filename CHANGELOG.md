@@ -34,16 +34,17 @@ Entries are newest first.
 
 ## 2026-12-20 (a presence mark refuses a seat's refresh or stop while the human is in that seat)
 
-Nothing to do after the apply: no private layer supplies anything new, and no session gains access (a seat
-writes its own request folder, which its launch already grants). `fleet-canonicals` has a new verb, `presence set
-<name>`, `presence clear <name>` and `presence show`, and a new flag, `--human-ok` on `request refresh` and
-`request down`. The mark says which seat the human is in, at most one. It is read each time, from the human's typed
-prompts in each seat's transcript and from records in each writer's own `presence.jsonl`, and it ends 15 minutes
-after the last prompt there.
+Nothing to do after the apply. No private layer supplies anything new, and no session gains access. A seat
+writes only its own request folder, which its launch already grants.
+
+`fleet-canonicals` has a new verb: `presence set <name>`, `presence clear <name>` and `presence show`. It has a
+new flag too, `--human-ok` on `follow`, `request refresh` and `request down`. The mark says which seat the human is in, at most one. It is read
+each time, from the human's typed prompts in each seat's transcript and from records in each writer's own
+`presence.jsonl`. It ends 15 minutes after the seat's last clock start, a typed prompt or a `set`.
 
 What changes for a machine:
-- While a seat holds a live mark, `follow`, `request refresh` and `request down` for it are refused, and the runner
-  refuses a queued one when it takes it up. Before, the runner held such a request for 5 minutes after the human's
+- While a seat holds a live mark, `follow`, `request refresh` and `request down` for it are refused. The runner
+  also refuses a queued one when it takes it up. Before, the runner held such a request for 5 minutes after the human's
   last prompt and then ran it. That hold stays, and now acts once the mark has moved or ended. A request that waited
   for it before is refused now, so ask again after the mark has ended.
 - `--human-ok`, from a requester in `request-any`, passes the mark. On `follow` the one flag passes the handoff's

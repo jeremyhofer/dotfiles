@@ -5516,3 +5516,22 @@ def test_presence_a_link_at_the_presence_file_reads_as_no_records_and_is_named(f
     (fleet.Q / "alpha-canonical" / "presence.jsonl").unlink()
     shutil.copy(target, fleet.Q / "alpha-canonical" / "presence.jsonl")
     assert _present(fleet, "alpha-canonical") == 1, fleet.fc("status").out
+
+
+def test_presence_a_hard_link_at_the_presence_file_reads_as_no_records_and_is_named(fleet):
+    # A second name for one file, made in the test's own folder: the reader takes a file with one link only,
+    # so a seat cannot hand another folder's records to the reader under its own name, and the writer refuses it.
+    target = fleet.T / "elsewhere.jsonl"
+    target.write_text(json.dumps({"verb": "set", "name": "alpha-canonical", "time": int(time.time()) - 60}) + "\n")
+    (fleet.Q / "alpha-canonical").mkdir(parents=True)
+    os.link(target, fleet.Q / "alpha-canonical" / "presence.jsonl")
+    assert _present(fleet, "alpha-canonical") is None and _show_head(fleet) == "presence: none", \
+        "a hard link reads as no records: %s" % _presence(fleet, "show").out
+    shown = _presence(fleet, "show").out
+    assert re.search(r"alpha-canonical/presence\.jsonl.*2 names for one file", shown), "show names the link: %s" % shown
+    before = target.read_text()
+    r = _presence(fleet, "set", "alpha-canonical", "--as", "alpha-canonical")
+    assert r.status == 1 and target.read_text() == before, "set refuses to write to a hard link (rc=%s): %s" % (r.status, r.out)
+    # The control: the second name gone, the same file with one link is read.
+    target.unlink()
+    assert _present(fleet, "alpha-canonical") == 1, fleet.fc("status").out
