@@ -218,7 +218,11 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     a seat's own kickoff is not counted). The seat that holds the presence mark
                     (`presence`, below) ends its line with `present Nm`, N the mark's age in whole
                     minutes. A live ad hoc session (`request adhoc`
-                    below) gets an ADHOC line, which does not change the exit status
+                    below) gets an ADHOC line, which does not change the exit status. A
+                    staged handoff not yet placed gets a `handoff UNPLACED` line; one a newer
+                    staged handoff names on its Supersedes line gets `handoff SUPERSEDED`,
+                    naming the newer, since `place` places both, oldest first. Either keeps
+                    the exit status nonzero, and the count line counts the UNPLACED ones
   up | start [--dry-run] [--stub [reason] | --force [reason]] [--all | name...]
                     launch MISSING sessions as the fleet record declares them, each behind the
                     handoff freshness gate below (compared against the seat's most recent
@@ -1865,13 +1869,29 @@ def cmd_status() -> int:
     handoffs_dir = config_value("FLEET_HANDOFFS_DIR", "handoffs")
     search = config_value("FLEET_HANDOFFS_SEARCH", "handoffs-search") or handoffs_dir
     orphans = unplaced_handoffs(search)
+    later = superseded_by(orphans)
     for o in orphans:
-        out("handoff UNPLACED  %s\n" % o)
+        if o in later:
+            out("handoff SUPERSEDED  %s  (by %s, also staged; place places both, oldest first)\n" % (o, later[o]))
+        else:
+            out("handoff UNPLACED  %s\n" % o)
     if orphans:
-        out("handoff UNPLACED  %d staged handoff(s) are machine-local only -- place them in %s\n"
-            % (len(orphans), handoffs_dir))
+        heads = len(orphans) - len(later)
+        out("handoff UNPLACED  %d staged handoff(s) are machine-local only -- place them in %s%s\n"
+            % (heads, handoffs_dir, "; %d superseded one(s) go with them" % len(later) if later else ""))
         unhealthy = 1
     return unhealthy
+
+
+def superseded_by(orphans: list) -> dict:
+    """{older: newer} for each unplaced staged handoff that a newer unplaced staged one names on its Supersedes
+    line. `place` places both, oldest name first, so the older is not a second handoff that counts."""
+    later: dict = {}
+    for n in orphans:
+        for p in predecessors(staging_dir() + "/" + n):
+            if p != n and p in orphans:
+                later.setdefault(p, n)
+    return later
 
 
 def adhoc_lines(rows) -> list:

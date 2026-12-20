@@ -30,7 +30,7 @@ Open this when you are the hub, or you place, repair or re-stamp a pointer. Path
   pointer on the staging copy and parks normally; the successor resolves it and reads it. What lags is
   only the committed copy, and `$FLEET_STATE` is machine-local and backed up nowhere, so the handoff
   says it is still staged. `fleet-canonicals status` lists each one as `handoff UNPLACED` until it is
-  placed.
+  placed, or as `handoff SUPERSEDED` where a newer staged handoff names it as its predecessor.
 - **A stub is a resolved predecessor.** After `init`, or `down` or `refresh` with `--stub`, the pointer
   names a generated stub under `$FLEET_STATE/stub-handoffs/`, which is never placed. The next handoff
   names the stub as its predecessor, and `place` finds it there, so it is not a `BROKEN-CHAIN`. A
