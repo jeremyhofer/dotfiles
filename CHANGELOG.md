@@ -57,13 +57,15 @@ An optional `~/.dotlocal/sandbox-route-scan/expected` lists findings to leave ou
 Skill `running-the-fleet` says to run it at each wake.
 
 ---
+
 ## 2026-12-20 (`fleet-readout week` reports on a register in the new form; `register intent` and `parts`)
 
 Nothing to do after the apply. `fleet-readout week` gains an eighth section for each register in the new
 form (an entry as a folder holding `state.md`). It compares the register at two commits: the last dated at
 or before the window's end and the last dated before its start. It prints the entries closed and opened and the
 parts finished. It also prints the started work that no commit changed in 14 days, and the work done
-ahead of the order in `INTENT.md`. For a register that changed, it prints the Now group and asks whether it is still right.
+ahead of the order in `INTENT.md`. For a register that changed, it prints the Now group and asks
+whether it is still right. With no `INTENT.md` at the end commit it says so instead.
 
 The section prints no count of tasks. A register in today's form prints what it printed before, with no
 eighth section. The Friction and Provisional decisions sections now also read `friction.md` and

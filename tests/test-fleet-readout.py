@@ -2730,6 +2730,21 @@ def test_nf_the_idle_span_ends_at_the_window_end_so_a_later_commit_does_not_coun
 
 
 @needs_yq
+@pytest.mark.parametrize("when, idle", [("2026-11-23T09:00:00+0000", True),
+                                        ("2026-11-23T09:00:01+0000", False)])
+def test_nf_a_commit_exactly_336_hours_before_the_window_end_leaves_the_entry_idle(nfw, when, idle):
+    # The window ends 2026-12-07T09:00Z. The span is `end - 336 h < commit <= end`: its start is excluded.
+    nf_entry(nfw.repo, "ABC-0001", "active", title="Edge", parts={1: ("active", [nf_task("ABC-0001", 1, 1)])})
+    nf_commit(nfw.repo, NF_START)
+    note = nfw.repo / "docs/register/ABC-0001/part-1.md"
+    note.write_text(note.read_text() + "\nnote\n")
+    nf_commit(nfw.repo, when)
+    got = nf_week(nfw)["lines"]
+    assert (got["Idle started entries"] == ["ABC-0001: Edge"]) is idle
+    assert (got["Idle started parts"] == ["ABC-0001.1"]) is idle
+
+
+@needs_yq
 def test_nf_an_entry_under_the_archive_is_counted_nowhere(nfw):
     nf_entry(nfw.repo, "ABC-0001", "queued")
     nf_intent(nfw.repo, later=["ABC-0001"])
@@ -2798,6 +2813,27 @@ def test_nf_a_changed_register_with_an_empty_now_says_so(nfw):
     asks = [b["text"] for b in sec(nfw.wdata(), "newform") if b["kind"] == "text"
             and b["text"].startswith("Is Now still right?")]
     assert asks == ["Is Now still right? The Now group is empty."]
+
+
+@needs_yq
+def test_nf_a_changed_register_with_no_order_at_the_end_commit_says_there_is_no_now_group(nfw):
+    nf_entry(nfw.repo, "ABC-0001", "queued")
+    nf_intent(nfw.repo, now=["ABC-0001"])
+    nf_commit(nfw.repo, NF_START)
+    nf_entry(nfw.repo, "ABC-0001", "queued", title="Renamed")
+    (nfw.repo / "docs/register/INTENT.md").unlink()
+    nf_commit(nfw.repo, NF_END)
+    r = nf_week(nfw)
+    assert r["now"] is None
+    assert ("The register has no order: INTENT.md is absent at the end commit, so there is no Now "
+            "group to ask about.") in r["notes"]
+
+
+@needs_yq
+def test_nf_a_register_that_did_not_change_and_has_no_order_prints_no_now_line(nfw):
+    nf_entry(nfw.repo, "ABC-0001", "queued")
+    nf_commit(nfw.repo, NF_START)
+    assert not any("Now group" in n for n in nf_week(nfw)["notes"])
 
 
 @needs_yq
@@ -2989,6 +3025,20 @@ def test_nf_friction_and_provisional_decisions_still_print_for_a_register_in_the
         ["ABC-0001: Friction", "nf", "2026-12-06", "11:30 a Provisional line too.", "-"],
         ["ABC-0050: Old form beside", "nf", "2026-12-06", "provisional, from the old form.", "-"],
         ["backups", "nf", "2026-12-06", "ABC-DR-0031: The backup runs at 02:00", "nf-canonical"]]
+
+
+@needs_yq
+def test_nf_a_register_that_the_register_tool_cannot_read_is_unreadable_in_friction_and_provisional(nfw):
+    nf_entry(nfw.repo, "ABC-0001", "standing", title="Friction")
+    nf_commit(nfw.repo, NF_START)
+    # `register list --json` fails on the working tree and works on the copies of past commits.
+    write_script(nfw.bin, "register",
+                 'case "$2" in %s/*) echo "register is broken" >&2; exit 2;; esac\nexec %s "$@"\n'
+                 % (nfw.devel, BIN / "executable_register"))
+    d = nfw.wdata()
+    want = "unreadable: %s: register list --json exited 2: register is broken" % (nfw.repo / "docs/register")
+    for sid in ("friction", "provisional"):
+        assert {"kind": "text", "text": want} in sec(d, sid), sid
 
 
 # --- usage errors -------------------------------------------------------------------------------

@@ -192,7 +192,8 @@ need it, which print `unreadable: <what>: <why>`. --apply FILE (repeatable) is a
                                        commit a note says the register has no order and none is named.
                 Is Now still right?    only for a register that changed (a file under it, the archive
                                        left out, differs between the two commits): the Now group at
-                                       the end commit, each id with its title and status.
+                                       the end commit, each id with its title and status. With no
+                                       INTENT.md at the end commit a note says there is no Now group.
               A final slot is the director's reasons. The two commits: the end commit is the last one
               `HEAD` reaches dated at or before the window's end, the start commit the last dated
               before its start (ties: the one `git log` lists first). With no end commit a note says so
@@ -2105,19 +2106,23 @@ FRICTION_LINE = re.compile(r"^\s*\d+\.\s+\[( |x|X)\]\s*(.*)$")
 HISTORY_FILE = re.compile(r"(\d{4}-\d{2}-\d{2})\.md$")
 
 
-def _entry_folders(repo):
+def _entry_folders(repo, bad=None):
     """[(id, title, folder path)] of the entry folders of the working-tree register, as `register list
-    --json` gives them (an entry with `parts`); [] when there are none or it cannot be read."""
+    --json` gives them (an entry with `parts`); [] when there are none. When `register` cannot read the
+    register, [] and one `unreadable: <register folder>: <why>` block is added to `bad` (if given)."""
     reg_dir = os.path.join(repo, "docs", "register")
     try:
         rows = _list_register(reg_dir) if os.path.isdir(reg_dir) else []
         return [(e["id"], e["title"] or "", os.path.join(reg_dir, e["id"]))
                 for e in rows if isinstance(e, dict) and "parts" in e]
-    except (CollectError, KeyError, TypeError):
+    except (CollectError, KeyError, TypeError) as exc:
+        if bad is not None:
+            bad.append(_unreadable(reg_dir, exc if isinstance(exc, CollectError)
+                                   else "unexpected data (%r)" % (exc,)))
         return []
 
 
-def _provisional_rows(proj, repo, dates):
+def _provisional_rows(proj, repo, dates, bad=None):
     """The provisional-decision rows of one repository: [topic, project, date, decision, decided by]."""
     first, last = dates
     rows = []
@@ -2143,7 +2148,7 @@ def _provisional_rows(proj, repo, dates):
             text = _clean(line.lstrip("-* ").strip())
             text = text if len(text) <= CELL_CAP else text[:CELL_CAP - 3] + "..."
             rows.append([_clean("%s: %s" % (eid, title)), _clean(proj), when, text, "-"])
-    for eid, title, folder in _entry_folders(repo):
+    for eid, title, folder in _entry_folders(repo, bad):
         hist = os.path.join(folder, "history")
         for name in sorted(os.listdir(hist)) if os.path.isdir(hist) else ():
             m = HISTORY_FILE.match(name)
@@ -2164,7 +2169,7 @@ def _provisional_blocks(src):
     rows, bad = [], []
     for proj, repo in src.repos:
         try:
-            rows += _provisional_rows(proj, repo, src.dates)
+            rows += _provisional_rows(proj, repo, src.dates, bad)
         except (OSError, UnicodeDecodeError) as exc:
             bad.append(_unreadable(repo, CollectError(str(exc))))
     rows.sort(key=lambda r: (r[0].lower(), r[1], r[2], r[3]))
@@ -2176,7 +2181,7 @@ def _provisional_blocks(src):
     return blocks + bad
 
 
-def _friction_items(repo):
+def _friction_items(repo, bad=None):
     """[(checked, text)] of the Friction entry of one repository's register, [] when it has none."""
     items = []
     for path in _md_files(os.path.join(repo, "docs", "register")):
@@ -2188,7 +2193,7 @@ def _friction_items(repo):
             m = ITEM_RE.match(line)
             if m:
                 items.append((m.group(1) != " ", _clean(m.group(2))))
-    for _eid, _title, folder in _entry_folders(repo):
+    for _eid, _title, folder in _entry_folders(repo, bad):
         path = os.path.join(folder, "friction.md")
         if os.path.isfile(path):
             with open(path, encoding="utf-8") as fh:
@@ -2209,7 +2214,7 @@ def _friction_blocks(src):
     twice, closed, seen, bad = [], [], {}, []
     for proj, repo in src.repos:
         try:
-            items = _friction_items(repo)
+            items = _friction_items(repo, bad)
         except (OSError, UnicodeDecodeError) as exc:
             bad.append(_unreadable(repo, CollectError(str(exc))))
             continue
@@ -2467,6 +2472,9 @@ def _newform_lines(S, E, changed, repo, start_sha, end_sha):
             blocks.append({"kind": "list", "items": group})
         else:
             blocks.append({"kind": "text", "text": "Is Now still right? The Now group is empty."})
+    elif moved:
+        blocks.append(_note("The register has no order: INTENT.md is absent at the end commit, so there is "
+                            "no Now group to ask about."))
     return blocks
 
 
