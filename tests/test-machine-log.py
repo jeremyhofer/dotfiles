@@ -46,7 +46,7 @@ SHOW_PROPS = ("Id,LoadState,ActiveState,SubState,UnitFileState,Result,ActiveEnte
 ISO = r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d"
 
 STUB = '''#!{py} -I
-import json, os, sys
+import json, os, sys, time
 HERE = os.path.dirname(os.path.abspath(__file__))
 fx = json.load(open(os.path.join(HERE, "fixture.json")))
 name = os.path.basename(sys.argv[0])
@@ -59,18 +59,31 @@ rest = [a for a in args if a != "--user"]
 if name == "journalctl":
     unit = [a.split("=", 1)[1] for a in rest if a.startswith("--unit=")]
     matches = [a.split("=", 1) for a in rest if not a.startswith("-") and "=" in a]
+    if fx.get("journal_sleep"):
+        time.sleep(fx["journal_sleep"])
+    if fx.get("stderr_bytes"):
+        sys.stderr.write("e" * fx["stderr_bytes"])
+        sys.stderr.flush()
     for e in fx.get("journal", {{}}).get(side, []):
         if unit and e.get("_UNIT") != unit[0]:
             continue
         if any(e.get(k) != v for k, v in matches):
             continue
         out = {{k: v for k, v in e.items() if k != "_UNIT"}}
+        if "--all" not in rest:  # real journalctl nulls a field over 4096 bytes without --all
+            out = {{k: (None if isinstance(v, str) and len(v.encode()) > 4096 else v) for k, v in out.items()}}
         sys.stdout.write(json.dumps(out) + "\\n")
     sys.exit(fx.get("journal_rc", 0))
 verb = next((a for a in rest if not a.startswith("-")), "")
+if verb in ("list-units", "list-unit-files"):
+    if fx.get("list_sleep"):
+        time.sleep(fx["list_sleep"])
+    if fx.get("list_rc", {{}}).get(side):
+        sys.exit(fx["list_rc"][side])
 if verb == "list-units":
     for n in fx.get("units", {{}}).get(side, []):
-        print(n + "   loaded active running Some description")
+        state = "inactive dead" if n in fx.get("inactive", {{}}).get(side, []) else "active running"
+        print(n + "   loaded " + state + " Some description")
 elif verb == "list-unit-files":
     for n in fx.get("files", {{}}).get(side, []):
         print(n + "   enabled   enabled")
@@ -96,6 +109,8 @@ class Box:
         self.stubs.mkdir()
         self.home = tmp / "home"
         self.home.mkdir()
+        self.evil = tmp / "evil-home"  # what the caller's HOME says; the tool must never use it
+        self.evil.mkdir()
         self.work = tmp / "work"
         self.work.mkdir()
         for n in ("journalctl", "systemctl"):
@@ -109,17 +124,20 @@ class Box:
                 src, count = re.subn(r'^%s = ".*"$' % const, '%s = "%s"' % (const, self.stubs / n),
                                      src, flags=re.M)
                 assert count == 1, (const, count)
+        src, count = re.subn(r"^ACCOUNT_HOME = _account_home\(\)$", 'ACCOUNT_HOME = "%s"' % self.home, src,
+                             flags=re.M)
+        assert count == 1, count  # the passwd lookup is replaced by this temp home
         self.tool = tmp / "machine-log"
         self.tool.write_text(src)
         self.tool.chmod(0o755)
 
-    def run(self, *args, env=None, cwd=None):
-        e = {"PATH": "/usr/bin:/bin", "HOME": str(self.home), "CLAUDE_CODE_SESSION_ID": "sess-1",
+    def run(self, *args, env=None, cwd=None, timeout=60):
+        e = {"PATH": "/usr/bin:/bin", "HOME": str(self.evil), "CLAUDE_CODE_SESSION_ID": "sess-1",
              "LD_PRELOAD": "libplanted.so", "PYTHONPATH": str(self.work), "PYTHONSTARTUP": "/x",
              "SECRET_TOKEN": "caller-env-secret"}
         e.update(env or {})
         return subprocess.run([str(self.tool), *args], capture_output=True, text=True, env=e,
-                              cwd=str(cwd or self.work), timeout=60)
+                              cwd=str(cwd or self.work), timeout=timeout)
 
     def calls(self, prog=None):
         p = self.stubs / "calls.jsonl"
@@ -131,6 +149,10 @@ class Box:
     def log(self):
         p = self.home / ".local" / "state" / "machine-log" / "calls.jsonl"
         return [json.loads(line) for line in p.read_text().splitlines()] if p.exists() else []
+
+
+def has_stack(out):
+    return all(ln in out for ln in STACK.splitlines())
 
 
 def entry(msg="hello", ts=1766000000000000, ident="prog", pid="42", **more):
@@ -189,7 +211,7 @@ def test_any_other_verb_or_shape_is_refused(box, args):
 def test_crash_list_prints_the_stack_trace(box):
     p = box.run("crashes", "7d")
     assert p.returncode == 0, p.stderr
-    assert STACK in p.stdout, p.stdout
+    assert has_stack(p.stdout), p.stdout
     assert re.search("^" + ISO, p.stdout, re.M), p.stdout
     for want in ("7", "prog", "/usr/bin/prog", "SIGSEGV", "prog.service"):
         assert want in p.stdout
@@ -226,7 +248,7 @@ def test_planted_secret_in_a_crash_record_never_appears(box):
     p = box.run("crashes", "boot")
     assert p.returncode == 0, p.stderr
     assert SECRET not in p.stdout + p.stderr and "made-up-7f3a" not in p.stdout + p.stderr
-    assert STACK in p.stdout
+    assert has_stack(p.stdout)
 
 
 # --- 3. the unit name ---------------------------------------------------------------------------
@@ -546,8 +568,9 @@ def test_no_journal_on_this_machine(tmp_path):
     b.tool.write_text(src)
     p = b.run("kernel", "boot")
     assert p.returncode == 2
-    assert len(p.stdout.strip().splitlines()) == 1
-    assert "no systemd journal on this machine" in p.stdout
+    lines = [ln for ln in p.stderr.splitlines() if "ld.so" not in ln]  # the planted loader variable's noise
+    assert lines == ["machine-log: there is no systemd journal on this machine"], p.stderr
+    assert p.stdout == ""
     assert b.log() and b.log()[0]["rc"] == 2
 
 
@@ -583,6 +606,415 @@ def test_the_call_log_path_is_written_out_in_the_source():
     # The grants suite reads the state paths a tool's source names; this one must be visible to it.
     assert "~/.local/state/machine-log/calls.jsonl" in TOOL.read_text()
 
+
+# --- review fixes: large fields, stderr, passwd home, the log's files, names, output ----------------
+
+BIG = "frame " * 1000  # 6000 bytes: journalctl nulls a field this long unless --all is given
+
+
+def test_every_journal_read_passes_all_and_a_long_stack_trace_survives(tmp_path):
+    fx = json.loads(json.dumps(BASE))
+    fx["journal"]["system"] = [crash(MESSAGE=BIG + "\nTAIL-OF-TRACE"),
+                               dict(entry(BIG + "LONG-UNIT-LINE"), _UNIT="sshd.service")]
+    b = Box(tmp_path, fx)
+    for args in (["crashes", "7d"], ["unit", "sshd.service", "7d"]):
+        p = b.run(*args)
+        assert p.returncode == 0, p.stderr
+        assert "TAIL-OF-TRACE" in p.stdout or "LONG-UNIT-LINE" in p.stdout, p.stdout
+    for c in b.calls("journalctl"):
+        assert "--all" in c["argv"], c["argv"]
+
+
+def test_a_child_writing_200kb_to_stderr_does_not_hang_the_tool(tmp_path):
+    fx = json.loads(json.dumps(BASE))
+    fx["stderr_bytes"] = 200000
+    b = Box(tmp_path, fx)
+    p = b.run("kernel", "boot", timeout=30)
+    assert p.returncode == 0 and "kernel line" in p.stdout, p.returncode
+    assert 0 < len(p.stderr) < 6000, len(p.stderr)  # only the first 4000 bytes are kept for display
+
+
+def test_a_journal_read_that_runs_too_long_is_killed_and_says_so(tmp_path):
+    fx = json.loads(json.dumps(BASE))
+    fx["journal_sleep"] = 30
+    b = Box(tmp_path, fx)
+    src = b.tool.read_text()
+    src, n = re.subn(r"^JOURNAL_TIMEOUT = 300$", "JOURNAL_TIMEOUT = 2", src, flags=re.M)
+    assert n == 1, n
+    b.tool.write_text(src)
+    t0 = time.time()
+    p = b.run("kernel", "boot", timeout=20)
+    assert time.time() - t0 < 15
+    assert p.returncode == 124 and "timed out" in p.stderr, (p.returncode, p.stderr)
+
+
+def test_home_comes_from_the_account_never_from_the_callers_environment(box):
+    box.run("kernel", "boot")
+    box.run("state", "both.service")
+    assert box.log(), "the call log must be under the account's home"
+    assert list(box.evil.iterdir()) == []
+    assert {c["env"]["HOME"] for c in box.calls()} == {str(box.home)}
+    src = TOOL.read_text()
+    assert re.search(r"pwd\.getpwuid\(os\.getuid\(\)\)\.pw_dir", src)
+    assert 'os.environ.get("HOME"' not in src and "expanduser" not in src
+    assert 'os.environ.get("CLAUDE_CODE_SESSION_ID"' in src
+
+
+def test_a_symlinked_call_log_is_not_written_through(tmp_path):
+    b = Box(tmp_path, BASE)
+    d = b.home / ".local" / "state" / "machine-log"
+    d.mkdir(parents=True)
+    target = tmp_path / "victim"
+    target.write_text("keep\n")
+    (d / "calls.jsonl").symlink_to(target)
+    p = b.run("kernel", "boot")
+    assert p.returncode == 0 and "call log" in p.stderr, p.stderr
+    assert target.read_text() == "keep\n"
+
+
+def test_a_symlinked_log_folder_is_not_written_through(tmp_path):
+    b = Box(tmp_path, BASE)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    state = b.home / ".local" / "state"
+    state.mkdir(parents=True)
+    (state / "machine-log").symlink_to(elsewhere)
+    p = b.run("kernel", "boot")
+    assert p.returncode == 0 and "call log" in p.stderr, p.stderr
+    assert list(elsewhere.iterdir()) == []
+
+
+def test_the_call_log_is_mode_0600_and_argv_is_cut(box):
+    box.run("bogus", "x" * 600, *["a"] * 30)
+    r = box.log()[0]
+    assert len(r["argv"]) <= 16 and all(len(a) <= 256 for a in r["argv"]), r["argv"]
+    f = box.home / ".local" / "state" / "machine-log" / "calls.jsonl"
+    assert stat.S_IMODE(f.stat().st_mode) == 0o600
+    src = TOOL.read_text()
+    assert "O_NOFOLLOW" in src and "O_APPEND" in src
+
+
+def _seat_log(b):
+    return b.log()[-1]["seat"]
+
+
+def test_a_fifo_or_a_symlink_for_sessions_json_gives_unknown_and_does_not_hang(tmp_path):
+    b = Box(tmp_path, BASE)
+    d = b.home / ".local" / "state" / "fleet-canonicals"
+    d.mkdir(parents=True)
+    os.mkfifo(d / "sessions.json")
+    assert b.run("kernel", "boot", timeout=20).returncode == 0
+    assert _seat_log(b) == "unknown"
+    (d / "sessions.json").unlink()
+    real = tmp_path / "real.json"
+    real.write_text(json.dumps({"seats": {"some-seat": {"sessionIds": ["sess-1"]}}}))
+    (d / "sessions.json").symlink_to(real)
+    assert b.run("kernel", "boot", timeout=20).returncode == 0
+    assert _seat_log(b) == "unknown"
+
+
+def test_an_oversize_sessions_json_gives_unknown(tmp_path):
+    b = Box(tmp_path, BASE)
+    d = b.home / ".local" / "state" / "fleet-canonicals"
+    d.mkdir(parents=True)
+    (d / "sessions.json").write_text(json.dumps({"seats": {"some-seat": {"sessionIds": ["sess-1"]}},
+                                                  "pad": "x" * (5 * 1024 * 1024)}))
+    assert b.run("kernel", "boot", timeout=20).returncode == 0
+    assert _seat_log(b) == "unknown"
+
+
+def test_unit_names_that_begin_with_a_dash_and_the_longest_name_pass(tmp_path):
+    long = "a" * (255 - len(".service")) + ".service"
+    b = Box(tmp_path, {"units": {"system": ["-.mount", "-.target", long]},
+                       "journal": {"system": [dict(entry("root mount line"), _UNIT="-.mount")]}})
+    p = b.run("unit", "-.mount", "boot")
+    assert p.returncode == 0 and "root mount line" in p.stdout, (p.stdout, p.stderr)
+    assert "--unit=-.mount" in b.calls("journalctl")[0]["argv"]
+    assert b.run("state", "-.target").returncode == 0
+    show = [c["argv"] for c in b.calls("systemctl") if "show" in c["argv"]][-1]
+    assert show[-2:] == ["--", "-.target"], show
+    assert b.run("state", long).returncode == 0
+    p = b.run("state", "b" + long)  # 256 characters
+    assert p.returncode == 2
+
+
+@pytest.mark.parametrize("how", ["rc", "absent", "timeout"])
+def test_an_unreadable_unit_list_is_named_in_the_refusal(tmp_path, how):
+    fx = {"units": {"system": ["sshd.service"]}}
+    if how == "rc":
+        fx["list_rc"] = {"user": 1}
+    if how == "timeout":
+        fx["list_sleep"] = 20
+        fx["list_rc"] = {}
+    b = Box(tmp_path, fx)
+    if how == "timeout":
+        src = b.tool.read_text()
+        src, n = re.subn(r"^LIST_TIMEOUT = 60$", "LIST_TIMEOUT = 1", src, flags=re.M)
+        assert n == 1
+        b.tool.write_text(src)
+    if how == "absent":
+        src = b.tool.read_text()
+        src, n = re.subn(r'^SYSTEMCTL = ".*"$', 'SYSTEMCTL = "%s"' % (tmp_path / "absent"), src, flags=re.M)
+        assert n == 1
+        b.tool.write_text(src)
+    p = b.run("unit", "other.service", "boot", timeout=60)
+    assert p.returncode == 2, p.stderr
+    want = "could not list the system manager's units" if how != "rc" else "could not list the user manager's units"
+    assert want in p.stderr, p.stderr
+    assert "not a unit" not in p.stderr
+    # a readable list that simply lacks the name keeps the old answer
+    b2 = Box(tmp_path / "b2", {"units": {"system": ["sshd.service"]}}) if (tmp_path / "b2").mkdir() is None else None
+    p = b2.run("unit", "other.service", "boot")
+    assert p.returncode == 2 and "could not list" not in p.stderr and "not a unit" in p.stderr, p.stderr
+
+
+def test_a_message_cannot_forge_a_second_entry_line(tmp_path):
+    forged = "real\n2026-12-19T00:00:00+00:00 evil[1]: forged\n\u202eRTL\u2066x\u2069"
+    fx = {"units": {"system": ["a.service"]},
+          "journal": {"system": [dict(entry(forged), _UNIT="a.service"),
+                                 crash(MESSAGE="Process\n2026-12-19T00:00:00+00:00 pid=1 comm=x forged\n" + STACK)]}}
+    b = Box(tmp_path, fx)
+    p = b.run("unit", "a.service", "boot")
+    assert p.returncode == 0, p.stderr
+    heads = [ln for ln in p.stdout.splitlines() if re.match(ISO, ln)]
+    assert len(heads) == 1, p.stdout
+    rest = p.stdout.splitlines()[1:]
+    assert rest and all(ln.startswith(" " * 10) or not ln for ln in rest), rest
+    assert not re.search("[\u202a-\u202e\u2066-\u2069]", p.stdout) and "\\u202e" in p.stdout.lower()
+    c = b.run("crashes", "boot")
+    assert len([ln for ln in c.stdout.splitlines() if re.match(ISO, ln)]) == 1, c.stdout
+    assert all(ln.startswith(" ") or not ln or re.match(ISO, ln) for ln in c.stdout.splitlines()), c.stdout
+
+
+def test_systemctl_output_is_escaped_too(tmp_path):
+    fx = json.loads(json.dumps(BASE))
+    fx["show"] = {"system": {"Id": "sshd.service\x1b[31m\u202e"}}
+    b = Box(tmp_path, fx)
+    p = b.run("state", "sshd.service")
+    assert p.returncode == 0 and "\x1b" not in p.stdout and "\u202e" not in p.stdout, repr(p.stdout)
+
+
+def test_wifi_prefers_an_active_service(tmp_path):
+    fx = json.loads(json.dumps(BASE))
+    fx["units"]["system"] = ["iwd.service", "NetworkManager.service"]
+    fx["inactive"] = {"system": ["iwd.service"]}
+    fx["journal"]["system"] = [dict(entry("iwd line"), _UNIT="iwd.service"),
+                               dict(entry("nm line"), _UNIT="NetworkManager.service")]
+    b = Box(tmp_path, fx)
+    p = b.run("wifi", "boot")
+    assert "nm line" in p.stdout and "iwd line" not in p.stdout, p.stdout
+    fx["inactive"] = {"system": ["iwd.service", "NetworkManager.service"]}
+    (b.stubs / "fixture.json").write_text(json.dumps(fx))
+    p = b.run("wifi", "boot")
+    assert "iwd line" in p.stdout and "nm line" not in p.stdout, p.stdout
+
+
+def test_a_read_with_no_entries_says_so_on_one_line(tmp_path):
+    b = Box(tmp_path, {"units": {"system": ["a.service"]}})
+    for args in (["unit", "a.service", "7d"], ["kernel", "1h"], ["crashes", "1d"]):
+        p = b.run(*args)
+        assert p.returncode == 0, p.stderr
+        assert p.stdout.strip() == "machine-log: no entries in this window", (args, p.stdout)
+
+
+def test_the_changelog_entry_names_both_rows():
+    text = (REPO / "CHANGELOG.md").read_text()
+    i = text.index("`machine-log`: the journal and unit state")
+    entry_text = text[i:text.index("\n---\n", i)]
+    assert "write row" in entry_text and "grants nothing" in entry_text and "no write row" not in entry_text
+
+
+# --- the program manager's ruling: no slice or scope, and two command-line shapes dropped -----------
+
+@pytest.mark.parametrize("name", ["system.slice", "-.slice", "user-1.slice", "session-1.scope", "run-r1.scope"])
+def test_slice_and_scope_units_are_refused_even_when_listed(tmp_path, name):
+    b = Box(tmp_path, {"units": {"system": [name], "user": [name]}, "files": {"system": [name]},
+                       "journal": BASE["journal"]})
+    for args in (["unit", name, "7d"], ["state", name]):
+        p = b.run(*args)
+        assert p.returncode == 2, (args, p.returncode, p.stdout)
+    assert not b.calls("journalctl")
+    assert not [c for c in b.calls("systemctl") if "show" in c["argv"]]
+
+
+@pytest.mark.parametrize("name", ["-.mount", "mnt-data.automount", "x.socket", "x.target", "x.path", "x.device",
+                                  "x.swap", "x.timer", "x.service", "x.mount"])
+def test_every_other_unit_kind_is_still_accepted(tmp_path, name):
+    b = Box(tmp_path, {"units": {"system": [name]}, "journal": {"system": [dict(entry("ok line"), _UNIT=name)]}})
+    p = b.run("unit", name, "boot")
+    assert p.returncode == 0 and "ok line" in p.stdout, (p.stdout, p.stderr)
+
+
+SUDO_SECRET = "made-up-sudo-secret-91c4"
+RUN_SECRET = "made-up-run-secret-5d2e"
+DROP_ENTRIES = [
+    entry("jeremy : TTY=pts/1 ; PWD=/ ; USER=root ; COMMAND=/usr/bin/curl --token " + SUDO_SECRET,
+          ident="sudo", pid="55"),
+    entry("Started run-r123.service - /usr/bin/tool --password " + RUN_SECRET + ".", ident="systemd", pid="1"),
+    entry("Starting run-u9.service - /usr/bin/tool " + RUN_SECRET + "...", ident="systemd", pid="1"),
+    entry("Stopped run-r123.service - /usr/bin/tool " + RUN_SECRET + ".", ident="systemd", pid="1"),
+    entry("Started run-p5-i6.scope - " + RUN_SECRET, ident="init", pid="1"),
+    entry("Started sshd.service - OpenSSH Daemon.", ident="systemd", pid="1"),
+    entry("a normal line", ident="prog", pid="7"),
+]
+
+
+@pytest.mark.parametrize("args,extra", [(["unit", "a.service", "7d"], {"_UNIT": "a.service"}),
+                                        (["wifi", "1d"], {"_UNIT": "iwd.service"}),
+                                        (["kernel", "boot"], {"_TRANSPORT": "kernel"}),
+                                        (["crashes", "7d"], {"MESSAGE_ID": CRASH_ID})])
+def test_sudo_command_lines_and_transient_unit_lines_are_dropped(tmp_path, args, extra):
+    rows = [dict(e, **extra) for e in DROP_ENTRIES]
+    b = Box(tmp_path, {"units": {"system": ["a.service", "iwd.service"]}, "journal": {"system": rows}})
+    p = b.run(*args)
+    assert p.returncode == 0, p.stderr
+    for secret in (SUDO_SECRET, RUN_SECRET, "COMMAND="):
+        assert secret not in p.stdout + p.stderr, (secret, p.stdout)
+    assert "5 lines dropped" in p.stdout and "command line" in p.stdout, p.stdout
+    assert len([ln for ln in p.stdout.splitlines() if "dropped" in ln]) == 1
+    if args[0] != "crashes":
+        assert "OpenSSH Daemon" in p.stdout and "a normal line" in p.stdout, p.stdout
+
+
+def test_no_drop_line_when_nothing_was_dropped(box):
+    assert "dropped" not in box.run("unit", "sshd.service", "boot").stdout
+
+
+def test_the_header_states_the_guarantee_in_plain_words():
+    head = TOOL.read_text().split('"""')[1]
+    for phrase in ("no command-line field", "no `.slice` or `.scope` unit", "RESIDUAL", "sudo", "run-"):
+        assert phrase in head, phrase
+
+
+
+# --- the second round: fields other than the message, a FIFO log, the user manager, a half-read list -
+
+def test_a_newline_in_the_identifier_or_pid_cannot_forge_a_line(tmp_path):
+    forged = "x\n2026-12-19T00:00:00+00:00 evil[1]: forged"
+    fx = {"units": {"system": ["a.service"]},
+          "journal": {"system": [dict(entry("m", ident=forged, pid="7\n2026-12-19T00:00:00+00:00 e[2]: f"),
+                                      _UNIT="a.service")]}}
+    b = Box(tmp_path, fx)
+    p = b.run("unit", "a.service", "boot")
+    assert p.returncode == 0, p.stderr
+    assert len(p.stdout.splitlines()) == 1 and "\\n" in p.stdout, p.stdout
+
+
+def test_a_fifo_in_place_of_the_call_log_does_not_hang_the_tool(tmp_path):
+    b = Box(tmp_path, BASE)
+    d = b.home / ".local" / "state" / "machine-log"
+    d.mkdir(parents=True)
+    os.mkfifo(d / "calls.jsonl")
+    p = b.run("kernel", "boot", timeout=20)
+    assert p.returncode == 0 and "call log" in p.stderr, p.stderr
+
+
+def test_the_user_managers_transient_unit_lines_are_dropped(tmp_path):
+    rows = [dict(entry("Started run-u7.service - /usr/bin/tool " + RUN_SECRET, ident="systemd", pid="2345"),
+                 _UNIT="pipewire.service"),
+            dict(entry("user line", ident="pipewire", pid="2400"), _UNIT="pipewire.service")]
+    b = Box(tmp_path, {"units": {"user": ["pipewire.service"]}, "journal": {"user": rows}})
+    p = b.run("unit", "pipewire.service", "boot")
+    assert p.returncode == 0, p.stderr
+    assert RUN_SECRET not in p.stdout + p.stderr and "user line" in p.stdout, p.stdout
+    assert "1 lines dropped" in p.stdout, p.stdout
+
+
+def test_a_name_one_manager_holds_is_read_when_the_other_list_fails(tmp_path):
+    b = Box(tmp_path, {"units": {"system": ["sshd.service"]}, "list_rc": {"user": 1},
+                       "journal": BASE["journal"]})
+    p = b.run("unit", "sshd.service", "boot")
+    assert p.returncode == 0 and "sshd line one" in p.stdout, (p.stdout, p.stderr)
+    assert "could not list the user manager's units" in p.stderr, p.stderr
+
+
+# --- the third round: the reader's faults of 19:00 ---------------------------------------------------
+
+@pytest.mark.parametrize("name", ["run-u12.service", "run-r1a2.service", "user@1000.service", "user@.service",
+                                  "getty@.service", "foo@.timer"])
+def test_transient_units_the_user_manager_and_templates_are_refused_even_when_listed(tmp_path, name):
+    b = Box(tmp_path, {"units": {"system": [name], "user": [name]}, "files": {"system": [name]},
+                       "journal": BASE["journal"]})
+    for args in (["unit", name, "7d"], ["state", name]):
+        p = b.run(*args)
+        assert p.returncode == 2 and "refused" in p.stderr, (args, p.returncode, p.stdout)
+    assert not b.calls("journalctl")
+    assert not [c for c in b.calls("systemctl") if "show" in c["argv"]]
+
+
+@pytest.mark.parametrize("name", ["getty@tty1.service", "user-runtime-dir@1000.service", "runner.service"])
+def test_template_instances_and_names_merely_like_run_pass(tmp_path, name):
+    b = Box(tmp_path, {"units": {"system": [name]}, "journal": {"system": [dict(entry("ok line"), _UNIT=name)]}})
+    p = b.run("unit", name, "boot")
+    assert p.returncode == 0 and "ok line" in p.stdout, (p.stdout, p.stderr)
+
+
+MORE_SECRET = "made-up-more-secret-3e8b"
+MORE_DROPS = [
+    entry("jeremy : (command continued) --token " + MORE_SECRET, ident="sudo", pid="56"),
+    dict(entry("jeremy : TTY=pts/1 ; USER=root ; COMMAND=/usr/bin/x " + MORE_SECRET, ident=None, pid="57"),
+         _COMM="sudo"),
+    entry("Failed to start run-u12.service - /usr/bin/tool --password " + MORE_SECRET + ".", ident="systemd", pid="1"),
+    entry("Dependency failed for run-u13.service - /usr/bin/tool " + MORE_SECRET + ".", ident="systemd", pid="1"),
+    entry("Timed out starting run-u14.service - " + MORE_SECRET, ident="systemd", pid="1"),
+    entry("Condition check resulted in run-u15.service - " + MORE_SECRET + " being skipped.", ident="systemd",
+          pid="1"),
+    entry("jeremy: Executing command [USER=root] [TTY=/dev/pts/1] [CWD=/] [COMMAND=/usr/bin/x " + MORE_SECRET + "]",
+          ident="pkexec", pid="58"),
+    entry("(root) CMD (/usr/bin/backup --key " + MORE_SECRET + ")", ident="CROND", pid="59"),
+    entry("jeremy ran command /usr/bin/x " + MORE_SECRET + " as root from /", ident="doas", pid="60"),
+    entry('audit: type=1327 audit(1766000000.000:42): proctitle=2F7573722F62696E2F78 ' + MORE_SECRET,
+          ident="kernel", pid=None),
+    entry("a kept line", ident="prog", pid="7"),
+]
+
+
+def test_more_command_line_shapes_are_dropped(tmp_path):
+    rows = [dict(e, _UNIT="a.service") for e in MORE_DROPS]
+    b = Box(tmp_path, {"units": {"system": ["a.service"]}, "journal": {"system": rows}})
+    p = b.run("unit", "a.service", "7d")
+    assert p.returncode == 0, p.stderr
+    assert MORE_SECRET not in p.stdout + p.stderr, p.stdout
+    assert "10 lines dropped" in p.stdout and "a kept line" in p.stdout, p.stdout
+
+
+def test_a_window_whose_every_line_was_dropped_does_not_also_say_no_entries(tmp_path):
+    rows = [dict(DROP_ENTRIES[0], _UNIT="a.service")]
+    b = Box(tmp_path, {"units": {"system": ["a.service"]}, "journal": {"system": rows}})
+    p = b.run("unit", "a.service", "7d")
+    assert p.returncode == 0, p.stderr
+    assert "1 lines dropped" in p.stdout and "no entries in this window" not in p.stdout, p.stdout
+
+
+def test_a_systemctl_call_that_runs_too_long_says_it_timed_out(tmp_path):
+    b = Box(tmp_path, BASE)
+    stub = (b.stubs / "systemctl").read_text().replace('elif verb == "list-timers":',
+                                                       'elif verb == "list-timers":\n    time.sleep(30)')
+    (b.stubs / "systemctl").write_text(stub)
+    src, n = re.subn(r"^RUN_TIMEOUT = 120$", "RUN_TIMEOUT = 1", b.tool.read_text(), flags=re.M)
+    assert n == 1
+    b.tool.write_text(src)
+    p = b.run("timers", timeout=30)
+    assert p.returncode == 124 and "timed out" in p.stderr, (p.returncode, p.stderr)
+
+
+def test_help_names_no_other_verb(box):
+    p = box.run("--help")
+    shown = set(re.findall(r"^\s*machine-log (\S+)", p.stdout, re.M))
+    assert shown == {"unit", "kernel", "wifi", "crashes", "state", "timers", "--help"}, shown
+
+
+def test_the_published_texts_state_the_residual_and_the_refusals():
+    for rel in ("dot_claude/tooling-reference.md", "CHANGELOG.md"):
+        text = (REPO / rel).read_text()
+        i = text.index("machine-log")
+        part = text[i:i + 4000]
+        assert "any unit kind" not in part, rel
+        assert "residual" in part.lower() and ".slice" in part and "dropped" in part, rel
+    ref = (REPO / "dot_claude/tooling-reference.md").read_text()
+    assert "the first of iwd" not in ref
+    head = TOOL.read_text().split('"""')[1]
+    assert "124" in head
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q", *sys.argv[1:]]))

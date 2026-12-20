@@ -34,17 +34,22 @@ Entries are newest first.
 
 ## 2026-12-19 (`machine-log`: the journal and unit state for a session, outside the sandbox; nothing to do)
 
-Nothing to do. A new tool and one new sandbox row; the row reaches every session's user settings at
-the next apply.
+Nothing to do. A new tool and two new sandbox rows. The command row reaches every session's user
+settings at the next apply; the write row grants nothing.
 
 - `machine-log` shows a session the systemd journal (`unit NAME WINDOW`, `kernel WINDOW`, `wifi WINDOW`,
   `crashes WINDOW`), a unit's state (`state NAME`) and the next timers (`timers`), read-only. A window is
-  `boot`, `1h`, `1d`, `7d` or `30d`. A name must match a unit the machine lists, whole. It never prints a
-  program's environment or command line, takes no other option, and keeps the newest 2000 entries of a read
+  `boot`, `1h`, `1d`, `7d` or `30d`. A name must match a unit the machine lists, whole; a `.slice` or `.scope`
+  unit, a transient `run-*` unit, the user's manager `user@*` and a template are refused. It prints no
+  environment or command-line field. Lines of the message shapes known to carry a command line are
+  dropped, with one line counting them. The residual, accepted provisionally: a command line inside another
+  message shape can still print. It takes no other option, and keeps the newest 2000 entries of a read
   (a provisional cap). Every call is logged to a folder that no sandbox grant covers. On a machine without
-  `journalctl` it says so and exits 2.
-- `.chezmoidata/sandbox-grants.toml` gains the row `machine-log *` (kind `command`, in session): the tool
-  runs outside the sandbox, so its checking is the boundary. It has no write row, on purpose.
+  `journalctl` it says so on stderr and exits 2.
+- `.chezmoidata/sandbox-grants.toml` gains the row `machine-log *` (kind `command`, in session). The tool
+  runs outside the sandbox, so its checking is the boundary. Its call-log folder,
+  `~/.local/state/machine-log`, gets a write row with `inSession = false`: the row records the folder
+  and grants nothing, so no session can edit its own record.
 
 ---
 
