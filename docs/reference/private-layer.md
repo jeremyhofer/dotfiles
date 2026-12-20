@@ -873,7 +873,16 @@ from its tool, without running a suite or a tool. Its `--help` has the line form
 - **Supplied by a repository.** A private layer that keeps mutant tests ships its own map, and runs
   `mutant-text-check --root <its checkout>` from its own gate.
 - **The scan.** A `*.py` or `*.sh` beside the map that defines a mutant helper needs a line, a form
-  or `none <reason>`. A missing line fails the check.
+  or `none <reason>`. A missing line fails the check. A helper is a function whose name holds
+  `mutant`, or is `mutations` or `mutate` (a `test_` function never is), or a module-level `MUTANTS =`.
+- **A list a function builds.** `list <function>.<name>` (`list mutations.cases`) reads a list
+  literal assigned to `<name>` inside any `def` of that name, at any depth of the module, and any
+  `+=` of a list literal to it there. A plain selector still means a module-level list.
+- **A nested list of pairs.** `find={N[*].M}` takes item M of each inner tuple of field N, so an
+  element `(what, [(old, new), ...], test)` gives one find text per pair, each checked as `count`
+  says and named in a `STALE` or `AMBIGUOUS` line. Only `find=` takes it, once per template. An
+  element the form cannot read (a nested field that is not a literal list, or an inner item too short)
+  counts in `unread=`.
 - **The unread count.** A line's `unread=N` counts the mutants the check cannot read, such as
   helper-built ones. A test file whose count differs from its lines' sum fails the check.
 - **With no map** the check exits 2. A repository without mutant tests does not run it.

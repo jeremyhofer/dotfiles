@@ -20,6 +20,10 @@ Paths are relative to --root. The form says where the test keeps its mutants:
 
   list   a module-level Python list, named by <selector> (`MUTANTS = [...]`, and any `+=` of a
          list literal to it); each element is one mutant, and its fields are the element's items.
+         A selector `<function>.<name>` (`mutations.cases`) names a list a function builds
+         instead: an assignment of a list literal to <name> inside any `def` of that name, at any
+         depth of the module, and any `+=` of a list literal to it there. A list no such
+         statement assigns finds no mutant (EMPTY).
   call   every call, anywhere in a Python file, of the function <selector>; one mutant per call,
          its fields the call's positional arguments.
   sh     every line of a shell file whose first word is <selector> (a call, not the definition);
@@ -29,6 +33,14 @@ Fields are numbered from 0. A template is text with `{N}` standing for field N, 
 is the third item of a tuple and `find='bad {1} '` is the second word of a shell call inside
 fixed text. `count=once` needs the text exactly once in the tool (a find-and-replace that refuses
 an ambiguous find); `count=some` needs it at least once (a substitution of every match).
+
+A field that is a list or tuple of tuples (an element `(what, [(old, new), ...], test)` holds
+one) is read by `{N[*].M}`: item M of each inner tuple, so `find={1[*].0}` gives one find text per
+pair, each checked as `count` says; a STALE or AMBIGUOUS line then reads `mutant <name> (find I
+of K)`. `[*]` is allowed in `find=` only, once per template; a `name=` that uses it, or a `find=`
+that uses it twice, is a map error. A nested field that is not a literal list or tuple, is empty,
+or holds an inner item that is not a literal tuple or list with an item M, leaves the element NOT
+READ, as does a plain `{N}` that names such a field.
 
 `unread=N` is the number of the line's mutants the check cannot read (below); absent, it is 0.
 
@@ -42,7 +54,8 @@ WHAT IT CHECKS.
   * each test file has as many unread mutants as its lines' `unread=` say, summed: a new mutant the
     check cannot read changes a number in the map, where a reviewer sees it (UNREAD-COUNT);
   * every file under the map's directory (`*.py`, `*.sh`) that defines a mutant helper (a Python
-    `def` or shell function whose name holds `mutant`, or a module-level `MUTANTS =`) has a line.
+    `def` or shell function whose name holds `mutant` or is `mutations` or `mutate`, or a
+    module-level `MUTANTS =`) has a line. A `test_` function is never a helper.
 
 WHAT IT CANNOT READ. It parses Python with `ast` and evaluates literals only; it imports no test
 file and runs no tool. A mutant whose name or find text is not a literal (an element built by a
@@ -65,10 +78,12 @@ import sys
 
 FORMS = ("list", "call", "sh")
 COUNTS = ("once", "some")
-FIELD = re.compile(r"\{(\d+)\}")
+FIELD = re.compile(r"\{(\d+)(?:\[\*\]\.(\d+))?\}")
+# The names of a helper that makes mutants: one that holds `mutant`, or is `mutations` or `mutate`.
+HELPER_NAME = r"(?:\w*mutant\w*|mutations|mutate)"
 # A test function (`def test_..._mutant...`) is not a helper; a helper that makes mutants is.
-PY_HELPER = re.compile(r"^[ \t]*def[ \t]+(?!test_)\w*mutant\w*[ \t]*\(|^MUTANTS[ \t]*[:=+]", re.I | re.M)
-SH_HELPER = re.compile(r"^[ \t]*(function[ \t]+)?\w*mutant\w*[ \t]*\(\)", re.I | re.M)
+PY_HELPER = re.compile(r"^[ \t]*def[ \t]+(?!test_)" + HELPER_NAME + r"[ \t]*\(|^MUTANTS[ \t]*[:=+]", re.I | re.M)
+SH_HELPER = re.compile(r"^[ \t]*(function[ \t]+)?" + HELPER_NAME + r"[ \t]*\(\)", re.I | re.M)
 NOT_LITERAL = object()
 
 
@@ -118,14 +133,41 @@ def node_source(source, node):
     return snippet(" ".join(c.decode("utf-8", "replace") for c in chunk))
 
 
+class Nested(list):
+    """A field that is a list or tuple whose items are lists or tuples: one entry per inner item,
+    each the inner item's fields, or NOT_LITERAL where the inner item is not a list or tuple."""
+
+
+def field_of(node):
+    value = literal(node)
+    if value is not NOT_LITERAL:
+        return value
+    if isinstance(node, (ast.List, ast.Tuple)):
+        return Nested(fields_of(inner.elts) if isinstance(inner, (ast.List, ast.Tuple)) else NOT_LITERAL
+                      for inner in node.elts)
+    return NOT_LITERAL
+
+
 def fields_of(items):
-    return [literal(item) for item in items]
+    return [field_of(item) for item in items]
 
 
-def list_mutants(rel, source, tree, name):
-    """Each element of the module-level list `name`, from its assignment and any `+=` of a list."""
+def function_statements(tree, function):
+    """The statements inside each `def` named `function`, at any depth of the module."""
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == function:
+            for stmt in ast.walk(node):
+                if isinstance(stmt, ast.stmt) and stmt is not node:
+                    yield stmt
+
+
+def list_mutants(rel, source, tree, selector):
+    """Each element of the list `selector` names, from its assignment and any `+=` of a list: a
+    module-level list (`name`), or one a function assigns (`function.name`)."""
+    function, dot, name = selector.rpartition(".")
+    statements = function_statements(tree, function) if dot else tree.body
     found = []
-    for stmt in tree.body:
+    for stmt in sorted(statements, key=lambda st: (st.lineno, st.col_offset)):
         value = None
         if isinstance(stmt, ast.Assign) and any(isinstance(t, ast.Name) and t.id == name for t in stmt.targets):
             value = stmt.value
@@ -193,18 +235,39 @@ def sh_mutants(rel, path, name):
 
 
 def expand(template, fields):
-    """The template with each `{N}` replaced by field N, or None when a field it names is absent or
-    not a literal."""
+    """The texts of the template with each `{N}` replaced by field N, or None when a field it names
+    is absent or not a literal. One text, or one for each inner item where it holds `{N[*].M}`."""
     if fields is None:
         return None
+    nested = [m for m in FIELD.finditer(template) if m.group(2) is not None]
+    if not nested:
+        text = fill(template, fields, None)
+        return None if text is None else [text]
+    n = int(nested[0].group(1))
+    items = fields[n] if n < len(fields) else None
+    if not isinstance(items, Nested) or not items:
+        return None
+    out = [fill(template, fields, inner) for inner in items]
+    return None if any(text is None for text in out) else out
+
+
+def fill(template, fields, inner):
     out = []
     pos = 0
     for m in FIELD.finditer(template):
         i = int(m.group(1))
-        if i >= len(fields) or fields[i] is NOT_LITERAL:
-            return None
+        if m.group(2) is not None:
+            j = int(m.group(2))
+            if not isinstance(inner, list) or j >= len(inner) or inner[j] is NOT_LITERAL \
+                    or isinstance(inner[j], Nested):
+                return None
+            value = inner[j]
+        else:
+            if i >= len(fields) or fields[i] is NOT_LITERAL or isinstance(fields[i], Nested):
+                return None
+            value = fields[i]
         out.append(template[pos:m.start()])
-        out.append(str(fields[i]))
+        out.append(str(value))
         pos = m.end()
     out.append(template[pos:])
     return "".join(out)
@@ -256,6 +319,10 @@ def parse_map(root, map_path):
             raise MapError("%s: count %r: want once or some" % (where, opts["count"]))
         if not FIELD.search(opts["find"]):
             raise MapError("%s: find=%r names no field" % (where, opts["find"]))
+        if "[*]" in opts["name"]:
+            raise MapError("%s: name=%r: name= cannot use [*], only find= can" % (where, opts["name"]))
+        if len(re.findall(r"\[\*\]", opts["find"])) > 1:
+            raise MapError("%s: find=%r: at most one [*] in a template" % (where, opts["find"]))
         if not os.path.isfile(os.path.join(root, tool)):
             raise MapError("%s: no tool %s" % (where, tool))
         entries.append({"test": test, "none": False, "tool": tool, "form": form, "selector": selector,
@@ -292,7 +359,7 @@ def defines_python_helper(text):
         return True
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            if "mutant" in node.name.lower() and not node.name.startswith("test_"):
+            if re.fullmatch(HELPER_NAME, node.name, re.I) and not node.name.startswith("test_"):
                 return True
     for stmt in tree.body:
         targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target] \
@@ -337,20 +404,24 @@ def check(root, map_path):
             continue
         for m in mutants:
             total += 1
-            find = expand(e["find"], m.fields)
-            if find is None:
+            finds = expand(e["find"], m.fields)
+            if finds is None:
                 unread.append("  %s:%d: %s" % (m.test, m.line, m.source))
                 found[e["test"]] += 1
                 continue
             read += 1
-            name = expand(e["name"], m.fields) or "at line %d" % m.line
-            n = tool_text.count(find) if find else 0
-            if n == 0:
-                findings.append("STALE %s:%d: mutant %s: its text is not in %s: %s"
-                                % (m.test, m.line, name, e["tool"], snippet(repr(find), 160)))
-            elif n > 1 and e["count"] == "once":
-                findings.append("AMBIGUOUS %s:%d: mutant %s: its text occurs %d times in %s, and the test "
-                                "needs it once: %s" % (m.test, m.line, name, n, e["tool"], snippet(repr(find), 160)))
+            for k, find in enumerate(finds, 1):
+                name = expand(e["name"], m.fields)
+                name = (name[0] if name else "") or "at line %d" % m.line
+                if len(finds) > 1 or "[*]" in e["find"]:
+                    name += " (find %d of %d)" % (k, len(finds))
+                n = tool_text.count(find) if find else 0
+                if n == 0:
+                    findings.append("STALE %s:%d: mutant %s: its text is not in %s: %s"
+                                    % (m.test, m.line, name, e["tool"], snippet(repr(find), 160)))
+                elif n > 1 and e["count"] == "once":
+                    findings.append("AMBIGUOUS %s:%d: mutant %s: its text occurs %d times in %s, and the test "
+                                    "needs it once: %s" % (m.test, m.line, name, n, e["tool"], snippet(repr(find), 160)))
     rel_map = os.path.relpath(map_path, root)
     for test in sorted(declared):
         if found[test] != declared[test]:

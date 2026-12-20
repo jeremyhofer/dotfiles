@@ -32,6 +32,24 @@ Entries are newest first.
 
 ---
 
+## 2026-12-20 (`mutant-text-check` sees helpers named `mutations` or `mutate`, reads a list a function builds, and reads nested pairs)
+
+**ACTION if a private layer's gate runs `mutant-text-check` and has a test file with a `def mutations` or
+`def mutate` helper (or a shell function of either name) and no map line for it.** After the apply the
+check fails `UNMAPPED` for that file: the wider helper pattern now sees it, where before a map of comments
+only exited 0 and read nothing. The fix is a map line for the file, using the two new forms where its
+mutants need them, or `none <reason>` where it holds no mutant text:
+
+- `list <function>.<name>` (`list mutations.cases`) reads a list literal that a function assigns to
+  `<name>`, at any depth of the module, plus any `+=` of a list literal to it in that function. A
+  plain selector still means a module-level list.
+- `find={N[*].M}` takes item M of each inner tuple of field N, for an element such as
+  `(what, [(old, new), ...], test)`. Each find text is checked as `count` says. Only `find=` takes it,
+  once per template; `name=` using it is a map error (exit 2). An element the form cannot read counts in
+  `unread=`.
+
+The base's own map needed one new line, for the check's own mutants; its `unread=19` line is unchanged.
+
 ## 2026-12-20 (the live-data refusal covers the launch directory, symlinks and globs; `fleet-decl --check` reports an overlap)
 
 **ACTION if a private layer's fleet record lists a `canonicalData` path or a `canonicalWrites` repository

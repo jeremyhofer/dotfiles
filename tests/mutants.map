@@ -14,3 +14,5 @@ tests/test-fleet-canonicals-requests.py private_dot_local/bin/executable_fleet-c
 tests/test-mise-fleet-trust.py          private_dot_local/bin/executable_mise-fleet-trust          call mutant name={1} find={2} count=once
 # mutant <label> <tag> [args]: sed "s/bad $tag /: /g", so the tag's text must be there at least once.
 tests/test-publish-check.sh             setup/publish-check                                        sh mutant name={0} find='bad {1} ' count=some
+# (id, what it breaks, find, replace, the test that must fail): the suite's own mutants of the check; the find occurs once.
+tests/test-mutant-text-check.py         private_dot_local/bin/executable_mutant-text-check          list MUTANTS name={0} find={2} count=once
