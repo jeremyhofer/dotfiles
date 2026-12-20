@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""doc-lint — block references a cold reader cannot resolve from committed markdown.
+r"""doc-lint — block references a cold reader cannot resolve from committed markdown.
 
 WHY THIS EXISTS
     A committed document has to read cold, for a reader holding none of the session context
@@ -41,6 +41,9 @@ WHAT IT CHECKS
                     spec-dirs or deleted.
     spec-undated    a file in spec-dirs whose name does not begin with a date, so it is not
                     checked. ADVISORY.
+    invented-label  a made-up name for a piece of work (`Phase 2`, `T8`) in an ADDED line, where
+                    the work is cited by its register id (`ABC-0012.2.3`). Enabled by
+                    label-shape: (see LABELS below). ADVISORY: never refuses a commit.
 
 CONFIG
     `key: value` lines, `#` comments, read from --config FILE, then $DOC_LINT_CONFIG, then
@@ -72,6 +75,8 @@ CONFIG
                                   The section runs to the next heading at its own level or
                                   higher, sub-headings included.
 
+        label-shape: <regex>      one shape of an invented label. The key REPEATS: each line
+                                  with it adds one shape, in the file's order. See LABELS.
         spec-dirs: a/ b/          directories holding specs and plans (searched recursively).
                                   A `*` that is a whole path segment (`docs/initiatives/*/specs/`)
                                   matches exactly one segment, so an initiative's specs/ is
@@ -85,6 +90,50 @@ CONFIG
         adr-dir: docs/adr         where this repository's ADRs live, matched by number.
         register-dir: docs/register
                                   where this repository's register entries live.
+
+LABELS
+    An invented label is a made-up name for a piece of work, such as `Phase 2` or `T8`. A piece
+    of work is cited by its register id. The tool holds no shape of its own: a repository opts
+    in by listing its shapes, one `label-shape:` line each, in its `.doc-lint`.
+    Format of a shape: one regular expression, in the dialect of Python's `re`, being the text
+    after the key's colon less the spaces at both ends (so it may hold a space, a comma, a
+    colon or a `#`; a `#` starts a comment only at the start of a line). The tool adds no
+    flag, no word boundary and no anchor: a shape is case-sensitive, and its author writes
+    each boundary, as in `(?<![\w-])T\d+\b`, which does not match inside `ABC-T8`. A bad shape
+    is one that does not compile, an empty one, or one that matches the empty text
+    (`re.search` of it in `''` finds a match). A finding is one non-overlapping match of one
+    shape in one added line; two shapes on one span are two findings. An empty match of a
+    shape that is only a lookahead is reported too.
+    The check reads ADDED lines only: under --added-only (the commit gate) and in the range
+    mode below. A run over whole files does not run it. It reads the whole file, to know where
+    a fenced block starts and ends. The finding is `[invented-label] file:line: message`, in
+    the advisory set, so `--blocking-only` hides it and no exit code changes.
+    Exempt: a line inside a fenced block (the opening and closing lines are inside it); a
+    line whose first character after spaces and tabs is `>`; a file under a `frozen:` prefix
+    (the same test as the other checks); the text of an inline code span; and a quoted span,
+    the text from one double quotation mark to the next on the same line. Spans are taken out
+    of the line, code spans first, then quoted spans, each replaced by one space, and the shape
+    searches what is left, so a label half inside a span gives no finding and one that would
+    only form with the span removed and no space left gives none. Marks pair in one pass from
+    the left: a straight mark with the next straight mark, a curly opening mark with the next
+    curly closing mark; a mark with no partner on its line exempts nothing. Not exempt: a `>`
+    after a list marker, and a quotation that runs over more than one line.
+    Without the key the check is off, and every run says so on stderr. A mistyped key (one
+    starting `label`, not `label-shape`) is reported. Under --added-only a bad shape is named
+    on stderr and skipped; the exit code does not change. A run without --added-only names
+    bad shapes too, and the range mode stops on one.
+    RANGE MODE, for commits that have landed:
+        doc-lint --label-report <older>..<newer> [--config FILE]
+    One range, in Git's two-dot form; no default; `...`, a missing side or more than one `..`
+    is refused, and so is any flag but --config (and any PATH). An added line is one that
+    `git diff -M <older> <newer>` marks added, so a label added and then removed inside the
+    range, a file that only moved, and a deleted file give none; text is read at <newer>, never
+    the index or the working tree. The list loads as in every run (--config, then
+    $DOC_LINT_CONFIG, then `.doc-lint` on disk), so one list can judge an older range. On
+    stdout: the findings; then one `<count>TAB<shape>` line per shape in the list's order (0
+    where none); then `<total>TAB` plus `total`. Exit 0 when it ran, whatever it found; with
+    no key it prints the off line and exits 0. Exit 2, a message and no report, for a refused
+    range, a range git cannot read and a bad shape.
 
 SPECS
     A decision made in a spec or plan must reach a durable home before the document is called
@@ -176,6 +225,7 @@ RATCHET
 
 USAGE
     doc-lint [--blocking-only] [--added-only] [--config FILE] [PATH ...]
+    doc-lint --label-report <older>..<newer> [--config FILE]     (see LABELS)
     No PATH lints every tracked markdown file. Exit 1 if any BLOCKING finding.
     Output: `[category] path:line: message`.
 """
@@ -221,9 +271,10 @@ FENCE_OPEN = re.compile(r"^\s*(?P<run>`{3,}(?=[^`]*$)|~{3,})")
 FENCE_CLOSE = re.compile(r"^\s*(`{3,}|~{3,})\s*$")
 HEADING = re.compile(r"^(#{1,6})\s+(\S+)")
 HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
-ADVISORY = {"dangling-path", "id-shorthand", "spec-undated"}
+ADVISORY = {"dangling-path", "id-shorthand", "spec-undated", "invented-label"}
 SPEC_KEYS = {"spec-dirs", "spec-cutover"}
 SCRATCH_KEYS = {"scratch-path", "scratch-defines"}
+LABEL_KEYS = {"label-shape"}
 # The acknowledgment marker. The reason is required: group 1 is empty when it is missing.
 SCRATCH_OK = re.compile(r"scratch-ok:[ \t]*((?:(?!-->)[^\s])+)?")
 SPEC_DATE = re.compile(r"^(\d{4}-\d{2}-\d{2})")
@@ -243,7 +294,7 @@ SPEC_FORMAT = ("the section is `## Decisions`; each entry is `- <decision> — <
 
 
 class Config:
-    def __init__(self, raw: dict[str, str]):
+    def __init__(self, raw: dict[str, str], label_lines: list[str] | None = None):
         sp = raw.get("session-path", "").strip()
         self.session_path = re.compile(sp) if sp else None
         self.adr_owners = raw.get("adr-owners", "").split()
@@ -266,6 +317,25 @@ class Config:
         self.scratch_path = re.compile(sc) if sc else None
         self.scratch_defines = tuple(raw.get("scratch-defines", "").split())
         # A mistyped key is otherwise ignored in silence, and for these checks silence means "off".
+        # The label shapes: each line's text is one shape, in the file's order. A bad one is kept
+        # with its reason, so a run can name it.
+        self.label_shapes: list[tuple[str, re.Pattern[str]]] = []
+        self.bad_label_shapes: list[tuple[str, str]] = []
+        self.label_key_set = bool(label_lines)
+        for text in label_lines or []:
+            try:
+                rx = re.compile(text)
+            except re.error as e:
+                self.bad_label_shapes.append((text, "does not compile: %s" % e))
+                continue
+            if not text:
+                self.bad_label_shapes.append((text, "is empty"))
+            elif rx.search(""):
+                self.bad_label_shapes.append((text, "matches the empty text"))
+            else:
+                self.label_shapes.append((text, rx))
+        self.unknown_label_keys = sorted(k for k in raw
+                                         if k.startswith("label") and k not in LABEL_KEYS)
         self.unknown_spec_keys = sorted(k for k in raw if k.startswith("spec") and k not in SPEC_KEYS)
         self.unknown_scratch_keys = sorted(k for k in raw
                                            if k.startswith("scratch") and k not in SCRATCH_KEYS)
@@ -275,13 +345,16 @@ def load_config(root: pathlib.Path, explicit: str | None) -> tuple[Config, str |
     for candidate in (explicit, os.environ.get("DOC_LINT_CONFIG"), str(root / ".doc-lint")):
         if candidate and pathlib.Path(candidate).is_file():
             raw = {}
+            label_lines = []
             for line in pathlib.Path(candidate).read_text(encoding="utf-8").splitlines():
                 if not line.strip() or line.lstrip().startswith("#"):
                     continue
                 key, sep, value = line.partition(":")
-                if sep:
+                if sep and key.strip() in LABEL_KEYS:
+                    label_lines.append(value.strip())
+                elif sep:
                     raw[key.strip()] = value.strip()
-            return Config(raw), candidate
+            return Config(raw, label_lines), candidate
         if candidate == explicit and explicit:
             sys.exit("doc-lint: --config %s is not a file" % explicit)
     return Config({}), None
@@ -552,6 +625,67 @@ def check_file(text, rel, files, dirs, tops, cfg: Config):
     return findings
 
 
+QUOTE_CLOSE = {'"': '"', "\u201c": "\u201d"}
+
+
+def label_text(raw: str, table: bool = False) -> str:
+    """RAW with each inline code span, then each quoted span, replaced by one space."""
+    out, last = [], 0
+    for a, b in sorted(code_spans(raw, table)):
+        out += [raw[last:a], " "]
+        last = b
+    out.append(raw[last:])
+    line = "".join(out)
+    out, i = [], 0
+    while i < len(line):
+        close = QUOTE_CLOSE.get(line[i])
+        end = line.find(close, i + 1) if close else -1
+        if end < 0:
+            out.append(line[i])
+            i += 1
+        else:
+            out.append(" ")
+            i = end + 1
+    return "".join(out)
+
+
+def label_matches(text: str, rel: str, cfg: Config) -> list[tuple[int, int, str]]:
+    """(line number, shape index, matched text) for each invented label in TEXT, whole file read
+    for its fences, in line then shape order. Nothing for a file under a frozen: prefix."""
+    if not cfg.label_shapes or (cfg.frozen and rel.startswith(cfg.frozen)):
+        return []
+    out = []
+    fence = ""
+    all_lines = text.splitlines()
+    tables = table_lines(all_lines)
+    for n, raw in enumerate(all_lines, 1):
+        if fence:
+            m = FENCE_CLOSE.match(raw)
+            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence):
+                fence = ""
+            continue
+        m = FENCE_OPEN.match(raw)
+        if m:
+            fence = m.group("run")
+            continue
+        if raw.lstrip(" \t").startswith(">"):
+            continue
+        line = label_text(raw, (n - 1) in tables)
+        for idx, (_, rx) in enumerate(cfg.label_shapes):
+            out.extend((n, idx, m.group(0)) for m in rx.finditer(line))
+    return sorted(out, key=lambda t: (t[0], t[1]))
+
+
+def label_finding(rel: str, n: int, shape: str, matched: str) -> tuple[str, str, int, str]:
+    return ("invented-label", rel, n,
+            f"`{matched}` matches the label shape `{shape}` — a piece of work is cited by its "
+            "register id (`ABC-0012.2.3`), not by a name made up for it")
+
+
+def label_check(text: str, rel: str, cfg: Config) -> list[tuple[str, str, int, str]]:
+    return [label_finding(rel, n, cfg.label_shapes[i][0], m) for n, i, m in label_matches(text, rel, cfg)]
+
+
 def under_spec_dir(rel: str, d: str) -> bool:
     """Whether REL lies under the spec-dirs value D. Without a `*` segment that is the plain string
     prefix it always was. A `*` that is a whole segment matches exactly one non-empty segment of
@@ -696,17 +830,122 @@ def leaving_specs(root: pathlib.Path, cfg: Config) -> list[tuple[str, str]]:
     return out
 
 
+def label_notes(cfg: Config) -> None:
+    """The stderr lines about the label check that every run prints."""
+    if not cfg.label_key_set:
+        print("doc-lint: the label check is off (no label-shape: in config).", file=sys.stderr)
+    for key in cfg.unknown_label_keys:
+        print(f"doc-lint: unknown config key {key}: — did you mean one of "
+              f"{', '.join(sorted(LABEL_KEYS))}? Until it is spelled right the label check "
+              "ignores it.", file=sys.stderr)
+
+
+def name_bad_shapes(cfg: Config, skipped: bool) -> None:
+    for shape, why in cfg.bad_label_shapes:
+        print(f"doc-lint: bad label-shape `{shape}` {why}" + (" — skipped" if skipped else ""),
+              file=sys.stderr)
+
+
+def refused_range(rng: str) -> str | None:
+    """Why RNG is not one two-dot range, or None."""
+    if rng.count("..") != 1 or "..." in rng:
+        return "is not one two-dot range <older>..<newer>"
+    older, newer = rng.split("..")
+    if not older or not newer or older.startswith("-") or newer.startswith("-"):
+        return "is missing a commit name on one side of the `..`"
+    return None
+
+
+def label_report(rng: str, explicit: str | None) -> int:
+    """The range mode: the label findings in the lines `git diff -M older newer` adds, then the
+    counts. Exit 0 when it ran; exit 2 on a refused or unreadable range or a bad shape."""
+    why = refused_range(rng)
+    if why:
+        print(f"doc-lint: --label-report {rng!r} {why}", file=sys.stderr)
+        return 2
+    start = pathlib.Path.cwd()
+    global _GIT_ENV
+    _GIT_ENV = git_env(start)
+    root = pathlib.Path(git("rev-parse", "--show-toplevel", cwd=start).strip())
+    older, newer = rng.split("..")
+    for name in (older, newer):
+        r = subprocess.run(["git", "rev-parse", "--verify", "--quiet", name + "^{commit}"],
+                           cwd=root, capture_output=True, text=True, env=_GIT_ENV)
+        if r.returncode != 0:
+            print(f"doc-lint: --label-report: git cannot read `{name}` as a commit", file=sys.stderr)
+            return 2
+    cfg, source = load_config(root, explicit)
+    if source is None:
+        print("doc-lint: no config found.", file=sys.stderr)
+    label_notes(cfg)
+    if cfg.bad_label_shapes:
+        name_bad_shapes(cfg, skipped=False)
+        print("doc-lint: --label-report stops on a bad label-shape; no report printed.",
+              file=sys.stderr)
+        return 2
+    if not cfg.label_shapes:
+        return 0
+    status = git("diff", "--name-status", "-z", "-M", older, newer, cwd=root).split("\0")
+    changed, i = [], 0
+    while i < len(status) and status[i]:
+        code = status[i][0]
+        if code in "RC":
+            changed.append((code, status[i + 1], status[i + 2]))
+            i += 3
+        else:
+            changed.append((code, "", status[i + 1]))
+            i += 2
+    counts = [0] * len(cfg.label_shapes)
+    out = []
+    for code, old, new in sorted(changed, key=lambda t: t[2]):
+        if code == "D" or not new.endswith(".md"):
+            continue
+        specs = ["--", *(":(literal)" + p for p in (old, new) if p)]
+        keep: set[int] = set()
+        for line in git("diff", "-M", "-U0", "--no-color", "--no-ext-diff", older, newer,
+                        *specs, cwd=root).splitlines():
+            m = HUNK.match(line)
+            if m:
+                a = int(m.group(1))
+                keep.update(range(a, a + (1 if m.group(2) is None else int(m.group(2)))))
+        if not keep:
+            continue
+        text = git("show", f"{newer}:{new}", cwd=root)
+        for n, idx, matched in label_matches(text, new, cfg):
+            if n in keep:
+                counts[idx] += 1
+                out.append(label_finding(new, n, cfg.label_shapes[idx][0], matched))
+    for cat, rel, n, msg in out:
+        print(f"[{cat}] {rel}:{n}: {msg}")
+    for (shape, _), c in zip(cfg.label_shapes, counts):
+        print(f"{c}\t{shape}")
+    print(f"{sum(counts)}\ttotal")
+    return 0
+
+
 def main(argv: list[str]) -> int:
+    if "--help" in argv or "-h" in argv:
+        print(__doc__)
+        return 0
     blocking_only = "--blocking-only" in argv
     added_only = "--added-only" in argv
     explicit = None
+    report = None
     rest = []
     it = iter(argv)
     for a in it:
         if a == "--config":
             explicit = next(it, None)
+        elif a == "--label-report" or a.startswith("--label-report="):
+            report = a.partition("=")[2] if "=" in a else next(it, "")
         elif a not in ("--blocking-only", "--added-only"):
             rest.append(a)
+    if report is not None:
+        if blocking_only or added_only or rest:
+            print("doc-lint: --label-report goes with --config and no other flag or path.",
+                  file=sys.stderr)
+            return 2
+        return label_report(report, explicit)
     start = pathlib.Path.cwd()
     global _GIT_ENV
     _GIT_ENV = git_env(start)
@@ -719,6 +958,8 @@ def main(argv: list[str]) -> int:
         print("doc-lint: the spec check is off (no spec-dirs: in config).", file=sys.stderr)
     if cfg.scratch_path is None:
         print("doc-lint: the scratch check is off (no scratch-path: in config).", file=sys.stderr)
+    label_notes(cfg)
+    name_bad_shapes(cfg, skipped=True)
     for key in cfg.unknown_scratch_keys:
         print(f"doc-lint: unknown config key {key}: — did you mean one of "
               f"{', '.join(sorted(SCRATCH_KEYS))}? Until it is spelled right the scratch check "
@@ -752,6 +993,7 @@ def main(argv: list[str]) -> int:
             text = f.read_text(encoding="utf-8", errors="replace")
         hits = check_file(text, rel, files, dirs, tops, cfg)
         if added_only:
+            hits += label_check(text, rel, cfg)
             keep = added_lines(root, rel)
             hits = [h for h in hits if h[2] in keep]
         findings.extend(hits)

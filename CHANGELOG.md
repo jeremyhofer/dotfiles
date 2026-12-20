@@ -32,6 +32,20 @@ Entries are newest first.
 
 ---
 
+## 2026-12-20 (doc-lint: an advisory check for invented labels, and a range report)
+
+Nothing to do after the apply. A repository opts in: one `label-shape: <regex>` line per shape in
+its `.doc-lint` (the key repeats; a shape is a Python `re` pattern, with no flag or boundary added).
+Without the key the check is off, and each run says so on stderr. With it, `doc-lint --added-only`
+reports a made-up name for a piece of work in an added markdown line, as `[invented-label]`.
+The category is advisory: the commit gate (`--blocking-only --added-only`) prints and refuses
+exactly what it did. Fenced code, inline code, `>` lines, one-line double-quoted spans and
+`frozen:` paths are exempt. `doc-lint --label-report <older>..<newer>` prints the findings of a
+landed range, then a count for each shape and a total, and exits 0 whatever it found. `--help`
+now prints the module's text. No shape list ships in the base.
+
+---
+
 ## 2026-12-20 (new tool: sandbox-route-scan, a read-only scan for two routes out of a sandbox)
 
 Nothing to do after the apply. The new `sandbox-route-scan` finds symlinks in the folders a sandbox may
