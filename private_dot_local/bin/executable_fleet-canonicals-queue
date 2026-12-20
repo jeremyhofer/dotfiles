@@ -700,14 +700,17 @@ def message_given(message: str, message_file: str, who: str, usage: str, nothing
 
 
 def enqueue(verb: str, name: str, reason: str, requester: str, who: str, message: str = "",
-            handoff: str = "", extra: dict | None = None) -> tuple[str, Path]:
+            handoff: str = "", extra: dict | None = None, before_write=None) -> tuple[str, Path]:
     """Write one request, atomically, into the requester's own folder, and return its id and path.
     The one place a request is made. Inside a seat's sandbox only that folder is writable; a session
-    with no grant for it is told so, rather than shown a bare permission error."""
+    with no grant for it is told so, rather than shown a bare permission error. BEFORE_WRITE, when
+    given, runs after the last check and before the write, so a refused request never runs it."""
     pend = pending_for(name)
     if pend:
         die(f"{who}: a request for '{name}' is already queued or running ({pend[0]}); the queue "
             "holds one per canonical. Its result appears beside it.", 1)
+    if before_write is not None:
+        before_write()
     t = now()
     rid = f"{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime(t))}-{name}-{secrets.token_hex(3)}"
     req = {"id": rid, "time": t, "verb": verb, "name": name, "reason": reason, "requester": requester}
@@ -834,7 +837,8 @@ def cmd_request(argv: list[str]) -> int:
     if passed_line:
         print(passed_line)
     rid, path = enqueue(verb, name, reason, requester, "request", message, handoff,
-                        dict(ov, **({HUMAN_OK_KEY: True} if passed else {})))
+                        dict(ov, **({HUMAN_OK_KEY: True} if passed else {})),
+                        (lambda: place_for_refresh(name)) if verb == "refresh" else None)
     print(f"queued   {verb} {name} (from {requester})")
     for k in OVERRIDE_KEYS:
         if k in ov:
@@ -849,6 +853,26 @@ def cmd_request(argv: list[str]) -> int:
     if (QUEUE / "PAUSED").exists():
         print(f"note     the queue is PAUSED ({QUEUE / 'PAUSED'}): the runner will refuse it")
     return 0
+
+
+def place_for_refresh(name: str) -> None:
+    """Place the seat's staged handoffs in the requester's own session, as `follow` does, so the session
+    the runner starts reads the placed copy and the hub runs no `place` after `request refresh`. Only that
+    seat's (`place --seat`). The runner places nothing: it runs outside every sandbox, and a placement
+    commits through the handoffs repository's hooks. A placement that fails still lets the request be
+    written: the session starts from the staged copy, and the line printed here says so."""
+    rc, out = run(sibling("fleet-canonicals", "FLEET_CANONICALS_BIN") + ["place", "--seat", name], timeout=300)
+    if out.strip():
+        print(out.rstrip("\n"))
+    rc2, at = follow_handoff(name)
+    pointer = at.splitlines()[-1] if rc2 == 0 and at.strip() else ""
+    if not pointer:
+        print(f"note     '{name}' has no handoff pointer, so no handoff was placed")
+        return
+    staging = os.path.realpath(STATE / "handoff-staging")
+    if os.path.commonpath([staging, os.path.realpath(pointer)]) == staging:
+        print(f"NOT PLACED {os.path.basename(pointer)}: the handoff is still in staging (place exited {rc}; its "
+              "output above says why). The refresh starts from the staged copy; place it by hand.")
 
 
 def vet_adhoc_target(name: str, verb: str, claimed: str, who: str) -> str:

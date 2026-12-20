@@ -53,6 +53,9 @@ order). Where the machine has a skill for alerts or for CI runs, use it for thos
   handoff when it starts at `up` or `refresh`, and does it first. A result that says NOT delivered means the seat did
   not see it (it was refused, or was already running). Write it in the form of an order (skill `handing-over-work`): Why,
   Done when, Limits, Entry.
+- **`request refresh` places the seat's staged handoffs first** (`place --seat <seat>`, in your session), as `follow`
+  does. Run no `place` after it. If the placement fails, the request is still written and its output says NOT
+  PLACED. The refresh then starts from the staged copy, so place that one by hand. The runner places nothing.
 - **A setting for one launch** goes in these flags of `request up` or `request refresh`: `--model <tier>` (`haiku`,
   `sonnet`, `opus` or `fable`, or a model the record declares), `--effort <level>` (`low`, `medium`, `high`, `xhigh`) and
   `--compact-pct <N>`, the percent of context at which the seat compacts (1 to 100). They replace the

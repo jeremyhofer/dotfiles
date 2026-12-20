@@ -15,6 +15,9 @@ Open this when you are the hub, or you place, repair or re-stamp a pointer. Path
   `place-commit` is on (it never pushes): `fleet-canonicals place --dry-run`, then `place`, run by the
   hub, or on a machine where no hub runs, by whoever can write the repository there. It reads only
   this machine's staging.
+  - `follow` places before it queues a refresh or a stop. `request refresh` runs `place --seat <name>`
+    in the requester's session before it writes the request, so a hub runs no `place` after it.
+  - `--seat <name>` places only that seat's dated handoffs, and reports and prunes only those.
   - It places a handoff only when its predecessor is in the `handoffs-search` tree or placed in the
     same run (otherwise `BROKEN-CHAIN`).
   - It leaves files that are not a canonical's dated handoff for a judgment call (`NEEDS-JUDGMENT`).

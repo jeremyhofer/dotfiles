@@ -850,5 +850,36 @@ out=$(PATH="$TMP/case/shim:$PATH" "$TOOL" place 2>&1); rc=$?
   && ok "a rolled-back re-placement restores the committed copy" || bad "re-placement rollback" "rc=$rc: $out"
 unset FLEET_PLACE_LOCK_STEP
 
+printf '\n== place --seat places that seat'"'"'s staged handoffs and no other file ==\n'
+# `request refresh` runs `place --seat <name>` before it writes the request, so a refresh moves only the
+# refreshed seat's handoffs. A declared name that extends the seat's own (alpha-canonical-extra) is
+# another seat, not a handoff of alpha-canonical's.
+setup
+printf 'alpha-canonical\nalpha-canonical-extra\nbeta-canonical\n' > "$TMP/case/roster"
+S1=2026-09-27-1200-alpha-canonical-park.md; S2=2026-09-27-1300-alpha-canonical-checkpoint.md
+SX=2026-09-27-1200-alpha-canonical-extra-park.md; SB=2026-09-27-1200-beta-canonical-park.md
+handoff "$STG/$S1" 2026-09-01-0900-alpha-canonical-park.md
+handoff "$STG/$S2" "$S1"
+handoff "$STG/$SX" ''; handoff "$STG/$SB" ''
+printf 'a draft\n' > "$STG/notes-draft.md"
+printf '%s\n# set-at 1111111111\n' "$STG/$S2" > "$STATE/alpha-canonical.handoff"
+printf '%s\n# set-at 1111111112\n' "$STG/$SB" > "$STATE/beta-canonical.handoff"
+before=$(commits)
+out=$("$TOOL" place --seat alpha-canonical 2>&1); rc=$?
+[ "$rc" -eq 0 ] && [ -f "$HO/$S1" ] && [ -f "$HO/$S2" ] && [ "$(commits)" = $((before + 2)) ] \
+  && ok "places the seat's two staged handoffs, in order" || bad "the seat's handoffs were not placed" "rc=$rc: $out"
+[ ! -e "$HO/$SX" ] && [ ! -e "$HO/$SB" ] && ! has "$out" 'NEEDS-JUDGMENT' \
+  && ok "leaves another seat's handoff, a longer name's and a draft alone, unreported" \
+  || bad "place --seat touched or reported another file" "$out"
+[ "$(first_line "$STATE/alpha-canonical.handoff")" = "$HO/$S2" ] \
+  && [ "$(first_line "$STATE/beta-canonical.handoff")" = "$STG/$SB" ] \
+  && ok "repoints the seat, and no other" || bad "pointers" "$(cat "$STATE"/*.handoff)"
+before=$(commits)
+out=$("$TOOL" place --seat gamma-canonical 2>&1); rc=$?
+[ "$rc" -ne 0 ] && has "$out" 'gamma-canonical' && [ "$(commits)" = "$before" ] && [ ! -e "$HO/$SB" ] \
+  && ok "refuses a seat that is not declared, placing nothing" || bad "an undeclared seat" "rc=$rc: $out"
+out=$("$TOOL" place --seat 2>&1); rc=$?
+[ "$rc" -ne 0 ] && has "$out" '--seat' && ok "refuses --seat with no name" || bad "--seat with no name" "rc=$rc: $out"
+
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

@@ -304,7 +304,7 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     A park warns, and still stages, when one of its first lines says the seat
                     is held (`held:`, or "working live" not negated) but the "What follows"
                     line does not: `follow` reads the hold only on that line.
-  place [--dry-run] [--accept-broken-chain [FILE]]
+  place [--dry-run] [--accept-broken-chain [FILE]] [--seat NAME]
                     copy staged handoffs into the configured handoffs directory, commit
                     each on its own there, oldest first, when place-commit is on (never
                     push), then repoint any canonical whose pointer names a copy placed,
@@ -322,6 +322,9 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     and its latest commit is a placement; otherwise NEEDS-JUDGMENT. Then removes each staging copy that
                     is no longer needed: its content is in a commit of its placed copy
                     and no pointer names it. Every other staging copy stays, counted.
+                    --seat NAME places, reports and prunes only that declared canonical's
+                    dated handoffs (not one of a canonical whose name extends NAME);
+                    `request refresh` runs it before it writes the request.
   dedupe [--dry-run] [<name>]
                     enforce one session per canonical name, keeping the newest: stop the
                     older process(es), then delete their rows (transcripts are kept).
@@ -428,8 +431,14 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     ask for a lifecycle action from INSIDE a sandbox, where the verbs above
                     cannot run. Writes one request into the requester's own folder,
                     $FLEET_REQUESTS/<requester>/ (default ~/.local/state/fleet-requests), the only
-                    one a seat's sandbox may write; never runs anything. Refuses --force and --stub, a name not declared for this machine,
+                    one a seat's sandbox may write; runs no verb. Refuses --force and --stub, a name not declared for this machine,
                     a never-touch name, and a second request for a canonical already queued.
+                    A refresh places first: after every check passes and before the request is
+                    written, it runs `place --seat <name>` in the requester's session, as `follow`
+                    does, so the new session starts from the placed copy and the hub runs no
+                    `place` after it. A placement that fails still lets the request be written:
+                    the output says the handoff was NOT PLACED, and the session starts from the
+                    staged copy. A refused request places nothing, and no other verb places.
                     --message (up, refresh or resume, for one seat; at most 40 lines and 6000 characters,
                     either limit refuses it with exit 2, never cut: commit a longer text and name its
                     path) is an order. At up and refresh it stands above the sentence that names the
@@ -564,7 +573,8 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     when no live pid record holds the name and the daemon roster lists no
                     worker for it, and is confirmed by a process coming back; else refused.
                     Otherwise runs the verb above (resume: `fleet-canonicals resume`, the wake in
-                    place; `done` only when the same session id is live again). A result file per request and a line in
+                    place; `done` only when the same session id is live again). It places
+                    nothing. A result file per request and a line in
                     $FLEET_REQUESTS/audit.jsonl; no notification.
 
   The usage cache is ${XDG_RUNTIME_DIR:-/tmp}/claude-usage/<session>.json, one per session, with
@@ -1971,9 +1981,10 @@ def read_bytes(path: str):
         return None
 
 
-def prune_staging(dry: int) -> None:
+def prune_staging(dry: int, seat: str = "", names: list = ()) -> None:
     """Remove the staging copies nothing can need any more, and say what stays: a copy goes only when
-    its exact content is in a commit of the same-named placed copy AND no pointer names that handoff."""
+    its exact content is in a commit of the same-named placed copy AND no pointer names that handoff.
+    Given a seat, only that seat's copies are looked at."""
     staging = staging_dir()
     if not os.path.isdir(staging):
         return
@@ -1986,6 +1997,8 @@ def prune_staging(dry: int) -> None:
     tree = tree_of(search) if search else None
     items = []
     for base in staged_files():
+        if seat and not is_seat_handoff(base, seat, list(names)):
+            continue
         placed = tree.first(base) if tree is not None else None
         if placed is None or base in named:
             continue
@@ -2185,8 +2198,17 @@ def place_message(fresh: list, again: list) -> str:
     return subject + "\n\n" + "\n".join(body) + "\n"
 
 
+def is_seat_handoff(base: str, seat: str, names: list) -> bool:
+    """Whether a staged file is one of this seat's dated handoffs, and not one of a seat whose declared
+    name extends this one's (alpha-canonical-extra is not alpha-canonical's)."""
+    if not is_canonical_handoff(base, [seat]):
+        return False
+    return not any(n != seat and n.startswith(seat + "-") and is_canonical_handoff(base, [n]) for n in names)
+
+
 def cmd_place(args: list) -> int:
     dry = accept = 0
+    seat = ""                   # --seat NAME: only that seat's staged handoffs
     accept_names: list = []     # --accept-broken-chain NAME: only these predecessors may be missing
     i = 0
     while i < len(args):
@@ -2203,6 +2225,11 @@ def cmd_place(args: list) -> int:
                 accept = 1
         elif a.startswith("--accept-broken-chain="):
             accept_names.append(a.split("=", 1)[1].rsplit("/", 1)[-1])
+        elif a == "--seat":
+            if i >= len(args) or not args[i].strip() or args[i].startswith("-"):
+                die("place: --seat needs a canonical's name")
+            seat = args[i].strip()
+            i += 1
         else:
             die("place: unknown argument %s" % a)
     staging = staging_dir()
@@ -2239,9 +2266,16 @@ def cmd_place(args: list) -> int:
     if not text:
         die("place: no canonical names declared -- cannot tell a handoff from a draft")
     names = text.split("\n")
+    if seat and seat not in names:
+        die("place: --seat %s names no declared canonical; nothing was placed" % seat)
 
     cands, judgment, left = [], [], 0
     for base in unplaced_handoffs(prog):
+        if seat:
+            # One seat's placement: another seat's handoff and a draft are not this run's to place or report.
+            if is_seat_handoff(base, seat, names):
+                cands.append(base)
+            continue
         (cands if is_canonical_handoff(base, names) else judgment).append(base)
 
     # A staged handoff edited after its placement is placed again, over the placed copy, only when
@@ -2251,6 +2285,8 @@ def cmd_place(args: list) -> int:
     replacing: list = []
     if commit == 1:
         for base, placed in edited_after_placement(names):
+            if seat and not is_seat_handoff(base, seat, names):
+                continue
             if cd_pwd(dirname(placed)) != dest:
                 out("NEEDS-JUDGMENT  %s  (edited in staging after placement, but placed outside %s: %s)\n"
                     % (base, dest, placed))
@@ -2273,7 +2309,7 @@ def cmd_place(args: list) -> int:
     if not cands and not judgment:
         if left != 1:
             out("nothing to place: every staged handoff is already in %s\n" % prog)
-        prune_staging(dry)
+        prune_staging(dry, seat, names)
         return left
 
     for base in judgment:
@@ -2311,7 +2347,7 @@ def cmd_place(args: list) -> int:
     placing = [x for x in cur if x]
     if not placing:
         out("placed nothing\n")
-        prune_staging(dry)
+        prune_staging(dry, seat, names)
         return left
 
     staging_abs = cd_pwd_p(staging)
@@ -2321,7 +2357,7 @@ def cmd_place(args: list) -> int:
                 out("would re-place  %s -> %s/  (edited in staging after placement)\n" % (base, dest))
             else:
                 out("would place     %s -> %s/\n" % (base, dest))
-        prune_staging(dry)
+        prune_staging(dry, seat, names)
         return left
 
     # One commit per placed file, oldest name first, so a predecessor is committed before the
@@ -2407,7 +2443,7 @@ def cmd_place(args: list) -> int:
         out("repointed       %s -> %s/%s (set-at kept)\n" % (pname, dest, base))
     if lock_msg:
         die(lock_msg)
-    prune_staging(dry)
+    prune_staging(dry, seat, names)
     return left
 
 

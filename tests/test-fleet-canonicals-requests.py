@@ -1109,6 +1109,67 @@ def test_follow_message_reaches_the_prompt_of_the_served_refresh(fleet, monkeypa
     assert "Order from %s:\nmind the gate\nthen proceed" % HUB in fleet.claude_calls(), fleet.claude_calls()
 
 
+# `request refresh` places the seat's staged handoffs in the requester's own session, as `follow` does, so
+# the hub runs no `place` by hand after it. Only that seat's: `place --seat <name>`. It runs after every
+# check and before the request is written. The runner places nothing: it runs outside every sandbox, and
+# a placement commits through the handoffs repository's hooks.
+
+def _written_before_place(fleet):
+    """A PLACE_ACTION that records, in place's log, any request file already written when place runs."""
+    return "for f in '%s'/*/*.request.json; do [ -e \"$f\" ] && echo WRITTEN-BEFORE-PLACE >> '%s'; done; true" % (
+        fleet.Q, fleet.place_log)
+
+
+def test_request_refresh_places_the_seats_staged_handoffs_before_writing_the_request(fleet, monkeypatch):
+    f = _follow_setup(fleet, monkeypatch, LINE1, staged=True)
+    monkeypatch.setenv("PLACE_ACTION", _written_before_place(fleet) + "; " + _placed_by_place(fleet, f))
+    r = fleet.request("refresh", "alpha-canonical", "--reason", "parked", "--as", HUB)
+    assert r.status == 0 and len(fleet.queued()) == 1, "the refresh is queued: %s" % r
+    assert fleet.place_log.read_text().strip() == "place --seat alpha-canonical", \
+        "place ran once, for that seat only, before the request was written: %r" % fleet.place_log.read_text()
+    assert "PLACE-STUB-OUTPUT" in r.out and "NOT PLACED" not in r.out, "place's output is shown: %s" % r.out
+    assert fleet.q.follow_handoff("alpha-canonical")[1].splitlines()[-1] == str(fleet.T / "handoffs" / f.name), \
+        "the seat's pointer names the placed copy"
+
+
+def test_request_refresh_whose_placement_fails_is_still_written_and_says_not_placed(fleet, monkeypatch):
+    # A commit gate in the handoffs repository refuses the copy: the request is written anyway, and the
+    # session the runner starts reads the staged copy, as it did before `request` placed.
+    f = _follow_setup(fleet, monkeypatch, LINE1, staged=True, place_rc=1)
+    r = fleet.request("refresh", "alpha-canonical", "--reason", "parked", "--as", HUB)
+    assert r.status == 0 and len(fleet.queued()) == 1, "a failed placement does not stop the request: %s" % r
+    assert "NOT PLACED %s" % f.name in r.out and "place exited 1" in r.out, \
+        "the output names the handoff left in staging: %s" % r.out
+
+
+def test_a_refused_refresh_request_places_nothing(fleet, monkeypatch):
+    _follow_setup(fleet, monkeypatch, LINE1, staged=True)
+    fleet.plant("r-held", "refresh", "alpha-canonical", HUB)
+    r = fleet.request("refresh", "alpha-canonical", "--reason", "again", "--as", HUB)
+    assert r.status != 0 and "already queued" in r.out and fleet.place_log.read_text() == "", \
+        "a refresh refused for a queued request places nothing (rc=%s): %s" % (r.status, r.out)
+    r = fleet.request("refresh", "nosuch-canonical", "--reason", "parked", "--as", HUB)
+    assert r.status != 0 and fleet.place_log.read_text() == "", \
+        "a refresh of an undeclared seat places nothing (rc=%s): %s" % (r.status, r.out)
+    assert len(fleet.queued()) == 1, "nothing more is queued"
+
+
+@pytest.mark.parametrize("verb", ["down", "up", "resume"])
+def test_request_of_another_verb_places_nothing(fleet, monkeypatch, verb):
+    _follow_setup(fleet, monkeypatch, LINE1, staged=True)
+    r = fleet.request(verb, "alpha-canonical", "--reason", "test", "--as", HUB)
+    assert fleet.place_log.read_text() == "", "a requested %s runs no place (rc=%s): %s" % (verb, r.status, r.out)
+
+
+def test_a_served_refresh_runs_no_place(fleet, monkeypatch):
+    f = _follow_setup(fleet, monkeypatch, LINE1, staged=True)
+    fleet.plant("r-np", "refresh", "alpha-canonical", HUB)
+    fleet.serve()
+    assert fleet.result("r-np", "outcome"), "the runner served the refresh: %s" % fleet.result_doc("r-np")
+    assert fleet.place_log.read_text() == "", "the runner ran no place: %r" % fleet.place_log.read_text()
+    assert str(f) in fleet.claude_calls(), "the session starts from the staged copy: %s" % fleet.claude_calls()
+
+
 @pytest.mark.parametrize("line", [LINE2, LINE3])
 def test_follow_message_on_a_stop_line_is_refused_before_place(fleet, monkeypatch, line):
     _follow_setup(fleet, monkeypatch, line)

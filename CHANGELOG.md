@@ -32,6 +32,18 @@ Entries are newest first.
 
 ---
 
+## 2026-12-20 (`request refresh` places the seat's staged handoffs before it writes the request)
+
+Nothing to do after the apply. `fleet-canonicals request refresh <name>` now runs
+`fleet-canonicals place --seat <name>` in the requester's own session, as `follow` does. It places after
+every check passes and before it writes the request. The new session starts from the placed copy, and
+the hub runs no `place` after `request refresh`. A placement that fails still lets the request be
+written. The output says the handoff was NOT PLACED, and the session starts from the staged copy.
+
+A refused request places nothing, and no other verb places. The request runner places nothing: it runs
+outside every sandbox, and a placement commits through the handoffs repository's hooks.
+`place --seat <name>` is new: it places, reports and prunes only that seat's dated handoffs.
+
 ## 2026-12-20 (a commit that edits a slow suite's own tests runs that suite; seven skill lines from the friction list)
 
 Nothing to do after the apply. The commit hook's `apply-suites.py check` ran the fast tier only, so a
