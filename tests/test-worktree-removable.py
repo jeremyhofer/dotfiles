@@ -193,7 +193,8 @@ def test_the_editor_folders_a_sandbox_masks_are_placeholders_too(repo: Path) -> 
 
 
 # The names a Claude Code sandbox masks, in the order the rule lists them. Written out here, not
-# imported, so a change to the rule has to change this too.
+# imported; test_masked_names_are_the_tools_placeholder_names holds this tuple equal to the tool's,
+# so a name added to the rule without being added here fails that test.
 MASKED_NAMES = (".bashrc", ".bash_profile", ".zshrc", ".zprofile", ".profile", ".gitconfig",
                 ".gitmodules", ".ripgreprc", ".mcp.json", ".claude/settings.json",
                 ".claude/settings.local.json", ".idea", ".vscode",
@@ -217,6 +218,8 @@ def test_every_masked_name_as_an_empty_read_only_file_leaves_a_worktree_removabl
     (".claude/workflows", "x", 0o444),    # a listed name holding one byte
     (".claude/skills", "", 0o644),        # a listed name, empty, with a write bit
     (".claude/unlisted.json", "", 0o444), # empty and mode 444, but a name the rule does not list
+    ("x.bashrc", "", 0o444),              # near miss: a listed name as a suffix with no "/" before it
+    (".claude/skills.json", "", 0o444),   # near miss: a listed name as a prefix of another name
     (".gitignore", "edited\n", 0o644),    # a tracked file with an edit
 ])
 def test_a_real_change_beside_every_masked_name_keeps_the_worktree_and_names_it(
@@ -231,7 +234,17 @@ def test_a_real_change_beside_every_masked_name_keeps_the_worktree_and_names_it(
     (wt / name).write_text(content)
     (wt / name).chmod(mode)
     kept = entry(lister(repo), "kept", "real-change")
-    assert "not clean: " + name in kept and kept.count(",") == 0, kept
+    # the planted path is the only one named: the reason ends with it
+    assert kept.endswith("not clean: " + name), kept
+
+
+def test_masked_names_are_the_tools_placeholder_names() -> None:
+    import importlib.machinery
+    import importlib.util
+    loader = importlib.machinery.SourceFileLoader("worktree_removable_masked", str(TOOL))
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(mod)
+    assert MASKED_NAMES == mod.PLACEHOLDER_NAMES
 
 
 def test_an_editor_folder_name_that_holds_content_is_work(repo: Path) -> None:

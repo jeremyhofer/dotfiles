@@ -32,17 +32,19 @@ Entries are newest first.
 
 ---
 
-## 2026-12-20 (the sandbox placeholder rule lists ten more `.claude/` names; nothing to do)
+## 2026-12-20 (the sandbox placeholder rule lists ten more `.claude/` names; ACTION if a private layer keeps its own copy)
 
 Claude Code 2.1.353 makes an empty read-only placeholder at ten more names under `.claude/` (`agents`,
 `commands`, `hooks`, `launch.json`, `loop.md`, `output-styles`, `routines`, `scheduled_tasks.json`,
 `skills`, `workflows`). A checkout that does not ignore one showed an untracked file, which `land`,
 `apply-status` and `worktree-removable` read as a change. Their shared rule now lists those names too, 23
-in all; its conditions are unchanged (a device, or an empty regular file with no write bit, at a listed
-name; a file of any other name, or one that holds a byte or has a write bit, is still a change). Not
-ACTION: no private layer has to change. A private layer that keeps its own copy of the list (an apply
-wrapper) should add the same ten names. The fixed rule is in force on a machine only after the apply that
-installs it; until then the installed tools use the old 13 names.
+in all. Its conditions are unchanged: a device, or an empty regular file with no write bit, at a listed
+name passes. A file of any other name, one that holds a byte, or one with a write bit is still a change.
+
+**ACTION if a private layer keeps its own copy of the placeholder list** (an apply wrapper does): add the
+same ten names to it, in the same order as the base's list. A private layer with no copy has nothing to
+change. The fixed rule is in force on a machine only after the apply that installs it; until then the
+installed tools use the old 13 names.
 
 ## 2026-12-20 (`mutant-text-check` sees helpers named `mutations` or `mutate`, reads a list a function builds, and reads nested pairs)
 

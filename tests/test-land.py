@@ -395,7 +395,8 @@ def test_untracked_empty_read_only_placeholders_are_not_dirty_at_check_or_merge(
 
 
 # The names a Claude Code sandbox masks, in the order the rule lists them. Written out here, not
-# imported, so a change to the rule has to change this too.
+# imported; test_masked_names_are_the_tools_placeholder_names holds this tuple equal to the tool's,
+# so a name added to the rule without being added here fails that test.
 MASKED_NAMES = (".bashrc", ".bash_profile", ".zshrc", ".zprofile", ".profile", ".gitconfig",
                 ".gitmodules", ".ripgreprc", ".mcp.json", ".claude/settings.json",
                 ".claude/settings.local.json", ".idea", ".vscode",
@@ -421,6 +422,8 @@ def test_every_masked_name_as_an_empty_read_only_file_is_not_dirty(repo):
     (".claude/workflows", "x", 0o444),    # a listed name holding one byte
     (".claude/skills", "", 0o644),        # a listed name, empty, with a write bit
     (".claude/unlisted.json", "", 0o444), # empty and mode 444, but a name the rule does not list
+    ("x.bashrc", "", 0o444),              # near miss: a listed name as a suffix with no "/" before it
+    (".claude/skills.json", "", 0o444),   # near miss: a listed name as a prefix of another name
     ("base.txt", "edited\n", 0o644),      # a tracked file with an edit
 ])
 def test_a_real_change_beside_every_masked_name_is_still_refused_and_named(repo, name, content, mode):
@@ -433,7 +436,11 @@ def test_a_real_change_beside_every_masked_name_is_still_refused_and_named(repo,
     (feat / name).chmod(mode)
     r = land(feat, "check")
     assert r.returncode == 1, r.stderr
-    assert name in r.stderr
+    assert f"({name})" in r.stderr, r.stderr   # the planted path is the only one named
+
+
+def test_masked_names_are_the_tools_placeholder_names():
+    assert MASKED_NAMES == load_land().PLACEHOLDER_NAMES
 
 
 def test_the_editor_folders_a_sandbox_masks_are_placeholders_too(repo):
