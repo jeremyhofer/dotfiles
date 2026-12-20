@@ -394,6 +394,48 @@ def test_untracked_empty_read_only_placeholders_are_not_dirty_at_check_or_merge(
     assert git(main, "rev-parse", "main") == git(feat, "rev-parse", "HEAD")
 
 
+# The names a Claude Code sandbox masks, in the order the rule lists them. Written out here, not
+# imported, so a change to the rule has to change this too.
+MASKED_NAMES = (".bashrc", ".bash_profile", ".zshrc", ".zprofile", ".profile", ".gitconfig",
+                ".gitmodules", ".ripgreprc", ".mcp.json", ".claude/settings.json",
+                ".claude/settings.local.json", ".idea", ".vscode",
+                ".claude/agents", ".claude/commands", ".claude/hooks", ".claude/launch.json",
+                ".claude/loop.md", ".claude/output-styles", ".claude/routines",
+                ".claude/scheduled_tasks.json", ".claude/skills", ".claude/workflows")
+assert len(MASKED_NAMES) == 23
+
+
+def test_every_masked_name_as_an_empty_read_only_file_is_not_dirty(repo):
+    """All 23 names the rule lists, each an empty file of mode 444 (making .claude/ as needed),
+    read as a clean tree at check and merge."""
+    main, feat = repo
+    for name in MASKED_NAMES:
+        empty_read_only(feat / name)
+    r = land(feat, "check")
+    assert r.returncode == 0, r.stderr
+    r = land(feat, "merge")
+    assert r.returncode == 0, r.stderr
+
+
+@pytest.mark.parametrize("name,content,mode", [
+    (".claude/workflows", "x", 0o444),    # a listed name holding one byte
+    (".claude/skills", "", 0o644),        # a listed name, empty, with a write bit
+    (".claude/unlisted.json", "", 0o444), # empty and mode 444, but a name the rule does not list
+    ("base.txt", "edited\n", 0o644),      # a tracked file with an edit
+])
+def test_a_real_change_beside_every_masked_name_is_still_refused_and_named(repo, name, content, mode):
+    main, feat = repo
+    for n in MASKED_NAMES:
+        if n != name:
+            empty_read_only(feat / n)
+    (feat / name).parent.mkdir(parents=True, exist_ok=True)
+    (feat / name).write_text(content)
+    (feat / name).chmod(mode)
+    r = land(feat, "check")
+    assert r.returncode == 1, r.stderr
+    assert name in r.stderr
+
+
 def test_the_editor_folders_a_sandbox_masks_are_placeholders_too(repo):
     """A sandbox masks .idea and .vscode as well: empty and unwritable they pass, holding content
     they refuse."""

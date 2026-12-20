@@ -31,7 +31,10 @@ from pathlib import Path
 # session's start and its current one too, so a name can sit at any depth). The same list as land's.
 PLACEHOLDER_NAMES = (".bashrc", ".bash_profile", ".zshrc", ".zprofile", ".profile", ".gitconfig",
                      ".gitmodules", ".ripgreprc", ".mcp.json", ".claude/settings.json",
-                     ".claude/settings.local.json", ".idea", ".vscode")
+                     ".claude/settings.local.json", ".idea", ".vscode",
+                     ".claude/agents", ".claude/commands", ".claude/hooks", ".claude/launch.json",
+                     ".claude/loop.md", ".claude/output-styles", ".claude/routines",
+                     ".claude/scheduled_tasks.json", ".claude/skills", ".claude/workflows")
 
 
 def placeholder(root, rel):

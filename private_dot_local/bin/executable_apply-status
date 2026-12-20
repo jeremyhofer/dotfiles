@@ -252,7 +252,10 @@ def changes(source, env):
 # and into the suites' tests/source_copy.py.
 PLACEHOLDER_NAMES = (".bashrc", ".bash_profile", ".zshrc", ".zprofile", ".profile", ".gitconfig",
                      ".gitmodules", ".ripgreprc", ".mcp.json", ".claude/settings.json",
-                     ".claude/settings.local.json", ".idea", ".vscode")
+                     ".claude/settings.local.json", ".idea", ".vscode",
+                     ".claude/agents", ".claude/commands", ".claude/hooks", ".claude/launch.json",
+                     ".claude/loop.md", ".claude/output-styles", ".claude/routines",
+                     ".claude/scheduled_tasks.json", ".claude/skills", ".claude/workflows")
 
 
 def placeholder(root, name):

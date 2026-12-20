@@ -176,6 +176,44 @@ def test_an_untracked_file_that_is_not_a_placeholder_still_marks_it_dirty(e, nam
     assert e.run("head", str(src)).stdout.strip() == e.head(src) + "-dirty"
 
 
+# The names a Claude Code sandbox masks, in the order the rule lists them. Written out here, not
+# imported, so a change to the rule has to change this too.
+MASKED_NAMES = (".bashrc", ".bash_profile", ".zshrc", ".zprofile", ".profile", ".gitconfig",
+                ".gitmodules", ".ripgreprc", ".mcp.json", ".claude/settings.json",
+                ".claude/settings.local.json", ".idea", ".vscode",
+                ".claude/agents", ".claude/commands", ".claude/hooks", ".claude/launch.json",
+                ".claude/loop.md", ".claude/output-styles", ".claude/routines",
+                ".claude/scheduled_tasks.json", ".claude/skills", ".claude/workflows")
+assert len(MASKED_NAMES) == 23
+
+
+def test_every_masked_name_as_an_empty_read_only_file_does_not_mark_a_tree_dirty(e):
+    """All 23 names the rule lists, each an empty file of mode 444, leave the head clean."""
+    src = e.repo()
+    for name in MASKED_NAMES:
+        empty_read_only(src / name)
+    assert e.run("head", str(src)).stdout.strip() == e.head(src)
+
+
+@pytest.mark.parametrize("name,content,mode", [
+    (".claude/workflows", "x", 0o444),    # a listed name holding one byte
+    (".claude/skills", "", 0o644),        # a listed name, empty, with a write bit
+    (".claude/unlisted.json", "", 0o444), # empty and mode 444, but a name the rule does not list
+    ("f", "edited\n", 0o644),             # a tracked file with an edit
+])
+def test_a_real_change_beside_every_masked_name_still_marks_it_dirty(e, name, content, mode):
+    """apply-status records only that the head is dirty; the path is not in the head, so the proof
+    that the change is what marks it is the clean head beside the same names in the test above."""
+    src = e.repo()
+    for n in MASKED_NAMES:
+        if n != name:
+            empty_read_only(src / n)
+    (src / name).parent.mkdir(parents=True, exist_ok=True)
+    (src / name).write_text(content)
+    (src / name).chmod(mode)
+    assert e.run("head", str(src)).stdout.strip() == e.head(src) + "-dirty"
+
+
 def test_the_editor_folders_a_sandbox_masks_are_placeholders_too(e):
     """A sandbox masks .idea and .vscode as well: empty and unwritable they pass, holding content
     they keep the mark."""
