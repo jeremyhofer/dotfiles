@@ -3950,6 +3950,12 @@ def _pointer_set_at(fleet, name, epoch):
     ptr.write_text("%s\n# set-at %d\n" % (target, epoch))
 
 
+def _mark_moved_off_alpha(fleet):
+    """The presence mark refuses a stop of the seat the human is in before the 5-minute hold looks at it (the
+    hold acts once the mark has moved to another seat or been cleared): the hold's cases clear alpha's mark."""
+    _pm_record(fleet, HUB, "clear", "alpha-canonical", 0)
+
+
 def _idle_alpha(fleet, entries):
     # The session starts two hours back (an untyped first entry) and its handoff pointer is stamped
     # after that start, as the handoff gate requires, and before every prompt a case writes (the oldest
@@ -3965,6 +3971,7 @@ def _idle_alpha(fleet, entries):
 @pytest.mark.parametrize("verb", ["down", "refresh"])
 def test_hold_a_stopping_verb_while_a_human_prompted_recently(fleet, verb):
     _idle_alpha(fleet, [_typed(180)])
+    _mark_moved_off_alpha(fleet)
     fleet.plant("r-hu1", verb, "alpha-canonical", "director-canonical")
     fleet.serve()
     fleet.expect("r-hu1", "waiting", "human-recent", "%s waits while the last typed prompt is 3 minutes old" % verb)
@@ -3977,6 +3984,7 @@ def test_hold_a_stopping_verb_while_a_human_prompted_recently(fleet, verb):
 
 def test_hold_clears_when_the_prompt_is_old_enough(fleet):
     _idle_alpha(fleet, [_typed(301)])
+    _mark_moved_off_alpha(fleet)
     fleet.plant("r-hu2", "down", "alpha-canonical", "director-canonical")
     fleet.serve()
     fleet.expect("r-hu2", "done", "", "a prompt 5 minutes and a second old no longer holds a down")
@@ -4117,6 +4125,7 @@ def test_hold_holds_when_the_handoff_pointer_cannot_be_read(fleet):
 def test_serve_follows_a_park_recorded_after_the_prompt(fleet):
     # Through the runner: the same down a director queues after the seat parked is served at once.
     _idle_alpha(fleet, [_typed(120)])
+    _mark_moved_off_alpha(fleet)
     _pointer_set_at(fleet, "alpha-canonical", int(time.time()) - 60)
     fleet.plant("r-hu4", "down", "alpha-canonical", "director-canonical")
     fleet.serve()
@@ -5196,3 +5205,314 @@ def test_transcript_lines_backward_rejoins_lines_cut_by_a_chunk(fleet):
     _idle_alpha(fleet, [_typed(180), _tool_output(170, 1)])
     want = (fleet.transcripts / "s-hu.jsonl").read_bytes().split(b"\n")[::-1]
     assert list(fleet.q.transcript_lines_backward("s-hu", chunk=7)) == want
+
+
+# ================================================================= the presence mark
+# One mark names the seat the human is in. It is computed on each read and stored nowhere: from the human's
+# typed prompts in each seat's transcript, and from `set` and `clear` records each writer appends to its own
+# `<request root>/<writer>/presence.jsonl` (the writer is the folder, never the record). It is live for 15
+# minutes from the seat's last clock start (a typed prompt, or an accepted `set`). While a seat holds it,
+# `follow`, `request refresh` and `request down` for that seat are refused, and the runner refuses the same
+# at take-up. Every case here dates its prompts and records in the past: nothing waits on the clock.
+
+def _seat_prompted(fleet, name, session, ago, entries=()):
+    """A live seat NAME whose session holds one typed prompt AGO seconds back, after a session that began
+    two hours ago. `entries` are further transcript entries (oldest first) placed after the prompt."""
+    t = time.time()
+    fleet.live_row("pm-" + session, name, "idle", session)
+    start = {"type": "assistant", "isSidechain": False, "timestamp": _iso(t - 7200),
+             "message": {"role": "assistant", "stop_reason": "end_turn"}}
+    _prompted(fleet, session, [start] + ([_typed(ago)] if ago is not None else []) + list(entries))
+
+
+def _pm_record(fleet, writer, verb, name, ago, **extra):
+    """A record appended to WRITER's own presence file as a hand would write it, dated AGO seconds back
+    (negative: ahead of the clock)."""
+    d = fleet.Q / writer
+    d.mkdir(parents=True, exist_ok=True)
+    with open(d / "presence.jsonl", "a") as fh:
+        fh.write(json.dumps(dict({"verb": verb, "name": name, "time": int(time.time()) - ago}, **extra)) + "\n")
+
+
+def _presence(fleet, *argv):
+    return fleet.fc("presence", *argv)
+
+
+def _status_of(fleet, name):
+    r = fleet.fc("status")
+    return next((l for l in r.out.splitlines() if l.startswith(name)), "")
+
+
+def _present(fleet, name):
+    """The `present Nm` that status shows on NAME's line, or None."""
+    m = re.search(r"present (\d+)m", _status_of(fleet, name))
+    return int(m.group(1)) if m else None
+
+
+def _show_head(fleet):
+    return _presence(fleet, "show").out.splitlines()[0]
+
+
+def test_presence_one_mark_names_at_most_one_seat(fleet):
+    _seat_prompted(fleet, "alpha-canonical", "s-a", 600)
+    _seat_prompted(fleet, "beta-canonical", "s-b", 120)
+    assert (_present(fleet, "alpha-canonical"), _present(fleet, "beta-canonical")) == (None, 2), \
+        "two seats were prompted: only the later holds the mark: %s" % fleet.fc("status").out
+    # A prompt to the director moves the mark there, and off the seat he was in: the director is a seat.
+    _seat_prompted(fleet, "director-canonical", "s-d", 30)
+    assert (_present(fleet, "beta-canonical"), _present(fleet, "director-canonical")) == (None, 0), \
+        "a prompt to the director moves the mark to the director: %s" % fleet.fc("status").out
+    # Setting it for a second seat moves it there.
+    r = _presence(fleet, "set", "alpha-canonical", "--as", HUB)
+    assert r.status == 0, r
+    assert (_present(fleet, "alpha-canonical"), _present(fleet, "director-canonical")) == (0, None), \
+        "setting the mark for alpha moves it off the director: %s" % fleet.fc("status").out
+    assert _show_head(fleet).startswith("presence: alpha-canonical"), _presence(fleet, "show").out
+
+
+def test_presence_a_typed_prompt_sets_the_mark_and_nothing_else_does(fleet):
+    _seat_prompted(fleet, "alpha-canonical", "s-a", 180)
+    assert _present(fleet, "alpha-canonical") == 3, "a typed prompt to a listed seat sets its mark: %s" % fleet.fc("status").out
+    # What the human did not type sets nothing: each kind the hold ignores, dated a minute ago, on beta.
+    for label, entry in NOT_TYPED:
+        _seat_prompted(fleet, "beta-canonical", "s-b", None, [dict(entry, timestamp=_iso(time.time() - 60))])
+        assert _present(fleet, "beta-canonical") is None and _present(fleet, "alpha-canonical") == 3, \
+            "%s does not set the mark: %s" % (label, fleet.fc("status").out)
+    # A session that runs under no seat's name changes no mark, whatever was typed to it.
+    (fleet.state / "stranger.handoff").write_text("a pointer\n# set-at 1\n")
+    _seat_prompted(fleet, "stranger", "s-x", 10)
+    assert _present(fleet, "alpha-canonical") == 3 and "stranger" not in _presence(fleet, "show").out, \
+        "a prompt to a session with no seat's name changes no mark: %s" % _presence(fleet, "show").out
+    # A seat the list omits (LIVE-UNLISTED) is read from the snapshot's session ids, as status reads its user-active.
+    _seat_prompted(fleet, "gamma-canonical", "s-g", 60)
+    fleet.edit_rows(lambda r: r.update(live=False) if r["name"] == "gamma-canonical" else None)
+    fleet.write_snapshot(5, "gamma-canonical", "live", "pid 9999 (fixture)", sessionIds=["s-g"])
+    line = _status_of(fleet, "gamma-canonical")
+    assert "LIVE-UNLISTED" in line and "present 1m" in line and _present(fleet, "alpha-canonical") is None, \
+        "a LIVE-UNLISTED seat holds the mark its prompt set: %s" % fleet.fc("status").out
+
+
+def test_presence_set_and_clear_verbs(fleet):
+    r = _presence(fleet, "set", "alpha-canonical", "--as", "alpha-canonical")
+    assert r.status == 0 and _present(fleet, "alpha-canonical") == 0, "a seat sets its own mark: %s" % r
+    recs = [json.loads(l) for l in (fleet.Q / "alpha-canonical" / "presence.jsonl").read_text().splitlines()]
+    assert [(x["verb"], x["name"]) for x in recs] == [("set", "alpha-canonical")], recs
+    # A seat that names another seat is refused, and writes nothing.
+    for verb in ("set", "clear"):
+        r = _presence(fleet, verb, "beta-canonical", "--as", "alpha-canonical")
+        assert r.status != 0 and "request-any" in r.out, "a seat may %s only its own mark (rc=%s): %s" % (verb, r.status, r.out)
+    assert len((fleet.Q / "alpha-canonical" / "presence.jsonl").read_text().splitlines()) == 1, "the refusals wrote nothing"
+    assert not (fleet.Q / "beta-canonical" / "presence.jsonl").exists()
+    # A requester in request-any sets and clears any seat's.
+    assert _presence(fleet, "set", "beta-canonical", "--as", HUB).status == 0
+    assert _present(fleet, "beta-canonical") == 0, "request-any sets another seat's mark: %s" % fleet.fc("status").out
+    assert _presence(fleet, "clear", "beta-canonical", "--as", HUB).status == 0
+    assert _present(fleet, "beta-canonical") is None, "request-any clears another seat's mark: %s" % fleet.fc("status").out
+    # Its own mark, a seat clears at any time; the record is in its own folder.
+    _presence(fleet, "set", "gamma-canonical", "--as", "gamma-canonical")
+    assert _presence(fleet, "clear", "gamma-canonical", "--as", "gamma-canonical").status == 0
+    assert _present(fleet, "gamma-canonical") is None
+    r = _presence(fleet, "set", "nobody-canonical", "--as", HUB)
+    assert r.status != 0, "a name the fleet record does not declare here is refused: %s" % r
+
+
+def test_presence_the_clock_starts_at_the_set_and_again_at_each_prompt(fleet):
+    _pm_record(fleet, HUB, "set", "alpha-canonical", 600)
+    assert _present(fleet, "alpha-canonical") == 10, "the age is the time since the set: %s" % fleet.fc("status").out
+    _seat_prompted(fleet, "alpha-canonical", "s-a", 120)
+    assert _present(fleet, "alpha-canonical") == 2, "a prompt of his starts the clock again: %s" % fleet.fc("status").out
+    _pm_record(fleet, HUB, "set", "beta-canonical", 420)
+    assert _present(fleet, "beta-canonical") is None and _present(fleet, "alpha-canonical") == 2, \
+        "an older set does not take the mark from a newer prompt: %s" % fleet.fc("status").out
+    assert _presence(fleet, "set", "beta-canonical", "--as", HUB).status == 0
+    assert _present(fleet, "beta-canonical") == 0, "a new set starts the clock again: %s" % fleet.fc("status").out
+
+
+@pytest.mark.parametrize("ago,live", [(840, True), (960, False)])
+def test_presence_a_mark_older_than_fifteen_minutes_is_ended(fleet, ago, live):
+    _seat_prompted(fleet, "alpha-canonical", "s-a", ago)
+    got = _present(fleet, "alpha-canonical")
+    assert got == (ago // 60 if live else None), \
+        "a prompt %ds old: the mark is %s (status shows %r): %s" % (ago, "live" if live else "ended", got, fleet.fc("status").out)
+    head = _show_head(fleet)
+    assert head.startswith("presence: alpha-canonical") if live else head == "presence: none", head
+
+
+def test_presence_a_live_mark_refuses_follow_and_requests_to_stop_or_refresh(fleet, monkeypatch):
+    _seat_prompted(fleet, "alpha-canonical", "s-a", 180)
+    for verb in ("refresh", "down"):
+        r = fleet.request(verb, "alpha-canonical", "--reason", "x", "--as", HUB)
+        assert r.status == 1 and "alpha-canonical" in r.out and "3m" in r.out and "ask again" in r.out.lower(), \
+            "request %s is refused, naming the seat and the age and telling the requester to ask again (rc=%s): %s" % (verb, r.status, r.out)
+        assert not fleet.queued(), "request %s queued nothing" % verb
+    # The seat's own request passes its mark (nothing was typed after it).
+    r = fleet.request("down", "alpha-canonical", "--reason", "x", "--as", "alpha-canonical")
+    assert r.status == 0 and len(fleet.queued()) == 1, "a seat's own request passes its mark: %s" % r
+    for p in fleet.queued():
+        p.unlink()
+    # The mark moves to beta: alpha's request is no longer refused.
+    _seat_prompted(fleet, "beta-canonical", "s-b", 5)
+    r = fleet.request("down", "alpha-canonical", "--reason", "x", "--as", HUB)
+    assert r.status == 0 and len(fleet.queued()) == 1, "a request for a seat with no mark is queued: %s" % r
+    for p in fleet.queued():
+        p.unlink()
+    # follow: refused before anything is placed or queued.
+    _follow_setup(fleet, monkeypatch, LINE1)
+    _type_to_follow_seat(fleet, 1)
+    r = _follow(fleet, "alpha-canonical", "--as", HUB, "--wait", "0.2")
+    assert r.status == 1 and "presence mark" in r.out and "0m old" in r.out and "ask again" in r.out.lower(), \
+        "follow is refused by the mark, naming the age (rc=%s): %s" % (r.status, r.out)
+    assert not fleet.queued() and fleet.place_log.read_text() == "", "follow queued and placed nothing"
+
+
+def _type_to_follow_seat(fleet, ago):
+    """The human types to the seat `_follow_setup` made, AGO seconds back: one more line in its transcript, which
+    still begins in 2026-11, before the handoff the follow gate reads."""
+    with open(fleet.transcripts / "s-fw.jsonl", "a") as fh:
+        fh.write(json.dumps(_typed(ago)) + "\n")
+
+
+def _mark_alpha(fleet, ago):
+    """alpha idle with one typed prompt AGO seconds back (the session `_idle_alpha` makes)."""
+    _idle_alpha(fleet, [_typed(ago)])
+
+
+def test_presence_the_runner_refuses_at_take_up_whenever_the_request_was_queued(fleet):
+    fleet.set_config("request-limit-canonical = 10")
+    _mark_alpha(fleet, 180)
+    for rid, verb, age in (("r-pm1", "down", 0), ("r-pm2", "refresh", 500)):
+        fleet.plant(rid, verb, "alpha-canonical", HUB, age=age)
+        fleet.serve()
+        fleet.expect(rid, "refused", "presence", "a live mark refuses the request at take-up, queued now or minutes ago")
+    detail = fleet.result("r-pm1", "detail")
+    assert "alpha-canonical" in detail and "3m" in detail and "ask again" in detail.lower(), detail
+    assert not fleet.qp("r-pm1", "request").exists() and "rm hu000001" not in fleet.claude_calls(), \
+        "a refused request is consumed (none is held to run when the mark ends) and nothing ran"
+    # The same seat once the mark has ended: the request runs.
+    _mark_alpha(fleet, 960)
+    fleet.plant("r-pm3", "down", "alpha-canonical", HUB)
+    fleet.serve()
+    fleet.expect("r-pm3", "done", "", "a mark that has ended refuses nothing")
+
+
+def test_presence_a_seats_own_request_passes_unless_he_typed_after_it_was_queued(fleet):
+    _mark_alpha(fleet, 400)
+    fleet.plant("r-pm4", "down", "alpha-canonical", "alpha-canonical", age=60)
+    fleet.serve()
+    fleet.expect("r-pm4", "done", "", "a seat's own request passes its mark when his last prompt came before the request")
+    _mark_alpha(fleet, 120)
+    fleet.plant("r-pm5", "down", "alpha-canonical", "alpha-canonical", age=400)
+    fleet.serve()
+    fleet.expect("r-pm5", "refused", "presence", "a seat's own request is refused when he typed to it after it was queued")
+    assert "after" in fleet.result("r-pm5", "detail"), fleet.result("r-pm5", "detail")
+
+
+def test_presence_human_ok_passes_the_mark_from_request_any_only(fleet):
+    _mark_alpha(fleet, 480)          # the mark is live (8m) and the 5-minute hold is over
+    r = fleet.request("down", "alpha-canonical", "--reason", "x", "--as", HUB, "--human-ok")
+    assert r.status == 0 and "--human-ok passed the presence mark" in r.out and "alpha-canonical" in r.out and "8m" in r.out, \
+        "request-any passes the mark, and the command says so before it acts (rc=%s): %s" % (r.status, r.out)
+    assert r.out.index("--human-ok passed") < r.out.index("queued"), "the line comes before the action: %s" % r.out
+    fleet.serve()
+    rid = next(a["id"] for a in fleet.audit_lines())
+    fleet.expect(rid, "done", "", "the runner accepts the flag from a requester in request-any")
+    # The flag is accepted only from request-any: the same field in a seat's own request changes nothing.
+    _mark_alpha(fleet, 120)
+    fleet.plant("r-pm6", "down", "alpha-canonical", "alpha-canonical", age=400)
+    doc = json.loads(fleet.qp("r-pm6", "request").read_text())
+    fleet.qp("r-pm6", "request").write_text(json.dumps(dict(doc, human_ok=True)))
+    fleet.serve()
+    fleet.expect("r-pm6", "refused", "presence", "a request-any list that does not name the requester does not pass the flag")
+    # A plain terminal's refresh and down are never refused, and print the line.
+    _mark_alpha(fleet, 180)
+    r = fleet.fc("down", "--dry-run", "alpha-canonical")
+    assert "presence mark of 'alpha-canonical' (3m old) is live" in r.out and "Nothing was" not in r.out, \
+        "a terminal's down prints the mark line and is not refused (rc=%s): %s" % (r.status, r.out)
+
+
+def test_presence_status_shows_the_age_in_whole_minutes_on_the_seats_line(fleet):
+    _seat_prompted(fleet, "alpha-canonical", "s-a", 200)
+    _seat_prompted(fleet, "beta-canonical", "s-b", 3000)
+    line = _status_of(fleet, "alpha-canonical")
+    assert re.search(r"OK .*present 3m", line), "the live mark is on its seat's line, in whole minutes: %s" % line
+    assert "present" not in _status_of(fleet, "beta-canonical") and "present" not in _status_of(fleet, "gamma-canonical"), \
+        "a seat with no live mark shows nothing for it: %s" % fleet.fc("status").out
+
+
+def test_presence_a_seat_may_set_itself_once_for_each_prompt_of_his(fleet):
+    # Hand-written records count as the tool's: of two sets since his last prompt, only the first is read.
+    _pm_record(fleet, "beta-canonical", "set", "beta-canonical", 600)
+    _pm_record(fleet, "beta-canonical", "set", "beta-canonical", 60)
+    assert _present(fleet, "beta-canonical") == 10, \
+        "the second hand-written set since his last prompt is ignored: %s" % fleet.fc("status").out
+    assert "ignored" in _presence(fleet, "show").out, _presence(fleet, "show").out
+    # His next prompt allows one more.
+    _seat_prompted(fleet, "beta-canonical", "s-b", 30)
+    assert _presence(fleet, "set", "beta-canonical", "--as", "beta-canonical").status == 0
+    # The tool: one set, then none until he types again.
+    _seat_prompted(fleet, "alpha-canonical", "s-a", 1200)
+    r = _presence(fleet, "set", "alpha-canonical", "--as", "alpha-canonical")
+    assert r.status == 0, r
+    r = _presence(fleet, "set", "alpha-canonical", "--as", "alpha-canonical")
+    assert r.status == 1 and "prompt" in r.out, "a second set before his next prompt is refused, naming the prompt (rc=%s): %s" % (r.status, r.out)
+    assert len((fleet.Q / "alpha-canonical" / "presence.jsonl").read_text().splitlines()) == 1, "the refused set wrote nothing"
+    # A requester in request-any is not limited, for itself or another seat.
+    for _ in range(2):
+        assert _presence(fleet, "set", HUB, "--as", HUB).status == 0
+    for _ in range(2):
+        assert _presence(fleet, "set", "alpha-canonical", "--as", HUB).status == 0
+
+
+LINE_LIVE_1 = LINE_LIVE
+
+
+@pytest.mark.parametrize("held,marked,names", [
+    (True, False, ("handoff line",)),
+    (False, True, ("presence mark",)),
+    (True, True, ("handoff line", "presence mark")),
+    (False, False, ()),
+])
+def test_presence_the_human_ok_line_names_each_guard_it_passed(fleet, monkeypatch, held, marked, names):
+    _follow_setup(fleet, monkeypatch, LINE_LIVE if held else LINE1)
+    if marked:
+        _type_to_follow_seat(fleet, 60)
+    r = _follow(fleet, "alpha-canonical", "--as", HUB, "--human-ok", "--wait", "0")
+    assert r.status == 0, r
+    said = [l for l in r.out.splitlines() if "--human-ok passed" in l]
+    if not names:
+        assert said == [], "with no guard to pass the flag says nothing: %s" % r.out
+        return
+    assert len(said) == 1, "one line, before the action: %s" % r.out
+    for guard in ("handoff line", "presence mark"):
+        assert (guard in said[0]) == (guard in names), "the line names exactly the guards it passed %s: %s" % (names, said[0])
+    assert r.out.index(said[0]) < r.out.index("queued"), r.out
+
+
+def test_presence_a_record_dated_ahead_of_the_clock_is_ignored(fleet):
+    _pm_record(fleet, "alpha-canonical", "set", "alpha-canonical", -600)
+    assert _present(fleet, "alpha-canonical") is None and _show_head(fleet) == "presence: none", \
+        "a set dated ten minutes ahead holds nothing: %s" % _presence(fleet, "show").out
+    assert "ahead" in _presence(fleet, "show").out, _presence(fleet, "show").out
+    _pm_record(fleet, HUB, "set", "beta-canonical", -600)
+    assert _present(fleet, "beta-canonical") is None, "nor does a request-any writer's: %s" % fleet.fc("status").out
+    _pm_record(fleet, "gamma-canonical", "set", "gamma-canonical", 60)      # the control: the same record, in the past
+    assert _present(fleet, "gamma-canonical") == 1, fleet.fc("status").out
+
+
+def test_presence_a_link_at_the_presence_file_reads_as_no_records_and_is_named(fleet):
+    target = fleet.T / "elsewhere.jsonl"
+    target.write_text(json.dumps({"verb": "set", "name": "alpha-canonical", "time": int(time.time()) - 60}) + "\n")
+    (fleet.Q / "alpha-canonical").mkdir(parents=True)
+    os.symlink(target, fleet.Q / "alpha-canonical" / "presence.jsonl")
+    assert _present(fleet, "alpha-canonical") is None and _show_head(fleet) == "presence: none", \
+        "a link reads as no records: %s" % _presence(fleet, "show").out
+    shown = _presence(fleet, "show").out
+    assert re.search(r"alpha-canonical/presence\.jsonl.*link", shown), "show names the link: %s" % shown
+    # The writer does not follow it either.
+    before = target.read_text()
+    r = _presence(fleet, "set", "alpha-canonical", "--as", "alpha-canonical")
+    assert r.status == 1 and target.read_text() == before, "set refuses to write through a link (rc=%s): %s" % (r.status, r.out)
+    # The control: the same record in a regular file is read.
+    (fleet.Q / "alpha-canonical" / "presence.jsonl").unlink()
+    shutil.copy(target, fleet.Q / "alpha-canonical" / "presence.jsonl")
+    assert _present(fleet, "alpha-canonical") == 1, fleet.fc("status").out

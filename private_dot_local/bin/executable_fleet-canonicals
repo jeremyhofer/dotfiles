@@ -13,7 +13,7 @@ WHAT RUNS WHERE. Every verb runs in this process:
   * the launch path: `up`/`start`, `init` and `refresh`, with the launch's own helpers (the settings, the seat
     record, the launch fragment, the temp root, Remote Control), and the two verbs that resume a session or
     wait to launch: `resume` (wake in place; `--fork` for a copy) and `resume-at`;
-  * the request queue's verbs `request`, `follow`, `serve-requests` and `snapshot`: the queue file,
+  * the request queue's verbs `request`, `follow`, `serve-requests`, `snapshot` and `presence`: the queue file,
     fleet-canonicals-queue, stays a separate file, loaded here as a module, so no interpreter starts for them;
   * `access`: what a seat can reach, printed, saved and compared (WHAT A SEAT CAN REACH, below);
   * help (`help`, `-h`, `--help`, no argument or an empty one) prints the usage on stdout and exits 0; any
@@ -215,7 +215,9 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     not the build `claude --version` reports (advisory: refresh the seat), and
                     `user-active Nm ago`: the age of the last prompt a human typed to it (`none`
                     when its transcript holds none, `?` when there is no transcript to read;
-                    a seat's own kickoff is not counted). A live ad hoc session (`request adhoc`
+                    a seat's own kickoff is not counted). The seat that holds the presence mark
+                    (`presence`, below) ends its line with `present Nm`, N the mark's age in whole
+                    minutes. A live ad hoc session (`request adhoc`
                     below) gets an ADHOC line, which does not change the exit status
   up | start [--dry-run] [--stub [reason] | --force [reason]] [--all | name...]
                     launch MISSING sessions as the fleet record declares them, each behind the
@@ -415,7 +417,7 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
 
   request <up|down|refresh|resume|init> <name> --reason TEXT [--as REQUESTER]
           [--message TEXT | --message-file PATH] [--handoff KICKOFF]
-          [--model TIER] [--effort LEVEL] [--compact-pct N]
+          [--model TIER] [--effort LEVEL] [--compact-pct N] [--human-ok]
                     ask for a lifecycle action from INSIDE a sandbox, where the verbs above
                     cannot run. Writes one request into the requester's own folder,
                     $FLEET_REQUESTS/<requester>/ (default ~/.local/state/fleet-requests), the only
@@ -440,6 +442,13 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     request-override may pass them, else exit 1 naming the key; a bad value is exit 1
                     and the runner checks again. Resume takes none: a wake keeps the session's saved
                     options. The audit line names each override.
+                    A down or refresh of a seat that holds a live presence mark (`presence`, below) is
+                    refused, exit 1, queued nothing: the message names the seat and the mark's age and
+                    says to ask again when it has ended. --human-ok, from a requester in request-any
+                    and on the human's OK, passes it: the command prints one line first, naming the
+                    seat and the age, and the request carries the pass for the runner. A seat's own
+                    request passes its own mark at once; the runner refuses it only when the human
+                    typed to that seat after the request was queued.
 
   request cancel <id|name> [--as REQUESTER]
                     withdraw a request the runner has not picked up: by request id, or by canonical
@@ -501,6 +510,25 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     typed in a terminal is not in the audit, so follow may refuse where no override
                     is in force. An `up` served for a seat already running launched nothing, and
                     its audit line hides an earlier one.
+  presence set <name> [--as REQUESTER]
+  presence clear <name> [--as REQUESTER]
+  presence show
+                    the presence mark: which seat the human is in now. It is read, not stored: from the
+                    human's last typed prompt to each seat (its transcript), and from `set` and `clear`
+                    records each writer appends to $FLEET_REQUESTS/<writer>/presence.jsonl (the writer
+                    is the folder). A seat's clock starts at a typed prompt or an accepted `set`; the
+                    mark is the seat whose clock started last, and ends 15 minutes after that start
+                    (or at a `clear` after it). A prompt to the director moves it there: the director
+                    is a seat for the mark. A seat sets or clears its own mark (one `set` for each
+                    prompt of his, refused after that); a requester in request-any sets or clears any
+                    seat's. A record dated ahead of the clock is ignored, and a link at presence.jsonl
+                    reads as no records. `show` prints the live mark and each clock start it read, and
+                    names every record it ignored and each file it could not read. While a seat holds a
+                    live mark, `follow`, `request down` and `request refresh` for it are refused (and
+                    the runner refuses the same at take-up; none is held to run when the mark ends);
+                    `--human-ok` passes it. A `refresh` or `down` typed in a plain terminal is never
+                    refused by it, and prints a line naming the seat and the age. A seat clears its own
+                    mark when the human orders its park or says he is leaving.
   serve-requests [--loop [--interval SECONDS]]
                     serve the queue once, outside every sandbox (a systemd user timer or a
                     LaunchAgent runs it every minute). With --loop it serves, then serves
@@ -1782,15 +1810,49 @@ def seat_reach(name: str, tab) -> str:
     return text
 
 
+def presence_marks(rows):
+    """The queue's reading of the presence mark for every seat the record expects here (see its
+    presence_now), or None when the queue is not installed or cannot read it: the mark is advisory in
+    `status`, so a fault in it shows nothing and never fails the verb."""
+    q = queue_module()
+    if q is None or not hasattr(q, "presence_now"):
+        return None
+    try:
+        def records():
+            return [(q.Path(r.path), r.qdoc) for r in pid_records() if r.qdoc is not UNSET and r.is_file]
+        return q.presence_now(int(time.time()), expected_names(), rows if isinstance(rows, list) else [],
+                              q.config(), records)
+    except (Exception, SystemExit):
+        return None
+
+
+def presence_notice(names: list, rows, verb: str) -> None:
+    """Before a `down` or `refresh` run from a terminal: one line for each of NAMES that holds a live presence
+    mark. The mark never refuses such a verb (a person at a terminal acts on their own word); the line says that
+    a mark is live. Skipped for the runner's own run, which has already decided."""
+    if os.environ.get("FLEET_VERB_FROM_RUNNER"):
+        return
+    marks = presence_marks(rows)
+    for name in names:
+        age = marks.age_of(name) if marks is not None else None
+        if age is not None:
+            out("presence %-24s the presence mark of '%s' (%dm old) is live; a %s run from a terminal is never "
+                "refused by it\n" % (name, name, age // 60, verb))
+
+
 def cmd_status() -> int:
     snapshot_gate("status")
     rows = agents_json()
+    marks = presence_marks(rows)
     if AUTOSTART_DEFAULT_BAD:
         err("note     autostart-default in %s is %s, not true or false; treating it as true\n"
             % (FLEET_CONFIG, AUTOSTART_DEFAULT_BAD))
     unhealthy = 0
     for name in expected_names():
         line = report_line(name, rows)
+        age = marks.age_of(name) if marks is not None else None
+        if age is not None:
+            line += "  present %dm" % (age // 60)
         out(line + "\n")
         if any(w in line for w in ("MISSING", "DUPLICATE", "LIVE-UNLISTED", "UNKNOWN", "LISTED-STOPPED", "STARTING")):
             unhealthy = 1
@@ -4256,6 +4318,7 @@ def cmd_down(args: list) -> int:
     if all_ == 1:
         wanted = " ".join(expected_names()) + " "
     names = [n for n in re.split(r"[ \t\n]+", wanted) if n]       # `for name in $wanted`: IFS is space, tab, newline
+    presence_notice(names, rows, "down")
 
     # A seat this session's list omits is not necessarily stopped: a sandbox hides other sessions from
     # the list and their processes from live_holder_ids, and the snapshot sees from outside. Read it for
@@ -6896,6 +6959,7 @@ def cmd_refresh(args: list) -> int:
             "fleet-canonicals request cancel %s" % (name, queued[0], queued[1], queued[2], queued[0]))
 
     rows = agents_json()         # None: the body's `die` ended only its command substitution
+    presence_notice([name], rows, "refresh")
     rows_text, bad = named_rows_text(rows, name)
     if bad:
         err(bad)
@@ -7587,7 +7651,7 @@ def print_usage(stream) -> None:
 
 def main(argv: list) -> int:
     verb = argv[0] if argv else ""
-    if verb in ("request", "follow", "serve-requests", "snapshot"):
+    if verb in ("request", "follow", "serve-requests", "snapshot", "presence"):
         return run_queue(argv)
     if verb in ("list", "status", "handoff", "place", "stage", "dedupe", "clean", "wait-for-reset", "down", "stop",
                 "up", "start", "init", "refresh", "resume", "resume-at", "adhoc", "access"):

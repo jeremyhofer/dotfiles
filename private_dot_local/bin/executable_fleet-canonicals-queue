@@ -38,6 +38,9 @@ directory $FLEET_STATE (default $XDG_STATE_HOME/fleet-canonicals) that every sea
                                   when it is interrupted); the runner never sees it
   <requester>/<id>.result.json    the outcome: done, failed or refused, the check that refused it,
                                   the verb's output; or `waiting` while the request stays queued
+  <requester>/presence.jsonl      the writer's `set` and `clear` records of the presence mark, appended and
+                                  never rewritten; opened without following a link (the section "the
+                                  presence mark", above CHECKS, has the rules)
   PAUSED                          while it exists, every request is refused
   audit.jsonl                     one line per served or withdrawn request, appended by the runner
                                   alone. In the root, which no seat may write, so a grant to write a
@@ -68,7 +71,9 @@ its human's word to park: a seat's request to stop ITSELF, and any request for a
 pointer was recorded (its `# set-at` stamp) after that last typed prompt, which is how `follow` carries
 out a park. A held request is stale only past request-max-age plus the hold's 5 minutes, so the hold
 ends in a late run rather than a stale refusal. A stand-in, to be replaced if an attach signal appears.
-See typed_prompt_text for what counts as typed.
+See typed_prompt_text for what counts as typed. That hold is the fallback: the presence mark (check
+`presence`, which runs first) refuses such a request outright while the human is in the seat, and the hold
+acts once the mark has moved to another seat or ended.
 
 AN `up`, `refresh` OR `resume` MAY CARRY A MESSAGE, an order: `request up <name> --message <text>`, or
 `--message-file <path>` to read the text from a file (the text is read when the request is made and stored
@@ -144,7 +149,8 @@ OVERRIDE_VERBS = ("up", "refresh")              # the verbs a launch override ca
 # https://code.claude.com/docs/en/settings-reference.md ("effortLevel"). `max` is accepted only by
 # `maxEffortLevel`, not by this key.
 EFFORT_LEVELS = ("low", "medium", "high", "xhigh")
-OPTIONAL_KEYS = {"message", "handoff"} | ADHOC_KEYS | set(OVERRIDE_KEYS)  # present only when given
+HUMAN_OK_KEY = "human_ok"                      # on a down or refresh whose requester passed the presence mark with --human-ok
+OPTIONAL_KEYS = {"message", "handoff", HUMAN_OK_KEY} | ADHOC_KEYS | set(OVERRIDE_KEYS)  # present only when given
 MESSAGE_VERBS = ("up", "refresh", "resume")      # the verbs whose launch prompt can carry a message
 MESSAGE_MAX = 6000                              # characters; a longer one is refused, never truncated
 MESSAGE_MAX_LINES = 40                          # lines; the launcher's REQUEST_MESSAGE_MAX(_LINES) match, a test checks
@@ -711,7 +717,8 @@ def cmd_request(argv: list[str]) -> int:
              "                                   (up or refresh, for that launch only; request-override requesters)\n"
              "       fleet-canonicals request adhoc --dir <dir> --model <tier> --prompt-file <file> --reason <text>\n"
              "                                  [--as <requester>]\n"
-             "       fleet-canonicals request cancel <id|name> [--as <requester>]")
+             "       fleet-canonicals request cancel <id|name> [--as <requester>]\n"
+             "       (down and refresh also take --human-ok, a request-any requester's pass of the presence mark)")
     if argv and argv[0] == "cancel":
         return cmd_cancel(argv[1:], usage)
     if argv and argv[0] == "adhoc":
@@ -723,9 +730,14 @@ def cmd_request(argv: list[str]) -> int:
     message_file = ""
     handoff = ""
     ov: dict[str, str] = {}
+    human_ok = False
     i = 0
     while i < len(argv):
         a = argv[i]
+        if a == "--human-ok":
+            human_ok = True
+            i += 1
+            continue
         if a in ("--model", "--effort", "--compact-pct"):
             if i + 1 >= len(argv) or not argv[i + 1].strip():
                 die(f"request: {a} needs a value\n{usage}")
@@ -802,7 +814,20 @@ def cmd_request(argv: list[str]) -> int:
                                          ov.get("override_compact_pct")))
         if why:
             die(f"request: {why}. Nothing was queued.", 1)
-    rid, path = enqueue(verb, name, reason, requester, "request", message, handoff, ov)
+    if human_ok and verb not in STOPPING:
+        die(f"request: --human-ok passes the presence mark, which guards only {' and '.join(STOPPING)}; "
+            f"`{verb}` takes none\n{usage}")
+    if human_ok and requester not in as_list(config()["request-any"]):
+        print(f"note     --human-ok is passed only by a requester in request-any; '{requester}' is not, so it "
+              "counts for nothing here")
+        human_ok = False
+    passed_line, passed = "", False
+    if verb in STOPPING and not name.startswith(ADHOC_PREFIX):
+        passed_line, passed = presence_guard(verb, name, requester, "request", human_ok)
+    if passed_line:
+        print(passed_line)
+    rid, path = enqueue(verb, name, reason, requester, "request", message, handoff,
+                        dict(ov, **({HUMAN_OK_KEY: True} if passed else {})))
     print(f"queued   {verb} {name} (from {requester})")
     for k in OVERRIDE_KEYS:
         if k in ov:
@@ -1301,6 +1326,10 @@ def cmd_follow(argv: list[str]) -> int:
             "before acting on its park, and on their OK run follow again with --human-ok. Nothing was "
             "placed or queued.", 1)
     verb = "refresh" if num == "1" else "down"
+    # 3a. The presence mark: a seat the human is in now is not stopped for a park, whatever its handoff
+    # says. The one --human-ok passes this guard and the handoff's line, and its line names each it passed.
+    passed_line, mark_passed = presence_guard(verb, name, requester, "follow", human_ok,
+                                              handoff_passed=human_ok and says_held(line))
 
     # 3b. A launch override rides on the refresh only, and is never carried on its own: where the seat's last
     # launch had one and none is given, the refresh would start on what the manifest and the seat file
@@ -1330,6 +1359,8 @@ def cmd_follow(argv: list[str]) -> int:
 
     # 4. Place. Its exit is 1 when ANY staged file needs judgment, another seat's included, so the
     # exit is not the test: this seat's pointer is.
+    if passed_line:
+        print(passed_line)
     rc, out = run(sibling("fleet-canonicals", "FLEET_CANONICALS_BIN") + ["place"] + (["--dry-run"] if dry else []),
                   timeout=300)
     print(out.rstrip("\n"))
@@ -1368,7 +1399,8 @@ def cmd_follow(argv: list[str]) -> int:
         saved = {}
     rid = ""
     try:
-        rid, path = enqueue(verb, name, f"follow: {handoff.name} says ({num})", requester, "follow", extra=ov)
+        rid, path = enqueue(verb, name, f"follow: {handoff.name} says ({num})", requester, "follow",
+                            extra=dict(ov, **({HUMAN_OK_KEY: True} if mark_passed else {})))
         armed[0] = True
         if held:
             raise FollowInterrupted(held[0])
@@ -1468,6 +1500,7 @@ class Pass:
         self._all: list[dict] | None | bool = False
         self._trust: tuple[int, set[str]] | None = None
         self._override: dict | None = None
+        self._presence: Presence | None = None
         self.snapshot = [(p, read_request(p)) for p in queued()]
 
     def usage_override(self) -> dict:
@@ -1488,6 +1521,13 @@ class Pass:
     def refresh_listing(self) -> None:
         self._live = False
         self._all = False
+
+    def presence(self) -> "Presence":
+        """The presence mark as of this pass, read once: every seat's transcript is read for it."""
+        if self._presence is None:
+            declared = seat_declarations(hostname())
+            self._presence = presence_now(self.t, declared[0] if declared else [], self.live() or [], self.cfg)
+        return self._presence
 
     def trust(self) -> tuple[int, set[str]]:
         if self._trust is None:
@@ -1527,6 +1567,11 @@ def check_shape(req: dict, ctx: Pass, path: Path) -> str | None:
             return f"malformed: 'handoff' is not an absolute path: {h}"
         if req["verb"] != "init":
             return f"malformed: a '{req['verb']}' request carries no handoff (only init does)"
+    if HUMAN_OK_KEY in keys:
+        if req[HUMAN_OK_KEY] is not True:
+            return "malformed: 'human_ok' is not true"
+        if req["verb"] not in STOPPING:
+            return f"malformed: a '{req['verb']}' request carries no human_ok (only {', '.join(STOPPING)} does)"
     if keys & set(OVERRIDE_KEYS):
         if req["verb"] not in OVERRIDE_VERBS:
             return f"malformed: a '{req['verb']}' request carries no launch override (only {', '.join(OVERRIDE_VERBS)} does)"
@@ -2588,6 +2633,366 @@ def check_working(req: dict, ctx: Pass, path: Path) -> str | None:
     return None
 
 
+# ---- the presence mark -----------------------------------------------------------------------
+# One mark says which seat the human is in now. It is computed on each read and stored as no single
+# value: each seat's CLOCK START is the later of the human's last typed prompt in its transcript
+# (typed_prompt_text) and its last accepted `set` record, and the mark is the seat whose clock started
+# last, while that start is at most PRESENCE_SECONDS old and no accepted `clear` follows it. The records
+# are lines in <request root>/<writer>/presence.jsonl, appended and never rewritten; the writer is the
+# FOLDER, never a field, as for a request. A seat's sandbox grants it its own folder alone, so a seat
+# cannot write another's record. The reader still holds the line where a hand wrote the file:
+#   * a record in a seat's folder that names another seat is ignored unless the folder's name is in
+#     request-any (a requester there may set and clear any seat's mark);
+#   * of a seat's own `set` records written since the human's last typed prompt to it, only the first
+#     counts, whoever wrote the lines (a seat could otherwise hold its mark by setting it every 14 minutes);
+#   * a record dated ahead of the reader's clock is ignored (it would outlast the 15 minutes);
+#   * the file is opened without following a link and must be a regular file with one link: anything
+#     else reads as no records, and `presence show` names it. The runner reads each folder outside every
+#     sandbox, as it reads `.withdraw.lock`.
+# A guard refuses `follow`, `request refresh` and `request down` for the seat that holds a live mark, and
+# the runner refuses the same at take-up (check_presence); `--human-ok`, from a requester in request-any,
+# passes it. A seat's own request passes its own mark unless the human typed to that seat after the
+# request was queued. Nothing is held to run when a mark ends.
+
+PRESENCE_SECONDS = 15 * 60                      # a mark whose clock started longer ago is ended
+PRESENCE_FILE = "presence.jsonl"
+PRESENCE_READ_MAX = 1024 * 1024                 # bytes read from the end of one writer's file
+
+
+def presence_read(writer: str) -> tuple[list[tuple[int, dict]], str]:
+    """(the numbered JSON objects in WRITER's presence file, a problem or ""). The file is opened
+    without following a link (O_NOFOLLOW) and without blocking (O_NONBLOCK, so a planted FIFO cannot
+    stall the reader) and must be a regular file with one link, as the withdraw lock must; anything
+    else reads as no records and the problem names the path. A missing file is no problem."""
+    path = QUEUE / writer / PRESENCE_FILE
+    where = f"{writer}/{PRESENCE_FILE}"
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return [], ""
+    except OSError as exc:
+        why = "it is a link" if exc.errno == errno.ELOOP else (exc.strerror or "cannot be opened")
+        return [], f"{where} read as no records: {why}"
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return [], f"{where} read as no records: it is not a regular file"
+        if st.st_nlink > 1:
+            return [], f"{where} read as no records: it is a link ({st.st_nlink} names for one file)"
+        start = max(0, st.st_size - PRESENCE_READ_MAX)
+        data = os.pread(fd, PRESENCE_READ_MAX, start)
+    except OSError as exc:
+        return [], f"{where} read as no records: {exc.strerror or exc}"
+    finally:
+        os.close(fd)
+    lines = data.decode("utf-8", errors="replace").split("\n")
+    first = 1
+    if start:       # the read began mid-line: that first piece is not a record
+        lines, first = lines[1:], 2
+    out = []
+    for n, line in enumerate(lines, first):
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(d, dict):
+            out.append((n, d))
+    return out, ""
+
+
+def presence_writers() -> list[str]:
+    """The request folders under the root (each a requester's, and so each a writer)."""
+    try:
+        return sorted(p.name for p in QUEUE.iterdir()
+                      if REQUESTER_SHAPE.fullmatch(p.name) and p.is_dir() and not p.is_symlink())
+    except OSError:
+        return []
+
+
+class Presence:
+    """What the records and prompts say at time T. `starts` is each seat's clock start (epoch, and how it
+    started); `live` is (seat, age in seconds) of the mark, or None; `holder` is the seat whose clock
+    started last, live or not; `self_sets` holds, for a seat limited to one self-set since his last
+    prompt, the time of the one that counted; `ignored` and `problems` are lines for `presence show`."""
+
+    def __init__(self, t: int, prompts: dict[str, int | None]) -> None:
+        self.t, self.prompts = t, prompts
+        self.starts: dict[str, tuple[int, str]] = {}
+        self.cleared: set[str] = set()
+        self.live: tuple[str, int] | None = None
+        self.holder: str | None = None
+        self.self_sets: dict[str, int] = {}
+        self.ignored: list[str] = []
+        self.problems: list[str] = []
+
+    def age_of(self, name: str) -> int | None:
+        """The age in seconds of NAME's mark when it holds the live one, else None."""
+        return self.live[1] if self.live and self.live[0] == name else None
+
+
+def presence_scan(t: int, seats: list[str], prompts: dict[str, int | None], hubs: list[str]) -> Presence:
+    """Read every writer's records and settle the mark at T. PROMPTS is each seat's last typed prompt
+    (an epoch or None); HUBS are the names in request-any."""
+    P = Presence(t, prompts)
+    events: dict[str, list[tuple[int, int, str, str]]] = {}     # seat -> (time, line, verb, writer)
+    for writer in presence_writers():
+        records, problem = presence_read(writer)
+        if problem:
+            P.problems.append(problem)
+        valid = []
+        for n, r in records:
+            where = f"{writer}/{PRESENCE_FILE} line {n}"
+            verb, name, at = r.get("verb"), r.get("name"), r.get("time")
+            if verb not in ("set", "clear") or not isinstance(name, str) or isinstance(at, bool) or not isinstance(at, int):
+                P.ignored.append(f"{where}: not a set or clear record of a seat")
+            elif at > t:
+                P.ignored.append(f"{where}: dated {at - t}s ahead of this clock, so ignored")
+            elif name not in seats:
+                P.ignored.append(f"{where}: names '{name}', which is no seat of this machine")
+            elif name != writer and writer not in hubs:
+                P.ignored.append(f"{where}: '{writer}' wrote a record for '{name}', and only request-any may")
+            else:
+                valid.append((at, n, verb, name))
+        if writer not in hubs and writer in seats:
+            # One self-`set` for each typed prompt of his: of those since his last prompt, the first.
+            p = prompts.get(writer)
+            later = sorted(v for v in valid if v[2] == "set" and v[3] == writer and (p is None or v[0] >= p))
+            for v in later[1:]:
+                valid.remove(v)
+                P.ignored.append(f"{writer}/{PRESENCE_FILE} line {v[1]}: a second self-set since his last prompt to "
+                                 f"'{writer}', so ignored")
+            if later:
+                P.self_sets[writer] = later[0][0]
+        for at, n, verb, name in valid:
+            events.setdefault(name, []).append((at, n, verb, writer))
+    live_start: dict[str, int] = {}
+    for name in seats:
+        p = prompts.get(name)
+        set_at, cleared_at = None, None
+        latest_set, latest_by = None, ""
+        for at, _n, verb, writer in sorted(events.get(name, [])):
+            if verb == "set":
+                set_at = latest_set = at
+                latest_by = writer
+            else:
+                set_at, cleared_at = None, at
+        raw = [(p, "typed prompt")] if p is not None else []
+        if latest_set is not None:
+            raw.append((latest_set, f"set by {latest_by}"))
+        if raw:
+            P.starts[name] = max(raw)
+        # A clear ends a clock start at or before it; a later prompt or set starts the clock again.
+        starts = []
+        if p is not None and (cleared_at is None or p > cleared_at):
+            starts.append(p)
+        if set_at is not None:
+            starts.append(set_at)
+        if starts:
+            live_start[name] = max(starts)
+        elif name in P.starts:
+            P.cleared.add(name)
+    if P.starts:
+        P.holder = max(P.starts, key=lambda n: (P.starts[n][0], n))
+        at = live_start.get(P.holder)
+        if at is not None and 0 <= t - at <= PRESENCE_SECONDS:
+            P.live = (P.holder, t - at)
+    return P
+
+
+def snapshot_session_ids() -> dict[str, list[str]]:
+    """Each seat's `sessionIds` in the session snapshot, or {} when it cannot be read."""
+    try:
+        seats = json.loads(SNAPSHOT.read_text(encoding="utf-8")).get("seats") or {}
+    except (OSError, ValueError, AttributeError):
+        return {}
+    return {n: [i for i in (s.get("sessionIds") or []) if isinstance(i, str)]
+            for n, s in seats.items() if isinstance(s, dict)}
+
+
+def presence_now(t: int, seats: list[str], rows: list[dict], cfg: dict[str, str], records_fn=None) -> Presence:
+    """The presence mark at T for SEATS, given the live sessions list ROWS. A seat's sessions are found as
+    `status` finds them: a listed row's `sessionId`; for a seat the list omits, the snapshot's
+    `sessionIds`, else the live pid records' (RECORDS_FN returns them, read once; by default
+    read_pid_records). The seat's last typed prompt is read from those transcripts, as user-active reads it."""
+    snap = snapshot_session_ids()
+    cache: list = []
+
+    def records() -> list:
+        if not cache:
+            cache.append(records_fn() if records_fn else read_pid_records())
+        return cache[0]
+
+    prompts: dict[str, int | None] = {}
+    for name in seats:
+        ids = [str(r["sessionId"]) for r in rows or [] if isinstance(r, dict) and r.get("name") == name and r.get("sessionId")]
+        ids = ids or snap.get(name, [])
+        if not ids:
+            try:
+                ids = [sid for _pid, sid, _d in live_pid_entries(name, records()) if sid]
+            except Exception:
+                ids = []
+        best = None
+        for sid in dict.fromkeys(ids):
+            at = last_typed_prompt_at(sid)
+            if at is not None and (best is None or at > best):
+                best = at
+        prompts[name] = best
+    return presence_scan(t, seats, prompts, as_list(cfg["request-any"]))
+
+
+def presence_here() -> Presence:
+    """The mark now, for a command run by hand or by a seat: the live list (empty when it cannot be
+    read) and the seats the fleet record declares for this machine."""
+    declared = seat_declarations(hostname())
+    return presence_now(now(), declared[0] if declared else [], agents() or [], config())
+
+
+def presence_refusal(name: str, age: int, own_after: bool = False) -> str:
+    """Why a stop or refresh of NAME is refused while it holds a live mark of AGE seconds."""
+    head = f"'{name}' holds a live presence mark ({age // 60}m old): the human is in that seat"
+    if own_after:
+        head = (f"'{name}' holds a live presence mark ({age // 60}m old): the human typed to that seat after this "
+                "request was queued, so it no longer follows what he said")
+    return (f"{head}. Ask again when the mark has ended: it ends {PRESENCE_SECONDS // 60} minutes after his last "
+            "prompt there, or when the seat clears it (`fleet-canonicals presence show` reads it). A requester in "
+            "request-any who has his OK passes it with --human-ok")
+
+
+def presence_guard(verb: str, name: str, requester: str, who: str, human_ok: bool,
+                   handoff_passed: bool = False) -> tuple[str, bool]:
+    """The mark's guard for a stop or refresh of NAME that REQUESTER is about to queue, in `request` or
+    `follow` (WHO). Dies, nothing queued, when NAME holds a live mark and the requester is not NAME and
+    has not passed it. Returns (the line that names each guard --human-ok passed, "" when none; whether the
+    mark was passed). A seat's own request passes at queue time: it cannot have been typed to since."""
+    can_pass = human_ok and requester in as_list(config()["request-any"])
+    age = presence_here().age_of(name) if verb in STOPPING and requester != name else None
+    if age is not None and not can_pass:
+        die(f"{who}: {presence_refusal(name, age)}. Nothing was queued.", 1)
+    passed = []
+    if handoff_passed:
+        passed.append(f"the handoff line of '{name}'")
+    if age is not None:
+        passed.append(f"the presence mark of '{name}' ({age // 60}m old)")
+    line = f"human-ok  --human-ok passed {' and '.join(passed)}" if passed else ""
+    return line, age is not None
+
+
+def check_presence(req: dict, ctx: Pass, path: Path) -> str | None:
+    """Refuse a `down` or `refresh` of a seat that holds a live presence mark when the request is taken up,
+    whenever it was queued; none is held to run when the mark ends. A requester in request-any passes it with
+    `human_ok` in the request (the field counts from no other requester). A seat's own request passes its
+    own mark unless that seat has a clock start after the request's queue time."""
+    if req["verb"] not in STOPPING or req["name"].startswith(ADHOC_PREFIX):
+        return None
+    P = ctx.presence()
+    age = P.age_of(req["name"])
+    if age is None:
+        return None
+    if req.get("human_ok") is True and req["requester"] in as_list(ctx.cfg["request-any"]):
+        req["_human_ok"] = f"--human-ok passed the presence mark of '{req['name']}' ({age // 60}m old)"
+        return None
+    if req["requester"] == req["name"]:
+        if P.starts[req["name"]][0] > req["time"]:
+            return presence_refusal(req["name"], age, own_after=True)
+        return None
+    return presence_refusal(req["name"], age)
+
+
+def presence_write(writer: str, verb: str, name: str) -> None:
+    """Append one record to WRITER's own presence file. Opened without following a link and refused
+    unless a regular file with one link, so a link planted at the name cannot carry the write to another
+    file. Dies, naming the path, when it cannot."""
+    folder = QUEUE / writer
+    path = folder / PRESENCE_FILE
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, 0o600)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            die(f"presence: {path} is a link; refusing to write through it. Nothing was written.", 1)
+        die(no_grant("presence", folder, exc), 1)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink > 1:
+            die(f"presence: {path} is not a regular file with one link; refusing to write to it. "
+                "Nothing was written.", 1)
+        os.write(fd, (json.dumps({"verb": verb, "name": name, "time": now()}, sort_keys=True) + "\n").encode("utf-8"))
+    finally:
+        os.close(fd)
+
+
+def cmd_presence(argv: list[str]) -> int:
+    usage = ("usage: fleet-canonicals presence set <name> [--as <requester>]\n"
+             "       fleet-canonicals presence clear <name> [--as <requester>]\n"
+             "       fleet-canonicals presence show")
+    if not argv or argv[0] in ("-h", "--help"):
+        print(usage)
+        return 0 if argv else 2
+    sub, rest = argv[0], argv[1:]
+    if sub == "show":
+        if rest:
+            die(f"presence: show takes no argument\n{usage}")
+        return presence_show()
+    if sub not in ("set", "clear"):
+        die(f"presence: unknown verb '{sub}'\n{usage}")
+    pos: list[str] = []
+    claimed = ""
+    i = 0
+    while i < len(rest):
+        a = rest[i]
+        if a == "--as":
+            if i + 1 >= len(rest) or not rest[i + 1].strip():
+                die(f"presence: --as needs a value\n{usage}")
+            claimed = rest[i + 1].strip()
+            i += 2
+            continue
+        if a.startswith("-"):
+            die(f"presence: unknown option '{a}'\n{usage}")
+        pos.append(a)
+        i += 1
+    if len(pos) != 1:
+        die(f"presence: {sub} needs one seat's name\n{usage}")
+    name = pos[0]
+    ok, why = declared_here(name)
+    if not ok:
+        die(f"presence: {why}; no mark for it", 1)
+    requester = who_is_asking(claimed, "presence")
+    hubs = as_list(config()["request-any"])
+    if requester != name and requester not in hubs:
+        die(f"presence: '{requester}' may {sub} only its own mark; naming '{name}' is for a requester in "
+            f"request-any ({', '.join(hubs) or 'none'}). Nothing was written.", 1)
+    if sub == "set" and requester == name and requester not in hubs:
+        P = presence_here()
+        if requester in P.self_sets:
+            p = P.prompts.get(requester)
+            when = f"his prompt to it {max(0, P.t - p) // 60}m ago" if p is not None else "his first prompt to it"
+            die(f"presence: '{requester}' has already set its mark since {when}; a seat may set its own mark "
+                "once for each prompt of his, so the next set waits for his next prompt there. "
+                "Nothing was written.", 1)
+    presence_write(requester, sub, name)
+    print(f"{sub:<8} {name} (from {requester})" + ("; its mark's clock starts now" if sub == "set" else ""))
+    return 0
+
+
+def presence_show() -> int:
+    P = presence_here()
+    if P.live:
+        print(f"presence: {P.live[0]} ({P.live[1] // 60}m old; it ends {PRESENCE_SECONDS // 60}m after its clock start)")
+    else:
+        print("presence: none")
+    for name in sorted(P.starts, key=lambda n: -P.starts[n][0]):
+        at, how = P.starts[name]
+        state = ("live" if P.age_of(name) is not None else "cleared" if name in P.cleared
+                 else "ended" if name == P.holder else "superseded")
+        print(f"  {name}: clock start {max(0, P.t - at) // 60}m ago ({stamp(at)}, {how}); {state}")
+    for line in P.ignored:
+        print(f"  ignored: {line}")
+    for line in P.problems:
+        print(f"  problem: {line}")
+    return 0
+
+
+
 CHECKS = [
     ("shape", check_shape),
     ("folder", check_folder),
@@ -2608,6 +3013,7 @@ CHECKS = [
     ("snapshot", check_snapshot),
     ("adhoc-cap", check_adhoc_cap),
     ("live-process", check_live_process),
+    ("presence", check_presence),
     ("working", check_working),
     ("human-recent", check_human_recent),
 ]
@@ -2712,6 +3118,8 @@ def serve_one(path: Path, ctx: Pass) -> None:
         # Which idle path let a stopping verb through, so a served request can be told apart from
         # the stuck-row and unlisted-process cases afterwards; the journal names only the outcome.
         result["admitted"] = req["_admitted"]
+    if not check and req.get("_human_ok"):
+        result["human_ok"] = req["_human_ok"]       # the mark was passed on a requester's --human-ok
     if not check and req.get("_usage_override"):
         # A start the usage threshold would have refused, let through by the override: said in the
         # result and the journal, so the window it ran into is on record.
@@ -2732,6 +3140,8 @@ def serve_one(path: Path, ctx: Pass) -> None:
             entry[k] = result[k]
     if "usage_override" in result:
         entry["usage_override"] = result["usage_override"]
+    if "human_ok" in result:
+        entry["human_ok"] = result["human_ok"]
     append_audit(entry)
     ctx.audit.append(entry)
     who = f"{req.get('verb')} {req.get('name')} (from {req.get('requester')})"
@@ -3132,10 +3542,12 @@ def cmd_snapshot(argv: list[str]) -> int:
 
 
 def main() -> int:
-    verbs = ("request", "follow", "serve-requests", "live-holders", "snapshot")
+    verbs = ("request", "follow", "serve-requests", "live-holders", "snapshot", "presence")
     if len(sys.argv) < 2 or sys.argv[1] not in verbs:
-        die("usage: fleet-canonicals-queue request|follow|serve-requests|live-holders|snapshot ... (run it as `fleet-canonicals`)")
+        die("usage: fleet-canonicals-queue request|follow|serve-requests|live-holders|snapshot|presence ... (run it as `fleet-canonicals`)")
     verb, rest = sys.argv[1], sys.argv[2:]
+    if verb == "presence":
+        return cmd_presence(rest)
     if verb == "live-holders":
         return cmd_live_holders(rest)
     if verb == "snapshot":
