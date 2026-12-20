@@ -1270,10 +1270,43 @@ def exe_path(name: str) -> str:
 def user_active_text(row: dict) -> str:
     """A live seat's time since a human last typed to it, from the queue's reading of its transcript
     (`user-active 12m ago`, `none`, or `?`), or "" when the queue is not installed."""
+    return user_active_of([str(row.get("sessionId") or "")])
+
+
+def user_active_of(session_ids: list) -> str:
+    """`user-active` for a seat whose session ids are SESSION_IDS. With several, the one a human
+    prompted last; with none, `user-active ?`. "" when the queue is not installed."""
     q = queue_module()
     if q is None or not hasattr(q, "user_active"):
         return ""
-    return "  " + q.user_active(str(row.get("sessionId") or ""), time.time())
+    ids = [i for i in dict.fromkeys(session_ids) if isinstance(i, str) and i]
+    if len(ids) > 1 and hasattr(q, "transcript_lines_backward") and hasattr(q, "last_typed_prompt_in_raw"):
+        newest = None
+        for i in ids:
+            lines = q.transcript_lines_backward(i)
+            at = q.last_typed_prompt_in_raw(lines) if lines is not None else None
+            if at is not None and (newest is None or at > newest[0]):
+                newest = (at, i)
+        if newest:
+            ids = [newest[1]]
+    return "  " + q.user_active(ids[0] if ids else "", time.time())
+
+
+def unlisted_user_active(name: str) -> str:
+    """`user-active` for a live seat the sessions list omits. Its session ids come from the snapshot's
+    seat (`sessionIds`, which holds the pid records' and the listing's), else from the live pid
+    records read now. Each id is read as a listed row's is, from its transcript."""
+    seat = seat_entry(name)
+    ids = [i for i in (seat.get("sessionIds") or []) if isinstance(i, str)] if isinstance(seat, dict) else []
+    if not ids:
+        q = queue_module()
+        if q is not None and hasattr(q, "live_pid_entries"):
+            records = [(q.Path(r.path), r.qdoc) for r in pid_records() if r.qdoc is not UNSET and r.is_file]
+            try:
+                ids = [sid for _p, sid, _d in q.live_pid_entries(name, records) if sid]
+            except Exception:
+                ids = []
+    return user_active_of(ids)
 
 
 def report_line(name: str, rows) -> str:
@@ -1285,7 +1318,7 @@ def report_line(name: str, rows) -> str:
         sst, swhy = snapshot_seat(name)
         if sst == "live":
             return "%-28s LIVE-UNLISTED (%s; the sessions list here omits it)%s" % (
-                name, swhy, snapshot_context(name) + snapshot_version(name))
+                name, swhy, snapshot_context(name) + snapshot_version(name) + unlisted_user_active(name))
         if sst == "unknown":
             return "%-28s UNKNOWN (%s)" % (name, swhy)
         # Not MISSING: `up` reads that word as absent, and a stopped seat's old row would remain.
@@ -1308,7 +1341,7 @@ def report_line(name: str, rows) -> str:
                         "sandboxed, so a direct read cannot see its process)" % name)
         holder = live_holder(name)
         if holder:
-            return "%-28s LIVE-UNLISTED (%s; the sessions list omits it)" % (name, holder)
+            return "%-28s LIVE-UNLISTED (%s; the sessions list omits it)%s" % (name, holder, unlisted_user_active(name))
         if autostart_effective(name) == "false":
             return "%-28s off (on demand)" % name
         return "%-28s MISSING" % name

@@ -3304,6 +3304,27 @@ def test_status_a_fresh_snapshots_live_seat_is_live_unlisted(fleet):
         "status: a fresh snapshot's live seat is LIVE-UNLISTED: %s" % r.out
 
 
+# A LIVE-UNLISTED row showed no user-active, so the hub could not see a human prompting that seat.
+# Its session ids come from the snapshot's seat, and each is read as a listed row's is.
+def test_status_a_live_unlisted_seat_shows_user_active(fleet):
+    t = time.time()
+    start = {"type": "assistant", "isSidechain": False, "timestamp": _iso(t - 7200),
+             "message": {"role": "assistant", "stop_reason": "end_turn"}}
+    _prompted(fleet, "s-hu", [start, _typed(180)])
+    fleet.write_snapshot(5, "gamma-canonical", "live", "pid 9999 (fixture)", sessionIds=["s-hu"])
+    r, line = _status_line(fleet, "gamma-canonical")
+    assert "LIVE-UNLISTED" in line and "user-active 3m ago" in line, \
+        "status: a LIVE-UNLISTED seat shows when a human last prompted it: %s" % r.out
+    _prompted(fleet, "s-old", [start, _typed(3600)])
+    fleet.write_snapshot(5, "gamma-canonical", "live", "pid 9999 (fixture)", sessionIds=["s-hu", "s-old"])
+    r, line = _status_line(fleet, "gamma-canonical")
+    assert "user-active 3m ago" in line, \
+        "status: of two session ids, the one a human prompted last is shown: %s" % r.out
+    fleet.write_snapshot(5, "gamma-canonical", "live", "pid 9999 (fixture)", sessionIds=[])
+    r, line = _status_line(fleet, "gamma-canonical")
+    assert "user-active ?" in line, "status: a LIVE-UNLISTED seat with no session id reads ?: %s" % r.out
+
+
 def test_status_an_unknown_seat_reads_unknown_not_missing(fleet):
     fleet.write_snapshot(5, "gamma-canonical", "unknown", "no readable source: the sessions list could not be read")
     r, line = _status_line(fleet, "gamma-canonical")
