@@ -970,5 +970,32 @@ def test_a_failed_record_save_stops_writing_further_clones(e, monkeypatch, capsy
     assert not (b / NAME).exists()
 
 
+
+# --- a clone's own config never runs code; a wrongly shaped record is refused -----------------------
+
+def test_a_clones_fsmonitor_command_is_never_run(e):
+    c = e.clone()
+    marker = e.tmp / "fsmonitor-ran"
+    e.git(c, "config", "core.fsmonitor", f"touch {marker} #")
+    e.text()
+    r = e.run()
+    assert r.returncode == 0, r.stderr
+    assert (c / NAME).read_text() == "rule one\n"
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize("doc", ['[]', '{"files": []}', '{"files": {"w/repo/CLAUDE.local.md": 5}}',
+                                 '{"version": 1}', '"text"', '{"files": {"w/repo/CLAUDE.local.md": null}}'])
+def test_a_wrongly_shaped_record_is_refused_and_not_treated_as_empty(e, doc):
+    c = e.clone()
+    e.text()
+    e.state.mkdir()
+    (e.state / "record.json").write_text(doc)
+    out = failed(e.run(), "record", "nothing done")
+    assert len(out.splitlines()) == 1
+    assert not (c / NAME).exists()
+    assert (e.state / "record.json").read_text() == doc
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q", *sys.argv[1:]]))
