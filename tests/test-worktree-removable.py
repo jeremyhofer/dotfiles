@@ -175,6 +175,22 @@ def test_a_sandbox_placeholder_does_not_make_a_tree_dirty(repo: Path) -> None:
     assert "landed: in main" in entry(lister(repo), "removable", "masked")
 
 
+def test_the_editor_folders_a_sandbox_masks_are_placeholders_too(repo: Path) -> None:
+    """A sandbox masks .idea and .vscode as well: empty and unwritable they pass."""
+    wt = add(repo, "editors")
+    for name in (".idea", ".vscode"):
+        (wt / name).write_text("")
+        (wt / name).chmod(0o444)
+    assert "landed: in main" in entry(lister(repo), "removable", "editors")
+
+
+def test_an_editor_folder_name_that_holds_content_is_work(repo: Path) -> None:
+    wt = add(repo, "idea")
+    (wt / ".idea").write_text("<project/>\n")
+    (wt / ".idea").chmod(0o444)
+    assert "not clean: .idea" in entry(lister(repo), "kept", "idea")
+
+
 def test_a_writable_file_of_a_masked_name_is_work(repo: Path) -> None:
     wt = add(repo, "real")
     (wt / ".mcp.json").write_text("")
@@ -212,3 +228,18 @@ def test_not_a_repository_exits_2(tmp_path: Path) -> None:
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))
+
+
+def test_the_placeholder_names_are_lands() -> None:
+    """worktree-removable applies land's rule, so the two lists must not drift apart."""
+    import importlib.machinery
+    import importlib.util
+
+    def load(path: Path, name: str):
+        loader = importlib.machinery.SourceFileLoader(name, str(path))
+        mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(mod)
+        return mod
+
+    land = load(HERE.parent / "private_dot_local" / "bin" / "executable_land", "land_names")
+    assert load(TOOL, "worktree_removable_names").PLACEHOLDER_NAMES == land.PLACEHOLDER_NAMES

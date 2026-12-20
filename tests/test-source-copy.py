@@ -183,3 +183,14 @@ def test_chezmoi_renders_from_the_copy_while_a_placeholder_comes_and_goes(checko
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, *sys.argv[1:]]))
+
+
+def test_the_placeholder_names_are_lands():
+    """The copy leaves out what land passes as a placeholder, so the two lists must not drift."""
+    import importlib.machinery
+    import importlib.util
+    path = Path(__file__).resolve().parent.parent / "private_dot_local" / "bin" / "executable_land"
+    loader = importlib.machinery.SourceFileLoader("land_names", str(path))
+    land = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(land)
+    assert source_copy.PLACEHOLDER_NAMES == land.PLACEHOLDER_NAMES

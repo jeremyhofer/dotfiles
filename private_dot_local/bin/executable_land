@@ -172,9 +172,12 @@ def device(path):
 
 # The names a Claude Code sandbox masks with a placeholder, as a path ending: a file of this name
 # at any depth (the sandbox masks the folders between the session's start and its current one).
+# The rule has four copies, kept identical: this one, apply-status's, worktree-removable's, and
+# dotfiles-apply's in a private layer. A change to the list goes into all four, and into the
+# suites' tests/source_copy.py.
 PLACEHOLDER_NAMES = (".bashrc", ".bash_profile", ".zshrc", ".zprofile", ".profile", ".gitconfig",
                      ".gitmodules", ".ripgreprc", ".mcp.json", ".claude/settings.json",
-                     ".claude/settings.local.json")
+                     ".claude/settings.local.json", ".idea", ".vscode")
 
 
 def placeholder(root, name):

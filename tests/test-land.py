@@ -394,6 +394,23 @@ def test_untracked_empty_read_only_placeholders_are_not_dirty_at_check_or_merge(
     assert git(main, "rev-parse", "main") == git(feat, "rev-parse", "HEAD")
 
 
+def test_the_editor_folders_a_sandbox_masks_are_placeholders_too(repo):
+    """A sandbox masks .idea and .vscode as well: empty and unwritable they pass, holding content
+    they refuse."""
+    main, feat = repo
+    commit(feat, "a.txt")
+    for name in (".idea", ".vscode", "sub/.idea"):
+        empty_read_only(feat / name)
+    r = land(feat, "check")
+    assert r.returncode == 0, r.stderr
+    (feat / ".idea").chmod(0o644)
+    (feat / ".idea").write_text("<project/>\n")
+    (feat / ".idea").chmod(0o444)
+    r = land(feat, "check")
+    assert r.returncode == 1, r.stderr
+    assert ".idea" in r.stderr and ".vscode" not in r.stderr
+
+
 @pytest.mark.parametrize("name,content,mode", [
     (".bashrc", "", 0o644),          # writable: a real file someone may still write
     (".zshrc", "export X=1\n", 0o444),  # not empty: it holds content

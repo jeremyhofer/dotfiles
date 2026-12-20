@@ -32,11 +32,13 @@ import sys
 
 GIT = os.environ.get("WORKTREE_REMOVABLE_GIT", "git")
 
-# The names a Claude Code sandbox masks with a placeholder, as a path ending; the same list as
-# land's PLACEHOLDER_NAMES (private_dot_local/bin/executable_land), whose rule this applies.
+# The names a Claude Code sandbox masks with a placeholder, as a path ending. The rule has four
+# copies, kept identical: land's PLACEHOLDER_NAMES (private_dot_local/bin/executable_land), whose
+# rule this applies, apply-status's, this one, and dotfiles-apply's in a private layer. A change
+# goes into all four, and into the suites' tests/source_copy.py.
 PLACEHOLDER_NAMES = (".bashrc", ".bash_profile", ".zshrc", ".zprofile", ".profile", ".gitconfig",
                      ".gitmodules", ".ripgreprc", ".mcp.json", ".claude/settings.json",
-                     ".claude/settings.local.json")
+                     ".claude/settings.local.json", ".idea", ".vscode")
 
 
 class NotARepo(Exception):

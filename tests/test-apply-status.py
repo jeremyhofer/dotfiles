@@ -176,6 +176,19 @@ def test_an_untracked_file_that_is_not_a_placeholder_still_marks_it_dirty(e, nam
     assert e.run("head", str(src)).stdout.strip() == e.head(src) + "-dirty"
 
 
+def test_the_editor_folders_a_sandbox_masks_are_placeholders_too(e):
+    """A sandbox masks .idea and .vscode as well: empty and unwritable they pass, holding content
+    they keep the mark."""
+    src = e.repo()
+    for name in (".idea", ".vscode", "sub/.idea"):
+        empty_read_only(src / name)
+    assert e.run("head", str(src)).stdout.strip() == e.head(src)
+    (src / ".idea").chmod(0o644)
+    (src / ".idea").write_text("<project/>\n")
+    (src / ".idea").chmod(0o444)
+    assert e.run("head", str(src)).stdout.strip() == e.head(src) + "-dirty"
+
+
 def test_a_tracked_change_beside_placeholders_still_marks_it_dirty(e):
     src = e.repo()
     empty_read_only(src / ".bashrc")

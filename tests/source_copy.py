@@ -16,7 +16,8 @@ not listed), so a rendering that asks chezmoi for a git fact about its source is
 
 The placeholder rule is the one `land` applies to an untracked file (private_dot_local/bin/executable_land):
 a character or block device, or an empty regular file with no write bit whose name is on the fixed
-list of the sandbox's protected names. Keep the two lists the same.
+list of the sandbox's protected names. Keep the two lists the same
+(tests/test-source-copy.py checks it).
 """
 import atexit
 import os
@@ -30,7 +31,7 @@ from pathlib import Path
 # session's start and its current one too, so a name can sit at any depth). The same list as land's.
 PLACEHOLDER_NAMES = (".bashrc", ".bash_profile", ".zshrc", ".zprofile", ".profile", ".gitconfig",
                      ".gitmodules", ".ripgreprc", ".mcp.json", ".claude/settings.json",
-                     ".claude/settings.local.json")
+                     ".claude/settings.local.json", ".idea", ".vscode")
 
 
 def placeholder(root, rel):
