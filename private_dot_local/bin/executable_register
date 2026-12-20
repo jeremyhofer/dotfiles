@@ -95,6 +95,19 @@ JSON. `list --json` prints one array, an object per selected entry (id, status, 
     entries, plus `total` (a status with no entries is absent). The text output is unchanged
     without the flag.
 
+    An entry folder (the new form) also has `parts`: one object per `part-<n>.md`, in number
+    order, with `file`, `status` (the first word of the part's own `- **Status:**` line) and
+    `tasks`, an object `{id, state}` for each task line, `state` being `open` for `- [ ]`, `done`
+    for `- [x]` and `dropped` for `- [-]`; a line in a fenced block is not a task. An entry in a
+    single file has no `parts` key, so the key tells the two forms apart. `fleet-readout week`
+    reads these.
+
+INTENT. `intent [--json]` prints the ids under each group of `INTENT.md` (`## Now`, `## Next`,
+    `## Later`), in the file's order: a line `now: ID, ID` for each group, `-` for an empty one.
+    `--json` prints `{"present": bool, "now": [...], "next": [...], "later": [...]}`; with no
+    INTENT.md `present` is false and every group is empty. It does not check the file or look for
+    each id's folder: `register-lint` does.
+
     It does not WRITE entries. Creating, editing and closing them is hand work against a
     contract each register states in its own README, and a tool that generated entries would
     be generating the closure conditions and resolutions that are the whole point of writing
@@ -338,6 +351,24 @@ class FolderEntry(Entry):
         boxes = [m.group(1) for t in self.parts.values() for l in t.splitlines()
                  for m in [TASK_LINE.match(l)] if m]
         return boxes.count(" "), boxes.count(" ") + boxes.count("x")
+
+    def part_facts(self):
+        """The parts, in number order, as `list --json` gives them: the file's name, the status of
+        its own `- **Status:**` line, and each task's id and state (`open`, `done` or `dropped`).
+        A line inside a fenced block is not a task, as register-lint reads it."""
+        out = []
+        for n in sorted(self.parts):
+            text, tasks, fence = self.parts[n], [], None
+            for line in text.splitlines():
+                fence, is_fence = fence_step(fence, line)
+                m = None if fence or is_fence else TASK_LINE.match(line)
+                if m:
+                    token = line.split("]", 1)[1].split()[0]
+                    tid = re.match(r"%s(?:\.\d+){2}" % NEW_ID, token)
+                    tasks.append({"id": tid.group(0) if tid else token,
+                                  "state": {" ": "open", "x": "done", "-": "dropped"}[m.group(1)]})
+            out.append({"file": "part-%d.md" % n, "status": status_word(text), "tasks": tasks})
+        return out
 
     def last_history(self):
         days = [f.stem for f in (self.dir / "history").glob("*.md")
@@ -623,14 +654,17 @@ def entry_json(e):
     opened, total = tasks_counts(e)
     if e.new_form:
         done = first_sentence(label_text(e.text, "Done when") or "")
-    return {"id": e.id, "status": e.get("status"), "owner": e.get("owner"), "title": e.get("title"),
-            "folder": e.folder, "tasks_open": opened, "tasks_total": total,
-            "last_history": e.last_history() if e.new_form else last_history_date(e),
-            "bytes": size,
-            "over_rolloff": max(0, size - HISTORY_LIMIT_KB * 1024),
-            "done": first_sentence(done),
-            "next": (label_text(e.text, "Where it stands") or "") if e.new_form
-            else first_paragraph(subsection(e, "Next action"))}
+    row = {"id": e.id, "status": e.get("status"), "owner": e.get("owner"), "title": e.get("title"),
+           "folder": e.folder, "tasks_open": opened, "tasks_total": total,
+           "last_history": e.last_history() if e.new_form else last_history_date(e),
+           "bytes": size,
+           "over_rolloff": max(0, size - HISTORY_LIMIT_KB * 1024),
+           "done": first_sentence(done),
+           "next": (label_text(e.text, "Where it stands") or "") if e.new_form
+           else first_paragraph(subsection(e, "Next action"))}
+    if e.new_form:
+        row["parts"] = e.part_facts()      # only an entry folder has parts: the key says which form
+    return row
 
 
 def cmd_list(entries, args):
@@ -648,6 +682,33 @@ def cmd_list(entries, args):
         if args.long and e.get("gate"):
             line += "\n%s  gate: %s" % (" " * width, e.get("gate"))
         print(line)
+    return 0
+
+
+INTENT_GROUPS = ("now", "next", "later")
+
+
+def cmd_intent(root, args):
+    """The ids of each group of INTENT.md, in the file's order. The file is read for `## Now`,
+    `## Next` and `## Later` and the id that opens each `- ` line; whether an id has a folder,
+    and whether the lines are well formed, is for register-lint."""
+    groups = {g: [] for g in INTENT_GROUPS}
+    path = root / "INTENT.md"
+    present = path.is_file()
+    here = None
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines() if present else ():
+        h = re.match(r"^##\s+(\w+)\s*$", line)
+        if h:
+            here = h.group(1).lower() if h.group(1).lower() in groups else None
+            continue
+        m = re.match(r"^\s*[-*]\s+(%s)\b" % NEW_ID, line)
+        if m and here:
+            groups[here].append(m.group(1))
+    if args.json:
+        print(json.dumps({"present": present, **groups}, sort_keys=True))
+    else:
+        for g in INTENT_GROUPS:
+            print("%s: %s" % (g, ", ".join(groups[g]) or "-"))
     return 0
 
 
@@ -2425,7 +2486,7 @@ def report(cs, stop):
 def main(argv=None):
     p = argparse.ArgumentParser(description="Read a work register.")
     p.add_argument("command", choices=("list", "stats", "show", "index", "next", "health", "related",
-                                       "roll-history", "log", "clean-start"))
+                                       "roll-history", "log", "clean-start", "intent"))
     p.add_argument("words", nargs="*", help="an entry id for `show`, `next` and `log` (then the text, for `log`); the words for `related`")
     p.add_argument("--root", default="docs/register", help="the register directory")
     p.add_argument("--status", help="comma-separated statuses to include")
@@ -2433,7 +2494,7 @@ def main(argv=None):
     p.add_argument("--closed", action="store_true", help="finished entries only")
     p.add_argument("--match", help="regex over id and title")
     p.add_argument("--mentions", action="store_true", help="list untyped mentions, for `health`")
-    p.add_argument("--json", action="store_true", help="JSON output, for `list`, `stats` and `health`")
+    p.add_argument("--json", action="store_true", help="JSON output, for `list`, `stats`, `health` and `intent`")
     p.add_argument("--long", action="store_true", help="include the gate, for `list`")
     p.add_argument("--write", nargs="?", const=True,
                    help="write to this path, for `index`; with `--dry-run`, render the tree "
@@ -2460,6 +2521,8 @@ def main(argv=None):
         # about the directory, and reporting it as "nothing matched" would hide a wrong --root.
         print("register: %s holds no entries -- check --root" % root, file=sys.stderr)
         return 1
+    if a.command == "intent":
+        return cmd_intent(root, a)
     if a.command == "show":
         if not a.words:
             print("register show needs an id", file=sys.stderr)

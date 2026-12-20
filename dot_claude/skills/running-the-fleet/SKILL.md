@@ -174,3 +174,11 @@ report. A seat or tool that the stop does not reach keeps working.
 - `fleet-readout <week|usage|fleet|closure|trend>` prints the fixed form of a readout. Each mechanical value is filled. Each
   judged value is a slot, `[judge: <what to write>]`, that you fill. `fleet-readout lint READOUT.md` checks the finished
   readout against its form. Run the verb, fill every slot, then lint.
+- `fleet-readout week` adds an eighth section for each register in the new form (an entry as a folder with `state.md`). It
+  compares the register at two commits: the last one dated at or before the window's end, and the last dated before its start.
+  It prints six things. Entries closed and entries opened, each with its title. Parts finished, by id. Started entries and
+  parts that no commit has changed in 14 days, by name only. Work ahead of the order: an entry outside the Now group of
+  `INTENT.md`, not standing, with a part or task finished in the week. For a register that changed, its Now group, headed by
+  the question whether Now is still right.
+- It prints no count of tasks and no reason. You write the reasons for work ahead of the order, in the section's slot. A
+  register in today's form prints as before, with no eighth section. The Friction and provisional sections read both forms.

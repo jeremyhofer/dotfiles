@@ -2385,6 +2385,612 @@ def test_week_friction_with_no_list_says_none(wk):
         assert bl[bl.index({"kind": "text", "text": label}) + 1] == {"kind": "text", "text": "none"}
 
 
+# --- week: a register in the new form ------------------------------------------------------------
+# The week's lines for a register in the new form (an entry as a folder holding state.md) come from
+# comparing the register at two commits. Each case builds a repository whose commits are dated
+# around the fixture window (2026-12-05T09:00Z to 2026-12-07T09:00Z).
+
+NF_START = "2026-11-21T12:00:00+0000"      # before the window, and before the idle span's start
+NF_MID = "2026-12-06T10:00:00+0000"
+NF_END = "2026-12-06T20:00:00+0000"
+NF_STATE = """# {id}: {title}
+
+- **What:** w.
+- **Wanted:** x.
+- **Goals:** g.
+- **Non-goals:** n.
+- **Agreed:** not yet.
+- **Status:** {status}
+- **Parts:**
+  - {id}.1 One: queued
+- **Where it stands:** at the start.
+- **Done when:** it is done.
+"""
+NF_PART = """# {id}.{n}: Part
+
+- **Status:** {status}
+- **Done when:** the part is done.
+
+## Tasks
+
+{tasks}
+"""
+
+
+def nf_task(eid, n, k, box=" "):
+    return "- [%s] %s.%d.%d task %d" % (box, eid, n, k, k)
+
+
+def nf_entry(repo, eid, status="queued", title=None, parts=None):
+    """Write the folder of an entry. `parts` is {n: (status, [task lines])}; None gives part 1, queued."""
+    d = repo / "docs" / "register" / eid
+    if d.exists():
+        shutil.rmtree(d)
+    d.mkdir(parents=True)
+    (d / "state.md").write_text(NF_STATE.format(id=eid, title=title or "Title of " + eid, status=status))
+    for n, (pstatus, tasks) in (parts if parts is not None else {1: ("queued", [nf_task(eid, 1, 1)])}).items():
+        (d / ("part-%d.md" % n)).write_text(NF_PART.format(id=eid, n=n, status=pstatus, tasks="\n".join(tasks)))
+
+
+def nf_intent(repo, now=(), next_=(), later=()):
+    def group(name, ids):
+        return "## %s\n\n%s\n" % (name, "".join("- %s: Title of %s\n" % (i, i) for i in ids))
+    (repo / "docs" / "register" / "INTENT.md").write_text(
+        "# Intent\n\n" + "\n".join((group("Now", now), group("Next", next_), group("Later", later))))
+
+
+def nf_commit(repo, date):
+    git(repo, "add", "-A", "docs")
+    git(repo, "commit", "-qm", "register " + date, date=date)
+    return git(repo, "rev-parse", "HEAD")
+
+
+@pytest.fixture
+def nfw(tmp_path):
+    f = WeekFleet(tmp_path)
+    f.devel = tmp_path / "home" / "devel"
+    f.repo = f.project("nf", "nf-canonical")
+    make_repo(f.repo)
+    f.put_join([])
+    return f
+
+
+def nf_read(d, name="nf"):
+    """The week's lines for one register, as a dict: each label's items (None when it prints no
+    list), the notes, and the Now group (None when it did not print)."""
+    ids = [s["id"] for s in d["sections"]]
+    assert "newform" in ids, "no section for the new form: %s" % ids
+    out, notes, now, cur = {}, [], None, False
+    last = None
+    for b in sec(d, "newform"):
+        if b["kind"] == "slot":
+            continue
+        if b["kind"] == "text" and b["text"].startswith("Register: "):
+            cur = b["text"] == "Register: " + name
+            continue
+        if not cur:
+            continue
+        if b["kind"] == "text":
+            t = b["text"]
+            if t.startswith("Note: "):
+                notes.append(t[len("Note: "):])
+                last = None
+            elif t.startswith("Is Now still right?"):
+                now, last = [], "now"
+                if t.endswith("empty."):
+                    last = None
+            else:
+                label, _, n = t.rpartition(": ")
+                out[label] = []
+                last = label
+        else:
+            if last == "now":
+                now = b["items"]
+            else:
+                out[last] = b["items"]
+    return {"lines": out, "notes": notes, "now": now}
+
+
+def nf_week(f):
+    return nf_read(f.wdata())
+
+
+def nf_names(f):
+    """The ids that each list holds, for the cases that compare lists only."""
+    r = nf_week(f)["lines"]
+    return {k: [i.split(":")[0].split(" ")[0] for i in v] for k, v in r.items()}
+
+
+@needs_yq
+def test_nf_an_entry_open_at_the_start_done_in_the_middle_and_queued_at_the_end_is_in_neither_list(nfw):
+    nf_entry(nfw.repo, "ABC-0001", "queued")
+    nf_commit(nfw.repo, NF_START)
+    nf_entry(nfw.repo, "ABC-0001", "done")
+    nf_commit(nfw.repo, NF_MID)
+    nf_entry(nfw.repo, "ABC-0001", "queued")
+    nf_commit(nfw.repo, NF_END)
+    got = nf_names(nfw)
+    assert got["Entries closed"] == [] and got["Entries opened"] == []
+
+
+@needs_yq
+def test_nf_an_entry_absent_at_the_start_and_done_at_the_end_is_in_both_lists(nfw):
+    nf_entry(nfw.repo, "ABC-0001", "queued")
+    nf_commit(nfw.repo, NF_START)
+    nf_entry(nfw.repo, "ABC-0002", "done", title="Opened and closed")
+    nf_commit(nfw.repo, NF_END)
+    r = nf_week(nfw)["lines"]
+    assert r["Entries closed"] == ["ABC-0002: Opened and closed"]
+    assert r["Entries opened"] == ["ABC-0002: Opened and closed"]
+
+
+@needs_yq
+def test_nf_an_entry_done_at_the_start_and_queued_at_the_end_is_opened(nfw):
+    nf_entry(nfw.repo, "ABC-0001", "done", title="Again")
+    nf_commit(nfw.repo, NF_START)
+    nf_entry(nfw.repo, "ABC-0001", "queued", title="Again")
+    nf_commit(nfw.repo, NF_END)
+    r = nf_week(nfw)["lines"]
+    assert r["Entries opened"] == ["ABC-0001: Again"] and r["Entries closed"] == []
+
+
+@needs_yq
+def test_nf_an_entry_open_at_the_start_and_dropped_at_the_end_is_closed(nfw):
+    nf_entry(nfw.repo, "ABC-0001", "active", title="Gone")
+    nf_commit(nfw.repo, NF_START)
+    nf_entry(nfw.repo, "ABC-0001", "dropped", title="Gone")
+    nf_commit(nfw.repo, NF_END)
+    r = nf_week(nfw)["lines"]
+    assert r["Entries closed"] == ["ABC-0001: Gone"] and r["Entries opened"] == []
+
+
+@needs_yq
+def test_nf_the_counts_are_printed_with_the_labels(nfw):
+    nf_entry(nfw.repo, "ABC-0001", "queued")
+    nf_commit(nfw.repo, NF_START)
+    nf_entry(nfw.repo, "ABC-0001", "done")
+    nf_entry(nfw.repo, "ABC-0002", "queued")
+    nf_commit(nfw.repo, NF_END)
+    texts_ = [b["text"] for b in sec(nfw.wdata(), "newform") if b["kind"] == "text"]
+    assert "Register: nf" in texts_ and "Entries closed: 1" in texts_ and "Entries opened: 1" in texts_
+
+
+@needs_yq
+def test_nf_an_entry_in_next_at_the_start_and_now_at_the_end_with_a_finished_part_is_not_ahead(nfw):
+    nf_entry(nfw.repo, "ABC-0001", "active", parts={1: ("active", [nf_task("ABC-0001", 1, 1)])})
+    nf_intent(nfw.repo, next_=["ABC-0001"])
+    nf_commit(nfw.repo, NF_START)
+    nf_entry(nfw.repo, "ABC-0001", "active", parts={1: ("done", [nf_task("ABC-0001", 1, 1, "x")])})
+    nf_intent(nfw.repo, now=["ABC-0001"])
+    nf_commit(nfw.repo, NF_END)
+    got = nf_week(nfw)["lines"]
+    assert got["Work ahead of the order"] == [] and got["Parts finished"] == ["ABC-0001.1"]
+
+
+@needs_yq
+def test_nf_an_entry_in_next_at_both_commits_with_one_finished_task_is_ahead_with_its_part_and_no_count(nfw):
+    parts = {1: ("active", [nf_task("ABC-0001", 1, 1), nf_task("ABC-0001", 1, 2)])}
+    nf_entry(nfw.repo, "ABC-0001", "active", title="Early", parts=parts)
+    nf_intent(nfw.repo, next_=["ABC-0001"])
+    nf_commit(nfw.repo, NF_START)
+    nf_entry(nfw.repo, "ABC-0001", "active", title="Early", parts={1: ("active", [
+        nf_task("ABC-0001", 1, 1, "x"), nf_task("ABC-0001", 1, 2)])})
+    nf_commit(nfw.repo, NF_END)
+    got = nf_week(nfw)["lines"]["Work ahead of the order"]
+    assert got == ["ABC-0001: Early; stands: Next; parts with a task finished: ABC-0001.1"]
+    assert not any(ch.isdigit() for ch in got[0].replace("ABC-0001", "").replace(".1", ""))
+
+
+@needs_yq
+def test_nf_a_standing_entry_with_a_finished_task_is_not_ahead(nfw):
+    nf_entry(nfw.repo, "ABC-0001", "standing", parts={1: ("active", [nf_task("ABC-0001", 1, 1)])})
+    nf_intent(nfw.repo)
+    nf_commit(nfw.repo, NF_START)
+    nf_entry(nfw.repo, "ABC-0001", "standing", parts={1: ("active", [nf_task("ABC-0001", 1, 1, "x")])})
+    nf_commit(nfw.repo, NF_END)
+    assert nf_week(nfw)["lines"]["Work ahead of the order"] == []
+
+
+@needs_yq
+def test_nf_an_entry_that_was_standing_at_the_start_and_is_queued_at_the_end_is_ahead(nfw):
+    nf_entry(nfw.repo, "ABC-0001", "standing", parts={1: ("active", [nf_task("ABC-0001", 1, 1)])})
+    nf_intent(nfw.repo)
+    nf_commit(nfw.repo, NF_START)
+    nf_entry(nfw.repo, "ABC-0001", "queued", title="Woke", parts={1: ("active", [nf_task("ABC-0001", 1, 1, "x")])})
+    nf_commit(nfw.repo, NF_END)
+    assert nf_week(nfw)["lines"]["Work ahead of the order"] == [
+        "ABC-0001: Woke; stands: not listed; parts with a task finished: ABC-0001.1"]
+
+
+@needs_yq
+def test_nf_the_start_commit_covers_an_entry_that_closed_under_now(nfw):
+    nf_entry(nfw.repo, "ABC-0001", "active", parts={1: ("active", [nf_task("ABC-0001", 1, 1)])})
+    nf_intent(nfw.repo, now=["ABC-0001"])
+    nf_commit(nfw.repo, NF_START)
+    nf_entry(nfw.repo, "ABC-0001", "done", parts={1: ("done", [nf_task("ABC-0001", 1, 1, "x")])})
+    nf_intent(nfw.repo)
+    nf_commit(nfw.repo, NF_END)
+    assert nf_week(nfw)["lines"]["Work ahead of the order"] == []
+
+
+@needs_yq
+def test_nf_a_closed_entry_not_under_now_that_finished_work_stands_closed(nfw):
+    nf_entry(nfw.repo, "ABC-0001", "active", title="Quick", parts={1: ("active", [nf_task("ABC-0001", 1, 1)])})
+    nf_intent(nfw.repo, later=["ABC-0001"])
+    nf_commit(nfw.repo, NF_START)
+    nf_entry(nfw.repo, "ABC-0001", "done", title="Quick", parts={1: ("done", [nf_task("ABC-0001", 1, 1, "x")])})
+    nf_intent(nfw.repo)
+    nf_commit(nfw.repo, NF_END)
+    assert nf_week(nfw)["lines"]["Work ahead of the order"] == [
+        "ABC-0001: Quick; stands: closed; parts finished: ABC-0001.1; parts with a task finished: ABC-0001.1"]
+
+
+@needs_yq
+def test_nf_an_id_in_two_groups_is_under_now_if_one_is_now_and_an_id_with_no_folder_is_skipped(nfw):
+    nf_entry(nfw.repo, "ABC-0001", "active", parts={1: ("active", [nf_task("ABC-0001", 1, 1)])})
+    nf_intent(nfw.repo, now=["ABC-0001", "ABC-0099"], next_=["ABC-0001"])
+    nf_commit(nfw.repo, NF_START)
+    nf_entry(nfw.repo, "ABC-0001", "active", parts={1: ("active", [nf_task("ABC-0001", 1, 1, "x")])})
+    nf_commit(nfw.repo, NF_END)
+    r = nf_week(nfw)
+    assert r["lines"]["Work ahead of the order"] == []
+    assert r["now"] == ["ABC-0001: Title of ABC-0001 (active)"]
+
+
+@needs_yq
+def test_nf_with_no_order_at_the_end_commit_it_says_so_and_names_no_work_ahead(nfw):
+    nf_entry(nfw.repo, "ABC-0001", "active", parts={1: ("active", [nf_task("ABC-0001", 1, 1)])})
+    nf_intent(nfw.repo, next_=["ABC-0001"])
+    nf_commit(nfw.repo, NF_START)
+    nf_entry(nfw.repo, "ABC-0001", "active", parts={1: ("active", [nf_task("ABC-0001", 1, 1, "x")])})
+    (nfw.repo / "docs/register/INTENT.md").unlink()
+    nf_commit(nfw.repo, NF_END)
+    r = nf_week(nfw)
+    assert r["lines"]["Work ahead of the order"] == []
+    assert any("no order" in n for n in r["notes"])
+
+
+@needs_yq
+def test_nf_with_no_order_at_the_start_the_end_commit_alone_decides(nfw):
+    nf_entry(nfw.repo, "ABC-0001", "active", parts={1: ("active", [nf_task("ABC-0001", 1, 1)])})
+    nf_commit(nfw.repo, NF_START)
+    nf_entry(nfw.repo, "ABC-0001", "active", parts={1: ("active", [nf_task("ABC-0001", 1, 1, "x")])})
+    nf_intent(nfw.repo, next_=["ABC-0001"])
+    nf_commit(nfw.repo, NF_END)
+    assert len(nf_week(nfw)["lines"]["Work ahead of the order"]) == 1
+
+
+@needs_yq
+def test_nf_an_idle_entry_with_a_started_part_prints_both(nfw):
+    nf_entry(nfw.repo, "ABC-0001", "active", title="Sleeper", parts={1: ("active", [nf_task("ABC-0001", 1, 1)])})
+    nf_commit(nfw.repo, NF_START)
+    got = nf_week(nfw)["lines"]
+    assert got["Idle started entries"] == ["ABC-0001: Sleeper"]
+    assert got["Idle started parts"] == ["ABC-0001.1"]
+
+
+@needs_yq
+def test_nf_a_blocked_entry_with_an_active_part_and_no_commit_in_14_days_prints_neither(nfw):
+    nf_entry(nfw.repo, "ABC-0001", "blocked", parts={1: ("active", [nf_task("ABC-0001", 1, 1)])})
+    nf_commit(nfw.repo, NF_START)
+    got = nf_week(nfw)["lines"]
+    assert got["Idle started entries"] == [] and got["Idle started parts"] == []
+
+
+@needs_yq
+@pytest.mark.parametrize("status, tasks, started", [
+    ("queued", [nf_task("ABC-0001", 1, 1)], False),
+    ("queued", [nf_task("ABC-0001", 1, 1, "x")], True),
+    ("queued", [nf_task("ABC-0001", 1, 1, "-")], False)])
+def test_nf_a_queued_entry_is_started_by_a_finished_task(nfw, status, tasks, started):
+    nf_entry(nfw.repo, "ABC-0001", "queued", parts={1: (status, tasks)})
+    nf_commit(nfw.repo, NF_START)
+    got = nf_week(nfw)["lines"]
+    assert bool(got["Idle started entries"]) is started and bool(got["Idle started parts"]) is started
+
+
+@needs_yq
+def test_nf_a_queued_entry_is_started_by_a_part_that_is_done(nfw):
+    nf_entry(nfw.repo, "ABC-0001", "queued", parts={1: ("done", [nf_task("ABC-0001", 1, 1, "-")])})
+    nf_commit(nfw.repo, NF_START)
+    got = nf_week(nfw)["lines"]
+    assert len(got["Idle started entries"]) == 1 and got["Idle started parts"] == []
+
+
+@needs_yq
+@pytest.mark.parametrize("status", ["held", "standing", "done", "dropped"])
+def test_nf_an_entry_that_is_held_standing_done_or_dropped_is_not_idle(nfw, status):
+    nf_entry(nfw.repo, "ABC-0001", status, parts={1: ("active", [nf_task("ABC-0001", 1, 1, "x")])})
+    nf_commit(nfw.repo, NF_START)
+    got = nf_week(nfw)["lines"]
+    assert got["Idle started entries"] == [] and got["Idle started parts"] == []
+
+
+@needs_yq
+def test_nf_a_commit_to_an_entry_file_in_the_14_days_ends_its_idleness_and_a_part_file_ends_only_its_own(nfw):
+    parts = {1: ("active", [nf_task("ABC-0001", 1, 1)]), 2: ("active", [nf_task("ABC-0001", 2, 1)])}
+    nf_entry(nfw.repo, "ABC-0001", "active", parts=parts)
+    nf_commit(nfw.repo, NF_START)
+    part2 = nfw.repo / "docs/register/ABC-0001/part-2.md"
+    part2.write_text(part2.read_text() + "\nnote\n")
+    nf_commit(nfw.repo, "2026-12-01T12:00:00+0000")            # inside the 14 days that end at the window's end
+    got = nf_week(nfw)["lines"]
+    assert got["Idle started entries"] == []
+    assert got["Idle started parts"] == ["ABC-0001.1"]
+
+
+@needs_yq
+def test_nf_the_idle_span_ends_at_the_window_end_so_a_later_commit_does_not_count(nfw):
+    nf_entry(nfw.repo, "ABC-0001", "active", parts={1: ("active", [nf_task("ABC-0001", 1, 1)])})
+    nf_commit(nfw.repo, NF_START)
+    note = nfw.repo / "docs/register/ABC-0001/part-1.md"
+    note.write_text(note.read_text() + "\nlater\n")
+    nf_commit(nfw.repo, "2026-12-09T12:00:00+0000")            # after the window's end
+    assert nf_week(nfw)["lines"]["Idle started entries"] != []
+
+
+@needs_yq
+def test_nf_an_entry_under_the_archive_is_counted_nowhere(nfw):
+    nf_entry(nfw.repo, "ABC-0001", "queued")
+    nf_intent(nfw.repo, later=["ABC-0001"])
+    nf_commit(nfw.repo, NF_START)
+    old = nfw.repo / "docs/register/old/closed"
+    old.mkdir(parents=True)
+    (old / "ABC-0007-slug.md").write_text(
+        "---\nid: ABC-0007\ntitle: Archived\nstatus: done\nowner: x\n---\n\n# ABC-0007\n")
+    (nfw.repo / "docs/register/old/ABC-0008-slug.md").write_text(
+        "---\nid: ABC-0008\ntitle: Archived open\nstatus: active\nowner: x\n---\n\n# ABC-0008\n")
+    nf_commit(nfw.repo, NF_END)
+    r = nf_week(nfw)
+    assert r["lines"]["Entries closed"] == [] and r["lines"]["Entries opened"] == []
+    assert r["lines"]["Idle started entries"] == [] and r["notes"] == []
+    assert r["now"] is None                 # a file under the archive is not a change to the register
+
+
+@needs_yq
+def test_nf_a_register_that_moves_to_the_new_form_in_the_window_opens_no_entry_of_the_move(nfw):
+    reg = nfw.repo / "docs/register"
+    reg.mkdir(parents=True)
+    (reg / "ABC-0001-slug.md").write_text(
+        "---\nid: ABC-0001\ntitle: Old\nstatus: active\nowner: x\n---\n\n# ABC-0001\n")
+    nf_commit(nfw.repo, NF_START)
+    (reg / "ABC-0001-slug.md").unlink()
+    nf_entry(nfw.repo, "ABC-0010", "queued", title="From the move")
+    nf_entry(nfw.repo, "ABC-0011", "active", title="Also from the move")
+    nf_commit(nfw.repo, NF_MID)
+    nf_entry(nfw.repo, "ABC-0012", "queued", title="New after the move")
+    nf_commit(nfw.repo, NF_END)
+    r = nf_week(nfw)
+    assert r["lines"]["Entries opened"] == ["ABC-0012: New after the move"]
+    assert any(n.startswith("Counted from commit ") for n in r["notes"])
+
+
+@needs_yq
+def test_nf_a_register_that_moves_in_the_window_and_changes_nothing_after_prints_no_entries_opened(nfw):
+    nf_entry(nfw.repo, "ABC-0010", "queued")
+    nf_commit(nfw.repo, NF_MID)
+    r = nf_week(nfw)
+    assert r["lines"]["Entries opened"] == [] and r["now"] is None
+
+
+@needs_yq
+def test_nf_a_register_that_did_not_change_prints_no_now_group_and_one_that_did_prints_it(nfw):
+    nf_entry(nfw.repo, "ABC-0001", "active", title="Steady")
+    nf_intent(nfw.repo, now=["ABC-0001"])
+    nf_commit(nfw.repo, NF_START)
+    assert nf_week(nfw)["now"] is None
+    nf_entry(nfw.repo, "ABC-0001", "active", title="Steady", parts={1: ("active", [nf_task("ABC-0001", 1, 1, "x")])})
+    nf_commit(nfw.repo, NF_END)
+    r = nf_week(nfw)
+    assert r["now"] == ["ABC-0001: Steady (active)"]
+    asks = [b["text"] for b in sec(nfw.wdata(), "newform") if b["kind"] == "text"
+            and b["text"].startswith("Is Now still right?")]
+    assert len(asks) == 1
+
+
+@needs_yq
+def test_nf_a_changed_register_with_an_empty_now_says_so(nfw):
+    nf_entry(nfw.repo, "ABC-0001", "queued")
+    nf_intent(nfw.repo, next_=["ABC-0001"])
+    nf_commit(nfw.repo, NF_START)
+    nf_entry(nfw.repo, "ABC-0001", "queued", title="Renamed")
+    nf_commit(nfw.repo, NF_END)
+    asks = [b["text"] for b in sec(nfw.wdata(), "newform") if b["kind"] == "text"
+            and b["text"].startswith("Is Now still right?")]
+    assert asks == ["Is Now still right? The Now group is empty."]
+
+
+@needs_yq
+def test_nf_a_part_that_is_done_at_the_end_and_not_at_the_start_is_finished_and_a_dropped_part_is_not(nfw):
+    parts = {1: ("active", [nf_task("ABC-0001", 1, 1)]), 2: ("queued", [nf_task("ABC-0001", 2, 1)]),
+             3: ("done", [nf_task("ABC-0001", 3, 1, "x")])}
+    nf_entry(nfw.repo, "ABC-0001", "active", parts=parts)
+    nf_commit(nfw.repo, NF_START)
+    parts = {1: ("done", [nf_task("ABC-0001", 1, 1, "x")]), 2: ("dropped", [nf_task("ABC-0001", 2, 1, "-")]),
+             3: ("done", [nf_task("ABC-0001", 3, 1, "x")]), 4: ("done", [nf_task("ABC-0001", 4, 1, "x")])}
+    nf_entry(nfw.repo, "ABC-0001", "active", parts=parts)
+    nf_commit(nfw.repo, NF_END)
+    assert nf_week(nfw)["lines"]["Parts finished"] == ["ABC-0001.1", "ABC-0001.4"]
+
+
+@needs_yq
+def test_nf_an_entry_folder_that_vanishes_is_named_in_a_note_and_counted_nowhere(nfw):
+    nf_entry(nfw.repo, "ABC-0001", "active")
+    nf_entry(nfw.repo, "ABC-0002", "queued")
+    nf_commit(nfw.repo, NF_START)
+    shutil.rmtree(nfw.repo / "docs/register/ABC-0001")
+    nf_commit(nfw.repo, NF_END)
+    r = nf_week(nfw)
+    assert r["lines"]["Entries closed"] == [] and r["lines"]["Idle started entries"] == []
+    assert any("ABC-0001" in n and "absent" in n for n in r["notes"])
+
+
+@needs_yq
+def test_nf_entry_files_in_the_old_form_beside_the_folders_are_noted_and_not_counted(nfw):
+    nf_entry(nfw.repo, "ABC-0001", "queued")
+    nf_commit(nfw.repo, NF_START)
+    (nfw.repo / "docs/register/ABC-0002-slug.md").write_text(
+        "---\nid: ABC-0002\ntitle: Old\nstatus: done\nowner: x\n---\n\n# ABC-0002\n")
+    nf_commit(nfw.repo, NF_END)
+    r = nf_week(nfw)
+    assert r["lines"]["Entries closed"] == [] and r["lines"]["Entries opened"] == []
+    assert any("old form" in n for n in r["notes"])
+
+
+@needs_yq
+def test_nf_with_no_commit_at_or_before_the_window_end_a_note_says_so_and_none_of_the_six_prints(nfw):
+    late = nfw.project("late", "late-canonical")
+    git(late, "init", "-q", "-b", "main")
+    nf_entry(late, "LAT-0001", "queued")
+    nf_commit(late, "2026-12-20T12:00:00+0000")                # the window ends 2026-12-07
+    r = nf_read(nfw.wdata(), "late")
+    assert any(n.startswith("No commit") for n in r["notes"])
+    assert "Entries closed" not in r["lines"] and r["now"] is None
+
+
+@needs_yq
+def test_nf_the_end_commit_is_the_last_one_dated_at_or_before_the_window_end(nfw):
+    nf_entry(nfw.repo, "ABC-0001", "queued")
+    nf_commit(nfw.repo, NF_START)
+    nf_entry(nfw.repo, "ABC-0001", "done", title="Done on the end")
+    nf_commit(nfw.repo, "2026-12-07T09:00:00+0000")            # at the window's end: counted
+    nf_entry(nfw.repo, "ABC-0001", "queued", title="Done on the end")
+    nf_commit(nfw.repo, "2026-12-07T09:00:01+0000")            # a second after: not read
+    assert nf_week(nfw)["lines"]["Entries closed"] == ["ABC-0001: Done on the end"]
+
+
+@needs_yq
+def test_nf_the_start_commit_is_the_last_one_dated_before_the_window_start(nfw):
+    nf_entry(nfw.repo, "ABC-0001", "queued")
+    nf_commit(nfw.repo, NF_START)
+    nf_entry(nfw.repo, "ABC-0001", "done")
+    nf_commit(nfw.repo, "2026-12-05T08:59:59+0000")            # a second before: it is the start
+    nf_entry(nfw.repo, "ABC-0001", "queued")
+    nf_commit(nfw.repo, "2026-12-05T09:00:00+0000")            # at the window's start: in the window
+    r = nf_week(nfw)["lines"]
+    assert r["Entries opened"] == ["ABC-0001: Title of ABC-0001"] and r["Entries closed"] == []
+
+
+@needs_yq
+def test_nf_uncommitted_changes_and_a_date_in_a_file_are_not_read(nfw):
+    nf_entry(nfw.repo, "ABC-0001", "queued")
+    nf_commit(nfw.repo, NF_START)
+    nf_entry(nfw.repo, "ABC-0001", "done")                      # not committed
+    nf_entry(nfw.repo, "ABC-0002", "queued")                    # not committed
+    assert nf_week(nfw)["lines"]["Entries closed"] == []
+
+
+@needs_yq
+def test_nf_the_registers_heading_names_the_repository_and_a_second_register_has_its_own(nfw):
+    nf_entry(nfw.repo, "ABC-0001", "queued")
+    nf_commit(nfw.repo, NF_START)
+    other = nfw.project("other", "other-canonical")
+    make_repo(other)
+    nf_entry(other, "XYZ-0001", "queued", title="Elsewhere")
+    nf_commit(other, NF_MID)
+    nf_entry(other, "XYZ-0001", "done", title="Elsewhere")
+    nf_commit(other, NF_END)
+    d = nfw.wdata()
+    assert nf_read(d, "other")["lines"]["Entries closed"] == ["XYZ-0001: Elsewhere"]
+    assert nf_read(d, "nf")["lines"]["Entries closed"] == []
+
+
+@needs_yq
+def test_nf_the_section_keeps_a_slot_for_the_reasons_and_the_readout_lints_once_it_is_filled(nfw, tmp_path):
+    nf_entry(nfw.repo, "ABC-0001", "queued")
+    nf_commit(nfw.repo, NF_START)
+    p = nfw.wrun()
+    assert p.returncode == 0, p.stderr
+    assert "## 8. Registers in the new form" in p.stdout
+    assert sec(json.loads(nfw.wrun("--json").stdout), "newform")[-1]["kind"] == "slot"
+    assert lint(tmp_path, fill(p.stdout)) == (0, "", "")
+    assert lint(tmp_path, p.stdout)[0] == 1
+
+
+@needs_yq
+def test_nf_a_title_that_looks_like_a_slot_cannot_break_the_rules(nfw):
+    nf_entry(nfw.repo, "ABC-0001", "queued")
+    nf_commit(nfw.repo, NF_START)
+    nf_entry(nfw.repo, "ABC-0002", "done", title="A [judge: x] title")
+    nf_commit(nfw.repo, NF_END)
+    p = nfw.wrun()
+    assert p.returncode == 0, p.stderr
+    assert "[judge: x]" not in p.stdout.partition(OPEN)[0]
+
+
+@needs_yq
+def test_nf_a_register_in_todays_form_prints_the_seven_sections_it_always_did(wk):
+    d = wk.wdata()
+    assert [s["id"] for s in d["sections"]] == ["share", "bought", "projects", "drivers", "waits",
+                                                "provisional", "friction"]
+    assert "Registers in the new form" not in wk.wrun().stdout
+
+
+@needs_yq
+def test_nf_a_register_in_todays_form_with_commits_in_the_window_prints_what_it_printed(wk):
+    base = wk.wrun().stdout
+    a = wk.devel / "alpha"
+    commit(a, "after-one", date="2026-12-06T10:00:00+0000")
+    git(a, "add", "docs")
+    git(a, "commit", "-qm", "register", date="2026-12-06T11:00:00+0000")
+    assert wk.wrun().stdout == base
+
+
+@needs_yq
+def test_nf_the_week_reads_each_register_through_the_register_tool_only(nfw):
+    nf_entry(nfw.repo, "ABC-0001", "queued")
+    nf_commit(nfw.repo, NF_START)
+    log = nfw.tmp / "register-calls.txt"
+    write_script(nfw.bin, "register", 'echo "$*" >> %s\nexec %s "$@"\n' % (log, BIN / "executable_register"))
+    nfw.wdata()
+    calls = log.read_text().splitlines()
+    assert any(" list --json" in c for c in calls) and any(" intent --json" in c for c in calls)
+    assert all(c.split()[0] == "--root" for c in calls)
+
+
+@needs_yq
+def test_nf_friction_and_provisional_decisions_still_print_for_a_register_in_the_new_form(nfw):
+    nf_entry(nfw.repo, "ABC-0001", "standing", title="Friction")
+    d = nfw.repo / "docs/register/ABC-0001"
+    (d / "friction.md").write_text(
+        "1. [ ] 2026-12-01, 2026-12-05: the spelling check refused it.\n"
+        "2. [x] 2026-12-02: the port was busy. Change nothing: it is the sandbox.\n"
+        "3. [ ] 2026-12-04: The Build was slow!\n")
+    (d / "history").mkdir()
+    (d / "history/2026-12-06.md").write_text(
+        "# ABC-0001: 2026-12-06\n\n- 10:05 chose the cache size, provisional: five minutes.\n"
+        "- 11:00 something else.\n- 11:30 a Provisional line too.\n")
+    (d / "history/2026-11-02.md").write_text("# ABC-0001: 2026-11-02\n\n- 10:00 provisional but old.\n")
+    (nfw.repo / "docs/decisions").mkdir()
+    (nfw.repo / "docs/decisions/small-1.md").write_text(
+        "**ABC-DR-0031: The backup runs at 02:00.** 2026-12-06, provisional, nf-canonical. Subjects: backups.\n")
+    entry(nfw.repo / "docs/register", "ABC-0050", "active", "Old form beside", history=["2026-12-06"],
+          next_="nf-canonical builds it.")
+    old = nfw.repo / "docs/register/ABC-0050.md"
+    old.write_text(old.read_text().replace("### 2026-12-06 (10:00) — h\n\ny\n",
+                                           "### 2026-12-06 (10:00) — h\n\nprovisional, from the old form.\n"))
+    entry(nfw.repo / "docs/register", "ABC-0051", "standing", "Friction", next_="nf-canonical keeps it.",
+          extra="cadence: weekly\nverified: 2026-12-01\n", tasks="- [ ] 2026-12-06: the lock stalled once.\n")
+    beta = nfw.project("beta", "beta-canonical")
+    make_repo(beta)
+    nf_entry(beta, "XYZ-0001", "standing", title="Friction")
+    (beta / "docs/register/XYZ-0001/friction.md").write_text("1. [ ] 2026-12-05: the build was slow\n")
+    nf_commit(nfw.repo, NF_START)
+    got = nfw.wdata()
+    assert rows_after(got, "friction", "Happened twice and still open:") == [
+        ["nf", "2026-12-01, 2026-12-05: the spelling check refused it."]]
+    assert rows_after(got, "friction", "Closed with no change:") == [
+        ["nf", "2026-12-02: the port was busy. Change nothing: it is the sandbox."]]
+    assert rows_after(got, "friction", "The same in several seats:") == [
+        ["nf", "2026-12-04: The Build was slow!"], ["beta", "2026-12-05: the build was slow"]]
+    rows = [b for b in sec(got, "provisional") if b["kind"] == "table"][0]["rows"]
+    assert rows == [
+        ["ABC-0001: Friction", "nf", "2026-12-06", "10:05 chose the cache size, provisional: five minutes.", "-"],
+        ["ABC-0001: Friction", "nf", "2026-12-06", "11:30 a Provisional line too.", "-"],
+        ["ABC-0050: Old form beside", "nf", "2026-12-06", "provisional, from the old form.", "-"],
+        ["backups", "nf", "2026-12-06", "ABC-DR-0031: The backup runs at 02:00", "nf-canonical"]]
+
+
 # --- usage errors -------------------------------------------------------------------------------
 
 def test_lint_of_a_missing_file_exits_2(tmp_path):

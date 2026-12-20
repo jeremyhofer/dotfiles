@@ -259,5 +259,51 @@ def test_lint_and_register_agree_on_what_an_entry_folder_is(r):
     assert ids == {"ABC-0040"}
 
 
+# 8. the facts `fleet-readout week` reads: each part's status and each task's state, and the groups
+# of INTENT.md
+def test_list_json_gives_a_folder_entry_its_parts_with_status_and_task_states(r):
+    rows = {e["id"]: e for e in json.loads(reg(r, "list", "--json").stdout)}
+    assert rows["ABC-0040"]["parts"] == [
+        {"file": "part-1.md", "status": "active", "tasks": [
+            {"id": "ABC-0040.1.1", "state": "open"}, {"id": "ABC-0040.1.2", "state": "done"},
+            {"id": "ABC-0040.1.4", "state": "dropped"}]},
+        {"file": "part-2.md", "status": "queued", "tasks": [
+            {"id": "ABC-0040.2.1", "state": "open"}]}]
+
+
+def test_list_json_gives_a_single_file_entry_no_parts_key(r):
+    rows = {e["id"]: e for e in json.loads(reg(r, "list", "--json").stdout)}
+    assert "parts" not in rows["ABC-0002"]
+
+
+def test_a_task_line_inside_a_fence_is_not_a_task(r):
+    part = r / "ABC-0040" / "part-2.md"
+    part.write_text(part.read_text() + "\n```\n- [x] ABC-0040.2.9 shown, not a task\n```\n")
+    rows = {e["id"]: e for e in json.loads(reg(r, "list", "--json").stdout)}
+    assert [t["id"] for t in rows["ABC-0040"]["parts"][1]["tasks"]] == ["ABC-0040.2.1"]
+
+
+def test_intent_json_gives_the_ids_of_each_group_in_order(r):
+    (r / "INTENT.md").write_text(
+        "# Intent\n\n## Now\n\n- ABC-0040: Folder thing\n\n## Next\n\n- ABC-0002: Single\n"
+        "- ABC-0099: no folder\n\n## Later\n\n")
+    p = reg(r, "intent", "--json")
+    assert p.returncode == 0, p.stderr
+    assert json.loads(p.stdout) == {"present": True, "now": ["ABC-0040"],
+                                    "next": ["ABC-0002", "ABC-0099"], "later": []}
+
+
+def test_intent_json_without_the_file_says_it_is_absent(r):
+    p = reg(r, "intent", "--json")
+    assert p.returncode == 0, p.stderr
+    assert json.loads(p.stdout) == {"present": False, "now": [], "next": [], "later": []}
+
+
+def test_intent_text_prints_a_line_for_each_group(r):
+    (r / "INTENT.md").write_text("## Now\n\n- ABC-0040: x\n\n## Next\n\n## Later\n\n- ABC-0002: y\n")
+    out = reg(r, "intent").stdout
+    assert out.splitlines() == ["now: ABC-0040", "next: -", "later: ABC-0002"]
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q", *sys.argv[1:]]))

@@ -80,7 +80,8 @@ with `-` for modeled points. The subagent request-count buckets are nested ("150
 "100+ requests"), so they print as one line saying so when the labels are the three the tool uses, and
 as `<label>: <n> agents, <x>%` joined by `; ` otherwise.
 
-WEEK COLLECTION. Without --from-json, `week` makes no network call and writes no file. It takes
+WEEK COLLECTION. Without --from-json, `week` makes no network call and writes no file (it copies a
+register at a commit into a scratch folder, which it removes, to read it). It takes
 --from, --to and --now and resolves the window exactly as `usage` does (the same helper: the week is
 the one --to falls in, --from defaults to its start, a --from before it, a --from not before --to or a
 time that is not ISO 8601 exits 2), and --human as `closure` does. The sources, each read once:
@@ -148,6 +149,62 @@ need it, which print `unreadable: <what>: <why>`. --apply FILE (repeatable) is a
               closing `...`), in manifest order then entry id order, or `no open entry with History in the
               window names a human as its next actor`; an unreadable block for each register that failed; and a required
               judged paragraph.
+  provisional, friction
+              Read from the working tree, in a register of either form. A register in today's form:
+              a `docs/decisions` tracker line, else a `provisional` line in a History entry of the
+              window; the three lists of the Friction entry. A register in the new form (an entry as
+              a folder holding `state.md`): the same tracker lines, each line holding the word
+              `provisional` in an entry's `history/<date>.md` whose date is in the window, and the
+              lines `<n>. [ ] text` and `<n>. [x] text` of each `friction.md` in an entry folder.
+              Where entry files in today's form sit beside the folders, both are read. The entry
+              folders are found by `register --root DIR list --json`.
+  newform     Section 8, `Registers in the new form`. It prints only when a register is in the new
+              form at its end commit (it holds one entry folder or more); with
+              none, the seven sections print exactly as they did before it existed. Rule 18 of the
+              spec of how work is tracked asks for these, and the tool prints all of it but the
+              reasons. Each such register has a line `Register: <project>`, then its notes, then:
+                Entries closed: n      closed (`done` or `dropped`) at the end commit and open or
+                                       absent at the start commit; each as `<id>: <title>`.
+                Entries opened: n      absent at the start commit, or closed there and open at the
+                                       end commit. An entry opened and closed in the window is in
+                                       both lists; one that closed and opened again between the two
+                                       commits is in neither.
+                Parts finished: n      each part (`<id>.<n>`) whose own `Status:` is `done` at the
+                                       end commit and was absent or not `done` at the start commit.
+                Idle started entries: n, Idle started parts: n
+                                       each started entry or part that no commit changed in the 14
+                                       days ending at the window's end (names only, no number of
+                                       days). An entry is started when `active`, or `queued` with a
+                                       part `active` or `done` or a task finished; a part when
+                                       `active`, or `queued` with a task finished. One that is
+                                       `blocked`, `held`, `standing`, `done` or `dropped`, and each
+                                       part of such an entry, is never idle. A commit changes an
+                                       entry when it changes a file under its folder, a part when it
+                                       changes the part's file.
+                Work ahead of the order: n
+                                       each entry that neither INTENT.md at the start commit nor at
+                                       the end commit lists under Now, is not `standing` at the end
+                                       commit, and has a part finished or a task finished (a `[x]`
+                                       line at the end commit that was not one at the start commit)
+                                       in the window: `<id>: <title>; stands: Next|Later|closed|not
+                                       listed`, then the parts finished and the parts holding a task
+                                       finished. No count of tasks. With no INTENT.md at the end
+                                       commit a note says the register has no order and none is named.
+                Is Now still right?    only for a register that changed (a file under it, the archive
+                                       left out, differs between the two commits): the Now group at
+                                       the end commit, each id with its title and status.
+              A final slot is the director's reasons. The two commits: the end commit is the last one
+              `HEAD` reaches dated at or before the window's end, the start commit the last dated
+              before its start (ties: the one `git log` lists first). With no end commit a note says so
+              and none of the six prints. A register not in the new form at the start commit is counted
+              from the first commit in the window where it is, and a note says so, so that the move's
+              own entries are not opened. Nothing under `docs/register/old/` is read, no uncommitted
+              change and no date in a file. An entry folder present at the start and absent at the end
+              commit, and entry files in today's form beside the folders, are named in notes and not
+              counted. The facts come from `register --root DIR list --json` (each entry's `parts`, with
+              status and tasks) and `register --root DIR intent --json` (the groups of INTENT.md), run on
+              the copy of the register at each commit. The data, as for every section, is blocks: the
+              labels above are the text blocks and each is followed by a list block of its items.
 
 FLEET COLLECTION. Without --from-json, `fleet` makes no network call and writes no file. What needs
 the network or another machine is a FILE the caller produced and passes in. A section whose input is
@@ -340,6 +397,7 @@ lines is "slot filled with nothing".
 import argparse
 import datetime
 import hashlib
+import io
 import json
 import math
 import os
@@ -347,6 +405,8 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
+import tempfile
 import time
 
 SCHEMA = "fleet-readout.data/1"
@@ -364,7 +424,9 @@ VERBS = {
                      ("drivers", "4. What drives the usage"), ("waits", "5. What waits on Jeremy"),
                      ("provisional", "6. Provisional decisions, to confirm or reverse"),
                      ("friction", "7. Friction")],
-        "slots": ["projects", "waits", "provisional", "friction"],
+        # A register in the new form adds an eighth section; with none, the seven print as ever.
+        "optional": [("newform", "8. Registers in the new form")],
+        "slots": ["projects", "waits", "provisional", "friction", "newform"],
     },
     "usage": {
         "title": "Usage",
@@ -487,11 +549,15 @@ def validate(data, verb=None):
     if not isinstance(secs, list):
         raise DataError("sections must be a list")
     got = [s.get("id") if isinstance(s, dict) else None for s in secs]
-    want = [i for i, _ in spec["sections"]]
+    named = list(spec["sections"])
+    want = [i for i, _ in named]
+    extra = list(spec.get("optional", ()))
+    if extra and got == want + [i for i, _ in extra]:
+        named, want = named + extra, want + [i for i, _ in extra]
     if got != want:
         raise DataError("sections must be exactly %s in that order; found %s"
                         % (", ".join(want), ", ".join(str(g) for g in got) or "none"))
-    for s, (sid, title) in zip(secs, spec["sections"]):
+    for s, (sid, title) in zip(secs, named):
         _keys(s, ["id", "title", "blocks"], "section %s" % sid)
         if s["title"] != title:
             raise DataError("section %s must be titled %r, not %r" % (sid, title, s["title"]))
@@ -2035,6 +2101,22 @@ def _front(text):
     return meta.get("id", ""), meta.get("title", ""), body
 
 
+FRICTION_LINE = re.compile(r"^\s*\d+\.\s+\[( |x|X)\]\s*(.*)$")
+HISTORY_FILE = re.compile(r"(\d{4}-\d{2}-\d{2})\.md$")
+
+
+def _entry_folders(repo):
+    """[(id, title, folder path)] of the entry folders of the working-tree register, as `register list
+    --json` gives them (an entry with `parts`); [] when there are none or it cannot be read."""
+    reg_dir = os.path.join(repo, "docs", "register")
+    try:
+        rows = _list_register(reg_dir) if os.path.isdir(reg_dir) else []
+        return [(e["id"], e["title"] or "", os.path.join(reg_dir, e["id"]))
+                for e in rows if isinstance(e, dict) and "parts" in e]
+    except (CollectError, KeyError, TypeError):
+        return []
+
+
 def _provisional_rows(proj, repo, dates):
     """The provisional-decision rows of one repository: [topic, project, date, decision, decided by]."""
     first, last = dates
@@ -2061,6 +2143,18 @@ def _provisional_rows(proj, repo, dates):
             text = _clean(line.lstrip("-* ").strip())
             text = text if len(text) <= CELL_CAP else text[:CELL_CAP - 3] + "..."
             rows.append([_clean("%s: %s" % (eid, title)), _clean(proj), when, text, "-"])
+    for eid, title, folder in _entry_folders(repo):
+        hist = os.path.join(folder, "history")
+        for name in sorted(os.listdir(hist)) if os.path.isdir(hist) else ():
+            m = HISTORY_FILE.match(name)
+            if not m or not first <= m.group(1) <= last:
+                continue
+            with open(os.path.join(hist, name), encoding="utf-8") as fh:
+                for line in fh:
+                    if PROVISIONAL_WORD.search(line):
+                        text = _clean(line.lstrip("-* ").strip())
+                        text = text if len(text) <= CELL_CAP else text[:CELL_CAP - 3] + "..."
+                        rows.append([_clean("%s: %s" % (eid, title)), _clean(proj), m.group(1), text, "-"])
     return rows
 
 
@@ -2094,6 +2188,14 @@ def _friction_items(repo):
             m = ITEM_RE.match(line)
             if m:
                 items.append((m.group(1) != " ", _clean(m.group(2))))
+    for _eid, _title, folder in _entry_folders(repo):
+        path = os.path.join(folder, "friction.md")
+        if os.path.isfile(path):
+            with open(path, encoding="utf-8") as fh:
+                for line in fh:
+                    m = FRICTION_LINE.match(line)
+                    if m:
+                        items.append((m.group(1) != " ", _clean(m.group(2))))
     return items
 
 
@@ -2125,6 +2227,311 @@ def _friction_blocks(src):
         blocks.append({"kind": "table", "columns": ["project", "the item"], "rows": rows} if rows
                       else {"kind": "text", "text": "none"})
     return blocks + bad
+
+
+# --- registers in the new form: the week's lines, from the register at two commits ---------------
+# A register in the new form (an entry as a folder holding state.md) is compared at two commits of
+# its repository: the end commit (the last one dated at or before the window's end) and the start
+# commit (the last one dated before the window's start). Each is read by exporting
+# `docs/register` at that commit, the archive `old/` left out, and running `register` on the copy,
+# so this tool holds no reader of the form of its own: `register list --json` gives each entry's
+# status and its parts' statuses and tasks, and `register intent --json` the groups of INTENT.md.
+# Nothing uncommitted and no date inside a file is read.
+
+NEWFORM_ID = "newform"
+NEWFORM_TITLE = "8. Registers in the new form"
+NEWFORM_SLOT = {"kind": "slot", "prompt": "why each entry named as ahead of his order went ahead, "
+                "or none"}
+IDLE_SECONDS = 14 * 24 * 3600       # rule 18's two weeks, as 336 hours; never printed
+NOT_IDLE = ("blocked", "held", "standing", "done", "dropped")
+REGISTER_PATH = "docs/register"
+ARCHIVE_PATH = "docs/register/old"
+EXCLUDE_ARCHIVE = ":(exclude)" + ARCHIVE_PATH
+
+
+def _git(repo, args):
+    r = subprocess.run([_tool("git"), "-C", repo, "-c", "core.quotepath=false"] + args,
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if r.returncode != 0:
+        tail = r.stderr.decode("utf-8", "replace").strip().splitlines()
+        raise CollectError("git %s failed (exit %d)%s" % (args[0], r.returncode,
+                                                          ": " + _clean(tail[-1]) if tail else ""))
+    return r.stdout
+
+
+def _commit_list(repo, paths=()):
+    """[(sha, committer epoch)] of the commits HEAD reaches, in the order `git log` lists them;
+    [] for a repository with no commit."""
+    try:
+        out = _git(repo, ["log", "--format=%H %ct", "HEAD", "--"] + list(paths)).decode()
+    except CollectError as exc:
+        if "does not have any commits" in str(exc) or "unknown revision" in str(exc):
+            return []
+        raise
+    return [(sha, int(ct)) for sha, ct in (ln.split() for ln in out.splitlines())]
+
+
+def _last_commit(commits, ok):
+    """The commit with the latest committer date among those whose date `ok` accepts; on a tie the
+    one `git log` lists first."""
+    best = None
+    for c in commits:
+        if ok(c[1]) and (best is None or c[1] > best[1]):
+            best = c
+    return best
+
+
+def _export_register(repo, sha, dest):
+    """Copy docs/register as of `sha` into dest, the archive left out; False when the commit has
+    no such folder. Only regular files and folders under docs/register are written."""
+    r = subprocess.run([_tool("git"), "-C", repo, "archive", "--format=tar", sha, "--", REGISTER_PATH],
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if r.returncode != 0:
+        if b"did not match" in r.stderr:
+            return False
+        raise CollectError("git archive failed (exit %d)" % r.returncode)
+    with tarfile.open(fileobj=io.BytesIO(r.stdout)) as tf:
+        for m in tf:
+            name = os.path.normpath(m.name)
+            if not (name == REGISTER_PATH or name.startswith(REGISTER_PATH + "/")):
+                continue
+            if name == ARCHIVE_PATH or name.startswith(ARCHIVE_PATH + "/"):
+                continue
+            target = os.path.join(dest, name)
+            if m.isdir():
+                os.makedirs(target, exist_ok=True)
+            elif m.isfile():
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                with open(target, "wb") as fh:
+                    fh.write(tf.extractfile(m).read())
+    return True
+
+
+def _list_register(reg_dir):
+    """`register list --json` of a directory; [] when it holds no entries."""
+    try:
+        return _register_json(reg_dir, ["list", "--json"])
+    except CollectError as exc:
+        if "holds no entries" in str(exc):
+            return []
+        raise
+
+
+def _read_at(repo, sha):
+    """The register of `repo` at commit `sha`, as a dict: `entries` ({id: {title, status, parts}} for
+    the entry folders; parts is {file: {status, tasks {id: state}}}), `others` (how many entry files in
+    today's form sit beside them) and `intent` (`register intent --json`, None with no folder)."""
+    tmp = tempfile.mkdtemp(prefix="fleet-readout-")
+    try:
+        if not _export_register(repo, sha, tmp):
+            return {"entries": {}, "others": 0, "intent": None}
+        reg = os.path.join(tmp, REGISTER_PATH)
+        os.makedirs(reg, exist_ok=True)
+        rows = _list_register(reg)
+        entries = {}
+        for e in rows:
+            if "parts" not in e:
+                continue
+            entries[e["id"]] = {"title": e["title"] or "", "status": e["status"] or "", "parts": {
+                p["file"]: {"status": p["status"] or "",
+                            "tasks": {t["id"]: t["state"] for t in p["tasks"]}} for p in e["parts"]}}
+        intent = _register_json(reg, ["intent", "--json"], dict) if entries else None
+        return {"entries": entries, "others": len(rows) - len(entries), "intent": intent}
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _closed(e):
+    return e["status"] in ("done", "dropped")
+
+
+def _part_no(file):
+    return int(re.match(r"part-(\d+)\.md$", file).group(1))
+
+
+def _part_ids(eid, parts):
+    return ["%s.%d" % (eid, _part_no(f)) for f in sorted(parts, key=_part_no)]
+
+
+def _changed_files(repo, t1):
+    """{path: True} of the files under docs/register (the archive left out) that a commit dated in the
+    14 days ending at t1 changed. A merge commit lists no file of its own: the commits it brings in do."""
+    out = _git(repo, ["log", "--format=@%ct", "--name-only", "--no-renames", "HEAD", "--",
+                      REGISTER_PATH, EXCLUDE_ARCHIVE]).decode()
+    files, ct = {}, None
+    for line in out.splitlines():
+        if line.startswith("@"):
+            ct = int(line[1:])
+        elif line.strip() and ct is not None and t1 - IDLE_SECONDS < ct <= t1:
+            files[line.strip()] = True
+    return files
+
+
+def _started_entry(e):
+    if e["status"] == "active":
+        return True
+    return e["status"] == "queued" and any(
+        p["status"] in ("active", "done") or "done" in p["tasks"].values() for p in e["parts"].values())
+
+
+def _started_part(p):
+    return p["status"] == "active" or (p["status"] == "queued" and "done" in p["tasks"].values())
+
+
+def _items(label, items):
+    out = [{"kind": "text", "text": "%s: %d" % (label, len(items))}]
+    return out + ([{"kind": "list", "items": items}] if items else [])
+
+
+def _note(text):
+    return {"kind": "text", "text": "Note: " + text}
+
+
+def _clock(epoch):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(epoch))
+
+
+def _newform_lines(S, E, changed, repo, start_sha, end_sha):
+    """The six things of rule 18 for one register: blocks, from the register at the start (S) and at
+    the end (E) commit."""
+    s_ent, e_ent = S["entries"], E["entries"]
+    ids = sorted(e_ent, key=_id_key)
+    blocks = []
+    for eid in sorted(set(s_ent) - set(e_ent), key=_id_key):
+        blocks.append(_note("Entry folder %s is present at the start commit and absent at the end "
+                            "commit; it is counted nowhere." % eid))
+    closed = [eid for eid in ids if _closed(e_ent[eid]) and (eid not in s_ent or not _closed(s_ent[eid]))]
+    opened = [eid for eid in ids if eid not in s_ent or (_closed(s_ent[eid]) and not _closed(e_ent[eid]))]
+    title = lambda eid: _clean("%s: %s" % (eid, e_ent[eid]["title"]))
+    finished = {}
+    for eid in ids:
+        before = s_ent.get(eid, {"parts": {}})["parts"]
+        done = [f for f, p in e_ent[eid]["parts"].items()
+                if p["status"] == "done" and before.get(f, {}).get("status") != "done"]
+        if done:
+            finished[eid] = sorted(done, key=_part_no)
+    blocks += _items("Entries closed", [title(i) for i in closed])
+    blocks += _items("Entries opened", [title(i) for i in opened])
+    blocks += _items("Parts finished", [pid for eid in ids for pid in
+                                        ["%s.%d" % (eid, _part_no(f)) for f in finished.get(eid, [])]])
+    # Idle work: started, and no commit to its files in the 14 days that end at the window's end.
+    touched_entries = {path.split("/")[2] for path in changed if path.count("/") >= 3}
+    idle_e, idle_p = [], []
+    for eid in ids:
+        e = e_ent[eid]
+        if e["status"] in NOT_IDLE:
+            continue
+        if _started_entry(e) and eid not in touched_entries:
+            idle_e.append(title(eid))
+        for f in sorted(e["parts"], key=_part_no):
+            if _started_part(e["parts"][f]) and "%s/%s/%s" % (REGISTER_PATH, eid, f) not in changed:
+                idle_p.append("%s.%d" % (eid, _part_no(f)))
+    blocks += _items("Idle started entries", idle_e)
+    blocks += _items("Idle started parts", idle_p)
+    # Work ahead of the order: finished work in an entry that neither INTENT.md lists under Now.
+    order = E["intent"]
+    ahead = []
+    if order is None or not order.get("present"):
+        blocks.append(_note("The register has no order: INTENT.md is absent at the end commit, so no "
+                            "work is named as ahead of it."))
+    else:
+        before = S["intent"] or {}
+        now = set(order.get("now", [])) | set(before.get("now", []))
+        for eid in ids:
+            e = e_ent[eid]
+            if eid in now or e["status"] == "standing":
+                continue
+            was = {t: st for p in s_ent.get(eid, {"parts": {}})["parts"].values() for t, st in p["tasks"].items()}
+            with_task = [f for f in sorted(e["parts"], key=_part_no)
+                         if any(st == "done" and was.get(t) != "done" for t, st in e["parts"][f]["tasks"].items())]
+            if not finished.get(eid) and not with_task:
+                continue
+            stands = ("Next" if eid in order.get("next", []) else "Later" if eid in order.get("later", [])
+                      else "closed" if _closed(e) else "not listed")
+            line = "%s; stands: %s" % (title(eid), stands)
+            if finished.get(eid):
+                line += "; parts finished: " + ", ".join("%s.%d" % (eid, _part_no(f)) for f in finished[eid])
+            if with_task:
+                line += "; parts with a task finished: " + ", ".join("%s.%d" % (eid, _part_no(f)) for f in with_task)
+            ahead.append(line)
+    blocks += _items("Work ahead of the order", ahead)
+    # The Now group, for a register that changed.
+    moved = start_sha != end_sha and _git(repo, ["diff", "--name-only", start_sha, end_sha, "--",
+                                                 REGISTER_PATH, EXCLUDE_ARCHIVE]).strip()
+    if moved and order is not None and order.get("present"):
+        group = [_clean("%s (%s)" % (title(i), e_ent[i]["status"] or "no status"))
+                 for i in order.get("now", []) if i in e_ent]
+        if group:
+            blocks.append({"kind": "text", "text": "Is Now still right? The Now group, as the register "
+                           "stands at the end of the window:"})
+            blocks.append({"kind": "list", "items": group})
+        else:
+            blocks.append({"kind": "text", "text": "Is Now still right? The Now group is empty."})
+    return blocks
+
+
+def _newform_register(proj, repo, reg_dir, t0, t1):
+    """The blocks for one repository's register under its heading, or None when it is not in the new
+    form at the end commit (it then prints as it always did)."""
+    commits = _commit_list(repo)
+    end = _last_commit(commits, lambda ct: ct <= t1)
+    heading = {"kind": "text", "text": _clean("Register: " + proj)}
+    if end is None:
+        if not any("parts" in e for e in _list_register(reg_dir)):
+            return None
+        return [heading, _note("No commit is dated at or before the end of the window, so none of "
+                               "this register is counted.")]
+    E = _read_at(repo, end[0])
+    if not E["entries"]:
+        return None
+    notes = []
+    start = _last_commit(commits, lambda ct: ct < t0)
+    S = _read_at(repo, start[0]) if start else None
+    start_sha = start[0] if start else None
+    if S is None or not S["entries"]:
+        S = None
+        touching = _commit_list(repo, [REGISTER_PATH])
+        inside = sorted(((ct, i, sha) for i, (sha, ct) in enumerate(touching) if t0 <= ct <= t1))
+        for ct, _i, sha in inside:
+            got = _read_at(repo, sha)
+            if got["entries"]:
+                S, start_sha = got, sha
+                notes.append(_note("Counted from commit %s (%s): the register was not in the new form "
+                                   "at the start of the window." % (sha[:9], _clock(ct))))
+                break
+        if S is None:
+            S, start_sha = E, end[0]
+    if E["others"]:
+        notes.append(_note("Entry files in the old form sit beside the folders at the end commit (%d of "
+                           "them); only the folders are counted." % E["others"]))
+    body = _newform_lines(S, E, _changed_files(repo, t1), repo, start_sha, end[0])
+    return [heading] + notes + body
+
+
+def _newform_blocks(src, t0, t1):
+    """The eighth section's blocks: one group per register in the new form, or [] when no register is."""
+    if src.repos_err is not None:
+        return []
+    blocks = []
+    for proj, repo in src.repos:
+        reg_dir = os.path.join(repo, "docs", "register")
+        if not os.path.isdir(reg_dir):
+            continue
+        try:
+            got = _newform_register(proj, repo, reg_dir, t0, t1)
+        except (CollectError, OSError, tarfile.TarError, KeyError, TypeError, ValueError, AttributeError) as exc:
+            # A failure shows only for a register that is in the new form in the working tree; a
+            # register in today's form prints what it always did.
+            try:
+                new = any("parts" in e for e in _list_register(reg_dir))
+            except (CollectError, TypeError, ValueError):
+                new = False
+            got = [{"kind": "text", "text": _clean("Register: " + proj)},
+                   _unreadable(proj, exc if isinstance(exc, CollectError) else "unexpected data (%r)" % (exc,))
+                   ] if new else None
+        if got:
+            blocks += got
+    return blocks + [dict(NEWFORM_SLOT)] if blocks else []
 
 
 def collect_week(frm, to, now_dt, humans, apply_files=()):
@@ -2160,11 +2567,15 @@ def collect_week(frm, to, now_dt, humans, apply_files=()):
               "provisional": _guard("provisional decisions", lambda: _provisional_blocks(src))
               + [dict(PROVISIONAL_SLOT)],
               "friction": _guard("friction", lambda: _friction_blocks(src)) + [dict(FRICTION_SLOT)]}
+    named = list(VERBS["week"]["sections"])
+    newform = _newform_blocks(src, t0, t1)
+    if newform:
+        blocks[NEWFORM_ID] = newform
+        named += VERBS["week"]["optional"]
     return {"schema": SCHEMA, "verb": "week",
             "window": {"start": frm.strftime(ISO_FMT), "end": to.strftime(ISO_FMT)},
             "generated": now_dt.strftime(ISO_FMT),
-            "sections": [{"id": sid, "title": title, "blocks": blocks[sid]}
-                         for sid, title in VERBS["week"]["sections"]]}
+            "sections": [{"id": sid, "title": title, "blocks": blocks[sid]} for sid, title in named]}
 
 
 # --- command line -------------------------------------------------------------------------------
