@@ -56,8 +56,9 @@ file stands is kept, even when its clone is absent for now, so the file is still
 the clone returns. A text refused for its size or name leaves its file as it was.
 
 EXIT. 0 every text handled; 1 at least one failure (each clone is handled on its own, so one failing
-clone does not stop the others, except that a failed record save stops every clone after it); 2 a
-usage error. A failure line goes to stderr, as
+clone does not stop the others; a failure of the tool's own record, a save that fails, stops the run,
+because no later write could be recorded: the clones handled before keep their file and record entry,
+the file of the failed write is removed again, and no later clone is written); 2 a usage error. A failure line goes to stderr, as
 `local-context-sync: <folder>: <reason>`; a file written or removed is one line on stdout. An
 unreadable texts folder or a corrupt record stops the run before anything is written or removed.
 
@@ -146,26 +147,26 @@ def scan_texts(folder):
         for d in dirs:
             if os.path.islink(os.path.join(top, d)):
                 refusals.append((os.path.relpath(os.path.join(top, d), folder),
-                                 "a folder of texts must not be a link; its texts are not read"))
+                                 "a folder of texts must not be a link; its texts are not read; replace it with a real folder, then run again"))
         for fn in sorted(files):
             full = os.path.join(top, fn)
             rel = os.path.relpath(full, folder)
             if fn != NAME:
-                refusals.append((rel, "a text must be named %s" % NAME))
+                refusals.append((rel, "a text must be named %s; rename or move it, then run again" % NAME))
                 continue
             if rel == NAME:
                 refusals.append((rel, "a text at the root of the texts folder would be written to the home "
-                                 "folder's root, where it loads in every session under home"))
+                                 "folder's root, where it loads in every session under home; move it into a folder, then run again"))
                 continue
             st = os.lstat(full)
             if not stat.S_ISREG(st.st_mode):
-                refusals.append((rel, "a text must be a regular file, not a link"))
+                refusals.append((rel, "a text must be a regular file, not a link; replace it with a regular file, then run again"))
                 continue
             with open(full, "rb") as f:
                 data = f.read()
             n = line_count(data)
             if n > MAX_LINES:
-                refusals.append((rel, "%d lines; a text may hold at most %d" % (n, MAX_LINES)))
+                refusals.append((rel, "%d lines; a text may hold at most %d; shorten it, then run again" % (n, MAX_LINES)))
                 continue
             texts[rel] = data
     if errors:
@@ -214,10 +215,8 @@ class Record(object):
             raise ValueError("%s is not a record of this tool" % self.path)
         for k in files:
             parts = k.split("/")
-            if k == NAME:
-                continue     # written by an earlier version; run_locked reports it while its file stands
             if k.startswith("/") or ".." in parts or not k.endswith("/" + NAME):
-                raise ValueError("%s holds the key %r, which is not a text path below home" % (self.path, k))
+                raise ValueError("%s holds the key %r, which is not a text path below home; remove that entry from the record, then run again" % (self.path, k))
         self.files = files
 
     def save(self):
@@ -443,21 +442,33 @@ def remove_own(path, recorded):
     return True
 
 
+def tighten(path, recorded):
+    """Set the tool's own file to mode 0600, once the inode and hash prove it is the tool's own."""
+    fd = open_regular(path, os.O_RDONLY)
+    with os.fdopen(fd, "rb") as f:
+        first = identity(os.fstat(f.fileno()))
+        if sha(f.read()) != recorded or identity(os.lstat(path)) != first:
+            return False
+        if stat.S_IMODE(os.fstat(f.fileno()).st_mode) != 0o600:
+            os.fchmod(f.fileno(), 0o600)
+    return True
+
+
 # --- one text ----------------------------------------------------------------------------------
-def refuse_clone(clone, path, rel, recorded, state, rec, why):
+def refuse_clone(clone, path, rel, recorded, state, rec, why, fix):
     """Refuse a clone for `why`: remove the tool's own unchanged file first, then report. Always False."""
     if state == "own":
         try:
             gone = remove_own(path, recorded)
         except OSError as e:
-            fail_line(clone, "%s and removing the tool's file failed: %s" % (why, e))
+            fail_line(clone, "%s and removing the tool's file failed: %s; remove the file by hand, then %s, then run again" % (why, e, fix))
             return False
         if gone:
             del rec.files[rel]
             rec.dirty = True
-            fail_line(clone, "%s; removed the tool's file" % why)
+            fail_line(clone, "%s; removed the tool's file; %s, then run again" % (why, fix))
             return False
-    fail_line(clone, "%s; nothing written" % why)
+    fail_line(clone, "%s; nothing written; %s, then run again" % (why, fix))
     return False
 
 
@@ -483,12 +494,14 @@ def sync_text(home, rel, data, rec):
     # Where Git tracks the path, nothing is removed on any refusal path below.
     if tracked:
         fail_line(clone, "Git tracks %s in its index; left alone%s" % (NAME, INDEX_NOTE if state == "own" else
-                                                                           "; remove it from the index (git rm --cached), then run again"))
+                                                                           "; if the repository commits this file, remove the text for this clone; if not, untrack it "
+                                                                           "(git rm --cached), then run again"))
         return False
     if entry:
         return refuse_clone(clone, path, rel, recorded, state, rec,
                             "the clone holds %s, so it is a chezmoi source checkout and a file here "
-                            "would be deployed to the home folder; move the file aside or use another clone, then run again" % entry)
+                            "would be deployed to the home folder",
+                            "remove the text for this clone from the texts folder")
     try:
         ignored = is_ignored(clone)
     except GitFailed as e:
@@ -501,27 +514,32 @@ def sync_text(home, rel, data, rec):
             neg = None
         if neg:
             # A .gitignore line outranks info/exclude, so an exclude line would change nothing.
-            how = "the ignore line %s un-ignores it; remove or change that line" % neg
+            how = "the ignore line %s un-ignores it: remove or change that line" % neg
         else:
             how = "add the line %s to %s" % (NAME, exclude_file(clone))
-        return refuse_clone(clone, path, rel, recorded, state, rec, "Git does not ignore %s in this clone; %s" % (NAME, how))
+        return refuse_clone(clone, path, rel, recorded, state, rec, "Git does not ignore %s in this clone" % NAME, how)
     if state == "foreign":
         fail_line(clone, "%s is not the tool's file or was edited since the last write; left alone; move it aside or delete it, then run again" % NAME)
         return False
     want = sha(data)
     if state == "own" and want == recorded:
+        try:
+            tighten(path, recorded)
+        except OSError as e:
+            fail_line(clone, "cannot set the mode of %s to 0600: %s; delete the file by hand, then run again" % (NAME, e))
+            return False
         return True
     try:
         if state == "none":
             create(path, data)
         elif not rewrite_own(path, data, recorded, git_dir(clone)):
-            fail_line(clone, "%s changed while it was read; left alone" % NAME)
+            fail_line(clone, "%s changed while it was read; left alone; run again" % NAME)
             return False
     except GitFailed as e:
-        fail_line(clone, "%s; left alone" % e)
+        fail_line(clone, "%s; left alone; check the clone with git status, then run again" % e)
         return False
     except OSError as e:
-        fail_line(clone, "writing %s failed: %s" % (NAME, e))
+        fail_line(clone, "writing %s failed: %s; check the folder's permissions and space, then run again" % (NAME, e))
         return False
     rec.files[rel] = want
     rec.dirty = True
@@ -536,10 +554,11 @@ def sync_text(home, rel, data, rec):
             undone = False if tracked_now else remove_own(path, want)
         except (OSError, GitFailed):
             tracked_now, undone = False, False
-        fail_line(clone, "wrote %s but could not save the record: %s; %s; no further clone is written"
-                  % (NAME, e, "removed the file again" if undone else
-                     "Git tracks it now, so it is left; remove it from the index" if tracked_now else
-                     "could not remove the file again, so remove it by hand"))
+        fail_line(os.path.dirname(rec.path), "cannot save the record: %s; the run stops, because a later write could not be "
+                  "recorded; %s %s; make the folder writable, then run again"
+                  % (e, "the file just written to", ("%s was removed again" % clone) if undone else
+                     ("%s is tracked now, so it is left; remove it from the index" % clone) if tracked_now else
+                     ("%s could not be removed, so remove it by hand" % clone)))
         return False
     say("%s: wrote %s" % (clone, NAME))
     return True
@@ -558,27 +577,29 @@ def sync_gone(home, rel, rec):
     recorded = rec.files[rel]
     link = link_below_home(home, clone)
     if link:
-        fail_line(clone, "its text left, but %s is a link; left alone" % link)
+        fail_line(clone, "its text left, but %s is a link; left alone; delete the file by hand, then run again" % link)
         return False
     try:
         is_clone_root(clone)
         tracked = is_tracked(clone)
     except GitFailed as e:
-        fail_line(clone, "%s; left %s" % (e, NAME))
+        fail_line(clone, "%s; left %s; check the clone with git status, then run again" % (e, NAME))
         return False
     state = classify(path, recorded)
     if tracked:
-        fail_line(clone, "its text left, but Git tracks %s; left alone%s" % (NAME, INDEX_NOTE if state == "own" else ""))
+        fail_line(clone, "its text left, but Git tracks %s; left alone%s" % (NAME, INDEX_NOTE if state == "own" else
+                  "; untrack it (git rm --cached) or delete it by hand, then run again"))
         return False
     if state != "own":
-        fail_line(clone, "its text left, but %s is not the tool's file or was edited since; left alone" % NAME)
+        fail_line(clone, "its text left, but %s is not the tool's file or was edited since; left alone; "
+                  "this line recurs at every run until you delete the file by hand" % NAME)
         return False
     try:
         if not remove_own(path, recorded):
-            fail_line(clone, "its text left, but %s changed while it was read; left alone" % NAME)
+            fail_line(clone, "its text left, but %s changed while it was read; left alone; run again" % NAME)
             return False
     except OSError as e:
-        fail_line(clone, "removing %s failed: %s" % (NAME, e))
+        fail_line(clone, "removing %s failed: %s; delete it by hand, then run again" % (NAME, e))
         return False
     del rec.files[rel]
     rec.dirty = True
@@ -646,10 +667,10 @@ def check(folder):
     try:
         texts, refusals = scan_texts(folder)
     except OSError as e:
-        fail_line(folder, "cannot read the texts: %s" % e)
+        fail_line(folder, "cannot read the texts: %s; fix the folder, then run again" % e)
         return 1
     if not os.path.isdir(folder):
-        fail_line(folder, "no such folder")
+        fail_line(folder, "no such folder; create it or name another, then run again")
         return 1
     for rel, why in refusals:
         fail_line(rel, why)
@@ -661,43 +682,46 @@ def sync():
     try:
         texts, refusals = scan_texts(folder)
     except OSError as e:
-        fail_line(folder, "cannot read the texts: %s; nothing done" % e)
+        fail_line(folder, "cannot read the texts: %s; nothing done; fix the folder, then run again" % e)
         return 1
-    ok = True
-    for rel, why in refusals:
-        fail_line(rel, why)
-        ok = False
+    ok = not refusals
     rec = Record(state_dir())
     # With no text for a clone and no record, there is nothing to write or remove: take no lock and
     # make no folder.
     if not (os.path.lexists(rec.path) or any(has_git_entry(os.path.dirname(os.path.join(home, r))) for r in texts)):
+        for rel, why in refusals:
+            fail_line(rel, why)
         return 0 if ok else 1
     try:
         lock = take_lock(state_dir())
     except LockFailed as e:
-        fail_line(state_dir(), "%s; nothing done" % e)
+        fail_line(state_dir(), "%s; nothing done; wait for the other run or fix the folder, then run again" % e)
         return 1
     with lock:
-        return run_locked(home, texts, refusals, rec, ok)
+        # The texts are read again under the lock, so a change made while this run waited is seen.
+        try:
+            texts, refusals = scan_texts(folder)
+        except OSError as e:
+            fail_line(folder, "cannot read the texts: %s; nothing done; fix the folder, then run again" % e)
+            return 1
+        for rel, why in refusals:
+            fail_line(rel, why)
+        return run_locked(home, texts, refusals, rec, not refusals)
 
 
 def run_locked(home, texts, refusals, rec, ok):
     try:
         rec.load()
     except (OSError, ValueError) as e:
-        fail_line(rec.path, "cannot read the record: %s; nothing done" % e)
+        fail_line(rec.path, "cannot read the record: %s; nothing done; fix or remove the record entry named, then run again" % e)
         return 1
-    if NAME in rec.files and os.path.lexists(os.path.join(home, NAME)):
-        fail_line(os.path.join(home, NAME), "an earlier version wrote this file at the home folder's root, where "
-                  "it loads in every session under home; remove it by hand")
-        ok = False
     for rel in sorted(texts):
         if rec.broken:
             return 1
         try:
             ok = sync_text(home, rel, texts[rel], rec) and ok
         except OSError as e:
-            fail_line(os.path.dirname(os.path.join(home, rel)), "%s" % e)
+            fail_line(os.path.dirname(os.path.join(home, rel)), "%s; check the clone, then run again" % e)
             ok = False
     if rec.broken:
         return 1
@@ -710,14 +734,14 @@ def run_locked(home, texts, refusals, rec, ok):
         try:
             ok = sync_gone(home, rel, rec) and ok
         except OSError as e:
-            fail_line(os.path.dirname(os.path.join(home, rel)), "%s" % e)
+            fail_line(os.path.dirname(os.path.join(home, rel)), "%s; check the clone, then run again" % e)
             ok = False
     prune(home, rec)
     if rec.dirty:
         try:
             rec.save()
         except OSError as e:
-            fail_line(rec.path, "cannot save the record: %s" % e)
+            fail_line(rec.path, "cannot save the record: %s; make the folder writable, then run again" % e)
             ok = False
     return 0 if ok else 1
 

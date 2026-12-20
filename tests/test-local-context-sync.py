@@ -1069,17 +1069,18 @@ def test_a_text_at_the_root_of_the_texts_folder_is_refused_and_nothing_is_writte
     assert r.returncode == 1 and "every session" in r.stderr
 
 
-def test_a_record_that_holds_a_home_root_key_still_loads_and_reports_the_file(e):
+def test_a_record_that_holds_a_home_root_key_is_refused_with_its_key_and_a_next_step(e):
     c = e.clone()
     e.text()
     (e.home / NAME).write_text("old\n")
     e.state.mkdir()
-    (e.state / "record.json").write_text('{"version": 1, "files": {"%s": "abc"}}' % NAME)
-    out = failed(e.run(), str(e.home / NAME), "by hand")
-    assert (c / NAME).read_text() == "rule one\n"
+    doc = '{"version": 1, "files": {"%s": "abc"}}' % NAME
+    (e.state / "record.json").write_text(doc)
+    out = failed(e.run(), "record.json", repr(NAME), "run again")
+    assert len(out.splitlines()) == 1
+    assert not (c / NAME).exists()
     assert (e.home / NAME).read_text() == "old\n"
-    (e.home / NAME).unlink()
-    assert e.run().returncode == 0
+    assert (e.state / "record.json").read_text() == doc
 
 
 def test_a_linked_folder_of_texts_is_refused_and_its_file_is_not_removed(e):
@@ -1258,6 +1259,116 @@ def test_each_failure_line_names_a_next_step(e):
     for where in (str(e.home / "b" / "repo"), str(z), str(g), str(t)):
         mine = [x for x in lines if where in x]
         assert len(mine) == 1 and "run again" in mine[0], (where, mine)
+
+
+
+# --- fourth read: lock, default path, mode, lock-then-read, next steps, the stop ---------------------
+
+def test_a_shared_lock_held_by_another_process_blocks_the_run(e):
+    import fcntl
+    c = e.clone()
+    e.text()
+    e.state.mkdir()
+    with open(e.state / "record.lock", "w") as lk:
+        fcntl.flock(lk, fcntl.LOCK_SH)
+        out = failed(e.run(LOCAL_CONTEXT_SYNC_LOCK_WAIT="0.3"), "lock")
+        assert len(out.splitlines()) == 1
+    assert not (c / NAME).exists()
+
+
+def test_the_default_record_path_is_under_the_state_home_or_under_home(e):
+    c = e.clone()
+    e.text()
+    r = e.run(LOCAL_CONTEXT_SYNC_STATE=None, XDG_STATE_HOME=None)
+    assert r.returncode == 0, r.stderr
+    assert (e.home / ".local" / "state" / "local-context-sync" / "record.json").is_file()
+    (c / NAME).unlink()
+    xdg = e.tmp / "xdg-state"
+    r = e.run(LOCAL_CONTEXT_SYNC_STATE=None, XDG_STATE_HOME=str(xdg))
+    assert r.returncode == 0, r.stderr
+    assert (xdg / "local-context-sync" / "record.json").is_file()
+
+
+def test_an_own_file_with_a_looser_mode_is_reset_to_0600_when_the_text_is_unchanged(e):
+    c = e.clone()
+    e.text()
+    assert e.run().returncode == 0
+    (c / NAME).chmod(0o644)
+    r = e.run()
+    assert r.returncode == 0, r.stderr
+    assert (c / NAME).stat().st_mode & 0o777 == 0o600
+    assert (c / NAME).read_text() == "rule one\n"
+
+
+def test_a_foreign_file_keeps_its_mode(e):
+    c = e.clone()
+    (c / NAME).write_text("mine\n")
+    (c / NAME).chmod(0o644)
+    e.text()
+    failed(e.run(), str(c))
+    assert (c / NAME).stat().st_mode & 0o777 == 0o644
+
+
+def test_the_texts_are_read_after_the_lock_is_taken(e, monkeypatch):
+    mod = tool_module(e, monkeypatch)
+    c = e.clone()
+    e.text(body="before\n")
+    real = mod.take_lock
+
+    def take_then_change(folder):
+        f = real(folder)
+        e.text(body="after\n")          # a text changed while this run waited for the lock
+        return f
+
+    monkeypatch.setattr(mod, "take_lock", take_then_change)
+    assert mod.sync() == 0
+    assert (c / NAME).read_text() == "after\n"
+
+
+def test_every_failure_line_and_refusal_in_the_tool_names_a_next_step():
+    import ast
+    tree = ast.parse(TOOL.read_text())
+    missing = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            f = node.func
+            name = f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else ""
+            if name == "fail_line":
+                texts = [n.value for a in node.args for n in ast.walk(a) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+            elif name == "append" and node.args and isinstance(node.args[0], ast.Tuple) and len(node.args[0].elts) == 2:
+                texts = [n.value for n in ast.walk(node.args[0].elts[1]) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+            else:
+                continue
+            if not texts:
+                continue           # a refusal passed on whole: its own text is checked where it is made
+            if not any("run again" in t or "by hand" in t or "rename" in t for t in texts):
+                missing.append((node.lineno, texts))
+    assert not missing, missing
+
+
+def test_a_failed_record_save_leaves_earlier_clones_written_and_recorded_and_writes_no_later_one(e, monkeypatch, capsys):
+    mod = tool_module(e, monkeypatch)
+    a = e.clone("a/first")
+    b = e.clone("b/second")
+    c = e.clone("c/third")
+    for r in ("a/first", "b/second", "c/third"):
+        e.text(r)
+    real = mod.Record.save
+    calls = []
+
+    def second_fails(self):
+        calls.append(1)
+        if len(calls) == 2:
+            raise OSError(errno.EIO, "injected")
+        return real(self)
+
+    monkeypatch.setattr(mod.Record, "save", second_fails)
+    assert mod.sync() == 1
+    err = capsys.readouterr().err
+    assert len(err.strip().splitlines()) == 1 and "run again" in err and str(e.state) in err
+    assert (a / NAME).read_text() == "rule one\n"
+    assert "a/first/" + NAME in (e.state / "record.json").read_text()
+    assert not (b / NAME).exists() and not (c / NAME).exists()
 
 
 @pytest.mark.parametrize("wait", ["nan", "inf", "-1", "-0.5", "soon", "1e999"])
