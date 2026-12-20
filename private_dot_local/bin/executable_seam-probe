@@ -186,6 +186,17 @@ removed at its end and on Ctrl-C (`claude rm`, retried once with the flag values
 its transcript under ${CLAUDE_CONFIG_DIR:-~/.claude}/projects/ removed, only under a project key
 derived from a fixture path. SEAM_PROBE_CLAUDE names the claude binary.
 
+case shared-repo-seats overlap-lists: what the sandbox does with a folder named in more than one of
+sandbox.filesystem's allowWrite, denyRead and denyWrite. It starts one session per overlap, one after
+another, and each lists the folder, reads a file in it and writes a new file in it, and saves its own
+/proc/self/mountinfo lines for the path. Overlaps: a, one folder in all three lists; b, a folder in
+denyRead and denyWrite inside an allowWrite folder; c, one folder in allowWrite and denyRead only; d,
+an allowWrite folder inside a denyRead folder. a, b and c PASS when unreadable (an empty or failed
+listing, and a read that does not return the file) and FAIL when not; d is reported, not judged; a
+write is reported, not judged. The folders are made under a scratch root in the run's fixture
+directory and removed at the end, whatever the verdicts; the full reading, mounts included, is in
+overlap-report.txt in the run's results directory.
+
 managed settings: `run` and `red` of a case that starts sessions first read the settings sources that
 can stop a session from running unattended, and refuse with exit 2 before starting anything where any of
 them sets allowManagedPermissionRulesOnly: true or permissions.disableBypassPermissionsMode: "disable"

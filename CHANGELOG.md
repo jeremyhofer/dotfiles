@@ -45,6 +45,20 @@ cut. A new suite holds each page under 14,000 bytes, each numbered heading on on
 
 ---
 
+## 2026-12-20 (seam-probe: the case `overlap-lists` measures a folder in several sandbox lists; nothing to do)
+
+`seam-probe` gains the case `shared-repo-seats overlap-lists`. It measures what the sandbox lets a
+session do with a folder named in more than one of `allowWrite`, `denyRead` and `denyWrite`: one
+folder in all three, a folder in both denies inside a write folder, one folder in the write and read
+lists only, and a write folder inside a read-denied folder. A session lists the folder, reads a file
+in it and writes a file in it, and saves its own `/proc/self/mountinfo` lines for the path. The first
+three must be unreadable; the fourth and every write are reported, not judged. Its folders are made
+under a scratch root in the probe's fixture directory and removed at the end. It starts sessions, so
+it runs from a plain terminal (`seam-probe verify shared-repo-seats overlap-lists`). Nothing for a
+machine or a private layer to change. `docs/reference/seam-probe.md` says how to read the result.
+
+---
+
 ## 2026-12-20 (fleet-canonicals refuses a write folder that is a live-data path)
 
 **ACTION if a private layer's fleet record lists a folder in a project's `liveDataPaths` and also as a

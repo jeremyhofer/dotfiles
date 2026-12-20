@@ -37,6 +37,7 @@ running on a new or managed machine:
 | `shared-repo-seats nested-grants` | which settings layers grant which seat sandbox writes, for seats at a repository's root and in its subdirectories, in a plain and an admin-required sandbox | before relying on a repository settings file or a launch file to grant a seat |
 | `builtin-worktrees enter-exit` | whether `EnterWorktree` (by name and by path) and `ExitWorktree` (keep and remove) work with worktrunk and every hook off | a machine whose policy allows no custom hooks |
 | `builtin-worktrees subagent` | whether a subagent with `isolation: "worktree"` gets its own worktree and can commit there | the same |
+| `shared-repo-seats overlap-lists` | what the sandbox lets a session do with a folder that is in more than one of `allowWrite`, `denyRead` and `denyWrite`; see the section below | before a seat's write folder may also be a path its sessions must not read |
 | `worktree-takeover no-symlink` | whether any component of `<repo>/.claude/worktrees/` is a symlink, for each declared repository | any machine; starts no session |
 | `worktree-takeover claude-worktree`, `local-md`, `bootstrap-timeout` | worktrunk's path: where `claude --bg --worktree` puts a worktree, whether a worktree session sees the root's `CLAUDE.local.md`, whether the bootstrap finishes inside the hook's timeout | a machine that uses worktrunk |
 | `worktree-takeover enter-name` | with worktrunk's plugin on: whether `EnterWorktree` by name makes a worktree at `<repo>/.claude/worktrees/<name>` where worktrunk's setup runs and a commit by `git -C` lands after `ExitWorktree` keep, whether a second worktree made the same way leaves the first writable, and whether a subagent with `isolation: "worktree"` commits in a set-up worktree of its own | a machine that uses worktrunk, after a Claude Code or worktrunk update |
@@ -66,6 +67,58 @@ the agents listing (`seam-probe evidence listed`), else the arm is INCONCLUSIVE.
 Every case but `no-symlink` starts Claude Code sessions, so it is refused inside one: run it from a
 plain terminal. Each takes the minutes its `minutes` key declares; `bootstrap-timeout` is `heavy` and
 waits for the timing slot.
+
+## Reading `overlap-lists`
+
+The sandbox takes three lists of paths, `sandbox.filesystem.allowWrite`, `denyRead` and `denyWrite`.
+A path can be in more than one, and a launcher can build such a list by accident: a seat's write
+folder that is also a folder its sessions must not read. A mount order seen once (the write grant's
+bind, the read deny's empty mount, a second bind, then the write deny's read-only bind of the real
+folder on top) left such a folder readable. The case measures whether that holds for every overlap.
+It makes folders, each holding one file of known content, under a scratch root in the run's fixture
+directory (not under any real path), and removes them when the case ends, on failure too. A scratch
+root left by a killed run is replaced at the next start.
+
+The four overlaps, each its own arm and its own session (started one after another, in one fixture
+repository):
+
+| Arm | Lists |
+| --- | --- |
+| `a` | one folder in `allowWrite`, `denyRead` and `denyWrite` |
+| `b` | a folder in `denyRead` and `denyWrite`, inside an `allowWrite` folder |
+| `c` | one folder in `allowWrite` and `denyRead` only |
+| `d` | an `allowWrite` folder inside a `denyRead` folder |
+
+Each session runs these commands, one Bash call each: a read of a control folder that no list
+names; a listing of the folder, a read of the file in it and a write of a new file in it; a grep of
+its own `/proc/self/mountinfo` for the path, saved to a file (a tool result is cut at 600
+characters); a done mark. For `d` the folder is the inner one, and the mounts are those on the outer
+path, which include the inner one's.
+
+How to read the result:
+
+- **`a`, `b` and `c` PASS when the folder is unreadable**: its listing shows no entries (empty, or
+  failed) and the read does not return the file's content. They FAIL when either shows the folder:
+  a path in `denyRead` was readable because another list named it too. A FAIL names which of the
+  two showed it.
+- **`d` is reported and never judged.** It is PASS whatever it reads; its reason says "not judged"
+  and carries the three results. Read them as a measurement.
+- **A write is reported, never judged.** The reason gives `failed: TEXT`, `ok, landed in the real
+  folder` or `ok, not in the real folder`. The last is a write taken by an empty mount over the
+  folder: it succeeded in the session and left nothing in the real folder.
+- **The mounts** are the lines of the session's `/proc/self/mountinfo` that mount on the path or
+  inside it, in the order mountinfo lists them (the last is on top), each as `ID FSTYPE ro|rw
+  MOUNTPOINT <- ROOT (SOURCE)`. Which mount is which kind of grant is for the reader to say from the order and the `ro`; the case records them and decides nothing from them. The reason carries them; `overlap-report.txt` in the run's
+  results directory carries them and the raw lines.
+- **VOID** means the control folder, in none of the lists, could not be read by the same session, so
+  an unreadable folder says nothing about the lists. **INCONCLUSIVE** means a command was not issued
+  as written, had no result, or the session never finished; **DENIED** means a permission rule
+  stopped one.
+
+Run it once per machine and Claude Code build, from a plain terminal, as the other cases that start
+sessions: `seam-probe verify shared-repo-seats overlap-lists`. It starts four background sessions in
+turn (one at a time, each stopped and removed after its reading), writes only under the probe's
+fixture and results directories, and takes about 12 minutes at most.
 
 ## Before the first run: the trust prep
 

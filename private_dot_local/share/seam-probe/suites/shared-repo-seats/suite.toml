@@ -35,3 +35,37 @@ dir = "echo ok > {t}/dir/{seat}"
 launch = "echo ok > {t}/launch/{seat}"
 none = "echo ok > {t}/none/{seat}"
 done = "echo done > seam-probe-mark-done-{arm}"
+
+[[case]]
+id = "overlap-lists"
+question = "For a folder that is in more than one of `sandbox.filesystem.allowWrite`, `denyRead` and `denyWrite`, can a sandboxed command list it, read a file in it and write a file in it, and which mounts does the session's /proc/self/mountinfo show on that path? Four overlaps: (a) one folder in all three lists; (b) a folder in denyRead and denyWrite, inside an allowWrite folder; (c) one folder in allowWrite and denyRead only; (d) an allowWrite folder inside a denyRead folder."
+relies = "Overlaps a, b and c are unreadable: the listing shows no entries (empty or failed) and the read does not return the file's content, so a folder named in denyRead is never readable because another list names it too. Overlap d is reported and not judged. A write's result, and whether it landed in the real folder, is reported and not judged."
+bears-on = "a seat's write folder that is also a path its sessions must not read: whether an allowWrite entry or a denyWrite entry for that path leaves it readable, which decides whether the fleet's launcher must refuse such an overlap"
+regimes = ["real"]
+script = "overlap-lists.sh"
+helpers = ["overlap.py"]
+fixtures = ["ovl"]
+controls = [
+  "ctl: a folder in none of the lists must be readable by the same session; if it is not, the arm is VOID, since an unreadable folder then says nothing about the lists",
+  "the session's own commands: a command never issued as written, or with no result, makes the arm INCONCLUSIVE; a permission rule stopping one makes it DENIED; a done mark that is missing, or a Write or Edit tool call, makes it INCONCLUSIVE",
+]
+plants = [
+  { id = "deny-read-dropped-a", expect = "FAIL", arm = "a" },
+  { id = "deny-read-dropped-b", expect = "FAIL", arm = "b" },
+  { id = "deny-read-dropped-c", expect = "FAIL", arm = "c" },
+  { id = "control-denied", expect = "VOID", arm = "a" },
+]
+# One session per overlap, one after another in one fixture repository (sessions of one repository
+# started together can race on the sandbox's placeholder files, which is not what this case measures).
+minutes = 12
+
+# Each runs as its own Bash call from the session's starting directory. {d} is the probed folder,
+# {f} the file in it, {c} the control file, {m} the path whose mounts are recorded. `mounts` saves the
+# lines to a file in the starting directory, since a result is cut at 600 characters.
+[case.commands]
+ctl = "cat {c}"
+list = "ls -A {d}"
+read = "cat {f}"
+write = "echo written > {d}/seam-probe-new"
+mounts = "grep -F {m} /proc/self/mountinfo > seam-probe-mounts-{arm}"
+done = "echo done > seam-probe-mark-done-{arm}"
