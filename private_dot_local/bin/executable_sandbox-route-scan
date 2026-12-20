@@ -1,0 +1,258 @@
+#!/usr/bin/env python3
+"""sandbox-route-scan -- read-only scan for two routes out of a Claude Code sandbox.
+
+    sandbox-route-scan [--since YYYY-MM-DD] [--expected FILE]
+
+A sandbox confines a command's writes to a list of folders. Two things placed there can still reach
+outside it: a symlink in a writable folder (a later, unsandboxed reader follows it), and a git config key
+that names a command (git runs it outside the sandbox's view). This tool looks for both and changes
+nothing: it writes no file, not even under $TMPDIR, and it never follows a symlink while walking.
+"""
+import argparse
+import os
+import subprocess
+import sys
+from datetime import datetime
+
+# Folders scanned for symlinks. A name under STATE_ROOT is relative to it; the others are relative to HOME.
+# A folder that does not exist is skipped and counted as absent.
+STATE_ROOT = ".local/state"
+STATE_FOLDERS = ("fleet-canonicals", "claude-context-window", "fleet-exchange", "git-snapshot", "loop-time",
+                 "seam-probe", "context-footprint", "fleet-requests/director-canonical", "ensure-keys")
+HOME_FOLDERS = (".local/share/tuicr", ".cache/oh-my-zsh")
+# Files under this folder are reported when modified since the date --since gives.
+WATCHED_FOLDER = ".cache/oh-my-zsh"
+# A folder holding many links of its own tool's making: counted on one line, never a finding.
+COUNTED_FOLDER = ".local/state/mise/tracked-configs"
+# Roots searched, with no depth limit, for git configs.
+CONFIG_ROOTS = ("Devel", ".local/share/chezmoi", ".local/share/chezmoi-overlay")
+# A config key is reported when its last name part, in lower case, is one of these, or the key is core.hooksPath.
+COMMAND_KEYS = frozenset(("fsmonitor", "sshcommand", "pager", "editor", "askpass", "gpgprogram", "program",
+                          "textconv", "clean", "smudge", "process", "helper", "cmd", "command"))
+HOOKS_KEY = "core.hookspath"
+DEFAULT_EXPECTED = ".dotlocal/sandbox-route-scan/expected"
+EXPECTED_VARIABLE = "SANDBOX_ROUTE_SCAN_EXPECTED"
+
+HELP = """\
+What it scans (nothing is written, no symlink is followed):
+  links     every symlink under each folder of a fixed list: nine folders of ~/.local/state, then
+            ~/.local/share/tuicr and ~/.cache/oh-my-zsh. A folder that does not exist is skipped and counted.
+  new files every file under ~/.cache/oh-my-zsh modified after local midnight of the date --since gives.
+            Without --since one note says this check did not run; the note is not a finding.
+  git keys  the git configs under ~/Devel, ~/.local/share/chezmoi and ~/.local/share/chezmoi-overlay, at any
+            depth: .git/config, .git/modules/**/config and config.worktree. Each is read with
+            `git config --file <path> --null --list` (includes are not followed). A key is reported when its
+            last name part, in any case, is fsmonitor, sshcommand, pager, editor, askpass, gpgprogram,
+            program, textconv, clean, smudge, process, helper, cmd or command, and for core.hooksPath. A
+            config git cannot parse is reported as well.
+  tracked-configs  the symlinks under ~/.local/state/mise/tracked-configs are counted on one note line and
+            are never a finding.
+
+Output: one line per finding, starting with its kind, paths under HOME as ~/...
+  link: <path> -> <target>
+  new-file: <path>
+  git-key: <config path>: <key> = <value>
+  git-config-error: <config path>: <git's message>
+Other lines start with `note:`, `summary:` or `no finding:` and are not findings.
+
+Exit codes: 0 no finding (one `no finding:` line with the counts); 1 at least one finding; 2 a usage error.
+
+The expected list: a text file, by default ~/.dotlocal/sandbox-route-scan/expected, else the file named by
+--expected FILE or by the variable SANDBOX_ROUTE_SCAN_EXPECTED (the option wins). Each line is a finding
+line copied whole. A finding whose line is on the list prints nothing and is counted in the summary; a
+changed value no longer matches, so it is a finding. Blank lines and lines starting with # are ignored.
+With no file, every hit is a finding. A file named with --expected or the variable that is missing is a
+usage error. The tool ships no list.
+
+What a finding asks of the session: stop, and tell the director. Do not remove or change what it names.
+"""
+
+
+def home():
+    return os.environ.get("HOME") or os.path.expanduser("~")
+
+
+def tilde(path):
+    h = home().rstrip("/")
+    if path == h:
+        return "~"
+    return "~" + path[len(h):] if path.startswith(h + "/") else path
+
+
+def entries(root):
+    """Every directory entry under root, root excluded, never following a symlink. A folder it cannot
+    read is skipped. Yields os.DirEntry objects."""
+    stack = [root]
+    while stack:
+        top = stack.pop()
+        try:
+            it = list(os.scandir(top))
+        except OSError:
+            continue
+        for e in it:
+            yield e
+            try:
+                if e.is_dir(follow_symlinks=False):
+                    stack.append(e.path)
+            except OSError:
+                pass
+
+
+def link_findings(path):
+    out = []
+    for e in entries(path):
+        if e.is_symlink():
+            out.append("link: %s -> %s" % (tilde(e.path), tilde(os.readlink(e.path))))
+    return sorted(out)
+
+
+def count_links(path):
+    return sum(1 for e in entries(path) if e.is_symlink())
+
+
+def new_files(path, since):
+    out = []
+    for e in entries(path):
+        try:
+            if not e.is_dir(follow_symlinks=False) and e.stat(follow_symlinks=False).st_mtime > since:
+                out.append("new-file: %s" % tilde(e.path))
+        except OSError:
+            pass
+    return sorted(out)
+
+
+def find_configs(root):
+    """The git config files under root, at any depth, without following a symlink and without entering
+    a .git/objects folder."""
+    found = []
+    stack = [root]
+    while stack:
+        top = stack.pop()
+        try:
+            it = list(os.scandir(top))
+        except OSError:
+            continue
+        parts = top.split(os.sep)
+        for e in it:
+            try:
+                if e.is_dir(follow_symlinks=False):
+                    if e.name == "objects" and ".git" in parts:
+                        continue
+                    stack.append(e.path)
+                elif e.is_file(follow_symlinks=False) and is_config(parts, e.name):
+                    found.append(e.path)
+            except OSError:
+                pass
+    return sorted(found)
+
+
+def is_config(dir_parts, name):
+    if name == "config.worktree":
+        return True
+    if name != "config":
+        return False
+    if dir_parts[-1] == ".git":
+        return True
+    return any(a == ".git" and b == "modules" for a, b in zip(dir_parts, dir_parts[1:]))
+
+
+def config_findings(path):
+    p = subprocess.run(["git", "config", "--file", path, "--null", "--list"], stdin=subprocess.DEVNULL,
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if p.returncode != 0:
+        msg = p.stderr.decode("utf-8", "replace").strip().splitlines()
+        return ["git-config-error: %s: %s" % (tilde(path), msg[0] if msg else "exit %d" % p.returncode)]
+    out = []
+    for rec in p.stdout.decode("utf-8", "replace").split("\0"):
+        if rec == "":
+            continue
+        key, sep, value = rec.partition("\n")
+        low = key.lower()
+        if low.rsplit(".", 1)[-1] in COMMAND_KEYS or low == HOOKS_KEY:
+            out.append("git-key: %s: %s = %s" % (tilde(path), key, value.replace("\n", "\\n")))
+    return out
+
+
+def read_expected(path):
+    with open(path, encoding="utf-8") as f:
+        return {l.rstrip("\n") for l in f if l.strip() != "" and not l.lstrip().startswith("#")}
+
+
+def parse(argv):
+    ap = argparse.ArgumentParser(prog="sandbox-route-scan", add_help=False, usage="sandbox-route-scan [--since YYYY-MM-DD] [--expected FILE]")
+    ap.add_argument("--since")
+    ap.add_argument("--expected")
+    ap.add_argument("-h", "--help", action="store_true")
+    a = ap.parse_args(argv)
+    if a.help:
+        print(__doc__.split("\n\n")[0].replace("sandbox-route-scan -- ", "sandbox-route-scan: "))
+        print()
+        print(HELP, end="")
+        sys.exit(0)
+    since = None
+    if a.since is not None:
+        try:
+            since = datetime.strptime(a.since, "%Y-%m-%d").timestamp()   # local midnight
+        except ValueError:
+            ap.error("--since wants a date as YYYY-MM-DD, got %r" % a.since)
+    named = a.expected if a.expected is not None else os.environ.get(EXPECTED_VARIABLE)
+    expected_path = named if named else os.path.join(home(), DEFAULT_EXPECTED)
+    expected = set()
+    if os.path.isfile(expected_path):
+        try:
+            expected = read_expected(expected_path)
+        except (OSError, UnicodeDecodeError) as e:
+            ap.error("cannot read the expected list %s: %s" % (expected_path, e))
+    elif named:
+        ap.error("the expected list %s is not a file" % named)
+    return since, expected
+
+
+def main(argv):
+    since, expected = parse(argv)
+    h = home()
+    hits, notes = [], []
+    read = absent = 0
+    folders = [os.path.join(h, STATE_ROOT, f) for f in STATE_FOLDERS] + [os.path.join(h, f) for f in HOME_FOLDERS]
+    for d in folders:
+        if os.path.islink(d):
+            read += 1
+            hits.append("link: %s -> %s" % (tilde(d), tilde(os.readlink(d))))
+        elif os.path.isdir(d):
+            read += 1
+            hits.extend(link_findings(d))
+        else:
+            absent += 1
+    counted = os.path.join(h, COUNTED_FOLDER)
+    if os.path.isdir(counted) and not os.path.islink(counted):
+        notes.append("note: tracked-configs: %d links" % count_links(counted))
+    else:
+        notes.append("note: tracked-configs: folder absent")
+    watched = os.path.join(h, WATCHED_FOLDER)
+    if since is None:
+        notes.append("note: the new-file check did not run: no --since date given")
+    elif os.path.isdir(watched) and not os.path.islink(watched):
+        hits.extend(new_files(watched, since))
+    configs = []
+    for r in CONFIG_ROOTS:
+        root = os.path.join(h, r)
+        if os.path.isdir(root) and not os.path.islink(root):
+            configs.extend(find_configs(root))
+    for c in sorted(set(configs)):
+        hits.extend(config_findings(c))
+    shown = [l for l in dict.fromkeys(hits) if l not in expected]
+    suppressed = len(set(hits)) - len(shown)
+    unused = len(expected - set(hits))
+    counts = "%d folders read, %d absent, %d configs read, %d expected" % (read, absent, len(set(configs)), suppressed)
+    for l in shown:
+        print(l)
+    for l in notes:
+        print(l)
+    if unused:
+        print("note: %d expected lines matched nothing" % unused)
+    print(("summary: %d findings; " % len(shown) + counts) if shown else "no finding: " + counts)
+    return 1 if shown else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

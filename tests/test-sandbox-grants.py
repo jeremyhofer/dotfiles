@@ -121,8 +121,10 @@ def test_the_apply_step_creates_each_in_session_write_directory_and_no_other(tmp
     assert p.returncode == 0, p.stderr
     made = {"~/" + str(d.relative_to(home)) for d in home.rglob("*") if d.is_dir()}
     want = {r["value"] for r in rows() if r["kind"] == "write" and r["inSession"]}
+    # A parent of an in-session directory is made with it, so a not-in-session row naming one is exempt.
+    parents = {str(p) for w in want for p in Path(w).parents}
     for r in rows():
-        if r["kind"] == "write" and not r["inSession"] and r["value"] not in want:
+        if r["kind"] == "write" and not r["inSession"] and r["value"] not in want | parents:
             assert r["value"] not in made, "a not-in-session directory was created: " + r["value"]
     assert want <= made, "not created: %s" % sorted(want - made)
 

@@ -915,6 +915,20 @@ layer's repository, runs it on every commit through `run-repo-gates`. Without it
 unasked: until 2026-11-18 the doctor would have reported a missing mise trigger, and nobody ran
 it while a generated mise config went stale on two machines.
 
+## Sandbox route scan: `~/.dotlocal/sandbox-route-scan/expected`
+
+`sandbox-route-scan` looks for symlinks in sandbox-writable folders and for git config keys that name a
+command. A domain that knows some hits are benign lists them, so a run prints only what is new.
+
+| File | Read by | Without it |
+| --- | --- | --- |
+| `~/.dotlocal/sandbox-route-scan/expected` (or the file named by `--expected` or `SANDBOX_ROUTE_SCAN_EXPECTED`) | `sandbox-route-scan` | every hit is a finding; the base ships no list |
+
+Each line is a finding line copied whole from the tool's output. A finding whose line is on the list prints
+nothing and is counted in the summary. A changed value is a different line, so it is a finding again. Blank
+lines and lines starting with `#` are ignored. A file named by the option or the variable that does not exist
+is a usage error; a missing default file is not.
+
 ## Checking it
 
 | Check | Run | Tells you |

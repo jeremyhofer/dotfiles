@@ -54,6 +54,7 @@ what it is for. **Before using one, read its `--help`**, or its entry in
   · `disk-audit` (read-only: where the disk is going, down to the size of each home directory; `report`, `record`, `history`)
   · `scratch-expiring` (scratch-area files about to age out, by folder)
   · `machine-log` (read-only: the systemd journal by unit, kernel, Wi-Fi or crashes over a fixed window, a unit's state, the next timers; no environment or command-line field is printed, and lines of known command-line shapes are dropped)
+  · `sandbox-route-scan` (read-only: symlinks in sandbox-writable folders and git config keys that name a command; `--since DATE`; exit 1 on a finding)
   · `apply-status` (the dotfiles apply ledger; `wait --since T`) · `launchagent-status` (macOS:
   agents not loaded or stale; `reload`) · `chezmoi-overlay` (runs the private chezmoi instance).
 - Claude Code: `claude-usage-report` (where tokens went; `--sessions` per session) ·

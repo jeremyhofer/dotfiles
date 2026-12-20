@@ -32,6 +32,18 @@ Entries are newest first.
 
 ---
 
+## 2026-12-20 (new tool: sandbox-route-scan, a read-only scan for two routes out of a sandbox)
+
+Nothing to do after the apply. The new `sandbox-route-scan` finds symlinks in the folders a sandbox may
+write. It also finds git config keys that name a command, which git runs outside the sandbox's view.
+It writes nothing and follows no symlink. `--since YYYY-MM-DD` also reports files under
+`~/.cache/oh-my-zsh` modified since then. Exit 1 on a finding.
+
+An optional `~/.dotlocal/sandbox-route-scan/expected` lists findings to leave out; the base ships none.
+Skill `running-the-fleet` says to run it at each wake.
+
+---
+
 ## 2026-12-20 (`request refresh` places the seat's staged handoffs before it writes the request)
 
 Nothing to do after the apply. `fleet-canonicals request refresh <name>` now runs
@@ -43,6 +55,8 @@ written. The output says the handoff was NOT PLACED, and the session starts from
 A refused request places nothing, and no other verb places. The request runner places nothing: it runs
 outside every sandbox, and a placement commits through the handoffs repository's hooks.
 `place --seat <name>` is new: it places, reports and prunes only that seat's dated handoffs.
+
+---
 
 ## 2026-12-20 (a commit that edits a slow suite's own tests runs that suite; seven skill lines from the friction list)
 

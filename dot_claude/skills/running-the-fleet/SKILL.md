@@ -138,6 +138,8 @@ report. A seat or tool that the stop does not reach keeps working.
 - A line that says a seat is at a percent of its context means: ask that seat to park, if it isn't parking.
 - On each wake, read its lines, sweep what they name, then arm the next one. Keep one armed at a time, and stop it
   (`TaskStop`) before you park or refresh. `fleet-wait --armed` lists what is armed.
+- On each wake, also run `sandbox-route-scan --since <date>` bare, with the date of your last scan. It reads only. A finding
+  means stop, and tell the director. Do not remove or change what it names.
 - `--heartbeat-only` wakes only at the deadline, for a session that other sessions' traffic should not cost a turn.
 - Skill `fleet-messaging` has the hub's side of waking.
 
