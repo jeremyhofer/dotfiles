@@ -18,7 +18,7 @@ No task runner beyond Nx; the commands are plain.
   - `python3 tests/apply-suites.py check`: the fast tier, every suite not declared `slow` in
     `tests/coverage.map` (those that took over 60 s on the workstation), each replayed from Nx's
     cache when its inputs did not change. The pre-commit hook runs this on what is staged; the slow
-    tier waits for `land`. `check --all` runs both tiers, as `setup/publish-check` does.
+    tier waits for `land`, except a slow suite whose own file is staged. `check --all` runs both tiers, as `setup/publish-check` does.
   - `python3 tests/apply-suites.py run <suite>...` (`test-x.sh`, `suite-x` or `x`): one suite or a
     few, uncached, with their whole output. Not `npx nx run` or a bare `sh tests/test-x.sh`: both
     take the caller's `PATH`, and where mise's shims come first (every Claude Code session on a

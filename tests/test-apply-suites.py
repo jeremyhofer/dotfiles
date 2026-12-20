@@ -1495,6 +1495,27 @@ def test_check_with_staged_changes_runs_exactly_the_suites_they_map_to(rig):
     assert "mapped to 2 suite(s)" in out.stderr and "1 slow suite(s) left to `land`" in out.stderr, out.stderr
 
 
+def test_check_runs_a_slow_suite_whose_own_file_the_commit_changes(rig):
+    # A commit that edits a slow suite's own tests runs that suite: the fast tier alone would pass it
+    # with its changed tests never run. The other mapped slow suite still waits for `land`.
+    rig.slow_list.write_text(json.dumps(["suite-good", "suite-slow"]))
+    rig.stage("tests/test-good.sh", "#!/bin/sh\nexit 0 # a\n")
+    out = rig.run("check", NODE_STUB_MAP_OUT="suite-good\nsuite-slow\nsuite-a\n")
+    assert out.returncode == 0, out.stderr
+    [call] = rig.nx_calls()
+    assert call["argv"] == FAST + ["--projects=suite-a,suite-good"], call["argv"]
+    assert "slow suite(s) whose own file the commit changes: test-good.sh" in out.stderr, out.stderr
+
+
+def test_check_whose_slow_list_cannot_be_read_leaves_an_own_file_s_slow_suite_to_land(rig):
+    rig.stage("tests/test-good.sh", "#!/bin/sh\nexit 0 # a\n")
+    out = rig.run("check", NODE_STUB_MAP_OUT="suite-good\nsuite-a\n", NX_STUB_SHOW_RC="1")
+    assert out.returncode == 0, out.stderr
+    [call] = rig.nx_calls()
+    assert call["argv"] == FAST + ["--projects=suite-good,suite-a", "--exclude=tag:tier:slow"]
+    assert "could not tell which suites are slow" in out.stderr, out.stderr
+
+
 def test_check_with_nothing_staged_runs_the_whole_fast_tier_and_maps_nothing(rig):
     out = rig.run("check")
     assert out.returncode == 0, out.stderr

@@ -62,7 +62,10 @@ environment, git's variables intact: a partial commit (`git commit <path>`) stag
 temporary index that only GIT_INDEX_FILE names, and hook_env() strips that variable before the suites
 run, so a list read after it would be the real index's, not the commit's. A mapping that fails (node
 error, unreadable output) runs the whole fast tier and says so in one line; it never passes with
-nothing run. A commit whose files map to no suite runs nothing and says so. With nothing staged (a
+nothing run. A commit whose files map to no suite runs nothing and says so. A slow suite whose own
+file the commit changes (`tests/test-x.py`, project `suite-x`) runs too, and the line says so: the
+fast tier alone would pass the commit with its changed tests never run. When Nx cannot list the
+slow suites, that suite is left to `land`, and a line says so. With nothing staged (a
 run by hand) `check` runs the whole fast tier, and `check --all` runs every suite regardless. `land`
 runs every suite of both tiers, cached, so a break in a suite the commit skipped, which a cross-tool
 change reaches only through the shared core, is caught at `land`.
@@ -1219,6 +1222,16 @@ def mapped_projects(prefix: list, env: dict, paths: list):
     return names
 
 
+OWN_SUITE_FILE = re.compile(r"^tests/test-([A-Za-z0-9_.-]+)\.(?:sh|py)$")
+
+
+def own_suites(paths: list) -> list:
+    """The projects whose own suite file is among `paths` (`tests/test-x.py` is `suite-x`, as the
+    plugin names it). A commit that changes a slow suite's own file runs that suite: the fast tier
+    alone would pass the commit with the changed tests never run."""
+    return [m.expand(r"suite-\1") for m in map(OWN_SUITE_FILE.match, paths) if m]
+
+
 def check(both_tiers: bool = False) -> int:
     """The commit gate: the fast-tier suites the staged files map to (the whole fast tier with
     nothing staged), each replayed from Nx's cache when its inputs did not change. `both_tiers`
@@ -1258,6 +1271,19 @@ def check(both_tiers: bool = False) -> int:
                 else:
                     which = f"the {len(mapped)} suite(s) the commit's files map to"
                     extra = ["--projects=" + ",".join(mapped), SLOW_EXCLUDE]
+                    own = own_suites(staged)
+                    if own:
+                        declared = slow_projects(prefix, env)
+                        if declared is None:
+                            say("suites", "could not tell which suites are slow; a slow suite whose own"
+                                " file the commit changes is left to `land`")
+                        else:
+                            ran = sorted(p for p in own if p in declared)
+                            if ran:
+                                fast = [p for p in mapped if p not in declared]
+                                extra = ["--projects=" + ",".join(fast + ran)]
+                                say("suites", "also running the slow suite(s) whose own file the commit"
+                                    " changes: " + ", ".join(suite_file(p) for p in ran))
             say("suites", f"running {which} through Nx ({node}); a suite whose inputs are"
                 " unchanged replays from Nx's cache, and output shows only if one fails...")
             rc = run_nx(prefix, env, extra, log, "check")
