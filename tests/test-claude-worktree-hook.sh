@@ -135,6 +135,16 @@ done
 for c in 'echo "wt remove x"' 'wt list' 'wt switch --create remove'; do
   expect_bash "$HOOK" allow "$c" "allowed: $c"
 done
+# `wt done` is the base's alias for `wt remove` then git-branch-gone. The hook sees only the alias's
+# name, so the name itself is refused, in both spellings worktrunk accepts.
+for c in 'wt done x' 'wt done' 'wt step done x' 'wt -C /r done x' 'cd /r && wt done x' \
+         'wt done x 2>&1 | tail -4' 'bash -c "wt done x"' 'for b in a b; do wt done "$b"; done'; do
+  expect_bash "$HOOK" deny "$c" "refused: $c"
+done
+for c in 'echo "wt done x"' 'wt step prune --dry-run' 'wt switch --create done' \
+         'wt done --help' 'wt step done -h'; do
+  expect_bash "$HOOK" allow "$c" "allowed: $c"
+done
 # Asking for help removes nothing, so it is not a removal (it was refused until 2026-11-24).
 for c in 'wt remove --help' 'wt remove -h' 'wt remove --help 2>&1 | head -40'; do
   expect_bash "$HOOK" allow "$c" "help allowed: $c"
@@ -142,6 +152,8 @@ done
 out=$(run "$HOOK" bash "$(bash_payload 'git worktree remove a; git worktree add b')")
 [ "$(decision "$out")" = deny ] && ok "a line that removes and adds is refused" || no "remove masked an add: $out"
 reason=$(run "$HOOK" bash "$(bash_payload 'git worktree remove x')" | jq -r '.hookSpecificOutput.permissionDecisionReason')
+done_reason=$(run "$HOOK" bash "$(bash_payload 'wt done x')" | jq -r '.hookSpecificOutput.permissionDecisionReason')
+[ "$done_reason" = "$reason" ] && ok "wt done gets the removal's own refusal" || no "wt done refusal differs: $done_reason"
 for w in 'cannot remove a worktree' "the user's, run in their own terminal" 'worktree-removable' 'program manager'; do
   case "$reason" in *"$w"*) ok "the removal refusal says: $w" ;; *) no "the removal refusal lacks \"$w\": $reason" ;; esac
 done
@@ -156,8 +168,13 @@ echo "== Bash guard RED: with the check removed, the forbidden call goes through
 broken 's/^        add|move) printf .%s. "\$sub"; exit 0 ;;$/        add|move) ;;/' 'add|move) printf'
 expect_bash "$b" allow 'git worktree add x' "broken copy (add/move match removed) allows git worktree add"
 expect_bash "$b" allow 'git -C /r worktree move x y' "broken copy allows git -C worktree move"
-broken 's/\*worktree\* | \*remove\*)/*worktree*)/' '*worktree\* | \*remove\*)'
+broken 's/\*worktree\* | \*remove\* |/*worktree* |/' '*worktree\* | \*remove\* |'
 expect_bash "$b" allow 'wt remove x' "broken copy (fast path without remove) lets wt remove through unscanned"
+broken 's/ | \*wt\*done\*)/)/' '| \*wt\*done\*)'
+expect_bash "$b" allow 'wt done x' "broken copy (fast path without wt done) lets wt done through unscanned"
+broken 's/ || u == "done")/)/' '|| u == "done")'
+expect_bash "$b" allow 'wt done x' "broken copy (scanner without done) allows wt done"
+expect_bash "$b" allow 'wt step done x' "broken copy (scanner without done) allows wt step done"
 broken 's/^    remove) deny .*/    remove) ;;/' '^    remove) deny '
 expect_bash "$b" allow 'git worktree remove x' "broken copy (removal refusal removed) allows git worktree remove"
 expect_bash "$b" allow 'cd /r && wt remove --no-hooks --foreground x' "broken copy (removal refusal removed) allows wt remove"

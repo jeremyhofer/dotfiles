@@ -32,6 +32,20 @@ Entries are newest first.
 
 ---
 
+## 2026-12-19 (the worktree hook refuses `wt done` in a session too)
+
+Nothing to do after the apply. `wt done <branch>` is the base's worktrunk alias for `wt remove`, then
+`git-branch-gone`. `claude-worktree-hook` reads only the command line a session typed, so it did not
+see the removal inside the alias. A session's `wt done` passed the hook, and its removal stopped
+halfway in the sandbox.
+
+- The hook now refuses `wt done` and `wt step done` in a session, with the refusal it gives a removal.
+- `--help` and `-h` still pass: they remove nothing.
+- An alias that a private layer defines around `wt remove` is still not seen.
+  The alias stays for a person at a terminal.
+
+---
+
 ## 2026-12-19 (the file tools are denied the session transcripts; the merge joins `permissions.deny`)
 
 Nothing to do after the apply. The merged `~/.claude/settings.json` now denies

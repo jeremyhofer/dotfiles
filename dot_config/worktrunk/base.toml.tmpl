@@ -65,9 +65,10 @@ worktree-path = "{% if repo_path is endingwith(\"/.git\") %}{{ repo_path }}/../{
 # default branch (git-branch-gone, which refuses everything else). It takes a branch name only.
 # A NAMED STEP, NEVER A REMOVE HOOK: each remote deletion is a command a person or a guardrail can
 # see, and a refusal prints here rather than in a background hook's log.
-# The alias is for a person at a terminal. A session removes no worktree (the removal is the
-# person's); it runs `git-branch-gone <branch> --delete` as a command of its own, so a permission
-# rule naming git-branch-gone matches the deletion itself rather than a wrapper around it.
+# The alias is for a person at a terminal; claude-worktree-hook refuses it in a session, by name.
+# A session removes no worktree (the removal is the person's). It runs
+# `git-branch-gone <branch> --delete` as a command of its own, so a permission rule naming
+# git-branch-gone matches the deletion itself rather than a wrapper around it.
 [aliases]
 done = "wt remove {{ args }} && git-branch-gone {{ args }} --delete"
 

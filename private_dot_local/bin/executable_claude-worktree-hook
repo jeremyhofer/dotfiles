@@ -5,7 +5,8 @@
 #
 #   bash             PreToolUse, matcher "Bash". Refuses a raw `git worktree add` or `move` typed
 #                    by the session, naming the worktrunk command to use instead; refuses every
-#                    worktree removal, `git worktree remove` and `wt remove` in any form (below).
+#                    worktree removal, `git worktree remove`, `wt remove` and the base's alias
+#                    `wt done`, in any form (below).
 #                    `git worktree list` and the other subcommands pass silently. It never rewrites
 #                    the command.
 #   subagent-start   SubagentStart. Warns when the session's checkout has commits that are on no
@@ -58,7 +59,7 @@ input=$(cat 2>/dev/null) || exit 0
 # Cheap exit for the hottest path: this runs before every Bash call, and almost none mention
 # worktrees or a removal. Checked on the raw JSON before anything is spawned.
 if [ "$subcommand" = bash ]; then
-  case "$input" in *worktree* | *remove*) ;; *) exit 0 ;; esac
+  case "$input" in *worktree* | *remove* | *wt*done*) ;; *) exit 0 ;; esac
 fi
 
 command -v jq >/dev/null 2>&1 || exit 0
@@ -183,7 +184,7 @@ function subs(t, d,    L, i, j, dep, q) {
   }
 }
 function rescan(s, d) { if (d > 8) return; tokenize(s, d); scan(d) }
-function scan(d,    k, m, t, b, j, u, inner, q, fg) {
+function scan(d,    k, m, t, b, j, u, inner, q, fg, hp, st) {
   m = ntok[d]
   for (k = 0; k < m; k++) {
     t = tok[d, k]
@@ -206,11 +207,16 @@ function scan(d,    k, m, t, b, j, u, inner, q, fg) {
       # `wt remove` without --foreground: worktrunk moves the worktree into its trash and deletes it
       # from a detached process, which the end of a session's command can kill, leaving the trash
       # full. The first non-option word is the subcommand; -C takes a value.
+      # `done` is the base's own alias for `wt remove` then git-branch-gone (worktrunk's base.toml),
+      # reached as `wt done` or `wt step done`. The hook sees the alias's name, not the removal inside
+      # it, so the name is a removal here. An alias a private layer defines is not seen.
+      st = 0
       for (j = k + 1; j < m && tok[d, j] != SEP; j++) {
         u = tok[d, j]
         if (u == "-C") { j++; continue }
         if (u ~ /^-/) continue
-        if (u == "remove") {
+        if (u == "step" && !st) { st = 1; continue }
+        if (u == "remove" && !st || u == "done") {
           # `--help` or `-h` prints usage and removes nothing, so it is not a removal.
           fg = 0; hp = 0
           for (q = j + 1; q < m && tok[d, q] != SEP; q++) {
