@@ -32,6 +32,16 @@ Entries are newest first.
 
 ---
 
+## 2026-12-20 (the `cold-reader` agent loads no CLAUDE.md file)
+
+No private-layer change. The `cold-reader` agent now sets `omitClaudeMd: true`. It loads none of
+the user's, the project's or the local CLAUDE.md files. A cold read must not have that context,
+and it cost bytes on every run. No other agent holds the key. `researcher` and `finder` hold Bash, and the
+user's CLAUDE.md holds their rules on private content and searches. `tests/test-agent-context-keys.py`
+fails if any other agent gains the key.
+
+---
+
 ## 2026-12-20 (local-context-sync: `.DS_Store` skipped, an unreadable clone no longer drops its record entry)
 
 No private-layer change. `local-context-sync` now skips a file named exactly `.DS_Store` in the texts
