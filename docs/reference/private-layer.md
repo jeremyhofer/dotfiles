@@ -938,6 +938,41 @@ nothing and is counted in the summary. A changed value is a different line, so i
 lines and lines starting with `#` are ignored. A file named by the option or the variable that does not exist
 is a usage error; a missing default file is not.
 
+## Private rules for one clone: `~/.dotlocal/local-context/`
+
+Claude Code loads `CLAUDE.local.md` at a repository's root after `CLAUDE.md`, for every session in the
+repository and its subagents. A repository that cannot hold private rules in a tracked file (a shared
+one, a client's, a public one) gets them this way. chezmoi must not manage a path inside a clone, so the
+private layer holds each file's whole text and `local-context-sync` writes it into the clone, through a
+guard.
+
+```text
+# ~/.dotlocal/local-context/Devel/example/repo/CLAUDE.local.md  ->  ~/Devel/example/repo/CLAUDE.local.md
+Never push this repository's branches to a remote other than origin.
+```
+
+A text's path below the folder is its file's path below the home folder. No record lists the texts. A
+text with any other file name, a text that is not a regular file and a text of more than ten lines are
+refused with a line, and the run fails. `local-context-sync --check [FOLDER]` runs those two tests and
+writes nothing.
+
+`local-context-sync` writes a file only where the folder is the root of a Git clone, `git check-ignore`
+says the clone ignores the path, and nothing stands there but the tool's own last write, unchanged (a
+content hash in its record, a regular file, never a link). The clone must ignore the name itself, for
+example through `.git/info/exclude`; the tool never edits an ignore file. Where the folder is not a clone
+it writes nothing and prints nothing. A path Git does not ignore, a file Git tracks, a foreign file (made
+by hand, edited since the last write, or a link) and a Git failure each leave the file and fail the run,
+with one line naming the clone. A text that leaves the folder has the tool's unchanged file removed.
+One clone's failure does not stop the others.
+
+The record of last writes is `${XDG_STATE_HOME:-~/.local/state}/local-context-sync/record.json`.
+No sandbox write grant covers it, so a session cannot mark its own edit as the tool's.
+
+A layer that wants the feature adds its texts and an apply step that runs `local-context-sync`, after
+the apply and on a machine that has the clones. The base ships no texts and never runs the tool by
+itself; without texts the tool does nothing. Check it with `local-context-sync --check` before
+applying.
+
 ## Checking it
 
 | Check | Run | Tells you |

@@ -57,6 +57,7 @@ generic machine.
 | Skills | each reads `~/.dotlocal/skills/<skill>.md` for the domain's specifics | the generic procedure |
 | `skill-externals-sync` (after every apply) | `~/.dotlocal/skill-externals.yaml`: the domain's own pinned skills, fetched with git | only the base's skills and its public pinned ones |
 | `context-footprint` | `~/.dotlocal/context-budget`: the domain's token budget for the context every session loads | the default budget, 25000 |
+| `local-context-sync` | `~/.dotlocal/local-context/<path below home>/CLAUDE.local.md`: the whole text of a clone's private `CLAUDE.local.md` | no file is written |
 | `tests/test-mise-installed.py` (every apply, where mise is active) | `~/.dotlocal/mise/required-files`: files the domain's mise setup needs on each machine | nothing is required beyond the base's own checks |
 | `git-secret-scan` (every commit) | `~/.dotlocal/git-secret-scan/<project>/gitleaksignore`: fingerprints of findings allowed in one project, every worktree of it; `rule-allowances.json` beside it: rules switched off in named paths, each with a reason | only the repository's own allowances |
 | `leak-guard`, `hook-doctor` | `~/.dotlocal/git-leak-*`: the terms to keep out, the private push destinations, a probe token | the guard passes every commit; hook-doctor reports `NOT-CONFIGURED` |

@@ -39,6 +39,13 @@ reason = "The record of questions to Jeremy and his answers: each writer appends
 inSession = false
 
 [[sandboxGrants]]
+tool = "local-context-sync"
+kind = "write"
+value = "~/.local/state/local-context-sync"
+reason = "The record of the CLAUDE.local.md files the tool wrote, each with the hash of its last write. No session is granted it, on purpose: a session that could write the record could pass its own edit off as the tool's. The tool runs from the apply, outside every sandbox."
+inSession = false
+
+[[sandboxGrants]]
 tool = "fleet-canonicals"
 kind = "write"
 value = "~/.local/state/fleet-canonicals"

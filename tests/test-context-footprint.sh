@@ -386,6 +386,23 @@ print -r -- "$out" | jq -e '([.components[].bytes | select(. >= 0)] | add) == .t
     && ok "--json carries the project's imports as a component, in the total" || bad "json without project imports: $out"
 rm -f "$F/proj/CLAUDE.md" "$F/proj/AGENTS.md" "$F/proj/d.md"
 
+# CLAUDE.local.md sits beside CLAUDE.md and loads after it, with its own @imports, in every folder of
+# the chain. A meter that skipped it read a session's private rules as zero bytes.
+print -n 'PPPP\n'                  > "$F/proj/CLAUDE.md"         # 5 bytes
+print -n 'LLLLLLLL\n@l.md\n'       > "$F/proj/CLAUDE.local.md"   # 15 bytes
+print -n 'IIIIIIIII\n'             > "$F/proj/l.md"              # 10 bytes
+out=$(frun --no-delta)
+[[ "$out" == *"project CLAUDE.local.md"*"proj/CLAUDE.local.md"* ]] \
+    && ok "a project CLAUDE.local.md has its own row" || bad "CLAUDE.local.md not listed: $out"
+lb=$(print -r -- "$out" | awk '/project CLAUDE.local.md/ {for(i=1;i<=NF;i++) if($i ~ /%$/) {print $(i-1); exit}}')
+li=$(print -r -- "$out" | awk '/project CLAUDE.local.md/ {p=1; next} p && /its @imports/ {for(i=1;i<=NF;i++) if($i ~ /%$/) {print $(i-1); exit}} {p=0}')
+[[ "$lb" == "15" && "$li" == "10" ]] \
+    && ok "CLAUDE.local.md's bytes (15) and its @imports (10) are counted" || bad "local bytes '$lb' imports '$li': $out"
+out=$(frun --json --no-delta)
+print -r -- "$out" | jq -e '([.components[].bytes | select(. >= 0)] | add) == .total_bytes and any(.components[]; .bytes == 15)' >/dev/null 2>&1 \
+    && ok "--json carries CLAUDE.local.md as a component, in the total" || bad "json without CLAUDE.local.md: $out"
+rm -f "$F/proj/CLAUDE.md" "$F/proj/CLAUDE.local.md" "$F/proj/l.md"
+
 # --- the skill listing as delivered (added 2026-12-11) ------------------------------------------
 # Claude Code sends ONE budgeted skill listing, not every installed description: past the budget it
 # drops descriptions (never names), least-used skills first. The meter read the installed

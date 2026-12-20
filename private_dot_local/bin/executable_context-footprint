@@ -427,8 +427,11 @@ class Meter(object):
         d = self.root
         chain = []
         while True:
-            if readable(d + "/CLAUDE.md"):
-                chain.insert(0, d + "/CLAUDE.md")
+            # CLAUDE.local.md loads beside CLAUDE.md, after it, so it goes in first (the list is
+            # built from the leaf up and each entry is prepended).
+            for name in ("CLAUDE.local.md", "CLAUDE.md"):
+                if readable(d + "/" + name):
+                    chain.insert(0, d + "/" + name)
             if d == "/":
                 break
             nd = dirname(d)
@@ -441,7 +444,8 @@ class Meter(object):
             short = f
             if f.startswith(self.home + "/"):
                 short = "~" + f[len(self.home):]
-            self.add_row("project CLAUDE.md", bytes_of(f), short)
+            label = "project CLAUDE.local.md" if f.endswith("/CLAUDE.local.md") else "project CLAUDE.md"
+            self.add_row(label, bytes_of(f), short)
             # A project file's own @imports load with it (notes' CLAUDE.md is the one line
             # `@AGENTS.md`), so sizing the file alone undercounted it by everything it imports.
             pi = self.import_bytes(f, "")

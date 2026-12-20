@@ -84,6 +84,19 @@ as a directory; the reference pages say so. `mutant-text-check --help` now print
 
 ---
 
+## 2026-12-20 (local-context-sync: private CLAUDE.local.md files written into clones)
+
+Nothing to do after the apply. New tool `local-context-sync` writes `CLAUDE.local.md` at the root of
+Git clones from texts in `~/.dotlocal/local-context/`, where a text's path below that folder is the
+file's path below home. It writes only where the clone ignores the name and Git does not track it, and
+only over nothing or its own unchanged last write; anything else is left with one line and exit 1. The
+record of its writes is in `~/.local/state/local-context-sync/`. `context-footprint` now counts
+`CLAUDE.local.md` (and its imports) beside each `CLAUDE.md` in the chain, so a machine whose clones carry
+one reads a larger total. A layer that wants the feature adds its texts and an apply step that runs the
+tool; see `docs/reference/private-layer.md`. Not ACTION: without texts the tool does nothing.
+
+---
+
 ## 2026-12-20 (skill register-standard: SKILL.md holds the new form, the old form moves to three pages)
 
 Nothing to do after the apply. In skill `register-standard`, `SKILL.md` now holds the standard of a
