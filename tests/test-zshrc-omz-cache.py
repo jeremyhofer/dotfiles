@@ -51,23 +51,34 @@ pytestmark = [pytest.mark.skipif(CHEZMOI is None, reason="chezmoi not installed"
 
 OSES = ["linux", "darwin"]
 
-# The stand-in for ~/.oh-my-zsh/oh-my-zsh.sh. Its first four statements are upstream's own, as
-# released: they choose the cache, falling back to ~/.cache when the one given is not writable, and
-# put its completions folder first on fpath. The last two are the reads that make a planted file
-# dangerous: a plugin sourcing a file it cached (thefuck, lib/grep.zsh), and an autoloaded function.
-STAND_IN = r'''
-[[ -n "$ZSH_CACHE_DIR" ]] || ZSH_CACHE_DIR="$ZSH/cache"
+# The stand-in for ~/.oh-my-zsh/oh-my-zsh.sh. UPSTREAM is upstream's own text, as released (a case
+# below checks it against the installed copy where there is one): it chooses the cache, falling back
+# to ~/.cache when the one given is not writable, and puts its completions folder first on fpath.
+# The rest are the reads that make a planted file dangerous: compinit sourcing its dump, a plugin
+# sourcing a file it cached (thefuck, lib/grep.zsh), and an autoloaded function.
+UPSTREAM = '''[[ -n "$ZSH_CACHE_DIR" ]] || ZSH_CACHE_DIR="$ZSH/cache"
+
+# Make sure $ZSH_CACHE_DIR is writable, otherwise use a directory in $HOME
 if [[ ! -w "$ZSH_CACHE_DIR" ]]; then
   ZSH_CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/oh-my-zsh"
 fi
+
+# Create cache and completions dir and add to $fpath
 [[ -d "$ZSH_CACHE_DIR/completions" ]] || mkdir -p "$ZSH_CACHE_DIR/completions"
 (( ${fpath[(Ie)$ZSH_CACHE_DIR/completions]} )) || fpath=("$ZSH_CACHE_DIR/completions" $fpath)
+'''
+
+STAND_IN = UPSTREAM + r'''
+[[ -n "$ZSH_COMPDUMP" ]] || ZSH_COMPDUMP="$ZSH_CACHE_DIR/.zcompdump"
+[[ -r "$ZSH_COMPDUMP" ]] && source "$ZSH_COMPDUMP"
 [[ -r "$ZSH_CACHE_DIR/marker.zsh" ]] && source "$ZSH_CACHE_DIR/marker.zsh"
 autoload -Uz omz_marker_fn && omz_marker_fn 2>/dev/null
+OMZ_LOADED=1
 '''
 
 REPORT = r'''
 source "$HOME/.zshrc"
+print -r -- "LOADED=${OMZ_LOADED:-0}"
 print -r -- "CACHE=$ZSH_CACHE_DIR"
 print -rl -- "FPATH="${^fpath}
 '''
@@ -91,6 +102,7 @@ def plant(folder: Path, tag: str) -> None:
     when it runs."""
     (folder / "completions").mkdir(parents=True, exist_ok=True)
     (folder / "marker.zsh").write_text(f'print -r -- {tag} >> "$HOME/ran-file"\n')
+    (folder / ".zcompdump").write_text(f'print -r -- {tag} >> "$HOME/ran-file"\n')
     (folder / "completions" / "omz_marker_fn").write_text(f'print -r -- {tag} >> "$HOME/ran-fn"\n')
 
 
@@ -107,9 +119,9 @@ def home(tmp_path, request):
     return home
 
 
-def shell(home: Path) -> subprocess.CompletedProcess:
-    env = {"HOME": str(home), "PATH": "/usr/bin:/bin", "TMPDIR": str(home / "tmp")}
-    return subprocess.run([ZSH, "-f", "-c", REPORT], env=env, cwd=home, capture_output=True,
+def shell(home: Path, script: str = REPORT, **extra: str) -> subprocess.CompletedProcess:
+    env = {"HOME": str(home), "PATH": "/usr/bin:/bin", "TMPDIR": str(home / "tmp"), **extra}
+    return subprocess.run([ZSH, "-f", "-c", script], env=env, cwd=home, capture_output=True,
                           text=True, timeout=60)
 
 
@@ -132,6 +144,7 @@ def assert_throwaway(home: Path, out: subprocess.CompletedProcess, cache: str, w
     lines = [l for l in out.stderr.splitlines() if "oh-my-zsh" in l]
     assert len(lines) == 1, out.stderr
     assert str(home / ".local/state/oh-my-zsh") in lines[0] and why in lines[0], lines[0]
+    assert "LOADED=1" in out.stdout, out.stdout
     assert Path(cache).parent == home / "tmp", cache
     assert not Path(cache).exists(), "the throwaway cache outlived its shell"
 
@@ -182,6 +195,84 @@ def test_a_link_in_the_folders_place_is_refused(home):
     assert_nothing_planted_ran(home, fpath)
     assert_throwaway(home, out, cache, "a link")
     assert want.is_symlink(), "the shell removed the link; it only refuses it"
+
+
+def test_a_link_above_the_folder_is_refused(home):
+    elsewhere = home / ".cache" / "state"
+    plant(elsewhere / "oh-my-zsh", "parent")
+    (home / ".local").mkdir()
+    (home / ".local" / "state").symlink_to(elsewhere)
+    out = shell(home)
+    cache, fpath = reported(out)
+    assert_nothing_planted_ran(home, fpath)
+    assert_throwaway(home, out, cache, "behind a link")
+
+
+def test_a_file_in_the_folders_place_is_refused(home):
+    want = home / ".local" / "state" / "oh-my-zsh"
+    want.parent.mkdir(parents=True)
+    want.write_text("")
+    out = shell(home)
+    cache, fpath = reported(out)
+    assert_nothing_planted_ran(home, fpath)
+    assert_throwaway(home, out, cache, "not a folder")
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can write a folder of any mode")
+def test_a_folder_that_cannot_be_made_is_refused(home):
+    state = home / ".local" / "state"
+    state.mkdir(parents=True)
+    state.chmod(0o500)
+    try:
+        out = shell(home)
+    finally:
+        state.chmod(0o700)
+    cache, fpath = reported(out)
+    assert_nothing_planted_ran(home, fpath)
+    assert_throwaway(home, out, cache, "could not be made")
+
+
+def test_with_no_folder_at_all_oh_my_zsh_is_not_loaded(home):
+    want = home / ".local" / "state" / "oh-my-zsh"
+    want.parent.mkdir(parents=True)
+    want.write_text("")
+    out = shell(home, TMPDIR=str(home / "no-such-folder"))
+    _, fpath = reported(out)
+    assert "LOADED=0" in out.stdout, out.stdout
+    assert_nothing_planted_ran(home, fpath)
+    lines = [l for l in out.stderr.splitlines() if "oh-my-zsh" in l]
+    assert len(lines) == 1 and "not loaded" in lines[0], out.stderr
+
+
+def test_an_inherited_fpath_and_compdump_are_not_read(home):
+    old = home / ".cache" / "oh-my-zsh"
+    out = shell(home, FPATH=f"{old}/completions:{old}", ZSH_COMPDUMP=str(old / ".zcompdump"))
+    cache, fpath = reported(out)
+    assert cache == str(home / ".local" / "state" / "oh-my-zsh")
+    assert_nothing_planted_ran(home, fpath)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can write a folder of any mode")
+def test_sourcing_twice_leaves_no_throwaway_behind(home):
+    want = home / ".local" / "state" / "oh-my-zsh"
+    want.mkdir(parents=True)
+    want.chmod(0o500)
+    try:
+        out = shell(home, 'source "$HOME/.zshrc"\n' + REPORT)
+    finally:
+        want.chmod(0o700)
+    reported(out)
+    assert list((home / "tmp").iterdir()) == [], "a throwaway cache outlived its shell"
+
+
+INSTALLED = Path.home() / ".oh-my-zsh" / "oh-my-zsh.sh"
+
+
+@pytest.mark.skipif(not INSTALLED.is_file(), reason="oh-my-zsh is not installed here")
+def test_the_stand_in_quotes_the_installed_oh_my_zsh():
+    """The stand-in's cache lines are the installed oh-my-zsh's own, word for word. When upstream
+    changes how it picks or falls back from its cache, this fails, and the fragment needs a look."""
+    assert UPSTREAM in INSTALLED.read_text()
 
 
 if __name__ == "__main__":

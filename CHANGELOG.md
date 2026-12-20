@@ -32,22 +32,28 @@ Entries are newest first.
 
 ---
 
-## 2026-12-19 (oh-my-zsh's cache moves to `~/.local/state/oh-my-zsh`; nothing to do)
+## 2026-12-19 (oh-my-zsh's cache moves to `~/.local/state/oh-my-zsh`; one step, recommended)
 
-Nothing to do. `~/.zshrc` set `ZSH_CACHE_DIR` to `~/.cache/oh-my-zsh`, a folder that a sandboxed
-Claude Code session can write. oh-my-zsh autoloads functions from that folder and sources files kept
-there, so a file planted in it ran in the next shell outside the sandbox.
+One step, after the apply: once every open shell has been restarted, remove the old
+`~/.cache/oh-my-zsh` (`rm -rf ~/.cache/oh-my-zsh`; nothing reads it then, and it can't be restored).
+Until then, a shell started before the apply still reads it.
+
+`~/.zshrc` set `ZSH_CACHE_DIR` to `~/.cache/oh-my-zsh`, a folder that a sandboxed Claude Code session
+can write. oh-my-zsh autoloads functions from that folder and sources files kept there, so a file
+planted in it ran in the next shell outside the sandbox.
 
 - The cache is now `~/.local/state/oh-my-zsh`, made by `~/.zshrc` with mode 0700 before oh-my-zsh
   starts. No sandbox write list holds it. A looser mode is tightened to 0700.
-- `~/.zshrc` refuses that folder if it is a link, a file, missing and impossible to make, not yours, or
-  not writable. It then prints one line and keeps the cache in a fresh folder under
-  `$TMPDIR`, which it removes on exit. It never lets oh-my-zsh fall back to `~/.cache/oh-my-zsh`. A
-  shell inside a sandbox always takes this path, since the folder is read-only there.
+- `~/.zshrc` refuses that folder if it is a link or lies behind one, is a file, is missing and can't
+  be made, is not yours, or is not writable. It then prints one line and keeps the cache in a fresh
+  folder under `$TMPDIR`, removed on exit. Where even that fails, oh-my-zsh is not loaded.
+- It never lets oh-my-zsh fall back to `~/.cache/oh-my-zsh`. It also drops that folder from `fpath`
+  and unsets an inherited `ZSH_COMPDUMP`. A shell inside a sandbox takes the throwaway path wherever
+  the sandbox makes the folder read-only.
+- A session can also write its own working folder. One started in `~` or `~/.local` could write the
+  new folder; no seat starts there.
 - The first terminal after the apply builds the cache again: the completion dump, the generated
   completions and each plugin's small cache. That start is slower, once.
-- The old `~/.cache/oh-my-zsh` is no longer read, and the apply leaves it in place. Removing it is
-  safe once every open shell has been restarted.
 - The fragment is `.chezmoitemplates/zshrc.omz-cache`; the suite is `tests/test-zshrc-omz-cache.py`.
 
 ---
