@@ -100,6 +100,8 @@ order). Where the machine has a skill for alerts or for CI runs, use it for thos
   seat's last launch carried such an override and you give none, it refuses and names the flags that keep it.
   It refuses a partial set too, and names each flag left out. To refresh on the declared values, pass
   `--drop-override` alone.
+- `follow` takes `--message TEXT` or `--message-file PATH` for the refresh, as `request refresh` does. The new
+  session's prompt carries it, at most 40 lines and 6,000 characters. A stop line refuses it.
 - `fleet-canonicals handoff --check <seat>` prints `READY` or the refusal a refresh would print. It changes nothing.
 - Skill `parking-and-handoff` has the rest.
 

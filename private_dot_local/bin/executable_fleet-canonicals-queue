@@ -681,6 +681,24 @@ def message_problem(text: str) -> str:
     return ""
 
 
+def message_given(message: str, message_file: str, who: str, usage: str, nothing: str) -> str:
+    """The message a `--message` or `--message-file` gives, checked against both limits; it dies on a fault.
+    `nothing` ends each refusal, saying what was left undone."""
+    if message and message_file:
+        die(f"{who}: give --message or --message-file, not both\n{usage}")
+    if message_file:
+        try:
+            message = Path(message_file).read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeDecodeError) as exc:
+            die(f"{who}: cannot read --message-file {message_file}: {exc.strerror or exc}. {nothing}", 1)
+        if not message:
+            die(f"{who}: --message-file {message_file} is empty. {nothing}", 1)
+    why = message_problem(message)
+    if why:
+        die(f"{who}: {why}. {nothing}\n{usage}")
+    return message
+
+
 def enqueue(verb: str, name: str, reason: str, requester: str, who: str, message: str = "",
             handoff: str = "", extra: dict | None = None) -> tuple[str, Path]:
     """Write one request, atomically, into the requester's own folder, and return its id and path.
@@ -777,21 +795,10 @@ def cmd_request(argv: list[str]) -> int:
         die(f"request: '{verb}' cannot be requested; the queue accepts {', '.join(VERBS)}")
     if not reason:
         die(f"request: --reason is required; it is what the audit log will say this was for\n{usage}")
-    if message and message_file:
-        die(f"request: give --message or --message-file, not both\n{usage}")
-    if message_file:
-        try:
-            message = Path(message_file).read_text(encoding="utf-8").strip()
-        except (OSError, UnicodeDecodeError) as exc:
-            die(f"request: cannot read --message-file {message_file}: {exc.strerror or exc}. Nothing was queued.", 1)
-        if not message:
-            die(f"request: --message-file {message_file} is empty. Nothing was queued.", 1)
+    message = message_given(message, message_file, "request", usage, "Nothing was queued.")
     if message and verb not in MESSAGE_VERBS:
         die(f"request: --message is carried only by {', '.join(MESSAGE_VERBS)}: it is put in the prompt of the "
             f"session the runner launches or wakes, and `{verb}` starts none\n{usage}")
-    why = message_problem(message)
-    if why:
-        die(f"request: {why}. Nothing was queued.\n{usage}")
     if handoff and verb != "init":
         die(f"request: --handoff is carried only by init (`init --handoff`: a never-launched seat's written "
             f"kickoff), and `{verb}` takes none\n{usage}")
@@ -1229,9 +1236,12 @@ def cmd_follow(argv: list[str]) -> int:
     failure; every step before the request is queued is one that leaves the queue untouched."""
     usage = ("usage: fleet-canonicals follow <name> [--dry-run] [--human-ok] [--wait SECONDS] [--as <requester>]\n"
              "                                 [--model <tier>] [--effort <level>] [--compact-pct <N>] | "
-             "[--drop-override]")
+             "[--drop-override]\n"
+             "                                 [--message <text> | --message-file <path>; a refresh only,\n"
+             "                                  at most 40 lines and 6000 characters, put in the new session's prompt]")
     pos: list[str] = []
     dry, claimed, wait, human_ok, drop = False, "", float(FOLLOW_WAIT), False, False
+    message, message_file = "", ""
     ov: dict[str, str] = {}
     i = 0
     while i < len(argv):
@@ -1242,11 +1252,15 @@ def cmd_follow(argv: list[str]) -> int:
             ov["override_" + a[2:].replace("-", "_")] = argv[i + 1].strip()
             i += 2
             continue
-        if a in ("--as", "--wait"):
+        if a in ("--as", "--wait", "--message", "--message-file"):
             if i + 1 >= len(argv) or not argv[i + 1].strip():
                 die(f"follow: {a} needs a value\n{usage}")
             if a == "--as":
                 claimed = argv[i + 1].strip()
+            elif a == "--message":
+                message = argv[i + 1].strip()
+            elif a == "--message-file":
+                message_file = argv[i + 1].strip()
             else:
                 try:
                     wait = float(argv[i + 1])
@@ -1275,6 +1289,7 @@ def cmd_follow(argv: list[str]) -> int:
     if drop and ov:
         die("follow: --drop-override starts the refresh on what the manifest and the seat file declare, so it "
             f"cannot be passed with --model, --effort or --compact-pct; pass one or the other\n{usage}")
+    message = message_given(message, message_file, "follow", usage, "Nothing was placed or queued.")
     name = pos[0]
 
     # 1. Who may follow, before anything is read or moved. Following another seat's park is the hub's:
@@ -1336,6 +1351,10 @@ def cmd_follow(argv: list[str]) -> int:
     # declare, so follow refuses and names the flags that keep it. Which model a seat runs stays a stated choice.
     # A partial set is refused too: given --model alone after a model and effort override, the refresh would drop
     # the effort without a word. --drop-override is the stated choice to start on the declared values.
+    # 3c. A message rides on the refresh only: a down starts no session whose prompt could carry it.
+    if message and verb != "refresh":
+        die(f"follow: --message rides only on a refresh, and the handoff says ({num}), a down, which starts no "
+            "session to carry it. Nothing was placed or queued.", 1)
     if (ov or drop) and verb != "refresh":
         flags = "--drop-override" if drop else "--model, --effort and --compact-pct"
         die(f"follow: {flags} ride{'s' if drop else ''} only on a refresh, and the handoff says ({num}), "
@@ -1379,6 +1398,8 @@ def cmd_follow(argv: list[str]) -> int:
         print(f"would request {verb} {name} (the handoff says ({num}))"
               + (f" with {override_flags(ov)} (this launch only)" if ov else "")
               + (" on the declared values (--drop-override)" if drop else ""))
+        if message:
+            print(f"         with the message: {message}")
         print(line)
         return 0
     # Interrupted while the request is queued: withdraw it, or it would fire at a moment nobody
@@ -1399,7 +1420,7 @@ def cmd_follow(argv: list[str]) -> int:
         saved = {}
     rid = ""
     try:
-        rid, path = enqueue(verb, name, f"follow: {handoff.name} says ({num})", requester, "follow",
+        rid, path = enqueue(verb, name, f"follow: {handoff.name} says ({num})", requester, "follow", message,
                             extra=dict(ov, **({HUMAN_OK_KEY: True} if mark_passed else {})))
         armed[0] = True
         if held:
@@ -1409,6 +1430,8 @@ def cmd_follow(argv: list[str]) -> int:
         for k in OVERRIDE_KEYS:
             if k in ov:
                 print(f"override {k[len('override_'):].replace('_', '-')} {ov[k]} (this launch only)")
+        if message:
+            print(f"message  {message}")
         if name == requester:
             # A seat following its own park: waiting would keep this session `working`, which the
             # runner never acts on, so the request would go stale unserved (2026-12-07). So it never

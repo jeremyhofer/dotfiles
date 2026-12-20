@@ -1074,6 +1074,92 @@ def test_follow_of_the_callers_own_seat_queues_and_returns_without_waiting(fleet
         "it says where the result will appear and how the turn must end: %s" % r.out
 
 
+# `follow --message` carries a message into the refresh it queues, as `request refresh --message` does, under the
+# same limits. A down starts no session, so a message on a stop line is refused before anything is placed.
+
+def test_follow_message_rides_on_the_refresh_it_queues(fleet, monkeypatch):
+    _follow_setup(fleet, monkeypatch, LINE1)
+    r = _follow(fleet, "alpha-canonical", "--as", HUB, "--wait", "0", "--message", "read the new plan first")
+    doc = _queued_doc(fleet)
+    assert r.status == 0 and doc["verb"] == "refresh" and doc["message"] == "read the new plan first", \
+        "the queued refresh carries the message (rc=%s): %s %s" % (r.status, doc, r.out)
+    assert "message  read the new plan first" in r.out, "follow echoes the message as request does: %s" % r.out
+
+
+def test_follow_message_file_is_read_and_stripped(fleet, monkeypatch):
+    _follow_setup(fleet, monkeypatch, LINE1)
+    mf = fleet.T / "order.txt"
+    mf.write_text("\nread the new plan first\nthen proceed\n\n")
+    r = _follow(fleet, "alpha-canonical", "--as", HUB, "--wait", "0", "--message-file", str(mf))
+    assert r.status == 0 and _queued_doc(fleet)["message"] == "read the new plan first\nthen proceed", r
+
+
+def test_follow_without_a_message_queues_none(fleet, monkeypatch):
+    _follow_setup(fleet, monkeypatch, LINE1)
+    _follow(fleet, "alpha-canonical", "--as", HUB, "--wait", "0")
+    assert "message" not in _queued_doc(fleet), "control: no --message, no message key"
+
+
+def test_follow_message_reaches_the_prompt_of_the_served_refresh(fleet, monkeypatch):
+    _follow_setup(fleet, monkeypatch, LINE1)
+    r = _follow(fleet, "alpha-canonical", "--as", HUB, "--wait", "0", "--message", "mind the gate\nthen proceed")
+    rid = _queued_doc(fleet)["id"]
+    fleet.serve()
+    assert fleet.result(rid, "outcome") == "done", "the runner serves the follow's refresh: %s %s" % (r.out, fleet.result_doc(rid))
+    assert "Order from %s:\nmind the gate\nthen proceed" % HUB in fleet.claude_calls(), fleet.claude_calls()
+
+
+@pytest.mark.parametrize("line", [LINE2, LINE3])
+def test_follow_message_on_a_stop_line_is_refused_before_place(fleet, monkeypatch, line):
+    _follow_setup(fleet, monkeypatch, line)
+    r = _follow(fleet, "alpha-canonical", "--as", HUB, "--message", "hello")
+    assert r.status == 1 and "--message" in r.out and "down" in r.out and "Nothing was placed or queued" in r.out, r
+    assert not fleet.queued() and fleet.place_log.read_text() == "", "nothing is placed or queued"
+
+
+@pytest.mark.parametrize("text,ok", [("x" * 6000, True), ("x" * 6001, False),
+                                     ("\n".join(["l"] * 40), True), ("\n".join(["l"] * 41), False)],
+                         ids=["6000-chars", "6001-chars", "40-lines", "41-lines"])
+def test_follow_message_holds_requests_limits(fleet, monkeypatch, text, ok):
+    _follow_setup(fleet, monkeypatch, LINE1)
+    r = _follow(fleet, "alpha-canonical", "--as", HUB, "--wait", "0", "--message", text)
+    if ok:
+        assert r.status == 0 and _queued_doc(fleet)["message"] == text, r
+    else:
+        assert r.status == 2 and "6000" in r.out and "40" in r.out and not fleet.queued() \
+            and fleet.place_log.read_text() == "", "over a limit: refused with exit 2, nothing placed or queued: %s" % r
+
+
+@pytest.mark.parametrize("argv,why", [(["--message", "a", "--message-file", "f"], "not both"),
+                                      (["--message", "  "], "--message needs a value"),
+                                      (["--message-file"], "--message-file needs a value"),
+                                      (["--message-file", "/nonexistent/order.txt"], "cannot read --message-file")],
+                         ids=["both", "blank", "no-path", "unreadable"])
+def test_follow_message_bad_arguments_are_refused(fleet, monkeypatch, argv, why):
+    _follow_setup(fleet, monkeypatch, LINE1)
+    r = _follow(fleet, "alpha-canonical", "--as", HUB, *argv)
+    assert r.status != 0 and why in r.out and not fleet.queued() and fleet.place_log.read_text() == "", (argv, r)
+
+
+def test_follow_message_empty_file_is_refused(fleet, monkeypatch):
+    _follow_setup(fleet, monkeypatch, LINE1)
+    mf = fleet.T / "empty.txt"
+    mf.write_text("\n \n")
+    r = _follow(fleet, "alpha-canonical", "--as", HUB, "--message-file", str(mf))
+    assert r.status == 1 and "empty" in r.out and not fleet.queued() and fleet.place_log.read_text() == "", r
+
+
+def test_follow_dry_run_names_the_message(fleet, monkeypatch):
+    _follow_setup(fleet, monkeypatch, LINE1)
+    r = _follow(fleet, "alpha-canonical", "--as", HUB, "--dry-run", "--message", "read the new plan first")
+    assert r.status == 0 and "with the message: read the new plan first" in r.out and not fleet.queued(), r
+
+
+def test_follow_help_names_the_message_options(fleet, monkeypatch):
+    r = _follow(fleet, "--help")
+    assert "--message" in r.out and "--message-file" in r.out and "6000" in r.out, r.out
+
+
 def test_contract_follow_dry_run_through_the_real_chain(fleet, monkeypatch):
     """fleet-canonicals -> python3 -> queue -> the real `handoff` and `place --dry-run`."""
     _follow_setup(fleet, monkeypatch, LINE1)

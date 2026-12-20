@@ -479,6 +479,7 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
 
   follow <name> [--dry-run] [--human-ok] [--wait SECONDS] [--as REQUESTER]
          [--model TIER] [--effort LEVEL] [--compact-pct N] | [--drop-override]
+         [--message TEXT | --message-file PATH]
                     the hub's chain after a seat parks, as one command: read the seat's handoff
                     (first 15 lines) for its "What follows this park: (1|2|3)" line, run `place`,
                     queue refresh for (1) or down for (2) and (3), and wait (default 900 s; 0 =
@@ -509,7 +510,10 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     manifest and the seat file declare; a (2) or (3) line refuses it. A launch
                     typed in a terminal is not in the audit, so follow may refuse where no override
                     is in force. An `up` served for a seat already running launched nothing, and
-                    its audit line hides an earlier one.
+                    its audit line hides an earlier one. --message or --message-file rides on the
+                    refresh as on `request refresh`: the new session's prompt carries it, at most
+                    40 lines and 6000 characters, never cut. A (2) or (3) line refuses it, and so
+                    does a message over either limit; nothing is placed or queued.
   presence set <name> [--as REQUESTER]
   presence clear <name> [--as REQUESTER]
   presence show
