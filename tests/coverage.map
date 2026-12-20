@@ -300,6 +300,7 @@ test-start-file.py                  .chezmoitemplates/claude-start-file.md dot_c
 test-source-copy.py                 tests/source_copy.py tests/git-isolated.gitconfig private_dot_local/bin/executable_land
 test-mise-base.py                   dot_config/mise/** run_before_create-mise-state-dir.sh .chezmoiignore .chezmoi.toml.tmpl
 test-mise-path.py                   .chezmoidata.yaml .chezmoidata/* dot_zshenv.tmpl dot_zprofile.tmpl dot_zshrc.tmpl dot_config/environment.d/session-env.conf.tmpl dot_config/systemd/user/*.service* private_Library/LaunchAgents/* tests/source_copy.py
+test-zshrc-omz-cache.py             .chezmoidata.yaml .chezmoidata/* dot_zshrc.tmpl .chezmoitemplates/zshrc.* tests/source_copy.py
 test-spell-tier-name.sh             dot_config/nvim/lua/config/spell.lua
 test-tuicr-config.py                dot_config/tuicr/config.toml
 test-hermetic-uv.py                 tests/seed-uv-cache.py tests/apply-suites.py
