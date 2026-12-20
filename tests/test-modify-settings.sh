@@ -168,7 +168,7 @@ live='{"permissions":{"allow":["Bash(ls:*)","Bash(cat:*)"],"deny":["Bash(rm:*)"]
 out=$(run "$live" "$ens_frag")
 [ "$(printf '%s' "$out" | jq -c '.permissions.allow')" = '["Bash(ls:*)","Bash(cat:*)","Bash(tool-a:*)"]' ] \
   || { echo "FAIL: ensureAllow must append only missing rules and keep live ones in order (got: $(printf '%s' "$out" | jq -c '.permissions.allow'))"; fail=1; }
-[ "$(val "$out" '.permissions.deny[0]')" = "Bash(rm:*)" ] || { echo "FAIL: ensureAllow must not touch deny"; fail=1; }
+[ "$(val "$out" '.permissions.deny | index("Bash(rm:*)") != null')" = "true" ] || { echo "FAIL: ensureAllow must not touch deny"; fail=1; }
 out=$(run '' "$ens_frag")
 [ "$(printf '%s' "$out" | jq -c '.permissions.allow')" = '["Bash(tool-a:*)","Bash(ls:*)"]' ] \
   || { echo "FAIL: ensureAllow on a fresh machine must create the list"; fail=1; }
@@ -261,6 +261,38 @@ empty=$(plant nogrants '')
 out=$(printf '%s' '{"sandbox":{"filesystem":{"allowWrite":["~/live"]}}}' | CLAUDE_SETTINGS_FRAGMENT="$TMP/absent" CLAUDE_CONTEXT_CAP_FILE="$TMP/no-cap" bash "$empty" 2>"$TMP/err")
 [ "$(printf '%s' "$out" | jq -c '.sandbox.filesystem.allowWrite')" = '["~/live"]' ] \
   || { echo "FAIL: with no grant rows a live grant must survive: $(printf '%s' "$out" | jq -c .sandbox)"; fail=1; }
+
+# L) permissions.deny: the base declares that no session's file tools write a transcript under
+# ~/.claude/projects (a forged line there would reach a resumed session as a typed prompt); a
+# session's memory folder there stays writable, so every base rule under that folder names .jsonl
+# files only. The fragment's deny list is JOINED after the base's, a rule both declare kept once,
+# and the join replaces the live list, as the grant arrays do. A fragment that declares no deny
+# list leaves the base's rules in place and keeps the live list's rules after them, so a machine
+# whose fragment declares none loses no rule it held before. A second apply changes nothing.
+transcripts='Edit(~/.claude/projects/**/*.jsonl)'
+out=$(run '' "$TMP/absent")
+[ "$(printf '%s' "$out" | jq -c '.permissions.deny')" = "[\"$transcripts\"]" ] \
+  || { echo "FAIL: with no fragment the base must deny the file tools the transcripts: $(printf '%s' "$out" | jq -c '.permissions')"; fail=1; }
+printf '%s' "$out" | jq -r '.permissions.deny[]?' | grep -F '/.claude/projects' | grep -vq '\.jsonl)$' \
+  && { echo "FAIL: a base rule under ~/.claude/projects must name .jsonl files only, so the memory folder stays writable"; fail=1; }
+dfrag="$TMP/deny-frag"
+cat > "$dfrag" <<'EOF'
+#!/usr/bin/env bash
+cat <<JSON
+{"declared": {"permissions": {"deny": ["Edit(~/.local/state/domain-only/**)", "Edit(~/.claude/projects/**/*.jsonl)"]}}}
+JSON
+EOF
+out=$(run '{"permissions":{"allow":["Bash(ls:*)"],"deny":["Bash(hand-added:*)"]}}' "$dfrag")
+[ "$(printf '%s' "$out" | jq -c '.permissions.deny')" = "[\"$transcripts\",\"Edit(~/.local/state/domain-only/**)\"]" ] \
+  || { echo "FAIL: the base's and the fragment's deny rules must be joined, base first, once each, replacing the live list: $(printf '%s' "$out" | jq -c '.permissions.deny')"; fail=1; }
+[ "$(printf '%s' "$out" | jq -c '.permissions.allow')" = '["Bash(ls:*)"]' ] || { echo "FAIL: the deny join must leave permissions.allow alone"; fail=1; }
+again=$(run "$out" "$dfrag")
+[ "$(printf '%s' "$again" | jq -S -c .)" = "$(printf '%s' "$out" | jq -S -c .)" ] || { echo "FAIL: the deny join applied twice must change nothing"; fail=1; }
+for f in "$frag" "$TMP/absent"; do
+  out=$(run "{\"permissions\":{\"deny\":[\"Bash(hand-added:*)\",\"$transcripts\"]}}" "$f")
+  [ "$(printf '%s' "$out" | jq -c '.permissions.deny')" = "[\"$transcripts\",\"Bash(hand-added:*)\"]" ] \
+    || { echo "FAIL: a fragment ($f) with no deny list must leave the base's rules in place and keep the live ones: $(printf '%s' "$out" | jq -c '.permissions.deny')"; fail=1; }
+done
 
 # K) a malformed row refuses the merge: exit 1, nothing on stdout, and stderr naming the data file and
 # the row. Each plant breaks one field of an otherwise valid row.

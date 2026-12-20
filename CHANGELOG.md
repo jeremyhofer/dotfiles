@@ -32,6 +32,22 @@ Entries are newest first.
 
 ---
 
+## 2026-12-19 (the file tools are denied the session transcripts; the merge joins `permissions.deny`)
+
+Nothing to do after the apply. The merged `~/.claude/settings.json` now denies
+`Edit(~/.claude/projects/**/*.jsonl)` in every session. A `.jsonl` file there is a session transcript,
+and a resume loads it. A line that a session's Edit or Write tool wrote there would reach the
+resumed session as a prompt the person typed. The rule names `.jsonl` files only: a project's
+`memory` folder there stays writable. The Bash sandbox is a separate guard and is not changed here.
+
+`permissions.deny` is now joined like the sandbox grant arrays. The base's rules come first, then the
+fragment's, a rule both declare kept once, and the join replaces the live list. Before this, a
+fragment's deny list replaced the base's. A fragment that declares no deny list gets the base's rule,
+then the live file's rules. So a machine loses no deny rule it held. A fragment that already
+lists the same rule keeps it once.
+
+---
+
 ## 2026-12-19 (no session removes a worktree: the base grants no removal exclusion; ACTION only for a private layer that grants one)
 
 Nothing to do after the apply, unless a private layer grants a removal (below). The base no longer lists `git worktree remove *` or

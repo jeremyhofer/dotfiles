@@ -47,8 +47,8 @@
 # right for arrays the app never writes (sandbox paths, deny rules, hook lists): the source is
 # authoritative, and an entry added by hand to the live file and not declared is reverted on the
 # next apply. It is wrong only for arrays the app accretes, which is why those are never declared.
-# The three sandbox grant arrays and the hook lists are the two places the base and the fragment
-# both declare, and each is joined rather than replaced (the next two sections).
+# The three sandbox grant arrays, permissions.deny and the hook lists are the three places the base
+# and the fragment both declare, and each is joined rather than replaced (the next three sections).
 #
 # SANDBOX GRANTS. This file is a chezmoi template so that it can read the base's own grants,
 # .chezmoidata/sandbox-grants.toml (one row per tool and grant, with its reason; that file's header
@@ -63,7 +63,16 @@
 # target as failed and leaves the live file as it was. That is a defect in this repository, which
 # its suite catches before a commit, not a machine's state to work around.
 #
-# HOOKS ARE THE ONE PLACE TWO DECLARING LAYERS MEET. Both the base and the fragment may declare
+# DENY RULES. The base declares one rule in permissions.deny: no session's file tools (Edit, Write,
+# NotebookEdit) write a .jsonl file under ~/.claude/projects. Those files are the session
+# transcripts, and a resume loads one: a line forged there would reach the resumed session as a
+# prompt the person typed. The rule names .jsonl files only, so a project's memory folder there stays
+# writable. The fragment's deny list is joined after the base's, a rule both declare kept once, and
+# the join replaces the live list as any declared array does. A fragment that declares no deny list
+# gets the base's rules followed by the live list's, so a machine whose fragment declares none keeps
+# every rule it held before; removing such a rule then takes an edit of the live file.
+#
+# HOOKS ARE THE OTHER PLACE TWO DECLARING LAYERS MEET. Both the base and the fragment may declare
 # entries for the same event (SubagentStart, say), and a plain merge would let the fragment's list
 # replace the base's, silently unwiring the base's hook. So for each event under "hooks" the two
 # declared lists are joined, base first, an entry both declare kept once, and the join then replaces
@@ -140,6 +149,11 @@ base=$(cat <<EOF
     "NX_ISOLATE_PLUGINS": "false"
   },
   "enableArtifact": false,
+  "permissions": {
+    "deny": [
+      "Edit(~/.claude/projects/**/*.jsonl)"
+    ]
+  },
   "skipWorkflowUsageWarning": true,
   "statusLine": {
     "command": "bash ${HOME}/.claude/statusline-command.sh",
@@ -251,7 +265,12 @@ printf '%s' "$live" | jq -S --argjson base "$base" --argjson domain "$domain" --
   def arr: if type == "array" then . else [] end;
   ($base.hooks // {}) as $bh | ($domain.hooks // {}) as $dh
   | (if ($domain.sandbox | type) == "object" then $domain.sandbox else {} end) as $ds
+  | (try .permissions.deny catch null | arr) as $liveDeny
+  | (try $domain.permissions.deny catch null) as $domainDeny
   | (. * ($base | del(.hooks)) * ($domain | del(.hooks)) * $cap)
+  | ((try $base.permissions.deny catch null | arr)
+      + (if ($domainDeny | type) == "array" then $domainDeny else $liveDeny end) | once) as $deny
+  | if ($deny | length) > 0 then .permissions.deny = $deny else . end
   | reduce (["write", ["filesystem", "allowWrite"]], ["command", ["excludedCommands"]], ["host", ["network", "allowedDomains"]]) as [$k, $p] (.;
       (($grants[$k] | arr) + ($ds | try getpath($p) catch null | arr) | once) as $joined
       | if ($joined | length) > 0 then setpath(["sandbox"] + $p; $joined) else . end)

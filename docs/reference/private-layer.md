@@ -264,13 +264,18 @@ EOF
 Rules the merge imposes:
 
 - **Arrays replace.** A declared array overwrites the live one, which is right for lists the app
-  never writes (deny rules, hooks).
+  never writes (sandbox paths, hooks).
 - **The three sandbox grant arrays are joined with the base's.** The base declares the grants its
   own tools need (`.chezmoidata/sandbox-grants.toml`); for `sandbox.filesystem.allowWrite`,
   `sandbox.excludedCommands` and `sandbox.network.allowedDomains` the merge joins the base's entries
   and the fragment's, base first, an entry both declare kept once, and the join replaces the live
   array. So list only this domain's own grants here, never the base's; a grant added by hand to the
   live file is reverted on the next apply ([`sandbox-grants.md`](sandbox-grants.md)).
+- **`permissions.deny` is joined with the base's.** The base denies the file tools every `.jsonl`
+  file under `~/.claude/projects`, the session transcripts, which a resume loads. The merge joins
+  the base's rules and the fragment's, base first, a rule both declare kept once, and the join
+  replaces the live list. So list only this domain's own rules here. A fragment that declares no
+  deny list gets the base's rules followed by the live file's, so no rule a machine held is lost.
 - **Never declare `permissions.allow`** (the app appends to it as permissions are granted; declaring
   it would discard them) **or `model`** (an enforced default belongs in the machine's managed
   settings).
