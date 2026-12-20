@@ -435,5 +435,388 @@ def test_one_failing_clone_does_not_stop_the_others(e):
     assert (b / NAME).read_text() == "two\n"
 
 
+
+# --- fault fixes: chezmoi source, links above the file, races, lock, record ---------------------
+
+def tool_module(e, monkeypatch):
+    """Import the tool as a module, with its environment (home, texts, state) pointed at the scratch."""
+    import importlib.machinery
+    import importlib.util
+    monkeypatch.setattr(os, "environ", e.env())
+    loader = importlib.machinery.SourceFileLoader("lcs_tool", str(TOOL))
+    spec = importlib.util.spec_from_loader("lcs_tool", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def loaded_record(mod, e):
+    rec = mod.Record(str(e.state))
+    rec.load()
+    return rec
+
+
+def after_hash(mod, monkeypatch, body: bytes, nth, action):
+    """Run `action()` right after the nth call of the tool's hash function on `body`."""
+    real = mod.sha
+    seen = []
+
+    def fake(data):
+        h = real(data)
+        if data == body:
+            seen.append(1)
+            if len(seen) == nth:
+                action()
+        return h
+
+    monkeypatch.setattr(mod, "sha", fake)
+
+
+def replace_by_new_inode(path: Path, content: bytes):
+    def go():
+        tmp = path.with_name("swap.tmp")
+        tmp.write_bytes(content)
+        os.replace(tmp, path)
+    return go
+
+
+def test_a_chezmoi_source_checkout_gets_nothing_and_fails(e):
+    c = e.clone()
+    (c / ".chezmoiroot").write_text("home\n")
+    e.text()
+    out = failed(e.run(), str(c), "chezmoi")
+    assert len(out.splitlines()) == 1
+    assert not (c / NAME).exists()
+
+
+@pytest.mark.parametrize("entry", [".chezmoiignore", ".chezmoidata", ".chezmoi.toml.tmpl", ".chezmoiscripts"])
+def test_any_entry_named_dot_chezmoi_refuses_the_clone(e, entry):
+    c = e.clone()
+    p = c / entry
+    p.mkdir() if entry in (".chezmoidata", ".chezmoiscripts") else p.write_text("")
+    e.text()
+    failed(e.run(), str(c), "chezmoi")
+    assert not (c / NAME).exists()
+
+
+def test_a_chezmoi_entry_that_appears_later_removes_the_tools_own_file(e):
+    c = e.clone()
+    e.text()
+    assert e.run().returncode == 0
+    (c / ".chezmoiignore").write_text("")
+    out = failed(e.run(), str(c), "chezmoi")
+    assert len(out.splitlines()) == 1
+    assert not (c / NAME).exists()
+
+
+def test_a_chezmoi_entry_leaves_an_edited_own_file(e):
+    c = e.clone()
+    e.text()
+    assert e.run().returncode == 0
+    (c / NAME).write_text("edited\n")
+    (c / ".chezmoiignore").write_text("")
+    failed(e.run(), str(c), "chezmoi")
+    assert (c / NAME).read_text() == "edited\n"
+
+
+def test_a_link_above_the_clone_is_refused_and_the_other_clone_untouched(e):
+    real = e.clone("real/repo")
+    (e.home / "w").symlink_to(e.home / "real")
+    e.text("w/repo")
+    out = failed(e.run(), "link")
+    assert len(out.splitlines()) == 1
+    assert not (real / NAME).exists()
+
+
+def test_a_link_as_the_clone_folder_is_refused(e):
+    real = e.clone("real/repo")
+    (e.home / "w").mkdir()
+    (e.home / "w" / "repo").symlink_to(real)
+    e.text("w/repo")
+    failed(e.run(), "link")
+    assert not (real / NAME).exists()
+
+
+def test_a_link_above_a_folder_with_no_git_entry_is_silent(e):
+    (e.home / "real" / "repo").mkdir(parents=True)
+    (e.home / "w").symlink_to(e.home / "real")
+    e.text("w/repo")
+    r = e.run()
+    assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
+
+
+def test_a_link_above_a_text_that_left_leaves_its_file(e):
+    c = e.clone("real/repo")
+    t = e.text("real/repo")
+    assert e.run().returncode == 0
+    t.unlink()
+    rec = e.state / "record.json"
+    rec.write_text(rec.read_text().replace("real/repo", "w/repo"))
+    (e.home / "w").symlink_to(e.home / "real")
+    out = failed(e.run(), "link")
+    assert len(out.splitlines()) == 1
+    assert (c / NAME).read_text() == "rule one\n"
+
+
+def test_create_never_overwrites_a_file_that_appears_after_the_check(e, monkeypatch):
+    mod = tool_module(e, monkeypatch)
+    c = e.clone()
+    (c / NAME).write_text("mine, and longer than the text\n")
+    monkeypatch.setattr(mod, "classify", lambda path, recorded: "none")
+    rec = mod.Record(str(e.state))
+    assert mod.sync_text(str(e.home), "w/repo/" + NAME, b"rule one\n", rec) is False
+    assert (c / NAME).read_text() == "mine, and longer than the text\n"
+
+
+def test_create_does_not_follow_a_link_at_the_path(e, monkeypatch):
+    mod = tool_module(e, monkeypatch)
+    target = e.tmp / "elsewhere"
+    target.write_text("untouched\n")
+    link = e.tmp / "lnk"
+    link.symlink_to(target)
+    with pytest.raises(OSError):
+        mod.create(str(link), b"x\n")
+    assert target.read_text() == "untouched\n"
+
+
+def test_open_regular_refuses_a_link_to_a_regular_file(e, monkeypatch):
+    mod = tool_module(e, monkeypatch)
+    target = e.tmp / "real"
+    target.write_text("x\n")
+    link = e.tmp / "lnk"
+    link.symlink_to(target)
+    with pytest.raises(OSError):
+        mod.open_regular(str(link), os.O_RDONLY)
+
+
+def test_remove_own_checks_the_hash_on_the_open_descriptor(e, monkeypatch):
+    mod = tool_module(e, monkeypatch)
+    c = e.clone()
+    t = e.text()
+    assert e.run().returncode == 0
+    t.unlink()
+    rec = loaded_record(mod, e)
+    (c / NAME).write_text("edited after the check\n")
+    monkeypatch.setattr(mod, "classify", lambda path, recorded: "own")
+    assert mod.sync_gone(str(e.home), "w/repo/" + NAME, rec) is False
+    assert (c / NAME).read_text() == "edited after the check\n"
+
+
+def test_remove_own_leaves_a_file_swapped_for_a_new_inode_after_the_read(e, monkeypatch):
+    mod = tool_module(e, monkeypatch)
+    c = e.clone()
+    t = e.text()
+    assert e.run().returncode == 0
+    t.unlink()
+    rec = loaded_record(mod, e)
+    # call 1 is classify, call 2 is remove_own's read; swap in a same-content file after the read
+    after_hash(mod, monkeypatch, b"rule one\n", 2, replace_by_new_inode(c / NAME, b"rule one\n"))
+    assert mod.sync_gone(str(e.home), "w/repo/" + NAME, rec) is False
+    assert (c / NAME).read_text() == "rule one\n"
+    assert "w/repo/" + NAME in rec.files
+
+
+def test_rewrite_checks_the_hash_on_the_open_descriptor(e, monkeypatch):
+    mod = tool_module(e, monkeypatch)
+    c = e.clone()
+    e.text()
+    assert e.run().returncode == 0
+    rec = loaded_record(mod, e)
+    (c / NAME).write_text("foreign now\n")
+    monkeypatch.setattr(mod, "classify", lambda path, recorded: "own")
+    assert mod.sync_text(str(e.home), "w/repo/" + NAME, b"rule two\n", rec) is False
+    assert (c / NAME).read_text() == "foreign now\n"
+
+
+def test_rewrite_leaves_a_file_edited_in_place_after_the_first_read(e, monkeypatch):
+    mod = tool_module(e, monkeypatch)
+    c = e.clone()
+    e.text()
+    assert e.run().returncode == 0
+    rec = loaded_record(mod, e)
+    # call 1 classify, call 2 first read in rewrite_own, call 3 the re-check before the rename
+    after_hash(mod, monkeypatch, b"rule one\n", 2, lambda: (c / NAME).write_text("mine, edited\n"))
+    assert mod.sync_text(str(e.home), "w/repo/" + NAME, b"rule two\n", rec) is False
+    assert (c / NAME).read_text() == "mine, edited\n"
+    assert [p.name for p in (c / ".git").iterdir() if p.name.endswith(".tmp")] == []
+
+
+def test_rewrite_leaves_a_file_replaced_by_a_new_inode_before_the_rename(e, monkeypatch):
+    mod = tool_module(e, monkeypatch)
+    c = e.clone()
+    e.text()
+    assert e.run().returncode == 0
+    rec = loaded_record(mod, e)
+    after_hash(mod, monkeypatch, b"rule one\n", 3, replace_by_new_inode(c / NAME, b"mine, new inode\n"))
+    assert mod.sync_text(str(e.home), "w/repo/" + NAME, b"rule two\n", rec) is False
+    assert (c / NAME).read_text() == "mine, new inode\n"
+    assert [p.name for p in (c / ".git").iterdir() if p.name.endswith(".tmp")] == []
+
+
+def test_a_rewrite_goes_through_a_temporary_file_in_the_git_folder_of_a_worktree(e):
+    main = e.clone("w/main")
+    (main / "f").write_text("x")
+    e.git(main, "add", "f", ".gitignore")
+    e.git(main, "commit", "-q", "-m", "one")
+    wt = e.home / "w" / "wt"
+    e.git(main, "worktree", "add", "-q", str(wt))
+    t = e.text("w/wt", body="one\n")
+    assert e.run().returncode == 0
+    ino = (wt / NAME).stat().st_ino
+    t.write_text("two\n")
+    r = e.run()
+    assert r.returncode == 0, r.stderr
+    assert (wt / NAME).read_text() == "two\n"
+    assert (wt / NAME).stat().st_ino != ino           # a rename onto the path, not an in-place write
+    assert list(main.rglob("*.tmp")) == []
+
+
+def test_the_toplevel_comparison_catches_a_clone_whose_worktree_is_set_elsewhere(e):
+    other = e.tmp / "other"
+    other.mkdir()
+    c = e.clone()
+    e.git(c, "config", "core.worktree", str(other))
+    e.text()
+    out = failed(e.run(), str(c))
+    assert "top level" in out
+    assert not (c / NAME).exists() and not (other / NAME).exists()
+
+
+def test_an_own_file_that_git_now_tracks_is_left(e):
+    c = e.clone()
+    e.text()
+    assert e.run().returncode == 0
+    e.git(c, "add", "-f", NAME)
+    e.git(c, "commit", "-q", "-m", "one")
+    failed(e.run(), str(c))
+    assert (c / NAME).read_text() == "rule one\n"
+
+
+def test_a_text_that_grows_past_ten_lines_leaves_its_file_in_place(e):
+    c = e.clone()
+    e.text(body="x\n" * 3)
+    assert e.run().returncode == 0
+    e.text(body="x\n" * 11)
+    failed(e.run(), NAME)
+    assert (c / NAME).read_text() == "x\n" * 3
+    e.text(body="x\n" * 4)
+    assert e.run().returncode == 0
+    assert (c / NAME).read_text() == "x\n" * 4
+
+
+def test_git_variables_of_the_caller_do_not_redirect_the_tool(e):
+    other = e.tmp / "other"
+    other.mkdir()
+    e.git(other, "init", "-q")
+    c = e.clone()
+    e.text()
+    r = e.run(GIT_DIR=str(other / ".git"), GIT_WORK_TREE=str(other))
+    assert r.returncode == 0, r.stderr
+    assert (c / NAME).read_text() == "rule one\n"
+    assert not (other / NAME).exists()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads any folder")
+def test_an_unreadable_texts_folder_removes_nothing(e):
+    c = e.clone()
+    e.text("w/repo")
+    e.text("w/other")
+    assert e.run().returncode == 0
+    sub = e.texts / "w" / "other"
+    sub.chmod(0)
+    try:
+        out = failed(e.run(), "nothing done")
+        assert len(out.splitlines()) == 1
+        assert (c / NAME).read_text() == "rule one\n"
+    finally:
+        sub.chmod(0o755)
+
+
+def test_a_corrupt_record_writes_and_removes_nothing(e):
+    c = e.clone()
+    d = e.clone("w/second")
+    t = e.text()
+    assert e.run().returncode == 0
+    rec = next(p for p in e.state.iterdir() if p.name == "record.json")
+    rec.write_text("{not json")
+    t.unlink()
+    e.text("w/second")
+    out = failed(e.run(), "record", "nothing done")
+    assert len(out.splitlines()) == 1
+    assert (c / NAME).exists()
+    assert not (d / NAME).exists()
+    assert rec.read_text() == "{not json"
+
+
+def test_a_record_entry_stays_while_its_file_stands_and_the_git_entry_is_absent(e):
+    c = e.clone()
+    e.text(body="one\n")
+    assert e.run().returncode == 0
+    (c / ".git").rename(c / "git.off")
+    r = e.run()
+    assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
+    (c / "git.off").rename(c / ".git")
+    e.text(body="two\n")
+    r = e.run()
+    assert r.returncode == 0, r.stderr
+    assert (c / NAME).read_text() == "two\n"
+
+
+def test_a_text_that_left_keeps_its_entry_while_the_git_entry_is_absent(e):
+    c = e.clone()
+    t = e.text()
+    assert e.run().returncode == 0
+    t.unlink()
+    (c / ".git").rename(c / "git.off")
+    r = e.run()
+    assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
+    (c / "git.off").rename(c / ".git")
+    r = e.run()
+    assert r.returncode == 0, r.stderr
+    assert not (c / NAME).exists()
+
+
+def test_the_run_holds_a_lock_and_a_second_run_waits_then_fails(e):
+    import fcntl
+    c = e.clone()
+    e.text()
+    e.state.mkdir()
+    with open(e.state / "record.lock", "w") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        out = failed(e.run(LOCAL_CONTEXT_SYNC_LOCK_WAIT="1"), "lock")
+        assert len(out.splitlines()) == 1
+    assert not (c / NAME).exists()
+
+
+def test_a_second_run_proceeds_when_the_lock_is_released_in_time(e):
+    import fcntl
+    import threading
+    c = e.clone()
+    e.text()
+    e.state.mkdir()
+    lk = open(e.state / "record.lock", "w")
+    fcntl.flock(lk, fcntl.LOCK_EX)
+    threading.Timer(0.7, lambda: (fcntl.flock(lk, fcntl.LOCK_UN), lk.close())).start()
+    r = e.run(LOCAL_CONTEXT_SYNC_LOCK_WAIT="20")
+    assert r.returncode == 0, r.stderr
+    assert (c / NAME).read_text() == "rule one\n"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes anywhere")
+def test_a_read_only_state_folder_means_no_clone_gets_a_file(e):
+    a = e.clone("a/first")
+    b = e.clone("b/second")
+    e.text("a/first")
+    e.text("b/second")
+    e.state.mkdir()
+    e.state.chmod(0o555)
+    try:
+        out = failed(e.run(), "nothing done")
+        assert len(out.splitlines()) == 1
+    finally:
+        e.state.chmod(0o755)
+    assert not (a / NAME).exists() and not (b / NAME).exists()
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q", *sys.argv[1:]]))

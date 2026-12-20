@@ -14,27 +14,44 @@ home folder: <folder>/a/b/repo/CLAUDE.local.md is written to ~/a/b/repo/CLAUDE.l
 lists the texts. A text with any other file name, a text that is not a regular file and a text of more
 than 10 lines are refused with a line, and fail the run.
 
-A FILE IS WRITTEN ONLY WHERE ALL THREE HOLD.
+A FILE IS WRITTEN ONLY WHERE ALL OF THESE HOLD.
   1. The file's folder is the root of a Git clone (a `.git` entry exists and `git rev-parse
-     --show-toplevel` names the folder).
+     --show-toplevel` names the folder), no folder from home down to it is a link, and its root holds
+     no entry whose name starts `.chezmoi` (a chezmoi source checkout: `chezmoi apply` would deploy
+     the file to the home folder).
   2. `git check-ignore` says the clone ignores the path, and Git does not track it (a tracked file
      and a negated ignore line both answer no).
   3. Nothing stands at the path, or the tool's own last write stands there unchanged: a regular file
      (never a link) whose SHA-256 is the one recorded at the last write.
-The file is opened with O_NOFOLLOW, so a link swapped in after the check is not followed.
+The file is created with O_EXCL and O_NOFOLLOW. The tool's own file is replaced by a rename: the new
+text goes to a temporary file in the clone's Git folder (`git rev-parse --absolute-git-dir`), and just
+before the rename the path must still be the inode that was read, holding the recorded hash. It is
+removed only if the path still names the inode whose hash was checked. Where a swap shows, the file
+is left, one line says so, and the run fails.
 
 WHERE A FOLDER IS NOT A CLONE (it does not exist, or has no `.git` entry) nothing is written, made or
 printed. Where `.git` exists but Git fails, or names another top level, nothing is written and the run
-fails. Where Git does not ignore the path, nothing is written, one line says why, and the run fails;
-the tool's own unchanged file is removed first, unless Git tracks it. A foreign file (anything the tool
-did not write, a link, or its own file edited since) is left, with one line, and the run fails.
+fails. Where a folder from home down to the clone is a link, or the root holds a `.chezmoi*` entry,
+nothing is written, one line says why, and the run fails. Where Git does not ignore the path, nothing
+is written, one line says why, and the run fails. In the last two cases the tool's own unchanged file
+is removed first (unless Git tracks it). A foreign file (anything the tool did not write, a link, or
+its own file edited since) is left, with one line, and the run fails.
 
 A TEXT THAT LEFT the folder has the tool's own unchanged file removed. A foreign or tracked file is
-left, with one line, and the run fails. A record entry whose clone or file is gone is dropped.
+left, with one line, and the run fails. A record entry whose file is gone is dropped; an entry whose
+file stands is kept, even when its clone is absent for now, so the file is still the tool's own when
+the clone returns. A text refused for its size or name leaves its file as it was.
 
 EXIT. 0 every text handled; 1 at least one failure (each clone is handled on its own, so one failing
 clone never stops the others); 2 a usage error. A failure line goes to stderr, as
-`local-context-sync: <folder>: <reason>`; a file written or removed is one line on stdout.
+`local-context-sync: <folder>: <reason>`; a file written or removed is one line on stdout. An
+unreadable texts folder or a corrupt record stops the run before anything is written or removed.
+
+LOCK. A run holds an exclusive flock on `record.lock` in the record's folder, and a second run waits
+up to 30 seconds (LOCAL_CONTEXT_SYNC_LOCK_WAIT, in seconds, overrides) and then fails with one line,
+doing nothing. Creating and locking that file also proves the folder is writable, so where a sandbox
+makes it read-only the run stops before it writes any clone. With no text for a clone and no record
+the run takes no lock and makes no folder.
 
 RECORD. ${LOCAL_CONTEXT_SYNC_STATE:-${XDG_STATE_HOME:-~/.local/state}/local-context-sync}/record.json
 maps each file's path below home to the hash of the tool's last write. It lives where no session's
@@ -45,16 +62,19 @@ other two locations, for tests.
 from __future__ import annotations
 
 import errno
+import fcntl
 import hashlib
 import json
 import os
 import stat
 import subprocess
 import sys
+import time
 
 NAME = "CLAUDE.local.md"
 MAX_LINES = 10
 PROG = "local-context-sync"
+LOCK_WAIT = 30.0
 
 
 def home_dir():
@@ -194,6 +214,14 @@ def is_clone_root(clone):
         raise GitFailed("the top level is %s, not the folder" % top)
 
 
+def git_dir(clone):
+    """The clone's absolute Git folder; `.git` may be a file in a worktree."""
+    p = git(clone, "rev-parse", "--absolute-git-dir")
+    if p.returncode != 0:
+        raise GitFailed("git rev-parse --absolute-git-dir failed")
+    return p.stdout.decode("utf-8", "replace").rstrip("\n")
+
+
 def is_tracked(clone):
     p = git(clone, "ls-files", "-z", "--", NAME)
     if p.returncode != 0:
@@ -212,6 +240,27 @@ def is_ignored(clone):
 
 def has_git_entry(clone):
     return os.path.isdir(clone) and os.path.lexists(os.path.join(clone, ".git"))
+
+
+def link_below_home(home, clone):
+    """The first folder on the way from home down to the clone (the clone included) that is a link."""
+    cur = home
+    for part in os.path.relpath(clone, home).split(os.sep):
+        cur = os.path.join(cur, part)
+        try:
+            if stat.S_ISLNK(os.lstat(cur).st_mode):
+                return cur
+        except OSError:
+            return None
+    return None
+
+
+def chezmoi_entry(clone):
+    """The name of an entry at the clone's root that marks a chezmoi source checkout, or None."""
+    for name in sorted(os.listdir(clone)):
+        if name.startswith(".chezmoi"):
+            return name
+    return None
 
 
 # --- the file ----------------------------------------------------------------------------------
@@ -252,34 +301,89 @@ def create(path, data):
         f.write(data)
 
 
-def rewrite_own(path, data, recorded):
-    """Replace the tool's own file in place, checking the hash on the open descriptor."""
-    fd = open_regular(path, os.O_RDWR)
-    with os.fdopen(fd, "r+b") as f:
-        if sha(f.read()) != recorded:
-            return False
-        f.seek(0)
-        f.truncate()
-        f.write(data)
-    return True
+def identity(st):
+    return (st.st_dev, st.st_ino)
+
+
+def rewrite_own(path, data, recorded, gitdir):
+    """Replace the tool's own file by a rename, so a swap between the check and the write is seen.
+
+    The new text goes to a temporary file in the clone's Git folder. Just before the rename the path
+    must still be the inode that was read, and that inode must still hold the recorded hash. Returns
+    False, with the file untouched, when either fails; the temporary file never outlives the call."""
+    fd = open_regular(path, os.O_RDONLY)
+    tmp = os.path.join(gitdir, "%s.%d.tmp" % (PROG, os.getpid()))
+    made = False
+    try:
+        with os.fdopen(fd, "rb") as f:
+            first = identity(os.fstat(f.fileno()))
+            if sha(f.read()) != recorded:
+                return False
+            tfd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | NOFOLLOW, 0o644)
+            made = True
+            with os.fdopen(tfd, "wb") as t:
+                t.write(data)
+            f.seek(0)
+            if sha(f.read()) != recorded or identity(os.lstat(path)) != first:
+                return False
+            os.replace(tmp, path)
+            made = False
+            return True
+    finally:
+        if made:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
 
 
 def remove_own(path, recorded):
+    """Unlink the tool's own file, unless the path no longer names the inode that was hashed."""
     fd = open_regular(path, os.O_RDONLY)
     with os.fdopen(fd, "rb") as f:
+        first = identity(os.fstat(f.fileno()))
         if sha(f.read()) != recorded:
+            return False
+        if identity(os.lstat(path)) != first:
             return False
     os.unlink(path)
     return True
 
 
 # --- one text ----------------------------------------------------------------------------------
+def refuse_clone(clone, path, rel, recorded, state, rec, why):
+    """Refuse a clone for `why`: remove the tool's own unchanged file first, then report. Always False."""
+    if state == "own":
+        try:
+            gone = remove_own(path, recorded)
+        except OSError as e:
+            fail_line(clone, "%s and removing the tool's file failed: %s" % (why, e))
+            return False
+        if gone:
+            del rec.files[rel]
+            rec.dirty = True
+            fail_line(clone, "%s; removed the tool's file" % why)
+            return False
+    fail_line(clone, "%s; nothing written" % why)
+    return False
+
+
 def sync_text(home, rel, data, rec):
     """Handle one text. Returns True on success, False on a failure (already reported)."""
     path = os.path.join(home, rel)
     clone = os.path.dirname(path)
     if not has_git_entry(clone):
         return True
+    link = link_below_home(home, clone)
+    if link:
+        fail_line(clone, "%s is a link, so the path may lead into another clone; nothing written" % link)
+        return False
+    recorded = rec.files.get(rel)
+    entry = chezmoi_entry(clone)
+    if entry:
+        return refuse_clone(clone, path, rel, recorded, classify(path, recorded), rec,
+                            "the clone holds %s, so it is a chezmoi source checkout and a file here "
+                            "would be deployed to the home folder" % entry)
     try:
         is_clone_root(clone)
         tracked = is_tracked(clone)
@@ -287,25 +391,12 @@ def sync_text(home, rel, data, rec):
     except GitFailed as e:
         fail_line(clone, "%s; nothing written" % e)
         return False
-    recorded = rec.files.get(rel)
     state = classify(path, recorded)
     if tracked:
         fail_line(clone, "Git tracks %s; left alone" % NAME)
         return False
     if not ignored:
-        if state == "own":
-            try:
-                gone = remove_own(path, recorded)
-            except OSError as e:
-                fail_line(clone, "Git does not ignore %s and removing the tool's file failed: %s" % (NAME, e))
-                return False
-            if gone:
-                del rec.files[rel]
-                rec.dirty = True
-                fail_line(clone, "Git does not ignore %s; removed the tool's file" % NAME)
-                return False
-        fail_line(clone, "Git does not ignore %s; nothing written" % NAME)
-        return False
+        return refuse_clone(clone, path, rel, recorded, state, rec, "Git does not ignore %s" % NAME)
     if state == "foreign":
         fail_line(clone, "%s is not the tool's file or was edited since the last write; left alone" % NAME)
         return False
@@ -315,9 +406,12 @@ def sync_text(home, rel, data, rec):
     try:
         if state == "none":
             create(path, data)
-        elif not rewrite_own(path, data, recorded):
+        elif not rewrite_own(path, data, recorded, git_dir(clone)):
             fail_line(clone, "%s changed while it was read; left alone" % NAME)
             return False
+    except GitFailed as e:
+        fail_line(clone, "%s; left alone" % e)
+        return False
     except OSError as e:
         fail_line(clone, "writing %s failed: %s" % (NAME, e))
         return False
@@ -336,11 +430,17 @@ def sync_gone(home, rel, rec):
     """A text left the folder: remove the tool's file if it is unchanged and untracked."""
     path = os.path.join(home, rel)
     clone = os.path.dirname(path)
-    if not has_git_entry(clone) or not os.path.lexists(path):
+    if not os.path.lexists(path):
         del rec.files[rel]
         rec.dirty = True
         return True
+    if not has_git_entry(clone):
+        return True          # the file stands but the clone is absent now: keep the entry
     recorded = rec.files[rel]
+    link = link_below_home(home, clone)
+    if link:
+        fail_line(clone, "its text left, but %s is a link; left alone" % link)
+        return False
     try:
         is_clone_root(clone)
         tracked = is_tracked(clone)
@@ -367,11 +467,44 @@ def sync_gone(home, rel, rec):
 
 
 def prune(home, rec):
+    """Drop an entry whose file is gone. An entry whose file stands stays, whatever became of its clone."""
     for rel in list(rec.files):
-        path = os.path.join(home, rel)
-        if not has_git_entry(os.path.dirname(path)) or not os.path.lexists(path):
+        if not os.path.lexists(os.path.join(home, rel)):
             del rec.files[rel]
             rec.dirty = True
+
+
+class LockFailed(Exception):
+    pass
+
+
+def take_lock(folder):
+    """Create the record's folder, then lock `record.lock` there for the rest of the run.
+
+    This also proves the folder is writable, so no clone is written when the record cannot be saved.
+    Returns the open file; closing it releases the lock."""
+    try:
+        wait = float(os.environ.get("LOCAL_CONTEXT_SYNC_LOCK_WAIT") or LOCK_WAIT)
+    except ValueError:
+        wait = LOCK_WAIT
+    try:
+        os.makedirs(folder, exist_ok=True)
+        f = open(os.path.join(folder, "record.lock"), "a")
+    except OSError as e:
+        raise LockFailed("cannot create the lock in %s: %s" % (folder, e))
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return f
+        except OSError as e:
+            if e.errno not in (errno.EAGAIN, errno.EACCES, errno.EWOULDBLOCK):
+                f.close()
+                raise LockFailed("cannot lock %s: %s" % (f.name, e))
+            if time.monotonic() >= deadline:
+                f.close()
+                raise LockFailed("another run holds the lock %s; waited %g s" % (f.name, wait))
+            time.sleep(0.1)
 
 
 # --- main --------------------------------------------------------------------------------------
@@ -396,16 +529,30 @@ def sync():
     except OSError as e:
         fail_line(folder, "cannot read the texts: %s; nothing done" % e)
         return 1
+    ok = True
+    for rel, why in refusals:
+        fail_line(rel, why)
+        ok = False
     rec = Record(state_dir())
+    # With no text for a clone and no record, there is nothing to write or remove: take no lock and
+    # make no folder.
+    if not (os.path.lexists(rec.path) or any(has_git_entry(os.path.dirname(os.path.join(home, r))) for r in texts)):
+        return 0 if ok else 1
+    try:
+        lock = take_lock(state_dir())
+    except LockFailed as e:
+        fail_line(state_dir(), "%s; nothing done" % e)
+        return 1
+    with lock:
+        return run_locked(home, texts, refusals, rec, ok)
+
+
+def run_locked(home, texts, refusals, rec, ok):
     try:
         rec.load()
     except (OSError, ValueError) as e:
         fail_line(rec.path, "cannot read the record: %s; nothing done" % e)
         return 1
-    ok = True
-    for rel, why in refusals:
-        fail_line(rel, why)
-        ok = False
     for rel in sorted(texts):
         try:
             ok = sync_text(home, rel, texts[rel], rec) and ok
