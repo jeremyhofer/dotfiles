@@ -63,6 +63,11 @@ nothing; it records that the tool was looked at. `tests/test-sandbox-grants.py` 
 that names a directory under `~/.local/state` or `~/.cache` with no row, so a new stateful tool is
 classified in the commit that adds it.
 
+A write row with `inSession = false` may also carry `keptOut = true`: a path that no session may hold a
+write entry over, such as the record a tool keeps for itself (the `local-context-sync` row is the one that
+does). `sandbox-grants check` reports only rows with `keptOut` (`EXPOSED`, below); a row without the field
+is never reported, whatever its `inSession`. The field is optional and is carried into the JSON copy.
+
 The apply turns the rows into three things:
 
 1. `dot_claude/modify_settings.json.tmpl` merges every in-session row into its array in
@@ -128,7 +133,7 @@ not read a launch file's `allowWrite`, the launch directory or a glob, and `sand
 ## Checking a machine
 
 ```sh
-sandbox-grants check    # exit 0 clean, 1 findings, 2 an input unreadable
+sandbox-grants check    # exit 0 nothing found in what it reads, 1 findings, 2 an input unreadable
 sandbox-grants list --all
 ```
 
@@ -136,15 +141,29 @@ sandbox-grants list --all
 
 - `MISSING`: an in-session grant is not in `~/.claude/settings.json`. Apply the base.
 - `NO DIR` (Linux): a granted directory does not exist, so its grant does nothing. Apply the base.
-- `EXPOSED`: a row that is not in a session (`inSession = false`, a write path) is equalled or covered
-  by a `sandbox.filesystem.allowWrite` entry in `~/.claude/settings.json` (`~/.local/state` covers
-  `~/.local/state/local-context-sync`), so a session can write what the row keeps out. Remove or narrow
-  the entry. An entry below the row's path does not cover it, and a path that another row grants to sessions is not
-  kept out. An entry with a glob covers everything below the
-  folders before its first wildcard segment (`~/.local/state/*` and `~/.local/**` both cover
-  `~/.local/state/x`); a trailing `/**` also covers the folder itself. A `//` prefix is an absolute path.
-  Both sides are compared as written and with symlinks resolved. Only the user settings are read, not a
-  seat's launch file.
+- `EXPOSED`: a row marked `keptOut = true` (a write path) is reached by a write entry in the user
+  settings (`~/.claude/settings.json`, or the `--settings` file). One line for each row, naming every
+  entry that reaches it; an entry reaches the path when it equals it, lies above it (`~/.local/state`
+  over `~/.local/state/local-context-sync`) or lies inside it (a file, or `~/.local/state/local-context-sync/*`).
+  The entries read are `sandbox.filesystem.allowWrite`, `permissions.allow` rules written `Edit(...)` and
+  `permissions.additionalDirectories`, all of which Claude Code uses as write roots. A sandbox entry
+  written relative is relative to the settings file's folder (`~/.claude` for the user settings); `~/`
+  is home; `/x` and `//x` are absolute, except in an Edit rule, where `/x` is relative to that folder
+  too. An Edit rule written bare or with `./`, a relative added directory and a bare `Edit` cannot be
+  resolved, because they depend on the working directory: the check reports each, naming the
+  reason, and does not pass it as safe. A `sandbox.filesystem.denyWrite` entry that equals or lies above the
+  whole path clears the row. A glob is matched component by component with `fleet-canonicals`' matcher
+  (`*`, `?`, `[...]`, `{a,b}` within a component, `**` across components; a trailing `/**` is the folder
+  before it, as on Linux), so `~/.local/state/claude-*` does not reach `~/.local/state/local-context-sync`
+  and `~/.local/state/*` does. Both sides are compared as written and with symlinks resolved. The tool
+  loads the matcher from the `fleet-canonicals` file next to it (or on `PATH`), and does not copy it.
+  Fix it where the settings are made: the domain's settings fragment or the base's data file, because
+  the apply overwrites `~/.claude/settings.json`.
+
+  What the check reads, exactly: the one user settings file. What it does not read: managed settings
+  (beyond the admin-required keys), a repository's settings files (except for `INERT`), a seat's launch
+  file, `--add-dir`, and any other source of a write root. A clean line does not speak for those; a
+  note under `check` repeats this. `overlay-doctor` counts an `EXPOSED` line with the others.
 - `INERT`: the sandbox is admin-required and a repository settings file the fleet record declares
   (`claudeLocalSettings`, `claudeDirSettings`) holds a grant, which Claude Code ignores. Move it to the
   fragment (every seat) or the seat's launch file (one seat).

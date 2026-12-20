@@ -1347,7 +1347,7 @@ def tier_w():
 # directory exists, and, where managed settings make the sandbox admin-required, which grants in a
 # repository's settings files Claude Code ignores (docs/reference/sandbox-grants.md). A count only,
 # never a path: run the tool for the lines. Silent when the tool or its grants copy is absent (the
-# base is not applied yet).
+# base is not applied yet). The count covers each finding kind: MISSING, NO DIR, INERT and EXPOSED.
 
 def tier_g():
     grants = os.environ.get("SANDBOX_GRANTS_FILE") or (HOME + "/.local/share/dotfiles/sandbox-grants.json")
@@ -1357,7 +1357,7 @@ def tier_g():
             note("OK          Tier G: every in-session sandbox grant the base declares is in "
                  "~/.claude/settings.json")
         elif rc == 1:
-            n = sum(1 for ln in lines_of(o) if re.match(r"(MISSING|NO DIR|INERT)", ln))
+            n = sum(1 for ln in lines_of(o) if re.match(r"(MISSING|NO DIR|INERT|EXPOSED)", ln))
             note("advisory    Tier G: %d sandbox-grant finding(s); run `sandbox-grants check` for each" % n)
         else:
             note("advisory    Tier G: sandbox-grants check could not read its inputs (exit %d); "

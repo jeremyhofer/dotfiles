@@ -286,7 +286,8 @@ Rules the merge imposes:
   `sandbox.excludedCommands` and `sandbox.network.allowedDomains` the merge joins the base's entries
   and the fragment's, base first, an entry both declare kept once, and the join replaces the live
   array. So list only this domain's own grants here, never the base's; a grant added by hand to the
-  live file is reverted on the next apply ([`sandbox-grants.md`](sandbox-grants.md)).
+  live file is reverted on the next apply ([`sandbox-grants.md`](sandbox-grants.md)). A write entry here that reaches a path the base data marks `keptOut`
+  (`~/.local/state/local-context-sync`) is reported by `sandbox-grants check` as `EXPOSED`; narrow it here.
 - **`permissions.deny` is joined with the base's.** The base denies the file tools every `.jsonl`
   file under `~/.claude/projects`, the session transcripts, which a resume loads. The merge joins
   the base's rules and the fragment's, base first, a rule both declare kept once, and the join

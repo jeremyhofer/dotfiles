@@ -20,6 +20,11 @@ What is held:
 * Every row is well formed, by the same rules the settings merge applies.
 * The JSON copy renders the data file's rows exactly; the apply step creates every in-session write
   directory and no other.
+* `sandbox-grants check`, kept-out paths: only a row with keptOut = true is reported (EXPOSED), once, with every
+  entry that reaches it, from sandbox.filesystem.allowWrite, Edit allow rules and added directories, relative
+  forms read against the settings file's folder, an unresolvable form a finding, a covering denyWrite
+  clearing it, an entry inside the path reported, a glob matched by fleet-canonicals' matcher; the shipped
+  data exposes none of its own rows; overlay-doctor counts the line.
 * `sandbox-grants check`: clean when the live settings hold every in-session row and each directory
   exists; a grant missing from the live file, a missing directory, an inert repository grant under a
   managed admin-required sandbox (from managed-settings.json or a managed-settings.d drop-in) are
@@ -144,12 +149,16 @@ def test_the_apply_step_refuses_a_path_outside_the_character_set(tmp_path):
 
 # --- sandbox-grants check --------------------------------------------------------------------------
 
-def row(tool, kind, value, in_session=True):
-    return {"tool": tool, "kind": kind, "value": value, "reason": "planted", "inSession": in_session}
+def row(tool, kind, value, in_session=True, kept_out=None):
+    r = {"tool": tool, "kind": kind, "value": value, "reason": "planted", "inSession": in_session}
+    if kept_out is not None:
+        r["keptOut"] = kept_out
+    return r
 
 
+# d is kept out of every session (keptOut); f is only classified (inSession false, no keptOut field).
 GRANTS = [row("a", "write", "~/.local/state/a"), row("b", "command", "tool-b *"), row("c", "host", "c.test:443"),
-          row("d", "write", "~/.local/state/d", False)]
+          row("d", "write", "~/.local/state/d", False, True), row("f", "write", "~/.local/state/f", False)]
 
 
 def settings_for(grants):
@@ -301,14 +310,181 @@ def test_a_symlinked_row_path_is_compared_by_its_real_path(tmp_path):
     assert p.returncode == 1 and "EXPOSED" in p.stdout, p.stdout + p.stderr
 
 
-def test_a_glob_below_the_row_path_is_not_reported(tmp_path):
-    p = Machine(tmp_path, settings=settings_granting("~/.local/state/d/seat*", "~/.local/state/d/**/x")).check()
+@pytest.mark.parametrize("entry", ["~/.local/state/d/seat*", "~/.local/state/d/**/x", "~/.local/state/d/*",
+                                   "~/.local/state/d/record.json", "~/.local/state/d/seat", "~/.local/state/d/s/**"])
+def test_an_entry_inside_a_kept_out_folder_is_reported(tmp_path, entry):
+    p = Machine(tmp_path, settings=settings_granting(entry)).check()
+    assert p.returncode == 1 and "EXPOSED" in p.stdout, p.stdout + p.stderr
+
+
+@pytest.mark.parametrize("entry", ["~/.local/state/dd", "~/.local/state/dd/**", "~/.local/state/claude-*",
+                                   "~/.local/state/d?", "~/.local/state/[ef]", "~/.local/state/{x,y}", "~/.local/share/**"])
+def test_an_entry_that_cannot_match_the_row_path_is_not_reported(tmp_path, entry):
+    p = Machine(tmp_path, settings=settings_granting(entry)).check()
     assert p.returncode == 0 and "EXPOSED" not in p.stdout, p.stdout + p.stderr
 
 
-def test_a_session_grant_below_a_row_kept_out_of_sessions_is_not_reported(tmp_path):
-    p = Machine(tmp_path, settings=settings_granting("~/.local/state/d/seat", "~/.local/state/dd")).check()
+@pytest.mark.parametrize("entry", ["~/.local/state/?", "~/.local/state/[d]", "~/.local/state/[a-e]", "~/.local/state/{d,x}"])
+def test_a_question_mark_bracket_or_brace_entry_that_matches_the_row_is_reported(tmp_path, entry):
+    p = Machine(tmp_path, settings=settings_granting(entry)).check()
+    assert p.returncode == 1 and "EXPOSED" in p.stdout, p.stdout + p.stderr
+
+
+# --- the sources the check reads: Edit rules, added directories, relative entries, denyWrite ----------
+
+def with_permissions(grants=GRANTS, allow=(), dirs=(), deny_write=(), allow_write=()):
+    s = settings_for(grants)
+    s["sandbox"]["filesystem"]["allowWrite"].extend(allow_write)
+    if deny_write:
+        s["sandbox"]["filesystem"]["denyWrite"] = list(deny_write)
+    if allow or dirs:
+        s["permissions"] = {"allow": list(allow), "additionalDirectories": list(dirs)}
+    return s
+
+
+@pytest.mark.parametrize("allow,dirs", [
+    (["Edit(~/.local/state/**)"], []),
+    (["Edit(~/.local/state/d)"], []),
+    (["Edit(//HOME/.local/state/d/**)"], []),
+    (["Edit(/home/.local/state/d)"], []),   # `/x` is relative to the settings file's root, the scratch folder here
+    ([], ["~/.local/state"]),
+    ([], ["//HOME/.local/state/d"]),
+], ids=["edit-glob", "edit-literal", "edit-double-slash", "edit-root-relative", "dir-tilde", "dir-absolute"])
+def test_an_edit_allow_rule_or_an_added_directory_over_a_kept_out_path_is_reported(tmp_path, allow, dirs):
+    m = Machine(tmp_path)
+    fix = lambda xs: [x.replace("HOME", str(m.home)[1:]) for x in xs]  # noqa: E731
+    m.settings.write_text(json.dumps(with_permissions(allow=fix(allow), dirs=fix(dirs))))
+    p = m.check()
+    lines = [x for x in p.stdout.splitlines() if x.startswith("EXPOSED")]
+    assert p.returncode == 1 and len(lines) == 1 and "~/.local/state/d" in lines[0], p.stdout + p.stderr
+
+
+@pytest.mark.parametrize("entry", ["../HOMEBASE/home/.local/state", "home/.local/state/d", "./home/.local/state/d/**",
+                                   "home/.local/st*"])
+def test_a_relative_sandbox_entry_is_read_against_the_settings_files_root(tmp_path, entry):
+    m = Machine(tmp_path)
+    m.settings.write_text(json.dumps(settings_granting(entry.replace("HOMEBASE", tmp_path.name))))
+    p = m.check()
+    assert p.returncode == 1 and "EXPOSED" in p.stdout, p.stdout + p.stderr
+
+
+def test_a_relative_sandbox_entry_that_lands_elsewhere_is_not_reported(tmp_path):
+    p = Machine(tmp_path, settings=settings_granting("../elsewhere", "work/.local/state")).check()
     assert p.returncode == 0 and "EXPOSED" not in p.stdout, p.stdout + p.stderr
+
+
+@pytest.mark.parametrize("allow,dirs", [(["Edit(*.md)"], []), (["Edit(./notes/**)"], []), (["Edit(docs)"], []),
+                                        (["Edit"], []), ([], ["relative/dir"])])
+def test_a_form_that_cannot_be_resolved_is_a_finding_that_says_so(tmp_path, allow, dirs):
+    m = Machine(tmp_path)
+    m.settings.write_text(json.dumps(with_permissions(allow=allow, dirs=dirs)))
+    p = m.check()
+    lines = [x for x in p.stdout.splitlines() if x.startswith("EXPOSED")]
+    assert p.returncode == 1 and len(lines) == 1 and "cannot be resolved" in lines[0], p.stdout + p.stderr
+
+
+def test_an_edit_rule_for_another_tool_or_a_deny_is_not_read_as_a_grant(tmp_path):
+    s = settings_for(GRANTS)
+    s["permissions"] = {"allow": ["Read(*.md)", "Bash(ls:*)"], "deny": ["Edit(~/.local/state/**)"]}
+    p = Machine(tmp_path, settings=s).check()
+    assert p.returncode == 0 and "EXPOSED" not in p.stdout, p.stdout + p.stderr
+
+
+@pytest.mark.parametrize("deny", [["~/.local/state/d"], ["~/.local/state/d/**"], ["~/.local/state"], ["//HOME/.local/state/d"],
+                                  ["home/.local/state/d"], ["~/.local/state/{d,x}"], ["~/.local/state/?"]])
+def test_a_deny_write_over_the_kept_out_path_clears_it(tmp_path, deny):
+    m = Machine(tmp_path)
+    deny = [x.replace("HOME", str(m.home)[1:]) for x in deny]
+    m.settings.write_text(json.dumps(with_permissions(allow_write=["~/.local/state"], allow=["Edit(~/.local/state/**)"],
+                                                      dirs=["~/.local/state"], deny_write=deny)))
+    p = m.check()
+    assert p.returncode == 0 and "EXPOSED" not in p.stdout, p.stdout + p.stderr
+
+
+@pytest.mark.parametrize("deny", [["~/.local/state/d/sub"], ["~/.local/state/d/*"], ["~/.local/state/x"], ["~/.local/state/d?"]])
+def test_a_deny_write_that_does_not_cover_the_whole_path_clears_nothing(tmp_path, deny):
+    p = Machine(tmp_path, settings=with_permissions(allow_write=["~/.local/state"], deny_write=deny)).check()
+    assert p.returncode == 1 and "EXPOSED" in p.stdout, p.stdout + p.stderr
+
+
+def test_a_row_is_reported_once_with_every_entry_that_covers_it(tmp_path):
+    s = with_permissions(allow_write=["~/.local/state", "~/.local/state/d"], allow=["Edit(~/.local/state/**)"], dirs=["~/.local"])
+    p = Machine(tmp_path, settings=s).check()
+    lines = [x for x in p.stdout.splitlines() if x.startswith("EXPOSED")]
+    assert p.returncode == 1 and len(lines) == 1, p.stdout
+    for part in ('sandbox.filesystem.allowWrite "~/.local/state"', 'allowWrite "~/.local/state/d"', "permissions.allow",
+                 "permissions.additionalDirectories"):
+        assert part in lines[0], lines[0]
+
+
+def test_the_exposed_line_says_where_the_entry_is_changed(tmp_path):
+    p = Machine(tmp_path, settings=settings_granting("~/.local/state")).check()
+    line = next(x for x in p.stdout.splitlines() if x.startswith("EXPOSED"))
+    assert "settings fragment" in line and "sandbox-grants.toml" in line and "overwrites" in line, line
+
+
+def test_the_clean_report_says_which_sources_were_read_and_which_were_not(tmp_path):
+    p = Machine(tmp_path).check()
+    assert p.returncode == 0, p.stdout + p.stderr
+    for part in ("checked in the user settings", "permissions.additionalDirectories", "not read", "managed settings",
+                 "launch file", "--add-dir"):
+        assert part in p.stdout, p.stdout
+
+
+# --- which rows are reported ---------------------------------------------------------------------------
+
+def test_only_a_row_marked_kept_out_is_reported(tmp_path):
+    (tmp_path / "one").mkdir()
+    p = Machine(tmp_path / "one", settings=settings_granting("~/.local/state/f")).check()
+    assert p.returncode == 0 and "EXPOSED" not in p.stdout, p.stdout + p.stderr
+    (tmp_path / "two").mkdir()
+    p = Machine(tmp_path / "two", settings=settings_granting("~/.local/state")).check()
+    lines = [x for x in p.stdout.splitlines() if x.startswith("EXPOSED")]
+    assert len(lines) == 1 and "(d)" in lines[0] and "(f)" not in lines[0], lines
+
+
+def test_the_same_path_with_a_trailing_slash_is_still_granted_to_sessions(tmp_path):
+    grants = GRANTS + [row("e", "write", "~/.local/state/d/")]
+    m = Machine(tmp_path, grants=grants, settings=settings_for(grants))
+    (m.home / ".local/state/d").mkdir()
+    p = m.check()
+    assert p.returncode == 0 and "EXPOSED" not in p.stdout, p.stdout + p.stderr
+
+
+@pytest.mark.parametrize("bad", [{"keptOut": "yes"}, {"keptOut": True, "inSession": True},
+                                 {"keptOut": True, "kind": "command", "value": "x *"}])
+def test_a_malformed_kept_out_field_is_exit_2(tmp_path, bad):
+    m = Machine(tmp_path)
+    m.grants.write_text(json.dumps(GRANTS + [{**row("x", "write", "~/.local/state/x", False), **bad}]))
+    p = m.check()
+    assert p.returncode == 2 and "keptOut" in p.stderr, (p.returncode, p.stdout, p.stderr)
+
+
+def test_the_shipped_data_marks_exactly_the_local_context_sync_row_and_exposes_none_of_its_own(tmp_path):
+    shipped = rows()
+    kept = [r for r in shipped if r.get("keptOut")]
+    assert [(r["tool"], r["value"]) for r in kept] == [("local-context-sync", "~/.local/state/local-context-sync")]
+    assert all(r["inSession"] is False and r["kind"] == "write" for r in kept)
+    m = Machine(tmp_path, grants=shipped, settings=settings_for(shipped))
+    p = m.check()
+    assert "EXPOSED" not in p.stdout and "checked in the user settings" in p.stdout, p.stdout + p.stderr
+
+
+def test_overlay_doctor_counts_an_exposed_line(tmp_path):
+    import importlib.machinery
+    import importlib.util
+    path = REPO / "setup" / "overlay-doctor"
+    loader = importlib.machinery.SourceFileLoader("overlay_doctor_under_test", str(path))
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("overlay_doctor_under_test", loader))
+    loader.exec_module(mod)
+    out = "MISSING  a\nNO DIR   b\nINERT    c\nEXPOSED  d\nEXPOSED  e\n"
+    seen = []
+    mod.which = lambda name: "/bin/sandbox-grants"
+    mod.isf = lambda p: True
+    mod.spawn = lambda argv, env=None, capture=True, merge_err=False: (1, out)
+    mod.note = seen.append
+    mod.tier_g()
+    assert any("5 sandbox-grant finding(s)" in n for n in seen), seen
 
 
 @pytest.mark.parametrize("dropin", [False, True], ids=["managed-settings.json", "managed-settings.d"])

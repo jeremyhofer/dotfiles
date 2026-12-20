@@ -83,13 +83,15 @@ it, and Claude Code saves each seat's approvals there.
 
 `sandbox-grants check` reads the deployed copy of the base's grants
 (`~/.local/share/dotfiles/sandbox-grants.json`), `~/.claude/settings.json` and the machine's managed
-settings. Exit 0 means every grant the base declares for a session is live. Each finding is one line:
+settings. Exit 0 means every grant the base declares for a session is live and no kept-out path is
+reached by a write entry in the user settings. It does not read managed settings' write entries, a repository's
+settings, a seat's launch file or `--add-dir`. Each finding is one line:
 
 | Line | Means | Do |
 | --- | --- | --- |
 | `MISSING` | a base grant is not in `~/.claude/settings.json` | apply the base, then re-run |
 | `NO DIR` | a granted directory does not exist (Linux), so the grant does nothing | apply the base (it creates them), then re-run |
-| `EXPOSED` | an `allowWrite` entry in the user settings equals or covers a path a row keeps out of sessions | remove or narrow the entry |
+| `EXPOSED` | a write entry in the user settings (`allowWrite`, an `Edit(...)` allow rule, an added directory) equals, covers or lies inside a path a row marks `keptOut`, or cannot be resolved | remove or narrow the entry in the fragment or the base data, not in the live file |
 | `INERT` | under an admin-required sandbox, a declared repository file holds a grant Claude Code ignores | move it to the fragment (every seat) or the seat's launch file (one seat), §3 |
 
 Exit 2 means an input is unreadable; its message names the file. `sh setup/overlay-doctor`

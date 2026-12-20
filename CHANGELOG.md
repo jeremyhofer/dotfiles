@@ -108,6 +108,25 @@ record key that is absolute was already refused; the check is now written once. 
 
 ---
 
+## 2026-12-20 (`sandbox-grants check` reports a write entry over a path kept out of sessions: EXPOSED; the data file gains `keptOut`)
+
+`sandbox-grants check` gains the finding `EXPOSED`. A write row in `.chezmoidata/sandbox-grants.toml` may
+now carry `keptOut = true`: a path no session may hold a write entry over. Only one row has it, the folder
+where `local-context-sync` keeps its record, `~/.local/state/local-context-sync` (`inSession` stays false,
+which still grants nothing). The check reports a row marked `keptOut` once, naming each entry in the user
+settings (`~/.claude/settings.json`) that equals, lies above or lies inside its path: a
+`sandbox.filesystem.allowWrite` entry, a `permissions.allow` rule `Edit(...)` or a
+`permissions.additionalDirectories` entry. A relative sandbox entry is read against the settings file's
+folder; a form it cannot resolve (an Edit rule written bare or with `./`) is reported too, not passed. A
+`sandbox.filesystem.denyWrite` entry over the whole path clears the row. Globs are matched with
+`fleet-canonicals`' matcher, which the tool loads from that file. It does not read managed settings, a
+repository's settings files (apart from INERT), a seat's launch file or `--add-dir`. `overlay-doctor` Tier G
+now counts `EXPOSED` lines. A machine whose user settings cover that folder (for example `~/.local/state`) now
+exits 1 from `sandbox-grants check`; narrow the entry in the domain's settings fragment, because the apply
+rewrites `~/.claude/settings.json`. No private-layer change is required. See `docs/reference/sandbox-grants.md`.
+
+---
+
 ## 2026-12-20 (the sandbox placeholder rule lists ten more `.claude/` names; ACTION if a private layer keeps its own copy)
 
 Claude Code 2.1.353 makes an empty read-only placeholder at ten more names under `.claude/` (`agents`,
@@ -196,8 +215,7 @@ stands, and holds a lock (`record.lock`) for the run. The lock also proves the r
 before any clone is written. The record of its writes is in `~/.local/state/local-context-sync/`.
 `context-footprint` now counts `CLAUDE.local.md` (and its imports) beside each `CLAUDE.md` in the chain, so
 a machine whose clones carry one reads a larger total. The base's own `.chezmoiignore` and the overlay
-skeleton's now list `CLAUDE.local.md`. `sandbox-grants check` gains the finding `EXPOSED`: an `allowWrite` entry in the user settings that equals or
-covers a write row kept out of sessions (the record's folder is one). It reads the user settings only. See `docs/reference/private-layer.md`.
+skeleton's now list `CLAUDE.local.md`. See `docs/reference/private-layer.md`.
 
 ---
 

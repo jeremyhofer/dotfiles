@@ -15,10 +15,21 @@ the rows to ~/.local/share/dotfiles/sandbox-grants.json, which this tool reads. 
      since the row was added, or something rewrote the file;
   2. on Linux, each in-session write path that does not exist: there a grant for a missing path has no
      effect (Claude Code's sandboxing page), and the apply creates them;
-  3. (EXPOSED) each row with kind write and inSession false, whose path a user-settings allowWrite entry
-     equals or lies above (after expanding ~): the row records a path no session may write, such as a
-     record a tool keeps for itself, and the entry lets a session write it. An entry below the row's
-     path does not cover it, and a path another in-session row grants is not kept out. Only the user settings are read; a seat's launch file is not;
+  3. (EXPOSED) each row marked keptOut = true (a write path no session may hold a write entry over, such as a
+     record a tool keeps for itself) that a write entry in the user settings equals, lies above or lies
+     inside, unless a sandbox.filesystem.denyWrite entry covers the whole path. A row without keptOut is
+     never reported, and inSession stays a classification that grants nothing. One line for each row, naming
+     every entry that reaches it. The entries read, all from the user settings (--settings, default
+     ~/.claude/settings.json): sandbox.filesystem.allowWrite, permissions.allow rules written Edit(...) and
+     permissions.additionalDirectories, which Claude Code all uses as write roots; sandbox.filesystem.denyWrite
+     clears. A path is resolved as Claude Code reads it: ~/ is home, // or / an absolute path, and a sandbox
+     entry written relative is relative to the settings file's folder; an Edit rule's /x is relative to that
+     folder too. A form this tool cannot resolve (an Edit rule written bare or with ./, an added directory
+     written relative, a bare Edit) is reported as EXPOSED too, with the reason, not passed as safe. A glob is
+     matched by fleet-canonicals' matcher (*, ?, [..], {a,b} within a component, ** across components),
+     loaded from that tool's file, not copied. NOT READ: managed settings (apart from the admin-required keys
+     below), any repository settings file under a sandbox that is not admin-required, a seat's launch file,
+     --add-dir, and every other source of a write root;
   4. where managed settings make the sandbox ADMIN-REQUIRED, each grant in a repository settings file
      the fleet record declares, which Claude Code then ignores (below).
 
@@ -40,7 +51,8 @@ $FLEET_RECORD (default ~/Devel/mani.yaml). No record, or no fleet-decl, skips th
     sandbox-grants list      the in-session rows, one per line: tool, kind, value
     sandbox-grants list --all  every row, with in-session or not
 
-Exit status: 0 nothing to report; 1 findings; 2 bad usage, or a file it must read is unreadable or
+Exit status: 0 nothing to report (for the kept-out check: none of the sources above reaches a keptOut row; the
+sources not read can still); 1 findings; 2 bad usage, or a file it must read is unreadable or
 malformed (the grants copy, the user settings, a managed file, the fleet record).
 
 Files: the grants copy at $SANDBOX_GRANTS_FILE, default ~/.local/share/dotfiles/sandbox-grants.json;
@@ -50,6 +62,8 @@ another copy. Python 3.9 standard library only.
 """
 
 import glob
+import importlib.machinery
+import importlib.util
 import json
 import os
 import platform
@@ -95,6 +109,11 @@ def row_problem(r):
             return "no %s" % k
     if not isinstance(r.get("inSession"), bool):
         return "inSession is not true or false"
+    if "keptOut" in r:
+        if not isinstance(r["keptOut"], bool):
+            return "keptOut is not true or false"
+        if r["keptOut"] and (r["inSession"] or r.get("kind") != "write"):
+            return "keptOut is true on a row that is in a session or is not a write path"
     v, kind = r["value"], r.get("kind")
     if kind == "write":
         if not WRITE_PATH.match(v) or ".." in v or "//" in v:
@@ -206,29 +225,148 @@ def repository_grants(data):
     return out
 
 
-def entry_covers(entry, value):
-    """True when an allowWrite entry lets a session write `value` (a ~/... path).
+def load_matcher():
+    """fleet-canonicals' module, loaded from its file for its glob matcher (brace_alts, place_forms,
+    glob_consumes, glob_matches, write_reach), which this tool reuses and does not copy. The tool's own
+    folder is tried first (the checkout's executable_ name, then the deployed one), then PATH."""
+    here = os.path.dirname(os.path.realpath(__file__))
+    for cand in (os.path.join(here, "fleet-canonicals"), os.path.join(here, "executable_fleet-canonicals"),
+                 shutil.which("fleet-canonicals")):
+        if cand and os.path.isfile(cand):
+            loader = importlib.machinery.SourceFileLoader("fleet_canonicals_matcher", cand)
+            mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("fleet_canonicals_matcher", loader))
+            loader.exec_module(mod)
+            return mod
+    raise Unreadable("the glob matcher is in fleet-canonicals, which is not next to this tool or on PATH")
 
-    A `//` prefix is an absolute path. An entry with a glob covers everything below its prefix, the
-    segments before the first one that holds a wildcard; a trailing `/**` also covers the prefix folder
-    itself, as the sandbox reads it. Both sides are compared as written and with symlinks resolved."""
-    if entry.startswith("//"):
-        entry = entry[1:]
-    entry = os.path.expanduser(entry)
-    if not entry.startswith("/"):
-        return False
-    parts = entry.split("/")
-    cut = next((i for i, seg in enumerate(parts) if re.search(r"[*?\[{]", seg)), None)
-    glob = cut is not None
-    prefix = "/".join(parts[:cut] if glob else parts).rstrip("/") or "/"
-    itself = not glob or parts[-1] == "**" and cut == len(parts) - 1
-    target = os.path.expanduser(value)
-    for pre, val in ((prefix, target), (os.path.realpath(prefix), os.path.realpath(target))):
-        if itself and val == pre:
-            return True
-        if val.startswith(pre.rstrip("/") + "/"):
-            return True
-    return False
+
+def norm_place(p):
+    return "/" + os.path.normpath(p).lstrip("/")
+
+
+def sandbox_place(raw, root):
+    """The absolute path a sandbox path entry names: ~/x is home, // or / an absolute path, anything else
+    relative to ROOT (the settings file's folder). Always resolvable."""
+    e = raw.strip()
+    if e == "~" or e.startswith("~/"):
+        return norm_place(os.path.expanduser("~") + e[1:])
+    if e.startswith("/"):
+        return norm_place("/" + e.lstrip("/"))
+    return norm_place(root + "/" + e)
+
+
+def edit_place(arg, root):
+    """The absolute path an Edit(...) rule's argument names, or None: //x absolute, ~/x under home, /x
+    relative to ROOT (the settings file's folder). A bare or ./ argument is relative to the working directory,
+    which a check cannot know."""
+    e = arg.strip()
+    if e.startswith("//"):
+        return norm_place("/" + e.lstrip("/"))
+    if e == "~" or e.startswith("~/"):
+        return norm_place(os.path.expanduser("~") + e[1:])
+    if e.startswith("/"):
+        return norm_place(root + e)
+    return None
+
+
+def string_list(settings, keys, a):
+    v = dig(settings, keys)
+    if v is None:
+        return []
+    if not isinstance(v, list):
+        raise Unreadable("the user settings %s hold %s that is not a list" % (home_path(a.settings), ".".join(keys)))
+    return v
+
+
+def write_roots(settings, a):
+    """(grants, denies, unresolved) from the user settings. A grant or deny is (source, entry as written,
+    absolute path, is a glob). An unresolved item is (source, entry as written, why)."""
+    root = os.path.dirname(os.path.abspath(a.settings))
+    fc = a.matcher
+    grants, denies, unresolved = [], [], []
+
+    def add(into, src, raw, place):
+        into.append((src, raw, place, any(ch in place for ch in fc.GLOB_CHARS)))
+
+    for src, keys, into in (("sandbox.filesystem.allowWrite", ("sandbox", "filesystem", "allowWrite"), grants),
+                            ("sandbox.filesystem.denyWrite", ("sandbox", "filesystem", "denyWrite"), denies)):
+        for e in string_list(settings, keys, a):
+            if isinstance(e, str) and e.strip():
+                add(into, src, e, sandbox_place(e, root))
+            elif into is grants:
+                unresolved.append((src, json.dumps(e), "is not a path string"))
+    for e in string_list(settings, ("permissions", "allow"), a):
+        m = re.match(r"^\s*Edit\s*(?:\((.*)\))?\s*$", e, re.S) if isinstance(e, str) else None
+        if not m:
+            continue
+        place = edit_place(m.group(1), root) if m.group(1) is not None and m.group(1).strip() else None
+        if place:
+            add(grants, "permissions.allow", e, place)
+        elif m.group(1) is None or not m.group(1).strip():
+            unresolved.append(("permissions.allow", e, "allows every path"))
+        else:
+            unresolved.append(("permissions.allow", e, "is relative to the working directory"))
+    for e in string_list(settings, ("permissions", "additionalDirectories"), a):
+        if isinstance(e, str) and e.strip() and (e.strip().startswith(("~/", "/")) or e.strip() == "~"):
+            add(grants, "permissions.additionalDirectories", e, sandbox_place(e, root))
+        else:
+            unresolved.append(("permissions.additionalDirectories", e if isinstance(e, str) else json.dumps(e),
+                               "is relative to the working directory"))
+    return grants, denies, unresolved
+
+
+def reaches(fc, entry, is_glob, path):
+    """True when the write entry ENTRY (an absolute path, or a glob) equals PATH, lies above it or lies
+    inside it: the matcher's write_reach, which compares as written and with symlinks resolved."""
+    return fc.write_reach((entry, None, is_glob), (path, None, False)) is not None
+
+
+def denies_all(fc, entry, is_glob, path):
+    """True when the denyWrite entry ENTRY equals PATH or lies above it, so nothing at or under PATH is writable."""
+    ls = fc.place_forms(path, False)
+    return any(fc.glob_matches(w, l[:k]) for w in fc.place_forms(entry, is_glob) for l in ls for k in range(len(l) + 1))
+
+
+def exposed(a, rows, settings):
+    """The EXPOSED lines, and the sources note, for the rows marked keptOut."""
+    kept = [r for r in rows if r.get("keptOut")]
+    if not kept:
+        return [], None
+    a.matcher = load_matcher()
+    fc = a.matcher
+    grants, denies, unresolved = write_roots(settings, a)
+    at = home_path(a.settings)
+
+    def place(r):
+        return norm_place(os.path.expanduser(r["value"]))
+
+    lines, open_rows, seen = [], [], set()
+    for r in kept:
+        path = place(r)
+        # A path another row grants to sessions on purpose is not kept out of them.
+        if any(o["kind"] == "write" and o["inSession"] and place(o) == path for o in rows):
+            continue
+        if path in seen:
+            continue
+        seen.add(path)
+        if any(denies_all(fc, e, g, path) for _, _, e, g in denies):
+            continue
+        open_rows.append(r)
+        hits = ["%s %s" % (src, json.dumps(raw)) for src, raw, e, g in grants if reaches(fc, e, g, path)]
+        if hits:
+            lines.append("EXPOSED  %s (%s) is kept out of sessions, but %s holds %s, which reach it; remove or narrow the entry "
+                         "where the settings are made (the domain's settings fragment, or the base's "
+                         ".chezmoidata/sandbox-grants.toml), because the apply overwrites %s"
+                         % (r["value"], r["tool"], at, "; ".join(hits), at))
+    if open_rows:
+        for src, raw, why in unresolved:
+            lines.append("EXPOSED  %s %s in %s %s and cannot be resolved here, so it may reach a path kept out of sessions (%s); "
+                         "write it as a ~/ or // path"
+                         % (src, raw, at, why, ", ".join(r["value"] for r in open_rows)))
+    note = ("kept-out path(s) (%d) checked in the user settings %s; read sandbox.filesystem.allowWrite and denyWrite, "
+            "permissions.allow Edit rules and permissions.additionalDirectories; not read: managed settings, repository settings "
+            "files, a seat's launch file, --add-dir, any other source" % (len(kept), at))
+    return lines, note
 
 
 def cmd_check(a):
@@ -243,16 +381,8 @@ def cmd_check(a):
         if r["value"] not in have:
             findings.append("MISSING  %s grant %s (%s) is not in %s sandbox.%s; apply the base (chezmoi apply)"
                             % (r["kind"], r["value"], r["tool"], home_path(a.settings), ".".join(ARRAYS[r["kind"]])))
-    granted = [e for e in dig(settings, ("sandbox", "filesystem", "allowWrite")) or [] if isinstance(e, str)]
-    for r in rows:
-        # A path another row grants to sessions on purpose is not kept out of them.
-        if r["kind"] == "write" and not r["inSession"] and not any(
-                o["kind"] == "write" and o["inSession"] and o["value"] == r["value"] for o in rows):
-            for e in granted:
-                if entry_covers(e, r["value"]):
-                    findings.append("EXPOSED  %s (%s) is kept out of sessions, but %s sandbox.filesystem.allowWrite holds %s, "
-                                    "which covers it; remove or narrow that entry"
-                                    % (r["value"], r["tool"], home_path(a.settings), e))
+    exposed_lines, exposed_note = exposed(a, rows, settings)
+    findings += exposed_lines
     if platform.system() == "Linux":
         seen = set()
         for r in live_rows:
@@ -262,7 +392,7 @@ def cmd_check(a):
                     findings.append("NO DIR   %s (%s) does not exist, so its grant has no effect; apply the base, which creates it"
                                     % (r["value"], r["tool"]))
     reasons = admin_required(a.managed_dir)
-    notes = []
+    notes = [exposed_note] if exposed_note else []
     if reasons:
         notes.append("the sandbox is admin-required: " + "; ".join(reasons))
         if a.no_repos:

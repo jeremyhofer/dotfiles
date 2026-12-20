@@ -19,6 +19,11 @@
 # needs the grant; false when only a hook, a timer, a user service, the apply or a person at a
 # terminal writes there. A false row grants nothing; it records that the tool was classified, so a
 # stateful tool with no row is one nobody has looked at yet.
+# keptOut (optional, true or false; absent is false): true on a write row that no session may hold a
+# write entry over, such as a record a tool keeps for itself. Only a row with inSession = false can
+# carry it. `sandbox-grants check` reports (EXPOSED) a user-settings write entry that equals, lies
+# above or lies inside such a path, unless a sandbox.filesystem.denyWrite entry covers it. A row
+# without keptOut is never reported, whatever its inSession. The JSON copy carries the field.
 #
 # WHY HERE AND NOT IN A DOMAIN'S FRAGMENT. A tool shipped by this base must work in a sandboxed
 # session on every machine, whatever its private layer declares. And the user settings are the
@@ -44,6 +49,7 @@ kind = "write"
 value = "~/.local/state/local-context-sync"
 reason = "The record of the CLAUDE.local.md files the tool wrote, each with the hash of its last write. No session is granted it, on purpose: a session that could write the record could pass its own edit off as the tool's. The tool runs from the apply, outside every sandbox."
 inSession = false
+keptOut = true
 
 [[sandboxGrants]]
 tool = "fleet-canonicals"
