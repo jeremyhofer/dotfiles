@@ -1,6 +1,6 @@
 ---
 name: writing-zsh-commands
-description: LOAD THIS BEFORE WRITING ANY SHELL COMMAND ON THIS MACHINE. The shell is zsh, not bash, and the differences fail SILENTLY — wrong output, not an error. Do NOT skip it because the command "looks simple" or because the shell is incidental to some larger task: the traps fire on one-liners (a glob that matches nothing, a loop over a variable, a `local` parameter named `path`, a directory whose name starts with `-`) and typically return an empty result, a zero count, or a false success rather than failing. If you are about to run Bash, this applies. Also use when a command fails with "no matches found", "bad option", "parse error near", or "command not found" for a tool that plainly exists (usually PATH clobbered by a variable named `path`), "Blocked: sleep", a command that hangs after its jobs have finished, or when a command "worked" but returned nothing, matched nothing, counted zero, or reported success it should not have.
+description: 'LOAD THIS BEFORE WRITING ANY SHELL COMMAND ON THIS MACHINE. The shell is zsh, not bash, and the differences fail SILENTLY — wrong output, not an error. Do NOT skip it because the command "looks simple" or because the shell is incidental to some larger task: the traps fire on one-liners (a glob that matches nothing, a loop over a variable, a `local` parameter named `path`, a directory whose name starts with `-`) and typically return an empty result, a zero count, or a false success rather than failing. If you are about to run Bash, this applies. Also use when a command fails with "no matches found", "bad option", "parse error near", or "command not found" for a tool that plainly exists (usually PATH clobbered by a variable named `path`), "Blocked: sleep", a command that hangs after its jobs have finished, or when a command "worked" but returned nothing, matched nothing, counted zero, or reported success it should not have.'
 ---
 
 # Writing shell commands under zsh
@@ -200,6 +200,8 @@ not an alias; `whence -w <name>` says what a name is. Full text: `references/ali
 writable scratch directory in `$TMPDIR`; write there (`"$TMPDIR/out.txt"`), and pass it to tools that
 take a temp-directory flag. The most frequent trap here, and avoidable. A background job's launch
 text may name `$CLAUDE_JOB_DIR/tmp`; the sandbox refuses that folder too, so use `$TMPDIR` there.
+A redirect into a refused folder fails before its command starts, so `cmd > "$CLAUDE_JOB_DIR/tmp/log"`
+runs nothing at all. A step after it on the same line can still exit 0, so the run reads as a pass.
 
 ## 15. LOUD — prose inside single quotes ends at its first apostrophe
 
@@ -227,6 +229,14 @@ the tool's own `status` verb. Full text: `references/waiting.md`.
 Auto mode refuses `rm -rf $B/build` ("Dangerous rm operation on possibly-empty variable path"); do not
 argue with it. Prefer not deleting (a fresh name per run), else a literal path, else `"${B:?}/…"`.
 `set -u` does not cover an empty variable. Full text, with the lost-edit tip: `references/remote-and-rm.md`.
+
+## 19. SILENT — a failed `cd` does not stop the next command
+
+Join a `cd` to the command after it with `&&`: `cd /path/to/repo && git merge …`. Under the Bash
+tool's shell, `set -e` did not stop the next command after a failed `cd`. Three merges then ran in
+the wrong checkout. LOUD, its twin: a `cd` to a glob or a variable (`cd $DIR`, `cd */build`) is
+refused by the deny-rule guard as "a cd whose target cannot be resolved". Use the absolute path in
+the command itself instead: `git -C /path/to/repo …`, or the path as an argument.
 
 ## How you can tell it went wrong
 

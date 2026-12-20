@@ -34,6 +34,16 @@ order). Where the machine has a skill for alerts or for CI runs, use it for thos
   fleet-canonicals request <up|down|refresh|resume> <seat> --reason "<why>" [--message "<text>" | --message-file <path>]
   ```
 
+- **A new seat's first start** is `request init`, not `request up`: `up` refuses a seat with no handoff, and a seat
+  that has never launched has none. Give it the kickoff it was set up from:
+
+  ```sh
+  fleet-canonicals request init <seat> --handoff <path> --reason "<why>"
+  ```
+
+  The runner runs `init --up --handoff <path>`. The kickoff must sit inside a handoff tree, committed where it is in
+  git.
+
 - **An order at a start** goes in `--message` of `request up`, `request refresh` or `request resume`, or in a file given
   as `--message-file <path>`, which spares the shell quoting. It is for one seat and runs to at most 40 lines and 6,000
   characters; a longer one is refused, so commit the text and name its path in the order. The seat sees it above its

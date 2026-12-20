@@ -25,6 +25,10 @@ machine where Claude Code's hooks are not available, has none of them.
   it, and in a bare container the default branch's directory is itself a worktree, so a sibling
   cannot be created there either (`could not create leading directories … Read-only file system`).
   Use EnterWorktree by name, or a subagent with `isolation: "worktree"`.
+- **Push a new branch with `git push origin <branch>`, without `-u`.** `.git/config` is read-only,
+  so `-u` pushes the branch and then fails to write its upstream key. `git branch -d` warns the same
+  way, because it cannot drop the branch's section from `.git/config`. The branch is deleted all the
+  same. Leave the section; it does no harm.
 - **Protected paths show as untracked files.** The sandbox mounts empty placeholders over paths it
   protects (settings files, shell profiles and similar), and git lists them as untracked. A session
   killed mid-command leaves them on disk as real empty files, outside any sandbox; from a normal
@@ -45,6 +49,10 @@ machine where Claude Code's hooks are not available, has none of them.
   (`git worktree remove`, `wt remove`), so a session never runs one, ExitWorktree's `remove`
   included, and `claude-worktree-hook` refuses every form. The removal is the person's step, in their
   own terminal: run `worktree-removable` and hand its commands to your program manager.
+- **Write a document that names a removal command with the Write tool.** `claude-worktree-hook`
+  reads a Bash command's text, so a heredoc or an `echo` that holds `wt remove` or
+  `git worktree remove` is refused, as if it ran the removal. The Write and Edit tools pass no
+  command text through the hook.
 - **Claude Code's own sandbox note is right here.** Its always-on text says `git worktree remove`
   fails in the sandbox and to give the person the command. The base sets up no exception, so that
   holds: removing the worktree is never the session's step.

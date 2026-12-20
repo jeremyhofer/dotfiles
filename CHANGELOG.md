@@ -32,6 +32,24 @@ Entries are newest first.
 
 ---
 
+## 2026-12-20 (a commit that edits a slow suite's own tests runs that suite; seven skill lines from the friction list)
+
+Nothing to do after the apply. The commit hook's `apply-suites.py check` ran the fast tier only, so a
+commit that changed only a slow suite's own file passed without running it. It now runs a slow suite
+whose own file is staged (`tests/test-x.py`, project `suite-x`), and says so in one line. When Nx
+cannot list the slow suites, that suite is left to `land`, as before, and a line says so.
+
+The skills gain lines for faults that sessions met more than once:
+- `working-in-worktrees`: push a new branch without `-u`, and write a document that names a removal
+  command with the Write tool.
+- `writing-zsh-commands`: a redirect into a refused folder runs nothing; join a `cd` to its next
+  command with `&&`; use an absolute path in place of a `cd` to a glob or a variable.
+- `fleet-messaging`: after a seat's refresh, send to the `from` address of its latest message; type
+  no time into a message.
+- `running-the-fleet`: a new seat's first start is `request init <seat> --handoff <path>`.
+
+---
+
 ## 2026-12-20 (a presence mark refuses a seat's refresh or stop while the human is in that seat)
 
 Nothing to do after the apply. No private layer supplies anything new, and no session gains access. A seat

@@ -49,8 +49,10 @@ A new machine's sessions start before its director does. Until `ListAgents` (or 
 
 ## 3. How to send (messaging mode)
 
-- **Find the address with `ListAgents`.** The name is the address. On the first message of a new exchange, qualify the name with the reference `ListAgents` shows, because a name can have recently changed hands. Later messages in the exchange may use the bare name.
+- **Find the address with `ListAgents`.** The name is the address. On the first message of a new exchange, qualify the name with the reference `ListAgents` shows now. A name can pass to a new session at a refresh. The exchange's next messages may use the bare name.
 - **To reply, copy the incoming message's `from` as your `to`.**
+- **After a seat's refresh, send to the `from` address of its latest message.** During a refresh two sessions can hold one name, and a reference or address from before it no longer resolves. If the new session has sent nothing yet, list again and qualify the name with the reference shown now.
+- **Type no time into a message.** A typed time can run ahead of the clock. The receiver cites the arrival time its hook prints, as "received HH:MM". A record keeps a time read from `date`. The human's quoted words keep the times the human gave.
 - **Make the first line self-contained, and put what you need in it.** The receiving human sees only the first line until they expand it. Say what this is, what you need back, and whether it blocks anything. Write about one subject, and say which register entry it belongs to.
 - **Send the text itself.** An `@path` attaches nothing on the receiving side.
 - **If you need nothing back, say "No reply needed".**
