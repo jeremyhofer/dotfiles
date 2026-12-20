@@ -1011,9 +1011,10 @@ def test_help_names_no_other_verb(box):
 
 
 def test_the_published_texts_state_the_residual_and_the_refusals():
-    for rel in ("dot_claude/tooling-reference.md", "CHANGELOG.md"):
+    # The changelog is read from the tool's own entry, by its heading: a later entry may name the tool too.
+    for rel, mark in (("dot_claude/tooling-reference.md", "machine-log"), ("CHANGELOG.md", "(`machine-log`:")):
         text = (REPO / rel).read_text()
-        i = text.index("machine-log")
+        i = text.index(mark)
         part = text[i:i + 4000]
         assert "any unit kind" not in part, rel
         assert "residual" in part.lower() and ".slice" in part and "dropped" in part, rel

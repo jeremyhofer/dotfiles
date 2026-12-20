@@ -289,6 +289,7 @@ kind = "write"
 value = "~/.local/state/machine-log"
 reason = "Its call log, one line per call. Only the tool writes it, and the tool runs outside the sandbox (the machine-log command row). No session is granted it, so a session cannot edit or empty the record of its own calls."
 inSession = false
+keptOut = true
 
 [[sandboxGrants]]
 tool = "sandbox-route-scan"

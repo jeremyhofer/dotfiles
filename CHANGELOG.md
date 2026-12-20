@@ -108,30 +108,38 @@ record key that is absolute was already refused; the check is now written once. 
 
 ---
 
-## 2026-12-20 (`sandbox-grants check` reports a write entry over a path kept out of sessions: EXPOSED; the data file gains `keptOut`)
+## 2026-12-20 (`sandbox-grants check` reports a write entry over a path kept out of sessions: EXPOSED; the data file gains `keptOut`; ACTION if the user settings reach a kept-out path)
 
 `sandbox-grants check` gains the finding `EXPOSED`. A write row in `.chezmoidata/sandbox-grants.toml` may
-now carry `keptOut = true`: a path no session may hold a write entry over. Only one row has it, the folder
-where `local-context-sync` keeps its record, `~/.local/state/local-context-sync` (`inSession` stays false,
-which still grants nothing). The check reports each kept-out path once, naming every row and every entry in
-the user settings (`~/.claude/settings.json`) that equals, lies above or lies inside it: a
-`sandbox.filesystem.allowWrite` entry, a `permissions.allow` rule `Edit(...)` or a
-`permissions.additionalDirectories` entry. A relative sandbox entry is read against the settings file's
-folder. A hit is cleared by its source: a `sandbox.filesystem.denyWrite` entry clears `allowWrite` hits only,
-and an `Edit(...)` deny in `permissions.deny` clears hits from every source; a deny clears only when its path
-is literal, or literal with a trailing `/**`, so a deny with any other wildcard clears nothing. A form it
-cannot resolve (an Edit rule written bare or with `./`, `Edit(~user/x)`, a relative added directory) is
-reported as its own EXPOSED line, naming the rule and the settings file, while a kept-out path remains that
-the form's source is not cleared for. Each key that opens every path is its own EXPOSED line too:
-`sandbox.enabled` false, `sandbox.filesystem.default` "allow", `sandbox.filesystem.disabled` true,
-`permissions.defaultMode` "bypassPermissions". Globs are matched with `fleet-canonicals`' matcher, which the
-tool loads from that file. It does not read the session's working directory (a write root), managed settings,
-a repository's settings files (apart from INERT), a seat's launch file or `--add-dir`, so a clean result
-speaks for the user settings only. `overlay-doctor` Tier G now counts `EXPOSED` lines, and `list --all` marks
-a kept-out row. A machine whose user settings cover that folder (for example `~/.local/state`) now exits 1
-from `sandbox-grants check`; narrow the entry in the domain's settings fragment, because the apply rewrites
-the arrays it declares in `~/.claude/settings.json`, and delete a `permissions.allow` rule from the live file
-too, because the apply only appends to that array. No private-layer change is required. See `docs/reference/sandbox-grants.md`.
+now carry `keptOut = true`: a path no session may hold a write entry over. Two rows have it: the folder
+where `local-context-sync` keeps its record, `~/.local/state/local-context-sync`, and the folder of
+`machine-log`'s call log, `~/.local/state/machine-log` (`inSession` stays false on both, which still grants
+nothing). The check reports each kept-out path once, naming every row and every entry in the user settings
+(`~/.claude/settings.json`) that equals, lies above or lies inside it: a `sandbox.filesystem.allowWrite`
+entry, a `permissions.allow` rule for a file tool (`Edit`, `Write`, `MultiEdit`, `NotebookEdit`) or a
+`permissions.additionalDirectories` entry. An in-session row of the base's data that reaches a kept-out
+path is reported too. A relative sandbox entry is read against the settings file's folder, and an empty
+`allowWrite` entry is skipped. A kept-out path that does not exist yet is also matched through the real
+path of its deepest existing parent, so a symlinked parent is followed. A hit is cleared by its source: a
+`sandbox.filesystem.denyWrite` entry clears `allowWrite` hits only, and an `Edit(...)` deny in
+`permissions.deny` clears hits from every source; a deny clears only when its path is literal, or literal
+with a trailing `/**`, so a deny with any other wildcard clears nothing. A form it cannot resolve (a
+file-tool rule written bare, with `./` or with one leading slash `/x`, `Edit(~user/x)`, a relative added
+directory) is reported as its own EXPOSED line, naming the rule and the settings file, while a kept-out
+path remains that the form's source is not cleared for. Each key that opens every path is its own EXPOSED
+line too: `sandbox.enabled` false, `sandbox.filesystem.default` "allow", `sandbox.filesystem.disabled`
+true, `permissions.defaultMode` "bypassPermissions". Globs are matched with `fleet-canonicals`' matcher,
+which the tool loads from that file; when that file is missing or does not load, the other lines still
+print and the check exits 2. It does not read `sandbox.excludedCommands`, `sandbox.allowUnsandboxedCommands`,
+the session's working directory (a write root), managed settings, a repository's settings files (apart
+from INERT), a seat's launch file or `--add-dir`, so a clean result speaks for the user settings only.
+`overlay-doctor` Tier G now counts `EXPOSED` lines, and `list --all` marks a kept-out row.
+
+**ACTION if the user settings reach a kept-out path** (an entry such as `~/.local/state`, which makes
+`sandbox-grants check` print `EXPOSED` and exit 1): narrow the entry in the domain's settings fragment,
+because the apply rewrites the arrays it declares in `~/.claude/settings.json`. Delete a file-tool
+`permissions.allow` rule from the live file too, because the apply only appends to that array. A machine
+whose check prints no `EXPOSED` line has nothing to change. See `docs/reference/sandbox-grants.md`.
 
 ---
 

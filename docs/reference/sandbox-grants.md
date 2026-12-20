@@ -64,8 +64,8 @@ that names a directory under `~/.local/state` or `~/.cache` with no row, so a ne
 classified in the commit that adds it.
 
 A write row with `inSession = false` may also carry `keptOut = true`: a path that no session may hold a
-write entry over, such as the record a tool keeps for itself (the `local-context-sync` row is the one that
-does). `sandbox-grants check` reports only rows with `keptOut` (`EXPOSED`, below); a row without the field
+write entry over, such as the record a tool keeps for itself. Two rows carry it: the record of
+`local-context-sync` and the call log of `machine-log`. `sandbox-grants check` reports only rows with `keptOut` (`EXPOSED`, below); a row without the field
 is never reported, whatever its `inSession`. The field is optional and is carried into the JSON copy.
 
 The apply turns the rows into three things:
@@ -146,28 +146,38 @@ sandbox-grants list --all
   each path, naming every row that names it and every entry that reaches it; an entry reaches the path
   when it equals it, lies above it (`~/.local/state` over `~/.local/state/local-context-sync`) or lies
   inside it (a file, or `~/.local/state/local-context-sync/*`). The entries read are
-  `sandbox.filesystem.allowWrite`, `permissions.allow` rules written `Edit(...)` and
-  `permissions.additionalDirectories`, all of which Claude Code uses as write roots. A sandbox entry
-  written relative is relative to the settings file's folder (`~/.claude` for the user settings); `~/`
-  is home; `/x` and `//x` are absolute, except in an Edit rule, where `/x` is relative to that folder
-  too. A glob is matched component by component with `fleet-canonicals`' matcher
+  `sandbox.filesystem.allowWrite`, `permissions.allow` rules for a file tool (`Edit(...)`, `Write(...)`,
+  `MultiEdit(...)`, `NotebookEdit(...)`, the list `fleet-canonicals` keeps as `FILE_TOOLS`) and
+  `permissions.additionalDirectories`, all of which Claude Code uses as write roots. An in-session write
+  row of the base's data that reaches a kept-out path is reported too, before the apply and after it,
+  because a path cannot be both granted to sessions and kept out of them. A sandbox entry written relative
+  is relative to the settings file's folder (`~/.claude` for the user settings); `~/` is home; `/x` and
+  `//x` are absolute. In a file-tool rule `//x` is absolute and `/x` is unresolved (below). An empty
+  `allowWrite` entry names no path and is skipped. A glob is matched component by component with `fleet-canonicals`' matcher
   (`*`, `?`, `[...]`, `{a,b}` within a component, `**` across components; a trailing `/**` is the folder
   before it, as on Linux), so `~/.local/state/claude-*` does not reach `~/.local/state/local-context-sync`
-  and `~/.local/state/*` does. Both sides are compared as written and with symlinks resolved. The tool
+  and `~/.local/state/*` does. Both sides are compared as written and with symlinks resolved. A kept-out
+  path that does not exist yet is also compared through the real path of its deepest existing parent, so a
+  symlinked `~/.local/state` is followed. The tool
   loads the matcher from the `fleet-canonicals` file next to it (or on `PATH`), and does not copy it.
 
   **What clears a path, by the source of the hit.** A `sandbox.filesystem.denyWrite` entry clears the
-  `allowWrite` hits only: the file tools (Edit, Write) obey permission rules and not `denyWrite`, so an
-  Edit allow rule or an added directory still reaches the path. An `Edit(...)` deny rule in
+  `allowWrite` hits only: the file tools (Edit, Write, MultiEdit, NotebookEdit) obey permission rules and
+  not `denyWrite`, so a file-tool allow rule or an added directory still reaches the path. An `Edit(...)` deny rule in
   `permissions.deny` clears the hits from every source, because Claude Code also merges it into
   `denyWrite`. A deny clears only when it equals the path or lies above it and its path is literal, or
   literal with only a trailing `/**` (the same folder); on Linux no other wildcard works in `denyWrite`, so
   `~/.local/state/local-*` clears nothing. An Edit deny is written as `Edit(//abs/path/**)` or
-  `Edit(~/path)`.
+  `Edit(~/path)`. Only an `Edit(...)` deny clears: Claude Code applies an Edit rule to every tool that
+  edits files, so a deny for `Write`, `MultiEdit` or `NotebookEdit` alone leaves the other tools open and
+  clears nothing.
 
-  **Unresolved forms.** An Edit rule written bare or with `./`, a relative added directory (both depend on
-  the working directory), a bare `Edit` (every path), an `Edit(~user/x)` or sandbox entry naming another
-  user's home, and an entry that is not a string cannot be resolved here. Each is reported as its own
+  **Unresolved forms.** A file-tool rule written bare or with `./`, a relative added directory (both depend
+  on the working directory), a bare `Edit` or `Write` (every path), a file-tool rule written `/x`, an
+  `Edit(~user/x)` or sandbox entry naming another user's home, and an entry that is not a string cannot
+  be resolved here. A rule written `/x` is read against the settings file's folder by one reading and
+  against the project root by another, and Claude Code's behavior has not been confirmed for either, so
+  the check names it rather than pick one that could hide a hit. Each is reported as its own
   `EXPOSED` line, naming the rule, the user settings file it lives in and the reason, and is not passed as
   safe. These lines show while any kept-out path is not cleared for that rule's source: an `Edit(...)` deny
   over every kept-out path drops them, and a `denyWrite` drops only an unresolved `allowWrite` entry. To
@@ -182,14 +192,18 @@ sandbox-grants list --all
   the domain's settings fragment or the base's data file, because the apply overwrites the arrays it
   declares in `~/.claude/settings.json`. A `permissions.allow` rule: also delete it from the live file (and
   from the fragment's `ensureAllow` if it is listed), because the apply only appends to
-  `permissions.allow` and never removes a rule.
+  `permissions.allow` and never removes a rule. An in-session row of the base's data: change the row in
+  `.chezmoidata/sandbox-grants.toml`.
 
-  What the check reads, exactly: the one user settings file, with the managed admin-required keys. What it
-  does not read: the session's working directory (a write root of every session), managed settings
-  (beyond those keys), a repository's settings files (except for `INERT`), a seat's launch file,
-  `--add-dir`, and any other source of a write root. A clean result speaks for what is read only; a note
-  under `check` repeats this. `overlay-doctor` counts an `EXPOSED` line with the others. `list --all` marks
-  a `keptOut` row.
+  What the check reads, exactly: the one user settings file, with the managed admin-required keys, and the
+  base's own rows. What it does not read: `sandbox.excludedCommands` and `sandbox.allowUnsandboxedCommands`
+  in the user settings (a command run outside the sandbox can write any path the user can), the session's
+  working directory (a write root of every session), managed settings (beyond those keys), a repository's
+  settings files (except for `INERT`), a seat's launch file, `--add-dir`, and any other source of a write
+  root. A clean result speaks for what is read only; a note under `check` repeats this. `overlay-doctor`
+  counts an `EXPOSED` line with the others. `list --all` marks a `keptOut` row. When `fleet-canonicals`
+  is missing or does not load, the other lines still print, then a line on stderr says the kept-out check
+  could not run, and the exit status is 2.
 - `INERT`: the sandbox is admin-required and a repository settings file the fleet record declares
   (`claudeLocalSettings`, `claudeDirSettings`) holds a grant, which Claude Code ignores. Move it to the
   fragment (every seat) or the seat's launch file (one seat).

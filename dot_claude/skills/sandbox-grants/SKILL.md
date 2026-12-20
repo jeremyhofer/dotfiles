@@ -84,18 +84,20 @@ it, and Claude Code saves each seat's approvals there.
 `sandbox-grants check` reads the deployed copy of the base's grants
 (`~/.local/share/dotfiles/sandbox-grants.json`), `~/.claude/settings.json` and the machine's managed
 settings. Exit 0 means every grant the base declares for a session is live and, in the user settings
-only, no write entry or key reaches a kept-out path. It does not read the session's working directory (a
-write root), managed settings' write entries, a repository's settings, a seat's launch file or `--add-dir`,
-so it does not show that no session can write a kept-out path. Each finding is one line:
+only, no write entry or key reaches a kept-out path. It does not read `sandbox.excludedCommands` or
+`sandbox.allowUnsandboxedCommands` (a command run outside the sandbox writes anywhere), the session's
+working directory (a write root), managed settings' write entries, a repository's settings, a seat's
+launch file or `--add-dir`, so it does not show that no session can write a kept-out path. Each finding is one line:
 
 | Line | Means | Do |
 | --- | --- | --- |
 | `MISSING` | a base grant is not in `~/.claude/settings.json` | apply the base, then re-run |
 | `NO DIR` | a granted directory does not exist (Linux), so the grant does nothing | apply the base (it creates them), then re-run |
-| `EXPOSED` | a write entry in the user settings (`allowWrite`, an `Edit(...)` allow rule, an added directory) equals, covers or lies inside a path a row marks `keptOut`; or a form it cannot resolve; or a key that opens every path (`sandbox.enabled` false, `sandbox.filesystem.default` "allow" or `disabled` true, `permissions.defaultMode` "bypassPermissions") | an `allowWrite` entry or an added directory: change it in the fragment or the base data, because the apply overwrites those arrays. A `permissions.allow` rule: also delete it from the live file, because the apply only appends there. A `denyWrite` clears `allowWrite` hits only; an `Edit(...)` deny over the path (`//` or `~/`, literal or ending `/**`) clears every source |
+| `EXPOSED` | a write entry in the user settings (`allowWrite`, an allow rule for `Edit`, `Write`, `MultiEdit` or `NotebookEdit`, an added directory) or an in-session row of the base's data equals, covers or lies inside a path a row marks `keptOut`; or a form it cannot resolve (a file-tool rule written `/x` among them); or a key that opens every path (`sandbox.enabled` false, `sandbox.filesystem.default` "allow" or `disabled` true, `permissions.defaultMode` "bypassPermissions") | an `allowWrite` entry or an added directory: change it in the fragment or the base data, because the apply overwrites those arrays. A `permissions.allow` rule: also delete it from the live file, because the apply only appends there. A `denyWrite` clears `allowWrite` hits only; an `Edit(...)` deny over the path (`//` or `~/`, literal or ending `/**`) clears every source |
 | `INERT` | under an admin-required sandbox, a declared repository file holds a grant Claude Code ignores | move it to the fragment (every seat) or the seat's launch file (one seat), §3 |
 
-Exit 2 means an input is unreadable; its message names the file. `sh setup/overlay-doctor`
+Exit 2 means an input is unreadable; its message names the file. It also means the kept-out check could
+not run, because `fleet-canonicals` is missing or does not load; the other lines print first. `sh setup/overlay-doctor`
 (from the base's checkout) runs the same check as advisory Tier G and prints the count.
 
 A passing check proves the settings carry the grants, not that the refused command now works:

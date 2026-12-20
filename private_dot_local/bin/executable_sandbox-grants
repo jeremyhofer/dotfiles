@@ -20,22 +20,28 @@ the rows to ~/.local/share/dotfiles/sandbox-grants.json, which this tool reads. 
      inside, and is not cleared. A row without keptOut is never reported, and inSession stays a classification
      that grants nothing. One line for each path, naming every row and every entry that reaches it. The
      entries read, all from the user settings (--settings, default ~/.claude/settings.json):
-     sandbox.filesystem.allowWrite, permissions.allow rules written Edit(...) and
-     permissions.additionalDirectories, which Claude Code all uses as write roots. A path is resolved as
-     Claude Code reads it: ~/ is home, // or / an absolute path, and a sandbox entry written relative is
-     relative to the settings file's folder; an Edit rule's /x is relative to that folder too.
+     sandbox.filesystem.allowWrite, permissions.allow rules for a file tool (Edit, Write, MultiEdit,
+     NotebookEdit: fleet-canonicals' FILE_TOOLS) and permissions.additionalDirectories, which Claude Code all
+     uses as write roots. An in-session write row of the base's data that reaches a kept-out path is reported
+     too, before the apply as after it. A path is resolved as Claude Code reads it: ~/ is home, // or / an
+     absolute path, and a sandbox entry written relative is relative to the settings file's folder. An empty
+     allowWrite entry names no path and is skipped. A kept-out path is compared as written and, where a
+     parent on the way is a symlink, through the real path of its deepest existing parent.
      CLEARING, by the source of the hit. A sandbox.filesystem.denyWrite entry clears the hits from
-     allowWrite only; the file tools obey permission rules, not denyWrite, so an Edit allow rule or an
+     allowWrite only; the file tools obey permission rules, not denyWrite, so a file-tool allow rule or an
      added directory stays a hit. An Edit(...) deny rule in permissions.deny clears the hits from every
-     source, since Claude Code also merges it into denyWrite. A deny clears only when it equals the path or
-     lies above it and its path is literal, or literal with only a trailing /** (the same folder); any other
-     wildcard in a deny clears nothing, because on Linux no other wildcard works in denyWrite.
-     UNRESOLVED forms: an Edit rule written bare or with ./ (relative to the working directory), a bare Edit
-     (every path), an Edit(~user/x) or sandbox entry naming another user's home, an added directory written
-     relative, an entry that is not a string. Each is reported as EXPOSED, naming the rule and that it lives in
-     the user settings, with the reason; it shows only while a kept-out path remains that the forms' source is
-     not cleared for (an Edit deny over every kept-out path drops it, a sandbox denyWrite drops an allowWrite
-     form only). The remedy is to write it as a ~/ or // path, or an Edit deny over the kept-out path.
+     source, since Claude Code applies an Edit rule to every tool that edits files and also merges it into
+     denyWrite; a deny for Write, MultiEdit or NotebookEdit alone clears nothing. A deny clears only when it
+     equals the path or lies above it and its path is literal, or literal with only a trailing /** (the same
+     folder); any other wildcard in a deny clears nothing, because on Linux no other wildcard works in
+     denyWrite.
+     UNRESOLVED forms: a file-tool rule written bare or with ./ (relative to the working directory), a bare
+     Edit or Write (every path), a file-tool rule written /x (one reading takes it from the settings file's
+     folder, another from the project root, and neither is confirmed), an Edit(~user/x) or sandbox entry
+     naming another user's home, an added directory written relative, an entry that is not a string. Each
+     is reported as EXPOSED, naming the rule and that it lives in the user settings, with the reason; it shows
+     only while a kept-out path remains that the forms' source is not cleared for (an Edit deny over every
+     kept-out path drops it, a sandbox denyWrite drops an allowWrite form only). The remedy is to write it as a ~/ or // path, or an Edit deny over the kept-out path.
      KEYS THAT OPEN EVERY PATH, each its own EXPOSED line when present in the user settings and a keptOut row
      exists, whatever else clears: sandbox.filesystem.default "allow", sandbox.filesystem.disabled true,
      sandbox.enabled false, permissions.defaultMode "bypassPermissions".
@@ -43,10 +49,11 @@ the rows to ~/.local/share/dotfiles/sandbox-grants.json, which this tool reads. 
      fragment, or the base data), because the apply overwrites the arrays it declares. A permissions.allow
      rule: also delete it from the live file, because the apply only appends to permissions.allow and never
      removes a rule. A glob is matched by fleet-canonicals' matcher (*, ?, [..], {a,b} within a component, **
-     across components), loaded from that tool's file, not copied. NOT READ: the session's working directory
-     (a write root), managed settings (apart from the admin-required keys below), any repository settings
-     file under a sandbox that is not admin-required, a seat's launch file, --add-dir, and every other source
-     of a write root;
+     across components), loaded from that tool's file, not copied. NOT READ: sandbox.excludedCommands and
+     sandbox.allowUnsandboxedCommands in the user settings (a command run outside the sandbox can write any
+     path), the session's working directory (a write root), managed settings (apart from the admin-required
+     keys below), any repository settings file under a sandbox that is not admin-required, a seat's launch
+     file, --add-dir, and every other source of a write root;
   4. where managed settings make the sandbox ADMIN-REQUIRED, each grant in a repository settings file
      the fleet record declares, which Claude Code then ignores (below).
 
@@ -69,8 +76,10 @@ $FLEET_RECORD (default ~/Devel/mani.yaml). No record, or no fleet-decl, skips th
     sandbox-grants list --all  every row, with in-session or not, and `kept out of sessions` on a keptOut row
 
 Exit status: 0 nothing to report in what is read (for the kept-out check: none of the sources above reaches a
-keptOut row; the sources not read, the working directory among them, can still); 1 findings; 2 bad usage, or a file it must read is unreadable or
-malformed (the grants copy, the user settings, a managed file, the fleet record).
+keptOut row; the sources not read, the working directory among them, can still); 1 findings; 2 bad usage, or a
+file it must read is unreadable or malformed (the grants copy, the user settings, a managed file, the fleet
+record), or the kept-out check could not run because fleet-canonicals is missing or does not load (the other
+lines still print first).
 
 Files: the grants copy at $SANDBOX_GRANTS_FILE, default ~/.local/share/dotfiles/sandbox-grants.json;
 the user settings at ~/.claude/settings.json; the managed directory /etc/claude-code (Linux) or
@@ -100,6 +109,10 @@ USAGE = "usage: sandbox-grants check [--grants F] [--settings F] [--managed-dir 
 
 class Unreadable(Exception):
     pass
+
+
+class MatcherUnavailable(Unreadable):
+    """fleet-canonicals, whose matcher the kept-out check needs, is missing or cannot be loaded."""
 
 
 def home_path(p):
@@ -242,19 +255,31 @@ def repository_grants(data):
     return out
 
 
+MATCHER_NAMES = ("GLOB_CHARS", "FILE_TOOLS", "place_forms", "glob_matches", "write_reach")
+
+
 def load_matcher():
     """fleet-canonicals' module, loaded from its file for its glob matcher (brace_alts, place_forms,
-    glob_consumes, glob_matches, write_reach), which this tool reuses and does not copy. The tool's own
-    folder is tried first (the checkout's executable_ name, then the deployed one), then PATH."""
+    glob_consumes, glob_matches, write_reach) and its list of file tools (FILE_TOOLS), which this tool reuses
+    and does not copy. The tool's own folder is tried first (the deployed name, then the checkout's
+    executable_ one), then PATH. A file that is missing, fails to load or lacks one of MATCHER_NAMES is
+    MatcherUnavailable, which stops the kept-out check only."""
     here = os.path.dirname(os.path.realpath(__file__))
     for cand in (os.path.join(here, "fleet-canonicals"), os.path.join(here, "executable_fleet-canonicals"),
                  shutil.which("fleet-canonicals")):
         if cand and os.path.isfile(cand):
             loader = importlib.machinery.SourceFileLoader("fleet_canonicals_matcher", cand)
             mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("fleet_canonicals_matcher", loader))
-            loader.exec_module(mod)
+            try:
+                loader.exec_module(mod)
+            except (Exception, SystemExit) as e:  # a broken file must not end the run before the other lines print
+                raise MatcherUnavailable("fleet-canonicals at %s could not be loaded (%s: %s)"
+                                         % (home_path(cand), type(e).__name__, e))
+            lacks = [n for n in MATCHER_NAMES if not hasattr(mod, n)]
+            if lacks:
+                raise MatcherUnavailable("fleet-canonicals at %s lacks %s" % (home_path(cand), ", ".join(lacks)))
             return mod
-    raise Unreadable("the glob matcher is in fleet-canonicals, which is not next to this tool or on PATH")
+    raise MatcherUnavailable("the glob matcher is in fleet-canonicals, which is not next to this tool or on PATH")
 
 
 def norm_place(p):
@@ -272,18 +297,35 @@ def sandbox_place(raw, root):
     return norm_place(root + "/" + e)
 
 
-def edit_place(arg, root):
-    """The absolute path an Edit(...) rule's argument names, or None: //x absolute, ~/x under home, /x
-    relative to ROOT (the settings file's folder). A bare or ./ argument is relative to the working directory,
-    which a check cannot know."""
+def other_home(e):
+    e = e.strip()
+    return e.startswith("~") and e != "~" and not e.startswith("~/")
+
+
+ALLOWS_EVERY_PATH = "allows every path"
+ANOTHER_HOME = "names another user's home, which this check cannot resolve"
+CWD = "is relative to the working directory"
+ONE_SLASH = ("starts with one slash, which one reading takes from the settings file's folder and another from the "
+             "project root, and neither is confirmed")
+
+
+def edit_place(arg):
+    """(absolute path, None) for the argument of a file-tool rule such as Edit(...), or (None, why) when this
+    check cannot resolve it: //x is absolute and ~/x under home. An empty argument allows every path; /x is
+    relative to a folder that is not confirmed (ONE_SLASH); ~user/x is another user's home; a bare or ./
+    argument is relative to the working directory, which a check cannot know."""
     e = arg.strip()
+    if not e:
+        return None, ALLOWS_EVERY_PATH
     if e.startswith("//"):
-        return norm_place("/" + e.lstrip("/"))
+        return norm_place("/" + e.lstrip("/")), None
     if e == "~" or e.startswith("~/"):
-        return norm_place(os.path.expanduser("~") + e[1:])
+        return norm_place(os.path.expanduser("~") + e[1:]), None
+    if other_home(e):
+        return None, ANOTHER_HOME
     if e.startswith("/"):
-        return norm_place(root + e)
-    return None
+        return None, ONE_SLASH
+    return None, CWD
 
 
 def string_list(settings, keys, a):
@@ -297,19 +339,13 @@ def string_list(settings, keys, a):
 
 ALLOW_WRITE = "sandbox.filesystem.allowWrite"
 DENY_WRITE = "sandbox.filesystem.denyWrite"
-ANOTHER_HOME = "names another user's home, which this check cannot resolve"
-CWD = "is relative to the working directory"
 
 
-def other_home(e):
-    e = e.strip()
-    return e.startswith("~") and e != "~" and not e.startswith("~/")
-
-
-def edit_arg(e):
-    """The argument of an Edit(...) rule string: None when E is not an Edit rule, "" for a bare Edit."""
-    m = re.match(r"^\s*Edit\s*(?:\((.*)\))?\s*$", e, re.S) if isinstance(e, str) else None
-    return None if not m else (m.group(1) if m.group(1) is not None else "")
+def tool_arg(e, tools):
+    """The argument of a permission rule string for one of TOOLS (such as Edit(...)): None when E is not such
+    a rule, "" for a bare rule (Write, or Write())."""
+    m = re.match(r"^\s*(%s)\s*(?:\((.*)\))?\s*$" % "|".join(map(re.escape, tools)), e, re.S) if isinstance(e, str) else None
+    return None if not m else (m.group(2) if m.group(2) is not None else "")
 
 
 def write_roots(settings, a):
@@ -328,7 +364,9 @@ def write_roots(settings, a):
 
     for src, into in ((ALLOW_WRITE, grants), (DENY_WRITE, sb_denies)):
         for e in string_list(settings, tuple(src.split(".")), a):
-            if not (isinstance(e, str) and e.strip()):
+            if isinstance(e, str) and not e.strip():
+                continue  # an empty entry names no path, as fleet-canonicals reads it
+            if not isinstance(e, str):
                 if into is grants:
                     unresolved.append((src, json.dumps(e), "is not a path string"))
             elif other_home(e):
@@ -340,20 +378,21 @@ def write_roots(settings, a):
                     grants.append((src, e, place, any(ch in place for ch in fc.GLOB_CHARS)))
                 elif literal(place):
                     sb_denies.append((e, literal(place)))
+    # Every file tool's allow rule is a write root (fleet-canonicals' FILE_TOOLS: Edit, Write, MultiEdit,
+    # NotebookEdit). Only an Edit deny clears: Claude Code applies an Edit rule to every tool that edits files
+    # and merges an Edit deny into denyWrite; a deny for one other tool leaves the others open.
     for e in string_list(settings, ("permissions", "allow"), a):
-        arg = edit_arg(e)
+        arg = tool_arg(e, fc.FILE_TOOLS)
         if arg is None:
             continue
-        place = edit_place(arg, root) if arg.strip() else None
+        place, why = edit_place(arg)
         if place:
             grants.append(("permissions.allow", e, place, any(ch in place for ch in fc.GLOB_CHARS)))
-        elif not arg.strip():
-            unresolved.append(("permissions.allow", e, "allows every path"))
         else:
-            unresolved.append(("permissions.allow", e, ANOTHER_HOME if other_home(arg) else CWD))
+            unresolved.append(("permissions.allow", e, why))
     for e in string_list(settings, ("permissions", "deny"), a):
-        arg = edit_arg(e)
-        place = edit_place(arg, root) if arg and arg.strip() else None
+        arg = tool_arg(e, ("Edit",))
+        place = edit_place(arg)[0] if arg is not None else None
         if place and literal(place):
             edit_denies.append((e, literal(place)))
     for e in string_list(settings, ("permissions", "additionalDirectories"), a):
@@ -399,14 +438,16 @@ def exposed(a, rows, settings):
     def place(r):
         return norm_place(os.path.expanduser(r["value"]))
 
-    # One group for each path, however many rows name it. A path another row grants to sessions on purpose
-    # is not kept out of them.
+    # One group for each path, however many rows name it.
     groups = {}
     for r in kept:
-        if not any(o["kind"] == "write" and o["inSession"] and place(o) == place(r) for o in rows):
-            groups.setdefault(place(r), []).append(r)
+        groups.setdefault(place(r), []).append(r)
+    in_session = [o for o in rows if o["kind"] == "write" and o["inSession"]]
     lines, unresolved_rows = [], {}
     for path, rs in groups.items():
+        # The path as written and, where a parent on the way is a symlink, through the deepest existing parent's
+        # real path (the matcher resolves a path only when the whole of it exists).
+        forms = [path] + ([os.path.realpath(path)] if os.path.realpath(path) != path else [])
         # An Edit(...) deny clears a hit from every source, since Claude Code also merges it into denyWrite. A
         # sandbox denyWrite clears allowWrite hits only: an Edit allow rule or an added directory reaches the
         # path through the file tools, which obey permission rules and not denyWrite.
@@ -420,9 +461,21 @@ def exposed(a, rows, settings):
         for u in unresolved:
             if live(u[0]):
                 unresolved_rows.setdefault(u, []).extend(rs)
-        hits = [(src, raw) for src, raw, e, g in grants if live(src) and reaches(fc, e, g, path)]
-        if hits:
-            fixes = []
+        hits = [(src, raw) for src, raw, e, g in grants
+                if live(src) and any(reaches(fc, e, g, f) for f in forms)]
+        # An in-session row of the base's data that reaches the path grants it to every session once applied
+        # (an allowWrite entry, so a covering denyWrite clears it too); it is reported before the apply as well.
+        row_hits = [o for o in in_session
+                    if live(ALLOW_WRITE) and any(reaches(fc, place(o), False, f) for f in forms)]
+        if hits or row_hits:
+            fixes, held = [], []
+            if hits:
+                held.append("%s holds %s" % (at, "; ".join("%s %s" % (src, json.dumps(raw)) for src, raw in hits)))
+            if row_hits:
+                held.append("the base's grants data has %s"
+                            % "; ".join("in-session row %s %s" % (o["tool"], json.dumps(o["value"])) for o in row_hits))
+                fixes.append("change the in-session row in the base's .chezmoidata/sandbox-grants.toml, because a path "
+                             "cannot be both granted to sessions and kept out of them")
             if any(src != "permissions.allow" for src, _ in hits):
                 fixes.append("remove or narrow the entry where the settings are made (the domain's settings fragment, "
                              "or the base's .chezmoidata/sandbox-grants.toml), because the apply overwrites the arrays it "
@@ -431,10 +484,9 @@ def exposed(a, rows, settings):
                 fixes.append("delete the permissions.allow rule from %s itself (and from the fragment's ensureAllow, "
                              "if it is listed there), because the apply only appends to permissions.allow and never "
                              "removes a rule" % at)
-            lines.append("EXPOSED  %s (%s) is kept out of sessions, but %s holds %s, which %s it; %s"
-                         % (rs[0]["value"], ", ".join(r["tool"] for r in rs), at,
-                            "; ".join("%s %s" % (src, json.dumps(raw)) for src, raw in hits),
-                            "reaches" if len(hits) == 1 else "reach", "; ".join(fixes)))
+            lines.append("EXPOSED  %s (%s) is kept out of sessions, but %s, which %s it; %s"
+                         % (rs[0]["value"], ", ".join(r["tool"] for r in rs), " and ".join(held),
+                            "reaches" if len(hits) + len(row_hits) == 1 else "reach", "; ".join(fixes)))
     for (src, raw, why), rs in unresolved_rows.items():
         paths = []
         for r in rs:
@@ -448,11 +500,13 @@ def exposed(a, rows, settings):
         if dig(settings, keys) == bad and type(dig(settings, keys)) is type(bad):
             lines.append("EXPOSED  %s in the user settings %s, which opens every path to sessions, the kept-out path(s) "
                          "included (%s); remove it" % (what, at, ", ".join(r["value"] for r in kept)))
-    note = ("kept-out path(s) (%d) checked in the user settings %s; read sandbox.filesystem.allowWrite and denyWrite, "
-            "permissions.allow and permissions.deny Edit rules, permissions.additionalDirectories, and the keys that "
-            "open every path (sandbox.enabled, sandbox.filesystem.default and disabled, permissions.defaultMode); "
-            "not read: the session's working directory, which is a write root, managed settings, repository settings "
-            "files, a seat's launch file, --add-dir, any other source" % (len(kept), at))
+    note = ("kept-out path(s) (%d) checked in the user settings %s and the base's in-session rows; read "
+            "sandbox.filesystem.allowWrite and denyWrite, permissions.allow file-tool rules (%s), permissions.deny Edit "
+            "rules, permissions.additionalDirectories, and the keys that open every path (sandbox.enabled, "
+            "sandbox.filesystem.default and disabled, permissions.defaultMode); not read: sandbox.excludedCommands and "
+            "sandbox.allowUnsandboxedCommands (a command run outside the sandbox can write any path), the session's "
+            "working directory, which is a write root, managed settings, repository settings files, a seat's launch "
+            "file, --add-dir, any other source" % (len(kept), at, ", ".join(fc.FILE_TOOLS)))
     return lines, note
 
 
@@ -468,7 +522,12 @@ def cmd_check(a):
         if r["value"] not in have:
             findings.append("MISSING  %s grant %s (%s) is not in %s sandbox.%s; apply the base (chezmoi apply)"
                             % (r["kind"], r["value"], r["tool"], home_path(a.settings), ".".join(ARRAYS[r["kind"]])))
-    exposed_lines, exposed_note = exposed(a, rows, settings)
+    # A missing or broken matcher stops the kept-out check only: the other lines still print, then exit 2.
+    matcher_error = None
+    try:
+        exposed_lines, exposed_note = exposed(a, rows, settings)
+    except MatcherUnavailable as e:
+        exposed_lines, exposed_note, matcher_error = [], None, str(e)
     findings += exposed_lines
     if platform.system() == "Linux":
         seen = set()
@@ -500,6 +559,10 @@ def cmd_check(a):
         print("note: " + n)
     for f in findings:
         print(f)
+    if matcher_error:
+        print("sandbox-grants: the kept-out check could not run, so no EXPOSED line is shown: %s" % matcher_error,
+              file=sys.stderr)
+        return 2
     if findings:
         return 1
     print("sandbox-grants: every in-session grant (%d) is in %s" % (len(live_rows), home_path(a.settings)))
