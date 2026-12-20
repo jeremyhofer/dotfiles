@@ -864,6 +864,18 @@ them, and each has a seam. Both only report; neither refuses anything.
 `WRITING_LINT_CONFIG` overrides the Vale config path (the suites use it). Without Vale installed,
 `writing-lint` prints one line saying the check did not run, and the hook prints nothing.
 
+## Mutant tests: `tests/mutants.map`
+
+A mutant test replaces one piece of a tool's text in a copy and expects a suite to fail against it.
+`mutant-text-check` reads a repository's `tests/mutants.map` and refuses a mutant whose text is gone
+from its tool, without running a suite or a tool. Its `--help` has the line forms.
+
+- **Supplied by a repository.** A private layer that keeps mutant tests ships its own map, and runs
+  `mutant-text-check --root <its checkout>` from its own gate.
+- **The scan.** A `*.py` or `*.sh` beside the map that defines a mutant helper needs a line, a form
+  or `none <reason>`. A missing line fails the check.
+- **With no map** the check exits 2. A repository without mutant tests does not run it.
+
 ## Spelling (Neovim)
 
 nvim's spell files are `~/.config/nvim/spell/private.utf-8.add` (the domain's words) and

@@ -72,6 +72,7 @@ what it is for. **Before using one, read its `--help`**, or its entry in
   statistics) · `image-bump` (move a digest-pinned image behind a scan gate).
 - Build and test: `loop-time` (time a project's iteration loops reproducibly) · `seam-probe` (declared suites measuring tool and harness behavior no unit test reaches) · `verify-task-io`
   (does each cached Nx target declare its files) · `install-test-gate` (a test-suite commit gate) ·
+  `mutant-text-check` (refuses a mutant test whose planted text is gone from its tool) ·
   `launch-count` (process launches and forks a command causes, split tool and harness; Linux, needs `strace`;
   `--cost`: what one launch costs, any machine) ·
   `ui-shot` (headless render for visual review) · `sops-key-loader` (Linux: the machine's SOPS age

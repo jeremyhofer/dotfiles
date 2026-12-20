@@ -1,0 +1,15 @@
+# mutants.map -- where each test file keeps its mutants, and the tool each mutates, for
+# mutant-text-check (run by tests/test-mutant-text-check.py on every commit that touches one).
+# The tool's own help has the line forms in full; in short:
+#   <test file> <tool> <form> <selector> name=<template> find=<template> count=once|some
+#   <test file> none <reason>
+# A file under tests/ that defines a mutant helper and has no line here is refused, so a new
+# mutant test is never skipped in silence.
+
+# (id, what it breaks, find, replace, the test that must fail): make_mutant needs the find once.
+tests/test-image-bump.py                private_dot_local/bin/executable_image-bump                list MUTANTS name={0} find={2} count=once
+tests/test-fleet-canonicals-requests.py private_dot_local/bin/executable_fleet-canonicals-queue    list MUTANTS name={0} find={2} count=once
+# mutant(tmp, name, anchor, inserted): asserts the anchor occurs once.
+tests/test-mise-fleet-trust.py          private_dot_local/bin/executable_mise-fleet-trust          call mutant name={1} find={2} count=once
+# mutant <label> <tag> [args]: sed "s/bad $tag /: /g", so the tag's text must be there at least once.
+tests/test-publish-check.sh             setup/publish-check                                        sh mutant name={0} find='bad {1} ' count=some

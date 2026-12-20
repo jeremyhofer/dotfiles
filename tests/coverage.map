@@ -112,6 +112,8 @@ tree test-tooling-inventory.sh  private_dot_local/bin/**
 tree test-repo-hygiene.sh       **
 tree test-coverage-map.py      **
 tree test-no-new-shell.py       private_dot_local/bin/** tests/**
+# Its scan for a test file that defines a mutant helper with no line in tests/mutants.map reads them all.
+tree test-mutant-text-check.py  tests/*.py tests/*.sh
 # chezmoi run against the whole source (a scratch copy of it, or the checkout itself) reads every
 # file it does not ignore, so these verdicts can change with any of them (verify-task-io, nightly,
 # measured 376, 376 and 306 of 383 tracked files read on 2026-11-17). All three run in about 6 s
@@ -293,6 +295,7 @@ test-nx-suites.sh                   tools/nx/suites.js nx.json tests/coverage.ma
 # file list (tools/nx/suites.js, READS_TRACKED_LIST), so it re-runs when one is added.
 test-npm-registry.py               package.json package-lock.json
 test-no-new-shell.py                tests/shell-allowlist.txt
+test-mutant-text-check.py           private_dot_local/bin/executable_mutant-text-check tests/mutants.map private_dot_local/bin/executable_image-bump private_dot_local/bin/executable_fleet-canonicals-queue private_dot_local/bin/executable_mise-fleet-trust setup/publish-check
 test-skip-skills.sh                 dot_config/fleet/toolchain.toml .chezmoiignore .chezmoi.toml.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/**
 test-chezmoiremove.py               .chezmoiremove .chezmoiignore .chezmoiexternal.toml.tmpl .chezmoidata.yaml
 tree test-chezmoiremove.py          **

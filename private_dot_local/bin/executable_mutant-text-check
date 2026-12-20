@@ -1,0 +1,376 @@
+#!/usr/bin/env python3
+"""mutant-text-check: refuse a mutant whose planted text is gone from the tool it mutates.
+
+usage: mutant-text-check [--root DIR] [--map FILE]
+
+WHY. A mutant test copies a tool, replaces one piece of the tool's text, and expects a suite to fail
+against the copy. When the tool changes and that text is gone, the replacement plants nothing: the
+mutant test either fails for the wrong reason or, where the copy is made by a substitution that may
+match nothing (a `sed`), proves nothing and passes. Mutant tests are slow, so they run in a nightly
+job only, and a stale mutant used to surface there, a day after the commit that made it stale. This
+check reads the mutants' text and the tools without running either, fast enough for a commit hook.
+
+WHAT IT READS. A map, `tests/mutants.map` under --root by default, one line per test file and
+form, in shell words (`#` starts a comment line):
+
+  <test file> <tool> <form> <selector> name=<template> find=<template> count=once|some
+  <test file> none <reason>...
+
+Paths are relative to --root. The form says where the test keeps its mutants:
+
+  list   a module-level Python list, named by <selector> (`MUTANTS = [...]`, and any `+=` of a
+         list literal to it); each element is one mutant, and its fields are the element's items.
+  call   every call, anywhere in a Python file, of the function <selector>; one mutant per call,
+         its fields the call's positional arguments.
+  sh     every line of a shell file whose first word is <selector> (a call, not the definition);
+         one mutant per line, its fields the words after the function's name.
+
+Fields are numbered from 0. A template is text with `{N}` standing for field N, so `find={2}`
+is the third item of a tuple and `find='bad {1} '` is the second word of a shell call inside
+fixed text. `count=once` needs the text exactly once in the tool (a find-and-replace that refuses
+an ambiguous find); `count=some` needs it at least once (a substitution of every match).
+
+A `none` line says a test file that looks like it defines mutants keeps no mutant text, with the
+reason (it plants faults in data, not in a tool, say).
+
+WHAT IT CHECKS.
+  * every mutant's find text is in its tool, as often as `count` says: a mutant whose text is gone
+    is STALE, and one whose text occurs more often than `once` allows is AMBIGUOUS;
+  * every map line finds at least one mutant, so a renamed list or helper is not read as clean;
+  * every file under the map's directory (`*.py`, `*.sh`) that defines a mutant helper (a Python
+    `def` or shell function whose name holds `mutant`, or a module-level `MUTANTS =`) has a line.
+
+WHAT IT CANNOT READ. It parses Python with `ast` and evaluates literals only; it imports no test
+file and runs no tool. A mutant whose name or find text is not a literal (an element built by a
+helper call, a shell word holding `$`) is NOT READ: it is listed by file, line and source text,
+with the count, and does not fail the check. Its staleness still shows in the nightly mutant run.
+
+OUTPUT. One line per finding on stdout, `STALE`, `AMBIGUOUS`, `EMPTY` or `UNMAPPED`, naming the
+test file and line, the mutant and the tool; then the unread mutants, one per line; then
+`mutant-text-check: N mutants in M test files: R read, S failing, U not read`.
+
+EXIT CODES. 0 no finding; 1 at least one finding; 2 a usage or map error (no map, a malformed line,
+a path that does not exist, a test file that does not parse).
+"""
+import argparse
+import ast
+import os
+import re
+import shlex
+import sys
+
+FORMS = ("list", "call", "sh")
+COUNTS = ("once", "some")
+FIELD = re.compile(r"\{(\d+)\}")
+# A test function (`def test_..._mutant...`) is not a helper; a helper that makes mutants is.
+PY_HELPER = re.compile(r"^[ \t]*def[ \t]+(?!test_)\w*mutant\w*[ \t]*\(|^MUTANTS[ \t]*[:=+]", re.I | re.M)
+SH_HELPER = re.compile(r"^[ \t]*(function[ \t]+)?\w*mutant\w*[ \t]*\(\)", re.I | re.M)
+NOT_LITERAL = object()
+
+
+class MapError(Exception):
+    pass
+
+
+class Mutant:
+    def __init__(self, test, line, fields, source):
+        self.test, self.line, self.fields, self.source = test, line, fields, source
+
+
+def literal(node):
+    """The node's value when it is a literal string or number, else NOT_LITERAL."""
+    try:
+        value = ast.literal_eval(node)
+    except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
+        return NOT_LITERAL
+    return value if isinstance(value, (str, int, float)) else NOT_LITERAL
+
+
+def snippet(text, limit=100):
+    one = " ".join(text.split())
+    return one if len(one) <= limit else one[:limit - 3] + "..."
+
+
+def read_python(path, rel):
+    try:
+        with open(path, encoding="utf-8") as f:
+            source = f.read()
+        return source.splitlines(), ast.parse(source, filename=rel)
+    except (OSError, UnicodeDecodeError) as exc:
+        raise MapError("%s: cannot read: %s" % (rel, exc))
+    except SyntaxError as exc:
+        raise MapError("%s: does not parse: line %s: %s" % (rel, exc.lineno, exc.msg))
+
+
+def node_source(source, node):
+    """The node's source text on one line, cut short. `ast.get_source_segment` splits the whole
+    source on each call, which costs a second over a few hundred mutants of a long file."""
+    lines = source.splitlines() if isinstance(source, str) else source
+    last = min(node.end_lineno or node.lineno, node.lineno + 3)
+    chunk = [line.encode("utf-8") for line in lines[node.lineno - 1:last]]
+    if last == (node.end_lineno or node.lineno) and node.end_col_offset is not None:
+        chunk[-1] = chunk[-1][:node.end_col_offset]
+    chunk[0] = chunk[0][node.col_offset:]
+    return snippet(" ".join(c.decode("utf-8", "replace") for c in chunk))
+
+
+def fields_of(items):
+    return [literal(item) for item in items]
+
+
+def list_mutants(rel, source, tree, name):
+    """Each element of the module-level list `name`, from its assignment and any `+=` of a list."""
+    found = []
+    for stmt in tree.body:
+        value = None
+        if isinstance(stmt, ast.Assign) and any(isinstance(t, ast.Name) and t.id == name for t in stmt.targets):
+            value = stmt.value
+        elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and stmt.target.id == name:
+            value = stmt.value
+        elif isinstance(stmt, ast.AugAssign) and isinstance(stmt.target, ast.Name) and stmt.target.id == name:
+            value = stmt.value
+        elif isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
+            func = stmt.value.func
+            if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) and func.value.id == name:
+                # MUTANTS.append(...) or .extend(...): not a literal the check reads.
+                found.append(Mutant(rel, stmt.lineno, None, node_source(source, stmt)))
+            continue
+        if value is None:
+            continue
+        if not isinstance(value, (ast.List, ast.Tuple)):
+            found.append(Mutant(rel, stmt.lineno, None, node_source(source, value)))
+            continue
+        for elt in value.elts:
+            if isinstance(elt, (ast.Tuple, ast.List)):
+                found.append(Mutant(rel, elt.lineno, fields_of(elt.elts), node_source(source, elt)))
+            else:
+                found.append(Mutant(rel, elt.lineno, None, node_source(source, elt)))
+    return found
+
+
+def call_mutants(rel, source, tree, name):
+    found = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        called = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else None
+        if called != name:
+            continue
+        if any(isinstance(a, ast.Starred) for a in node.args):
+            found.append(Mutant(rel, node.lineno, None, node_source(source, node)))
+        else:
+            found.append(Mutant(rel, node.lineno, fields_of(node.args), node_source(source, node)))
+    return sorted(found, key=lambda m: m.line)
+
+
+def sh_mutants(rel, path, name):
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except (OSError, UnicodeDecodeError) as exc:
+        raise MapError("%s: cannot read: %s" % (rel, exc))
+    found = []
+    for n, line in enumerate(lines, 1):
+        stripped = line.strip()
+        if not stripped.startswith(name) or stripped.startswith("#"):
+            continue
+        rest = stripped[len(name):]
+        if rest and not rest[0].isspace():
+            continue  # another word (`mutants`), or the definition `mutant() {`
+        try:
+            words = shlex.split(rest, comments=True)
+        except ValueError:
+            found.append(Mutant(rel, n, None, snippet(stripped)))
+            continue
+        fields = [NOT_LITERAL if ("$" in w or "`" in w) else w for w in words]
+        found.append(Mutant(rel, n, fields, snippet(stripped)))
+    return found
+
+
+def expand(template, fields):
+    """The template with each `{N}` replaced by field N, or None when a field it names is absent or
+    not a literal."""
+    if fields is None:
+        return None
+    out = []
+    pos = 0
+    for m in FIELD.finditer(template):
+        i = int(m.group(1))
+        if i >= len(fields) or fields[i] is NOT_LITERAL:
+            return None
+        out.append(template[pos:m.start()])
+        out.append(str(fields[i]))
+        pos = m.end()
+    out.append(template[pos:])
+    return "".join(out)
+
+
+def parse_map(root, map_path):
+    rel_map = os.path.relpath(map_path, root)
+    try:
+        with open(map_path, encoding="utf-8") as f:
+            text = f.read()
+    except OSError as exc:
+        raise MapError("%s: cannot read the map: %s" % (rel_map, exc.strerror))
+    entries = []
+    for n, raw in enumerate(text.splitlines(), 1):
+        if not raw.strip() or raw.lstrip().startswith("#"):
+            continue
+        where = "%s:%d" % (rel_map, n)
+        try:
+            words = shlex.split(raw)
+        except ValueError as exc:
+            raise MapError("%s: %s" % (where, exc))
+        test = words[0]
+        if not os.path.isfile(os.path.join(root, test)):
+            raise MapError("%s: no test file %s" % (where, test))
+        if len(words) >= 2 and words[1] == "none":
+            if len(words) < 3:
+                raise MapError("%s: a `none` line gives its reason" % where)
+            entries.append({"test": test, "none": True})
+            continue
+        if len(words) != 7:
+            raise MapError("%s: want <test> <tool> <form> <selector> name=... find=... count=..., "
+                           "or <test> none <reason>" % where)
+        test, tool, form, selector = words[:4]
+        opts = {}
+        for word in words[4:]:
+            key, sep, value = word.partition("=")
+            if not sep or key not in ("name", "find", "count") or key in opts:
+                raise MapError("%s: %r: want name=, find= and count=, once each" % (where, word))
+            opts[key] = value
+        if set(opts) != {"name", "find", "count"}:
+            raise MapError("%s: want name=, find= and count=" % where)
+        if form not in FORMS:
+            raise MapError("%s: form %r: want one of %s" % (where, form, ", ".join(FORMS)))
+        if opts["count"] not in COUNTS:
+            raise MapError("%s: count %r: want once or some" % (where, opts["count"]))
+        if not FIELD.search(opts["find"]):
+            raise MapError("%s: find=%r names no field" % (where, opts["find"]))
+        if not os.path.isfile(os.path.join(root, tool)):
+            raise MapError("%s: no tool %s" % (where, tool))
+        entries.append({"test": test, "none": False, "tool": tool, "form": form, "selector": selector,
+                        "name": opts["name"], "find": opts["find"], "count": opts["count"], "where": where})
+    return entries
+
+
+def helper_files(test_dir, root):
+    """The files under test_dir (not below it) that define a mutant helper, relative to root."""
+    out = []
+    for entry in sorted(os.listdir(test_dir)):
+        path = os.path.join(test_dir, entry)
+        if not os.path.isfile(path):
+            continue
+        pattern = PY_HELPER if entry.endswith(".py") else SH_HELPER if entry.endswith(".sh") else None
+        if pattern is None:
+            continue
+        try:
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+        except (OSError, UnicodeDecodeError):
+            continue
+        if pattern.search(text) and (pattern is SH_HELPER or defines_python_helper(text)):
+            out.append(os.path.relpath(path, root))
+    return out
+
+
+def defines_python_helper(text):
+    """The regex also matches a `def` inside a string (a fixture); the parse confirms a real one. A
+    file that does not parse counts, so the map has to answer for it."""
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return True
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if "mutant" in node.name.lower() and not node.name.startswith("test_"):
+                return True
+    for stmt in tree.body:
+        targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target] \
+            if isinstance(stmt, (ast.AnnAssign, ast.AugAssign)) else []
+        if any(isinstance(t, ast.Name) and t.id == "MUTANTS" for t in targets):
+            return True
+    return False
+
+
+def check(root, map_path):
+    entries = parse_map(root, map_path)
+    findings, unread = [], []
+    total, read = 0, 0
+    tests = set()
+    parsed, tools = {}, {}
+    for e in entries:
+        tests.add(e["test"])
+        if e["none"]:
+            continue
+        test_path = os.path.join(root, e["test"])
+        if e["form"] == "sh":
+            mutants = sh_mutants(e["test"], test_path, e["selector"])
+        else:
+            if e["test"] not in parsed:
+                parsed[e["test"]] = read_python(test_path, e["test"])
+            source, tree = parsed[e["test"]]
+            pick = list_mutants if e["form"] == "list" else call_mutants
+            mutants = pick(e["test"], source, tree, e["selector"])
+        if e["tool"] not in tools:
+            try:
+                with open(os.path.join(root, e["tool"]), encoding="utf-8") as f:
+                    tools[e["tool"]] = f.read()
+            except (OSError, UnicodeDecodeError) as exc:
+                raise MapError("%s: cannot read the tool %s: %s" % (e["where"], e["tool"], exc))
+        tool_text = tools[e["tool"]]
+        if not mutants:
+            findings.append("EMPTY %s: no %s %r in %s, so this line checks nothing"
+                            % (e["where"], e["form"], e["selector"], e["test"]))
+            continue
+        for m in mutants:
+            total += 1
+            find = expand(e["find"], m.fields)
+            if find is None:
+                unread.append("  %s:%d: %s" % (m.test, m.line, m.source))
+                continue
+            read += 1
+            name = expand(e["name"], m.fields) or "at line %d" % m.line
+            n = tool_text.count(find) if find else 0
+            if n == 0:
+                findings.append("STALE %s:%d: mutant %s: its text is not in %s: %s"
+                                % (m.test, m.line, name, e["tool"], snippet(repr(find), 160)))
+            elif n > 1 and e["count"] == "once":
+                findings.append("AMBIGUOUS %s:%d: mutant %s: its text occurs %d times in %s, and the test "
+                                "needs it once: %s" % (m.test, m.line, name, n, e["tool"], snippet(repr(find), 160)))
+    test_dir = os.path.dirname(map_path)
+    for rel in helper_files(test_dir, root):
+        if rel not in tests:
+            findings.append("UNMAPPED %s: it defines a mutant helper and has no line in %s"
+                            % (rel, os.path.relpath(map_path, root)))
+    return findings, unread, total, read, len(tests)
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(prog="mutant-text-check", add_help=True,
+                                     description="Refuse a mutant whose planted text is gone from its tool.")
+    parser.add_argument("--root", default=".", help="the repository root (default: the current directory)")
+    parser.add_argument("--map", help="the map (default: tests/mutants.map under --root)")
+    args = parser.parse_args(argv)
+    root = os.path.abspath(args.root)
+    map_path = os.path.abspath(args.map) if args.map else os.path.join(root, "tests", "mutants.map")
+    try:
+        findings, unread, total, read, ntests = check(root, map_path)
+    except MapError as exc:
+        print("mutant-text-check: %s" % exc, file=sys.stderr)
+        return 2
+    for line in findings:
+        print(line)
+    if unread:
+        print("not read without running code (%d); the nightly mutant run still judges them:" % len(unread))
+        for line in unread:
+            print(line)
+    failing = sum(1 for f in findings if f.startswith(("STALE", "AMBIGUOUS")))
+    print("mutant-text-check: %d mutants in %d test files: %d read, %d failing, %d not read"
+          % (total, ntests, read, failing, len(unread)))
+    return 1 if findings else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

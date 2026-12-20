@@ -32,6 +32,18 @@ Entries are newest first.
 
 ---
 
+## 2026-12-19 (`mutant-text-check`: a commit-time check that each mutant's text is still in its tool)
+
+Nothing to do after the apply. A new tool, `~/.local/bin/mutant-text-check`, reads a repository's
+`tests/mutants.map` and refuses a mutant test whose planted text is gone from the tool it mutates.
+Until now only the nightly mutant run showed such a mutant, a day after the commit that made it stale.
+The base's suite `tests/test-mutant-text-check.py` runs it on the base in the fast tier, in about
+0.2 s. It reads literals only, runs nothing, and lists each mutant it cannot read with the count.
+A private layer with mutant tests may ship its own map and call the tool from its gate
+(`docs/reference/private-layer.md`, "Mutant tests").
+
+---
+
 ## 2026-12-19 (the worktree hook refuses `wt done`, `wt merge`, `wt step prune` and `wt step relocate` in a session)
 
 Nothing to do after the apply. Each of these worktrunk commands removes or moves a worktree, and
