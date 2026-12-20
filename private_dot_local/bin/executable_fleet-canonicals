@@ -436,7 +436,7 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
 
   request <up|down|refresh|resume|init> <name> --reason TEXT [--as REQUESTER]
           [--message TEXT | --message-file PATH] [--handoff KICKOFF]
-          [--model TIER] [--effort LEVEL] [--compact-pct N] [--human-ok]
+          [--model TIER] [--effort LEVEL] [--compact-window TOKENS] [--human-ok]
                     ask for a lifecycle action from INSIDE a sandbox, where the verbs above
                     cannot run. Writes one request into the requester's own folder,
                     $FLEET_REQUESTS/<requester>/ (default ~/.local/state/fleet-requests), the only
@@ -458,12 +458,13 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     its result and its audit line. --handoff (init only) is stored as an absolute path
                     and run as `init --up --handoff <path>`, which makes its own checks on the file;
                     it too is recorded in the request, its result and its audit line.
-                    --model, --effort and --compact-pct (up or refresh) change ONE launch and are never
+                    --model, --effort and --compact-window (up or refresh) change ONE launch and are never
                     saved: the manifest and the seat file are not written, and the next start uses what
                     they declare. --model replaces the declared model (haiku, sonnet, opus or fable, each
                     with an optional [1m], or a model the fleet record declares); --effort sets the
                     settings' effortLevel (low, medium, high, xhigh) over the seat file's;
-                    --compact-pct (1 to 100) sets CLAUDE_AUTOCOMPACT_PCT_OVERRIDE. Only a requester in
+                    --compact-window (100000 to 1000000 tokens) sets CLAUDE_CODE_AUTO_COMPACT_WINDOW over
+                    the base's pin; --compact-pct is retired and refused. Only a requester in
                     request-override may pass them, else exit 1 naming the key; a bad value is exit 1
                     and the runner checks again. Resume takes none: a wake keeps the session's saved
                     options. The audit line names each override.
@@ -503,7 +504,7 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     environment); refused when not started by the runner.
 
   follow <name> [--dry-run] [--human-ok] [--wait SECONDS] [--as REQUESTER]
-         [--model TIER] [--effort LEVEL] [--compact-pct N] | [--drop-override]
+         [--model TIER] [--effort LEVEL] [--compact-window TOKENS] | [--drop-override]
          [--message TEXT | --message-file PATH]
                     the hub's chain after a seat parks, as one command: read the seat's handoff
                     (first 15 lines) for its "What follows this park: (1|2|3)" line, run `place`,
@@ -526,7 +527,7 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     holding the seat ("held:", or "working live" not negated) is refused,
                     nothing placed or queued, until --human-ok: pass it only on the human's OK.
                     The requester is the calling session's name when it can be read, else --as.
-                    --model, --effort and --compact-pct ride on the refresh as on `request refresh`
+                    --model, --effort and --compact-window ride on the refresh as on `request refresh`
                     (one launch, a requester in request-override); a (2) or (3) line refuses them.
                     Where the last launch the runner served for the seat (its audit line) carried
                     an override and none is given, or only some of its flags are, follow REFUSES,
@@ -623,9 +624,9 @@ configuration (file, then the variable that overrides each key):
                                      base's status line records the measured window per session, which
                                      wins) and its launch model does not end in [1m] (then 1000000);
                                      the snapshot's context percent is against it
-  context-watch-pct = <pct>  [50]    status flags a seat CONTEXT-WATCH from this context use
-  context-high-pct = <pct>   [65]    ... CONTEXT-HIGH from this
-  context-critical-pct = <pct> [80]  ... CONTEXT-CRITICAL from this (FLEET_CONTEXT_WATCH_PCT,
+  context-watch-pct = <pct>  [20]    status flags a seat CONTEXT-WATCH from this context use
+  context-high-pct = <pct>   [25]    ... CONTEXT-HIGH from this
+  context-critical-pct = <pct> [35]  ... CONTEXT-CRITICAL from this (FLEET_CONTEXT_WATCH_PCT,
                                      _HIGH_PCT, _CRITICAL_PCT); advisory, the exit code ignores them
   request-max-age = <secs>   [600]   a queued request older than this is refused as stale
   request-limit-canonical = <n> [3]  lifecycle actions per canonical per rolling hour
@@ -637,7 +638,7 @@ configuration (file, then the variable that overrides each key):
   request-usage-exempt = <names>  [none]  canonicals that may still be started above it
   request-any = <names>      [director-canonical]  requesters who may act on any canonical
   request-override = <names> [director-canonical]  requesters who may pass --model, --effort or
-                             --compact-pct to `request up` or `request refresh`
+                             --compact-window to `request up` or `request refresh`
   never-touch = <names>      [director-canonical]  canonicals the queue never acts on, any verb
   allow-self-refresh = true|false [false]  let a canonical request its own refresh
   request-own-verbs = <verbs> [up down refresh resume init]  what a canonical outside request-any
@@ -1049,9 +1050,9 @@ def snapshot_version(name: str) -> str:
 
 
 CONTEXT = {}
-for _env, _key, _name, _default in (("FLEET_CONTEXT_WATCH_PCT", "context-watch-pct", "watch", 50),
-                                    ("FLEET_CONTEXT_HIGH_PCT", "context-high-pct", "high", 65),
-                                    ("FLEET_CONTEXT_CRITICAL_PCT", "context-critical-pct", "critical", 80)):
+for _env, _key, _name, _default in (("FLEET_CONTEXT_WATCH_PCT", "context-watch-pct", "watch", 20),
+                                    ("FLEET_CONTEXT_HIGH_PCT", "context-high-pct", "high", 25),
+                                    ("FLEET_CONTEXT_CRITICAL_PCT", "context-critical-pct", "critical", 35)):
     _v = config_value(_env, _key)
     CONTEXT[_name] = _v if re.fullmatch(r"[0-9]+", _v) else str(_default)
 
@@ -6275,7 +6276,7 @@ def runner_message() -> str:
 
 
 def runner_override_parts() -> dict:
-    """The launch override a queued `up` or `refresh` carried, as {"model", "effort", "compact_pct"} with only
+    """The launch override a queued `up` or `refresh` carried, as {"model", "effort", "compact_window"} with only
     the keys given, or {}. Read only when the request runner started this verb (FLEET_VERB_FROM_RUNNER), like
     the message, so a variable in a person's shell never changes a launch. Each value is checked again here
     with the queue's own checks (an override is never taken on trust, nor dropped in silence): a bad one ends
@@ -6283,7 +6284,7 @@ def runner_override_parts() -> dict:
     if not os.environ.get("FLEET_VERB_FROM_RUNNER"):
         return {}
     got = {k: (os.environ.get("FLEET_VERB_OVERRIDE_" + k.upper()) or "").strip()
-           for k in ("model", "effort", "compact_pct")}
+           for k in ("model", "effort", "compact_window")}
     got = {k: v for k, v in got.items() if v}
     if not got:
         return {}
@@ -6291,7 +6292,7 @@ def runner_override_parts() -> dict:
     if q is None or not hasattr(q, "override_value_problem"):
         die("a launch override was asked for, but the request queue (fleet-canonicals-queue) could not be "
             "loaded to check it; NOT applied and nothing was launched", 1)
-    why = q.override_value_problem(got.get("model"), got.get("effort"), got.get("compact_pct"))
+    why = q.override_value_problem(got.get("model"), got.get("effort"), got.get("compact_window"))
     if why:
         die("%s; the launch override was NOT applied and nothing was launched" % why, 1)
     return got
@@ -6299,16 +6300,17 @@ def runner_override_parts() -> dict:
 
 def apply_override_settings(settings: str, ov: dict) -> str:
     """SETTINGS (the --settings JSON) with a launch override laid over it: `effortLevel` over the seat file's
-    value, env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE over its env. The model is not a setting here: it replaces the
+    value, env.CLAUDE_CODE_AUTO_COMPACT_WINDOW over its env (a --settings value outranks the user settings, where
+    the base pins the window). The model is not a setting here: it replaces the
     declared one in `claude --model`."""
-    if not ov.get("effort") and not ov.get("compact_pct"):
+    if not ov.get("effort") and not ov.get("compact_window"):
         return settings
     doc = parse_docs_exact(settings.encode("utf-8"))[-1]
     if ov.get("effort"):
         doc["effortLevel"] = ov["effort"]
-    if ov.get("compact_pct"):
+    if ov.get("compact_window"):
         env = doc.get("env")
-        doc["env"] = dict(env if isinstance(env, dict) else {}, CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=ov["compact_pct"])
+        doc["env"] = dict(env if isinstance(env, dict) else {}, CLAUDE_CODE_AUTO_COMPACT_WINDOW=ov["compact_window"])
     return jq_compact(doc)
 
 
@@ -7429,7 +7431,7 @@ def cmd_resume(args: list) -> int:
     with it), while a repeated one costs a line; the next start (`up`, `refresh`, wake) shows them again."""
     runner_message_parts()      # an over-long message ends the verb before anything is woken
     if runner_override_parts():
-        die("resume: a launch override (--model, --effort, --compact-pct) rides only on up or refresh: a wake "
+        die("resume: a launch override (--model, --effort, --compact-window) rides only on up or refresh: a wake "
             "keeps the options the session saved, and a flag would start a copy; nothing was woken. For a new "
             "model, effort or compaction, use `request refresh`", 1)
     name, dry, prompt, force_fork = "", 0, "", 0

@@ -499,9 +499,12 @@ and `status` prints `context 291k, more than the 200k window: set context-window
 measured, `... : the status line recorded it, so it may be stale: render it again`) rather than a false flag.
 `fleet-canonicals clean` also removes the recorded files of sessions that are gone. `status` appends
 `context 72.8% (728k of 1000k)` to a seat's line, `context ?` when no figure can be read, and a
-graded flag: `CONTEXT-WATCH` from `context-watch-pct` (50), `CONTEXT-HIGH` from `context-high-pct`
-(65), `CONTEXT-CRITICAL` from `context-critical-pct` (80). The bands follow Jeremy's rule of
-2026-11-10: past 50% a refresh is a judgment that grows stricter as context grows. Watch means
+graded flag: `CONTEXT-WATCH` from `context-watch-pct` (20), `CONTEXT-HIGH` from `context-high-pct`
+(25), `CONTEXT-CRITICAL` from `context-critical-pct` (35). The defaults sit below compaction: the
+base pins a 400k auto-compact window, so a 1M session compacts near 367k, 36.7% of its window. The
+percent is of the context window, so on a 200k model the same bands flag from 40k. A domain sets its
+own bands in the config. Past the watch level a refresh is a judgment that grows stricter as context
+grows (Jeremy's rule of 2026-11-10, whose bands began at 50%). Watch means
 refresh at the next natural boundary, high means park at the end of the current step, and
 critical means park now. The director's sweep acts on these words. The flags are advisory: they do
 not change `status`'s exit code.

@@ -3896,31 +3896,34 @@ def test_snapshot_context_is_the_last_main_thread_prompt(fleet):
     assert _ctx(fleet, "beta-canonical") is None, \
         "snapshot: a dead seat has no context figure: %s" % _ctx(fleet, "beta-canonical")
     line = _status_line(fleet, "alpha-canonical")[1]
-    assert "OK" in line and "context 72.8% (145k of 200k) CONTEXT-HIGH" in line, \
-        "status: a seat at 72.8% shows its context and the CONTEXT-HIGH flag: %s" % line
+    assert "OK" in line and "context 72.8% (145k of 200k) CONTEXT-CRITICAL" in line, \
+        "status: a seat at 72.8% shows its context and the CONTEXT-CRITICAL flag: %s" % line
 
 
 def test_status_context_bands(fleet):
     fleet.live_row("cx000001", "alpha-canonical", "idle", "s-cx"); fleet.roster_worker("s-cx")  # running: listed alone is not enough
-    line = _ctx_status(fleet, 99800)
-    assert "context 49.9%" in line and "CONTEXT-" not in line, "status: 49.9%% is not flagged: %s" % line
+    line = _ctx_status(fleet, 39800)
+    assert "context 19.9%" in line and "CONTEXT-" not in line, "status: 19.9%% is not flagged: %s" % line
     rc_low = fleet.fc("status").status
     line = _ctx_status(fleet, 145600)
     rc_high = fleet.fc("status").status
     assert rc_high == rc_low, "status: the flag does not change the exit code (advisory): %s flagged vs %s not" % (rc_high, rc_low)
-    line = _ctx_status(fleet, 100000)
-    assert re.search(r"context 50.*CONTEXT-WATCH", line) and "CONTEXT-HIGH" not in line, \
-        "status: exactly 50%% is CONTEXT-WATCH (a refresh at the next boundary), not HIGH: %s" % line
-    # The bands follow the refresh rule of 2026-11-10 13:11: 50-65 watch, 65-80 high, 80+ critical.
-    line = _ctx_status(fleet, 129800)
-    assert re.search(r"context 64.9%.*CONTEXT-WATCH", line), "status: 64.9%% is still CONTEXT-WATCH: %s" % line
-    line = _ctx_status(fleet, 130000)
-    assert re.search(r"context 65.*CONTEXT-HIGH", line) and "CONTEXT-WATCH" not in line, "status: 65%% is CONTEXT-HIGH: %s" % line
-    line = _ctx_status(fleet, 160000)
-    assert re.search(r"context 80.*CONTEXT-CRITICAL", line) and "CONTEXT-HIGH" not in line, "status: 80%% is CONTEXT-CRITICAL: %s" % line
-    fleet.set_config("context-high-pct = 75")
-    line = _ctx_status(fleet, 145600)
-    assert re.search(r"context 72.8%.*CONTEXT-WATCH", line), "status: context-high-pct moves the band: %s" % line
+    line = _ctx_status(fleet, 40000)
+    assert re.search(r"context 20.*CONTEXT-WATCH", line) and "CONTEXT-HIGH" not in line, \
+        "status: exactly 20%% is CONTEXT-WATCH (a refresh at the next boundary), not HIGH: %s" % line
+    # The default bands sit below compaction: the base pins a 400k auto-compact window, which compacts near
+    # 367k, 36.7% of a 1M window. 20-25 watch, 25-35 high, 35+ critical.
+    line = _ctx_status(fleet, 49800)
+    assert re.search(r"context 24.9%.*CONTEXT-WATCH", line), "status: 24.9%% is still CONTEXT-WATCH: %s" % line
+    line = _ctx_status(fleet, 50000)
+    assert re.search(r"context 25.*CONTEXT-HIGH", line) and "CONTEXT-WATCH" not in line, "status: 25%% is CONTEXT-HIGH: %s" % line
+    line = _ctx_status(fleet, 69800)
+    assert re.search(r"context 34.9%.*CONTEXT-HIGH", line), "status: 34.9%% is still CONTEXT-HIGH: %s" % line
+    line = _ctx_status(fleet, 70000)
+    assert re.search(r"context 35.*CONTEXT-CRITICAL", line) and "CONTEXT-HIGH" not in line, "status: 35%% is CONTEXT-CRITICAL: %s" % line
+    fleet.set_config("context-high-pct = 30")
+    line = _ctx_status(fleet, 55000)
+    assert re.search(r"context 27.5%.*CONTEXT-WATCH", line), "status: context-high-pct moves the band: %s" % line
 
 
 def test_snapshot_records_each_seat_s_claude_version(fleet):

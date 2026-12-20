@@ -594,16 +594,17 @@ def test_a_seat_that_is_not_live_does_not_wake_it(fl):
 
 
 def test_the_context_levels_come_from_the_config_with_the_status_defaults(fl):
-    """No config and no variable: 65 and 80, the levels `fleet-canonicals status` flags with."""
+    """No config and no variable: 25 and 35, the levels `fleet-canonicals status` flags with, below
+    compaction near 36.7% of a 1M window under the base's pinned auto-compact window."""
     (fl.tmp / "config").write_text("")
-    fl.snapshot(LIVE2, ctx={"alpha-canonical": 30, "beta-canonical": 10})
+    fl.snapshot(LIVE2, ctx={"alpha-canonical": 15, "beta-canonical": 10})
     p, _ = start("--heartbeat", "0.8s", "--interval", "0.2s")
-    fl.snapshot(LIVE2, ctx={"alpha-canonical": 40, "beta-canonical": 10})
-    assert finish(p) == (0, "heartbeat 0.8s"), "40% is under the default high level"
-    fl.snapshot(LIVE2, ctx={"alpha-canonical": 66, "beta-canonical": 10})
+    fl.snapshot(LIVE2, ctx={"alpha-canonical": 24, "beta-canonical": 10})
+    assert finish(p) == (0, "heartbeat 0.8s"), "24% is under the default high level"
+    fl.snapshot(LIVE2, ctx={"alpha-canonical": 26, "beta-canonical": 10})
     p, _ = start(*FAST)
-    fl.snapshot(LIVE2, ctx={"alpha-canonical": 81, "beta-canonical": 10})
-    assert finish(p)[1].startswith("event seat-context alpha-canonical is at 81%")
+    fl.snapshot(LIVE2, ctx={"alpha-canonical": 36, "beta-canonical": 10})
+    assert finish(p)[1].startswith("event seat-context alpha-canonical is at 36%")
 
 
 # ---- the local copy of the alerts --------------------------------------------------------------

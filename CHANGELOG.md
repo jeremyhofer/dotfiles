@@ -32,7 +32,7 @@ Entries are newest first.
 
 ---
 
-## 2026-12-20 (the auto-compact window is pinned at 400k; the context cap is retired; ACTION: remove the cap file)
+## 2026-12-20 (the auto-compact window is pinned at 400k; the context cap and `--compact-pct` are retired; the context flags move below compaction; ACTION: remove the cap file)
 
 The base's `modify_settings.json` now declares `env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = "400000"` on every
 machine. Each session compacts at the same size on every Claude Code build: near 367k on a 1M model,
@@ -46,6 +46,18 @@ compact near 200k. The apply now removes that key from the live env. A leftover 
 stderr at every apply. A fragment that declares the key has it dropped, with a line; neither stops the
 apply. A fragment may still declare its own window as a string of digits, and its value wins. See
 `docs/reference/private-layer.md`.
+
+`fleet-canonicals`' one-launch override `--compact-pct N` is retired. `--compact-window TOKENS` (100000
+to 1000000) replaces it on `request up`, `request refresh` and `follow`, and sets
+`env.CLAUDE_CODE_AUTO_COMPACT_WINDOW` in that launch's `--settings`, over the pin. `--compact-pct` is
+refused with a line naming the new flag, and so is a queued request that still carries
+`override_compact_pct`. An audit line written before this change still names `override_compact_pct`;
+`follow` no longer reads it, so it asks for no such flag to keep it.
+
+The context flag defaults of `fleet-canonicals status` and `fleet-wait` move below compaction:
+`context-watch-pct` 20 (was 50), `context-high-pct` 25 (was 65), `context-critical-pct` 35 (was 80).
+The percent is of the context window, so on a 200k model the bands now flag from 40k; a domain that
+runs such seats sets its own bands in `~/.config/fleet-canonicals/config`.
 
 **ACTION if the private layer ships a cap file:** delete `dot_dotlocal/claude/context-cap-percent` from its
 source and list `.dotlocal/claude/context-cap-percent` in its `.chezmoiremove`, since chezmoi leaves a

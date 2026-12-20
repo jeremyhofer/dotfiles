@@ -87,13 +87,15 @@ or the seat is already running) the result says it was NOT delivered. It is reco
 result and its audit line.
 
 AN `up` OR `refresh` MAY CARRY A LAUNCH OVERRIDE, for that one launch: `--model <tier>`, `--effort <level>`,
-`--compact-pct <N>`. Only a requester in request-override may pass one (code default director-canonical);
+`--compact-window <tokens>`. Only a requester in request-override may pass one (code default director-canonical);
 the request is refused otherwise, naming the key (check `override`, again in the runner). The model is a
 tier of ADHOC_TIERS or `fable`, each with an optional `[1m]`, or a model the fleet record declares for a
-canonical; the effort is one of EFFORT_LEVELS; the percent is a whole number from 1 to 100. The values are
+canonical; the effort is one of EFFORT_LEVELS; the window is a whole number of tokens from COMPACT_WINDOW_MIN to
+COMPACT_WINDOW_MAX, set as env.CLAUDE_CODE_AUTO_COMPACT_WINDOW over the base's pin. `--compact-pct` is retired
+and refused with a line naming `--compact-window`. The values are
 checked at `request` and again by the runner (checks `shape` and `override`) and by the launcher. They travel
 in the runner's environment, are never written to the manifest or the seat file, and the served request's
-audit line carries each as `override_model`, `override_effort`, `override_compact_pct`. A `resume` wakes a
+audit line carries each as `override_model`, `override_effort`, `override_compact_window`. A `resume` wakes a
 session with its saved options and takes none. The ad hoc rule against Fable is not touched.
 
 AN AD HOC SESSION is a background session the fleet record does not declare: `request adhoc --dir <dir>
@@ -143,7 +145,7 @@ STOPPING = ("down", "refresh")                  # verbs that end a running sessi
 STARTING = ("up", "refresh", "resume", "init", "adhoc")  # verbs that spend usage (init runs with --up)
 REQUEST_KEYS = {"id", "time", "verb", "name", "reason", "requester"}
 ADHOC_KEYS = {"dir", "model", "prompt"}         # present on an `adhoc` request, and on no other
-OVERRIDE_KEYS = ("override_model", "override_effort", "override_compact_pct")  # on an up or refresh only
+OVERRIDE_KEYS = ("override_model", "override_effort", "override_compact_window")  # on an up or refresh only
 OVERRIDE_VERBS = ("up", "refresh")              # the verbs a launch override can ride on
 # The values Claude Code accepts for the `effortLevel` setting, read 2026-12-18 from
 # https://code.claude.com/docs/en/settings-reference.md ("effortLevel"). `max` is accepted only by
@@ -184,7 +186,7 @@ DEFAULTS = {
     "request-usage-threshold": "85",      # 7-day usage percent at which starting verbs stop
     "request-usage-exempt": "",           # canonicals that may still be started above it
     "request-any": "director-canonical",  # requesters who may act on any canonical
-    "request-override": "director-canonical",  # requesters who may pass --model, --effort, --compact-pct
+    "request-override": "director-canonical",  # requesters who may pass --model, --effort, --compact-window
     "never-touch": "director-canonical",  # canonicals the queue never acts on, for any verb
     "allow-self-refresh": "false",        # true: a canonical may request its own refresh
     "request-own-verbs": "up down refresh resume init",  # verbs a canonical outside request-any may
@@ -439,19 +441,29 @@ def override_effort_problem(level: str) -> str | None:
     return None
 
 
-def override_pct_problem(pct: str) -> str | None:
-    if not isinstance(pct, str) or not re.fullmatch(r"[0-9]{1,3}", pct) or not 1 <= int(pct) <= 100:
-        return f"--compact-pct {pct} is not a whole number from 1 to 100"
+# The auto-compact window a launch override may set, in tokens. The floor keeps a dropped digit (40000 for
+# 400000) from compacting a seat every few turns; the ceiling is the largest model window the fleet runs.
+COMPACT_WINDOW_MIN, COMPACT_WINDOW_MAX = 100_000, 1_000_000
+RETIRED_FLAGS = {"--compact-pct": ("--compact-pct is retired: the base pins the auto-compact window, and a "
+                                   "percent of it is no longer set. Pass --compact-window <tokens> "
+                                   f"({COMPACT_WINDOW_MIN} to {COMPACT_WINDOW_MAX}) to change one launch's window")}
+
+
+def override_window_problem(window: str) -> str | None:
+    if (not isinstance(window, str) or not re.fullmatch(r"[0-9]{1,7}", window)
+            or not COMPACT_WINDOW_MIN <= int(window) <= COMPACT_WINDOW_MAX):
+        return (f"--compact-window {window} is not a whole number of tokens from {COMPACT_WINDOW_MIN} "
+                f"to {COMPACT_WINDOW_MAX}")
     return None
 
 
-def override_value_problem(model: str | None, effort: str | None, pct: str | None) -> str | None:
+def override_value_problem(model: str | None, effort: str | None, window: str | None) -> str | None:
     """The first problem among the override values given (None for one not given)."""
     if model is not None and (why := override_model_problem(model)):
         return why
     if effort is not None and (why := override_effort_problem(effort)):
         return why
-    if pct is not None and (why := override_pct_problem(pct)):
+    if window is not None and (why := override_window_problem(window)):
         return why
     return None
 
@@ -460,7 +472,7 @@ def override_requester_problem(requester: str, cfg: dict[str, str]) -> str | Non
     allowed = as_list(cfg["request-override"])
     if requester not in allowed:
         return (f"'{requester}' is not in request-override ({', '.join(allowed) or 'empty'}); only those "
-                "requesters may pass --model, --effort or --compact-pct")
+                "requesters may pass --model, --effort or --compact-window")
     return None
 
 
@@ -734,7 +746,7 @@ def cmd_request(argv: list[str]) -> int:
              "                                  [--message <text> | --message-file <path>; up, refresh or resume, one seat,\n"
              "                                   at most 40 lines and 6000 characters]\n"
              "                                  [--handoff <the seat's written kickoff; init only>]\n"
-             "                                  [--model <tier>] [--effort <level>] [--compact-pct <N>]\n"
+             "                                  [--model <tier>] [--effort <level>] [--compact-window <tokens>]\n"
              "                                   (up or refresh, for that launch only; request-override requesters)\n"
              "       fleet-canonicals request adhoc --dir <dir> --model <tier> --prompt-file <file> --reason <text>\n"
              "                                  [--as <requester>]\n"
@@ -759,7 +771,9 @@ def cmd_request(argv: list[str]) -> int:
             human_ok = True
             i += 1
             continue
-        if a in ("--model", "--effort", "--compact-pct"):
+        if a in RETIRED_FLAGS:
+            die(f"request: {RETIRED_FLAGS[a]}. Nothing was queued.\n{usage}")
+        if a in ("--model", "--effort", "--compact-window"):
             if i + 1 >= len(argv) or not argv[i + 1].strip():
                 die(f"request: {a} needs a value\n{usage}")
             ov["override_" + a[2:].replace("-", "_")] = argv[i + 1].strip()
@@ -809,7 +823,7 @@ def cmd_request(argv: list[str]) -> int:
         why_not = ("a `resume` wakes the session with the options it saved, and a flag would start a copy; "
                    "for a new model, effort or compaction, use `request refresh`"
                    if verb == "resume" else f"`{verb}` starts no launch")
-        die(f"request: --model, --effort and --compact-pct ride only on {' or '.join(OVERRIDE_VERBS)}: "
+        die(f"request: --model, --effort and --compact-window ride only on {' or '.join(OVERRIDE_VERBS)}: "
             f"{why_not}\n{usage}")
     if name.startswith(ADHOC_PREFIX):
         requester = vet_adhoc_target(name, verb, claimed, "request")
@@ -821,7 +835,7 @@ def cmd_request(argv: list[str]) -> int:
     if ov:
         why = (override_requester_problem(requester, config())
                or override_value_problem(ov.get("override_model"), ov.get("override_effort"),
-                                         ov.get("override_compact_pct")))
+                                         ov.get("override_compact_window")))
         if why:
             die(f"request: {why}. Nothing was queued.", 1)
     if human_ok and verb not in STOPPING:
@@ -1259,7 +1273,7 @@ def cmd_follow(argv: list[str]) -> int:
     queue the refresh or down it names, and wait for the runner's result. It stops at the first
     failure; every step before the request is queued is one that leaves the queue untouched."""
     usage = ("usage: fleet-canonicals follow <name> [--dry-run] [--human-ok] [--wait SECONDS] [--as <requester>]\n"
-             "                                 [--model <tier>] [--effort <level>] [--compact-pct <N>] | "
+             "                                 [--model <tier>] [--effort <level>] [--compact-window <tokens>] | "
              "[--drop-override]\n"
              "                                 [--message <text> | --message-file <path>; a refresh only,\n"
              "                                  at most 40 lines and 6000 characters, put in the new session's prompt]")
@@ -1270,7 +1284,9 @@ def cmd_follow(argv: list[str]) -> int:
     i = 0
     while i < len(argv):
         a = argv[i]
-        if a in ("--model", "--effort", "--compact-pct"):
+        if a in RETIRED_FLAGS:
+            die(f"follow: {RETIRED_FLAGS[a]}. Nothing was placed or queued.\n{usage}")
+        if a in ("--model", "--effort", "--compact-window"):
             if i + 1 >= len(argv) or not argv[i + 1].strip():
                 die(f"follow: {a} needs a value\n{usage}")
             ov["override_" + a[2:].replace("-", "_")] = argv[i + 1].strip()
@@ -1312,7 +1328,7 @@ def cmd_follow(argv: list[str]) -> int:
         die(f"follow: need one canonical name\n{usage}")
     if drop and ov:
         die("follow: --drop-override starts the refresh on what the manifest and the seat file declare, so it "
-            f"cannot be passed with --model, --effort or --compact-pct; pass one or the other\n{usage}")
+            f"cannot be passed with --model, --effort or --compact-window; pass one or the other\n{usage}")
     message = message_given(message, message_file, "follow", usage, "Nothing was placed or queued.")
     name = pos[0]
 
@@ -1328,7 +1344,7 @@ def cmd_follow(argv: list[str]) -> int:
     if ov:
         why = (override_requester_problem(requester, config())
                or override_value_problem(ov.get("override_model"), ov.get("override_effort"),
-                                         ov.get("override_compact_pct")))
+                                         ov.get("override_compact_window")))
         if why:
             die(f"follow: {why}. Nothing was placed or queued.", 1)
 
@@ -1380,7 +1396,7 @@ def cmd_follow(argv: list[str]) -> int:
         die(f"follow: --message rides only on a refresh, and the handoff says ({num}), a down, which starts no "
             "session to carry it. Nothing was placed or queued.", 1)
     if (ov or drop) and verb != "refresh":
-        flags = "--drop-override" if drop else "--model, --effort and --compact-pct"
+        flags = "--drop-override" if drop else "--model, --effort and --compact-window"
         die(f"follow: {flags} ride{'s' if drop else ''} only on a refresh, and the handoff says ({num}), "
             "a down. Nothing was placed or queued.", 1)
     if verb == "refresh" and not drop:
@@ -1587,6 +1603,9 @@ class Pass:
 
 def check_shape(req: dict, ctx: Pass, path: Path) -> str | None:
     keys = set(req)
+    if "override_compact_pct" in keys:
+        return ("malformed: 'override_compact_pct' is retired (the base pins the auto-compact window); "
+                "request again with --compact-window <tokens>")
     if not REQUEST_KEYS <= keys or not keys <= REQUEST_KEYS | OPTIONAL_KEYS:
         return f"malformed: the request's fields are not exactly {sorted(REQUEST_KEYS)} (and optionally {sorted(OPTIONAL_KEYS)})"
     for k in ("verb", "name", "reason", "requester", "id"):
@@ -1723,7 +1742,7 @@ def check_override(req: dict, ctx: Pass, path: Path) -> str | None:
         return None
     return (override_requester_problem(req["requester"], ctx.cfg)
             or override_value_problem(req.get("override_model"), req.get("override_effort"),
-                                      req.get("override_compact_pct")))
+                                      req.get("override_compact_window")))
 
 
 def check_adhoc(req: dict, ctx: Pass, path: Path) -> str | None:
@@ -3107,7 +3126,7 @@ def execute(req: dict, ctx: Pass) -> tuple[str, str]:
                              "FLEET_VERB_MESSAGE_FROM": req.get("requester") or "",
                              "FLEET_VERB_OVERRIDE_MODEL": req.get("override_model") or "",
                              "FLEET_VERB_OVERRIDE_EFFORT": req.get("override_effort") or "",
-                             "FLEET_VERB_OVERRIDE_COMPACT_PCT": req.get("override_compact_pct") or "",
+                             "FLEET_VERB_OVERRIDE_COMPACT_WINDOW": req.get("override_compact_window") or "",
                              "FLEET_VERB_PROMPT": (req.get("prompt") or "") if req["verb"] == "adhoc" else ""})
     ctx.refresh_listing()
     note = "\nthe message was NOT delivered: the verb did not complete" if rc != 0 and req.get("message") else ""

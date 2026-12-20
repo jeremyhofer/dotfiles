@@ -58,7 +58,8 @@ order). Where the machine has a skill for alerts or for CI runs, use it for thos
   PLACED. The refresh then starts from the staged copy, so place that one by hand. The runner places nothing.
 - **A setting for one launch** goes in these flags of `request up` or `request refresh`: `--model <tier>` (`haiku`,
   `sonnet`, `opus` or `fable`, or a model the record declares), `--effort <level>` (`low`, `medium`, `high`, `xhigh`) and
-  `--compact-pct <N>`, the percent of context at which the seat compacts (1 to 100). They replace the
+  `--compact-window <tokens>`, the auto-compact window, 100000 to 1000000 (the base pins 400000, which compacts
+  near 367k; `--compact-pct` is retired and refused). They replace the
   declared values for that start and nothing is saved, so the next start without them uses the declared ones. Only
   requesters in `request-override` may pass them (the default is `director-canonical`; the config can add names), else
   the request is refused naming the key. A `resume` takes none. The audit line names each one.
@@ -102,7 +103,7 @@ order). Where the machine has a skill for alerts or for CI runs, use it for thos
   and queues a refresh for (1) or a stop for (2) and (3). It refuses a seat that has not parked yet, and a seat whose line
   says the human is working live with it. It also refuses a seat that holds a live presence mark (section 2). Pass `--human-ok` only on
   the human's own word: it passes both.
-- `follow` takes `--model`, `--effort` and `--compact-pct` for the refresh, as `request refresh` does. Where the
+- `follow` takes `--model`, `--effort` and `--compact-window` for the refresh, as `request refresh` does. Where the
   seat's last launch carried such an override and you give none, it refuses and names the flags that keep it.
   It refuses a partial set too, and names each flag left out. To refresh on the declared values, pass
   `--drop-override` alone.

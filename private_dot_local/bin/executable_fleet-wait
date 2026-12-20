@@ -100,8 +100,8 @@ slot request. A read that fails at the start makes the first line say `alerts NO
 one that fails later wakes the wait once. $FLEET_WAIT_NTFY_CMD names another `ntfy-inbox`.
 
 The defaults: --interval 30s. Config, read from the fleet-canonicals config ($FLEET_CANONICALS_CONFIG,
-else ~/.config/fleet-canonicals/config): snapshot-max-age, default 45; context-high-pct, default 65,
-and context-critical-pct, default 80, the same keys and defaults `fleet-canonicals status` flags a
+else ~/.config/fleet-canonicals/config): snapshot-max-age, default 45; context-high-pct, default 25,
+and context-critical-pct, default 35, the same keys and defaults `fleet-canonicals status` flags a
 seat's context with (each overridden by FLEET_CONTEXT_HIGH_PCT and FLEET_CONTEXT_CRITICAL_PCT).
 """
 from __future__ import annotations
@@ -169,8 +169,8 @@ def snapshot_max_age() -> int:
 def context_levels() -> list[int]:
     """The two context percentages a seat wakes the wait at: the high and critical levels
     `fleet-canonicals status` flags with, under the same keys and defaults."""
-    return [config_int("context-high-pct", 65, "FLEET_CONTEXT_HIGH_PCT"),
-            config_int("context-critical-pct", 80, "FLEET_CONTEXT_CRITICAL_PCT")]
+    return [config_int("context-high-pct", 25, "FLEET_CONTEXT_HIGH_PCT"),
+            config_int("context-critical-pct", 35, "FLEET_CONTEXT_CRITICAL_PCT")]
 
 
 def read_json(path: Path):
