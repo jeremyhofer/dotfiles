@@ -121,8 +121,7 @@ def test_text_twice_fails_a_once_line_and_passes_a_some_line(repo):
     assert r.returncode == 0, r.stdout
 
 
-def test_a_mutant_built_by_a_helper_is_listed_by_name_with_the_count_and_does_not_fail(repo):
-    repo.write("tests/test-tool.py", """\
+HELPER_BUILT = """\
         def _off(name):
             return (name, "off", "def %s(" % name, "x", "test_x")
 
@@ -136,8 +135,12 @@ def test_a_mutant_built_by_a_helper_is_listed_by_name_with_the_count_and_does_no
 
         def make_mutant(find, replace):
             pass
-        """)
-    repo.map(LIST_LINE)
+        """
+
+
+def test_a_mutant_built_by_a_helper_is_listed_by_name_with_the_count_and_does_not_fail(repo):
+    repo.write("tests/test-tool.py", HELPER_BUILT)
+    repo.map(LIST_LINE + " unread=3")
     r = repo.run()
     assert r.returncode == 0, r.stdout + r.stderr
     assert "not read without running code (3)" in r.stdout, r.stdout
@@ -146,9 +149,31 @@ def test_a_mutant_built_by_a_helper_is_listed_by_name_with_the_count_and_does_no
     assert "5 mutants in 1 test files: 2 read, 0 failing, 3 not read" in r.stdout, r.stdout
 
 
+@pytest.mark.parametrize("declared,found", [(0, 3), (2, 3), (4, 3)])
+def test_an_unread_count_that_differs_from_the_map_fails_naming_both_counts(repo, declared, found):
+    """A new mutant the check cannot read must change a number in the map, where a reviewer sees it;
+    no unread= at all is a count of 0."""
+    repo.write("tests/test-tool.py", HELPER_BUILT)
+    repo.map(LIST_LINE + (" unread=%d" % declared if declared else ""))
+    r = repo.run()
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert ("UNREAD-COUNT tests/test-tool.py: tests/mutants.map says %d mutant(s) the check cannot read, "
+            "and it found %d" % (declared, found)) in r.stdout, r.stdout
+
+
+def test_unread_counts_sum_over_a_test_files_lines(repo):
+    repo.write("tests/test-tool.py", textwrap.dedent(HELPER_BUILT) + '\nmutant(1, "c", "if n < 3:", "x")\nmutant(1, "d", NAME, "x")\n')
+    repo.map(LIST_LINE + " unread=2", "tests/test-tool.py tool.py call mutant name={1} find={2} count=once unread=2")
+    r = repo.run()
+    assert r.returncode == 0, r.stdout + r.stderr
+    repo.map(LIST_LINE + " unread=3", "tests/test-tool.py tool.py call mutant name={1} find={2} count=once unread=2")
+    r = repo.run()
+    assert r.returncode == 1 and "says 5 mutant(s) the check cannot read, and it found 4" in r.stdout, r.stdout
+
+
 def test_a_list_that_is_not_a_literal_is_listed_not_skipped(repo):
     repo.write("tests/test-tool.py", "MUTANTS = build()\n")
-    repo.map(LIST_LINE)
+    repo.map(LIST_LINE + " unread=1")
     r = repo.run()
     assert r.returncode == 0 and "tests/test-tool.py:1: build()" in r.stdout, r.stdout
     assert "1 not read" in r.stdout, r.stdout
@@ -186,7 +211,7 @@ def test_the_sh_form_reads_each_call_line_and_its_template(repo):
         mutants_seen=1
         mutant "a variable" "$tag"
         """)
-    repo.map("tests/test-tool.sh tool.sh sh mutant name={0} find='bad {1} ' count=some")
+    repo.map("tests/test-tool.sh tool.sh sh mutant name={0} find='bad {1} ' count=some unread=1")
     r = repo.run()
     assert r.returncode == 1, r.stdout
     assert "STALE tests/test-tool.sh:5: mutant a gone check: its text is not in tool.sh: 'bad changelog '" in r.stdout, r.stdout
@@ -237,6 +262,8 @@ def test_a_line_that_finds_no_mutant_fails(repo):
     ("tests/test-tool.py tool.py list MUTANTS name={0} find=text count=once", "names no field"),
     ("tests/test-tool.py tool.py list MUTANTS name={0} find={2}", "want <test> <tool>"),
     ("tests/test-tool.py tool.py list MUTANTS name={0} find={2} cnt=once", "want name=, find= and count="),
+    ("tests/test-tool.py tool.py list MUTANTS name={0} find={2} count=once unread=-1", "unread='-1': want a count"),
+    ("tests/test-tool.py tool.py list MUTANTS name={0} find={2} count=once unread=1 unread=1", "want <test> <tool>"),
     ("tests/test-tool.py tool.py list MUTANTS name={0} find='{2} count=once", "No closing quotation"),
 ])
 def test_a_malformed_map_line_is_a_usage_error(repo, line, why):

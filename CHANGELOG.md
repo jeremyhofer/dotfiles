@@ -39,6 +39,7 @@ Nothing to do after the apply. A new tool, `~/.local/bin/mutant-text-check`, rea
 Until now only the nightly mutant run showed such a mutant, a day after the commit that made it stale.
 The base's suite `tests/test-mutant-text-check.py` runs it on the base in the fast tier, in about
 0.2 s. It reads literals only, runs nothing, and lists each mutant it cannot read with the count.
+The map gives each test file's count of such mutants, and a different count fails the check.
 A private layer with mutant tests may ship its own map and call the tool from its gate
 (`docs/reference/private-layer.md`, "Mutant tests").
 

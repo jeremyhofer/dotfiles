@@ -874,6 +874,8 @@ from its tool, without running a suite or a tool. Its `--help` has the line form
   `mutant-text-check --root <its checkout>` from its own gate.
 - **The scan.** A `*.py` or `*.sh` beside the map that defines a mutant helper needs a line, a form
   or `none <reason>`. A missing line fails the check.
+- **The unread count.** A line's `unread=N` counts the mutants the check cannot read, such as
+  helper-built ones. A test file whose count differs from its lines' sum fails the check.
 - **With no map** the check exits 2. A repository without mutant tests does not run it.
 
 ## Spelling (Neovim)

@@ -13,7 +13,7 @@ check reads the mutants' text and the tools without running either, fast enough 
 WHAT IT READS. A map, `tests/mutants.map` under --root by default, one line per test file and
 form, in shell words (`#` starts a comment line):
 
-  <test file> <tool> <form> <selector> name=<template> find=<template> count=once|some
+  <test file> <tool> <form> <selector> name=<template> find=<template> count=once|some [unread=N]
   <test file> none <reason>...
 
 Paths are relative to --root. The form says where the test keeps its mutants:
@@ -30,6 +30,8 @@ is the third item of a tuple and `find='bad {1} '` is the second word of a shell
 fixed text. `count=once` needs the text exactly once in the tool (a find-and-replace that refuses
 an ambiguous find); `count=some` needs it at least once (a substitution of every match).
 
+`unread=N` is the number of the line's mutants the check cannot read (below); absent, it is 0.
+
 A `none` line says a test file that looks like it defines mutants keeps no mutant text, with the
 reason (it plants faults in data, not in a tool, say).
 
@@ -37,16 +39,18 @@ WHAT IT CHECKS.
   * every mutant's find text is in its tool, as often as `count` says: a mutant whose text is gone
     is STALE, and one whose text occurs more often than `once` allows is AMBIGUOUS;
   * every map line finds at least one mutant, so a renamed list or helper is not read as clean;
+  * each test file has as many unread mutants as its lines' `unread=` say, summed: a new mutant the
+    check cannot read changes a number in the map, where a reviewer sees it (UNREAD-COUNT);
   * every file under the map's directory (`*.py`, `*.sh`) that defines a mutant helper (a Python
     `def` or shell function whose name holds `mutant`, or a module-level `MUTANTS =`) has a line.
 
 WHAT IT CANNOT READ. It parses Python with `ast` and evaluates literals only; it imports no test
 file and runs no tool. A mutant whose name or find text is not a literal (an element built by a
 helper call, a shell word holding `$`) is NOT READ: it is listed by file, line and source text,
-with the count, and does not fail the check. Its staleness still shows in the nightly mutant run.
+with the count. It fails the check only through its file's `unread=` count. Its staleness still shows in the nightly mutant run.
 
-OUTPUT. One line per finding on stdout, `STALE`, `AMBIGUOUS`, `EMPTY` or `UNMAPPED`, naming the
-test file and line, the mutant and the tool; then the unread mutants, one per line; then
+OUTPUT. One line per finding on stdout, `STALE`, `AMBIGUOUS`, `EMPTY`, `UNREAD-COUNT` or
+`UNMAPPED`, naming the test file and line, the mutant and the tool, or the counts; then the unread mutants, one per line; then
 `mutant-text-check: N mutants in M test files: R read, S failing, U not read`.
 
 EXIT CODES. 0 no finding; 1 at least one finding; 2 a usage or map error (no map, a malformed line,
@@ -230,16 +234,20 @@ def parse_map(root, map_path):
                 raise MapError("%s: a `none` line gives its reason" % where)
             entries.append({"test": test, "none": True})
             continue
-        if len(words) != 7:
-            raise MapError("%s: want <test> <tool> <form> <selector> name=... find=... count=..., "
+        if len(words) not in (7, 8):
+            raise MapError("%s: want <test> <tool> <form> <selector> name=... find=... count=... [unread=N], "
                            "or <test> none <reason>" % where)
         test, tool, form, selector = words[:4]
         opts = {}
         for word in words[4:]:
             key, sep, value = word.partition("=")
-            if not sep or key not in ("name", "find", "count") or key in opts:
-                raise MapError("%s: %r: want name=, find= and count=, once each" % (where, word))
+            if not sep or key not in ("name", "find", "count", "unread") or key in opts:
+                raise MapError("%s: %r: want name=, find= and count=, and at most one unread=, once each"
+                               % (where, word))
             opts[key] = value
+        unread = opts.pop("unread", "0")
+        if not re.fullmatch(r"0|[1-9][0-9]*", unread):
+            raise MapError("%s: unread=%r: want a count" % (where, unread))
         if set(opts) != {"name", "find", "count"}:
             raise MapError("%s: want name=, find= and count=" % where)
         if form not in FORMS:
@@ -251,7 +259,7 @@ def parse_map(root, map_path):
         if not os.path.isfile(os.path.join(root, tool)):
             raise MapError("%s: no tool %s" % (where, tool))
         entries.append({"test": test, "none": False, "tool": tool, "form": form, "selector": selector,
-                        "name": opts["name"], "find": opts["find"], "count": opts["count"], "where": where})
+                        "name": opts["name"], "find": opts["find"], "count": opts["count"], "where": where, "unread": int(unread)})
     return entries
 
 
@@ -300,6 +308,7 @@ def check(root, map_path):
     total, read = 0, 0
     tests = set()
     parsed, tools = {}, {}
+    declared, found = {}, {}
     for e in entries:
         tests.add(e["test"])
         if e["none"]:
@@ -320,6 +329,8 @@ def check(root, map_path):
             except (OSError, UnicodeDecodeError) as exc:
                 raise MapError("%s: cannot read the tool %s: %s" % (e["where"], e["tool"], exc))
         tool_text = tools[e["tool"]]
+        declared[e["test"]] = declared.get(e["test"], 0) + e["unread"]
+        found.setdefault(e["test"], 0)
         if not mutants:
             findings.append("EMPTY %s: no %s %r in %s, so this line checks nothing"
                             % (e["where"], e["form"], e["selector"], e["test"]))
@@ -329,6 +340,7 @@ def check(root, map_path):
             find = expand(e["find"], m.fields)
             if find is None:
                 unread.append("  %s:%d: %s" % (m.test, m.line, m.source))
+                found[e["test"]] += 1
                 continue
             read += 1
             name = expand(e["name"], m.fields) or "at line %d" % m.line
@@ -339,6 +351,12 @@ def check(root, map_path):
             elif n > 1 and e["count"] == "once":
                 findings.append("AMBIGUOUS %s:%d: mutant %s: its text occurs %d times in %s, and the test "
                                 "needs it once: %s" % (m.test, m.line, name, n, e["tool"], snippet(repr(find), 160)))
+    rel_map = os.path.relpath(map_path, root)
+    for test in sorted(declared):
+        if found[test] != declared[test]:
+            findings.append("UNREAD-COUNT %s: %s says %d mutant(s) the check cannot read, and it found %d; "
+                            "read the listed ones and set unread= to the count found"
+                            % (test, rel_map, declared[test], found[test]))
     test_dir = os.path.dirname(map_path)
     for rel in helper_files(test_dir, root):
         if rel not in tests:
