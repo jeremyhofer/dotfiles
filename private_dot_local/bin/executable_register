@@ -35,7 +35,7 @@ NEXT ID IS READ NUMERICALLY, OVER EVERY ENTRY -- closed ones included, because a
     condition under which any other listing of the register gives the wrong answer.
 
 NEW FORM. A register may hold entry folders (`ABC-0040/state.md`, `part-<n>.md`, `history/<date>.md`;
-    skill `register-standard`, references/new-form.md) beside single-file entries. `log <id> <text>`
+    skill `register-standard`, SKILL.md) beside single-file entries. `log <id> <text>`
     appends `- HH:MM <text>` to the entry's `history/<today>.md`; `next <id>` prints the next free
     part id and task id (`next <id>.<n>`: the task id in part n). `old/`, the archive a clean start
     leaves, is read by `next` (an archived id is never reused), `show` (with that id's lines from

@@ -3,7 +3,7 @@
 # requires-python = ">=3.15"
 # dependencies = ["pytest==8.4.2"]
 # ///
-"""Tests for `register` on a register in the new form (skill register-standard, references/
+"""Tests for `register` on a register in the new form (skill register-standard: SKILL.md, references/
 new-form.md and clean-start.md): entry folders read beside today's single-file entries, `log`,
 `next <id>`, and the archive `old/`.
 

@@ -63,7 +63,7 @@ the names are this layout's, because the register already calls a piece of work 
 
 1. **Does it serve exactly one open initiative?** File it in that initiative's folder, under its
    type. If the work has no register entry, it is not yet an initiative; filing one is a decision
-   with its own tests (skill `register-standard`, "Who may file"), so go to step 2.
+   with its own tests (skill `register-standard`, "Who may file", `references/old-form-filing.md`), so go to step 2.
 2. **Does it serve exactly one subject?** File it in `docs/<subject>/`.
 3. **Otherwise** (it serves several, or the whole repository) file it in the repository-wide type
    folder.

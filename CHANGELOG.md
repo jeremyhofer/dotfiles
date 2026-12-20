@@ -32,6 +32,19 @@ Entries are newest first.
 
 ---
 
+## 2026-12-20 (skill register-standard: SKILL.md holds the new form, the old form moves to three pages)
+
+Nothing to do after the apply. In skill `register-standard`, `SKILL.md` now holds the standard of a
+register in the new form, word for word as `references/new-form.md` held it, which keeps the shape the
+check reads and the worked entry. The old form's 14 numbered sections move whole, with their numbers, to
+three new pages: `references/old-form.md` (sections 0, 1, 3, 4, 7, 12 and 13), `references/old-form-filing.md`
+(2, 6, 8, 10 and 11) and `references/old-form-closing.md` (5 and 9). `SKILL.md` has a line that says which
+page holds each section, so a text that cites "section 6" finds its page. No rule changes and no text is
+cut. A new suite holds each page under 14,000 bytes, each numbered heading on one page, each
+`references/<name>.md` in the skill to a page that exists, and the description to 1,000 bytes with its terms.
+
+---
+
 ## 2026-12-20 (doc-lint: an advisory check for invented labels, and a range report)
 
 Nothing to do after the apply. A repository opts in: one `label-shape: <regex>` line per shape in

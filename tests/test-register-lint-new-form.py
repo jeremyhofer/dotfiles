@@ -5,7 +5,8 @@
 # ///
 """Tests for register-lint's new form: entry folders and `--draft`. The good inputs are not
 written here: the worked entry is built from the fenced blocks of new-form.md, and the good draft
-is the example in clean-start.md, so the pages and the check cannot drift apart unseen."""
+is the example in clean-start.md. A limit that the standard in SKILL.md states is read from there.
+So the pages and the check cannot drift apart unseen."""
 import re
 import subprocess
 import sys
@@ -18,6 +19,7 @@ ROOT = HERE.parent
 TOOL = ROOT / "private_dot_local" / "bin" / "executable_register-lint"
 REFS = ROOT / "dot_claude" / "skills" / "register-standard" / "references"
 NEW_FORM = (REFS / "new-form.md").read_text()
+STANDARD = (REFS.parent / "SKILL.md").read_text()
 CLEAN_START = (REFS / "clean-start.md").read_text()
 FENCE = re.compile(r"```markdown\n(.*?)```", re.S)
 
@@ -137,7 +139,7 @@ def test_closed_worked_entry_with_the_pages_proof_label_passes(tmp_path):
 
 
 def test_the_page_states_the_state_limit_the_check_uses(tmp_path):
-    assert "the check refuses above 25" in NEW_FORM
+    assert "the check refuses above 25" in STANDARD
     long = STATE + "".join("- **Note %d:** n.\n" % k for k in range(25))
     r = lint(str(write_register(tmp_path, {"state.md": long})))
     assert r.returncode == 1 and "[state-long] ABC-0012/state.md" in r.stdout, r.stdout

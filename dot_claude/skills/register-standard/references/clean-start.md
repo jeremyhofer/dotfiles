@@ -1,6 +1,6 @@
 # The clean start: moving a register to the new form
 
-A register moves to the new form (`new-form.md`, beside this page) once, by a clean start. Its seat
+A register moves to the new form (`SKILL.md`, which holds its standard) once, by a clean start. Its seat
 doesn't convert the old entries one by one. It writes the few entries the project needs, and places
 the old work in them. The human reads the draft in one sitting.
 
