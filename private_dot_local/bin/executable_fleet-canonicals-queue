@@ -115,6 +115,8 @@ gate for it (it has no successor) and `status` list it. No other verb acts on on
 from __future__ import annotations
 
 import calendar
+import contextlib
+import errno
 import fcntl
 import hashlib
 import json
@@ -125,6 +127,7 @@ import shlex
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import time
@@ -928,6 +931,33 @@ def state_of(rid: str) -> tuple[str, str]:
     return "missing", ""
 
 
+@contextlib.contextmanager
+def withdraw_lock(folder: Path):
+    """Hold the folder's withdraw lock. A seat can write its own request folder, so the lock name may
+    be a link it planted to a file the runner's user owns. Open it without following a symlink
+    (O_NOFOLLOW) and without truncating (no O_TRUNC), then refuse anything but a regular file with
+    one link: a hard link to another file would otherwise be locked as if it were ours. O_NONBLOCK
+    keeps a planted FIFO from blocking the open; it does nothing to a regular file. Raises OSError,
+    naming the path, on a refusal."""
+    path = folder / ".withdraw.lock"
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, 0o600)
+    except OSError as exc:
+        why = "it is a symlink" if exc.errno == errno.ELOOP else exc.strerror
+        raise OSError(exc.errno, f"refusing the withdraw lock {path}: {why}") from exc
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError(errno.EPERM, f"refusing the withdraw lock {path}: not a regular file")
+        if st.st_nlink > 1:
+            raise OSError(errno.EPERM, f"refusing the withdraw lock {path}: it has {st.st_nlink} links "
+                                       "(a hard link to another file)")
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
 def withdraw(rid: str, by: str, why: str) -> tuple[str, str]:
     """Withdraw a queued request: claim it by renaming it, as the runner claims one, then write the
     result. Returns ('withdrawn', '') or the state it was found in when the claim was already taken.
@@ -940,8 +970,7 @@ def withdraw(rid: str, by: str, why: str) -> tuple[str, str]:
         return "missing", ""
     path = folder / f"{rid}.request.json"
     cancelled = folder / f"{rid}.cancelled.json"
-    with open(folder / ".withdraw.lock", "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with withdraw_lock(folder):
         try:
             os.replace(path, cancelled)   # the claim: a missing source means the runner (or another cancel) won
         except FileNotFoundError:
@@ -970,8 +999,14 @@ def record_unrecorded_cancels() -> None:
         cancelled = sorted(folder.glob("*.cancelled.json"))
         if not cancelled:
             continue
-        with open(folder / ".withdraw.lock", "w") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+        stack = contextlib.ExitStack()
+        try:
+            stack.enter_context(withdraw_lock(folder))
+        except OSError as exc:
+            # A refused lock skips this folder and says so; the other folders are still recorded.
+            print(f"serve-requests: skipping {folder.name}: {exc.strerror or exc}", file=sys.stderr)
+            continue
+        with stack:
             for p in cancelled:
                 rid = p.name[: -len(".cancelled.json")]
                 req = read_request(p) or {}

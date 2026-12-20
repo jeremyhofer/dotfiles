@@ -32,6 +32,20 @@ Entries are newest first.
 
 ---
 
+## 2026-12-19 (the request queue's withdraw lock follows no link; nothing to do)
+
+Nothing to do. `fleet-canonicals-queue` opened each requester folder's `.withdraw.lock` for writing,
+which follows a symlink and truncates its target. A seat can write its own folder, so it could plant a
+link there to a file the runner's user owns.
+
+- Both opens (a `request cancel`, and the runner's pass that records withdrawn requests) now go through
+  one helper. It opens without following a symlink and without truncating, then refuses a file that is
+  not regular or has more than one link.
+- A refused `request cancel` exits 1 and names the lock. The runner skips that folder, says so on stderr,
+  and records the others.
+
+---
+
 ## 2026-12-19 (`machine-log`: the journal and unit state for named seats, outside the sandbox; ACTION)
 
 ACTION, for a domain whose seats should read the journal: add `machine-log *` to

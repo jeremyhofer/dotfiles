@@ -61,6 +61,7 @@ import re
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -1248,6 +1249,69 @@ def test_a_withdraw_killed_partway_is_recorded_by_the_next_pass(fleet, audit_wri
     assert fleet.claude_calls() == "", "nothing ran"
     fleet.serve()
     assert len(audit_for(fleet, "r-kw")) == 1, "a later pass records nothing more"
+
+
+# A seat can write its own request folder, so it can plant a link named `.withdraw.lock`. Both opens of
+# that lock (the cancel's and the runner's) must follow no link, truncate nothing, and refuse.
+VICTIM_TEXT = "content a withdraw lock must never truncate\n"
+
+
+def _plant_lock(fleet, rid, kind):
+    """A queued request, and a `.withdraw.lock` in its folder that is a LINK of KIND to a file in the
+    fixture (both inside the fixture's own temporary folder)."""
+    victim = fleet.T / "victim.txt"
+    victim.write_text(VICTIM_TEXT)
+    fleet.plant(rid, "up", "gamma-canonical", "gamma-canonical")
+    lock = fleet.qp(rid, "request").parent / ".withdraw.lock"
+    if kind == "symlink":
+        os.symlink(victim, lock)
+    else:
+        os.link(victim, lock)
+    return victim, lock
+
+
+@pytest.mark.parametrize("kind", ["symlink", "hardlink"])
+def test_cancel_refuses_a_planted_lock_link_and_truncates_nothing(fleet, kind):
+    victim, lock = _plant_lock(fleet, "r-ln", kind)
+    r = fleet.request("cancel", "r-ln", "--as", "gamma-canonical")
+    assert r.status == 1 and "refusing the withdraw lock" in r.out and "Traceback" not in r.out, \
+        "a linked lock is refused, and said so (rc=%s): %s" % (r.status, r.out)
+    assert victim.read_text() == VICTIM_TEXT, "the link's target is untouched: %r" % victim.read_text()
+    assert fleet.qp("r-ln", "request").is_file() and not fleet.qp("r-ln", "cancelled").exists(), \
+        "the request was not withdrawn"
+
+
+@pytest.mark.parametrize("kind", ["symlink", "hardlink"])
+def test_the_runner_refuses_a_planted_lock_link_and_goes_on_to_other_folders(fleet, kind):
+    victim, lock = _plant_lock(fleet, "r-ln", kind)
+    os.replace(fleet.qp("r-ln", "request"), fleet.qp("r-ln", "cancelled"))
+    _killed_mid_withdraw(fleet, "r-ok", False)    # another requester's folder, with a sound lock
+    fleet.serve()                                  # asserts the pass itself did not fail
+    assert victim.read_text() == VICTIM_TEXT, "the link's target is untouched: %r" % victim.read_text()
+    assert audit_for(fleet, "r-ln") == [], "the folder with the linked lock is skipped"
+    assert [a.get("outcome") for a in audit_for(fleet, "r-ok")] == ["cancelled"], \
+        "the other folder is still recorded: %s" % audit_for(fleet, "r-ok")
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        fleet.q.record_unrecorded_cancels()
+    assert "refusing the withdraw lock" in err.getvalue() and "gamma-canonical" in err.getvalue(), \
+        "the runner says which folder it skipped: %r" % err.getvalue()
+    assert victim.read_text() == VICTIM_TEXT
+
+
+def test_the_withdraw_lock_is_a_regular_private_file_and_a_cancel_still_records(fleet):
+    rid = _queue_one(fleet)
+    r = fleet.request("cancel", rid, "--as", "gamma-canonical")
+    assert r.status == 0, "(rc=%s): %s" % (r.status, r.out)
+    lock = fleet.qp(rid, "cancelled").parent / ".withdraw.lock"
+    st = lock.lstat()
+    assert stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and stat.S_IMODE(st.st_mode) == 0o600, \
+        "the lock is a regular file of mode 0600 with one link: %o" % st.st_mode
+    assert fleet.result_doc(rid).get("outcome") == "cancelled", "the cancel recorded its result"
+    lock.write_text("kept")
+    fleet.serve()
+    assert lock.read_text() == "kept", "a lock that exists is opened without truncation"
+    assert len(audit_for(fleet, rid)) == 1, "the runner recorded the cancel"
 
 
 def test_a_follow_waiting_on_a_cancelled_request_reports_it(fleet, monkeypatch):
