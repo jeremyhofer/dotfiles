@@ -47,8 +47,8 @@ order). Where the machine has a skill for alerts or for CI runs, use it for thos
   the request is refused naming the key. A `resume` takes none. The audit line names each one.
 - `request cancel <id|name>` withdraws a request the runner has not picked up. A second request for a seat that already
   has one queued is refused.
-- The runner refuses a stale request (older than 10 minutes), more than 3 actions for one seat per hour, and a start,
-  refresh or resume once 7-day usage passes 85%. Its result and an audit line are written for each request.
+- The runner refuses a stale request (older than 10 minutes), more actions for one seat per hour than
+  `request-limit-canonical` allows, and a start, refresh or resume once 7-day usage passes 85%. Its result and an audit line are written for each request.
   The 85% refusal holds for every requester except those in `request-any` (the default is `director-canonical`;
   the config can add names). A request from those names is never refused for
   usage.
