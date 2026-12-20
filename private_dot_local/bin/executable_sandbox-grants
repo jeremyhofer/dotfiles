@@ -206,6 +206,31 @@ def repository_grants(data):
     return out
 
 
+def entry_covers(entry, value):
+    """True when an allowWrite entry lets a session write `value` (a ~/... path).
+
+    A `//` prefix is an absolute path. An entry with a glob covers everything below its prefix, the
+    segments before the first one that holds a wildcard; a trailing `/**` also covers the prefix folder
+    itself, as the sandbox reads it. Both sides are compared as written and with symlinks resolved."""
+    if entry.startswith("//"):
+        entry = entry[1:]
+    entry = os.path.expanduser(entry)
+    if not entry.startswith("/"):
+        return False
+    parts = entry.split("/")
+    cut = next((i for i, seg in enumerate(parts) if re.search(r"[*?\[{]", seg)), None)
+    glob = cut is not None
+    prefix = "/".join(parts[:cut] if glob else parts).rstrip("/") or "/"
+    itself = not glob or parts[-1] == "**" and cut == len(parts) - 1
+    target = os.path.expanduser(value)
+    for pre, val in ((prefix, target), (os.path.realpath(prefix), os.path.realpath(target))):
+        if itself and val == pre:
+            return True
+        if val.startswith(pre.rstrip("/") + "/"):
+            return True
+    return False
+
+
 def cmd_check(a):
     findings = []
     rows = load_grants(a.grants)
@@ -223,10 +248,8 @@ def cmd_check(a):
         # A path another row grants to sessions on purpose is not kept out of them.
         if r["kind"] == "write" and not r["inSession"] and not any(
                 o["kind"] == "write" and o["inSession"] and o["value"] == r["value"] for o in rows):
-            value = os.path.expanduser(r["value"]).rstrip("/")
             for e in granted:
-                cover = os.path.expanduser(e).rstrip("/")
-                if value == cover or value.startswith(cover + "/"):
+                if entry_covers(e, r["value"]):
                     findings.append("EXPOSED  %s (%s) is kept out of sessions, but %s sandbox.filesystem.allowWrite holds %s, "
                                     "which covers it; remove or narrow that entry"
                                     % (r["value"], r["tool"], home_path(a.settings), e))

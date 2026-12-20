@@ -140,7 +140,10 @@ sandbox-grants list --all
   by a `sandbox.filesystem.allowWrite` entry in `~/.claude/settings.json` (`~/.local/state` covers
   `~/.local/state/local-context-sync`), so a session can write what the row keeps out. Remove or narrow
   the entry. An entry below the row's path does not cover it, and a path that another row grants to sessions is not
-  kept out. Only the user settings are read, not a
+  kept out. An entry with a glob covers everything below the
+  folders before its first wildcard segment (`~/.local/state/*` and `~/.local/**` both cover
+  `~/.local/state/x`); a trailing `/**` also covers the folder itself. A `//` prefix is an absolute path.
+  Both sides are compared as written and with symlinks resolved. Only the user settings are read, not a
   seat's launch file.
 - `INERT`: the sandbox is admin-required and a repository settings file the fleet record declares
   (`claudeLocalSettings`, `claudeDirSettings`) holds a grant, which Claude Code ignores. Move it to the

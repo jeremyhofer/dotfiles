@@ -270,6 +270,42 @@ def test_a_row_kept_out_of_sessions_is_not_reported_where_another_row_grants_the
     assert p.returncode == 0 and "EXPOSED" not in p.stdout, p.stdout + p.stderr
 
 
+@pytest.mark.parametrize("entry", ["~/.local/state/**", "~/.local/**", "~/.local/state/*", "~/.local/st*/d",
+                                   "~/.local/{state,share}/d"])
+def test_a_glob_entry_covers_everything_under_its_prefix(tmp_path, entry):
+    p = Machine(tmp_path, settings=settings_granting(entry)).check()
+    assert p.returncode == 1 and "EXPOSED" in p.stdout, p.stdout + p.stderr
+
+
+def test_a_double_slash_entry_is_an_absolute_path(tmp_path):
+    m = Machine(tmp_path)
+    m.settings.write_text(json.dumps(settings_granting("/" + str(m.home / ".local/state"))))
+    p = m.check()
+    assert p.returncode == 1 and "EXPOSED" in p.stdout, p.stdout + p.stderr
+
+
+def test_a_symlink_to_a_covering_folder_covers_the_row(tmp_path):
+    m = Machine(tmp_path)
+    (m.home / "st").symlink_to(m.home / ".local" / "state")
+    m.settings.write_text(json.dumps(settings_granting("~/st")))
+    p = m.check()
+    assert p.returncode == 1 and "EXPOSED" in p.stdout, p.stdout + p.stderr
+
+
+def test_a_symlinked_row_path_is_compared_by_its_real_path(tmp_path):
+    m = Machine(tmp_path)
+    (m.home / "elsewhere").mkdir()
+    (m.home / ".local/state/d").symlink_to(m.home / "elsewhere")
+    m.settings.write_text(json.dumps(settings_granting("~/elsewhere")))
+    p = m.check()
+    assert p.returncode == 1 and "EXPOSED" in p.stdout, p.stdout + p.stderr
+
+
+def test_a_glob_below_the_row_path_is_not_reported(tmp_path):
+    p = Machine(tmp_path, settings=settings_granting("~/.local/state/d/seat*", "~/.local/state/d/**/x")).check()
+    assert p.returncode == 0 and "EXPOSED" not in p.stdout, p.stdout + p.stderr
+
+
 def test_a_session_grant_below_a_row_kept_out_of_sessions_is_not_reported(tmp_path):
     p = Machine(tmp_path, settings=settings_granting("~/.local/state/d/seat", "~/.local/state/dd")).check()
     assert p.returncode == 0 and "EXPOSED" not in p.stdout, p.stdout + p.stderr
