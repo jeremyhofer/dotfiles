@@ -982,18 +982,32 @@ with one line naming the clone. The tool's own unchanged file is removed first w
 ignored or the clone holds a `.chezmoi*` entry. It never removes a file Git tracks: where Git tracks the
 tool's own unchanged file, the file stays, its record entry stays, and the line says the index holds the
 tool's private text. A text that leaves the folder has the tool's unchanged file removed. One clone's
-failure does not stop the others, except that a failed record save stops every clone after it.
+failure does not stop the others. A failure of the tool's own record is different: a record save that
+fails stops the run, because no later write could be recorded.
 
 A text that leaves the folder leaves only when its file is gone from the deployed folder, and chezmoi
-does not delete a target whose source was deleted. A layer that deploys the folder must make the removal
-happen in one of two ways. Put `exact_` on every folder from the texts folder down to the text
-(`exact_local-context/exact_Devel/exact_repo/CLAUDE.local.md`), because `exact_` does not pass to
-subfolders: with it on the top folder only, a deleted text in a deeper folder stays. Or list each deleted
-path in `.chezmoiremove`. Without one of these the old text stays, the tool keeps writing it, and the
-clone keeps its rule. Checked with chezmoi 2.74.2, with `chezmoi status` against a scratch source and
-destination: `exact_` on the top folder alone reported nothing for a deleted text two folders down,
-`exact_` on every folder reported it for removal, and a `.chezmoiremove` line reported the path for
-removal. No `chezmoi apply` was run.
+does not delete a target whose source was deleted. A layer that deploys the folder makes the removal
+happen with one route: `exact_` on every folder level from the texts folder down to each text, plus a
+kept file in the top `exact_` folder.
+
+```text
+# source in the private layer, deploying to ~/.dotlocal/local-context/Devel/example/repo/CLAUDE.local.md
+exact_private_local-context/.keep
+exact_private_local-context/exact_Devel/exact_example/exact_repo/private_CLAUDE.local.md
+```
+
+`exact_` does not pass to subfolders, so a level without it keeps a deleted text. Git keeps no empty
+folder, so without the kept file (chezmoi ignores a source file that starts with a dot, so `.keep`
+deploys nothing) removing the last text drops the top source folder, chezmoi stops managing the target
+folder, and the deployed file stays. Name the folder `private_` (mode 0700) and each text file
+`private_CLAUDE.local.md` (mode 0600), because the folder's name alone does not set a file's mode.
+Do not use `.chezmoiremove` for this: a line that names a path where a text stands makes chezmoi report
+`inconsistent state` and exit 1, so a text that returns to a removed path fails every apply until
+someone deletes the line. Checked with chezmoi 2.74.2 and `chezmoi status` against a scratch source and
+destination: `exact_` on the top folder alone reported nothing for a deleted text two folders down;
+`exact_` on every level plus `.keep` reported the deleted text's folder for removal, also for the last
+text; with no `.keep`, nothing was reported for the last text. `exact_private_` on the top folder and
+`private_` on the text file reported only the deleted text. No `chezmoi apply` was run.
 
 The tool replaces its own file by a rename of a temporary file from the clone's Git folder. It checks
 that the path still holds the inode and hash it read, and unlinks only the inode it hashed. A file
@@ -1005,10 +1019,13 @@ A run holds `record.lock` in the record's folder, and a second run waits up to 3
 `LOCAL_CONTEXT_SYNC_LOCK_WAIT` overrides the wait; a value that is not a finite number of 0 or more is a
 usage error (exit 2). With the lock held, the tool creates and removes a probe file in the folder and
 replaces `record.json` by its own content, so a folder that cannot be written stops the run with one
-line before any clone is written. If a record save fails during the run, the tool removes the file it
-just wrote, because a file the record does not name would read as foreign on the next run, and writes no
-further clone. A record written by an earlier version may hold the key `CLAUDE.local.md` (a file at the
-home folder's root); it loads, and while that file stands each run reports it, to be removed by hand.
+line before any clone is written. If a record save fails during the run, the run stops with one line that
+names the record's folder and the fault: the tool removes the file it just wrote (a file the record does
+not name would read as foreign on the next run) unless Git tracks it by then, and writes no later clone.
+The clones handled before keep their file and their record entry. A record that holds the key
+`CLAUDE.local.md` is refused like any key that is not a text path below home, with the key named. The tool
+keeps its own file at mode 0600 and resets a looser mode on every run, once the hash proves the file is
+its own.
 
 Known limits. A clone whose Git folder is on another filesystem than its root cannot have its file
 rewritten, because the rename fails; the run fails with a line and leaves the file. Chezmoi detection

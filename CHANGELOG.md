@@ -90,7 +90,12 @@ as a directory; the reference pages say so. `mutant-text-check --help` now print
 the layer's root `.chezmoiignore`, so a file of that name at its checkout's root is never deployed to home.
 Before a text can be written, add the line `CLAUDE.local.md` to each target clone's own `info/exclude`
 (`git rev-parse --git-path info/exclude` names it, also in a linked worktree). The tool counts only the
-clone's own ignore files, so a global ignore file does not satisfy it. Without texts the tool does nothing.
+clone's own ignore files, so a global ignore file does not satisfy it. Without texts the tool does nothing. Lay the texts folder out so a deleted text leaves the deployed
+folder: `exact_` on every folder level down to each text, plus a kept file (such as `.keep`) in the top
+`exact_` folder, so Git never drops that folder; without the kept file, removing the last text leaves the
+deployed file in place. Name the folder `private_` and each text file `private_CLAUDE.local.md`, so they
+deploy at 0700 and 0600. Do not use `.chezmoiremove` for this: a line that names a path where a text stands
+makes chezmoi report `inconsistent state` and exit 1.
 
 New tool `local-context-sync` writes `CLAUDE.local.md` at the root of Git clones from texts in
 `~/.dotlocal/local-context/`, where a text's path below that folder is the file's path below home. It
@@ -100,8 +105,8 @@ one line and exit 1. Where a `.gitignore` line un-ignores the name, the line nam
 instead of telling the user to add an exclude line, which a `.gitignore` line would outrank. A text at the
 root of the texts folder and a linked folder inside it are refused with a line (a refused text's file is
 never removed as a text that left). A failed record save removes the file just written. A deleted text
-stays in the deployed texts folder unless `exact_` is on every folder down to the text (it does not pass
-to subfolders) or `.chezmoiremove` lists the path. The file is created with mode 0600. It refuses a clone whose root holds a `.chezmoi*` entry (a chezmoi source checkout,
+leaves the deployed texts folder only through the layer's source layout (see the ACTION above). The file
+is created with mode 0600 and reset to it on every run. A failed record save stops the run. It refuses a clone whose root holds a `.chezmoi*` entry (a chezmoi source checkout,
 where the file would be deployed to home) and any path with a link in a folder from home down to the clone.
 It never removes a file Git tracks. It replaces its own file by a rename after re-checking the inode and
 hash, which narrows the window for a swap but does not close it. It keeps a record entry while its file
