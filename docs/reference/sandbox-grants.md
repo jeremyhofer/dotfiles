@@ -103,6 +103,18 @@ sessions, not a refusal, and reads INCONCLUSIVE. Until it has run on a machine, 
 is the documentation's. Running the probe as a machine check, and reading its verdicts, is
 [`seam-probe.md`](seam-probe.md).
 
+## A write grant over a live-data path
+
+A project's `liveDataPaths` become a `denyRead` and a `denyWrite` in every session's settings. A folder
+that a seat's launch also lists in `allowWrite` (a `canonicalData` path, a `canonicalWrites` repository, or
+an `allowWrite` of its launch file) then has all three, and the sandbox leaves it readable, not closed.
+So `fleet-canonicals` refuses to start a seat with such a folder, whether the folder equals the live-data
+path or lies inside it, and names the seat, the folder and the path. A write folder that contains a
+live-data path is not refused: the live-data path inside it is an empty mount, and `access` notes it. A
+record that `fleet-decl --live-data-paths` cannot read refuses the launch. Nothing at an apply checks this:
+`fleet-decl --check`, `sandbox-grants check` and `overlay-doctor` do not compare the two lists, so the
+refusal shows at the next start of the seat.
+
 ## Checking a machine
 
 ```sh

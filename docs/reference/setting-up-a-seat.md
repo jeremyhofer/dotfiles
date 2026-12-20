@@ -27,7 +27,8 @@ one project. No seat loads it at its start. The keys the fleet record uses are i
 
 6. The launcher, the program that starts a seat, reads the fleet record. It lets the seat write its own
    repositories and data, and refuses any change to another seat's.
-   - The seat's `canonicalWrites` and `canonicalData` folders go into the launch's allowed folders.
+   - The seat's `canonicalWrites` and `canonicalData` folders go into the launch's allowed folders. A launch is
+     refused when one of them is, or lies inside, a `liveDataPaths` path of any project.
    - Every repository and data folder the record gives to another seat is refused, to commands and to the file tools.
    - The repository that holds the seat's own launch directory is never refused. A coordinating seat may start there.
    - `.git/hooks` and `.git/config` of each repository it writes are refused, so it can't plant a hook.
@@ -77,7 +78,7 @@ one project. No seat loads it at its start. The keys the fleet record uses are i
 | its role | `canonicalRole`: `director`, `program-manager`, `project`, `builder` or `independent` |
 | its program manager | `canonicalManager`: another declared seat |
 | the repositories it may write | `canonicalWrites`: project names of the record, one seat each |
-| the data folders it looks after | `canonicalData`: directories, one seat each |
+| the data folders it looks after | `canonicalData`: directories, one seat each, none of them a live-data path or inside one |
 | the file with its own duties | `canonicalDuties`: a path under `${FLEET_SEAT_SETTINGS_ROOT:-~/.dotlocal}` |
 | a builder seat's records | `canonicalRegister` and `canonicalDecisions`: one directory each |
 | what the director may write | `canonicalOwnFiles`: one line of text, for a director only |

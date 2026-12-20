@@ -39,7 +39,12 @@ A path missing on this machine is in no sandbox list, which would make a placeho
 the Edit denies. So does one on a network mount: the sandbox looks up every path in its lists before each
 command, and a server that is away would hold up every seat. Commands can't write it either way, since no
 list grants it; where a folder the seat may write holds it, it stays in denyWrite. A launch is refused
-when a refusal would close a folder the seat itself may write, or its own launch directory. `access` prints the result from the very settings a launch passes.
+when a refusal would close a folder the seat itself may write, or its own launch directory, or when a write
+folder of the seat (a canonicalData path, a canonicalWrites repository, an allowWrite path of its launch file)
+is a liveDataPaths path of ANY project or lies inside one: every session's settings deny reading and writing
+a live-data path, and the sandbox leaves a folder that is also granted for writing readable. A write folder
+that CONTAINS a live-data path is no refusal (`access` notes it). A record whose live-data paths cannot be
+read refuses the launch too. Every verb that starts a seat goes through this one check. `access` prints the result from the very settings a launch passes.
 `access --compare` reads a seat's reach as the launch's settings, the project settings files of its launch
 directory and repository, and the shared user settings, together: a grant that only moved between them is no
 gain, paths are compared as places, a deny beats an allow in every source, and commands (allowWrite) and the
@@ -372,7 +377,9 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     settings ($FLEET_USER_SETTINGS, default ~/.claude/settings.json) and in the launch
                     directory's and its repository root's .claude/settings.local.json and
                     .claude/settings.json, so the whole reach is seen. A seat a launch would refuse (a
-                    refusal that would close its own folder, an unreadable record) exits 2 with why.
+                    refusal that would close its own folder, a write folder that is or lies inside a live-data path, an
+                    unreadable record) exits 2 with why. A write folder that contains a live-data
+                    path is a `note:` line under "Left out on purpose", one for each pair.
                     --all --save writes every declared seat's access as JSON (version 2, with the
                     home folder `~` means), shared grants included.
                     --compare <before> <after> [--verbose] compares each seat's WHOLE reach: what
@@ -5081,9 +5088,55 @@ def with_request_grants(name: str, seat: dict, root: str):
         if plan["directories"]:
             new_perms["additionalDirectories"] = list_join(perms.get("additionalDirectories", []),
                                                            plan["directories"])
+    refusal, _, why = live_overlaps(name, new_fs["allowWrite"], plan["why"], seat_fs_writes(fs))
+    if why is not None or refusal:
+        return None, why or refusal
     merged["sandbox"] = dict(sb, filesystem=new_fs)
     merged["permissions"] = new_perms
     return jq_compact(merged), None
+
+
+def seat_fs_writes(fs: dict) -> list:
+    """The allowWrite entries the seat's own launch file holds (the launcher's grants follow them)."""
+    return [x for x in fs.get("allowWrite", []) if isinstance(x, str)]
+
+
+def live_overlaps(name: str, writes: list, why_of: dict, from_file: list):
+    """(refusal, notes, None) or (None, None, why): seat NAME's write folders WRITES, the allowWrite list a
+    launch would pass, set against every project's liveDataPaths. A live-data path is denied reading and
+    writing in every session, and the sandbox leaves a folder that is also granted for writing READABLE, so
+    a write folder that equals a live-data path or lies inside one is a REFUSAL (a line naming the seat,
+    the folder and the path). A write folder that CONTAINS a live-data path is only a note. Paths are
+    compared as places (sbx_place, covers). FAILS CLOSED: a record fleet-decl cannot read is `why`; exit 1
+    there means none declared. WHY_OF says which record entry gave a folder, FROM_FILE are the launch file's."""
+    rc, text = DECL("--live-data-paths")
+    if rc == 1:
+        return "", [], None
+    if rc != 0:
+        return None, None, ("the live-data paths could not be read from the fleet record (fleet-decl exit %s), "
+                            "so a write folder of '%s' cannot be checked against them" % (rc, name))
+    rc, d = DECL("--canonical", name, "canonicalLaunchDir")
+    base = os.path.normpath(os.path.join(os.path.abspath(FLEET_ROOT), d.strip())) if rc == 0 and d.strip() else HOME
+    lives = [(l, sbx_place(l, base, HOME)) for l in decl_lines(text)]
+    refusal, notes = "", []
+    for w in writes:
+        wp = sbx_place(w, base, HOME) if isinstance(w, str) else None
+        if wp is None:
+            continue
+        label = "launch file allowWrite" if w in from_file else why_of.get(w, "launcher grant")
+        for l, lp in lives:
+            if lp is None:
+                continue
+            if covers(lp, wp):
+                refusal = refusal or (
+                    "refusing to start '%s': its write folder %s (%s) is, or lies inside, the live-data path %s; "
+                    "the sandbox leaves a folder that is granted for writing and denied reading and writing "
+                    "readable, so list that folder in no canonicalData, canonicalWrites or allowWrite of this seat"
+                    % (name, w, label, l))
+            elif covers(wp, lp):
+                notes.append("note: its write folder %s (%s) contains the live-data path %s, which stays denied "
+                             "reading and writing inside it" % (w, label, l))
+    return refusal, notes, None
 
 
 def seat_file_settings(name: str):
@@ -5447,7 +5500,8 @@ def seat_access(name: str):
             grants[k].append({"value": v, "from": src})
     rc, d = DECL("--canonical", name, "canonicalLaunchDir")
     launch = os.path.normpath(os.path.join(os.path.abspath(FLEET_ROOT), d.strip())) if rc == 0 and d.strip() else ""
-    return {"seat": name, "launchDir": launch, "grants": grants, "notes": plan["notes"],
+    live_notes = live_overlaps(name, grants_of(passed)["write"], plan["why"], from_seat["write"])[1] or []
+    return {"seat": name, "launchDir": launch, "grants": grants, "notes": plan["notes"] + live_notes,
             "files": project_files(launch) if launch else []}, None
 
 

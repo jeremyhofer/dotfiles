@@ -45,6 +45,25 @@ cut. A new suite holds each page under 14,000 bytes, each numbered heading on on
 
 ---
 
+## 2026-12-20 (fleet-canonicals refuses a write folder that is a live-data path)
+
+**ACTION if a private layer's fleet record lists a folder in a project's `liveDataPaths` and also as a
+seat's write folder.** Every session's settings deny reading and writing a live-data path, and the sandbox
+leaves a folder that is also granted for writing readable. So `fleet-canonicals` now refuses to start (`up`,
+`init`, `refresh`, `resume`, a queued request) a seat when one of its write folders equals a `liveDataPaths`
+path of any project, or lies inside one. A write folder is a `canonicalData` path, a `canonicalWrites`
+repository, or an `allowWrite` path of the seat's `canonicalLaunchSettings` file. The refusal names the
+seat, the folder and the live-data path, and `fleet-canonicals access <seat>` prints it and exits 2. A
+record that `fleet-decl --live-data-paths` cannot read (exit 2) refuses the launch as well.
+
+Such a record must change: remove the folder from `canonicalData` (or the repository from `canonicalWrites`,
+or the path from the launch file's `allowWrite`) or from `liveDataPaths`. A write folder that contains a
+live-data path is not refused; `access` prints a note for each such pair. A record with no overlap starts as
+before and passes the same settings. `fleet-decl --check`, `overlay-doctor` and `sandbox-grants check` do not
+compare the two lists, so an apply does not fail on an overlap; the refusal shows at the seat's next start.
+
+---
+
 ## 2026-12-20 (doc-lint: an advisory check for invented labels, and a range report)
 
 Nothing to do after the apply. A repository opts in: one `label-shape: <regex>` line per shape in

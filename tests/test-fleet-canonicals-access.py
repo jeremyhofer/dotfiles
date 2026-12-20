@@ -253,6 +253,140 @@ def test_an_unreadable_record_refuses_the_launch(rw):
     chk(a.rc == 2, "access refuses too", "access (rc=%s): %s" % (a.rc, a.out))
 
 
+# ============================================================================== a write folder over a live-data path
+# A folder that is granted for writing and also denied for reading and writing (a live-data path) is left
+# READABLE by the sandbox, so a launch whose write folder is, or lies inside, a live-data path is refused.
+
+def live_record(fx, live, claims=None, extra_by_seat=None, repo_over=None, vault_extra=""):
+    """The reach record, plus a project `vault` that declares LIVE (record paths, as written) as liveDataPaths.
+    REPO_OVER moves the project `docs` to another path under the devel root, as a git repository."""
+    reach_record(fx, claims, extra_by_seat)
+    text = (fx.T / "rec.yaml").read_text()
+    if live is not None:
+        text += "  vault:\n    path: vault\n    scope: vault\n    liveDataPaths: [%s]\n%s" % (
+            ", ".join('"%s"' % l for l in live), vault_extra)
+    if repo_over:
+        text = text.replace("  docs:\n    path: docs\n", "  docs:\n    path: %s\n" % repo_over)
+        (fx.T / repo_over).mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "-C", str(fx.T / repo_over), "init", "-q"], check=True, env=fx.env, capture_output=True)
+    (fx.T / "rec.yaml").write_text(text)
+    fx.env["FLEET_USER_SETTINGS"] = str(fx.T / "user-settings.json")
+
+
+def refused_over(fx, seat, folder, live):
+    """The launch of SEAT is refused with the line that names the seat, the write folder and the live-data
+    path, and starts nothing; `access` prints the same line and exits non-zero."""
+    r, s = launch(fx, seat)
+    line = [l for l in r.out.splitlines() if "live-data path" in l]
+    chk(r.rc != 0 and s is None and not fx.launches().strip(),
+        "the launch of %s is refused and starts nothing" % seat, "up (rc=%s): %s / %s" % (r.rc, r.out, fx.launches()))
+    chk(line and seat in line[0] and str(folder) in line[0] and str(live) in line[0],
+        "the refusal names the seat, the write folder and the live-data path", "up said: %s" % r.out)
+    a = fx.run("access", seat)
+    said = line[0][line[0].index("refusing to start"):]
+    chk(a.rc != 0 and said in a.out, "access prints the same line and exits non-zero", "access (rc=%s): %s" % (a.rc, a.out))
+
+
+def test_a_data_folder_equal_to_a_live_data_path_refuses_the_launch(rw):
+    live = rw.T / "data-k"
+    live_record(rw, [str(live)])
+    refused_over(rw, "keeper-canonical", live, live)
+
+
+def test_a_data_folder_inside_a_live_data_path_refuses_the_launch(rw):
+    live = rw.T / "vault-data"
+    claims = {**CLAIMS, "keeper-canonical": ("keeper", "keeper", ["docs"], ["vault-data/inner"])}
+    live_record(rw, [str(live)], claims)
+    refused_over(rw, "keeper-canonical", live / "inner", live)
+
+
+def test_a_written_repository_inside_a_live_data_path_refuses_the_launch(rw):
+    live = rw.T / "vault-group"
+    live_record(rw, [str(live)], repo_over="vault-group/docs")
+    refused_over(rw, "keeper-canonical", live / "docs", live)
+
+
+@pytest.mark.parametrize("spelling", ["{live}", "{live}/", "{live}/sub/..", "{live}/./inner", "~/{rel}"])
+def test_a_launch_file_write_folder_over_a_live_data_path_refuses_the_launch(rw, spelling):
+    live = rw.T / "vault-data"
+    rel = os.path.relpath(live, rw.T)
+    rw.env["HOME"] = str(rw.T)
+    ss = rw.T / "ss"
+    (ss / "seats").mkdir(parents=True)
+    (ss / "seats" / "k.json").write_text(json.dumps(
+        {"sandbox": {"filesystem": {"allowWrite": [spelling.format(live=live, rel=rel)]}}}))
+    live_record(rw, [str(live)], extra_by_seat={"keeper-canonical": "    canonicalLaunchSettings: seats/k.json\n"})
+    rw.env["FLEET_SEAT_SETTINGS_ROOT"] = str(ss)
+    r, s = launch(rw, "keeper-canonical")
+    chk(r.rc != 0 and s is None and "live-data path" in r.out and str(live) in r.out and "keeper-canonical" in r.out,
+        "a launch-file allowWrite over a live-data path (%s) refuses the launch" % spelling, "up (rc=%s): %s" % (r.rc, r.out))
+    a = rw.run("access", "keeper-canonical")
+    chk(a.rc != 0 and "live-data path" in a.out, "access refuses too", "access (rc=%s): %s" % (a.rc, a.out))
+
+
+def test_a_live_data_path_of_another_project_refuses_the_launch(rw):
+    # The live-data path is declared by the project of keeper-canonical; the folder is writer-canonical's.
+    live = rw.T / "data-w"
+    live_record(rw, None, extra_by_seat={"keeper-canonical": '    liveDataPaths: ["%s"]\n' % live})
+    refused_over(rw, "writer-canonical", live, live)
+
+
+def test_a_write_folder_that_contains_a_live_data_path_is_a_note_and_no_refusal(rw):
+    live = rw.T / "data-k" / "db"
+    live_record(rw, [str(live), str(rw.T / "data-k" / "db2")])
+    r, s = launch(rw, "keeper-canonical")
+    chk(r.rc == 0 and s is not None, "the seat starts", "up (rc=%s): %s" % (r.rc, r.out))
+    chk(str(rw.T / "data-k") in lists(s)["write"], "the folder is granted as before", "allowWrite: %s" % lists(s)["write"])
+    a = rw.run("access", "keeper-canonical")
+    notes = [l for l in a.out.splitlines() if l.strip().startswith("note: ") and "live-data path" in l]
+    chk(a.rc == 0 and len(notes) == 2 and str(live) in notes[0] and str(rw.T / "data-k") in notes[0],
+        "access prints one note for each folder and live-data path pair, and exits 0", "access (rc=%s): %s" % (a.rc, a.out))
+
+
+def test_an_unusable_live_data_declaration_refuses_the_launch(rw):
+    live_record(rw, ["relative/path"])
+    r, s = launch(rw, "keeper-canonical")
+    chk(r.rc != 0 and s is None and not rw.launches().strip(), "an unusable record starts nothing",
+        "up (rc=%s): %s / %s" % (r.rc, r.out, rw.launches()))
+    chk("liveDataPaths" in r.out or "live-data" in r.out, "the refusal says what could not be read", r.out)
+    a = rw.run("access", "keeper-canonical")
+    chk(a.rc == 2, "access refuses too", "access (rc=%s): %s" % (a.rc, a.out))
+
+
+@pytest.mark.parametrize("verb", [["up"], ["up", "--dry-run"], ["refresh", "--dry-run"], ["refresh"],
+                                  ["resume", "--fork"], ["resume", "--fork", "--dry-run"], ["init", "--dry-run"]])
+def test_every_verb_that_starts_a_seat_refuses_the_overlap(rw, verb):
+    live = rw.T / "data-k"
+    live_record(rw, [str(live)])
+    rw.launchlog.write_text("")
+    env = {}
+    if verb[0] == "resume":
+        # A stopped session of the seat with a transcript, so that `resume` has one to start again.
+        uuid = "5e5a1e0f-0000-4000-8000-000000000002"
+        tr = rw.T / "transcripts" / "proj"
+        tr.mkdir(parents=True)
+        (tr / (uuid + ".jsonl")).write_text('{"type":"user","timestamp":"2026-01-01T00:00:00.000Z"}\n')
+        listing = rw.agents("live-agents.json", [{"pid": None, "id": "5e5a1e0f", "name": "keeper-canonical",
+                                                  "sessionId": uuid, "startedAt": 1000, "cwd": str(rw.T / "keeper")}])
+        env = {"FLEET_AGENTS_JSON_CMD": rw.cat(listing), "FLEET_TRANSCRIPT_DIR": str(rw.T / "transcripts")}
+    r = rw.run(verb[0], *verb[1:], "keeper-canonical", env=env)
+    chk(r.rc != 0 and "live-data path" in r.out and "keeper-canonical" in r.out and str(live) in r.out,
+        "`%s` refuses a seat whose write folder is a live-data path" % " ".join(verb), "rc=%s: %s" % (r.rc, r.out))
+    chk(not rw.launches().strip() and "would start" not in r.out, "`%s` starts nothing and plans no start" % " ".join(verb),
+        "launches: %s / %s" % (rw.launches(), r.out))
+
+
+def test_a_record_with_no_overlap_starts_as_before(rw):
+    live_record(rw, [str(rw.T / "elsewhere"), str(rw.T / "data-k-other")])
+    r, s = launch(rw, "keeper-canonical")
+    chk(r.rc == 0 and s is not None, "the seat starts", "up (rc=%s): %s" % (r.rc, r.out))
+    a = rw.run("access", "keeper-canonical")
+    chk(a.rc == 0 and "live-data" not in a.out, "access is clean", "access (rc=%s): %s" % (a.rc, a.out))
+    live_record(rw, None)
+    r2, s2 = launch(rw, "keeper-canonical")
+    chk(r2.rc == 0 and lists(s2) == lists(s), "a record with no live-data path passes the same lists", "%s vs %s" % (s, s2))
+
+
 def test_the_lists_join_the_launch_file_and_the_queue_grants(rw):
     ss = rw.T / "ss"
     (ss / "seats").mkdir(parents=True)

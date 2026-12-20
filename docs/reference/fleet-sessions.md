@@ -236,6 +236,14 @@ and `Write` tools ignore it and need a `permissions.deny` rule. So a launch does
   a launch directory that is itself listed, since that changes nothing else.
 - It refuses the launch, naming both paths, when a refusal would close a folder S writes, or S's own launch
   directory.
+- It refuses the launch, naming S, the write folder and the live-data path, when a folder S writes (a
+  `canonicalData` path, a `canonicalWrites` repository, or an `allowWrite` path of its launch file) equals a
+  `liveDataPaths` path of any project or lies inside one. Every session's settings deny reading and writing a
+  live-data path, and the sandbox leaves a folder that is also granted for writing readable. Paths are compared
+  as places (`~` expanded; a trailing slash, `.` or `..` changes nothing). It also refuses when
+  `fleet-decl --live-data-paths` cannot read the record (exit 2); exit 1, none declared, refuses nothing. A write
+  folder that contains a live-data path is not refused, and `access` prints a note for each such pair. Every
+  verb that starts a seat (`up`, `init`, `refresh`, `resume`, a queued request) comes through this one check.
 - It appends all of this to the seat's launch file and the request-queue grants, and replaces nothing. A record in
   which no seat declares either key gives the settings it gave before.
 
