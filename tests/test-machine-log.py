@@ -51,8 +51,13 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 fx = json.load(open(os.path.join(HERE, "fixture.json")))
 name = os.path.basename(sys.argv[0])
 args = sys.argv[1:]
+# macOS's CoreFoundation adds this one key to every process's own environment as the process
+# starts, even when its parent passed an empty one; the tool did not pass it, so it is not recorded.
+env = dict(os.environ)
+if sys.platform == "darwin":
+    env.pop("__CF_USER_TEXT_ENCODING", None)
 with open(os.path.join(HERE, "calls.jsonl"), "a") as f:
-    f.write(json.dumps({{"prog": name, "argv0": sys.argv[0], "argv": args, "env": dict(os.environ),
+    f.write(json.dumps({{"prog": name, "argv0": sys.argv[0], "argv": args, "env": env,
                         "cwd": os.getcwd()}}) + "\\n")
 side = "user" if "--user" in args else "system"
 rest = [a for a in args if a != "--user"]
