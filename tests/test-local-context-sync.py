@@ -1192,7 +1192,8 @@ def test_a_wrongly_shaped_record_is_refused_and_not_treated_as_empty(e, doc):
 
 @pytest.mark.parametrize("key", ["/abs/repo/CLAUDE.local.md", "w/../x/CLAUDE.local.md", "w/repo/other.md",
                                  "../x/CLAUDE.local.md", "./CLAUDE.local.md", "w/./repo/CLAUDE.local.md",
-                                 "w//repo/CLAUDE.local.md", "w/repo/./CLAUDE.local.md", "/CLAUDE.local.md"])
+                                 "w//repo/CLAUDE.local.md", "w/repo/./CLAUDE.local.md", "/CLAUDE.local.md",
+                                 ".DS_Store", "w/repo/.DS_Store"])
 def test_a_record_key_that_is_not_a_relative_text_path_is_refused(e, key):
     c = e.clone()
     e.text()
@@ -1610,10 +1611,6 @@ def test_the_base_and_the_skeleton_never_deploy_a_root_claude_local_md(rel):
     assert NAME in lines, rel
 
 
-if __name__ == "__main__":
-    sys.exit(pytest.main([__file__, "-q", *sys.argv[1:]]))
-
-
 # --- review follow-ups: lstat errors, the as-given walk, the edited file's line, `/`, .DS_Store -------
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads any folder")
@@ -1625,7 +1622,7 @@ def test_a_withdrawn_file_in_an_unreadable_clone_keeps_its_entry_and_fails(e):
     t.unlink()
     c.chmod(0)
     try:
-        out = failed(e.run(), str(c), "Permission denied")
+        out = failed(e.run(), str(c), "Permission denied", "its text left")
         assert len(out.splitlines()) == 1
         assert "w/repo/" + NAME in (e.state / "record.json").read_text()
     finally:
@@ -1750,3 +1747,70 @@ def test_every_other_wrongly_named_file_is_still_refused(e, name):
     r = e.run()
     failed(r, name)
     assert len(r.stderr.splitlines()) == 1
+
+
+# --- second review: the edited-file advice with .git, unusable record keys, EACCES at the fast paths ---
+
+def test_the_edited_file_of_a_withdrawn_text_in_a_clone_with_git_is_told_to_keep_or_move_it(e):
+    c = e.clone()
+    t = e.text()
+    assert e.run().returncode == 0
+    t.unlink()
+    (c / NAME).write_text("rule one\nand mine\n")
+    out = failed(e.run(), str(c), "its text left", "edited since", "keep it or move it")
+    assert "recurs" not in out and "delete the file by hand" not in out
+    assert len(out.splitlines()) == 1
+    assert (c / NAME).read_text() == "rule one\nand mine\n"
+    assert "w/repo/" + NAME in (e.state / "record.json").read_text()
+
+
+@pytest.mark.parametrize("key", ["w/re\\u0000po/CLAUDE.local.md", "w/re\\ud800po/CLAUDE.local.md"])
+def test_a_record_key_with_a_nul_byte_or_a_lone_surrogate_is_refused_with_one_line(e, key):
+    c = e.clone()
+    e.text()
+    e.state.mkdir()
+    doc = '{"version": 1, "files": {"%s": "abc"}}' % key
+    (e.state / "record.json").write_text(doc)
+    r = e.run()
+    out = failed(r, "record", "nothing done")
+    assert "Traceback" not in out and len(out.splitlines()) == 1
+    assert not (c / NAME).exists()
+    assert (e.state / "record.json").read_text() == doc
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root searches any folder")
+def test_an_unsearchable_record_folder_fails_with_a_line_and_keeps_the_record(e):
+    # lexists() answers False for EACCES, so the run took the "nothing to do" path and exited 0.
+    c = e.clone()
+    t = e.text()
+    assert e.run().returncode == 0
+    t.unlink()
+    before = (e.state / "record.json").read_text()
+    e.state.chmod(0)
+    try:
+        out = failed(e.run(), str(e.state), "Permission denied")
+        assert "Traceback" not in out and len(out.splitlines()) == 1
+    finally:
+        e.state.chmod(0o755)
+    assert (e.state / "record.json").read_text() == before
+    assert (c / NAME).read_text() == "rule one\n"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root searches any folder")
+def test_a_new_text_for_an_unsearchable_clone_fails_with_a_line(e):
+    # has_git_entry() answered False for EACCES: a text for the clone wrote nothing and said nothing.
+    c = e.clone()
+    e.text()
+    c.chmod(0)
+    try:
+        out = failed(e.run(), str(c), "Permission denied")
+        assert "Traceback" not in out and len(out.splitlines()) == 1
+    finally:
+        c.chmod(0o755)
+    assert not (c / NAME).exists()
+    assert e.run().returncode == 0
+    assert (c / NAME).read_text() == "rule one\n"
+
+
+if __name__ == "__main__":
+    sys.exit(pytest.main([__file__, "-q", *sys.argv[1:]]))

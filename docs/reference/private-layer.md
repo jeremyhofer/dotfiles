@@ -990,9 +990,14 @@ folder's Git entry is gone, because Claude Code loads the file by folder, Git or
 entry (a folder or a file, valid or not) in any folder above it, up to `/`, on the path as given or on the
 path it really leads to, keeps the file, with one line,
 and the run fails, because a repository there may track it. Where the file is not the tool's own unchanged
-write, the line says it was edited since the last write and must be kept or moved, not deleted by hand. The tool looks for the entry itself: Git
+write, the line says it was edited since the last write, to keep it or move it, and to delete it by hand only when nothing in it is wanted. The tool looks for the entry itself: Git
 skips a corrupt `.git` and walks on, so asking Git would read a corrupt repository that tracks the file
-as none. The cost: a stale file inside a clone stays until a hand removes it. A text that cannot be read is refused alone, and its
+as none. The cost: a stale file inside a clone stays until a hand removes it. A record entry whose
+file is gone (lstat says not found, or not a folder on the way) is dropped. Where lstat fails otherwise,
+because a folder on the way lacks its search (x) permission (the read bit does not give it), the entry is kept, one line
+names the path, and the run fails. The same holds for a text whose clone cannot be looked at and for
+the record's own folder. A record key that holds a NUL byte or a lone surrogate is refused as a corrupt
+record, with one line. A text that cannot be read is refused alone, and its
 file stays. One clone's failure does not stop the others. A failure of the tool's own record is different: a record save that
 fails stops the run, because no later write could be recorded.
 

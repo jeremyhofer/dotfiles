@@ -60,11 +60,11 @@ the folder's Git entry is gone, because the file loads by folder, Git or not. Th
 folder or a file, valid or not) in any folder above it, up to `/`, on the path as given or on the path
 it really leads to, keeps the file, with one line, and the run fails, because a repository there may
 track it. Where the file is not the tool's own unchanged write, the line says it was edited since the
-last write and must be kept or moved, not deleted by hand. The tool looks for the entry itself: Git skips a corrupt `.git` and walks on, so asking Git
+last write and is to be kept or moved, and deleted by hand only when nothing in it is wanted. The tool looks for the entry itself: Git skips a corrupt `.git` and walks on, so asking Git
 would read a corrupt repository that tracks the file as none. The cost: a stale file inside a clone
 stays until a hand removes it. A record entry whose file is gone (lstat says ENOENT or ENOTDIR) is dropped; where lstat fails
-otherwise (a clone folder that cannot be read), the entry is kept, one line names the clone and the
-error, and the run fails. While a text stays, an
+otherwise (a folder on the way lacks its search (x) permission, which the read bit does not give), the entry is kept, one line names the clone and the
+error, and the run fails. The same holds for a text whose clone cannot be looked at, and for the record's own folder: one line, and the run fails. While a text stays, an
 entry whose file stands is kept, even when its clone is absent for now, so the file is still the tool's
 own when the clone returns. A refused text (its size, its name, or a text that cannot be read) leaves
 its file as it was.
@@ -242,8 +242,13 @@ class Record(object):
         if not isinstance(files, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in files.items()):
             raise ValueError("%s is not a record of this tool" % self.path)
         for k in files:
+            try:
+                k.encode("utf-8")        # a lone surrogate cannot be a path
+                unusable = "\0" in k
+            except UnicodeEncodeError:
+                unusable = True
             parts = k.split("/")
-            if any(c in ("", ".", "..") for c in parts) or not k.endswith("/" + NAME):
+            if unusable or any(c in ("", ".", "..") for c in parts) or not k.endswith("/" + NAME):
                 raise ValueError("%s holds the key %r, which is not a text path below home; remove that entry from the record, then run again" % (self.path, k))
         self.files = files
 
@@ -389,7 +394,16 @@ def git_entry_above(folder):
 
 
 def has_git_entry(clone):
-    return os.path.isdir(clone) and os.path.lexists(os.path.join(clone, ".git"))
+    """True when `clone` is a folder holding a `.git` entry. Raises OSError where lstat fails for a
+    reason other than the path not being there (EACCES on a folder without its search permission):
+    the entry may stand, so the caller must not read that as no clone."""
+    try:
+        if not stat.S_ISDIR(os.stat(clone).st_mode):
+            return False
+        os.lstat(os.path.join(clone, ".git"))
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return True
 
 
 def link_below_home(home, clone):
@@ -633,7 +647,7 @@ def sync_gone(home, rel, rec):
             return True
     except OSError as e:
         fail_line(clone, "its text left, but %s cannot be looked at: %s; the record entry is kept; "
-                  "make the folder readable, then run again" % (NAME, e.strerror or e))
+                  "give the folder its search (x) permission, then run again" % (NAME, e.strerror or e))
         return False
     recorded = rec.files[rel]
     link = link_below_home(home, clone)
@@ -670,7 +684,7 @@ def sync_gone(home, rel, rec):
         return False
     if state != "own":
         fail_line(clone, "its text left, but %s is not the tool's file or was edited since; left alone; "
-                  "this line recurs at every run until you delete the file by hand" % NAME)
+                  "keep it or move it, and delete it by hand only when nothing in it is wanted" % NAME)
         return False
     try:
         if not remove_own(path, recorded):
@@ -707,7 +721,7 @@ def prune(home, rec, reported=()):
         except OSError as e:
             if rel not in reported:
                 fail_line(os.path.dirname(path), "cannot look at %s: %s; the record entry is kept; "
-                          "make the folder readable, then run again" % (NAME, e.strerror or e))
+                          "give the folder its search (x) permission, then run again" % (NAME, e.strerror or e))
             ok = False
             continue
         if gone:
@@ -789,7 +803,19 @@ def sync():
     rec = Record(state_dir())
     # With no text for a clone and no record, there is nothing to write or remove: take no lock and
     # make no folder.
-    if not (os.path.lexists(rec.path) or any(has_git_entry(os.path.dirname(os.path.join(home, r))) for r in texts)):
+    try:
+        has_work = not is_gone(rec.path)
+    except OSError as e:
+        fail_line(os.path.dirname(rec.path), "cannot look at the record: %s; nothing done; give the folder its "
+                  "search (x) permission, then run again" % (e.strerror or e))
+        return 1
+    if not has_work:
+        # A clone that cannot be looked at may be one: take the lock, and sync_text reports it.
+        try:
+            has_work = any(has_git_entry(os.path.dirname(os.path.join(home, r))) for r in texts)
+        except OSError:
+            has_work = True
+    if not has_work:
         for rel, why in refusals:
             fail_line(rel, why)
         return 0 if ok else 1
@@ -816,6 +842,7 @@ def run_locked(home, texts, refusals, rec, ok):
     except (OSError, ValueError) as e:
         fail_line(rec.path, "cannot read the record: %s; nothing done; fix or remove the record entry named, then run again" % e)
         return 1
+    reported = set()        # entries a failure line already names, so prune says nothing more
     for rel in sorted(texts):
         if rec.broken:
             return 1
@@ -824,12 +851,12 @@ def run_locked(home, texts, refusals, rec, ok):
         except OSError as e:
             fail_line(os.path.dirname(os.path.join(home, rel)), "%s; check the clone, then run again" % e)
             ok = False
+            reported.add(rel)
     if rec.broken:
         return 1
     # A refused text (wrong name, too long) is not a text that left: its file stays as it was, and
     # only an entry whose own text name is not among the refused paths is a leaver.
     refused = set(r for r, _ in refusals)
-    reported = set()
     for rel in sorted(rec.files):
         if rel in texts or rel in refused or any(rel.startswith(r + "/") for r in refused):
             continue

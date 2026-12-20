@@ -32,6 +32,18 @@ Entries are newest first.
 
 ---
 
+## 2026-12-20 (local-context-sync: the edited-file advice, unusable record keys and an unsearchable folder now fail with a line)
+
+No private-layer change. `local-context-sync`, three faults. A withdrawn text whose file was edited,
+in a clone that still has its `.git`, now gets the keep-or-move advice, not "delete it by hand", which
+lost the edits. A record key with a NUL byte or a lone surrogate is refused when the record is read, with
+one line and exit 1, not a traceback. A record folder, or a clone, that lacks its search (x)
+permission (not its read bit) made a run exit 0 with no line; it now fails with a line, and a record
+entry stays. The advice named a folder that "cannot be read"; it now says what is needed. See
+`docs/reference/private-layer.md`.
+
+---
+
 ## 2026-12-20 (the `cold-reader` agent loads no CLAUDE.md file)
 
 No private-layer change. The `cold-reader` agent now sets `omitClaudeMd: true`. It loads none of
@@ -46,8 +58,8 @@ fails if any other agent gains the key.
 
 No private-layer change. `local-context-sync` now skips a file named exactly `.DS_Store` in the texts
 folder, at any depth, with no line (Finder writes one into any folder it opens, and every run failed on
-it); every other wrongly named file is still refused. An lstat error other than "not found" (a clone
-folder that cannot be read) keeps the record entry, prints one line and fails the run; before, the entry
+it); every other wrongly named file is still refused. An lstat error other than "not found" or "not a
+folder" (a folder on the way lacks its search (x) permission) keeps the record entry, prints one line and fails the run; before, the entry
 was dropped and the withdrawn file stayed loading. A withdrawn text whose file was edited since the last
 write, under a `.git` entry above, now gets a line saying keep or move it, not "delete it by hand". A
 record key that is absolute was already refused; the check is now written once. See
