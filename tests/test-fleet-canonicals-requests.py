@@ -5535,3 +5535,14 @@ def test_presence_a_hard_link_at_the_presence_file_reads_as_no_records_and_is_na
     # The control: the second name gone, the same file with one link is read.
     target.unlink()
     assert _present(fleet, "alpha-canonical") == 1, fleet.fc("status").out
+
+
+def test_presence_a_terminals_refresh_is_not_refused_and_prints_the_mark_line(fleet):
+    # The direct verb never checks the mark (a person at a terminal acts on their own word); it says the mark is live.
+    _mark_alpha(fleet, 180)
+    r = fleet.fc("refresh", "--dry-run", "--force", "fixture", "alpha-canonical")
+    assert "presence mark of 'alpha-canonical' (3m old) is live" in r.out and "a refresh run from a terminal" in r.out \
+        and "Nothing was queued" not in r.out, "a terminal's refresh prints the mark line (rc=%s): %s" % (r.status, r.out)
+    # The runner's own run of the verb has already decided, so the line is left out there.
+    r = fleet.fc("refresh", "--dry-run", "--force", "fixture", "alpha-canonical", env={"FLEET_VERB_FROM_RUNNER": "1"})
+    assert "presence mark of 'alpha-canonical'" not in r.out, "the runner's refresh prints no mark line (rc=%s): %s" % (r.status, r.out)
