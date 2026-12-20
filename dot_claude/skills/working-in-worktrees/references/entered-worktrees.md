@@ -33,6 +33,9 @@ Where one long-running session owns a repository, and subagents or a person work
   permission prompt, and a background session's prompt is answered only in the terminal. Claude Code's
   documentation says EnterWorktree always asks for a path outside the repository's
   `.claude/worktrees/`, and that no permission rule stops the prompt. Measurement: below.
+- **EnterWorktree refuses a worktree that is already the session's working directory**, and a bare `cd`
+  into it makes it so. `cd` back to the main checkout first, then call EnterWorktree with the absolute
+  path.
 - **By path, a session reads and edits another branch's worktree without moving**:
   `git -C <worktree> …`, `(cd <worktree> && …)` in a subshell (a bare `cd`, even inside one command,
   moves the session's own directory), and edits to files under it. A COMMIT there can fail with

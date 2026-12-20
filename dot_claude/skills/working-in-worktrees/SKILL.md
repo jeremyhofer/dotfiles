@@ -67,6 +67,9 @@ Where one long-running session owns a repository, and subagents or a person work
     session is in, not against the main checkout. A relative path from inside a worktree also raises a
     permission prompt, and a background session's prompt is answered only in the terminal. The
     measurement: `references/entered-worktrees.md`.
+  - **EnterWorktree refuses a worktree that is already the session's working directory**, and a bare `cd`
+    into it makes it so. `cd` back to the main checkout first, then call EnterWorktree with the absolute
+    path.
   - **Never enter, leave or switch worktrees while a subagent of the session runs**: it moves the
     subagent's write set mid-task and its next write or commit fails. Wait for every report first.
   - **A subagent started inside an entered worktree is held to it**: dispatch a delegate that must
