@@ -177,7 +177,8 @@ long sentence into fragments removes no content and can add words.
 4. Write each item in the form its section gives.
 5. Count the words of each sentence longer than 100 characters.
 6. Replace or delete each banned word.
-7. Run the repository's prose checks, where it has them.
+7. Run the repository's prose checks, where it has them. To run the edit hook's check on one
+   file by hand, run `writing-lint FILE`. A clean file prints "0 alerts".
 
 Where a repository wires a check for these limits, read its report in place of step 5.
 

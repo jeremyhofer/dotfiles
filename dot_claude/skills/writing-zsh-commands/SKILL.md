@@ -234,9 +234,15 @@ argue with it. Prefer not deleting (a fresh name per run), else a literal path, 
 
 Join a `cd` to the command after it with `&&`: `cd /path/to/repo && git merge …`. Under the Bash
 tool's shell, `set -e` did not stop the next command after a failed `cd`. Three merges then ran in
-the wrong checkout. LOUD, its twin: a `cd` to a glob or a variable (`cd $DIR`, `cd */build`) is
-refused by the deny-rule guard as "a cd whose target cannot be resolved". Use the absolute path in
-the command itself instead: `git -C /path/to/repo …`, or the path as an argument.
+the wrong checkout.
+
+LOUD, its twin: Claude Code's own path check refuses a `cd` to a glob or a variable (`cd $DIR`,
+`cd */build`). It says "a cd whose target cannot be resolved". No hook of this base prints that.
+Its message can name a deny rule for a folder that the command never touches.
+
+Write no glob in a `cd`. The check cannot tell where a glob leads, so it refuses the whole call.
+Use the absolute path in the command itself instead: `git -C /path/to/repo …`, or the path as an
+argument.
 
 ## How you can tell it went wrong
 
