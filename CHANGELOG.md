@@ -99,7 +99,8 @@ and holds a lock (`record.lock`) for the run, which also proves the record's fol
 clone is written. The record of its writes is in `~/.local/state/local-context-sync/`. `context-footprint` now counts
 `CLAUDE.local.md` (and its imports) beside each `CLAUDE.md` in the chain, so a machine whose clones carry
 one reads a larger total. A layer that wants the feature adds its texts and an apply step that runs the
-tool; see `docs/reference/private-layer.md`. Not ACTION: without texts the tool does nothing.
+tool; see `docs/reference/private-layer.md`. The base's `.chezmoiignore` now lists `CLAUDE.local.md`, so a
+hand-made file at the checkout's root is never deployed to home. Not ACTION: without texts the tool does nothing.
 
 ---
 
