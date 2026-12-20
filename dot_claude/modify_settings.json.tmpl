@@ -93,18 +93,25 @@
 # declares (the base or the fragment) is kept with its declared value: retiring is
 # cleanup of keys nothing declares, so a fragment cannot strip the base's own env.
 #
-# env.CLAUDE_CODE_AUTO_COMPACT_WINDOW=400000 IS DECLARED for every session, so each main session and
-# subagent compacts near 367k tokens on every Claude Code build. The variable outranks the
-# autoCompactWindow setting, /autocompact and --autocompact, and a bare token count is read by every
-# build that has it (a k or M suffix needs 2.1.304). Left to its default, the window is 400k on a 1M
-# model from 2.1.334 and 1M before it, so two machines on different builds would compact 600k apart.
-# A domain may declare its own value in the fragment (a gateway that stops at 200k); the later wins.
+# env.CLAUDE_CODE_AUTO_COMPACT_WINDOW=400000 IS DECLARED for every session, so each session compacts
+# at the same size on every Claude Code build: near 367k on a 1M model, or at the model's own window
+# when that is smaller (a 200k model, or CLAUDE_CODE_DISABLE_1M_CONTEXT). The docs give 367k for the
+# auto setting at 400k; the same trigger for the pinned value is inferred. Left to its default, the
+# window is 1M before 2.1.334 and, from 2.1.334 (rolling out), 400k on most 1M models, so two
+# machines on different builds would compact 600k apart. The variable outranks the autoCompactWindow
+# setting, /autocompact and --autocompact, so neither can change the window for one session; a
+# subagent's own autoCompactWindow may still lower it. The value is a bare token count, a string of
+# digits, which every build reads (a k or M suffix needs 2.1.304). A domain may declare its own in the
+# fragment, such as 200000 behind a gateway that stops at 200k; the later wins. A fragment value that
+# is not a string of digits, or a fragment env that is not an object, is dropped with a line on
+# stderr, and the base's env stands.
 #
-# THE CONTEXT CAP IS RETIRED. CLAUDE_AUTOCOMPACT_PCT_OVERRIDE is a percent of the window, so beside a
-# pinned 400k window a cap meant for a 1M one (50) would compact near 185k. The base removes the key
+# THE CONTEXT CAP IS RETIRED. CLAUDE_AUTOCOMPACT_PCT_OVERRIDE is a percent of the window, so beside the
+# pinned 400k window a cap meant for a 1M one (50) would compact near 200k. The base removes the key
 # from the live env (retired_env below), drops it from the fragment's declared env with a line on
 # stderr, and names a leftover ~/.dotlocal/claude/context-cap-percent (or $CLAUDE_CONTEXT_CAP_FILE)
-# on stderr; neither stops the apply. The window is the one size to set.
+# on stderr; neither stops the apply. On a build before 2.1.329 a running session keeps the removed
+# key until it restarts.
 #
 # worktree.baseRef IS NOT DECLARED: Claude Code's default ("fresh", branch from the remote's default
 # branch) is wanted, and freshness of a worktree's base is otherwise handled by worktrunk's hooks
@@ -225,7 +232,7 @@ grants=$(printf '%s' "$grant_rows" | jq -c '
 }
 
 cap_path=${CLAUDE_CONTEXT_CAP_FILE:-"$HOME/.dotlocal/claude/context-cap-percent"}
-if [ -e "$cap_path" ]; then
+if [ -e "$cap_path" ] || [ -L "$cap_path" ]; then
   printf 'modify_settings.json: context-cap file %s is no longer read: the base pins the auto-compact window at 400000 tokens and sets no percent; delete the file\n' "$cap_path" >&2
 fi
 
@@ -238,6 +245,15 @@ if [ -f "$frag_path" ]; then
     retired=$(printf '%s' "$out" | jq -c '[.retiredHooks // [] | .[] | strings]')
     ensure=$(printf '%s' "$out" | jq -c '[.ensureAllow // [] | .[] | strings]')
     domain_retired_env=$(printf '%s' "$out" | jq -c '[.retiredEnv // [] | .[] | strings]')
+    if printf '%s' "$domain" | jq -e 'has("env") and (.env | type) != "object"' >/dev/null 2>&1; then
+      printf 'modify_settings.json: settings fragment %s declares an env that is not an object; it is dropped and the base env stands\n' "$frag_path" >&2
+      domain=$(printf '%s' "$domain" | jq -c 'del(.env)')
+    fi
+    if printf '%s' "$domain" | jq -e '(.env | type) == "object" and (.env | has("CLAUDE_CODE_AUTO_COMPACT_WINDOW"))
+         and ((.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW | type) != "string" or (.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW | test("^[0-9]+$") | not))' >/dev/null 2>&1; then
+      printf 'modify_settings.json: settings fragment %s declares env.CLAUDE_CODE_AUTO_COMPACT_WINDOW that is not a string of digits; it is dropped and the base window stands\n' "$frag_path" >&2
+      domain=$(printf '%s' "$domain" | jq -c 'del(.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW)')
+    fi
     if printf '%s' "$domain" | jq -e '(.env | type) == "object" and (.env | has("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"))' >/dev/null 2>&1; then
       printf 'modify_settings.json: settings fragment %s declares env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE, a percent of the pinned auto-compact window; the key is dropped (set CLAUDE_CODE_AUTO_COMPACT_WINDOW instead)\n' "$frag_path" >&2
       domain=$(printf '%s' "$domain" | jq -c 'del(.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE)')

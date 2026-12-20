@@ -227,20 +227,28 @@ says. A machine that wants no such file sets `startFileImport = false`, and the 
 `~/.claude/CLAUDE.md`. A machine that keeps the file, such as one with an employer's rules in it, checks it
 against the start file before it takes an update.
 
-### Auto-compact window: no seam; the context cap is retired
+### Auto-compact window: the base pins it; the context cap is retired
 
 The base's `modify_settings.json` declares `env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = "400000"` for every
-machine. Each main session and subagent then compacts near 367k tokens, on every Claude Code build.
-- Without it, the window is 400k on a 1M model from Claude Code 2.1.334, and 1M before it.
-- The variable outranks the `autoCompactWindow` setting, `/autocompact` and `--autocompact`.
-- A domain that needs another window declares the key in its settings fragment (below), and the
-  fragment's value wins. A gateway that stops at 200k is one such case.
+machine. Each session then compacts at the same size on every Claude Code build: near 367k on a 1M
+model, or at the model's own window when that is smaller.
+- Without it, the window is 1M before Claude Code 2.1.334 and, from 2.1.334, 400k on most 1M models.
+- The variable outranks the `autoCompactWindow` setting, `/autocompact` and `--autocompact`. Neither
+  command can change the window for one session; a subagent's own `autoCompactWindow` may lower it.
+- The 367k figure is documented for the auto setting at 400k. The same trigger for the pinned value
+  is inferred.
+- A domain that needs another window declares the key in its settings fragment (below), as a string
+  of digits, and the fragment's value wins. A gateway that stops at 200k is one such case. A value
+  that is not a string of digits is dropped with a line on stderr.
 
 The old context cap, `~/.dotlocal/claude/context-cap-percent`, is no longer read. It set
 `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`, a percent of the window, so beside the pinned 400k window a cap of
-50 would compact near 185k.
-- The base removes `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` from the live env at every apply.
-- A leftover cap file (or `$CLAUDE_CONTEXT_CAP_FILE`) is named on stderr during the apply. Delete it.
+50 would compact near 200k.
+- The base removes `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` from the live env at every apply. On a build
+  before 2.1.329, a running session keeps it until it restarts.
+- A leftover cap file (or `$CLAUDE_CONTEXT_CAP_FILE`) is named on stderr at every apply until it is
+  gone. Delete it from the private layer's source, and list its target in that layer's
+  `.chezmoiremove`: chezmoi leaves a deployed file in place when its source goes.
 - A fragment that declares `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` has the key dropped, with a line on
   stderr.
 
@@ -300,7 +308,7 @@ Rules the merge imposes:
 - **`retiredEnv`** lists `env` keys to remove from the live file, for a key the fragment once
   declared and has dropped: the merge can only add, so a dropped key would otherwise stay set on
   every machine an earlier apply reached. A key that a layer still declares (the base, the
-  fragment, or the base's context cap) is kept with its declared value, so this list cannot strip
+  fragment) is kept with its declared value, so this list cannot strip
   the base's own `env`. A running session keeps a removed key until it next starts.
 - Managed settings (`/etc/claude-code/managed-settings.json`, or the macOS equivalent) outrank this
   file; a key they enforce cannot be changed from here.

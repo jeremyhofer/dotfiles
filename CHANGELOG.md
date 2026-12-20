@@ -32,23 +32,28 @@ Entries are newest first.
 
 ---
 
-## 2026-12-20 (the auto-compact window is pinned at 400k; the context cap is retired; ACTION: delete the cap file)
+## 2026-12-20 (the auto-compact window is pinned at 400k; the context cap is retired; ACTION: remove the cap file)
 
 The base's `modify_settings.json` now declares `env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = "400000"` on every
-machine. Each main session and subagent compacts near 367k tokens on every Claude Code build. Left to
-its default, the window is 400k on a 1M model from 2.1.334 and 1M before it. The value is a bare token
-count, which every build reads; a `k` or `M` suffix needs 2.1.304.
+machine. Each session compacts at the same size on every Claude Code build: near 367k on a 1M model,
+or at the model's own window when that is smaller. Left to its default, the window is 1M before 2.1.334
+and, from 2.1.334, 400k on most 1M models. The value is a bare token count, which every build reads.
+The variable outranks `/autocompact` and `--autocompact`, so neither changes the window for one session.
 
 The context cap, `~/.dotlocal/claude/context-cap-percent`, is no longer read. It set
 `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`, a percent of the window: beside the pinned window, a cap of 50 would
-compact near 185k. The apply now removes that key from the live env. A leftover cap file is named on
-stderr, and a fragment that declares the key has it dropped, with a line; neither stops the apply. A
-fragment may still declare its own window, and its value wins. See `docs/reference/private-layer.md`.
+compact near 200k. The apply now removes that key from the live env. A leftover cap file is named on
+stderr at every apply. A fragment that declares the key has it dropped, with a line; neither stops the
+apply. A fragment may still declare its own window as a string of digits, and its value wins. See
+`docs/reference/private-layer.md`.
 
-**ACTION if the private layer ships a cap file:** delete `~/.dotlocal/claude/context-cap-percent` from it,
-and any `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` from its settings fragment. After the apply, check that
-`~/.claude/settings.json` has `env.CLAUDE_CODE_AUTO_COMPACT_WINDOW` = `"400000"` and no
-`CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`; `/autocompact` in a new session reports the 400k window.
+**ACTION if the private layer ships a cap file:** delete `dot_dotlocal/claude/context-cap-percent` from its
+source and list `.dotlocal/claude/context-cap-percent` in its `.chezmoiremove`, since chezmoi leaves a
+deployed file in place. Drop any `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` from its settings fragment. A
+context band or flag set as a share of the 1M window now sits against compaction near 367k, which is
+36.7% of 1M: check each against that. After the apply, `~/.claude/settings.json` has
+`env.CLAUDE_CODE_AUTO_COMPACT_WINDOW` = `"400000"` and no `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`. A session
+started before the apply keeps its old window until it restarts.
 
 ---
 

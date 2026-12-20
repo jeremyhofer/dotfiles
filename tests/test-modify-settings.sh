@@ -182,7 +182,7 @@ again=$(run "$out" "$ens_frag")
 # and sets nothing; a fragment that declares the percent has it dropped, with a line; a fragment may
 # still declare its own window, and the later wins.
 out=$(run '{"env":{"CLAUDE_CODE_AUTO_COMPACT_WINDOW":"1000000","KEEP_ME":"1"}}' "$TMP/absent")
-[ "$(val "$out" '.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW')" = "400000" ] && [ "$(val "$out" '.env.KEEP_ME')" = "1" ] \
+[ "$(printf '%s' "$out" | jq -c '.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW')" = '"400000"' ] && [ "$(val "$out" '.env.KEEP_ME')" = "1" ] \
   || { echo "FAIL: the base must pin env.CLAUDE_CODE_AUTO_COMPACT_WINDOW at \"400000\" over a live value, keeping other env: $(val "$out" '.env')"; fail=1; }
 [ ! -s "$TMP/err" ] || { echo "FAIL: with no cap file and no fragment, the merge must print nothing on stderr: $(cat "$TMP/err")"; fail=1; }
 out=$(run '{"env":{"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE":"40","KEEP_ME":"1"}}' "$TMP/absent")
@@ -207,13 +207,30 @@ out=$(run '{"env":{"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE":"36"}}' "$pct_frag")
   || { echo "FAIL: a fragment's CLAUDE_AUTOCOMPACT_PCT_OVERRIDE must be dropped, its other env kept: $(val "$out" '.env')"; fail=1; }
 grep -q 'declares env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE' "$TMP/err" \
   || { echo "FAIL: a fragment's dropped percent must be named on stderr: $(cat "$TMP/err")"; fail=1; }
+for badenv in '"x"' 'null' '[1]'; do
+  printf '#!/usr/bin/env bash\necho %s\n' "'{\"declared\": {\"env\": $badenv}}'" > "$TMP/badenv-frag"
+  out=$(run '{"env":{"KEEP_ME":"1"}}' "$TMP/badenv-frag")
+  [ "$(printf '%s' "$out" | jq -c '.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW')" = '"400000"' ] && [ "$(val "$out" '.env.KEEP_ME')" = "1" ] \
+    || { echo "FAIL: a fragment env of $badenv must be dropped and the base env stand: $(val "$out" '.env')"; fail=1; }
+  grep -q 'declares an env that is not an object' "$TMP/err" || { echo "FAIL: a fragment env of $badenv must be named on stderr"; fail=1; }
+done
+for badwin in '400000' 'null' '"400k"' '""'; do
+  printf '#!/usr/bin/env bash\necho %s\n' "'{\"declared\": {\"env\": {\"CLAUDE_CODE_AUTO_COMPACT_WINDOW\": $badwin}}}'" > "$TMP/badwin-frag"
+  out=$(run '{}' "$TMP/badwin-frag")
+  [ "$(printf '%s' "$out" | jq -c '.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW')" = '"400000"' ] \
+    || { echo "FAIL: a fragment window of $badwin must be dropped and the base window stand: $(val "$out" '.env')"; fail=1; }
+  grep -q 'is not a string of digits' "$TMP/err" || { echo "FAIL: a fragment window of $badwin must be named on stderr"; fail=1; }
+done
+ln -s "$TMP/nowhere" "$TMP/cap-dangling"
+out=$(CAP="$TMP/cap-dangling" run '{}' "$TMP/absent")
+grep -q "context-cap file $TMP/cap-dangling is no longer read" "$TMP/err" || { echo "FAIL: a dangling cap-file link must be named on stderr"; fail=1; }
 win_frag="$TMP/win-frag"
 cat > "$win_frag" <<'EOF2'
 #!/usr/bin/env bash
 echo '{"declared": {"env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "200000"}}}'
 EOF2
 out=$(run '{}' "$win_frag")
-[ "$(val "$out" '.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW')" = "200000" ] \
+[ "$(printf '%s' "$out" | jq -c '.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW')" = '"200000"' ] \
   || { echo "FAIL: a fragment's own window must win over the base's: $(val "$out" '.env')"; fail=1; }
 
 # I) retiredEnv: the fragment names env keys an earlier apply wrote and no layer declares any longer;
