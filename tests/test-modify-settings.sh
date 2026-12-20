@@ -75,7 +75,7 @@ out=$(run '{"env":{"KEEP_ME":"1","NX_SOCKET_DIR":"/old/s"}}' "$TMP/absent")
 [ "$(val "$out" '.env.NX_SOCKET_DIR')" = "null" ] || { echo "FAIL: a live env.NX_SOCKET_DIR must be retired"; fail=1; }
 # A live file with no env at all still gets the base's, and a retired key never appears.
 out=$(run '{"editorMode":"vim"}' "$TMP/absent")
-[ "$(val "$out" '.env | keys | join(",")')" = "NX_DAEMON,NX_ISOLATE_PLUGINS" ] \
+[ "$(val "$out" '.env | keys | join(",")')" = "CLAUDE_CODE_AUTO_COMPACT_WINDOW,NX_DAEMON,NX_ISOLATE_PLUGINS" ] \
   || { echo "FAIL: a live file without env gets exactly the base env: $(val "$out" '.env')"; fail=1; }
 
 # B) the fragment's declared block wins over the base; live-only keys survive; model is untouched
@@ -175,44 +175,66 @@ out=$(run '' "$ens_frag")
 again=$(run "$out" "$ens_frag")
 [ "$(printf '%s' "$again" | jq -S -c .)" = "$(printf '%s' "$out" | jq -S -c .)" ] || { echo "FAIL: ensureAllow applied twice must change nothing"; fail=1; }
 
-# G) the context cap: a whole percent from 1 to 100 in the cap file becomes
-# env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE (Claude Code compacts main sessions and subagents at that share
-# of the auto-compact window); with no file the key is removed, since the base owns it; a malformed
-# file changes nothing and says so on stderr
-printf ' 50\n' > "$TMP/cap50"
-out=$(CAP="$TMP/cap50" run '{"env":{"KEEP_ME":"1"}}' "$TMP/absent")
-[ "$(val "$out" '.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE')" = "50" ] && [ "$(val "$out" '.env.KEEP_ME')" = "1" ] \
-  || { echo "FAIL: a cap file of 50 must set env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE to \"50\", keeping other env: $(val "$out" '.env')"; fail=1; }
+# G) the auto-compact window: the base pins env.CLAUDE_CODE_AUTO_COMPACT_WINDOW at a bare 400000 (read
+# by every build; a suffix needs 2.1.304) over any live value, so every machine compacts near 367k.
+# The context cap is retired: a live CLAUDE_AUTOCOMPACT_PCT_OVERRIDE is removed, since beside the
+# pinned window it would be a percent of 400k; a leftover cap file, valid or not, is named on stderr
+# and sets nothing; a fragment that declares the percent has it dropped, with a line; a fragment may
+# still declare its own window, and the later wins.
+out=$(run '{"env":{"CLAUDE_CODE_AUTO_COMPACT_WINDOW":"1000000","KEEP_ME":"1"}}' "$TMP/absent")
+[ "$(val "$out" '.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW')" = "400000" ] && [ "$(val "$out" '.env.KEEP_ME')" = "1" ] \
+  || { echo "FAIL: the base must pin env.CLAUDE_CODE_AUTO_COMPACT_WINDOW at \"400000\" over a live value, keeping other env: $(val "$out" '.env')"; fail=1; }
+[ ! -s "$TMP/err" ] || { echo "FAIL: with no cap file and no fragment, the merge must print nothing on stderr: $(cat "$TMP/err")"; fail=1; }
 out=$(run '{"env":{"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE":"40","KEEP_ME":"1"}}' "$TMP/absent")
 [ "$(val "$out" '.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE')" = "null" ] && [ "$(val "$out" '.env.KEEP_ME')" = "1" ] \
-  || { echo "FAIL: with no cap file, a live CLAUDE_AUTOCOMPACT_PCT_OVERRIDE must be removed: $(val "$out" '.env')"; fail=1; }
-for bad in 0 101 50% abc '' 99999999999999999999; do
-  printf '%s\n' "$bad" > "$TMP/capbad"
-  out=$(CAP="$TMP/capbad" run '{"env":{"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE":"40"}}' "$TMP/absent")
-  [ "$(val "$out" '.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE')" = "40" ] \
-    || { echo "FAIL: a malformed cap file ('$bad') must leave the live value alone: $(val "$out" '.env')"; fail=1; }
-  grep -q 'context-cap' "$TMP/err" || { echo "FAIL: a malformed cap file ('$bad') must be reported on stderr"; fail=1; }
+  || { echo "FAIL: a live CLAUDE_AUTOCOMPACT_PCT_OVERRIDE must be removed: $(val "$out" '.env')"; fail=1; }
+printf ' 50\n' > "$TMP/cap50"
+for capf in "$TMP/cap50" "$TMP/capbad"; do
+  printf 'abc\n' > "$TMP/capbad"
+  out=$(CAP="$capf" run '{"env":{"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE":"40"}}' "$TMP/absent")
+  [ "$(val "$out" '.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE')" = "null" ] && [ "$(val "$out" '.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW')" = "400000" ] \
+    || { echo "FAIL: a cap file ($capf) must set no percent and leave the window pinned: $(val "$out" '.env')"; fail=1; }
+  grep -q "context-cap file $capf is no longer read" "$TMP/err" \
+    || { echo "FAIL: a leftover cap file ($capf) must be named on stderr: $(cat "$TMP/err")"; fail=1; }
 done
+pct_frag="$TMP/pct-frag"
+cat > "$pct_frag" <<'EOF2'
+#!/usr/bin/env bash
+echo '{"declared": {"env": {"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "36", "DOMAIN_KEY": "1"}}}'
+EOF2
+out=$(run '{"env":{"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE":"36"}}' "$pct_frag")
+[ "$(val "$out" '.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE')" = "null" ] && [ "$(val "$out" '.env.DOMAIN_KEY')" = "1" ] \
+  || { echo "FAIL: a fragment's CLAUDE_AUTOCOMPACT_PCT_OVERRIDE must be dropped, its other env kept: $(val "$out" '.env')"; fail=1; }
+grep -q 'declares env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE' "$TMP/err" \
+  || { echo "FAIL: a fragment's dropped percent must be named on stderr: $(cat "$TMP/err")"; fail=1; }
+win_frag="$TMP/win-frag"
+cat > "$win_frag" <<'EOF2'
+#!/usr/bin/env bash
+echo '{"declared": {"env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "200000"}}}'
+EOF2
+out=$(run '{}' "$win_frag")
+[ "$(val "$out" '.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW')" = "200000" ] \
+  || { echo "FAIL: a fragment's own window must win over the base's: $(val "$out" '.env')"; fail=1; }
 
 # I) retiredEnv: the fragment names env keys an earlier apply wrote and no layer declares any longer;
 # each is removed from the live env, since the merge alone only adds. Others survive, a non-string
 # entry is ignored, and a key some layer still declares is kept: retiring is cleanup of stale keys,
-# so a fragment cannot strip the base's own env (NX_DAEMON) or the context cap.
+# so a fragment cannot strip the base's own env (NX_DAEMON or the window).
 renv_frag="$TMP/renv-frag"
 cat > "$renv_frag" <<'EOF'
 #!/usr/bin/env bash
 cat <<JSON
 {"declared": {"env": {"STILL_DECLARED": "1"}},
- "retiredEnv": ["OLD_A", "OLD_B", "STILL_DECLARED", "NX_DAEMON", "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", 7]}
+ "retiredEnv": ["OLD_A", "OLD_B", "STILL_DECLARED", "NX_DAEMON", "CLAUDE_CODE_AUTO_COMPACT_WINDOW", 7]}
 JSON
 EOF
 live='{"env":{"OLD_A":"1","OLD_B":"x","KEEP_ME":"1","NX_DAEMON":"true"}}'
-out=$(CAP="$TMP/cap50" run "$live" "$renv_frag")
-[ "$(val "$out" '.env | keys | join(",")')" = "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE,KEEP_ME,NX_DAEMON,NX_ISOLATE_PLUGINS,STILL_DECLARED" ] \
+out=$(run "$live" "$renv_frag")
+[ "$(val "$out" '.env | keys | join(",")')" = "CLAUDE_CODE_AUTO_COMPACT_WINDOW,KEEP_ME,NX_DAEMON,NX_ISOLATE_PLUGINS,STILL_DECLARED" ] \
   || { echo "FAIL: retiredEnv must remove exactly the stale keys no layer declares: $(val "$out" '.env')"; fail=1; }
-[ "$(val "$out" '.env.NX_DAEMON')" = "false" ] && [ "$(val "$out" '.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE')" = "50" ] \
+[ "$(val "$out" '.env.NX_DAEMON')" = "false" ] && [ "$(val "$out" '.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW')" = "400000" ] \
   || { echo "FAIL: a retired key that a layer declares keeps its declared value: $(val "$out" '.env')"; fail=1; }
-again=$(CAP="$TMP/cap50" run "$out" "$renv_frag")
+again=$(run "$out" "$renv_frag")
 [ "$(printf '%s' "$again" | jq -S -c .)" = "$(printf '%s' "$out" | jq -S -c .)" ] || { echo "FAIL: retiredEnv applied twice must change nothing"; fail=1; }
 # The base's own retired key is still removed alongside the fragment's.
 out=$(run '{"env":{"NX_SOCKET_DIR":"/s","OLD_A":"1"}}' "$renv_frag")

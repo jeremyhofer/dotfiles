@@ -90,18 +90,21 @@
 # file an earlier apply wrote. `retired_env` below names each such key once, and the merge removes
 # it from the live env: NX_SOCKET_DIR, replaced by the two keys above. The fragment may name its own
 # in "retiredEnv", for a key it once declared and has dropped. A retired key that any layer still
-# declares (the base, the fragment, the context cap) is kept with its declared value: retiring is
+# declares (the base or the fragment) is kept with its declared value: retiring is
 # cleanup of keys nothing declares, so a fragment cannot strip the base's own env.
 #
-# THE CONTEXT CAP. ~/.dotlocal/claude/context-cap-percent (or $CLAUDE_CONTEXT_CAP_FILE), when it
-# holds one whole number from 1 to 100, becomes env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: Claude Code then
-# compacts each main session and each subagent when its context reaches that percentage of the
-# auto-compact window (about 967k tokens on a model with a 1M-token window), and a running session
-# picks the value up when this file changes. It is a plain setting, so it needs no hook and works on
-# a machine whose settings allow no custom hooks; Claude Code ignores a value above its default
-# percentage, so it can only lower the threshold. The base owns the key: with no cap file it is
-# removed from the live env, so a value set by hand or by a fragment does not survive an apply. A
-# file that holds anything else is reported on stderr and the live value is left as it was.
+# env.CLAUDE_CODE_AUTO_COMPACT_WINDOW=400000 IS DECLARED for every session, so each main session and
+# subagent compacts near 367k tokens on every Claude Code build. The variable outranks the
+# autoCompactWindow setting, /autocompact and --autocompact, and a bare token count is read by every
+# build that has it (a k or M suffix needs 2.1.304). Left to its default, the window is 400k on a 1M
+# model from 2.1.334 and 1M before it, so two machines on different builds would compact 600k apart.
+# A domain may declare its own value in the fragment (a gateway that stops at 200k); the later wins.
+#
+# THE CONTEXT CAP IS RETIRED. CLAUDE_AUTOCOMPACT_PCT_OVERRIDE is a percent of the window, so beside a
+# pinned 400k window a cap meant for a 1M one (50) would compact near 185k. The base removes the key
+# from the live env (retired_env below), drops it from the fragment's declared env with a line on
+# stderr, and names a leftover ~/.dotlocal/claude/context-cap-percent (or $CLAUDE_CONTEXT_CAP_FILE)
+# on stderr; neither stops the apply. The window is the one size to set.
 #
 # worktree.baseRef IS NOT DECLARED: Claude Code's default ("fresh", branch from the remote's default
 # branch) is wanted, and freshness of a worktree's base is otherwise handled by worktrunk's hooks
@@ -145,6 +148,7 @@ base=$(cat <<EOF
   "awaySummaryEnabled": false,
   "editorMode": "vim",
   "env": {
+    "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "400000",
     "NX_DAEMON": "false",
     "NX_ISOLATE_PLUGINS": "false"
   },
@@ -181,7 +185,7 @@ base=$(cat <<EOF
 EOF
 )
 
-retired_env='["NX_SOCKET_DIR"]'
+retired_env='["NX_SOCKET_DIR","CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"]'
 
 # The base's own retired hooks (header, THE SHIMS-FIRST SESSION HOOK), joined with the fragment's.
 {{ if get . "miseActive" -}}
@@ -221,20 +225,8 @@ grants=$(printf '%s' "$grant_rows" | jq -c '
 }
 
 cap_path=${CLAUDE_CONTEXT_CAP_FILE:-"$HOME/.dotlocal/claude/context-cap-percent"}
-cap='{}'
-if [ -f "$cap_path" ]; then
-  pct=$(tr -d '[:space:]' < "$cap_path" 2>/dev/null)
-  case "$pct" in
-    ''|*[!0-9]*|????*) pct= ;;   # not digits, or too long to be a percent (and to parse safely)
-    *) pct=$((10#$pct)); { [ "$pct" -ge 1 ] && [ "$pct" -le 100 ]; } || pct= ;;
-  esac
-  if [ -n "$pct" ]; then
-    cap=$(jq -cn --arg p "$pct" '{env: {CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: $p}}')
-  else
-    printf 'modify_settings.json: context-cap file %s does not hold a whole percent from 1 to 100; the context cap is left as it was\n' "$cap_path" >&2
-  fi
-else
-  retired_env='["NX_SOCKET_DIR","CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"]'
+if [ -e "$cap_path" ]; then
+  printf 'modify_settings.json: context-cap file %s is no longer read: the base pins the auto-compact window at 400000 tokens and sets no percent; delete the file\n' "$cap_path" >&2
 fi
 
 frag_path=${CLAUDE_SETTINGS_FRAGMENT:-"$HOME/.dotlocal/claude/settings-declared"}
@@ -246,6 +238,10 @@ if [ -f "$frag_path" ]; then
     retired=$(printf '%s' "$out" | jq -c '[.retiredHooks // [] | .[] | strings]')
     ensure=$(printf '%s' "$out" | jq -c '[.ensureAllow // [] | .[] | strings]')
     domain_retired_env=$(printf '%s' "$out" | jq -c '[.retiredEnv // [] | .[] | strings]')
+    if printf '%s' "$domain" | jq -e '(.env | type) == "object" and (.env | has("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"))' >/dev/null 2>&1; then
+      printf 'modify_settings.json: settings fragment %s declares env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE, a percent of the pinned auto-compact window; the key is dropped (set CLAUDE_CODE_AUTO_COMPACT_WINDOW instead)\n' "$frag_path" >&2
+      domain=$(printf '%s' "$domain" | jq -c 'del(.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE)')
+    fi
   else
     printf 'modify_settings.json: settings fragment %s failed or did not print a JSON object; applying the base block only\n' "$frag_path" >&2
   fi
@@ -254,20 +250,20 @@ retired=$(jq -cn --argjson b "$base_retired" --argjson d "$retired" '$b + $d | u
 
 # Every retired key, the base's and the fragment's, less any key a layer still declares.
 retired_env=$(jq -cn --argjson b "$retired_env" --argjson d "$domain_retired_env" \
-  --argjson base "$base" --argjson domain "$domain" --argjson cap "$cap" '
+  --argjson base "$base" --argjson domain "$domain" '
   def obj: if type == "object" then . else {} end;
-  ((($base.env | obj) + ($domain.env | obj) + ($cap.env | obj)) | keys) as $declared
+  ((($base.env | obj) + ($domain.env | obj)) | keys) as $declared
   | ($b + $d) | unique | map(select(. as $k | $declared | index([$k]) | not))') \
-  || retired_env='["NX_SOCKET_DIR"]'
+  || retired_env='["NX_SOCKET_DIR","CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"]'
 
-printf '%s' "$live" | jq -S --argjson base "$base" --argjson domain "$domain" --argjson retired "$retired" --argjson ensure "$ensure" --argjson retiredEnv "$retired_env" --argjson cap "$cap" --argjson grants "$grants" '
+printf '%s' "$live" | jq -S --argjson base "$base" --argjson domain "$domain" --argjson retired "$retired" --argjson ensure "$ensure" --argjson retiredEnv "$retired_env" --argjson grants "$grants" '
   def once: reduce .[] as $x ([]; if index([$x]) then . else . + [$x] end);
   def arr: if type == "array" then . else [] end;
   ($base.hooks // {}) as $bh | ($domain.hooks // {}) as $dh
   | (if ($domain.sandbox | type) == "object" then $domain.sandbox else {} end) as $ds
   | (try .permissions.deny catch null | arr) as $liveDeny
   | (try $domain.permissions.deny catch null) as $domainDeny
-  | (. * ($base | del(.hooks)) * ($domain | del(.hooks)) * $cap)
+  | (. * ($base | del(.hooks)) * ($domain | del(.hooks)))
   | ((try $base.permissions.deny catch null | arr)
       + (if ($domainDeny | type) == "array" then $domainDeny else $liveDeny end) | once) as $deny
   | if ($deny | length) > 0 then .permissions.deny = $deny else . end

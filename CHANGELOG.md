@@ -32,6 +32,26 @@ Entries are newest first.
 
 ---
 
+## 2026-12-20 (the auto-compact window is pinned at 400k; the context cap is retired; ACTION: delete the cap file)
+
+The base's `modify_settings.json` now declares `env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = "400000"` on every
+machine. Each main session and subagent compacts near 367k tokens on every Claude Code build. Left to
+its default, the window is 400k on a 1M model from 2.1.334 and 1M before it. The value is a bare token
+count, which every build reads; a `k` or `M` suffix needs 2.1.304.
+
+The context cap, `~/.dotlocal/claude/context-cap-percent`, is no longer read. It set
+`CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`, a percent of the window: beside the pinned window, a cap of 50 would
+compact near 185k. The apply now removes that key from the live env. A leftover cap file is named on
+stderr, and a fragment that declares the key has it dropped, with a line; neither stops the apply. A
+fragment may still declare its own window, and its value wins. See `docs/reference/private-layer.md`.
+
+**ACTION if the private layer ships a cap file:** delete `~/.dotlocal/claude/context-cap-percent` from it,
+and any `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` from its settings fragment. After the apply, check that
+`~/.claude/settings.json` has `env.CLAUDE_CODE_AUTO_COMPACT_WINDOW` = `"400000"` and no
+`CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`; `/autocompact` in a new session reports the 400k window.
+
+---
+
 ## 2026-12-20 (local-context-sync: the edited-file advice, unusable record keys and an unsearchable folder now fail with a line)
 
 No private-layer change. `local-context-sync`, three faults. A withdrawn text whose file was edited,

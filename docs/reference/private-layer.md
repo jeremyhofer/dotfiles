@@ -227,18 +227,22 @@ says. A machine that wants no such file sets `startFileImport = false`, and the 
 `~/.claude/CLAUDE.md`. A machine that keeps the file, such as one with an employer's rules in it, checks it
 against the start file before it takes an update.
 
-### Context cap: `~/.dotlocal/claude/context-cap-percent`
+### Auto-compact window: no seam; the context cap is retired
 
-Optional. One whole number from 1 to 100. The base's `modify_settings.json` writes it into the user
-settings as `env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`. Claude Code then compacts every main session and
-subagent when its context reaches that percentage of the auto-compact window, which is about 967k
-tokens on a model with a 1M-token window. A lower cap means shorter sessions: fewer tokens re-read on
-every request.
-- It is a plain setting, so a machine whose settings allow no custom hooks can use it. Claude Code
-  ignores a value above its default percentage, so the cap can only lower the threshold.
-- With no file, the base removes the key, so a value set any other way does not survive an apply.
-- A malformed file is reported during the apply and changes nothing.
-- `CLAUDE_CONTEXT_CAP_FILE` points at another path.
+The base's `modify_settings.json` declares `env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = "400000"` for every
+machine. Each main session and subagent then compacts near 367k tokens, on every Claude Code build.
+- Without it, the window is 400k on a 1M model from Claude Code 2.1.334, and 1M before it.
+- The variable outranks the `autoCompactWindow` setting, `/autocompact` and `--autocompact`.
+- A domain that needs another window declares the key in its settings fragment (below), and the
+  fragment's value wins. A gateway that stops at 200k is one such case.
+
+The old context cap, `~/.dotlocal/claude/context-cap-percent`, is no longer read. It set
+`CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`, a percent of the window, so beside the pinned 400k window a cap of
+50 would compact near 185k.
+- The base removes `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` from the live env at every apply.
+- A leftover cap file (or `$CLAUDE_CONTEXT_CAP_FILE`) is named on stderr during the apply. Delete it.
+- A fragment that declares `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` has the key dropped, with a line on
+  stderr.
 
 ### Settings: `~/.dotlocal/claude/settings-declared`
 
