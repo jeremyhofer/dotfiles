@@ -56,7 +56,7 @@ refused with a line naming the new flag, and so is a queued request that still c
 
 The context flag defaults of `fleet-canonicals status` and `fleet-wait` move below compaction:
 `context-watch-pct` 20 (was 50), `context-high-pct` 25 (was 65), `context-critical-pct` 35 (was 80).
-The percent is of the context window, so on a 200k model the bands now flag from 40k; a domain that
+The percent is of the context window, so on a 200k model the bands now flag from 40k. A domain that
 runs such seats sets its own bands in `~/.config/fleet-canonicals/config`.
 
 **ACTION if the private layer ships a cap file:** delete `dot_dotlocal/claude/context-cap-percent` from its

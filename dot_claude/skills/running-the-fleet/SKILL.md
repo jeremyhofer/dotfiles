@@ -56,11 +56,14 @@ order). Where the machine has a skill for alerts or for CI runs, use it for thos
 - **`request refresh` places the seat's staged handoffs first** (`place --seat <seat>`, in your session), as `follow`
   does. Run no `place` after it. If the placement fails, the request is still written and its output says NOT
   PLACED. The refresh then starts from the staged copy, so place that one by hand. The runner places nothing.
-- **A setting for one launch** goes in these flags of `request up` or `request refresh`: `--model <tier>` (`haiku`,
-  `sonnet`, `opus` or `fable`, or a model the record declares), `--effort <level>` (`low`, `medium`, `high`, `xhigh`) and
-  `--compact-window <tokens>`, the auto-compact window, 100000 to 1000000 (the base pins 400000, which compacts
-  near 367k; `--compact-pct` is retired and refused). They replace the
-  declared values for that start and nothing is saved, so the next start without them uses the declared ones. Only
+- **A setting for one launch** goes in three flags of `request up` or `request refresh`.
+  - `--model <tier>`: `haiku`, `sonnet`, `opus` or `fable`, or a model the record declares.
+  - `--effort <level>`: `low`, `medium`, `high` or `xhigh`.
+  - `--compact-window <tokens>`: the auto-compact window, 100000 to 1000000. The base pins 400000, which compacts
+    near 367k. `--compact-pct` is retired and refused.
+
+  They replace the declared values for that start and nothing is saved, so the next start without them uses the
+  declared ones. Only
   requesters in `request-override` may pass them (the default is `director-canonical`; the config can add names), else
   the request is refused naming the key. A `resume` takes none. The audit line names each one.
 - `request cancel <id|name>` withdraws a request the runner has not picked up. A second request for a seat that already
