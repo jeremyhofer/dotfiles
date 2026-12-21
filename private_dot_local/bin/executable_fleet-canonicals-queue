@@ -60,10 +60,13 @@ directory $FLEET_STATE (default $XDG_STATE_HOME/fleet-canonicals) that every sea
                                   counted from. A withdrawal's line is written on the runner's next
                                   pass (record_unrecorded_cancels). The first pass copies the old
                                   $FLEET_STATE/requests-audit.jsonl here when this file is absent.
-                                  Each field a line copies from a request or a withdrawal's result is
-                                  cut to AUDIT_FIELD_MAX (128) characters, so a seat's own files
-                                  cannot make its lines long; it is read forward in 64 KiB pieces,
-                                  and a line over 64 KiB is skipped and counted on stderr
+                                  Each free-text field a line copies from a request or a withdrawal's
+                                  result is cut to AUDIT_FIELD_MAX (128) characters, so a seat's own
+                                  files cannot make its lines long. The id and the name are never cut:
+                                  intake refuses one over 128 characters, and that refusal's line alone
+                                  holds it cut, with `id_cut` or `name_cut` and the whole text's
+                                  sha256. It is read forward in 64 KiB pieces, and a line over 64 KiB
+                                  is skipped and counted on stderr
 Served and cancelled requests and their results older than seven days are removed by the runner.
 
 CANCEL AND CLAIM ARE ONE RENAME EACH. The runner claims a request by renaming <id>.request.json to
@@ -520,6 +523,10 @@ def adhoc_name_problem(req: dict, audit: list[dict]) -> str | None:
     `down` names a session this audit records the queue launching; no other verb takes such a name; a
     prefixed name the fleet record declares is refused for every verb."""
     name, verb = str(req.get("name") or ""), str(req.get("verb") or "")
+    if len(name) > IDENT_MAX:
+        return (f"the session name is {len(name)} characters, over the {IDENT_MAX} an id or a name may have "
+                "(an adhoc name is adhoc-<requester>-<UTC time>-<4 hex>: a requester name of "
+                f"{IDENT_MAX - len(ADHOC_PREFIX) - 21} characters at most)")
     if verb == "adhoc":
         if not ADHOC_NAME.fullmatch(name) or not name.startswith(f"{ADHOC_PREFIX}{req.get('requester')}-"):
             return (f"'{name}' is not an ad hoc session name: {ADHOC_PREFIX}<requester>-<UTC time>-<4 hex>, "
@@ -697,8 +704,9 @@ def lock_bounded(fd: int, seconds: float = LOCK_WAIT) -> bool:
     False when another process held it the whole time. flock needs no write access, so a seat that
     can read a lock file can hold it; no lock here blocks without a bound. A caller that gets False
     goes on without the lock and says so in one stderr line: a seat holding it delays the caller
-    LOCK_WAIT seconds, and the most it costs is a lost mark (one extra wake) or a withdrawal recorded
-    twice."""
+    LOCK_WAIT seconds, and the most it costs is a lost mark (one extra wake), a withdrawal recorded
+    twice, or a result the other writer replaced. The runner pays the delay for each requester folder
+    whose lock is held, so n held locks cost one pass n * LOCK_WAIT seconds."""
     deadline = time.monotonic() + seconds
     while True:
         try:
@@ -809,6 +817,9 @@ def enqueue(verb: str, name: str, reason: str, requester: str, who: str, message
     The one place a request is made. Inside a seat's sandbox only that folder is writable; a session
     with no grant for it is told so, rather than shown a bare permission error. BEFORE_WRITE, when
     given, runs after the last check and before the write, so a refused request never runs it."""
+    if len(name) > IDENT_MAX:
+        die(f"{who}: the name is {len(name)} characters, over the {IDENT_MAX} an id or a name may have. "
+            "Nothing was queued.", 1)
     pend = pending_for(name)
     if pend:
         die(f"{who}: a request for '{name}' is already queued or running ({pend[0]}); the queue "
@@ -816,7 +827,9 @@ def enqueue(verb: str, name: str, reason: str, requester: str, who: str, message
     if before_write is not None:
         before_write()
     t = now()
-    rid = f"{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime(t))}-{name}-{secrets.token_hex(3)}"
+    # The name's part of the id is cut to ID_NAME_PART, so an id is at most IDENT_MAX characters whatever
+    # the name (a request's own `name` field is whole); nothing reads a name back out of an id.
+    rid = f"{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime(t))}-{name[:ID_NAME_PART]}-{secrets.token_hex(3)}"
     req = {"id": rid, "time": t, "verb": verb, "name": name, "reason": reason, "requester": requester}
     if message:
         req["message"] = message
@@ -911,7 +924,7 @@ def cmd_request(argv: list[str]) -> int:
     if verb not in VERBS:
         die(f"request: '{verb}' cannot be requested; the queue accepts {', '.join(VERBS)}")
     if not reason:
-        die(f"request: --reason is required; it is what the audit log will say this was for\n{usage}")
+        die(f"request: --reason is required; it is what the request and its result will say this was for\n{usage}")
     message = message_given(message, message_file, "request", usage, "Nothing was queued.")
     if message and verb not in MESSAGE_VERBS:
         die(f"request: --message is carried only by {', '.join(MESSAGE_VERBS)}: it is put in the prompt of the "
@@ -1073,6 +1086,9 @@ def cmd_adhoc_request(argv: list[str], usage: str) -> int:
         die(f"{who}: {why}. Nothing was queued.", 1)
     prompt = read_prompt_file(opts["--prompt-file"], who)
     name = adhoc_new_name(requester)
+    if len(name) > IDENT_MAX:
+        die(f"{who}: the session name {name} is {len(name)} characters, over the {IDENT_MAX} an id or a name "
+            f"may have: the requester '{requester}' is too long to name an ad hoc session. Nothing was queued.", 1)
     rid, path = enqueue("adhoc", name, opts["--reason"], requester, who,
                         extra={"dir": d, "model": opts["--model"], "prompt": prompt})
     print(f"queued   adhoc {name} (from {requester})")
@@ -1119,8 +1135,10 @@ def withdraw_lock(folder: Path):
     keeps a planted FIFO from blocking the open; it does nothing to a regular file. The lock is taken
     by lock_bounded: any process that can read the file can hold it, so one held LOCK_WAIT seconds
     is gone on without, said in one stderr line. The claim is a rename either way, so exactly one of a
-    withdraw and the runner wins; the lock only keeps a withdrawal from being recorded twice. Raises
-    OSError, naming the path, on a refusal."""
+    withdraw and the runner wins; the lock only keeps a withdrawal from being recorded twice, and
+    keeps the runner's result from being replaced: gone on without it, the runner's `record_cancel`
+    and the seat's own can each write the result, and the later write stands. Raises OSError, naming
+    the path, on a refusal."""
     path = folder / ".withdraw.lock"
     try:
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, 0o600)
@@ -1202,13 +1220,15 @@ def record_unrecorded_cancels() -> None:
                     res = read_request(folder / f"{rid}.result.json") or {}
                 if audit is None:
                     audit = read_audit()
-                if any(a.get("id") == rid and a.get("outcome") == "cancelled" for a in audit):
+                if audit_records_cancelled(audit, rid):
                     continue
-                entry = {"at": now(), "id": audit_field(rid), "verb": audit_field(req.get("verb")),
-                         "name": audit_field(req.get("name")), "requester": audit_field(req.get("requester")),
+                entry = {"at": now(), "verb": audit_field(req.get("verb")),
+                         "requester": audit_field(req.get("requester")),
                          "outcome": "cancelled", "check": None,
                          "cancelled_by": audit_field(res.get("cancelled_by")),
                          "detail": audit_field(res.get("detail"))}
+                audit_ident(entry, "id", rid)
+                audit_ident(entry, "name", req.get("name"))
                 append_audit(entry)
                 audit.append(entry)
 
@@ -1427,13 +1447,15 @@ PARK_WRONG = "PARK LOOKS WRONG"
 # bound to that park: just before "parked" ("not parked", "hasn't yet parked") or between it and the
 # gate ("parked for the usage window, not at the context gate"). One in another clause or sentence
 # ("No blockers.", "I didn't finish the port, so I parked ...") is not. "before" or "below" between
-# them places the park short of the gate ("parked early, below the context gate"). A sentence ends at
+# them places the park short of the gate ("parked early, below the context gate") only when it leads
+# to the gate, with at most three words between ("before it reached the context gate"); "before" or
+# "below" in another phrase ("parked, as planned before, at the context gate") places nothing. A sentence ends at
 # its stop and whitespace, or at a stop right before a capital ("parked.The context gate fired.").
 PARK_SENTENCE = re.compile(r"(?<=[.!?;])(?:\s+|(?=[A-Z]))")
 PARK_PARKED = re.compile(r"\bparked\b", re.I)
 PARK_GATE_WORDS = re.compile(r"\bcontext gate\b", re.I)
 PARK_NOT_BEFORE = re.compile(r"(?:\b(?:not|never)|n't)\s+(?:\w+\s+)?$", re.I)
-PARK_NOT_BETWEEN = re.compile(r"\b(?:not|never|no|before|below)\b|n't\b", re.I)
+PARK_NOT_BETWEEN = re.compile(r"\b(?:not|never|no)\b|n't\b|\b(?:before|below)\s+(?:[\w%]+\s+){0,3}$", re.I)
 
 
 def names_gate(line: str) -> bool:
@@ -1658,8 +1680,9 @@ def mark_park_seen(reader: str, rid: str) -> None:
     it) can write that folder, so no seat can forge the mark. Writers hold an flock on a lock file
     beside it, so two at once keep both ids. flock needs no write access, so a seat that can read the
     folder can hold the lock: it is waited for LOCK_WAIT seconds at most, then the mark is written
-    without it, said on stderr. A mark over PARK_MARK_READ_MAX is said and rewritten with the newest
-    ids. Where the mark cannot be written it is left, and fleet-wait wakes on the park as it arrives."""
+    without it, said on stderr. A mark over PARK_MARK_READ_MAX cannot be read, so it is said and
+    rewritten with only RID: its old ids and its offset are lost, and a wait with no offset starts at
+    the audit's end. Where the mark cannot be written it is left, and fleet-wait wakes on the park as it arrives."""
     folder = QUEUE / reader
     try:
         with open(folder / PARK_MARK_LOCK, "a") as lock:
@@ -1670,7 +1693,8 @@ def mark_park_seen(reader: str, rid: str) -> None:
             ids, offset, over = read_park_mark(folder)
             if over:
                 print(f"fleet-canonicals: the park mark {folder / PARK_MARK} is over "
-                      f"{PARK_MARK_READ_MAX // 1024} KiB; rewriting it with the newest ids", file=sys.stderr)
+                      f"{PARK_MARK_READ_MAX // 1024} KiB; rewriting it with only the new id and no offset",
+                      file=sys.stderr)
             keep = sorted(ids | {rid})[-PARK_MARK_KEEP:]
             tmp = folder / f".{PARK_MARK}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
             tmp.write_text(json.dumps({"offset": offset, "ids": keep}), encoding="utf-8")
@@ -2043,6 +2067,10 @@ def check_shape(req: dict, ctx: Pass, path: Path) -> str | None:
     for k in ("verb", "name", "reason", "requester", "id"):
         if not isinstance(req[k], str) or not req[k].strip():
             return f"malformed: '{k}' is not a non-empty string"
+    for k in ("id", "name"):
+        if len(req[k]) > IDENT_MAX:
+            return (f"malformed: '{k}' is {len(req[k])} characters, over the {IDENT_MAX} an id or a name may have "
+                    "(an audit line keeps both whole)")
     if not isinstance(req["time"], int):
         return "malformed: 'time' is not an integer (epoch seconds)"
     if path.name != f"{req['id']}.request.json":
@@ -3607,6 +3635,42 @@ def audit_field(v, cap: int = AUDIT_FIELD_MAX):
     return v[:cap]
 
 
+IDENT_MAX = AUDIT_FIELD_MAX     # characters of a request id or a name: intake refuses more, so an audit line keeps both whole
+ID_FIXED = 24                   # the characters of an id that are not its name: <UTC time>Z- ... -<6 hex>
+ID_NAME_PART = IDENT_MAX - ID_FIXED
+
+
+def audit_ident(entry: dict, key: str, v) -> None:
+    """Set ENTRY[KEY] to the id or name V as an audit line keeps it: WHOLE, never cut, since a reader
+    matches an id or a name against the line (a withdrawn file's line, an ad hoc session's launch).
+    Intake refuses one over IDENT_MAX, and only that refusal's line carries one cut: to IDENT_MAX
+    characters, marked `<key>_cut` and with the whole text's `<key>_sha256`, so a reader can tell it
+    from a whole one and two cut ones from each other."""
+    if v is None or isinstance(v, (bool, int, float)):
+        entry[key] = v
+        return
+    if not isinstance(v, str):
+        try:
+            v = json.dumps(v)
+        except Exception:       # noqa: BLE001 -- nested past the limit
+            v = "?"
+    if len(v) <= IDENT_MAX:
+        entry[key] = v
+        return
+    entry[key] = v[:IDENT_MAX]
+    entry[key + "_cut"] = True
+    entry[key + "_sha256"] = hashlib.sha256(v.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def audit_records_cancelled(audit: list[dict], rid: str) -> bool:
+    """Does AUDIT hold a line saying request RID was cancelled? An id over IDENT_MAX is matched by the
+    hash its cut line carries, since the line keeps only its first IDENT_MAX characters."""
+    if len(rid) > IDENT_MAX:
+        sha = hashlib.sha256(rid.encode("utf-8", "surrogatepass")).hexdigest()
+        return any(a.get("outcome") == "cancelled" and a.get("id_sha256") == sha for a in audit)
+    return any(a.get("id") == rid and a.get("outcome") == "cancelled" for a in audit)
+
+
 def audit_detail(detail, req: dict) -> str:
     """A refusal's DETAIL as the audit keeps it: every long string field of REQ it repeats cut as
     audit_field cuts it, then the whole cut to AUDIT_DETAIL_MAX, since a detail can also quote a
@@ -3715,12 +3779,16 @@ def serve_one(path: Path, ctx: Pass) -> None:
         detail += f" (the message was NOT delivered: the request was refused by the {check} check)"
     result["detail" if check else "output"] = detail
     write_atomic(path.parent / f"{rid}.result.json", result)
-    # Every field copied from the request is cut to AUDIT_FIELD_MAX (audit_field), served or refused,
-    # and a refusal's detail is cut around them (audit_detail), so no line a seat's request makes is
-    # long. The result file keeps each field whole for the retention period.
+    # Every free-text field copied from the request is cut to AUDIT_FIELD_MAX (audit_field), served or
+    # refused, and a refusal's detail is cut around them (audit_detail), so no line a seat's request
+    # makes is long. The id and the name are never cut: intake refuses one over IDENT_MAX, and that
+    # refusal's line alone carries it cut and marked (audit_ident). The result file keeps each field
+    # whole for the retention period.
     entry = {k: result[k] for k in ("at", "outcome", "check")}
-    for k in ("id", "verb", "name", "requester"):
+    for k in ("verb", "requester"):
         entry[k] = audit_field(result[k])
+    for k in ("id", "name"):
+        audit_ident(entry, k, result[k])      # never cut but for an intake refusal's (audit_ident)
     if check:
         entry["detail"] = audit_detail(detail, req)
     for k in ("message", "handoff", "dir", "model", *OVERRIDE_KEYS):

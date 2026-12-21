@@ -13,6 +13,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import select
 import signal
 import subprocess
 import sys
@@ -342,6 +343,35 @@ def test_a_held_mark_lock_delays_the_wait_two_seconds_at_most(fl):
     assert err.decode().count("was locked by another process for 2s") == 1 and took < 4, (err.decode(), took)
 
 
+def test_the_header_prints_before_the_mark_lock_is_waited_for(fl):
+    """With the lock held the tool says nothing about it for 2 s. When the header has been read, no
+    stderr line has been written yet: a tool that took the lock first would print its line, then
+    the header 2 s late."""
+    reader_folder(fl)
+    fd = hold_lock(fl.tmp / "requests" / "alpha-canonical" / ".park-marks.lock")
+    p = None
+    try:
+        p = subprocess.Popen([str(TOOL), "--heartbeat", "1s", "--interval", "0.2s"], stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, env=dict(os.environ), start_new_session=True)
+        raw = b""
+        while not raw.endswith(b"\n"):
+            byte = os.read(p.stdout.fileno(), 1)
+            if not byte:
+                break
+            raw += byte
+        assert raw.decode().startswith("fleet-wait: watching"), raw
+        assert not select.select([p.stderr], [], [], 0)[0], "a stderr line came before the header"
+        assert p.poll() is None, "it ended before waiting for the lock"
+    finally:
+        os.close(fd)
+        if p is not None:
+            try:
+                p.communicate(timeout=10)
+            except subprocess.TimeoutExpired:
+                os.killpg(p.pid, signal.SIGKILL)
+                p.communicate(timeout=10)
+
+
 def test_a_failed_refresh_wakes_the_wait_and_says_it_failed(fl):
     """A seat that parked and got no successor is what the hub most needs to hear."""
     reader_folder(fl)
@@ -433,7 +463,7 @@ def test_a_linked_requester_folder_keeps_no_mark(fl):
         and json.loads((elsewhere / "park-marks.json").read_text()) == {"offset": 0, "ids": []}
 
 
-def test_an_over_cap_mark_is_said_and_rewritten_with_the_newest_ids(fl):
+def test_an_over_cap_mark_is_said_and_rewritten_with_only_the_new_id_and_no_offset(fl):
     reader_folder(fl)
     mark = fl.tmp / "requests" / "alpha-canonical" / "park-marks.json"
     mark.write_text(json.dumps({"offset": 0, "ids": ["r-%07d" % i for i in range(40000)]}))
@@ -441,7 +471,7 @@ def test_an_over_cap_mark_is_said_and_rewritten_with_the_newest_ids(fl):
     park_result(fl, "r-cap", result=False)
     out, err = p.communicate(timeout=8)
     assert (p.returncode, out.decode().strip()) == (0, "event " + PARK_LINE), (out, err)
-    assert err.decode().count("is over 256 KiB; rewriting it with the newest ids") == 1, err.decode()
+    assert err.decode().count("is over 256 KiB; rewriting it with only the new id and no offset") == 1, err.decode()
     doc = json.loads(mark.read_text())
     assert doc["ids"] == ["r-cap"] and mark.stat().st_size < 1024, doc
 

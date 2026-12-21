@@ -53,6 +53,7 @@ this file's own entry point deselects the tests marked `mutant`.
 import calendar
 import contextlib
 import fcntl
+import hashlib
 import importlib.machinery
 import importlib.util
 import io
@@ -2039,12 +2040,12 @@ def test_follow_from_a_terminal_writes_no_park_mark(fleet, monkeypatch):
     assert r.status == 0 and PARK_AD in r.out and rid not in _mark_ids(fleet), (r, _mark(fleet))
 
 
-def test_an_over_cap_mark_is_said_and_rewritten_with_the_newest_ids(fleet):
+def test_an_over_cap_mark_is_said_and_rewritten_with_only_the_new_id_and_no_offset(fleet):
     folder = fleet.Q / HUB
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "park-marks.json").write_text(json.dumps({"offset": 7, "ids": ["r-%07d" % i for i in range(40000)]}))
     r = fleet.call(fleet.q.mark_park_seen, HUB, "r-new", timer=False)
-    assert r.out.count("is over 256 KiB; rewriting it with the newest ids") == 1, r.out
+    assert r.out.count("is over 256 KiB; rewriting it with only the new id and no offset") == 1, r.out
     assert _mark(fleet) == {"offset": None, "ids": ["r-new"]}, _mark(fleet)
 
 
@@ -2058,6 +2059,145 @@ def test_park_gate_text_of_the_read_is_not_a_park_at_the_gate(fleet, text):
     f = fleet.T / "gate.md"
     f.write_text("# Park\n\n" + text + "\n")
     assert fleet.q.park_text_names_gate(f) is False, text
+    # Positive control, through the same file and reader: a park at the gate is named, so the False
+    # above is the text's and not a reader that answers False for everything.
+    f.write_text("# Park\n\nParked at the context gate.\n")
+    assert fleet.q.park_text_names_gate(f) is True
+
+
+@pytest.mark.parametrize("text", [
+    "Parked, as planned before, at the context gate.",
+    "Parked at 18%, below my usual level, at the context gate.",
+    "Parked at 18%, below the usual level, at the context gate."])
+def test_a_bare_before_or_below_elsewhere_in_the_sentence_does_not_silence_a_park_at_the_gate(fleet, text):
+    f = fleet.T / "gate.md"
+    f.write_text("# Park\n\n" + text + "\n")
+    assert fleet.q.park_text_names_gate(f) is True, text
+
+
+@pytest.mark.parametrize("text", [
+    "Parked well before the context gate.",
+    "Parked early, below the 20% context gate.",
+    "Parked before it reached the context gate."])
+def test_before_or_below_that_leads_to_the_gate_places_the_park_short_of_it(fleet, text):
+    f = fleet.T / "gate.md"
+    f.write_text("# Park\n\n" + text + "\n")
+    assert fleet.q.park_text_names_gate(f) is False, text
+
+
+# ---- an id or a name is never cut in an audit line (round 6)
+
+LONG_ID = "20261221T000000Z-" + "a" * 150      # 167 characters
+
+
+def test_a_withdrawn_file_with_an_id_over_128_characters_is_recorded_once_in_three_passes(fleet):
+    # 63dd831 matched the whole id but wrote the cut one, so each pass found no line for the file and
+    # wrote another (3 passes, 3 lines).
+    fleet.plant(LONG_ID, "up", "gamma-canonical", "gamma-canonical")
+    os.replace(fleet.qp(LONG_ID, "request"), fleet.qp(LONG_ID, "cancelled"))
+    for _ in range(3):
+        fleet.serve()
+    [line] = fleet.audit_lines()
+    assert line["outcome"] == "cancelled" and line["id"] == LONG_ID[:128] and line["id_cut"] is True, line
+    assert line["id_sha256"] == hashlib.sha256(LONG_ID.encode()).hexdigest(), line
+
+
+def test_a_withdrawn_file_with_an_id_of_128_characters_keeps_its_whole_id_and_is_recorded_once(fleet):
+    rid = ("20261221T000000Z-" + "b" * 150)[:128]
+    fleet.plant(rid, "up", "gamma-canonical", "gamma-canonical")
+    os.replace(fleet.qp(rid, "request"), fleet.qp(rid, "cancelled"))
+    for _ in range(3):
+        fleet.serve()
+    [line] = fleet.audit_lines()
+    assert line["id"] == rid and "id_cut" not in line, line
+
+
+def test_two_withdrawn_files_with_the_same_first_128_characters_are_each_recorded_once(fleet):
+    ids = [LONG_ID + "x", LONG_ID + "y"]
+    for rid in ids:
+        fleet.plant(rid, "up", "gamma-canonical", "gamma-canonical")
+        os.replace(fleet.qp(rid, "request"), fleet.qp(rid, "cancelled"))
+    for _ in range(2):
+        fleet.serve()
+    assert sorted(a["id_sha256"] for a in fleet.audit_lines()) == \
+        sorted(hashlib.sha256(i.encode()).hexdigest() for i in ids), fleet.audit_lines()
+
+
+def test_a_request_with_an_id_over_128_characters_is_refused_and_recorded_once_with_the_id_cut_and_marked(fleet):
+    fleet.plant(LONG_ID, "up", "gamma-canonical", "gamma-canonical")
+    for _ in range(3):
+        fleet.serve()
+    fleet.expect(LONG_ID, "refused", "shape", "an id over 128 characters is refused at intake")
+    assert "over the 128" in fleet.result(LONG_ID, "detail"), fleet.result_doc(LONG_ID)
+    [line] = fleet.audit_lines()
+    assert line["id"] == LONG_ID[:128] and line["id_cut"] is True and len(json.dumps(line)) < 2500, line
+
+
+def test_an_id_of_128_characters_is_not_cut_or_marked_in_its_audit_line(fleet):
+    rid = ("20261221T000000Z-" + "c" * 150)[:128]
+    fleet.plant(rid, "up", "gamma-canonical", "gamma-canonical")
+    fleet.serve()
+    [line] = fleet.audit_lines()
+    assert line["id"] == rid and "id_cut" not in line, line
+
+
+def _long_requester(n):
+    return ("r" * n)
+
+
+def test_an_adhoc_name_over_128_characters_is_refused_by_request_and_by_the_runner(fleet):
+    _root, proj = _adhoc_root(fleet)
+    who = _long_requester(102)             # adhoc- + 102 + -<15>-<4> = 129
+    fleet.set_config("request-any = %s" % who)
+    r = _adhoc(fleet, d=proj, requester=who)
+    assert r.status == 1 and "128" in r.out and "Nothing was queued" in r.out and not fleet.queued(), r
+    name = _plant_adhoc(fleet, "r-ah-129", proj, requester=who)
+    assert len(name) == 129
+    fleet.serve()
+    fleet.expect("r-ah-129", "refused", "shape", "the runner refuses an ad hoc name over 128")
+    assert "--bg" not in fleet.claude_calls(), fleet.claude_calls()
+    [line] = audit_for(fleet, "r-ah-129")
+    assert line["name"] == name[:128] and line["name_cut"] is True, line
+    fleet.serve()
+    assert len(audit_for(fleet, "r-ah-129")) == 1
+
+
+def test_request_down_works_for_the_longest_adhoc_name_intake_accepts(fleet):
+    _root, proj = _adhoc_root(fleet)
+    who = _long_requester(101)             # the name is exactly 128 characters
+    fleet.set_config("request-any = %s" % who)
+    r = _adhoc(fleet, d=proj, requester=who)
+    assert r.status == 0, r
+    [doc] = _queued_adhoc(fleet)
+    name = doc["name"]
+    assert len(name) == 128 and len(doc["id"]) <= 128, (len(name), len(doc["id"]))
+    fleet.serve()
+    fleet.expect(doc["id"], "done", "", "a 128-character ad hoc name is served")
+    [line] = audit_for(fleet, doc["id"])
+    assert line["name"] == name and "name_cut" not in line, "the name is never cut: %s" % line
+    _adhoc_live_row(fleet, "ah000128", name, "s-ah128")
+    d = fleet.request("down", name, "--reason", "done", "--as", who)
+    assert d.status == 0, d
+    [down] = [json.loads(p.read_text()) for p in fleet.queued()]
+    assert len(down["id"]) <= 128 and down["name"] == name, down
+    fleet.serve()
+    assert "rm ah000128" in fleet.claude_calls(), fleet.claude_calls()
+
+
+def test_a_fifo_at_the_snapshot_never_hangs_fleet_canonicals_status(fleet):
+    # snapshot_doc read the file with a blocking open and read(): a FIFO under its name hung every verb.
+    # Its own process group: the tool runs under uv, so a hung one is ended by killing the group.
+    fifos = _fifo_snapshot(fleet)
+    p = subprocess.Popen([str(TOOL), "status"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT, text=True, env=dict(os.environ), start_new_session=True)
+    try:
+        out, _ = p.communicate(timeout=30)
+    except subprocess.TimeoutExpired:
+        os.killpg(p.pid, signal.SIGKILL)
+        p.communicate(timeout=10)
+        _release(fifos)
+        pytest.fail("status did not end within 30 s: the snapshot read blocked on a FIFO")
+    assert p.returncode != 0 and "unreadable" in out, (p.returncode, out)
 
 
 # ================================================================= request cancel
@@ -5982,11 +6122,28 @@ MUTANTS = [
     ("park-mark-cap", "a mark over its cap is rewritten unsaid",
      "            if over:\n                print(f\"fleet-canonicals: the park mark",
      "            if False:\n                print(f\"fleet-canonicals: the park mark",
-     "test_an_over_cap_mark_is_said_and_rewritten_with_the_newest_ids"),
+     "test_an_over_cap_mark_is_said_and_rewritten_with_only_the_new_id_and_no_offset"),
     ("park-gate-below", "a park placed below the context gate counts as one at it",
-     "PARK_NOT_BETWEEN = re.compile(r\"\\b(?:not|never|no|before|below)\\b|n't\\b\", re.I)",
-     "PARK_NOT_BETWEEN = re.compile(r\"\\b(?:not|never|no)\\b|n't\\b\", re.I)",
+     "|\\b(?:before|below)\\s+(?:[\\w%]+\\s+){0,3}$\", re.I)",
+     "\", re.I)",
      "test_park_gate_text_of_the_read_is_not_a_park_at_the_gate[Parked early, below the context gate.]"),
+    ("park-gate-bare-before", "a bare before or below anywhere between 'parked' and the gate silences it",
+     "|\\b(?:before|below)\\s+(?:[\\w%]+\\s+){0,3}$\", re.I)",
+     "|\\b(?:before|below)\\b\", re.I)",
+     "test_a_bare_before_or_below_elsewhere_in_the_sentence_does_not_silence_a_park_at_the_gate[Parked, as planned before, at the context gate.]"),
+    ("ident-mark", "an id over the cap is cut in its refusal's line with no mark",
+     '    entry[key + "_cut"] = True\n', "    pass\n",
+     "test_a_request_with_an_id_over_128_characters_is_refused_and_recorded_once_with_the_id_cut_and_marked"),
+    ("ident-cancel-match", "a withdrawn file with a long id is matched by its cut id, not its hash",
+     '        return any(a.get("outcome") == "cancelled" and a.get("id_sha256") == sha for a in audit)\n',
+     '        return any(a.get("outcome") == "cancelled" and a.get("id") == rid[:IDENT_MAX] for a in audit)\n',
+     "test_two_withdrawn_files_with_the_same_first_128_characters_are_each_recorded_once"),
+    ("ident-shape", "intake accepts an id or a name over the cap",
+     "        if len(req[k]) > IDENT_MAX:\n", "        if False:\n",
+     "test_a_request_with_an_id_over_128_characters_is_refused_and_recorded_once_with_the_id_cut_and_marked"),
+    ("id-whole-name", "a request tool puts the whole name in the id",
+     "-{name[:ID_NAME_PART]}-", "-{name}-",
+     "test_request_down_works_for_the_longest_adhoc_name_intake_accepts"),
     # --- request cancel and follow's withdrawal
     ("cancel-who", "any seat may cancel another's request",
      "        if who != owner and who not in hubs:", "        if False:", "test_cancel_who_may"),
@@ -5998,7 +6155,7 @@ MUTANTS = [
      "        record_unrecorded_cancels()\n        ctx = Pass(config())", "        ctx = Pass(config())",
      "test_a_withdraw_killed_partway_is_recorded_by_the_next_pass[before-its-audit-line]"),
     ("unrecorded-cancel-twice", "the runner writes a second audit line for a cancel already audited",
-     '                if any(a.get("id") == rid and a.get("outcome") == "cancelled" for a in audit):\n',
+     "                if audit_records_cancelled(audit, rid):\n",
      "                if False:\n",
      "test_a_withdraw_killed_partway_is_recorded_by_the_next_pass[after-its-audit-line]"),
     ("hold-own-request", "a seat's request to stop itself is held for its human's prompt",

@@ -195,7 +195,7 @@ action instead of running it (the runner is a timer or LaunchAgent, or, on a Mac
 the LaunchAgent, `fleet-canonicals serve-requests --loop` in a tmux pane):
 
 ```sh
-fleet-canonicals request <up|down|refresh|resume> <name> --reason '<why, for the audit log>'
+fleet-canonicals request <up|down|refresh|resume> <name> --reason '<why; the request and its result keep it, the audit line does not>'
 ```
 
 It writes one file and runs nothing; the runner, outside every sandbox, checks it within a minute

@@ -117,7 +117,7 @@ seat's role, its program manager and the repositories it may write. A builder se
 | `$FLEET_REQUESTS/<requester>/<id>.running.json`, `<id>.served.json`, `<id>.cancelled.json` | `serve-requests`; `request cancel` | the same request, while its verb runs, once it is done with, or once withdrawn; removed after seven days | no |
 | `$FLEET_REQUESTS/<requester>/<id>.result.json` | `serve-requests`; `request cancel` | the outcome (`done`, `failed`, `refused` or `cancelled`), the check that refused it, the verb's output; or `waiting`, with the time the wait began, while a request for a working session stays queued; removed after seven days | no |
 | `$FLEET_REQUESTS/PAUSED` | the human | while it exists, the runner refuses every request | no |
-| `$FLEET_REQUESTS/audit.jsonl` | `serve-requests` | one line per served or withdrawn request; the rate limits are counted from it. In the root, which no seat may write, so a grant to write a request is not one to rewrite the history. Until 2026-12-05 it was `$FLEET_STATE/requests-audit.jsonl`, which the first pass copies here | no |
+| `$FLEET_REQUESTS/audit.jsonl` | `serve-requests` | one line per served or withdrawn request; the rate limits are counted from it. A line holds the id, verb, name and requester, never the reason (the request and its result keep that). Its id and name are never cut, and its other free-text fields are cut to 128 characters; intake refuses an id or a name over 128, and that refusal's line alone holds the first 128, marked `id_cut` or `name_cut` with the whole text's sha256. In the root, which no seat may write, so a grant to write a request is not one to rewrite the history. Until 2026-12-05 it was `$FLEET_STATE/requests-audit.jsonl`, which the first pass copies here | no |
 | `$FLEET_STATE/seat-lines/<name>.md` | each launch of a seat that has role lines or duties | the one file handed to `claude` as `--append-system-prompt-file`: role lines, then duties | no |
 | `~/.local/share/fleet-canonicals/seat-lines.md` | the apply | the text of the role lines, with its `<...>` placeholders | with the dotfiles |
 | `$FLEET_STATE/<name>.tmproot` | each launch | the path of that launch's scratch root | no |
@@ -547,8 +547,11 @@ goes ahead.
 files, which each seat writes in its own folder. It wakes once for each park, on a served or a
 failed refresh. A failed one's line says the seat may have no successor. It reads the audit forward
 from the offset in its mark, in 64 KiB pieces. So lines added after a park cannot push it out of the
-read. The runner cuts each field it copies into an audit line to 128 characters, so a seat's long
-requests cannot make long lines either. A line over 64 KiB is skipped, and the count goes to stderr.
+read. The runner cuts each free-text field it copies into an audit line to 128 characters, so a seat's
+long requests cannot make long lines either. It never cuts the id or the name: a request whose id or name
+is over 128 characters is refused (the `shape` check), and a withdrawn file with such an id is recorded once;
+either line holds the first 128 characters, marked `id_cut` or `name_cut`, with the whole text's sha256. An
+id the tools make keeps the name's first 104 characters at most, so it is never over 128. A line over 64 KiB is skipped, and the count goes to stderr.
 
 The mark of what it has seen is `park-marks.json` in the reader's own requester folder. It holds
 the audit offset read to and the request ids woken on. It is written after the line prints, under an flock
@@ -731,8 +734,8 @@ says to do it first and then go on with the handoff. With no message the prompt 
 `resume` wakes a session with no handoff sentence, so its message follows the wake's prompt, after a
 line naming the requester. An order that cannot be delivered (the start is refused or fails, or the
 seat is already running) is reported in the request's result as NOT delivered. It is recorded in the
-request and its result; the audit line keeps its first 128 characters, as it does every field it
-copies from a request.
+request and its result; the audit line keeps its first 128 characters, as it does every free-text field it
+copies from a request (the id and the name are the two it never cuts).
 
 **An ad hoc session** is a background session the fleet record does not declare, started through
 the queue for a one-off task: `fleet-canonicals request adhoc --dir <dir> --model <tier>
@@ -763,8 +766,9 @@ it and checks the same things again, through the same launch code `up` uses: `cl
 a line naming the session and its requester, then the task; that kickoff is not counted as a typed
 prompt by the human-recent hold. The settings give it no request folder, so it cannot use the queue,
 and deny its file tools the whole queue directory. The result file and the audit line name the
-requester, the folder, the model, the name, and the prompt's `prompt_sha256` and `prompt_chars`, not
-its text: the audit is never pruned and every seat can read it, while the served request file keeps
+requester, the folder, the model, the name (whole: a name over 128 characters is refused, which a
+requester name over 101 characters would make, and `request adhoc` says so), and the prompt's
+`prompt_sha256` and `prompt_chars`, not its text: the audit is never pruned and every seat can read it, while the served request file keeps
 the text for the seven days a served file is kept.
 
 It is stopped with `fleet-canonicals request down <name>` (from a `request-any` requester only) or

@@ -948,16 +948,40 @@ def parse_docs(raw: bytes):
 
 SNAPSHOT_MAX_AGE = config_value("FLEET_SNAPSHOT_MAX_AGE", "snapshot-max-age") or "45"
 _SNAP: list = []
+SNAPSHOT_READ_MAX = 16 * 1024 * 1024      # the queue's cap on the snapshot (SNAPSHOT_READ_MAX there)
+
+
+def read_regular(path: str, cap: int):
+    """PATH's bytes when it is a regular file of at most CAP bytes, else None. Opened without blocking
+    and checked before it is read, so a FIFO or a device under the name never hangs the caller, and a
+    huge file is not read whole: the same reader the queue uses. Every seat can write the state folder
+    the snapshot is in."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        if not stat_mod.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        data = b""
+        while len(data) <= cap:
+            chunk = os.read(fd, cap + 1 - len(data))
+            if not chunk:
+                break
+            data += chunk
+        return data if len(data) <= cap else None
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
 
 
 def snapshot_doc():
-    """The snapshot file parsed once; None when it does not parse."""
+    """The snapshot file parsed once, read by read_regular; None when it is not a regular file of at
+    most SNAPSHOT_READ_MAX bytes, or does not parse."""
     if not _SNAP:
-        try:
-            with open(SNAPSHOT_FILE, "rb") as fh:
-                docs = parse_docs(fh.read())
-        except OSError:
-            docs = None
+        raw = read_regular(SNAPSHOT_FILE, SNAPSHOT_READ_MAX)
+        docs = parse_docs(raw) if raw is not None else None
         _SNAP.append(docs[0] if docs else None)
     return _SNAP[0]
 

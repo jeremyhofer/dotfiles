@@ -122,8 +122,9 @@ be written there, the mark keeps the offset. The mark is park-marks.json in that
 the mark's offset, at the start too (a park served while no wait was armed is one nobody has seen).
 Each line the mark's ids lack wakes it, and is marked only after the line is printed. An audit
 shorter than the offset is a new one, read from its head. A mark with no offset (none yet, or one
-that does not parse) starts at the audit's end. A mark file over 256 KiB gets one stderr line and is
-rewritten with the newest ids.
+that does not parse) starts at the audit's end. A mark file over 256 KiB cannot be read: it gets one
+stderr line and is rewritten with only the id just marked and no offset, so that wait starts at the
+audit's end, and a park served since the last wait is not woken on.
 
 The mark is written under an flock on .park-marks.lock beside it, which `follow` and `request
 refresh` take too. Any seat that can read the folder can hold that lock, so it is taken without
@@ -537,7 +538,7 @@ class Watch:
         _ids, offset, over = self.read_park_mark()
         if over:
             print(f"fleet-wait: the park mark {self.park_folder / PARK_MARK} is over {PARK_MARK_READ_MAX // 1024} "
-                  "KiB; rewriting it with the newest ids", file=sys.stderr)
+                  "KiB; rewriting it with only the new id and no offset", file=sys.stderr)
         if offset is not None:
             self.park_offset = offset
         self.mark_kept = self.write_park_mark(set(), self.park_offset, replace=over)

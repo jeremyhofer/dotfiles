@@ -392,10 +392,16 @@ already had.
   without it and prints one stderr line. `fleet-wait` prints its header first.
 - A seat holding its own folder's withdraw lock had stopped every runner pass. The runner's systemd
   unit ends a pass after 15 minutes; a Mac's LaunchAgent has no limit. Another seat can now delay a
-  mark 2 s, and it cannot write one.
-- **The snapshot is read only as a regular file.** A FIFO at `sessions.json` had stopped the
-  runner's snapshot check, the presence guard, `follow` and `request refresh`. A session id the
-  snapshot names must be a safe id before it reaches a glob. Every seat may write that folder, so
+  mark 2 s, and it cannot write one. It can delay the runner 2 s for each requester folder whose
+  lock it holds, so a pass with n held locks takes n * 2 s longer. A withdraw that goes on without
+  the lock can have its result replaced: the seat's `record_cancel` and the runner's can each write
+  it, and the later write stands.
+- **The snapshot is read only as a regular file, of at most 16 MiB.** A FIFO at `sessions.json` had
+  stopped the runner's snapshot check, the presence guard, `follow` and `request refresh`, and the
+  same blocking read stopped every `fleet-canonicals` verb that reads the snapshot: it is now read the same way, and a FIFO, a device or a file over the
+  cap reads as unreadable. A transcript under a session id's name must be a regular file for
+  `transcript_start` to read it. A session id the snapshot names must be a safe id before it reaches
+  a glob. Every seat may write that folder, so
   the park signals warn, and they are not proof.
 - **The audit is read forward.** `fleet-wait` keeps the audit offset it read to in its mark,
   which is now `{"offset": ..., "ids": [...]}`, and reads on from there. It reads 64 KiB pieces,
@@ -403,16 +409,34 @@ already had.
   mark offset yet starts at the audit's end, so it wakes only on a park served during it.
 - The queue streams the whole audit in 64 KiB pieces, and its readers' results are unchanged. In
   both tools, a line over 64 KiB is skipped and counted on stderr.
-- **The runner cuts each field it copies into an audit line to 128 characters**, served or
+- **The runner cuts each free-text field it copies into an audit line to 128 characters**, served or
   refused. That includes a message and a handoff path; the result file keeps them whole. A refusal's
   detail is cut to 2048 characters. A seat's long requests can no longer push other lines out of a read.
+  The request's reason is in no audit line, only in the request and its result.
+- **The id and the name are never cut in an audit line.** Cutting them made a withdrawn file with an
+  id over 128 characters get a new audit line on every pass, and an ad hoc name over 128 characters
+  never match the audit line that recorded its launch, so `request down` could not stop it. Intake
+  now refuses an id or a name over 128 characters (the `shape` check; `request` refuses it before
+  queueing, and `request adhoc` names the requester that makes the name too long: more than 101
+  characters). That refusal is recorded once, with the id or name cut to 128 characters, marked
+  `id_cut` or `name_cut`, and with the whole text's sha256 (`id_sha256`, `name_sha256`). A withdrawn
+  file with such an id is recorded once, matched by that sha256. The id a request tool makes keeps at
+  most the first 104 characters of the name, so it is never over the cap; the request's own `name`
+  field is whole.
+- Three smaller changes of this round, not named above: `last_park` reads the whole audit in pieces (a line a seat pushed in cannot hide a
+  seat's last refresh); a non-object `seats` in the snapshot reads as no seats; and a snapshot
+  that cannot be read leaves the park check no seat, so its signal (a) is absent.
 - `fleet-wait` also wakes on a failed refresh's park line, which then says the seat may have no
   successor.
 - `follow` and `request refresh` mark the park line they printed only in the requester's own
   session. A terminal's `--as <hub>` marks nothing, so the hub's `fleet-wait` still wakes on it.
-- A mark file over 256 KiB gets one stderr line and is rewritten with the newest ids.
-- The gate text no longer counts a park placed short of the gate ("below", "before" between
-  "parked" and "context gate"). It also splits a sentence at a stop followed by a capital.
+- A mark file over 256 KiB cannot be read. It gets one stderr line and is rewritten with only the
+  id just marked and no offset, so the next wait starts at the audit's end and a park served since
+  the last wait is not woken on.
+- The gate text no longer counts a park placed short of the gate: "before" or "below" counts only
+  when it leads to "context gate" with at most three words between ("below the 20% context gate"),
+  so "parked, as planned before, at the context gate" still names the gate. It also splits a
+  sentence at a stop followed by a capital.
 
 A mark written by the earlier form, a list of ids, reads as a mark with no offset.
 
