@@ -638,6 +638,24 @@ def test_check_a_clean_new_image_passes(check_world, cmds):
     assert h["scanned"].count(" ") == 1 and "CVE-1" not in str(h), label
 
 
+@pytest.mark.parametrize("ending", ["\n", "", "\r\n"], ids=["newline", "no-final-newline", "crlf"])
+def test_check_rewrites_only_the_pin_line_of_the_pin_file(check_world, ending):
+    w = check_world()
+    head = "# The widget image.\n#\n# Both readers skip comment lines.\n\n"
+    tail = "\n\n# Kept below the pin." + ending
+    (w.d / "IMAGE").write_bytes((head + OLDPIN + tail).encode())
+    assert w.go("1.3.0").status == 0
+    assert (w.d / "IMAGE").read_bytes() == (head + NEWPIN + tail).encode()
+
+
+@pytest.mark.parametrize("ending", ["\n", ""], ids=["newline", "no-final-newline"])
+def test_check_keeps_how_the_pin_file_ends(check_world, ending):
+    w = check_world()
+    (w.d / "IMAGE").write_bytes(("# header\n" + OLDPIN + ending).encode())
+    assert w.go("1.3.0").status == 0
+    assert (w.d / "IMAGE").read_bytes() == ("# header\n" + NEWPIN + ending).encode()
+
+
 def test_check_never_overwrites_a_record(check_world):
     w = check_world()
     assert w.go("1.3.0").status == 0
