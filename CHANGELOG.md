@@ -75,6 +75,24 @@ file is there. The case's script changed, so its recorded reds no longer count: 
 
 ---
 
+## 2026-12-21 (doc-lint: `frozen:` takes `*`, a new advisory `[line-ref]`; image-bump's `--root` hint; nothing to do)
+
+No private-layer change.
+
+- **A `frozen:` value may hold `*`.** It matches any run of characters within one path segment, never
+  a `/`. Before, such a value matched nothing. A value without `*` is the same plain prefix as
+  before. `register clean-start` reads the same key, takes each value as a plain prefix, and stops
+  on a value that holds a `*`.
+- **A wikilink in a frozen file is no longer reported.** `session-path`, `scratch-path`,
+  `dangling-path` and the spec checks still read frozen files, as before.
+- **New: `[line-ref]`, advisory.** It reports a file and line number (`x.py:12`) on a line that
+  names no commit. It refuses no commit, and `--blocking-only` hides it. A plain `doc-lint` run now
+  prints one line for each, which can be thousands.
+- **`image-bump` names `--root` in its missing-descriptor message only when `--root` was not
+  passed.**
+
+---
+
 ## 2026-12-21 (`register clean-start` corrects the links it breaks in a frozen archive; nothing to do)
 
 `.doc-lint` may list a moved folder, such as the closed entries, under `frozen:`. The move left
