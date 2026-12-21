@@ -90,10 +90,9 @@ each skipping the repository's commit gate, before a person caught it.
 - Measured: a seat idle between its human's messages parked at the hub's word with "(1) refresh now" and
   a prose note that the human was working with it, and was refreshed mid-session with them. The hub
   follows the line, which is why the held form is on the line.
-- The hub runs `follow` on the handoff staged when the park message arrives. A seat staged again
-  after its park message. The hub's `follow` had already run on the superseded handoff. The successor
-  started from it and needed a message to catch up. The park message is the hub's cue to read the
-  staged handoff, so a change after it must reach the hub first.
+- `stage` is the hub's cue to read the staged handoff and run `follow`. A seat once staged again after
+  the hub's `follow` had run on the first handoff. The successor started from it and needed a message
+  to catch up. So a seat stages after its last work.
 
 ## Closing the outgoing session
 
