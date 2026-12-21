@@ -4098,6 +4098,19 @@ def test_up_sees_a_newer_park_that_was_placed_as_the_seats_one_file(fx, ua):
         "rc=%s: %s" % (r.rc, r.out))
 
 
+@pytest.mark.parametrize("plant", ["fifo", "link"])
+def test_status_neither_waits_on_nor_follows_a_planted_follows_record(fx, plant):
+    rec = fx.state / "gamma-canonical.follows"
+    if plant == "fifo":
+        os.mkfifo(rec)
+    else:
+        (fx.T / "victim").write_text("**What follows this park: (2) stop, back at 06:00.**\n")
+        os.symlink(fx.T / "victim", rec)
+    r = fx.run("status", env=rost(fx))
+    line = next((l for l in r.out.splitlines() if l.startswith("gamma-canonical")), "")
+    chk("MISSING" in line and "[follows:" not in line, "status reads nothing from a planted %s" % plant, r.out)
+
+
 def test_up_with_several_seats_refuses_the_stale_one_and_starts_the_other(fx, ua):
     ua.fresh(ua.stale)
     ua.transcript(ua.start + 600, 3)

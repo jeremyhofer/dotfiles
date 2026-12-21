@@ -898,5 +898,36 @@ out=$("$TOOL" place 2>&1); rc=$?
   && ok "after the owner commits it, the older park still stays out" || bad "the older park came back" "rc=$rc: $out; $(cat "$AO")"
 export FLEET_PLACE_COMMIT=true
 
+printf '\n== a link planted as the seat'"'"'s file is never written through ==\n'
+for kind in symbolic hard; do
+  setup
+  P1=2026-09-27-1200-alpha-canonical-park.md
+  handoff "$STG/$P1" ''
+  printf 'keep\n' > "$TMP/case/victim"
+  if [ "$kind" = symbolic ]; then ln -s "$TMP/case/victim" "$AO"; else ln "$TMP/case/victim" "$AO"; fi
+  out=$("$TOOL" place 2>&1); rc=$?
+  [ "$rc" -eq 1 ] && [ "$(cat "$TMP/case/victim")" = keep ] && [ -f "$STG/$P1" ] && has "$out" "NOT-PLACED .*$P1" \
+    && ok "a $kind link at <seat>.md is left alone and the handoff stays staged" || bad "wrote through a $kind link" "rc=$rc: $out"
+done
+
+printf '\n== a link planted as a pointer is never written through by place ==\n'
+setup
+P1=2026-09-27-1200-alpha-canonical-park.md
+handoff "$STG/$P1" ''
+printf '%s\n# set-at 1111111111\n' "$STG/$P1" > "$TMP/case/victim"; cp "$TMP/case/victim" "$TMP/case/victim.orig"
+ln -s "$TMP/case/victim" "$STATE/alpha-canonical.handoff"
+out=$("$TOOL" place 2>&1); rc=$?
+[ "$rc" -ne 0 ] && cmp -s "$TMP/case/victim" "$TMP/case/victim.orig" && has "$out" 'could not rewrite the pointer' \
+  && ok "place leaves the link's target alone and says so" || bad "wrote through the pointer link" "rc=$rc: $out; $(cat "$TMP/case/victim")"
+
+printf '\n== a link planted as the follows record is never written through ==\n'
+setup
+printf 'keep\n' > "$TMP/case/victim"
+ln -s "$TMP/case/victim" "$STATE/alpha-canonical.follows"
+handoff "$TMP/case/draft.md" ''
+out=$("$TOOL" stage alpha-canonical "$TMP/case/draft.md" 2>&1); rc=$?
+[ "$rc" -eq 0 ] && [ "$(cat "$TMP/case/victim")" = keep ] && has "$out" 'could not record what follows' \
+  && ok "stage leaves the link's target alone and says so" || bad "wrote through the follows link" "rc=$rc: $out; $(cat "$TMP/case/victim")"
+
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
