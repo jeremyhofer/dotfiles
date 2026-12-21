@@ -2161,7 +2161,7 @@ BOTH = ["~/w/r/.git/config", "~/w/r/.git/hooks"]
 def test_a_write_grant_reaching_another_repositorys_hooks_and_config_is_reported(tmp_path, entry):
     m = Machine(tmp_path)
     git_repo(m.home / "w" / "r")
-    p = granting(m, entry).check()
+    p = granting(m, entry).check("--all")
     assert p.returncode == 1 and named_targets(p) == BOTH, p.stdout + p.stderr
     line = git_lines(p)[0]
     assert "sandbox.filesystem.allowWrite %s" % json.dumps(entry) in line and str(m.settings) in line, line
@@ -2172,7 +2172,7 @@ def test_a_write_grant_reaching_another_repositorys_hooks_and_config_is_reported
 def test_a_file_tool_rule_and_an_added_directory_are_write_grants_too(tmp_path, how):
     m = Machine(tmp_path)
     git_repo(m.home / "w" / "r")
-    p = granting(m, **{how: ["Edit(~/w/**)" if how == "allow" else "~/w"]}).check()
+    p = granting(m, **{how: ["Edit(~/w/**)" if how == "allow" else "~/w"]}).check("--all")
     assert p.returncode == 1 and named_targets(p) == BOTH, p.stdout + p.stderr
 
 
@@ -2180,7 +2180,7 @@ def test_a_parent_folder_holding_several_repositories_is_reported_for_each(tmp_p
     m = Machine(tmp_path)
     git_repo(m.home / "w" / "r")
     git_repo(m.home / "w" / "group" / "s")
-    p = granting(m, "~/w").check()
+    p = granting(m, "~/w").check("--all")
     assert named_targets(p) == sorted(BOTH + ["~/w/group/s/.git/config", "~/w/group/s/.git/hooks"]), p.stdout + p.stderr
 
 
@@ -2191,7 +2191,7 @@ def test_a_parent_folder_holding_several_repositories_is_reported_for_each(tmp_p
 def test_a_grant_is_quiet_only_when_both_hooks_and_config_are_denied(tmp_path, denied, left):
     m = Machine(tmp_path)
     git_repo(m.home / "w" / "r")
-    p = granting(m, "~/w/r", deny=denied).check()
+    p = granting(m, "~/w/r", deny=denied).check("--all")
     assert p.returncode == (1 if left else 0) and named_targets(p) == left, p.stdout + p.stderr
 
 
@@ -2200,7 +2200,7 @@ def test_a_grant_that_reaches_neither_is_not_reported(tmp_path, entry):
     m = Machine(tmp_path)
     git_repo(m.home / "w" / "r")
     (m.home / "w" / "plain").mkdir()
-    p = granting(m, entry).check()
+    p = granting(m, entry).check("--all")
     assert p.returncode == 0 and not git_lines(p), p.stdout + p.stderr
 
 
@@ -2223,7 +2223,7 @@ def test_a_submodules_real_git_directory_is_covered(tmp_path, entry):
     (real / "config").write_text("[core]\n")
     (m.home / "w" / "super" / "sub").mkdir()
     (m.home / "w" / "super" / "sub" / ".git").write_text("gitdir: ../.git/modules/sub\n")
-    p = granting(m, entry).check()
+    p = granting(m, entry).check("--all")
     assert p.returncode == 1 and "~/w/super/.git/modules/sub/hooks" in named_targets(p), p.stdout + p.stderr
     assert "~/w/super/.git/modules/sub/config" in named_targets(p), p.stdout
 
@@ -2236,7 +2236,7 @@ def test_a_git_file_leading_to_a_git_directory_elsewhere_in_the_grant_is_followe
     (real / "config").write_text("[core]\n")
     (m.home / "w" / "r").mkdir()
     (m.home / "w" / "r" / ".git").write_text("gitdir: %s\n" % real)
-    p = granting(m, "~/w").check()
+    p = granting(m, "~/w").check("--all")
     assert p.returncode == 1 and "~/w/store/1/2/3/4/5/r.git/hooks" in named_targets(p), p.stdout + p.stderr
 
 
@@ -2245,14 +2245,14 @@ def test_a_hooks_path_folder_inside_the_grant_is_reported(tmp_path, entry):
     m = Machine(tmp_path)
     git_repo(m.home / "w" / "r", hooks_path=".husky")
     (m.home / "w" / "r" / ".husky").mkdir()
-    p = granting(m, entry, deny=["Edit(~/w/r/.git/hooks/**)", "Edit(~/w/r/.git/config)"]).check()
+    p = granting(m, entry, deny=["Edit(~/w/r/.git/hooks/**)", "Edit(~/w/r/.git/config)"]).check("--all")
     assert p.returncode == 1 and named_targets(p) == ["~/w/r/.husky"], p.stdout + p.stderr
 
 
 def test_a_grant_inside_the_hooks_folder_is_told_no_deny_clears_it(tmp_path):
     m = Machine(tmp_path)
     git_repo(m.home / "w" / "r")
-    p = granting(m, "~/w/r/.git/hooks/pre-commit").check()
+    p = granting(m, "~/w/r/.git/hooks/pre-commit").check("--all")
     assert p.returncode == 1 and named_targets(p) == ["~/w/r/.git/hooks"], p.stdout + p.stderr
     assert "remove or narrow the grant" in git_lines(p)[0], p.stdout
 
@@ -2263,7 +2263,7 @@ def test_a_repository_the_record_names_is_found_however_deep_it_lies(tmp_path):
     m.record.parent.mkdir(parents=True)
     m.record.write_text("projects:\n  deep:\n    path: 1/2/3/4/5/6/deep\n")
     git_repo(m.record.parent / "1/2/3/4/5/6/deep")
-    p = granting(m, "~/devel").check()
+    p = granting(m, "~/devel").check("--all")
     assert p.returncode == 1 and "~/devel/1/2/3/4/5/6/deep/.git/hooks" in named_targets(p), p.stdout + p.stderr
 
 
@@ -2299,8 +2299,8 @@ def seated(tmp_path, launch=None, extra="", other="", grants=GRANTS):
     return m
 
 
-def seat_check(m, **kw):
-    return m.check(env_drop=SEAT_ENV, **kw)
+def seat_check(m, *args, **kw):
+    return m.check(*args, env_drop=SEAT_ENV, **kw)
 
 
 @pytest.mark.parametrize("launch,says", [
@@ -2336,7 +2336,7 @@ def test_a_deny_in_the_launch_file_clears_its_own_hit_and_not_the_user_settings(
 def test_a_launch_files_grant_of_another_repository_is_reported_and_of_its_own_is_not(tmp_path):
     m = seated(tmp_path, {"sandbox": {"filesystem": {"allowWrite": ["~/devel/proj", "~/devel/other"]}}})
     git_repo(m.record.parent / "other")
-    p = seat_check(m)
+    p = seat_check(m, "--all")
     assert p.returncode == 1 and named_targets(p) == ["~/devel/other/.git/config", "~/devel/other/.git/hooks"], \
         p.stdout + p.stderr
     assert "~/.dotlocal/seats/proj.json" in git_lines(p)[0], p.stdout
@@ -2359,13 +2359,13 @@ def test_a_repository_files_grant_of_its_own_repository_is_not_another(tmp_path)
     git_repo(m.record.parent / "other")
     write_json(m.record.parent / "proj" / ".claude" / "settings.json",
                {"sandbox": {"filesystem": {"allowWrite": ["~/devel/proj", "~/devel/other"]}}})
-    p = seat_check(m)
+    p = seat_check(m, "--all")
     assert named_targets(p) == ["~/devel/other/.git/config", "~/devel/other/.git/hooks"], p.stdout + p.stderr
 
 
 def test_the_user_settings_reach_every_session_so_no_repository_is_its_own(tmp_path):
     m = granting(seated(tmp_path, {}), "~/devel/proj")
-    p = seat_check(m)
+    p = seat_check(m, "--all")
     assert named_targets(p) == ["~/devel/proj/.git/config", "~/devel/proj/.git/hooks"], p.stdout + p.stderr
 
 
@@ -2420,3 +2420,80 @@ def test_a_record_without_launch_settings_composes_nothing(tmp_path):
     p = seat_check(m)
     assert p.returncode == 0 and "every in-session grant (3)" in p.stdout and not p.stderr, p.stdout + p.stderr
     assert not exposed_lines(p), p.stdout
+
+
+# --- a plain check prints one line for each grant; --all prints every repository ------------------------------
+def test_a_plain_check_prints_one_line_for_each_grant_with_the_count_and_an_example(tmp_path):
+    m = Machine(tmp_path)
+    git_repo(m.home / "w" / "r")
+    git_repo(m.home / "w" / "group" / "s")
+    p = granting(m, "~/w", allow=["Edit(~/w/group/**)"]).check()
+    lines = git_lines(p)
+    assert p.returncode == 1 and len(lines) == 2, p.stdout + p.stderr
+    wide, narrow = sorted(lines, key=lambda x: "permissions.allow" in x)
+    assert 'sandbox.filesystem.allowWrite "~/w"' in wide and str(m.settings) in wide, wide
+    assert "2 repositories, e.g. ~/w/r" in wide and "~/w/group/s" not in wide, wide
+    assert "1 repository, e.g. ~/w/group/s" in narrow, narrow
+    assert "check --all" in wide and ".git/hooks" not in wide, wide
+
+
+def test_a_long_example_is_left_out_and_the_count_stays(tmp_path):
+    m = Machine(tmp_path)
+    git_repo(m.home / "w" / ("n" * 80))
+    p = granting(m, "~/w").check()
+    lines = git_lines(p)
+    assert len(lines) == 1 and "1 repository" in lines[0] and "e.g." not in lines[0], p.stdout + p.stderr
+    assert "n" * 80 not in lines[0], lines[0]
+
+
+@pytest.mark.parametrize("entry,says,unsaid", [
+    ("~/w/r", "--all prints each deny", "since a deny does not clear"),
+    ("~/w/r/.git/hooks/pre-commit", "since a deny does not clear a grant inside it", "prints each deny")],
+    ids=["deny-closes-it", "inside-the-hooks"])
+def test_the_line_for_a_grant_says_what_closes_it(tmp_path, entry, says, unsaid):
+    m = Machine(tmp_path)
+    git_repo(m.home / "w" / "r")
+    line = git_lines(granting(m, entry).check())[0]
+    assert says in line and unsaid not in line, line
+
+
+@pytest.mark.parametrize("entry,code", [("~/w", 1), ("~/w/plain", 0)], ids=["exposed", "clean"])
+def test_the_exit_status_is_the_same_with_and_without_all(tmp_path, entry, code):
+    m = Machine(tmp_path)
+    git_repo(m.home / "w" / "r")
+    git_repo(m.home / "w" / "s")
+    (m.home / "w" / "plain").mkdir()
+    granting(m, entry)
+    plain, every = m.check(), m.check("--all")
+    assert (plain.returncode, every.returncode) == (code, code), plain.stdout + every.stdout + every.stderr
+    assert (len(git_lines(plain)), len(git_lines(every))) == ((1, 2) if code else (0, 0)), every.stdout
+
+
+# --- a seat that isn't composed is named ----------------------------------------------------------------------
+UNCHECKED = "no canonicalLaunchSettings"
+
+
+def unchecked(p):
+    return [x for x in p.stdout.splitlines() if UNCHECKED in x]
+
+
+@pytest.mark.parametrize("composes", [True, False], ids=["beside-a-composed-seat", "no-seat-composed"])
+def test_each_seat_that_is_not_composed_is_named_in_one_line_and_exits_0(tmp_path, composes):
+    other = ("  b:\n    path: b\n    canonical: b-seat\n  c:\n    path: c\n    canonical: c-seat\n"
+             "  noseat:\n    path: noseat\n")
+    m = seated(tmp_path, {}, other=other)
+    if not composes:
+        m.record.write_text(m.record.read_text().replace("    canonicalLaunchSettings: seats/proj.json\n", ""))
+    p = seat_check(m)
+    lines = unchecked(p)
+    assert p.returncode == 0 and len(lines) == 1 and not p.stderr, p.stdout + p.stderr
+    assert lines[0].startswith("note: ") and "not checked" in lines[0], lines[0]
+    named = lines[0].rsplit(": ", 1)[1].split(", ")
+    assert named == (["b-seat", "c-seat"] if composes else ["b-seat", "c-seat", "proj-seat"]), lines[0]
+
+
+def test_no_line_names_a_seat_when_every_seat_is_composed_or_repos_are_not_read(tmp_path):
+    m = seated(tmp_path, {})
+    assert not unchecked(seat_check(m))
+    m.record.write_text(m.record.read_text() + "  b:\n    path: b\n    canonical: b-seat\n")
+    assert not unchecked(seat_check(m, "--no-repos"))

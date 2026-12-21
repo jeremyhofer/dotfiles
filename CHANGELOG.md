@@ -765,10 +765,14 @@ decided. To undo it, revert this entry's commit, then apply, and change your hoo
 No private-layer change. `check` can now report lines on a machine that was clean before, and exit 1 or 2.
 
 - **A write entry that reaches another repository's `.git/hooks`, `.git/config` or `core.hooksPath`
-  folder is an `EXPOSED` line**, unless a deny covers it. The line names the deny that would close it.
+  folder is `EXPOSED`**, unless a deny covers it. A plain `check` prints one line for each such grant, with
+  the count of repositories it exposes and, if short, one of them. `check --all` prints one line for each
+  grant and repository, with the deny that would close it. The exit status is the same both ways.
   The tool changes no setting. Search limits are in `docs/reference/sandbox-grants.md`.
 - **Each seat's composed launch settings are checked**, for a seat with `canonicalLaunchSettings`,
-  under the same rules as the settings files. A seat that cannot be composed is a line, exit 2.
+  under the same rules as the settings files. A seat that cannot be composed is a line, exit 2. A seat
+  with no `canonicalLaunchSettings` is not checked there: one note line names each, with no change of
+  exit status.
 - A seat whose launch settings set `sandbox.allowUnsandboxedCommands` to `false` now gets `INERT` lines
   for the repository files it reads.
 - A launch folder's repository file is now read even when no grant row is kept out of sessions.

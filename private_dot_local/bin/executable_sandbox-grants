@@ -2,7 +2,7 @@
 """sandbox-grants -- the sandbox grants this dotfiles base declares for its own tools, and whether
 this machine's Claude Code settings carry them.
 
-    sandbox-grants check [--grants F] [--settings F] [--managed-dir D] [--no-repos]
+    sandbox-grants check [--grants F] [--settings F] [--managed-dir D] [--no-repos] [--all]
     sandbox-grants list  [--grants F] [--all]
 
 WHAT IT CHECKS. The base declares, in .chezmoidata/sandbox-grants.toml, each grant a base tool needs
@@ -158,16 +158,18 @@ record's reach and the request queue's grants), and reads that as one more sourc
 seat X". Every rule of 3 and 4 applies to it. A rule's /x and a relative sandbox entry in it are read against the
 seat's launch folder and ~/.claude. Its own denies and the settings file's clear its hits; its denies never clear
 another source's. An entry the launcher added from the record is said to be. A seat whose settings cannot be composed
-is a line on stderr naming it and why, and the run exits 2. A record with no canonicalLaunchSettings composes
-nothing; --no-repos composes nothing.
+is a line on stderr naming it and why, and the run exits 2. A seat with no canonicalLaunchSettings is not composed:
+one note line names each such seat of the record as not checked here, and it does not change the exit status.
+--no-repos composes nothing and names no seat.
 
 GIT HOOKS AND CONFIG. A hook, or a command named in a repository's config, runs for whoever next runs git there,
 outside any sandbox, and Claude Code protects both only in the repository a session started in. So every write entry
 of every source above (allowWrite, a file-tool allow rule, an added directory) that reaches another repository's
-hooks folder, its config, or the folder its core.hooksPath names, and is not cleared as in 3, is one EXPOSED line for
-each entry and repository. It names the entry, its file, what it reaches and the Edit(...) deny that would close it,
-or says to narrow the grant where the entry lies inside what it reaches, since no deny clears that. The tool changes
-nothing. A grant with both denied is quiet; with one denied, the other is reported. The label and exit status 1 are
+hooks folder, its config, or the folder its core.hooksPath names, and is not cleared as in 3, is EXPOSED: one line for
+each entry, naming it, its file, the count of repositories it exposes and, if its path is short, one of them.
+`check --all` prints one line for each entry and repository instead, with what it reaches and the Edit(...) deny that
+would close it, or says to narrow the grant where the entry lies inside what it reaches, since no deny clears that.
+--all changes no other line and not the exit status. The tool changes nothing. A grant with both denied is quiet; with one denied, the other is reported. The label and exit status 1 are
 those of the kept-out finding, which this is the same fault as: a write entry over a place no session should write.
 ANOTHER repository: for a seat's composed settings and for a repository settings file, the repository of the launch
 folder (in a linked worktree, the main repository's Git directory) is the session's own, and is not reported when it
@@ -237,7 +239,7 @@ ARRAYS = {
     "host": ("network", "allowedDomains"),
 }
 WRITE_PATH = re.compile(r"^~/[A-Za-z0-9._/-]+$")
-USAGE = "usage: sandbox-grants check [--grants F] [--settings F] [--managed-dir D] [--no-repos] | list [--grants F] [--all]"
+USAGE = "usage: sandbox-grants check [--grants F] [--settings F] [--managed-dir D] [--no-repos] [--all] | list [--grants F] [--all]"
 
 
 class Unreadable(Exception):
@@ -619,7 +621,8 @@ def composed_sources(fc, errors, notes):
     settings a launch of the seat passes with --settings, composed by fleet-canonicals' compose_settings itself,
     FILE_DATA the seat's own launch file at PATH (what DATA holds beyond it, the launcher added from the record and
     the request queue), FOLDER the folder the seat starts in. A seat whose settings cannot be composed is appended to
-    ERRORS. No record gives []; a record with no canonicalLaunchSettings composes nothing."""
+    ERRORS. No record gives []; a seat with no canonicalLaunchSettings is not composed, and one line in NOTES names
+    every such seat."""
     try:
         root, _ = fleet_context()
         if root is None:
@@ -627,13 +630,18 @@ def composed_sources(fc, errors, notes):
         declared = [(p.strip(), rel.strip()) for p, _, rel in
                     (line.partition("\t") for line in fleet_decl(["--values", "canonicalLaunchSettings"]).splitlines())
                     if rel.strip()]
-        if not declared:
-            return []
         names, dirs = [{p.strip(): v.strip() for p, _, v in
                         (line.partition("\t") for line in fleet_decl(["--values", key]).splitlines())}
                        for key in ("canonical", "canonicalLaunchDir")]
     except Unreadable as e:
         errors.append(str(e))
+        return []
+    composable = {project for project, _ in declared}
+    unchecked = sorted(seat for project, seat in names.items() if seat and project not in composable)
+    if unchecked:
+        notes.append("launch settings not checked for the seat(s) with no canonicalLaunchSettings: %s"
+                     % ", ".join(unchecked))
+    if not declared:
         return []
     lacks = [n for n in COMPOSER_NAMES if not hasattr(fc, n)]
     # Its own lines (a retired setting it drops) become notes, once each, though the file is read twice here.
@@ -667,6 +675,7 @@ def composed_sources(fc, errors, notes):
 # repository's opens a way out of the sandbox.
 GIT_WALK_DEPTH = 4     # folders below a grant that the search for repositories goes down
 GIT_WALK_CAP = 2000000 # names one search lists before it stops and says so; a large cache holds some 700000
+EXAMPLE_LENGTH = 60    # the longest repository path a grant's one line shows as its example
 GITDIR_LINE = re.compile(r"\s*gitdir:\s*(.+?)\s*$")
 
 
@@ -841,8 +850,14 @@ def cleared_hit(fc, src, entry, is_glob, path, sb_denies, edit_denies):
     return bool(covering) and cleared_by(fc, entry, is_glob, covering, path, resolved)
 
 
+def repository_name(gitdir):
+    """The repository of the Git directory GITDIR as a line names it: its working tree where GITDIR is a .git."""
+    return home_path(os.path.dirname(gitdir) if os.path.basename(gitdir) == ".git" else gitdir)
+
+
 def git_lines(a, sources, grants_read, errors, notes):
-    """The EXPOSED lines for write entries that reach another repository's hooks or config. GRANTS_READ holds, for
+    """The EXPOSED lines for write entries that reach another repository's hooks or config: one for each entry of a
+    source, or, with --all, one for each entry and repository. GRANTS_READ holds, for
     each source, (grants, sandbox denies, edit denies) in each of its readings. A source's own repository is the one
     every session that reads it starts in: a seat's launch folder for its launch settings and its repository files.
     The settings file reaches sessions started anywhere, so it has none."""
@@ -873,19 +888,41 @@ def git_lines(a, sources, grants_read, errors, notes):
                                         denies.append(rule)
                             hits.setdefault((i, src, json.dumps(raw), gitdir), {})[path] = denies
     lines = []
-    for (i, src, raw, _), reached in hits.items():
+    if a.all:
+        for (i, src, raw, _), reached in hits.items():
+            s = sources[i]
+            paths = sorted(reached, key=home_path)
+            denies = [d for path in paths for d in reached[path]]
+            fixes = []
+            if denies:
+                fixes.append("deny in permissions.deny %s: %s" % (deny_where(s, src, raw), ", ".join(denies)))
+            if not all(reached.values()):
+                fixes.append("remove or narrow the grant %s, since a deny does not clear a grant inside it"
+                             % deny_where(s, src, raw))
+            lines.append("EXPOSED  %s %s in %s reaches the git hooks or config of another repository (%s), where code "
+                         "can be planted that runs outside the sandbox; %s"
+                         % (src, raw, s["label"], ", ".join(home_path(x) for x in paths), "; ".join(fixes)))
+        return lines
+    by_grant = {}  # (source index, key, entry) -> {Git directory: what it reaches there}
+    for (i, src, raw, gitdir), reached in hits.items():
+        by_grant.setdefault((i, src, raw), {})[gitdir] = reached
+    for (i, src, raw), repositories in by_grant.items():
         s = sources[i]
-        paths = sorted(reached, key=home_path)
-        denies = [d for path in paths for d in reached[path]]
+        count = len(repositories)
+        example = min((repository_name(g) for g in repositories), key=lambda n: (len(n), n))
+        shown = ", e.g. %s" % example if len(example) <= EXAMPLE_LENGTH else ""
+        reached = [denies for r in repositories.values() for denies in r.values()]
         fixes = []
-        if denies:
-            fixes.append("deny in permissions.deny %s: %s" % (deny_where(s, src, raw), ", ".join(denies)))
-        if not all(reached.values()):
-            fixes.append("remove or narrow the grant %s, since a deny does not clear a grant inside it"
+        if any(reached):
+            fixes.append("check --all prints each deny that closes it, or narrow the grant %s"
                          % deny_where(s, src, raw))
-        lines.append("EXPOSED  %s %s in %s reaches the git hooks or config of another repository (%s), where code can "
-                     "be planted that runs outside the sandbox; %s"
-                     % (src, raw, s["label"], ", ".join(home_path(x) for x in paths), "; ".join(fixes)))
+        if not all(reached):
+            fixes.append("remove or narrow the grant %s, since a deny does not clear a grant inside it%s"
+                         % (deny_where(s, src, raw), "" if any(reached) else " (check --all lists what it reaches)"))
+        lines.append("EXPOSED  %s %s in %s reaches the git hooks or config of another repository: %d %s%s. Code can be "
+                     "planted there that runs outside the sandbox; %s"
+                     % (src, raw, s["label"], count, "repository" if count == 1 else "repositories", shown,
+                        "; ".join(fixes)))
     return lines
 
 
@@ -1777,7 +1814,7 @@ def parse(argv):
             setattr(a, o[2:].replace("-", "_"), rest.pop(0))
         elif o == "--no-repos" and a.cmd == "check":
             a.no_repos = True
-        elif o == "--all" and a.cmd == "list":
+        elif o == "--all":
             a.all = True
         else:
             raise SystemExit(USAGE)

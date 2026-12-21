@@ -465,8 +465,9 @@ sandbox-grants list --all
 
   It applies to every write entry of every source above, with or without a `keptOut` row, and clears by the
   same deny rules. A grant with both denied is quiet. With one denied, the other is reported. There is one line
-  for each entry and repository. It names the entry, its file, what it reaches and the `Edit(...)` deny that
-  would close it. An entry inside the hooks folder has no such deny, so the line says to narrow it. The tool
+  for each entry, with the count of repositories and, if its path is short, one of them. `check --all` prints
+  one line for each entry and repository, with what it reaches and the `Edit(...)` deny that would close it.
+  An entry inside the hooks folder has no such deny, so the line says to narrow it. The tool
   adds no deny and removes no grant. The label and exit status are those of the kept-out finding, so
   `overlay-doctor` counts these too.
 
@@ -490,7 +491,10 @@ sandbox-grants list --all
   request queue's grants. Every rule above applies to it, and a line names "the composed launch settings of
   seat X" and the launch file, or says that the launcher added the entry. A rule's `/x` and a relative sandbox
   entry are read against the launch folder and `~/.claude`. A seat whose settings cannot be composed is a line
-  on stderr, and the run exits 2. A record with no launch settings composes nothing, and so does `--no-repos`.
+  on stderr, and the run exits 2.
+
+  A seat with no `canonicalLaunchSettings` is not composed, and one note line
+  names each such seat as not checked. `--no-repos` composes nothing and names no seat.
 
 - `INERT`: the sandbox is admin-required and a repository settings file the fleet record declares
   (`claudeLocalSettings`, `claudeDirSettings`) holds a grant, which Claude Code ignores. Move it to the
