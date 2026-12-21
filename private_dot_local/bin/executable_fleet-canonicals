@@ -454,10 +454,12 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     handoff ("Order from <requester>:", then the text, then "do this order first"); at
                     resume it follows the wake's prompt ("Message from <requester>:"). --message-file
                     reads the text from a file when the request is made (not with --message). An order
-                    the start cannot deliver is reported as NOT delivered. It is recorded in the request,
-                    its result and its audit line. --handoff (init only) is stored as an absolute path
+                    the start cannot deliver is reported as NOT delivered. It is recorded in the request
+                    and its result; its audit line keeps its first 128 characters, as it keeps every
+                    field it copies from a request. --handoff (init only) is stored as an absolute path
                     and run as `init --up --handoff <path>`, which makes its own checks on the file;
-                    it too is recorded in the request, its result and its audit line.
+                    it too is recorded in the request, its result and (its first 128 characters) its
+                    audit line.
                     --model, --effort and --compact-window (up or refresh) change ONE launch and are never
                     saved: the manifest and the seat file are not written, and the next start uses what
                     they declare. --model replaces the declared model (haiku, sonnet, opus or fable, each
@@ -477,8 +479,10 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     typed to that seat after the request was queued.
                     A refresh weighs whether the park looks wrong, as `follow` does (below): two
                     signals print one PARK LOOKS WRONG line once the request is queued, kept in
-                    <id>.park.json beside the request, never in it, and marked seen for the requester.
-                    The runner copies it into a served result and its audit line. It never refuses.
+                    <id>.park.json beside the request, never in it. It is marked seen for the
+                    requester only when the command runs in the requester's own session; a terminal's
+                    --as marks nothing, so that seat's fleet-wait still wakes on it. The runner copies
+                    it into a served or failed result and its audit line. It never refuses.
 
   request cancel <id|name> [--as REQUESTER]
                     withdraw a request the runner has not picked up: by request id, or by canonical
@@ -488,7 +492,9 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     else --as. Writes a "cancelled" result (who, when) and an audit line. A request
                     the runner already claimed (running) or served is refused, naming its state:
                     the runner claims by renaming the file and cancel does the same, so exactly one
-                    wins. Exit 0 cancelled, 1 refused, 2 usage.
+                    wins. The folder's withdraw lock is waited for 2 s at most, by cancel and by the
+                    runner; past that each goes on without it and says so on stderr. Exit 0
+                    cancelled, 1 refused, 2 usage.
 
   request adhoc --dir DIR --model TIER --prompt-file FILE --reason TEXT [--as REQUESTER]
                     ask for an AD HOC session: a background session the fleet record does not
@@ -551,11 +557,16 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     refresh typed in a terminal is not in the audit); (d) the handoff says it parked at
                     the context gate, under context-watch-pct. Two signals print `PARK LOOKS WRONG:
                     <seat>: <each signal>`: (a) with (b), (a) or (b) with gate text, or (b) on two
-                    refreshes running. It is printed once the refresh is queued, kept beside the
-                    request as for `request refresh`, and marked seen for the requester; fleet-wait
-                    wakes on a served refresh's audit line. The refresh goes ahead. A source that
-                    cannot be read leaves its signal absent, and a handoff `--stub` wrote is not
-                    weighed.
+                    refreshes running. It is printed at enqueue, once the refresh is queued, so a
+                    refresh the runner then refuses has printed it too; a refused result and its audit
+                    line carry none. It is kept beside the request and marked seen as for `request
+                    refresh`; fleet-wait wakes on a served or failed refresh's audit line. The refresh
+                    goes ahead. A source that cannot be read leaves its signal absent, and a handoff
+                    `--stub` wrote is not weighed. The snapshot is in the state folder, which every
+                    seat may write, so a seat can forge or suppress a signal: the signals warn, and
+                    they are not proof. The snapshot is read only as a regular file, and the session
+                    id it names must be a safe id. The mark's lock is waited for 2 s at most; another
+                    seat can delay a mark that long, and cannot write one.
   presence set <name> [--as REQUESTER]
   presence clear <name> [--as REQUESTER]
   presence show

@@ -530,25 +530,39 @@ level. So before a refresh, `follow` and `request refresh` weigh four signals fo
 Two signals print one line, for example
 `PARK LOOKS WRONG: <seat>: (a) 84k of 1000k, under 20%; (d) the park text names the context gate`.
 (c) holds only with (b), and (d) only under the watch level. So the line prints for (a) with (b),
-for (a) or (b) with gate text, or for (b) on two refreshes running. It prints once the request is
-queued, so a refused request prints none.
+for (a) or (b) with gate text, or for (b) on two refreshes running. It prints at enqueue, once the
+request is queued. A request refused before then prints none. A request the runner refuses has
+printed it, and its result and audit line carry none.
 
 The measure is kept in `<id>.park.json` beside the request, never in the request. A runner not yet
 updated then serves the refresh and ignores the file. It never prunes the file either, so one stays
 until a runner of this version prunes it at the retention age. A runner of this version reads each
 sidecar before any request in the pass runs. It reads a regular file of at most 4 KiB, and any other
-counts as none. It copies a valid one into a served result and its audit line; a refused request
-carries no line. A request file goes through the same bounded reader. One that is not a regular
+counts as none. It copies a valid one into a served or failed result and its audit line; a refused
+request carries no line. A request file goes through the same bounded reader. One that is not a regular
 file, is over 4 MiB or does not parse is refused as malformed, and the pass goes on. The refresh
 goes ahead.
 
 `fleet-wait` reads park lines from the audit, which only the runner writes, never from result
-files, which each seat writes in its own folder. It wakes once for each park. The mark of what it
-has seen is `park-marks.json` in the reader's own requester folder, written under an flock.
-`follow` and `request refresh` mark the line they printed there too. Where the session's name
-resolves to no requester folder, or its mark cannot be written, it wakes only on a park served
-during the wait. A source that cannot be read leaves its signal absent, and a fault in the check
-leaves every signal absent. A stale snapshot leaves (a), (b) and (d) absent. A seat with no
+files, which each seat writes in its own folder. It wakes once for each park, on a served or a
+failed refresh. A failed one's line says the seat may have no successor. It reads the audit forward
+from the offset in its mark, in 64 KiB pieces. So lines added after a park cannot push it out of the
+read. The runner cuts each field it copies into an audit line to 128 characters, so a seat's long
+requests cannot make long lines either. A line over 64 KiB is skipped, and the count goes to stderr.
+
+The mark of what it has seen is `park-marks.json` in the reader's own requester folder. It holds
+the audit offset read to and the request ids woken on. It is written after the line prints, under an flock
+that `follow` and `request refresh` take too. Any seat that can read the folder can hold that lock.
+So each takes it without blocking, waits 2 s at most, then writes without it and says so. Another
+seat can delay a mark that long and cannot write one. `follow` and `request refresh` mark the line
+they printed only when they run in the requester's own session; a terminal's `--as` marks nothing.
+A wait wakes only on a park served during it when the mark has no offset yet. It does the same
+where the session's name resolves to no requester folder, or its mark cannot be written.
+
+The snapshot sits in the state folder, which every seat may write. So a seat can forge or suppress a
+signal: the signals warn, and they are not proof. The snapshot is read only as a regular file, so a
+FIFO there hangs nothing. Its session id must be a safe id before it reaches a glob. A source
+that cannot be read leaves its signal absent, and a fault in the check leaves every signal absent. A stale snapshot leaves (a), (b) and (d) absent. A seat with no
 recorded park has no (c). A handoff that `--stub` wrote is not weighed.
 `FLEET_PARK_EARLY_PCT` and `FLEET_PARK_SHORT_MINUTES` override the two keys.
 
@@ -717,7 +731,8 @@ says to do it first and then go on with the handoff. With no message the prompt 
 `resume` wakes a session with no handoff sentence, so its message follows the wake's prompt, after a
 line naming the requester. An order that cannot be delivered (the start is refused or fails, or the
 seat is already running) is reported in the request's result as NOT delivered. It is recorded in the
-request, its result and its audit line.
+request and its result; the audit line keeps its first 128 characters, as it does every field it
+copies from a request.
 
 **An ad hoc session** is a background session the fleet record does not declare, started through
 the queue for a one-off task: `fleet-canonicals request adhoc --dir <dir> --model <tier>

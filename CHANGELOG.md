@@ -381,6 +381,43 @@ the step above, after the apply has finished. No private layer has to change.
 
 ---
 
+## 2026-12-21 (the request queue and fleet-wait: no seat can hang them, and no park line is pushed out of the audit; nothing to do)
+
+No private-layer change. This amends the park-check entry below, and it fixes two faults the runner
+already had.
+
+- **No lock blocks without a bound.** Two locks change: the mark's lock (`follow`, `request
+  refresh`, `fleet-wait`) and a requester folder's withdraw lock (`request cancel`, `follow`, the
+  runner). Each is taken without blocking and waited for 2 s at most. Then the caller goes on
+  without it and prints one stderr line. `fleet-wait` prints its header first.
+- A seat holding its own folder's withdraw lock had stopped every runner pass. The runner's systemd
+  unit ends a pass after 15 minutes; a Mac's LaunchAgent has no limit. Another seat can now delay a
+  mark 2 s, and it cannot write one.
+- **The snapshot is read only as a regular file.** A FIFO at `sessions.json` had stopped the
+  runner's snapshot check, the presence guard, `follow` and `request refresh`. A session id the
+  snapshot names must be a safe id before it reaches a glob. Every seat may write that folder, so
+  the park signals warn, and they are not proof.
+- **The audit is read forward.** `fleet-wait` keeps the audit offset it read to in its mark,
+  which is now `{"offset": ..., "ids": [...]}`, and reads on from there. It reads 64 KiB pieces,
+  at most 8 MiB a poll. An audit shorter than the offset is read from its head. A wait with no
+  mark offset yet starts at the audit's end, so it wakes only on a park served during it.
+- The queue streams the whole audit in 64 KiB pieces, and its readers' results are unchanged. In
+  both tools, a line over 64 KiB is skipped and counted on stderr.
+- **The runner cuts each field it copies into an audit line to 128 characters**, served or
+  refused. That includes a message and a handoff path; the result file keeps them whole. A refusal's
+  detail is cut to 2048 characters. A seat's long requests can no longer push other lines out of a read.
+- `fleet-wait` also wakes on a failed refresh's park line, which then says the seat may have no
+  successor.
+- `follow` and `request refresh` mark the park line they printed only in the requester's own
+  session. A terminal's `--as <hub>` marks nothing, so the hub's `fleet-wait` still wakes on it.
+- A mark file over 256 KiB gets one stderr line and is rewritten with the newest ids.
+- The gate text no longer counts a park placed short of the gate ("below", "before" between
+  "parked" and "context gate"). It also splits a sentence at a stop followed by a capital.
+
+A mark written by the earlier form, a list of ids, reads as a mark with no offset.
+
+---
+
 ## 2026-12-20 (fleet-canonicals: `follow` and `request refresh` warn when a park looks wrong; fleet-wait wakes on the warning; nothing to do)
 
 No private-layer change. A parking hook measured context against the wrong window. It parked seats

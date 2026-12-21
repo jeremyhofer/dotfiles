@@ -44,10 +44,12 @@ directory $FLEET_STATE (default $XDG_STATE_HOME/fleet-canonicals) that every sea
                                   never reads it. The runner copies a valid one into a served result
                                   and its audit line, and ignores any other. Read once, before any
                                   request runs, by a bounded reader (a regular file, 4 KiB at most)
-  <requester>/park-marks.json     the ids of the park lines this requester has seen (printed by
+  <requester>/park-marks.json     {"offset": <bytes of the audit its fleet-wait has read>, "ids":
+                                  [<the ids of the park lines this requester has seen>]} (printed by
                                   `follow` or `request refresh`, or woken on by its `fleet-wait`), so
                                   each wakes it once; written under an flock on .park-marks.lock
-                                  beside it, and matched by no runner's glob
+                                  beside it, waited for LOCK_WAIT (2 s) at most, and matched by no
+                                  runner's glob
   <requester>/presence.jsonl      the writer's `set` and `clear` records of the presence mark, appended and
                                   never rewritten; opened without following a link (the section "the
                                   presence mark", above CHECKS, has the rules)
@@ -58,6 +60,10 @@ directory $FLEET_STATE (default $XDG_STATE_HOME/fleet-canonicals) that every sea
                                   counted from. A withdrawal's line is written on the runner's next
                                   pass (record_unrecorded_cancels). The first pass copies the old
                                   $FLEET_STATE/requests-audit.jsonl here when this file is absent.
+                                  Each field a line copies from a request or a withdrawal's result is
+                                  cut to AUDIT_FIELD_MAX (128) characters, so a seat's own files
+                                  cannot make its lines long; it is read forward in 64 KiB pieces,
+                                  and a line over 64 KiB is skipped and counted on stderr
 Served and cancelled requests and their results older than seven days are removed by the runner.
 
 CANCEL AND CLAIM ARE ONE RENAME EACH. The runner claims a request by renaming <id>.request.json to
@@ -673,6 +679,37 @@ def read_json_bounded(path: Path, cap: int):
         return None
 
 
+SNAPSHOT_READ_MAX = 16 * 1024 * 1024
+
+
+def read_snapshot() -> dict | None:
+    """The session snapshot as a JSON object, read by read_bounded, else None. Every seat can write
+    the state folder, so a FIFO there never hangs a reader, and the signals it feeds warn, not prove."""
+    d = read_json_bounded(SNAPSHOT, SNAPSHOT_READ_MAX)
+    return d if isinstance(d, dict) else None
+
+
+LOCK_WAIT = 2.0     # seconds: the most any lock a seat could hold is waited for
+
+
+def lock_bounded(fd: int, seconds: float = LOCK_WAIT) -> bool:
+    """Take an exclusive flock on FD, without blocking, retrying for SECONDS at most: True once held,
+    False when another process held it the whole time. flock needs no write access, so a seat that
+    can read a lock file can hold it; no lock here blocks without a bound. A caller that gets False
+    goes on without the lock and says so in one stderr line: a seat holding it delays the caller
+    LOCK_WAIT seconds, and the most it costs is a lost mark (one extra wake) or a withdrawal recorded
+    twice."""
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.05)
+
+
 def read_request(path: Path) -> dict | None:
     """A request or result file as a JSON object; None for anything else (refused as `shape`)."""
     data = read_json_bounded(path, QUEUE_READ_MAX)
@@ -922,8 +959,9 @@ def cmd_request(argv: list[str]) -> int:
                         dict(ov, **({HUMAN_OK_KEY: True} if passed else {})),
                         (lambda: place_for_refresh(name)) if verb == "refresh" else None, sidecar=park)
     if park.get("park_looks_wrong"):
-        print(park["park_looks_wrong"])     # once queued: a refused request printed no warning
-        mark_park_seen(requester, rid)
+        print(park["park_looks_wrong"])     # once queued: one refused before then prints none
+        if calling_session_name() == requester:
+            mark_park_seen(requester, rid)  # the session that saw the line; a terminal's --as marks none
     print(f"queued   {verb} {name} (from {requester})")
     for k in OVERRIDE_KEYS:
         if k in ov:
@@ -1078,8 +1116,11 @@ def withdraw_lock(folder: Path):
     be a link it planted to a file the runner's user owns. Open it without following a symlink
     (O_NOFOLLOW) and without truncating (no O_TRUNC), then refuse anything but a regular file with
     one link: a hard link to another file would otherwise be locked as if it were ours. O_NONBLOCK
-    keeps a planted FIFO from blocking the open; it does nothing to a regular file. Raises OSError,
-    naming the path, on a refusal."""
+    keeps a planted FIFO from blocking the open; it does nothing to a regular file. The lock is taken
+    by lock_bounded: any process that can read the file can hold it, so one held LOCK_WAIT seconds
+    is gone on without, said in one stderr line. The claim is a rename either way, so exactly one of a
+    withdraw and the runner wins; the lock only keeps a withdrawal from being recorded twice. Raises
+    OSError, naming the path, on a refusal."""
     path = folder / ".withdraw.lock"
     try:
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, 0o600)
@@ -1093,7 +1134,9 @@ def withdraw_lock(folder: Path):
         if st.st_nlink > 1:
             raise OSError(errno.EPERM, f"refusing the withdraw lock {path}: it has {st.st_nlink} links "
                                        "(a hard link to another file)")
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        if not lock_bounded(fd):
+            print(f"fleet-canonicals: the withdraw lock {path} was held by another process for "
+                  f"{LOCK_WAIT:g}s; going on without it", file=sys.stderr)
         yield
     finally:
         os.close(fd)
@@ -1161,9 +1204,11 @@ def record_unrecorded_cancels() -> None:
                     audit = read_audit()
                 if any(a.get("id") == rid and a.get("outcome") == "cancelled" for a in audit):
                     continue
-                entry = {"at": now(), "id": rid, "verb": req.get("verb"), "name": req.get("name"),
-                         "requester": req.get("requester"), "outcome": "cancelled", "check": None,
-                         "cancelled_by": res.get("cancelled_by"), "detail": res.get("detail")}
+                entry = {"at": now(), "id": audit_field(rid), "verb": audit_field(req.get("verb")),
+                         "name": audit_field(req.get("name")), "requester": audit_field(req.get("requester")),
+                         "outcome": "cancelled", "check": None,
+                         "cancelled_by": audit_field(res.get("cancelled_by")),
+                         "detail": audit_field(res.get("detail"))}
                 append_audit(entry)
                 audit.append(entry)
 
@@ -1366,22 +1411,29 @@ def override_flags(ov: dict[str, str]) -> str:
 #       snapshot reads under context-watch-pct.
 # Two signals print PARK_WRONG. (c) holds only with (b), and (d) only under the watch level, so it
 # prints for (a) with (b), for (a) or (b) with gate text, or for (b) on two refreshes running. The
-# request's sidecar carries the line into its result and its audit line, which wakes `fleet-wait`.
-# It never refuses: the refresh goes ahead. A source that cannot be read leaves its signal absent,
-# and a fault in the check leaves every signal absent. A refresh whose park text is the handoff `--stub` generated is not
-# weighed: that seat wrote no park. The coordinator's provisional call
-# (2026-12-20), on the human's request for a check that catches a seat parking far too early.
+# line prints at enqueue, once the request is queued, so a request the runner refuses later has
+# printed it too; the request's sidecar carries it into a served or failed result and its audit
+# line, which wakes `fleet-wait`, and a refused one carries none. It never refuses: the refresh goes
+# ahead. A source that cannot be read leaves its signal absent, and a fault in the check leaves every
+# signal absent. The snapshot is in the state folder, which every seat may write, so a seat can forge
+# or suppress (a), (b) and (d): the signals warn, and they are not proof. It is read through the
+# bounded reader, and the session id it names must be a safe id before it reaches a glob. A refresh
+# whose park text is the handoff `--stub` generated is not weighed: that seat wrote no park. The
+# coordinator's provisional call (2026-12-20), on the human's request for a check that catches a seat
+# parking far too early.
 PARK_WRONG = "PARK LOOKS WRONG"
 # A sentence saying the seat parked at the context gate: "parked" (the past tense: "park at the context
 # gate" is a plan), then "context gate" later in the same sentence. A negation counts only where it is
 # bound to that park: just before "parked" ("not parked", "hasn't yet parked") or between it and the
 # gate ("parked for the usage window, not at the context gate"). One in another clause or sentence
-# ("No blockers.", "I didn't finish the port, so I parked ...") is not.
-PARK_SENTENCE = re.compile(r"(?<=[.!?;])\s+")
+# ("No blockers.", "I didn't finish the port, so I parked ...") is not. "before" or "below" between
+# them places the park short of the gate ("parked early, below the context gate"). A sentence ends at
+# its stop and whitespace, or at a stop right before a capital ("parked.The context gate fired.").
+PARK_SENTENCE = re.compile(r"(?<=[.!?;])(?:\s+|(?=[A-Z]))")
 PARK_PARKED = re.compile(r"\bparked\b", re.I)
 PARK_GATE_WORDS = re.compile(r"\bcontext gate\b", re.I)
 PARK_NOT_BEFORE = re.compile(r"(?:\b(?:not|never)|n't)\s+(?:\w+\s+)?$", re.I)
-PARK_NOT_BETWEEN = re.compile(r"\b(?:not|never|no)\b|n't\b", re.I)
+PARK_NOT_BETWEEN = re.compile(r"\b(?:not|never|no|before|below)\b|n't\b", re.I)
 
 
 def names_gate(line: str) -> bool:
@@ -1436,10 +1488,10 @@ def park_seat(name: str, cfg: dict[str, str]) -> dict | None:
     """The seat's entry in a fresh snapshot, the one `status` reads; None when the snapshot is missing,
     unreadable or older than snapshot-max-age, as `status` refuses such a one."""
     try:
-        d = json.loads(SNAPSHOT.read_text(encoding="utf-8"))
+        d = read_snapshot()
         taken = int(d["takenAt"])
         seat = d["seats"][name]
-    except (OSError, ValueError, KeyError, TypeError):
+    except (ValueError, KeyError, TypeError):
         return None
     limit = park_number(cfg, "FLEET_SNAPSHOT_MAX_AGE", "snapshot-max-age", 45)
     return seat if isinstance(seat, dict) and now() - taken <= limit else None
@@ -1448,9 +1500,10 @@ def park_seat(name: str, cfg: dict[str, str]) -> dict | None:
 def last_park(name: str) -> dict:
     """The audit line of the seat's last served refresh, whether or not it recorded a measure; {} for
     none. (c) reads it, so a refresh with no measure between two short ones breaks the pair. A refresh
-    typed in a terminal is not in the audit."""
+    typed in a terminal is not in the audit. The whole audit is streamed (audit_records), so a line
+    a seat pushed in after the seat's last refresh cannot hide it."""
     last: dict = {}
-    for d in read_audit():
+    for d in audit_records():
         if d.get("name") == name and d.get("verb") == "refresh" and d.get("outcome") == "done" \
                 and finite(d.get("at")) and (not last or d["at"] >= last["at"]):
             last = d
@@ -1575,29 +1628,52 @@ PARK_MARK_READ_MAX = 256 * 1024
 PARK_MARK_KEEP = 1000               # ids; the oldest go first (an id starts with its UTC time)
 
 
-def read_park_mark(folder: Path) -> set[str]:
-    """The request ids fleet-wait has woken on for the reader whose folder this is; any fault reads
-    as no mark."""
+def read_park_mark(folder: Path) -> tuple[set[str], int | None, bool]:
+    """The park mark in FOLDER, as fleet-wait keeps it: ({"offset": <audit bytes read>, "ids": [...]}):
+    the request ids woken on, the audit offset fleet-wait has read to (None for none), and whether the
+    file is over PARK_MARK_READ_MAX. A mark of the earlier form, a list of ids, has no offset. Any
+    other fault reads as no mark."""
+    path = folder / PARK_MARK
     try:
-        seen = read_json_bounded(folder / PARK_MARK, PARK_MARK_READ_MAX)
-        return {x for x in seen if isinstance(x, str)} if isinstance(seen, list) else set()
+        st = os.stat(path)
+        over = stat.S_ISREG(st.st_mode) and st.st_size > PARK_MARK_READ_MAX
+    except OSError:
+        over = False
+    try:
+        d = read_json_bounded(path, PARK_MARK_READ_MAX)
+        if isinstance(d, list):
+            d = {"ids": d}
+        if not isinstance(d, dict):
+            return set(), None, over
+        ids = {x for x in d.get("ids") or [] if isinstance(x, str)} if isinstance(d.get("ids"), list) else set()
+        off = d.get("offset")
+        return ids, (off if isinstance(off, int) and not isinstance(off, bool) and off >= 0 else None), over
     except Exception:       # noqa: BLE001
-        return set()
+        return set(), None, over
 
 
 def mark_park_seen(reader: str, rid: str) -> None:
     """Add RID to the park mark in READER's own requester folder, as fleet-wait keeps it there, so the
     hub that printed the line is not woken on it again. Only READER (and the runner, which never reads
     it) can write that folder, so no seat can forge the mark. Writers hold an flock on a lock file
-    beside it, so two at once keep both ids. Where it cannot be written it is left, and fleet-wait
-    wakes on the park as it arrives."""
+    beside it, so two at once keep both ids. flock needs no write access, so a seat that can read the
+    folder can hold the lock: it is waited for LOCK_WAIT seconds at most, then the mark is written
+    without it, said on stderr. A mark over PARK_MARK_READ_MAX is said and rewritten with the newest
+    ids. Where the mark cannot be written it is left, and fleet-wait wakes on the park as it arrives."""
     folder = QUEUE / reader
     try:
         with open(folder / PARK_MARK_LOCK, "a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            ids = sorted(read_park_mark(folder) | {rid})[-PARK_MARK_KEEP:]
+            if not lock_bounded(lock.fileno()):
+                print(f"fleet-canonicals: the park mark in {folder} was locked by another process for "
+                      f"{LOCK_WAIT:g}s; marking it without the lock (a lost mark costs one extra wake)",
+                      file=sys.stderr)
+            ids, offset, over = read_park_mark(folder)
+            if over:
+                print(f"fleet-canonicals: the park mark {folder / PARK_MARK} is over "
+                      f"{PARK_MARK_READ_MAX // 1024} KiB; rewriting it with the newest ids", file=sys.stderr)
+            keep = sorted(ids | {rid})[-PARK_MARK_KEEP:]
             tmp = folder / f".{PARK_MARK}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
-            tmp.write_text(json.dumps(ids), encoding="utf-8")
+            tmp.write_text(json.dumps({"offset": offset, "ids": keep}), encoding="utf-8")
             os.replace(tmp, folder / PARK_MARK)
     except OSError:
         pass
@@ -1811,8 +1887,9 @@ def cmd_follow(argv: list[str]) -> int:
         rid, path = enqueue(verb, name, f"follow: {handoff.name} says ({num})", requester, "follow", message,
                             extra=dict(ov, **({HUMAN_OK_KEY: True} if mark_passed else {})), sidecar=park)
         if park.get("park_looks_wrong"):
-            print(park["park_looks_wrong"])     # once queued, so a refused request printed no warning
-            mark_park_seen(requester, rid)      # so this hub's fleet-wait need not say it again
+            print(park["park_looks_wrong"])     # once queued: one refused before then prints none
+            if calling_session_name() == requester:
+                mark_park_seen(requester, rid)  # so this hub's fleet-wait need not say it again
         armed[0] = True
         if held:
             raise FollowInterrupted(held[0])
@@ -2320,7 +2397,7 @@ def transcript_tail(session_id: str) -> list[str] | None:
     """The last 512 KB of the session's transcript as lines, or None when it cannot be found or read."""
     if not session_id:
         return None
-    hits = list(TRANSCRIPTS.glob(f"*/{session_id}.jsonl")) + list(TRANSCRIPTS.glob(f"{session_id}.jsonl"))
+    hits = transcript_hits(session_id)
     if not hits:
         return None
     try:
@@ -2376,7 +2453,7 @@ def transcript_lines_backward(session_id: str, chunk: int = 512 * 1024):
     (2026-12-06 18:58), so a fixed tail lost the prompt while the human was still there."""
     if not session_id:
         return None
-    hits = list(TRANSCRIPTS.glob(f"*/{session_id}.jsonl")) + list(TRANSCRIPTS.glob(f"{session_id}.jsonl"))
+    hits = transcript_hits(session_id)
     if not hits:
         return None
     try:
@@ -2615,9 +2692,9 @@ def check_snapshot(req: dict, ctx: Pass, path: Path) -> str | None:
                 "systemctl --user enable --now fleet-canonicals-snapshot.timer "
                 "(macOS: the local.dotfiles.fleet-canonicals-snapshot LaunchAgent)")
     try:
-        d = json.loads(SNAPSHOT.read_text(encoding="utf-8"))
+        d = read_snapshot()     # bounded: a FIFO at the snapshot's name never hangs the pass
         taken = int(d["takenAt"])
-    except (OSError, ValueError, KeyError, TypeError):
+    except (ValueError, KeyError, TypeError):
         return f"the session snapshot {SNAPSHOT} is unreadable; is fleet-canonicals-snapshot running?"
     limit = int(os.environ.get("FLEET_SNAPSHOT_MAX_AGE") or as_int(ctx.cfg, "snapshot-max-age"))
     if ctx.t - taken > limit:
@@ -2690,7 +2767,7 @@ def tool_calls_after(session_id: str, epoch: int) -> int | None:
     gate in fleet-canonicals (tool_calls_after) counts the same."""
     if not session_id:
         return None
-    hits = list(TRANSCRIPTS.glob(f"*/{session_id}.jsonl")) + list(TRANSCRIPTS.glob(f"{session_id}.jsonl"))
+    hits = transcript_hits(session_id)
     if not hits:
         return None
     seen: set[str] = set()
@@ -2721,13 +2798,21 @@ def tool_calls_after(session_id: str, epoch: int) -> int | None:
     return len(seen)
 
 
+def transcript_hits(session_id: str) -> list[Path]:
+    """The transcript files of SESSION_ID; none for an id that is not a safe one. The id may come
+    from the snapshot, which every seat can write, so it never reaches a glob unchecked."""
+    if not SAFE_SESSION_ID.fullmatch(session_id or ""):
+        return []
+    return list(TRANSCRIPTS.glob(f"*/{session_id}.jsonl")) + list(TRANSCRIPTS.glob(f"{session_id}.jsonl"))
+
+
 def transcript_start(session_id: str) -> int | None:
     """The epoch of the first timestamped entry of the session's transcript: when its work began,
     which a resume does not rewrite (the handoff gate in fleet-canonicals reads the same)."""
     if not session_id:
         return None
-    hits = list(TRANSCRIPTS.glob(f"*/{session_id}.jsonl")) + list(TRANSCRIPTS.glob(f"{session_id}.jsonl"))
-    if not hits:
+    hits = transcript_hits(session_id)
+    if not hits or not hits[0].is_file():      # a FIFO under the name is no transcript
         return None
     try:
         with open(hits[0], encoding="utf-8", errors="replace") as fh:
@@ -3222,9 +3307,8 @@ def presence_scan(t: int, seats: list[str], prompts: dict[str, int | None], hubs
 
 def snapshot_session_ids() -> dict[str, list[str]]:
     """Each seat's `sessionIds` in the session snapshot, or {} when it cannot be read."""
-    try:
-        seats = json.loads(SNAPSHOT.read_text(encoding="utf-8")).get("seats") or {}
-    except (OSError, ValueError, AttributeError):
+    seats = (read_snapshot() or {}).get("seats") or {}
+    if not isinstance(seats, dict):
         return {}
     return {n: [i for i in (s.get("sessionIds") or []) if isinstance(i, str)]
             for n, s in seats.items() if isinstance(s, dict)}
@@ -3442,19 +3526,96 @@ CHECKS = [
 
 # ---- serving ---------------------------------------------------------------------------------
 
-def read_audit() -> list[dict]:
-    out = []
+AUDIT_PIECE = 64 * 1024        # the audit is read forward in pieces of this size, never whole
+AUDIT_LINE_MAX = 64 * 1024     # a longer line is skipped and counted; the longest real one is a few KiB
+
+
+def audit_records(path: Path | None = None):
+    """Yield each line of the audit (PATH, default AUDIT) that is a JSON object, as a dict, in file
+    order: the whole history, read forward in AUDIT_PIECE pieces, so no read holds more than a piece
+    and a line. A regular file only, opened without blocking, so a FIFO under the name reads as none.
+    A line that does not parse is skipped, as before; one over AUDIT_LINE_MAX is skipped too, and the
+    count of those goes to stderr once the read ends. The last line counts with or without its
+    newline, so a caller sees what it saw when the file was read whole."""
+    path = path or AUDIT
     try:
-        for line in AUDIT.read_text(encoding="utf-8").splitlines():
-            try:
-                d = json.loads(line)
-            except Exception:       # noqa: BLE001 -- a bad line (nested past the limit) is skipped
-                continue
-            if isinstance(d, dict):
-                out.append(d)
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
     except OSError:
-        pass
-    return out
+        return
+    skipped = 0
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return
+        buf, over, done = b"", False, False
+        while not done:
+            try:
+                chunk = os.read(fd, AUDIT_PIECE)
+            except OSError:
+                chunk = b""
+            if not chunk:
+                done, buf = True, buf + b"\n"       # the last line, with or without its newline
+            else:
+                buf += chunk
+            start = 0       # scanned by index, so a piece of many short lines is not copied per line
+            while True:
+                nl = buf.find(b"\n", start)
+                if nl < 0:
+                    break
+                raw, start = buf[start:nl], nl + 1
+                if over or len(raw) > AUDIT_LINE_MAX:
+                    over, skipped = False, skipped + 1
+                    continue
+                if not raw.strip():
+                    continue
+                try:
+                    d = json.loads(raw.decode("utf-8"))
+                except Exception:       # noqa: BLE001 -- a bad line (nested past the limit) is skipped
+                    continue
+                if isinstance(d, dict):
+                    yield d
+            buf = buf[start:]
+            if len(buf) > AUDIT_LINE_MAX:
+                buf, over = b"", True       # the rest of this line is dropped as it arrives
+    finally:
+        os.close(fd)
+        if skipped:
+            print(f"fleet-canonicals-queue: skipped {skipped} audit line(s) over {AUDIT_LINE_MAX // 1024} KiB "
+                  f"in {path}", file=sys.stderr)
+
+
+def read_audit() -> list[dict]:
+    """Every line of the audit that is a JSON object, oldest first (audit_records): the rate, adhoc
+    and override checks need the whole history."""
+    return list(audit_records())
+
+
+AUDIT_FIELD_MAX = 128       # characters of a field the audit copies from a request or a seat's result
+AUDIT_DETAIL_MAX = 2048     # characters of a refusal's detail, the runner's own text around such fields
+
+
+def audit_field(v, cap: int = AUDIT_FIELD_MAX):
+    """V as the audit keeps a field copied from a request: a string cut to CAP characters, a number,
+    a boolean or None as it is, anything else as its JSON text, cut. A seat writes its own requests,
+    so no field of one can make its audit line long and push other lines out of a reader's read."""
+    if v is None or isinstance(v, (bool, int, float)):
+        return v
+    if not isinstance(v, str):
+        try:
+            v = json.dumps(v)
+        except Exception:       # noqa: BLE001 -- nested past the limit
+            v = "?"
+    return v[:cap]
+
+
+def audit_detail(detail, req: dict) -> str:
+    """A refusal's DETAIL as the audit keeps it: every long string field of REQ it repeats cut as
+    audit_field cuts it, then the whole cut to AUDIT_DETAIL_MAX, since a detail can also quote a
+    field that is not a string."""
+    detail = str(detail)
+    for v in req.values():
+        if isinstance(v, str) and len(v) > AUDIT_FIELD_MAX and v in detail:
+            detail = detail.replace(v, v[:AUDIT_FIELD_MAX])
+    return detail[:AUDIT_DETAIL_MAX]
 
 
 def append_audit(entry: dict) -> None:
@@ -3554,14 +3715,18 @@ def serve_one(path: Path, ctx: Pass) -> None:
         detail += f" (the message was NOT delivered: the request was refused by the {check} check)"
     result["detail" if check else "output"] = detail
     write_atomic(path.parent / f"{rid}.result.json", result)
-    entry = {k: result[k] for k in ("at", "id", "verb", "name", "requester", "outcome", "check")}
+    # Every field copied from the request is cut to AUDIT_FIELD_MAX (audit_field), served or refused,
+    # and a refusal's detail is cut around them (audit_detail), so no line a seat's request makes is
+    # long. The result file keeps each field whole for the retention period.
+    entry = {k: result[k] for k in ("at", "outcome", "check")}
+    for k in ("id", "verb", "name", "requester"):
+        entry[k] = audit_field(result[k])
     if check:
-        entry["detail"] = detail
-    if "message" in result:
-        entry["message"] = result["message"]
-    if "handoff" in result:
-        entry["handoff"] = result["handoff"]
-    for k in ("dir", "model", "prompt_sha256", "prompt_chars", *OVERRIDE_KEYS, *PARK_KEYS):
+        entry["detail"] = audit_detail(detail, req)
+    for k in ("message", "handoff", "dir", "model", *OVERRIDE_KEYS):
+        if k in result:
+            entry[k] = audit_field(result[k])
+    for k in ("prompt_sha256", "prompt_chars", *PARK_KEYS):
         if k in result:
             entry[k] = result[k]
     if "usage_override" in result:
@@ -3762,7 +3927,7 @@ def transcript_context(session_id: str) -> tuple[float, int, str] | None:
     assistant reply that carries usage, or None when there is none in the transcript's tail."""
     if not session_id:
         return None
-    hits = list(TRANSCRIPTS.glob(f"*/{session_id}.jsonl")) + list(TRANSCRIPTS.glob(f"{session_id}.jsonl"))
+    hits = transcript_hits(session_id)
     try:
         path = max(hits, key=lambda p: p.stat().st_mtime) if hits else None
         if path is None:

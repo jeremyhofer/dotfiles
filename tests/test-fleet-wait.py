@@ -9,11 +9,14 @@ state or the CI node. fleet-wait runs as a subprocess, the way a session meets i
 starts a wait, waits for its first line (the baseline is taken by then), plants one change, and
 expects the wait to end on it well before its heartbeat."""
 import fcntl
+import importlib.machinery
+import importlib.util
 import json
 import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -184,14 +187,14 @@ def test_a_new_request_result_is_an_event(fl):
 PARK_LINE = "PARK LOOKS WRONG: alpha-canonical: (a) 84k of 1000k, under 20%; (d) the park text names the context gate"
 
 
-def park_result(fl, rid, line=PARK_LINE, result=True, folder=True, at=None):
+def park_result(fl, rid, line=PARK_LINE, result=True, folder=True, at=None, verb="refresh", outcome="done"):
     """A served refresh whose park looked wrong, as the runner records it: its audit line, and (with
     RESULT) its result file. FOLDER makes the reader's own requester folder, where its mark lives."""
     req = fl.tmp / "requests"
     (req / "director-canonical").mkdir(parents=True, exist_ok=True)
     if folder:
         (req / "alpha-canonical").mkdir(exist_ok=True)
-    doc = {"id": rid, "outcome": "done", "verb": "refresh", "name": "alpha-canonical",
+    doc = {"id": rid, "outcome": outcome, "verb": verb, "name": "alpha-canonical",
            "requester": "director-canonical", "check": None, "park_looks_wrong": line}
     with open(req / "audit.jsonl", "a", encoding="utf-8") as fh:
         fh.write(json.dumps(dict(doc, at=at or int(time.time()))) + "\n")
@@ -221,12 +224,226 @@ def test_a_park_that_looks_wrong_wakes_the_wait_once(fl):
     assert finish(start("--heartbeat", "0.6s", "--interval", "0.2s")[0]) == (0, "heartbeat 0.6s")
 
 
+def earlier_wait(fl):
+    """A wait of this session that ran before, so its mark holds the audit offset it read to."""
+    reader_folder(fl)
+    assert run("--heartbeat", "30m", "--interval", "0.2s", "--once")[0] == 1
+    mark = json.loads((fl.tmp / "requests" / "alpha-canonical" / "park-marks.json").read_text())
+    assert isinstance(mark.get("offset"), int), mark
+
+
 def test_a_park_that_looks_wrong_from_before_the_wait_wakes_it_at_once(fl):
-    """A park served while no wait of this session was armed is one it has not seen."""
+    """A park served while no wait of this session was armed, after one that was, is one it has not
+    seen: the mark's offset is read on from."""
+    earlier_wait(fl)
     park_result(fl, "r-gap")
     p, _ = start("--heartbeat", "20s", "--interval", "10s")
     assert finish(p) == (0, "event " + PARK_LINE)
     assert finish(start("--heartbeat", "0.6s", "--interval", "0.2s")[0]) == (0, "heartbeat 0.6s")
+
+
+def test_with_no_mark_a_park_from_before_the_wait_does_not_wake_it(fl):
+    """No mark yet, so no offset: only a park that arrives during the wait wakes it (the rule with no
+    mark), and the mark the wait writes starts from the audit's end."""
+    park_result(fl, "r-before")
+    assert run("--heartbeat", "30m", "--interval", "0.2s", "--once") == (1, run_header(fl))
+    p, _ = start(*FAST)
+    park_result(fl, "r-during")
+    rc, out = finish(p)
+    assert (rc, out.splitlines().count("event " + PARK_LINE)) == (0, 1), (rc, out)
+
+
+def junk_lines(fl, total=2 << 20, each=48 * 1024):
+    """TOTAL bytes of audit lines a requester's refused requests made before their fields were cut:
+    each carries a field of EACH bytes, under the 64 KiB line cap."""
+    with open(fl.tmp / "requests" / "audit.jsonl", "a", encoding="utf-8") as fh:
+        for i in range(total // each + 1):
+            fh.write(json.dumps({"at": int(time.time()), "id": "r-junk-%d" % i, "verb": "x" * each,
+                                 "name": "alpha-canonical", "requester": "beta-canonical",
+                                 "outcome": "refused", "check": "verb"}) + "\n")
+
+
+def test_the_2_mib_requesters_fixture_wakes(fl):
+    """A park line followed by 2 MiB of other lines, as a requester's long refused requests made them:
+    the audit is read forward from where the wait last read, not as a fixed tail, so the park is not
+    pushed out. During a wait, and at the start after an earlier wait."""
+    reader_folder(fl)
+    p, _ = start(*FAST)
+    park_result(fl, "r-2mib", result=False)
+    junk_lines(fl)
+    assert finish(p) == (0, "event " + PARK_LINE)
+    park_result(fl, "r-2mib-b", result=False)
+    junk_lines(fl)
+    rc, out = run("--heartbeat", "30m", "--interval", "0.2s", "--once")
+    assert (rc, out.splitlines()[-1:]) == (0, ["event " + PARK_LINE]), (rc, out[-300:])
+
+
+def test_a_mark_offset_past_the_audits_end_reads_from_its_head(fl):
+    """An audit shorter than the mark's offset is a new one: it is read from its head."""
+    reader_folder(fl)
+    folder = fl.tmp / "requests" / "alpha-canonical"
+    (folder / "park-marks.json").write_text(json.dumps({"offset": 10 ** 9, "ids": []}))
+    park_result(fl, "r-new-audit")
+    rc, out = run("--heartbeat", "30m", "--interval", "0.2s", "--once")
+    assert (rc, out.splitlines()[-1:]) == (0, ["event " + PARK_LINE]), (rc, out)
+    size = (fl.tmp / "requests" / "audit.jsonl").stat().st_size
+    assert json.loads((folder / "park-marks.json").read_text())["offset"] == size
+
+
+def test_an_audit_line_over_the_cap_is_skipped_and_counted(fl):
+    """A line over 64 KiB is never read whole: it is skipped, its count goes to stderr, and the park
+    line after it still wakes the wait."""
+    reader_folder(fl)
+    p, _ = start(*FAST)
+    with open(fl.tmp / "requests" / "audit.jsonl", "a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"id": "r-huge", "verb": "refresh", "outcome": "done", "x": "y" * (70 * 1024)}) + "\n")
+    park_result(fl, "r-after-huge", result=False)
+    out, err = p.communicate(timeout=8)
+    assert (p.returncode, out.decode().strip()) == (0, "event " + PARK_LINE), (out, err)
+    assert err.decode().count("skipped 1 audit line(s) over 64 KiB") == 1, err.decode()
+
+
+def hold_lock(path):
+    """Hold an exclusive flock on PATH through a read-only descriptor, as a seat that can read the
+    folder but not write it can; returns the descriptor."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.touch()
+    fd = os.open(path, os.O_RDONLY)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    return fd
+
+
+def test_a_held_mark_lock_delays_the_wait_two_seconds_at_most(fl):
+    """Another seat that can read the folder can hold the mark's lock. The header prints before any
+    lock is taken, the lock is waited for 2 s at most, one stderr line says so, and a 1 s heartbeat
+    still ends within 4 s."""
+    reader_folder(fl)
+    fd = hold_lock(fl.tmp / "requests" / "alpha-canonical" / ".park-marks.lock")
+    try:
+        t = time.monotonic()
+        # Its own process group: the tool runs under uv, whose child holds the pipes, so a hung wait
+        # is ended by killing the group, not uv alone.
+        p = subprocess.Popen([str(TOOL), "--heartbeat", "1s", "--interval", "0.2s"], stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, env=dict(os.environ), start_new_session=True)
+        try:
+            out, err = p.communicate(timeout=4)
+        except subprocess.TimeoutExpired:
+            os.close(fd)
+            fd = None
+            os.killpg(p.pid, signal.SIGKILL)
+            out, err = p.communicate(timeout=10)
+            pytest.fail("the wait did not end within 4 s while another process held the mark's lock: %r" % out)
+        took = time.monotonic() - t
+    finally:
+        if fd is not None:
+            os.close(fd)
+    lines = out.decode().splitlines()
+    assert p.returncode == 0 and lines[0].startswith("fleet-wait: watching") and lines[-1] == "heartbeat 1s", lines
+    assert err.decode().count("was locked by another process for 2s") == 1 and took < 4, (err.decode(), took)
+
+
+def test_a_failed_refresh_wakes_the_wait_and_says_it_failed(fl):
+    """A seat that parked and got no successor is what the hub most needs to hear."""
+    reader_folder(fl)
+    p, _ = start(*FAST)
+    park_result(fl, "r-failed", outcome="failed", result=False)
+    assert finish(p) == (0, "event " + PARK_LINE + " -- the refresh FAILED, so the seat may have no successor")
+
+
+PARK_LINE_B = PARK_LINE.replace("(d) the park text names the context gate", "(b) the session lasted 5 min, under 15 min")
+
+
+@pytest.mark.parametrize("verb,outcome", [("refresh", "refused"), ("down", "done"), ("refresh", "cancelled"),
+                                          ("up", "failed")])
+def test_only_a_served_or_failed_refresh_wakes_the_wait(fl, verb, outcome):
+    """The verb and outcome filter: a park line on any other audit line wakes nothing. The control,
+    a served refresh's line after it, wakes the same wait, and is its only line."""
+    reader_folder(fl)
+    p, _ = start(*FAST)
+    park_result(fl, "r-other", verb=verb, outcome=outcome, result=False)
+    time.sleep(0.5)
+    park_result(fl, "r-control", line=PARK_LINE_B, result=False)
+    rc, out = finish(p)
+    assert (rc, out.splitlines()) == (0, ["event " + PARK_LINE_B]), (rc, out)
+
+
+def test_the_mark_is_written_only_after_the_line_is_printed(fl):
+    """A wait whose output cannot be written (its reader went away) has shown the park to no one, so
+    it marks nothing, and the next wait wakes on it."""
+    earlier_wait(fl)
+    p, header = launch(FAST, dict(os.environ))
+    assert header.startswith("fleet-wait: watching"), header
+    p.stdout.close()        # the reader is gone: the event line cannot be written
+    park_result(fl, "r-unprinted")
+    p.wait(timeout=8)
+    mark = json.loads((fl.tmp / "requests" / "alpha-canonical" / "park-marks.json").read_text())
+    assert "r-unprinted" not in mark["ids"], mark
+    rc, out = run("--heartbeat", "30m", "--interval", "0.2s", "--once")
+    assert (rc, out.splitlines()[-1:]) == (0, ["event " + PARK_LINE]), (rc, out)
+
+
+def load_wait():
+    """fleet-wait as a module, reading its paths from this case's environment."""
+    loader = importlib.machinery.SourceFileLoader("fleet_wait_case", str(TOOL))
+    spec = importlib.util.spec_from_loader("fleet_wait_case", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def test_two_writers_of_one_mark_keep_both_ids(fl, monkeypatch):
+    """The mark is rewritten under its flock: each writer here is slowed between reading the mark and
+    renaming its new copy over it, so without the lock the second reads the mark before the first
+    replaced it, and one id is lost."""
+    reader_folder(fl)
+    folder = fl.tmp / "requests" / "alpha-canonical"
+    mod = load_wait()
+    real = os.replace
+
+    def slow(a, b, *k, **kw):
+        time.sleep(0.3)
+        return real(a, b, *k, **kw)
+    watches = []
+    for _ in range(2):
+        w = mod.Watch.__new__(mod.Watch)
+        w.park_folder, w.park_saved = folder, None
+        watches.append(w)
+    monkeypatch.setattr(mod.os, "replace", slow)
+    ts = [threading.Thread(target=w.write_park_mark, args=({"r-%d" % i}, 0)) for i, w in enumerate(watches)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join(10)
+    monkeypatch.setattr(mod.os, "replace", real)
+    mark = json.loads((folder / "park-marks.json").read_text())
+    assert mark["ids"] == ["r-0", "r-1"], mark
+
+
+def test_a_linked_requester_folder_keeps_no_mark(fl):
+    """The reader's requester folder is a link to a folder elsewhere: no mark is read or written
+    through it, so the wait keeps none, as for a reader with no folder."""
+    elsewhere = fl.tmp / "elsewhere"
+    elsewhere.mkdir()
+    (fl.tmp / "requests").mkdir(parents=True, exist_ok=True)
+    (fl.tmp / "requests" / "alpha-canonical").symlink_to(elsewhere, target_is_directory=True)
+    (elsewhere / "park-marks.json").write_text(json.dumps({"offset": 0, "ids": []}))
+    park_result(fl, "r-link", folder=False)
+    assert run("--heartbeat", "30m", "--interval", "0.2s", "--once") == (1, run_header(fl))
+    assert sorted(x.name for x in elsewhere.iterdir()) == ["park-marks.json"] \
+        and json.loads((elsewhere / "park-marks.json").read_text()) == {"offset": 0, "ids": []}
+
+
+def test_an_over_cap_mark_is_said_and_rewritten_with_the_newest_ids(fl):
+    reader_folder(fl)
+    mark = fl.tmp / "requests" / "alpha-canonical" / "park-marks.json"
+    mark.write_text(json.dumps({"offset": 0, "ids": ["r-%07d" % i for i in range(40000)]}))
+    p, _ = start(*FAST)
+    park_result(fl, "r-cap", result=False)
+    out, err = p.communicate(timeout=8)
+    assert (p.returncode, out.decode().strip()) == (0, "event " + PARK_LINE), (out, err)
+    assert err.decode().count("is over 256 KiB; rewriting it with the newest ids") == 1, err.decode()
+    doc = json.loads(mark.read_text())
+    assert doc["ids"] == ["r-cap"] and mark.stat().st_size < 1024, doc
 
 
 def test_an_unresolved_reader_wakes_once_on_a_park_and_never_at_the_start(fl, monkeypatch):
@@ -270,6 +487,7 @@ def test_an_unwritable_mark_never_wakes_the_wait_at_the_start(fl):
 
 def test_a_stale_temp_file_of_the_mark_does_not_lose_the_mark(fl):
     """The mark is written through a temp file of its own: a leftover at a fixed name never stops it."""
+    earlier_wait(fl)
     park_result(fl, "r-tmp")
     (fl.tmp / "requests" / "alpha-canonical" / ".park-marks.json.tmp").mkdir(parents=True)
     assert finish(start("--heartbeat", "20s", "--interval", "10s")[0]) == (0, "event " + PARK_LINE)
@@ -317,17 +535,22 @@ def test_a_forged_id_in_the_old_mark_folder_silences_nothing(fl):
     old = fl.state / "park-marks"
     old.mkdir()
     (old / "fleet-wait.alpha-canonical.json").write_text(json.dumps(["r-real"]))
+    earlier_wait(fl)
     park_result(fl, "r-real")
     assert finish(start("--heartbeat", "20s", "--interval", "10s")[0]) == (0, "event " + PARK_LINE)
 
 
 def test_a_nested_mark_file_never_crashes_the_wait(fl):
-    """A mark nested past the parser's depth reads as no mark: the wait runs, and wakes on the park."""
+    """A mark nested past the parser's depth, under the read cap, reads as no mark: the wait runs and,
+    with no offset, does not wake at the start; the mark it writes then holds one, and a park after it
+    wakes the next wait."""
     park_result(fl, "r-deep")
-    deep = "[" * 1000000 + "]" * 1000000
+    deep = "[" * 100000 + "]" * 100000
     (fl.tmp / "requests" / "alpha-canonical" / "park-marks.json").write_text(deep)
     (fl.state / "park-marks").mkdir()
     (fl.state / "park-marks" / "fleet-wait.alpha-canonical.json").write_text(deep)
+    assert run("--heartbeat", "30m", "--interval", "0.2s", "--once") == (1, run_header(fl))
+    park_result(fl, "r-deep-2")
     rc, out = run("--heartbeat", "30m", "--interval", "0.2s", "--once")
     assert (rc, out.splitlines()[-1:]) == (0, ["event " + PARK_LINE]), (rc, out[-400:])
 

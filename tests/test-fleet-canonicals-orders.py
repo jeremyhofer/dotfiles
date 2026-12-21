@@ -297,10 +297,12 @@ def test_a_refused_request_says_the_order_was_not_delivered(fleet):
 
 
 def test_the_order_is_in_the_request_result_and_audit_line(fleet):
+    # The result keeps the order whole; the audit line keeps its first 128 characters, as it does
+    # every field it copies from a request, so a seat's long requests cannot make long audit lines.
     _plant(fleet, "r-o10", "up", "gamma-canonical", LINES_40)
     fleet.serve()
     assert fleet.result("r-o10", "message") == LINES_40
-    assert audit_for(fleet, "r-o10")[0]["message"] == LINES_40
+    assert len(LINES_40) > 128 and audit_for(fleet, "r-o10")[0]["message"] == LINES_40[:128]
 
 
 if __name__ == "__main__":

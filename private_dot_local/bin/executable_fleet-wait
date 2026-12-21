@@ -19,10 +19,12 @@ It exits 0 at the earliest of the heartbeat deadline, a change since it started,
 already waiting at its start, and prints one line per reason:
 
   event request-result <id> <outcome>   a lifecycle request result appeared, or its outcome changed
-  event PARK LOOKS WRONG: <seat>: ...   a served refresh's audit line carries the line `follow` or
-                                        `request refresh` printed when two signals said the seat
-                                        parked far too early (`fleet-canonicals --help`,
-                                        park-early-pct); once for each park (see below)
+  event PARK LOOKS WRONG: <seat>: ...   a served or failed refresh's audit line carries the line
+                                        `follow` or `request refresh` printed when two signals said
+                                        the seat parked far too early (`fleet-canonicals --help`,
+                                        park-early-pct); once for each park (see below). After a
+                                        failed refresh's line comes " -- the refresh FAILED, so the
+                                        seat may have no successor"
   event slot-queued <name>[,<name>...]  a timing-slot request is queued while the slot is free,
                                         including one already queued when the wait starts
   event staged <file>                   a new file in handoff staging
@@ -56,10 +58,11 @@ session that leaves such a request queued on purpose therefore wakes on every re
 is granted or the request is dropped.
 
 WHAT IT READS, all files other tools already write, so a poll starts no process except the CI read:
-$FLEET_REQUESTS/<requester>/*.result.json (default ~/.local/state/fleet-requests), the end of
-$FLEET_REQUESTS/audit.jsonl, $FLEET_STATE/handoff-staging/, $FLEET_STATE/sessions.json (the
-snapshot `fleet-canonicals snapshot` writes from its timer; seats are named from it, so no fleet
-record read is made here), and the slot's slot.json ($FLEET_SLOT_STATE, else $FLEET_STATE/slot).
+$FLEET_REQUESTS/<requester>/*.result.json (default ~/.local/state/fleet-requests),
+$FLEET_REQUESTS/audit.jsonl from where the last wait read to, $FLEET_STATE/handoff-staging/,
+$FLEET_STATE/sessions.json (the snapshot `fleet-canonicals snapshot` writes from its timer; seats
+are named from it, so no fleet record read is made here), and the slot's slot.json
+($FLEET_SLOT_STATE, else $FLEET_STATE/slot).
 
 THE CI READ IS OPT-IN, AND IS USUALLY UNAVAILABLE INSIDE A SANDBOX. `ci-trigger` reaches the node by
 ssh, and an agent sandbox lets that through only when `ci-trigger` is the whole command, never as a
@@ -105,19 +108,33 @@ slot request. A read that fails at the start makes the first line say `alerts NO
 one that fails later wakes the wait once. $FLEET_WAIT_NTFY_CMD names another `ntfy-inbox`.
 
 ONE WAKE PER PARK THAT LOOKS WRONG. The park lines are read from the queue's audit, which only the
-runner writes: its last MiB, the past 7 days, each a served refresh (outcome done) whose
-`park_looks_wrong` line has the exact form `fleet-canonicals-queue` writes (one line, at most 300
-characters, the request's own seat, then two or more of the four signal texts). Any other line is
-skipped. A result file is not read for them, since a seat can write its own. Where the session's
-name resolves to a requester folder ($FLEET_REQUESTS/<name>/) and its mark can be written there, each
-line that mark has not seen wakes the wait, at the start too (a park served while no wait was armed is
-one nobody has seen), and is then marked, after the line is printed. The mark is park-marks.json in
-that folder, the request ids already woken on, written under an flock on .park-marks.lock beside it.
-Only that requester can write its folder, so no other seat can mark a park for it. `follow` and
-`request refresh` mark the park they printed the line for, so it does not wake their own session
-again. Where the name does not resolve to a folder, or the mark cannot be written, there is no mark
-to keep: the wait never wakes at the start on a park line, and wakes once, held in memory, on one
-that arrives during this wait.
+runner writes. Each is a served or failed refresh's line (verb refresh, outcome done or failed) from
+the past 7 days, whose `park_looks_wrong` line has the exact form `fleet-canonicals-queue` writes
+(one line, at most 300 characters, the request's own seat, then two or more of the four signal
+texts). Any other line is skipped. A result file is not read for them, since a seat can write its
+own. The audit is read forward from an offset, in 64 KiB pieces and at most 8 MiB a poll, never as
+a fixed tail, so lines appended after a park cannot push it out of the read. A line over 64 KiB is
+skipped, and a stderr line counts the skipped lines.
+
+Where the session's name resolves to a requester folder ($FLEET_REQUESTS/<name>/) and its mark can
+be written there, the mark keeps the offset. The mark is park-marks.json in that folder:
+{"offset": <bytes of the audit read>, "ids": [<request ids already woken on>]}. A wait reads on from
+the mark's offset, at the start too (a park served while no wait was armed is one nobody has seen).
+Each line the mark's ids lack wakes it, and is marked only after the line is printed. An audit
+shorter than the offset is a new one, read from its head. A mark with no offset (none yet, or one
+that does not parse) starts at the audit's end. A mark file over 256 KiB gets one stderr line and is
+rewritten with the newest ids.
+
+The mark is written under an flock on .park-marks.lock beside it, which `follow` and `request
+refresh` take too. Any seat that can read the folder can hold that lock, so it is taken without
+blocking and waited for 2 s at most; then the mark is written without it, said in one stderr line.
+So another seat can delay a mark by 2 s, and a lost id costs one extra wake. It cannot write a mark:
+only that requester can write its folder. The header prints before the lock is taken. `follow` and
+`request refresh` mark the park they printed the line for, when they run in that requester's own
+session, so it does not wake that session again. Where the name does not resolve to a folder, or
+the mark cannot be written, there is no mark to keep: the wait reads from the audit's end at its
+start, so it never wakes at the start on a park line, and wakes once, held in memory, on one that
+arrives during this wait.
 
 The defaults: --interval 30s. Config, read from the fleet-canonicals config ($FLEET_CANONICALS_CONFIG,
 else ~/.config/fleet-canonicals/config): snapshot-max-age, default 45; context-high-pct, default 25,
@@ -251,12 +268,16 @@ def results() -> dict[str, str]:
 
 
 AUDIT = REQUESTS / "audit.jsonl"     # written by the runner alone; no seat can write it
-AUDIT_TAIL = 1024 * 1024             # the part of the audit read for park lines
+AUDIT_PIECE = 64 * 1024              # the audit is read forward from the mark's offset in these pieces
+AUDIT_LINE_MAX = 64 * 1024           # a longer line is skipped and counted, as the queue's read_audit does
+PARK_READ_MAX = 8 * 1024 * 1024      # the most of the audit one poll reads; the next poll goes on from there
+LOCK_WAIT = 2.0                      # seconds: the most the mark's lock is waited for, as in the queue
 PARK_WINDOW = 7 * 24 * 3600          # a park line older than the queue keeps a request is not read
 PARK_MARK = "park-marks.json"        # in the reader's own requester folder, as the queue keeps it
 PARK_MARK_LOCK = ".park-marks.lock"
 PARK_MARK_READ_MAX = 256 * 1024
 PARK_MARK_KEEP = 1000                # ids; the oldest go first (an id starts with its UTC time)
+PARK_FAILED = " -- the refresh FAILED, so the seat may have no successor"   # after a failed refresh's line
 
 
 # The exact line `fleet-canonicals-queue` writes (its park_line_ok, copied, since both are single-file
@@ -286,31 +307,93 @@ def park_line_ok(line) -> bool:
     return len(parts) >= 2
 
 
-def park_lines() -> dict[str, str]:
-    """Request id -> the PARK LOOKS WRONG line of each served refresh in the audit's last AUDIT_TAIL
-    bytes and PARK_WINDOW: verb refresh, outcome done, a line of the exact form whose seat is the
-    request's. Only the runner writes the audit; a seat writes its own result files, so a line read
-    from those could be forged. A line that does not parse is skipped."""
+def audit_size() -> int:
+    """The audit's size now, or 0 when it is not a regular file."""
+    try:
+        st = os.stat(AUDIT)
+        return st.st_size if stat.S_ISREG(st.st_mode) else 0
+    except OSError:
+        return 0
+
+
+def park_lines(offset: int) -> tuple[dict[str, str], int, int]:
+    """The park lines in the audit from OFFSET: (request id -> the event's text, the offset read to,
+    the count of lines skipped for being over AUDIT_LINE_MAX). The audit is read forward in
+    AUDIT_PIECE pieces, at most PARK_READ_MAX a poll, and a last line with no newline is left for the
+    next. An OFFSET past the file's end (a new audit) starts at its head. A park line is a served or
+    failed refresh's, within PARK_WINDOW, of the exact form, whose seat is the request's; a failed
+    one's text says so. Only the runner writes the audit; a seat writes its own result files, so a
+    line read from those could be forged. A line that does not parse is skipped."""
     out: dict[str, str] = {}
-    data = read_bounded(AUDIT, AUDIT_TAIL, tail=True)
-    if not data:
-        return out
-    lines = data.split(b"\n")
-    if len(data) == AUDIT_TAIL:
-        lines = lines[1:]       # the first may be the end of a line cut by the tail
+    skipped = 0
+    try:
+        fd = os.open(AUDIT, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError:
+        return out, offset, 0
     cutoff = time.time() - PARK_WINDOW
-    for raw in lines:
+    pos = offset
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return out, offset, 0
+        pos = offset if 0 <= offset <= st.st_size else 0
+        os.lseek(fd, pos, os.SEEK_SET)
+        buf, over, read = b"", False, 0
+        while read < PARK_READ_MAX:
+            chunk = os.read(fd, min(AUDIT_PIECE, PARK_READ_MAX - read))
+            if not chunk:
+                break
+            read += len(chunk)
+            buf += chunk
+            start = 0       # scanned by index, so a piece of many short lines is not copied per line
+            while (nl := buf.find(b"\n", start)) >= 0:
+                raw = buf[start:nl]
+                pos += nl + 1 - start
+                start = nl + 1
+                if over or len(raw) > AUDIT_LINE_MAX:
+                    over, skipped = False, skipped + 1
+                    continue
+                park = park_entry(raw, cutoff)
+                if park:
+                    out[park[0]] = park[1]
+            buf = buf[start:]
+            if len(buf) > AUDIT_LINE_MAX:
+                pos += len(buf)
+                buf, over = b"", True
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+    return out, pos, skipped
+
+
+def park_entry(raw: bytes, cutoff: float) -> tuple[str, str] | None:
+    """(request id, event text) for one audit line that is a park line (park_lines), else None."""
+    try:
+        d = json.loads(raw.decode("utf-8"))
+        line, at = d.get("park_looks_wrong"), d.get("at")
+        if d.get("verb") == "refresh" and d.get("outcome") in ("done", "failed") and park_line_ok(line) \
+                and PARK_HEAD.match(line).group(1) == d.get("name") and isinstance(d.get("id"), str) \
+                and isinstance(at, (int, float)) and not isinstance(at, bool) and at >= cutoff:
+            # A seat that parked and got no successor is what the hub most needs to hear.
+            return d["id"], line + (PARK_FAILED if d["outcome"] == "failed" else "")
+    except Exception:       # noqa: BLE001 -- a bad line is skipped
+        pass
+    return None
+
+
+def lock_bounded(fd: int, seconds: float = LOCK_WAIT) -> bool:
+    """Take an exclusive flock on FD, retrying for SECONDS at most: True once held. flock needs no
+    write access, so a seat that can read the lock file can hold it; the wait never blocks unbounded."""
+    deadline = time.monotonic() + seconds
+    while True:
         try:
-            d = json.loads(raw.decode("utf-8"))
-            line = d.get("park_looks_wrong")
-            at = d.get("at")
-            if d.get("verb") == "refresh" and d.get("outcome") == "done" and park_line_ok(line) \
-                    and PARK_HEAD.match(line).group(1) == d.get("name") and isinstance(d.get("id"), str) \
-                    and isinstance(at, (int, float)) and not isinstance(at, bool) and at >= cutoff:
-                out[d["id"]] = line
-        except Exception:       # noqa: BLE001 -- a bad line is skipped
-            continue
-    return out
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.05)
 
 
 def requester_folder(holder: str) -> Path | None:
@@ -408,14 +491,18 @@ class Watch:
         self.levels = context_levels()
         self.ctx_idx = {n: self.level_index(p) for n, p in snapshot_context().items()}
         self.reader = reader_name(holder or "unnamed")
-        # The park mark is kept only for a resolved name with a requester folder where the mark can be
-        # written now; else the wait wakes only on a park line that arrives during it, held in memory
-        # (ONE WAKE PER PARK ...).
-        self.park_base = set() if only else set(park_lines())
+        # The park mark is opened by open_park, after the header is printed, since its lock may be
+        # held by another seat (ONE WAKE PER PARK ...).
+        self.holder, self.resolved = holder, resolved
+        # The audit's end before the header prints: with no mark offset, a park the audit gains once
+        # the header is out falls after it, and wakes the wait.
+        self.park_start = 0 if only else audit_size()
+        self.park_offset = 0
+        self.park_saved: int | None = None
         self.park_said: set[str] = set()
         self.park_pending: list[str] = []
-        self.park_folder = requester_folder(holder) if resolved and not only else None
-        self.mark_kept = self.park_folder is not None and self.write_park_mark(set())
+        self.park_folder: Path | None = None
+        self.mark_kept = False
         self.alerts_sig = alerts_file_sig()
         self.alerts_seen_sig = None  # the file state as of the last time the copy was read
         self.alerts_were_live = self.alerts_sig is not None and alerts_live()
@@ -436,49 +523,97 @@ class Watch:
                             f"NOT watched: {why} (to watch a run, run `ci-trigger wait <run-id>` bare, "
                             f"in the background)")
 
-    def read_park_mark(self) -> set[str]:
-        """The ids in the mark; any fault reads as no mark."""
-        try:
-            seen = read_json(self.park_folder / PARK_MARK, PARK_MARK_READ_MAX)
-            return {x for x in seen if isinstance(x, str)} if isinstance(seen, list) else set()
-        except Exception:       # noqa: BLE001
-            return set()
+    def open_park(self) -> None:
+        """Take the park offset, after the header is printed: the mark's, where the session's
+        requester folder holds a mark with one; else the audit's end as it was before the header
+        printed, so only a park arriving during the wait wakes it (the rule with no mark). The mark is written now, so a later wait
+        reads on from here; where it cannot be, none is kept, and the offset is the audit's end."""
+        if self.only:
+            return
+        end = self.park_offset = self.park_start
+        self.park_folder = requester_folder(self.holder) if self.resolved else None
+        if self.park_folder is None:
+            return
+        _ids, offset, over = self.read_park_mark()
+        if over:
+            print(f"fleet-wait: the park mark {self.park_folder / PARK_MARK} is over {PARK_MARK_READ_MAX // 1024} "
+                  "KiB; rewriting it with the newest ids", file=sys.stderr)
+        if offset is not None:
+            self.park_offset = offset
+        self.mark_kept = self.write_park_mark(set(), self.park_offset, replace=over)
+        if not self.mark_kept:
+            self.park_offset = end
 
-    def write_park_mark(self, ids: set[str]) -> bool:
-        """Add IDS to the mark, under an flock on the lock file beside it, which the queue's `follow`
-        and `request refresh` take too, so two writers keep both ids. The mark keeps the newest
+    def read_park_mark(self) -> tuple[set[str], int | None, bool]:
+        """(the ids in the mark, its audit offset or None, whether the file is over PARK_MARK_READ_MAX).
+        The earlier form, a list of ids, has no offset; any other fault reads as no mark."""
+        path = self.park_folder / PARK_MARK
+        try:
+            st = os.stat(path)
+            over = stat.S_ISREG(st.st_mode) and st.st_size > PARK_MARK_READ_MAX
+        except OSError:
+            over = False
+        try:
+            d = read_json(path, PARK_MARK_READ_MAX)
+            if isinstance(d, list):
+                d = {"ids": d}
+            if not isinstance(d, dict):
+                return set(), None, over
+            ids = {x for x in d.get("ids") or [] if isinstance(x, str)} if isinstance(d.get("ids"), list) else set()
+            off = d.get("offset")
+            return ids, (off if isinstance(off, int) and not isinstance(off, bool) and off >= 0 else None), over
+        except Exception:       # noqa: BLE001
+            return set(), None, over
+
+    def write_park_mark(self, ids: set[str], offset: int, wait: float = LOCK_WAIT, replace: bool = False) -> bool:
+        """Add IDS to the mark and set its offset, under an flock on the lock file beside it, which the
+        queue's `follow` and `request refresh` take too, so two writers keep both ids. The lock is
+        waited for WAIT seconds at most; another seat can read the folder and hold it, so past that the
+        mark is written without it, said on stderr (a lost id costs one extra wake). With WAIT 0 a
+        held lock skips the write. REPLACE drops the ids already there. The mark keeps the newest
         PARK_MARK_KEEP. False when it cannot be written."""
         try:
             with open(self.park_folder / PARK_MARK_LOCK, "a") as lock:
-                fcntl.flock(lock, fcntl.LOCK_EX)
-                keep = sorted(self.read_park_mark() | ids)[-PARK_MARK_KEEP:]
+                if not lock_bounded(lock.fileno(), wait):
+                    if not wait:
+                        return True
+                    print(f"fleet-wait: the park mark in {self.park_folder} was locked by another process for "
+                          f"{wait:g}s; marking it without the lock (a lost mark costs one extra wake)", file=sys.stderr)
+                old = set() if replace else self.read_park_mark()[0]
+                keep = sorted(old | ids)[-PARK_MARK_KEEP:]
                 path = self.park_folder / PARK_MARK
                 tmp = path.with_name(f".{path.name}.{os.getpid()}.{os.urandom(4).hex()}.tmp")
-                tmp.write_text(json.dumps(keep), encoding="utf-8")
+                tmp.write_text(json.dumps({"offset": offset, "ids": keep}), encoding="utf-8")
                 os.replace(tmp, path)
+            self.park_saved = offset
             return True
         except (OSError, TypeError):
             return False
 
     def new_parks(self, at_start: bool = False) -> list[str]:
-        """One event per park line not yet said. With a kept mark: each line the mark has not seen, at
-        the start too. Without one: only a line that arrived during this wait, never at the start.
-        The ids are marked by commit_parks, once the lines are printed."""
+        """One event per park line not yet said, read from the offset on. With a kept mark: each line
+        the mark has not seen, at the start too. Without one the offset began at the audit's end, so
+        only a line that arrived during this wait. The ids are marked by commit_parks, once printed."""
         if self.only or (at_start and not self.mark_kept):
             return []
-        lines = park_lines()
-        skip = self.park_said | (self.read_park_mark() if self.mark_kept else self.park_base)
+        lines, self.park_offset, skipped = park_lines(self.park_offset)
+        if skipped:
+            print(f"fleet-wait: skipped {skipped} audit line(s) over {AUDIT_LINE_MAX // 1024} KiB in {AUDIT}",
+                  file=sys.stderr)
+        skip = self.park_said | (self.read_park_mark()[0] if self.mark_kept else set())
         self.park_pending = sorted(rid for rid in lines if rid not in skip)
         return [f"event {lines[rid]}" for rid in self.park_pending]
 
     def commit_parks(self) -> None:
-        """Mark the park lines just printed: in memory, and in the mark where it is kept."""
-        if not self.park_pending:
-            return
-        self.park_said |= set(self.park_pending)
-        if self.mark_kept:
-            self.write_park_mark(set(self.park_pending))
-        self.park_pending = []
+        """Mark the park lines just printed, in memory and in the mark where it is kept, with the
+        offset read to. With none printed, the offset alone is kept, only where the lock is free now."""
+        if self.park_pending:
+            self.park_said |= set(self.park_pending)
+            if self.mark_kept:
+                self.write_park_mark(set(self.park_pending), self.park_offset)
+            self.park_pending = []
+        elif self.mark_kept and self.park_saved != self.park_offset:
+            self.write_park_mark(set(), self.park_offset, wait=0)
 
     def level_index(self, pct: float) -> int:
         return sum(1 for lv in self.levels if pct >= lv)
@@ -842,6 +977,7 @@ def wait(w_args, stop, hb) -> int:
         resolved = bool(holder)
     w = Watch(ci, only, holder, resolved)
     print(w.header(hb_text), flush=True)
+    w.open_park()       # after the header: its lock may be held by another seat, LOCK_WAIT at most
     events = w.at_start()
     if events:
         print("\n".join(events), flush=True)
@@ -857,6 +993,7 @@ def wait(w_args, stop, hb) -> int:
             time.sleep(min(1.0, max(0.0, wake - time.monotonic())))
         if stop["sig"] is not None:
             print(f"stopped ({signal.Signals(stop['sig']).name})", flush=True)
+            w.commit_parks()
             return 0
         t = time.monotonic()
         with_ci = once or t >= next_ci
@@ -869,9 +1006,11 @@ def wait(w_args, stop, hb) -> int:
             return 0
         if once:
             print("no change", flush=True)
+            w.commit_parks()
             return 1
         if t >= deadline:
             print(f"heartbeat {hb_text}", flush=True)
+            w.commit_parks()
             return 0
 
 

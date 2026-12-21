@@ -52,6 +52,7 @@ this file's own entry point deselects the tests marked `mutant`.
 """
 import calendar
 import contextlib
+import fcntl
 import importlib.machinery
 import importlib.util
 import io
@@ -1431,8 +1432,9 @@ def test_park_thresholds_come_from_the_config(fleet, monkeypatch):
 
 def test_park_text_naming_the_gate_under_the_watch_level_is_caught(fleet, monkeypatch):
     # The fault the check exists for: a park text saying the session parked at the context gate at
-    # "20%", where the snapshot `status` reads says 84k of 1000k (8.4%). `follow` printed the line, so it
-    # marks the park seen for its own session's fleet-wait.
+    # "20%", where the snapshot `status` reads says 84k of 1000k (8.4%). `follow` printed the line in the
+    # hub's own session, so it marks the park seen for that session's fleet-wait.
+    _inside(fleet, monkeypatch, HUB)
     f = _follow_setup(fleet, monkeypatch, LINE1)
     _with_gate_text(f)
     _park_snapshot(fleet, 84000)
@@ -1441,9 +1443,7 @@ def test_park_text_naming_the_gate_under_the_watch_level_is_caught(fleet, monkey
     assert r.status == 0 and PARK_AD in r.out, "follow prints the line and queues the refresh: %s" % r
     rid = _queued_doc(fleet)["id"]
     assert (_sidecar(fleet, rid) or {}).get("park_looks_wrong") == PARK_AD
-    mark = fleet.Q / HUB / "park-marks.json"
-    assert mark.is_file() and rid in json.loads(mark.read_text()), \
-        "follow marks the park it printed, for its own fleet-wait: %s" % (mark.read_text() if mark.exists() else "none")
+    assert rid in _mark_ids(fleet), "follow marks the park it printed, for its own fleet-wait: %s" % _mark(fleet)
 
 
 def test_park_text_naming_the_gate_at_the_watch_level_is_silent(fleet, monkeypatch):
@@ -1684,7 +1684,7 @@ def test_a_nested_mark_never_stops_follow_marking_its_park(fleet, monkeypatch):
     (fleet.state / "park-marks").mkdir(parents=True, exist_ok=True)
     (fleet.state / "park-marks" / ("fleet-wait.%s.json" % HUB)).write_text(DEEP)
     fleet.q.mark_park_seen(HUB, "r-1")
-    assert json.loads((folder / "park-marks.json").read_text()) == ["r-1"]
+    assert json.loads((folder / "park-marks.json").read_text()) == {"offset": None, "ids": ["r-1"]}
 
 
 def test_two_writers_of_one_mark_keep_both_ids(fleet, monkeypatch):
@@ -1704,16 +1704,14 @@ def test_two_writers_of_one_mark_keep_both_ids(fleet, monkeypatch):
     for t in ts:
         t.join(10)
     monkeypatch.setattr(fleet.q.os, "replace", real)
-    mark = folder / "park-marks.json"
-    assert mark.is_file() and json.loads(mark.read_text()) == ["r-0", "r-1"], \
-        mark.read_text() if mark.exists() else "no mark"
+    assert _mark_ids(fleet) == ["r-0", "r-1"], _mark(fleet)
 
 
 def test_request_refresh_marks_the_park_it_printed(fleet, monkeypatch):
+    # In the hub's own session: the session that saw the line is the requester.
+    _inside(fleet, monkeypatch, HUB)
     rid = _queued_refresh(fleet, monkeypatch)
-    mark = fleet.Q / HUB / "park-marks.json"
-    assert mark.is_file() and rid in json.loads(mark.read_text()), \
-        "request refresh marks the park it printed, as follow does"
+    assert rid in _mark_ids(fleet), "request refresh marks the park it printed, as follow does: %s" % _mark(fleet)
 
 
 def test_the_park_line_is_printed_only_once_the_request_is_queued(fleet, monkeypatch):
@@ -1801,6 +1799,265 @@ def test_park_a_seat_name_outside_the_line_form_keeps_the_measures(fleet, monkey
     _park_snapshot(fleet, 84000, session="s-short", name="alpha canonical")
     line, fields = fleet.q.park_measure("alpha canonical", None)
     assert line == "" and fields == {"park_early": True, "park_short": True}, (line, fields)
+
+
+# ---- park: round 4 (bounded locks, the audit read forward, the snapshot read bounded)
+
+def _inside(fleet, monkeypatch, name):
+    """This process runs inside the session named NAME, as Claude Code's session id and the usage
+    recorder say."""
+    (fleet.usage / (SESSION + ".json")).write_text(
+        json.dumps({"session_id": SESSION, "session_name": name, "seven_day_pct": 1}))
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SESSION)
+
+
+def _mark(fleet, who=HUB):
+    """The park mark in WHO's requester folder, or None when there is none."""
+    f = fleet.Q / who / "park-marks.json"
+    return json.loads(f.read_text()) if f.is_file() else None
+
+
+def _mark_ids(fleet, who=HUB):
+    """The ids in WHO's park mark, in either form it has had: a list of ids, or {"offset", "ids"}."""
+    m = _mark(fleet, who)
+    return m if isinstance(m, list) else (m or {}).get("ids") or []
+
+
+def _hold_lock(path):
+    """Hold an exclusive flock on PATH through a read-only descriptor, as any seat that can read the
+    file can; returns the descriptor. Closing it frees the lock."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.touch()
+    fd = os.open(path, os.O_RDONLY)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    return fd
+
+
+def _bounded(fn, timeout, release):
+    """FN() in a thread, bounded: when it has not ended after TIMEOUT seconds, RELEASE() frees what it
+    blocks on, so the thread ends, and the test fails. Returns (FN's value, seconds it took)."""
+    box = {}
+
+    def run():
+        try:
+            box["r"] = fn()
+        except BaseException as e:      # noqa: BLE001 -- raised again below, in the test's thread
+            box["e"] = e
+    t0 = time.monotonic()
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    t.join(timeout)
+    hung = t.is_alive()
+    took = time.monotonic() - t0
+    if hung:
+        release()
+        t.join(30)
+    assert not hung, "it did not end within %ss: a lock or a FIFO held it without a bound" % timeout
+    if "e" in box:
+        raise box["e"]
+    return box["r"], took
+
+
+def test_a_held_mark_lock_delays_marking_a_park_two_seconds_at_most(fleet):
+    # Any seat that can read the requester folder can hold the mark's lock. The mark is then written
+    # without it after 2 s, said in one stderr line; only the requester can write the folder.
+    fd = _hold_lock(fleet.Q / HUB / ".park-marks.lock")
+    try:
+        r, took = _bounded(lambda: fleet.call(fleet.q.mark_park_seen, HUB, "r-1", timer=False), 10,
+                           lambda: os.close(fd))
+    finally:
+        with contextlib.suppress(OSError):
+            os.close(fd)
+    assert took < 4 and r.out.count("was locked by another process for 2s") == 1, (took, r)
+    assert _mark_ids(fleet) == ["r-1"], _mark(fleet)
+
+
+def test_a_held_withdraw_lock_delays_a_cancel_two_seconds_at_most(fleet):
+    rid = _queue_one(fleet)
+    fd = _hold_lock(fleet.Q / "gamma-canonical" / ".withdraw.lock")
+    try:
+        r, took = _bounded(lambda: fleet.request("cancel", rid, "--as", "gamma-canonical"), 15,
+                           lambda: os.close(fd))
+    finally:
+        with contextlib.suppress(OSError):
+            os.close(fd)
+    assert r.status == 0 and fleet.qp(rid, "cancelled").is_file() and took < 5, (took, r)
+    assert r.out.count("was held by another process for 2s; going on without it") == 1, r.out
+
+
+def test_a_seat_holding_its_own_withdraw_lock_never_hangs_the_runner(fleet):
+    # main's runner took this lock without a bound, under .serve.lock: a seat that planted a
+    # *.cancelled.json in its own folder and held its lock stopped every pass until killed.
+    fleet.plant("r-held", "up", "gamma-canonical", "gamma-canonical")
+    os.replace(fleet.qp("r-held", "request"), fleet.qp("r-held", "cancelled"))
+    fd = _hold_lock(fleet.Q / "gamma-canonical" / ".withdraw.lock")
+    try:
+        r, took = _bounded(lambda: fleet.call(fleet.q.cmd_serve, [], timer=False), 15, lambda: os.close(fd))
+    finally:
+        with contextlib.suppress(OSError):
+            os.close(fd)
+    assert r.status == 0 and took < 8, (took, r)
+    assert [a.get("outcome") for a in audit_for(fleet, "r-held")] == ["cancelled"], fleet.audit_lines()
+
+
+def _fifo_snapshot(fleet):
+    fleet.snap.unlink()
+    os.mkfifo(fleet.snap)
+    return [fleet.snap]
+
+
+def test_a_fifo_at_the_snapshot_never_hangs_the_runner(fleet):
+    # main's check_snapshot read the snapshot with a blocking open: every seat may write the state
+    # folder, so a FIFO there stopped the pass at the first request that reached the check.
+    fleet.plant("r-fifo-snap", "up", "gamma-canonical", "gamma-canonical")
+    fifos = _fifo_snapshot(fleet)
+    r, _ = _bounded(lambda: fleet.call(fleet.q.cmd_serve, [], timer=False), 20, lambda: _release(fifos))
+    assert r.status == 0, r
+    fleet.expect("r-fifo-snap", "refused", "snapshot", "a snapshot that is not a regular file reads as unreadable")
+
+
+def test_a_fifo_at_the_snapshot_never_hangs_the_presence_guards_read(fleet):
+    fifos = _fifo_snapshot(fleet)
+    ids, _ = _bounded(fleet.q.snapshot_session_ids, 10, lambda: _release(fifos))
+    assert ids == {}, ids
+
+
+def test_a_fifo_at_the_snapshot_never_hangs_request_refresh(fleet, monkeypatch):
+    _follow_setup(fleet, monkeypatch, LINE1)
+    fifos = _fifo_snapshot(fleet)
+    r, _ = _bounded(lambda: fleet.call(fleet.q.cmd_request, ["refresh", "alpha-canonical", "--reason", "parked",
+                                                             "--as", HUB], timer=False), 60,
+                    lambda: _release(fifos))
+    assert r.status == 0 and _queued_doc(fleet)["verb"] == "refresh", r
+
+
+def test_a_fifo_at_the_snapshot_never_hangs_follow(fleet, monkeypatch):
+    _follow_setup(fleet, monkeypatch, LINE1)
+    fifos = _fifo_snapshot(fleet)
+    r, _ = _bounded(lambda: fleet.call(fleet.q.cmd_follow, ["alpha-canonical", "--as", HUB, "--wait", "0"],
+                                       timer=False), 60, lambda: _release(fifos))
+    assert _queued_doc(fleet)["verb"] == "refresh", r
+
+
+def test_park_a_session_id_that_is_no_safe_id_reaches_no_glob(fleet, monkeypatch):
+    # The snapshot names the session; every seat may write it, so "*" there would glob every
+    # transcript. It is not a safe id, so (b) is absent.
+    _follow_setup(fleet, monkeypatch, LINE1)
+    _short_session(fleet)
+    _park_snapshot(fleet, 84000, session="*")
+    line, fields = fleet.q.park_check("alpha-canonical", None)
+    assert "park_short" not in fields and fields.get("park_early") is True, (line, fields)
+
+
+def test_a_requesters_long_fields_never_make_a_long_audit_line(fleet, monkeypatch):
+    # Each field the runner copies from a request is cut to 128 characters, refused or served, and a
+    # refusal's detail with it: a requester cannot push other lines out of a reader's read.
+    big = "x" * (1 << 20)
+    fleet.qp("r-long-verb", "request", "gamma-canonical").write_text(json.dumps(
+        {"id": "r-long-verb", "time": int(time.time()), "verb": big, "name": "gamma-canonical", "reason": "r",
+         "requester": "gamma-canonical", "message": big, "handoff": big}))
+    fleet.qp("r-long-name", "request", "gamma-canonical").write_text(json.dumps(
+        {"id": "r-long-name", "time": int(time.time()), "verb": "up", "name": "n" * 5000, "reason": "r",
+         "requester": "gamma-canonical"}))
+    fleet.qp("r-list-verb", "request", "gamma-canonical").write_text(json.dumps(
+        {"id": "r-list-verb", "time": int(time.time()), "verb": ["y" * 5000] * 50, "name": "gamma-canonical",
+         "reason": "r", "requester": "gamma-canonical"}))
+    _refresh_with(fleet, "m" * 5000, rid="r-long-msg")
+    monkeypatch.setenv("FLEET_REFRESH_SNAPSHOT_WAIT", "1")
+    fleet.serve()
+    raw = fleet.audit.read_text().splitlines()
+    assert len(raw) == 4 and all(len(l) < 4096 for l in raw), [len(l) for l in raw]
+    for rid in ("r-long-verb", "r-long-name", "r-list-verb"):
+        (line,) = audit_for(fleet, rid)
+        assert line.get("outcome") == "refused", line
+    (served,) = audit_for(fleet, "r-long-msg")
+    assert served.get("message") == "m" * 128 and fleet.result("r-long-msg", "message") == "m" * 5000, served
+
+
+def _audit_text(lines):
+    return "".join(json.dumps(d, sort_keys=True) + "\n" for d in lines)
+
+
+def test_a_4063_character_audit_line_is_read_whole_across_a_piece_boundary(fleet):
+    # The longest real audit line is 4,063 characters. The audit is read in 64 KiB pieces; this line
+    # starts 2,000 bytes before the first piece ends, so it is cut by the read and must come back
+    # whole. read_audit gives what the whole-file read gave, and last_park finds the line.
+    q = fleet.q
+    lines, size = [], 0
+    piece = 64 * 1024      # the reader's piece, AUDIT_PIECE
+    while size < piece - 2000:
+        d = {"at": 1000 + len(lines), "id": "r-f%04d" % len(lines), "verb": "up", "name": "beta-canonical",
+             "outcome": "done", "check": None, "pad": "p" * 200}
+        lines.append(d)
+        size += len(json.dumps(d, sort_keys=True)) + 1
+    long = {"at": 99999, "id": "r-long", "verb": "refresh", "name": "alpha-canonical", "outcome": "done",
+            "check": None, "park_short": True, "message": ""}
+    long["message"] = "z" * (4063 - len(json.dumps(long, sort_keys=True)))
+    assert len(json.dumps(long, sort_keys=True)) == 4063
+    lines.append(long)
+    lines.append({"at": 5, "id": "r-after", "verb": "down", "name": "gamma-canonical", "outcome": "done", "check": None})
+    fleet.Q.mkdir(parents=True, exist_ok=True)
+    fleet.audit.write_text(_audit_text(lines))
+    assert size < piece < size + 4064, "the line straddles the first piece's end"
+    assert q.read_audit() == lines
+    assert q.last_park("alpha-canonical") == long
+
+
+def test_an_audit_line_over_64_kib_is_skipped_and_counted(fleet):
+    q = fleet.q
+    lines = [{"at": 1, "id": "r-a", "verb": "up", "name": "beta-canonical", "outcome": "done", "check": None},
+             {"at": 2, "id": "r-huge", "verb": "up", "name": "beta-canonical", "outcome": "done", "check": None,
+              "pad": "h" * (65 * 1024)},
+             {"at": 3, "id": "r-b", "verb": "refresh", "name": "alpha-canonical", "outcome": "done", "check": None,
+              "park_short": True}]
+    fleet.Q.mkdir(parents=True, exist_ok=True)
+    fleet.audit.write_text(_audit_text(lines))
+    box = {}
+
+    def read():
+        box["audit"], box["last"] = q.read_audit(), q.last_park("alpha-canonical")
+    r = fleet.call(read, timer=False)
+    assert box["audit"] == [lines[0], lines[2]] and box["last"] == lines[2], box
+    assert r.out.count("skipped 1 audit line(s) over 64 KiB") == 2, \
+        "each read says what it skipped, once: %s" % r.out
+
+
+def test_a_terminals_as_writes_no_park_mark(fleet, monkeypatch):
+    # The line was printed in a terminal, not to the hub's session: the hub's fleet-wait must still
+    # wake on it, so `request refresh --as <hub>` from a terminal marks nothing.
+    rid = _queued_refresh(fleet, monkeypatch)
+    assert (_sidecar(fleet, rid) or {}).get("park_looks_wrong") == PARK_AB
+    assert rid not in _mark_ids(fleet), _mark(fleet)
+
+
+def test_follow_from_a_terminal_writes_no_park_mark(fleet, monkeypatch):
+    f = _follow_setup(fleet, monkeypatch, LINE1)
+    _with_gate_text(f)
+    _park_snapshot(fleet, 84000)
+    r = _follow(fleet, "alpha-canonical", "--as", HUB, "--wait", "0")
+    rid = _queued_doc(fleet)["id"]
+    assert r.status == 0 and PARK_AD in r.out and rid not in _mark_ids(fleet), (r, _mark(fleet))
+
+
+def test_an_over_cap_mark_is_said_and_rewritten_with_the_newest_ids(fleet):
+    folder = fleet.Q / HUB
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "park-marks.json").write_text(json.dumps({"offset": 7, "ids": ["r-%07d" % i for i in range(40000)]}))
+    r = fleet.call(fleet.q.mark_park_seen, HUB, "r-new", timer=False)
+    assert r.out.count("is over 256 KiB; rewriting it with the newest ids") == 1, r.out
+    assert _mark(fleet) == {"offset": None, "ids": ["r-new"]}, _mark(fleet)
+
+
+@pytest.mark.parametrize("text", [
+    "Parked early, below the context gate.",
+    "Parked before the context gate, for the usage window.",
+    "I parked.The context gate fired after."])
+def test_park_gate_text_of_the_read_is_not_a_park_at_the_gate(fleet, text):
+    # The three texts the read of the check's third round named: a park placed short of the gate
+    # ("below", "before"), and two sentences with no space after the stop.
+    f = fleet.T / "gate.md"
+    f.write_text("# Park\n\n" + text + "\n")
+    assert fleet.q.park_text_names_gate(f) is False, text
 
 
 # ================================================================= request cancel
@@ -5687,6 +5944,49 @@ MUTANTS = [
     ("runner-path", "a launched session inherits the queue's uv environment",
      "             if d and os.path.realpath(d) != own_bin]", "             if d]",
      "test_child_env_strips_its_own_environment_inside_a_virtual_environment"),
+    # --- the park check's locks, reads and marks (round 4)
+    ("park-mark-flock", "two writers of one park mark rewrite it without the lock, and one id is lost",
+     "            if not lock_bounded(lock.fileno()):\n",
+     "            if False:\n",
+     "test_two_writers_of_one_mark_keep_both_ids"),
+    ("park-mark-lock-unbounded", "a seat holding the park mark's lock stops follow and request refresh",
+     "            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n            return True",
+     "            fcntl.flock(fd, fcntl.LOCK_EX)\n            return True",
+     "test_a_held_mark_lock_delays_marking_a_park_two_seconds_at_most"),
+    ("withdraw-lock-unbounded", "a seat holding its own withdraw lock stops the runner's pass",
+     "        if not lock_bounded(fd):\n",
+     "        fcntl.flock(fd, fcntl.LOCK_EX)\n        if False:\n",
+     "test_a_seat_holding_its_own_withdraw_lock_never_hangs_the_runner"),
+    ("snapshot-unbounded", "a FIFO at the snapshot stops the runner's snapshot check",
+     "    d = read_json_bounded(SNAPSHOT, SNAPSHOT_READ_MAX)\n",
+     "    d = json.loads(SNAPSHOT.read_text(encoding=\"utf-8\"))\n",
+     "test_a_fifo_at_the_snapshot_never_hangs_the_runner"),
+    ("safe-session-id", "a session id from the snapshot reaches a glob unchecked",
+     "    if not SAFE_SESSION_ID.fullmatch(session_id or \"\"):\n        return []\n    return list(TRANSCRIPTS.glob(",
+     "    if False:\n        return []\n    return list(TRANSCRIPTS.glob(",
+     "test_park_a_session_id_that_is_no_safe_id_reaches_no_glob"),
+    ("audit-field-uncut", "a field the audit copies from a request is kept whole",
+     "    return v[:cap]\n", "    return v\n",
+     "test_a_requesters_long_fields_never_make_a_long_audit_line"),
+    ("audit-piece-carry", "a line the 64 KiB piece cuts in two is lost",
+     "            buf = buf[start:]\n", "            buf = b\"\"\n",
+     "test_a_4063_character_audit_line_is_read_whole_across_a_piece_boundary"),
+    ("audit-line-cap", "an audit line over 64 KiB is read whole",
+     "                if over or len(raw) > AUDIT_LINE_MAX:\n                    over, skipped = False, skipped + 1\n                    continue\n                if not raw.strip():",
+     "                if False:\n                    continue\n                if not raw.strip():",
+     "test_an_audit_line_over_64_kib_is_skipped_and_counted"),
+    ("park-mark-terminal", "a terminal's --as marks the park for the hub's session",
+     "        if calling_session_name() == requester:\n            mark_park_seen(requester, rid)  # the session",
+     "        if True:\n            mark_park_seen(requester, rid)  # the session",
+     "test_a_terminals_as_writes_no_park_mark"),
+    ("park-mark-cap", "a mark over its cap is rewritten unsaid",
+     "            if over:\n                print(f\"fleet-canonicals: the park mark",
+     "            if False:\n                print(f\"fleet-canonicals: the park mark",
+     "test_an_over_cap_mark_is_said_and_rewritten_with_the_newest_ids"),
+    ("park-gate-below", "a park placed below the context gate counts as one at it",
+     "PARK_NOT_BETWEEN = re.compile(r\"\\b(?:not|never|no|before|below)\\b|n't\\b\", re.I)",
+     "PARK_NOT_BETWEEN = re.compile(r\"\\b(?:not|never|no)\\b|n't\\b\", re.I)",
+     "test_park_gate_text_of_the_read_is_not_a_park_at_the_gate[Parked early, below the context gate.]"),
     # --- request cancel and follow's withdrawal
     ("cancel-who", "any seat may cancel another's request",
      "        if who != owner and who not in hubs:", "        if False:", "test_cancel_who_may"),

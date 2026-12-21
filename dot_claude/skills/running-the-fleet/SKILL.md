@@ -123,8 +123,9 @@ order). Where the machine has a skill for alerts or for CI runs, use it for thos
   - (d) its handoff says it parked at the context gate, under the watch level.
 
   Two signals print `PARK LOOKS WRONG: <seat>: <each signal>`: (a) with (b), (a) or (b) with gate text, or (b) on two
-  refreshes running. The refresh goes ahead. A served refresh's audit line carries the line, and `fleet-wait` wakes on
-  it once. When you see it, read the seat's handoff and its
+  refreshes running. The refresh goes ahead. A served or failed refresh's audit line carries the line, and
+  `fleet-wait` wakes on it once; after a failed refresh the line says the seat may have no successor. The signals warn,
+  and they are not proof: every seat may write the snapshot they read. When you see it, read the seat's handoff and its
   context. A parking hook that reads the wrong window parks every seat early, so check the hook before the next
   park. A signal whose source cannot be read counts as absent.
 - Skill `parking-and-handoff` has the rest.
