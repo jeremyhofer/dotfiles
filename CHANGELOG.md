@@ -163,9 +163,9 @@ to it or broader, both as written and resolved. An entry strictly inside the den
 clears only when no match of it that reaches the kept-out path lies strictly inside the deny. Each
 `{a,b}` alternative is judged alone. So `~/.local/state/**` and `~/.local/state/*` clear under a deny of
 `~/.local/state/d`, and `~/.local/state/**/*` does not. That is the worst-case reading, provisional, and
-it can only over-report. Some forms cannot be resolved: a file-tool rule written bare, with `./` or
-with one leading slash `/x` (in the user settings `~/.claude/x`), `Edit(~user/x)`, a relative added
-directory, an entry that is not a string. Each is its own EXPOSED line, naming the rule, the settings
+it can only over-report. A file-tool rule written with one leading slash, `/x`, is read as `~/.claude/x`,
+where Claude Code anchors it in the user settings. Some forms cannot be resolved: a file-tool rule written
+bare or with `./`, `Edit(~user/x)`, a relative added directory, an entry that is not a string. Each is its own EXPOSED line, naming the rule, the settings
 file and a remedy that fits its case. The check does not resolve these forms yet, so no deny clears one.
 A bare rule is the exception: an `Edit(...)` deny over every kept-out path drops it. Each key that
 opens every path is its own EXPOSED line too: `sandbox.enabled` false, `sandbox.filesystem.default` "allow", `sandbox.filesystem.disabled`

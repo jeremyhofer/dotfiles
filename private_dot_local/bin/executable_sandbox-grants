@@ -24,7 +24,10 @@ the rows to ~/.local/share/dotfiles/sandbox-grants.json, which this tool reads. 
      NotebookEdit: fleet-canonicals' FILE_TOOLS) and permissions.additionalDirectories, which Claude Code all
      uses as write roots. An in-session write row of the base's data that reaches a kept-out path is reported
      too, before the apply as after it. A path is resolved as Claude Code reads it: ~/ is home, // or / an
-     absolute path, and a sandbox entry written relative is relative to the settings file's folder. An empty
+     absolute path, and a sandbox entry written relative is relative to the settings file's folder. A
+     file-tool rule written /x is ~/.claude/x, where Claude Code's permissions page anchors it in the user
+     settings; --settings names another copy of the user settings, so it is read the same way, and its line
+     says where it resolved ("resolves to ~/.claude/x"). An empty
      allowWrite entry names no path and is skipped. A kept-out path and each write entry are compared as
      written and, where a parent on the way is a symlink, through the real path of the deepest existing parent
      (for a glob, of its literal prefix), so a symlinked folder is followed before the folder under it exists.
@@ -46,15 +49,14 @@ the rows to ~/.local/share/dotfiles/sandbox-grants.json, which this tool reads. 
      ~/top/d, since its only match that reaches a path there is the deny itself; a mid-path ** or a
      wildcard component followed by more components that can reach inside the deny stays a hit.
      UNRESOLVED forms: a file-tool rule written bare or with ./ (relative to the working directory), a bare
-     Edit or Write (every path), a file-tool rule written /x (relative to the settings file's folder: in the
-     user settings ~/.claude/x, per Claude Code's permissions page), an Edit(~user/x) or sandbox entry naming
-     another user's home, an added directory written relative, an entry that is not a string. Each is
+     Edit or Write (every path), an Edit(~user/x) or sandbox entry naming another user's home, an added directory written relative, an entry that is not a string. Each is
      reported as EXPOSED, naming the rule and that it lives in the user settings, with the reason. The check
      does not resolve these forms yet, so it treats each as unplaced, and no deny clears it. A bare rule is
      the one exception: it allows every path, so it is broader than any deny, and it is dropped where an
      Edit(...) deny covers every kept-out path. The remedy the line gives fits its case: for a bare rule,
      narrow it to a ~/ or // path or add that Edit deny; for an entry that is not a string, remove it or
-     replace it with a path string; for any other form, write it as a ~/ or // path.
+     replace it with a path string; for any other form, write it as a ~/ or // path, or as /x for a path
+     under ~/.claude.
      KEYS THAT OPEN EVERY PATH, each its own EXPOSED line when present in the user settings and a keptOut row
      exists, whatever else clears: sandbox.filesystem.default "allow", sandbox.filesystem.disabled true,
      sandbox.enabled false, permissions.defaultMode "bypassPermissions".
@@ -325,10 +327,11 @@ ALLOWS_EVERY_PATH = "allows every path"
 ANOTHER_HOME = "names another user's home, which this check cannot resolve"
 CWD = "is relative to the working directory"
 NOT_A_STRING = "is not a path string"
-ONE_SLASH = ("starts with one slash, so it is relative to the settings file's folder (in the user settings "
-             "~/.claude/x, per Claude Code's permissions page), a form this check does not resolve yet")
+# Where a file-tool rule written /x in the user settings anchors (Claude Code's permissions page: ~/.claude/x).
+# Every rule this check reads is from the user settings, and --settings only names another copy of that file.
+USER_SETTINGS_ANCHOR = "~/.claude"
 # The remedy an unresolved line prints, by its reason.
-PLACE_UNKNOWN = ("write it as a ~/ or // path, because a deny clears only an entry equal to it or broader, and this check "
+PLACE_UNKNOWN = ("write it as a ~/ or // path (or /x for ~/.claude/x), because a deny clears only an entry equal to it or broader, and this check "
                  "treats this entry as unplaced, so no deny clears it")
 UNRESOLVED_REMEDY = {
     ALLOWS_EVERY_PATH: ("narrow it to a ~/ or // path, or remove it; an Edit(...) deny over every kept-out path drops "
@@ -339,10 +342,10 @@ UNRESOLVED_REMEDY = {
 
 def edit_place(arg):
     """(absolute path, None) for the argument of a file-tool rule such as Edit(...), or (None, why) when this
-    check cannot resolve it: //x is absolute and ~/x under home. An empty argument allows every path; /x is
-    relative to the settings file's folder, ~/.claude/x in the user settings (ONE_SLASH), a form this check
-    leaves unresolved; ~user/x is another user's home; a bare or ./ argument is relative to the working
-    directory, which a check cannot know."""
+    check cannot resolve it: //x is absolute, ~/x under home, and /x under ~/.claude, where the user settings
+    anchor it (USER_SETTINGS_ANCHOR; every rule read here is from the user settings). An empty argument allows
+    every path; ~user/x is another user's home; a bare or ./ argument is relative to the working directory,
+    which a check cannot know."""
     e = arg.strip()
     if not e:
         return None, ALLOWS_EVERY_PATH
@@ -353,8 +356,17 @@ def edit_place(arg):
     if other_home(e):
         return None, ANOTHER_HOME
     if e.startswith("/"):
-        return None, ONE_SLASH
+        return norm_place(os.path.expanduser(USER_SETTINGS_ANCHOR) + e), None
     return None, CWD
+
+
+def one_slash_resolved(fc, raw):
+    """" (resolves to ~/.claude/x)" for a file-tool rule RAW written /x, so its line says where it was read;
+    "" for any other entry."""
+    arg = tool_arg(raw, fc.FILE_TOOLS)
+    if arg is None or not arg.strip().startswith("/") or arg.strip().startswith("//"):
+        return ""
+    return " (resolves to %s)" % home_path(edit_place(arg)[0])
 
 
 def string_list(settings, keys, a):
@@ -577,7 +589,8 @@ def exposed(a, rows, settings):
         if hits or row_hits:
             fixes, held = [], []
             if hits:
-                held.append("%s holds %s" % (at, "; ".join("%s %s" % (src, json.dumps(raw)) for src, raw in hits)))
+                held.append("%s holds %s" % (at, "; ".join("%s %s%s" % (src, json.dumps(raw), one_slash_resolved(fc, raw))
+                                                       for src, raw in hits)))
             if row_hits:
                 held.append("the base's grants data has %s"
                             % "; ".join("in-session row %s %s" % (o["tool"], json.dumps(o["value"])) for o in row_hits))

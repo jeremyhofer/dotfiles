@@ -155,7 +155,10 @@ sandbox-grants list --all
   because a path cannot be both granted to sessions and kept out of them. A sandbox entry written relative
   is relative to the settings file's folder (`~/.claude` for the user settings); `~/` is home; `/x` and
   `//x` are absolute. A file-tool rule reads them differently: `//x` is absolute, and `/x` is relative to
-  the settings file's folder, which this check does not resolve (below). An empty `allowWrite` entry names
+  the settings file's folder. Claude Code's permissions page says that in the user settings `/x` is
+  `~/.claude/x`. So the check reads it there, and clears or reports it like any `~/` rule. A
+  `--settings` file is read as another copy of the user settings, the same way. Its line names the
+  rule with the path it resolved to, such as `"Edit(/k)" (resolves to ~/.claude/k)`. An empty `allowWrite` entry names
   no path and is skipped. A glob is matched component by component with `fleet-canonicals`' matcher
   (`*`, `?`, `[...]`, `{a,b}` within a component, `**` across components; a trailing `/**` is the folder
   before it, as on Linux), so `~/.local/state/claude-*` does not reach `~/.local/state/local-context-sync`
@@ -204,12 +207,15 @@ sandbox-grants list --all
   - `~/.local/state/{d,d/data}` stays a hit for a kept-out `~/.local/state/d/data`, because its
     alternative `d/data` lies inside the deny.
 
-  **Unresolved forms.** A file-tool rule written bare or with `./`, a relative added directory (both depend
-  on the working directory), a bare `Edit` or `Write` (every path), a file-tool rule written `/x`, an
-  `Edit(~user/x)` or sandbox entry naming another user's home, and an entry that is not a string cannot
-  be resolved here. A file-tool rule written `/x` is relative to the settings file's folder: Claude Code's
-  permissions page says that in the user settings `/x` is `~/.claude/x`. Each is reported as its own
-  `EXPOSED` line, naming the rule, the user settings file it lives in and the reason. None is passed as
+  **Unresolved forms.** These cannot be resolved here:
+
+  - a file-tool rule written bare or with `./`, and a relative added directory (both depend on the
+    working directory);
+  - a bare `Edit` or `Write` (every path);
+  - an `Edit(~user/x)` or sandbox entry naming another user's home;
+  - an entry that is not a string.
+
+  Each is reported as its own `EXPOSED` line, naming the rule, the user settings file it lives in and the reason. None is passed as
   safe. The check does not resolve these forms yet. It treats each as unplaced, so no deny clears it.
 
   A bare rule is the exception. It allows every path, so it is broader than any deny, and an `Edit(...)`
@@ -217,7 +223,7 @@ sandbox-grants list --all
 
   - a bare rule: narrow it to a `~/` or `//` path, remove it, or add that `Edit(...)` deny;
   - an entry that is not a string: remove it, or replace it with a path string;
-  - any other form: write it as a `~/` or `//` path.
+  - any other form: write it as a `~/` or `//` path, or as `/x` for a path under `~/.claude`.
 
   **Keys that open every path.** When a `keptOut` row exists, each of these in the user settings is its own
   `EXPOSED` line, whatever else clears: `sandbox.filesystem.default` set to `"allow"`,

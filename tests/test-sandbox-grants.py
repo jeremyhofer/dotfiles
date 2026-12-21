@@ -23,12 +23,12 @@ What is held:
 * `sandbox-grants check`, kept-out paths: only a row with keptOut = true is reported (EXPOSED), once, with every
   entry that reaches it, from sandbox.filesystem.allowWrite, allow rules for every file tool (Edit, Write,
   MultiEdit, NotebookEdit) and added directories, and from an in-session row of the data; relative sandbox
-  forms read against the settings file's folder; an unresolvable form (a file-tool rule written /x among
-  them) a finding that no deny clears, a bare rule apart; an empty allowWrite entry skipped; a covering deny
+  forms read against the settings file's folder; a file-tool rule written /x read as ~/.claude/x, as the
+  user settings anchor it; an unresolvable form a finding that no deny clears, a bare rule apart; an empty allowWrite entry skipped; a covering deny
   clearing only an entry equal to it or broader, compared through a symlinked parent's real path too; an
   entry inside the path reported; a non-string added directory reported as such; no bytecode written beside
   the tool; a kept-out path under a symlinked parent followed; a glob matched by fleet-canonicals'
-  matcher, and a missing or broken matcher an exit 2 that still prints the other lines; the shipped data
+  matcher, which on a faked macOS ignores case, and a missing or broken matcher an exit 2 that still prints the other lines; the shipped data
   exposes none of its own rows; the texts describing the check agree with it; overlay-doctor counts the line.
 * `sandbox-grants check`: clean when the live settings hold every in-session row and each directory
   exists; a grant missing from the live file, a missing directory, an inert repository grant under a
@@ -430,16 +430,44 @@ def test_an_edit_allow_rule_or_an_added_directory_over_a_kept_out_path_is_report
 
 
 # `/x` in a file-tool rule is relative to the settings source: in the user settings it is ~/.claude/x (Claude
-# Code's permissions page). The check does not resolve that form; it names the rule so it is written as ~/ or //.
+# Code's permissions page), and the check reads only the user settings, so it resolves the rule there. K is a
+# kept-out path under ~/.claude for these cases.
+CLAUDE_KEPT = GRANTS + [row("k", "write", "~/.claude/k", False, True)]
+
+
+def one_slash_settings(allow, deny=()):
+    s = with_permissions(grants=CLAUDE_KEPT, allow=allow)
+    if deny:
+        s["permissions"]["deny"] = list(deny)
+    return s
+
+
+@pytest.mark.parametrize("rule,resolved", [("Edit(/k)", "~/.claude/k"), ("Write(/k/**)", "~/.claude/k/**"),
+                                           ("MultiEdit(/k/x)", "~/.claude/k/x"), ("NotebookEdit(/*)", "~/.claude/*")],
+                         ids=["edit", "write", "multiedit", "notebookedit"])
+def test_a_one_slash_rule_in_the_user_settings_is_read_under_the_claude_folder(tmp_path, rule, resolved):
+    p = Machine(tmp_path, grants=CLAUDE_KEPT, settings=one_slash_settings([rule])).check()
+    lines = [x for x in p.stdout.splitlines() if x.startswith("EXPOSED")]
+    assert p.returncode == 1 and len(lines) == 1 and lines[0].startswith("EXPOSED  ~/.claude/k (k)"), p.stdout + p.stderr
+    assert "permissions.allow %s (resolves to %s)" % (json.dumps(rule), resolved) in lines[0], lines[0]
+    assert "cannot be resolved" not in lines[0] and "delete the permissions.allow rule" in lines[0], lines[0]
+
+
+@pytest.mark.parametrize("deny", ["Edit(/k)", "Edit(~/.claude/k)", "Edit(//HOME/.claude/k/**)"])
+def test_a_one_slash_rule_under_a_covering_edit_deny_is_cleared(tmp_path, deny):
+    m = Machine(tmp_path, grants=CLAUDE_KEPT)
+    m.settings.write_text(json.dumps(one_slash_settings(["Edit(/k)"], [deny.replace("HOME", str(m.home)[1:])])))
+    p = m.check()
+    assert p.returncode == 0 and "EXPOSED" not in p.stdout, p.stdout + p.stderr
+
+
 @pytest.mark.parametrize("rule", ["Edit(/home/.local/state/d)", "Edit(/elsewhere/**)", "Write(/x/**)", "MultiEdit(/docs)",
                                   "NotebookEdit(/a.ipynb)"], ids=["edit-root-relative", "edit-elsewhere", "write", "multiedit",
                                                                   "notebookedit"])
-def test_a_file_tool_rule_with_one_leading_slash_is_unresolved(tmp_path, rule):
+def test_a_one_slash_rule_that_reaches_no_kept_out_path_is_not_reported(tmp_path, rule):
+    # Each resolves under ~/.claude, away from ~/.local/state/d: /home/.local/state/d is ~/.claude/home/.local/state/d.
     p = Machine(tmp_path, settings=with_permissions(allow=[rule])).check()
-    lines = [x for x in p.stdout.splitlines() if x.startswith("EXPOSED")]
-    assert p.returncode == 1 and len(lines) == 1, p.stdout + p.stderr
-    assert "permissions.allow %s" % rule in lines[0] and "cannot be resolved" in lines[0], lines[0]
-    assert "~/.claude/x" in lines[0] and "project root" not in lines[0] and "confirmed" not in lines[0], lines[0]
+    assert p.returncode == 0 and "EXPOSED" not in p.stdout, p.stdout + p.stderr
 
 
 def test_the_texts_state_the_one_slash_reading_as_settled():
@@ -450,9 +478,9 @@ def test_the_texts_state_the_one_slash_reading_as_settled():
         assert "~/.claude/x" in text, path.name
 
 
-def test_an_edit_deny_with_one_leading_slash_clears_nothing(tmp_path):
+def test_an_edit_deny_with_one_leading_slash_covers_only_under_the_claude_folder(tmp_path):
     s = with_permissions(allow=["Edit(~/.local/state/**)"])
-    s["permissions"]["deny"] = ["Edit(/home/.local/state/d)"]  # the kept-out path, read against the settings folder
+    s["permissions"]["deny"] = ["Edit(/home/.local/state/d)"]  # ~/.claude/home/.local/state/d, not the kept-out path
     p = Machine(tmp_path, settings=s).check()
     assert p.returncode == 1 and "EXPOSED" in p.stdout, p.stdout + p.stderr
 
@@ -584,7 +612,7 @@ def test_an_edit_deny_that_does_not_cover_the_whole_path_clears_nothing(tmp_path
     assert p.returncode == 1 and "EXPOSED" in p.stdout, p.stdout + p.stderr
 
 
-# A bare Edit deny covers every path, and Edit(docs) or Edit(/x) a path the check cannot place; none is read as a
+# A bare Edit deny covers every path, and Edit(docs) or Edit(./x) a path the check cannot place; none is read as a
 # deny over the kept-out path, so each clears nothing (an over-report, never a hidden hit).
 @pytest.mark.parametrize("deny", ["Edit", "Edit(docs)", "Edit(./x)", "Write(~/.local/state/d)"])
 def test_an_edit_deny_the_check_cannot_place_or_another_tools_deny_clears_nothing(tmp_path, deny):
@@ -906,9 +934,8 @@ def test_an_unresolved_line_names_the_rule_where_it_lives_and_the_remedy(tmp_pat
     (dict(allow=["Edit"]), ["an Edit(...) deny over every kept-out path drops it", "narrow it"], ["unplaced"]),
     (dict(allow=["Write()"]), ["an Edit(...) deny over every kept-out path drops it", "narrow it"], ["unplaced"]),
     (dict(dirs=[7]), ["remove it", "path string"], ["unplaced", "deny over every kept-out path"]),
-    (dict(allow=["Edit(/x/**)"]), ["write it as a ~/ or // path", "unplaced", "does not resolve yet"],
-     ["deny over every kept-out path"]),
-], ids=["bare-edit", "bare-write", "not-a-string", "one-slash"])
+    (dict(allow=["Edit(docs/**)"]), ["write it as a ~/ or // path", "unplaced"], ["deny over every kept-out path"]),
+], ids=["bare-edit", "bare-write", "not-a-string", "working-directory"])
 def test_the_remedy_of_an_unresolved_line_fits_its_case(tmp_path, kw, says, not_says):
     line = next(x for x in Machine(tmp_path, settings=with_permissions(**kw)).check().stdout.splitlines()
                 if x.startswith("EXPOSED"))
