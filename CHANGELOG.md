@@ -32,6 +32,44 @@ Entries are newest first.
 
 ---
 
+## 2026-12-20 (local-context-sync: advice that no longer loses edits or untracks a committed file, and both ignore routes named)
+
+No private-layer change. `local-context-sync`, advice and text only; what the tool writes, removes
+and refuses is unchanged.
+
+No failure line for an edited or hand-made file says to delete it now. Each says to move the file out
+of the clone, which keeps the edits and lets the next run pass. Where Git tracks such a file, the line
+says to move it out first and then untrack it (`git rm --cached`). The order matters: `git rm
+--cached` refuses a force-added, edited file that still stands. The line after a failed record save
+gives the same order. A file edited after that failure is no longer told to be removed by hand.
+
+Where the index holds the file but the folder does not, the line says only to untrack it. A file made
+by hand where a text stands is offered a second choice: remove the text for that clone.
+
+Where the repository commits a `CLAUDE.local.md` of its own (HEAD holds it), no line says to untrack
+it or move it out. `git rm --cached` would stage the deletion of the repository's file. The line says
+to remove the text for the clone. Where the record names the file, it also says to remove that entry
+from the record by hand. Before, a text removed on that advice left the record entry, and every run
+after it failed.
+
+The "Git does not ignore the file" line and `docs/reference/private-layer.md` name both ignore
+routes. One is a line in the clone's `.gitignore`, which is tracked and travels with the clone. The
+other is a line in its `.git/info/exclude`. A client's or an employer's repository uses
+`.git/info/exclude` only.
+
+A "cannot be looked at" line names the folder at fault where the tool finds it: the first folder
+from `/` down that lacks its search (x) permission. That covers the record folder's parents too.
+Where it finds none, the line says to fix what the error names. A link that loops or ends too long a
+chain of links is named so, not as a missing permission. A record key with a NUL byte or a lone
+surrogate is now in the tool's and the reference's description.
+
+The earlier entries left out when a clone path that is a symlink loop began to fail. Before the
+lstat entry, every such run exited 0 with no line. Since it, the run exits 1 with a line where the
+record names the clone's file. A present text with no record entry exited 0 until the entry on
+unsearchable folders.
+
+---
+
 ## 2026-12-21 (the settings apply names a changed Claude `env` and gives a removed key's restart step; ACTION once where the daemon predates the 400k-window apply)
 
 When the merged `env` in `~/.claude/settings.json` differs from the live file's, `modify_settings.json`

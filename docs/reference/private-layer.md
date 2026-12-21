@@ -1023,8 +1023,12 @@ clone's own ignore files ignore the path, and nothing stands there but the tool'
 unchanged (a content hash in its record, a regular file, never a link). Only the clone's `.gitignore`
 files and its `info/exclude` count. The check runs with no global or per-user ignore file, because a Git
 run under another HOME would not see one and would list the file as untracked. Each clone needs the line
-`CLAUDE.local.md` added to the clone's `info/exclude` (`git rev-parse --git-path info/exclude`, which names
-the real file in a linked worktree) once; the tool never edits an ignore file. Where the clone's own
+`CLAUDE.local.md` added once, by one of two routes; the tool never edits an ignore file. Route one is
+the clone's own `.gitignore`: the line is tracked and travels with the clone to every machine. Route
+two is the clone's `info/exclude` (`git rev-parse --git-path info/exclude`, which names the real file in
+a linked worktree): the line stays on one machine. The seat that looks after the clone picks one. A
+client's or an employer's repository uses `info/exclude` only, because a tracked `.gitignore` line
+would show that owner a file it never asked for. The failure line names both routes. Where the clone's own
 `.gitignore` files un-ignore the name (`*.md` then `!CLAUDE.local.md`), an `info/exclude` line changes
 nothing, because a `.gitignore` line outranks it; the failure line then names the file and line that
 un-ignores it, and the fix is to remove or change that line. `info/exclude` keeps the
@@ -1047,13 +1051,26 @@ folder's Git entry is gone, because Claude Code loads the file by folder, Git or
 entry (a folder or a file, valid or not) in any folder above it, up to `/`, on the path as given or on the
 path it really leads to, keeps the file, with one line,
 and the run fails, because a repository there may track it. Where the file is not the tool's own unchanged
-write, the line says it was edited since the last write, to keep it or move it, and to delete it by hand only when nothing in it is wanted. The tool looks for the entry itself: Git
+write, the line says it was edited since the last write, and to move it out of the clone to keep it.
+No line for an edited file says to delete it, and the step each line names lets the next run pass. This
+holds below a link and where Git tracks the edited file. There the line says to move the file out
+first and then untrack it (`git rm --cached`). The order matters: `git rm --cached` refuses a
+force-added, edited file that still stands. Where the repository commits a `CLAUDE.local.md` of its
+own (HEAD holds it), the line never says to untrack the file or move it out. `git rm --cached` would
+stage the deletion of the repository's file. The line says to remove the text for this clone. Where the
+record names the file, it also says to remove that entry from the record by hand. No run drops that
+entry while the file stands. A file made by hand where a text stands is offered two choices: move it out, or
+remove the text. The tool looks for the entry itself: Git
 skips a corrupt `.git` and walks on, so asking Git would read a corrupt repository that tracks the file
 as none. The cost: a stale file inside a clone stays until a hand removes it. A record entry whose
-file is gone (lstat says not found, or not a folder on the way) is dropped. Where lstat fails otherwise,
-because a folder on the way lacks its search (x) permission (the read bit does not give it), the entry is kept, one line
-names the path, and the run fails. The same holds for a text whose clone cannot be looked at and for
-the record's own folder. A record key that holds a NUL byte or a lone surrogate is refused as a corrupt
+file is gone (lstat says not found, or not a folder on the way) is dropped. Lstat can fail otherwise:
+a folder on the way lacks its search (x) permission (the read bit does not give it), or is a link that
+loops or ends too long a chain of links. Then the entry is kept, one line names the path, and the run
+fails. Where the tool finds it, the line names the first such folder on the way down from `/`; where it
+finds none, the line says to fix what the error names. It calls a loop or too long a chain of links by
+that name, not a missing permission. The same holds for a
+text whose clone cannot be looked at. It holds for the record's own folder and the folders above it too.
+A record key that holds a NUL byte or a lone surrogate is refused as a corrupt
 record, with one line. A text that cannot be read is refused alone, and its
 file stays. One clone's failure does not stop the others. A failure of the tool's own record is different: a record save that
 fails stops the run, because no later write could be recorded.

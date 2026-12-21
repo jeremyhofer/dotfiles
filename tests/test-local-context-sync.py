@@ -22,6 +22,7 @@ the home and the record redirected by LOCAL_CONTEXT_SYNC_TEXTS, _HOME and _STATE
 import errno
 import hashlib
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -178,7 +179,7 @@ def test_a_tracked_file_of_that_name_is_left_with_a_failure(e):
     e.git(c, "add", NAME)
     e.git(c, "commit", "-q", "-m", "one")
     e.text()
-    out = failed(e.run(), str(c), "Git tracks", "index")
+    out = failed(e.run(), str(c), "Git tracks", "the repository commits %s (HEAD holds it)" % NAME)
     assert len(out.splitlines()) == 1
     assert (c / NAME).read_text() == "tracked\n"
 
@@ -190,7 +191,7 @@ def test_a_tracked_file_that_an_ignore_line_names_is_still_left(e):
     e.git(c, "commit", "-q", "-m", "one")
     (c / ".gitignore").write_text(f"{NAME}\n")
     e.text()
-    failed(e.run(), str(c), "Git tracks", "index")
+    failed(e.run(), str(c), "Git tracks", "the repository commits %s (HEAD holds it)" % NAME)
     assert (c / NAME).read_text() == "tracked\n"
 
 
@@ -1614,7 +1615,7 @@ def test_the_base_and_the_skeleton_never_deploy_a_root_claude_local_md(rel):
 # --- review follow-ups: lstat errors, the as-given walk, the edited file's line, `/`, .DS_Store -------
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads any folder")
-def test_a_withdrawn_file_in_an_unreadable_clone_keeps_its_entry_and_fails(e):
+def test_a_withdrawn_file_in_a_clone_without_search_permission_keeps_its_entry_and_fails(e):
     # lexists() answers False for EACCES, which dropped the entry and left the file loading for good.
     c = e.clone()
     t = e.text()
@@ -1631,7 +1632,7 @@ def test_a_withdrawn_file_in_an_unreadable_clone_keeps_its_entry_and_fails(e):
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads any folder")
-def test_prune_keeps_the_entry_of_a_file_in_an_unreadable_clone_and_fails(e):
+def test_prune_keeps_the_entry_of_a_file_in_a_clone_without_search_permission_and_fails(e):
     # The text stays; the clone cannot be looked into. The entry is kept and the run fails.
     c = e.clone()
     e.text()
@@ -1692,7 +1693,7 @@ def test_the_edited_file_of_a_withdrawn_text_under_a_git_entry_above_is_told_it_
     shutil.rmtree(c / ".git")
     (c / NAME).write_text("rule one\nand mine\n")
     (e.home / "w" / "outer" / ".git").write_text("gitdir: /nowhere\n")
-    out = failed(e.run(), str(c), "was edited since the tool's last write", "keep it or move it")
+    out = failed(e.run(), str(c), "was edited since the tool's last write", "move it out of the folder")
     assert "delete the file by hand" not in out and ABOVE not in out
     assert len(out.splitlines()) == 1
     assert (c / NAME).read_text() == "rule one\nand mine\n"
@@ -1751,13 +1752,13 @@ def test_every_other_wrongly_named_file_is_still_refused(e, name):
 
 # --- second review: the edited-file advice with .git, unusable record keys, EACCES at the fast paths ---
 
-def test_the_edited_file_of_a_withdrawn_text_in_a_clone_with_git_is_told_to_keep_or_move_it(e):
+def test_the_edited_file_of_a_withdrawn_text_in_a_clone_with_git_is_told_to_move_it_out(e):
     c = e.clone()
     t = e.text()
     assert e.run().returncode == 0
     t.unlink()
     (c / NAME).write_text("rule one\nand mine\n")
-    out = failed(e.run(), str(c), "its text left", "edited since", "keep it or move it")
+    out = failed(e.run(), str(c), "its text left", "edited since", "move it out of the clone")
     assert "recurs" not in out and "delete the file by hand" not in out
     assert len(out.splitlines()) == 1
     assert (c / NAME).read_text() == "rule one\nand mine\n"
@@ -1810,6 +1811,361 @@ def test_a_new_text_for_an_unsearchable_clone_fails_with_a_line(e):
     assert not (c / NAME).exists()
     assert e.run().returncode == 0
     assert (c / NAME).read_text() == "rule one\n"
+
+
+# --- advice that must not lead to lost edits ------------------------------------------------------
+
+def test_a_withdrawn_tracked_file_with_an_unstaged_edit_is_not_advised_to_be_deleted(e):
+    # The tool's file was force-added, then edited; the edit is unstaged. "Delete it by hand" would lose it.
+    c = e.clone()
+    t = e.text()
+    assert e.run().returncode == 0
+    e.git(c, "add", "-f", NAME)
+    (c / NAME).write_text("rule one, and my own edit\n")
+    t.unlink()
+    out = failed(e.run(), str(c), "Git tracks", "git rm --cached")
+    assert len(out.splitlines()) == 1
+    assert "delete" not in out, out
+    assert (c / NAME).read_text() == "rule one, and my own edit\n"
+
+
+def test_a_withdrawn_file_below_a_link_with_an_edit_is_not_advised_to_be_deleted(e):
+    c = e.clone("real/repo")
+    t = e.text("real/repo")
+    assert e.run().returncode == 0
+    (c / NAME).write_text("rule one, and my own edit\n")
+    t.unlink()
+    rec = e.state / "record.json"
+    rec.write_text(rec.read_text().replace("real/repo", "w/repo"))
+    (e.home / "w").symlink_to(e.home / "real")
+    out = failed(e.run(), str(e.home / "w" / "repo"), "link", "edit")
+    assert len(out.splitlines()) == 1
+    assert "delete" not in out, out
+    assert (c / NAME).read_text() == "rule one, and my own edit\n"
+
+
+def test_the_own_unchanged_file_of_a_withdrawn_text_below_a_link_is_left_with_the_delete_advice(e):
+    # The tool's own write, unchanged: nothing in it is anyone's, so the line may say to delete it.
+    c = e.clone("real/repo")
+    t = e.text("real/repo")
+    assert e.run().returncode == 0
+    t.unlink()
+    rec = e.state / "record.json"
+    rec.write_text(rec.read_text().replace("real/repo", "w/repo"))
+    (e.home / "w").symlink_to(e.home / "real")
+    out = failed(e.run(), str(e.home / "w" / "repo"), "link", "delete the file by hand")
+    assert "edited" not in out and len(out.splitlines()) == 1
+    assert (c / NAME).read_text() == "rule one\n"
+
+
+# --- the edited-file lines: never "delete", and the step they name makes the next run pass --------
+
+EDIT = "rule one, and my own edit\n"
+# The line for a file the repository commits, and the step it names for the tool's record.
+COMMITS = "the repository commits %s (HEAD holds it), so the file is its own" % NAME
+RECORD_STEP = 'remove the entry "w/repo/%s" from the record ' % NAME
+
+
+def commit_own_file(e, c):
+    """The repository commits a CLAUDE.local.md of its own at the path (force-added past the ignore line)."""
+    (c / NAME).write_text(EDIT)
+    e.git(c, "add", "-f", NAME)
+    e.git(c, "commit", "-q", "-m", "the repository's own file")
+
+
+def drop_record_entry(e, rel="w/repo/" + NAME):
+    """Remove one entry from the record by hand, as the committed-file line says."""
+    import json
+    rec = e.state / "record.json"
+    doc = json.loads(rec.read_text())
+    del doc["files"][rel]
+    rec.write_text(json.dumps(doc))
+
+
+def edited_case(e, case):
+    """Set up one way an edited or hand-made file meets a failure line. Returns (clone, words the line
+    holds, the step the line names, as a function of the folder the file is moved to)."""
+    if case in ("present", "present-tracked"):
+        c = e.clone()
+        e.text()
+        if case == "present":
+            assert e.run().returncode == 0
+        (c / NAME).write_text(EDIT)
+        if case == "present-tracked":
+            e.git(c, "add", "-f", NAME)
+            # One phrase, so the order is pinned: move it out first, then untrack it.
+            return c, ("Git tracks", "move the file out of the clone to keep it, then untrack it (git rm --cached)"), \
+                lambda kept: ((c / NAME).rename(kept / NAME), e.git(c, "rm", "-q", "--cached", NAME))
+        return c, (FOREIGN, "move it out of the clone"), lambda kept: (c / NAME).rename(kept / NAME)
+    if case in ("committed", "committed-withdrawn"):
+        # The repository commits a CLAUDE.local.md of its own over the tool's earlier write: the
+        # file is the repository's, so the step is to drop the text and the record entry, never to
+        # untrack the file or move it out.
+        c = e.clone()
+        t = e.text()
+        assert e.run().returncode == 0
+        commit_own_file(e, c)
+        if case == "committed-withdrawn":
+            t.unlink()
+            return c, ("its text left", COMMITS, RECORD_STEP), lambda kept: (drop_record_entry(e), c / NAME)[1]
+        return c, (COMMITS, "remove the text for this clone", RECORD_STEP), \
+            lambda kept: (t.unlink(), drop_record_entry(e), c / NAME)[2]
+    if case == "link":
+        real = e.clone("real/repo")
+        t = e.text("real/repo")
+        assert e.run().returncode == 0
+        (real / NAME).write_text(EDIT)
+        t.unlink()
+        rec = e.state / "record.json"
+        rec.write_text(rec.read_text().replace("real/repo", "w/repo"))
+        (e.home / "w").symlink_to(e.home / "real")
+        return real, ("is a link", "move it out of the clone"), lambda kept: (real / NAME).rename(kept / NAME)
+    c = e.clone("w/outer/repo") if case == "above" else e.clone()
+    t = e.text("w/outer/repo") if case == "above" else e.text()
+    assert e.run().returncode == 0
+    if case == "tracked":
+        e.git(c, "add", "-f", NAME)
+    (c / NAME).write_text(EDIT)
+    t.unlink()
+    if case == "above":
+        import shutil
+        shutil.rmtree(c / ".git")
+        (e.home / "w" / "outer" / ".git").write_text("gitdir: /nowhere\n")
+        return c, ("was edited since", "move it out of the folder"), lambda kept: (c / NAME).rename(kept / NAME)
+    if case == "tracked":
+        # The order matters: `git rm --cached` refuses a force-added, edited file that still stands.
+        return c, ("Git tracks", "move the file out of the clone, then", "git rm --cached"), \
+            lambda kept: ((c / NAME).rename(kept / NAME), e.git(c, "rm", "-q", "--cached", NAME))
+    return c, (GONE_FOREIGN, "move it out of the clone"), lambda kept: (c / NAME).rename(kept / NAME)
+
+
+CASES = ["present", "present-tracked", "withdrawn", "tracked", "link", "above", "committed", "committed-withdrawn"]
+
+
+@pytest.mark.parametrize("case", CASES)
+def test_no_line_for_an_edited_file_says_to_delete_it(e, case):
+    c, words, _ = edited_case(e, case)
+    out = failed(e.run(), *words)
+    assert len(out.splitlines()) == 1
+    assert "delete" not in out and "keep it or" not in out, out
+    assert (c / NAME).read_text() == EDIT
+
+
+@pytest.mark.parametrize("case", CASES)
+def test_the_step_an_edited_file_line_names_makes_the_next_run_pass_and_keeps_the_edit(e, case):
+    _, words, follow = edited_case(e, case)
+    failed(e.run(), *words)
+    kept = e.tmp / "kept"
+    kept.mkdir()
+    got = follow(kept)
+    r = e.run()
+    assert r.returncode == 0, r.stderr
+    # A step that leaves the file where it stands returns its path; every other moves it to `kept`.
+    assert (got if isinstance(got, Path) else kept / NAME).read_text() == EDIT
+
+
+def test_the_own_file_under_a_git_entry_above_says_what_to_do_where_a_repository_tracks_it(e):
+    c = e.clone("w/outer/repo")
+    t = e.text("w/outer/repo")
+    assert e.run().returncode == 0
+    t.unlink()
+    import shutil
+    shutil.rmtree(c / ".git")
+    (e.home / "w" / "outer" / ".git").write_text("gitdir: /nowhere\n")
+    failed(e.run(), str(c), ABOVE, "if none tracks it, delete the file by hand",
+           "if one does, remove it from that repository's index first (git rm --cached)")
+
+
+def test_the_not_ignored_line_offers_both_routes_alike(e):
+    c = e.clone(ignore=None)
+    e.text()
+    failed(e.run(), str(c), "add the line %s to the clone's .gitignore or to " % NAME,
+                 str(c / ".git" / "info" / "exclude"), "uses only the second")
+
+
+def test_a_file_edited_after_a_failed_record_save_is_not_told_to_be_removed(e, monkeypatch, capsys):
+    mod = tool_module(e, monkeypatch)
+    c = e.clone()
+    e.text()
+
+    def edit_then_fail(self):
+        (c / NAME).write_text(EDIT)
+        raise OSError(errno.EIO, "injected")
+
+    monkeypatch.setattr(mod.Record, "save", edit_then_fail)
+    assert mod.sync() == 1
+    err = capsys.readouterr().err
+    assert len(err.strip().splitlines()) == 1, err
+    assert "by hand" not in err and "move it out of the clone" in err and "edited" in err, err
+    assert (c / NAME).read_text() == EDIT
+
+
+# --- the folder at fault is named: no search (x) permission, or a link loop --------------------------
+
+def advice_for(e, where):
+    """One run with the folder `where` lacking every permission; returns its output."""
+    where.chmod(0)
+    try:
+        return failed(e.run())
+    finally:
+        where.chmod(0o755)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root searches any folder")
+@pytest.mark.parametrize("which", ["clone", "parent"])
+def test_a_withdrawn_text_names_the_folder_that_lacks_search_permission(e, which):
+    c = e.clone()
+    t = e.text()
+    assert e.run().returncode == 0
+    t.unlink()
+    where = c if which == "clone" else c.parent
+    out = advice_for(e, where)
+    assert "its text left" in out and "give the folder %s its search (x) permission" % where in out, out
+    assert len(out.splitlines()) == 1
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root searches any folder")
+@pytest.mark.parametrize("which", ["clone", "parent"])
+def test_a_present_text_names_the_folder_that_lacks_search_permission(e, which):
+    c = e.clone()
+    e.text()
+    where = c if which == "clone" else c.parent
+    out = advice_for(e, where)
+    assert "give the folder %s its search (x) permission" % where in out, out
+    assert len(out.splitlines()) == 1
+    assert e.run().returncode == 0
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root searches any folder")
+def test_prune_names_the_folder_that_lacks_search_permission(e):
+    # A refused text is not a text that left, so only prune looks at its entry.
+    c = e.clone()
+    e.text()
+    assert e.run().returncode == 0
+    e.text(body="x\n" * 11)
+    out = advice_for(e, c.parent)
+    assert "cannot look at" in out and "give the folder %s its search (x) permission" % c.parent in out, out
+    assert len(out.splitlines()) == 2
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root searches any folder")
+def test_the_record_folders_parent_that_lacks_search_permission_is_named(e):
+    e.state = e.tmp / "s" / "state"
+    c = e.clone()
+    t = e.text()
+    assert e.run().returncode == 0
+    t.unlink()
+    out = advice_for(e, e.tmp / "s")
+    assert "cannot look at the record" in out, out
+    assert "give the folder %s its search (x) permission" % (e.tmp / "s") in out, out
+    assert len(out.splitlines()) == 1
+    assert (c / NAME).exists()
+
+
+@pytest.mark.parametrize("text", ["present", "withdrawn"])
+def test_a_link_loop_on_the_way_is_named_as_a_loop_not_as_lacking_permission(e, text):
+    c = e.clone()
+    t = e.text()
+    assert e.run().returncode == 0
+    if text == "withdrawn":
+        t.unlink()
+    import shutil
+    shutil.rmtree(e.home / "w")
+    (e.home / "w").symlink_to("w")
+    out = failed(e.run(), "the link %s leads round in a loop or too long a chain of links" % (e.home / "w"))
+    assert "search (x)" not in out and "permission" not in out, out
+    assert len(out.splitlines()) == 1
+    (e.home / "w").unlink()
+    r = e.run()
+    assert r.returncode == 0, r.stderr
+
+
+# --- a file the repository commits, the order of the steps, the other choices ---------------------
+
+MOVE = re.compile(r"\bmove\b")    # "move", not the "move" inside "remove"
+
+
+def git_out(e, c, *args):
+    return subprocess.run(["git", "-C", str(c), *args], env=e.env(), check=True,
+                          capture_output=True, text=True).stdout
+
+
+@pytest.mark.parametrize("case", ["committed", "committed-withdrawn"])
+def test_a_file_the_repository_commits_is_never_told_to_be_untracked_or_moved(e, case):
+    c, words, follow = edited_case(e, case)
+    out = failed(e.run(), str(c), *words)
+    assert len(out.splitlines()) == 1
+    assert "git rm" not in out and not MOVE.search(out) and "index" not in out, out
+    follow(e.tmp)
+    r = e.run()
+    assert r.returncode == 0, r.stderr
+    # The repository's file stands as committed, and nothing is staged against it.
+    assert (c / NAME).read_text() == EDIT
+    assert git_out(e, c, "status", "--porcelain", "--", NAME) == ""
+    assert git_out(e, c, "ls-tree", "--name-only", "HEAD", "--", NAME).strip() == NAME
+    assert "w/repo/" + NAME not in (e.state / "record.json").read_text()
+    assert e.run().returncode == 0
+
+
+def test_a_committed_file_with_no_record_entry_is_told_only_to_remove_the_text(e):
+    c = e.clone()
+    commit_own_file(e, c)
+    t = e.text()
+    out = failed(e.run(), str(c), COMMITS, "remove the text for this clone")
+    assert "record" not in out and "git rm" not in out and not MOVE.search(out), out
+    t.unlink()
+    assert e.run().returncode == 0
+
+
+def test_a_file_tracked_only_in_the_index_and_gone_from_the_folder_is_not_told_to_be_moved(e):
+    c = e.clone()
+    e.text()
+    (c / NAME).write_text(EDIT)
+    e.git(c, "add", "-f", NAME)
+    (c / NAME).unlink()
+    out = failed(e.run(), str(c), "Git tracks", "untrack it (git rm --cached)")
+    assert not MOVE.search(out), out
+    e.git(c, "rm", "-q", "--cached", NAME)
+    r = e.run()
+    assert r.returncode == 0, r.stderr
+    assert (c / NAME).read_text() == "rule one\n"
+
+
+def test_a_hand_made_file_under_a_present_text_names_both_choices(e):
+    c = e.clone()
+    (c / NAME).write_text(EDIT)
+    t = e.text()
+    out = failed(e.run(), str(c), FOREIGN, "to keep it, move it out of the clone, or remove the text for this clone")
+    assert len(out.splitlines()) == 1
+    t.unlink()
+    r = e.run()
+    assert r.returncode == 0, r.stderr
+    assert (c / NAME).read_text() == EDIT
+
+
+def test_an_edited_own_file_under_a_present_text_is_not_offered_removing_the_text(e):
+    # Its record entry stays, so once its text left the same file would meet the same line again.
+    c, words, _ = edited_case(e, "present")
+    out = failed(e.run(), str(c), *words)
+    assert "remove the text" not in out, out
+
+
+def test_a_file_git_tracks_after_a_failed_record_save_is_told_to_be_moved_out_first(e, monkeypatch, capsys):
+    mod = tool_module(e, monkeypatch)
+    c = e.clone()
+    e.text()
+
+    def track_then_fail(self):
+        e.git(c, "add", "-f", NAME)
+        raise OSError(errno.EIO, "injected")
+
+    monkeypatch.setattr(mod.Record, "save", track_then_fail)
+    assert mod.sync() == 1
+    err = capsys.readouterr().err
+    assert len(err.strip().splitlines()) == 1, err
+    # The order matters: `git rm --cached` refuses a force-added file whose text differs from the
+    # index while it still stands.
+    assert "move it out of the clone, then remove it from the index (git rm --cached)" in err, err
 
 
 if __name__ == "__main__":
