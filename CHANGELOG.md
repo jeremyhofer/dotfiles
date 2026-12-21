@@ -75,6 +75,26 @@ file is there. The case's script changed, so its recorded reds no longer count: 
 
 ---
 
+## 2026-12-21 (a follow no longer acts on a handoff that is being restaged, and three park rules; nothing to do)
+
+No private-layer change.
+
+- **`follow` and `stage` share a lock for each seat**, `<name>.stage.lock` in the state folder
+  (`~/.local/bin/fleet-canonicals`, `~/.local/bin/fleet-canonicals-queue`). `follow` refuses, nothing
+  queued, while a `stage` of the seat is being written (after 2 s) and when the handoff changed after
+  it read it; follow again. From placing until the request is queued it holds the lock, so a `stage`
+  in that span waits, 60 s at most, and then refuses with nothing staged. A lock file that is a
+  symlink, has two links or is not a regular file refuses both. `request refresh` and a `place` run
+  by hand take no lock.
+- **Skill `parking-and-handoff`** (`~/.claude/skills/parking-and-handoff/SKILL.md` and its
+  `references/handoff-details.md`, `references/refresh-stop-and-close.md`, `references/why.md`): a
+  seat that changes its handoff restages before it reports "parked". Before a park it commits each
+  running read's brief, and each finished read's full findings, to the register entry's research
+  folder. Detail on the presence mark moved to the references.
+- **The `builder` agent** (`~/.claude/agents/builder.md`) stops its background jobs and hands back
+  only when none of its own is alive.
+- `~/.claude/tooling-reference.md` says what `follow` now refuses.
+
 ## 2026-12-21 - a session's mise is guarded in test fixtures; list the names not to publish (ACTION)
 
 - **New: `mise-fixture-guard`.** Where `miseActive` is set, `claude-mise-path-hook` now also defines
