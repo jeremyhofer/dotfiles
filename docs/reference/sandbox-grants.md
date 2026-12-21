@@ -81,10 +81,10 @@ A malformed row (a missing field, an unknown kind, a write path outside `~/` in 
 `. _ / -`, or holding `..`) refuses the merge and fails the apply step that creates directories, so it
 is caught at the first apply, and by the suites before a commit.
 
-## Cache folders no session writes
+## Cache folders the base denies writes to
 
 The base grants every session `~/.cache`. Two folders under it hold programs that run later outside
-every sandbox, so the base's `permissions.deny` closes them to every session:
+every sandbox, so the base's `permissions.deny` denies every session writes into them:
 
 | Folder | What runs from it |
 | :- | :- |
@@ -95,6 +95,16 @@ Each has the rules `Edit(~/<folder>)` and `Edit(~/<folder>/**)`. Claude Code add
 sandbox's `denyWrite`, so they hold for commands as for the file tools. There a trailing `/**` is the
 folder itself. A file tool reads the rules as gitignore patterns, where `/**` matches only what the
 folder holds, so the bare rule covers the name.
+
+A deny on a folder does not cover the folders above it. On Linux, pyenv's rule is a read-only mount
+inside the writable `~/.cache`, so a command may be able to rename `~/.cache/mise` or
+`~/.cache/mise/python` and make a new `pyenv` at the old path. `tests/test-cache-deny-rename.py`
+measures that rename on scratch mounts. Its recorded result is that the rename works, and it fails on
+a machine that measures otherwise. It skips in a session's sandbox, so run it from a terminal:
+
+```sh
+python3 tests/apply-suites.py run cache-deny-rename
+```
 
 In a session, what writes pyenv's clone fails: compiling a Python, and probably mise's listing of
 Python versions (`mise ls-remote python`, `mise latest python`, `mise outdated`; read in mise's

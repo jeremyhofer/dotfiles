@@ -118,8 +118,9 @@ for i in sh bash "zsh -f" "uv run --script"; do
   grep -qF " $i tests/" "$tmp/targets" && ok "an interpreter in use: $i" || bad "no target runs under $i" "the check above may be running on nothing"
 done
 
-# Every suite is cached but the two no input can describe at all (tools/nx/suites.js, UNCACHED):
-# test-mise-installed.py and test-mise-strict.py check this machine's mise and files under $HOME.
+# Every suite is cached but the three no input can describe at all (tools/nx/suites.js, UNCACHED):
+# test-mise-installed.py and test-mise-strict.py check this machine's mise and files under $HOME, and
+# test-cache-deny-rename.py measures what its kernel and bwrap do.
 nenv=$(awk -F '\t' '$5 == "DOTFILES_SUITE_SESSION,RUN_MUTANTS,SANDBOX_RUNTIME"' "$tmp/targets" | wc -l | tr -d ' ')
 [ "$nenv" = "$nwant" ] && ok "all $nwant suite targets hash SANDBOX_RUNTIME, RUN_MUTANTS and DOTFILES_SUITE_SESSION" \
   || bad "suite targets hashing all three variables" "$nenv of $nwant"
@@ -127,9 +128,11 @@ for s in suite-mise-installed suite-mise-strict; do
   [ "$(field "$s" 3)" = false ] && ok "$s runs every time (cache false)" \
     || bad "$s is cached" "its verdict depends on the machine's mise and files under HOME"
 done
+[ "$(field suite-cache-deny-rename 3)" = false ] && ok "suite-cache-deny-rename runs every time (cache false)" \
+  || bad "suite-cache-deny-rename is cached" "a recorded skip or an older kernel's result would stand in for a run"
 ncached=$(awk -F '\t' '$3 == "true"' "$tmp/targets" | wc -l | tr -d ' ')
-[ "$ncached" = $((nwant - 2)) ] && ok "every other suite target is cached ($ncached)" \
-  || bad "cached suite targets" "$ncached of $((nwant - 2))"
+[ "$ncached" = $((nwant - 3)) ] && ok "every other suite target is cached ($ncached)" \
+  || bad "cached suite targets" "$ncached of $((nwant - 3))"
 niso=$(grep -cF '"GIT_CONFIG_NOSYSTEM":"1","TEST_GIT_ISOLATED":"1","PYTEST_ADDOPTS":"-p no:cacheprovider","FORCE_COLOR":"0","NO_COLOR":"1","PY_COLORS":"0","FLEET_SLOT_STATE":"/nonexistent/fleet-slot-for-suites"' "$tmp/targets")
 [ "$niso" = "$nwant" ] && ok "all $nwant suite targets get the isolating environment" || bad "suite targets with the isolating environment" "$niso of $nwant"
 

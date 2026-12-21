@@ -310,6 +310,7 @@ function parseMap(mapPath, suites) {
 // A suite whose verdict depends on something no input can name at all runs every time, with its
 // reason here.
 const UNCACHED = {
+  'test-cache-deny-rename.py': "measures what this machine's kernel and bwrap do, which no input names",
   'test-mise-installed.py': "checks this machine's mise, its mise configuration and files under $HOME, which no input names",
   'test-mise-strict.py': "checks this machine's mise and the drop-ins its strict setup deploys, which no input names",
 };

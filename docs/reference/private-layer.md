@@ -329,7 +329,7 @@ Rules the merge imposes:
 - **`permissions.deny` is joined with the base's.** The base denies the file tools every `.jsonl`
   file under `~/.claude/projects`, the session transcripts, which a resume loads. It also denies
   every session writes to two folders under `~/.cache`
-  ([`sandbox-grants.md`](sandbox-grants.md#cache-folders-no-session-writes)). The merge joins
+  ([`sandbox-grants.md`](sandbox-grants.md#cache-folders-the-base-denies-writes-to)). The merge joins
   the base's rules and the fragment's, base first, a rule both declare kept once, and the join
   replaces the live list. So list only this domain's own rules here. A fragment that declares no
   deny list gets the base's rules followed by the live file's, so no rule a machine held is lost.
