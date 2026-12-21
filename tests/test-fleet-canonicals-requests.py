@@ -2049,6 +2049,29 @@ def test_an_over_cap_mark_is_said_and_rewritten_with_only_the_new_id_and_no_offs
     assert _mark(fleet) == {"offset": None, "ids": ["r-new"]}, _mark(fleet)
 
 
+def test_a_symlinked_mark_lock_is_refused_and_its_target_never_made(fleet):
+    # open(lock, "a") follows a link and creates what it points at. The requester folder is the seat's own,
+    # so the name may be a link it planted.
+    folder = fleet.Q / HUB
+    folder.mkdir(parents=True, exist_ok=True)
+    target = fleet.Q.parent / "mark-lock-target"
+    (folder / ".park-marks.lock").symlink_to(target)
+    r = fleet.call(fleet.q.mark_park_seen, HUB, "r-1", timer=False)
+    assert not target.exists() and _mark(fleet) is None, (r, _mark(fleet))
+    assert r.out.count("refusing the park mark lock") == 1, r.out
+
+
+def test_a_fifo_as_the_mark_lock_is_refused_without_blocking(fleet):
+    # open(lock, "a") on a FIFO with no reader blocks for ever.
+    folder = fleet.Q / HUB
+    folder.mkdir(parents=True, exist_ok=True)
+    fifo = folder / ".park-marks.lock"
+    os.mkfifo(fifo)
+    r, _ = _bounded(lambda: fleet.call(fleet.q.mark_park_seen, HUB, "r-1", timer=False), 10,
+                    lambda: _release([fifo]))
+    assert _mark(fleet) is None and r.out.count("refusing the park mark lock") == 1, (r, _mark(fleet))
+
+
 @pytest.mark.parametrize("text", [
     "Parked early, below the context gate.",
     "Parked before the context gate, for the usage window.",
@@ -6086,7 +6109,7 @@ MUTANTS = [
      "test_child_env_strips_its_own_environment_inside_a_virtual_environment"),
     # --- the park check's locks, reads and marks (round 4)
     ("park-mark-flock", "two writers of one park mark rewrite it without the lock, and one id is lost",
-     "            if not lock_bounded(lock.fileno()):\n",
+     "            if not lock_bounded(lock_fd):\n",
      "            if False:\n",
      "test_two_writers_of_one_mark_keep_both_ids"),
     ("park-mark-lock-unbounded", "a seat holding the park mark's lock stops follow and request refresh",

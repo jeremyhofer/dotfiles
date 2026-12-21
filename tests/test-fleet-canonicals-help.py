@@ -37,7 +37,7 @@ def chk(cond, label, detail=""):
     assert cond, "%s: %s" % (label, detail) if detail != "" else label
 
 
-USAGE_SHA256 = "a5009d9365ed0bd7507a6b2f24412ed52fa2fd0c3f22096ba2bfb990ab150aff"
+USAGE_SHA256 = "afadee8ae506224f194b0309648dce25d40f4958dd933f71d639cd65f8c2a34d"
 
 
 def _help_run(*args):

@@ -65,7 +65,7 @@ order). Where the machine has a skill for alerts or for CI runs, use it for thos
 
   They replace the declared values for that start and nothing is saved, so the next start without them uses the
   declared ones. Only requesters in `request-override` may pass them (the default is `director-canonical`; the
-  config can add names), else the request is refused naming the key. A `resume` takes none. The audit line names each one. An audit line holds each id and name whole; an id or a name over 128 characters is refused, and its refusal's line alone holds the first 128, marked `id_cut` or `name_cut`.
+  config can add names), else the request is refused naming the key. A `resume` takes none. The audit line names each one, and holds each id and name whole. An id or a name over 128 characters is refused. Its refusal's line holds the first 128, marked `id_cut` or `name_cut`, and so does the line of a withdrawn file with such an id.
 - `request cancel <id|name>` withdraws a request the runner has not picked up. A second request for a seat that already
   has one queued is refused.
 - The runner refuses a stale request (older than 10 minutes), more actions for one seat per hour than

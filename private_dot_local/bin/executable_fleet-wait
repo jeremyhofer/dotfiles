@@ -123,7 +123,7 @@ the mark's offset, at the start too (a park served while no wait was armed is on
 Each line the mark's ids lack wakes it, and is marked only after the line is printed. An audit
 shorter than the offset is a new one, read from its head. A mark with no offset (none yet, or one
 that does not parse) starts at the audit's end. A mark file over 256 KiB cannot be read: it gets one
-stderr line and is rewritten with only the id just marked and no offset, so that wait starts at the
+stderr line and is rewritten with no ids and the audit's end as its offset, so that wait starts at the
 audit's end, and a park served since the last wait is not woken on.
 
 The mark is written under an flock on .park-marks.lock beside it, which `follow` and `request
@@ -144,6 +144,7 @@ seat's context with (each overridden by FLEET_CONTEXT_HIGH_PCT and FLEET_CONTEXT
 """
 from __future__ import annotations
 
+import errno
 import fcntl
 import json
 import os
@@ -383,6 +384,27 @@ def park_entry(raw: bytes, cutoff: float) -> tuple[str, str] | None:
     return None
 
 
+def open_mark_lock(folder: Path) -> int:
+    """The park mark's lock file in FOLDER, as a descriptor: opened without following a symlink
+    (O_NOFOLLOW), without blocking (O_NONBLOCK, so a FIFO planted under its name never hangs the open)
+    and without truncating, then refused unless it is a regular file. The requester folder is the
+    seat's own, so the name may be a link or a FIFO it planted. A refusal says so on stderr and raises
+    OSError; the wait then keeps no mark."""
+    path = folder / PARK_MARK_LOCK
+    fd = -1
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(errno.EPERM, "not a regular file")
+        return fd
+    except OSError as exc:
+        if fd >= 0:
+            os.close(fd)
+        why = "it is a symlink" if exc.errno == errno.ELOOP else exc.strerror
+        print(f"fleet-wait: refusing the park mark lock {path}: {why}", file=sys.stderr)
+        raise
+
+
 def lock_bounded(fd: int, seconds: float = LOCK_WAIT) -> bool:
     """Take an exclusive flock on FD, retrying for SECONDS at most: True once held. flock needs no
     write access, so a seat that can read the lock file can hold it; the wait never blocks unbounded."""
@@ -538,7 +560,7 @@ class Watch:
         _ids, offset, over = self.read_park_mark()
         if over:
             print(f"fleet-wait: the park mark {self.park_folder / PARK_MARK} is over {PARK_MARK_READ_MAX // 1024} "
-                  "KiB; rewriting it with only the new id and no offset", file=sys.stderr)
+                  "KiB; rewriting it with the audit's end as its offset and no ids", file=sys.stderr)
         if offset is not None:
             self.park_offset = offset
         self.mark_kept = self.write_park_mark(set(), self.park_offset, replace=over)
@@ -574,8 +596,9 @@ class Watch:
         held lock skips the write. REPLACE drops the ids already there. The mark keeps the newest
         PARK_MARK_KEEP. False when it cannot be written."""
         try:
-            with open(self.park_folder / PARK_MARK_LOCK, "a") as lock:
-                if not lock_bounded(lock.fileno(), wait):
+            lock_fd = open_mark_lock(self.park_folder)
+            try:
+                if not lock_bounded(lock_fd, wait):
                     if not wait:
                         return True
                     print(f"fleet-wait: the park mark in {self.park_folder} was locked by another process for "
@@ -586,6 +609,8 @@ class Watch:
                 tmp = path.with_name(f".{path.name}.{os.getpid()}.{os.urandom(4).hex()}.tmp")
                 tmp.write_text(json.dumps({"offset": offset, "ids": keep}), encoding="utf-8")
                 os.replace(tmp, path)
+            finally:
+                os.close(lock_fd)
             self.park_saved = offset
             return True
         except (OSError, TypeError):

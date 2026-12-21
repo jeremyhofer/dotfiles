@@ -8,6 +8,7 @@ config), and the CI read is a stub (FLEET_WAIT_CI_CMD), so nothing touches the m
 state or the CI node. fleet-wait runs as a subprocess, the way a session meets it: each event case
 starts a wait, waits for its first line (the baseline is taken by then), plants one change, and
 expects the wait to end on it well before its heartbeat."""
+import contextlib
 import fcntl
 import importlib.machinery
 import importlib.util
@@ -463,7 +464,7 @@ def test_a_linked_requester_folder_keeps_no_mark(fl):
         and json.loads((elsewhere / "park-marks.json").read_text()) == {"offset": 0, "ids": []}
 
 
-def test_an_over_cap_mark_is_said_and_rewritten_with_only_the_new_id_and_no_offset(fl):
+def test_an_over_cap_mark_is_said_and_rewritten_with_the_audits_end_as_its_offset_and_no_ids(fl):
     reader_folder(fl)
     mark = fl.tmp / "requests" / "alpha-canonical" / "park-marks.json"
     mark.write_text(json.dumps({"offset": 0, "ids": ["r-%07d" % i for i in range(40000)]}))
@@ -471,9 +472,41 @@ def test_an_over_cap_mark_is_said_and_rewritten_with_only_the_new_id_and_no_offs
     park_result(fl, "r-cap", result=False)
     out, err = p.communicate(timeout=8)
     assert (p.returncode, out.decode().strip()) == (0, "event " + PARK_LINE), (out, err)
-    assert err.decode().count("is over 256 KiB; rewriting it with only the new id and no offset") == 1, err.decode()
+    assert err.decode().count("is over 256 KiB; rewriting it with the audit's end as its offset and no ids") == 1, err.decode()
     doc = json.loads(mark.read_text())
     assert doc["ids"] == ["r-cap"] and mark.stat().st_size < 1024, doc
+
+
+def _lock_refused(fl, make, tmp_target=None):
+    """One wait with the mark's lock name made by MAKE(path): it ends within 8 s, keeps no mark, and
+    tmp_target (a link's target) is never made."""
+    reader_folder(fl)
+    lock = fl.tmp / "requests" / "alpha-canonical" / ".park-marks.lock"
+    make(lock)
+    p = subprocess.Popen([str(TOOL), "--heartbeat", "1s", "--interval", "0.2s", "--once"],
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=dict(os.environ),
+                         start_new_session=True)
+    try:
+        out, err = p.communicate(timeout=8)
+    except subprocess.TimeoutExpired:
+        with contextlib.suppress(OSError):
+            os.close(os.open(lock, os.O_WRONLY | os.O_NONBLOCK))
+        os.killpg(p.pid, signal.SIGKILL)
+        p.communicate(timeout=10)
+        pytest.fail("the wait did not end within 8 s: it blocked opening the mark's lock")
+    assert not (lock.parent / "park-marks.json").exists(), "a mark was written under a refused lock"
+    if tmp_target is not None:
+        assert not tmp_target.exists(), "the lock's link was followed"
+    return out.decode(), err.decode()
+
+
+def test_a_symlinked_mark_lock_is_refused_by_the_wait(fl):
+    target = fl.tmp / "mark-lock-target"
+    _lock_refused(fl, lambda lock: lock.symlink_to(target), target)
+
+
+def test_a_fifo_as_the_mark_lock_does_not_block_the_wait(fl):
+    _lock_refused(fl, os.mkfifo)
 
 
 def test_an_unresolved_reader_wakes_once_on_a_park_and_never_at_the_start(fl, monkeypatch):

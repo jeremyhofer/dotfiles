@@ -455,8 +455,8 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     resume it follows the wake's prompt ("Message from <requester>:"). --message-file
                     reads the text from a file when the request is made (not with --message). An order
                     the start cannot deliver is reported as NOT delivered. It is recorded in the request
-                    and its result; its audit line keeps its first 128 characters, as it keeps every
-                    field it copies from a request. --handoff (init only) is stored as an absolute path
+                    and its result; its audit line keeps its first 128 characters, as it keeps each
+                    free-text field it copies from a request (never an id or a name). --handoff (init only) is stored as an absolute path
                     and run as `init --up --handoff <path>`, which makes its own checks on the file;
                     it too is recorded in the request, its result and (its first 128 characters) its
                     audit line.
