@@ -91,6 +91,24 @@ Apply adds these files under `~/.claude/skills/`:
 
 ---
 
+## 2026-12-21 (three long skill pages now keep their detail in reference files; nothing to do)
+
+No private-layer change. The skills `working-with-nx`, `claude-config-layers` and
+`claude-context-probe` load a shorter page. Evidence, incidents and rare cases moved to
+`references/` files, and each page says when to read each one. Added:
+
+- `dot_claude/skills/working-with-nx/references/cache-and-graph.md`
+- `dot_claude/skills/working-with-nx/references/sockets-and-sandbox.md`
+- `dot_claude/skills/working-with-nx/references/inputs-and-gates.md`
+- `dot_claude/skills/working-with-nx/references/measuring-and-plugins.md`
+- `dot_claude/skills/claude-config-layers/references/settings-files.md`
+- `dot_claude/skills/claude-config-layers/references/subdirectory-sessions.md`
+- `dot_claude/skills/claude-config-layers/references/env-removal.md`
+- `dot_claude/skills/claude-config-layers/references/refusals.md`
+- `dot_claude/skills/claude-context-probe/references/fleet-checks.md`
+
+---
+
 ## 2026-12-21 (Linux: `machine-snapshot` counts sandboxed CPU once; its totals fall, and so can a session's `peak`)
 
 - No action. From the first sample after the apply, `now`, `since` and `between` show lower totals on
