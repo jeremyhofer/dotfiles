@@ -514,6 +514,44 @@ refresh at the next natural boundary, high means park at the end of the current 
 critical means park now. The director's sweep acts on these words. The flags are advisory: they do
 not change `status`'s exit code.
 
+A park can be wrong: a parking hook that reads the wrong window parks a seat far below the watch
+level. So before a refresh, `follow` and `request refresh` weigh four signals for the seat:
+
+- (a) its context at park is under `park-early-pct` of its window (default: the watch level),
+  read from the same snapshot and window as `status`;
+- (b) its session lasted under `park-short-minutes` (15), from its transcript's first entry to its
+  last reply;
+- (c) (b) holds now and held on the seat's last refresh the runner served, read from its audit
+  line. A last refresh with no measure means no (c). A refresh typed in a terminal is not in the
+  audit;
+- (d) its handoff says it parked at the context gate, while the snapshot puts it under
+  `context-watch-pct`.
+
+Two signals print one line, for example
+`PARK LOOKS WRONG: <seat>: (a) 84k of 1000k, under 20%; (d) the park text names the context gate`.
+(c) holds only with (b), and (d) only under the watch level. So the line prints for (a) with (b),
+for (a) or (b) with gate text, or for (b) on two refreshes running. It prints once the request is
+queued, so a refused request prints none.
+
+The measure is kept in `<id>.park.json` beside the request, never in the request. A runner not yet
+updated then serves the refresh and ignores the file. It never prunes the file either, so one stays
+until a runner of this version prunes it at the retention age. A runner of this version reads each
+sidecar before any request in the pass runs. It reads a regular file of at most 4 KiB, and any other
+counts as none. It copies a valid one into a served result and its audit line; a refused request
+carries no line. A request file goes through the same bounded reader. One that is not a regular
+file, is over 4 MiB or does not parse is refused as malformed, and the pass goes on. The refresh
+goes ahead.
+
+`fleet-wait` reads park lines from the audit, which only the runner writes, never from result
+files, which each seat writes in its own folder. It wakes once for each park. The mark of what it
+has seen is `park-marks.json` in the reader's own requester folder, written under an flock.
+`follow` and `request refresh` mark the line they printed there too. Where the session's name
+resolves to no requester folder, or its mark cannot be written, it wakes only on a park served
+during the wait. A source that cannot be read leaves its signal absent, and a fault in the check
+leaves every signal absent. A stale snapshot leaves (a), (b) and (d) absent. A seat with no
+recorded park has no (c). A handoff that `--stub` wrote is not weighed.
+`FLEET_PARK_EARLY_PCT` and `FLEET_PARK_SHORT_MINUTES` override the two keys.
+
 `status` also appends a live seat's Claude Code build, `claude 2.1.319`, read from the `version`
 field of each of its processes' records in `~/.claude/sessions/` (undocumented, read as the rest of
 those records are), and `VERSION-DIFFERS (installed 2.1.332: refresh it)` when it is not the build

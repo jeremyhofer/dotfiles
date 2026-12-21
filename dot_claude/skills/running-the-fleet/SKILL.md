@@ -56,6 +56,7 @@ order). Where the machine has a skill for alerts or for CI runs, use it for thos
 - **`request refresh` places the seat's staged handoffs first** (`place --seat <seat>`, in your session), as `follow`
   does. Run no `place` after it. If the placement fails, the request is still written and its output says NOT
   PLACED. The refresh then starts from the staged copy, so place that one by hand. The runner places nothing.
+- **`request refresh` weighs whether the park looks wrong**, as `follow` does (section 3). It never refuses.
 - **A setting for one launch** goes in three flags of `request up` or `request refresh`.
   - `--model <tier>`: `haiku`, `sonnet`, `opus` or `fable`, or a model the record declares.
   - `--effort <level>`: `low`, `medium`, `high` or `xhigh`.
@@ -115,6 +116,17 @@ order). Where the machine has a skill for alerts or for CI runs, use it for thos
   not staged. The refusal names the word and the line. A real word that the spelling check refuses, such as a file
   name, passes when its line ends with `<!-- codespell:ignore <word> -->`. The seat cannot edit the word list.
 - `fleet-canonicals handoff --check <seat>` prints `READY` or the refusal a refresh would print. It changes nothing.
+- **Before a refresh, `follow` weighs whether the park looks wrong.** It reads four signals for the seat:
+  - (a) its context is under `park-early-pct` of its window, from the snapshot `status` reads;
+  - (b) its session lasted under `park-short-minutes` (15);
+  - (c) (b) holds, and held on the seat's last refresh in the audit (a refresh typed in a terminal is not there);
+  - (d) its handoff says it parked at the context gate, under the watch level.
+
+  Two signals print `PARK LOOKS WRONG: <seat>: <each signal>`: (a) with (b), (a) or (b) with gate text, or (b) on two
+  refreshes running. The refresh goes ahead. A served refresh's audit line carries the line, and `fleet-wait` wakes on
+  it once. When you see it, read the seat's handoff and its
+  context. A parking hook that reads the wrong window parks every seat early, so check the hook before the next
+  park. A signal whose source cannot be read counts as absent.
 - Skill `parking-and-handoff` has the rest.
 
 ## 4. Stop work, and end a stop
@@ -137,7 +149,9 @@ report. A seat or tool that the stop does not reach keeps working.
   one-hour prompt cache has expired rewrites the whole context.
 - It exits at the earliest of the deadline or a change in the fleet, one line for each reason: a request result, a timing-slot
   request waiting on a free slot, a staged handoff, a seat that was live and is gone, a seat that passed a context level, new
-  alerts, an alerts copy that stopped or can't be read, a snapshot gone stale, and with `--ci` a CI run. Its first line says what it watches and what it does not.
+  alerts, an alerts copy that stopped or can't be read, a snapshot gone stale, and with `--ci` a CI run.
+  It also exits on a park that looks wrong (section 3), once for each park. Its first line says what it watches and
+  what it does not.
 - A line that says a seat is at a percent of its context means: ask that seat to park, if it isn't parking.
 - On each wake, read its lines, sweep what they name, then arm the next one. Keep one armed at a time, and stop it
   (`TaskStop`) before you park or refresh. `fleet-wait --armed` lists what is armed.

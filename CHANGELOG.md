@@ -381,6 +381,53 @@ the step above, after the apply has finished. No private layer has to change.
 
 ---
 
+## 2026-12-20 (fleet-canonicals: `follow` and `request refresh` warn when a park looks wrong; fleet-wait wakes on the warning; nothing to do)
+
+No private-layer change. A parking hook measured context against the wrong window. It parked seats
+at about 84k tokens of a 1000k window, and each was refreshed with no warning. Before a
+refresh, `follow` and `request refresh` now weigh four signals for the seat:
+
+- (a) context under `park-early-pct` of its window (default: the watch level), read as `status` reads it;
+- (b) a session under `park-short-minutes` (15);
+- (c) (b) now, and (b) on the seat's last refresh in the audit;
+- (d) a handoff that says it parked at the context gate while under the watch level.
+
+Two signals print one `PARK LOOKS WRONG: <seat>: ...` line: (a) with (b), (a) or (b) with gate
+text, or (b) on two refreshes running. It prints once the request is queued. The refresh still goes
+ahead; nothing refuses.
+
+The measure is kept in a sidecar, `<id>.park.json`, beside the request. The request's own fields
+are unchanged. A runner of this version reads each sidecar before the pass runs any request. It
+copies a valid one into a served result and its audit line. A refused request carries no line.
+
+An older runner ignores the file and serves the refresh. So the runner and the requester need not
+update together. An older runner also never prunes the file; a runner of this version prunes it at
+the retention age.
+
+The runner now reads every request file and sidecar through one bounded reader. It takes only a
+regular file: up to 4 MiB for a request, 4 KiB for a sidecar. A request that fails this, or does
+not parse, is refused as malformed. The pass goes on to the rest.
+
+`fleet-wait` wakes on a served refresh's audit line once for each park. It no longer reads park
+lines from result files, which a seat can write. Its mark is `park-marks.json` in the reader's own
+requester folder. `follow` and `request refresh` mark the line they printed there. Where the
+session's name resolves to no requester folder, it wakes only on a park served during the wait. So
+it does where its mark cannot be written.
+
+A signal whose source cannot be read counts as absent. A handoff `--stub` wrote is not weighed. (c)
+needs a refresh served by this version, so the first park after an apply has none. A refresh typed
+in a terminal is not in the audit.
+
+The cost of (c) counting short sessions only: two early parks in a row no longer warn on their own.
+An early park with a park text that names the gate still warns, as (a) with (d).
+
+The check is the coordinator's provisional call under the human's request, and is reversible
+(`docs/reference/decisions.md`). The two keys sit in `~/.config/fleet-canonicals/config` beside
+`context-watch-pct`; a domain need set neither. No band value or default of a context setting
+changed.
+
+---
+
 ## 2026-12-21 (the nested-data guard skips a worktree; suites render from a copy; nothing to do)
 
 Nothing to do after the apply. `apply-suites.py pre` and `nested-data` no longer refuse an apply for

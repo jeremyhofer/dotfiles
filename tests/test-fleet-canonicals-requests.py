@@ -1235,6 +1235,574 @@ def test_contract_follow_dry_run_through_the_real_chain(fleet, monkeypatch):
     assert not fleet.queued(), "the dry run queued nothing"
 
 
+# ================================================================= park signals
+# Before a refresh, `follow` and `request refresh` weigh four signals for the seat: (a) its context is
+# under park-early-pct of its window; (b) the session that parked lasted under park-short-minutes;
+# (c) this park's (b) holds and the seat's last audited refresh recorded (b) too; (d) the park text
+# names the context gate while the snapshot reads under the watch level. Two print one line: (a) with
+# (b), (a) or (b) with gate text, or (b) on two refreshes running. The
+# measure rides in a sidecar beside the request (<id>.park.json), never in the request, and the runner
+# copies a valid one into a served result and its audit line. The refresh goes ahead either way.
+
+PARK_GATE_LINE = "Parked at 20% at the context gate, so the next session starts clean."
+PARK_AB = ("PARK LOOKS WRONG: alpha-canonical: (a) 84k of 1000k, under 20%; "
+           "(b) the session lasted 5 min, under 15 min")
+PARK_AD = "PARK LOOKS WRONG: alpha-canonical: (a) 84k of 1000k, under 20%; (d) the park text names the context gate"
+
+
+def _iso(epoch):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(epoch))
+
+
+def _park_snapshot(fleet, tokens, window=1000000, session="s-fw", name="alpha-canonical", ctx=None):
+    """A fresh snapshot naming the seat live, with its context as `snapshot` records it (or CTX, raw)."""
+    ctx = ctx if ctx is not None else {
+        "tokens": tokens, "window": window, "percent": round(100 * tokens / window, 1),
+        "windowSource": "measured", "sessionId": session, "at": _iso(time.time())}
+    fleet.snap.write_text(json.dumps({"version": 1, "takenAt": int(time.time()), "seats": {
+        name: {"state": "live", "why": "fixture", "listed": True, "pids": [], "sessionIds": [session],
+               "context": ctx}}}))
+
+
+def _short_session(fleet, session="s-short", minutes=5):
+    """A transcript whose first entry is MINUTES ago: a session that has run that long."""
+    lines = [{"type": "user", "message": {"role": "user", "content": "go"}, "timestamp": _iso(time.time() - 60 * minutes)},
+             {"type": "assistant", "message": {"role": "assistant", "stop_reason": "end_turn"},
+              "timestamp": _iso(time.time())}]
+    (fleet.transcripts / (session + ".jsonl")).write_text("".join(json.dumps(l) + "\n" for l in lines))
+
+
+def _with_gate_text(f, text=PARK_GATE_LINE):
+    f.write_text(f.read_text() + text + "\n")
+
+
+def _sidecar(fleet, rid):
+    """The park measure beside request RID, or None when there is none."""
+    hits = sorted(fleet.Q.glob("*/%s.park.json" % rid))
+    return json.loads(hits[0].read_text()) if hits else None
+
+
+def test_park_one_signal_alone_prints_nothing(fleet, monkeypatch):
+    # (a) alone: 84k of a 1000k window, a session that began long ago, a park text that names no gate.
+    _follow_setup(fleet, monkeypatch, LINE1)
+    _park_snapshot(fleet, 84000)
+    _answer(fleet, [DONE])
+    r = _follow(fleet, "alpha-canonical", "--as", HUB)
+    doc = _queued_doc(fleet)
+    side = _sidecar(fleet, doc["id"]) or {}
+    assert r.status == 0 and doc["verb"] == "refresh", "the refresh is queued: %s" % r
+    assert "PARK LOOKS WRONG" not in r.out and "park_looks_wrong" not in side, \
+        "one signal alone prints nothing and carries no line: %s %s" % (r.out, side)
+    assert side.get("park_early") is True and side.get("park_short") is False, \
+        "the sidecar records what was measured, for the next park's signal (c): %s" % side
+    assert not set(doc) & {"park_early", "park_short", "park_looks_wrong"}, \
+        "the request's own shape is unchanged: %s" % doc
+
+
+def test_park_two_signals_print_the_line_and_the_refresh_still_runs(fleet, monkeypatch):
+    # (a) and (b): 84k of 1000k, in a session five minutes old. Through `request refresh` and the runner.
+    _follow_setup(fleet, monkeypatch, LINE1)
+    _short_session(fleet)
+    _park_snapshot(fleet, 84000, session="s-short")
+    r = fleet.request("refresh", "alpha-canonical", "--reason", "parked", "--as", HUB)
+    assert r.status == 0 and PARK_AB in r.out, "two signals print the line, and the request is queued: %s" % r
+    doc = _queued_doc(fleet)
+    rid = doc["id"]
+    assert (_sidecar(fleet, rid) or {}).get("park_looks_wrong") == PARK_AB, "the sidecar carries the line"
+    # The fixture retakes no snapshot after the stop, so the refresh fails after it; a short wait keeps
+    # the test quick. What it shows is that the runner ran the refresh rather than refusing it.
+    monkeypatch.setenv("FLEET_REFRESH_SNAPSHOT_WAIT", "1")
+    fleet.serve()
+    res = fleet.result_doc(rid)
+    assert res.get("outcome") != "refused" and "stopping alpha-canonical" in res.get("output", "") \
+        and res.get("park_looks_wrong") == PARK_AB, \
+        "the runner serves the refresh and its result carries the line: %s" % res
+    (line,) = audit_for(fleet, rid)
+    assert line.get("park_looks_wrong") == PARK_AB and line.get("park_short") is True, \
+        "the audit line carries the line and the measures: %s" % line
+
+
+def _earlier_queue(fleet, monkeypatch, rev="5b70c80"):
+    """The queue as it stood before the sidecar existed, loaded from git, as a runner not yet updated.
+    A full clone has that commit, so failing to show it fails the test; only a shallow clone skips."""
+    rel = QUEUE_SRC.resolve().relative_to(HERE.parent)
+    p = subprocess.run(["git", "-C", str(HERE.parent), "show", "%s:%s" % (rev, rel.as_posix())],
+                       capture_output=True, text=True)
+    if p.returncode != 0:
+        shallow = subprocess.run(["git", "-C", str(HERE.parent), "rev-parse", "--is-shallow-repository"],
+                                 capture_output=True, text=True).stdout.strip()
+        if shallow == "true":
+            pytest.skip("a shallow clone lacks the earlier runner's commit %s: %s" % (rev, p.stderr.strip()))
+        pytest.fail("git cannot show the earlier runner at %s in a full clone: %s" % (rev, p.stderr.strip()))
+    old = fleet.T / "old-bin" / "executable_fleet-canonicals-queue"
+    old.parent.mkdir()
+    old.write_text(p.stdout)
+    return load_queue(old)
+
+
+def test_a_runner_that_predates_the_sidecar_serves_the_refresh_and_ignores_it(fleet, monkeypatch):
+    # A machine whose requester is updated before its runner: the request it writes must still be
+    # served, and the sidecar beside it neither served nor refused.
+    _follow_setup(fleet, monkeypatch, LINE1)
+    _short_session(fleet)
+    _park_snapshot(fleet, 84000, session="s-short")
+    r = fleet.request("refresh", "alpha-canonical", "--reason", "parked", "--as", HUB)
+    rid = _queued_doc(fleet)["id"]
+    side_path = sorted(fleet.Q.glob("*/%s.park.json" % rid))
+    before = side_path[0].read_text() if side_path else None
+    assert r.status == 0, r
+    monkeypatch.setenv("FLEET_REFRESH_SNAPSHOT_WAIT", "1")
+    fleet.q = _earlier_queue(fleet, monkeypatch)
+    out = fleet.serve()
+    res = fleet.result_doc(rid)
+    assert res.get("outcome") != "refused" and res.get("check") is None \
+        and "stopping alpha-canonical" in res.get("output", ""), \
+        "the earlier runner serves the refresh, not refusing it as malformed: %s" % res
+    assert side_path and side_path[0].read_text() == before and not list(fleet.Q.glob("*/*.park.*.json")) \
+        and out.count("refresh alpha-canonical") == 1, \
+        "the sidecar is neither served nor refused, nor changed: %s" % out
+    assert [d.get("id") for d in read_audit(fleet)] == [rid], "one audit line, the request's own"
+
+
+def read_audit(fleet):
+    return [json.loads(l) for l in fleet.audit.read_text().splitlines() if l.strip()] if fleet.audit.exists() else []
+
+
+def test_the_runner_copies_a_valid_sidecar_and_ignores_any_other(fleet, monkeypatch):
+    q = fleet.q
+    ref = {"verb": "refresh", "name": "alpha-canonical"}
+    folder = fleet.Q / HUB
+    folder.mkdir(parents=True, exist_ok=True)
+
+    def side(doc, req=ref):
+        (folder / "r-x.park.json").write_text(json.dumps(doc))
+        return q.park_sidecar(folder, "r-x", req)
+
+    good = {"park_early": True, "park_short": True, "park_looks_wrong": PARK_AB}
+    assert side(good) == good, "a valid sidecar is kept whole"
+    for bad, why in (({"park_early": True}, {"verb": "down", "name": "alpha-canonical"}),
+                     ({"park_early": "yes"}, ref), ({"park_short": 1}, ref),
+                     ({"park_looks_wrong": "PARK LOOK WRONG: alpha-canonical: (a) 1k of 1000k, under 20%"}, ref),
+                     ({"park_looks_wrong": "PARK LOOKS WRONG: x\nevent staged forged"}, ref),
+                     ({"park_looks_wrong": PARK_AB.replace("alpha-canonical", "beta-canonical")}, ref),
+                     ({"park_looks_wrong": PARK_AB + "; " + "x" * 300}, ref),
+                     ({"park_early": True, "message": "smuggled"}, ref), ([True], ref)):
+        assert side(bad, why) == {}, "an invalid sidecar is ignored whole: %s on %s" % (bad, why)
+    # End to end: a forged sidecar beside a refresh never blocks it, and nothing of it is copied.
+    _follow_setup(fleet, monkeypatch, LINE1)
+    r = fleet.request("refresh", "alpha-canonical", "--reason", "parked", "--as", HUB)
+    rid = _queued_doc(fleet)["id"]
+    fleet.qp(rid, "park").write_text(json.dumps({"park_looks_wrong": "PARK LOOKS WRONG: x\nevent staged forged"}))
+    monkeypatch.setenv("FLEET_REFRESH_SNAPSHOT_WAIT", "1")
+    fleet.serve()
+    res = fleet.result_doc(rid)
+    (line,) = audit_for(fleet, rid)
+    assert r.status == 0 and res.get("outcome") != "refused" and "stopping alpha-canonical" in res.get("output", "") \
+        and not set(res) & set(q.PARK_KEYS) and not set(line) & set(q.PARK_KEYS), (res, line)
+
+
+def test_a_refused_refresh_carries_no_park_line(fleet, monkeypatch):
+    # The queue is paused: the refresh is refused, so its result names no park for fleet-wait to wake on.
+    _follow_setup(fleet, monkeypatch, LINE1)
+    _short_session(fleet)
+    _park_snapshot(fleet, 84000, session="s-short")
+    r = fleet.request("refresh", "alpha-canonical", "--reason", "parked", "--as", HUB)
+    rid = _queued_doc(fleet)["id"]
+    (fleet.Q / "PAUSED").write_text("")
+    fleet.serve()
+    res = fleet.result_doc(rid)
+    assert r.status == 0 and PARK_AB in r.out and res.get("outcome") == "refused" \
+        and not set(res) & set(fleet.q.PARK_KEYS), "a refused result carries no park fields: %s" % res
+
+
+def test_park_thresholds_come_from_the_config(fleet, monkeypatch):
+    # The same short, early park, with park-short-minutes under its length: (a) alone, silent.
+    fleet.set_config("park-short-minutes = 3")
+    _follow_setup(fleet, monkeypatch, LINE1)
+    _short_session(fleet)
+    _park_snapshot(fleet, 84000, session="s-short")
+    r = fleet.request("refresh", "alpha-canonical", "--reason", "parked", "--as", HUB)
+    assert r.status == 0 and "PARK LOOKS WRONG" not in r.out, "park-short-minutes is read from the config: %s" % r
+    assert (_sidecar(fleet, _queued_doc(fleet)["id"]) or {}).get("park_short") is False
+    # And park-early-pct under the reading takes (a) away too.
+    fleet.set_config("park-early-pct = 5")
+    assert fleet.q.park_check("alpha-canonical", None)[1].get("park_early") is False
+
+
+def test_park_text_naming_the_gate_under_the_watch_level_is_caught(fleet, monkeypatch):
+    # The fault the check exists for: a park text saying the session parked at the context gate at
+    # "20%", where the snapshot `status` reads says 84k of 1000k (8.4%). `follow` printed the line, so it
+    # marks the park seen for its own session's fleet-wait.
+    f = _follow_setup(fleet, monkeypatch, LINE1)
+    _with_gate_text(f)
+    _park_snapshot(fleet, 84000)
+    _answer(fleet, [DONE])
+    r = _follow(fleet, "alpha-canonical", "--as", HUB)
+    assert r.status == 0 and PARK_AD in r.out, "follow prints the line and queues the refresh: %s" % r
+    rid = _queued_doc(fleet)["id"]
+    assert (_sidecar(fleet, rid) or {}).get("park_looks_wrong") == PARK_AD
+    mark = fleet.Q / HUB / "park-marks.json"
+    assert mark.is_file() and rid in json.loads(mark.read_text()), \
+        "follow marks the park it printed, for its own fleet-wait: %s" % (mark.read_text() if mark.exists() else "none")
+
+
+def test_park_text_naming_the_gate_at_the_watch_level_is_silent(fleet, monkeypatch):
+    # The control: the same park text where the snapshot reads 300k of 1000k, at the gate in truth.
+    f = _follow_setup(fleet, monkeypatch, LINE1)
+    _with_gate_text(f)
+    _park_snapshot(fleet, 300000)
+    _answer(fleet, [DONE])
+    r = _follow(fleet, "alpha-canonical", "--as", HUB)
+    assert r.status == 0 and "PARK LOOKS WRONG" not in r.out, "a park at the gate in truth prints nothing: %s" % r
+
+
+def test_park_text_saying_it_did_not_park_at_the_gate_is_not_d(fleet, monkeypatch):
+    # A negated sentence is not the gate: (a) alone, silent.
+    f = _follow_setup(fleet, monkeypatch, LINE1)
+    _with_gate_text(f, "Parked for the usage window, not at the context gate.")
+    _park_snapshot(fleet, 84000)
+    r = fleet.request("refresh", "alpha-canonical", "--reason", "parked", "--as", HUB)
+    assert r.status == 0 and "PARK LOOKS WRONG" not in r.out, "a negated gate sentence is not (d): %s" % r
+    assert not fleet.q.park_text_names_gate(f)
+
+
+def test_park_two_short_sessions_in_a_row_are_signal_c(fleet, monkeypatch):
+    # The seat's previous park (its served refresh's audit line) was short too: (b) and (c).
+    fleet.add_audit(at=int(time.time()) - 600, id="r-prev", verb="refresh", name="alpha-canonical",
+                    requester=HUB, outcome="done", check=None, park_short=True, park_early=False)
+    _follow_setup(fleet, monkeypatch, LINE1)
+    _short_session(fleet)
+    _park_snapshot(fleet, 300000, session="s-short")
+    r = fleet.request("refresh", "alpha-canonical", "--reason", "parked", "--as", HUB)
+    assert r.status == 0 and ("PARK LOOKS WRONG: alpha-canonical: (b) the session lasted 5 min, under 15 min; "
+                              "(c) its last two sessions were both short") in r.out, r
+
+
+def test_park_two_early_parks_in_a_row_neither_short_print_nothing(fleet, monkeypatch):
+    # (c) counts short sessions only: an early park after an early park, both long, is (a) alone.
+    fleet.add_audit(at=int(time.time()) - 600, id="r-prev", verb="refresh", name="alpha-canonical",
+                    requester=HUB, outcome="done", check=None, park_short=False, park_early=True)
+    _follow_setup(fleet, monkeypatch, LINE1)
+    _park_snapshot(fleet, 84000)
+    r = fleet.request("refresh", "alpha-canonical", "--reason", "parked", "--as", HUB)
+    assert r.status == 0 and "PARK LOOKS WRONG" not in r.out, "two early parks in a row are not (c): %s" % r
+
+
+def test_park_unreadable_sources_count_as_absent(fleet, monkeypatch):
+    # No readable snapshot, no transcript, no audit: no signal, no line, and no failure.
+    _follow_setup(fleet, monkeypatch, LINE1)
+    fleet.snap.write_text("not json")
+    line, fields = fleet.q.park_check("alpha-canonical", None)
+    assert line == "" and fields == {}, (line, fields)
+
+
+@pytest.mark.parametrize("ctx", [
+    '{"tokens": 84000, "window": 1000000, "percent": NaN, "sessionId": "s-x"}',
+    '{"tokens": Infinity, "window": 1000000, "percent": 8.4, "sessionId": "s-x"}',
+    '{"tokens": 84000, "window": Infinity, "percent": 8.4, "sessionId": "s-x"}',
+    '{"tokens": 84000, "window": 1000000, "percent": "8.4", "sessionId": "s-x"}',
+    '{"tokens": 84000, "window": 0, "percent": 8.4, "sessionId": "s-x"}'])
+def test_park_a_snapshot_value_that_is_no_number_counts_as_absent(fleet, monkeypatch, ctx):
+    _follow_setup(fleet, monkeypatch, LINE1)
+    fleet.snap.write_text('{"version": 1, "takenAt": %d, "seats": {"alpha-canonical": {"state": "live", '
+                          '"sessionIds": ["s-x"], "context": %s}}}' % (int(time.time()), ctx))
+    line, fields = fleet.q.park_check("alpha-canonical", None)
+    assert line == "" and "park_early" not in fields, (line, fields)
+
+
+def test_park_a_fault_in_the_check_never_stops_the_refresh(fleet, monkeypatch):
+    _follow_setup(fleet, monkeypatch, LINE1)
+
+    def boom(*_a, **_k):
+        raise RuntimeError("a fault in the measure")
+    monkeypatch.setattr(fleet.q, "park_check", boom)
+    r = fleet.request("refresh", "alpha-canonical", "--reason", "parked", "--as", HUB)
+    doc = _queued_doc(fleet)
+    assert r.status == 0 and doc["verb"] == "refresh" and _sidecar(fleet, doc["id"]) is None, \
+        "the refresh is queued with every signal absent: %s" % r
+
+
+def test_park_a_stubbed_refresh_leaves_no_record(fleet, monkeypatch):
+    # `--stub` never passes the queue, so no park measure is written for one.
+    _follow_setup(fleet, monkeypatch, LINE1)
+    _short_session(fleet)
+    _park_snapshot(fleet, 84000, session="s-short")
+    r = fleet.request("refresh", "alpha-canonical", "--stub", "--reason", "x", "--as", HUB)
+    assert r.status != 0 and not fleet.queued() and not list(fleet.Q.glob("*/*.park.json")), r
+    # And a refresh whose park text is the handoff `--stub` generated: that seat wrote no park, so it is
+    # not weighed and gets no sidecar.
+    f = _follow_setup(fleet, monkeypatch, LINE1)
+    f.write_text("# Handoff -- alpha-canonical, STUB (now)\n\nGenerated by `fleet-canonicals --stub`. "
+                 "**No substantive handoff was written for the\n" + PARK_GATE_LINE + "\n")
+    r = fleet.request("refresh", "alpha-canonical", "--reason", "parked", "--as", HUB)
+    rid = _queued_doc(fleet)["id"]
+    assert r.status == 0 and "PARK LOOKS WRONG" not in r.out and _sidecar(fleet, rid) is None, r
+
+
+def test_park_a_staged_early_refresh_warns(fleet, monkeypatch):
+    # A seat that staged its park and is refreshed before the hub placed it: the staged text is read.
+    f = _follow_setup(fleet, monkeypatch, LINE1, staged=True)
+    _with_gate_text(f)
+    _park_snapshot(fleet, 84000)
+    r = fleet.request("refresh", "alpha-canonical", "--reason", "parked", "--as", HUB)
+    rid = _queued_doc(fleet)["id"]
+    assert r.status == 0 and PARK_AD in r.out and (_sidecar(fleet, rid) or {}).get("park_looks_wrong") == PARK_AD, r
+
+
+def test_a_down_request_carries_no_park_signals(fleet, monkeypatch):
+    _follow_setup(fleet, monkeypatch, LINE1)
+    _short_session(fleet)
+    _park_snapshot(fleet, 84000, session="s-short")
+    r = fleet.request("down", "alpha-canonical", "--reason", "done", "--as", HUB)
+    doc = _queued_doc(fleet)
+    assert r.status == 0 and "PARK LOOKS WRONG" not in r.out and _sidecar(fleet, doc["id"]) is None, (r, doc)
+
+
+def test_the_earlier_runner_missing_from_a_full_clone_fails_rather_than_skips(fleet, monkeypatch):
+    if subprocess.run(["git", "-C", str(HERE.parent), "rev-parse", "--is-shallow-repository"],
+                      capture_output=True, text=True).stdout.strip() != "false":
+        pytest.skip("only a full clone can show that a missing commit fails")
+    try:
+        _earlier_queue(fleet, monkeypatch, rev="0000000000000000000000000000000000000000")
+    except pytest.fail.Exception:
+        return
+    except pytest.skip.Exception:
+        pytest.fail("a full clone that cannot show the earlier runner skipped the test instead of failing it")
+    pytest.fail("a commit that does not exist loaded a runner")
+
+
+# ---- park: what the runner reads, and how it reads it
+DEEP = "[" * 1000000 + "]" * 1000000   # nested past the parser's depth: json.loads raises RecursionError
+
+
+def _release(paths):
+    """Open each FIFO for writing and close it, so a reader blocked opening one gets an end of file."""
+    for f in paths:
+        try:
+            os.close(os.open(f, os.O_WRONLY | os.O_NONBLOCK))
+        except OSError:
+            pass
+
+
+def _serve_bounded(fleet, fifos=(), timeout=30):
+    """One runner pass in a thread, bounded: a pass that has not ended after TIMEOUT seconds fails the
+    test, after any FIFO it may be blocked on is released so that the thread ends."""
+    box = {}
+
+    def run():
+        try:
+            box["r"] = fleet.call(fleet.q.cmd_serve, [])
+        except BaseException as e:      # noqa: BLE001 -- raised again below, in the test's thread
+            box["e"] = e
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    t.join(timeout)
+    hung = t.is_alive()
+    while t.is_alive():
+        _release(fifos)
+        t.join(1)
+    assert not hung, "the runner pass did not end within %ss: it blocked on a FIFO" % timeout
+    if "e" in box:
+        raise box["e"]
+    assert box["r"].status == 0, box["r"]
+    return box["r"].out
+
+
+def _queued_refresh(fleet, monkeypatch):
+    _follow_setup(fleet, monkeypatch, LINE1)
+    _short_session(fleet)
+    _park_snapshot(fleet, 84000, session="s-short")
+    r = fleet.request("refresh", "alpha-canonical", "--reason", "parked", "--as", HUB)
+    assert r.status == 0, r
+    monkeypatch.setenv("FLEET_REFRESH_SNAPSHOT_WAIT", "1")
+    return _queued_doc(fleet)["id"]
+
+
+def test_a_nested_sidecar_never_stops_the_result_or_the_audit_line(fleet, monkeypatch):
+    rid = _queued_refresh(fleet, monkeypatch)
+    fleet.qp(rid, "park").write_text(DEEP)
+    _serve_bounded(fleet)
+    res = fleet.result_doc(rid)
+    assert res.get("outcome") != "refused" and "stopping alpha-canonical" in res.get("output", "") \
+        and not set(res) & set(fleet.q.PARK_KEYS), "the refresh is served, with no park fields: %s" % res
+    assert len(audit_for(fleet, rid)) == 1, "its audit line is written, so the rate limits count it"
+
+
+def test_a_fifo_sidecar_never_hangs_the_runner(fleet, monkeypatch):
+    rid = _queued_refresh(fleet, monkeypatch)
+    side = fleet.qp(rid, "park")
+    side.unlink()
+    os.mkfifo(side)
+    _serve_bounded(fleet, [side])
+    res = fleet.result_doc(rid)
+    assert res.get("outcome") != "refused" and not set(res) & set(fleet.q.PARK_KEYS), res
+    assert len(audit_for(fleet, rid)) == 1
+
+
+def _other_request(fleet):
+    fleet.plant("r-other", "up", "gamma-canonical", "gamma-canonical")
+    return "r-other"
+
+
+def test_a_nested_request_is_refused_and_the_pass_goes_on(fleet, monkeypatch):
+    _follow_setup(fleet, monkeypatch, LINE1)
+    other = _other_request(fleet)
+    fleet.qp("r-deep", "request", HUB).write_text(DEEP)
+    _serve_bounded(fleet)
+    res = fleet.result_doc("r-deep")
+    assert res.get("outcome") == "refused" and res.get("check") == "shape", \
+        "a request nested past the parser's depth is refused as malformed: %s" % res
+    assert len(audit_for(fleet, "r-deep")) == 1 and fleet.result_doc(other).get("outcome"), \
+        "it has an audit line, and the other request in the pass has its result"
+
+
+def test_a_fifo_request_is_refused_and_the_pass_goes_on(fleet, monkeypatch):
+    _follow_setup(fleet, monkeypatch, LINE1)
+    other = _other_request(fleet)
+    fifo = fleet.qp("r-fifo", "request", HUB)
+    os.mkfifo(fifo)
+    _serve_bounded(fleet, [fifo])
+    res = fleet.result_doc("r-fifo")
+    assert res.get("outcome") == "refused" and res.get("check") == "shape", res
+    assert len(audit_for(fleet, "r-fifo")) == 1 and fleet.result_doc(other).get("outcome")
+
+
+def test_an_oversized_request_is_refused(fleet, monkeypatch):
+    _follow_setup(fleet, monkeypatch, LINE1)
+    fleet.qp("r-big", "request", HUB).write_text(json.dumps(
+        {"id": "r-big", "time": int(time.time()), "verb": "up", "name": "gamma-canonical", "reason": "x" * (5 << 20),
+         "requester": HUB}))
+    _serve_bounded(fleet)
+    assert fleet.result_doc("r-big").get("check") == "shape"
+
+
+def test_a_nested_mark_never_stops_follow_marking_its_park(fleet, monkeypatch):
+    # Where the mark is now, and where it was kept before it moved to the requester's own folder.
+    folder = fleet.Q / HUB
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "park-marks.json").write_text(DEEP)
+    (fleet.state / "park-marks").mkdir(parents=True, exist_ok=True)
+    (fleet.state / "park-marks" / ("fleet-wait.%s.json" % HUB)).write_text(DEEP)
+    fleet.q.mark_park_seen(HUB, "r-1")
+    assert json.loads((folder / "park-marks.json").read_text()) == ["r-1"]
+
+
+def test_two_writers_of_one_mark_keep_both_ids(fleet, monkeypatch):
+    # Each writer is slowed between reading the mark and renaming its new copy over it: without the
+    # lock, the second reads the mark before the first replaced it, and one id is lost.
+    folder = fleet.Q / HUB
+    folder.mkdir(parents=True, exist_ok=True)
+    real = os.replace
+
+    def slow(a, b, *k, **kw):
+        time.sleep(0.3)
+        return real(a, b, *k, **kw)
+    monkeypatch.setattr(fleet.q.os, "replace", slow)
+    ts = [threading.Thread(target=fleet.q.mark_park_seen, args=(HUB, "r-%d" % i)) for i in range(2)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join(10)
+    monkeypatch.setattr(fleet.q.os, "replace", real)
+    mark = folder / "park-marks.json"
+    assert mark.is_file() and json.loads(mark.read_text()) == ["r-0", "r-1"], \
+        mark.read_text() if mark.exists() else "no mark"
+
+
+def test_request_refresh_marks_the_park_it_printed(fleet, monkeypatch):
+    rid = _queued_refresh(fleet, monkeypatch)
+    mark = fleet.Q / HUB / "park-marks.json"
+    assert mark.is_file() and rid in json.loads(mark.read_text()), \
+        "request refresh marks the park it printed, as follow does"
+
+
+def test_the_park_line_is_printed_only_once_the_request_is_queued(fleet, monkeypatch):
+    _queued_refresh(fleet, monkeypatch)
+    r = fleet.request("refresh", "alpha-canonical", "--reason", "again", "--as", HUB)
+    assert r.status != 0 and "already queued" in r.out and "PARK LOOKS WRONG" not in r.out, \
+        "a request refused as pending prints no park line: %s" % r
+
+
+def test_a_sidecar_that_cannot_be_written_is_said_and_the_refresh_still_queued(fleet, monkeypatch):
+    _follow_setup(fleet, monkeypatch, LINE1)
+    _short_session(fleet)
+    _park_snapshot(fleet, 84000, session="s-short")
+    real = fleet.q.write_atomic
+
+    def refuse(path, doc, *a, **k):
+        if str(path).endswith(".park.json"):
+            raise PermissionError(13, "Permission denied")
+        return real(path, doc, *a, **k)
+    monkeypatch.setattr(fleet.q, "write_atomic", refuse)
+    r = fleet.request("refresh", "alpha-canonical", "--reason", "parked", "--as", HUB)
+    doc = _queued_doc(fleet)
+    assert r.status == 0 and doc["verb"] == "refresh" and _sidecar(fleet, doc["id"]) is None, r
+    assert r.out.count("this park was not weighed for the record") == 1 and "Permission denied" in r.out, r.out
+
+
+def test_prune_removes_an_old_orphan_sidecar_and_keeps_a_young_one(fleet):
+    folder = fleet.Q / HUB
+    folder.mkdir(parents=True, exist_ok=True)
+    old, young = folder / "r-old.park.json", folder / "r-young.park.json"
+    for f in (old, young):
+        f.write_text(json.dumps({"park_early": True}))
+    t = int(time.time())
+    os.utime(old, (t - fleet.q.RETAIN_SECONDS - 60,) * 2)
+    fleet.q.prune(t)
+    assert not old.exists() and young.exists()
+
+
+def test_park_c_compares_with_the_last_audited_refresh_not_the_last_measured_one(fleet, monkeypatch):
+    # 30 days ago a short refresh; yesterday a refresh with no measure; now a short one. The last refresh
+    # recorded no (b), so this is (b) alone: no (c), and no line.
+    t = int(time.time())
+    fleet.add_audit(at=t - 30 * 86400, id="r-30d", verb="refresh", name="alpha-canonical", requester=HUB,
+                    outcome="done", check=None, park_short=True, park_early=False)
+    fleet.add_audit(at=t - 86400, id="r-1d", verb="refresh", name="alpha-canonical", requester=HUB,
+                    outcome="done", check=None)
+    _follow_setup(fleet, monkeypatch, LINE1)
+    _short_session(fleet)
+    _park_snapshot(fleet, 300000, session="s-short")
+    line, fields = fleet.q.park_check("alpha-canonical", None)
+    assert line == "" and fields.get("park_short") is True, (line, fields)
+
+
+@pytest.mark.parametrize("text,gate", [
+    ("No blockers. Parked at the context gate.", True),
+    ("I didn't finish the port, so I parked at the context gate.", True),
+    ("Next session: park at the context gate (20%).", False),
+    ("Park at the context gate, as the watch level says.", False),
+    ("Parked for the usage window, not at the context gate.", False)])
+def test_park_gate_text_is_a_past_park_negated_only_where_bound_to_it(fleet, text, gate):
+    f = fleet.T / "gate.md"
+    f.write_text("# Park\n\n" + text + "\n")
+    assert fleet.q.park_text_names_gate(f) is gate, text
+
+
+@pytest.mark.parametrize("ctx,cfg,keep", [
+    # A negative token count: (a) is dropped, (b) is kept.
+    ({"tokens": -5000, "window": 1000000, "percent": 8.4}, "", {"park_short": True}),
+    # park-early-pct over 999: (a) is dropped, (b) is kept.
+    ({"tokens": 84000, "window": 1000000, "percent": 8.4}, "park-early-pct = 1000", {"park_short": True})])
+def test_park_one_bad_value_drops_only_the_signal_it_feeds(fleet, monkeypatch, ctx, cfg, keep):
+    if cfg:
+        fleet.set_config(cfg)
+    _follow_setup(fleet, monkeypatch, LINE1)
+    _short_session(fleet)
+    _park_snapshot(fleet, 0, session="s-short", ctx=dict(ctx, sessionId="s-short", at=_iso(time.time())))
+    line, fields = fleet.q.park_measure("alpha-canonical", None)
+    assert line == "" and fields == keep, (line, fields)
+
+
+def test_park_a_seat_name_outside_the_line_form_keeps_the_measures(fleet, monkeypatch):
+    # The line cannot name such a seat in the exact form, so it is dropped; the measures are kept.
+    _follow_setup(fleet, monkeypatch, LINE1)
+    _short_session(fleet)
+    _park_snapshot(fleet, 84000, session="s-short", name="alpha canonical")
+    line, fields = fleet.q.park_measure("alpha canonical", None)
+    assert line == "" and fields == {"park_early": True, "park_short": True}, (line, fields)
+
+
 # ================================================================= request cancel
 # `request cancel <id|name>` withdraws a request nobody has picked up. The runner claims a request by
 # renaming <id>.request.json to <id>.running.json; cancel claims it by renaming it to

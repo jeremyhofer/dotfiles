@@ -530,3 +530,26 @@ What it costs: the series is bounded by how long Claude Code keeps transcripts (
 by month shows about three months until the data is stored somewhere. The cost is a list-price
 estimate on a flat-rate plan, so it measures relative effort, not spend.
 
+## 15. A park that looks wrong warns, never refuses
+
+Before a refresh, `follow` and `request refresh` weigh four signals that a seat parked far too early.
+When two agree, they print one `PARK LOOKS WRONG` line. The `CHANGELOG.md` entry of 2026-12-20
+lists them. These calls are provisional, made by the coordinating session on my request for a check:
+
+1. It warns and never refuses. A seat that parks early on purpose is still refreshed, and a false
+   alarm costs one line.
+2. It takes two signals. (c) holds only with (b), and (d) only under the watch level. So it prints
+   for (a) with (b), or (a) or (b) with gate text. It also prints for (b) twice running. Each is
+   common alone; together they point at a fault in the measure, not in the seat.
+3. The measure rides in a sidecar file beside the request, never in the request. A runner not yet
+   updated then serves the refresh instead of refusing it as malformed.
+4. (c) compares with the seat's last refresh in the audit, whether or not that one recorded a
+   measure. It counts short sessions, not early parks, so two early parks with nothing else do
+   not warn. A refresh typed in a terminal is not in the audit, so it breaks no pair.
+5. A handoff that `--stub` wrote is not weighed, because that seat wrote no park.
+6. `fleet-wait` takes park lines from the audit, which only the runner writes. It keeps its mark
+   in the reader's own requester folder. A seat can write its own results. Every seat can write
+   the state folder. So a line or a mark in either could be forged.
+
+What it costs: the first park after an apply has no (c), since no earlier park was recorded. A
+`fleet-wait` whose session has no resolvable name wakes only on a park served during that wait.

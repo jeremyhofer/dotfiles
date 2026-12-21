@@ -475,6 +475,10 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     seat and the age, and the request carries the pass for the runner. A seat's own
                     request passes its own mark at once; the runner refuses it only when the human
                     typed to that seat after the request was queued.
+                    A refresh weighs whether the park looks wrong, as `follow` does (below): two
+                    signals print one PARK LOOKS WRONG line once the request is queued, kept in
+                    <id>.park.json beside the request, never in it, and marked seen for the requester.
+                    The runner copies it into a served result and its audit line. It never refuses.
 
   request cancel <id|name> [--as REQUESTER]
                     withdraw a request the runner has not picked up: by request id, or by canonical
@@ -540,6 +544,18 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     refresh as on `request refresh`: the new session's prompt carries it, at most
                     40 lines and 6000 characters, never cut. A (2) or (3) line refuses it, and so
                     does a message over either limit; nothing is placed or queued.
+                    Before a refresh it weighs four signals: (a) the seat's context, from the snapshot
+                    `status` reads, is under park-early-pct of its window; (b) the session lasted under
+                    park-short-minutes (its transcript's first entry to its last reply); (c) (b) holds,
+                    and so did it on the seat's last refresh the runner served, from its audit line (a
+                    refresh typed in a terminal is not in the audit); (d) the handoff says it parked at
+                    the context gate, under context-watch-pct. Two signals print `PARK LOOKS WRONG:
+                    <seat>: <each signal>`: (a) with (b), (a) or (b) with gate text, or (b) on two
+                    refreshes running. It is printed once the refresh is queued, kept beside the
+                    request as for `request refresh`, and marked seen for the requester; fleet-wait
+                    wakes on a served refresh's audit line. The refresh goes ahead. A source that
+                    cannot be read leaves its signal absent, and a handoff `--stub` wrote is not
+                    weighed.
   presence set <name> [--as REQUESTER]
   presence clear <name> [--as REQUESTER]
   presence show
@@ -628,6 +644,10 @@ configuration (file, then the variable that overrides each key):
   context-high-pct = <pct>   [25]    ... CONTEXT-HIGH from this
   context-critical-pct = <pct> [35]  ... CONTEXT-CRITICAL from this (FLEET_CONTEXT_WATCH_PCT,
                                      _HIGH_PCT, _CRITICAL_PCT); advisory, the exit code ignores them
+  park-early-pct = <pct> [the watch level]  park signal (a) of follow and request refresh: a
+                                     park under this context use (FLEET_PARK_EARLY_PCT)
+  park-short-minutes = <min> [15]    park signal (b): a session that parked sooner than this
+                                     (FLEET_PARK_SHORT_MINUTES)
   request-max-age = <secs>   [600]   a queued request older than this is refused as stale
   request-limit-canonical = <n> [3]  lifecycle actions per canonical per rolling hour
   request-limit-fleet = <n>  [auto]  lifecycle actions for the whole fleet per rolling hour; auto

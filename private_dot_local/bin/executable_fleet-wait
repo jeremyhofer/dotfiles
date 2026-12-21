@@ -19,6 +19,10 @@ It exits 0 at the earliest of the heartbeat deadline, a change since it started,
 already waiting at its start, and prints one line per reason:
 
   event request-result <id> <outcome>   a lifecycle request result appeared, or its outcome changed
+  event PARK LOOKS WRONG: <seat>: ...   a served refresh's audit line carries the line `follow` or
+                                        `request refresh` printed when two signals said the seat
+                                        parked far too early (`fleet-canonicals --help`,
+                                        park-early-pct); once for each park (see below)
   event slot-queued <name>[,<name>...]  a timing-slot request is queued while the slot is free,
                                         including one already queued when the wait starts
   event staged <file>                   a new file in handoff staging
@@ -52,7 +56,8 @@ session that leaves such a request queued on purpose therefore wakes on every re
 is granted or the request is dropped.
 
 WHAT IT READS, all files other tools already write, so a poll starts no process except the CI read:
-$FLEET_REQUESTS/<requester>/*.result.json (default ~/.local/state/fleet-requests), $FLEET_STATE/handoff-staging/, $FLEET_STATE/sessions.json (the
+$FLEET_REQUESTS/<requester>/*.result.json (default ~/.local/state/fleet-requests), the end of
+$FLEET_REQUESTS/audit.jsonl, $FLEET_STATE/handoff-staging/, $FLEET_STATE/sessions.json (the
 snapshot `fleet-canonicals snapshot` writes from its timer; seats are named from it, so no fleet
 record read is made here), and the slot's slot.json ($FLEET_SLOT_STATE, else $FLEET_STATE/slot).
 
@@ -99,6 +104,21 @@ starts no process. A message unseen by that mark at the start wakes the wait at 
 slot request. A read that fails at the start makes the first line say `alerts NOT watched` and why, and
 one that fails later wakes the wait once. $FLEET_WAIT_NTFY_CMD names another `ntfy-inbox`.
 
+ONE WAKE PER PARK THAT LOOKS WRONG. The park lines are read from the queue's audit, which only the
+runner writes: its last MiB, the past 7 days, each a served refresh (outcome done) whose
+`park_looks_wrong` line has the exact form `fleet-canonicals-queue` writes (one line, at most 300
+characters, the request's own seat, then two or more of the four signal texts). Any other line is
+skipped. A result file is not read for them, since a seat can write its own. Where the session's
+name resolves to a requester folder ($FLEET_REQUESTS/<name>/) and its mark can be written there, each
+line that mark has not seen wakes the wait, at the start too (a park served while no wait was armed is
+one nobody has seen), and is then marked, after the line is printed. The mark is park-marks.json in
+that folder, the request ids already woken on, written under an flock on .park-marks.lock beside it.
+Only that requester can write its folder, so no other seat can mark a park for it. `follow` and
+`request refresh` mark the park they printed the line for, so it does not wake their own session
+again. Where the name does not resolve to a folder, or the mark cannot be written, there is no mark
+to keep: the wait never wakes at the start on a park line, and wakes once, held in memory, on one
+that arrives during this wait.
+
 The defaults: --interval 30s. Config, read from the fleet-canonicals config ($FLEET_CANONICALS_CONFIG,
 else ~/.config/fleet-canonicals/config): snapshot-max-age, default 45; context-high-pct, default 25,
 and context-critical-pct, default 35, the same keys and defaults `fleet-canonicals status` flags a
@@ -111,6 +131,7 @@ import json
 import os
 import re
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -173,10 +194,43 @@ def context_levels() -> list[int]:
             config_int("context-critical-pct", 35, "FLEET_CONTEXT_CRITICAL_PCT")]
 
 
-def read_json(path: Path):
+READ_MAX = 16 * 1024 * 1024
+
+
+def read_bounded(path: Path, cap: int, tail: bool = False) -> bytes | None:
+    """PATH's bytes when it is a regular file, else None: opened without blocking and checked before it
+    is read, so a FIFO under a watched name never hangs the wait. Over CAP bytes it is None, or with
+    TAIL its last CAP bytes."""
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or (st.st_size > cap and not tail):
+            return None
+        if st.st_size > cap:
+            os.lseek(fd, st.st_size - cap, os.SEEK_SET)
+        data = b""
+        while len(data) < cap:
+            chunk = os.read(fd, cap - len(data))
+            if not chunk:
+                break
+            data += chunk
+        return data
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def read_json(path: Path, cap: int = READ_MAX):
+    """The JSON document in PATH, read by read_bounded; None for any file that is not one. A document
+    nested past the parser's depth raises RecursionError, so every exception counts as none."""
+    data = read_bounded(path, cap)
+    try:
+        return None if data is None else json.loads(data.decode("utf-8"))
+    except Exception:       # noqa: BLE001
         return None
 
 
@@ -194,6 +248,80 @@ def results() -> dict[str, str]:
         d = read_json(f)
         out[f.name.removesuffix(".result.json")] = str(d.get("outcome")) if isinstance(d, dict) else "?"
     return out
+
+
+AUDIT = REQUESTS / "audit.jsonl"     # written by the runner alone; no seat can write it
+AUDIT_TAIL = 1024 * 1024             # the part of the audit read for park lines
+PARK_WINDOW = 7 * 24 * 3600          # a park line older than the queue keeps a request is not read
+PARK_MARK = "park-marks.json"        # in the reader's own requester folder, as the queue keeps it
+PARK_MARK_LOCK = ".park-marks.lock"
+PARK_MARK_READ_MAX = 256 * 1024
+PARK_MARK_KEEP = 1000                # ids; the oldest go first (an id starts with its UTC time)
+
+
+# The exact line `fleet-canonicals-queue` writes (its park_line_ok, copied, since both are single-file
+# scripts): the prefix, a seat name, then two or more of the four signal texts, in order, "; " apart.
+PARK_LINE_MAX = 300
+PARK_HEAD = re.compile(r"PARK LOOKS WRONG: ([A-Za-z0-9._-]+): ")
+PARK_SIGNALS = tuple(re.compile(r) for r in (
+    r"\(a\) [0-9]{1,9}k of [0-9]{1,9}k, under [0-9]{1,3}%",
+    r"\(b\) the session lasted [0-9]{1,9} min, under [0-9]{1,9} min",
+    r"\(c\) its last two sessions were both short",
+    r"\(d\) the park text names the context gate"))
+
+
+def park_line_ok(line) -> bool:
+    if not isinstance(line, str) or len(line) > PARK_LINE_MAX or not line.isprintable():
+        return False
+    head = PARK_HEAD.match(line)
+    if not head:
+        return False
+    parts, at = line[head.end():].split("; "), 0
+    for part in parts:
+        while at < len(PARK_SIGNALS) and not PARK_SIGNALS[at].fullmatch(part):
+            at += 1
+        if at == len(PARK_SIGNALS):
+            return False
+        at += 1
+    return len(parts) >= 2
+
+
+def park_lines() -> dict[str, str]:
+    """Request id -> the PARK LOOKS WRONG line of each served refresh in the audit's last AUDIT_TAIL
+    bytes and PARK_WINDOW: verb refresh, outcome done, a line of the exact form whose seat is the
+    request's. Only the runner writes the audit; a seat writes its own result files, so a line read
+    from those could be forged. A line that does not parse is skipped."""
+    out: dict[str, str] = {}
+    data = read_bounded(AUDIT, AUDIT_TAIL, tail=True)
+    if not data:
+        return out
+    lines = data.split(b"\n")
+    if len(data) == AUDIT_TAIL:
+        lines = lines[1:]       # the first may be the end of a line cut by the tail
+    cutoff = time.time() - PARK_WINDOW
+    for raw in lines:
+        try:
+            d = json.loads(raw.decode("utf-8"))
+            line = d.get("park_looks_wrong")
+            at = d.get("at")
+            if d.get("verb") == "refresh" and d.get("outcome") == "done" and park_line_ok(line) \
+                    and PARK_HEAD.match(line).group(1) == d.get("name") and isinstance(d.get("id"), str) \
+                    and isinstance(at, (int, float)) and not isinstance(at, bool) and at >= cutoff:
+                out[d["id"]] = line
+        except Exception:       # noqa: BLE001 -- a bad line is skipped
+            continue
+    return out
+
+
+def requester_folder(holder: str) -> Path | None:
+    """The requester folder of HOLDER, where its park mark lives; None when it has none."""
+    if not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9._-]*", holder or ""):
+        return None
+    folder = REQUESTS / holder
+    try:
+        return folder if folder.is_dir() and not folder.is_symlink() else None
+    except OSError:
+        return None
 
 
 def staged() -> set[str]:
@@ -275,11 +403,19 @@ def ci_read() -> tuple[str | None, str]:
 
 
 class Watch:
-    def __init__(self, ci: bool, only: bool = False, holder: str = ""):
+    def __init__(self, ci: bool, only: bool = False, holder: str = "", resolved: bool = True):
         self.only = only
         self.levels = context_levels()
         self.ctx_idx = {n: self.level_index(p) for n, p in snapshot_context().items()}
         self.reader = reader_name(holder or "unnamed")
+        # The park mark is kept only for a resolved name with a requester folder where the mark can be
+        # written now; else the wait wakes only on a park line that arrives during it, held in memory
+        # (ONE WAKE PER PARK ...).
+        self.park_base = set() if only else set(park_lines())
+        self.park_said: set[str] = set()
+        self.park_pending: list[str] = []
+        self.park_folder = requester_folder(holder) if resolved and not only else None
+        self.mark_kept = self.park_folder is not None and self.write_park_mark(set())
         self.alerts_sig = alerts_file_sig()
         self.alerts_seen_sig = None  # the file state as of the last time the copy was read
         self.alerts_were_live = self.alerts_sig is not None and alerts_live()
@@ -299,6 +435,50 @@ class Watch:
             self.ci_note = (f"watched ({self.ci})" if self.ci else
                             f"NOT watched: {why} (to watch a run, run `ci-trigger wait <run-id>` bare, "
                             f"in the background)")
+
+    def read_park_mark(self) -> set[str]:
+        """The ids in the mark; any fault reads as no mark."""
+        try:
+            seen = read_json(self.park_folder / PARK_MARK, PARK_MARK_READ_MAX)
+            return {x for x in seen if isinstance(x, str)} if isinstance(seen, list) else set()
+        except Exception:       # noqa: BLE001
+            return set()
+
+    def write_park_mark(self, ids: set[str]) -> bool:
+        """Add IDS to the mark, under an flock on the lock file beside it, which the queue's `follow`
+        and `request refresh` take too, so two writers keep both ids. The mark keeps the newest
+        PARK_MARK_KEEP. False when it cannot be written."""
+        try:
+            with open(self.park_folder / PARK_MARK_LOCK, "a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                keep = sorted(self.read_park_mark() | ids)[-PARK_MARK_KEEP:]
+                path = self.park_folder / PARK_MARK
+                tmp = path.with_name(f".{path.name}.{os.getpid()}.{os.urandom(4).hex()}.tmp")
+                tmp.write_text(json.dumps(keep), encoding="utf-8")
+                os.replace(tmp, path)
+            return True
+        except (OSError, TypeError):
+            return False
+
+    def new_parks(self, at_start: bool = False) -> list[str]:
+        """One event per park line not yet said. With a kept mark: each line the mark has not seen, at
+        the start too. Without one: only a line that arrived during this wait, never at the start.
+        The ids are marked by commit_parks, once the lines are printed."""
+        if self.only or (at_start and not self.mark_kept):
+            return []
+        lines = park_lines()
+        skip = self.park_said | (self.read_park_mark() if self.mark_kept else self.park_base)
+        self.park_pending = sorted(rid for rid in lines if rid not in skip)
+        return [f"event {lines[rid]}" for rid in self.park_pending]
+
+    def commit_parks(self) -> None:
+        """Mark the park lines just printed: in memory, and in the mark where it is kept."""
+        if not self.park_pending:
+            return
+        self.park_said |= set(self.park_pending)
+        if self.mark_kept:
+            self.write_park_mark(set(self.park_pending))
+        self.park_pending = []
 
     def level_index(self, pct: float) -> int:
         return sum(1 for lv in self.levels if pct >= lv)
@@ -348,7 +528,7 @@ class Watch:
         if self.only:
             return []
         waiting = slot_waiting()
-        return (["event slot-queued " + ",".join(waiting)] if waiting else []) + (
+        return (["event slot-queued " + ",".join(waiting)] if waiting else []) + self.new_parks(at_start=True) + (
             [] if self.alerts_why else self.first_alerts)  # a failure at the start is in the first line
 
     def changes(self, with_ci: bool) -> list[str]:
@@ -358,6 +538,7 @@ class Watch:
         for rid, outcome in sorted(results().items()):
             if self.results.get(rid) != outcome:
                 out.append(f"event request-result {rid} {outcome}")
+        out.extend(self.new_parks())
         # Any queue against a free slot, not a queue that differs from the start's: a queue present
         # at the start was already reported by at_start(), and a request granted, released and
         # queued again ends where an earlier poll was, yet is still one nobody has seen.
@@ -515,6 +696,7 @@ class Heartbeat:
     def __init__(self, heartbeat: float, interval: float):
         name = session_name()
         self.holder = name or f"unresolved-{os.getpid()}"
+        self.resolved = bool(name)
         self.note = "" if name else (" (UNRESOLVED: a per-process key; two sessions with no resolvable "
                                      "name cannot be told apart and never refuse each other)")
         self.path = rec_path(self.holder)
@@ -653,11 +835,17 @@ def main(argv: list[str]) -> int:
 def wait(w_args, stop, hb) -> int:
     ci, ci_every, once, hb_text, heartbeat, interval, only = w_args
     start = time.monotonic()
-    w = Watch(ci, only, hb.holder if hb else (session_name() or ""))
+    if hb:
+        holder, resolved = hb.holder, hb.resolved
+    else:
+        holder = session_name() or ""
+        resolved = bool(holder)
+    w = Watch(ci, only, holder, resolved)
     print(w.header(hb_text), flush=True)
     events = w.at_start()
     if events:
         print("\n".join(events), flush=True)
+        w.commit_parks()
         return 0
     next_ci = start + ci_every
     while True:
@@ -677,6 +865,7 @@ def wait(w_args, stop, hb) -> int:
         events = w.changes(with_ci)
         if events:
             print("\n".join(events), flush=True)
+            w.commit_parks()
             return 0
         if once:
             print("no change", flush=True)

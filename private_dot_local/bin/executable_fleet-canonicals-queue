@@ -38,6 +38,16 @@ directory $FLEET_STATE (default $XDG_STATE_HOME/fleet-canonicals) that every sea
                                   when it is interrupted); the runner never sees it
   <requester>/<id>.result.json    the outcome: done, failed or refused, the check that refused it,
                                   the verb's output; or `waiting` while the request stays queued
+  <requester>/<id>.park.json      a refresh's park measure (park_early, park_short, park_looks_wrong),
+                                  written before the request; a sidecar, so the request's own shape
+                                  is unchanged and a runner that predates it serves the request and
+                                  never reads it. The runner copies a valid one into a served result
+                                  and its audit line, and ignores any other. Read once, before any
+                                  request runs, by a bounded reader (a regular file, 4 KiB at most)
+  <requester>/park-marks.json     the ids of the park lines this requester has seen (printed by
+                                  `follow` or `request refresh`, or woken on by its `fleet-wait`), so
+                                  each wakes it once; written under an flock on .park-marks.lock
+                                  beside it, and matched by no runner's glob
   <requester>/presence.jsonl      the writer's `set` and `clear` records of the presence mark, appended and
                                   never rewritten; opened without following a link (the section "the
                                   presence mark", above CHECKS, has the rules)
@@ -127,6 +137,7 @@ import errno
 import fcntl
 import hashlib
 import json
+import math
 import os
 import re
 import secrets
@@ -152,6 +163,9 @@ OVERRIDE_VERBS = ("up", "refresh")              # the verbs a launch override ca
 # `maxEffortLevel`, not by this key.
 EFFORT_LEVELS = ("low", "medium", "high", "xhigh")
 HUMAN_OK_KEY = "human_ok"                      # on a down or refresh whose requester passed the presence mark with --human-ok
+# On a refresh `follow` or `request` made: what the park measured, and the line two signals print
+# (the section "does this park look wrong", below).
+PARK_KEYS = ("park_early", "park_short", "park_looks_wrong")  # in the <id>.park.json sidecar, never the request
 OPTIONAL_KEYS = {"message", "handoff", HUMAN_OK_KEY} | ADHOC_KEYS | set(OVERRIDE_KEYS)  # present only when given
 MESSAGE_VERBS = ("up", "refresh", "resume")      # the verbs whose launch prompt can carry a message
 MESSAGE_MAX = 6000                              # characters; a longer one is refused, never truncated
@@ -617,11 +631,51 @@ def no_grant(who: str, folder: Path, exc: OSError) -> str:
             "operator can request from a terminal with --as.")
 
 
-def read_request(path: Path) -> dict | None:
+# The most a queue file is read for. A request is at most an ad hoc prompt and a message, a few
+# hundred kilobytes with JSON's escapes; a result adds the verb's output. A sidecar is three fields.
+QUEUE_READ_MAX = 4 * 1024 * 1024
+SIDECAR_READ_MAX = 4096
+
+
+def read_bounded(path: Path, cap: int) -> bytes | None:
+    """PATH's bytes when it is a regular file of at most CAP bytes, else None. It is opened without
+    blocking and checked before it is read, so a FIFO or a device under a queue file's name never hangs
+    the reader, and a huge file is not read whole."""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError:
         return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        data = b""
+        while len(data) <= cap:
+            chunk = os.read(fd, cap + 1 - len(data))
+            if not chunk:
+                break
+            data += chunk
+        return data if len(data) <= cap else None
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def read_json_bounded(path: Path, cap: int):
+    """The JSON document in PATH, read by read_bounded; None for any file that is not one. A document
+    nested past the parser's depth raises RecursionError, so every exception counts as none."""
+    data = read_bounded(path, cap)
+    if data is None:
+        return None
+    try:
+        return json.loads(data.decode("utf-8"))
+    except Exception:       # noqa: BLE001 -- a nested, truncated or undecodable file is no document
+        return None
+
+
+def read_request(path: Path) -> dict | None:
+    """A request or result file as a JSON object; None for anything else (refused as `shape`)."""
+    data = read_json_bounded(path, QUEUE_READ_MAX)
     return data if isinstance(data, dict) else None
 
 
@@ -712,7 +766,8 @@ def message_given(message: str, message_file: str, who: str, usage: str, nothing
 
 
 def enqueue(verb: str, name: str, reason: str, requester: str, who: str, message: str = "",
-            handoff: str = "", extra: dict | None = None, before_write=None) -> tuple[str, Path]:
+            handoff: str = "", extra: dict | None = None, before_write=None,
+            sidecar: dict | None = None) -> tuple[str, Path]:
     """Write one request, atomically, into the requester's own folder, and return its id and path.
     The one place a request is made. Inside a seat's sandbox only that folder is writable; a session
     with no grant for it is told so, rather than shown a bare permission error. BEFORE_WRITE, when
@@ -735,6 +790,14 @@ def enqueue(verb: str, name: str, reason: str, requester: str, who: str, message
     path = folder / f"{rid}.request.json"
     try:
         folder.mkdir(parents=True, exist_ok=True)
+        if sidecar:
+            # Before the request, so a runner that sees the request finds it. A sidecar that cannot
+            # be written loses only the warning's record.
+            try:
+                write_atomic(folder / f"{rid}.park.json", sidecar)
+            except OSError as exc:
+                print(f"{who}: this park was not weighed for the record: cannot write {rid}.park.json "
+                      f"({exc.strerror or exc}); the refresh is queued without it", file=sys.stderr)
         write_atomic(path, req)
     except OSError as exc:
         die(no_grant(who, folder, exc), 1)
@@ -850,9 +913,17 @@ def cmd_request(argv: list[str]) -> int:
         passed_line, passed = presence_guard(verb, name, requester, "request", human_ok)
     if passed_line:
         print(passed_line)
+    park: dict = {}
+    if verb == "refresh" and not name.startswith(ADHOC_PREFIX):
+        # Warns and never refuses. The park text is the handoff the pointer names now; placing copies it.
+        rc, at = follow_handoff(name)
+        park = park_measure(name, Path(at.splitlines()[-1]) if rc == 0 and at.strip() else None)[1]
     rid, path = enqueue(verb, name, reason, requester, "request", message, handoff,
                         dict(ov, **({HUMAN_OK_KEY: True} if passed else {})),
-                        (lambda: place_for_refresh(name)) if verb == "refresh" else None)
+                        (lambda: place_for_refresh(name)) if verb == "refresh" else None, sidecar=park)
+    if park.get("park_looks_wrong"):
+        print(park["park_looks_wrong"])     # once queued: a refused request printed no warning
+        mark_park_seen(requester, rid)
     print(f"queued   {verb} {name} (from {requester})")
     for k in OVERRIDE_KEYS:
         if k in ov:
@@ -1280,6 +1351,258 @@ def override_flags(ov: dict[str, str]) -> str:
     return " ".join(f"--{k[len('override_'):].replace('_', '-')} {shlex.quote(ov[k])}" for k in OVERRIDE_KEYS if k in ov)
 
 
+# ---- does this park look wrong ---------------------------------------------------------------
+# A seat parks when its context reaches the gate its handoff names. A park far below it is a fault in
+# the measure, not in the seat: a parking hook that measures against the wrong window parks seats far
+# below the watch level, and each is refreshed at once, with nothing flagging it. So at
+# each refresh `follow` or `request refresh` makes, four signals are weighed for the seat:
+#   (a) its context is under park-early-pct of its window, read from the snapshot `status` reads;
+#   (b) the session that parked lasted under park-short-minutes, from its transcript's first entry
+#       to its last reply the snapshot records;
+#   (c) this park's (b) holds, and the seat's last served refresh in the audit recorded (b) too. That
+#       is the last refresh the runner served, whether or not it recorded a measure; a refresh typed
+#       in a terminal is not in the audit;
+#   (d) its park text (the handoff the pointer names) says it parked at the context gate, where the
+#       snapshot reads under context-watch-pct.
+# Two signals print PARK_WRONG. (c) holds only with (b), and (d) only under the watch level, so it
+# prints for (a) with (b), for (a) or (b) with gate text, or for (b) on two refreshes running. The
+# request's sidecar carries the line into its result and its audit line, which wakes `fleet-wait`.
+# It never refuses: the refresh goes ahead. A source that cannot be read leaves its signal absent,
+# and a fault in the check leaves every signal absent. A refresh whose park text is the handoff `--stub` generated is not
+# weighed: that seat wrote no park. The coordinator's provisional call
+# (2026-12-20), on the human's request for a check that catches a seat parking far too early.
+PARK_WRONG = "PARK LOOKS WRONG"
+# A sentence saying the seat parked at the context gate: "parked" (the past tense: "park at the context
+# gate" is a plan), then "context gate" later in the same sentence. A negation counts only where it is
+# bound to that park: just before "parked" ("not parked", "hasn't yet parked") or between it and the
+# gate ("parked for the usage window, not at the context gate"). One in another clause or sentence
+# ("No blockers.", "I didn't finish the port, so I parked ...") is not.
+PARK_SENTENCE = re.compile(r"(?<=[.!?;])\s+")
+PARK_PARKED = re.compile(r"\bparked\b", re.I)
+PARK_GATE_WORDS = re.compile(r"\bcontext gate\b", re.I)
+PARK_NOT_BEFORE = re.compile(r"(?:\b(?:not|never)|n't)\s+(?:\w+\s+)?$", re.I)
+PARK_NOT_BETWEEN = re.compile(r"\b(?:not|never|no)\b|n't\b", re.I)
+
+
+def names_gate(line: str) -> bool:
+    for sentence in PARK_SENTENCE.split(line):
+        parked = PARK_PARKED.search(sentence)
+        gate = PARK_GATE_WORDS.search(sentence, parked.end()) if parked else None
+        if gate and not PARK_NOT_BEFORE.search(sentence[: parked.start()]) \
+                and not PARK_NOT_BETWEEN.search(sentence[parked.end(): gate.start()]):
+            return True
+    return False
+
+
+STUB_MARK = "Generated by `fleet-canonicals --stub`."
+# The exact line park_check writes: the prefix, a seat name, then two or more of the four signal texts
+# in order. The runner keeps only a line of this form, and fleet-wait (which keeps its own copy of this
+# pattern) wakes only on one, so a forged line cannot inject text into a wake.
+PARK_LINE_MAX = 300
+PARK_SIGNALS = tuple(re.compile(r) for r in (
+    r"\(a\) [0-9]{1,9}k of [0-9]{1,9}k, under [0-9]{1,3}%",
+    r"\(b\) the session lasted [0-9]{1,9} min, under [0-9]{1,9} min",
+    r"\(c\) its last two sessions were both short",
+    r"\(d\) the park text names the context gate"))
+PARK_HEAD = re.compile(r"PARK LOOKS WRONG: ([A-Za-z0-9._-]+): ")
+
+
+def park_number(cfg: dict[str, str], env: str, key: str, default: int) -> int:
+    """A whole number from the variable, else the config key, else DEFAULT, as fleet-canonicals reads
+    its context levels: a value that is not digits is the default."""
+    v = (os.environ.get(env) or cfg.get(key) or "").strip()
+    return int(v) if re.fullmatch(r"[0-9]+", v) else default
+
+
+def park_levels(cfg: dict[str, str]) -> tuple[int, int, int]:
+    """(the watch level, park-early-pct, park-short-minutes). The early level defaults to the watch
+    level, which `status` flags CONTEXT-WATCH from, and shares its default of 20."""
+    watch = park_number(cfg, "FLEET_CONTEXT_WATCH_PCT", "context-watch-pct", 20)
+    return (watch, park_number(cfg, "FLEET_PARK_EARLY_PCT", "park-early-pct", watch),
+            park_number(cfg, "FLEET_PARK_SHORT_MINUTES", "park-short-minutes", 15))
+
+
+def iso_epoch(ts) -> int | None:
+    """A transcript timestamp (UTC, ISO 8601) as epoch seconds; None when it is not one."""
+    if not isinstance(ts, str) or len(ts) < 19:
+        return None
+    try:
+        return calendar.timegm(time.strptime(ts[:19], "%Y-%m-%dT%H:%M:%S"))
+    except ValueError:
+        return None
+
+
+def park_seat(name: str, cfg: dict[str, str]) -> dict | None:
+    """The seat's entry in a fresh snapshot, the one `status` reads; None when the snapshot is missing,
+    unreadable or older than snapshot-max-age, as `status` refuses such a one."""
+    try:
+        d = json.loads(SNAPSHOT.read_text(encoding="utf-8"))
+        taken = int(d["takenAt"])
+        seat = d["seats"][name]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    limit = park_number(cfg, "FLEET_SNAPSHOT_MAX_AGE", "snapshot-max-age", 45)
+    return seat if isinstance(seat, dict) and now() - taken <= limit else None
+
+
+def last_park(name: str) -> dict:
+    """The audit line of the seat's last served refresh, whether or not it recorded a measure; {} for
+    none. (c) reads it, so a refresh with no measure between two short ones breaks the pair. A refresh
+    typed in a terminal is not in the audit."""
+    last: dict = {}
+    for d in read_audit():
+        if d.get("name") == name and d.get("verb") == "refresh" and d.get("outcome") == "done" \
+                and finite(d.get("at")) and (not last or d["at"] >= last["at"]):
+            last = d
+    return last
+
+
+PARK_TEXT_MAX = 1024 * 1024
+
+
+def park_text(handoff: Path | None) -> str:
+    """The park text, read by read_bounded: a FIFO under the pointer's name never hangs `follow`."""
+    data = read_bounded(handoff, PARK_TEXT_MAX) if handoff else None
+    return data.decode("utf-8", errors="replace") if data else ""
+
+
+def park_text_names_gate(handoff: Path | None) -> bool:
+    return any(names_gate(line) for line in park_text(handoff).splitlines())
+
+
+def park_line_ok(line, name: str = "") -> bool:
+    """Is LINE one park_check writes (for seat NAME, when given): one line of the exact form, capped."""
+    if not isinstance(line, str) or len(line) > PARK_LINE_MAX or not line.isprintable():
+        return False
+    head = PARK_HEAD.match(line)
+    if not head or (name and head.group(1) != name):
+        return False
+    parts, at = line[head.end():].split("; "), 0
+    for part in parts:      # each part one signal text, in the order a, b, c, d, none twice
+        while at < len(PARK_SIGNALS) and not PARK_SIGNALS[at].fullmatch(part):
+            at += 1
+        if at == len(PARK_SIGNALS):
+            return False
+        at += 1
+    return len(parts) >= 2
+
+
+def finite(v) -> bool:
+    """A number JSON can hold that is a real measure: not a bool, not NaN, not an infinity."""
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def park_check(name: str, handoff: Path | None, cfg: dict[str, str] | None = None) -> tuple[str, dict]:
+    """(the PARK_WRONG line, "" when under two signals; the fields the request carries: park_early and
+    park_short where each was measured, and park_looks_wrong with the line)."""
+    cfg = cfg or config()
+    if STUB_MARK in park_text(handoff):
+        return "", {}
+    watch, early_pct, short_min = park_levels(cfg)
+    seat = park_seat(name, cfg)
+    c = seat.get("context") if seat else None
+    c = c if isinstance(c, dict) else {}
+    fields: dict = {}
+    said: list[str] = []
+    pct, tokens, window = c.get("percent"), c.get("tokens"), c.get("window")
+    # Each signal is dropped alone when a value it reads is out of range, so one bad value costs only
+    # the signal it feeds: (a) reads all three readings and park-early-pct, (d) the percent alone.
+    pct_ok = finite(pct) and pct >= 0
+    readable = pct_ok and all(finite(v) for v in (tokens, window)) and 0 <= tokens and 0 < window \
+        and max(tokens, window) < 1e12 and early_pct <= 999
+    if readable:
+        fields["park_early"] = pct < early_pct
+        if fields["park_early"]:
+            said.append(f"(a) {int(tokens // 1000)}k of {int(window // 1000)}k, under {early_pct}%")
+    sid = str(c.get("sessionId") or "")
+    if not sid and seat and isinstance(seat.get("sessionIds"), list) and len(seat["sessionIds"]) == 1:
+        sid = str(seat["sessionIds"][0])
+    start = transcript_start(sid)
+    if start is not None:
+        end = iso_epoch(c.get("at")) or now()
+        minutes = max(0, end - start) // 60
+        if minutes < 1e9 and short_min < 1e9:
+            fields["park_short"] = minutes < short_min
+        if fields.get("park_short"):
+            said.append(f"(b) the session lasted {minutes} min, under {short_min} min")
+    prev = last_park(name)
+    if fields.get("park_short") is True and prev.get("park_short") is True:
+        said.append("(c) its last two sessions were both short")
+    if pct_ok and pct < watch and park_text_names_gate(handoff):
+        said.append("(d) the park text names the context gate")
+    if len(said) >= 2:
+        fields["park_looks_wrong"] = f"{PARK_WRONG}: {name}: " + "; ".join(said)
+    return fields.get("park_looks_wrong", ""), fields
+
+
+def park_measure(name: str, handoff: Path | None) -> tuple[str, dict]:
+    """park_check, which must never stop a refresh: any fault in it leaves every signal absent. A line
+    not of the exact form (a seat name outside its pattern) is dropped, and the measures are kept."""
+    try:
+        line, fields = park_check(name, handoff)
+        if line and not park_line_ok(line, name):
+            fields = {k: v for k, v in fields.items() if k != "park_looks_wrong"}
+            line = ""
+        return line, fields
+    except Exception:       # noqa: BLE001 -- a warning's fault is no reason to refuse a refresh
+        return "", {}
+
+
+def park_valid(d, req: dict) -> dict:
+    """D when it is a valid park measure for REQ, else {}: a refresh's, holding only the park keys, two
+    booleans and a line of the exact form for its seat. Anything else is ignored whole, and never
+    refuses the request."""
+    try:
+        if not isinstance(d, dict) or req.get("verb") != "refresh" or not d or set(d) - set(PARK_KEYS):
+            return {}
+        if any(k in d and not isinstance(d[k], bool) for k in ("park_early", "park_short")):
+            return {}
+        if "park_looks_wrong" in d and not park_line_ok(d["park_looks_wrong"], str(req.get("name") or "")):
+            return {}
+        return dict(d)
+    except Exception:       # noqa: BLE001 -- as park_measure: a sidecar never stops a request
+        return {}
+
+
+def park_sidecar(folder: Path, rid: str, req: dict) -> dict:
+    """The valid park measure beside request RID, read by read_bounded, else {}."""
+    return park_valid(read_json_bounded(folder / f"{rid}.park.json", SIDECAR_READ_MAX), req)
+
+
+PARK_MARK = "park-marks.json"       # in the reader's own requester folder; no runner globs it
+PARK_MARK_LOCK = ".park-marks.lock"
+PARK_MARK_READ_MAX = 256 * 1024
+PARK_MARK_KEEP = 1000               # ids; the oldest go first (an id starts with its UTC time)
+
+
+def read_park_mark(folder: Path) -> set[str]:
+    """The request ids fleet-wait has woken on for the reader whose folder this is; any fault reads
+    as no mark."""
+    try:
+        seen = read_json_bounded(folder / PARK_MARK, PARK_MARK_READ_MAX)
+        return {x for x in seen if isinstance(x, str)} if isinstance(seen, list) else set()
+    except Exception:       # noqa: BLE001
+        return set()
+
+
+def mark_park_seen(reader: str, rid: str) -> None:
+    """Add RID to the park mark in READER's own requester folder, as fleet-wait keeps it there, so the
+    hub that printed the line is not woken on it again. Only READER (and the runner, which never reads
+    it) can write that folder, so no seat can forge the mark. Writers hold an flock on a lock file
+    beside it, so two at once keep both ids. Where it cannot be written it is left, and fleet-wait
+    wakes on the park as it arrives."""
+    folder = QUEUE / reader
+    try:
+        with open(folder / PARK_MARK_LOCK, "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            ids = sorted(read_park_mark(folder) | {rid})[-PARK_MARK_KEEP:]
+            tmp = folder / f".{PARK_MARK}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
+            tmp.write_text(json.dumps(ids), encoding="utf-8")
+            os.replace(tmp, folder / PARK_MARK)
+    except OSError:
+        pass
+
+
 def cmd_follow(argv: list[str]) -> int:
     """Run the chain the hub ran by hand after a seat parked: read the handoff's line, place,
     queue the refresh or down it names, and wait for the runner's result. It stops at the first
@@ -1432,6 +1755,13 @@ def cmd_follow(argv: list[str]) -> int:
                 f"{'them' if len(left) > 1 else 'it'}, or give the value you choose. To start on the declared "
                 "values, pass --drop-override alone. Nothing was placed or queued.", 1)
 
+    # 3d. Does this park look wrong: two signals or more print one line, which rides on the refresh into
+    # its result and audit line. It warns and never refuses. A down is a seat stopping, not parking to
+    # go on, so it is not weighed.
+    park: dict = {}
+    if verb == "refresh":
+        park = park_measure(name, handoff)[1]
+
     # 4. Place. Its exit is 1 when ANY staged file needs judgment, another seat's included, so the
     # exit is not the test: this seat's pointer is.
     if passed_line:
@@ -1456,6 +1786,8 @@ def cmd_follow(argv: list[str]) -> int:
               + (" on the declared values (--drop-override)" if drop else ""))
         if message:
             print(f"         with the message: {message}")
+        if park.get("park_looks_wrong"):
+            print(park["park_looks_wrong"])
         print(line)
         return 0
     # Interrupted while the request is queued: withdraw it, or it would fire at a moment nobody
@@ -1477,7 +1809,10 @@ def cmd_follow(argv: list[str]) -> int:
     rid = ""
     try:
         rid, path = enqueue(verb, name, f"follow: {handoff.name} says ({num})", requester, "follow", message,
-                            extra=dict(ov, **({HUMAN_OK_KEY: True} if mark_passed else {})))
+                            extra=dict(ov, **({HUMAN_OK_KEY: True} if mark_passed else {})), sidecar=park)
+        if park.get("park_looks_wrong"):
+            print(park["park_looks_wrong"])     # once queued, so a refused request printed no warning
+            mark_park_seen(requester, rid)      # so this hub's fleet-wait need not say it again
         armed[0] = True
         if held:
             raise FollowInterrupted(held[0])
@@ -1581,6 +1916,10 @@ class Pass:
         self._override: dict | None = None
         self._presence: Presence | None = None
         self.snapshot = [(p, read_request(p)) for p in queued()]
+        # Each request's park sidecar, read now, before any request runs: nothing read after a verb
+        # executes can stop its result and audit line being written.
+        self.sidecars = {p: read_json_bounded(p.with_name(p.name[: -len(".request.json")] + ".park.json"),
+                                              SIDECAR_READ_MAX) for p, _ in self.snapshot}
 
     def usage_override(self) -> dict:
         if self._override is None:
@@ -3109,7 +3448,7 @@ def read_audit() -> list[dict]:
         for line in AUDIT.read_text(encoding="utf-8").splitlines():
             try:
                 d = json.loads(line)
-            except ValueError:
+            except Exception:       # noqa: BLE001 -- a bad line (nested past the limit) is skipped
                 continue
             if isinstance(d, dict):
                 out.append(d)
@@ -3152,6 +3491,7 @@ def execute(req: dict, ctx: Pass) -> tuple[str, str]:
 def serve_one(path: Path, ctx: Pass) -> None:
     rid = path.name[: -len(".request.json")]
     req = read_request(path)
+    park = park_valid(getattr(ctx, "sidecars", {}).get(path), req or {})
     outcome, check, detail = "refused", "", ""
     if req is None:
         check, detail, req = "shape", "malformed: not a JSON object", {}
@@ -3187,6 +3527,10 @@ def serve_one(path: Path, ctx: Pass) -> None:
     for k in OVERRIDE_KEYS:
         if isinstance(req.get(k), str):
             result[k] = req[k]
+    if not check:
+        # The requester's measure, from the sidecar: the runner does not weigh the park again, and a
+        # refused request carries none, so fleet-wait does not wake on a refresh that never ran.
+        result.update(park)
     if req.get("verb") == "adhoc":
         # The prompt's hash and length, not its text (the header, AN AD HOC SESSION): the served request
         # file keeps the text for the retention period, the audit keeps what identifies it for good.
@@ -3217,7 +3561,7 @@ def serve_one(path: Path, ctx: Pass) -> None:
         entry["message"] = result["message"]
     if "handoff" in result:
         entry["handoff"] = result["handoff"]
-    for k in ("dir", "model", "prompt_sha256", "prompt_chars", *OVERRIDE_KEYS):
+    for k in ("dir", "model", "prompt_sha256", "prompt_chars", *OVERRIDE_KEYS, *PARK_KEYS):
         if k in result:
             entry[k] = result[k]
     if "usage_override" in result:
@@ -3245,7 +3589,7 @@ def wait_one(folder: Path, rid: str, req: dict, check: str, detail: str) -> None
 
 
 def prune(t: int) -> None:
-    for p in in_state("served") + in_state("cancelled") + in_state("result"):
+    for p in in_state("served") + in_state("cancelled") + in_state("result") + in_state("park"):
         try:
             if t - p.stat().st_mtime > RETAIN_SECONDS:
                 p.unlink()
