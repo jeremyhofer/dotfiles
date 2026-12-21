@@ -1270,10 +1270,10 @@ def root_link_line(src: Path, finding: Finding, chain: list, chains: list) -> st
             return False
         if any(p.is_relative_to(end) or end.is_relative_to(p) for c in chains for p in c):
             return False
-        if end.is_dir():
-            return end.name == ".chezmoidata" and not any(
-                os.path.islink(os.path.join(d, n)) for d, ds, fs in os.walk(end) for n in ds + fs)
-        return is_data_format_name(end.name) or ".chezmoidata" in inner.parts[:-1]
+        # A file that gets here is a finding itself or sits in a folder that is one. A folder has to be a data
+        # folder, since any other may hold more than data, and hold no link, which a move could break.
+        return not end.is_dir() or end.name == ".chezmoidata" and not any(
+            os.path.islink(os.path.join(d, n)) for d, ds, fs in os.walk(end) for n in ds + fs)
 
     if moves():
         target = shlex.quote(str(end.relative_to(real_src)))

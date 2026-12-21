@@ -1654,6 +1654,50 @@ def test_a_target_inside_a_checkout_is_copied_and_the_checkout_is_left_as_it_was
     assert hashes(s / "wt") == before and (s / ".chezmoidata.yaml").read_text() == "k: 1\n"
 
 
+def test_a_chain_through_a_link_the_guard_does_not_know_is_copied_so_that_link_keeps_its_target(
+        tmp_path: Path) -> None:
+    s = build(tmp_path, [("source/real/.chezmoidata.yaml", "k: 1\n"), ("source/mid", "-> real/.chezmoidata.yaml"),
+                         ("source/.chezmoidata.yaml", "-> mid")])
+    line = one_root_line(s, ".chezmoidata.yaml", s / "real" / ".chezmoidata.yaml")
+    do_step(line, s)
+    assert commands(line).startswith("cp -RL "), line
+    assert (s / "mid").read_text() == "k: 1\n"
+
+
+def test_a_shared_targets_root_step_run_first_leaves_no_link_dangling(tmp_path: Path) -> None:
+    rel, entries = COPIED["a target that a nested link shares"]
+    s = build(tmp_path, entries)
+    [line] = [x for x in nested(s).stdout.splitlines() if x.startswith(f"{rel} -> ")]
+    do_step(line, s)
+    assert commands(line).startswith("cp -RL "), line
+    assert (s / "sub" / rel).read_text() == "k: 1\n"
+    r = nested(s)
+    assert r.returncode == 1 and r.stdout, (r.stdout, r.stderr)
+
+
+def test_a_link_in_a_root_data_folder_outside_the_tree_is_copied_not_moved(tmp_path: Path) -> None:
+    s = build(tmp_path, [("source/sub/.chezmoidata.yaml", "k: 1\n"), ("store/data", None)])
+    shutil.rmtree(s / ".chezmoidata")
+    (s / ".chezmoidata").symlink_to("../store/data")
+    (s / ".chezmoidata" / "a.yaml").symlink_to(s / "sub" / ".chezmoidata.yaml")
+    line = one_root_line(s, ".chezmoidata/a.yaml", s / "sub" / ".chezmoidata.yaml")
+    do_step(line, s)
+    assert commands(line).startswith("cp -RL "), line
+    assert (s / "sub" / ".chezmoidata.yaml").read_text() == "k: 1\n"
+    assert (s / ".chezmoidata" / "a.yaml").read_text() == "k: 1\n"
+
+
+def test_a_root_line_waits_for_a_link_whose_target_holds_the_root_link(tmp_path: Path) -> None:
+    s = build(tmp_path, [("source/other/.chezmoidata.yaml", "k: 1\n"),
+                         ("source/.chezmoidata.yaml", "-> other/.chezmoidata.yaml"), ("source/sub/.chezmoidata", "-> ..")])
+    r = nested(s)
+    [line] = r.stdout.splitlines()
+    assert line.startswith("sub/.chezmoidata -> "), r.stdout
+    follow_one_run(r.stdout, s)
+    do_step(one_root_line(s, ".chezmoidata.yaml", s / "other" / ".chezmoidata.yaml"), s)
+    passes(s)
+
+
 def test_the_copy_step_overwrites_no_file_that_is_already_there(tmp_path: Path) -> None:
     rel, entries = COPIED["a target that a nested link shares"]
     s = build(tmp_path, entries + [("source/.chezmoidata.yaml.copy", "mine\n")])
