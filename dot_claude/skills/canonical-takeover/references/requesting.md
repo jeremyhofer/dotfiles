@@ -1,6 +1,6 @@
 # Requesting from a sandbox, in full
 
-This page holds the parts of the section 'Requesting from a sandbox' that SKILL.md gives in short form or not at all, moved from SKILL.md without rewording. A pointer such as "below" or a section name in the text means the page of that name beside this one, or SKILL.md.
+This page holds the parts of the section 'Requesting from a sandbox' that SKILL.md gives in short form or not at all. A pointer such as "below" or a section name in the text means the page of that name beside this one, or SKILL.md.
 
 ## The runner
 
@@ -9,10 +9,13 @@ Where the machine's owner has enabled the request runner (the base's
 action instead of running it (the runner is a timer or LaunchAgent, or, on a Mac that cannot load
 the LaunchAgent, `fleet-canonicals serve-requests --loop` in a tmux pane).
 
-It writes one file and runs nothing; the runner, outside every sandbox, checks it within a minute
+`fleet-canonicals request` writes one file and runs nothing; the runner, outside every sandbox, checks it within a minute
 and runs the plain verb, so the pre-flight and the handoff gate still apply. The outcome is in
 `~/.local/state/fleet-requests/<requester>/<id>.result.json` (the path `request` prints); read it
 rather than assuming success. A seat writes only its own folder there, so it requests only as itself.
+
+If no result file appears within a few minutes, check that the runner runs: its timer or
+LaunchAgent, or the `--loop` pane.
 
 ## Who may request what
 
@@ -43,9 +46,15 @@ measured on one self-refresh (2026-12-07).
   `stopped`, which the verb accepts), and the result says `done` only once the same id is listed
   with a process again; a copy under a new id is `failed`. A live process is refused, whatever its
   row says.
-- Also refused: a second request for a canonical already queued, more than three actions per
-  canonical (ten for the fleet) an hour, a starting verb at 85% of the 7-day window unless exempt
-  or a usage override is active (`claude-usage-override status`),
-  `up` or `resume` in an untrusted workspace, any verb for a name a live process holds while the
-  sessions list shows no live row for it (check `live-process`: the list cannot be trusted for that
-  canonical, so the human acts), and anything while `requests/PAUSED` exists.
+- Also refused, at the default limits:
+  - a second request for a canonical already queued;
+  - an action past three per canonical an hour, or past the fleet's limit (the larger of 10 and
+    twice the seats declared for this machine);
+  - a starting verb (`up`, `refresh`, `resume`) at 85% of the 7-day window. A canonical on
+    `request-usage-exempt`, a requester on `request-any` and an active usage override
+    (`claude-usage-override status`) pass it;
+  - `up` or `resume` in an untrusted workspace;
+  - `up` or `resume` for a name a live process holds while the sessions list shows no live row for
+    it (check `live-process`: the list cannot be trusted for that canonical, so the human acts). A
+    `down` or `refresh` waits instead, until the process reads idle;
+  - anything while `requests/PAUSED` exists.

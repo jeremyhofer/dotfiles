@@ -1,8 +1,10 @@
 # The suites an apply runs, and the apply ledger
 
-This page holds the rest of the bullet on the suites that run before an apply, from 'Things that will bite', moved from SKILL.md without rewording. A pointer such as "step 4" or a section name in the text means SKILL.md.
+This page holds the rest of the bullet on the suites that run around an apply, from 'Things that will bite'. A pointer such as "step 4" or a section name in the text means SKILL.md.
 
-A suite whose inputs did not change since it
+The pre-apply hook runs the fast tier and the `critical` slow suites before the apply; the
+post-apply hook runs the other slow suites after it, uncached, in the background. Before the apply,
+a suite whose inputs did not change since it
   last passed on this machine, in the same context (a terminal, or a Claude Code sandbox), replays
   from Nx's cache, so an apply waits only on the suites the change reaches; the first apply after a
   tool upgrade runs them all. It needs the Node the repository pins (`[tools] node` in `mise.toml`;
@@ -11,8 +13,8 @@ A suite whose inputs did not change since it
   `mise` is on `PATH`, else `fnm install <version>`. A failing suite
   aborts the apply before anything is written and names the suite, its log and the re-run command:
   fix the source, or stop and report, rather than look for a way past it. The report is kept in
-  `~/.local/state/dotfiles/pre-apply-<time>.log` and the alert hook is called. Each hook also
-  appends to the machine's apply ledger, `~/.local/state/dotfiles/apply.log`: `apply-status` shows
+  `~/.local/state/dotfiles/pre-apply-<time>.log` and the alert hook is called. The pre-apply and
+  post-apply hooks also append to the machine's apply ledger, `~/.local/state/dotfiles/apply.log`: `apply-status` shows
   the latest apply per instance (and whether this machine's source checkout is ahead of the deployed
   head, a local comparison, not against the pushed head), and `apply-status wait --since <time>`
   blocks until both instances deployed (exit 0; `--instances base` on a machine with no overlay), one
@@ -22,7 +24,7 @@ A suite whose inputs did not change since it
   and a hook script run by hand are recorded as `dry-run`, `targeted` and `by-hand` and ignored. It reads only
   the local file; for another machine run `ssh <host> apply-status wait --since <time>` as the whole
   command. A machine whose config
-  predates the hook needs `chezmoi init` once; until then its apply runs no suite.
+  predates these hooks needs `chezmoi init` once; until then its apply runs no suite.
 
 ## An external that fails: the history
 

@@ -108,7 +108,7 @@ fact about your probe. Both read as "fine".
 | A systemd unit / scheduled job | what its own environment provides | The user's `PATH`, agent socket and session are absent unless explicitly set. A row that answers by hand can ERROR here for that reason alone |
 | A check running ON the box | the box's current state | **"The box was never up."** A local check cannot observe its own absence — that needs an external dead-man's switch |
 
-**Two agent-sandbox facts that masquerade as facts about the machine:**
+**Agent-sandbox facts that masquerade as facts about the machine:**
 
 - **Each Bash call gets its own network namespace.** A server started in one call keeps running,
   but its socket is unreachable from the next call: `curl` returns 000 and `ss` shows nothing while
@@ -119,16 +119,17 @@ fact about your probe. Both read as "fine".
   `127.0.0.1`, even unsandboxed. Also: `pkill -f 'pattern'` matches its own command line and kills
   the calling shell; use the bracket trick, `pkill -f '[h]ttp.server 8765'`.
 - **Untracked config paths in a clean tree are the sandbox's masks** (character devices or empty
-  read-only files). Stage explicit paths, check a dirty tree with `-uno`, and do not "clean them
-  up" from inside a session.
+  read-only files, such as `.bashrc` and `.gitconfig`), and `git add -A` fails on them with rc=128.
+  Stage explicit paths, check a dirty tree with `-uno`, and do not "clean them up" from inside a
+  session.
 - **`fatal: Unable to create '.../index.lock': Read-only file system` is not the signing lock.** The
   git directory is outside what this session may write. Do not reach for an `allowWrite` grant.
 - **A command listed in `sandbox.excludedCommands` (for example `nx serve`) runs in the host
-  network**, so a sandboxed call still cannot reach it.
+  network**, so a human's browser reaches it; a sandboxed call still cannot.
 - **A path can be read-only to the shell but not to the harness**: `Edit`/`Write` may succeed where
   a shell writer fails, silently if it swallows errors.
 
-When one of these four is the symptom, read `references/agent-sandbox.md`: the causes and the
+When the symptom is one of the last four, read `references/agent-sandbox.md`: the causes and the
 fixes, including "Recursive task invocation detected" from a stale Nx row.
 
 **So: before reporting "I found nothing", ask whether you could have seen it from here.** State the

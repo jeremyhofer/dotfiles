@@ -25,8 +25,8 @@ No task runner beyond Nx; the commands are plain.
     machine with `miseActive`), a suite that links a tool from `PATH` into its fixture reaches the
     shim, which fails under the fixture's `HOME`. A suite asserting on CPU time or a wall-clock bound
     declares `# run-all: serial` among its first lines and runs alone.
-  - Around `chezmoi apply`: every suite before it, cached (`tests/pre-apply.sh`), and uncached after
-    it (`tests/post-apply.sh`). Both also append to the apply ledger through `apply-status`
+  - Around `chezmoi apply`: the fast tier and the `critical` slow suites before it, cached
+    (`tests/pre-apply.sh`), and the other slow suites after it, uncached (`tests/post-apply.sh`). Both also append to the apply ledger through `apply-status`
     (`~/.local/state/dotfiles/apply.log`), which a session reads instead of the terminal.
   - The landing lane, `python3 tests/apply-suites.py land`: every suite, cached and without the slow
     mutant tests, so a tree whose commit hook passed replays in seconds; Linux only. The uncached run

@@ -1,8 +1,8 @@
 # Other lifecycle verbs: why they are the human's, `resume`, scratch directories
 
-This page holds the parts of the section 'Other lifecycle verbs' that are not on SKILL.md, moved from SKILL.md without rewording. A pointer such as "below" or a section name in the text means the page of that name beside this one, or SKILL.md.
+This page holds the parts of the section 'Other lifecycle verbs' that are not on SKILL.md. A pointer such as "below" or a section name in the text means the page of that name beside this one, or SKILL.md.
 
-Each acts on the list of live sessions, and inside a session's sandbox that list can be wrong: on a
+Each lifecycle verb acts on the list of live sessions, and inside a session's sandbox that list can be wrong: on a
 machine whose sandbox could not reach the session service, every other session read as stopped, so
 `up` would duplicate them and `clean` would remove their scratch roots (the base's
 `docs/reference/fleet-sessions.md`, "Sandbox and permissions").

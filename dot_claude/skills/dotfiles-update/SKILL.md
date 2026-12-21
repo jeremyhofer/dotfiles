@@ -97,7 +97,8 @@ commit.
 **Before the apply:** the full `overlay-doctor` can report a `CONFLICT`: fix it in the overlay
 repository first. Install the Brewfile first, and run the manifest check from the pulled source.
 When a step here is in doubt, the apply prompts to overwrite a directory, or commits are refused
-afterwards, read `references/catching-up.md`: why each step is where it is.
+afterwards, read `references/catching-up.md`: why the doctor runs before the apply too, and why the
+Brewfile and the manifest check come first.
 
 **If `~/.claude/CLAUDE.md.before-base` appears after the apply,** the base has replaced a hand-kept
 global `CLAUDE.md`. Move what belongs to this machine's domain into `~/.dotlocal/claude/CLAUDE.md`
@@ -152,15 +153,19 @@ what makes them safe to move off it.
 
 - **`chezmoi apply` does not apply the overlay.** Two instances, two commands. A clean `chezmoi diff`
   says nothing about the overlay.
-- **The base's apply runs every test suite first, through Nx** (`tests/pre-apply.sh`, the generated
-  config's `hooks.apply.pre`), `--dry-run` included. A suite unchanged
-  since its last pass replays from cache. The apply is refused without the Node the repository pins
-  (`[tools] node` in `mise.toml`), naming the install command. A failing suite aborts the apply before
-  anything is written and names the suite, its log and the re-run command: fix the source, or stop
-  and report, rather than look for a way past it. `apply-status` shows the latest apply per instance,
-  and `apply-status wait --since <time>` blocks until both instances deployed. A machine whose config
-  predates the hook needs `chezmoi init` once. For the cache, the report log, `apply-status`'s exit
-  codes and time formats, or another machine's ledger, read `references/apply-suites.md`.
+- **The base's apply runs test suites through Nx, before and after.** The pre-apply hook
+  (`tests/pre-apply.sh`, the generated config's `hooks.apply.pre`) runs the fast tier and the
+  `critical` slow suites, `--dry-run` included. The post-apply hook runs the other slow suites after
+  the apply, uncached. Before the apply, a suite replays from cache when its inputs did not change
+  since it last passed on this machine in the same context (a terminal, or a sandbox). The apply is
+  refused without the Node the repository pins (`[tools] node` in `mise.toml`), naming the install
+  command. A failing suite before the apply aborts it with nothing written, and names the suite, its
+  log and the re-run command: fix the source, or stop and report, rather than look for a way past it.
+  `apply-status` shows the latest apply per instance. `apply-status wait --since <time>` returns 0
+  when both instances deployed, 1 when one was refused and not retried, and 3 on a timeout. On a
+  machine with no overlay, pass `--instances base`. A machine whose config predates the hooks needs
+  `chezmoi init` once; until then its apply runs no suite. For the cache, the report log,
+  `apply-status`'s time formats, or another machine's ledger, read `references/apply-suites.md`.
 - **A failing external aborts the whole apply, part-way.** `.chezmoiexternal` fetches third-party
   content; if one fails (network down, a bad URL), the apply stops and later files are simply not
   written — with the earlier ones already changed. `chezmoi apply --exclude=externals` converges

@@ -1,6 +1,6 @@
 # Catching up: why the steps are in this order
 
-This page holds the reasons behind the order of the steps in 'Catching up a machine that is far behind', moved from SKILL.md without rewording. A pointer such as "step 4" or a section name in the text means SKILL.md.
+This page holds the reasons behind the order of the steps in 'Catching up a machine that is far behind'. A pointer such as "step 4" or a section name in the text means SKILL.md.
 
 **Why the full `overlay-doctor` runs before the apply as well as after:** its cross-layer section
 compares the two source trees, which are both current once pulled, so it can name a conflict before
@@ -16,5 +16,6 @@ or blocks every commit afterwards.
 
 **Why the manifest check comes before the apply:** the base's commit hooks read the repository manifest
 (`~/Devel/mani.yaml`) through `fleet-decl`, and refuse a commit they cannot classify. A manifest on an
-older schema, or none at all, then shows up as refused commits rather than as one clear report. Both
-commands run from the pulled source, because the deployed copies are the old ones until the apply.
+older schema, or none at all, then shows up as refused commits rather than as one clear report. Run
+`fleet-decl` and `overlay-doctor` from the pulled source: a deployed `fleet-decl` is the old one until
+the apply.

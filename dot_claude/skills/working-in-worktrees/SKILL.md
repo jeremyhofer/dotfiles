@@ -96,9 +96,11 @@ sitting that made it.
 1. **Start from where the layout says**: the main checkout, or the bare container's default-branch
    worktree. Never from inside another worktree, a subdirectory or a bare container's root.
 2. **The base must be freshly fetched.** `wt switch --create` alone branches from the LOCAL base and
-   never fetches. Where `wt-fetch-base` is enabled (`git config fetch-base.enabled true`) creation
-   fetches it. Elsewhere run `git fetch --all` first (the fallback remotes: `references/creating.md`).
-   Where `wt-fetch-base` is enabled, `wt switch --create` refuses when no remote is reachable (`references/creating.md`).
+   never fetches. Where `wt-fetch-base` is enabled (`git config fetch-base.enabled true`), creation
+   fetches from `origin`, falling back to the remotes listed in `git config fetch-base.fallback`, and
+   refuses when none of those can be reached. With no `origin` and no listed fallback it neither
+   fetches nor refuses, so the base can be stale (`references/creating.md`). Elsewhere run
+   `git fetch --all` first.
 3. **Create it from a named base.** *A subagent*: `isolation: "worktree"`. *A sandboxed session*: the
    EnterWorktree tool, by name (for an existing branch, enter by name, then `git switch <branch>`).
    *A person or an unsandboxed script*:
@@ -174,8 +176,9 @@ target, and you are not inside it. Stand where the layout says.
 3. **Prove it is clean**: `git -C <path> status --porcelain` prints nothing but sandbox placeholders.
    Resolve every line in a worktree you made; in another session's, revert nothing you did not write.
 4. **Leave it (ExitWorktree `keep`, never its `remove`), then hand the removal over.** A session
-   can't remove a worktree (`claude-worktree-hook` refuses it): the removal is the person's, run in
-   their own terminal. Run `worktree-removable` (it
+   can't remove a worktree: `claude-worktree-hook` refuses it, and a removal there runs sandboxed
+   and stops halfway, since `.git/worktrees` is read-only. The removal is the person's, run in their
+   own terminal. Run `worktree-removable` (it
    lists each removable worktree and the command for their terminal; read-only), and hand its
    commands to your program manager (the session that gives you your work; with none, the person).
    The command is `wt remove --no-hooks --foreground <branch>`,

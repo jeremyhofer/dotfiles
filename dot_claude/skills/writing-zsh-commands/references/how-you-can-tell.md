@@ -1,6 +1,6 @@
 # How you can tell it went wrong: the full list
 
-This page holds the whole list of symptoms and the section each one points to, moved from SKILL.md without rewording. "§N" names the numbered section of SKILL.md of that number.
+This page holds the whole list of symptoms and the section each one points to. "§N" names the numbered section of SKILL.md of that number.
 
 - **`no matches found: <thing>`** — an unquoted glob, often inside an option value (§2).
 - **`bad option: -`** — `print`/`echo` ate your leading dash (§5).
@@ -30,3 +30,5 @@ This page holds the whole list of symptoms and the section each one points to, m
 - **`Blocked: sleep …`** — wait in the background, not in the foreground (§17).
 - **`Dangerous rm operation on possibly-empty variable path`** — do not delete, or guard with
   `${var:?}` (§18).
+- **A `cd` refused with a message that names a deny rule**, for a folder the command never touches —
+  the path check could not resolve the `cd` target. Write no glob in a `cd` (§19).

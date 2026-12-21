@@ -5,7 +5,7 @@ description: Use when taking over, launching, relaunching, refreshing, resuming 
 
 # Canonical takeover, launch and lifecycle
 
-Terms used below:
+Terms:
 
 - **Canonical:** a long-lived, named Claude Code background session (`claude --bg`) that owns one
   project. Its identity is its **name**, not a process: whoever holds the name inherits the project,
@@ -24,14 +24,13 @@ Which canonicals exist is resolved when needed, never carried as a list that can
 `fleet-canonicals list` (every declared canonical, what it owns, where it runs) and
 `fleet-canonicals status` (one line per canonical expected on this machine; exit 0 only if all are
 up). `CANONICAL_ROSTER`, when set, names a file of expected names that overrides the record's.
-`status` and `up` act only on what the record declares for this machine, so where it does not yet
-declare a director, none is reported missing or launched; once declared, it is expected like any
-canonical.
+`status` and `up` act only on what the record declares for this machine, so an undeclared director
+is neither reported missing nor launched. Once declared, it is expected like any canonical.
 
 ## Declaring a canonical
 
 When you declare a canonical or change one in the record, read `references/declaring.md`: the
-`canonical*` keys and what each sets. `fleet-decl --check` reports a canonical declared incompletely.
+`canonical*` keys and what each sets.
 **"This machine" is the output of `hostname`, matched whole and case-sensitively.** Run `hostname`
 on the machine before declaring it: a name that does not match makes the canonical silently
 unexpected there, and `up` never launches it. A canonical's directory, name or model changes in the
@@ -46,6 +45,7 @@ gone, launches nothing: `up` prints `REFUSED <name>` with the reason (on `--dry-
 writes a new handoff, gets past it. Read the pointer back after recording it all the same.
 
 **On macOS, no launch over SSH.** `up`, `refresh` and `resume` refuse while `SSH_CONNECTION` is set.
+Launch from a terminal at the Mac, or `request` it.
 
 **The model is declared, never inherited.** Change a canonical's tier in its `canonicalLaunchModel`,
 not with `/model`.
@@ -103,8 +103,8 @@ are opposites; give at most one:
 - `--stub [reason]`: the **handoff** is wrong, nothing was written for this sitting. Replaces the
   pointer with a generated "nothing to inherit" note. Destructive if a good handoff exists.
 - `--force [reason]`: the **comparison** is wrong, the recorded handoff does describe this sitting.
-  Keeps the pointer and skips the check. The usual cause, a session resumed after it parked, is now
-  detected from the transcript, so this should be rare. It is not the hatch when no handoff is
+  Keeps the pointer and skips the check. The usual cause, a session resumed after it parked, is
+  detected from the transcript. It is not the hatch when no handoff is
   recorded at all: with no pointer there is nothing to keep, so `--stub` (or recording one) applies.
 
 **`fleet-canonicals handoff --check <name>` runs this gate alone**: read-only (no hatches; nothing
@@ -127,7 +127,8 @@ or, for `up`, `down`, `refresh` and `resume`, requests it** (next section).
 Each acts on the list of live sessions, and inside a session's sandbox that list can be wrong
 (`references/lifecycle-verbs.md`).
 
-- `up [--dry-run] [name...]`: launch missing canonicals as declared. An unknown name is refused, not
+- `up [--dry-run] [name...]`: launch missing canonicals as declared. A bare `up` skips a seat with
+  autostart off (`canonicalAutostart`; shown `off (on demand)`). An unknown name is refused, not
   treated as "no filter".
 - `down [--dry-run] <name>... | --all`: stop and delete the rows (transcripts kept, so resumable).
 - `dedupe [--dry-run] [<name>]`: one session per name, keeping the newest. Exit 1 means a duplicate
@@ -143,8 +144,8 @@ Each acts on the list of live sessions, and inside a session's sandbox that list
 
 ## Requesting from a sandbox
 
-Where the machine's owner has enabled the request runner, a session asks for a lifecycle action
-instead of running it:
+Where the machine's owner has enabled the request runner (a timer or LaunchAgent, or
+`fleet-canonicals serve-requests --loop`), a session asks for a lifecycle action instead of running it:
 
 ```sh
 fleet-canonicals request <up|down|refresh|resume> <name> --reason '<why; the request and its result keep it, the audit line does not>'
@@ -153,7 +154,7 @@ fleet-canonicals request <up|down|refresh|resume> <name> --reason '<why; the req
 It writes one file and runs nothing; the runner checks it within a minute, and the pre-flight and
 the handoff gate still apply. The outcome is in
 `~/.local/state/fleet-requests/<requester>/<id>.result.json` (the path `request` prints); read it
-rather than assuming success.
+rather than assuming success. If no result appears, read `references/requesting.md`.
 
 - **A canonical requests only its own actions.** A request naming another canonical is refused
   unless the requester is on the config's `request-any` list (by default the director seat). The
@@ -172,11 +173,10 @@ rather than assuming success.
   it is stale.
 - **No escape hatches.** `--force` and `--stub` are refused; a handoff the gate refuses is fixed by
   parking properly, or by the human from a terminal.
-- **`--message`** (or `--message-file`; at most 40 lines and 6,000 characters) goes with `up`,
-  `refresh` or `resume`.
-- **Also refused:** a second request for a queued canonical, too many actions in an hour, a high
-  7-day usage window, an untrusted workspace, a live process with no live row, and
-  `requests/PAUSED`. When a request is refused, or before you request a `resume` or send a
+- **Also refused:** a second request for a queued canonical, too many actions in an hour, and
+  `requests/PAUSED`. `up` or `resume` is refused for an untrusted workspace or a live process with
+  no live row. A starting verb (`up`, `refresh`, `resume`) is refused at high 7-day usage, unless
+  exempt; `down` is not. When a request is refused, or before you request a `resume` or send a
   `--message`, read `references/requesting.md`.
 
 **Never open a stale row to find out whether it is live.** Opening a listed row resumes that session,
@@ -186,8 +186,7 @@ fresh launch in `status` while carrying old context and having resolved no hando
 
 ## Messaging
 
-Addressing peers, what to send to whom, when not to send at all, and how to coordinate where no
-cross-session messaging exists: skill `fleet-messaging`.
+Who to message and when not to: skill `fleet-messaging`, with or without cross-session tools.
 
 ---
 

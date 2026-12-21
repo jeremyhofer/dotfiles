@@ -89,6 +89,8 @@ Apply adds these files under `~/.claude/skills/`:
 
 `working-in-worktrees` is shorter too, and adds no file.
 
+---
+
 ## 2026-12-21 (Linux: `machine-snapshot` counts sandboxed CPU once; its totals fall, and so can a session's `peak`)
 
 - No action. From the first sample after the apply, `now`, `since` and `between` show lower totals on

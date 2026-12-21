@@ -26,8 +26,7 @@ after the error is the silent part.
 
 ## 1. SILENT — a variable holding several values is ONE word
 
-zsh does **not** word-split unquoted parameters. This is the single most common way a bash habit
-produces a wrong answer here:
+zsh does **not** word-split unquoted parameters, the commonest bash habit to go wrong here:
 
 ```zsh
 files="a.txt b.txt"
@@ -67,7 +66,7 @@ rather than for the shell.** `find . -name '*.js'`, not `-name *.js`.
 false | true; echo $?      # 0  — the failure vanished
 ```
 
-This is how a check ends up unable to fail. Two fixes:
+This is how a check ends up unable to fail:
 
 ```zsh
 if grep -q pattern file; then ...    # put the test on the command whose result you mean
@@ -78,8 +77,8 @@ Never write `cmd | head && echo FOUND` and read it as "cmd succeeded" — `head`
 succeeds, so that prints FOUND regardless.
 
 
-The shell guard refuses `just test 2>&1 | tail -30; echo "rc=${PIPESTATUS[0]}"`: use
-`run_in_background: true` (§17). Single-quote a search pattern that names `mapfile`, `PIPESTATUS` or
+`just test 2>&1 | tail -30; echo "rc=${PIPESTATUS[0]}"` prints an empty `rc=` under zsh, silently
+where no guard runs, and the shell guard refuses it: use `run_in_background: true` (§17). Single-quote a search pattern that names `mapfile`, `PIPESTATUS` or
 `path=`. Details: `references/pipelines-and-guard.md`.
 
 ## 4. SILENT — arrays are 1-indexed
@@ -98,8 +97,7 @@ print '--- section ---'        # zsh: print: bad option: -
 print -r -- '--- section ---'  # correct
 ```
 
-Use `print -r --` whenever the text might begin with `-`. This bites constantly when formatting
-output with dashed separators.
+Use `print -r --` whenever the text might begin with `-`.
 
 Any command taking a path that begins with `-` (`ls -A -weird-dirname`) reads it as flags and
 reports a plausible count of `0`: write `./-weird-dirname`.
@@ -114,9 +112,7 @@ The symptom is a burst of `command not found` for tools that exist (the code tha
 real instance: `references/dash-paths-and-path-variable.md`).
 
 **Never use `path`, `fpath`, `cdpath` or `manpath` as a variable name in zsh**, not even with
-`local`. Pick anything else (`fp`, `target`, `dir`). Note that `typeset -h` can hide the tie, but
-relying on that is worse than just renaming the variable — a reader has to know the special-cases
-list to see that the code is safe.
+`local`. Pick anything else (`fp`, `target`, `dir`).
 
 **A LOUD sibling: `status` is read-only.** zsh keeps `$?` under a second name, `status`, so
 `status=$(curl …)` fails with `read-only variable: status` and the script stops there. Seen in
@@ -132,16 +128,17 @@ honest escape hatch, and is better than writing something that half-works.
 
 ## 7. Running commands on a remote host — heredoc, never nested quotes
 
-Send the script on stdin: `ssh host 'zsh -ls' <<'REMOTE'` … `REMOTE`. **A non-interactive shell
-never reads `.zshrc`**, so its functions, aliases and `PATH` entries do not exist over SSH: use a
-real script, the full path, or `zsh -ls`. Full text: `references/remote-and-rm.md`.
+Send the script on stdin: `ssh host 'zsh -ls' <<'REMOTE'` … `REMOTE` (a quoted delimiter, so nothing
+expands locally). **A non-interactive shell never reads `.zshrc`**, so its functions, aliases and
+`PATH` entries do not exist over SSH (`command not found` remotely): use a real script, the full
+path, or `zsh -ls`. Full text: `references/remote-and-rm.md`.
 
 ## 8. SILENT — a recursive search skips whatever the repo ignores, and `rg` does NOT fix it
 
 `rg` and the `grep` shim installed here are **both gitignore-aware by default**. So a plain
 recursive search inside an ignored tree — `node_modules/`, build output, a vendored or preserved
 directory, an agent tool's state checkout — reports **zero matches, by design, with no warning and exit
-status 0**. Nothing distinguishes that from "the string genuinely is not there."
+status 0**.
 
 `rg` is not the fix: it shares the `grep` shim's blind spot (measured table:
 `references/search-visibility.md`).
@@ -176,7 +173,7 @@ exit status 0. Single quotes fail on apostrophes: feed the message with `git com
 Without `:(glob)`, `**/` demands one more directory level. Use `docs/*.md` for the whole tree, or
 `:(glob)docs/**/*.md`.
 
-Sections 9 to 12 in full, with examples and the measurements: `references/colon-equals-backtick-pathspec.md`.
+§9 to §12 with examples and measurements: `references/colon-equals-backtick-pathspec.md`.
 
 ## 13. LOUD, THEN SILENT — a function cannot take a name that is already an alias
 
@@ -209,7 +206,7 @@ Bound `grep -o`, `rg`, `strings` or `cat` over a large or binary file (`rg -m 20
 
 ## 17. SILENT — waiting: a bare `wait` never returns in the sandbox, and a leading `sleep` is refused
 
-Run `wait $p1 $p2` on the ids you started, never a bare `wait`. Instead of a leading `sleep N`
+Run `wait $p1 $p2` on the ids you started, never a bare `wait`. Instead of a long leading `sleep N`
 (`Blocked: sleep …`), run a command with `run_in_background: true`, and wait for a condition with a
 background `until <check>; do sleep 2; done`. **Never find or wait on a process with
 `pgrep -f '<pattern>'`**; wait on a lock directory, pid or result file, ledger line or the tool's own
@@ -218,7 +215,8 @@ background `until <check>; do sleep 2; done`. **Never find or wait on a process 
 ## 18. LOUD — `rm` on a path built from a variable is refused, and should be
 
 Auto mode refuses `rm -rf $B/build` ("Dangerous rm operation on possibly-empty variable path"); do
-not argue with it. Prefer not deleting, else a literal path, else `"${B:?}/…"`. Full text, with the
+not argue with it. Prefer not deleting, else a literal path, else `"${B:?}/…"`. `set -u` does not
+cover an empty variable. Full text, with the
 lost-edit tip: `references/remote-and-rm.md`.
 
 ## 19. SILENT — a failed `cd` does not stop the next command
@@ -228,7 +226,8 @@ tool's shell, `set -e` did not stop the next command after a failed `cd`. Three 
 the wrong checkout.
 
 LOUD, its twin: Claude Code's own path check refuses a `cd` to a glob or a variable ("a cd whose
-target cannot be resolved"). Use the absolute path in the command instead: `git -C /path/to/repo …`,
+target cannot be resolved"), and can name a deny rule for a folder the command never touches.
+Write no glob in a `cd`. Use the absolute path in the command instead: `git -C /path/to/repo …`,
 or the path as an argument. Full text: `references/cd.md`.
 
 ## How you can tell it went wrong
@@ -236,13 +235,15 @@ or the path as an argument. Full text: `references/cd.md`.
 - **`no matches found: <thing>`** — an unquoted glob, often inside an option value (§2).
 - **`bad option: -`** — `print`/`echo` ate your leading dash (§5).
 - **A search returned nothing, and you are about to report "not present"** — check the argument
-  count first (§1), then check whether the tree is gitignored (§8). This is the failure that
-  corrupts conclusions rather than commands.
+  count first (§1), then check whether the tree is gitignored (§8).
 - **A check passed that you expected to fail** — suspect the pipeline exit status (§3) before
-  believing it. A gate that cannot fail proves nothing.
+  believing it.
 
-The full list of symptoms, each with its section, is in `references/how-you-can-tell.md`: read it
-when your symptom is not one of these.
+The rest of the list (a path missing one letter, `== not found`, a commit message missing a phrase,
+`command not found` only over SSH, `read-only variable: status`, `bad substitution`, `defining
+function based on alias`, a program the command did not name, `read-only file system: /tmp/…`,
+`unmatched '`, a `wait` that never returns, `Blocked: sleep …`, `Dangerous rm operation …`, a `cd`
+refusal naming a deny rule) is in `references/how-you-can-tell.md`.
 
 ## Pages beside this one
 
