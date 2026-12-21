@@ -5156,9 +5156,25 @@ def place_forms(text: str, is_glob: bool) -> list:
     return out
 
 
+def path_case_folds() -> bool:
+    """True where the matcher compares path components without regard to case: macOS, whose default file
+    system ignores case, so `Data` and `data` name one folder there. False elsewhere, Linux included. The one
+    place the platform is decided, so a test can replace it. Every caller of the matcher refuses or reports
+    on a match (a launch's live-data refusal or note, `access`, sandbox-grants' kept-out check) and none
+    grants, so a fold can only add refusals and reports."""
+    return sys.platform == "darwin"
+
+
+def component_matches(name: str, pat: str) -> bool:
+    """The path component NAME matches the fnmatch pattern PAT: exactly, and also case-folded where
+    path_case_folds(). A match either way counts, so the fold only adds matches."""
+    return fnmatch.fnmatchcase(name, pat) or (path_case_folds() and fnmatch.fnmatchcase(name.casefold(), pat.casefold()))
+
+
 def glob_consumes(pat: list, path: list) -> bool:
     """PAT (components; `**` is any number of them, other components fnmatch patterns) can match PATH or a
-    path inside it: every component of PATH is matched by a leading part of PAT."""
+    path inside it: every component of PATH is matched by a leading part of PAT. Components compare by
+    component_matches, so case-folded on macOS."""
     def go(i, j):
         if j == len(path):
             return True
@@ -5166,25 +5182,26 @@ def glob_consumes(pat: list, path: list) -> bool:
             return False
         if pat[i] == "**":
             return go(i + 1, j) or go(i, j + 1)
-        return fnmatch.fnmatchcase(path[j], pat[i]) and go(i + 1, j + 1)
+        return component_matches(path[j], pat[i]) and go(i + 1, j + 1)
     return go(0, 0)
 
 
 def glob_matches(pat: list, path: list) -> bool:
-    """PAT matches the whole of PATH."""
+    """PAT matches the whole of PATH (components compared by component_matches, so case-folded on macOS)."""
     def go(i, j):
         if i == len(pat):
             return j == len(path)
         if pat[i] == "**":
             return go(i + 1, j) or (j < len(path) and go(i, j + 1))
-        return j < len(path) and fnmatch.fnmatchcase(path[j], pat[i]) and go(i + 1, j + 1)
+        return j < len(path) and component_matches(path[j], pat[i]) and go(i + 1, j + 1)
     return go(0, 0)
 
 
 def write_reach(wp, lp):
     """How the write folder place WP stands to the live-data place LP: "inside" (it can match LP or a path
     inside it), "contains" (it matches a folder that holds LP), or None. Compared as written and with symlinks
-    resolved, both ways round; one overlap in any pairing counts."""
+    resolved, both ways round, and on macOS without regard to case (path_case_folds); one overlap in any
+    pairing counts."""
     ws = place_forms(wp[0], wp[2])
     ls = place_forms(lp[0], False)
     if any(glob_consumes(w, l) for w in ws for l in ls):
@@ -5202,7 +5219,8 @@ def live_overlaps(name: str, writes: list, why_of: dict, from_file: list):
     live-data path or lies inside one is a REFUSAL (a line naming the seat, the folder and the path). A write
     folder that CONTAINS a live-data path is only a note. A glob entry is matched as text against the path
     and its ancestors (write_reach), never expanded on the disk. Paths are compared as places (sbx_place) as
-    written and with symlinks resolved. FAILS CLOSED: a record fleet-decl cannot read is `why`; exit 1 there
+    written and with symlinks resolved, and on macOS case-folded, so there a folder that differs from a
+    live-data path only in case is refused too. FAILS CLOSED: a record fleet-decl cannot read is `why`; exit 1 there
     means none declared. WHY_OF says which record entry gave a folder, FROM_FILE are the launch file's."""
     rc, text = DECL("--live-data-paths")
     if rc == 1:

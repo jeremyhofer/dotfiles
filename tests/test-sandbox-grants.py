@@ -215,11 +215,11 @@ class Machine:
         (root / "seats/one/.claude").mkdir(parents=True)
         (root / "seats/one/.claude/settings.json").write_text(json.dumps({"sandbox": {"excludedCommands": ["seat-cmd *"]}}))
 
-    def check(self, *extra):
+    def check(self, *extra, tool=TOOL):
         env = {**os.environ, "HOME": str(self.home), "PATH": "%s:%s" % (self.bin, os.environ["PATH"]),
                "FLEET_RECORD": str(self.record), "FLEET_DEVEL_ROOT": str(self.record.parent)}
         env.pop("SANDBOX_GRANTS_FILE", None)
-        return subprocess.run([sys.executable, str(TOOL), "check", "--grants", str(self.grants), "--settings",
+        return subprocess.run([sys.executable, str(tool), "check", "--grants", str(self.grants), "--settings",
                                str(self.settings), "--managed-dir", str(self.managed), *extra],
                               env=env, capture_output=True, text=True)
 
@@ -364,6 +364,41 @@ def test_an_entry_that_cannot_match_the_row_path_is_not_reported(tmp_path, entry
 def test_a_question_mark_bracket_or_brace_entry_that_matches_the_row_is_reported(tmp_path, entry):
     p = Machine(tmp_path, settings=settings_granting(entry)).check()
     assert p.returncode == 1 and "EXPOSED" in p.stdout, p.stdout + p.stderr
+
+
+def platform_check(m, folds, *extra):
+    """M's check, run with the platform decision of fleet-canonicals' matcher (path_case_folds) fixed to FOLDS:
+    True is macOS, whose file system ignores case by default, and False is Linux. The check has no platform
+    decision of its own, so this is the only one faked."""
+    w = m.tmp / ("check-folds-%s.py" % folds)
+    w.write_text("import importlib.machinery, importlib.util, sys\nsys.dont_write_bytecode = True\n"
+                 "loader = importlib.machinery.SourceFileLoader('sandbox_grants_platform', %r)\n"
+                 "mod = importlib.util.module_from_spec(importlib.util.spec_from_loader('sandbox_grants_platform', loader))\n"
+                 "loader.exec_module(mod)\nload = mod.load_matcher\n"
+                 "def faked():\n    fc = load()\n    fc.path_case_folds = lambda: %r\n    return fc\n"
+                 "mod.load_matcher = faked\nsys.exit(mod.main(sys.argv[1:]))\n" % (str(TOOL), folds))
+    return m.check(*extra, tool=w)
+
+
+@pytest.mark.parametrize("entry", ["~/.local/state/D", "~/.LOCAL/state", "~/.local/State/*", "Edit(~/.local/STATE/d/**)"])
+def test_on_macos_an_entry_that_differs_only_in_case_from_a_kept_out_path_is_reported(tmp_path, entry):
+    m = Machine(tmp_path, settings=with_permissions(allow=[entry]) if entry.startswith("Edit(") else settings_granting(entry))
+    p = platform_check(m, True)
+    lines = [x for x in p.stdout.splitlines() if x.startswith("EXPOSED")]
+    assert p.returncode == 1 and len(lines) == 1 and "~/.local/state/d (d)" in lines[0], p.stdout + p.stderr
+    assert json.dumps(entry) in lines[0], lines[0]
+    p = platform_check(m, False)
+    assert p.returncode == 0 and "EXPOSED" not in p.stdout, p.stdout + p.stderr
+
+
+def test_on_macos_a_deny_that_differs_in_case_from_the_kept_out_path_clears_nothing(tmp_path):
+    # Whether a deny covers the path is compared by exact case, so the fold can only add lines.
+    s = with_permissions(allow_write=["~/.local/state"], deny_write=["~/.local/STATE/d"])
+    s["permissions"] = {"deny": ["Edit(~/.local/STATE/d)"]}
+    m = Machine(tmp_path, settings=s)
+    for folds in (True, False):
+        p = platform_check(m, folds)
+        assert p.returncode == 1 and "EXPOSED  ~/.local/state/d (d)" in p.stdout, (folds, p.stdout + p.stderr)
 
 
 # --- the sources the check reads: Edit rules, added directories, relative entries, denyWrite ----------

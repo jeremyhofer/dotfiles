@@ -29,8 +29,8 @@ one project. No seat loads it at its start. The keys the fleet record uses are i
    repositories and data, and refuses any change to another seat's.
    - The seat's `canonicalWrites` and `canonicalData` folders go into the launch's allowed folders. A launch is
      refused when one of them, or the seat's launch directory, is or lies inside a `liveDataPaths` path of any
-     project (also through a symlink, and for a glob `allowWrite` entry that can match one);
-     `fleet-decl --check` reports the record's own overlap as `[liveDataPaths-overlap]`.
+     project. That holds through a symlink too, for a glob `allowWrite` entry that can match one, and on
+     macOS for paths that differ only in case. `fleet-decl --check` reports the record's own overlap as `[liveDataPaths-overlap]`.
    - Every repository and data folder the record gives to another seat is refused, to commands and to the file tools.
    - The repository that holds the seat's own launch directory is never refused. A coordinating seat may start there.
    - `.git/hooks` and `.git/config` of each repository it writes are refused, so it can't plant a hook.

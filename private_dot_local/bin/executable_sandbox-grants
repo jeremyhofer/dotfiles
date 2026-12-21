@@ -62,7 +62,10 @@ the rows to ~/.local/share/dotfiles/sandbox-grants.json, which this tool reads. 
      fragment, or the base data), because the apply overwrites the arrays it declares. A permissions.allow
      rule: also delete it from the live file, because the apply only appends to permissions.allow and never
      removes a rule. A glob is matched by fleet-canonicals' matcher (*, ?, [..], {a,b} within a component, **
-     across components), loaded from that tool's file, not copied. NOT READ: sandbox.excludedCommands and
+     across components), loaded from that tool's file, not copied. On macOS, whose file system ignores case by
+     default, that matcher also matches a component that differs only in case, so ~/Notes/** reaches a kept-out
+     ~/notes/x there; Linux compares case exactly. Whether a deny covers a path is still compared by exact
+     case, so on macOS a deny that differs from the path in case clears nothing (it can only over-report). NOT READ: sandbox.excludedCommands and
      sandbox.allowUnsandboxedCommands in the user settings (a command run outside the sandbox can write any
      path), the session's working directory (a write root), managed settings (apart from the admin-required
      keys below), any repository settings file under a sandbox that is not admin-required, a seat's launch

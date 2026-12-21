@@ -24,6 +24,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 
@@ -343,6 +344,66 @@ def test_a_write_folder_that_contains_a_live_data_path_is_a_note_and_no_refusal(
     notes = [l for l in a.out.splitlines() if l.strip().startswith("note: ") and "live-data path" in l]
     chk(a.rc == 0 and len(notes) == 2 and str(live) in notes[0] and str(rw.T / "data-k") in notes[0],
         "access prints one note for each folder and live-data path pair, and exits 0", "access (rc=%s): %s" % (a.rc, a.out))
+
+
+def platform_tool(fx, folds):
+    """A wrapper that runs the tool under test with its platform decision (path_case_folds) fixed to FOLDS: True
+    is macOS, whose file system ignores case by default, and False is Linux. sys.argv[0] stays the tool's own
+    path, so it finds the files installed beside it."""
+    w = fx.T / ("tool-folds-%s" % folds)
+    w.write_text("#!%s\nimport importlib.machinery, importlib.util, sys\nsys.dont_write_bytecode = True\n"
+                 "sys.argv[0] = %r\nloader = importlib.machinery.SourceFileLoader('fleet_canonicals_platform', sys.argv[0])\n"
+                 "mod = importlib.util.module_from_spec(importlib.util.spec_from_loader('fleet_canonicals_platform', loader))\n"
+                 "loader.exec_module(mod)\nmod.path_case_folds = lambda: %r\nsys.exit(mod.main(sys.argv[1:]))\n"
+                 % (sys.executable, str(base.TOOL), folds))
+    w.chmod(0o755)
+    return w
+
+
+@pytest.mark.parametrize("verb", ["up", "access"])
+def test_on_macos_a_write_folder_that_differs_only_in_case_from_a_live_data_path_refuses_the_launch(rw, verb):
+    # The data folder data-k exists; the live-data path is the same name in capitals, which macOS reads as the
+    # same folder. Linux does not, so there the seat starts.
+    live = rw.T / "DATA-K"
+    live_record(rw, [str(live)])
+    rw.launchlog.write_text("")
+    r = rw.run(verb, "keeper-canonical", tool=platform_tool(rw, True))
+    line = [l for l in r.out.splitlines() if "live-data path" in l]
+    chk(r.rc != 0 and line and str(rw.T / "data-k") in line[0] and str(live) in line[0] and not rw.launches().strip(),
+        "on macOS, `%s` refuses a data folder that differs only in case from a live-data path" % verb,
+        "%s (rc=%s): %s / %s" % (verb, r.rc, r.out, rw.launches()))
+    r = rw.run(verb, "keeper-canonical", tool=platform_tool(rw, False))
+    chk(r.rc == 0 and "live-data path" not in r.out, "on Linux, `%s` does not" % verb, "%s (rc=%s): %s" % (verb, r.rc, r.out))
+
+
+def test_on_macos_a_write_folder_that_contains_a_case_differing_live_data_path_is_a_note(rw):
+    live = rw.T / "Data-K" / "db"
+    live_record(rw, [str(live)])
+    a = rw.run("access", "keeper-canonical", tool=platform_tool(rw, True))
+    notes = [l for l in a.out.splitlines() if l.strip().startswith("note: ") and "live-data path" in l]
+    chk(a.rc == 0 and len(notes) == 1 and str(live) in notes[0], "on macOS, access notes the case-differing path",
+        "access (rc=%s): %s" % (a.rc, a.out))
+    a = rw.run("access", "keeper-canonical", tool=platform_tool(rw, False))
+    chk(a.rc == 0 and "live-data path" not in a.out, "on Linux, it does not", "access (rc=%s): %s" % (a.rc, a.out))
+
+
+def test_the_platform_decision_is_macos_alone():
+    spec = spec_from_file_location("fleet_canonicals_platform_check", base.TOOL,
+                                   loader=SourceFileLoader("fleet_canonicals_platform_check", str(base.TOOL)))
+    mod = module_from_spec(spec)
+    sys.dont_write_bytecode = True
+    spec.loader.exec_module(mod)
+    chk(mod.path_case_folds() == (sys.platform == "darwin"), "paths fold case on macOS and nowhere else",
+        "path_case_folds() is %s on %s" % (mod.path_case_folds(), sys.platform))
+    real = sys.platform
+    try:
+        for plat, want in (("darwin", True), ("linux", False)):
+            sys.platform = plat
+            chk(mod.path_case_folds() is want, "path_case_folds() on %s is %s" % (plat, want), "it was not")
+            chk(mod.glob_matches(["a", "B*"], ["A", "bc"]) is want, "the matcher folds case on %s: %s" % (plat, want),
+                "it did not")
+    finally:
+        sys.platform = real
 
 
 def test_an_unusable_live_data_declaration_refuses_the_launch(rw):

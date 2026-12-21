@@ -119,7 +119,9 @@ write folder: the sandbox lets a session write it with no list entry, so a launc
 live-data path or lies inside one is refused too, with or without `canonicalWrites` or `canonicalData`. Each
 write folder and live-data path is compared twice, as written and with every symlink resolved
 (`os.path.realpath`, which reads no file content); an overlap in either counts, and a path that does not
-exist is compared as written only. A glob entry in `allowWrite` is matched as text, component by component,
+exist is compared as written only. On macOS, whose file system ignores case by default, a component also
+matches one that differs from it only in case. So a folder `Data` is refused over a live-data path
+`data`. Linux compares case exactly. The fold only adds matches. A glob entry in `allowWrite` is matched as text, component by component,
 against the live-data path and its ancestors (`*`, `?`, `[...]` and `{a,b}` within a component, `**` across
 components), never by expanding it on the disk. It is refused when it can match a live-data path or a path
 inside one, and noted when it matches a folder that holds one. A trailing `/**` is read as the folder before
@@ -157,7 +159,10 @@ sandbox-grants list --all
   no path and is skipped. A glob is matched component by component with `fleet-canonicals`' matcher
   (`*`, `?`, `[...]`, `{a,b}` within a component, `**` across components; a trailing `/**` is the folder
   before it, as on Linux), so `~/.local/state/claude-*` does not reach `~/.local/state/local-context-sync`
-  and `~/.local/state/*` does. Both sides are compared as written and with symlinks resolved. A kept-out
+  and `~/.local/state/*` does. On macOS, whose file system ignores case by default, the matcher also
+  matches a component that differs only in case. So `~/.LOCAL/state` reaches `~/.local/state/d` there.
+  Linux compares case exactly. Whether a deny covers a path is compared by exact case, so on macOS a deny
+  that differs from the path in case clears nothing. Both sides are compared as written and with symlinks resolved. A kept-out
   path and a write entry are also compared through the real path of their deepest existing parent. For a
   glob, that is the parent of its literal prefix. So a symlinked `~/.local/state` is followed before the folder under it
   exists. The tool loads the matcher from the `fleet-canonicals` file next to it (or on `PATH`), and does

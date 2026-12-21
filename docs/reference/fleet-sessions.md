@@ -241,7 +241,8 @@ and `Write` tools ignore it and need a `permissions.deny` rule. So a launch does
   directory, which needs no entry) equals a `liveDataPaths` path of any project or lies inside one. Every session's settings deny reading and writing a
   live-data path, and the sandbox leaves a folder that is also granted for writing readable. Paths are compared
   as places (`~` expanded; a trailing slash, `.` or `..` changes nothing), as written and with every symlink
-  resolved where the path exists; an overlap in either counts. A glob `allowWrite` entry is matched as text
+  resolved where the path exists; an overlap in either counts. On macOS a path also matches one that differs
+  from it only in case, since its file system ignores case by default. Linux compares case exactly. A glob `allowWrite` entry is matched as text
   against the live-data path and its ancestors, never expanded on the disk, and refused when it can match a
   live-data path or one inside it (a trailing `/**` is the folder before it). It also refuses when
   `fleet-decl --live-data-paths` cannot read the record (exit 2); exit 1, none declared, refuses nothing. A write

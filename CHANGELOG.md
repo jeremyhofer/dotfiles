@@ -122,6 +122,25 @@ record key that is absolute was already refused; the check is now written once. 
 
 ---
 
+## 2026-12-20 (on macOS, `fleet-canonicals`' live-data check ignores case; ACTION if a Mac's record has a case-differing pair)
+
+On macOS a launch can now refuse a write folder that differs only in case from a live-data path. An example is a
+`canonicalData` folder `~/Data` beside a `liveDataPaths` entry `~/data`. The default macOS file system
+ignores case, so the two name one folder there. The matcher `fleet-canonicals` uses for the live-data
+check now folds case on macOS, and only there: Linux compares case exactly, as before. A write folder that
+contains a case-differing live-data path gets the same note from `access` as any other. `sandbox-grants
+check` loads the same matcher, so on macOS its kept-out check (EXPOSED) also reports an entry that differs
+from a kept-out path only in case. A deny still covers a path only by exact case, so on macOS a deny that
+differs in case clears nothing. Every caller of the matcher refuses or reports on a match, so the fold can
+add refusals and reports but never grants a path.
+
+**ACTION if a macOS machine's fleet record has such a pair.** The seat's launch is refused, naming the
+folder and the live-data path. Take the folder out of the seat's `canonicalData`, `canonicalWrites` or
+launch-file `allowWrite`. Or correct the case of a path that was meant to name a different folder. A record
+with no such pair starts every seat as before. See `docs/reference/fleet-sessions.md`.
+
+---
+
 ## 2026-12-20 (`sandbox-grants check` reports a write entry over a path kept out of sessions: EXPOSED; the data file gains `keptOut`; ACTION if the user settings reach a kept-out path)
 
 `sandbox-grants check` gains the finding `EXPOSED`. A write row in `.chezmoidata/sandbox-grants.toml` may
