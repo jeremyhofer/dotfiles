@@ -22,11 +22,9 @@ Ask this first, always, because it is the cheapest and it invalidates everything
   sandbox, that silently moves a command from unsandboxed to sandboxed, and the resulting failure
   **names the remote host**, so it reads as the host being down.
   **An excluded command escapes the sandbox only when it runs ALONE**: no `;` or `&&` chain, no
-  `$(…)` in its arguments, and no environment prefix (`export X=1; cmd` or `X=1 cmd`). Two instances
-  of it: a chained CI-trigger command ("Network is unreachable" for
-  the remote node), and `export NX_DAEMON=false; npx nx run …:serve` (served inside a network
-  namespace, so the browser could not reach it, and the session concluded serving was impossible).
-  The live list is `sandbox.excludedCommands` in `~/.claude/settings.json`; read it, do not guess it.
+  `$(…)` in its arguments, and no environment prefix (`export X=1; cmd` or `X=1 cmd`). The live list
+  is `sandbox.excludedCommands` in `~/.claude/settings.json`; read it, do not guess it. Two
+  instances: `references/incidents.md`.
 - **Is this the same context the claim is about?** Interactive vs non-interactive shell, login vs not,
   agent sandbox vs your terminal, user session vs a systemd unit. A `PATH` or `SSH_AUTH_SOCK` that
   exists in one does not exist in the other.
@@ -47,11 +45,8 @@ OS service), spend five minutes on this before any instrumentation:
    routine work, not a cost to avoid; an update that turns out unrelated has still cost less than a
    diagnosis of a bug already fixed upstream.
 
-**Why this is rung zero:** one evening went to instrumenting a browser stall layer by layer (a daemon,
-a helper agent, an OS service, each restarted or removed, then a stack sampler) before a search
-found the identical stack in the test runner's tracker, fixed two minor releases after the pinned
-version. Every measurement was correct and none was needed. Diagnose a third-party fault only once
-you are on a current version and the tracker has nothing.
+Diagnose a third-party fault only once you are on a current version and the tracker has nothing
+(the evening that earned this: `references/incidents.md`).
 
 **Arch's command-not-found message is not evidence the binary exists.** For a missing command it
 prints the package that WOULD provide it and the path it WOULD install to (`extra/pnpm ...
@@ -72,10 +67,8 @@ is the finding, not the symptom.
 | 5 | **WAN** | ping/curl something outside, from a host proven good at rung 4 | Isolates house-side from provider-side |
 | 6 | **Remote service** | hit the service directly, bypassing whatever wraps it | Distinguishes "the service is down" from "our path to it is" |
 
-**Rung 2 deserves more respect than it gets.** Two separate incidents were long-uptime
-degradation that presented as *"the internet is slow"* and *"the website is slow"* — one an access
-point, one a server, each after roughly seven weeks up — and both were cleared by a restart. *"How long has this been up?"* is the
-cheapest question on the ladder and it has the best hit rate.
+**Rung 2 deserves more respect than it gets.** *"How long has this been up?"* is the cheapest
+question on the ladder and it has the best hit rate (`references/incidents.md`).
 
 **A test that fails or slows only sometimes may be the machine, not the code.** On a machine several
 sessions share, read what was loading it at the time of the run before treating the failure as a code
@@ -92,17 +85,12 @@ not an assertion failure, with tests failing at their limit with milliseconds to
 helper that polls a fixed number of times giving up silently and failing with a message about
 something else.
 
-- **Browser lanes.** Each lane runs real browsers, so two or more at once, from different sessions,
-  can push a shared machine far past its core count. Measured on a 16-core machine: four heavy gates
-  at once, two of them browser lanes, put the 1-minute load at 24 to 35, and one lane's tests hit
-  their 15 s limit. Ordinary shell suites running alongside added under one core.
-- **Stacked parallelism.** A runner that starts 8 suites at once, where some suites start up to 8
-  workers of their own, can put 24 workers and more on a 14-CPU machine. Measured on such a Mac:
-  an apply's suites ran 50 minutes at a load of about 200 and failed. On a machine whose security
-  agents inspect every process launch (about 14 ms of agent CPU per exec there), a suite that
-  launches thousands of processes is load in its own right, whatever language it is in. So
-  "it is only shell suites" does not rule load out: count the workers every layer starts, and the
-  launches, before concluding.
+- **Browser lanes:** each runs real browsers, so two or more at once, from different sessions,
+  can push a shared machine far past its core count.
+- **Stacked parallelism:** count the workers every layer starts, and the process launches, before
+  concluding that load is not the cause; "it is only shell suites" does not rule it out.
+
+The measurements for both: `references/shared-machine-load.md`.
 
 Before starting a browser-heavy or wide-parallel run on a shared machine, read the load first, and
 follow the domain's rule for when one may start.
@@ -130,35 +118,18 @@ fact about your probe. Both read as "fine".
   bind address with `ss -ltn`: a dev server bound to `[::1]` only answers on `localhost`, not
   `127.0.0.1`, even unsandboxed. Also: `pkill -f 'pattern'` matches its own command line and kills
   the calling shell; use the bracket trick, `pkill -f '[h]ttp.server 8765'`.
-- **The sandbox bind-mounts `/dev/null` over masked config paths in a repo** (`.bashrc`,
-  `.gitconfig`, `.claude/agents`, and about twenty more), so `git status --porcelain` lists them as
-  untracked on a clean tree. They are character devices (`ls -l` shows `c`), not files. `git add -A`
-  fails on them with rc=128, so stage explicit paths; a dirty-tree check must use `-uno`. Do not
-  "clean them up" from inside a session: on disk each is an empty read-only placeholder that the
-  sandbox creates for one command and deletes after it, and removing one another session is using
-  breaks that session's next command. A session killed mid-command leaves its placeholders behind
-  for good; the human sweeps those from a terminal with `claude-mask-sweep`, which keeps any a
-  running session has mounted. `test -w` calls such a path writable (mode 666), so it cannot
-  detect the mask.
-- **`fatal: Unable to create '.../index.lock': Read-only file system` is not the signing lock.** It comes
-  through the same `git` wrapper and reads like a key failure, but unlocking does nothing: the
-  repository's git directory is outside what this session may write. A sandboxed session writes the
-  directory it stands in plus its own repository's `.git` (except `config` and `hooks/`), shared live
-  with its subagents. So the cause is one of: the session has entered a worktree and is writing the
-  checkout it left; the repository is not the one the session was started in; or the repository keeps
-  its git data somewhere not named `.git`. Run the command from a session started in that repository,
-  or leave the worktree first. Do not reach for an `allowWrite` grant: it opens that repository's git
-  config and hooks to every session on the machine, and it is permission config, which needs explicit
-  consent from whoever owns the settings.
-- **A command listed in `sandbox.excludedCommands` (for example `nx serve`) runs in the host network**,
-  so a human browser reaches it; a sandboxed call still cannot. The per-call PID namespace also recycles
-  small PIDs, so an uncleanly killed Nx task can leave a stale row that makes the next run report
-  "Recursive task invocation detected". Clear it when no Nx is running:
-  `sqlite3 .nx/workspace-data/*-v3.db "delete from task_invocations;"`.
-- **A path can be read-only to the shell but not to the harness.** Where the sandbox denies shell
-  writes to a directory, the `Edit`/`Write` tools may still succeed on the same files. So any
-  shell-based writer (a hook, a maintenance script, a heredoc append) fails there, and one that
-  swallows errors (`2>/dev/null`, `|| true`) fails silently and records nothing.
+- **Untracked config paths in a clean tree are the sandbox's masks** (character devices or empty
+  read-only files). Stage explicit paths, check a dirty tree with `-uno`, and do not "clean them
+  up" from inside a session.
+- **`fatal: Unable to create '.../index.lock': Read-only file system` is not the signing lock.** The
+  git directory is outside what this session may write. Do not reach for an `allowWrite` grant.
+- **A command listed in `sandbox.excludedCommands` (for example `nx serve`) runs in the host
+  network**, so a sandboxed call still cannot reach it.
+- **A path can be read-only to the shell but not to the harness**: `Edit`/`Write` may succeed where
+  a shell writer fails, silently if it swallows errors.
+
+When one of these four is the symptom, read `references/agent-sandbox.md`: the causes and the
+fixes, including "Recursive task invocation detected" from a stale Nx row.
 
 **So: before reporting "I found nothing", ask whether you could have seen it from here.** State the
 limit rather than implying the stronger claim.
