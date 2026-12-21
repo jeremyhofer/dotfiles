@@ -24,7 +24,17 @@ What is held:
   entry that reaches it, from sandbox.filesystem.allowWrite, allow rules for every file tool (Edit, Write,
   MultiEdit, NotebookEdit) and added directories, and from an in-session row of the data; relative sandbox
   forms read against the settings file's folder; a file-tool rule written /x read as ~/.claude/x, as the
-  user settings anchor it; an unresolvable form a finding that no deny clears, a bare rule apart; an empty allowWrite entry skipped; a covering deny
+  user settings anchor it, and in a --settings file outside ~/.claude against that file's folder too (its
+  relative sandbox entries likewise); an Edit deny through a symlink not clearing a file-tool hit, unless a
+  deny covers each name; a glob past 2000 matches, or on a network mount, not expanded and counted as
+  reaching; a NUL character a line; that file labelled the settings file unless it is ~/.claude/settings.json; a glob
+  with no ** followed through each symlink it matches on disk; sandbox.filesystem.disabled in any source
+  read one line naming it; the files of a launch folder (relative to FLEET_ROOT, else ~/Devel), of the
+  repository root and the Git root above it, and of a worktree's main checkout, each read as a full source,
+  a root's rules against the launch folder too, named as the place to fix; an unreadable one, one whose JSON
+  is not an object, one with a key of the wrong type, and a record with no fleet-decl each a line that lets
+  the run go on to exit 2; a repository
+  sandbox.enabled not true reported, saying whether the managed settings make it inert; an unresolvable form a finding that no deny clears, a bare rule apart; an empty allowWrite entry skipped; a covering deny
   clearing only an entry equal to it or broader, compared through a symlinked parent's real path too; an
   entry inside the path reported; a non-string added directory reported as such; no bytecode written beside
   the tool; a kept-out path under a symlinked parent followed; a glob matched by fleet-canonicals'
@@ -216,13 +226,28 @@ class Machine:
         (root / "seats/one/.claude").mkdir(parents=True)
         (root / "seats/one/.claude/settings.json").write_text(json.dumps({"sandbox": {"excludedCommands": ["seat-cmd *"]}}))
 
-    def check(self, *extra, tool=TOOL):
+    def as_user_settings(self):
+        """Move the settings to ~/.claude/settings.json, where a rule's /x and a relative sandbox entry have the one
+        anchor ~/.claude; at tmp/settings.json they are read against tmp and ~/.claude both."""
+        (self.home / ".claude").mkdir(exist_ok=True)
+        user = self.home / ".claude" / "settings.json"
+        self.settings.rename(user)
+        self.settings = user
+        return self
+
+    def check(self, *extra, tool=TOOL, env_extra=None, env_drop=(), timeout=None):
+        # The mount tables are a fixture's own (empty unless a test writes one), so no mount of this machine is read.
+        tables = self.tmp / "mounts"
+        if not tables.exists():
+            tables.write_text("")
         env = {**os.environ, "HOME": str(self.home), "PATH": "%s:%s" % (self.bin, os.environ["PATH"]),
-               "FLEET_RECORD": str(self.record), "FLEET_DEVEL_ROOT": str(self.record.parent)}
-        env.pop("SANDBOX_GRANTS_FILE", None)
+               "FLEET_RECORD": str(self.record), "FLEET_DEVEL_ROOT": str(self.record.parent),
+               "FLEET_ROOT": str(self.record.parent), "FLEET_MOUNT_TABLES": str(tables), **(env_extra or {})}
+        for k in ("SANDBOX_GRANTS_FILE",) + tuple(env_drop):
+            env.pop(k, None)
         return subprocess.run([sys.executable, str(tool), "check", "--grants", str(self.grants), "--settings",
                                str(self.settings), "--managed-dir", str(self.managed), *extra],
-                              env=env, capture_output=True, text=True)
+                              env=env, capture_output=True, text=True, timeout=timeout)
 
 
 def test_clean_when_every_in_session_grant_is_live(tmp_path):
@@ -447,7 +472,7 @@ def one_slash_settings(allow, deny=()):
                                            ("MultiEdit(/k/x)", "~/.claude/k/x"), ("NotebookEdit(/*)", "~/.claude/*")],
                          ids=["edit", "write", "multiedit", "notebookedit"])
 def test_a_one_slash_rule_in_the_user_settings_is_read_under_the_claude_folder(tmp_path, rule, resolved):
-    p = Machine(tmp_path, grants=CLAUDE_KEPT, settings=one_slash_settings([rule])).check()
+    p = Machine(tmp_path, grants=CLAUDE_KEPT, settings=one_slash_settings([rule])).as_user_settings().check()
     lines = [x for x in p.stdout.splitlines() if x.startswith("EXPOSED")]
     assert p.returncode == 1 and len(lines) == 1 and lines[0].startswith("EXPOSED  ~/.claude/k (k)"), p.stdout + p.stderr
     assert "permissions.allow %s (resolves to %s)" % (json.dumps(rule), resolved) in lines[0], lines[0]
@@ -467,7 +492,7 @@ def test_a_one_slash_rule_under_a_covering_edit_deny_is_cleared(tmp_path, deny):
                                                                   "notebookedit"])
 def test_a_one_slash_rule_that_reaches_no_kept_out_path_is_not_reported(tmp_path, rule):
     # Each resolves under ~/.claude, away from ~/.local/state/d: /home/.local/state/d is ~/.claude/home/.local/state/d.
-    p = Machine(tmp_path, settings=with_permissions(allow=[rule])).check()
+    p = Machine(tmp_path, settings=with_permissions(allow=[rule])).as_user_settings().check()
     assert p.returncode == 0 and "EXPOSED" not in p.stdout, p.stdout + p.stderr
 
 
@@ -561,9 +586,10 @@ ALL_SOURCES = dict(allow_write=["~/.local/state"], allow=["Edit(~/.local/state/*
 
 
 @pytest.mark.parametrize("deny", [["~/.local/state/d"], ["~/.local/state/d/**"], ["~/.local/state"], ["//HOME/.local/state/d"],
-                                  ["home/.local/state/d"]])
+                                  ["../.local/state/d"]])
 def test_a_literal_deny_write_over_the_kept_out_path_clears_an_allow_write_entry(tmp_path, deny):
-    m = Machine(tmp_path)
+    # In the user settings a relative entry has the one anchor ~/.claude, so ../.local/state/d is the kept-out path.
+    m = Machine(tmp_path).as_user_settings()
     deny = [x.replace("HOME", str(m.home)[1:]) for x in deny]
     m.settings.write_text(json.dumps(with_permissions(allow_write=["~/.local/state"], deny_write=deny)))
     p = m.check()
@@ -633,7 +659,7 @@ def test_a_deny_write_that_is_not_a_literal_path_or_covers_less_than_the_path_cl
 
 # A deny clears a hit only from an entry equal to the deny or broader than it. An entry strictly inside the deny
 # stays a hit: if Claude Code honors an allow inside a deny for writes, that entry opens the path. This is the
-# worst-case reading, so it can only over-report.
+# worst-case reading, so it adds no miss beyond those the tool's LIMITS name.
 @pytest.mark.parametrize("kw,deny", [
     (dict(allow_write=["~/.local/state/d/sub"], deny_write=["~/.local/state/d"]), None),
     (dict(allow_write=["~/.local/state/d"], deny_write=["~/.local/state"]), None),
@@ -677,8 +703,10 @@ def test_an_in_session_row_strictly_inside_a_deny_write_stays_a_hit(tmp_path):
     assert 'in-session row e "~/.local/state/d/x"' in line, p.stdout + p.stderr
 
 
-@pytest.mark.parametrize("kind", ["denyWrite", "edit-deny"])
-def test_a_deny_written_through_the_real_path_of_a_symlinked_parent_clears(tmp_path, kind):
+# Against an allowWrite hit a deny is read as the sandbox reads it, through symlinks; against a file-tool hit only
+# as written, since a write may be requested by either name of the path, so there it does not clear.
+@pytest.mark.parametrize("kind,clears", [("denyWrite", True), ("edit-deny-allow-write", True), ("edit-deny", False)])
+def test_a_deny_written_through_the_real_path_of_a_symlinked_parent_clears_only_for_the_sandbox(tmp_path, kind, clears):
     m = Machine(tmp_path)
     (m.home / ".local/state").rename(m.home / "real-state")
     (m.home / ".local/state").symlink_to(m.home / "real-state")
@@ -686,11 +714,15 @@ def test_a_deny_written_through_the_real_path_of_a_symlinked_parent_clears(tmp_p
     if kind == "denyWrite":
         s = with_permissions(allow_write=["~/.local/state"], deny_write=[real])
     else:
-        s = with_permissions(allow=["Edit(~/.local/state/**)"])
-        s["permissions"]["deny"] = ["Edit(%s)" % real]
+        s = with_permissions(**({"allow": ["Edit(~/.local/state/**)"]} if kind == "edit-deny" else {"allow_write": ["~/.local/state"]}))
+        s.setdefault("permissions", {})["deny"] = ["Edit(%s)" % real]
     m.settings.write_text(json.dumps(s))
     p = m.check()
-    assert p.returncode == 0 and "EXPOSED" not in p.stdout, p.stdout + p.stderr
+    if clears:
+        assert p.returncode == 0 and "EXPOSED" not in p.stdout, p.stdout + p.stderr
+    else:
+        lines = exposed_lines(p)
+        assert p.returncode == 1 and len(lines) == 1 and 'permissions.allow "Edit(~/.local/state/**)"' in lines[0], p.stdout + p.stderr
 
 
 # A glob entry is cleared only when no match of it that reaches the kept-out path lies strictly inside the deny.
@@ -698,8 +730,8 @@ def test_a_deny_written_through_the_real_path_of_a_symlinked_parent_clears(tmp_p
 DEEP = [row("a", "write", "~/.local/state/a"), row("d", "write", "~/.local/state/d/data", False, True)]
 
 
-def deep_settings(grants=DEEP, allow=(), allow_write=(), deny_write=(), deny=()):
-    s = with_permissions(grants=grants, allow=allow, allow_write=allow_write, deny_write=deny_write)
+def deep_settings(grants=DEEP, allow=(), allow_write=(), deny_write=(), deny=(), dirs=()):
+    s = with_permissions(grants=grants, allow=allow, allow_write=allow_write, deny_write=deny_write, dirs=dirs)
     if deny:
         s.setdefault("permissions", {})["deny"] = list(deny)
     return s
@@ -806,21 +838,21 @@ def test_a_row_is_reported_once_with_every_entry_that_covers_it(tmp_path):
 
 
 def test_the_exposed_line_for_an_allow_write_entry_says_where_it_is_changed(tmp_path):
-    p = Machine(tmp_path, settings=settings_granting("~/.local/state")).check()
+    p = Machine(tmp_path, settings=settings_granting("~/.local/state")).as_user_settings().check()
     line = next(x for x in p.stdout.splitlines() if x.startswith("EXPOSED"))
     assert "settings fragment" in line and "sandbox-grants.toml" in line and "overwrites" in line, line
     assert "delete the permissions.allow rule" not in line, line
 
 
 def test_the_exposed_line_for_a_permissions_allow_rule_says_to_delete_it_from_the_live_file(tmp_path):
-    p = Machine(tmp_path, settings=with_permissions(allow=["Edit(~/.local/state/**)"])).check()
+    p = Machine(tmp_path, settings=with_permissions(allow=["Edit(~/.local/state/**)"])).as_user_settings().check()
     line = next(x for x in p.stdout.splitlines() if x.startswith("EXPOSED"))
     assert "delete the permissions.allow rule" in line and "only appends" in line, line
     assert "overwrites" not in line, line
 
 
 def test_the_exposed_line_for_both_kinds_gives_both_remedies(tmp_path):
-    p = Machine(tmp_path, settings=with_permissions(allow=["Edit(~/.local/state/**)"], allow_write=["~/.local/state"])).check()
+    p = Machine(tmp_path, settings=with_permissions(allow=["Edit(~/.local/state/**)"], allow_write=["~/.local/state"])).as_user_settings().check()
     line = next(x for x in p.stdout.splitlines() if x.startswith("EXPOSED"))
     assert "delete the permissions.allow rule" in line and "overwrites" in line, line
 
@@ -837,10 +869,10 @@ def test_the_exposed_line_agrees_in_number_with_the_entries_it_names(tmp_path):
 
 
 def test_the_clean_report_says_which_sources_were_read_and_which_were_not(tmp_path):
-    p = Machine(tmp_path).check()
+    p = Machine(tmp_path).as_user_settings().check()
     assert p.returncode == 0, p.stdout + p.stderr
-    for part in ("checked in the user settings", "permissions.additionalDirectories", "not read", "managed settings",
-                 "launch file", "--add-dir", "working directory"):
+    for part in ("checked in the user settings ~/.claude/settings.json", "permissions.additionalDirectories", "not read",
+                 "managed settings", "composed launch settings", "repository root", "--add-dir", "working directory"):
         assert part in p.stdout, p.stdout
 
 
@@ -925,9 +957,9 @@ def test_loading_the_matcher_writes_no_bytecode_beside_the_tool(tmp_path):
 # --- the unresolved forms, the keys that open every path, the same path in two rows ---------------------
 
 def test_an_unresolved_line_names_the_rule_where_it_lives_and_the_remedy(tmp_path):
-    p = Machine(tmp_path, settings=with_permissions(allow=["Edit(*.md)"])).check()
+    p = Machine(tmp_path, settings=with_permissions(allow=["Edit(*.md)"])).as_user_settings().check()
     line = next(x for x in p.stdout.splitlines() if x.startswith("EXPOSED"))
-    assert "permissions.allow Edit(*.md)" in line and "user settings" in line and "~/" in line, line
+    assert "permissions.allow Edit(*.md) in the user settings ~/.claude/settings.json" in line and "~/" in line, line
     assert "~/.local/state/d" in line and "a deny clears only an entry equal to it or broader" in line, line
 
 
@@ -1072,13 +1104,13 @@ def test_sandbox_enabled_not_set_in_the_user_settings_is_exposed(tmp_path, value
 def test_sandbox_enabled_set_to_a_non_boolean_in_the_user_settings_says_it_is_set(tmp_path, value):
     s = without_enabled()
     s["sandbox"]["enabled"] = value
-    m = Machine(tmp_path, settings=s)
+    m = Machine(tmp_path, settings=s).as_user_settings()
     p = m.check()
     lines = exposed_lines(p)
     assert p.returncode == 1 and len(lines) == 1, p.stdout + p.stderr
     assert "not set" not in lines[0], lines[0]
-    assert ("sandbox.enabled is set in the user settings %s, but to %s, which is not a boolean"
-            % (m.settings, json.dumps(value))) in lines[0], lines[0]
+    assert ("sandbox.enabled is set in the user settings ~/.claude/settings.json, but to %s, which is not a boolean"
+            % json.dumps(value)) in lines[0], lines[0]
     assert "Claude Code's default is off" in lines[0] and lines[0].endswith("set sandbox.enabled to true"), lines[0]
 
 
@@ -1106,14 +1138,14 @@ def test_a_managed_sandbox_enabled_true_without_a_user_true_is_exposed(tmp_path,
     s = without_enabled()
     if user != "missing":
         s["sandbox"]["enabled"] = user
-    m = Machine(tmp_path, settings=s)
+    m = Machine(tmp_path, settings=s).as_user_settings()
     f = managed(m, "managed-settings.json", {"sandbox": {"enabled": value}})
     p = m.check()
     lines = exposed_lines(p)
     assert p.returncode == 1 and len(lines) == 1, p.stdout + p.stderr
     assert "sandbox.enabled is true in the managed settings %s" % f in lines[0] and UNSEEN in lines[0], lines[0]
-    assert "the user settings %s" % m.settings in lines[0] and "~/.local/state/d" in lines[0], lines[0]
-    assert lines[0].endswith("; set sandbox.enabled to true in the user settings too"), lines[0]
+    assert "the user settings ~/.claude/settings.json" in lines[0] and "~/.local/state/d" in lines[0], lines[0]
+    assert lines[0].endswith("; set sandbox.enabled to true in the user settings ~/.claude/settings.json too"), lines[0]
 
 
 @pytest.mark.parametrize("rel", ["managed-settings.json", "managed-settings.d/50-off.json"])
@@ -1161,7 +1193,7 @@ def test_a_later_managed_false_beats_an_earlier_true(tmp_path, on, off):
 @pytest.mark.parametrize("value", ["TRUE", "True", "FALSE", "False", "yes", "1", 1, 0, None, []])
 def test_a_managed_sandbox_enabled_that_is_not_a_boolean_leaves_the_user_settings_to_decide(tmp_path, value):
     # Only lower-case "true" and "false" count: the managed-settings page names no other spelling.
-    m = Machine(tmp_path, settings=without_enabled())
+    m = Machine(tmp_path, settings=without_enabled()).as_user_settings()
     managed(m, "managed-settings.json", {"sandbox": {"enabled": value}})
     lines = exposed_lines(m.check())
     assert len(lines) == 1 and "sandbox.enabled is not set in the user settings" in lines[0], lines
@@ -1175,14 +1207,14 @@ def test_a_managed_sandbox_enabled_that_is_not_a_boolean_leaves_the_user_setting
 def test_sandbox_enabled_false_in_the_user_settings_is_todays_line(tmp_path):
     s = settings_for(GRANTS)
     s["sandbox"]["enabled"] = False
-    m = Machine(tmp_path, settings=s)
+    m = Machine(tmp_path, settings=s).as_user_settings()
     lines = exposed_lines(m.check())
     # Today's line, but its remedy: removing the key would leave it unset, which is off too.
-    assert lines == ["EXPOSED  sandbox.enabled is false in the user settings %s, which opens every path to sessions, "
-                     "the kept-out path(s) included (~/.local/state/d); set sandbox.enabled to true" % m.settings], lines
+    assert lines == ["EXPOSED  sandbox.enabled is false in the user settings ~/.claude/settings.json, which opens every "
+                     "path to sessions, the kept-out path(s) included (~/.local/state/d); set sandbox.enabled to true"], lines
 
 
-def test_a_repository_settings_file_is_not_read_for_sandbox_enabled(tmp_path):
+def test_a_repository_settings_file_outside_every_launch_folder_is_not_read_for_sandbox_enabled(tmp_path):
     m = Machine(tmp_path, settings=without_enabled())
     m.project_with_grant()
     (m.record.parent / "proj" / ".claude" / "settings.local.json").write_text(json.dumps({"sandbox": {"enabled": True}}))
@@ -1225,7 +1257,7 @@ def test_the_shipped_data_marks_exactly_the_local_context_sync_and_machine_log_r
     assert [(r["tool"], r["value"]) for r in kept] == [("local-context-sync", "~/.local/state/local-context-sync"),
                                                        ("machine-log", "~/.local/state/machine-log")]
     assert all(r["inSession"] is False and r["kind"] == "write" for r in kept)
-    m = Machine(tmp_path, grants=shipped, settings=settings_for(shipped))
+    m = Machine(tmp_path, grants=shipped, settings=settings_for(shipped)).as_user_settings()
     p = m.check()
     assert "EXPOSED" not in p.stdout and "checked in the user settings" in p.stdout, p.stdout + p.stderr
 
@@ -1337,6 +1369,753 @@ def test_an_unreadable_or_malformed_input_is_exit_2(tmp_path, what):
 def test_bad_usage_is_exit_2(tmp_path):
     p = subprocess.run([sys.executable, str(TOOL), "check", "--bogus"], capture_output=True, text=True)
     assert p.returncode == 2 and "usage:" in p.stderr
+
+
+# --- symlinks the check walks, a settings file's anchors, a launch folder's repository files ------------------
+
+# A write may be requested by either name of a path (a deny applies when the requested or the resolved path matches),
+# so an Edit deny counts against a file-tool hit only as written: a deny of ~/lnk, where ~/lnk leads to ~/real, does not cover a
+# write to ~/real/data. A sandbox denyWrite (an Edit deny merged into it too) keeps its resolution for allowWrite.
+REAL_KEPT = [row("a", "write", "~/.local/state/a"), row("r", "write", "~/real/data", False, True)]
+
+
+@pytest.mark.parametrize("kw,source", [(dict(allow=["Edit(~/**)"]), 'permissions.allow "Edit(~/**)"'),
+                                       (dict(dirs=["~"]), 'permissions.additionalDirectories "~"')],
+                         ids=["edit-allow", "added-directory"])
+def test_an_edit_deny_written_through_a_symlink_does_not_clear_a_file_tool_hit(tmp_path, kw, source):
+    m = Machine(tmp_path, grants=REAL_KEPT, settings=deep_settings(grants=REAL_KEPT, deny=["Edit(~/lnk)"], **kw))
+    (m.home / "real").mkdir()
+    (m.home / "lnk").symlink_to(m.home / "real")
+    p = m.check()
+    lines = exposed_lines(p)
+    assert p.returncode == 1 and len(lines) == 1 and lines[0].startswith("EXPOSED  ~/real/data (r)"), p.stdout + p.stderr
+    assert source in lines[0], lines[0]
+
+
+# The same holds from the grant's side: a file-tool rule that reaches the kept-out path only through a symlink
+# lets the tool write through that name, which a deny written at the real path does not cover as written.
+@pytest.mark.parametrize("allow", ["Edit(~/lnk/**)", "Edit(~/l*)"])
+def test_an_edit_deny_at_the_real_path_does_not_clear_a_file_tool_rule_that_reaches_it_through_a_symlink(tmp_path, allow):
+    m = Machine(tmp_path, grants=REAL_KEPT, settings=deep_settings(grants=REAL_KEPT, allow=[allow], deny=["Edit(~/real)"]))
+    (m.home / "real").mkdir()
+    (m.home / "lnk").symlink_to(m.home / "real")
+    p = m.check()
+    lines = exposed_lines(p)
+    assert p.returncode == 1 and len(lines) == 1 and lines[0].startswith("EXPOSED  ~/real/data (r)"), p.stdout + p.stderr
+    assert 'permissions.allow "%s"' % allow in lines[0], lines[0]
+
+
+@pytest.mark.parametrize("deny", [dict(deny_write=["~/lnk"]), dict(deny=["Edit(~/lnk)"])], ids=["deny-write", "edit-deny"])
+def test_a_deny_written_through_a_symlink_still_clears_an_allow_write_hit(tmp_path, deny):
+    m = Machine(tmp_path, grants=REAL_KEPT, settings=deep_settings(grants=REAL_KEPT, allow_write=["~/**"], **deny))
+    (m.home / "real").mkdir()
+    (m.home / "lnk").symlink_to(m.home / "real")
+    p = m.check()
+    assert p.returncode == 0 and "EXPOSED" not in p.stdout, p.stdout + p.stderr
+
+
+# A grant pattern with no `**` is expanded on the disk, and each symlink it matches is followed: ~/l* matches ~/lnk,
+# which leads into the kept-out folder, so the pattern reaches it.
+KEPT_FOLDER = [row("a", "write", "~/.local/state/a"), row("k", "write", "~/kept", False, True)]
+
+
+@pytest.mark.parametrize("target", ["kept", "kept/sub"])
+@pytest.mark.parametrize("kw", [dict(allow=["Edit(~/l*)"]), dict(allow_write=["~/l*"]), dict(allow=["Write(~/[kl]n?/**)"])],
+                         ids=["edit", "allow-write", "trailing-double-star"])
+def test_a_wildcard_grant_that_matches_a_symlink_into_a_kept_out_folder_is_reported(tmp_path, kw, target):
+    m = Machine(tmp_path, grants=KEPT_FOLDER, settings=deep_settings(grants=KEPT_FOLDER, **kw))
+    (m.home / "kept/sub").mkdir(parents=True)
+    (m.home / "lnk").symlink_to(m.home / target)
+    p = m.check()
+    lines = exposed_lines(p)
+    assert p.returncode == 1 and len(lines) == 1 and lines[0].startswith("EXPOSED  ~/kept (k)"), p.stdout + p.stderr
+
+
+def test_a_wildcard_grant_whose_matches_lead_elsewhere_is_not_reported(tmp_path):
+    m = Machine(tmp_path, grants=KEPT_FOLDER, settings=deep_settings(grants=KEPT_FOLDER, allow=["Edit(~/l*)"]))
+    (m.home / "kept").mkdir()
+    (m.home / "elsewhere").mkdir()
+    (m.home / "lnk").symlink_to(m.home / "elsewhere")
+    p = m.check()
+    assert p.returncode == 0 and "EXPOSED" not in p.stdout, p.stdout + p.stderr
+
+
+# A file passed with --settings anchors a permission rule's /x at its own folder (Claude Code's permissions page).
+# The check reads a --settings file as a copy of the user settings that may lie outside ~/.claude, so it reads
+# /x against both that folder and ~/.claude. A sandbox list reads a leading / as absolute; a relative entry there counts against both too.
+SEAT_KEPT = [row("a", "write", "~/.local/state/a"), row("s", "write", "~/x/seats/data", False, True),
+             row("k", "write", "~/.claude/k", False, True)]
+
+
+def merged(s, data):
+    """S with DATA merged in: a dict key by key, a list extended."""
+    for k, v in data.items():
+        if isinstance(v, dict):
+            merged(s.setdefault(k, {}), v)
+        elif isinstance(v, list):
+            s[k] = s.get(k, []) + v
+        else:
+            s[k] = v
+    return s
+
+
+def shown(m, f):
+    """F as the tool prints it: ~/ for a path under M's home."""
+    h = str(m.home)
+    return "~" + str(f)[len(h):] if str(f).startswith(h + "/") else str(f)
+
+
+def launch_file(m, data):
+    s = merged(settings_for(SEAT_KEPT), data)
+    f = m.home / "x" / "seats" / "seat.json"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps(s))
+    m.settings = f
+    return f
+
+
+@pytest.mark.parametrize("data,path,says", [
+    ({"permissions": {"allow": ["Edit(/data/**)"]}}, "~/x/seats/data (s)", '"Edit(/data/**)" (resolves to ~/x/seats/data/**)'),
+    ({"permissions": {"allow": ["Write(/k)"]}}, "~/.claude/k (k)", '"Write(/k)" (resolves to ~/.claude/k)'),
+    ({"sandbox": {"filesystem": {"allowWrite": ["data"]}}}, "~/x/seats/data (s)", 'allowWrite "data" (resolves to ~/x/seats/data)'),
+    ({"sandbox": {"filesystem": {"allowWrite": ["k"]}}}, "~/.claude/k (k)", 'allowWrite "k" (resolves to ~/.claude/k)'),
+], ids=["edit-rule-at-the-files-folder", "write-rule-at-the-claude-folder", "relative-entry-at-the-files-folder",
+        "relative-entry-at-the-claude-folder"])
+def test_a_launch_files_rule_or_relative_entry_is_read_against_its_folder_and_the_claude_folder(tmp_path, data, path, says):
+    m = Machine(tmp_path, grants=SEAT_KEPT)
+    launch_file(m, data)
+    p = m.check()
+    lines = exposed_lines(p)
+    assert p.returncode == 1 and len(lines) == 1 and lines[0].startswith("EXPOSED  " + path), p.stdout + p.stderr
+    assert says in lines[0], lines[0]
+
+
+@pytest.mark.parametrize("data", [{"sandbox": {"filesystem": {"allowWrite": ["/data", "/x/seats/data"]}}},
+                                  {"permissions": {"allow": ["Edit(/data/**)"], "deny": ["Edit(/data)"]}}],
+                         ids=["absolute-sandbox-entry", "rule-under-a-deny-written-the-same-way"])
+def test_a_launch_files_absolute_sandbox_entry_or_a_cleared_rule_is_not_reported(tmp_path, data):
+    m = Machine(tmp_path, grants=SEAT_KEPT)
+    launch_file(m, data)
+    p = m.check()
+    assert p.returncode == 0 and "EXPOSED" not in p.stdout, p.stdout + p.stderr
+
+
+# A repository settings file in a seat's launch folder outranks the user settings, so its sandbox.enabled set to
+# anything but true may turn the sandbox off for that seat. The line says whether the managed settings make the
+# file inert.
+def seat_record(m, settings_name="settings.json", data=None):
+    m.record.parent.mkdir(parents=True, exist_ok=True)
+    m.record.write_text("projects:\n  proj:\n    path: proj\n    canonical: proj-seat\n    canonicalLaunchDir: proj/sub\n")
+    f = m.record.parent / "proj" / "sub" / ".claude" / settings_name
+    f.parent.mkdir(parents=True)
+    f.write_text(json.dumps({"sandbox": {"enabled": False}} if data is None else data))
+    return f
+
+
+@pytest.mark.parametrize("name", ["settings.json", "settings.local.json"])
+@pytest.mark.parametrize("value", [False, "true", 0])
+@pytest.mark.parametrize("managed_on", [False, True], ids=["managed-silent", "managed-true"])
+def test_a_launch_folders_repository_sandbox_enabled_not_true_is_reported(tmp_path, name, value, managed_on):
+    m = Machine(tmp_path)
+    f = seat_record(m, name, {"sandbox": {"enabled": value}})
+    if managed_on:
+        managed(m, "managed-settings.json", {"sandbox": {"enabled": True}})
+    p = m.check()
+    lines = exposed_lines(p)
+    assert p.returncode == 1 and len(lines) == 1, p.stdout + p.stderr
+    assert "sandbox.enabled is set to %s in the repository settings %s" % (json.dumps(value), f) in lines[0], lines[0]
+    assert "proj-seat" in lines[0] and "~/.local/state/d" in lines[0], lines[0]
+    if managed_on:
+        assert "makes this file inert" in lines[0] and UNSEEN in lines[0], lines[0]
+    else:
+        assert "nothing in the managed settings makes this file inert" in lines[0], lines[0]
+
+
+def test_a_launch_folders_repository_sandbox_enabled_true_or_unset_or_skipped_is_not_reported(tmp_path):
+    for i, data in enumerate(({"sandbox": {"enabled": True}}, {"permissions": {"deny": ["Bash(rm:*)"]}})):
+        (tmp_path / str(i)).mkdir()
+        m = Machine(tmp_path / str(i))
+        seat_record(m, data=data)
+        p = m.check()
+        assert p.returncode == 0 and "EXPOSED" not in p.stdout, p.stdout + p.stderr
+    (tmp_path / "skip").mkdir()
+    m = Machine(tmp_path / "skip")
+    seat_record(m)
+    p = m.check("--no-repos")
+    assert p.returncode == 0 and "EXPOSED" not in p.stdout and "--no-repos" in p.stdout, p.stdout + p.stderr
+
+
+# sandbox.filesystem.disabled true gives sandboxed commands the whole host filesystem. Any source the check reads
+# counts: the --settings file (the user settings, or a copy of them elsewhere), a managed file, a launch folder's
+# repository file. One line names the source.
+@pytest.mark.parametrize("where", ["user-settings", "launch-file", "managed", "managed-quoted", "launch-folder"])
+def test_sandbox_filesystem_disabled_in_any_source_read_is_one_line_naming_it(tmp_path, where):
+    m = Machine(tmp_path)
+    off = {"sandbox": {"filesystem": {"disabled": True}}}
+    if where == "user-settings":
+        m.settings.write_text(json.dumps(with_keys(GRANTS, off)))
+        f = m.settings
+    elif where == "launch-file":
+        f = m.home / "x" / "seats" / "seat.json"
+        f.parent.mkdir(parents=True)
+        f.write_text(json.dumps(with_keys(GRANTS, off)))
+        m.settings = f
+    elif where.startswith("managed"):
+        f = managed(m, "managed-settings.json", {"sandbox": {"filesystem": {"disabled": "true" if "quoted" in where else True}}})
+    else:
+        f = seat_record(m, data=off)
+    p = m.check()
+    lines = exposed_lines(p)
+    assert p.returncode == 1 and len(lines) == 1, p.stdout + p.stderr
+    assert "sandbox.filesystem.disabled is true in " in lines[0] and shown(m, f) in lines[0], lines[0]
+    assert "~/.local/state/d" in lines[0], lines[0]
+
+
+
+# --- the fix round: a repository root, a launch folder's files as sources, labels, both names, NUL --------------
+
+def root_record(m, name="settings.local.json", data=None):
+    """A record whose seat launches in proj/sub, and the repository settings file NAME at the root, proj."""
+    m.record.parent.mkdir(parents=True, exist_ok=True)
+    m.record.write_text("projects:\n  proj:\n    path: proj\n    canonical: proj-seat\n    canonicalLaunchDir: proj/sub\n")
+    f = m.record.parent / "proj" / ".claude" / name
+    f.parent.mkdir(parents=True)
+    f.write_text(json.dumps({"sandbox": {"enabled": False}} if data is None else data))
+    return f
+
+
+# Claude Code reads the repository root's settings for a session started in a subdirectory of it, so the root above
+# a launch folder counts as much as the launch folder.
+@pytest.mark.parametrize("name", ["settings.json", "settings.local.json"])
+def test_the_repository_root_above_a_launch_folder_is_read(tmp_path, name):
+    m = Machine(tmp_path)
+    f = root_record(m, name)
+    p = m.check()
+    lines = exposed_lines(p)
+    assert p.returncode == 1 and len(lines) == 1, p.stdout + p.stderr
+    assert "sandbox.enabled is set to false in the repository settings %s" % f in lines[0], lines[0]
+    assert "proj-seat" in lines[0], lines[0]
+
+
+# A launch folder's repository file is a settings source like any other: every key the check reads in the settings
+# file is read there too, with that file's own anchors, and the line names that file as the place to fix it.
+LAUNCH_KEPT = [row("a", "write", "~/.local/state/a"), row("k", "write", "~/kept", False, True),
+               row("s", "write", "~/devel/proj/sub/data", False, True)]
+
+
+@pytest.mark.parametrize("name,data,says", [
+    ("settings.json", {"permissions": {"defaultMode": "bypassPermissions"}}, 'permissions.defaultMode is "bypassPermissions"'),
+    ("settings.json", {"sandbox": {"filesystem": {"default": "allow"}}}, 'sandbox.filesystem.default is "allow"'),
+    ("settings.local.json", {"permissions": {"allow": ["Edit(~/kept/**)"]}}, 'permissions.allow "Edit(~/kept/**)"'),
+    ("settings.json", {"permissions": {"allow": ["Edit(/data/**)"]}}, '"Edit(/data/**)" (resolves to ~/devel/proj/sub/data/**'),
+    ("settings.json", {"sandbox": {"filesystem": {"allowWrite": ["data"]}}}, 'allowWrite "data" (resolves to ~/devel/proj/sub/data'),
+], ids=["bypass-permissions", "filesystem-default-allow", "edit-rule", "one-slash-rule", "relative-sandbox-entry"])
+def test_a_launch_folders_repository_file_is_read_as_a_source_and_named_as_the_place_to_fix(tmp_path, name, data, says):
+    m = Machine(tmp_path, grants=LAUNCH_KEPT)
+    m.record = m.home / "devel" / "mani.yaml"
+    f = seat_record(m, name, data)
+    p = m.check()
+    lines = exposed_lines(p)
+    assert p.returncode == 1 and len(lines) == 1, p.stdout + p.stderr
+    assert says in lines[0] and "proj-seat" in lines[0], lines[0]
+    assert "in %s, where the file is made" % shown(m, f) in lines[0], lines[0]
+    assert "the apply overwrites" not in lines[0], lines[0]
+
+
+# --settings names a copy of the user settings. A seat's composed launch settings (passed inline) are not read, and
+# the texts say so; no remedy says the apply overwrites a file it does not write.
+def test_the_texts_read_settings_as_a_copy_of_the_user_settings_and_name_the_composed_launch_settings_unread():
+    helptext = flat(subprocess.run([sys.executable, str(TOOL), "--help"], capture_output=True, text=True).stdout)
+    assert "it may name a seat's launch file instead" not in helptext, helptext
+    for where, text in (("--help", helptext),
+                        ("doc", flat((REPO / "docs" / "reference" / "sandbox-grants.md").read_text())),
+                        ("skill", flat((REPO / "dot_claude" / "skills" / "sandbox-grants" / "SKILL.md").read_text())),
+                        ("tooling-reference", flat((REPO / "dot_claude" / "tooling-reference.md").read_text()))):
+        assert "composed launch settings" in text, where
+
+
+@pytest.mark.parametrize("user", [False, True], ids=["another-file", "the-user-settings"])
+def test_only_the_user_settings_remedy_says_the_apply_overwrites_its_arrays(tmp_path, user):
+    m = Machine(tmp_path, settings=with_permissions(allow_write=["~/.local/state"]))
+    if user:
+        m.as_user_settings()
+    line = exposed_lines(m.check())[0]
+    if user:
+        assert "the apply overwrites the arrays it declares in ~/.claude/settings.json" in line, line
+    else:
+        assert "the apply overwrites" not in line and "in the settings file %s itself" % m.settings in line, line
+
+
+# A file other than ~/.claude/settings.json is "the settings file", never "the user settings".
+@pytest.mark.parametrize("user", [False, True], ids=["another-file", "the-user-settings"])
+def test_the_settings_file_is_labelled_the_user_settings_only_at_its_own_path(tmp_path, user):
+    s = with_permissions(allow=["Edit(*.md)"])
+    s["sandbox"]["enabled"] = False
+    m = Machine(tmp_path, settings=s)
+    if user:
+        m.as_user_settings()
+    label = "the user settings ~/.claude/settings.json" if user else "the settings file %s" % m.settings
+    p = m.check()
+    lines = exposed_lines(p)
+    assert p.returncode == 1 and len(lines) == 2 and all(label in x for x in lines), p.stdout + p.stderr
+    assert "checked in %s" % label in p.stdout, p.stdout
+    if not user:
+        # The remedy may still say where /x anchors in the user settings; no line names this file so.
+        assert "the user settings ~" not in p.stdout and "the user settings /" not in p.stdout, p.stdout
+
+
+# One unreadable launch-folder file, or a record fleet-decl cannot read, is a line naming it; every other line still
+# prints, and the run ends with exit 2.
+@pytest.mark.parametrize("bad", ["file", "record"])
+def test_an_unreadable_launch_folder_file_or_record_is_a_line_and_the_run_goes_on_to_exit_2(tmp_path, bad):
+    m = Machine(tmp_path, settings=with_permissions(allow_write=["~/.local/state"]))
+    f = seat_record(m)
+    if bad == "file":
+        f.write_text("{not json")
+    else:
+        m.record.write_text("projects:\n  proj: [\n")
+    p = m.check()
+    assert p.returncode == 2, (p.returncode, p.stdout, p.stderr)
+    assert any("~/.local/state/d" in x for x in exposed_lines(p)), p.stdout + p.stderr
+    assert (str(f) if bad == "file" else "fleet-decl") in p.stderr, p.stderr
+
+
+# A set of Edit denies clears a file-tool hit under a symlinked parent when each name of the path, as written and
+# real, is covered by one of them.
+def test_denies_on_both_names_of_a_symlinked_parent_clear_a_file_tool_hit(tmp_path):
+    grants = [row("a", "write", "~/.local/state/a"), row("k", "write", "~/ark/docs", False, True)]
+    m = Machine(tmp_path, grants=grants, settings=deep_settings(grants=grants, allow=["Edit(~/**)"],
+                                                                deny=["Edit(~/ark/docs)", "Edit(~/vol/ark/docs)"]))
+    (m.home / "vol/ark/docs").mkdir(parents=True)
+    (m.home / "ark").symlink_to(m.home / "vol/ark")
+    p = m.check()
+    assert p.returncode == 0 and "EXPOSED" not in p.stdout, p.stdout + p.stderr
+
+
+# A quoted "true" for sandbox.filesystem.disabled counts in every source, as it does in a managed file.
+@pytest.mark.parametrize("where", ["settings-file", "launch-folder"])
+def test_a_quoted_true_for_sandbox_filesystem_disabled_counts_in_every_source(tmp_path, where):
+    m = Machine(tmp_path)
+    off = {"sandbox": {"filesystem": {"disabled": "true"}}}
+    if where == "settings-file":
+        m.settings.write_text(json.dumps(with_keys(GRANTS, off)))
+        f = m.settings
+    else:
+        f = seat_record(m, data=off)
+    lines = exposed_lines(m.check())
+    assert len(lines) == 1 and "sandbox.filesystem.disabled is true in " in lines[0] and shown(m, f) in lines[0], lines
+
+
+# A NUL character names no path: the entry is a line that says so, and the run goes on.
+@pytest.mark.parametrize("kw,reported", [(dict(allow=["Edit(~/a\x00b)"]), True), (dict(allow_write=["~/a\x00b"]), True),
+                                         (dict(dirs=["~/a\x00b"]), True), (dict(deny=["Edit(~/a\x00b)"]), False)],
+                         ids=["edit-rule", "allow-write", "added-directory", "deny"])
+def test_a_nul_character_in_an_entry_is_a_line_and_the_run_goes_on(tmp_path, kw, reported):
+    p = Machine(tmp_path, settings=deep_settings(grants=GRANTS, **kw)).check()
+    lines = exposed_lines(p)
+    if reported:
+        assert p.returncode == 1 and len(lines) == 1 and "NUL character" in lines[0], p.stdout + p.stderr
+    else:
+        assert p.returncode == 0 and not lines, p.stdout + p.stderr
+
+
+# A pattern is never expanded on a network mount: it counts as reaching every kept-out path under its literal
+# prefix, and a note says so.
+def test_a_pattern_on_a_network_mount_is_not_expanded_and_counts_as_reaching(tmp_path):
+    # ~/net/*/x matches nothing that reaches ~/net/a/b/c by its pattern; only a symlink on the mount could.
+    grants = [row("a", "write", "~/.local/state/a"), row("k", "write", "~/net/a/b/c", False, True)]
+    m = Machine(tmp_path, grants=grants, settings=deep_settings(grants=grants, allow=["Edit(~/net/*/x)"]))
+    (m.home / "net").mkdir()
+    (tmp_path / "mounts").write_text("srv:/share %s nfs4 rw 0 0\n" % (m.home / "net"))
+    p = m.check()
+    lines = exposed_lines(p)
+    assert p.returncode == 1 and len(lines) == 1 and lines[0].startswith("EXPOSED  ~/net/a/b/c (k)"), p.stdout + p.stderr
+    assert "network mount" in p.stdout, p.stdout
+
+
+# --- the second fix round: the launch folder as an anchor, unreadable sources, the Git root, FLEET_ROOT ----------
+
+def sub_record(m, path="proj", launch="proj/sub"):
+    """A record whose seat proj-seat has the project path PATH and launches in LAUNCH, under ~/devel."""
+    m.record = m.home / "devel" / "mani.yaml"
+    m.record.parent.mkdir(parents=True, exist_ok=True)
+    m.record.write_text("projects:\n  proj:\n    path: %s\n    canonical: proj-seat\n    canonicalLaunchDir: %s\n"
+                        % (path, launch))
+    (m.record.parent / launch).mkdir(parents=True, exist_ok=True)
+    return m.record.parent
+
+
+def write_json(f, data):
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(data if isinstance(data, str) else json.dumps(data))
+    return f
+
+
+# Claude Code reads the repository root's settings.local.json for a session started in a subfolder, and a rule's /x
+# or a relative sandbox entry anchors at the session's primary working directory, the launch folder. So a root file
+# is read against the launch folder as well as the root and root/.claude.
+@pytest.mark.parametrize("data,says", [
+    ({"permissions": {"allow": ["Edit(/data/**)"]}}, '"Edit(/data/**)" (resolves to ~/devel/proj/sub/data/**'),
+    ({"sandbox": {"filesystem": {"allowWrite": ["data"]}}}, 'allowWrite "data" (resolves to ~/devel/proj/sub/data'),
+], ids=["one-slash-rule", "relative-sandbox-entry"])
+@pytest.mark.parametrize("name", ["settings.json", "settings.local.json"])
+def test_a_repository_roots_rule_is_read_against_the_launch_folder_too(tmp_path, data, says, name):
+    m = Machine(tmp_path, grants=LAUNCH_KEPT)
+    devel = sub_record(m)
+    f = write_json(devel / "proj" / ".claude" / name, data)
+    p = m.check()
+    lines = exposed_lines(p)
+    assert p.returncode == 1 and len(lines) == 1, p.stdout + p.stderr
+    assert lines[0].startswith("EXPOSED  ~/devel/proj/sub/data (s)") and says in lines[0], lines[0]
+    assert shown(m, f) in lines[0] and "proj-seat" in lines[0], lines[0]
+
+
+# An unreadable source cannot leave the run clean: a launch-folder or root file whose JSON is not an object, or that
+# exists and cannot be read, is a line on stderr naming it, every other line still prints, and the run exits 2.
+@pytest.mark.parametrize("where", ["launch-folder", "repository-root"])
+@pytest.mark.parametrize("text", ["[]", '"x"', "3"], ids=["list", "string", "number"])
+def test_a_repository_file_whose_json_is_not_an_object_is_a_line_and_exit_2(tmp_path, where, text):
+    m = Machine(tmp_path, settings=with_permissions(allow_write=["~/.local/state"]))
+    devel = sub_record(m)
+    f = write_json(devel / "proj" / ("sub" if where == "launch-folder" else "") / ".claude" / "settings.json", text)
+    p = m.check()
+    assert p.returncode == 2, (p.returncode, p.stdout, p.stderr)
+    assert any("~/.local/state/d" in x for x in exposed_lines(p)), p.stdout + p.stderr
+    assert shown(m, f) in p.stderr and "not a JSON object" in p.stderr, p.stderr
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a file whatever its mode")
+@pytest.mark.parametrize("how", ["unreadable-folder", "unreadable-file", "a-directory", "a-dangling-symlink"])
+def test_a_repository_file_that_exists_and_cannot_be_read_is_a_line_and_exit_2(tmp_path, how):
+    m = Machine(tmp_path, settings=with_permissions(allow_write=["~/.local/state"]))
+    devel = sub_record(m)
+    folder = devel / "proj" / "sub" / ".claude"
+    folder.mkdir(parents=True)
+    f = folder / "settings.local.json"
+    if how == "a-directory":  # one with something in it; an empty folder is the sandbox's placeholder, read as no file
+        f.mkdir()
+        (f / "x").write_text("")
+    elif how == "a-dangling-symlink":
+        f.symlink_to(folder / "nowhere.json")
+    else:
+        write_json(f, {"sandbox": {"enabled": False}})
+    locked = folder if how == "unreadable-folder" else f if how == "unreadable-file" else None
+    if locked:
+        locked.chmod(0)
+    try:
+        p = m.check()
+    finally:
+        if locked:
+            locked.chmod(0o700)
+    assert p.returncode == 2, (p.returncode, p.stdout, p.stderr)
+    assert any("~/.local/state/d" in x for x in exposed_lines(p)), p.stdout + p.stderr
+    assert shown(m, f) in p.stderr, p.stderr
+
+
+# A fleet record with no fleet-decl to read it leaves the launch folders unread, so it is a line and exit 2, not a note.
+@pytest.mark.parametrize("admin", [False, True], ids=["kept-out-check", "admin-required"])
+def test_a_fleet_record_with_no_fleet_decl_on_path_is_a_line_and_exit_2(tmp_path, admin):
+    # The admin case has no keptOut row, so the kept-out check never runs and only the admin-required reading can
+    # raise the line; with a keptOut row it would be the kept-out check's line and the admin case would test nothing.
+    m = Machine(tmp_path, grants=[x for x in GRANTS if not x.get("keptOut")] if admin else GRANTS)
+    seat_record(m, data={"sandbox": {"enabled": True}})
+    if admin:
+        m.admin_required()
+    empty = tmp_path / "empty-bin"
+    empty.mkdir()
+    p = m.check(env_extra={"PATH": str(empty)})
+    assert p.returncode == 2, (p.returncode, p.stdout, p.stderr)
+    lines = [x for x in p.stderr.splitlines() if "fleet-decl" in x]
+    assert len(lines) == 1 and lines[0].startswith("sandbox-grants: "), p.stderr
+
+
+# Both readings need the record, so a run that holds a keptOut row and is admin-required hits the missing fleet-decl
+# twice; the line prints once.
+def test_the_same_error_from_both_readings_prints_once(tmp_path):
+    m = Machine(tmp_path)
+    seat_record(m, data={"sandbox": {"enabled": True}})
+    m.admin_required()
+    empty = tmp_path / "empty-bin"
+    empty.mkdir()
+    p = m.check(env_extra={"PATH": str(empty)})
+    assert p.returncode == 2, (p.returncode, p.stdout, p.stderr)
+    assert len([x for x in p.stderr.splitlines() if "fleet-decl" in x]) == 1, p.stderr
+
+
+# Claude Code reads the Git root's files, which may lie above the project's path in the record, and for a session
+# launched in a worktree, the main checkout's root file. Both are read, against the launch folder, the root and
+# root/.claude.
+def test_the_git_root_above_a_project_path_is_read(tmp_path):
+    m = Machine(tmp_path, grants=LAUNCH_KEPT)
+    devel = sub_record(m, path="proj/inner", launch="proj/inner/sub")
+    git_dir(devel / "proj" / ".git")
+    f = write_json(devel / "proj" / ".claude" / "settings.json", {"permissions": {"allow": ["Edit(~/kept/**)"]}})
+    p = m.check()
+    lines = exposed_lines(p)
+    assert p.returncode == 1 and len(lines) == 1 and lines[0].startswith("EXPOSED  ~/kept (k)"), p.stdout + p.stderr
+    assert shown(m, f) in lines[0] and "proj-seat" in lines[0], lines[0]
+
+
+@pytest.mark.parametrize("gitdir", ["absolute", "relative"])
+@pytest.mark.parametrize("data,path", [({"permissions": {"allow": ["Edit(~/kept/**)"]}}, "~/kept (k)"),
+                                       ({"permissions": {"allow": ["Edit(/data/**)"]}}, "~/devel/wt/data (w)")],
+                         ids=["home-rule", "one-slash-rule-at-the-launch-folder"])
+def test_the_main_checkouts_root_is_read_for_a_seat_launched_in_a_worktree(tmp_path, gitdir, data, path):
+    grants = LAUNCH_KEPT + [row("w", "write", "~/devel/wt/data", False, True)]
+    m = Machine(tmp_path, grants=grants)
+    devel = sub_record(m, path="wt", launch="wt")
+    # A worktree as git lays it out: wt/.git names the worktree's folder in the main checkout's .git, whose commondir
+    # leads back to that .git.
+    admin = devel / "main" / ".git" / "worktrees" / "wt"
+    admin.mkdir(parents=True)
+    (admin / "commondir").write_text("../..\n")
+    (admin / "gitdir").write_text(str(devel / "wt" / ".git") + "\n")
+    (devel / "wt" / ".git").write_text("gitdir: %s\n" % (admin if gitdir == "absolute" else "../main/.git/worktrees/wt"))
+    f = write_json(devel / "main" / ".claude" / "settings.local.json", data)
+    p = m.check()
+    lines = exposed_lines(p)
+    assert p.returncode == 1 and len(lines) == 1 and lines[0].startswith("EXPOSED  " + path), p.stdout + p.stderr
+    assert shown(m, f) in lines[0] and "proj-seat" in lines[0], lines[0]
+
+
+# A wrong-typed key in a launch-folder file stops reading that file only: its line prints, every other source is read
+# and printed, and the run exits 2.
+def test_a_wrong_typed_key_in_a_launch_folder_file_still_prints_every_other_line(tmp_path):
+    s = settings_for(GRANTS)
+    s["sandbox"]["filesystem"]["allowWrite"] = ["~/.local/state"]
+    m = Machine(tmp_path, settings=s)
+    f = seat_record(m, data={"sandbox": {"filesystem": {"allowWrite": "~/kept"}}})
+    p = m.check()
+    assert p.returncode == 2, (p.returncode, p.stdout, p.stderr)
+    assert "MISSING  write grant ~/.local/state/a" in p.stdout, p.stdout + p.stderr
+    assert any(x.startswith("EXPOSED  ~/.local/state/d") for x in exposed_lines(p)), p.stdout + p.stderr
+    assert str(f) in p.stderr and "not a list" in p.stderr, p.stderr
+
+
+# A launch folder is relative to FLEET_ROOT, else ~/Devel, as fleet-canonicals reads it; never the record's folder.
+def test_a_launch_folder_is_relative_to_devel_in_home_when_fleet_root_is_unset(tmp_path):
+    m = Machine(tmp_path)
+    m.record.parent.mkdir(parents=True)
+    m.record.write_text("projects:\n  proj:\n    path: proj\n    canonical: proj-seat\n    canonicalLaunchDir: proj/sub\n")
+    f = write_json(m.home / "Devel" / "proj" / "sub" / ".claude" / "settings.json", {"sandbox": {"enabled": False}})
+    write_json(m.record.parent / "proj" / "sub" / ".claude" / "settings.json", {"sandbox": {"enabled": True}})
+    p = m.check(env_drop=("FLEET_ROOT",))
+    lines = exposed_lines(p)
+    assert p.returncode == 1 and len(lines) == 1, p.stdout + p.stderr
+    assert "sandbox.enabled is set to false in the repository settings %s" % shown(m, f) in lines[0], lines[0]
+
+
+# The texts say what the check does: the cap counts names listed, per {a,b} alternative; a deny's written form is the
+# known reading; only the root's settings.local.json is named as read by Claude Code for a subfolder session; the
+# launch root is FLEET_ROOT, else ~/Devel; the skill names the grants copy's real path.
+def round_six_texts():
+    head = next(x for x in (REPO / "CHANGELOG.md").read_text().split("\n## ") if x[:2] == "20").split("\n---")[0]
+    return {"--help": flat(subprocess.run([sys.executable, str(TOOL), "--help"], capture_output=True, text=True).stdout),
+            "doc": flat((REPO / "docs" / "reference" / "sandbox-grants.md").read_text()),
+            "skill": flat((REPO / "dot_claude" / "skills" / "sandbox-grants" / "SKILL.md").read_text()),
+            "tooling-reference": next(x for x in (REPO / "dot_claude" / "tooling-reference.md").read_text().splitlines()
+                                      if x.startswith("`sandbox-grants`")),
+            "changelog-head": flat(head)}
+
+
+def test_the_texts_say_the_cap_counts_names_listed_per_alternative():
+    for where, text in round_six_texts().items():
+        assert "2000 entries" not in text and "matches more than 2000" not in text, where
+        assert "2000 names" in text and "alternative" in text, where
+
+
+def test_the_texts_state_the_known_reading_of_a_deny_and_of_a_subfolder_session():
+    texts = round_six_texts()
+    for where in ("--help", "doc"):
+        t = texts[where].replace("`", "")
+        assert "may match the path it is given with no symlink resolved" not in t, where
+        assert "reads the root's files for a session started in a subdirectory" not in t, where
+        assert "settings.local.json is read" in t or "root's settings.local.json" in t, where
+        assert "else the record's folder" not in t and "~/Devel" in t, where
+    skill = texts["skill"]
+    assert "the deployed copy of the base's grants (`~/.local/share/dotfiles/sandbox-grants.json`)" in skill, skill
+
+
+# --- round 6, fix 4: the root walk follows the real path; only a regular file is opened -------------------------
+
+def git_dir(path):
+    """PATH as a Git directory, enough for Git to take it: HEAD, objects and refs."""
+    (path / "objects").mkdir(parents=True)
+    (path / "refs").mkdir()
+    (path / "HEAD").write_text("ref: refs/heads/main\n")
+
+
+def real_repo(m, launch, path="realrepo"):
+    """A repository realrepo holding .claude/settings.json with Edit(~/kept/**), the record's seat launching in LAUNCH
+    (a path under ~/devel), and the grants kept-out ~/kept."""
+    devel = sub_record(m, path=path, launch=launch)
+    git_dir(devel / "realrepo" / ".git")
+    return write_json(devel / "realrepo" / ".claude" / "settings.json", {"permissions": {"allow": ["Edit(~/kept/**)"]}})
+
+
+def run_to_a_verdict(m, *extra):
+    """A run that hangs fails instead of hanging the suite."""
+    try:
+        return m.check(*extra, timeout=20)
+    except subprocess.TimeoutExpired:
+        pytest.fail("the run hung")
+
+
+# Git works from the real path of the working directory, so a launch folder that is a link to a folder inside a
+# repository has that repository's root, not the root above the link.
+def test_a_symlinked_launch_folder_walks_the_real_path_as_git_does(tmp_path):
+    verdicts = {}
+    for launch in ("realrepo/sub", "seatlink"):
+        sub = tmp_path / launch.replace("/", "-")
+        sub.mkdir()
+        m = Machine(sub, grants=LAUNCH_KEPT)
+        f = real_repo(m, launch)
+        (m.record.parent / "realrepo" / "sub").mkdir(exist_ok=True)
+        if launch == "seatlink":
+            (m.record.parent / "seatlink").rmdir()
+            (m.record.parent / "seatlink").symlink_to(m.record.parent / "realrepo" / "sub")
+        p = m.check()
+        lines = exposed_lines(p)
+        verdicts[launch] = (p.returncode, len(lines), shown(m, f) in p.stdout and "above the launch folder" in p.stdout)
+    assert verdicts["seatlink"] == verdicts["realrepo/sub"] == (1, 1, True), verdicts
+
+
+@pytest.mark.parametrize("below", ["empty-folder", "no-objects", "dangling-link"])
+def test_an_empty_or_invalid_git_entry_below_the_real_root_does_not_stop_the_walk(tmp_path, below):
+    m = Machine(tmp_path, grants=LAUNCH_KEPT)
+    # The record's path for the project names no folder above the launch folder, so only the Git walk finds the root.
+    f = real_repo(m, "realrepo/sub", path="unrelated")
+    inner = m.record.parent / "realrepo" / "sub" / ".git"
+    inner.parent.mkdir(exist_ok=True)
+    if below == "empty-folder":
+        inner.mkdir()
+    elif below == "no-objects":
+        inner.mkdir()
+        (inner / "HEAD").write_text("ref: refs/heads/main\n")
+    else:
+        inner.symlink_to(tmp_path / "nowhere")
+    p = m.check()
+    lines = exposed_lines(p)
+    assert p.returncode == 1 and len(lines) == 1 and shown(m, f) in lines[0], p.stdout + p.stderr
+
+
+def special(path, kind):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if kind == "pipe":
+        os.mkfifo(path)
+    elif kind == "device":
+        path.symlink_to("/dev/zero")
+    else:
+        import socket
+        here = os.getcwd()
+        os.chdir(path.parent)
+        try:
+            s = socket.socket(socket.AF_UNIX)
+            s.bind(path.name)
+            return s
+        finally:
+            os.chdir(here)
+
+
+# A named pipe, a device or a socket is never opened: it exits 2 with a line naming it, and never hangs.
+@pytest.mark.parametrize("kind", ["pipe", "device", "socket"])
+@pytest.mark.parametrize("where", ["launch-settings", "launch-git", "root-git", "inert-file"])
+def test_a_pipe_device_or_socket_at_a_file_the_check_reads_exits_2_with_a_line(tmp_path, kind, where):
+    m = Machine(tmp_path)
+    if where == "inert-file":
+        m.project_with_grant()
+        m.admin_required()
+        target = m.record.parent / "proj" / ".claude" / "settings.local.json"
+        target.unlink()
+    else:
+        sub_record(m)
+        git_dir(m.record.parent / "proj" / ".git")
+        target = {"launch-settings": m.record.parent / "proj" / "sub" / ".claude" / "settings.json",
+                  "launch-git": m.record.parent / "proj" / "sub" / ".git",
+                  "root-git": m.record.parent / "proj" / ".git"}[where]
+        if where == "root-git":
+            import shutil as _sh
+            _sh.rmtree(target)
+    held = special(target, kind)
+    try:
+        p = run_to_a_verdict(m)
+    finally:
+        if held:
+            held.close()
+    assert p.returncode == 2, (p.returncode, p.stdout, p.stderr)
+    assert shown(m, target) in p.stderr and "not a regular file" in p.stderr, p.stderr
+
+
+# The sandbox puts a placeholder at a protected name that is missing: a link to /dev/null, a 0-byte file with no
+# write bit, or an empty folder. Each reads as no file, with a note.
+def placeholder(path, form):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if form == "dev-null-link":
+        path.symlink_to("/dev/null")
+    elif form == "readonly-empty-file":
+        path.write_text("")
+        path.chmod(0o444)
+    else:
+        path.mkdir()
+
+
+@pytest.mark.parametrize("form", ["dev-null-link", "readonly-empty-file", "empty-folder"])
+@pytest.mark.parametrize("where", ["launch-settings", "launch-git", "inert-file"])
+def test_a_sandbox_placeholder_reads_as_no_file_with_a_note(tmp_path, form, where):
+    m = Machine(tmp_path)
+    if where == "inert-file":
+        m.project_with_grant()
+        m.admin_required()
+        target = m.record.parent / "proj" / ".claude" / "settings.local.json"
+        target.unlink()
+    else:
+        sub_record(m)
+        target = m.record.parent / "proj" / "sub" / (".git" if where == "launch-git" else ".claude/settings.json")
+    placeholder(target, form)
+    p = run_to_a_verdict(m)
+    assert not p.stderr.strip(), p.stderr
+    assert p.returncode in (0, 1) and not exposed_lines(p), (p.returncode, p.stdout)
+    assert any(x.startswith("note: ") and "placeholder" in x and shown(m, target) in x for x in p.stdout.splitlines()), p.stdout
+
+
+def test_a_placeholder_git_entry_does_not_stop_the_walk_to_the_root_above(tmp_path):
+    m = Machine(tmp_path, grants=LAUNCH_KEPT)
+    f = real_repo(m, "realrepo/sub", path="unrelated")
+    placeholder(m.record.parent / "realrepo" / "sub" / ".git", "dev-null-link")
+    p = m.check()
+    lines = exposed_lines(p)
+    assert p.returncode == 1 and len(lines) == 1 and shown(m, f) in lines[0], p.stdout + p.stderr
+
+
+# The texts name the Git-root limit, the launch-folder anchor and every source of the sandbox.enabled line, and the
+# tool's LIMITS holds one line for each class held for a later round.
+def fix_four_texts():
+    return {"--help": flat(subprocess.run([sys.executable, str(TOOL), "--help"], capture_output=True, text=True).stdout),
+            "skill": flat((REPO / "dot_claude" / "skills" / "sandbox-grants" / "SKILL.md").read_text()),
+            "tooling-reference": next(x for x in (REPO / "dot_claude" / "tooling-reference.md").read_text().splitlines()
+                                      if x.startswith("`sandbox-grants`")),
+            "doc": flat((REPO / "docs" / "reference" / "sandbox-grants.md").read_text())}
+
+
+def test_the_texts_name_the_git_dir_limit_the_launch_folder_anchor_and_every_sandbox_enabled_source():
+    for where, text in fix_four_texts().items():
+        t = text.replace("`", "")
+        assert "GIT_DIR" in t and "GIT_WORK_TREE" in t, where
+    skill = fix_four_texts()["skill"].replace("`", "")
+    assert "read against the launch folder" in skill and "the repository files above" in skill, skill
+    assert "Neither the user nor the managed" not in skill, skill
+    assert "No unreadable source leaves the run clean." not in (REPO / "CHANGELOG.md").read_text()
+    src = TOOL.read_text()
+    assert "in a seat's launch folder, or in the repository root above it, outranks" not in flat(src)
+
+
+def test_the_tools_limits_has_a_line_for_each_class_held_for_the_next_round():
+    limits = fix_four_texts()["--help"].replace("`", "")
+    limits = limits[limits.index("LIMITS."):limits.index("FIXING.")]
+    for held in ("malformed repository file in the INERT reading", "parent key of the wrong type",
+                 "key of the wrong type that hides every other grant", "compared as written for a file-tool hit",
+                 "worktree of a bare repository", "subfolder of a linked worktree"):
+        assert held in limits, (held, limits)
 
 
 if __name__ == "__main__":

@@ -1398,8 +1398,9 @@ def tier_w():
 # repository's settings files Claude Code ignores (docs/reference/sandbox-grants.md). A count only,
 # never a path: run the tool for the lines. Silent when the tool or its grants copy is absent (the
 # base is not applied yet). The count covers each finding kind: MISSING, NO DIR, INERT and EXPOSED.
-# An OK line says no finding in what the tool reads (the user settings, and the managed admin-required keys
-# and sandbox.enabled);
+# An OK line says no finding in what the tool reads (the settings file, each seat's launch folder's and
+# repository root's .claude/settings*.json, and the managed admin-required keys, sandbox.enabled and
+# sandbox.filesystem.disabled);
 # the sources it does not read are listed in docs/reference/sandbox-grants.md.
 
 def tier_g():

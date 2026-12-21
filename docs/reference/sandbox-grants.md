@@ -144,8 +144,10 @@ sandbox-grants list --all
 
 - `MISSING`: an in-session grant is not in `~/.claude/settings.json`. Apply the base.
 - `NO DIR` (Linux): a granted directory does not exist, so its grant does nothing. Apply the base.
-- `EXPOSED`: a row marked `keptOut = true` (a write path) is reached by a write entry in the user
-  settings (`~/.claude/settings.json`, or the `--settings` file), or a key opens every path. One line for
+- `EXPOSED`: a row marked `keptOut = true` (a write path) is reached by a write entry in a settings
+  source the check reads, or a key opens every path. The sources are the settings file
+  (`~/.claude/settings.json`, or the `--settings` file, read as a copy of the user settings and named
+  "the settings file" when it lies elsewhere) and each launch folder's repository files (below). One line for
   each path, naming every row that names it and every entry that reaches it; an entry reaches the path
   when it equals it, lies above it (`~/.local/state` over `~/.local/state/local-context-sync`) or lies
   inside it (a file, or `~/.local/state/local-context-sync/*`). The entries read are
@@ -157,10 +159,15 @@ sandbox-grants list --all
   is relative to the settings file's folder (`~/.claude` for the user settings); `~/` is home; `/x` and
   `//x` are absolute. A file-tool rule reads them differently: `//x` is absolute, and `/x` is relative to
   the settings file's folder. Claude Code's permissions page says that in the user settings `/x` is
-  `~/.claude/x`. So the check reads it there, and clears or reports it like any `~/` rule. A
-  `--settings` file is read as another copy of the user settings, the same way. Its line names the
-  rule with the path it resolved to, such as `"Edit(/k)" (resolves to ~/.claude/k)`. An empty `allowWrite` entry names
-  no path and is skipped. A glob is matched component by component with `fleet-canonicals`' matcher
+  `~/.claude/x`. So the check reads it there, and clears or reports it like any `~/` rule. In a file
+  passed with `--settings`, `/x` may be under that file's own folder.
+
+  So a `--settings` file outside `~/.claude` is read against both folders: its file-tool `/x` rules, and its relative sandbox
+  entries, for which the docs do not say which folder applies. A hit in any reading is reported, and a
+  deny clears only where it clears in every reading. A sandbox entry with a leading `/` stays absolute.
+  The line names the rule with each path it resolved to, such as
+  `"Edit(/data/**)" (resolves to ~/x/seats/data/**, or ~/.claude/data/**)`. An empty `allowWrite` entry
+  names no path and is skipped. A glob is matched component by component with `fleet-canonicals`' matcher
   (`*`, `?`, `[...]`, `{a,b}` within a component, `**` across components; a trailing `/**` is the folder
   before it, as on Linux), so `~/.local/state/claude-*` does not reach `~/.local/state/local-context-sync`
   and `~/.local/state/*` does. On macOS, whose file system ignores case by default, the matcher also
@@ -169,8 +176,15 @@ sandbox-grants list --all
   that differs from the path in case clears nothing. Both sides are compared as written and with symlinks resolved. A kept-out
   path and a write entry are also compared through the real path of their deepest existing parent. For a
   glob, that is the parent of its literal prefix. So a symlinked `~/.local/state` is followed before the folder under it
-  exists. The tool loads the matcher from the `fleet-canonicals` file next to it (or on `PATH`), and does
-  not copy it.
+  exists. A glob with no `**` (once a trailing `/**` is dropped) is also expanded against the disk, one
+  component at a time, and each match is followed to its real path. So `Edit(~/l*)` reaches a kept-out
+  folder that a symlink `~/lnk` leads to. Only a match whose real path differs from it adds a form. The
+  walk of each `{a,b}` alternative of a pattern lists at most 2000 names: every name in each folder it
+  lists, matched or not. It lists no folder on a network mount (`fleet-canonicals`' `network_mounts`,
+  read from the mount tables, never from the mounts). An alternative the walk stops on is too wide to
+  expand. It counts as reaching every kept-out path under its literal prefix, no deny clears it, and its
+  line says so. The tool loads the matcher from the `fleet-canonicals` file
+  next to it (or on `PATH`), and does not copy it.
 
   **What clears a path, by the source of the hit.** A `sandbox.filesystem.denyWrite` entry clears the
   `allowWrite` hits only. The file tools (Edit, Write, MultiEdit, NotebookEdit) obey permission rules,
@@ -184,16 +198,27 @@ sandbox-grants list --all
   or literal with only a trailing `/**` (the same folder). On Linux no other wildcard works in
   `denyWrite`, so `~/.local/state/local-*` clears nothing.
 
-  A deny covers a kept-out path only when the deny, as written or resolved, is at or above the path's
-  real path. So a deny written through a symlink's real path clears too. A deny over a name that a symlink inside it
-  leads out of clears nothing, because a write through that name lands outside the deny.
+  Against an `allowWrite` hit, a deny covers a kept-out path when the deny, as written or resolved, is at
+  or above the path's real path, as the sandbox resolves it. So a deny written through a symlink's real
+  path clears too. A deny over a name that a symlink inside it leads out of clears nothing, because a
+  write through that name lands outside the deny.
+
+  Against a file-tool hit (an allow rule or an added directory), an `Edit(...)` deny counts only as
+  written. Claude Code's permissions page says a deny applies when either the requested or the resolved
+  path matches, and an allow needs both. A write may be requested by either name of the path. So the
+  kept-out path as written and its real path must each lie at or under a written deny: one deny, or one
+  for each name. A deny of `Edit(~/lnk)`, where `~/lnk` leads to `~/real`, does not clear `Edit(~/**)`
+  for a kept-out `~/real/data`. Denies of `Edit(~/lnk/data)` and `Edit(~/real/data)` together do. Nor does
+  `Edit(~/real)` clear a rule that reaches `~/real/data` only through `~/lnk`, such as `Edit(~/lnk/**)`.
+  By that page the deny matches such a write's resolved path, so counting a deny only as written
+  over-reports.
 
   A deny clears a hit only from an entry equal to the deny or broader than it. An entry strictly inside
   the deny stays a hit: `denyWrite` of `~/.local/state` does not clear an `allowWrite` of
   `~/.local/state/local-context-sync`. This is the worst-case reading, and it is provisional. Claude Code's
   permissions page says an allow rule cannot carve an exception out of a deny rule. This check does not
-  rely on that for writes: if Claude Code honors an allow inside a deny, the entry opens the path. The
-  reading can only over-report; to clear such a line, remove or narrow the entry.
+  rely on that for writes: if Claude Code honors an allow inside a deny, the entry opens the path. To
+  clear such a line, remove or narrow the entry.
 
   The entry must lie at or above the deny both as written and resolved. Under a deny of `~/a/b/up`,
   where `~/a/b/up` is a symlink to `~/a`, the entry `~/a/b` stays a hit.
@@ -214,9 +239,10 @@ sandbox-grants list --all
     working directory);
   - a bare `Edit` or `Write` (every path);
   - an `Edit(~user/x)` or sandbox entry naming another user's home;
-  - an entry that is not a string.
+  - an entry that is not a string;
+  - an entry that holds a NUL character, which names no path.
 
-  Each is reported as its own `EXPOSED` line, naming the rule, the user settings file it lives in and the reason. None is passed as
+  Each is reported as its own `EXPOSED` line, naming the rule, the settings file it lives in and the reason. None is passed as
   safe. The check does not resolve these forms yet. It treats each as unplaced, so no deny clears it.
 
   A bare rule is the exception. It allows every path, so it is broader than any deny, and an `Edit(...)`
@@ -226,41 +252,114 @@ sandbox-grants list --all
   - an entry that is not a string: remove it, or replace it with a path string;
   - any other form: write it as a `~/` or `//` path, or as `/x` for a path under `~/.claude`.
 
-  **Keys that open every path.** When a `keptOut` row exists, each of these in the user settings is its own
-  `EXPOSED` line, whatever else clears: `sandbox.filesystem.default` set to `"allow"`,
-  `sandbox.filesystem.disabled` true, `permissions.defaultMode` set to `"bypassPermissions"`.
+  **Keys that open every path.** When a `keptOut` row exists, each of these in a source read is its own
+  `EXPOSED` line, whatever else clears: `sandbox.filesystem.default` set to `"allow"`, and
+  `permissions.defaultMode` set to `"bypassPermissions"`. `sandbox.filesystem.disabled` true is one line
+  that names every source read that sets it: the settings file, a managed file and a launch folder's
+  repository file. A quoted `"true"` counts in each. While it is set, every kept-out path counts as reached.
 
   **Sandbox off.** `sandbox.enabled` is read from the managed settings first, the same files that decide
   admin-required. Of these, the last that sets a boolean is the one read. A quoted `"true"` or `"false"`
   counts as that boolean, as Claude Code reads it. Only these lower-case spellings count, since Claude
   Code's page names no other. Any other managed value is ignored.
 
-  Managed `false` gives an `EXPOSED` line naming that file. Managed `true` gives no line only when the user
-  settings say `true` too. Otherwise it is a line naming the managed file, because the check cannot see
+  Managed `false` gives an `EXPOSED` line naming that file. Managed `true` gives no line only when the
+  settings file says `true` too. Otherwise it is a line naming the managed file, because the check cannot see
   every managed source. Under Claude Code's default `managedSourcesBehavior`, `"first-wins"`,
   server-managed settings and a macOS profile outrank the managed files. If either holds any policy key,
   Claude Code sets the files aside, and the user settings decide unless that source sets the key. The line
   says that the check cannot see those two sources.
 
-  With no managed boolean, the user settings decide. `false` is a line. A missing value is a line too,
+  With no managed boolean, the settings file decides. `false` is a line. A missing value is a line too,
   because Claude Code's default is off. So is a value that is set but not a boolean, such as `"false"`,
-  and the line says it is set. The remedy is to set the key to `true`, not to remove it. Repository
-  settings files are not read for this key.
+  and the line says it is set. The remedy is to set the key to `true`, not to remove it.
 
-  **Fixing a line.** A hit from `allowWrite` or an added directory: change it where the settings are made,
+  **Launch folders.** A repository settings file outranks the user settings. So for each seat with a
+  `canonicalLaunchDir` in the fleet record, the check reads that folder's `.claude/settings.json` and
+  `.claude/settings.local.json`. The folder is relative to `$FLEET_ROOT`, else `~/Devel`, as
+  `fleet-canonicals` reads it. The check reads the same two files in three more places:
+
+  - the repository root above the folder, the project's `path` in the record;
+  - the Git root above the folder, the nearest folder that holds a `.git` entry;
+  - the main checkout, when that `.git` is a file naming a linked worktree.
+
+  Claude Code's settings page says a session started in a subfolder reads the root's
+  `settings.local.json`, and a session in a worktree reads the main checkout's. The check reads both files
+  in each place, an over-report.
+
+  Each of these files is a source like the settings file. Every entry and key above is read in it. A
+  rule's `/x` and a relative sandbox entry are read against three anchors: the launch folder, the file's
+  `.claude` folder and its parent. The settings page anchors them at the session's primary working
+  directory, the launch folder, and the other two keep the earlier readings. A line names the file and
+  the seat as the place to fix. The file's
+  own denies clear its hits, and so do the settings file's denies that hold in every reading. Its denies
+  never clear the settings file's hits, which reach every session. Under an admin-required sandbox a
+  repository file's sandbox entries and added directories are ignored, but this check still reports them
+  (an over-report).
+
+  A `sandbox.enabled` that is present and not `true` is an `EXPOSED` line naming the file and the seat:
+  `false`, a quoted `"true"`, or any other value. The line says whether the managed settings make that
+  file inert. A managed `true` outranks it, but this check cannot see server-managed settings or a macOS
+  profile, so the line stays. Claude Code's sandbox-admin-config page, section "Limit how a repository
+  can loosen Bash sandboxing", sets aside a repository's `sandbox.enabled` false under an admin-required
+  sandbox only where the managed settings also set `sandbox.enabled` to `true`.
+
+  When the kept-out check reads a source, each of these is a line on stderr naming it:
+
+  - a file that exists and cannot be read, or whose JSON is not an object;
+  - a named pipe, device or socket;
+  - a `.git` entry that cannot be read;
+  - a failed `fleet-decl` call, or a fleet record with no `fleet-decl` on `PATH`.
+
+  A key of the wrong type, such as an `allowWrite` that is a string, stops the reading of that file only.
+  The rest is still read and printed, and the exit status is 2.
+
+  Two cases leave the run clean. A sandbox placeholder reads as no file, with a note. The exit status is
+  0, or 1 with findings. A run with no `keptOut` row reads repository files only for the INERT lines.
+  It passes over a dangling link and a file holding `[1]`: exit 0, with empty stderr. `--no-repos`, or no
+  fleet record, skips these files with a note.
+
+  **Limits.** The check reports too much rather than too little, except in these ways:
+
+  - A symlink inside a granted folder that leads into or above a kept-out path. With `Edit(~/**)` and a
+    deny of `Edit(~/kept)`, the hit on a kept-out `~/kept/sub` is cleared. A write to `~/lnk/sub`, where
+    `~/lnk` leads to `~/kept`, still reaches it.
+  - A symlink matched by a glob with `**` (other than a trailing `/**`), which is not expanded against
+    the disk.
+  - `sandbox.excludedCommands`: a command run outside the sandbox can write any path.
+  - The session's working directory and `--add-dir`, each a write root.
+  - A seat's composed launch settings. `fleet-canonicals` composes them (`compose_settings`) and passes
+    them to the seat as inline JSON with `--settings`. This check does not read them.
+  - A Git root found only through `GIT_DIR` or `GIT_WORK_TREE`. The check finds a Git root by its `.git`
+    entry, walking up from the launch folder's real path; it ignores `GIT_CEILING_DIRECTORIES` and a file
+    system boundary.
+  - Four classes known and not fixed. A malformed repository file in the INERT reading: a dangling link and a
+    file holding `[1]` each exit 0, an `allowWrite` that is a number stops the run with a `TypeError`, and one
+    that is a string is read one character at a time. A parent key of the wrong type (`"sandbox": "x"`) is
+    read as absent with no line, and a key of the wrong type hides every other grant of its source. A deny
+    through a symlink is compared as written for a file-tool hit and as written and resolved for an
+    `allowWrite` hit; the example above does not square with that, so a hit cleared through a link is
+    unverified. A seat launched in a subfolder of a linked worktree has the main checkout's file read against
+    the launch folder, with no check that Claude Code anchors it there; a worktree of a bare repository (a
+    `commondir` that is not `<main>/.git`) has no main checkout to read.
+
+  **Fixing a line.** A hit from `allowWrite` or an added directory in the user settings: change it where the settings are made,
   the domain's settings fragment or the base's data file, because the apply overwrites the arrays it
   declares in `~/.claude/settings.json`. A `permissions.allow` rule: also delete it from the live file (and
   from the fragment's `ensureAllow` if it is listed), because the apply only appends to
-  `permissions.allow` and never removes a rule. An in-session row of the base's data: change the row in
+  `permissions.allow` and never removes a rule. In another `--settings` file, the line says to change that
+  file itself, which the apply does not write. In a repository file, it says to change the entry where that
+  file is made. An in-session row of the base's data: change the row in
   `.chezmoidata/sandbox-grants.toml`.
 
-  What the check reads, exactly: the one user settings file, the managed admin-required keys and
-  `sandbox.enabled`, and the base's own rows. What it does not read: `sandbox.excludedCommands` and
-  `sandbox.allowUnsandboxedCommands` in the user settings (a command run outside the sandbox can write any
-  path the user can), the session's working directory (a write root of every session), managed settings
-  (beyond those keys and `sandbox.enabled`), a repository's settings files (except for `INERT`), a seat's launch file, `--add-dir`, and any other source of a write
-  root. A clean result speaks for what is read only; a note under `check` repeats this. `overlay-doctor`
-  counts an `EXPOSED` line with the others. `list --all` marks a `keptOut` row. When `fleet-canonicals`
+  What the check reads, exactly: the settings file, the managed admin-required keys,
+  `sandbox.enabled` and `sandbox.filesystem.disabled`, the repository files of each launch folder and of
+  the places above it named under Launch folders, and the base's own rows. What it does not read: `sandbox.excludedCommands` and `sandbox.allowUnsandboxedCommands` in the
+  settings file (a command run outside the sandbox can write any path the user can), the session's working
+  directory (a write root of every session), managed settings beyond those keys, any other repository
+  settings file's write entries (except for `INERT`), a seat's composed launch settings, `--add-dir`, a
+  symlink named under Limits, and any other source of a write root. A clean result speaks
+  for what is read only; a note under `check` repeats this. `overlay-doctor` counts an `EXPOSED` line with the others. `list --all` marks a `keptOut` row. When `fleet-canonicals`
   is missing or does not load, the other lines still print, then a line on stderr says the kept-out check
   could not run, and the exit status is 2.
 - `INERT`: the sandbox is admin-required and a repository settings file the fleet record declares

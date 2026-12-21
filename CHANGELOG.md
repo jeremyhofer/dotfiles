@@ -32,6 +32,57 @@ Entries are newest first.
 
 ---
 
+## 2026-12-21 (`sandbox-grants check` follows symlinks a glob matches and reads launch folders' and their repository roots' settings in full; nothing to do)
+
+The kept-out check now reports too much rather than too little, except in the ways its help names.
+These readings change:
+
+- Against a file-tool hit (a `permissions.allow` rule or an added directory), an `Edit(...)` deny counts
+  only as written. The kept-out path as written and its real path must each lie under a deny: one deny,
+  or one for each name. A deny of `Edit(~/lnk)`, where `~/lnk` leads to `~/real`, no longer clears
+  `Edit(~/**)` for a kept-out `~/real/data`. Denies of `Edit(~/lnk/data)` and `Edit(~/real/data)`
+  together do. Against an `allowWrite` hit, a deny keeps its resolution.
+- A glob with no `**` (once a trailing `/**` is dropped) is expanded against the disk, and each match is
+  followed to its real path. `Edit(~/l*)` now reaches a kept-out folder that `~/lnk` leads to. The walk
+  of each `{a,b}` alternative lists at most 2000 names, matched or not, and lists no folder on a network
+  mount. An alternative it stops on counts as reaching every kept-out path under its literal prefix, and
+  its line says so.
+- A `--settings` file is read as a copy of the user settings. Outside `~/.claude`, its file-tool rule's
+  `/x` and a relative sandbox entry are read against that file's folder and against `~/.claude`. Its
+  lines name it "the settings file", and its remedies say to change that file itself. This amends the
+  entry below, which read `/x` as `~/.claude/x` in every file. In the user settings `/x` is still
+  `~/.claude/x`. A sandbox entry with a leading `/` stays absolute.
+- For each seat's `canonicalLaunchDir`, relative to `$FLEET_ROOT`, else `~/Devel`, the check reads
+  `.claude/settings.json` and `.claude/settings.local.json`. It reads the same two files in the
+  repository root and the Git root above it, and, for a seat in a worktree, in the main checkout. Each
+  is read as a full source: every write entry and key above. A rule's `/x` and a relative sandbox entry
+  are read against the launch folder, the file's `.claude` folder and its parent. A line names the file
+  and the seat as the place to fix. A `sandbox.enabled` set and not `true` is a line saying whether the
+  managed settings make that file inert. `--no-repos` skips these files. This amends the entry below,
+  which read no repository file for `sandbox.enabled`.
+- An unreadable source leaves the run unclean, apart from the classes held under LIMITS (below). A repository file that exists and cannot be read, or whose
+  JSON is not an object, or that is a named pipe, device or socket (never opened), a `.git` entry that
+  cannot be read or is one of those, a key of the wrong type, and a fleet record with no `fleet-decl` on
+  `PATH` are each a line on stderr, once however many readings raise it. Every other line still prints, and
+  the run exits 2. A record with no `fleet-decl` was a note before, with exit 0. The held classes, listed
+  under LIMITS in the tool's help: a malformed file in the admin-required reading (a dangling link and `[1]`
+  exit 0), a parent key of the wrong type read as absent, and the other classes named there. A sandbox
+  placeholder (a link to `/dev/null`, an empty read-only file, an empty folder) reads as no file, with a
+  note. The Git root is found from the launch folder's real path, and a `.git` folder that is not a Git
+  directory is passed over, as Git passes it over.
+- `sandbox.filesystem.disabled` true, or a quoted `"true"`, in any source read is one line naming each.
+- An entry holding a NUL character is a line, not a stopped run.
+
+The tool's help and `docs/reference/sandbox-grants.md` list what the check can still miss: a symlink
+inside a granted folder that leads into or above a kept-out path, a symlink matched by a glob with `**`,
+`sandbox.excludedCommands`, the working directory and `--add-dir`, a seat's composed launch settings,
+which `fleet-canonicals` passes inline, and a Git root found only through `GIT_DIR` or `GIT_WORK_TREE`.
+
+No private-layer change is needed. After the apply, run `sandbox-grants check`; a new line says what to
+change.
+
+---
+
 ## 2026-12-21 (local-context-sync: no record entry is removed, and a committed file's is released; a second record file; advice that keeps edits; ignore routes)
 
 No private-layer change. `local-context-sync`: changes to the record, to what the tool keeps and when
