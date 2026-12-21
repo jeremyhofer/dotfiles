@@ -1,0 +1,24 @@
+#!/bin/sh
+# Makes the folders under ~/.cache that the base denies every session's writes to (permissions.deny
+# in dot_claude/modify_settings.json.tmpl). On Linux the sandbox holds a deny for a missing path by
+# putting a placeholder there, an empty file, while a command runs, and a killed command can leave
+# it on disk, where it stops the program that wants a folder. So the apply makes each folder first,
+# and replaces an empty file left there. Runs on every apply. macOS needs neither: its sandbox rules
+# a path by name, so this script is empty there.
+#   ~/.cache/yay                 yay's package build folders, on Arch and the systems built on it
+#   ~/.cache/mise/python/pyenv   mise's clone of pyenv
+{{ if eq .chezmoi.os "linux" -}}
+{{ $release := dict -}}
+{{ if hasKey .chezmoi "osRelease" }}{{ $release = .chezmoi.osRelease }}{{ end -}}
+set -u
+folder() {
+    if [ -f "$1" ] && [ ! -h "$1" ] && [ ! -s "$1" ]; then
+        rm -f "$1"
+    fi
+    mkdir -p "$1" || echo "sandbox deny folders: $1 is not a folder and was left as it is" >&2
+}
+{{ if or (eq (get $release "id") "arch") (has "arch" (splitList " " (get $release "idLike" | toString))) -}}
+folder "$HOME/.cache/yay"
+{{ end -}}
+folder "$HOME/.cache/mise/python/pyenv"
+{{ end -}}

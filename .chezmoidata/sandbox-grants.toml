@@ -158,7 +158,7 @@ inSession = true
 tool = "xdg-cache"
 kind = "write"
 value = "~/.cache"
-reason = "The session scratch tree (claude-scratch-hook, loop-time), uv's cache for `uv run --script` suites, Playwright's browsers for ui-shot, and mise's cache. One grant for the directory they share, which holds nothing a session cannot rebuild."
+reason = "The session scratch tree (claude-scratch-hook, loop-time), uv's cache for `uv run --script` suites, Playwright's browsers for ui-shot, and mise's cache. One grant for the directory they share. The base denies writes under it to the two folders whose content a program later runs outside the sandbox (dot_claude/modify_settings.json.tmpl, DENY RULES)."
 inSession = true
 
 [[sandboxGrants]]

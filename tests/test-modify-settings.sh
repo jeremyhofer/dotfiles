@@ -446,8 +446,10 @@ out=$(printf '%s' '{"sandbox":{"filesystem":{"allowWrite":["~/live"]}}}' | CLAUD
 # list leaves the base's rules in place and keeps the live list's rules after them, so a machine
 # whose fragment declares none loses no rule it held before. A second apply changes nothing.
 transcripts='Edit(~/.claude/projects/**/*.jsonl)'
+# every base rule, as the list reads in JSON (test-cache-denies.py says why the cache folders are there)
+base_deny="\"$transcripts\",\"Edit(~/.cache/yay)\",\"Edit(~/.cache/yay/**)\",\"Edit(~/.cache/mise/python/pyenv)\",\"Edit(~/.cache/mise/python/pyenv/**)\""
 out=$(run '' "$TMP/absent")
-[ "$(printf '%s' "$out" | jq -c '.permissions.deny')" = "[\"$transcripts\"]" ] \
+[ "$(printf '%s' "$out" | jq -c '.permissions.deny')" = "[$base_deny]" ] \
   || { echo "FAIL: with no fragment the base must deny the file tools the transcripts: $(printf '%s' "$out" | jq -c '.permissions')"; fail=1; }
 printf '%s' "$out" | jq -r '.permissions.deny[]?' | grep -F '/.claude/projects' | grep -vq '\.jsonl)$' \
   && { echo "FAIL: a base rule under ~/.claude/projects must name .jsonl files only, so the memory folder stays writable"; fail=1; }
@@ -459,14 +461,14 @@ cat <<JSON
 JSON
 EOF
 out=$(run '{"permissions":{"allow":["Bash(ls:*)"],"deny":["Bash(hand-added:*)"]}}' "$dfrag")
-[ "$(printf '%s' "$out" | jq -c '.permissions.deny')" = "[\"$transcripts\",\"Edit(~/.local/state/domain-only/**)\"]" ] \
+[ "$(printf '%s' "$out" | jq -c '.permissions.deny')" = "[$base_deny,\"Edit(~/.local/state/domain-only/**)\"]" ] \
   || { echo "FAIL: the base's and the fragment's deny rules must be joined, base first, once each, replacing the live list: $(printf '%s' "$out" | jq -c '.permissions.deny')"; fail=1; }
 [ "$(printf '%s' "$out" | jq -c '.permissions.allow')" = '["Bash(ls:*)"]' ] || { echo "FAIL: the deny join must leave permissions.allow alone"; fail=1; }
 again=$(run "$out" "$dfrag")
 [ "$(printf '%s' "$again" | jq -S -c .)" = "$(printf '%s' "$out" | jq -S -c .)" ] || { echo "FAIL: the deny join applied twice must change nothing"; fail=1; }
 for f in "$frag" "$TMP/absent"; do
   out=$(run "{\"permissions\":{\"deny\":[\"Bash(hand-added:*)\",\"$transcripts\"]}}" "$f")
-  [ "$(printf '%s' "$out" | jq -c '.permissions.deny')" = "[\"$transcripts\",\"Bash(hand-added:*)\"]" ] \
+  [ "$(printf '%s' "$out" | jq -c '.permissions.deny')" = "[$base_deny,\"Bash(hand-added:*)\"]" ] \
     || { echo "FAIL: a fragment ($f) with no deny list must leave the base's rules in place and keep the live ones: $(printf '%s' "$out" | jq -c '.permissions.deny')"; fail=1; }
 done
 

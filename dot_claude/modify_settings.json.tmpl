@@ -63,11 +63,17 @@
 # target as failed and leaves the live file as it was. That is a defect in this repository, which
 # its suite catches before a commit, not a machine's state to work around.
 #
-# DENY RULES. The base declares one rule in permissions.deny: no session's file tools (Edit, Write,
+# DENY RULES. The base declares these in permissions.deny. No session's file tools (Edit, Write,
 # NotebookEdit) write a .jsonl file under ~/.claude/projects. Those files are the session
 # transcripts, and a resume loads one: a line forged there would reach the resumed session as a
 # prompt the person typed. The rule names .jsonl files only, so a project's memory folder there stays
-# writable. The fragment's deny list is joined after the base's, a rule both declare kept once, and
+# writable.
+# No session writes ~/.cache/yay or ~/.cache/mise/python/pyenv, by a command or a file tool: yay and
+# mise later run what those folders hold, outside every sandbox, and the base grants every session
+# ~/.cache. Claude Code adds an Edit deny to the sandbox's denyWrite too. Each folder has two rules:
+# `/**` for what it holds, and the bare path for the name itself, which `/**` leaves out of a file
+# tool's match. run_after_create-sandbox-deny-dirs.sh.tmpl makes the folders.
+# The fragment's deny list is joined after the base's, a rule both declare kept once, and
 # the join replaces the live list as any declared array does. A fragment that declares no deny list
 # gets the base's rules followed by the live list's, so a machine whose fragment declares none keeps
 # every rule it held before; removing such a rule then takes an edit of the live file.
@@ -190,7 +196,11 @@ base=$(cat <<EOF
   "enableArtifact": false,
   "permissions": {
     "deny": [
-      "Edit(~/.claude/projects/**/*.jsonl)"
+      "Edit(~/.claude/projects/**/*.jsonl)",
+      "Edit(~/.cache/yay)",
+      "Edit(~/.cache/yay/**)",
+      "Edit(~/.cache/mise/python/pyenv)",
+      "Edit(~/.cache/mise/python/pyenv/**)"
     ]
   },
   "skipWorkflowUsageWarning": true,

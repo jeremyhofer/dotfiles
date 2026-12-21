@@ -81,6 +81,39 @@ A malformed row (a missing field, an unknown kind, a write path outside `~/` in 
 `. _ / -`, or holding `..`) refuses the merge and fails the apply step that creates directories, so it
 is caught at the first apply, and by the suites before a commit.
 
+## Cache folders no session writes
+
+The base grants every session `~/.cache`. Two folders under it hold programs that run later outside
+every sandbox, so the base's `permissions.deny` closes them to every session:
+
+| Folder | What runs from it |
+| :- | :- |
+| `~/.cache/yay` | yay's package build clones: Git, and each package's build file, at the next update |
+| `~/.cache/mise/python/pyenv` | mise's clone of pyenv, run when it lists or compiles Python versions |
+
+Each has the rules `Edit(~/<folder>)` and `Edit(~/<folder>/**)`. Claude Code adds them to the
+sandbox's `denyWrite`, so they hold for commands as for the file tools. There a trailing `/**` is the
+folder itself. A file tool reads the rules as gitignore patterns, where `/**` matches only what the
+folder holds, so the bare rule covers the name.
+
+In a session, what writes pyenv's clone fails: compiling a Python, and probably mise's listing of
+Python versions (`mise ls-remote python`, `mise latest python`, `mise outdated`; read in mise's
+source, not run). From a terminal they work as before.
+
+On Linux the sandbox holds a deny for a missing path with a placeholder, an empty file, which a
+killed command can leave on disk. So `run_after_create-sandbox-deny-dirs.sh.tmpl` makes the folders
+on each apply and replaces an empty file left there: pyenv's on every Linux machine, yay's on Arch
+and the systems built on it. After a cleared cache the placeholder can come back until the next
+apply, and yay or mise may then fail to make its folder. This runs the apply's folder step alone,
+from a terminal. It touches only those paths, and it removes nothing but an empty file there:
+
+```sh
+chezmoi execute-template < "$(chezmoi source-path)/run_after_create-sandbox-deny-dirs.sh.tmpl" | sh
+```
+
+macOS rules a path by name and needs no folder. mise keeps its cache under `~/Library/Caches`
+there, so the pyenv rule does not cover its clone on a Mac.
+
 ## A domain's own grants
 
 A private layer grants what only its own tools need in its settings fragment,

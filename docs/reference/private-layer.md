@@ -327,7 +327,9 @@ Rules the merge imposes:
   `.chezmoidata/sandbox-grants.toml`. Narrow it here. Delete a file-tool allow rule, such as
   `Edit(...)` or `Write(...)`, from the live file as well, because the apply only appends to it.
 - **`permissions.deny` is joined with the base's.** The base denies the file tools every `.jsonl`
-  file under `~/.claude/projects`, the session transcripts, which a resume loads. The merge joins
+  file under `~/.claude/projects`, the session transcripts, which a resume loads. It also denies
+  every session writes to two folders under `~/.cache`
+  ([`sandbox-grants.md`](sandbox-grants.md#cache-folders-no-session-writes)). The merge joins
   the base's rules and the fragment's, base first, a rule both declare kept once, and the join
   replaces the live list. So list only this domain's own rules here. A fragment that declares no
   deny list gets the base's rules followed by the live file's, so no rule a machine held is lost.

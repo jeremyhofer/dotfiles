@@ -32,6 +32,19 @@ Entries are newest first.
 
 ---
 
+## 2026-12-21 (no session writes `~/.cache/yay` or `~/.cache/mise/python/pyenv`; nothing to do)
+
+- The base's `permissions.deny` now closes both folders to every session, for commands and the file
+  tools. yay and mise later run what they hold, outside every sandbox, and every session may write
+  the rest of `~/.cache`.
+- In a session, mise can no longer compile a Python, and its Python version lists may fail. A
+  terminal is not affected.
+- The apply makes the folders (`run_after_create-sandbox-deny-dirs.sh.tmpl`): pyenv's on Linux,
+  yay's on Arch and the systems built on it.
+- After a cleared cache, the sandbox's placeholder, an empty file, can stay at either path until the
+  next apply, which replaces it. yay or mise may fail to make its folder until then. The repair is in
+  [`sandbox-grants.md`](docs/reference/sandbox-grants.md#cache-folders-no-session-writes).
+
 ## 2026-12-21 (the nightly run's clone moves out of `~/.cache`; nothing to do)
 
 - `apply-suites.py nightly` now clones into `~/.local/state/dotfiles/nightly-audit`. It runs that
