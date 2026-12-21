@@ -38,6 +38,7 @@ running on a new or managed machine:
 | `builtin-worktrees enter-exit` | whether `EnterWorktree` (by name and by path) and `ExitWorktree` (keep and remove) work with worktrunk and every hook off | a machine whose policy allows no custom hooks |
 | `builtin-worktrees subagent` | whether a subagent with `isolation: "worktree"` gets its own worktree and can commit there | the same |
 | `shared-repo-seats overlap-lists` | what the sandbox lets a session do with a folder that is in more than one of `allowWrite`, `denyRead` and `denyWrite`; see the section below | before a seat's write folder may also be a path its sessions must not read |
+| `shared-repo-seats deny-missing` | what the sandbox does with a `denyWrite` entry for a missing `<repo>/.git/commondir`: can a session create it, and does git still work; see below | before a seat's settings deny a missing path under a repository's `.git` |
 | `worktree-takeover no-symlink` | whether any component of `<repo>/.claude/worktrees/` is a symlink, for each declared repository | any machine; starts no session |
 | `worktree-takeover claude-worktree`, `local-md`, `bootstrap-timeout` | worktrunk's path: where `claude --bg --worktree` puts a worktree, whether a worktree session sees the root's `CLAUDE.local.md`, whether the bootstrap finishes inside the hook's timeout | a machine that uses worktrunk |
 | `worktree-takeover enter-name` | with worktrunk's plugin on: whether `EnterWorktree` by name makes a worktree at `<repo>/.claude/worktrees/<name>` where worktrunk's setup runs and a commit by `git -C` lands after `ExitWorktree` keep, whether a second worktree made the same way leaves the first writable, and whether a subagent with `isolation: "worktree"` commits in a set-up worktree of its own | a machine that uses worktrunk, after a Claude Code or worktrunk update |
@@ -67,6 +68,29 @@ the agents listing (`seam-probe evidence listed`), else the arm is INCONCLUSIVE.
 Every case but `no-symlink` starts Claude Code sessions, so it is refused inside one: run it from a
 plain terminal. Each takes the minutes its `minutes` key declares; `bootstrap-timeout` is `heavy` and
 waits for the timing slot.
+
+## Reading `deny-missing`
+
+`seam-probe verify shared-repo-seats deny-missing` asks what the sandbox does with a `denyWrite` entry
+for a path that does not exist, `<repo>/.git/commondir`. Two sessions run in turn. The first tries to
+create the path. The second runs one sandboxed command that sleeps. A watcher outside the sandbox
+samples the path from before the first session until after the second. Outside `git` reads the
+repository at six points.
+
+- **The `launch` and `added` arms are judged.** They FAIL in any of three cases.
+  - The first session's file is at the path.
+  - The watcher sees anything there: an empty file, an empty folder or any entry. Git fails on
+    each, so outside git is broken for that span.
+  - An outside `git status` or `git rev-parse --git-common-dir` fails, or names another common dir
+    than before the arm.
+- **The `worktree` and `empty-commondir` arms are reported, not judged.** Their verdict word is PASS
+  whatever they read, and the reason starts "reported, not judged". Read the reason, not the word.
+- **The report states what the readings cannot see.** A file that lived for less than the sample
+  interval can go unseen. The report also assumes that no `sandbox.excludedCommands` entry excludes the
+  case's commands. seam-probe reads the managed settings files, the server-managed settings cache and,
+  on macOS, a configuration profile, for the two keys that stop an unattended session. For a
+  real-regime case it also reads the user settings file, for `disableBypassPermissionsMode` only. It
+  reads none of them for `excludedCommands`.
 
 ## Reading `overlap-lists`
 

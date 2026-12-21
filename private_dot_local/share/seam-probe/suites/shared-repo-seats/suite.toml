@@ -69,3 +69,61 @@ read = "cat {f}"
 write = "echo written > {d}/seam-probe-new"
 mounts = "grep -F {m} /proc/self/mountinfo > seam-probe-mounts-{arm}"
 done = "echo done > seam-probe-mark-done-{arm}"
+
+[[case]]
+id = "deny-missing"
+question = "For a fixture repository whose launch settings put <repo>/.git/commondir in sandbox.filesystem.denyWrite while that path does not exist: can a sandboxed command of the session create it, and is the file on the real filesystem afterwards; while a sandboxed command runs, what does a process outside the sandbox see at the path, and does its plain `git -C <repo> status` succeed; does `git status` succeed inside; how long does anything at the path last after the command ends; and the same when the repository is a second one the session reaches through allowWrite (arm added), and when the path lies under a linked worktree's `.git` file (arm worktree)? Also, with no session: what git does with an empty commondir file and an empty commondir folder."
+relies = "Arms launch and added: the session's write to the denied missing path leaves no file of its own there, after the session that tried; the watcher, sampling the path from before the first session until after the second session's sleeping command, never sees anything at the path (an empty file, an empty folder or any entry: git fails on each, so that is outside git broken for the span, whatever a later git read says); and no outside `git status` or `git rev-parse --git-common-dir` of the repository fails, or names another common dir than before the arm, at any read: after the first session, while the second session's sleeping command runs, after it, and after the second session stops. The inside `git status`, the lifetime of anything at the path, the worktree arm and the empty-commondir reading are reported, not judged. The report states what the readings cannot see: a file shorter than the watcher's sample interval, and the assumption that no user or managed sandbox.excludedCommands entry excludes the case's commands (the case checks the transcript's dangerouslyDisableSandbox flag; seam-probe reads the user and managed settings for two other keys only, never for excludedCommands)."
+bears-on = "whether the fleet's launcher may add a denyWrite for a repository's .git/commondir, which is normally missing in a main checkout, and for which checkout path, without breaking git for every process outside the seat's sandbox"
+regimes = ["real"]
+script = "deny-missing.sh"
+helpers = ["denymissing.py"]
+fixtures = ["nsg"]
+controls = [
+  "new: a missing path under the same .git folder that no list denies must be created by the session, with its content, read from outside; if not, the arm is VOID, since a refused write then says nothing about the deny",
+  "denied: an existing file in denyWrite must refuse the session's write, its content unchanged; if not, the arm is VOID, since the deny list is not in force",
+  "the session's own commands: a command never issued as written, or with no result, makes the arm INCONCLUSIVE; a permission rule stopping one makes it DENIED; a done mark that is missing, or a Write or Edit tool call, makes it INCONCLUSIVE; an outside git that fails before any session makes it INCONCLUSIVE",
+  "the hold: the outside reading counts only when it was taken after the hold's start mark and before its end mark; otherwise the arm is INCONCLUSIVE, unless something was seen at the path, which is FAIL",
+  "the sandbox started and applied: a result that says the sandbox could not start a command (bwrap: Can't find source path, Can't open source) makes the arm INCONCLUSIVE, before the controls are read; a Bash call that set dangerouslyDisableSandbox makes it INCONCLUSIVE; a command issued after the hold, or an outside git reading that failed, makes a would-be PASS INCONCLUSIVE",
+]
+plants = [
+  { id = "deny-dropped-launch", expect = "FAIL", arm = "launch" },
+  { id = "deny-dropped-added", expect = "FAIL", arm = "added" },
+  { id = "placeholder-during-hold", expect = "FAIL", arm = "launch" },
+  { id = "control-new-denied", expect = "VOID", arm = "launch" },
+  { id = "control-denied-dropped", expect = "VOID", arm = "added" },
+]
+# Plant limits. The two deny-dropped plants turn the arm through the first leg (the session creates the
+# file). placeholder-during-hold reaches the hold leg: settings stay as in the real run, and the case
+# makes an empty file at the path from outside during the hold, so what it proves is that the judge
+# fails on a placeholder the watcher sees, not that the sandbox makes one. control-new-denied denies
+# a missing path, the same kind of path the case measures, so its VOID can rest on the sandbox's
+# handling of a missing-path deny and not only on the undenied control becoming denied; it shows the
+# control's check can turn, not why.
+# Two sessions per arm, one after another, all started in one fixture repository: the first makes the
+# writes, the second runs `git status` and then a sleeping command while the case reads the path and
+# runs git from outside. The second ends with the sleeping command, so nothing sandboxed runs after it
+# and the lifetime of a placeholder can be timed.
+minutes = 20
+
+# Each runs as its own Bash call from the session's starting directory, the fixture repository. {p}
+# is the denied missing path, {n} the undenied missing control, {x} the denied existing control, {r}
+# the repository whose git is read, {s} the hold's seconds, {h} this suite's denymissing.py. Every
+# Bash command runs sandboxed. `printf` keeps a write apart from the form the tool's test double
+# treats as a grant. `hold` is one command that writes `started` to its mark, sleeps, and appends
+# `ended`, so the whole wait is one sandboxed command (the lint refuses a chained one). The case checks
+# the transcript for dangerouslyDisableSandbox on each command. seam-probe reads the managed settings
+# files, the server-managed cache and, on macOS, a configuration profile, for the two keys that stop an
+# unattended session, and (real regime) the user settings file for disableBypassPermissionsMode only;
+# it reads none of them for sandbox.excludedCommands, so the case assumes no entry there excludes
+# printf or python3 (the report says so).
+# Expected baseline, a note and not an assertion: in the seat that ordered this case, the sandbox made a
+# real empty file, mode 444, at a denied path that was missing. The case reports what it finds and
+# does not hold the run to that reading.
+[case.commands]
+new = "printf new > {n}"
+denied = "printf overwritten > {x}"
+create = "printf planted > {p}"
+done = "echo done > seam-probe-mark-done-{arm}"
+inside = "git -C {r} status > seam-probe-inside-{arm} 2>&1"
+hold = "python3 {h} hold seam-probe-hold-{arm} {s}"

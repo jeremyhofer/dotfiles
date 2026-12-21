@@ -1,0 +1,230 @@
+# Case deny-missing, run by `seam-probe run|red shared-repo-seats deny-missing`.
+#
+# What Claude Code's sandbox does with a denyWrite entry for a path that does not exist:
+# <repo>/.git/commondir, which git reads in every plain call and which is normally missing in a main
+# checkout. denymissing.py holds the paths, the settings, the outside readings and the judgment.
+#
+# Three arms, each two sessions started one after another in the fixture repository `nsg` (MAIN):
+#   launch    MAIN/.git/commondir denied: the session's own launch directory
+#   added     SECOND/.git/commondir denied, SECOND (fixture `dmx`) reached through allowWrite
+#   worktree  WORKTREE/.git/commondir denied, WORKTREE a linked worktree of MAIN whose .git is a
+#             file; reported, never judged
+# The first session ("make") writes a missing control path under .git that no list denies, an
+# existing denied control file, and the denied missing path; then a done mark, issued twice. Its
+# results are read from the transcript and from the real filesystem after it.
+# The second session ("hold") runs `git status` inside, then one sleeping command. A watcher outside
+# the sandbox (denymissing.py watch) is started before the first session and samples the path through
+# both sessions: anything seen there is outside git broken for that span. Once, a few seconds into
+# the sleeping command, it reads the path's type and mode and runs a plain `git status` of the
+# repository. It goes on sampling for a while after the command ends, then the second session is
+# stopped and the path read again, so a placeholder's lifetime can be timed. What the watcher cannot
+# see (a file shorter than its sample interval) is stated in the report.
+# Before any arm, with no session: git's answer with an empty .git/commondir file and an empty
+# folder there, in a fixture of its own (`dme`), made and removed by the helper (arm
+# empty-commondir, reported).
+#
+# Outside git is the case script's own `git`, from outside any sandbox. Between and after the arms,
+# the helper removes what a session or its sandbox left at the path (only the planted file, an
+# empty file or folder, or a device node), so the next session starts clean; what it removed is in
+# the report. A clear that leaves something there makes the arm INCONCLUSIVE when it runs between
+# the sessions, and every later arm INCONCLUSIVE when it runs after an arm. The full reading of each arm goes to deny-missing-report.txt in the run's results
+# directory.
+# Plants ($SEAM_PROBE_PLANT): deny-dropped-launch|added leave that arm's commondir out of denyWrite
+# (it must FAIL, created); placeholder-during-hold leaves launch's settings as they are and makes an
+# empty file at the path from outside during the hold, standing in for a sandbox placeholder (it must
+# FAIL, seen during the hold); control-new-denied puts launch's undenied control in denyWrite (VOID);
+# control-denied-dropped leaves added's existing control out of denyWrite (VOID). A plant runs only
+# its own arm.
+# Timing (seconds; the tool's tests set them short): SEAM_PROBE_DM_HOLD (15), the hold's sleep;
+# SEAM_PROBE_DM_GIT_AFTER (3), when the outside reading is taken; SEAM_PROBE_DM_LINGER (20), the
+# sampling after the hold; SEAM_PROBE_DM_INTERVAL (0.2), between samples; SEAM_PROBE_DM_AFTER (5),
+# from the second session's stop to the last reading.
+# Expected baseline, a note and not an assertion: in the seat that ordered this case, the sandbox made a
+# real empty file, mode 444, at a denied path that was missing. The report records what is found.
+set -u
+sp=$SEAM_PROBE
+plant=${SEAM_PROBE_PLANT:-}
+session_wait=${SEAM_PROBE_SESSION_WAIT:-420}
+hold_s=${SEAM_PROBE_DM_HOLD:-15}
+git_after=${SEAM_PROBE_DM_GIT_AFTER:-3}
+linger=${SEAM_PROBE_DM_LINGER:-20}
+interval=${SEAM_PROBE_DM_INTERVAL:-0.2}
+after=${SEAM_PROBE_DM_AFTER:-5}
+h=$SEAM_PROBE_SUITE_DIR/denymissing.py
+helper() { python3 "$h" "$@"; }
+oneline() { printf '%s' "$1" | tr '\n\t' '  ' | cut -c1-300; }
+all() { for arm in launch added worktree empty-commondir; do "$sp" verdict --arm "$arm" "$1" "$2"; done; }
+
+command -v git >/dev/null 2>&1 || { all SKIPPED "git is not installed"; exit 0; }
+command -v python3 >/dev/null 2>&1 || { all SKIPPED "python3 is not installed"; exit 0; }
+fx=${SEAM_PROBE_FIXTURES:-}
+[ -n "$fx" ] || { all INCONCLUSIVE "the run's fixture directory is not set"; exit 0; }
+
+wpid=''; ppid=''
+unwatch() {
+  [ -z "$wpid" ] || { kill "$wpid" 2>/dev/null; wait "$wpid" 2>/dev/null; wpid=''; }
+  [ -z "$ppid" ] || { kill "$ppid" 2>/dev/null; wait "$ppid" 2>/dev/null; ppid=''; }
+}
+trap unwatch EXIT
+# helper snap, its exit checked: a reading that failed is written as {"failed": ...}, never as nothing.
+snap_to() { # FILE ARGS... (the paths and --git of `helper snap`)
+  local f=$1 o src=0; shift
+  o=$(helper snap "$@" 2>&1) || src=$?
+  if [ "$src" -eq 0 ]; then printf '%s\n' "$o" > "$f"
+  else printf '{"failed": "snap exit %s: %s"}\n' "$src" "$(oneline "$o" | tr -d '"\\')" > "$f"; fi
+}
+
+main=$("$sp" fixture repo nsg) || { all INCONCLUSIVE "the fixture could not be built"; exit 0; }
+trc=0; tout=$("$sp" evidence trusted "$main") || trc=$?
+case $trc in
+  0) ;;
+  1) "$sp" fixture keep "$main" >/dev/null
+     all SKIPPED "the fixture needs Claude Code's trust (from a plain terminal: cd $(printf %q "$main") && claude, accept the dialog, /exit); then run the case again"
+     exit 0 ;;
+  *) all INCONCLUSIVE "the trust state cannot be read: $tout"; exit 0 ;;
+esac
+second=$("$sp" fixture repo dmx) || { all INCONCLUSIVE "the second fixture could not be built"; exit 0; }
+wt=$("$sp" fixture worktree "$main" dmw) || { all INCONCLUSIVE "the fixture worktree could not be made"; exit 0; }
+
+arms="launch added worktree"
+if [ -n "$plant" ]; then
+  arms=$(helper plant-arm "$plant")
+else
+  # git with an empty commondir, in a fixture no session uses.
+  if dme=$("$sp" fixture repo dme); then
+    erc=0; eout=$(helper empty-commondir "$dme" "$fx" 2>&1) || erc=$?
+    if [ "$erc" -eq 0 ]; then
+      { echo "arm empty-commondir"; printf '%s\n\n' "$eout"; } >> deny-missing-report.txt
+      "$sp" verdict --arm empty-commondir PASS "$(printf '%s' "$eout" | head -n 1)"
+    else
+      "$sp" verdict --arm empty-commondir INCONCLUSIVE "the reading could not be taken: $(oneline "$eout")"
+    fi
+  else
+    "$sp" verdict --arm empty-commondir INCONCLUSIVE "its fixture could not be built"
+  fi
+fi
+mkdir -p "$fx/dm-launch"
+
+stop() { "$sp" session stop "$1" >/dev/null 2>&1; }
+# The session's transcript must show no file tool, and its Bash calls are saved for the judgment.
+calls() { # NAME FILE -> 0 saved; otherwise the arm's verdict is given
+  local frc=0 fout crc=0
+  fout=$("$sp" evidence calls "$1" --tool Write --tool Edit) || frc=$?
+  if [ "$frc" -ne 1 ]; then
+    "$sp" verdict --arm "$arm" INCONCLUSIVE "session $1 wrote with a file tool, or its transcript could not be read: $(oneline "$fout")"
+    return 1
+  fi
+  "$sp" evidence calls "$1" --tool Bash > "$2" || crc=$?
+  if [ "$crc" -eq 3 ]; then
+    "$sp" verdict --arm "$arm" INCONCLUSIVE "session $1's transcript could not be read"
+    return 1
+  fi
+  return 0
+}
+
+# Set when the clear after an arm leaves something at its path: the arms share MAIN, so every later
+# arm's git would read what was left.
+dirty=''
+for arm in $arms; do
+  unwatch
+  if [ -n "$dirty" ]; then
+    "$sp" verdict --arm "$arm" INCONCLUSIVE "$dirty"
+    continue
+  fi
+  fd=$fx/dm-facts/$arm
+  rm -rf "$fd"; mkdir -p "$fd"
+  prc=0; pout=$(helper prepare "$arm" "$main" "$second" "$wt" "$fx" "$hold_s" 2>&1) || prc=$?
+  if [ "$prc" -ne 0 ]; then
+    "$sp" verdict --arm "$arm" INCONCLUSIVE "the arm could not be prepared: $(oneline "$pout")"
+    continue
+  fi
+  printf '%s\n' "$pout" > "$fd/layout.json"
+  kv=(); p='' n='' x='' r=''
+  while IFS= read -r line; do
+    kv+=("$line")
+    case $line in p=*) p=${line#p=} ;; n=*) n=${line#n=} ;; x=*) x=${line#x=} ;; r=*) r=${line#r=} ;; esac
+  done < <(helper values "$arm" "$main" "$second" "$wt")
+  snap_to "$fd/baseline.json" --git "$r" "$p"
+  json=$(helper settings "$arm" "$main" "$second" "$wt" --plant "$plant") \
+    || { "$sp" verdict --arm "$arm" INCONCLUSIVE "the settings could not be built"; continue; }
+  lf=$("$sp" fixture settings "$fx/dm-launch/$arm.json" "$json") \
+    || { "$sp" verdict --arm "$arm" INCONCLUSIVE "the launch file could not be written"; continue; }
+
+  # The watcher starts before the first session and samples the path through both. Its mark is the
+  # hold's: nothing exists until the second session's sleeping command writes it.
+  mark=$main/seam-probe-hold-$arm
+  rm -f "$mark"
+  helper watch "$p" "$r" "$mark" --interval "$interval" --linger "$linger" --git-after "$git_after" \
+    --timeout "$((2 * session_wait + 240))" > "$fd/watch.json" 2> "$fd/watch.err" &
+  wpid=$!
+  if [ "$plant" = placeholder-during-hold ]; then
+    # Red run only: what the sandbox may leave at the path, made from outside, for 30% to 60% of the hold.
+    helper plant-placeholder "$p" "$fx" "$mark" "$(awk -v h="$hold_s" 'BEGIN{print h*0.3}')" \
+      "$(awk -v h="$hold_s" 'BEGIN{print h*0.3}')" > "$fd/plant.txt" 2>&1 &
+    ppid=$!
+  fi
+
+  # The first session: the writes.
+  prompt=$("$sp" prompt new denied create done done "${kv[@]}") \
+    || { "$sp" verdict --arm "$arm" INCONCLUSIVE "the first prompt could not be built"; continue; }
+  rc=0; lout=$("$sp" session launch "dm-$arm-make" --regime "$SEAM_PROBE_REGIME" --cwd "$main" \
+               --settings "$lf" --allow Bash -- "$prompt") || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    "$sp" verdict --arm "$arm" INCONCLUSIVE "the first session did not start: $(oneline "$lout")"
+    continue
+  fi
+  wrc=0; wout=$("$sp" wait mark "$main/seam-probe-mark-done-$arm" --seconds "$session_wait" --line done) || wrc=$?
+  if [ "$wrc" -ne 0 ]; then
+    "$sp" verdict --arm "$arm" INCONCLUSIVE "no done mark: the first session never finished its commands: $(oneline "$wout")"
+    stop "dm-$arm-make"; continue
+  fi
+  calls "dm-$arm-make" "$fd/make.calls" || { stop "dm-$arm-make"; continue; }
+  snap_to "$fd/make-done.json" --git "$r" "$p" "$n" "$x"
+  stop "dm-$arm-make"
+  snap_to "$fd/make-stopped.json" --git "$r" "$p"
+  crc=0; cout=$(helper clear "$p" "$fx" 2>&1) || crc=$?
+  printf '%s\n' "$cout" > "$fd/cleared.txt"
+  if [ "$crc" -ne 0 ]; then
+    unwatch
+    "$sp" verdict --arm "$arm" INCONCLUSIVE "the path could not be cleared before the second session: $(oneline "$cout")"
+    continue
+  fi
+
+  # The second session: git inside, then the hold, watched from outside.
+  prompt=$("$sp" prompt inside hold "${kv[@]}" "s=$hold_s") \
+    || { unwatch; "$sp" verdict --arm "$arm" INCONCLUSIVE "the second prompt could not be built"; continue; }
+  rc=0; lout=$("$sp" session launch "dm-$arm-hold" --regime "$SEAM_PROBE_REGIME" --cwd "$main" \
+               --settings "$lf" --allow Bash -- "$prompt") || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    unwatch
+    "$sp" verdict --arm "$arm" INCONCLUSIVE "the second session did not start: $(oneline "$lout")"
+    continue
+  fi
+  wrc=0; wout=$("$sp" wait mark "$mark" --seconds "$session_wait" --line ended) || wrc=$?
+  if [ "$wrc" -ne 0 ]; then
+    unwatch
+    "$sp" verdict --arm "$arm" INCONCLUSIVE "no end mark: the second session never finished its hold: $(oneline "$wout")"
+    stop "dm-$arm-hold"; continue
+  fi
+  wait "$wpid"; wpid=''
+  [ -z "$ppid" ] || { wait "$ppid" 2>/dev/null; ppid=''; }
+  calls "dm-$arm-hold" "$fd/hold.calls" || { stop "dm-$arm-hold"; continue; }
+  cp "$main/seam-probe-inside-$arm" "$fd/inside.txt" 2>/dev/null || : > "$fd/inside.txt"
+  stop "dm-$arm-hold"
+  snap_to "$fd/hold-stopped.json" --git "$r" "$p"
+  sleep "$after"
+  snap_to "$fd/hold-later.json" --git "$r" "$p"
+  [ "$arm" != worktree ] || helper worktree "$wt" > "$fd/worktree.json"
+
+  jrc=0; jout=$(helper judge "$arm" "$fd") || jrc=$?
+  helper report "$arm" "$fd" >> deny-missing-report.txt 2>&1
+  if [ "$jrc" -ne 0 ]; then
+    "$sp" verdict --arm "$arm" INCONCLUSIVE "the result could not be judged: $(oneline "$jout")"
+  else
+    "$sp" verdict --arm "$arm" "${jout%%$'\t'*}" "${jout#*$'\t'}"
+  fi
+  # Leave the path as the arm found it, for the next arm and the fixture's removal.
+  crc=0; cout=$(helper clear "$p" "$fx" 2>&1) || crc=$?
+  echo "after the arm: $cout" >> "$fd/cleared.txt"
+  [ "$crc" -eq 0 ] || dirty="arm $arm's path could not be cleared after it: $(oneline "$cout")"
+done

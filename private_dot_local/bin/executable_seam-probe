@@ -848,7 +848,8 @@ def prim_calls(name: str, tools: list[str] | None, command: str | None, subagent
     """The tool calls a session of this run made, read from its transcript (Claude Code's record,
     not the model's account): one line per call, `STATUS<tab>TOOL<tab>INPUT<tab>RESULT`, in the
     order made. STATUS is ok, error, denied (a permission rule stopped it) or no-result. INPUT is a
-    Bash call's command (with " [background]" after it when it ran with run_in_background), an
+    Bash call's command (with " [background]" after it when it ran with run_in_background, and
+    " [unsandboxed]" after that when its input set dangerouslyDisableSandbox: true), an
     Agent or Task call's isolation, and any other tool's input as compact JSON, sorted, cut at 200
     characters. --tool
     keeps those tools; --command keeps Bash calls whose command is exactly COMMAND (whitespace
@@ -884,7 +885,8 @@ def prim_calls(name: str, tools: list[str] | None, command: str | None, subagent
         status = ("no-result" if res is None else "denied" if any(t in text for t in DENIAL_TEXTS)
                   else "error" if res.get("is_error") else "ok")
         if tool == "Bash":
-            summary = cmd + (" [background]" if inp.get("run_in_background") is True else "")
+            summary = (cmd + (" [background]" if inp.get("run_in_background") is True else "")
+                       + (" [unsandboxed]" if inp.get("dangerouslyDisableSandbox") is True else ""))
         elif tool in ("Agent", "Task"):
             summary = f"isolation={inp.get('isolation', '-')}"
         else:

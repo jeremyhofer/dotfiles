@@ -32,6 +32,32 @@ Entries are newest first.
 
 ---
 
+## 2026-12-21 (seam-probe: the case `deny-missing` measures a `denyWrite` entry for a missing path; nothing to do)
+
+`seam-probe` gains the case `shared-repo-seats deny-missing`. It measures what the sandbox does with a
+`denyWrite` entry for a path that does not exist, `<repo>/.git/commondir`. It asks three things. Can a session
+create the path? What does a process outside the sandbox see there while a sandboxed command runs?
+Does that process's `git` still work?
+
+Two arms are judged and two are reported, not judged.
+It starts sessions, so it runs from a plain terminal (`seam-probe verify shared-repo-seats deny-missing`).
+
+`seam-probe calls` now marks a Bash call that set `dangerouslyDisableSandbox` with `[unsandboxed]` after
+its command, as it marks `[background]`. Nothing for a machine or a private layer to change.
+`docs/reference/seam-probe.md` says how to read the result.
+
+The case's own suite, `tests/test-seam-probe-deny-missing.py`, was checked by mutation: 82 mutants
+(ids D35, D39 to D41, P09 and P18 were never defined), 45 killed by the suite's first tests and 33 by
+tests added after them. D29 and P19 are equivalent and have no test. D30 and D31 change a verdict only
+on a git reading that carries `failed`, which no producer writes; they are not equivalent, and tests
+now pin both. Six extra mutants (N1 to N6) were tried; five were killed, and N3 (the gate on the
+reading taken during the hold) survived until a test pinned it. The tests added with this entry kill
+D30, D31 and N3, and the follow-up checks on the suite killed 7 re-run mutants of 7 (D30, D31, D31's
+two lines removed, N3, the no-paths gate, a wider missing-call reason and a wrong control reason).
+The builder's raw results for the 82 are gone, so the 82 were not re-run.
+
+---
+
 ## 2026-12-21 (`sandbox-grants check` follows symlinks a glob matches and reads launch folders' and their repository roots' settings in full; nothing to do)
 
 The kept-out check now reports too much rather than too little, except in the ways its help names.

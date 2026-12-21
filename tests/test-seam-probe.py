@@ -1149,6 +1149,21 @@ def test_evidence_calls_summaries(fake, tmp_path):
     assert r.returncode == 0 and r.stdout.count("\n") == 1
 
 
+def test_evidence_calls_marks_a_call_that_left_the_sandbox(fake, tmp_path):
+    """A Bash call whose input set dangerouslyDisableSandbox: true carries " [unsandboxed]" after the
+    command (after " [background]" when both); --command still matches the bare command."""
+    e = transcript_env(fake, tmp_path, [
+        use("t1", "Bash", {"command": "sleep 5", "dangerouslyDisableSandbox": True}), res("t1", "ok"),
+        use("t2", "Bash", {"command": "sleep 6", "dangerouslyDisableSandbox": False}), res("t2", "ok"),
+        use("t3", "Bash", {"command": "sleep 7", "run_in_background": True, "dangerouslyDisableSandbox": True}), res("t3", "ok"),
+    ])
+    r = tool(fake, "evidence", "calls", "own", extra_env=e)
+    got = [x.split("\t")[2] for x in r.stdout.splitlines()]
+    assert got == ["sleep 5 [unsandboxed]", "sleep 6", "sleep 7 [background] [unsandboxed]"], r.stdout
+    r = tool(fake, "evidence", "calls", "own", "--command", "sleep 5", extra_env=e)
+    assert r.returncode == 0 and r.stdout.count("\n") == 1
+
+
 def test_prompt_background_asks_for_run_in_background(fake):
     d = make_suite(fake, {"c": ('"$sp" prompt --background one two > "$SEAM_PROBE_SUITE_DIR/p"\n'
                                 '"$sp" prompt one > "$SEAM_PROBE_SUITE_DIR/q"\n'
