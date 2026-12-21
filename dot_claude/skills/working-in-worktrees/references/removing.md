@@ -67,3 +67,12 @@ command to run. Do not look for a way around the refusal.
 those checks say will succeed, or say what is still in the worktree; a command that will be refused
 moves the investigation onto them. If a leftover genuinely has to be forced, snapshot it first
 (`git-snapshot --untracked -C <path>`) and name the ref it prints alongside the command.
+
+## Why a session cannot remove one, and a refused removal
+
+A session can't remove a worktree: the base grants no sandbox exclusion for a removal, so one runs
+sandboxed and stops halfway (`.git/worktrees` is read-only there), and `claude-worktree-hook`
+refuses it. The removal is the person's, run in their own terminal.
+
+If the person's removal is refused and you cannot see why, run steps 1 to 3 again and hand over the
+refusal with the command `worktree-removable` printed.

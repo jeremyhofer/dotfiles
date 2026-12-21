@@ -27,20 +27,9 @@ each repository's layout, landing branch, install steps and ports.
 
 ## Pages beside this one
 
-Each section below keeps the rule; these pages hold detail, measurements and commands.
-
-- `references/layouts.md`: standard clone against bare container, side by side.
-- `references/entered-worktrees.md`: you use EnterWorktree or ExitWorktree, enter one while a
-  subagent runs, or commit on another branch's worktree by path (`index.lock`); holds the
-  measurement behind the absolute-path rule.
-- `references/creating.md`: creating one: the fetch step, EnterWorktree against `wt switch
-  --create` in a sandbox, the measurements.
-- `references/working.md`: the three port rules, ignored inputs, shared build caches.
-- `references/landing.md`: the landing routes in full.
-- `references/removing.md`: removing one: the "only here" script, the form and fallback, handing it over.
-- `references/subagents.md`: dispatching a subagent with `isolation: worktree`.
-- `references/sandbox-session.md`: in a sandboxed session: write set, placeholders, outside-sandbox removal.
-- `references/failure-signatures.md`: an error message or refusal: signature, meaning, action.
+Each section keeps the rule and names its page where there is detail. Two more:
+`references/failure-signatures.md` (an error or refusal: meaning, action) and
+`references/sandbox-session.md` (a sandboxed session's write set, placeholders, removal).
 
 ## Two layouts
 
@@ -50,8 +39,7 @@ The **standard clone is the default**: `<repo>/` is an ordinary checkout and wor
 bare repository and every branch, `main` included, is a sibling worktree (`<repo>/main/`). Tell them
 apart with `git rev-parse --is-bare-repository` at `<repo>/` (`false`: standard; `true`: bare). Stand
 in the main checkout (standard) or the default branch's worktree (bare) to create, land and remove,
-never at a bare container's root, which has no working tree. `wt switch --create` places a worktree
-correctly in either shape.
+never at a bare container's root, which has no working tree. Side by side: `references/layouts.md`.
 
 ## Who works where
 
@@ -63,23 +51,21 @@ Where one long-running session owns a repository, and subagents or a person work
   one that exists) and leaves it with ExitWorktree. While it is inside, its write set is that
   worktree, so the checkout it left is read-only to it and to its subagents until ExitWorktree. Land
   into the checkout only after leaving.
-  - **Give EnterWorktree an absolute path.** The tool reads a relative path against the worktree the
-    session is in, not against the main checkout. A relative path from inside a worktree also raises a
-    permission prompt, and a background session's prompt is answered only in the terminal. The
-    measurement: `references/entered-worktrees.md`.
+  - **Give EnterWorktree an absolute path.** It reads a relative path against the worktree the
+    session is in, and from inside a worktree that raises a permission prompt
+    (`references/entered-worktrees.md`).
   - **EnterWorktree refuses a worktree that is already the session's working directory**, and a bare `cd`
     into it makes it so. `cd` back to the main checkout first, then call EnterWorktree with the absolute
     path.
-  - **Never enter, leave or switch worktrees while a subagent of the session runs**: it moves the
-    subagent's write set mid-task and its next write or commit fails. Wait for every report first.
+  - **Never enter, leave or switch worktrees while a subagent of the session runs**: its next write
+    or commit fails. Wait for every report first.
   - **A subagent started inside an entered worktree is held to it**: dispatch a delegate that must
     run git in the checkout before entering or after leaving.
 - **By path, a session reads and edits another branch's worktree without moving** (`git -C
-  <worktree> …`, or `(cd <worktree> && …)` in a subshell; a bare `cd` moves the session). A COMMIT
-  there can fail with `index.lock: Read-only file system`. The fix: enter that worktree with
-  EnterWorktree by path (cheapest), or create one with EnterWorktree by name, or hand the work to a
-  subagent launched with `isolation: "worktree"`. Never clone the repository a second time to get
-  around it (a pinned clone to gate or measure is skill `scratch-copies`).
+  <worktree> …`; a bare `cd` moves the session). When a COMMIT there fails with `index.lock:
+  Read-only file system`, enter that worktree with EnterWorktree by path. The other fixes and the
+  measurements: `references/entered-worktrees.md`. Never clone the repository a second time to get
+  around it.
 - **It pushes before it dispatches.** A subagent's worktree starts from the base as fetched from the
   remote, so commits only in the checkout are not in it. A hook warns at dispatch when the checkout
   has commits on no remote.
@@ -110,10 +96,8 @@ sitting that made it.
 1. **Start from where the layout says**: the main checkout, or the bare container's default-branch
    worktree. Never from inside another worktree, a subdirectory or a bare container's root.
 2. **The base must be freshly fetched.** `wt switch --create` alone branches from the LOCAL base and
-   never fetches, so an unfetched base can be weeks old. Where `wt-fetch-base` is enabled
-   (`git config fetch-base.enabled true`) creation fetches from `origin`, then the remotes of
-   `git config fetch-base.fallback`, and refuses when none can be reached. Elsewhere run
-   `git fetch --all` first.
+   never fetches. Where `wt-fetch-base` is enabled (`git config fetch-base.enabled true`) creation
+   fetches it. Elsewhere run `git fetch --all` first (the fallback remotes: `references/creating.md`).
 3. **Create it from a named base.** *A subagent*: `isolation: "worktree"`. *A sandboxed session*: the
    EnterWorktree tool, by name (for an existing branch, enter by name, then `git switch <branch>`).
    *A person or an unsandboxed script*:
@@ -156,10 +140,10 @@ branch lands back in that branch, never past it. Name it at creation (`--base <b
    anywhere else (self-hosted forge, local path, no remote) merge locally.
 4. Still unclear: ask before merging into a branch you did not create.
 
-A branch you created in this stream is yours to merge into. **When the answer is a pull
-request, it holds even if you cannot open one**: push the branch, say which branch to open it from
-and against which target, and stop. A direct merge and push to such a branch is refused or bypasses
-review (`protected branch`, `GH006`, `pre-receive hook declined`).
+A branch you created in this stream is yours to merge into. **When the answer is a pull request, it
+holds even if you cannot open one**: push the branch, say which branch to open it from and against
+which target, and stop (`references/landing.md`). A direct merge and push to such a branch is refused
+or bypasses review (`protected branch`, `GH006`, `pre-receive hook declined`).
 
 **Then land by the repository's own route** (fast-forward, merge commit, cherry-pick, integration
 branch). `wt merge` squashes, rebases and removes the worktree: only where that is the route. In a
@@ -189,9 +173,8 @@ target, and you are not inside it. Stand where the layout says.
 3. **Prove it is clean**: `git -C <path> status --porcelain` prints nothing but sandbox placeholders.
    Resolve every line in a worktree you made; in another session's, revert nothing you did not write.
 4. **Leave it (ExitWorktree `keep`, never its `remove`), then hand the removal over.** A session
-   can't remove a worktree: the base grants no sandbox exclusion for a removal, so one runs
-   sandboxed and stops halfway (`.git/worktrees` is read-only there), and `claude-worktree-hook`
-   refuses it. The removal is the person's, run in their own terminal. Run `worktree-removable` (it
+   can't remove a worktree (`claude-worktree-hook` refuses it): the removal is the person's, run in
+   their own terminal. Run `worktree-removable` (it
    lists each removable worktree and the command for their terminal; read-only), and hand its
    commands to your program manager (the session that gives you your work; with none, the person).
    The command is `wt remove --no-hooks --foreground <branch>`,
@@ -200,15 +183,13 @@ target, and you are not inside it. Stand where the layout says.
 5. **Delete the branch on every remote it reached** (`git push <remote> --delete <branch>`), then
    confirm with `git ls-remote`.
 
-If the person's removal is refused and you cannot see why, run steps 1 to 3 again and hand over the
-refusal with the command `worktree-removable` printed. If a leftover must be forced, snapshot it first
-(`git-snapshot --untracked -C <path>`) and name the ref; the forced removal is the person's too.
+If the person's removal is refused, or a leftover must be forced, read `references/removing.md`
+first: the forced removal is the person's too, after `git-snapshot --untracked -C <path>`.
 
 ## Subagents and the sandbox
 
 A subagent's `isolation: worktree` base is whatever the remote has: push first and name the expected
 base commit in its prompt. It installs before any gate. A builder that cannot commit stages its work
-and keeps everything else outside its worktree, which is auto-cleaned if unchanged. The dispatching
-session owns the cleanup: review, land, then hand the removal over (Removing it, step 4). No session
-runs a removal, its subagents included. Stage by name; leave placeholders untracked. See `references/subagents.md`
-and `references/sandbox-session.md`.
+and keeps everything else outside its worktree. The dispatching session owns the cleanup: review,
+land, then hand the removal over (Removing it, step 4). Stage by name; leave placeholders untracked.
+See `references/subagents.md` and `references/sandbox-session.md`.

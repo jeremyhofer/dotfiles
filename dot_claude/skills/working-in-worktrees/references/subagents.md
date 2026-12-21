@@ -20,3 +20,5 @@ Giving a subagent `isolation: worktree` creates a worktree on a fresh branch for
   the person's, in their own terminal: after the checks in Removing it, run `worktree-removable` and
   hand its commands to your program manager. A session that ends with unlanded
   work in a worktree it created names that worktree in its handoff.
+
+No session runs a removal, its subagents included.
