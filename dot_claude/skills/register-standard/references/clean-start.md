@@ -57,8 +57,19 @@ the old work in them. The human reads the draft in one sitting.
    - It stages each path it moves, writes or corrects, by name. It sets no tag and makes no commit.
    - A `.doc-lint` `frozen:` entry is a plain path prefix. A frozen file that stays is left as
      it is. A frozen file that the move moves has only the markdown links the move breaks
-     corrected. What is left as written is printed.
+     corrected.
    - A link whose text wraps a line is read as any other, within its paragraph.
+   - Text in a code span or an HTML comment is no link. A fenced or indented code block is left as
+     written.
+   - The run doesn't read these shapes as links. It doesn't correct them, and a broken one may go
+     unprinted:
+     - a label that holds brackets or an escaped `\]`;
+     - the outer target of a linked image;
+     - a definition whose target is on the next line;
+     - a link between two code spans that each wrap a line;
+     - an `<a href="...">`;
+     - a `<...>` target that holds a space.
+   - A bare path in a link's label is not corrected.
    - The old register becomes an archive, `docs/register/old/`, with open and closed entries
      together. Nothing in them is rewritten but the links that the move breaks.
    - `docs/initiatives/` stays where it is, and nothing new goes into it. A new entry links to the

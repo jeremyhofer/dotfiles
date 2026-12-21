@@ -85,6 +85,11 @@ stays in place is left alone, as before.
 A link whose text wraps onto a second line was neither corrected nor listed. It is now read as any
 other link, within its paragraph.
 
+Text that only looks like a link is now left alone, in every file. This covers a code span that
+wraps and a fenced block that opens on a list item's or a quote's line. It also covers an indented
+code block and an HTML comment. A dry run over a large file that has no blank line no longer takes minutes.
+`register --help` and `clean-start.md` list the link shapes that the run does not read.
+
 ---
 
 ## 2026-12-21 (claude-message-stamp-hook: a time up to 60 minutes ahead on a message's first line is refused; nothing to do)

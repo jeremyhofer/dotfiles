@@ -125,7 +125,9 @@ CLEAN-START. `clean-start --draft FILE [--dry-run [--write]] [--tag NAME]` makes
     corrects each markdown link, code-span path and bare path to a moved file, in every tracked
     markdown file outside the `.doc-lint` `frozen:` list. A frozen file that the move itself
     moves has only the markdown links the move breaks corrected. A link whose text wraps onto
-    another line of its paragraph is corrected or listed as any other. A path in a fenced block, a
+    another line of its paragraph is corrected or listed as any other. Text in a code span or an
+    HTML comment is no link. `register --help` lists the link shapes it does not read. A path in a
+    fenced or indented code block, a
     path left as written in a frozen file, or one in a file that is not markdown is left alone and
     printed with its file and line. A code-span path in the draft that names no file from the
     repository root is tried from the draft's folder, then the folder above it, and written from
@@ -171,6 +173,7 @@ ROLL-HISTORY. `roll-history <id>` moves an entry's older History out once the en
 """
 
 import argparse
+import bisect
 import collections
 import datetime
 import functools
@@ -1502,6 +1505,15 @@ def cmd_roll_history(entries, args):
 # keeps no copy of them.
 
 DEFAULT_TAG = "register-old-form"
+HELP_LIMITS = """clean-start doesn't read these shapes as links. It doesn't correct them, and a
+broken one may go unprinted:
+  - a label that holds brackets or an escaped `\\]`;
+  - the outer target of a linked image;
+  - a definition whose target is on the next line;
+  - a link between two code spans that each wrap a line;
+  - an `<a href="...">`;
+  - a `<...>` target that holds a space.
+It doesn't correct a bare path in a link's label."""
 MD_LINK = re.compile(r"(\[[^\]]*\]\(\s*<?)([^)\s>]+)(>?(?:\s+[\"'(][^)]*)?\))")
 CODE_SPAN = re.compile(r"(`+)(.+?)\1")
 # A code span that may be a path: relative, one token of path characters, holding a `/`.
@@ -1514,8 +1526,14 @@ LONE_LINE = re.compile(r"^[\s>]*(?:#{1,6}\s|\|)")
 ITEM_LINE = re.compile(r"^[\s>]*(?:[-*+]|1[.)])\s")
 # The quote marks that start a line, blanked before a wrapped link is looked for.
 QUOTE_MARKS = re.compile(r"(?m)^(?:[ \t]{0,3}>)+")
-# A code span that may itself wrap, so that a wrapped link inside one is read as code.
-WRAPPED_CODE = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)", re.S)
+# What `literal_spans` reads: a run of backticks, or the mark that opens an HTML comment.
+CODE_OR_COMMENT = re.compile(r"`+|<!--")
+# Where a code span that wraps must have closed: before an ordered item, a thematic break or a
+# setext underline, and before each row of a table.
+SPAN_BREAK = re.compile(r"(?m)^(?=[\s>]*(?:\d{1,9}[.)]\s|([-*_])(?:[ \t]*\1){2,}[ \t]*$|=+[ \t]*$))")
+TABLE_RULE = re.compile(r"(?m)^[\s>]*\|?[ \t]*:?-+:?[ \t]*\|")
+# A `[` that may open a link: the next bracket after it is the `]` of its `](`.
+LINK_OPEN = re.compile(r"\[(?=[^\[\]]*\]\()")
 FRICTION_ITEM = re.compile(r"^(\d+)\.\s+\[([ xX-])\]\s")
 ID_IN = re.compile(r"[A-Z][A-Z0-9]*-\d+(?:\.\d+)*")
 # A reference-style link definition, `[label]: target "title"`; a footnote (`[^1]:`) is not one.
@@ -1648,6 +1666,165 @@ def fence_step(fence, line):
             and indent <= at + 3):
         return None, True
     return fence, False
+
+
+QUOTE_MARK = re.compile(r" {0,3}> ?")
+LIST_MARK = re.compile(r"( {0,3})([-*+]|\d{1,9}[.)])( +|$)")
+FOOTNOTE_MARK = re.compile(r" {0,3}\[\^[^\]]+\]:")
+THEMATIC = re.compile(r" {0,3}([-*_])(?: *\1){2,} *$")
+HEADING_OR_RULE = re.compile(r" {0,3}(?:#{1,6}(?: |$)|=+ *$|-+ *$)")
+SPACES = re.compile(r" *")
+
+
+def open_marks(line, at, paragraph, listed):
+    """(containers, position): the quotes, list items and footnotes that `line` opens from `at`.
+    A numbered item that does not start at 1 opens no list inside a paragraph."""
+    opened = []
+    while len(opened) < 16 and not THEMATIC.match(line, at):
+        quote = QUOTE_MARK.match(line, at)
+        item = None if quote else LIST_MARK.match(line, at)
+        note = None if quote or item else FOOTNOTE_MARK.match(line, at)
+        if quote:
+            opened.append(("quote", 0))
+            at = quote.end()
+        elif item:
+            empty = item.end() == len(line)
+            if (paragraph and not listed and not opened
+                    and (empty or item.group(2)[0].isdigit() and item.group(2)[:-1] != "1")):
+                break
+            spaces = len(item.group(3))
+            # Five or more spaces after the marker are one space and then an indented block.
+            taken = 1 if empty or spaces > 4 else spaces
+            opened.append(("item", len(item.group(1)) + len(item.group(2)) + taken))
+            at = item.start(3) + (0 if empty else taken)
+        elif note:
+            opened.append(("item", 4))
+            at = note.end()
+        else:
+            break
+    return opened, at
+
+
+def line_kinds(lines):
+    """For each line, (kind, in_comment). The kind is `fence` for a line that opens or closes a
+    fenced block, `code` for a line inside a fenced or indented block, else `text`. `in_comment`
+    says that the line starts inside an HTML comment that opened a line before. It follows the
+    quotes and list items a line stands in, as far as these three answers need."""
+    stack, fence, comment, paragraph = [], None, False, False
+    for line in lines:
+        line = line.expandtabs(4)
+        at, matched = 0, 0
+        for kind, width in stack:
+            if kind == "quote":
+                m = QUOTE_MARK.match(line, at)
+                if not m:
+                    break
+                at = m.end()
+            else:
+                indent = SPACES.match(line, at).end() - at
+                if indent >= width:
+                    at += width
+                elif at + indent == len(line):
+                    at = len(line)
+                else:
+                    break
+            matched += 1
+        closed = stack[matched:]
+        literal = fence is not None or comment
+        if closed:
+            rest = line[at:]
+            # A line of a paragraph may leave out the marks of the blocks it stands in.
+            if (paragraph and not literal and rest.strip() and not open_marks(line, at, False, False)[0]
+                    and not (FENCE_LINE.match(rest) or HEADING_OR_RULE.match(rest)
+                             or THEMATIC.match(rest) or rest.lstrip().startswith("<!--"))):
+                yield "text", False
+                continue
+            del stack[matched:]
+            fence, comment, paragraph, literal = None, False, False, False
+        if not literal:
+            opened, at = open_marks(line, at, paragraph, any(k == "item" for k, _ in closed))
+            if opened:
+                stack += opened
+                paragraph = False
+        rest = line[at:]
+        indent = len(rest) - len(rest.lstrip())
+        if comment:
+            comment = "-->" not in rest
+            yield "text", True
+        elif fence is not None:
+            fence, is_fence = fence_step(fence, rest)
+            yield ("fence" if is_fence else "code"), False
+        elif not rest.strip():
+            paragraph = False
+            yield "text", False
+        elif indent >= 4 and not paragraph:
+            yield "code", False
+        else:
+            fence, is_fence = fence_step(None, rest)
+            if is_fence:
+                paragraph = False
+                yield "fence", False
+                continue
+            if indent < 4 and rest.lstrip().startswith("<!--"):
+                comment = "-->" not in rest
+                paragraph = False
+            else:
+                paragraph = not (HEADING_OR_RULE.match(rest) or THEMATIC.match(rest))
+            yield "text", False
+
+
+def literal_spans(block, in_comment):
+    """(code, comments): the code spans and the HTML comments of a block of lines, each a list of
+    (start, end) in order. Whichever opens first holds the other's mark as text. `in_comment` says
+    that the block starts inside a comment."""
+    breaks = [m.start() for m in SPAN_BREAK.finditer(block)]
+    if TABLE_RULE.search(block):
+        breaks = sorted(set(breaks) | {m.end() for m in re.finditer("\n", block)})
+    closers = collections.defaultdict(list)
+    for m in re.finditer(r"`+", block):
+        closers[len(m.group(0))].append(m.start())
+    code, comments, at, unclosed = [], [], 0, False
+    if in_comment:
+        end = block.find("-->")
+        at = len(block) if end < 0 else end + 3
+        comments.append((0, at))
+    for m in CODE_OR_COMMENT.finditer(block):
+        start, size = m.start(), len(m.group(0))
+        if start < at:
+            continue
+        back = start
+        while back and block[back - 1] == "\\":
+            back -= 1
+        escaped = (start - back) % 2
+        if m.group(0) == "<!--":
+            if escaped:
+                continue
+            end = -1 if unclosed else block.find("-->", start + 2)
+            if end >= 0:
+                at = end + 3
+            else:
+                unclosed = True
+                # With no end, a comment that starts its line runs on; elsewhere it is text.
+                if not re.fullmatch(r"[\s>]*(?:(?:[-*+]|\d+[.)])\s+)*",
+                                    block[block.rfind("\n", 0, start) + 1:start]):
+                    continue
+                at = len(block)
+            comments.append((start, at))
+        else:
+            start, size = start + escaped, size - escaped
+            same = closers.get(size, [])
+            i = bisect.bisect_left(same, start + size)
+            k = bisect.bisect_right(breaks, start)
+            if size and i < len(same) and (k == len(breaks) or same[i] < breaks[k]):
+                at = same[i] + size
+                code.append((start, at))
+    return code, comments
+
+
+def within(spans, i):
+    """Whether `i` is inside one of `spans`, which are in order and do not overlap."""
+    k = bisect.bisect_right(spans, (i, float("inf"))) - 1
+    return k >= 0 and i < spans[k][1]
 
 
 class CleanStart:
@@ -2195,27 +2372,29 @@ class CleanStart:
 
     def fix_text(self, text, old_dir, new_dir, src=None, frozen=False):
         """(text, hits): the text with each reference to a moved file corrected, and each
-        reference found as (kind, line, path as written). A path in a fenced block is found as
-        `fence` and left as written: a fenced block holds a command or captured output. In a
-        `frozen` text only link targets are corrected; a path in a code span or in bare text is
-        still found, and left as written."""
-        out, fence, hits, block = [], None, [], []
+        reference found as (kind, line, path as written). A path in a fenced or indented code
+        block is found as `fence` and left as written: such a block holds a command or captured
+        output. Text in a code span or an HTML comment is no link. In a `frozen` text only link
+        targets are corrected; a path in a code span or in bare text is still found, and left as
+        written."""
+        out, hits, block = [], [], []
+        opens_in_comment = False
 
         def flush():
             if block:
                 out.append(self.fix_block("\n".join(block), n - len(block), old_dir, new_dir,
-                                          hits, src, frozen))
+                                          hits, src, frozen, opens_in_comment))
                 block.clear()
+        lines = text.split("\n")
         n = 0
-        for n, line in enumerate(text.split("\n"), 1):
-            fence, is_fence = fence_step(fence, line)
-            d = None if fence or is_fence else LINK_DEF.match(line)
-            if is_fence or fence or d or BLANK_LINE.match(line):
+        for n, (line, (kind, in_comment)) in enumerate(zip(lines, line_kinds(lines)), 1):
+            d = LINK_DEF.match(line) if kind == "text" else None
+            if kind != "text" or d or BLANK_LINE.match(line):
                 flush()
-                if d:
+                if d and not in_comment:
                     line = d.group(1) + self.fix_link(d.group(2), old_dir, new_dir, hits, n, src,
                                                       frozen) + d.group(3)
-                elif fence and not is_fence:
+                elif kind == "code":
                     for t in re.finditer(r"\S+", line):
                         self.fix_token(t.group(0), "fence", hits, n)
                 out.append(line)
@@ -2223,6 +2402,8 @@ class CleanStart:
             lone = LONE_LINE.match(line)
             if lone or ITEM_LINE.match(line):
                 flush()
+            if not block:
+                opens_in_comment = in_comment
             block.append(line)
             if lone:
                 n += 1
@@ -2233,32 +2414,41 @@ class CleanStart:
         return "\n".join(out), hits
 
     @staticmethod
-    def links(block):
+    def links(block, in_comment=False):
         """Each markdown link of a block of lines, as (start, target start, target end, end),
-        in order. A link that starts inside a code span is code, not a link."""
-        found, at = [], 0
+        in order. A link that starts inside a code span is code, not a link. One that starts in
+        an HTML comment has no target start or end: it is left as written."""
+        code, comments = literal_spans(block, in_comment)
+        single, at = [], 0
         for line in block.split("\n"):
             spans = [(c.start(), c.end()) for c in CODE_SPAN.finditer(line)]
-            found += [(at + m.start(), at + m.start(2), at + m.end(2), at + m.end())
-                      for m in MD_LINK.finditer(line)
-                      if not any(s <= m.start() < e for s, e in spans)]
+            for m in MD_LINK.finditer(line):
+                if not (within(spans, m.start()) or within(code, at + m.start())):
+                    single.append((at + m.start(), at + m.start(2), at + m.end(2), at + m.end()))
             at += len(line) + 1
         masked = QUOTE_MARKS.sub(lambda m: " " * len(m.group(0)), block)
-        spans = [(c.start(), c.end()) for c in WRAPPED_CODE.finditer(masked)]
-        for bracket in re.finditer(r"\[", masked):
+        found, end, title_end = list(single), 0, masked.rfind(")")
+        ends = [(f[0], f[3]) for f in single]
+        for bracket in LINK_OPEN.finditer(masked):
             i = bracket.start()
-            m = MD_LINK.match(masked, i)
             # The nearest `[` opens a link, so an earlier one that nothing closes opens none.
-            if (m and "\n" in m.group(0) and "[" not in m.group(1)[1:]
-                    and not any(s <= i < e for s, e in spans)
-                    and not any(i < end and start < m.end() for start, _, _, end in found)):
+            if i < end or i >= title_end or within(code, i) or within(ends, i):
+                continue
+            m = MD_LINK.match(masked, i)
+            if not m or "\n" not in m.group(0):
+                continue
+            k = bisect.bisect_left(ends, (i,))
+            if k == len(ends) or ends[k][0] >= m.end():
                 found.append((i, m.start(2), m.end(2), m.end()))
-        return sorted(found)
+                end = m.end()
+        return sorted((f[0], None, None, f[3]) if within(comments, f[0]) else f for f in found)
 
-    def fix_block(self, block, first, old_dir, new_dir, hits, src, frozen):
+    def fix_block(self, block, first, old_dir, new_dir, hits, src, frozen, in_comment):
         """A block of lines that starts at line `first`, corrected as `fix_text` says."""
+        newlines = [m.start() for m in re.finditer("\n", block)]
+
         def line_of(i):
-            return first + block.count("\n", 0, i)
+            return first + bisect.bisect_left(newlines, i)
 
         def paths(start, end, label=False):
             """The text from `start` to `end`, its code-span and bare paths corrected; in a
@@ -2276,7 +2466,11 @@ class CleanStart:
                 at += len(seg)
             return "".join(res)
         res, last = [], 0
-        for start, target, target_end, end in self.links(block):
+        for start, target, target_end, end in self.links(block, in_comment):
+            if target is None:
+                res += [paths(last, start), block[start:end]]
+                last = end
+                continue
             # A label ends at its `]`, and the path comes after it.
             close = block.index("]", start) + 1
             res += [paths(last, start), paths(start, close, label=True), block[close:target],
@@ -2565,7 +2759,8 @@ def report(cs, stop):
 
 
 def main(argv=None):
-    p = argparse.ArgumentParser(description="Read a work register.")
+    p = argparse.ArgumentParser(description="Read a work register.", epilog=HELP_LIMITS,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("command", choices=("list", "stats", "show", "index", "next", "health", "related",
                                        "roll-history", "log", "clean-start", "intent"))
     p.add_argument("words", nargs="*", help="an entry id for `show`, `next` and `log` (then the text, for `log`); the words for `related`")

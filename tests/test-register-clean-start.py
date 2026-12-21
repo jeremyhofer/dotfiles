@@ -1,4 +1,5 @@
 #!/usr/bin/env -S uv run --script
+# run-all: serial
 # /// script
 # requires-python = ">=3.15"
 # dependencies = ["pytest==8.4.2"]
@@ -34,12 +35,15 @@ What is held:
      tracked change or an occupied path. No run commits or sets a tag; the real run stages by
      name what it moved, wrote or changed. Each line that still names an old path is listed.
   7. The skill pages say what the script does."""
+import importlib.machinery
+import importlib.util
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -1541,6 +1545,205 @@ def test_a_wrapped_link_that_was_already_broken_is_listed(tmp_path):
     assert "link already broken: %s/ABC-0004-old.md:2 ../../nowhere.md" % FROZEN_DIR in res.stdout
 
 
+# 10. text that only looks like a link ------------------------------------------------------
+# For a file in closed/. A link to ../README.md there is one the move breaks. `{up}` is what a
+# real link needs in front of it after the move.
+SHAPES = {
+    "a-code-span-that-wraps": "Write `see\n[a](../README.md) here` as shown.",
+    "a-code-span-that-wraps-in-a-quote": "> Write `see\n> [a](../README.md) here` as shown.",
+    "a-fence-on-a-list-item": "- ```md\n  [a](../README.md)\n\n  [b](../README.md)\n  ```",
+    "a-fence-on-an-ordered-item": "1. ~~~\n   [a](../README.md)\n   ~~~",
+    "a-fence-on-a-quote": "> ```\n> [a](../README.md)\n> ```",
+    "a-fence-on-an-item-in-a-quote": "> - ```\n>   [a](../README.md)\n>   ```",
+    "an-indented-block": "Text.\n\n    [a](../README.md)\n\n    [b](../README.md)\n\t[c](../README.md)",
+    "an-indented-block-after-a-heading": "## Head\n    [a](../README.md)",
+    "an-indented-block-in-a-list-item": "- item\n\n      [a](../README.md)",
+    "an-indented-block-in-a-quote": "> Text.\n>\n>     [a](../README.md)",
+    "a-comment-on-one-line": "<!-- [a](../README.md) -->",
+    "a-comment-inside-a-line": "Text <!-- [a](../README.md) --> text.",
+    "a-comment-that-wraps": "Text <!-- see\n[a](../README.md)\n[the\nb](../README.md) --> text.",
+    "a-comment-over-blank-lines": "<!--\n\n[a](../README.md)\n\n```\n\n[b]: ../README.md\n-->",
+}
+# A real link after each shape: the shape ends where it ends.
+AFTER = ("After: [r](../README.md).", "After: [r](../../README.md).")
+
+
+def moved_closed_file(tmp_path, before, after, frozen):
+    repo = make_repo(tmp_path)
+    write(repo, "docs/register/closed/ABC-0004-old.md", before)
+    if frozen:
+        write(repo, ".doc-lint", "frozen: frozen/ docs/register/closed/\n")
+    committed(repo)
+    git(repo, "tag", "-f", TAG)
+    res = run(repo, dry=False)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert read(repo, FROZEN_DIR + "/ABC-0004-old.md") == after
+    return res
+
+
+@pytest.mark.parametrize("frozen", [True, False], ids=["frozen", "not-frozen"])
+@pytest.mark.parametrize("shape", list(SHAPES))
+def test_text_that_only_looks_like_a_link_is_left_alone(tmp_path, shape, frozen):
+    before, after = ("# Old\n\n%s\n\n%s\n" % (SHAPES[shape], a) for a in AFTER)
+    moved_closed_file(tmp_path, before, after, frozen)
+
+
+# Real links that stand near those shapes, as written; the move puts one more `../` in each.
+REAL = {
+    "nested-item-text": "- one\n  - two\n\n    [a](../README.md)",
+    "deeper-item-text": "- one\n  - two\n    - three\n\n      [a](../README.md)",
+    "ordered-item-text": "10. one\n\n    [a](../README.md)",
+    "indented-line-of-a-paragraph": "Text\n    [a](../README.md)",
+    "lazy-line-of-an-item": "- one\ntwo\n\n  [a](../README.md)",
+    "footnote-text": "[^1]: one\n\n    [a](../README.md)",
+    "after-an-unclosed-fence-on-an-item": "- ```\n  code\n\n[a](../README.md)",
+    "after-an-unclosed-fence-on-a-quote": "> ```\n> code\n\n[a](../README.md)",
+    "after-a-comment-mark-in-a-code-span": "Write `<!--` first, then [a](../README.md) -->.",
+    "after-a-comment-mark-in-a-fence": "```\n<!--\n```\n\n[a](../README.md)",
+    "after-a-comment-mark-in-a-line": "An open <!-- mark.\n\n[a](../README.md)",
+    "after-an-escaped-backtick": "A \\` mark\nand [a](../README.md) then `b`.",
+    "after-a-lone-backtick-in-another-item": "1. a ` mark\n2. [a](../README.md) and ` too",
+    "after-a-lone-backtick-in-another-table-row": "a | b\n--|--\n` | x\n[a](../README.md) | `",
+}
+
+
+@pytest.mark.parametrize("frozen", [True, False], ids=["frozen", "not-frozen"])
+@pytest.mark.parametrize("name", list(REAL))
+def test_a_real_link_near_those_shapes_is_corrected(tmp_path, name, frozen):
+    before = "# Old\n\n%s\n" % REAL[name]
+    after = before.replace("../README.md", "../../README.md")
+    moved_closed_file(tmp_path, before, after, frozen)
+
+
+def test_a_path_in_a_block_that_opens_on_an_item_or_is_indented_is_listed(tmp_path):
+    repo = make_repo(tmp_path)
+    text = ("- ```\n  cat docs/register/ABC-0001-alpha.md\n  ```\n\nText.\n\n"
+            "    cat docs/register/ABC-0002-beta.md\n")
+    write(repo, "docs/code.md", text)
+    committed(repo)
+    git(repo, "tag", "-f", TAG)
+    res = run(repo, dry=False)
+    assert read(repo, "docs/code.md") == text
+    for line, name in ((2, "ABC-0001-alpha.md"), (7, "ABC-0002-beta.md")):
+        assert "left alone (fenced): docs/code.md:%d docs/register/%s" % (line, name) in res.stdout
+
+
+# 11. the order of the links, and the run's time ----------------------------------------------
+def test_a_wrapped_link_before_a_one_line_link_in_a_paragraph(tmp_path):
+    before = "# Old\n\n[the\nfirst](../README.md) and [second](../README.md).\n"
+    moved_closed_file(tmp_path, before, before.replace("../", "../../"), True)
+
+
+def register_module():
+    loader = importlib.machinery.SourceFileLoader("register_under_test", REG)
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+# Each is one block of `n` units that a search from each unit to the block's end or start would
+# take square time over.
+LARGE = {
+    "rows": lambda n: "1,docs,word,word,word,word\n" * n,
+    "brackets-nothing-closes": lambda n: "[ one two\n" * n + "]\n",
+    "links-on-one-line": lambda n: "`a` [b](c.md) " * n + "\n",
+    "wrapped-links": lambda n: "[b\nc](d.md) " * n + "\n",
+    "titles-nothing-closes": lambda n: '[a](b "c\n' * n,
+    "comment-marks-nothing-closes": lambda n: "a <!-- b\n" * n,
+}
+
+
+@pytest.mark.parametrize("name", list(LARGE))
+def test_the_time_of_a_large_block_grows_with_its_size(tmp_path, name):
+    cs = object.__new__(register_module().CleanStart)
+    cs.repo, cs.reg = tmp_path, "docs/register"
+    cs.moved, cs.moved_dirs, cs.future_paths = {}, {}, set()
+
+    def seconds(n):
+        text, best = LARGE[name](n), []
+        for _ in range(3):
+            start = time.process_time()
+            cs.fix_text(text, tmp_path, tmp_path)
+            best.append(time.process_time() - start)
+        return min(best)
+    # Eight times the size takes eight times as long when the time grows with the size, and 64
+    # times as long when it grows with the square.
+    small, large = seconds(2000), seconds(16000)
+    assert large < 24 * max(small, 0.005), (small, large)
+
+
+# 12. each rule of the link reading changes some output --------------------------------------
+# (the file's text, what the move leaves), for a file in closed/ that stays markdown.
+OUTPUT = {
+    # A frozen file's link to a path that only the move makes was broken before it.
+    "frozen-line-suffix-to-a-made-file": (True, "[x](../INTENT.md:3)\n", None),
+    "frozen-definition-to-a-made-file": (True, "[x]: ../INTENT.md\n", None),
+    "bare-path-in-a-label": (
+        False, "[see docs/register/ABC-0001-alpha.md](sub.md)\n", None),
+    "a-heading-ends-a-block": (False, "## A [title\nand](../README.md)\n", None),
+    "a-table-row-ends-a-block": (False, "| [a |\nb](../README.md)\n", None),
+    "a-numbered-item-starts-a-block": (False, "One [item\n1. and](../README.md)\n", None),
+    "a-code-span-holds-a-shorter-run": (False, "``[a\n` b](../README.md)``\n", None),
+    "a-shorter-run-closes-nothing": (False, "``a ` [b\nc](../README.md)``\n", None),
+    # One of the shapes that the run does not read: the line's own backticks make it code.
+    "between-two-wrapping-code-spans": (False, "a ` b\n`[r](../README.md)` c\n", None),
+    "a-stray-bracket-before-a-bare-path": (
+        False, "[ see docs/register/ABC-0001-alpha.md\n[a\nb](../README.md)\n",
+        "[ see docs/register/old/ABC-0001-alpha.md\n[a\nb](../../README.md)\n"),
+    "a-wrapped-title": (
+        False, "[a](../README.md \"t\nu\")\n", "[a](../../README.md \"t\nu\")\n"),
+    # A wrapped match that holds a one-line link is not a link: the one-line link is.
+    "a-wrapped-match-over-a-one-line-link": (
+        False, "[a](../README.md \"\n[b](../README.md)\n",
+        "[a](../README.md \"\n[b](../../README.md)\n"),
+}
+
+
+@pytest.mark.parametrize("name", list(OUTPUT))
+def test_each_rule_of_the_link_reading(tmp_path, name):
+    frozen, before, after = OUTPUT[name]
+    moved_closed_file(tmp_path, before, after or before, frozen)
+
+
+@pytest.mark.parametrize("last", ["", "\n"], ids=["no-line-end", "line-end"])
+def test_a_broken_link_is_listed_with_its_own_line(tmp_path, last):
+    repo = make_repo(tmp_path)
+    text = "Text\n## [h](no-h.md)\n| [t](no-t.md) |\nText\n[end](no-end.md)" + last
+    write(repo, "docs/register/closed/ABC-0004-old.md", text)
+    committed(repo)
+    git(repo, "tag", "-f", TAG)
+    res = run(repo, dry=False)
+    for line, name in ((2, "no-h.md"), (3, "no-t.md"), (5, "no-end.md")):
+        assert "link already broken: %s/ABC-0004-old.md:%d %s\n" % (
+            FROZEN_DIR, line, name) in res.stdout
+
+
+def test_a_frozen_moved_file_that_is_not_markdown_is_left_as_it_is(tmp_path):
+    repo = make_repo(tmp_path)
+    write(repo, "docs/register/closed/sub/note.txt", "[a](../../README.md)\n")
+    write(repo, ".doc-lint", "frozen: frozen/ docs/register/closed/\n")
+    committed(repo)
+    git(repo, "tag", "-f", TAG)
+    res = run(repo, dry=False)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert read(repo, FROZEN_DIR + "/sub/note.txt") == "[a](../../README.md)\n"
+
+
+def test_a_frozen_link_to_a_folder_with_no_moved_file_follows_the_folder(tmp_path):
+    repo = make_repo(tmp_path)
+    write(repo, "docs/register/closed/sub/note.txt", "a note\n")
+    write(repo, "docs/register/closed/ABC-0004-old.md", "[s](sub/) [e](empty/)\n")
+    write(repo, ".doc-lint", "frozen: frozen/ docs/register/closed/\n")
+    committed(repo)
+    git(repo, "tag", "-f", TAG)
+    (repo / "docs/register/closed/empty").mkdir()
+    res = run(repo, dry=False)
+    assert res.returncode == 0, res.stdout + res.stderr
+    # `sub/` moves with its file. `empty/` holds none, so it stays, and the link follows it.
+    assert read(repo, FROZEN_DIR + "/ABC-0004-old.md") == "[s](sub/) [e](../../closed/empty/)\n"
+
+
 # 7. the skill pages -------------------------------------------------------------------------
 def test_the_pages_say_what_the_script_does():
     cs = (REFS / "clean-start.md").read_text()
@@ -1551,6 +1754,21 @@ def test_the_pages_say_what_the_script_does():
     assert "`<new id>/friction.md`" in fr
     for page in ("clean-start.md", "friction.md", "new-form.md"):
         assert len((REFS / page).read_bytes()) < 14000, page
+
+
+UNREAD = ["brackets", "escaped `\\]`", "linked image", "next line",
+          "between two code spans", "`<a href", "`<...>` target"]
+
+
+def test_the_page_and_the_help_list_the_shapes_the_run_does_not_read():
+    page = (REFS / "clean-start.md").read_text()
+    res = subprocess.run([sys.executable, REG, "--help"], capture_output=True, text=True,
+                         check=True, env=dict(os.environ, COLUMNS="100"))
+    for text in (page, res.stdout):
+        flat = " ".join(text.split())
+        for shape in UNREAD:
+            assert shape in flat, shape
+        assert "What is left as written is printed" not in flat
 
 
 if __name__ == "__main__":
