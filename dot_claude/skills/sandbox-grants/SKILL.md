@@ -21,6 +21,10 @@ grant is for access a tool needs **every time it runs in a session**, and it wid
 session, so it needs the person's explicit yes for that grant (§4). Never route around the refusal
 while you wait.
 
+**A commit that fails while `pre-commit` installs a hook** (`Installing environment for …`, then a host
+refused) needs no grant: run `pre-commit-sandbox-sync`, then commit again. It copies the installed hooks
+into the session's own folder. If the hook's version is new, a terminal has to install it first.
+
 ## 2. The smallest grant that does the job
 
 | Need | Grant | Never |

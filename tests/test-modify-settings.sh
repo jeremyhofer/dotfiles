@@ -447,7 +447,7 @@ out=$(printf '%s' '{"sandbox":{"filesystem":{"allowWrite":["~/live"]}}}' | CLAUD
 # whose fragment declares none loses no rule it held before. A second apply changes nothing.
 transcripts='Edit(~/.claude/projects/**/*.jsonl)'
 # every base rule, as the list reads in JSON (test-cache-denies.py says why the cache folders are there)
-base_deny="\"$transcripts\",\"Edit(~/.cache/yay)\",\"Edit(~/.cache/yay/**)\",\"Edit(~/.cache/mise/python/pyenv)\",\"Edit(~/.cache/mise/python/pyenv/**)\""
+base_deny="\"$transcripts\",\"Edit(~/.cache/yay)\",\"Edit(~/.cache/yay/**)\",\"Edit(~/.cache/mise/python/pyenv)\",\"Edit(~/.cache/mise/python/pyenv/**)\",\"Edit(~/.cache/pre-commit)\",\"Edit(~/.cache/pre-commit/**)\""
 out=$(run '' "$TMP/absent")
 [ "$(printf '%s' "$out" | jq -c '.permissions.deny')" = "[$base_deny]" ] \
   || { echo "FAIL: with no fragment the base must deny the file tools the transcripts: $(printf '%s' "$out" | jq -c '.permissions')"; fail=1; }

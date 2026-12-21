@@ -75,7 +75,8 @@ what it is for. **Before using one, read its `--help`**, or its entry in
   `claude-context-probe` (what Claude Code loads) · `sandbox-grants` (the base tools' sandbox
   grants; `check`: does this machine carry them) · `claude-project-settings` (writes declared repo
   and directory settings) · `claude-trust-check` (unaccepted workspace-trust prompts) ·
-  `claude-mask-sweep` (stale sandbox placeholder files) · `install-claude-plugins` ·
+  `claude-mask-sweep` (stale sandbox placeholder files) · `pre-commit-sandbox-sync` (in a session,
+  copy the installed `pre-commit` hooks into the session's own hook folder) · `install-claude-plugins` ·
   `claude-dispatch-hook` (refuses a dispatch naming no model, or Fable without its opt-in, or with `--order` no "Done when") ·
   `claude-writing-hook` (shows a session the writing report on a markdown file it wrote) ·
   `claude-worklog-hook` (dispatch and work-note log) · `claude-worktree-hook` (worktree command

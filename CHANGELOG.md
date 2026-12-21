@@ -32,6 +32,51 @@ Entries are newest first.
 
 ---
 
+## 2026-12-21 (sessions are denied writes into `~/.cache/pre-commit`; ACTION where `pre-commit` is used)
+
+- **ACTION, after the apply: a session's commit fails in a project that uses `pre-commit`, until
+  `pre-commit-sandbox-sync` has run once there.** Run it in a session:
+
+  ```sh
+  pre-commit-sandbox-sync
+  ```
+
+  It is a new tool. It copies every installed hook into a hook folder that sessions own,
+  `~/.cache/pre-commit-sandbox`, without the network. One run covers every project on the machine.
+  Run it again after a hook's version changed and a terminal has installed the new one. No
+  private-layer change.
+- **ACTION, once, on each machine where `pre-commit` is used.** Sessions could write
+  `~/.cache/pre-commit` until now, and the deny keeps what it holds. Replace the folder from a
+  terminal. Where the apply said that the path is a symlink, look at the link first.
+
+  ```sh
+  mv ~/.cache/pre-commit ~/.local/state/pre-commit-old && mkdir ~/.cache/pre-commit
+  ```
+
+  It moves the whole folder to `~/.local/state/pre-commit-old`: the installed hooks, their database
+  and the saved patches of unstaged changes. It makes an empty folder in the same line, so the deny
+  always finds one. It touches those two paths and deletes nothing. If
+  `~/.local/state/pre-commit-old` already exists, use another name, or `mv` puts the folder inside
+  it. To undo it:
+
+  ```sh
+  mv ~/.cache/pre-commit ~/.local/state/pre-commit-new && mv ~/.local/state/pre-commit-old ~/.cache/pre-commit
+  ```
+
+  Don't use `pre-commit clean` for this. It deletes the folder, and with it the saved patches of
+  unstaged changes. Deleting the moved folder is a separate, later decision.
+
+  The next commit from a terminal installs the hooks again, over the network. Until it has,
+  `pre-commit-sandbox-sync` has no hook to copy, so run the tool before the move, or after that
+  commit.
+- The base's `permissions.deny` now denies every session writes into `~/.cache/pre-commit`, by a
+  command or a file tool. A commit from a terminal runs the hooks in it, outside every sandbox. The
+  apply makes the folder on Linux. Sessions may still write other folders under `~/.cache` with such
+  content.
+- `~/.zshenv` sets `PRE_COMMIT_HOME` to the sessions' folder for a sandboxed command. A terminal and
+  a Claude Code hook keep `~/.cache/pre-commit`.
+- Details: [`sandbox-grants.md`](docs/reference/sandbox-grants.md#a-sessions-own-pre-commit-hooks).
+
 ## 2026-12-21 (sessions are denied writes into `~/.cache/yay` and `~/.cache/mise/python/pyenv`; ACTION once on each Linux machine: empty both)
 
 - **ACTION, once, after the apply.** Sessions could write both folders until now. The deny keeps what

@@ -6,7 +6,8 @@
 """Two of the folders under ~/.cache whose content a program later runs outside every sandbox, which
 the base denies every session's writes to: the permissions.deny rules in the composed user settings
 (dot_claude/modify_settings.json.tmpl), and the apply step that makes the folders
-(run_after_create-sandbox-deny-dirs.sh.tmpl).
+(run_after_create-sandbox-deny-dirs.sh.tmpl). pre-commit writes its folder itself, so ~/.zshenv gives a
+sandboxed command another one (dot_zshenv.tmpl).
 
 Each case renders a template with chezmoi from a copy of this source and runs the result under a
 scratch HOME. The cases skip where chezmoi is not installed.
@@ -25,8 +26,9 @@ from source_copy import chezmoi_source  # noqa: E402  (a placeholder-free copy f
 
 REPO = Path(__file__).resolve().parent.parent
 MERGE = REPO / "dot_claude" / "modify_settings.json.tmpl"
+ZSHENV = REPO / "dot_zshenv.tmpl"
 DIRS = REPO / "run_after_create-sandbox-deny-dirs.sh.tmpl"
-YAY, PYENV = ".cache/yay", ".cache/mise/python/pyenv"
+YAY, PYENV, HOOKS = ".cache/yay", ".cache/mise/python/pyenv", ".cache/pre-commit"
 pytestmark = pytest.mark.skipif(shutil.which("chezmoi") is None, reason="chezmoi not installed")
 
 
@@ -57,10 +59,41 @@ def test_the_composed_settings_deny_each_folder_and_what_it_holds(tmp_path, frag
     done = subprocess.run(["bash", str(script)], input="", capture_output=True, text=True, env=env, timeout=60)
     assert done.returncode == 0, done.stderr
     deny = json.loads(done.stdout)["permissions"]["deny"]
-    for folder in (YAY, PYENV):
+    for folder in (YAY, PYENV, HOOKS):
         # `/**` covers what the folder holds; the bare path covers the name itself.
         assert "Edit(~/%s/**)" % folder in deny and "Edit(~/%s)" % folder in deny, deny
     assert set(fragment or []) <= set(deny), deny
+
+
+@pytest.mark.skipif(shutil.which("zsh") is None, reason="zsh not installed")
+@pytest.mark.parametrize("os_name, marker, pid1, moved", [
+    ("linux", "1", "bwrap", True),
+    ("linux", "", "bwrap", True),          # only the marker's presence counts
+    ("linux", None, "bwrap", False),       # another program's bubblewrap
+    ("linux", "1", "systemd", False),      # outside the sandbox, whatever the environment says
+    ("linux", "1", None, True),            # a sandbox that hides process 1
+    ("linux", None, None, False),
+    ("linux", None, "systemd", False),     # a terminal
+    ("darwin", "1", None, True),
+    ("darwin", None, None, False),
+])
+def test_only_a_sandboxed_shell_gets_a_hook_folder_of_its_own(tmp_path, os_name, marker, pid1, moved):
+    """~/.zshenv gives a sandboxed command PRE_COMMIT_HOME, never a terminal: a program outside the
+    sandbox must not run hooks from a folder a session can write."""
+    comm = tmp_path / "comm"
+    if pid1:
+        comm.write_text(pid1 + "\n")
+    text = render(tmp_path, ZSHENV, os_name)
+    assert ("/proc/1/comm" in text) == (os_name == "linux")
+    zshenv = tmp_path / "zshenv"
+    zshenv.write_text(text.replace("/proc/1/comm", str(comm)))
+    env = {"HOME": str(tmp_path / "home"), "PATH": "/usr/bin:/bin"}
+    if marker is not None:
+        env["SANDBOX_RUNTIME"] = marker
+    done = subprocess.run([shutil.which("zsh"), "-f", "-c", 'source "$1"; sh -c \'echo "${PRE_COMMIT_HOME-none}"\'',
+                           "_", str(zshenv)], env=env, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0 and not done.stderr, done.stderr
+    assert done.stdout.strip() == (str(tmp_path / "home/.cache/pre-commit-sandbox") if moved else "none")
 
 
 def apply(tmp: Path, os_name: str, release: dict, home: Path) -> subprocess.CompletedProcess:
@@ -74,25 +107,25 @@ def apply(tmp: Path, os_name: str, release: dict, home: Path) -> subprocess.Comp
 
 
 @pytest.mark.parametrize("os_name, release, made", [
-    ("linux", {"id": "arch"}, {YAY, PYENV}),
-    ("linux", {"id": "derived", "idLike": "arch"}, {YAY, PYENV}),
-    ("linux", {"id": "ubuntu", "idLike": "debian"}, {PYENV}),
-    ("linux", {}, {PYENV}),
+    ("linux", {"id": "arch"}, {YAY, PYENV, HOOKS}),
+    ("linux", {"id": "derived", "idLike": "arch"}, {YAY, PYENV, HOOKS}),
+    ("linux", {"id": "ubuntu", "idLike": "debian"}, {PYENV, HOOKS}),
+    ("linux", {}, {PYENV, HOOKS}),
     ("darwin", {}, set()),
 ])
 def test_the_apply_makes_the_folders_where_they_are_wanted(tmp_path, os_name, release, made):
     home = tmp_path / "home"
     apply(tmp_path, os_name, release, home)
-    assert {f for f in (YAY, PYENV) if (home / f).is_dir()} == made
+    assert {f for f in (YAY, PYENV, HOOKS) if (home / f).is_dir()} == made
 
 
 def test_the_apply_replaces_an_empty_file_left_where_a_folder_belongs(tmp_path):
     home = tmp_path / "home"
-    for folder in (YAY, PYENV):
+    for folder in (YAY, PYENV, HOOKS):
         (home / folder).parent.mkdir(parents=True, exist_ok=True)
         (home / folder).touch(mode=0o400)
     apply(tmp_path, "linux", {"id": "arch"}, home)
-    assert (home / YAY).is_dir() and (home / PYENV).is_dir()
+    assert all((home / folder).is_dir() for folder in (YAY, PYENV, HOOKS))
 
 
 def test_the_apply_keeps_a_folder_and_what_it_holds(tmp_path):

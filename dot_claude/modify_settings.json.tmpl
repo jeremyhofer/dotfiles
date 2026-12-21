@@ -68,13 +68,18 @@
 # transcripts, and a resume loads one: a line forged there would reach the resumed session as a
 # prompt the person typed. The rule names .jsonl files only, so a project's memory folder there stays
 # writable.
-# Every session is denied writes into ~/.cache/yay and ~/.cache/mise/python/pyenv, by a command or a
-# file tool: yay and mise later run what those folders hold, outside every sandbox, and the base
-# grants every session ~/.cache. They are two of the folders there with such content. Claude Code adds an Edit deny to the sandbox's denyWrite too. Each
-# folder has two rules: `/**` for what it holds, and the bare path for the name itself, which `/**`
-# leaves out of a file tool's match. run_after_create-sandbox-deny-dirs.sh.tmpl makes the folders.
+# Every session is denied writes into ~/.cache/yay, ~/.cache/mise/python/pyenv and
+# ~/.cache/pre-commit, by a command or a file tool: yay, mise and pre-commit later run what those
+# folders hold, outside every sandbox, and the base grants every session ~/.cache. They are three of
+# the folders there with such content. Claude Code adds an Edit deny to the sandbox's denyWrite too.
+# Each folder has two rules: `/**` for what it holds, and the bare path for the name itself, which
+# `/**` leaves out of a file tool's match. run_after_create-sandbox-deny-dirs.sh.tmpl makes the
+# folders.
 # A rule on pyenv does not cover the folders above it. tests/test-cache-deny-rename.py measures
 # whether a command can rename one and make a new pyenv at the old path.
+# pre-commit writes to its folder itself, so ~/.zshenv gives a sandboxed command a hook folder of its
+# own (PRE_COMMIT_HOME). It is not in `env` here, which would give hooks and other programs outside
+# the sandbox that folder too.
 # The fragment's deny list is joined after the base's, a rule both declare kept once, and
 # the join replaces the live list as any declared array does. A fragment that declares no deny list
 # gets the base's rules followed by the live list's, so a machine whose fragment declares none keeps
@@ -202,7 +207,9 @@ base=$(cat <<EOF
       "Edit(~/.cache/yay)",
       "Edit(~/.cache/yay/**)",
       "Edit(~/.cache/mise/python/pyenv)",
-      "Edit(~/.cache/mise/python/pyenv/**)"
+      "Edit(~/.cache/mise/python/pyenv/**)",
+      "Edit(~/.cache/pre-commit)",
+      "Edit(~/.cache/pre-commit/**)"
     ]
   },
   "skipWorkflowUsageWarning": true,

@@ -84,12 +84,13 @@ is caught at the first apply, and by the suites before a commit.
 ## Cache folders the base denies writes to
 
 The base grants every session `~/.cache`. Some folders under it hold programs that run later outside
-every sandbox. The base's `permissions.deny` denies every session writes into two of the folders:
+every sandbox. The base's `permissions.deny` denies every session writes into three of the folders:
 
 | Folder | What runs from it |
 | :- | :- |
 | `~/.cache/yay` | yay's package build clones: Git, and each package's build file, at the next update |
 | `~/.cache/mise/python/pyenv` | mise's clone of pyenv, run when it lists or compiles Python versions |
+| `~/.cache/pre-commit` | the hooks the `pre-commit` tool installed, at the next commit from a terminal |
 
 Each has the rules `Edit(~/<folder>)` and `Edit(~/<folder>/**)`. Claude Code adds them to the
 sandbox's `denyWrite`, so they hold for commands as for the file tools. There a trailing `/**` is the
@@ -112,10 +113,12 @@ source, not run). From a terminal they work as before.
 
 On Linux the sandbox holds a deny for a missing path with a placeholder, an empty file, which a
 killed command can leave on disk. So `run_after_create-sandbox-deny-dirs.sh.tmpl` makes the folders
-on each apply and replaces an empty file left there: pyenv's on every Linux machine, yay's on Arch
-and the systems built on it. After a cleared cache the placeholder can come back until the next
-apply, and yay or mise may then fail to make its folder. This runs the apply's folder step alone,
-from a terminal. It touches only those paths, and it removes nothing but an empty file there:
+on each apply and replaces an empty file left there. It makes pyenv's and pre-commit's on every
+Linux machine, and yay's on Arch and the systems built on it. After a cleared cache the placeholder
+can come back until the next apply. yay, mise or pre-commit may then fail to make its folder.
+
+This runs the apply's folder step alone, from a terminal. It touches only those paths, and it removes
+nothing but an empty file there:
 
 ```sh
 chezmoi execute-template < "$(chezmoi source-path)/run_after_create-sandbox-deny-dirs.sh.tmpl" | sh
@@ -123,6 +126,29 @@ chezmoi execute-template < "$(chezmoi source-path)/run_after_create-sandbox-deny
 
 macOS rules a path by name and needs no folder. mise keeps its cache under `~/Library/Caches`
 there, so the pyenv rule does not cover its clone on a Mac.
+
+### A session's own pre-commit hooks
+
+`pre-commit` writes to its folder on most commits: a saved patch when a file has unstaged changes, a
+lock, a new hook. So a sandboxed command gets a hook folder of its own: `~/.zshenv` sets
+`PRE_COMMIT_HOME` to `~/.cache/pre-commit-sandbox` for it. Sessions can write that folder, so nothing
+outside a sandbox may use it:
+
+- `~/.zshenv` sets the variable only where Claude Code's marker for a sandboxed command,
+  `SANDBOX_RUNTIME`, is set. Claude Code's documentation does not name the marker. On Linux, process
+  1 must agree too: outside a sandbox it reads as the init system. On a Mac the marker is not yet
+  confirmed. Without it, a session's commit fails there and no terminal is exposed.
+- The settings' `env` block cannot hold it. Claude Code puts those values in its own environment, so
+  hooks and MCP servers, which run outside the sandbox, would get them.
+
+The folder starts empty, and installing a hook there needs hosts that a session may not reach
+(`pypi.org`, `proxy.golang.org`, `nodejs.org` and others). `pre-commit-sandbox-sync` fills it instead,
+from the installed hooks in `~/.cache/pre-commit`, with every path in a text file or a symlink
+rewritten. It needs no network. Run it in a session:
+
+- when a commit fails while pre-commit installs a hook;
+- after a hook's version changed, once a commit or `pre-commit install-hooks` in a terminal has
+  installed the new one.
 
 ## A domain's own grants
 

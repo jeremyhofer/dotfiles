@@ -7,6 +7,7 @@
 # a path by name, so this script is empty there.
 #   ~/.cache/yay                 yay's package build folders, on Arch and the systems built on it
 #   ~/.cache/mise/python/pyenv   mise's clone of pyenv
+#   ~/.cache/pre-commit          the pre-commit tool's installed hooks
 {{ if eq .chezmoi.os "linux" -}}
 {{ $release := dict -}}
 {{ if hasKey .chezmoi "osRelease" }}{{ $release = .chezmoi.osRelease }}{{ end -}}
@@ -24,4 +25,5 @@ folder() {
 folder "$HOME/.cache/yay"
 {{ end -}}
 folder "$HOME/.cache/mise/python/pyenv"
+folder "$HOME/.cache/pre-commit"
 {{ end -}}
