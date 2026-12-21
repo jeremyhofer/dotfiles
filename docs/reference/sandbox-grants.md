@@ -99,8 +99,8 @@ folder holds, so the bare rule covers the name.
 A deny on a folder does not cover the folders above it. On Linux, pyenv's rule is a read-only mount
 inside the writable `~/.cache`. So a command may be able to rename `~/.cache/mise` or
 `~/.cache/mise/python`, and then make a new `pyenv` at the old path. `tests/test-cache-deny-rename.py`
-measures that rename on scratch mounts. Its recorded result is that the rename works, and it fails on
-a machine that measures otherwise. It skips in a session's sandbox, so run it from a terminal:
+measures that rename on scratch mounts. Its recorded result is that the rename works, a prediction until
+its first run outside a sandbox. It fails on a machine that measures otherwise. It skips in a session's sandbox, so run it from a terminal:
 
 ```sh
 python3 tests/apply-suites.py run cache-deny-rename

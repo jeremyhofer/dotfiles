@@ -12,7 +12,7 @@ renames a folder above the read-only one, and tries to write a new pyenv at the 
 the folder directly above, then, as a separate case, the folder above that. It never touches the
 real ~/.cache.
 
-RECORDED RESULT: "replaced". The rename works and the new pyenv is writable, so the deny stops a
+RECORDED RESULT, a prediction until its first run where bwrap starts: "replaced". The rename works and the new pyenv is writable, so the deny stops a
 write into pyenv and does not stop a command from putting another pyenv at its path. The suite fails
 when a machine measures anything else. The record was written from the kernel's rule (only the mount
 point itself refuses a rename) before any measurement, because bwrap can't start where it was
@@ -92,10 +92,11 @@ def verdict(renamed: str, done: dict):
         outcome = "replaced"
     if outcome == RECORDED:
         return None
-    return ("the measured result changed for a rename of %s: recorded '%s', measured '%s'. For the deny: on this"
-            " machine a command did not replace pyenv this way, so the record here and the texts that name this"
-            " suite are out of date. It does not show that nothing else replaces pyenv. Measure both cases and the"
-            " session sandbox's own mounts before any text says so." % (renamed, RECORDED, outcome))
+    return ("a rename of %s measured '%s', not the recorded '%s', so the record is to be corrected: RECORDED here and"
+            " the texts that name this suite. For the deny: 'replaced' means a command can put a new, writable pyenv"
+            " at its path, so the deny does not stop that. 'refused' means this rename did not do it on this machine,"
+            " which does not show that nothing else replaces pyenv: try the session sandbox's own mounts before any"
+            " text says so." % (renamed, outcome, RECORDED))
 
 
 def skip_reason(platform: str, bwrap: str):
@@ -146,6 +147,10 @@ def test_the_recorded_result_passes():
 def test_any_other_result_fails_and_says_what_it_means(done, says):
     said = verdict("mise", done)
     assert said and says in said and ("deny" in said), said
+    if done["control"] == "EROFS":
+        assert "record is to be corrected" in said and "'replaced' means" in said and "'refused' means" in said, said
+    else:
+        assert "corrected" not in said, "a failed control measures nothing: %s" % said
 
 
 @pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root writes a read-only folder")

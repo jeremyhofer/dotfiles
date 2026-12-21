@@ -65,9 +65,10 @@ Entries are newest first.
   file tool. yay and mise run what they hold outside every sandbox. They are two of the folders under
   `~/.cache` with such content, and sessions may still write the others.
 - The rule on pyenv does not cover the folders above it. A new suite, `test-cache-deny-rename.py`,
-  measures whether a command can rename one and make a new pyenv. It runs uncached, before each apply
-  too, and aborts the apply where the result differs from the one it records. It skips where bwrap
-  cannot start, and on macOS.
+  measures whether a command can rename one and make a new pyenv. The result it records is a
+  prediction until its first run outside a sandbox. It runs uncached, after each apply, in `land` and
+  nightly, so a different result shows in the run after an apply or in the nightly. It skips where
+  bwrap cannot start, and on macOS.
 - In a session, mise can no longer compile a Python, and its Python version lists may fail. A
   terminal is not affected.
 - The apply makes the folders (`run_after_create-sandbox-deny-dirs.sh.tmpl`): pyenv's on Linux,
