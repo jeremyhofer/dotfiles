@@ -141,6 +141,8 @@ until it is done or dropped.
     a machine can't be checked yet, the entry is `blocked` until it can. The skill `handing-over-work` says
     when the end of a big piece of work also gets a fresh reader.
 
+17a. Reopen a closed entry only with new evidence, and cite it in the entry's history line.
+
 **Once a week**
 
 18. For each register it manages, the director tells the human how many entries closed, how many opened, and

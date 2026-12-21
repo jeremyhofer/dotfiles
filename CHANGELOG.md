@@ -32,6 +32,21 @@ Entries are newest first.
 
 ---
 
+## 2026-12-21 (three skills gain rules; nothing to do)
+
+Skill text only. No tool, config key or deployed file changes.
+
+- `vetting-tooling` also fires on deciding whether to keep, replace or consolidate a tool already in place.
+  Its step 2 weighs the end state by fewer toolchains, one standard and the capabilities it unlocks.
+- `register-standard` has one more rule in its Closing section, 17a: reopen a closed entry only with new
+  evidence, and cite it in the entry's history line.
+- `running-the-fleet` names the director's context bands by their config keys (`context-watch-pct`,
+  `context-high-pct`, `context-critical-pct`) with the defaults the code sets. It adds three timing-slot rules
+  (queue order, the machine's load and a running apply's suites before a grant, an extension for a
+  disruption the holder did not cause) and one line for `fleet-wait` on Healthchecks `down` and `grace`.
+
+---
+
 ## 2026-12-21 (the request queue and fleet-wait: no seat can hang them, and no park line is pushed out of the audit; nothing to do)
 
 No private-layer change. This amends the park-check entry below, and it fixes two faults the runner

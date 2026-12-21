@@ -154,10 +154,21 @@ report. A seat or tool that the stop does not reach keeps working.
   It also exits on a park that looks wrong (section 3), once for each park. Its first line says what it watches and
   what it does not.
 - A line that says a seat is at a percent of its context means: ask that seat to park, if it isn't parking.
+- **The director's context bands** are three keys in the fleet-canonicals config. They are percents of a seat's
+  context window. `fleet-canonicals status` flags each band and `fleet-wait` reports a seat that passes one.
+  - `context-watch-pct` (default 20): tell the seat to park at its next natural break. Send it no new work.
+  - `context-high-pct` (default 25) is the target. A waiting seat parks and refreshes now. A working seat parks at
+    the end of its current step, never mid-run.
+  - `context-critical-pct` (default 35): no seat passes this with work in flight.
+  - Never refresh a seat with live delegates, since a refresh ends them. Before the context maximum, name the
+    human's `/compact` for that seat.
+  - A private layer may set its own values for these keys. The defaults hold where it sets none.
 - On each wake, read its lines, sweep what they name, then arm the next one. Keep one armed at a time, and stop it
   (`TaskStop`) before you park or refresh. `fleet-wait --armed` lists what is armed.
 - On each wake, also run `sandbox-route-scan --since <date>` bare, with the date of your last scan. It reads only. A finding
   means stop, and tell the director. Do not remove or change what it names.
+- A Healthchecks check going `down` reaches the alerts copy through ntfy and wakes the wait. A check in `grace`
+  sends no notification, so run `hc-status --problems` on each wake.
 - `--heartbeat-only` wakes only at the deadline, for a session that other sessions' traffic should not cost a turn.
 - Skill `fleet-messaging` has the hub's side of waking.
 
@@ -173,6 +184,11 @@ report. A seat or tool that the stop does not reach keeps working.
   a quiet machine, and never takes the slot. Reading, writing and planning never wait.
 - `machine-snapshot now` shows what is loading the machine: the busiest processes, stalled tasks and sessions.
   `machine-snapshot since MINUTES` and `machine-snapshot between START END` give totals over a window. It only reads.
+- Grant the slot in queue order, unless the human has set a priority.
+- Before a grant, read `machine-snapshot now`. A dotfiles apply's suites keep running after the apply reports done:
+  `tests/post-apply.sh` detaches them, so `apply-status` shows `post-pass` or `post-FAIL` when they end. Do not
+  grant a timing run while they run.
+- Give a holder an extension for a disruption it did not cause.
 - **A node hold.** The director announces a hold on the CI node. Until the director releases it, seats fire nothing on
   the CI node. A hold covers a dotfiles apply on the CI node's machine with its post-apply suites, and a timing
   measurement that needs a quiet node. A queue cannot keep a window idle, and an apply during a run swaps scripts
