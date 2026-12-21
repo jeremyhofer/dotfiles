@@ -495,7 +495,9 @@ What it costs:
    sandbox grants rendered one row short. An apply never reads a worktree, since chezmoi's apply
    walks no dot folder whose name does not start with `.chezmoi`. So the suites render from a copy
    of the tracked files, and a test that runs on each machine before each apply pins that behavior.
-   The check before an apply still refuses nested data below a plain folder.
+   The check before an apply still refuses nested data below a plain folder, except two forms it
+   still misses: a `.chezmoidata*` file under `node_modules`, and a file below the first level of a
+   `.chezmoidata/` folder. A follow-up round closes them.
 4. On btrfs, `.claude/worktrees` is its own subvolume, so snapshots skip worktrees. The trade is
    that uncommitted work in a worktree can't be restored from a snapshot, so I commit early.
 5. worktrunk has one maintainer and isn't 1.0 yet, so the version is pinned and I watch it.

@@ -41,8 +41,10 @@ checkout's. They walk no dot folder whose name does not start with `.chezmoi`.
 Why: chezmoi's apply path (`managed`, `cat`, `diff`, `apply`) enters no such folder, so it never
 read a worktree's data (measured on v2.74.2). Only `chezmoi data` and `chezmoi execute-template` do.
 The 2026-12-02 incident, behind the guard's first entry, was a suite that rendered with
-`execute-template` from the live source root, not an apply. Nested data below any other folder is
-still refused, in both forms (`sub/.chezmoidata.<fmt>` and `sub/.chezmoidata/<file>`).
+`execute-template` from the live source root, not an apply. Nested data below a plain folder is
+still refused, in both forms (`sub/.chezmoidata.<fmt>` and `sub/.chezmoidata/<file>`). Two forms an
+apply reads are still missed, as before this change: a `.chezmoidata*` file under `node_modules`,
+and a file below the first level of a `.chezmoidata/` folder. A follow-up round closes them.
 
 What defends it:
 
@@ -50,6 +52,8 @@ What defends it:
   (`tests/source_copy.py`; a shell suite runs `python3 tests/source_copy.py ROOT DEST`), so a
   worktree cannot make a suite pass or fail.
 - `tests/test-chezmoi-skips-worktrees.py` runs in the fast tier, so `pre` runs it before each apply.
+  On a machine missing a tool `pre` needs, every suite is skipped, this one included, and the apply
+  goes on.
   It builds a fixture whose worktree folders hold data, a template, a script, a remove file, an
   external and a `dot_` file, and checks that `chezmoi managed` lists none of them and `chezmoi cat`
   renders the root's value, with a nested `sub/.chezmoidata.yaml` as the positive control. It prints
