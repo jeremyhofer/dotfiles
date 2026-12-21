@@ -150,17 +150,17 @@ session launch passes, it is one line and exit 0: there is nothing to update fro
 #### A worktree branch that is not on the remote
 
 In either layout, `fleet-repo clone` cuts such a branch from the remote's default branch, at the
-commit the remote has now, and says so in one line naming both. It pushes nothing. The branch's
+commit the remote has now. One line names the branch and the base. It pushes nothing. The branch's
 upstream is its own name, which the remote does not have yet. A plain `git pull` in it therefore
 stops instead of merging the default branch, and a plain push goes to its own name or is refused.
 
-Run `fleet-repo clone <name>` again after the first push, so that a clone that fetches a set of
-branches fetches this one too. Until the push, `fleet-repo update` reports the branch as having no
+Run `fleet-repo clone <name>` again after the first push. A clone that fetches a set of branches
+then fetches this one too. Until the push, `fleet-repo update` reports the branch as having no
 upstream, and `fleet-repo check` on a bare container that fetches a set reports its refspec as
 missing.
 
-`clone` creates nothing, and says why, when it cannot ask the remote, when the remote's HEAD names
-no branch, or when a fetch fails.
+`clone` creates nothing and says why in three cases: it cannot ask the remote, the remote's HEAD
+names no branch, or a fetch fails.
 
 ### Adding a repository, and proving it
 
