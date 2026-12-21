@@ -182,6 +182,38 @@ def test_the_directory_flag_of_the_command_after_the_dashes_is_not_read(box):
     passed(box, mise(box, args=args, cwd=REAL_DIR), args=args)
 
 
+@pytest.mark.parametrize("before", [["run"], ["r"], ["tasks", "run"], ["task", "r"], ["t", "run"],
+                                    ["-q", "-E", "dev", "run"], ["run", "-fq", "-j", "2"],
+                                    ["run", "--jobs=2"], ["run", "-j2"], ["-C", REAL_DIR, "run"]])
+def test_a_flag_after_a_tasks_name_is_the_tasks_own(box, before):
+    args = [*before, "build", "-C", str(box / "fx/repo")]
+    passed(box, mise(box, args=args, cwd=REAL_DIR), args=args)
+
+
+@pytest.mark.parametrize("args", [["run", "-C", "{}", "build"], ["run", "--cd={}", "build"],
+                                  ["tasks", "run", "-C{}", "build"], ["run", "-j", "2", "-C", "{}", "build"],
+                                  ["-C", "{}", "run", "build", "-C", REAL_DIR]])
+def test_a_directory_flag_before_a_tasks_name_is_mises_own(box, args):
+    refused(box, mise(box, args=[a.format(box / "fx/repo") for a in args], cwd=REAL_DIR))
+
+
+@pytest.mark.parametrize("args", [["run", "--unlisted", "word", "-C", "{}", "build"],
+                                  ["run", "-fC", "word", "-C", "{}", "build"],
+                                  ["ls", "node", "-C", "{}"]])
+def test_an_unlisted_flag_or_another_command_leaves_every_directory_flag_read(box, args):
+    """A flag the guard does not list may take the next word, so it can't tell where a task's name is."""
+    refused(box, mise(box, args=[a.format(box / "fx/repo") for a in args], cwd=REAL_DIR))
+
+
+def test_a_tasks_directory_flag_does_not_excuse_a_fixture_run(box):
+    refused(box, mise(box, args=["run", "build", "-C", REAL_DIR]))
+
+
+def test_a_state_directory_that_links_out_of_the_temporary_directory_is_refused(box):
+    (box / "fx/link").symlink_to("/usr/share")
+    refused(box, mise(box, state=box / "fx/link"))
+
+
 def test_tmpdir_that_holds_the_account_home_makes_nothing_a_fixture(box):
     passed(box, mise(box, cwd=REAL_DIR, tmpdir="/"))
 

@@ -131,6 +131,8 @@ mise state.
 - There, `MISE_STATE_DIR` must point into a temporary directory. The refusal prints the `export` line
   to run, and the `mise trust` line for a config that mise then calls untrusted.
 - A run in a real checkout is never refused.
+- A `-C` or `--cd` of mise's own names the run's directory. One after the task's name in `mise run`
+  belongs to the task, and the guard does not read it.
 - The guard sees only a `mise` that the Bash command itself calls. It misses one in a script, behind
   `env` or `timeout`, by absolute path or through a shim.
 - There is no seam and no switch.

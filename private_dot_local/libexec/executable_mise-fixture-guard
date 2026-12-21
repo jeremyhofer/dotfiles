@@ -13,8 +13,8 @@ environment and working directory of the run; a hook that reads the command line
 not, since a fixture's path is usually a shell variable. It is not named `mise` and not on PATH,
 because mise points its shims at the `mise` it finds there.
 
-INSIDE A FIXTURE means the run's directory (the working directory, or the one -C/--cd names before
-any `--`) is in a temporary directory: /tmp, /var/tmp, /private/tmp, /private/var/folders, $TMPDIR
+INSIDE A FIXTURE means the run's directory (the working directory, or the one a -C/--cd of mise's own
+names: before any `--`, and before a task's name in `mise run`) is in a temporary directory: /tmp, /var/tmp, /private/tmp, /private/var/folders, $TMPDIR
 (unless it holds the account's home) or the account's ~/.cache/agent-scratch. A real checkout is in
 none of them, so a run there is never refused. A temporary clone of a real repository counts, since
 mise would record its config files the same way. "Into a temporary directory" is the same list, for
@@ -23,6 +23,10 @@ MISE_STATE_DIR, set, absolute and resolved through symlinks.
 THE REFUSAL prints lines that run as pasted: an `export MISE_STATE_DIR=...` under $TMPDIR (under
 /tmp where $TMPDIR is not a temporary directory), and the `mise trust` for the fixture, needed only
 where mise then says a config file is not trusted, since the new state holds no earlier trust.
+
+A TASK'S OWN FLAGS. What follows the task's name in `mise run`, `mise r` or `mise tasks run` goes to
+the task, so a -C there is not read. A flag before the name that the guard does not list may take
+the next word, so then every -C is read. So is every -C of a task run as `mise <task>`.
 
 NOT SEEN, because no shell function is used: a `mise` in a script or `sh -c`, one started by another
 program (`env mise`, `timeout 60 mise`, `command mise`), one run by absolute path or through a shim,
@@ -61,8 +65,50 @@ def temporary(path, roots):
     return any(within(real, r) for r in roots)
 
 
+# The flags `mise run` takes before a task's name, mise's own among them: these take the next word
+# as their value,
+VALUE_FLAGS = frozenset("""-C -E -j -o -s -t -P --cd --env --jobs --output --shell --tool --profile
+    --log-level --affected-base --affected-head --at --at-setup --report-file --secrets --allow-env
+    --allow-net --allow-read --allow-write --allow-unix --task-cache --tag --timeout
+    --lock-timeout""".split())
+# and these take none.
+BOOL_FLAGS = frozenset("""-c -f -n -q -r -S -v -y --affected --affected-committed --affected-explain
+    --affected-json --affected-uncommitted --affected-untracked --all --continue-on-error --debug
+    --deny-all --deny-env --deny-net --deny-read --deny-write --deny-unix --dry-run --force
+    --fresh-env --global --locked --multi --no-cache --no-config --no-deps --no-env --no-global
+    --no-hooks --no-timings --quiet --raw --secrets-all --silent --skip-deps --skip-tools
+    --task-cache-explain --task-cache-explain-json --task-cache-stats --timings --trace --verbose
+    --yes""".split())
+
+
+def mise_own(args):
+    """`args` without what goes to a task: the words after its name in `run`, `r` or `tasks run`.
+    All of `args` for another command, and past a flag listed in neither set above."""
+    words = []
+    i = 0
+    while i < len(args) and args[i] != "--":
+        a = args[i]
+        if not a.startswith("-"):
+            words.append(a)
+            if words[0] in ("run", "r"):
+                if len(words) == 2:
+                    return args[:i]
+            elif words[0] not in ("tasks", "task", "t") or words[1:2] not in ([], ["run"], ["r"]):
+                break
+            elif len(words) == 3:
+                return args[:i]
+        elif a in VALUE_FLAGS:
+            i += 1
+        elif not (a in BOOL_FLAGS or (a.startswith("--") and "=" in a) or a[:2] in VALUE_FLAGS
+                  or (not a.startswith("--") and all("-" + c in BOOL_FLAGS for c in a[1:]))):
+            break
+        i += 1
+    return args
+
+
 def run_directory(args):
-    """The directory the run acts in: the last -C/--cd before any `--`, else the working one."""
+    """The directory the run acts in: the last -C/--cd of mise's own, else the working one."""
+    args = mise_own(args)
     named = ""
     i = 0
     while i < len(args) and args[i] != "--":
