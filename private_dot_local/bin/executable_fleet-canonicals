@@ -311,6 +311,10 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     A park warns, and still stages, when one of its first lines says the seat
                     is held (`held:`, or "working live" not negated) but the "What follows"
                     line does not: `follow` reads the hold only on that line.
+                    It holds the seat's stage lock, a file in the state folder, while it writes. A
+                    `follow` placing and queueing the seat holds it too: `stage` waits 60 s at most,
+                    then refuses, nothing staged. A lock file that is a link, has a second link or is
+                    not a regular file refuses both.
   place [--dry-run] [--accept-broken-chain [FILE]] [--seat NAME]
                     copy staged handoffs into the configured handoffs directory, commit
                     each on its own there, oldest first, when place-commit is on (never
@@ -525,7 +529,10 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     --check` runs: a seat whose recorded handoff is older than its live session's
                     start has not parked yet (the pointer still names the handoff it started
                     from), so follow REFUSES, exit 1, nothing placed or queued, and does not wait
-                    for a park; the seat stages one (`stage`), then follow again. A seat following its OWN park
+                    for a park; the seat stages one (`stage`), then follow again. It also REFUSES, exit 1,
+                    nothing queued, while a `stage` of the seat is being written (after a 2 s wait),
+                    or when the handoff changed after it read it; follow again. From placing until
+                    the request is queued it holds the seat's stage lock. A seat following its OWN park
                     never waits, whatever --wait says: waiting keeps it working, which the runner
                     does not act on, so the request would go stale; it queues, exits 0, and the
                     session ends its turn on a statement (a question reads as blocked). Stops at
@@ -2638,6 +2645,27 @@ def held_off_follow_line_of(lines: list) -> list:
     return mod.held_off_follow_line(lines)
 
 
+def lock_stage(name: str) -> None:
+    """Take the seat's stage lock and keep it until this process ends, so `follow` never places or queues
+    while a handoff of the seat is being written, and the pointer this stage records is never replaced
+    by a placing's repoint. Waits out a `follow` for a bounded time, then refuses."""
+    mod = queue_module()
+    if mod is None or not hasattr(mod, "stage_lock"):
+        return                          # no queue installed, so no `follow` to hold off
+    try:
+        os.makedirs(FLEET_STATE, exist_ok=True)
+    except OSError:
+        die("stage: cannot create %s" % FLEET_STATE)
+    try:
+        wait = float(os.environ.get("FLEET_STAGE_LOCK_WAIT") or mod.STAGE_LOCK_WAIT)
+    except ValueError:
+        wait = mod.STAGE_LOCK_WAIT
+    fd, why = mod.stage_lock(name, wait)
+    if fd < 0:
+        die("stage: %s.\n  Nothing was staged and no pointer moved. A `follow` of this seat holds it while it "
+            "places and queues; stage again once it has ended, and tell the hub the handoff changed." % why)
+
+
 def cmd_stage(args: list) -> int:
     kind, name, src = "park", "", ""
     i = 0
@@ -2669,6 +2697,7 @@ def cmd_stage(args: list) -> int:
         die("stage: %s is not a declared canonical" % name)
     if not os.path.isfile(src):
         die("stage: no such file: %s" % src)
+    lock_stage(name)
 
     # THE FORM, so the session that wrote the draft hears what it lacks while it can still fix it.
     parts, limit = load_handoff_form()

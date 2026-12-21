@@ -146,6 +146,7 @@ import contextlib
 import errno
 import fcntl
 import hashlib
+import io
 import json
 import math
 import os
@@ -1362,14 +1363,10 @@ def follow_line_fault(lines: list[str]) -> str:
     return "" if len(hits) == 1 else ("no" if not hits else "more than one")
 
 
-def read_follow_line(handoff: Path) -> tuple[str, str]:
+def read_follow_line(handoff: Path, data: bytes) -> tuple[str, str]:
     """The (number, line) a handoff's first lines name, or die: none, or more than one, is a seat
     that has not said what follows its park, and guessing would stop or refresh the wrong way."""
-    try:
-        with handoff.open(encoding="utf-8", errors="replace") as fh:
-            head = [fh.readline() for _ in range(FOLLOW_LINES)]
-    except OSError as e:
-        die(f"follow: cannot read the handoff {handoff}: {e}", 1)
+    head = io.TextIOWrapper(io.BytesIO(data), encoding="utf-8", errors="replace").readlines()[:FOLLOW_LINES]
     fault = follow_line_fault(head)
     if fault:
         die(f"follow: the handoff names {fault} 'What follows this park' "
@@ -1381,6 +1378,32 @@ def read_follow_line(handoff: Path) -> tuple[str, str]:
 def follow_handoff(name: str) -> tuple[int, str]:
     rc, out = run(sibling("fleet-canonicals", "FLEET_CANONICALS_BIN") + ["handoff", name])
     return rc, out.strip()
+
+
+def follow_read(name: str) -> tuple[Path, bytes]:
+    """The handoff NAME's pointer names and its bytes: what `follow` reads its line from, and compares
+    against when it places. Read by read_bounded, so a FIFO there never hangs `follow`."""
+    rc, out = follow_handoff(name)
+    if rc != 0:
+        die(f"follow: `fleet-canonicals handoff {name}` failed, so there is no handoff to read: {out}\n"
+            "Nothing was placed or queued. The seat records its pointer when it parks.", 1)
+    handoff = Path(out.splitlines()[-1])
+    data = read_bounded(handoff, QUEUE_READ_MAX)
+    if data is None:
+        die(f"follow: cannot read the handoff {handoff}: not a regular file of at most {QUEUE_READ_MAX} bytes. "
+            "Nothing was placed or queued.", 1)
+    return handoff, data
+
+
+def follow_unchanged(name: str, seen: tuple[Path, bytes], done: str, placed: bool = False) -> Path:
+    """Die unless the seat's handoff is still the one SEEN: the same bytes under the same path, or, once
+    PLACED, under the same file name (place repoints a staged handoff at its copy). Returns its path."""
+    handoff, data = follow_read(name)
+    if data != seen[1] or (handoff.name != seen[0].name if placed else handoff != seen[0]):
+        die(f"follow: '{name}' changed after follow read it: the handoff was {seen[0]} and is now {handoff}"
+            f"{' with other content' if handoff == seen[0] else ''}. Nothing was {done}. Follow again, "
+            "which reads the newer one.", 1)
+    return handoff
 
 
 LAUNCH_VERBS = ("up", "refresh", "init")     # the served verbs that start a seat's session
@@ -1677,14 +1700,11 @@ def read_park_mark(folder: Path) -> tuple[set[str], int | None, bool]:
         return set(), None, over
 
 
-def open_mark_lock(folder: Path) -> int:
-    """The park mark's lock file in FOLDER, as a descriptor: opened without following a symlink
+def open_seat_lock(path: Path) -> int:
+    """PATH, a lock file a seat could plant, as a descriptor: opened without following a symlink
     (O_NOFOLLOW), without blocking (O_NONBLOCK, so a FIFO planted under its name never hangs the open)
     and without truncating, then refused unless it is a regular file with one link (a hard link to
-    another file would be locked as if it were ours). The requester folder is the seat's own, so the
-    name may be a link or a FIFO it planted. A refusal says so on stderr and raises
-    OSError; the mark is then not written, and fleet-wait wakes on the park as it arrives."""
-    path = folder / PARK_MARK_LOCK
+    another file would be locked as if it were ours). Raises OSError whose strerror says which."""
     fd = -1
     try:
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600)
@@ -1698,7 +1718,37 @@ def open_mark_lock(folder: Path) -> int:
         if fd >= 0:
             os.close(fd)
         why = "it is a symlink" if exc.errno == errno.ELOOP else exc.strerror
-        print(f"fleet-canonicals: refusing the park mark lock {path}: {why}", file=sys.stderr)
+        raise OSError(exc.errno, why) from exc
+
+
+STAGE_LOCK_WAIT = 60.0      # seconds a `stage` waits out a `follow` that is placing and queueing
+
+
+def stage_lock(name: str, seconds: float) -> tuple[int, str]:
+    """The seat's stage lock, held by `stage` while it writes and by `follow` from the moment it places
+    until its request is queued, so neither runs inside the other. (descriptor, "") once held; (-1, why)
+    when the file is refused, or another process held it for SECONDS. Unlike the park mark, nothing
+    goes on without it. Closing the descriptor, or ending the process, frees it."""
+    path = STATE / f"{name}.stage.lock"
+    try:
+        fd = open_seat_lock(path)
+    except OSError as exc:
+        return -1, f"the stage lock {path} is refused: {exc.strerror}"
+    if lock_bounded(fd, seconds):
+        return fd, ""
+    os.close(fd)
+    return -1, f"the stage lock {path} was held by another process for {seconds:g}s"
+
+
+def open_mark_lock(folder: Path) -> int:
+    """The park mark's lock file in FOLDER, opened by open_seat_lock: the requester folder is the seat's
+    own, so the name may be a link or a FIFO it planted. A refusal says so on stderr and raises
+    OSError; the mark is then not written, and fleet-wait wakes on the park as it arrives."""
+    path = folder / PARK_MARK_LOCK
+    try:
+        return open_seat_lock(path)
+    except OSError as exc:
+        print(f"fleet-canonicals: refusing the park mark lock {path}: {exc.strerror}", file=sys.stderr)
         raise
 
 
@@ -1735,6 +1785,16 @@ def mark_park_seen(reader: str, rid: str) -> None:
 
 
 def cmd_follow(argv: list[str]) -> int:
+    """run_follow, with the stage lock it takes freed however it ends."""
+    locked: list[int] = []
+    try:
+        return run_follow(argv, locked)
+    finally:
+        while locked:
+            os.close(locked.pop())
+
+
+def run_follow(argv: list[str], locked: list[int]) -> int:
     """Run the chain the hub ran by hand after a seat parked: read the handoff's line, place,
     queue the refresh or down it names, and wait for the runner's result. It stops at the first
     failure; every step before the request is queued is one that leaves the queue untouched."""
@@ -1836,12 +1896,9 @@ def cmd_follow(argv: list[str]) -> int:
 
     # 3. What the seat says follows its park, read before place so a handoff that says nothing
     # leaves the staging directory as it was.
-    rc, out = follow_handoff(name)
-    if rc != 0:
-        die(f"follow: `fleet-canonicals handoff {name}` failed, so there is no handoff to read: {out}\n"
-            "Nothing was placed or queued. The seat records its pointer when it parks.", 1)
-    handoff = Path(out.splitlines()[-1])
-    num, line = read_follow_line(handoff)
+    seen = follow_read(name)
+    handoff = seen[0]
+    num, line = read_follow_line(*seen)
     if says_held(line) and not human_ok:
         die(f"follow: '{name}' says its human is working live with it ({line.strip()}); ask the human "
             "before acting on its park, and on their OK run follow again with --human-ok. Nothing was "
@@ -1893,6 +1950,19 @@ def cmd_follow(argv: list[str]) -> int:
     if verb == "refresh":
         park = park_measure(name, handoff)[1]
 
+    # 3e. The seat's stage lock, from here until the request is queued, so no `stage` lands between the
+    # read and the queueing. A held lock is a newer handoff being written: refuse rather than wait it
+    # out, since the newer one can change the line, the hold and the override checks above, so all of
+    # them must run again. Writers that take no lock (`handoff --set`, an edit of the staged file) are
+    # caught by reading the handoff again, under the lock, before and after placing.
+    lock_fd, why = stage_lock(name, LOCK_WAIT)
+    if lock_fd < 0:
+        die(f"follow: {why}, so a newer handoff of '{name}' may be "
+            "being staged, or another follow is acting on this seat. Nothing was placed or queued. Follow again once "
+            "it has ended.", 1)
+    locked.append(lock_fd)
+    follow_unchanged(name, seen, "placed or queued")
+
     # 4. Place. Its exit is 1 when ANY staged file needs judgment, another seat's included, so the
     # exit is not the test: this seat's pointer is.
     if passed_line:
@@ -1906,7 +1976,7 @@ def cmd_follow(argv: list[str]) -> int:
         if rc2 != 0 or os.path.commonpath([staging, os.path.realpath(now_at.splitlines()[-1])]) == staging:
             die(f"follow: this seat's handoff was not placed; see place's output above "
                 f"(pointer: {now_at.splitlines()[-1] if rc2 == 0 else 'unresolvable'}). Nothing was queued.", 1)
-        handoff = Path(now_at.splitlines()[-1])
+        handoff = follow_unchanged(name, seen, "queued", placed=True)
         if rc != 0:
             print("note     place reported items needing judgment (not this seat's); continuing")
 
@@ -1945,6 +2015,7 @@ def cmd_follow(argv: list[str]) -> int:
             print(park["park_looks_wrong"])     # once queued: one refused before then prints none
             if calling_session_name() == requester:
                 mark_park_seen(requester, rid)  # so this hub's fleet-wait need not say it again
+        os.close(locked.pop())  # before any wait: the seat may stage again, and the runner reads the pointer then
         armed[0] = True
         if held:
             raise FollowInterrupted(held[0])

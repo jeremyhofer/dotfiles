@@ -355,7 +355,13 @@ than the launch directory and its repository root.
    explains the form. When `stage-check` is configured it runs that
    check on the draft first and refuses on a non-zero exit, printing the check's findings: fix the
    draft and stage again. Nothing is staged and no pointer moves on a refusal. The draft can then
-   be discarded.
+   be discarded. While it writes, `stage` holds the seat's stage lock
+   (`$FLEET_STATE/<name>.stage.lock`), and `follow` takes it before it places and keeps it until its
+   request is queued. `follow` waits 2 s for the lock, then refuses: a newer handoff may change what
+   it must check, so it runs again from the start rather than wait. It also reads the handoff again
+   before and after placing, and refuses when it changed. `stage` waits 60 s for the lock, then
+   refuses with nothing staged. A lock file that is a symlink, has two links or is not a regular
+   file refuses both. `request refresh` and a `place` run by hand take no lock.
 4. The human runs `fleet-canonicals refresh <name>`. The successor reads the staged copy: placing
    is not a prerequisite for continuity.
 5. Later, on **the same machine**, the hub runs `fleet-canonicals place --dry-run`, then `place`.

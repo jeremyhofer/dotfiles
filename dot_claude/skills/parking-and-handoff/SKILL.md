@@ -55,6 +55,10 @@ every turn of a background session. Update the tracker before the commit.
 1. **Finish or cleanly abort the unit in flight, fast.** Start nothing new, not even a fix a review
    just surfaced: write it as a one-line next-session item.
 
+   **Before a park, commit each running read's brief, and each finished read's full findings, to the
+   register entry's research folder.** A seat that can't write there sends both to the session that
+   keeps its register.
+
    **Leave any worktree this session entered**: a canonical parks from its primary checkout
    (`canonicalLaunchDir`). Merge the branch if done (skill `working-in-worktrees`), or keep it and say
    so in its tracker entry; then `ExitWorktree` either way. Left undecided, the stop can fail
@@ -99,14 +103,9 @@ every turn of a background session. Update the tracker before the commit.
    fill (cheap only at about 60% or less with a warm cache); a fresh session beats it.
 
    **Clear the presence mark when the human ordered the park or said he is leaving.** Run
-   `fleet-canonicals presence clear <your name>` before you stop. The mark, read from his prompts here and
-   from `set` and `clear` records, says the human is in this seat. It ends 15 minutes after his
-   last prompt or `set`. While it is live, the hub's `follow`, `request refresh` and `request down` for
-   this seat are refused. Without the clear, a park he ordered waits out the 15 minutes.
-
-   A pointer you record does not end the mark. The tool cannot tell a park he ordered from a park at the
-   context gate. At the gate he may be typing his answer, so that park must keep the mark. So at the gate
-   you do not clear it. Only his word, to park or that he is leaving, does.
+   `fleet-canonicals presence clear <your name>` before you stop. Do not clear it at the context
+   gate: only his word, to park or that he is leaving, clears it. A pointer you record does not end
+   the mark. What the mark is: `references/handoff-details.md`, "The presence mark".
 
    **Every turn of a background session ends with a statement, never a question.** Record what needs
    the human in the tracker (step 1b) and state it: "Pending your decision, recorded in <entry>: A or
@@ -214,14 +213,14 @@ For example: `**What follows this park: (2) stop, brought back up tomorrow morni
 note does not count: the hub follows the line.
 
 **A seat the human is in is refused a refresh or a stop while its presence mark is live**, whatever its line
-says. A requester in `request-any` who has the human's OK passes it with `--human-ok`. That flag also passes a
-`held:` line (`fleet-canonicals --help`, `presence`). A refused `follow` names the mark's age; ask again once it has ended.
+says: `references/handoff-details.md`, "A held seat".
 
 **A refresh is for a seat that keeps working now.** A park at the end of the day, or at the human's
 word to stop, is (2) or (3), never (1). Where the hub acts on parks, the last action, once the handoff is recorded, is
 the park message to it with the line. Where the human does, or the seat may request its own refresh:
 `references/refresh-stop-and-close.md`. End that turn on a statement.
 
+- **A seat that changes its handoff restages before it reports "parked".**
 - Send the park message after your last staging.
 - When your handoff must change after the park message, tell the hub before you stage again.
 

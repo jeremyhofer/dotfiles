@@ -828,6 +828,164 @@ def test_follow_stop_lines_queue_a_down(fleet, monkeypatch, line, n):
     assert ("request up" in r.out) == (n == "2"), "only (2) reminds the hub of the return: %s" % r.out
 
 
+# A seat that stages again while `follow` is acting on its park: the successor must not start on the
+# handoff the newer one replaces. `stage` holds the seat's stage lock while it writes; `follow` takes
+# it at the moment of placing, re-reads what it read, and keeps it until the request is queued.
+
+FORMS = HERE.parent / "dot_config" / "handing-over-work" / "forms.json"
+
+
+def _restaged_draft(fleet, f):
+    draft = fleet.T / "restage.md"
+    draft.write_text("# Park again\n\nSupersedes `%s`.\n%s\n\n## What follows\n%s\n\n## Read first\n- none\n\n"
+                     "## Next step\n- none\n\n## Not written elsewhere\n- none\n" % (f.name, "", LINE3))
+    return draft
+
+
+def _stage(fleet, draft):
+    return fleet.fc("stage", "alpha-canonical", draft)
+
+
+def _stage_lock(fleet):
+    return fleet.state / "alpha-canonical.stage.lock"
+
+
+def _lock_is_held(path):
+    try:
+        os.close(_hold_lock(path))
+    except BlockingIOError:
+        return True
+    return False
+
+
+def _between_read_and_place(fleet, monkeypatch, act):
+    """ACT() runs after `follow` has read the handoff's line and before it places."""
+    real = fleet.q.park_measure
+
+    def hooked(*args):
+        act()
+        return real(*args)
+    monkeypatch.setattr(fleet.q, "park_measure", hooked)
+
+
+def _refused_nothing_placed(fleet, r, why):
+    assert r.status == 1 and why in r.out and "Nothing was" in r.out, r
+    assert not fleet.queued(), "nothing is queued"
+    assert fleet.place_log.read_text() == "", "place is not run"
+
+
+def test_follow_refuses_a_handoff_restaged_after_it_read_it(fleet, monkeypatch):
+    monkeypatch.setenv("HANDING_OVER_WORK_FORMS", str(FORMS))
+    f = _follow_setup(fleet, monkeypatch, LINE1, staged=True)
+    monkeypatch.setenv("PLACE_ACTION", _placed_by_place(fleet, f))
+    staged = []
+    _between_read_and_place(fleet, monkeypatch, lambda: staged.append(_stage(fleet, _restaged_draft(fleet, f))))
+    r = _follow(fleet, "alpha-canonical", "--as", HUB, "--wait", "0")
+    assert staged and staged[0].status == 0, "the restage itself succeeds: %s" % staged
+    _refused_nothing_placed(fleet, r, "changed after follow read it")
+
+
+def test_follow_refuses_a_staged_file_edited_after_it_read_it(fleet, monkeypatch):
+    f = _follow_setup(fleet, monkeypatch, LINE1, staged=True)
+    monkeypatch.setenv("PLACE_ACTION", _placed_by_place(fleet, f))
+    _between_read_and_place(fleet, monkeypatch, lambda: f.write_text(f.read_text() + "one more line\n"))
+    r = _follow(fleet, "alpha-canonical", "--as", HUB, "--wait", "0")
+    _refused_nothing_placed(fleet, r, "changed after follow read it")
+
+
+def test_follow_queues_nothing_when_the_pointer_moves_during_place(fleet, monkeypatch):
+    f = _follow_setup(fleet, monkeypatch, LINE1, staged=True)
+    other = fleet.T / "handoffs" / "2026-11-19-0500-alpha-canonical-park.md"
+    # Written during place: present before, the gate would refuse it as a newer handoff than the pointer's.
+    monkeypatch.setenv("PLACE_ACTION", _placed_by_place(fleet, f) + " && cp '%s' '%s' && '%s' handoff "
+                       "alpha-canonical --set '%s' >/dev/null" % (f, other, TOOL, other))
+    r = _follow(fleet, "alpha-canonical", "--as", HUB, "--wait", "0")
+    assert r.status == 1 and "changed after follow read it" in r.out and "Nothing was queued" in r.out, r
+    assert not fleet.queued(), "nothing is queued"
+
+
+@pytest.mark.parametrize("flags", [("--wait", "0"), ("--dry-run",)])
+def test_follow_refuses_while_a_stage_is_being_written(fleet, monkeypatch, flags):
+    _follow_setup(fleet, monkeypatch, LINE1)
+    fd = _hold_lock(_stage_lock(fleet))
+    try:
+        r, took = _bounded(lambda: _follow(fleet, "alpha-canonical", "--as", HUB, *flags), 60,
+                           lambda: os.close(fd))
+    finally:
+        with contextlib.suppress(OSError):
+            os.close(fd)
+    _refused_nothing_placed(fleet, r, "being staged")
+    assert took >= 1.9, "it waited its bound first: %s" % took
+
+
+def test_follow_holds_the_stage_lock_from_place_until_the_request_is_queued(fleet, monkeypatch):
+    f = _follow_setup(fleet, monkeypatch, LINE1, staged=True)
+    seen = fleet.T / "lock-at-place"
+    probe = ("python3 -c \"import fcntl,os,sys\nfd=os.open(sys.argv[1],os.O_RDONLY)\n"
+             "fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)\" '%s' 2>/dev/null && echo free > '%s' || echo held > '%s'"
+             % (_stage_lock(fleet), seen, seen))
+    monkeypatch.setenv("PLACE_ACTION", probe + "; " + _placed_by_place(fleet, f))
+    held = {}
+    real_enqueue, real_wait = fleet.q.enqueue, fleet.q.follow_wait
+
+    def enqueue(*args, **kw):
+        held["enqueue"] = _lock_is_held(_stage_lock(fleet))
+        return real_enqueue(*args, **kw)
+
+    def wait(*args):
+        held["wait"] = _lock_is_held(_stage_lock(fleet))
+        return real_wait(*args)
+    monkeypatch.setattr(fleet.q, "enqueue", enqueue)
+    monkeypatch.setattr(fleet.q, "follow_wait", wait)
+    _answer(fleet, [DONE])
+    r = _follow(fleet, "alpha-canonical", "--as", HUB)
+    assert r.status == 0, r
+    assert seen.read_text() == "held\n", "held while place runs"
+    assert held == {"enqueue": True, "wait": False}, "held at the queueing, free while follow waits: %s" % held
+
+
+def _plant(fleet, kind):
+    lock = _stage_lock(fleet)
+    other = fleet.T / "other-file"
+    other.write_text("keep\n")
+    if kind == "symlink":
+        lock.symlink_to(other)
+    elif kind == "fifo":
+        os.mkfifo(lock)
+    elif kind == "hard link":
+        os.link(other, lock)
+    else:
+        lock.mkdir()
+    return other
+
+
+@pytest.mark.parametrize("kind", ["symlink", "fifo", "hard link", "directory"])
+def test_a_planted_stage_lock_refuses_follow_and_stage_without_hanging(fleet, monkeypatch, kind):
+    monkeypatch.setenv("HANDING_OVER_WORK_FORMS", str(FORMS))
+    f = _follow_setup(fleet, monkeypatch, LINE1, staged=True)
+    other = _plant(fleet, kind)
+    r, _ = _bounded(lambda: _follow(fleet, "alpha-canonical", "--as", HUB, "--wait", "0"), 60, lambda: None)
+    _refused_nothing_placed(fleet, r, "stage lock")
+    r, _ = _bounded(lambda: _stage(fleet, _restaged_draft(fleet, f)), 60, lambda: None)
+    assert r.status != 0 and "stage lock" in r.out and "Nothing was staged" in r.out, r
+    assert other.read_text() == "keep\n"
+    assert sorted((fleet.state / "handoff-staging").iterdir()) == [f], "nothing new is staged"
+
+
+def test_stage_waits_for_the_stage_lock_and_gives_up_at_its_bound(fleet, monkeypatch):
+    monkeypatch.setenv("HANDING_OVER_WORK_FORMS", str(FORMS))
+    monkeypatch.setenv("FLEET_STAGE_LOCK_WAIT", "0.3")
+    f = _follow_setup(fleet, monkeypatch, LINE1, staged=True)
+    draft = _restaged_draft(fleet, f)
+    fd = _hold_lock(_stage_lock(fleet))
+    r, _ = _bounded(lambda: _stage(fleet, draft), 60, lambda: os.close(fd))
+    assert r.status != 0 and "Nothing was staged" in r.out and "stage again" in r.out, r
+    monkeypatch.setenv("FLEET_STAGE_LOCK_WAIT", "60")
+    threading.Timer(1.0, os.close, (fd,)).start()
+    r, _ = _bounded(lambda: _stage(fleet, draft), 90, lambda: None)
+    assert r.status == 0, "it stages once the lock is free: %s" % r
+
+
 LINE_LIVE = "**What follows this park: (1) refresh now, held: the human is working live with this seat.**"
 
 

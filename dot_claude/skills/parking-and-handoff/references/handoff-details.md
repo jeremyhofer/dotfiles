@@ -55,6 +55,14 @@ an edge the page does not cover. Headings follow the page's. Path:
   fill or less with a warm cache. Whether the agent view still reads a "Pending your decision" statement
   as asking is unmeasured; the record, not the phrasing, keeps the ask reachable.
 
+## The presence mark
+
+The mark, read from the human's prompts in a seat and from `presence set` and `clear` records, says
+the human is in that seat. It ends 15 minutes after his last prompt or `set`. While it is live, the
+hub's `follow`, `request refresh` and `request down` for the seat are refused. Without the clear, a
+park he ordered waits out the 15 minutes. The tool cannot tell an ordered park from a park at the
+context gate. At the gate he may be typing his answer, so that park keeps the mark.
+
 ## Where the handoff goes
 
 - `docs/reference/fleet-sessions.md` in the base's checkout (`chezmoi source-path`) is the full
@@ -67,6 +75,8 @@ an edge the page does not cover. Headings follow the page's. Path:
   never overwrites a staged file. Staging needs your Bash sandbox to write `$FLEET_STATE` (default
   `~/.local/state/fleet-canonicals`), not the handoffs repository. Where `stage-check` is configured,
   it runs the handoffs repository's commit gates on the draft and refuses with their findings.
+- While the hub's `follow` places and queues your last park, `stage` waits for it, at most 60 s, then
+  refuses with nothing staged. Stage again, and tell the hub the handoff changed.
 - A bare decision-record number is ambiguous where the handoffs repository cites several logs.
   `doc-lint`'s `bare-adr` check refuses it where the repository's `.doc-lint` declares `adr-owners:`,
   and with it every other handoff in the same `place` run. A configured `stage-check` catches it at
@@ -110,3 +120,5 @@ an edge the page does not cover. Headings follow the page's. Path:
   on the park. `fleet-canonicals status` shows each live seat's `user-active` age (the last prompt a
   human typed to it) for a seat that has not said. A seat that holds a live
   presence mark (`status` shows `present Nm`) is refused by `follow` too; the same `--human-ok` passes both.
+- **The mark and `--human-ok`.** A requester in `request-any` who has the human's OK passes it with `--human-ok` (`fleet-canonicals
+  --help`, `presence`). A refused `follow` names the mark's age; ask again once it has ended.

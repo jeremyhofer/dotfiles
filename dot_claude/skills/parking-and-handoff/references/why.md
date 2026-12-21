@@ -95,6 +95,13 @@ each skipping the repository's commit gate, before a person caught it.
   started from it and needed a message to catch up. The park message is the hub's cue to read the
   staged handoff, so a change after it must reach the hub first.
 
+A seat restages before it reports "parked" because the hub acts on the report. A successor once
+started on an old handoff while its seat was still writing the newer one. `follow` refuses while a
+`stage` is writing, but it cannot see a seat that has not started one.
+
+A running read ends with the session that started it, and its brief with it. Both go to the register
+entry before the park. Otherwise the read is paid for twice or its findings are lost.
+
 ## Closing the outgoing session
 
 The reasons sit beside their rules in `~/.claude/skills/parking-and-handoff/references/refresh-stop-and-close.md`.
