@@ -1104,11 +1104,38 @@ def test_a_managed_drop_in_wins_over_managed_settings_json(tmp_path):
     assert p.returncode == 0 and "EXPOSED" not in p.stdout, p.stdout + p.stderr
 
 
-def test_a_managed_sandbox_enabled_that_is_not_a_boolean_leaves_the_user_settings_to_decide(tmp_path):
-    m = Machine(tmp_path, settings=without_enabled())
-    managed(m, "managed-settings.json", {"sandbox": {"enabled": "true"}})
+@pytest.mark.parametrize("rel", ["managed-settings.json", "managed-settings.d/50-off.json"])
+@pytest.mark.parametrize("value", [False, "false"], ids=["boolean", "quoted"])
+def test_a_managed_false_is_exposed_whether_quoted_or_not(tmp_path, value, rel):
+    # Claude Code's managed-settings page: a quoted "true" or "false" counts as that boolean.
+    m = Machine(tmp_path)  # the user settings say true
+    f = managed(m, rel, {"sandbox": {"enabled": value}})
     lines = exposed_lines(m.check())
-    assert len(lines) == 1 and "sandbox.enabled is not set" in lines[0], lines
+    assert len(lines) == 1 and "sandbox.enabled is false in the managed settings %s" % f in lines[0], lines
+
+
+@pytest.mark.parametrize("on,off", [(True, False), ("true", "false"), (True, "false"), ("true", False)])
+def test_a_later_managed_false_beats_an_earlier_true(tmp_path, on, off):
+    # A reading that lets any managed true win, or the first managed value, says nothing here.
+    m = Machine(tmp_path)  # the user settings say true
+    managed(m, "managed-settings.json", {"sandbox": {"enabled": on}})
+    f = managed(m, "managed-settings.d/50-off.json", {"sandbox": {"enabled": off}})
+    lines = exposed_lines(m.check())
+    assert len(lines) == 1 and "sandbox.enabled is false in the managed settings %s" % f in lines[0], lines
+
+
+@pytest.mark.parametrize("value", ["TRUE", "True", "FALSE", "False", "yes", "1", 1, 0, None, []])
+def test_a_managed_sandbox_enabled_that_is_not_a_boolean_leaves_the_user_settings_to_decide(tmp_path, value):
+    # Only lower-case "true" and "false" count: the managed-settings page names no other spelling.
+    m = Machine(tmp_path, settings=without_enabled())
+    managed(m, "managed-settings.json", {"sandbox": {"enabled": value}})
+    lines = exposed_lines(m.check())
+    assert len(lines) == 1 and "sandbox.enabled is not set in the user settings" in lines[0], lines
+    # This test's own folder name holds "managed", so the remedy cannot be chosen by a word in the line.
+    assert "in the managed settings" not in lines[0] and lines[0].endswith("; set sandbox.enabled to true"), lines
+    m.settings.write_text(json.dumps(settings_for(GRANTS)))
+    p = m.check()
+    assert p.returncode == 0 and "EXPOSED" not in p.stdout, p.stdout + p.stderr
 
 
 def test_sandbox_enabled_false_in_the_user_settings_is_todays_line(tmp_path):
