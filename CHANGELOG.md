@@ -79,8 +79,8 @@ file is there. The case's script changed, so its recorded reds no longer count: 
 
 - **New: `mise-fixture-guard`.** Where `miseActive` is set, `claude-mise-path-hook` now also defines
   a shell function `mise` for a session's Bash commands.
-- The guard refuses a mise run in a temporary directory until `HOME` and `MISE_STATE_DIR` both point
-  into one. A run in a real checkout is unchanged.
+- The guard refuses a mise run in a temporary directory until `MISE_STATE_DIR` points into one. The
+  refusal prints the lines to run. A run in a real checkout is unchanged.
 - It does not see a `mise` in a script, behind `env` or `timeout`, by absolute path or through a shim.
 - A running session gets the function at its next start, resume, clear or compact.
 - **ACTION, private layer:** add each person's name that must not be published to

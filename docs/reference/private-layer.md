@@ -128,7 +128,8 @@ mise state.
 
 - A fixture run is one whose directory is temporary: `/tmp`, `/var/tmp`, `$TMPDIR` or
   `~/.cache/agent-scratch`.
-- There, `HOME` and `MISE_STATE_DIR` must both point into a temporary directory.
+- There, `MISE_STATE_DIR` must point into a temporary directory. The refusal prints the `export` line
+  to run, and the `mise trust` line for a config that mise then calls untrusted.
 - A run in a real checkout is never refused.
 - The guard sees only a `mise` that the Bash command itself calls. It misses one in a script, behind
   `env` or `timeout`, by absolute path or through a shim.

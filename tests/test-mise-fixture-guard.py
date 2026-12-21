@@ -3,19 +3,27 @@
 # requires-python = ">=3.15"
 # dependencies = ["pytest==8.4.2"]
 # ///
-"""Tests for mise-fixture-guard, which refuses a mise run inside a test fixture until HOME and
-MISE_STATE_DIR both point into a temporary directory and hands every other run to `mise` on PATH,
-and for the shell function `mise` that claude-mise-path-hook writes for a Claude Code session so
+"""Tests for mise-fixture-guard, which refuses a mise run inside a test fixture until MISE_STATE_DIR
+points into a temporary directory and hands every other run to `mise` on PATH, and for the shell function `mise` that claude-mise-path-hook writes for a Claude Code session so
 that the session's runs go through it.
 
 Run: python3 tests/apply-suites.py run suite-mise-fixture-guard
  or: uv run --script tests/test-mise-fixture-guard.py [-k <pattern>]
 
-Every "real" mise here is a stub that records its arguments, so no case runs mise or writes its
-state. A temporary directory is this suite's "fixture"; /usr stands for a real checkout, since the
-guard decides by where the run is and nothing under /usr is temporary.
+In most cases the "real" mise is a stub that records its arguments. A temporary directory is this
+suite's "fixture"; /usr stands for a real checkout, since the guard decides by where the run is and
+nothing under /usr is temporary.
+
+THE CASES THAT RUN THE INSTALLED MISE (test_real_mise_*) keep the account's real HOME, as a
+session's run does, and put MISE_STATE_DIR and MISE_CACHE_DIR under the test's temporary directory,
+with mise offline and its auto-install off, so a run installs nothing. They skip where mise, or a
+working strace, is missing. Other sessions write the real state directory at any time, so a change in
+its listing proves nothing by itself: strace names every path the run's own processes wrote, and a
+new link into this test's directory, which no other process knows, would be this run's.
 """
 import os
+import pwd
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -99,31 +107,55 @@ def passed(box, r, args=("exec", "--", "true")):
     assert ran(box) == list(args)
 
 
-def test_refused_in_a_fixture_with_the_real_home(box):
+def test_refused_in_a_fixture_without_a_state_directory(box):
     err = refused(box, mise(box))
-    assert "HOME" in err and "MISE_STATE_DIR" in err
+    assert "MISE_STATE_DIR is not set" in err
+    assert not re.search(r"\bHOME\b", err), err
 
 
 def test_refused_with_only_home_in_the_fixture(box):
-    err = refused(box, mise(box, home=box / "fx/home"))
-    assert "MISE_STATE_DIR is not set" in err
+    refused(box, mise(box, home=box / "fx/home"))
 
 
-def test_refused_with_only_the_state_directory_in_the_fixture(box):
-    err = refused(box, mise(box, state=box / "fx/state"))
-    assert f"HOME is {REAL_HOME}" in err
+def test_passes_with_the_state_directory_in_the_fixture_and_the_real_home(box):
+    passed(box, mise(box, state=box / "fx/state"))
 
 
 def test_refused_with_a_state_directory_outside(box):
-    refused(box, mise(box, home=box / "fx/home", state="/var/lib/mise-state"))
+    err = refused(box, mise(box, state="/var/lib/mise-state"))
+    assert "MISE_STATE_DIR is /var/lib/mise-state" in err
 
 
 def test_refused_with_a_relative_state_directory(box):
-    refused(box, mise(box, home=box / "fx/home", state="state"))
+    refused(box, mise(box, state="state"))
 
 
-def test_passes_with_both_in_the_fixture(box):
-    passed(box, mise(box, home=box / "fx/home", state=box / "fx/state"))
+def printed(err):
+    """The lines a refusal gives to paste: the indented ones, the export first, the trust second."""
+    lines = [line.strip() for line in err.splitlines() if line.startswith("  ")]
+    assert len(lines) == 2, err
+    return lines
+
+
+SHELLS = ["/bin/sh", pytest.param(ZSH, marks=pytest.mark.skipif(ZSH is None, reason="zsh not installed"),
+                                  id="zsh")]
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_the_printed_line_runs_as_pasted(box, shell):
+    tmpdir = box / "a tmp dir"
+    tmpdir.mkdir()
+    export, trust = printed(refused(box, mise(box, tmpdir=tmpdir)))
+    assert export.startswith("export MISE_STATE_DIR=")
+    passed(box, mise(box, shell=shell, tmpdir=tmpdir, script=f'{export}\nmise "$@"'))
+    args = ["-C", os.path.realpath(box / "fx/repo"), "trust"]
+    passed(box, mise(box, shell=shell, cwd=REAL_DIR, tmpdir=tmpdir, script=f"{export}\n{trust}"), args=args)
+
+
+@pytest.mark.parametrize("tmpdir", [None, "/", "relative"])
+def test_the_printed_line_names_a_temporary_directory_whatever_tmpdir_is(box, tmpdir):
+    export, _ = printed(refused(box, mise(box, tmpdir=tmpdir)))
+    assert export == f"export MISE_STATE_DIR=/tmp/mise-state-{os.getuid()}"
 
 
 def test_a_run_in_a_real_directory_passes(box):
@@ -163,12 +195,11 @@ def test_no_mise_on_path_is_said(box):
     assert r.returncode == 127 and "no mise on PATH" in r.stderr
 
 
-@pytest.mark.parametrize("shell", ["/bin/sh", pytest.param(ZSH, marks=pytest.mark.skipif(
-    ZSH is None, reason="zsh not installed"), id="zsh")])
+@pytest.mark.parametrize("shell", SHELLS)
 def test_variables_set_for_one_command_and_a_cd_count(box, shell):
     """The guard sees what the shell gives the run: assignments before `mise`, and a `cd`."""
-    both = f'HOME="{box}/fx/home" MISE_STATE_DIR="{box}/fx/state" mise "$@"'
-    passed(box, mise(box, shell=shell, script=both))
+    one = f'MISE_STATE_DIR="{box}/fx/state" mise "$@"'
+    passed(box, mise(box, shell=shell, script=one))
     refused(box, mise(box, shell=shell, cwd=REAL_DIR, script=f'cd "{box}/fx/repo" && mise "$@"'))
 
 
@@ -188,6 +219,103 @@ def test_the_function_is_added_once(box):
                    text=True, check=True, timeout=30,
                    env={"PATH": os.environ["PATH"], "CLAUDE_ENV_FILE": str(box / "env")})
     assert (box / "env").read_text().count("mise()") == 1
+
+
+def real_run(box, script, **extra):
+    """`script` in a session's shell with the installed mise, the real HOME, and a temporary
+    MISE_CACHE_DIR. No MISE_STATE_DIR is set; `script` sets it."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("MISE_", "__MISE_"))}
+    env.update(HOME=pwd.getpwuid(os.getuid()).pw_dir, TMPDIR=str(box / "fx"),
+               MISE_CACHE_DIR=str(box / "fx/cache"), MISE_OFFLINE="1", MISE_AUTO_INSTALL="false",
+               MISE_EXEC_AUTO_INSTALL="false", **extra)
+    return subprocess.run(["/bin/sh", "-c", f'. "{box}/env"\n{script}'], env=env, cwd=box / "fx/repo",
+                          capture_output=True, text=True, timeout=120)
+
+
+@pytest.fixture
+def real(tmp_path):
+    """A deployed session and a fixture repository holding a mise.toml, for the installed mise."""
+    if shutil.which("mise") is None:
+        pytest.skip("mise not installed")
+    if shutil.which("strace") is None or subprocess.run(
+            ["strace", "-f", "-o", os.devnull, "true"], capture_output=True).returncode:
+        pytest.skip("no working strace")
+    (tmp_path / "fx/repo").mkdir(parents=True)
+    (tmp_path / "fx/repo/mise.toml").write_text('[env]\nFIXTURE_MARK = "seen"\n')
+    deploy(tmp_path)
+    return tmp_path
+
+
+def real_state():
+    home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    return home / ".local/state/mise"
+
+
+def listing(root):
+    """Every entry under `root`: its size, modification time and link target."""
+    out = {}
+    for d, dirs, files in os.walk(root):
+        for name in dirs + files:
+            path = os.path.join(d, name)
+            try:
+                st = os.lstat(path)
+                target = os.readlink(path) if os.path.islink(path) else None
+            except FileNotFoundError:
+                continue
+            out[path] = (st.st_size, st.st_mtime_ns, target)
+    return out
+
+
+def written(trace):
+    """The paths a strace of file syscalls shows the traced processes writing, or trying to."""
+    changes = re.compile(r"^\d+ +(mkdir|mkdirat|rename|renameat2?|unlink|unlinkat|symlink|symlinkat|link"
+                         r"|linkat|chmod|fchmodat2?|utimensat|truncate|rmdir|setxattr|lsetxattr|chown|lchown"
+                         r"|fchownat|mknod|mknodat|creat)\((.*)")
+    opens = re.compile(r"^\d+ +(open|openat|openat2)\((.*(?:O_WRONLY|O_RDWR|O_CREAT|O_TRUNC).*)")
+    out = []
+    for line in trace.splitlines():
+        m = changes.match(line) or opens.match(line)
+        if not m:
+            continue
+        paths = re.findall(r'"((?:[^"\\]|\\.)*)"', m[2])
+        if m[1].startswith("symlink"):
+            paths = paths[1:]  # the first string is what the link says, not a path written
+        out += paths
+    return out
+
+
+def test_real_mise_leaves_the_real_state_and_home_unwritten(real):
+    """With only MISE_STATE_DIR (and, for this test, the cache) moved, a run writes nothing else."""
+    fx = os.path.realpath(real / "fx")
+    before = listing(real_state())
+    r = real_run(real, f'export MISE_STATE_DIR="{fx}/state"\n'
+                       f'strace -f -qq -e trace=%file -o "{fx}/trace" "{shutil.which("mise")}" exec -- '
+                       f'sh -c \'echo "$FIXTURE_MARK"\'\n'
+                       f'mise exec -- sh -c \'echo "$FIXTURE_MARK"\'')
+    after = listing(real_state())
+    assert (r.returncode, r.stdout) == (0, "seen\nseen\n"), (r.stdout, r.stderr)
+    paths = written((real / "fx/trace").read_text(errors="replace"))
+    outside = [p for p in paths if not (p.startswith(fx + os.sep) or p.startswith("/dev/"))]
+    assert outside == []
+    # The control: the trace does see this run's writes, the link to the fixture's config among them.
+    links = [p for p in paths if p.startswith(f"{fx}/state/tracked-configs/")]
+    assert links, paths
+    assert f"{fx}/repo/mise.toml" in [os.readlink(p) for p in Path(fx, "state/tracked-configs").iterdir()]
+    changed = {p: v for p, v in after.items() if before.get(p) != v}
+    ours = {p: v for p, v in changed.items() if v[2] and (v[2] == fx or v[2].startswith(fx + os.sep))}
+    assert ours == {}
+
+
+def test_real_mise_takes_the_printed_export_and_trust_lines(real):
+    """Paranoid mode makes mise ask for trust of the fixture's config."""
+    command = "mise exec -- sh -c 'echo \"$FIXTURE_MARK\"'"
+    r = real_run(real, command, MISE_PARANOID="1")
+    assert r.returncode == 1, r.stderr
+    export, trust = printed(r.stderr)
+    r = real_run(real, f"{export}\n{command}", MISE_PARANOID="1")
+    assert r.returncode != 0 and "not trusted" in r.stderr, (r.returncode, r.stderr)
+    r = real_run(real, f"{export}\n{trust}\n{command}", MISE_PARANOID="1")
+    assert (r.returncode, r.stdout) == (0, "seen\n"), (r.stdout, r.stderr)
 
 
 if __name__ == "__main__":
