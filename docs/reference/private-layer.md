@@ -122,6 +122,18 @@ a private `zshenv` must not prepend a directory holding `node` or `python3` ahea
 such correction. A Claude Code session gets the same order from the base's SessionStart hook,
 `claude-mise-path-hook`, whatever `PATH` it inherited.
 
+In such a session, `mise` is a shell function that the same hook defines. It runs
+`mise-fixture-guard`, which refuses a mise run that would write a test fixture into the machine's own
+mise state.
+
+- A fixture run is one whose directory is temporary: `/tmp`, `/var/tmp`, `$TMPDIR` or
+  `~/.cache/agent-scratch`.
+- There, `HOME` and `MISE_STATE_DIR` must both point into a temporary directory.
+- A run in a real checkout is never refused.
+- The guard sees only a `mise` that the Bash command itself calls. It misses one in a script, behind
+  `env` or `timeout`, by absolute path or through a shim.
+- There is no seam and no switch.
+
 **Shims first can shadow a binary a privilege tool approves by exact path.** A privilege-management
 tool may approve elevation only for one binary's path, such as `/usr/bin/keytool` under `sudo`. A
 runtime mise installs can bring a shim of the same name (a JDK brings `keytool`), and with the shims
@@ -800,6 +812,12 @@ because a placeholder pattern would start refusing commits. In short:
   service names. Matched case-insensitively. Allowed in `private`, `notes` and `internal`
   repositories' commits; a `private` repository still cannot push them to a destination
   `git-leak-policy` does not declare private. Blocked everywhere else.
+
+A person's name that must not be published is a sensitive term: add it as one more alternative, such
+as `\bGiven Family\b`. The guard refuses it in an added line and in a commit message, at commit and
+at a push to a public destination. It does not scan a commit's author line, or a line a commit leaves
+unchanged. A changed line counts as added, so do not list a name the public repository already
+carries. With no list, the guard says nothing about names.
 
 Each pattern file holds ONE extended regex on its first non-comment line; put alternatives in it
 with `|`. Test a pattern before relying on it:

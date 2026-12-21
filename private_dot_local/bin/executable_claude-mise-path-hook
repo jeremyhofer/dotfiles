@@ -33,6 +33,14 @@ The $PATH is left for the sourcing shell to expand, so whatever PATH a command s
 shims go in front of it. The shim directory comes from the command line, rendered from the base's
 chezmoi data (`mise_shims_dir`), not from the environment, which is the thing being corrected.
 
+THE FIXTURE GUARD. Where `../libexec/mise-fixture-guard` is deployed beside this script's directory,
+a second line defines a shell function, `mise`, that runs that program: it refuses a mise run in a
+test fixture which would write into the real mise state (that file's header has the rules).
+
+  mise() { "<guard>" "$@"; }  # claude-mise-path-hook
+
+A function, not a `mise` on PATH: mise points its shims at the `mise` it finds there.
+
 SAFETY. The file is SOURCED by a shell, so the shim path is written only when it is absolute and
 every character is one of [A-Za-z0-9._/-]; anything else is refused. The line is added once:
 SessionStart fires again on resume, clear and compact, with the same file.
@@ -91,10 +99,18 @@ def main(argv):
     if not os.path.isdir(shims):
         warn(f"{shims} is not a directory")
         return
-    line = f'export PATH="{shims}:$PATH"  # {NAME}'
+    lines = [f'export PATH="{shims}:$PATH"  # {NAME}']
+    guard = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "libexec", "mise-fixture-guard")
+    if os.access(guard, os.X_OK):
+        if SAFE.fullmatch(guard):
+            lines.append(f'mise() {{ "{guard}" "$@"; }}  # {NAME}')
+        else:
+            print(f"{NAME}: refusing guard path {guard!r}: the session's mise is not guarded", file=sys.stderr)
     try:
         with open(env_file, encoding="utf-8", errors="replace") as f:
-            if line in f.read().splitlines():
+            have = f.read().splitlines()
+            lines = [line for line in lines if line not in have]
+            if not lines:
                 return
     except FileNotFoundError:
         pass
@@ -102,7 +118,7 @@ def main(argv):
         pass
     try:
         with open(env_file, "a", encoding="utf-8") as f:
-            f.write(line + "\n")
+            f.write("".join(line + "\n" for line in lines))
     except OSError as e:
         warn(f"cannot write {env_file} ({e.strerror})")
 

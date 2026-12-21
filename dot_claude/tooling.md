@@ -81,7 +81,7 @@ what it is for. **Before using one, read its `--help`**, or its entry in
   `claude-dispatch-hook` (refuses a dispatch naming no model, or Fable without its opt-in, or with `--order` no "Done when") ·
   `claude-writing-hook` (shows a session the writing report on a markdown file it wrote) ·
   `claude-worklog-hook` (dispatch and work-note log) · `claude-worktree-hook` (worktree command
-  guard) · `claude-mise-path-hook` (mise's shims first in a session) · `claude-scratch-hook` (scratch-tree tidying) · `skill-externals-sync` (pinned external
+  guard) · `claude-mise-path-hook` (mise's shims first in a session) · `mise-fixture-guard` (refuses a session's mise run in a test fixture that would write the real state) · `claude-scratch-hook` (scratch-tree tidying) · `skill-externals-sync` (pinned external
   skills).
 - Alerts and services: `ntfy-inbox` (local copy of ntfy alerts) · `alert-digest` (new alerts since a
   reader last looked) · `hc-status` (Healthchecks.io states) · `bing-webmaster` (Bing search

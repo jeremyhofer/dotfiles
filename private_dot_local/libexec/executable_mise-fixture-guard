@@ -1,0 +1,108 @@
+#!/usr/bin/python3 -I
+"""mise-fixture-guard -- refuses a mise run inside a test fixture until HOME and MISE_STATE_DIR both
+point into a temporary directory, and hands every other run, unchanged, to `mise` on PATH.
+
+WHY. mise records every config file it loads as a link in its state directory, and writes trust
+there. An agent that runs mise in a fixture before it has set both variables leaves links in the
+machine's real state that point into a temporary directory.
+
+WHERE IT SITS. claude-mise-path-hook defines a shell function `mise` that runs this program, for the
+Bash commands of a Claude Code session (only where `miseActive` is set). It sees the real
+environment and working directory of the run; a hook that reads the command line before it runs does
+not, since a fixture's path is usually a shell variable. It is not named `mise` and not on PATH,
+because mise points its shims at the `mise` it finds there.
+
+INSIDE A FIXTURE means the run's directory (the working directory, or the one -C/--cd names before
+any `--`) is in a temporary directory: /tmp, /var/tmp, /private/tmp, /private/var/folders, $TMPDIR
+(unless it holds the account's home) or the account's ~/.cache/agent-scratch. A real checkout is in
+none of them, so a run there is never refused. A temporary clone of a real repository counts, since
+mise would record its config files the same way. "Into a temporary directory" is the same list, for
+HOME and for MISE_STATE_DIR, each set, absolute and resolved through symlinks.
+
+NOT SEEN, because no shell function is used: a `mise` in a script or `sh -c`, one started by another
+program (`env mise`, `timeout 60 mise`, `command mise`), one run by absolute path or through a shim,
+and any run outside a Claude Code session.
+
+There is no switch that turns the check off.
+
+Stdlib only, Python 3.9 or later. Tests: tests/test-mise-fixture-guard.py.
+"""
+import os
+import pwd
+import shutil
+import sys
+
+NAME = "mise-fixture-guard"
+
+
+def within(path, root):
+    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
+
+
+def temporary_roots():
+    home = os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)
+    roots = ["/tmp", "/var/tmp", "/private/tmp", "/private/var/folders",
+             os.path.join(home, ".cache", "agent-scratch")]
+    roots = [os.path.realpath(r) for r in roots]
+    tmpdir = os.environ.get("TMPDIR", "")
+    if os.path.isabs(tmpdir) and not within(home, os.path.realpath(tmpdir)):
+        roots.append(os.path.realpath(tmpdir))
+    return roots
+
+
+def temporary(path, roots):
+    real = os.path.realpath(path)
+    return any(within(real, r) for r in roots)
+
+
+def run_directory(args):
+    """The directory the run acts in: the last -C/--cd before any `--`, else the working one."""
+    named = ""
+    i = 0
+    while i < len(args) and args[i] != "--":
+        a = args[i]
+        if a in ("-C", "--cd") and i + 1 < len(args):
+            named = args[i + 1]
+            i += 1
+        elif a.startswith("--cd="):
+            named = a[len("--cd="):]
+        elif a.startswith("-C") and len(a) > 2:
+            named = a[2:]
+        i += 1
+    return os.path.join(os.getcwd(), named)
+
+
+def faults(roots):
+    out = []
+    for var in ("HOME", "MISE_STATE_DIR"):
+        value = os.environ.get(var, "")
+        if not value:
+            out.append(f"{var} is not set")
+        elif not (os.path.isabs(value) and temporary(value, roots)):
+            out.append(f"{var} is {value}")
+    return out
+
+
+def main(args):
+    roots = temporary_roots()
+    try:
+        where = run_directory(args)
+    except OSError:  # the working directory is gone; mise says so itself
+        where = None
+    if where is not None and temporary(where, roots):
+        wrong = faults(roots)
+        if wrong:
+            print(f"{NAME}: refused: {os.path.realpath(where)} is a temporary directory, and "
+                  f"{' and '.join(wrong)}. mise would record this run in that state. Point both into "
+                  f"the fixture first:\n  export HOME=<fixture>/home "
+                  f"MISE_STATE_DIR=<fixture>/mise-state", file=sys.stderr)
+            return 1
+    real = shutil.which("mise")
+    if real is None:
+        print(f"{NAME}: no mise on PATH", file=sys.stderr)
+        return 127
+    os.execv(real, ["mise", *args])
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
