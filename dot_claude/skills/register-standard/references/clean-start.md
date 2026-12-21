@@ -58,6 +58,7 @@ the old work in them. The human reads the draft in one sitting.
    - A `.doc-lint` `frozen:` entry is a plain path prefix. A frozen file that stays is left as
      it is. A frozen file that the move moves has only the markdown links the move breaks
      corrected. What is left as written is printed.
+   - A link whose text wraps a line is read as any other, within its paragraph.
    - The old register becomes an archive, `docs/register/old/`, with open and closed entries
      together. Nothing in them is rewritten but the links that the move breaks.
    - `docs/initiatives/` stays where it is, and nothing new goes into it. A new entry links to the

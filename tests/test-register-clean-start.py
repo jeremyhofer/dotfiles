@@ -23,6 +23,7 @@ What is held:
      markdown file outside `.doc-lint`'s `frozen:` list, dated records included; a fenced path and
      a file that is not markdown are left alone and printed with file and line. A frozen file that
      the move itself moves has the links the move breaks corrected, and no other byte changed.
+     A link whose text wraps a line is read as any other; a blank line ends it.
   5. A code-span path in the draft that names no file from the repository root is tried from the
      draft's folder, then the folder above it, and written from the root.
   6. The real run refuses in nine cases (a tracked change, a `--draft` finding, the tag missing
@@ -1444,6 +1445,100 @@ def test_the_report_of_a_frozen_moved_file_and_a_frozen_file_that_stays(tmp_path
         ("Span:", "ABC-0002-beta.md"), ("[fenced]", "ABC-0002-beta.md")]), out
     assert "link already broken: %s:%d ../../nowhere.md" % (f, at("Already")) in out
     assert f in git(repo, "diff", "--cached", "--name-only")
+
+
+# 9. a link whose text wraps onto a second line ----------------------------------------------
+# (as written, as the move leaves it), for a file in closed/.
+WRAPPED_MOVED = [
+    ("Label: [the\nplan](../../initiatives/ABC-0001-alpha/plans/p.md) here.",
+     "Label: [the\nplan](../../../initiatives/ABC-0001-alpha/plans/p.md) here."),
+    ("Span: [`ABC-0001`\nand its `plan`](../README.md#top).",
+     "Span: [`ABC-0001`\nand its `plan`](../../README.md#top)."),
+    ("Split span: [see `the old\nentry`](../README.md) and `code`.",
+     "Split span: [see `the old\nentry`](../../README.md) and `code`."),
+    ('Target: [readme](\n../README.md "The\nreadme").', 'Target: [readme](\n../../README.md "The\nreadme").'),
+    ("> Quoted [the\n> readme](\n> ../README.md).", "> Quoted [the\n> readme](\n> ../../README.md)."),
+    ("- [an item that\n  wraps](../README.md)", "- [an item that\n  wraps](../../README.md)"),
+    ("A stray [ bracket\nbefore [a\nlink](../README.md).", "A stray [ bracket\nbefore [a\nlink](../../README.md)."),
+]
+WRAPPED_KEPT = [
+    "```\n[fenced\nlink](../README.md)\n```",
+    "One [paragraph\n\nand another](../README.md)",
+    "> One [quoted\n>\n> and another](../README.md)",
+    "One [item\n- and the next](../README.md)",
+    "In code: `[a\nlink](../README.md)` stays.",
+    "Broken: [no\nwhere](../../nowhere.md).",
+]
+
+
+def wrapped_text(side, pairs=WRAPPED_MOVED, kept=WRAPPED_KEPT, eol="\n"):
+    head = "# ABC-0004: Old\n\n**Status:** done"
+    return "\n\n".join([head] + [p[side] for p in pairs] + kept).replace("\n", eol) + "\n"
+
+
+def line_of(text, part):
+    return text[:text.index(part)].count("\n") + 1
+
+
+@pytest.mark.parametrize("frozen,eol", [(True, "\n"), (True, "\r\n"), (False, "\n")],
+                         ids=["frozen", "frozen-crlf", "not-frozen"])
+def test_a_wrapped_link_in_a_moved_file_is_corrected(tmp_path, frozen, eol):
+    repo = make_repo(tmp_path)
+    f = "docs/register/closed/ABC-0004-old.md"
+    (repo / f).write_bytes(wrapped_text(0, eol=eol).encode())
+    if frozen:
+        write(repo, ".doc-lint", "frozen: frozen/ docs/register/closed/\n")
+    committed(repo)
+    git(repo, "tag", "-f", TAG)
+    res = run(repo, dry=False)
+    assert res.returncode == 0, res.stdout + res.stderr
+    new = FROZEN_DIR + "/ABC-0004-old.md"
+    assert (repo / new).read_bytes() == wrapped_text(1, eol=eol).encode()
+    assert "link already broken: %s:%d ../../nowhere.md" % (
+        new, line_of(wrapped_text(1), "where](../../nowhere.md)")) in res.stdout
+
+
+STAYS = [
+    ("A [the\nalpha entry](register/ABC-0001-alpha.md) here.",
+     "A [the\nalpha entry](register/old/ABC-0001-alpha.md) here."),
+    ("From the root: [the\nbeta](/docs/register/ABC-0002-beta.md).",
+     "From the root: [the\nbeta](/docs/register/old/ABC-0002-beta.md)."),
+    ("Label path: [`docs/register/ABC-0002-beta.md`\nbeta](register/ABC-0002-beta.md).",
+     "Label path: [`docs/register/old/ABC-0002-beta.md`\nbeta](register/old/ABC-0002-beta.md)."),
+]
+
+
+def test_a_wrapped_link_in_a_file_that_stays_is_corrected(tmp_path):
+    repo = make_repo(tmp_path)
+    write(repo, "docs/wrap.md", "\n\n".join(p[0] for p in STAYS) + "\n")
+    committed(repo)
+    git(repo, "tag", "-f", TAG)
+    res = run(repo, dry=False)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert read(repo, "docs/wrap.md") == "\n\n".join(p[1] for p in STAYS) + "\n"
+
+
+@pytest.mark.parametrize("rel,why,target", [
+    ("frozen/wrap.md", "frozen", "../docs/register/ABC-0001-alpha.md"),
+    ("docs/wrap.txt", "not markdown", "register/ABC-0001-alpha.md")])
+def test_a_wrapped_link_in_a_file_left_alone_is_listed(tmp_path, rel, why, target):
+    repo = make_repo(tmp_path)
+    text = "A [the\nalpha](%s).\n" % target
+    write(repo, rel, text)
+    committed(repo)
+    git(repo, "tag", "-f", TAG)
+    res = run(repo, dry=False)
+    assert read(repo, rel) == text
+    assert "left alone (%s): %s:2 %s" % (why, rel, target) in res.stdout
+
+
+def test_a_wrapped_link_that_was_already_broken_is_listed(tmp_path):
+    repo = make_repo(tmp_path)
+    write(repo, "docs/register/closed/ABC-0004-old.md", "A [no\nwhere](../../nowhere.md).\n")
+    committed(repo)
+    git(repo, "tag", "-f", TAG)
+    res = run(repo, dry=False)
+    assert "link already broken: %s/ABC-0004-old.md:2 ../../nowhere.md" % FROZEN_DIR in res.stdout
 
 
 # 7. the skill pages -------------------------------------------------------------------------

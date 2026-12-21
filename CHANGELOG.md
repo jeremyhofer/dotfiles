@@ -77,10 +77,13 @@ file is there. The case's script changed, so its recorded reds no longer count: 
 
 ## 2026-12-21 (`register clean-start` corrects the links it breaks in a frozen archive; nothing to do)
 
-Where `.doc-lint` lists a moved folder such as the closed entries under `frozen:`, the move left
-those files' text as it was. So their relative links broke. A frozen file that the move moves now has
-the markdown links the move breaks corrected. Nothing else in it changes. A frozen file that
+`.doc-lint` may list a moved folder, such as the closed entries, under `frozen:`. The move left
+those files' text as it was, so their relative links broke. A frozen file that the move moves now has
+the markdown links the move breaks corrected, and nothing else in it changes. A frozen file that
 stays in place is left alone, as before.
+
+A link whose text wraps onto a second line was neither corrected nor listed. It is now read as any
+other link, within its paragraph.
 
 ---
 
