@@ -3161,8 +3161,8 @@ def test_a_released_entry_whose_git_entry_is_gone_has_the_tools_file_removed(e):
 
 
 def test_a_released_entry_below_a_link_is_caught_where_the_file_holds_the_tools_text(e):
-    # `sync_gone` with a link on the way: no Git runs, the file alone turns the entry active, and the
-    # line says to remove it by hand; the tool removes nothing through a link.
+    # `sync_gone` with a link on the way: no Git runs, so the file alone does not turn the entry active;
+    # the line is main's (delete the file by hand); the tool removes nothing through a link.
     c, t = released_after_an_edit_commit(e)
     (c / NAME).write_text(TOOL_TEXT)
     (e.home / "w").rename(e.home / "real")
@@ -3171,7 +3171,7 @@ def test_a_released_entry_below_a_link_is_caught_where_the_file_holds_the_tools_
     out = failed(e.run(), str(c), "its text left", "is a link", "delete the file by hand")
     assert len(out.splitlines()) == 1, out
     assert (e.home / "real" / "repo" / NAME).read_text() == TOOL_TEXT
-    assert v2_entry(e)["released"] is False, record_v2(e)
+    assert v2_entry(e)["released"] is True, record_v2(e)
 
 
 def test_a_file_moved_out_while_its_text_is_withdrawn_is_removed_when_moved_back(e, tmp_path):
@@ -3551,6 +3551,50 @@ def test_where_git_cannot_read_heads_blob_under_the_tools_own_file_no_line_says_
         assert claim not in out, (claim, out)
     assert (c / NAME).read_text() == TOOL_TEXT
     assert v2_entry(e)["released"] is False, record_v2(e)
+
+
+# --- fix 7: below a link, a released entry is not turned active by the file alone ---------------------
+
+@pytest.mark.parametrize("file_is", ["the-repositorys-own", "the-tools-own"])
+def test_a_released_entry_below_a_link_gets_mains_line_and_stays_released(e, file_is):
+    # Main exits 1 and says to delete the file by hand, whatever the file holds. No Git runs through
+    # a link, so nothing but the file would turn the entry active again; the file alone does not.
+    c = e.clone("real/repo")
+    t = e.text("real/repo")
+    assert e.run().returncode == 0
+    commit_own_file(e, c)                        # the repository commits its own file over the tool's
+    failed(e.run(), str(c), RELEASED_LINE)
+    t.unlink()
+    assert e.run().returncode == 0               # the entry is released from here on
+    assert v2_entry(e, "real/repo/" + NAME)["released"] is True
+    if file_is == "the-tools-own":
+        (c / NAME).write_text(TOOL_TEXT)         # HEAD holds the repository's file; the folder holds the tool's text
+    rename_in_record(e, "real/repo", "w/repo")
+    (e.home / "w").symlink_to(e.home / "real")
+    out = failed(e.run(), str(e.home / "w" / "repo"), "is a link; left alone; delete the file by hand, then run again")
+    assert len(out.splitlines()) == 1, out
+    assert v2_entry(e)["released"] is True, record_v2(e)
+
+
+def test_a_released_entry_with_no_git_entry_and_one_above_gets_the_above_line_and_stays_released(e):
+    # The clone's own `.git` is gone, a `.git` entry stands above, and the file is the repository's
+    # own: main's line (a repository above may track the file) is printed, not skipped.
+    import shutil
+    rel = "w/outer/repo/" + NAME
+    c = e.clone("w/outer/repo")
+    t = e.text("w/outer/repo")
+    assert e.run().returncode == 0
+    commit_own_file(e, c)
+    failed(e.run(), str(c), RELEASED_LINE)
+    t.unlink()
+    assert e.run().returncode == 0
+    assert v2_entry(e, rel)["released"] is True
+    shutil.rmtree(c / ".git")
+    (e.home / "w" / "outer" / ".git").write_text("gitdir: /nowhere\n")
+    out = failed(e.run(), str(c), "a .git entry stands above this folder")
+    assert len(out.splitlines()) == 1, out
+    assert (c / NAME).read_text() == EDIT
+    assert v2_entry(e, rel)["released"] is True, record_v2(e)
 
 
 if __name__ == "__main__":

@@ -1076,8 +1076,8 @@ releases an entry warns: HEAD may hold some or all of the tool's private text.
 
 A released entry turns active again where the file, HEAD's blob or the index holds a text the tool
 wrote there, or its current text. A revert of the commit that replaced the file does that, and so does
-a checkout of an older commit. To tell, a run checks all three on every run while the entry is
-released.
+a checkout of an older commit. To tell, each run while the entry is released checks the file, then
+HEAD's blob, then the index (only where Git tracks the path), and stops at the first that holds one.
 
 While the file, HEAD's blob or the index holds a text the tool wrote, the file stays the tool's, and
 its record entry stays active. Where HEAD holds that text, every run fails with one line, whether the
@@ -1212,7 +1212,7 @@ with every entry. `record.v2.json` keeps a copy of what it last wrote there (`mi
 An older tool drops an entry from `record.json` where it removes the file (a withdrawn text's, or a
 refused clone's: the path is not ignored, or a `.chezmoi*` entry stands at its root), where the file is
 gone, and on every run for any entry whose path is gone. `record.v2.json` keeps it, and the next run
-writes it back. A hash the older tool wrote to `record.json` is lost where it also drops the entry,
+writes it back. A hash the older tool wrote to `record.json` is lost only where it also drops the entry,
 since `record.v2.json` never held it. To remove an entry by hand, remove it
 from the `files` of `record.v2.json` and leave `mirror`.
 
@@ -1220,9 +1220,8 @@ For a clone with a record entry, the tool runs more Git commands. An untracked f
 text takes four in all, and five where HEAD is unborn (the clone has no commit yet). The tool from
 before release took three.
 
-Where HEAD holds the repository's own file and the text stays, a run takes six. A released entry
-takes up to three more on every run. A gone file takes three where Git does not track the path, and
-four or five where it does.
+Where HEAD holds the repository's own file and the text stays, the run that releases the entry takes
+five and a later run six. A gone file takes three where Git does not track the path (four where HEAD is unborn), four where HEAD holds the path with the tool's text, and five where only the index tracks it or the entry is released.
 
 A clone whose folder or `.git` entry is missing takes
 none. The record keeps an entry for every path the tool ever wrote, so these counts apply to each.

@@ -60,7 +60,9 @@ only the `.chezmoi*` names at the clone's root. A repository that commits a file
 the tool wrote there gets a warning on every run: the tool keeps the file as its own. To commit it, the
 repository withdraws the text and removes the record entry by hand (RECORD, below). The tool watches
 HEAD and the folder at each run; an entry is never removed. A text of the tool's on another branch or
-in a stash draws no line until a checkout brings it to HEAD or the folder.
+in a stash draws no line until a checkout brings it to HEAD or the folder. An entry whose file is gone
+is skipped with no line where a link stands on the way or the clone's `.git` entry is gone, as the
+older tool did; the tool looks at nothing there, so a text of its own that returns there draws no line.
 
 A TEXT THAT LEFT the folder has the tool's own unchanged file removed. A foreign or tracked file is
 left, with one line, and the run fails. Where Git tracks the tool's own unchanged file, the line says
@@ -86,12 +88,15 @@ line warns of it, none calls it edited, and the tool never rewrites or removes i
 tracking it and ignores it again, the tool refuses it with a line that calls it the repository's own
 file, and never overwrites it. While the text for that clone stays, the run fails with one line that
 says to remove the text; once the text left, the run passes. On the run that releases the entry, a
-line (stdout once the text left) says HEAD may hold some or all of the tool's private text.
+line (stdout once the text left) says HEAD may hold some or all of the tool's private text. A later run
+says the entry stays released only while the text stays (on stderr, with the failure); once the text
+left, a later run prints nothing, and stdout is empty.
 
 A released entry turns active again where the file, HEAD's blob or the index holds a text the tool
 wrote there, or its current text: a revert of the commit that replaced it, a checkout of an older
-commit, or the text restored by hand. From then on the rules below hold. To tell, a run checks the
-three on every run while the entry is released.
+commit, or the text restored by hand. From then on the rules below hold. To tell, each run while the
+entry is released checks the file, then HEAD's blob, then the index (the index only where Git tracks
+the path), and stops at the first that holds one; the later ones are not read after that.
 
 While the file, HEAD's blob or the index holds a text the tool wrote, the file is still the tool's,
 whatever Git holds, and its record entry stays active. Where HEAD holds that text, every run fails with
@@ -134,7 +139,9 @@ revert or a clone again at the path that brings a text of the tool's back is cau
 folder or its `.git` entry is missing, or a link is on the way, the run skips the entry. The cost:
 the record keeps an entry for every path the tool ever wrote, and each run looks at each one. For a
 gone file the run takes three Git commands where Git does not track the path (four where HEAD is
-unborn), and four or five where it does. A released entry takes up to three more on every run. Where lstat fails otherwise (a folder on the way lacks its search (x) permission, which the
+unborn), four where HEAD holds the path with the tool's text, and five where only the index tracks it
+or the entry is released. Where HEAD holds the repository's own file and the text stays, the run that
+releases the entry takes five and a later run six. Where lstat fails otherwise (a folder on the way lacks its search (x) permission, which the
 read bit does not give, or is a link that loops or ends too long a chain of links), the entry is kept,
 one line names the clone, the error and, where the tool finds it on the way down from `/`, the folder
 at fault (where it finds none, the line says to fix what the error names), and the run fails. A loop
@@ -1102,9 +1109,12 @@ def sync_gone(home, rel, rec):
     own = rec.own(rel, None)
     link = link_below_home(home, clone)
     if link:
-        # No Git runs through a link: a released entry turns active only by the file.
-        if released and classify(path, own) != "own":
-            return True
+        # No Git runs through a link, so nothing can say HEAD no longer holds the repository's own file:
+        # a released entry stays released, and the line is main's.
+        if released:
+            fail_line(clone, "its text left, but %s is a link; left alone; delete the file by hand, then run again"
+                      % link)
+            return False
         rec.activate(rel)
         # No Git runs through a link, so each line names the step for a file Git tracks as well.
         if classify(path, own) != "own":
@@ -1131,13 +1141,15 @@ def sync_gone(home, rel, rec):
             fail_line(clone, "%s; left %s; check the clone with git status, then run again" % (e, NAME))
             return False
     else:
-        if released and classify(path, own) != "own":
-            return True
-        rec.activate(rel)
         # The clone's Git entry is gone, but Claude Code loads the file by walking up the folders,
         # Git or not, so the withdrawn text would keep loading: the file goes, unless a `.git` entry
         # stands in any folder above, where a repository may track it.
         above = git_entry_above(clone)
+        repos_own = released and classify(path, own) != "own"
+        if repos_own and not above:
+            return True
+        if not repos_own:
+            rec.activate(rel)
         if above:
             if classify(path, own) != "own":
                 # Not the tool's last write: the usual advice (delete it by hand) would destroy edits.

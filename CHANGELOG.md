@@ -52,7 +52,7 @@ a run fails, and the rest advice and text. What it writes and removes changes in
 The record gains a second file, `record.v2.json`, beside `record.json`. It keeps every hash the tool
 wrote to each path, oldest first, and whether the entry is released (below). `record.json` keeps the
 older form, each entry's last hash, for a tool from before this entry. Such a tool reads and rewrites
-only `record.json`, and refuses an entry in the new form. The new tool rewrites `record.json` on every
+only `record.json`. The new tool rewrites `record.json` on every
 save, with every entry, released ones too. A value there that an older tool wrote since is taken as
 the newest write.
 
@@ -62,9 +62,9 @@ not ignored, or a `.chezmoi*` entry stands at its root); where the file is gone;
 for any entry whose path is gone. To remove an entry by hand, remove it from the "files" of
 `record.v2.json` and leave its "mirror".
 
-A limit: a hash the older tool wrote to `record.json` is lost to the new tool where that tool also
-drops the entry in the same run or a later one. `record.v2.json` never held it, so a file holding
-that text is not the tool's own.
+A limit: a hash the older tool wrote to `record.json` is lost to the new tool only where that tool
+also drops the entry. `record.v2.json` never held it, so a file holding that text is not the tool's
+own.
 
 A test runs the tool from before this entry on a record the new tool wrote. It leaves
 `record.v2.json` as it was, and writes or removes no file it would leave alone on its own record.
@@ -96,7 +96,8 @@ does a checkout of an older commit.
 While the text for that clone stays, the run fails with one line saying to remove the text. Once the
 text left, the run passes, with a line on stdout saying the entry was released. The line of the run
 that releases an entry warns: HEAD may hold some or all of the tool's private text. Before, the line
-also said to remove the record entry by hand. While the text stays, each run after it says the entry stays released; once the text left, a later run prints nothing.
+also said to remove the record entry by hand. While the text stays, a later run fails with a line that
+says the entry stays released. Once the text left, a later run prints nothing: stdout is empty.
 
 While the file, HEAD's blob or the index holds a text the tool wrote, the record entry stays active.
 So an edit made and undone before the removal is committed leaves the file the tool's. Where HEAD
@@ -128,8 +129,8 @@ untracked file holding the tool's text takes four in all, and five where HEAD is
 has no commit yet). The tool from before this entry takes three there.
 
 Where HEAD holds the
-repository's own file and the text stays, a run takes six. A released entry takes up to three more on
-every run. A gone file takes three where Git does not track the path, and four or five where it does.
+repository's own file and the text stays, the run that releases the entry takes five and a later run
+six. A gone file takes three where Git does not track the path (four where HEAD is unborn), four where HEAD holds the path with the tool's text, and five where only the index tracks it or the entry is released.
 A clone whose folder or `.git` entry is missing takes none.
 
 Known limit: where a repository commits a file identical to a text the tool wrote there, every run
