@@ -263,7 +263,7 @@ The old context cap, `~/.dotlocal/claude/context-cap-percent`, is no longer read
 A background session inherits the process environment of the Claude daemon that started it. Claude
 Code puts a variable that no settings source sets back to the value its process started with. So a
 key an apply removes stays set in a background session until the daemon restarts and the session
-is launched fresh. This was seen on 2026-12-21. An added or changed key is not measured. On 2026-12-21, seats launched after the apply compacted at half the new window with no restart. So one added key seems to have reached them.
+is launched fresh. This was seen on 2026-12-21. An added or changed key is not measured.
 
 When the merged `env` differs from the live file's, the merge prints up to two lines on stderr. No
 line names a value, and no line stops the apply or changes what it writes.

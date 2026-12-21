@@ -121,9 +121,7 @@
 # process started with. So a key this merge removes keeps its old value in every background
 # session, even one launched after the apply, while a daemon started before the apply runs. This
 # was seen on 2026-12-21. Restarting a session alone does not clear it: its next start inherits the
-# same daemon's environment. An added or changed key is not measured. On 2026-12-21, seats launched
-# after the apply compacted at half the new window with no restart. So one added key seems to have
-# reached them.
+# same daemon's environment. An added or changed key is not measured.
 # When the merged env differs from the live one, the script prints up to two lines on stderr, each
 # naming keys and never a value, which can be private:
 #   - Removed keys (a retired key included): the line names them and gives the stop step. The stop

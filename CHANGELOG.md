@@ -46,7 +46,7 @@ An unchanged `env` prints nothing.
 The reason: the Claude daemon starts every background session, and each one inherits the daemon's
 process environment. Claude Code puts a variable that no settings source sets back to the value its
 process started with. So a key an apply removes stays set in a background session until the daemon
-restarts, as was seen on 2026-12-21. Restarting the session alone does not clear it. An added or changed key is not measured. On 2026-12-21, seats launched after the apply compacted at half the new window with no restart. So one added key seems to have reached them.
+restarts, as was seen on 2026-12-21. Restarting the session alone does not clear it. An added or changed key is not measured.
 
 The step is for the person at the machine, to run after the apply has finished. The lines also print
 on `chezmoi diff` and `chezmoi status`, which run this script too, and a restart before the apply

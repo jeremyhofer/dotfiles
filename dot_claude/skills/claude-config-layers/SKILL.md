@@ -198,7 +198,7 @@ daemon. A session launched before the daemon restart keeps the old value until i
 This was seen on 2026-12-21. An apply removed `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`, but a daemon started
 earlier kept it at 50. Every background session then compacted near 190k tokens instead of near 367k.
 
-An added or changed key is different: a settings source sets it. An added or changed key is not measured. On 2026-12-21, seats launched after the apply compacted at half the new window with no restart. So one added key seems to have reached them.
+An added or changed key is different: a settings source sets it. An added or changed key is not measured.
 
 A session must not run the step itself. The step runs outside every Claude session, and the stop
 ends every background session. Hand the step to the person at the machine, to run after the apply
