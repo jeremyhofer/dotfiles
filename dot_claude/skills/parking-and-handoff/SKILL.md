@@ -113,9 +113,9 @@ Each seat has one handoff file, `<handoffs>/<name>.md`. A new handoff replaces i
 handoff there: `references/placing-and-pointers.md`.
 
 **Any other seat stages.** Write the handoff in `$TMPDIR`, never the shared temporary root (`/tmp/claude/`),
-and run `fleet-canonicals stage <seat> <file> [--kind checkpoint]`. The tool puts it in its place and tells the hub, so send nothing,
-unless `stage` prints that its notice failed. Run the check below,
-then end your turn. It copies the draft to
+and run `fleet-canonicals stage <seat> <file> [--kind checkpoint]`. `stage` sends nothing. The hub learns of a park from
+`fleet-wait`, which prints `event staged <file>` for a file staged while it waits. Send the hub a message only where it
+doesn't run `fleet-wait`. Run the check below, then end your turn. `stage` copies the draft to
 `$FLEET_STATE/handoff-staging/` and records the pointer. A refusal means nothing was staged: fix the
 draft and stage again. Where `stage-check` is configured, `stage` refuses a draft that fails the
 handoffs repository's commit gates. It records the draft's "What follows this park" line, and
@@ -192,12 +192,12 @@ says. A requester in `request-any` who has the human's OK passes it with `--huma
 `held:` line (`fleet-canonicals --help`, `presence`). A refused `follow` names the mark's age; ask again once it has ended.
 
 **A refresh is for a seat that keeps working now.** A park at the end of the day, or at the human's
-word to stop, is (2) or (3), never (1). Where the hub acts on parks, `stage` tells it: send
-nothing, unless `stage` prints that its notice failed. Where the human acts on them, or the seat may request its own refresh, open
+word to stop, is (2) or (3), never (1). Where the hub acts on parks, `stage` sends nothing: the hub's
+`fleet-wait` prints `event staged <file>`. Where the human acts on them, or the seat may request its own refresh, open
 `references/refresh-stop-and-close.md`. End that turn on a statement.
 
 - Stage after your last work. A handoff that must change is staged again.
-- If `stage` prints that its notice failed, send the hub the park message.
+- Where the hub doesn't run `fleet-wait`, send it a message that says you parked.
 
 The reason: `references/why.md`, "What follows the park".
 

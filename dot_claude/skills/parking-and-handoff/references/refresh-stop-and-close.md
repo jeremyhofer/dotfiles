@@ -32,8 +32,9 @@ if the tool is unavailable, is in skill `canonical-takeover`.
 
 **Or the park hands it to the hub.** Where the domain's `request-own-verbs` leaves out `refresh` and
 `down` (`fleet-canonicals`' config), a seat outside `request-any` may not request its own refresh or
-stop: the queue refuses it at `request`. Its park's last action is `stage`, which tells the hub. Send
-nothing, unless `stage` prints that its notice failed. The hub follows the "What follows this park"
+stop: the queue refuses it at `request`. Its park's last action is `stage`, which sends nothing. The hub's
+`fleet-wait` prints `event staged <file>`, and that is how the hub learns of the park. Send it a message
+only where it doesn't run `fleet-wait`. The hub follows the "What follows this park"
 line (`fleet-canonicals follow <name>`), and "What follows" says the hub does. Only a seat on `request-any`, the hub itself, requests
 its own, as the next paragraph says.
 
