@@ -155,9 +155,14 @@ upstream is its own name, which the remote does not have yet. A plain `git pull`
 stops instead of merging the default branch, and a plain push goes to its own name or is refused.
 
 Run `fleet-repo clone <name>` again after the first push. A clone that fetches a set of branches
-then fetches this one too. Until the push, `fleet-repo update` reports the branch as having no
-upstream. So does `fleet-repo check` on a bare container. Where that container fetches a set,
-`check` also reports the refspec as missing.
+then fetches this one too.
+
+Until the push, `fleet-repo update` says the branch is "not pushed yet", which is not a failure
+(exit 0). `clone` marks the branch it cuts with `branch.<name>.fleetrepounpushed`. `update` says this
+only for a marked branch that the remote says it lacks, and removes the mark once the branch has its
+upstream. Any other branch with no upstream is still reported, with exit 1. `fleet-repo check` on a
+bare container still reports the unpushed branch as having no upstream. Where that container fetches
+a set, `check` also reports the refspec as missing.
 
 `clone` creates nothing and says why in three cases: it cannot ask the remote, the remote's HEAD
 names no branch, or a fetch fails.

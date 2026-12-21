@@ -1364,6 +1364,52 @@ PATH="$TMP/nofetch:$PATH" FR clone bf > "$TMP/out" 2>&1; rc=$?
 check "bare: a failed fetch of an existing container cuts nothing" \
   '[ "$rc" != 0 ] && ! git --git-dir=bf/.git rev-parse -q --verify refs/heads/fresh >/dev/null && ! grep -q "cut from" "$TMP/out"'
 
+# update, on a branch clone cut and nobody pushed yet: a normal state, so one line that says so and
+# exit 0, since a session launch warns on any other exit. A branch that lost its upstream keeps the
+# repair line and exit 1.
+upd() { FR update --batch --project "$1" --skip-no-url > "$TMP/out" 2>&1; rc=$?; }
+unpushed_line() { grep -q "$1: $2 not pushed yet" "$TMP/out" && ! grep -q -e "repairs" -e "no upstream" "$TMP/out"; }
+lost_line() { grep -q "$1: $2 has no upstream, skipped (fleet-repo clone $3 repairs it)" "$TMP/out" && ! grep -q "not pushed" "$TMP/out"; }
+for o in us u1 ubd uba; do
+  case $o in
+    us) mkorigin $o main; nb_std $o "" fresh; w=$o/.worktrees/fresh; gd=$o ;;
+    u1) mkorigin $o main; nb_std $o "    single_branch: true" fresh; w=$o/.worktrees/fresh; gd=$o ;;
+    ubd) mkorigin $o main; nb_bare $o default fresh; w=$o/fresh; gd=$o ;;
+    uba) mkorigin $o main; nb_bare $o all fresh; w=$o/fresh; gd=$o ;;
+  esac
+  FR clone $o >/dev/null 2>&1
+  upd $o
+  check "update $o: a branch cut and never pushed is 'not pushed yet', exit 0" '[ "$rc" = 0 ] && unpushed_line $w fresh'
+  # pushed: a clone that fetches a set without it has no tracking ref until clone runs again
+  git -C $w commit -q --allow-empty -m work; git -C $w push -q origin fresh >/dev/null 2>&1
+  case $o in
+    u1|ubd)
+      upd $o
+      check "update $o: pushed but not fetched is no longer 'not pushed yet': the repair line, exit 1" \
+        '[ "$rc" = 1 ] && lost_line $w fresh $o'
+      FR clone $o >/dev/null 2>&1 ;;
+  esac
+  upd $o
+  check "update $o: after the push it is updated like any branch" '[ "$rc" = 0 ] && grep -q "$w: fresh already up to date" "$TMP/out"'
+  # only where every branch is fetched: elsewhere the branch's own refspec fails the whole fetch
+  case $o in
+    us|uba)
+      git --git-dir="$TMP/$o.git" update-ref -d refs/heads/fresh
+      git --git-dir=$gd/.git update-ref -d refs/remotes/origin/fresh
+      upd $o
+      check "update $o: a pushed branch whose remote branch is gone has lost its upstream" \
+        '[ "$rc" = 1 ] && lost_line $w fresh $o' ;;
+  esac
+done
+for o in ul ulb; do
+  mkorigin $o main
+  if [ $o = ul ]; then nb_std $o "" fresh; w=$o/.worktrees/fresh; else nb_bare $o default fresh; w=$o/fresh; fi
+  FR clone $o >/dev/null 2>&1
+  git -C $w branch --unset-upstream
+  upd $o
+  check "update $o: a cut branch whose upstream was unset gets the repair line, exit 1" '[ "$rc" = 1 ] && lost_line $w fresh $o'
+done
+
 # a record without the case: branches the remote has are tracked as before, and nothing new is said
 mkorigin nk main; addbranches nk there; nb_std nk "" there
 FR clone nk > "$TMP/out" 2>&1; rc=$?

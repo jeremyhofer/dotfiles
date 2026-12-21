@@ -63,8 +63,10 @@ No private-layer change.
   refused, and a `single_branch` clone was left with a fetch refspec that failed every fetch. A
   re-run removes such a refspec.
 - The new branch's upstream is its own name, so a plain `git pull` in it stops. Run `clone` again
-  after the first push. Until then `update` reports no upstream for the branch and exits 1. `check` on a
-  bare container reports the same, and refspec drift where it fetches a set.
+  after the first push. Until then `update` says the branch is "not pushed yet" and exits 0, so a
+  launch does not warn. `clone` marks the branch in the repository's git config
+  (`branch.<name>.fleetrepounpushed`), and `update` removes the mark once the upstream is there.
+  `check` on a bare container still reports no upstream, and refspec drift where it fetches a set.
 - A branch is cut only when `ls-remote` answers without it. An unreachable remote, a failed fetch or
   a remote HEAD that names no branch creates nothing and says why.
 - Deployed files changed: `private_dot_local/bin/executable_fleet-repo`,

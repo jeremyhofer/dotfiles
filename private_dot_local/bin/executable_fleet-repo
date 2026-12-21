@@ -126,9 +126,11 @@ from the remote's default branch, at the commit the remote has now, says so in o
 and pushes nothing. The branch's upstream is its own name on the remote, which does not exist yet, so
 a plain `git pull` in it stops instead of merging the default branch, and a plain push goes to its own
 name or is refused. It gets no fetch refspec (a refspec for a missing branch fails every fetch;
-one left by an earlier run is removed). Run `clone` again after the first push to fetch it; until
-then `update` reports the branch as having no upstream, and so does `check` on a bare container,
-which also reports the refspec as missing where the container fetches a set. Nothing is guessed:
+one left by an earlier run is removed). Run `clone` again after the first push to fetch it. Until
+the push, `update` says the branch is "not pushed yet" and that is no failure (it knows from
+branch.<name>.fleetrepounpushed, which `clone` sets and `update` removes once the upstream is there,
+and it asks the remote). `check` on a bare container still reports the branch as having no upstream,
+and the refspec as missing where the container fetches a set. Nothing is guessed:
 `clone` asks the remote, and creates nothing, with the reason, when the remote cannot be asked, when
 its HEAD names no branch, or when a fetch fails. A branch the remote has is never cut anew.
 
@@ -149,7 +151,8 @@ WHAT EACH VERB DOES, for a BARE entry
                     operation in progress (merge, rebase, am, cherry-pick, revert, bisect), an
                     index.lock, a detached HEAD, a branch other than the declared one, or
                     commits of its own (diverged); untracked files hold nothing. A hold is a
-                    report, not a failure. Exit 1 only when something failed: a fetch, a missing
+                    report, not a failure, and so is a branch `clone` cut that is not pushed
+                    yet. Exit 1 only when something failed: a fetch, a missing
                     worktree or upstream, a fast-forward git refused. `--all`: every repository
                     `check` examines that is cloned on this machine, in turn; one not cloned here
                     is said and skipped, and one that fails does not stop the rest. `--batch`:
@@ -1256,6 +1259,28 @@ def pin_worktrunk_default():
 
 # ---- a declared branch the remote may not have ----------------------------------------------------
 
+UNPUSHED = "fleetrepounpushed"      # branch.<b>.<this>: cut_branch made <b>, and no update has seen it pushed
+
+
+def branch_config(d, branch, key):
+    """branch.<branch>.<key> of the repository of the work tree at d; "" when unset."""
+    gd = worktree_gitdirs(d)
+    if gd is not None:
+        return config_get(gd[1], "branch", branch, key)
+    return git(["-C", d, "config", "--get", "branch.%s.%s" % (branch, key)], check=False, capture=True,
+               err_null=True)[1].rstrip("\n")
+
+
+def not_pushed_yet(d, branch):
+    """Whether a branch with no usable upstream is one that cut_branch made and nobody has pushed. Its
+    configuration must still be what cut_branch wrote, and the remote itself must say it lacks the
+    branch: a clone that fetches a set has no tracking ref for a pushed one until `clone` runs again."""
+    if (branch_config(d, branch, UNPUSHED) != "true" or branch_config(d, branch, "remote") != "origin"
+            or branch_config(d, branch, "merge") != "refs/heads/" + branch):
+        return False
+    seen = ask_remote(["-C", d], [branch])
+    return seen is not None and branch not in seen[2]
+
 def ask_remote(repo, branches):
     """One `ls-remote` for the remote's HEAD and these branches, as (default branch, its commit, the
     branches of the names asked that the remote has); None when the remote cannot be asked. `repo` is
@@ -1311,6 +1336,8 @@ def cut_branch(repo, b, d):
     # the default one; with this it stops.
     git(repo + ["config", "branch.%s.remote" % b, "origin"])
     git(repo + ["config", "branch.%s.merge" % b, "refs/heads/" + b])
+    # Tells `update` that the missing upstream is expected; it removes this once the upstream is there.
+    git(repo + ["config", "branch.%s.%s" % (b, UNPUSHED), "true"])
     say("worktree %s: branch %s is not on the remote; cut from the remote's default branch %s (nothing pushed)"
         % (d, b, default))
     return True
@@ -1752,8 +1779,14 @@ def update_tree(d, declared):
         out("%s: held: detached HEAD\n" % d)
         return 0
     if not upstream_ok_c(d, branch):
+        if not_pushed_yet(d, branch):
+            out("%s: %s not pushed yet, nothing to update from (skipped)\n" % (d, branch))
+            return 0
         out("%s: %s has no upstream, skipped (fleet-repo clone %s repairs it)\n" % (d, branch, S.PROJECT))
         return 1
+    # It has an upstream now, so losing it later is a fault and not the unpushed state.
+    if branch_config(d, branch, UNPUSHED):
+        git(["-C", d, "config", "--unset-all", "branch.%s.%s" % (branch, UNPUSHED)], check=False)
     ab = ahead_behind(d)
     if ab is None:
         out("%s: %s: git cannot count it against its upstream\n" % (d, branch))

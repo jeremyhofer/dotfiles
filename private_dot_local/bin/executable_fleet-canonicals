@@ -740,7 +740,7 @@ environment:
                           the above unchanged when it was overridden)
   FLEET_CLAUDE_CMD        the claude binary, for launch, rm and resume (default: claude)
   FLEET_REPO_CMD          the fleet-repo run before every launch, wake and fork to bring the seat's
-                          checkout up to date (`update --batch`; default: fleet-repo)
+                          checkout up to date (`update --batch --skip-no-url`; default: fleet-repo)
   FLEET_LAUNCH_ENV        the launch fragment, KEY=VALUE lines exported into every launch, wake and
                           fork when SSH_CONNECTION is unset; a line that is not KEY=VALUE refuses
                           (default ~/.dotlocal/fleet-canonicals/launch.env; absent: nothing)
@@ -6759,7 +6759,7 @@ UPDATE_SECS = 180
 
 def update_checkout(name: str) -> None:
     """Bring the seat's checkout up to date before a session starts in it: `fleet-repo update --batch
-    --project <its project>`, from the seat's launch directory (FLEET_REPO_CMD names another program).
+    --project <its project> --skip-no-url`, from the seat's launch directory (FLEET_REPO_CMD names another program).
     A seat's start is the one moment no session is working in that checkout, so the seat starts on the
     current tree, and a dirty tree it left is held and named rather than moved. --batch, because a
     start from the request queue's service has no one to answer a prompt. It never stops the start:
