@@ -763,7 +763,7 @@ the step above, after the apply has finished. No private layer has to change.
 
 ---
 
-## 2026-12-21 (the nested-data guard closes three gaps, drops its identical-copy pass and starts from `.chezmoiroot`; `pre` runs one pinning test first; move a worktree kept outside a dot folder; ACTION if a private layer's apply wrapper rewrites the guard's lines)
+## 2026-12-21 (the nested-data guard closes three gaps, prints no command where a link is involved, drops its identical-copy pass and starts from `.chezmoiroot`; `pre` runs one pinning test first; move a worktree kept outside a dot folder; ACTION if a private layer's apply wrapper rewrites the guard's lines)
 
 Nothing to do after the apply, unless `pre` now refuses one: see below. **ACTION if a private layer's apply
 wrapper rewrites the guard's lines:** see the paragraph after the next one. A machine that keeps a git
@@ -804,10 +804,14 @@ It fails on an unlisted extension in `.chezmoidata/`. It
 also fails when the first dot-led part below `.chezmoidata/` starts with `.chezmoi` ("not allowed in
 .chezmoidata directory"). Below `.chezmoidata/`, that first dot-led part decides, even ahead of those three folder names.
 
-The advice is to remove the file or folder each line names, and nothing around it.
+Where no link is involved, the advice is to remove the file or folder each line names, and nothing around it.
+Where any link of the checkout reaches the nested data, the guard prints no command. It names the data and
+each such link, and says that a session works out the step and that nothing was changed.
 
-A line for a link prints `unlink <path>`, with no trailing slash, outside a worktree or clone. On GNU `rm`, `rm -r <link>/` fails with
-"Not a directory" after it has emptied the folder the link points to. A finding below a folder with
+Why: each step worked out for links lost data in some shape of them. A wrong command can lose data, and a
+refusal with no command cannot.
+
+A finding below a folder with
 a `.git` entry (a linked worktree or a clone) says so. The line says that folder has to leave the source tree.
 A worktree is moved with `git worktree move`.
 
@@ -827,9 +831,8 @@ any finding. The guard refuses by name, and a finding may be ignored by chezmoi,
 render. Give no "make it match" for any finding. A copy with the same bytes is refused too, so matching the
 checkout clears nothing.
 
-For a link it would mean editing the target outside the source tree. For a
-link, the line's own step is the whole instruction: the `unlink` it prints, or a checkout's move. Do not turn a link line into "delete" of
-the path below the link. The line already says that the move of a worktree or clone is the user's, and how.
+Where the lines end with "A link is involved, so no command is printed", add no step for any of them. An
+`unlink`, a move, a copy or a removal can each lose what a link reads.
 
 The forms:
 
@@ -850,55 +853,30 @@ The forms:
   pipe named `.chezmoidata.txt`, or `.chezmoidata/.hidden`, exits 0. Opening a named pipe would hang the
   check, and so the apply.
 - A `.chezmoidata` below the root that is a symlink to a folder. Measured with `chezmoi cat`: the data
-  under the link replaces the root's. The guard lists the link on one line, with its target. The
-  advice is to remove the link with `unlink`, never the folder it points to.
-
-  A path through the link, or
-  the link with a trailing slash, removed with `rm -r`, deletes the target's files. A second link to the same folder is listed too. A link with no
+  under the link replaces the root's. The guard lists the link on one line, with its target. A second link
+  to the same folder is listed too. A link with no
   target exits 2. So does a dangling link, a mode-000 file or a mode-000 folder inside a
   `.chezmoidata/` folder, real or linked. So does a mode-000 plain folder. Chezmoi fails on each.
 
   The
-  message for one below a linked folder names the link, never a path through it. It gives the link's
-  `unlink` command, or a checkout's move step. A `.chezmoidata.<format>` that is a folder, or links to one, is a finding too (chezmoi
+  message for one below a linked folder names the link, never a path through it, and prints no command. A `.chezmoidata.<format>` that is a folder, or links to one, is a finding too (chezmoi
   fails: "is a directory"). A symlinked subfolder inside a real `.chezmoidata/`, and a plain symlinked
   folder holding data, are not read, so the guard leaves them.
 
 What else changed:
 
-- A link's target is held back, so no printed step can empty it. That covers a `.chezmoidata` link, a
-  data-named link, and a `.chezmoi*` link in a data folder. It covers the links a `holds:` list stands
-  for. It covers the source root's own link, listed below. The target may be a file or a folder, and
-  includes each further link its path goes through.
-- No finding at or below a held target is printed. Nor is a folder whose removal would take one. The
-  link's line stands, and the rest is listed by the run after its step. Both runs block the apply.
-- A link's line may add "Re-run after the unlink:". It then says that the target "may hold findings of
-  its own", or "is a finding of its own". A `.chezmoidata` link to a folder of the tree has a line even
-  when nothing below it is a finding. Chezmoi can still fail on what it holds.
-- Links that hold each other are printed together, or nothing would be listed. Two links into each
-  other's folders are one example. A link's step removes no file.
-- The source root's own data can be a link too. That is a `.chezmoidata.<format>` file, the
-  `.chezmoidata/` folder, or a link inside that folder. The guard had listed a nested target of such a
-  link to remove, which loses the root's data. It now holds that target back and prints a new line.
-
-  The line names the link and its target, and says to keep the target. It prints one step that loses no
-  data. The step moves the target to where the link is, or copies it there when a move is unsafe.
-  After a copy, the next runs can list the old files. A link that chezmoi reads no data through gets
-  an `unlink`.
-
-  A root link is a valid setup when nothing at or below its target is a finding. It then gets no line.
-  Measured on chezmoi 2.74.2: it reads a root link in all five formats, a root folder link, and a file
-  link inside the folder. It reads no folder link and no dot-named link inside the folder.
-- Any other link of the checkout that reaches nested data holds it back too. That covers a link in
-  `.chezmoitemplates/`, one at `.chezmoiignore`, and a shortcut to a folder. The rule keeps no list of
-  names. The guard had listed the data to remove, which loses what the link reads.
-
-  The line keeps what the link reads. A link to a file or a `.chezmoidata/` folder is moved or copied
-  into place. A link to a folder that holds more than data gets a rename to a dot name, and the line
-  says what to repair. Some lines have no step and say why, such as a link inside a git worktree.
-- Some data files have the same bytes as a file outside the nested data. Their line now names that
-  file: "X holds a copy of this data".
+- When there is nested data, the guard looks at every link of the checkout. It keeps no list of names: a
+  template, the ignore list, a deployed file and the source root's own data link count the same.
+- A link reaches the data when it ends at it, at a folder above it, or at a folder that holds such a link.
+  A chain of links counts, and so does a path that leaves the checkout and comes back.
+- Some steps take a whole folder: a data-named folder, or a worktree or clone that has to move. A link into
+  that folder, or one that passes through it, then counts too.
+- One such link takes the commands away from every line of the run, also from data that no link reaches.
+- The guard cannot rule out some links, and refuses the same way. They are a loop, a path it may not read, a
+  path through `/proc`, and a link to a folder outside the checkout. A folder it cannot list counts too.
 - The guard does not see a link from outside the checkout, or a path written in a file.
+- A link to nothing the guard refuses is a valid setup and gets no line. Measured on chezmoi 2.74.2: it reads a
+  root link in all five formats, a root folder link, and a file link inside the folder.
 - An empty folder whose name starts with `.chezmoi`, inside a `.chezmoidata/` folder, is a finding.
   That holds for a real folder and one reached through a link, at any depth. A folder that holds a file
   keeps the one line of that file.
@@ -906,9 +884,6 @@ What else changed:
   `.chezmoidata/.chezmoidata.yaml/` and on `.chezmoidata/.chezmoifoo/`, empty or not. The guard had
   exited 0. A plain dot folder ahead of the name hides it from chezmoi (exit 0), so the guard passes
   `.chezmoidata/.hid/.chezmoifoo/`.
-- A link line inside a git worktree or clone no longer says to `unlink` the link. It gives the checkout's
-  step: the folder leaves the source tree, moved by the user, and no file in it is deleted. The re-run
-  note then says "after the move". So does the exit 2 message for something unreadable below such a link.
 - A name counts as data only when it is exactly `.chezmoidata.<format>`. Measured on chezmoi 2.74.2 with
   `chezmoi cat`: `.chezmoidata.foo.yaml` reads as nothing, as a file, a folder or a link to a folder.
   `.chezmoidata.yaml` as a folder fails ("is a directory"), and as a file it is read. A folder named

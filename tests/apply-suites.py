@@ -25,7 +25,8 @@
                                                one per line, under ROOT (default: this source tree); exit 1
                                                when there is one, 0 when none, 2 when it cannot
                                                answer. Tests nothing. dotfiles-apply runs it on each
-                                               machine before an apply.
+                                               machine before an apply. Where a link reaches
+                                               the data, it names both and prints no command.
 
 `pre` ORDER. The skip switch skips everything. Then the nested-data guard (refuses). Then, with chezmoi
 and python3 on the hook's PATH, tests/test-chezmoi-skips-worktrees.py in its `--plain` mode, which needs
@@ -1111,16 +1112,15 @@ def is_data_format_name(name: str) -> bool:
     p = Path(name)
     return p.stem == ".chezmoidata" and p.suffix in DATA_FORMATS
 NOT_ALLOWED_IN = (".chezmoiexternals", ".chezmoiscripts", ".chezmoitemplates")
-RERUN_AFTER_UNLINK = "Re-run after the unlink: the folder it points to may hold findings of its own."
-RERUN_AFTER_UNLINK_FILE = "Re-run after the unlink: the file it points to is a finding of its own."
-RERUN_AFTER_UNLINK_DIR = "Re-run after the unlink: the folder it points to is a finding of its own."
 # No word on what chezmoi does with one: measured on v2.74.2, it differs by kind (exit 1 for a pipe in a
 # `.chezmoidata/` folder under a name with no leading dot, a hang for a pipe with a data name (`.chezmoidata.yaml`,
 # below `node_modules` too), exit 0 for `.chezmoidata.txt` or a dot name in `.chezmoidata/`), and
 # tests/test-nested-data-cli.py repeats each measurement.
 NOT_REGULAR = "not a regular file, so the guard did not open it"
-UNLINK_HOW = ("remove the link itself with `unlink %s`, never its target and never with a trailing slash"
-              " (`rm -r` on a path with one follows the link and empties the folder it points to)")
+# The last line of a refusal with a link in it. Each earlier attempt to work out a step for links lost data in
+# some shape of them (tests/test-nested-data-cli.py keeps 15), and a refusal with no command cannot.
+LINK_REFUSAL = ("A link is involved, so no command is printed: a wrong step could lose what a link reads. A session"
+                " works out the step. Nothing was changed; leave the data and the links as they are until then.")
 
 
 def chezmoi_reading(rel: Path) -> str:
@@ -1156,370 +1156,169 @@ CLONE_MOVE = ("move the clone's folder out of the source tree: the user's to do,
               " do not move it yourself and do not delete files from it")
 
 
+def checkout_of(src: Path, rel: Path) -> Path | None:
+    """The nearest folder above `rel` that holds a `.git` entry (a linked worktree has a `.git` file, a clone a
+    `.git` folder), relative to `src`, else None. It tests the entry, not git, so a machine without git gets
+    the note too."""
+    return next((p for p in rel.parents if p != Path(".") and os.path.lexists(src / p / ".git")), None)
+
+
 def checkout_note(src: Path, rel: Path) -> str:
-    """"; it sits in a git worktree or clone at <folder>: ..." for a finding below a folder that holds a
-    `.git` entry (a linked worktree has a `.git` file, a clone a `.git` folder), else "". A worktree is
-    moved with `git worktree move`; git refuses that for a clone, whose folder is moved as a plain folder.
-    It tests the entry, not git, so a machine without git gets the note too."""
-    for parent in rel.parents:
-        if parent != Path(".") and os.path.lexists(src / parent / ".git"):
-            how = WORKTREE_MOVE if (src / parent / ".git").is_file() else CLONE_MOVE
-            return f"; it sits in a git worktree or clone at {parent}: {how}"
-    return ""
+    """"; it sits in a git worktree or clone at <folder>: ..." for a finding below another checkout, else "". A
+    worktree is moved with `git worktree move`; git refuses that for a clone, whose folder is moved as a plain
+    folder."""
+    parent = checkout_of(src, rel)
+    if parent is None:
+        return ""
+    how = WORKTREE_MOVE if (src / parent / ".git").is_file() else CLONE_MOVE
+    return f"; it sits in a git worktree or clone at {parent}: {how}"
 
 
-def link_step(src: Path, rel: Path) -> str:
-    """The unlink step of a link's line, or "" for a link inside another checkout: there the checkout's own
-    note (checkout_note) is the whole step, since an unlink would edit a branch's files the note forbids."""
-    return "" if checkout_note(src, rel) else UNLINK_HOW % shlex.quote(str(rel))
+def checkout_place(src: Path, rel: Path) -> str:
+    """checkout_note without its step, for a refusal that prints none."""
+    parent = checkout_of(src, rel)
+    return "" if parent is None else f"; it sits in a git worktree or clone at {parent}"
 
 
-def rerun_text(src: Path, rel: Path, text: str) -> str:
-    """A re-run note names the step it follows: the unlink, or, inside another checkout, the move."""
-    return text.replace("the unlink", "the move") if checkout_note(src, rel) else text
+def lstat_or_none(path: Path) -> os.stat_result | None:
+    """What is at `path` itself, or None when nothing is. Any other error (no permission) is raised: it says
+    nothing about what is there."""
+    try:
+        return os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
 
 
-def identity(path: Path, follow: bool = True) -> tuple:
-    """(device, inode) of what is at `path`, or with `follow` false of the entry itself. Two spellings of
-    one file (another case, on a filesystem that ignores it) give one identity."""
-    s = os.stat(path) if follow else os.lstat(path)
-    return (s.st_dev, s.st_ino)
-
-
-def link_path(link: Path) -> list:
-    """What the target of `link` covers: each further link its text goes through, then the file or folder it
-    ends at, each as a path whose folders are no links. A chain's middle link and a link inside the path are
-    in it, so removing one of them is held back like removing the end."""
+def link_path(link: Path) -> tuple:
+    """(chain, passed) for the target of `link`. `chain` is each further link its text goes through, then the file
+    or folder it ends at; `passed` is each folder the text goes through, one it leaves again with `..` included.
+    A target that is missing is followed by its text. OSError when the path cannot be told: a loop, a folder with
+    no permission, or a path below /proc, whose links differ for each process."""
     cur = Path(os.path.realpath(link.parent))
     todo = list(Path(os.readlink(link)).parts)
-    covered = []
+    chain, passed = [], []
     while todo:
         part = todo.pop(0)
         if part == "..":
             cur = cur.parent
             continue
         step = cur / part  # an absolute text's first part, "/", replaces `cur`
-        if not os.path.islink(step):
+        if step == Path("/proc"):
+            raise OSError(errno.EINVAL, "its path goes through /proc")
+        info = lstat_or_none(step)
+        if info is None or not stat.S_ISLNK(info.st_mode):
+            passed.append(step)
             cur = step
             continue
-        if len(covered) >= 40:
-            raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), str(link))
-        covered.append(step)
+        if len(chain) >= 40:
+            raise OSError(errno.ELOOP, os.strerror(errno.ELOOP))
+        chain.append(step)
         todo[:0] = Path(os.readlink(step)).parts
-    return covered + [cur]
+    return chain + [cur], passed
 
 
 class Finding:
-    """One line of the guard's output. `at` is what the line's step acts on; `tree` says the step removes a
-    folder with what is in it; `links` are the links the line stands for, whose targets it holds back.
-    `root` marks a link whose line waits until it holds another finding back: the source root's own data
-    (root_data_links), or with `outside` any other link that reaches nested data (outside_links). `read`
-    says that something can read through it."""
+    """One nested data file, folder or link: `at`, and `text`, its line up to the closing bracket. `tree` says that
+    the line's step removes a folder with what is in it. `ends` is what one that is a link leads to: its target,
+    and for a linked data folder also each file on its line (`entries`, None for any other finding)."""
 
-    def __init__(self, at: Path, text: str = "", tree: bool = False, links: tuple = (),
-                 root: bool = False, read: bool = False, outside: bool = False):
-        self.at, self.text, self.tree, self.links = at, text, tree, list(links)
-        self.root, self.read, self.outside = root, read, outside
+    def __init__(self, at: Path, text: str, tree: bool = False, ends: tuple = (),
+                 entries: list | None = None):
+        self.at, self.text, self.tree, self.ends, self.entries = at, text, tree, list(ends), entries
 
 
-def root_data_links(src: Path) -> list:
-    """[(link, read)] for each symlink that is the source root's own data: `.chezmoidata.<format>`, a
-    `.chezmoidata` folder, and every link inside that folder, real or linked. `read` is false where
-    chezmoi reads no data through the link (measured on v2.74.2): a format name that leads to a folder
-    (it fails), `.chezmoidata` that leads to a file, and inside the folder a link to a folder or a
-    dot-led path. A link with no target that can be reached is left out: it covers nothing."""
-    out = []
-    data = src / ".chezmoidata"
-    for p in sorted(src.iterdir()):
-        if p.is_symlink() and (p == data or is_data_format_name(p.name)) and os.path.exists(p):
-            out.append((p, p.is_dir() == (p == data)))
-    # A folder that holds the source is not walked: its link holds the whole tree already.
-    if data.is_dir() and not Path(os.path.realpath(src)).is_relative_to(os.path.realpath(data)):
-        def raise_it(e: OSError) -> None:
-            raise e
-
-        for dirpath, dirnames, filenames in os.walk(data, onerror=raise_it):
-            dirnames.sort()
-            for name in sorted(dirnames + filenames):
-                p = Path(dirpath) / name
-                if p.is_symlink() and os.path.exists(p):
-                    out.append((p, not p.is_dir() and chezmoi_reading(p.relative_to(src)) == "read"))
-    return out
-
-
-def tree_entries(root: Path) -> tuple:
-    """(links, files) of every folder below `root`, dot folders, `.git` and other checkouts included, with no
-    link followed. `files` is [(folder, names)]. A folder that cannot be listed is passed over: the walk of
-    what an apply reads fails on its own for one that matters."""
-    links, files, todo = [], [], [str(root)]
+def tree_links(root: Path) -> tuple:
+    """(links, unlisted): every symlink below `root`, dot folders, `.git` and other checkouts included, with none
+    followed, and every folder that could not be listed."""
+    links, unlisted, todo = [], [], [str(root)]
     while todo:
         here = todo.pop()
         try:
             with os.scandir(here) as it:  # an entry's kind comes with the listing: no call for each file
-                entries = list(it)
+                for e in it:
+                    if e.is_symlink():
+                        links.append(Path(e.path))
+                    elif e.is_dir(follow_symlinks=False):
+                        todo.append(e.path)
         except OSError:
-            continue
-        names = []
-        for e in entries:
-            if e.is_symlink():
-                links.append(Path(e.path))
-            if e.is_dir(follow_symlinks=False):
-                todo.append(e.path)
-            else:
-                names.append(e.name)
-        files.append((here, names))
-    return sorted(links), files
+            unlisted.append(Path(here))
+    return sorted(links), sorted(unlisted)
 
 
-def reached(chain: list) -> tuple:
-    """(identities of what a link_path covers, identities of every folder above those)."""
-    return ({identity(p, False) for p in chain}, {identity(a) for p in chain for a in p.parents})
+def link_lines(root: Path, src: Path, found: list) -> list:
+    """A line for each link of the checkout that is no finding itself and that reaches a finding, or that the guard
+    cannot rule out. Any link counts, whatever its name or place. Empty when no link has to do with the findings.
 
+    A link reaches a finding when it ends at it or at a folder above it, goes through it, or ends at a folder that
+    holds another such link. Where the finding's own step takes a whole folder (a data-named folder, or the
+    worktree or clone it sits in), a link that ends in that folder or passes through it counts too, and so does
+    a link that sits in a data-named folder. A link that stays inside the worktree or clone moves with it.
 
-def covers(reach: tuple, finding: Finding, ids: set) -> bool:
-    """Whether a link with that `reached` holds the finding: it reaches it or a folder above it (`ids`), or
-    the finding's step removes a folder that the link reaches into."""
-    own = identity(finding.at, False)
-    return bool(reach[0] & ids) or (finding.tree and own in reach[1])
+    The guard cannot rule out a link whose path it cannot follow, one to a folder outside the checkout (a link
+    in there may lead back), and a folder it cannot list."""
+    ids: dict = {}
 
+    def own(path: Path) -> set:
+        """The identity of the entry at `path`, not followed; empty when nothing is there."""
+        info = lstat_or_none(path)
+        return set() if info is None else {(info.st_dev, info.st_ino)}
 
-def finding_ids(finding: Finding, known: dict) -> set:
-    """The identities of the finding and of every folder above it."""
-    folder = finding.at.parent
-    if folder not in known:
-        known[folder] = {identity(a) for a in (folder, *folder.parents)}
-    return known[folder] | {identity(finding.at, False)}
+    def folders(path: Path) -> set:
+        """The identities of `path`, a folder, and of every folder above it."""
+        if path not in ids:
+            ids[path] = own(path) | (folders(path.parent) if path.parent != path else set())
+        return ids[path]
 
-
-def outside_links(links: list, found: list) -> list:
-    """A Finding for each link of the checkout that reaches nested data and is no finding itself. Any link
-    counts, whatever its name or place: a template, the ignore list, a script, a deployed file, a shortcut to a
-    folder. A link with no target that can be reached (a loop, a dangling one) reaches nothing."""
-    own = {identity(k, False) for f in found for k in f.links}
-    known: dict = {}
-    targets = [(f, finding_ids(f, known)) for f in found if not f.root]
-    out = []
-    for link in links:
-        if not os.path.exists(link) or identity(link, False) in own:
-            continue
-        reach = reached(link_path(link))
-        if any(covers(reach, f, ids) for f, ids in targets):
-            out.append(Finding(link, links=[link], root=True, read=True, outside=True))
-    return out
-
-
-def data_part(name: str) -> bool:
-    return name == ".chezmoidata" or name.startswith(".chezmoidata.")
-
-
-def data_items(end: Path, found: list) -> list:
-    """The outermost data-named file or folder of each finding below `end`."""
-    items = []
+    held: set = set()    # the findings and every folder above them
+    taken: set = set()   # the folders a step removes
+    moved: set = set()   # the worktrees and clones a step moves
+    listed: set = set()  # the links that are findings
     for f in found:
-        if f.root or not f.at.is_relative_to(end):
+        held |= own(f.at) | folders(f.at.parent)
+        if f.tree:
+            taken |= own(f.at)
+        if f.ends:
+            listed |= own(f.at)
+        for end in f.ends:
+            held |= folders(end)
+            if not root.is_relative_to(end):
+                taken |= own(end)
+        checkout = checkout_of(src, f.at.relative_to(src))
+        if checkout is not None:
+            moved |= own(src / checkout)
+
+    links, unlisted = tree_links(root)
+    out, clear = {}, []
+    for link in links:
+        if own(link) <= listed:
             continue
-        parts = f.at.relative_to(end).parts
-        at = next((i for i, p in enumerate(parts) if data_part(p)), None)
-        if at is not None and end.joinpath(*parts[:at + 1]) not in items:
-            items.append(end.joinpath(*parts[:at + 1]))
-    return items
-
-
-def data_folder(src: Path, end: Path) -> bool:
-    """Whether `end` is a data-named folder below the source root, or a folder inside one."""
-    real = Path(os.path.realpath(src))
-    return end.is_relative_to(real) and any(data_part(p) for p in end.relative_to(real).parts)
-
-
-def rename_line(src: Path, root: Path, finding: Finding, end: Path, head: str, items: list, chains: list) -> str:
-    """The line of a link to a folder that holds more than data. A copy of the folder would copy the data
-    names with it, so the step renames each data file or folder to a dot name, which no apply reads, and says
-    what to repair. It waits while a link to a file, or one that is a finding, reaches the same data: that
-    link's line comes first, since a rename would leave it without a target."""
-    link = finding.at
-    rel = os.path.relpath(link, src)
-    for item in items:
-        note = checkout_note(root, item.relative_to(root)) if item.is_relative_to(root) else ""
-        if note:
-            return head + note + ")"
-    blockers, others = [], []
-    for other, f, chain in chains:
-        inside = next((i for i in items if other.is_relative_to(i)), None)
-        last = chain[-1]
-        if other == link or not any(p.is_relative_to(i) or p == last and last.is_dir() and i.is_relative_to(last)
-                                    for p in chain for i in items if i != inside):
-            continue
-        # Another link to such a folder waits for nothing: two of them would wait for each other.
-        to_repoint = inside is not None or f.outside and last.is_dir() and not data_folder(src, last)
-        (others if to_repoint else blockers).append(os.path.relpath(other, src))
-    if blockers:
-        return head + f". Do the lines of these links first, then run again: {', '.join(sorted(blockers))})"
-    renames = []
-    for item in items:
-        new = item.parent / (".kept-" + item.name.lstrip("."))
-        while os.path.lexists(new):
-            new = new.parent / (new.name + "-2")
-        renames.append((item, new))
-    step = " && ".join(f"mv -- {shlex.quote(os.path.relpath(a, src))} {shlex.quote(os.path.relpath(b, src))}"
-                       for a, b in renames)
-    repair = ", ".join(f"{rel}/{a.relative_to(end)} is then {rel}/{b.relative_to(end)}" for a, b in renames)
-    also = f". Repoint {', '.join(sorted(others))} too, which reached the same data" if others else ""
-    return head + (". It reaches a folder that holds more than data, so nothing is copied. To end this, give the"
-                   f" data a name that chezmoi does not read: `{step}`. Then repair what reads it through this"
-                   f" link: {repair}{also})")
-
-
-def root_link_line(src: Path, root: Path, finding: Finding, chain: list, found: list, chains: list) -> str:
-    """The line of a root data link, or of another link from outside the data (Finding.outside), that holds
-    something back: the link, its target, and the one step that ends it. `chain` is its link_path, `chains`
-    [(link, finding, link_path)] of every link the guard knows, and `root` the checkout. The step moves the
-    target into the link's place only where that takes data alone and leaves no known link dangling;
-    otherwise it copies, and the old files are listed by the runs after it. rename_line is the step for a link
-    to a folder that holds more than data. Each link's name is relative to the source root."""
-    real_src = Path(os.path.realpath(src))
-    link, end = finding.at, chain[-1]
-    rel = os.path.relpath(link, src)
-    name = shlex.quote(rel)
-    what = "reaches nested data" if finding.outside else "is data of the source root itself"
-    head = f"{rel} -> {end} (a link that {what}: keep its target, remove nothing at or below it"
-    note = checkout_note(root, link.relative_to(root)) if finding.outside else ""
-    if note:
-        return head + note + ")"
-    above = Path(os.path.realpath(link.parent)).is_relative_to(end)
-    stray = finding.outside and link.is_relative_to(src) and any(data_part(p) for p in link.relative_to(src).parts)
-    special = finding.outside and not (end.is_dir() or end.is_file())
-    if not finding.read or above or special or stray:
-        why = ("It sits inside nested data itself" if stray
-               else "It points at a folder it sits in" if finding.outside and above
-               else "Its target is no regular file or folder" if special else "chezmoi reads no data through it")
-        own = identity(link, False)
-        through = sorted(os.path.relpath(other, src) for other, f, c in chains
-                         if f.root and other != link and any(identity(p, False) == own for p in c[:-1]))
-        if through:
-            return head + f". Other links go through it: do their lines first, then run again: {', '.join(through)})"
-        return head + f" while the link is there. {why}, so {UNLINK_HOW % name})"
-    if finding.outside and end.is_dir():
-        if data_folder(src, end):
-            # A copy would copy those names into the link's place, and both would be listed as stray data.
-            if any(data_part(n) for _, ds, fs in os.walk(end) for n in ds + fs):
-                return head + (". It reaches data that holds data-named files of its own, so no step is safe to"
-                               " print: copy what you need and repoint the link by hand)")
-        elif data_items(end, found):
-            return rename_line(src, root, finding, end, head, data_items(end, found), chains)
-    head += ". "
-
-    def moves() -> bool:
-        direct_in_tree = len(chain) == 1 and end.is_relative_to(real_src)
-        if not direct_in_tree or not Path(os.path.realpath(link.parent)).is_relative_to(real_src):
-            return False
-        inner = end.relative_to(real_src)
-        if checkout_note(src, inner / "x"):
-            return False
-        if any(p.is_relative_to(end) or end.is_relative_to(p)
-               for other, _, c in chains if other != link for p in c):
-            return False
-        # A file that gets here is a finding itself or sits in a folder that is one. A folder has to be a data
-        # folder, since any other may hold more than data, and hold no link, which a move could break.
-        return not end.is_dir() or end.name == ".chezmoidata" and not any(
-            os.path.islink(os.path.join(d, n)) for d, ds, fs in os.walk(end) for n in ds + fs)
-
-    if moves():
-        target = shlex.quote(str(end.relative_to(real_src)))
-        return head + f"To end this, move the target to where the link is: `unlink {name} && mv -- {target} {name}`)"
-    spare = rel + ".copy"
-    while os.path.lexists(src / spare):
-        spare += ".copy"
-    copy = shlex.quote(spare)
-    return head + (f"To end this, put a copy where the link is: `cp -RL {name} {copy} && unlink {name}"
-                   f" && mv -- {copy} {name}`. Then run again: the old files can be listed, and {rel} then holds"
-                   " a copy of their data)")
-
-
-def with_copies(src: Path, root: Path, printed: list, found: list, files: list) -> dict:
-    """{finding: path} for each printed plain file whose bytes a file outside the nested data also holds, so
-    that its line can say the data stays there; a copy step leaves such a file. The root's own data is named
-    before any other. A file in a `.git` folder, another checkout or `node_modules` is not named: none of them
-    is the checkout's to keep."""
-    wanted = {}
-    for f in printed:
-        if not f.links and not f.tree and not f.root and f.at.is_file() and f.at.stat().st_size:
-            wanted.setdefault(f.at.stat().st_size, []).append(f)
-    if not wanted:
-        return {}
-    listed = {identity(f.at, False) for f in found if not f.root}
-    real_src = Path(os.path.realpath(src))
-    out: dict = {}
-    candidates = []
-    for here, names in files:
-        folder = Path(here)
-        parts = folder.relative_to(root).parts
-        if ".git" in parts or "node_modules" in parts or (parts and checkout_note(root, Path(*parts, "x"))):
-            continue
-        inner = folder.relative_to(real_src).parts if folder.is_relative_to(real_src) else ()
-        for n in names:
-            path = (*inner, n)
-            at = next((i for i, p in enumerate(path) if data_part(p)), None)
-            if at in (None, 0):  # not data by name, or the root's own
-                candidates.append((at is None, os.path.relpath(folder / n, src), folder / n))
-    for _, rel, path in sorted(candidates):
+        name = os.path.relpath(link, src)
         try:
-            info = os.lstat(path)
-            if not stat.S_ISREG(info.st_mode) or info.st_size not in wanted or identity(path) in listed:
-                continue
-            data = path.read_bytes()
-            for f in wanted[info.st_size]:
-                if f not in out and f.at.read_bytes() == data:
-                    out[f] = rel
-        except OSError:
-            continue  # a file that cannot be read is not one to promise
-    return out
-
-
-def printed_findings(found: list) -> list:
-    """The findings to print: the one hold-back rule. Every link a line stands for holds its target
-    (link_path), a file or a folder. A finding at or below a held target, or whose step removes a folder
-    with a held target in it, is left to a later run, so that no line tells the reader to touch what another
-    line calls "never its target". Links that hold each other (a link to a folder above it, or two into each
-    other's folders) would leave no line at all, so they are printed together unless a link outside their
-    circle holds one of them: a link's step is its `unlink`, which removes no file. So something is always
-    printed while anything is held. A root data link or a link from outside the data (Finding.root) is a
-    line only while it holds some other finding back: it then holds that finding in every case, since
-    removing it loses what is read through the link, and it waits only for a link that is neither. Returns
-    [(finding, chain)], chain the link_path of a single link."""
-    chains = [[link_path(k) for k in f.links] for f in found]
-    reach = [reached([p for c in cs for p in c]) for cs in chains]
-    known: dict = {}
-    holders = []
-    for j, f in enumerate(found):
-        ids = finding_ids(f, known)
-        # A link that goes through a root link (data or outside) does not wait for it: its `unlink` takes nothing that
-        # the root link does not reach by itself, and the root link's step could leave it without a target.
-        own = identity(f.at, False) if f.links and not f.tree and not f.root else None
-        holders.append({i for i, h in enumerate(reach) if i != j and covers(h, f, ids)
-                        and not (found[i].root and own and identity(found[i].at, False)
-                                 in {identity(p, False) for c in chains[j] for p in c})})
-
-    roots = {j for j, f in enumerate(found) if f.root}
-    others = [j for j in range(len(found)) if j not in roots]
-    root_held = {j for j in others if holders[j] & roots}
-
-    def all_holders(j: int) -> set:
-        seen, todo = set(), [j]
-        while todo:
-            for i in holders[todo.pop()] - roots - seen:
-                seen.add(i)
-                todo.append(i)
-        return seen
-
-    closure = {i: all_holders(i) for i in others if found[i].links}
-    useful = {r for r in roots if any(r in holders[j] for j in others)}
-    printed = {r for r in useful if holders[r] - roots <= root_held}
-    for j in others:
-        if j not in root_held and (all(j in closure[i] for i in closure[j]) if found[j].links else not holders[j]):
-            printed.add(j)
-    if others and not printed:  # never exit 0 over a finding, nor exit 1 with no line
-        printed = useful or set(others)
-    return [(f, chains[j][0] if chains[j] else []) for j, f in enumerate(found) if j in printed]
+            chain, passed = link_path(link)
+            ends = set().union(*(own(p) for p in chain))
+            through = set().union(*(folders(p) for p in (*chain, *passed)))
+            above = folders(link.parent)
+            if ends & held or (through | above) & taken or through & (moved - above):
+                out[link] = f"{name} -> {chain[-1]} (a link that reaches the nested data)"
+            elif chain[-1].is_dir() and not chain[-1].is_relative_to(root):
+                out[link] = (f"{name} -> {chain[-1]} (a link to a folder outside the checkout: the guard cannot tell"
+                             " whether it leads back to the nested data)")
+            else:
+                clear.append((link, name, chain[-1], ends))
+        except OSError as e:
+            out[link] = (f"{name} (a link: the guard cannot tell whether it reaches the nested data:"
+                         f" {e.strerror})")
+    # A link to a folder reads through each link in that folder.
+    todo = list(out)
+    while todo:
+        above = own(todo[0]) | folders(todo.pop(0).parent)
+        for item in [c for c in clear if c[3] & above]:
+            clear.remove(item)
+            out[item[0]] = f"{item[1]} -> {item[2]} (a link that reaches the nested data through another link)"
+            todo.append(item[0])
+    return [out[k] for k in sorted(out)] + [
+        f"{os.path.relpath(d, src)} (a folder the guard cannot list, so a link in it may reach the nested data)"
+        for d in unlisted]
 
 
 def shadowing_data(root: Path) -> list:
@@ -1546,9 +1345,8 @@ def shadowing_data(root: Path) -> list:
     reads `chezmoi data` for `trustCheck`; that key is config data no `.chezmoidata` sets, and the
     check it gates is advisory. docs/reference/private-layer.md shows a hand-run `chezmoi
     execute-template` of the start file from the checkout; its output takes a differing worktree's
-    data. Every nested data file an apply reads is reported, in this run or in a later one (printed_findings),
-    one that matches the root's file at the same relative path byte for byte included: such a twin was
-    measured to change an apply's result
+    data. Every nested data file an apply reads is reported, one that matches the root's file at the
+    same relative path byte for byte included: such a twin was measured to change an apply's result
     (the root's `.chezmoidata.yaml` against its `.chezmoidata/` folder, and two files inside the
     root's `.chezmoidata/`), so the root's own copy gives no reason to pass it. The reason in each line says whether
     the root has the file, has it with other bytes, or has it with the same bytes; for the same bytes
@@ -1566,36 +1364,21 @@ def shadowing_data(root: Path) -> list:
     worktree is moved with `git worktree move`, in a terminal of the user's own; git refuses that for a
     clone, so a clone's line says to move the clone's folder as a plain folder, with no git command.
 
-    A link inside a git worktree or clone gets the checkout's step (checkout_note) and no unlink: removing
-    the link would edit a branch's files that step says not to touch (link_step).
+    A step is printed only where no link is involved. When a finding is a link, or any link of the checkout
+    reaches one (link_lines), the lines name the data and each such link, print no command for any finding of
+    the run, and end with LINK_REFUSAL. The same goes for a link that the guard cannot rule out: one whose path
+    it cannot follow, one to a folder outside the checkout, or a folder it cannot list. The walk for links covers
+    every folder of the checkout, and is made only when there is a finding.
+    Not seen: a link from outside the checkout into it, a path written in a file (an `include`, or the text of a
+    `symlink_` source file), and what a program does with a path it builds itself.
 
-    A link is removed with `unlink <path>`, and its line prints that command (UNLINK_HOW): `rm -r
-    <link>/` with a trailing slash follows the link and empties the folder it points to (measured with
-    GNU rm 9.12: "Not a directory", the target emptied, the link left; the test pins it on Linux). A
-    `.chezmoidata` below the root that is a symlink to a folder is followed, and its files are
-    listed on one line that names the link, not a path through it: `sub/.chezmoidata -> <target> (a
-    link to a folder: ...) holds: <file> (<why>); ...`. No line names a path through the link, and an
-    error below one (OSError, exit 2) names the link too, never the file below it, because removing a
-    path through the link deletes the target's file. A file that is a symlink is listed as `<path> ->
-    <target> (a link to a file ...)` when it is found in the source tree, and as an unmarked entry of the link's
-    line when it is below a linked folder (the link's `unlink` covers it). One rule holds back a link's target
-    (printed_findings), for every link a line stands for: a `.chezmoidata` link, a data-named link, a
-    `.chezmoi*` link in a data folder, each link a `holds:` list covers, and the source root's own data
-    link (root_data_links: the `.chezmoidata.<format>` file, the `.chezmoidata/` folder, a link inside
-    it). The last has a line only while it holds a finding back (root_link_line). So has any other link of
-    the checkout that reaches nested data, whatever its name or place (outside_links): the walk for those,
-    every folder included, is made only when there is a finding. A link from outside the checkout is not
-    seen, and neither is a path written in a file. A line for a file whose bytes another file outside the
-    nested data holds names that file (with_copies).
-    The target may be a file or a
-    folder, inside the source tree or above it, and it covers each further link the link's text goes through
-    (link_path). No finding at or below a held target is printed, nor a folder whose removal would take one:
-    printed beside the link's line they would tell the reader to remove what that line calls "never its target".
-    The run after the unlink lists them. The link's line says to run again when its target is a finding of its
-    own (RERUN_AFTER_UNLINK_FILE, RERUN_AFTER_UNLINK_DIR) or a folder that may hold one (RERUN_AFTER_UNLINK).
-    Every followed `.chezmoidata` link with a target in the tree has its line, even when the walk below it finds
-    no file (a folder named `.chezmoidata.yaml` in the target still makes chezmoi fail). The link wins because
-    its `unlink` is the one step that cannot touch the target. Links that hold each other are printed together.
+    A `.chezmoidata` below the root that is a symlink to a folder is followed, and its files are listed on one
+    line that names the link, not a path through it: `sub/.chezmoidata -> <target> (a link to a folder) holds:
+    <file> (<why>); ...`. No line names a path through the link, and an error below one (OSError, exit 2) names
+    the link too, never the file below it, because removing a path through the link deletes the target's file.
+    A file that is a symlink is listed as `<path> -> <target> (a link to a file: ...)`. Every followed
+    `.chezmoidata` link with a target in the tree has its line, even when the walk below it finds no file (a
+    folder named `.chezmoidata.yaml` in the target still makes chezmoi fail).
     A file is looked at with `os.stat` before a byte of it is read: one that is not a regular file (a named
     pipe, which blocks a reader, a socket, a device, or a link to one) is listed as NOT_REGULAR and never
     opened; the line says nothing of chezmoi, whose answer to a pipe differs by kind (NOT_REGULAR). Measured on
@@ -1624,11 +1407,8 @@ def shadowing_data(root: Path) -> list:
     def raise_for(link: Path, target: Path, e: OSError) -> None:
         """An error below a linked folder names the link, never a path through it."""
         rel = link.relative_to(src)
-        note = checkout_note(src, rel)
-        step = note or (f". Remove no path below the link: `unlink {shlex.quote(str(rel))}`"
-                        " removes the link itself and leaves the folder it points to")
-        raise OSError(f"{rel} -> {target} is a link to a folder, and something below it"
-                      f" cannot be read ({e.strerror}){step}") from None
+        raise OSError(f"{rel} -> {target} is a link to a folder, and something below it cannot be read"
+                      f" ({e.strerror}){checkout_place(src, rel)}. {LINK_REFUSAL}") from None
 
     def chezmoi_named_dirs(here: Path, dirnames: list) -> list:
         """The folders in `here`, a folder inside a `.chezmoidata/` folder, that chezmoi refuses by name:
@@ -1675,14 +1455,17 @@ def shadowing_data(root: Path) -> list:
         """The target of a link is in the source tree, or the tree is in it."""
         return t.is_relative_to(real_src) or real_src.is_relative_to(t)
 
-    linked = {}
+    linked: dict = {}
 
-    def link_entry(via) -> list:
-        """The entries of the one line of a linked folder, made at its first use."""
+    def linked_line(via: tuple, inner: Path | None = None, why: str = "") -> None:
+        """Add `inner`, a path below a linked folder, to that link's one line, made at its first use."""
         if via[0] not in linked:
-            linked[via[0]] = (Finding(via[0], links=[via[0]]), via[1], [])
-            found.append(linked[via[0]][0])
-        return linked[via[0]]
+            rel = via[0].relative_to(src)
+            linked[via[0]] = Finding(via[0], f"{rel} -> {via[1]} (a link to a folder", ends=(via[1],), entries=[])
+            found.append(linked[via[0]])
+        if inner is not None:
+            linked[via[0]].entries.append(f"{inner.relative_to(via[0])} ({why})")
+            linked[via[0]].ends.append(inner.resolve())
 
     for dirpath, filenames, via, folders, chezmoi_dirs in walk():
         here = Path(dirpath)
@@ -1695,37 +1478,31 @@ def shadowing_data(root: Path) -> list:
             base = here
             files = [here / f for f in sorted(filenames) if f.startswith(".chezmoidata.")]
         if via is not None and covers_tree(via[1]):
-            # Its target is held back, so the link has a line even when the walk below it finds no file.
-            link_entry(via)
+            # The link has a line even when the walk below it finds no file: a folder with a data name in the
+            # target still makes chezmoi fail.
+            linked_line(via)
         if base == src:
             continue
         for d in sorted(folders):
             p = here / d
             rel = p.relative_to(src)
-            note = checkout_note(src, rel)
+            fails = 'chezmoi fails on it, "is a directory"'
             if p.is_symlink():
-                step = f": {link_step(src, rel)}" if not note else ""
                 found.append(Finding(p, f"{rel} -> {p.resolve()} (a link to a folder named like a data file;"
-                                     f" chezmoi fails on it, \"is a directory\"{step}{note}", links=[p]))
+                                     f" {fails}", ends=(p.resolve(),)))
             else:
-                found.append(Finding(p, f"{rel} (a folder named like a data file; chezmoi fails on it,"
-                                     f" \"is a directory\"{note})", tree=True))
+                found.append(Finding(p, f"{rel} (a folder named like a data file; {fails}", tree=True))
         for d in chezmoi_dirs:
             p = here / d
             rel = p.relative_to(src)
             why = ('a folder whose name starts with `.chezmoi`, inside a `.chezmoidata/` folder; chezmoi fails on it,'
                    ' "not allowed in .chezmoidata directory"')
             if via is not None:
-                line, _, entries = link_entry(via)
-                entries.append(f"{p.relative_to(via[0])} ({why})")
-                if p.is_symlink():
-                    line.links.append(p)
+                linked_line(via, p, why)
             elif p.is_symlink():
-                note = checkout_note(src, rel)
-                step = f": {link_step(src, rel)}" if not note else ""
-                found.append(Finding(p, f"{rel} -> {p.resolve()} (a link to {why}{step}{note}", links=[p]))
+                found.append(Finding(p, f"{rel} -> {p.resolve()} (a link to {why}", ends=(p.resolve(),)))
             else:
-                found.append(Finding(p, f"{rel} ({why}{checkout_note(src, rel)})", tree=True))
+                found.append(Finding(p, f"{rel} ({why}", tree=True))
         for f in files:
             twin = src / f.relative_to(base)
             rel = f.relative_to(src)
@@ -1752,52 +1529,23 @@ def shadowing_data(root: Path) -> list:
                 what = chezmoi_reading(rel)
                 tail = {"read": "still read by an apply", "ignored": "an apply ignores it"}.get(what, f"chezmoi {what}")
                 why = f"same bytes as the checkout's {twin.relative_to(src)}, {tail}"
-            if via is None and f.is_symlink():
-                step = link_step(src, rel)
-                found.append(Finding(f, f"{rel} -> {f.resolve()} (a link to a file: {step + '; ' if step else ''}"
-                                     f"{why}{checkout_note(src, rel)}", links=[f]))
-            elif via is None:
-                found.append(Finding(f, f"{rel} ({why}{checkout_note(src, rel)})"))
+            if via is not None:
+                linked_line(via, f, why)
+            elif f.is_symlink():
+                found.append(Finding(f, f"{rel} -> {f.resolve()} (a link to a file: {why}", ends=(f.resolve(),)))
             else:
-                line, _, entries = link_entry(via)
-                entries.append(f"{f.relative_to(via[0])} ({why})")
-                if f.is_symlink():
-                    line.links.append(f)
+                found.append(Finding(f, f"{rel} ({why}"))
 
-    of_a_link_line = {line: (link, target, entries) for link, (line, target, entries) in linked.items()}
-    own_entries = {identity(f.at, False) for f in found}
-    found += [Finding(p, links=[p], root=True, read=read) for p, read in root_data_links(src)]
-    # The whole checkout is walked only when there is something a link could reach.
-    links, files = tree_entries(root) if own_entries else ([], [])
-    found += outside_links(links, found)
-    printed = printed_findings(found)
-    chains = [(k, f, link_path(k)) for f in found for k in f.links]
-    copies = with_copies(src, root, [f for f, _ in printed], found, files)
+    if not found:
+        return []
+    links = link_lines(root, src, found)  # walks the whole checkout, so only when there is a finding
+    if not links and not any(f.ends for f in found):
+        return [f"{f.text}{checkout_note(src, f.at.relative_to(src))})" for f in found]
     lines = []
-    for finding, chain in printed:
-        if finding.root:
-            lines.append(root_link_line(src, root, finding, chain, found, chains))
-            continue
-        rel = finding.at.relative_to(src)
-        if finding in copies:
-            opening = f"{rel} ("
-            lines.append(f"{opening}{copies[finding]} holds a copy of this data; {finding.text[len(opening):]}")
-        elif finding in of_a_link_line:
-            _, target, entries = of_a_link_line[finding]
-            step = link_step(src, rel)
-            rerun = f". {rerun_text(src, rel, RERUN_AFTER_UNLINK)}" if covers_tree(target) else ""
-            lines.append(f"{rel} -> {target} (a link to a folder{': ' + step if step else ''}"
-                         f"{checkout_note(src, rel)}{rerun}) holds: " + ("; ".join(entries) or "nothing of its own"))
-        elif finding.links:
-            end = chain[-1]
-            if any(identity(p, False) in own_entries for p in chain):
-                rerun = RERUN_AFTER_UNLINK_DIR if end.is_dir() else RERUN_AFTER_UNLINK_FILE
-            else:
-                rerun = RERUN_AFTER_UNLINK if end.is_dir() and covers_tree(end) else ""
-            lines.append(finding.text + (f". {rerun_text(src, rel, rerun)}" if rerun else "") + ")")
-        else:
-            lines.append(finding.text)
-    return lines
+    for f in found:
+        line = f"{f.text}{checkout_place(src, f.at.relative_to(src))})"
+        lines.append(line if f.entries is None else f"{line} holds: {'; '.join(f.entries) or 'nothing of its own'}")
+    return lines + links + [LINK_REFUSAL]
 
 
 def nested_data(root: Path) -> int:
@@ -1860,20 +1608,21 @@ def pre() -> int:
         refuse(f"nested chezmoi data could not be checked ({e})", None)
         return 1
     if shadows:
-        say("pre-apply", "each line below " + NESTED_DATA_IS + " (by its name: `.chezmoidata.<anything>`, or a file"
-            " in a `.chezmoidata/` folder; this check does not judge whether it changes an apply's render):\n  "
-            + "\n  ".join(shadows)
-            + "\n  Paths are relative to the source root. A line that says it sits in a git worktree or clone:"
-            " that folder has to leave the source tree, and moving it is the user's to do, in a terminal of their"
-            " own (a worktree: `git worktree move`; a clone: move the clone's folder as a plain folder, with no"
-            " git command), so do not move it and do not delete files from it. A line `path -> target` names a link:"
-            " run the `unlink` command it prints, never `rm -r` on the path with a trailing slash and never"
-            " anything on the target. A link line for data of the source root itself: run the step it prints, which"
-            " may move or copy the target, and remove nothing by hand. A link line holds back what its target"
-            " covers, so run the check again after that step. Every other line: remove the file it names, or the folder if"
-            " it calls it a folder, nothing more. A folder may hold files of its own, so look in it first. A copy of the"
-            " checkout's own data counts too."
-            " Apply ABORTED, nothing was deployed.")
+        if shadows[-1] == LINK_REFUSAL:
+            what = (" (by its name: `.chezmoidata.<anything>`, or a file in a `.chezmoidata/` folder), or a link that"
+                    " reaches such data or may reach it")
+            advice = " Paths are relative to the source root."
+        else:
+            what = (" (by its name: `.chezmoidata.<anything>`, or a file in a `.chezmoidata/` folder; this check does"
+                    " not judge whether it changes an apply's render)")
+            advice = (" Paths are relative to the source root. A line that says it sits in a git worktree or clone:"
+                      " that folder has to leave the source tree, and moving it is the user's to do, in a terminal of"
+                      " their own (a worktree: `git worktree move`; a clone: move the clone's folder as a plain"
+                      " folder, with no git command), so do not move it and do not delete files from it. Every other"
+                      " line: remove the file it names, or the folder if it calls it a folder, nothing more. A folder"
+                      " may hold files of its own, so look in it first. A copy of the checkout's own data counts too.")
+        say("pre-apply", "each line below " + NESTED_DATA_IS + what + ":\n  " + "\n  ".join(shadows)
+            + "\n " + advice + " Apply ABORTED, nothing was deployed.")
         refuse("nested chezmoi data below the source root: " + "; ".join(shadows), None)
         return 1
     env = hook_env()

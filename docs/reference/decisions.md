@@ -502,52 +502,41 @@ What it costs:
      below a plain folder, below `node_modules` at any depth (`.chezmoidata*` names only), and at
      any depth below a `.chezmoidata/` folder. It also follows a `.chezmoidata` that is a symlink to
      a folder, because an apply reads the data under such a link. It lists the link on one line, with
-     its target, and prints `unlink <link>` with no trailing slash: removing a path through the link,
-     or the link with a trailing slash, deletes the target's files. A link whose target is missing
+     its target. A link whose target is missing
      makes chezmoi fail, and the check exits 2 for it, and for an unreadable file or folder in or
      below a `.chezmoidata/` folder or a plain folder, naming the link when the path passes through
      one. A `.chezmoidata.<format>` name that links to a file is read, and so is a link to a file
-     inside a `.chezmoidata/` folder; each is listed with its target and an `unlink` command. A
+     inside a `.chezmoidata/` folder; each is listed with its target. A
      `.chezmoidata.<format>` that is a folder, or links to one, fails in chezmoi and is listed. The
      name is exactly `.chezmoidata.<format>`: `.chezmoidata.foo.yaml` reads as nothing (measured).
 
-     Every link that a line stands for holds back its target, even when that line is held back
-     itself. A target is a file or a folder, with each further link its path goes through. The rule
-     is the same for a `.chezmoidata` link, a data-named link and a `.chezmoi*` link in a data
-     folder. It covers each link a `holds:` list stands for. It covers the source root's own link:
-     a `.chezmoidata.<format>` file, the `.chezmoidata/` folder, or a link inside that folder.
+     Where any link of the checkout reaches nested data, the check refuses and prints no command. It
+     names the data and each link, and says that a session works out the step and that nothing was
+     changed. It prints a step only where no link is involved.
 
-     Any other link of the checkout that reaches nested data holds it too. The rule asks what each
-     link reaches, and keeps no list of names. A template, the ignore list, a deployed file and a
-     shortcut to a folder count the same. Its line has a step that keeps what the link reads.
+     The reason is that a wrong command can lose data, and a refusal with no command cannot. The check
+     once worked out an `unlink`, a move or a copy for each link. Every round of tests found new shapes
+     of links in which a printed step lost content. The last was a run of 4,000 random setups, and 15 lost
+     content. The case is rare, and a session can work out the step when it comes up. Fixing the shapes
+     one by one was not chosen, since that has no known end.
 
-     A link to a file or to a `.chezmoidata/` folder is moved or copied into place. A link to a
-     folder that holds more than data gets no copy. Its step renames the data to a dot name, and
-     the line says what to repair.
+     The rule asks what each link reaches, and keeps no list of names. A template, the ignore list, a
+     deployed file, a shortcut to a folder and the source root's own data link count the same. Where the
+     printed step would take a whole folder, a link into or through that folder counts too.
 
-     An `unlink` is not offered while another link goes through that one. A link from outside the
-     checkout is not seen, and neither is a path written in a file.
+     When the check cannot tell whether a link reaches the data, it refuses the same way. That is a loop,
+     a path it has no permission for, a path through `/proc`, a link to a folder outside the checkout,
+     and a folder it cannot list. A link from outside the checkout is not seen, and neither is a path
+     written in a file. A root data link that reaches no nested data is a valid setup.
 
-     The root's link is a finding only while it holds something back. Alone it is a valid setup.
-     Its line says to keep the target. Its step moves the target to where the link is. Where a move
-     would leave a known link dangling, or take more than data, the step copies instead. A link that
-     chezmoi reads no data through gets an `unlink`.
-
-     No finding at or below a held target is printed, nor a folder whose removal would take one.
-     Otherwise those lines would ask for files to go beside the link's `unlink`. For a link below
-     the root, the `unlink` is the one step that leaves the target alone. So the rest waits for the
-     run after it.
-     Links that hold each other are printed together, so something is printed while anything is held.
-
-     A link inside a git worktree or clone gets that checkout's move step in place of an `unlink`,
-     on the exit-2 path too. Inside a `.chezmoidata/` folder, a folder whose first dot-led name
+     Inside a `.chezmoidata/` folder, a folder whose first dot-led name
      starts with `.chezmoi` makes chezmoi fail (measured). The check lists an empty one, or a link
      of that name, and a folder that holds files is listed through them. A symlinked subfolder
      inside a real `.chezmoidata/`, and a plain symlinked folder that holds data, are not read by
-     chezmoi's data walk. Data they reach is held like any other link's.
+     chezmoi's data walk. Where they reach nested data, they count like any other link.
    - It refuses by name, not by effect. Some of what it lists chezmoi ignores, fails on, or reads with
      no change to the render. Its message says only that the file is chezmoi data below the source
-     root, and names the file or folder to remove.
+     root, and names each file or folder.
    - It refuses a nested file with the same bytes as the checkout's file at the same relative
      path. Such a copy was measured to change an apply's result. One case is the root's
      `.chezmoidata.yaml` against its `.chezmoidata/` folder. The other is two files inside the

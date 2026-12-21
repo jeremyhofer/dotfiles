@@ -1363,53 +1363,38 @@ def test_pre_does_not_claim_a_finding_it_could_not_read_changes_the_render(rig):
     assert "cannot read the source tree" in out.stderr and "renders" not in out.stderr
 
 
-def test_pre_names_a_link_and_the_advice_for_it_keeps_the_links_target(rig):
-    root_data(rig)
-    target = rig.src / "store"
-    target.mkdir()
-    (target / "x.yaml").write_text("who: linked\n")
-    (rig.src / "sub").mkdir()
-    (rig.src / "sub" / ".chezmoidata").symlink_to(target, target_is_directory=True)
+LINK_REFUSAL = "A link is involved, so no command is printed"
+
+
+def refused_for_a_link(rig, *starts: str) -> None:
+    """`pre` refuses, names each of `starts` on a line of its own, and prints no step for any of them."""
     out = rig.run("pre")
     assert out.returncode == 1 and rig.nx_calls() == []
-    line = next(ln.strip() for ln in out.stderr.splitlines() if ln.strip().startswith("sub/.chezmoidata"))
-    assert line.startswith(f"sub/.chezmoidata -> {target.resolve()} (a link to a folder: remove the link"
-                           " itself with `unlink sub/.chezmoidata`, never its target")
-    assert "run the `unlink` command it prints" in out.stderr and "Remove each folder" not in out.stderr
-    # Do what the line says, exactly: the command it prints, on the path it prints.
-    assert "`unlink sub/.chezmoidata`" in line and "never with a trailing slash" in line
-    subprocess.run(["unlink", "sub/.chezmoidata"], cwd=rig.src, check=True)
-    assert (target / "x.yaml").read_text() == "who: linked\n"
-    assert rig.run("pre").returncode == 0
+    lines = [ln.strip() for ln in out.stderr.splitlines()]
+    assert all(any(ln.startswith(s) for ln in lines) for s in starts), out.stderr
+    assert LINK_REFUSAL in out.stderr and "A session works out the step. Nothing was changed" in out.stderr
+    assert "Apply ABORTED, nothing was deployed." in out.stderr
+    assert not [w for w in ("unlink", "git worktree move", "remove the", "move the") if w in out.stderr], out.stderr
+    assert LINK_REFUSAL in rig.ledger()[1][3]
 
 
-def test_pre_advice_for_the_roots_own_link_says_to_run_the_step_that_line_prints(rig):
+def test_pre_names_a_link_that_is_data_and_prints_no_command(rig):
+    root_data(rig)
+    (rig.src / "store").mkdir()
+    (rig.src / "store" / "x.yaml").write_text("who: linked\n")
+    (rig.src / "sub").mkdir()
+    (rig.src / "sub" / ".chezmoidata").symlink_to(rig.src / "store", target_is_directory=True)
+    refused_for_a_link(rig, "sub/.chezmoidata -> ")
+
+
+@pytest.mark.parametrize("link", [".chezmoidata.yaml", ".chezmoitemplates/t", ".chezmoiignore"])
+def test_pre_names_the_data_and_the_link_that_reaches_it_and_prints_no_command(rig, link):
     nested(rig, "sub/.chezmoidata.yaml", "a: 1\n")
-    (rig.src / ".chezmoidata.yaml").symlink_to("sub/.chezmoidata.yaml")
-    out = rig.run("pre")
-    assert out.returncode == 1 and rig.nx_calls() == []
-    assert "keep its target" in out.stderr
-    assert not [ln for ln in out.stderr.splitlines() if ln.strip().startswith("sub/")], out.stderr
-    advice = out.stderr[out.stderr.index("Paths are relative"):]
-    assert "A link line for data of the source root itself: run the step it prints" in advice, advice
-
-
-def test_pre_blocks_on_a_link_to_a_nested_data_folder_in_the_tree_and_again_on_the_target_after_its_unlink(rig):
-    root_data(rig)
-    nested(rig, "real/.chezmoidata/x.yaml", "who: real\n")
-    target = rig.src / "real" / ".chezmoidata"
-    (rig.src / "sub").mkdir()
-    (rig.src / "sub" / ".chezmoidata").symlink_to(target, target_is_directory=True)
-    want = (target / "x.yaml").read_bytes()
-    first = rig.run("pre")
-    assert first.returncode == 1 and rig.nx_calls() == []
-    assert "Re-run after the unlink: the folder it points to may hold findings of its own." in first.stderr
-    assert "real/.chezmoidata/x.yaml (" not in first.stderr.replace("holds: x.yaml", "")
-    subprocess.run(["unlink", "sub/.chezmoidata"], cwd=rig.src, check=True)
-    second = rig.run("pre")
-    assert second.returncode == 1 and rig.nx_calls() == []
-    assert "real/.chezmoidata/x.yaml (the checkout has no .chezmoidata/x.yaml" in second.stderr
-    assert (target / "x.yaml").read_bytes() == want
+    nested(rig, "other/.chezmoidata.toml", "b = 1\n")
+    (rig.src / link).parent.mkdir(exist_ok=True)
+    (rig.src / link).unlink(missing_ok=True)
+    (rig.src / link).symlink_to(rig.src / "sub" / ".chezmoidata.yaml")
+    refused_for_a_link(rig, "sub/.chezmoidata.yaml (", "other/.chezmoidata.toml (", f"{link} -> ")
 
 
 def test_pre_marks_a_finding_in_a_git_worktree_and_the_advice_says_to_move_that_folder_first(rig):
@@ -1446,7 +1431,8 @@ def test_pre_error_for_a_file_below_a_linked_folder_names_the_link_not_the_file(
     finally:
         f.chmod(0o644)
     assert out.returncode == 1 and rig.nx_calls() == []
-    assert "cannot read the source tree" in out.stderr and "`unlink sub/.chezmoidata`" in out.stderr
+    assert "cannot read the source tree" in out.stderr and "sub/.chezmoidata -> " in out.stderr
+    assert LINK_REFUSAL in out.stderr and "unlink" not in out.stderr
     assert "real.yaml" not in out.stderr and "sub/.chezmoidata/" not in out.stderr, out.stderr
 
 
