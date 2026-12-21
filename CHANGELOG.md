@@ -38,8 +38,9 @@ No private-layer change.
 
 - **`comment-lint` reads Python scripts that have no `.py` name.** A shebang whose program is
   `python` or `uv run --script` now selects the Python rules. A folder named `python` does not.
-  Their docstrings are checked, and a `#` inside a string is no longer read as a comment. A
-  `uv run --script` script was not scanned at all before. A full run can report findings that were
+  Their docstrings are checked, and a `#` inside a string is no longer read as a comment.
+
+  A `uv run --script` script was not scanned at all before. A full run can report findings that were
   hidden. A gate that uses `--added-only` reports them only on lines a commit adds.
 - **`comment-lint` reports less in two places.** A docstring no longer marks a file as generated, so
   only a comment does. A `.py` file that was skipped for its docstring's words is now checked.
@@ -50,8 +51,8 @@ No private-layer change.
   that the unpublished commits add, delete or rename and the changelog does not name. In a clone
   whose `land.gate` runs it, set `dotfiles.publishRemote` and fetch that remote once. Without both,
   the gate fails. The `land` tool is unchanged, and so is a repository without
-  `setup/publish-check`. With `DOTFILES_SUITE_SESSION` set and not empty, `land` skips this check:
-  such a run tests a commit for a landing made elsewhere, and the machine that lands runs it.
+  `setup/publish-check`. With `DOTFILES_SUITE_SESSION` set and not empty, `land` skips this check.
+  Such a run tests a commit for a landing made elsewhere, and the machine that lands runs it.
 
 ---
 
