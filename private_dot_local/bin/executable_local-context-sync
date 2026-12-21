@@ -137,11 +137,17 @@ stays until a hand removes it. A record entry whose file is gone (lstat says ENO
 kept: the tool watches HEAD and the folder at each run; an entry is never removed. So a checkout, a
 revert or a clone again at the path that brings a text of the tool's back is caught. Where the clone
 folder or its `.git` entry is missing, or a link is on the way, the run skips the entry. The cost:
-the record keeps an entry for every path the tool ever wrote, and each run looks at each one. For a
-gone file the run takes three Git commands where Git does not track the path (four where HEAD is
-unborn), four where HEAD holds the path with the tool's text, and five where only the index tracks it
-or the entry is released. Where HEAD holds the repository's own file and the text stays, the run that
-releases the entry takes five and a later run six. Where lstat fails otherwise (a folder on the way lacks its search (x) permission, which the
+the record keeps an entry for every path the tool ever wrote, and each run looks at each one.
+Counts are Git calls per run, measured with a counting wrapper on git. An untracked file holding the
+tool's text takes four, and five where HEAD is unborn (the clone has no commit yet). The tool from
+before release takes three in both. The run that releases an entry takes five, and the run after it
+takes six. A gone file takes three where Git does not track the path, and four where HEAD is unborn.
+It takes four where HEAD holds the path with the tool's text. It takes four where only the index
+tracks the path and HEAD holds a commit without it. The index may hold the tool's text or other
+text. It takes five there where HEAD is unborn. It takes five where HEAD holds the path and its
+removal is staged, and five where the entry is released. A clone whose folder or .git entry is
+missing takes none.
+Where lstat fails otherwise (a folder on the way lacks its search (x) permission, which the
 read bit does not give, or is a link that loops or ends too long a chain of links), the entry is kept,
 one line names the clone, the error and, where the tool finds it on the way down from `/`, the folder
 at fault (where it finds none, the line says to fix what the error names), and the run fails. A loop
@@ -173,8 +179,18 @@ changes, so an entry gains one hash for each change of its text. No entry is eve
 or not. record.json holds the older form, each
 entry's last hash, for a tool from before release, which reads only that file; the tool rewrites it on
 every save. record.v2.json also keeps a copy of what it last wrote there ("mirror"): a value in
-record.json that differs was written by an older tool since, and is taken as the newest write. To
-remove an entry by hand, remove it from the "files" of record.v2.json and leave "mirror". No grant of
+record.json that differs was written by an older tool since, and is taken as the newest write.
+A limit: the tool takes one hash from record.json, the last. An older tool may write more than one
+text there between two runs of this tool. Every hash before the last is lost, whether or not the
+entry was dropped. Example: this tool wrote A. An older tool wrote B, then C. This tool then ran on
+C. record.v2.json holds A and C, and B is lost. A lost text is not the tool's own, so the next run
+judges a file or blob that holds it as foreign or the repository's. A file in the folder that holds
+it is left, and the run fails. The line says the file is not the tool's file or was edited since,
+and says to move it out of the clone. Where HEAD holds it, the file counts as the repository's own.
+The tool then releases the entry, leaves the file, and says HEAD may hold some or all of the tool's
+private text. It does not say HEAD holds it. For a lost hash the tool writes, removes and overwrites
+nothing; the loss makes it more careful.
+To remove an entry by hand, remove it from the "files" of record.v2.json and leave "mirror". No grant of
 the base's or of the
 user settings covers it: a session that could write it could mark its own edit as the tool's. A session
 started in the record's folder or a folder above it can still write it, through the write grant every

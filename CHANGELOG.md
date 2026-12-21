@@ -62,9 +62,19 @@ not ignored, or a `.chezmoi*` entry stands at its root); where the file is gone;
 for any entry whose path is gone. To remove an entry by hand, remove it from the "files" of
 `record.v2.json` and leave its "mirror".
 
-A limit: a hash the older tool wrote to `record.json` is lost to the new tool only where that tool
-also drops the entry. `record.v2.json` never held it, so a file holding that text is not the tool's
-own.
+A limit: the tool takes one hash from `record.json`, the last. An older tool may write more than one
+text there between two runs of this tool. Every hash before the last is lost, whether or not the
+entry was dropped. Example: this tool wrote A. An older tool wrote B, then C. This tool then ran on
+C. `record.v2.json` holds A and C, and B is lost.
+
+A lost text is not the tool's own, so the next run judges a file or blob that holds it as foreign or
+the repository's. A file in the folder that holds it is left, and the run fails. The line says the
+file is not the tool's file or was edited since, and says to move it out of the clone. Where HEAD
+holds it, the file counts as the repository's own.
+
+The tool then releases the entry, leaves the file, and says HEAD may hold some or all of the tool's
+private text. It does not say HEAD holds it. For a lost hash the tool writes, removes and overwrites
+nothing; the loss makes it more careful.
 
 A test runs the tool from before this entry on a record the new tool wrote. It leaves
 `record.v2.json` as it was, and writes or removes no file it would leave alone on its own record.
@@ -90,8 +100,9 @@ tool never rewrites or removes it. A file untracked and ignored again is refused
 overwritten.
 
 A released entry turns active again where the file, HEAD's blob or the index holds a text the tool
-wrote there, or its current text. A revert of the commit that replaced the file does that, and so
-does a checkout of an older commit.
+wrote there, or its current text. Each run checks the file, then HEAD's blob, then the index where
+Git tracks the path, and stops at the first with the tool's text. A revert of the commit that
+replaced the file does that, and so does a checkout of an older commit.
 
 While the text for that clone stays, the run fails with one line saying to remove the text. Once the
 text left, the run passes, with a line on stdout saying the entry was released. The line of the run
@@ -124,13 +135,18 @@ shows it. The folder may hold the tool's text over the repository's
 own file in HEAD and the index. Then the line says to restore that file (`git restore`), and
 that the restore discards only the tool's unchanged text.
 
-To tell these cases apart, the tool runs more Git commands for a clone with a record entry. An
-untracked file holding the tool's text takes four in all, and five where HEAD is unborn (the clone
-has no commit yet). The tool from before this entry takes three there.
+To tell these cases apart, the tool runs more Git commands for a clone with a record entry. Counts
+are Git calls per run, measured with a counting wrapper on `git`. An untracked file holding the
+tool's text takes four, and five where HEAD is unborn (the clone has no commit yet). The tool from
+before this entry takes three in both. The run that releases an entry takes five, and the run after
+it takes six.
 
-Where HEAD holds the
-repository's own file and the text stays, the run that releases the entry takes five and a later run
-six. A gone file takes three where Git does not track the path (four where HEAD is unborn), four where HEAD holds the path with the tool's text, and five where only the index tracks it or the entry is released.
+A gone file takes three where Git does not track the path, and four where HEAD is unborn. It takes
+four where HEAD holds the path with the tool's text. It takes four where only the index tracks the
+path and HEAD holds a commit without it. The index may hold the tool's text or other text. It takes
+five there where HEAD is unborn. It takes five where HEAD holds the path and its removal is staged,
+and five where the entry is released.
+
 A clone whose folder or `.git` entry is missing takes none.
 
 Known limit: where a repository commits a file identical to a text the tool wrote there, every run

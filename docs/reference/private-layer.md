@@ -1212,19 +1212,37 @@ with every entry. `record.v2.json` keeps a copy of what it last wrote there (`mi
 An older tool drops an entry from `record.json` where it removes the file (a withdrawn text's, or a
 refused clone's: the path is not ignored, or a `.chezmoi*` entry stands at its root), where the file is
 gone, and on every run for any entry whose path is gone. `record.v2.json` keeps it, and the next run
-writes it back. A hash the older tool wrote to `record.json` is lost only where it also drops the entry,
-since `record.v2.json` never held it. To remove an entry by hand, remove it
-from the `files` of `record.v2.json` and leave `mirror`.
+writes it back.
 
-For a clone with a record entry, the tool runs more Git commands. An untracked file holding the tool's
-text takes four in all, and five where HEAD is unborn (the clone has no commit yet). The tool from
-before release took three.
+A limit: the tool takes one hash from `record.json`, the last. An older tool may write more than one
+text there between two runs of this tool. Every hash before the last is lost, whether or not the
+entry was dropped. Example: this tool wrote A. An older tool wrote B, then C. This tool then ran on
+C. `record.v2.json` holds A and C, and B is lost.
 
-Where HEAD holds the repository's own file and the text stays, the run that releases the entry takes
-five and a later run six. A gone file takes three where Git does not track the path (four where HEAD is unborn), four where HEAD holds the path with the tool's text, and five where only the index tracks it or the entry is released.
+A lost text is not the tool's own, so the next run judges a file or blob that holds it as foreign or
+the repository's. A file in the folder that holds it is left, and the run fails. The line says the
+file is not the tool's file or was edited since, and says to move it out of the clone. Where HEAD
+holds it, the file counts as the repository's own.
 
-A clone whose folder or `.git` entry is missing takes
-none. The record keeps an entry for every path the tool ever wrote, so these counts apply to each.
+The tool then releases the entry, leaves the file, and says HEAD may hold some or all of the tool's
+private text. It does not say HEAD holds it. For a lost hash the tool writes, removes and overwrites
+nothing; the loss makes it more careful.
+
+To remove an entry by hand, remove it from the `files` of `record.v2.json` and leave `mirror`.
+
+For a clone with a record entry, the tool runs more Git commands. Counts are Git calls per run,
+measured with a counting wrapper on `git`. An untracked file holding the tool's text takes four, and
+five where HEAD is unborn (the clone has no commit yet). The tool from before release takes three in
+both. The run that releases an entry takes five, and the run after it takes six.
+
+A gone file takes three where Git does not track the path, and four where HEAD is unborn. It takes
+four where HEAD holds the path with the tool's text. It takes four where only the index tracks the
+path and HEAD holds a commit without it. The index may hold the tool's text or other text. It takes
+five there where HEAD is unborn. It takes five where HEAD holds the path and its removal is staged,
+and five where the entry is released.
+
+A clone whose folder or `.git` entry is missing takes none. The record keeps an entry for every path
+the tool ever wrote, so these counts apply to each.
 
 No grant in the base's rows or the user settings covers it today, and no check enforces that. A grant
 of a folder above it would let a session mark its own edit as the tool's. A session started in the record's
