@@ -344,6 +344,12 @@ class Fx:
         subprocess.run(["git", "-C", str(d), "add", "--", str(file)], check=True, env=env, capture_output=True)
         subprocess.run(["git", "-C", str(d), "commit", "-q", "-m", "add %s" % file], check=True, env=env, capture_output=True)
 
+    def hmessage(self, d, message, epoch):
+        """Reword the latest commit in <d>, keeping <epoch>."""
+        env = dict(self.env, GIT_AUTHOR_DATE="@%s +0000" % epoch, GIT_COMMITTER_DATE="@%s +0000" % epoch)
+        subprocess.run(["git", "-C", str(d), "commit", "-q", "--amend", "-m", message], check=True, env=env,
+                       capture_output=True)
+
     def hdoc(self, name, epoch=None, text="orientation\n"):
         """A committed handoff in the fixture repository."""
         (self.hrepo / name).write_text(text)
@@ -4043,6 +4049,44 @@ def test_up_refuses_a_dead_seat_whose_park_predates_its_last_session(fx, ua):
     chk(r.rc != 0 and "opposites" in r.out, "up refuses --force with --stub", "up --force --stub (rc=%s): %s" % (r.rc, r.out))
     r = ua.fc("up", "zeta-canonical", "--bogus", "--dry-run")
     chk(r.rc != 0 and "unknown option '--bogus'" in r.out, "up still refuses an unknown option", "up --bogus (rc=%s): %s" % (r.rc, r.out))
+
+
+def _placements(fx, ua, *stamped):
+    """zeta's one file in the handoffs directory, one placement commit for each (committed_at, stamped_at)."""
+    f = ua.g.gh2 / "zeta-canonical.md"
+    for n, (at, stamp) in enumerate(stamped):
+        f.write_text("park %d\n" % n)
+        fx.hcommit(ua.g.gh2, f.name, at)
+        fx.hmessage(ua.g.gh2, "docs(handoffs): place from staging\n\nplaced: %s\n" % ua.g.staged(stamp).name, at)
+    return f
+
+
+def test_up_dates_a_seats_one_file_by_its_latest_placement_not_its_first(fx, ua):
+    ua.fresh(ua.g.gh2 / "zeta-canonical.md")
+    f = _placements(fx, ua, (ua.start - 7200, ua.start - 7200), (ua.start + 700, ua.start + 600))
+    ua.g.set_ptr(fx.now - 60, state=ua.g.gs2, target=f)
+    ua.transcript(ua.start + 600, 3)
+    r = ua.fc("up", "zeta-canonical", "--dry-run")
+    chk(r.rc == 0 and seq(r.out, "would start", "zeta-canonical") and "REFUSED" not in r.out,
+        "a replaced file is dated by the park it holds", "rc=%s: %s" % (r.rc, r.out))
+
+
+@pytest.mark.parametrize("how", ["committed by hand", "never committed"])
+def test_up_dates_a_replaced_file_that_no_placement_commit_describes(fx, ua, how):
+    ua.fresh(ua.g.gh2 / "zeta-canonical.md")
+    f = ua.g.gh2 / "zeta-canonical.md"
+    if how == "committed by hand":
+        _placements(fx, ua, (ua.start - 7200, ua.start - 7200))
+    f.write_text("the park of this sitting\n")
+    if how == "committed by hand":
+        fx.hcommit(ua.g.gh2, f.name, ua.start + 700)
+    else:
+        ua.g.staged(ua.start + 600).write_text("the park of this sitting\n")
+    ua.g.set_ptr(fx.now - 60, state=ua.g.gs2, target=f)
+    ua.transcript(ua.start + 600, 3)
+    r = ua.fc("up", "zeta-canonical", "--dry-run")
+    chk(r.rc == 0 and seq(r.out, "would start", "zeta-canonical") and "REFUSED" not in r.out,
+        "a replaced file %s is dated by what it holds" % how, "rc=%s: %s" % (r.rc, r.out))
 
 
 def test_up_with_several_seats_refuses_the_stale_one_and_starts_the_other(fx, ua):

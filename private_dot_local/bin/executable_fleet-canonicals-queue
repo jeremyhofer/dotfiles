@@ -2967,6 +2967,61 @@ def added_epoch(path: str) -> int | None:
     return int(out) if rc == 0 and out.isdigit() else None
 
 
+HANDOFF_READ_MAX = 16 * 1024 * 1024
+
+
+def read_own(path, cap: int) -> bytes | None:
+    """read_bounded that follows no link and takes a file with one link only, for a handoff another seat
+    can plant; fleet-canonicals has the same reader (read_own)."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            return None
+        data = b""
+        while len(data) <= cap:
+            chunk = os.read(fd, cap + 1 - len(data))
+            if not chunk:
+                break
+            data += chunk
+        return data if len(data) <= cap else None
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def one_file_epoch(path: str, name: str) -> int | None:
+    """The date of a seat's one file <handoffs>/<name>.md, which each placement replaces; the gate in
+    fleet-canonicals (one_file_epoch) reads the same: the staged name on the `placed:` line of its latest
+    commit, else the stamp of a staged copy with the same content, else that commit's time."""
+    p = Path(path)
+    folder = str(p.resolve().parent)
+    clean = run(["git", "-C", folder, "diff", "--quiet", "HEAD", "--", p.name])[0] == 0
+    rc, out = run(["git", "-C", folder, "log", "-1", "--format=%ct%n%B", "--", p.name])
+    lines = out.split("\n")
+    committed = clean and rc == 0 and lines[0].isdigit()
+    if committed:
+        for line in lines[1:]:
+            if line.startswith("placed: "):
+                stamp = standard_handoff_stamp(line[len("placed: "):], name)
+                if stamp is not None:
+                    return stamp
+    data = read_own(path, HANDOFF_READ_MAX)
+    if data is not None:
+        stamps = []
+        for f in (STATE / "handoff-staging").glob("*.md"):
+            stamp = standard_handoff_stamp(f.name, name)
+            if stamp is not None and read_own(f, HANDOFF_READ_MAX) == data:
+                stamps.append(stamp)
+        if stamps:
+            return max(stamps)
+    return int(lines[0]) if committed else None
+
+
 def handoff_dirs(placed_under: str = "") -> list[Path]:
     """Where a seat's handoff files live: the staging directory, the placed handoffs directory
     (FLEET_HANDOFFS_DIR or the config's `handoffs`) and, when given, `placed_under`."""
@@ -3017,11 +3072,15 @@ def handoff_since_start(name: str, session_id: str, placed_under: str = "") -> s
                 f"recorded ({time.strftime('%Y-%m-%d %H:%M', time.localtime(set_at))}), so its date is not "
                 f"trustworthy ({target}); stage a fresh park, or `fleet-canonicals refresh {name} --force "
                 f"'<why>'` keeps the pointer and skips the comparison")
-    # A name with no standard stamp is dated by the commit that added the file, never by the
+    # A seat's one file is dated by what it holds (one_file_epoch). Any other name with no standard stamp
+    # is dated by the commit that added the file, never by the
     # pointer's own time (which only says when the pointer was recorded).
     dated, how = target_stamp, "stamped"
+    placed_dirs = ({os.path.realpath(d) for d in handoff_dirs(placed_under)}
+                   - {os.path.realpath(STATE / "handoff-staging")})
+    one = os.path.basename(target) == name + ".md" and os.path.realpath(os.path.dirname(target)) in placed_dirs
     if target_stamp is None:
-        dated, how = added_epoch(target), "committed"
+        dated, how = (one_file_epoch(target, name) if one else added_epoch(target)), "committed"
         if dated is None:
             return (f"the handoff pointer names a document that cannot be dated ({target}): its name "
                     f"carries no standard stamp and no commit that added it was found (not in a git "
@@ -3032,6 +3091,8 @@ def handoff_since_start(name: str, session_id: str, placed_under: str = "") -> s
                 f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(dated))}, written before the session "
                 f"started ({time.strftime('%Y-%m-%d %H:%M', time.localtime(start_min))}): {target}")
     floor = target_stamp if target_stamp is not None else set_at - set_at % 60
+    if one:
+        floor = dated - dated % 60
     newest: tuple[int, Path] | None = None
     for d in handoff_dirs(placed_under):
         for f in sorted(d.glob("*.md")):

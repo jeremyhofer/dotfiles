@@ -747,6 +747,33 @@ def _follow(fleet, *argv):
     return fleet.call(fleet.q.cmd_follow, list(argv))
 
 
+def _placements(fleet, monkeypatch, *stamps):
+    """alpha's one file in a handoffs repository, one placement commit for each stamp, at that time."""
+    d = fleet.T / "handoffs"
+    d.mkdir()
+    f = d / "alpha-canonical.md"
+    env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_AUTHOR_NAME="t",
+               GIT_AUTHOR_EMAIL="t@example.invalid", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.invalid")
+    subprocess.run(["git", "-C", str(d), "init", "-q"], check=True, env=env)
+    for n, stamp in enumerate(stamps):
+        f.write_text("park %d\n" % n)
+        at = dict(env, GIT_AUTHOR_DATE="@%d +0000" % stamp, GIT_COMMITTER_DATE="@%d +0000" % stamp)
+        subprocess.run(["git", "-C", str(d), "add", f.name], check=True, env=at)
+        subprocess.run(["git", "-C", str(d), "commit", "-q", "-m", "docs(handoffs): place from staging", "-m",
+                        "placed: %s-alpha-canonical-park.md" % _stamp(stamp)], check=True, env=at)
+    monkeypatch.setenv("FLEET_HANDOFFS_DIR", str(d))
+    return f
+
+
+def test_the_queue_dates_a_seats_one_file_by_its_latest_placement(fleet, monkeypatch):
+    f = _placements(fleet, monkeypatch, TRANSCRIPT_START - 7200, TRANSCRIPT_START + 600)
+    fleet.set_handoff("alpha-canonical", f)
+    _pointer_set_at(fleet, "alpha-canonical", TRANSCRIPT_START + 900)
+    fleet.transcript("s-fw", "ended")
+    why = fleet.q.handoff_since_start("alpha-canonical", "s-fw")
+    assert why is None, why
+
+
 def _placed_by_place(fleet, f):
     """What a real `place` does to a staged file: copy it into the handoffs directory and repoint."""
     dest = fleet.T / "handoffs" / f.name

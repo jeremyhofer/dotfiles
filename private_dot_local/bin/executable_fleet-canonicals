@@ -985,6 +985,33 @@ def read_regular(path: str, cap: int):
         os.close(fd)
 
 
+HANDOFF_READ_MAX = 16 * 1024 * 1024
+
+
+def read_own(path: str, cap: int = HANDOFF_READ_MAX):
+    """PATH's bytes when it is a regular file with one link and at most CAP bytes, else None. For a file
+    another seat can plant: it is opened without following a link and without blocking."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat_mod.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            return None
+        data = b""
+        while len(data) <= cap:
+            chunk = os.read(fd, cap + 1 - len(data))
+            if not chunk:
+                break
+            data += chunk
+        return data if len(data) <= cap else None
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
 def snapshot_doc():
     """The snapshot file parsed once, read by read_regular; None when it is not a regular file of at
     most SNAPSHOT_READ_MAX bytes, or does not parse."""
@@ -3913,6 +3940,39 @@ def added_epoch(path: str):
     return int(ct) if re.fullmatch(r"[0-9]+", ct) else None
 
 
+def is_one_file(path: str, name: str) -> bool:
+    """Whether PATH is seat NAME's one file in the handoffs directory."""
+    d = handoff_config()[0]
+    return bool(d) and basename(path) == placed_name(name) and cd_pwd_p(dirname(path)) == cd_pwd_p(d)
+
+
+def one_file_epoch(path: str, name: str):
+    """The date of a seat's one file. Each placement replaces it, so the commit that added it dates only the
+    first. In order: the staged name on the `placed:` line of its latest commit; the stamp of a staged copy
+    with the same content; the time of that latest commit. An edit that is not committed is dated by a staged
+    copy only. None when none of these can be read."""
+    folder = cd_pwd_p(dirname(path))
+    if folder is None:
+        return None
+    clean = git_capture(["-C", folder, "diff", "--quiet", "HEAD", "--", basename(path)])[0] == 0
+    rc, raw = git_capture(["-C", folder, "log", "-1", "--format=%ct%n%B", "--", basename(path)])
+    lines = raw.decode("utf-8", "surrogateescape").split("\n")
+    committed = clean and rc == 0 and bool(re.fullmatch(r"[0-9]+", lines[0]))
+    if committed:
+        for line in lines[1:]:
+            if line.startswith("placed: "):
+                e = std_handoff_epoch(line[len("placed: "):], name)
+                if e is not None:
+                    return e
+    data = read_own(path)
+    if data is not None:
+        stamps = [std_handoff_epoch(f, name) for f in staged_files()
+                  if std_handoff_epoch(f, name) is not None and read_own(staging_dir() + "/" + f) == data]
+        if stamps:
+            return max(stamps)
+    return int(lines[0]) if committed else None
+
+
 def newest_standard_handoff(name: str):
     """(epoch, path) of the newest standard-named handoff for NAME in the staging and handoffs
     directories (top level only); None when there is none."""
@@ -4259,12 +4319,16 @@ def handoff_gate(name: str, rows: list, stub_set: int, stub_text: str, verb: str
     if tgt_e is not None:
         floor_e, std_stamp = tgt_e, 1
     else:
-        # A name with no standard stamp is dated by the commit that added the file. The pointer's own
+        # A seat's one file is dated by what it holds (one_file_epoch). Any other name with no standard
+        # stamp is dated by the commit that added the file. The pointer's own
         # time is NOT a date for the document: a pointer recorded after the start can name an old file.
         floor_e = set_at_s - set_at_s % 60
         tgt_label = "document committed "
         if started_s is not None:
-            tgt_e = added_epoch(ptr_target)
+            one = is_one_file(ptr_target, name)
+            tgt_e = one_file_epoch(ptr_target, name) if one else added_epoch(ptr_target)
+            if one and tgt_e is not None:
+                floor_e = tgt_e - tgt_e % 60
             if tgt_e is None:
                 die("%s: the handoff recorded for '%s' names a document whose date cannot be read.\n"
                     "      document           %s\n"
