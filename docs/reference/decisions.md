@@ -510,19 +510,22 @@ What it costs:
      inside a `.chezmoidata/` folder; each is listed with its target and an `unlink` command. A
      `.chezmoidata.<format>` that is a folder, or links to one, fails in chezmoi and is listed. The
      name is exactly `.chezmoidata.<format>`: `.chezmoidata.foo.yaml` reads as nothing (measured).
-     When a link's target is inside the source tree, only the link's line is printed. It says to run
-     the check again after the unlink. Otherwise the target's own lines would ask for its files to
-     go beside the link's `unlink`. This holds for a target that is a file or folder of the tree. It
-     holds too for a target that is itself a folder named like a data file. The link wins, because its
-     `unlink` is the one step that leaves the target alone. The folder's line waits for the run after
-     the unlink. A link inside a git worktree or clone gets that checkout's move step in place of an
-     `unlink`. Inside a `.chezmoidata/` folder, a folder whose first dot-led name starts with `.chezmoi`
-     is listed, empty or not, because chezmoi fails on it (measured). A
+     Every link that a line stands for holds back its target, even when that line is held back
+     itself. A target is a file or a folder, with each further link its path goes through. The rule is the same for a `.chezmoidata` link, a
+     data-named link, a `.chezmoi*` link in a data folder, and a link a `holds:` list covers. No
+     finding at or below a held target is printed, nor a folder whose removal would take one.
+     Otherwise those lines would ask for files to go beside the link's `unlink`. The `unlink` is the
+     one step that leaves the target alone, so the rest waits for the run after it. Links that hold
+     each other are printed together, so something is printed while anything is held. A link inside
+     a git worktree or clone gets that checkout's move step in place of an `unlink`, on the exit-2
+     path too. Inside a `.chezmoidata/` folder, a folder whose first dot-led name starts with
+     `.chezmoi` makes chezmoi fail (measured). The check lists an empty one, or a link of that name,
+     and a folder that holds files is listed through them. A
      symlinked subfolder inside a real `.chezmoidata/`, and a plain symlinked folder that holds
      data, are not read, so it leaves them.
    - It refuses by name, not by effect. Some of what it lists chezmoi ignores, fails on, or reads with
      no change to the render. Its message says only that the file is chezmoi data below the source
-     root, and names the file to remove.
+     root, and names the file or folder to remove.
    - It refuses a nested file with the same bytes as the checkout's file at the same relative
      path. Such a copy was measured to change an apply's result. One case is the root's
      `.chezmoidata.yaml` against its `.chezmoidata/` folder. The other is two files inside the

@@ -777,7 +777,9 @@ them. This is that follow-up.
 `apply-suites.py pre` and `nested-data` now refuse three more forms. They also stop passing a nested data
 file with the same bytes as the checkout's file at the same relative path. Each nested file an apply
 reads is refused. It does not matter whether the file differs from the checkout's, has the same bytes,
-or has no counterpart there. The guard goes by name. A file named `.chezmoidata.<anything>`, or any
+or has no counterpart there.
+
+The guard goes by name. A file named `.chezmoidata.<anything>`, or any
 file in a `.chezmoidata/` folder, is refused. That holds when chezmoi reads it, ignores it
 (`.chezmoidata.txt`), fails on it (`.chezmoidata/README.md`, data in `.chezmoitemplates/`) or renders
 the same with it. The
@@ -791,17 +793,25 @@ refuses them all. This replaces the rule of the 2026-12-02 entry, which let an i
 A worktree below `.claude/worktrees/` or `.worktrees/` still passes, as before, because an apply never
 reads it. The refusal line for a copy with the same bytes says "same bytes as the checkout's X". It then says what
 an apply does with that kind of file, as `chezmoi cat` shows it. The three endings are "still read by an
-apply", "an apply ignores it" and "chezmoi fails: <its words>". An apply ignores `.chezmoidata.txt`. It
+apply", "an apply ignores it" and "chezmoi fails: <its words>".
+
+An apply ignores `.chezmoidata.txt`. It
 also ignores a path in `.chezmoidata/` with a dot-led part such as `.hid/`. The first dot-led part must
 not start with `.chezmoi`. Chezmoi fails on a data name in `.chezmoitemplates/`,
-`.chezmoiscripts/` or `.chezmoiexternals/`. It fails on an unlisted extension in `.chezmoidata/`. It
-also fails when the first dot-led part below `.chezmoidata/` starts with `.chezmoi` ("not allowed in
-.chezmoidata directory"). The advice is to remove the file each line names, not the folder around it.
+`.chezmoiscripts/` or `.chezmoiexternals/`.
 
-A line for a link prints `unlink <path>`, with no trailing slash. On GNU `rm`, `rm -r <link>/` fails with
+It fails on an unlisted extension in `.chezmoidata/`. It
+also fails when the first dot-led part below `.chezmoidata/` starts with `.chezmoi` ("not allowed in
+.chezmoidata directory"). Below `.chezmoidata/`, that first dot-led part decides, even ahead of those three folder names.
+
+The advice is to remove the file or folder each line names, and nothing around it.
+
+A line for a link prints `unlink <path>`, with no trailing slash, outside a worktree or clone. On GNU `rm`, `rm -r <link>/` fails with
 "Not a directory" after it has emptied the folder the link points to. A finding below a folder with
 a `.git` entry (a linked worktree or a clone) says so. The line says that folder has to leave the source tree.
-A worktree is moved with `git worktree move`. Git refuses that for a clone, so a clone's line says to
+A worktree is moved with `git worktree move`.
+
+Git refuses that for a clone, so a clone's line says to
 move the clone's folder as a plain folder, with no git command. Either move is the user's to do, in a
 terminal of their own, and a session neither moves the folder nor deletes files from it. `pre`'s closing
 advice says the same. A machine whose `pre` now refuses a worktree or clone kept outside a
@@ -810,11 +820,15 @@ dot folder needs it moved, not its files deleted.
 **ACTION if a private layer's apply wrapper rewrites each guard line.** One example is a sentence that says
 the finding would replace the checkout's data. Another tells the reader to delete it or to make it match the
 checkout's. Pass each
-line through unchanged. Add nothing of the wrapper's own, not even a worktree command. Claim no effect for
+line through unchanged.
+
+Add nothing of the wrapper's own, not even a worktree command. Claim no effect for
 any finding. The guard refuses by name, and a finding may be ignored by chezmoi, make it fail, or change nothing in the
 render. Give no "make it match" for any finding. A copy with the same bytes is refused too, so matching the
-checkout clears nothing. For a link it would mean editing the target outside the source tree. For a
-link, the line's own `unlink` command is the whole instruction. Do not turn a link line into "delete" of
+checkout clears nothing.
+
+For a link it would mean editing the target outside the source tree. For a
+link, the line's own step is the whole instruction: the `unlink` it prints, or a checkout's move. Do not turn a link line into "delete" of
 the path below the link. The line already says that the move of a worktree or clone is the user's, and how.
 
 The forms:
@@ -828,38 +842,40 @@ The forms:
 - A file that is not a regular file (a named pipe, say) under a data name or in a `.chezmoidata/` folder.
   The same holds anywhere below a link that points to the root. The guard checks the file's type before
   it reads a byte, and lists it without opening it. The line reads "(not a regular file, so the guard did
-  not open it)" and says nothing of chezmoi, because chezmoi's answer differs by kind. Measured on
-  chezmoi 2.74.2 with a 5 s limit: a pipe at any depth in a `.chezmoidata/` folder exits 1 ("unsupported
-  file type named pipe"). A pipe named `.chezmoidata.yaml`, or `.chezmoidata.toml` below `node_modules`,
-  makes chezmoi hang. A pipe chezmoi does not read (`.chezmoidata.txt`, `.chezmoidata/.hidden`) exits 0.
-  Opening a named pipe would hang the check, and so the apply.
+  not open it)" and says nothing of chezmoi, because chezmoi's answer differs by kind. It was measured
+  on chezmoi 2.74.2 with a 5 s limit. In a `.chezmoidata/` folder, a pipe whose name has no leading dot
+  exits 1 ("unsupported file type named pipe"), at any depth.
+
+  A pipe named `.chezmoidata.yaml`, or `.chezmoidata.toml` below `node_modules`, makes chezmoi hang. A
+  pipe named `.chezmoidata.txt`, or `.chezmoidata/.hidden`, exits 0. Opening a named pipe would hang the
+  check, and so the apply.
 - A `.chezmoidata` below the root that is a symlink to a folder. Measured with `chezmoi cat`: the data
   under the link replaces the root's. The guard lists the link on one line, with its target. The
-  advice is to remove the link with `unlink`, never the folder it points to. A path through the link, or
+  advice is to remove the link with `unlink`, never the folder it points to.
+
+  A path through the link, or
   the link with a trailing slash, removed with `rm -r`, deletes the target's files. A second link to the same folder is listed too. A link with no
   target exits 2. So does a dangling link, a mode-000 file or a mode-000 folder inside a
-  `.chezmoidata/` folder, real or linked. So does a mode-000 plain folder. Chezmoi fails on each. The
-  message for one below a linked folder names the link and gives its `unlink` command, never a path
-  through the link. A `.chezmoidata.<format>` that is a folder, or links to one, is a finding too (chezmoi
+  `.chezmoidata/` folder, real or linked. So does a mode-000 plain folder. Chezmoi fails on each.
+
+  The
+  message for one below a linked folder names the link, never a path through it. It gives the link's
+  `unlink` command, or a checkout's move step. A `.chezmoidata.<format>` that is a folder, or links to one, is a finding too (chezmoi
   fails: "is a directory"). A symlinked subfolder inside a real `.chezmoidata/`, and a plain symlinked
   folder holding data, are not read, so the guard leaves them.
 
 What else changed:
 
-- A link whose target is inside the source tree: the guard prints only the link's line, with its `unlink`.
-  The target's own findings are held back from that run. So no printed command can empty the target.
-  A link to a folder adds "Re-run after the unlink: the folder it points to may hold findings of its own."
-  Such a link has a line even when nothing below it is a finding. Chezmoi can still fail on what
-  it holds (a folder named `.chezmoidata.yaml`). A link to a data file adds "Re-run after the unlink: the
-  file it points to is a finding of its own." The run after the unlink lists the target's own findings.
-  Both runs block the apply. A link to a path outside the tree is unchanged.
-- The same holds when the target is itself a folder named like a data file (`real/.chezmoidata.yaml/`).
-  A `.chezmoidata` link can reach it, and so can a link of that data name. The link's line wins and the
-  folder's own line waits for the run after the unlink. A folder's line asks for the folder and its
-  contents to be removed. The link's `unlink` is the one step that leaves the target alone.
-- A link of that data name adds "Re-run after the unlink: the folder it points to is a finding of its
-  own." So one run's output, followed in full, removes no file of the target. Before this, both lines
-  were printed and following them deleted the target's files.
+- A link's target is held back, so no printed step can empty it. That covers a `.chezmoidata` link, a
+  data-named link, and a `.chezmoi*` link in a data folder. It covers the links a `holds:` list stands
+  for. The target may be a file or a folder, and includes each further link its path goes through.
+- No finding at or below a held target is printed. Nor is a folder whose removal would take one. The
+  link's line stands, and the rest is listed by the run after its step. Both runs block the apply.
+- A link's line may add "Re-run after the unlink:". It then says that the target "may hold findings of
+  its own", or "is a finding of its own". A `.chezmoidata` link to a folder of the tree has a line even
+  when nothing below it is a finding. Chezmoi can still fail on what it holds.
+- Links that hold each other are printed together, or nothing would be listed. Two links into each
+  other's folders are one example. A link's step removes no file.
 - An empty folder whose name starts with `.chezmoi`, inside a `.chezmoidata/` folder, is a finding.
   That holds for a real folder and one reached through a link, at any depth. A folder that holds a file
   keeps the one line of that file.
@@ -869,12 +885,14 @@ What else changed:
   `.chezmoidata/.hid/.chezmoifoo/`.
 - A link line inside a git worktree or clone no longer says to `unlink` the link. It gives the checkout's
   step: the folder leaves the source tree, moved by the user, and no file in it is deleted. The re-run
-  note then says "after the move".
+  note then says "after the move". So does the exit 2 message for something unreadable below such a link.
 - A name counts as data only when it is exactly `.chezmoidata.<format>`. Measured on chezmoi 2.74.2 with
   `chezmoi cat`: `.chezmoidata.foo.yaml` reads as nothing, as a file, a folder or a link to a folder.
   `.chezmoidata.yaml` as a folder fails ("is a directory"), and as a file it is read. A folder named
   `.chezmoidata.foo.yaml` passes. A file of that name is still listed, because the guard refuses by
-  name. A plain one prints `sub/.chezmoidata.foo.yaml (the checkout has no .chezmoidata.foo.yaml)`.
+  name.
+
+  A plain one prints `sub/.chezmoidata.foo.yaml (the checkout has no .chezmoidata.foo.yaml)`.
   Only a copy with the same bytes as the checkout's file gets "an apply ignores it".
   `tests/test-nested-data-cli.py` pins each against `chezmoi cat`.
 - The guard no longer walks a `.chezmoi<name>/` folder an apply does not enter. Measured with `chezmoi
@@ -891,7 +909,9 @@ What else changed:
   `diff` now shows whether a worktree's `.chezmoiremove` would delete from the destination.
 - `pre` now does this. `DOTFILES_SKIP_PRE_APPLY=1`: skips everything, as before. Nested data found:
   refuses, as before. Otherwise, with `chezmoi` and `python3` both on the hook's PATH: runs that test,
-  and refuses the apply if it fails. Passing, it goes on to the suites, or skips them when another tool
+  and refuses the apply if it fails.
+
+  Passing, it goes on to the suites, or skips them when another tool
   is missing, as before. With either missing: does not run it, and goes on as before. git is not needed
   for it: the test calls none. The test also runs once more among the suites, cached.
 - `tests/test-chezmoiremove.py` leaves `.worktrees` out of its copy, as it leaves out `.claude`.

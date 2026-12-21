@@ -895,6 +895,9 @@ KIND_NAMES = [
     # the first dot-led part below `.chezmoidata` decides: a plain dot folder ahead of a `.chezmoi*` name hides it
     "sub/.chezmoidata/.hid/.chezmoifoo.yaml", "sub/.chezmoidata/.hid/x/.chezmoidata.yaml",
     "sub/.chezmoidata/.hid/.chezmoifoo/a.yaml", "sub/.chezmoidata/a/.hid/.chezmoifoo.yaml",
+    # the folders that refuse data are no exception to it below `.chezmoidata`
+    "sub/.chezmoidata/.hid/.chezmoitemplates/a.yaml", "sub/.chezmoidata/.hid/.chezmoiscripts/a.yaml",
+    "sub/.chezmoidata/.chezmoitemplates/a.yaml", "sub/.chezmoidata/a/.chezmoiexternals/a.yaml",
 ]
 
 
@@ -1213,7 +1216,6 @@ def test_chezmoi_fails_on_an_empty_chezmoi_named_folder_in_a_data_folder_and_so_
     r = nested(crig.src)
     assert r.returncode == 1, (r.stdout, r.stderr)
     [line] = r.stdout.splitlines()
-    name = folder.split("/")[-1] if "/" not in folder else folder
     if where == "real":
         assert line.startswith(f"sub/.chezmoidata/{folder} ("), line
     else:
@@ -1293,6 +1295,202 @@ def test_a_link_line_inside_a_checkout_gives_the_checkouts_step_and_no_unlink(ou
     (wt / ".git").unlink() if git_entry == "file" else (wt / ".git").rmdir()
     for ln in nested(out).stdout.splitlines():
         assert "`unlink " in ln, ln
+
+
+# --- one rule: nothing at or below the target of a listed link prints a step in the same run --------
+# A fixture is a list of (path, what): text makes a file, `-> x` a link with that relative text, None a folder.
+# Paths are relative to a fixture root that holds the source tree (`source/`) and a store beside it.
+
+FOLLOWED = {
+    "P1 data link to a folder holding a data file": [
+        ("source/other/.chezmoidata.yaml", "k: 1\n"), ("source/sub/.chezmoidata.yaml", "-> ../other")],
+    "P2 data link to a data folder": [
+        ("source/other/.chezmoidata/a.yaml", "k: 1\n"),
+        ("source/sub/.chezmoidata.yaml", "-> ../other/.chezmoidata")],
+    "P3 chezmoi link in a data folder to a folder": [
+        ("source/other/.chezmoidata.yaml", "k: 1\n"), ("source/sub/.chezmoidata/.chezmoifoo", "-> ../../other")],
+    "P6 data link of another format": [
+        ("source/other/.chezmoidata.yaml", "k: 1\n"), ("source/sub/.chezmoidata.json", "-> ../other")],
+    "P7 data link to a folder holding a data-named folder": [
+        ("source/other/.chezmoidata.yaml/notes.txt", "keep\n"), ("source/sub/.chezmoidata.yaml", "-> ../other")],
+    "P8 chezmoi link to a data-named folder": [
+        ("source/real/.chezmoidata.yaml/notes.txt", "keep\n"),
+        ("source/sub/.chezmoidata/.chezmoifoo", "-> ../../real/.chezmoidata.yaml")],
+    "P9 chezmoi link inside a linked folder of the tree": [
+        ("source/real/.chezmoidata.yaml/notes.txt", "keep\n"),
+        ("source/store/.chezmoifoo", "-> ../real/.chezmoidata.yaml"), ("source/sub/.chezmoidata", "-> ../store")],
+    "L8 data folder link to a data-named folder": [
+        ("source/real/.chezmoidata.yaml/notes.txt", "keep\n"),
+        ("source/sub/.chezmoidata", "-> ../real/.chezmoidata.yaml")],
+    "L9 data link to a data-named folder": [
+        ("source/real/.chezmoidata.yaml/notes.txt", "keep\n"),
+        ("source/sub/.chezmoidata.yaml", "-> ../real/.chezmoidata.yaml")],
+    "a chain of data links": [
+        ("source/c/.chezmoidata.yaml", "k: 1\n"), ("source/b/.chezmoidata.yaml", "-> ../c/.chezmoidata.yaml"),
+        ("source/a/.chezmoidata.yaml", "-> ../b/.chezmoidata.yaml")],
+    "a chain whose first link is itself held": [
+        ("source/f/.chezmoidata.yaml", "k: 1\n"), ("source/b/.chezmoidata.yaml", "-> ../f/.chezmoidata.yaml"),
+        ("source/t/.chezmoidata.yaml", "-> ../b/.chezmoidata.yaml"), ("source/sub/.chezmoidata.yaml", "-> ../t")],
+    "a chain through a data folder link": [
+        ("source/real/a.yaml", "k: 1\n"), ("source/m/.chezmoidata", "-> ../real"),
+        ("source/t/.chezmoidata.yaml", "-> ../m/.chezmoidata/a.yaml"), ("source/sub/.chezmoidata.yaml", "-> ../t")],
+    "a target that holds another link": [
+        ("source/real/.chezmoidata.yaml", "k: 1\n"),
+        ("source/other/.chezmoidata.yaml", "-> ../real/.chezmoidata.yaml"),
+        ("source/sub/.chezmoidata", "-> ../other")],
+    "a file link inside a linked folder outside the tree": [
+        ("source/real/.chezmoidata.yaml", "k: 1\n"), ("store/a.yaml", "-> ../source/real/.chezmoidata.yaml"),
+        ("source/sub/.chezmoidata", "-> ../../store")],
+    "a chezmoi link inside a linked folder outside the tree": [
+        ("source/real/.chezmoidata.yaml/notes.txt", "keep\n"),
+        ("store/.chezmoifoo", "-> ../source/real/.chezmoidata.yaml"), ("source/sub/.chezmoidata", "-> ../../store")],
+    "a target inside a folder whose line would remove it": [
+        ("source/real/.chezmoidata.yaml/inner/notes.txt", "keep\n"),
+        ("source/sub/.chezmoidata", "-> ../real/.chezmoidata.yaml/inner")],
+    "two links that hold each other": [
+        ("source/a/.chezmoidata.yaml", "-> ../b"), ("source/b/.chezmoidata.yaml", "-> ../a"),
+        ("source/a/x/.chezmoidata.yaml", "k: 1\n")],
+    "a link to the source root": [
+        ("source/other/.chezmoidata.yaml", "k: 1\n"), ("source/o2/.chezmoidata.yaml", "-> ../other"),
+        ("source/sub/.chezmoidata", "-> ..")],
+}
+
+
+def build(root: Path, entries: list) -> Path:
+    s = root / "source"
+    (s / ".chezmoidata").mkdir(parents=True)
+    (s / ".chezmoidata" / "grants.yaml").write_text("grants: [a, b]\n")
+    (root / "store").mkdir()
+    for rel, what in entries:
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        if what is None:
+            p.mkdir(exist_ok=True)
+        elif what.startswith("-> "):
+            p.symlink_to(what[3:])
+        else:
+            p.write_text(what)
+    return s
+
+
+def content(p: str) -> dict:
+    """What is at `p`: a file's hash, or the hash of every file below a folder. Missing is its own answer."""
+    path = Path(p)
+    if path.is_dir():
+        return hashes(path)
+    return {".": hashlib.sha256(path.read_bytes()).hexdigest()} if path.is_file() else {"missing": ""}
+
+
+def link_targets(source: Path) -> dict:
+    """{link: its resolved target} for each link with a data role: a data name, or a place in a `.chezmoidata`
+    folder, linked folders included. A link left behind in a store that no data folder reaches has none."""
+    out_, seen = {}, set()
+
+    def walk(d: str, inside: bool) -> None:
+        if (os.path.realpath(d), inside) in seen:
+            return
+        seen.add((os.path.realpath(d), inside))
+        for entry in os.scandir(d):
+            data = inside or entry.name == ".chezmoidata"
+            if entry.is_symlink():
+                if data or entry.name.startswith(".chezmoidata."):
+                    out_[entry.path] = os.path.realpath(entry.path)
+                if entry.name == ".chezmoidata" and entry.is_dir():
+                    walk(entry.path, True)
+            elif entry.is_dir():
+                walk(entry.path, data)
+
+    walk(str(source), False)
+    return out_
+
+
+def follow_one_run(text: str, s: Path) -> None:
+    for line in text.splitlines():
+        if "`unlink " in line:
+            subprocess.run(printed_command(line, "unlink"), cwd=s, check=True)
+            continue
+        assert " -> " not in line.split(" (")[0], "a link line with no unlink: " + line
+        victim = s / line.split(" (")[0]
+        if victim.is_dir():
+            shutil.rmtree(victim)
+        elif os.path.lexists(victim):
+            victim.unlink()
+
+
+@pytest.mark.parametrize("case", sorted(FOLLOWED))
+def test_following_every_printed_step_to_exit_0_changes_no_target_of_a_link_in_that_run(
+        tmp_path: Path, case: str) -> None:
+    s = build(tmp_path, FOLLOWED[case])
+    assert nested(s).returncode == 1, "every case has something to report"
+    for _ in range(10):
+        r = nested(s)
+        if r.returncode == 0:
+            break
+        assert r.returncode == 1 and r.stdout, (r.returncode, r.stdout, r.stderr)
+        targets = link_targets(s)
+        before = {link: content(t) for link, t in targets.items()}
+        follow_one_run(r.stdout, s)
+        for link, t in targets.items():
+            assert content(t) == before[link], f"{link} -> {t} changed by following:\n{r.stdout}"
+    assert r.returncode == 0, r.stdout
+    assert link_targets(s) == {}, "a link was never listed"
+    assert (s / ".chezmoidata" / "grants.yaml").is_file()
+
+
+@pytest.mark.parametrize("entries,fault", [
+    ([("source/other/.chezmoidata.yaml", "k: 1\n"), ("source/sub/.chezmoidata.yaml", "-> ../other")],
+     "other/.chezmoidata.yaml (the checkout has no .chezmoidata.yaml)"),
+    ([("source/other/.chezmoidata.yaml", None), ("source/sub/.chezmoidata/.chezmoifoo", "-> ../../other")],
+     "other/.chezmoidata.yaml (a folder named like a data file; chezmoi fails on it, \"is a directory\")"),
+    ([("source/real/.chezmoidata.yaml/inner", None),
+      ("source/sub/.chezmoidata", "-> ../real/.chezmoidata.yaml/inner")],
+     "real/.chezmoidata.yaml (a folder named like a data file; chezmoi fails on it, \"is a directory\")"),
+])
+def test_a_held_targets_own_fault_blocks_and_is_reported_after_the_unlink(
+        tmp_path: Path, entries: list, fault: str) -> None:
+    s = build(tmp_path, entries)
+    r = nested(s)
+    assert r.returncode == 1, (r.stdout, r.stderr)
+    [line] = r.stdout.splitlines()
+    assert line.startswith("sub/") and "Re-run after the unlink" in line, line
+    subprocess.run(printed_command(line, "unlink"), cwd=s, check=True)
+    again = nested(s)
+    assert (again.returncode, again.stdout.splitlines()) == (1, [fault]), again.stderr
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
+@pytest.mark.parametrize("git_entry", ["file", "folder"])
+def test_an_unreadable_file_below_a_link_inside_a_checkout_gives_the_checkouts_step_and_no_unlink(
+        out: Path, git_entry: str) -> None:
+    bad = out.parent / "store" / "a.yaml"
+    bad.write_text("who: x\n")
+    wt = out / "wt"
+    (wt / "sub").mkdir(parents=True)
+    if git_entry == "file":
+        (wt / ".git").write_text("gitdir: /elsewhere\n")
+    else:
+        (wt / ".git").mkdir()
+    (wt / "sub" / ".chezmoidata").symlink_to(out.parent / "store", target_is_directory=True)
+    bad.chmod(0)
+    try:
+        r = nested(out)
+    finally:
+        bad.chmod(0o644)
+    assert r.returncode == 2, (r.stdout, r.stderr)
+    assert "unlink" not in r.stderr, r.stderr
+    assert "wt/sub/.chezmoidata -> " in r.stderr and "git worktree or clone at wt" in r.stderr, r.stderr
+    assert ("git worktree move" in r.stderr) == (git_entry == "file"), r.stderr
+
+
+def test_a_link_inside_a_checkout_to_a_folder_of_the_tree_says_to_rerun_after_the_move(out: Path) -> None:
+    (out / "real").mkdir()
+    (out / "wt" / "sub").mkdir(parents=True)
+    (out / "wt" / ".git").write_text("gitdir: /elsewhere\n")
+    (out / "wt" / "sub" / ".chezmoidata").symlink_to("../../real", target_is_directory=True)
+    r = nested(out)
+    assert r.returncode == 1, r.stderr
+    [line] = r.stdout.splitlines()
+    assert "Re-run after the move" in line and "after the unlink" not in line and "`unlink " not in line, line
 
 
 # --- the texts ---------------------------------------------------------------------------------------
