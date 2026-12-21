@@ -245,8 +245,9 @@ model, or at the model's own window when that is smaller.
 The old context cap, `~/.dotlocal/claude/context-cap-percent`, is no longer read. It set
 `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`, a percent of the window, so beside the pinned 400k window a cap of
 50 would compact near half of the 367k trigger, about 183k.
-- The base removes `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` from the live env at every apply. On a build
-  before 2.1.329, a running session keeps it until it restarts.
+- The base removes `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` from the live env at every apply. A background
+  session keeps it until the Claude daemon restarts and the session is launched again (below, the
+  env-change line). On a build before 2.1.329, any other running session keeps it until it restarts.
 - A leftover cap file (or `$CLAUDE_CONTEXT_CAP_FILE`) is named on stderr at every apply until it is
   gone. Delete it from the private layer's source, and list its target in that layer's
   `.chezmoiremove`: chezmoi leaves a deployed file in place when its source goes.
@@ -255,6 +256,21 @@ The old context cap, `~/.dotlocal/claude/context-cap-percent`, is no longer read
 - `fleet-canonicals` takes the key out of every seat launch. It drops a copy inherited from the
   environment of a session started under the old settings. It drops one in a seat's
   `canonicalLaunchSettings` file with a line, since `--settings` outranks the user settings.
+
+### The env-change line: a changed `env` needs a daemon restart
+
+A background session inherits the process environment of the Claude daemon that started it. Claude
+Code puts a variable that no settings source sets back to the value its process started with. So a
+key an apply adds, removes or changes reaches a background session only after the daemon restarts
+and the session is launched fresh. When the merged `env` differs from the live file's, the merge
+prints one `modify_settings.json:` line on stderr. The line names each key and how it changes
+(added, removed or changed), never a value, and gives the step:
+
+1. From a plain terminal, one outside any Claude session, run `claude daemon stop --any`.
+2. Launch each background session fresh. For a seat, run `fleet-canonicals refresh <name>`.
+
+A session launched before the restart keeps the old value until it is launched again. The line
+does not stop the apply or change what it writes. Skill `claude-config-layers` has the rule.
 
 ### Settings: `~/.dotlocal/claude/settings-declared`
 
@@ -316,7 +332,9 @@ Rules the merge imposes:
   declared and has dropped: the merge can only add, so a dropped key would otherwise stay set on
   every machine an earlier apply reached. A key that a layer still declares (the base, the
   fragment) is kept with its declared value, so this list cannot strip
-  the base's own `env`. A running session keeps a removed key until it next starts.
+  the base's own `env`. A background session keeps a removed key until the Claude daemon restarts
+  and the session is launched fresh. Its own next start inherits the daemon's old environment. The
+  apply prints the step (the env-change line, above).
 - Managed settings (`/etc/claude-code/managed-settings.json`, or the macOS equivalent) outrank this
   file; a key they enforce cannot be changed from here.
 - A fragment that fails or prints anything but a JSON object is skipped with a warning; the base's

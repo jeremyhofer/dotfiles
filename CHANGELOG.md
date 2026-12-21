@@ -32,6 +32,28 @@ Entries are newest first.
 
 ---
 
+## 2026-12-21 (the settings apply names a changed Claude `env` and prints the daemon-restart step; nothing to do in a private layer)
+
+When the merged `env` in `~/.claude/settings.json` differs from the live file's, `modify_settings.json`
+now prints one line on stderr. It names each key added, removed or changed, a retired key included, and
+never a value. It gives the step: from a plain terminal, one outside any Claude session, run
+`claude daemon stop --any`, then launch each background session fresh (a seat:
+`fleet-canonicals refresh <name>`). The line does not stop the apply or change what it writes. An
+unchanged `env` prints nothing.
+
+The reason: the Claude daemon starts every background session, and each one inherits the daemon's
+process environment. Claude Code puts a variable that no settings source sets back to the value its
+process started with. So a background session launched after an apply can still run on the old value.
+Restarting the session alone does not clear it. A session launched before the daemon restart keeps
+the old value until it is launched again.
+
+This corrects the last line of the 400k-window entry below. A background session started before that
+apply keeps its old window until the daemon restarts, not until the session restarts. After pulling
+this, a machine whose background sessions were launched before that apply needs the step once. Skill
+`claude-config-layers` has the rule.
+
+---
+
 ## 2026-12-21 (the nested-data guard skips a worktree; suites render from a copy; nothing to do)
 
 Nothing to do after the apply. `apply-suites.py pre` and `nested-data` no longer refuse an apply for

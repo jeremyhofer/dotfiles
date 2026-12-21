@@ -171,15 +171,39 @@ Work down this list before concluding anything is broken:
 1. **Is it one of the few keys read at session start?** Most settings edits apply to running
    sessions live (permissions, hooks, the sandbox's filesystem lists). The exceptions are `model`, `effortLevel`,
    `modelSettings` and keys decided at launch such as `worktree.bgIsolation`; for those only, the
-   session that wrote the file does not benefit, so restart before concluding the file is wrong. A removed `env` key stays set in a
-   running session until its next start; added or changed ones apply live. `CLAUDE.md`, its imports and
-   the memory index load only at session start.
+   session that wrote the file does not benefit, so restart before concluding the file is wrong. An
+   `env` change reaches a background session only after the Claude daemon restarts (§6a).
+   `CLAUDE.md`, its imports and the memory index load only at session start.
 2. **Is a higher layer overriding it?** Check managed first, then a CLI flag, then project-local.
    A `deny` at any layer cannot be loosened lower down.
 3. **Did an apply revert it?** Only for keys named in the `declared` block — that is the script
    doing its job. Change the declared value, not the deployed file.
 4. **Did you edit the deployed file instead of the source?** Edits to `~/.claude/...` are overwritten
    on the next apply. Edit the chezmoi source, then apply.
+
+## 6a. A changed Claude environment variable reaches a background session only after the daemon restarts
+
+**Rule:** after a Claude environment variable changes, restart the Claude daemon, then launch each
+background session fresh. A change is a key in a settings file's `env` added, removed or changed.
+Until the restart, a background session can run on the old value.
+
+The long-running Claude daemon starts every background session, and each one inherits the daemon's
+process environment. Claude Code puts a variable that no settings source sets back to the value its
+process started with. So a session launched after the change still gets the old value from a daemon
+started before it. Restarting the session alone does not help: its next start inherits the same
+daemon. A session launched before the daemon restart keeps the old value until it is launched again.
+
+This has happened. An apply removed `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`, but a daemon started earlier
+kept it at 50. Every background session then compacted near 190k tokens instead of near 367k.
+
+The step:
+
+1. From a plain terminal, one outside any Claude session, run `claude daemon stop --any`.
+2. Launch each background session fresh. For a seat, run `fleet-canonicals refresh <name>`.
+
+The settings apply prints this step. When the merged `env` differs from the live file's, the merge
+prints one `modify_settings.json:` line on stderr. The line names each key added, removed or
+changed, and never a value. The line does not stop the apply.
 
 ## 7. `~/.claude.json` is the app's STATE file, not a settings layer: never write it
 
