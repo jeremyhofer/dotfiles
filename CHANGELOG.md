@@ -763,12 +763,12 @@ the step above, after the apply has finished. No private layer has to change.
 
 ---
 
-## 2026-12-21 (the nested-data guard closes two gaps, drops its identical-copy pass and starts from `.chezmoiroot`; `pre` runs one pinning test first; nothing to do)
+## 2026-12-21 (the nested-data guard closes three gaps, drops its identical-copy pass and starts from `.chezmoiroot`; `pre` runs one pinning test first; nothing to do)
 
 Nothing to do after the apply, unless `pre` now refuses one: see below. This amends the entry under it,
 which named two forms the guard missed and said a follow-up would close them. This is that follow-up.
 
-`apply-suites.py pre` and `nested-data` now refuse two more forms. They also stop passing a nested data
+`apply-suites.py pre` and `nested-data` now refuse three more forms. They also stop passing a nested data
 file with the same bytes as the checkout's file at the same relative path. Each nested file an apply
 reads is refused. It does not matter whether the file differs from the checkout's, has the same bytes,
 or has no counterpart there.
@@ -783,7 +783,7 @@ reads it. The refusal line for a copy with the same bytes says "same bytes as th
 is to remove the folder. A machine whose `pre` now refuses an up-to-date worktree kept outside a dot
 folder has to move that worktree.
 
-The two forms:
+The forms:
 
 - A `.chezmoidata.<fmt>` file or a `.chezmoidata/` folder under `node_modules`, at any depth. Nothing
   else under `node_modules` is read, and a dot folder in it is skipped. Measured on chezmoi 2.74.2 with
@@ -791,6 +791,10 @@ The two forms:
   in both forms.
 - A file at any depth below a `.chezmoidata/` folder (`sub/.chezmoidata/deep/a.yaml`), not only the first
   level.
+- A `.chezmoidata` below the root that is a symlink to a folder. Measured with `chezmoi cat`: the data
+  under the link replaces the root's. The guard names its files by the link's name. A link with no
+  target exits 2. A symlinked subfolder inside a real `.chezmoidata/`, and a plain symlinked folder
+  holding data, are not read, so the guard leaves them.
 
 What else changed:
 

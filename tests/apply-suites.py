@@ -1128,11 +1128,47 @@ def shadowing_data(src: Path) -> list:
     depth, and there only a `.chezmoidata.<format>` file or a file in
     a `.chezmoidata/` folder is read; every other file under it is ignored. A dot folder in it is
     skipped as elsewhere. The walk begins at the folder a `.chezmoiroot` names (the checkout's own
-    data is that folder's), so a root named for a dot folder is still checked."""
+    data is that folder's), so a root named for a dot folder is still checked.
+
+    A `.chezmoidata` below the root that is a symlink to a folder is followed, and its files are
+    named through the link's own name, not its target. Measured on v2.74.2 with `chezmoi cat`: the
+    data under such a link is read and replaces the root's. A symlink to a file inside a
+    `.chezmoidata/` folder is read too (and is listed as a file here). A symlinked subfolder inside
+    a real `.chezmoidata/` folder is not read, and neither is a plain symlinked folder holding a
+    `.chezmoidata.<format>` file or folder (`managed` lists the link, `cat` renders the root's data),
+    so neither is followed. A link whose target is missing or unreadable makes chezmoi fail ("no such
+    file or directory"), so the guard raises OSError for it and `nested-data` exits 2, as it does for
+    an unreadable data file. A link whose target was already followed is not walked again."""
     src = chezmoi_source_root(src)
     found = []
-    for dirpath, dirnames, filenames in os.walk(src):
-        dirnames[:] = sorted(d for d in dirnames if not d.startswith(".") or d in APPLY_DOT_FOLDERS)
+    followed = set()
+
+    def raise_it(e: OSError) -> None:
+        raise e
+
+    def walk():
+        for dirpath, dirnames, filenames in os.walk(src):
+            dirnames[:] = sorted(d for d in dirnames if not d.startswith(".") or d in APPLY_DOT_FOLDERS)
+            yield dirpath, filenames
+            here = Path(dirpath)
+            if ".chezmoidata" in here.relative_to(src).parts or here == src:
+                continue
+            link = here / ".chezmoidata"
+            if link.is_symlink():
+                # os.walk lists a link to a folder but does not enter it; chezmoi reads the data
+                # under it. A dangling or looping link is no folder to os.walk, so it is listed
+                # among the files and is caught here too.
+                try:
+                    target = link.resolve(strict=True)
+                except (OSError, RuntimeError) as e:
+                    raise OSError(f"{link.relative_to(src)} is a symlink chezmoi cannot follow: {e}")
+                if not target.is_dir() or target in followed:
+                    continue
+                followed.add(target)
+                for sub, _, names in os.walk(link, onerror=raise_it):
+                    yield sub, names
+
+    for dirpath, filenames in walk():
         here = Path(dirpath)
         parts = here.relative_to(src).parts
         if ".chezmoidata" in parts:

@@ -304,5 +304,88 @@ def test_a_root_that_is_not_a_directory_exits_2(tmp_path: Path) -> None:
     assert r.stdout == ""
 
 
+# --- a symlinked `.chezmoidata` folder is read by an apply (measured, v2.74.2, `chezmoi cat`) ---
+
+def linked(src: Path, where: str = "sub", files: dict = None) -> Path:
+    """`<where>/.chezmoidata` as a symlink to a folder `store/<where>` in the same tree."""
+    target = src / "store" / where
+    target.mkdir(parents=True)
+    for name, text in (files or {"x.yaml": "who: linked\n"}).items():
+        (target / name).write_text(text)
+    (src / where).mkdir(parents=True, exist_ok=True)
+    (src / where / ".chezmoidata").symlink_to(target)
+    return target
+
+
+def test_a_symlinked_data_folder_is_followed_and_named_by_the_link(src: Path) -> None:
+    linked(src)
+    r = nested(src)
+    assert r.returncode == 1, r.stderr
+    assert r.stdout.splitlines() == ["sub/.chezmoidata/x.yaml (the checkout has no .chezmoidata/x.yaml)"]
+
+
+def test_a_file_below_a_symlinked_data_folder_is_followed(src: Path) -> None:
+    target = linked(src)
+    (target / "deep").mkdir()
+    (target / "deep" / "y.yaml").write_text("who: deep\n")
+    r = nested(src)
+    assert r.stdout.splitlines() == ["sub/.chezmoidata/x.yaml (the checkout has no .chezmoidata/x.yaml)",
+                                     "sub/.chezmoidata/deep/y.yaml (the checkout has no .chezmoidata/deep/y.yaml)"]
+
+
+def test_a_symlinked_data_folder_with_the_roots_file_name_is_compared(src: Path) -> None:
+    linked(src, files={"grants.yaml": "grants: [z]\n"})
+    r = nested(src)
+    assert r.stdout.splitlines() == ["sub/.chezmoidata/grants.yaml (differs from the checkout's .chezmoidata/grants.yaml)"]
+
+
+def test_a_symlink_to_a_folder_that_leads_back_up_terminates(src: Path) -> None:
+    target = linked(src)
+    (target / "back").symlink_to(src, target_is_directory=True)
+    r = nested(src)
+    assert r.returncode == 1, r.stderr
+    assert r.stdout.splitlines() == ["sub/.chezmoidata/x.yaml (the checkout has no .chezmoidata/x.yaml)"]
+
+
+def test_a_second_link_to_a_followed_folder_is_not_walked_again(src: Path) -> None:
+    target = linked(src)
+    (src / "sub2").mkdir()
+    (src / "sub2" / ".chezmoidata").symlink_to(target, target_is_directory=True)
+    r = nested(src)
+    assert r.stdout.splitlines() == ["sub/.chezmoidata/x.yaml (the checkout has no .chezmoidata/x.yaml)"]
+
+
+def test_a_symlinked_data_folder_with_no_target_exits_2(src: Path) -> None:
+    (src / "sub").mkdir()
+    (src / "sub" / ".chezmoidata").symlink_to(src / "store" / "missing", target_is_directory=True)
+    r = nested(src)
+    assert r.returncode == 2 and r.stdout == ""
+    assert "sub/.chezmoidata" in r.stderr
+
+
+def test_a_symlinked_data_folder_that_loops_on_itself_exits_2(src: Path) -> None:
+    (src / "sub").mkdir()
+    (src / "sub" / ".chezmoidata").symlink_to(src / "sub" / ".chezmoidata", target_is_directory=True)
+    r = nested(src)
+    assert r.returncode == 2 and r.stdout == ""
+
+
+def test_a_symlinked_subfolder_in_a_real_data_folder_is_not_read(src: Path) -> None:
+    (src / "store").mkdir()
+    (src / "store" / "y.yaml").write_text("who: inner\n")
+    (src / "sub" / ".chezmoidata").mkdir(parents=True)
+    (src / "sub" / ".chezmoidata" / "lnk").symlink_to(src / "store", target_is_directory=True)
+    assert nested(src).returncode == 0
+
+
+def test_a_plain_symlinked_folder_holding_data_is_not_read(src: Path) -> None:
+    (src / "holder").mkdir()
+    (src / "holder" / ".chezmoidata.yaml").write_text("who: plainlink\n")
+    (src / "sub2").symlink_to(src / "holder", target_is_directory=True)
+    r = nested(src)
+    # The folder itself is a plain folder with data, so it is refused by its own name only.
+    assert r.stdout.splitlines() == ["holder/.chezmoidata.yaml (the checkout has no .chezmoidata.yaml)"]
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))
