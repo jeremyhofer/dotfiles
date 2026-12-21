@@ -644,9 +644,10 @@ def staged_line(clone, rel, rec, own, path, prefix):
 
 
 def own_over_head(clone, rel, rec, own, prefix):
-    """The tool's own unchanged file stands, Git tracks it, HEAD holds the path, and HEAD's blob is no
-    text the tool wrote there (or Git could not say): one line, the entry kept active. The line never
-    says HEAD holds the tool's text without that check. Always False."""
+    """The tool's own unchanged file stands, Git tracks it, HEAD holds the path, and Git says HEAD's
+    blob is no text the tool wrote there: one line, the entry kept active. Where Git could not say,
+    the callers do not come here: the lines here say what HEAD holds, so they give the line of
+    own_note, which claims nothing of HEAD. Always False."""
     index = blob_is_own(clone, ":" + NAME, own)
     if index:
         return index_over_head_line(clone, rel, rec, True, prefix)
@@ -655,7 +656,8 @@ def own_over_head(clone, rel, rec, own, prefix):
                   "then run again" % (prefix, NAME))
         return False
     fail_line(clone, "%s%s holds the tool's text over the repository's own file in HEAD and the index; left "
-              "alone; restore the repository's file (git restore -- %s), then run again" % (prefix, NAME, NAME))
+              "alone; restore the repository's file (git restore -- %s; the restore discards only the "
+              "tool's unchanged text), then run again" % (prefix, NAME, NAME))
     return False
 
 

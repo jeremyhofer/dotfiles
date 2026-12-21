@@ -2225,7 +2225,9 @@ MATRIX = ([(f, t, g, "none") for f in M_FILES for t in ("present", "removed")
           # HEAD holds the tool's unchanged text, then the folder changes (headown) or the index
           # stages its removal as well (headstaged).
           + [(f, t, g, "none") for f in ("own", "edited", "absent-entry") for t in ("present", "removed")
-             for g in ("headown", "headstaged")])
+             for g in ("headown", "headstaged")]
+          # HEAD and the index hold the repository's own file, and the folder the tool's unchanged text.
+          + [("own", t, "headrepo", "none") for t in ("present", "removed")])
 
 
 def env_copy(e, dst: Path):
@@ -2293,6 +2295,11 @@ def matrix_build(e, file, text, git, above):
         e.git(c, "commit", "-q", "-m", "the tool's text")
         if git == "headstaged":
             e.git(c, "rm", "-q", "--cached", NAME)
+    if git == "headrepo":
+        f.write_text(REPO_OWN)
+        e.git(c, "add", "-f", NAME)
+        e.git(c, "commit", "-q", "-m", "the repository's own file")
+        f.write_text(TOOL_TEXT)
     if file == "edited":
         f.write_text(EDIT)
     if file == "handmade":
@@ -2368,6 +2375,9 @@ def m_alternatives(e, line):
         return [(None, ["commitpath"])]
     if "unstage it (git restore --staged -- %s)" % NAME in line:
         return [(None, ["restore"])]
+    if "(git restore -- %s;" % NAME in line:
+        assert RESTORE_STEP in line, line
+        return [(None, ["restorefile"])]
     if "index holds the tool's private text" in line:
         steps = ["rmcached"]
         if "commit that removal if HEAD holds it" in line and m_head_holds(e):
@@ -2428,6 +2438,11 @@ def m_perform(e, action, intent, line):
     elif action == "restore":
         r = m_repo(e)
         m_git(e, r[0], "restore", "--staged", "--", r[1])
+    elif action == "restorefile":
+        # The line says the restore discards only the tool's unchanged text: the folder must hold it.
+        assert f.read_text() == TOOL_TEXT, ("told to restore over a file that is not the tool's unchanged text", line)
+        r = m_repo(e)
+        m_git(e, r[0], "restore", "--", r[1])
     elif action == "delete":
         assert f.read_text() == TOOL_TEXT, ("told to delete a file that is not the tool's unchanged text", line)
         f.unlink()
@@ -3290,6 +3305,9 @@ def test_a_clone_folder_missing_for_a_run_keeps_its_entry_and_head_is_caught_on_
 # --- the HEAD note only where HEAD's blob is the tool's ---------------------------------------------------
 
 REPO_OWN = "the repository's own file\n"
+# The step of the line where the folder holds the tool's unchanged text over the repository's own file.
+RESTORE_STEP = ("restore the repository's file (git restore -- %s; the restore discards only the tool's "
+                "unchanged text), then run again" % NAME)
 
 
 @pytest.mark.parametrize("text", ["present", "withdrawn"])
@@ -3303,7 +3321,7 @@ def test_the_tools_text_over_the_repositorys_own_file_in_head_is_not_called_head
     (c / NAME).write_text(TOOL_TEXT)             # the folder holds the tool's text, HEAD and the index do not
     if text == "withdrawn":
         t.unlink()
-    out = failed(e.run(), str(c), "git restore -- " + NAME)
+    out = failed(e.run(), str(c), RESTORE_STEP)
     assert HEAD_WARNING not in out, out
     assert (c / NAME).read_text() == TOOL_TEXT
     assert v2_entry(e)["released"] is False, record_v2(e)
@@ -3316,3 +3334,27 @@ def test_the_tools_text_over_the_repositorys_own_file_in_head_is_not_called_head
         assert "released the record entry" in r.stdout, r.stdout
     assert (c / NAME).read_text() == REPO_OWN
     assert v2_entry(e)["released"] is True, record_v2(e)
+
+
+@pytest.mark.parametrize("text", ["present", "withdrawn"])
+def test_where_git_cannot_read_heads_blob_under_the_tools_own_file_no_line_says_what_head_holds(e, text):
+    # The folder and the index hold the tool's text; HEAD's tree names the file, but its blob is gone.
+    # Git cannot say whether HEAD holds the tool's text, so the line may claim neither that it does nor
+    # that HEAD holds the repository's own file.
+    c = e.clone()
+    t = e.text()
+    assert e.run().returncode == 0
+    (c / NAME).write_text(REPO_OWN)
+    e.git(c, "add", "-f", NAME)
+    e.git(c, "commit", "-q", "-m", "a file of unknown text")
+    blob = git_out(e, c, "rev-parse", "HEAD:" + NAME).strip()
+    (c / NAME).write_text(TOOL_TEXT)
+    e.git(c, "add", "-f", NAME)
+    (c / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+    if text == "withdrawn":
+        t.unlink()
+    out = failed(e.run(), str(c), "commit that removal if HEAD holds it (Git could not say)")
+    for claim in ("repository's own file in HEAD", HEAD_WARNING, "HEAD still holds", "(HEAD holds it)"):
+        assert claim not in out, (claim, out)
+    assert (c / NAME).read_text() == TOOL_TEXT
+    assert v2_entry(e)["released"] is False, record_v2(e)

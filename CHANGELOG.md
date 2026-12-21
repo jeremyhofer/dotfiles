@@ -100,7 +100,8 @@ or the folder.
 
 A line says HEAD holds the tool's private text at a tracked path only after a check of HEAD's blob
 shows it. The folder may hold the tool's text over the repository's
-own file in HEAD and the index. Then the line says to restore that file (`git restore`).
+own file in HEAD and the index. Then the line says to restore that file (`git restore`), and
+that the restore discards only the tool's unchanged text.
 
 To tell these cases apart, the tool runs more Git commands for a clone with a record entry. An
 untracked file holding the tool's text takes four in all, as before. Where HEAD holds the
