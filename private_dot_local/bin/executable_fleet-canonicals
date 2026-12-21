@@ -578,16 +578,17 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     is the folder). A compaction's resume turn is not a prompt. A seat's clock starts
                     at a typed prompt or an accepted `set`; the mark is the seat whose clock started
                     last, and ends 15 minutes after that start (or at a `clear` after it). A prompt to the
-                    director moves it there: the director is a seat for the mark. A seat sets or clears its own mark (one `set` for each
-                    prompt of his, refused after that); a requester in request-any sets or clears any
-                    seat's. A record dated ahead of the clock is ignored, and a link at presence.jsonl
-                    reads as no records. `show` prints the live mark and each clock start it read, and
-                    names every record it ignored and each file it could not read. While a seat holds a
-                    live mark, `follow`, `request down` and `request refresh` for it are refused (and
-                    the runner refuses the same at take-up; none is held to run when the mark ends);
-                    `--human-ok` passes it. A `refresh` or `down` typed in a plain terminal is never
-                    refused by it, and prints a line naming the seat and the age. A seat clears its own
-                    mark when the human orders its park or says he is leaving.
+                    director moves it there: the director is a seat for the mark. A seat sets or clears
+                    its own mark (one `set` for each prompt of his, refused after that); a requester in
+                    request-any sets or clears any seat's. A record dated ahead of the clock is
+                    ignored, and a link at presence.jsonl reads as no records. `show` prints the live
+                    mark and each clock start it read, and names every record it ignored and each file
+                    it could not read. While a seat holds a live mark, `follow`, `request down` and
+                    `request refresh` for it are refused (and the runner refuses the same at take-up;
+                    none is held to run when the mark ends); `--human-ok` passes it. A `refresh` or
+                    `down` typed in a plain terminal is never refused by it, and prints a line naming
+                    the seat and the age. A seat clears its own mark when the human orders its park or
+                    says he is leaving.
   serve-requests [--loop [--interval SECONDS]]
                     serve the queue once, outside every sandbox (a systemd user timer or a
                     LaunchAgent runs it every minute). With --loop it serves, then serves

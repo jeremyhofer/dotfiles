@@ -6439,6 +6439,9 @@ MUTANTS = [
     ("adhoc-prompt-cap", "a planted prompt over the cap passes the shape check",
      '        if len(req["prompt"]) > ADHOC_PROMPT_MAX:\n', '        if False:\n',
      "test_adhoc_serve_refuses_a_planted_prompt_over_the_cap"),
+    ("compact-summary", "a compaction's resume turn counts as a typed prompt",
+     ' or e.get("isCompactSummary")', "",
+     "test_presence_a_compactions_resume_entry_alone_sets_no_mark_and_no_hold[as-seen]"),
 ]
 
 
@@ -6594,14 +6597,16 @@ def _show_head(fleet):
     return _presence(fleet, "show").out.splitlines()[0]
 
 
-# A compaction's resume turn is a `user` entry Claude Code writes. Its shape, with made-up text.
-def _compacted(ago):
+# A compaction's resume turn is a `user` entry Claude Code writes. Its shape, with made-up text. The cases vary
+# the text, the content's form and the display flag, so only `isCompactSummary` tells it from a typed prompt.
+def _compacted(ago, text="Made-up summary of the earlier work.", blocks=False, display_flag=True):
     """The boundary line and the resume entry of one compaction, AGO seconds back."""
     at = _iso(time.time() - ago)
     return [{"type": "system", "subtype": "compact_boundary", "isSidechain": False, "timestamp": at,
              "compactMetadata": {"trigger": "auto"}},
-            {"type": "user", "isSidechain": False, "isCompactSummary": True, "isVisibleInTranscriptOnly": True,
-             "timestamp": at, "message": {"role": "user", "content": "Made-up summary of the earlier work."}}]
+            dict({"type": "user", "isSidechain": False, "isCompactSummary": True, "timestamp": at,
+                  "message": {"role": "user", "content": [{"type": "text", "text": text}] if blocks else text}},
+                 **({"isVisibleInTranscriptOnly": True} if display_flag else {}))]
 
 
 def _held(fleet):
@@ -6611,8 +6616,10 @@ def _held(fleet):
     return fleet.q.check_human_recent(req, fleet.q.Pass(fleet.q.config()), Path("x"))
 
 
-def test_presence_a_compactions_resume_entry_alone_sets_no_mark_and_no_hold(fleet):
-    _seat_prompted(fleet, "alpha-canonical", "s-a", None, _compacted(60))
+@pytest.mark.parametrize("shape", [{}, {"text": "Another made-up recap.", "blocks": True, "display_flag": False}],
+                         ids=["as-seen", "text-blocks"])
+def test_presence_a_compactions_resume_entry_alone_sets_no_mark_and_no_hold(fleet, shape):
+    _seat_prompted(fleet, "alpha-canonical", "s-a", None, _compacted(60, **shape))
     assert _present(fleet, "alpha-canonical") is None and _show_head(fleet) == "presence: none", \
         "nobody typed a compaction's resume turn: %s" % fleet.fc("status").out
     assert "user-active none" in _status_of(fleet, "alpha-canonical"), _status_of(fleet, "alpha-canonical")
@@ -6631,7 +6638,8 @@ def test_presence_a_typed_prompt_after_a_compaction_starts_the_clock(fleet):
     _seat_prompted(fleet, "alpha-canonical", "s-a", None, _compacted(600))
     assert _present(fleet, "alpha-canonical") is None, \
         "no clock runs until he types: %s" % fleet.fc("status").out
-    _seat_prompted(fleet, "alpha-canonical", "s-a", None, _compacted(600) + [_typed(180)])
+    # His prompt carries the field as false: the field's value decides, not its presence.
+    _seat_prompted(fleet, "alpha-canonical", "s-a", None, _compacted(600) + [_typed(180, isCompactSummary=False)])
     assert _present(fleet, "alpha-canonical") == 3, "his first prompt after it starts the clock: %s" % fleet.fc("status").out
     held = _held(fleet)
     assert isinstance(held, fleet.q.Wait) and "3m ago" in held, held

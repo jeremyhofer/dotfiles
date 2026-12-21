@@ -83,9 +83,9 @@ order). Where the machine has a skill for alerts or for CI runs, use it for thos
   value. A prompt to the director moves the mark there, as the director is a seat for it. `status` shows a live mark as
   `present Nm`. `fleet-canonicals presence show` prints it, each clock start it read and each record it ignored.
   - It reads the human's typed prompts in each seat's transcript. It also reads the `set` and `clear` records that
-    each requester appends to its own folder under the request root. A message from another session, a seat's start text and a
-    compaction's resume turn are not typed prompts. Its clock starts at a typed prompt or a `set`. The mark ends 15 minutes after that start, or
-    at a `clear` after it.
+    each requester appends to its own folder under the request root. A message from another session, a seat's start
+    text and a compaction's resume turn are not typed prompts. Its clock starts at a typed prompt or a `set`. The mark
+    ends 15 minutes after that start, or at a `clear` after it.
   - While a seat holds a live mark, `follow`, `request refresh` and `request down` for it are refused, and nothing is
     queued. The message names the seat and the mark's age. Ask again when it has ended. The runner refuses the same
     when it takes a request up, whenever it was queued, and holds none to run when the mark ends. Its 5-minute hold for
