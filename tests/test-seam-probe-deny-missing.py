@@ -15,6 +15,7 @@ Claude Code. The fake's commands run unsandboxed, so a refusal is faked with FAK
 no placeholder ever appears; the watcher's own test makes one by hand."""
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -120,8 +121,10 @@ def test_a_path_reads_as_absent_file_folder_or_under_a_file(tmp_path):
 
 
 def test_a_character_device_is_read_with_its_numbers():
+    # The numbers differ by OS (1:3 on Linux, 3:2 on macOS), so the expected pair is read from the OS.
     s = dm.state(Path("/dev/null"))
-    assert s["kind"] == "chardev" and s["rdev"] == "1:3"
+    r = os.stat("/dev/null").st_rdev
+    assert s["kind"] == "chardev" and s["rdev"] == f"{os.major(r)}:{os.minor(r)}"
 
 
 def repo(tmp_path, name="r"):
