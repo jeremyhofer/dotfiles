@@ -2121,6 +2121,8 @@ def test_a_committed_file_whose_text_left_is_forgotten_and_left_and_the_run_pass
     r = e.run()
     assert r.returncode == 0, r.stderr
     assert "forgot %s (the repository commits it; the file is left)" % NAME in r.stdout, r.stdout
+    # The tool wrote this path, so the line warns that HEAD may hold its private text.
+    assert "the tool wrote this path before, so HEAD may hold some or all of its private text" in r.stdout, r.stdout
     assert "w/repo/" + NAME not in record_keys(e)
     assert (c / NAME).read_text() == EDIT
     assert git_out(e, c, "status", "--porcelain", "--", NAME) == ""
@@ -2213,7 +2215,11 @@ M_FILES = ["absent", "absent-entry", "own", "edited", "handmade"]
 MATRIX = ([(f, t, g, "none") for f in M_FILES for t in ("present", "removed")
            for g in ("ignored", "index", "head", "unignored")]
           + [(f, t, g, "link") for f in M_FILES for t in ("present", "removed") for g in ("ignored", "index", "head")]
-          + [(f, "removed", "ignored", a) for f in M_FILES for a in ("gitfile", "outer")])
+          + [(f, "removed", "ignored", a) for f in M_FILES for a in ("gitfile", "outer")]
+          # HEAD holds the tool's unchanged text, then the folder changes (headown) or the index
+          # stages its removal as well (headstaged).
+          + [(f, t, g, "none") for f in ("own", "edited", "absent-entry") for t in ("present", "removed")
+             for g in ("headown", "headstaged")])
 
 
 def env_copy(e, dst: Path):
@@ -2276,6 +2282,11 @@ def matrix_build(e, file, text, git, above):
         assert r.returncode == 0, r.stderr
         exclude.write_text(kept)
     f = c / NAME
+    if git in ("headown", "headstaged"):
+        e.git(c, "add", "-f", NAME)
+        e.git(c, "commit", "-q", "-m", "the tool's text")
+        if git == "headstaged":
+            e.git(c, "rm", "-q", "--cached", NAME)
     if file == "edited":
         f.write_text(EDIT)
     if file == "handmade":
@@ -2337,7 +2348,14 @@ def m_alternatives(e, line):
         assert "the history still holds" in line, line
         # Removing the text would meet the same line again: the entry of the tool's text stays.
         assert "if the repository is to commit" not in line, line
+        if "edited since" in line:
+            assert "to keep the edits, move the file out of the clone, then remove it from the index" in line, line
+            return [(None, ["move", "rmcached", "commit"])]
         return [(None, ["rmcached", "commit"])]
+    if "HEAD still holds the tool's private text" in line:
+        assert "commit the removal staged in the index (git commit)" in line, line
+        assert "the history still holds" in line, line
+        return [(None, ["commit"])]
     if "index holds the tool's private text" in line:
         steps = ["rmcached"]
         if "commit that removal if HEAD holds it" in line and m_head_holds(e):
@@ -2607,8 +2625,8 @@ def test_a_file_head_holds_has_its_entry_dropped_and_the_run_fails_until_the_tex
     out = failed(e.run(), str(c), COMMITS, "the tool forgets it",
                  "remove the text for this clone from the private layer's source")
     assert len(out.splitlines()) == 1 and "record" not in out, out
-    # The tool wrote this path, so the line warns that HEAD may hold some of its text.
-    assert "the tool wrote this path before, so HEAD may hold some of its private text" in out, out
+    # The tool wrote this path, so the line of the run that forgets it warns that HEAD may hold its text.
+    assert "the tool wrote this path before, so HEAD may hold some or all of its private text" in out, out
     assert "w/repo/" + NAME not in record_keys(e)
     assert (c / NAME).read_text() == EDIT
     t.unlink()
@@ -2737,6 +2755,135 @@ def test_where_git_cannot_say_whether_head_holds_the_file_the_entry_stays(e, fil
     assert "forget" not in out, out
     assert "w/repo/" + NAME in record_keys(e)
     assert (c / NAME).read_text() == (EDIT if file == "edited" else "rule one\n")
+
+
+@pytest.mark.parametrize("text", ["present", "withdrawn"])
+def test_where_git_cannot_read_heads_blob_an_edited_file_keeps_its_entry(e, text):
+    # HEAD's tree names the file, but its blob is gone: Git cannot say whether it is the tool's text.
+    c = e.clone()
+    t = e.text()
+    assert e.run().returncode == 0
+    (c / NAME).write_text(EDIT)
+    e.git(c, "add", "-f", NAME)
+    e.git(c, "commit", "-q", "-m", "one")
+    blob = git_out(e, c, "rev-parse", "HEAD:" + NAME).strip()
+    (c / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+    if text == "withdrawn":
+        t.unlink()
+    out = failed(e.run(), str(c), "Git could not say")
+    assert "forget" not in out, out
+    assert "w/repo/" + NAME in record_keys(e)
+    assert (c / NAME).read_text() == EDIT
+
+
+# --- HEAD's blob or the working-tree file: either one that is the tool's text keeps the entry -------
+#
+# The tool forgets a committed file only where neither HEAD's blob nor the file in the folder is the
+# tool's own unchanged text. While HEAD holds that text, every run warns, whatever the folder or the
+# index holds, until a commit takes the text out of HEAD.
+
+STAGED_WARNING = "HEAD still holds the tool's private text"
+STAGED_STEP = "commit the removal staged in the index"
+
+
+@pytest.mark.parametrize("text", ["present", "withdrawn"])
+def test_an_edit_undone_before_the_removal_is_committed_leaves_the_file_the_tools(e, text):
+    # Write, force-add, commit, edit, undo the edit, git rm --cached, commit: a run after each step.
+    c, t = commit_tools_text(e)
+    if text == "withdrawn":
+        t.unlink()
+    failed(e.run(), str(c), HEAD_WARNING, HEAD_STEP)
+    (c / NAME).write_text(EDIT)
+    out = failed(e.run(), str(c), HEAD_WARNING, HEAD_STEP, "edited since")
+    assert "forget" not in out and "is its own" not in out, out
+    assert "w/repo/" + NAME in record_keys(e)
+    (c / NAME).write_text(TOOL_TEXT)
+    failed(e.run(), str(c), HEAD_WARNING, HEAD_STEP)
+    e.git(c, "rm", "-q", "--cached", NAME)
+    failed(e.run(), str(c), STAGED_WARNING, STAGED_STEP)
+    e.git(c, "commit", "-q", "-m", "remove the private text")
+    r = e.run()
+    assert r.returncode == 0, r.stderr
+    assert r.stderr == "", r.stderr
+    assert "edited" not in r.stdout, r.stdout
+    if text == "withdrawn":
+        assert not (c / NAME).exists(), "the withdrawn private text still stands in the clone"
+        assert "removed %s (its text left)" % NAME in r.stdout, r.stdout
+        assert "w/repo/" + NAME not in record_keys(e)
+    else:
+        assert (c / NAME).read_text() == TOOL_TEXT
+        assert "w/repo/" + NAME in record_keys(e)
+
+
+@pytest.mark.parametrize("text", ["present", "withdrawn"])
+@pytest.mark.parametrize("case", ["deleted", "edited"])
+def test_the_head_warning_repeats_while_head_holds_the_tools_text_whatever_the_folder_holds(e, case, text):
+    c, t = commit_tools_text(e)
+    if case == "deleted":
+        (c / NAME).unlink()
+    else:
+        (c / NAME).write_text(EDIT)
+    if text == "withdrawn":
+        t.unlink()
+    for n in range(3):
+        out = failed(e.run(), str(c), HEAD_WARNING, HEAD_STEP)
+        assert len(out.splitlines()) == 1, (n, out)
+        assert "forget" not in out and "is its own" not in out, (n, out)
+        assert "w/repo/" + NAME in record_keys(e), n
+        if case == "deleted":
+            assert not (c / NAME).exists(), n
+        else:
+            assert (c / NAME).read_text() == EDIT, n
+            assert "move the file out of the clone" in out, out
+    # The steps the line names: keep the edits outside the clone, untrack the file, commit that.
+    kept = e.tmp / "kept"
+    if case == "edited":
+        kept.mkdir()
+        (c / NAME).rename(kept / NAME)
+    e.git(c, "rm", "-q", "--cached", NAME)
+    e.git(c, "commit", "-q", "-m", "remove the private text")
+    r = e.run()
+    assert r.returncode == 0, r.stderr
+    assert git_out(e, c, "ls-tree", "--name-only", "HEAD", "--", NAME) == ""
+    if case == "edited":
+        assert (kept / NAME).read_text() == EDIT
+    if text == "withdrawn":
+        assert not (c / NAME).exists()
+        assert "w/repo/" + NAME not in record_keys(e)
+    else:
+        assert (c / NAME).read_text() == TOOL_TEXT
+
+
+@pytest.mark.parametrize("text", ["present", "withdrawn"])
+@pytest.mark.parametrize("file", ["own", "edited", "deleted"])
+def test_a_removal_staged_and_not_committed_still_warns_that_head_holds_the_text(e, file, text):
+    c, t = commit_tools_text(e)
+    e.git(c, "rm", "-q", "--cached", NAME)
+    if file == "deleted":
+        (c / NAME).unlink()
+    if file == "edited":
+        (c / NAME).write_text(EDIT)
+    if text == "withdrawn":
+        t.unlink()
+    for n in range(2):
+        out = failed(e.run(), str(c), STAGED_WARNING, STAGED_STEP)
+        assert len(out.splitlines()) == 1, (n, out)
+        assert "w/repo/" + NAME in record_keys(e), n
+        assert (c / NAME).exists() == (file != "deleted"), n
+        if file != "deleted":
+            assert (c / NAME).read_text() == (EDIT if file == "edited" else TOOL_TEXT), n
+    e.git(c, "commit", "-q", "-m", "remove the private text")
+    r = e.run()
+    if file == "edited":
+        failed(r, str(c), GONE_FOREIGN if text == "withdrawn" else FOREIGN)
+        assert (c / NAME).read_text() == EDIT
+        return
+    assert r.returncode == 0, r.stderr
+    if text == "withdrawn":
+        assert not (c / NAME).exists()
+        assert "w/repo/" + NAME not in record_keys(e)
+    else:
+        assert (c / NAME).read_text() == TOOL_TEXT
 
 
 if __name__ == "__main__":

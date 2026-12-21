@@ -1059,24 +1059,33 @@ force-added, edited file that still stands. Where the repository commits a `CLAU
 own (HEAD holds it), the line never says to untrack the file or move it out. `git rm --cached` would
 stage the deletion of the repository's file.
 
-The tool forgets a file the repository commits, unless the file is the tool's own unchanged text.
-Here HEAD holds the path (committed, not in the index only), and the file is not that text. The tool
-drops the file's record entry, writes nothing in the clone and leaves the file as it is. From then on
-any file at that path is foreign to the tool. If Git later stops tracking it and ignores it again, the
-tool refuses the file and never overwrites it.
+The tool forgets a file the repository commits, unless HEAD's blob or the file is the tool's own
+unchanged text. Here HEAD holds the path (committed, not in the index only), and neither is that
+text. The tool drops the file's record entry, writes nothing in the clone and leaves the file as it
+is. From then on any file at that path is foreign to the tool. If Git then stops tracking it and
+ignores it again, the tool refuses the file and never overwrites it.
 
-While the text for that clone stays, the run fails with one line: remove the text. Once the text left, the run passes, with one line on stdout saying the file
-was forgotten. Where the tool wrote the path before, either line also warns that HEAD may hold some of
-the tool's private text.
+While the text for that clone stays, the run fails with one line: remove the text. Once the text
+left, the run passes, with one line on stdout saying the file was forgotten. The line of the run that
+forgets a path the tool wrote before warns: HEAD may hold some or all of the tool's private text. Each
+run after that has no entry for the path, so its line does not warn.
 
-The tool's own unchanged text stays the tool's when HEAD holds it, so its record entry stays. Every run
-then fails with one line, whether the text stays or left: HEAD holds the tool's private text. The line
-says to remove the file from the index and commit that removal, since the history still holds it.
-After that commit the next run treats the file as the tool's own again. It rewrites the file while the
-text stays, and removes it once the text left.
+While HEAD's blob or the file is the tool's own unchanged text, the file stays the tool's, and so does
+its record entry. Where HEAD holds that text, every run fails with one line, whether the text stays or
+left: HEAD holds the tool's private text. The line says to remove the file from the index and commit
+that removal, since the history still holds it. Where the file was edited since, it says first to move
+the file out of the clone, which keeps the edits. Where the removal is staged and not yet committed,
+the line says HEAD still holds the text and to commit the removal.
 
-A path in the index only keeps its entry. Where Git could not say whether HEAD holds the file, the line
-says so and the entry stays. Where the record names a standing file other than the tool's unchanged
+After that commit the next run
+treats the file as the tool's own again. It rewrites the file while the text stays, and removes it
+once the text left.
+
+Known limit: a repository cannot commit a file identical to the tool's text. The tool keeps such a
+file as its own, and warns on every run until a commit untracks it.
+
+A path in the index only keeps its entry. Where Git could not say whether HEAD holds the file, or
+what its blob holds, the line says so and the entry stays. Where the record names a standing file other than the tool's unchanged
 text, that line also says to remove the entry by hand.
 
 A file made by hand where a text stands is offered two choices: move it out, or remove the text.
