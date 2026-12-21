@@ -1098,6 +1098,43 @@ def chezmoi_source_root(src: Path) -> Path:
     return target
 
 
+DATA_FORMATS = (".json", ".jsonc", ".toml", ".yaml", ".yml")
+NOT_ALLOWED_IN = (".chezmoiexternals", ".chezmoiscripts", ".chezmoitemplates")
+UNLINK_HOW = ("remove the link itself with `unlink %s`, never its target and never with a trailing slash"
+              " (`rm -r` on a path with one follows the link and empties the folder it points to)")
+
+
+def chezmoi_reading(rel: Path) -> str:
+    """What an apply does with a data-named file, by its path below the source root: `read`, `ignored`,
+    or `fails: <chezmoi's words>`. Measured on chezmoi 2.74.2 with `chezmoi cat` (tests/test-nested-data-cli.py
+    repeats each measurement against the chezmoi on the machine): a data name below `.chezmoiexternals/`,
+    `.chezmoiscripts/` or `.chezmoitemplates/` fails ("not allowed in <folder> directory"); below a
+    `.chezmoidata/` folder a file with a dot name anywhere under the folder is ignored, and one of an
+    unlisted extension fails ("unknown format"); a `.chezmoidata.<ext>` file is read for a listed
+    extension and ignored for any other (`.txt`, `.yaml.bak`)."""
+    parts = rel.parts
+    for p in parts:
+        if p in NOT_ALLOWED_IN:
+            return f"fails: not allowed in {p} directory"
+    if ".chezmoidata" in parts:
+        below = parts[parts.index(".chezmoidata") + 1:]
+        if any(p.startswith(".") for p in below):
+            return "ignored"
+        return "read" if Path(below[-1]).suffix in DATA_FORMATS else "fails: unknown format"
+    return "read" if Path(parts[-1]).suffix in DATA_FORMATS else "ignored"
+
+
+def checkout_note(src: Path, rel: Path) -> str:
+    """"; it sits in a git worktree or clone at <folder>: ..." for a finding below a folder that holds a
+    `.git` entry (a linked worktree has a `.git` file, a clone a `.git` folder), else "". It tests the
+    entry, not git, so a machine without git gets the note too."""
+    for parent in rel.parents:
+        if parent != Path(".") and os.path.lexists(src / parent / ".git"):
+            return (f"; it sits in a git worktree or clone at {parent}: move that folder out of the source"
+                    " tree (`git worktree move`), do not delete files from it")
+    return ""
+
+
 def shadowing_data(src: Path) -> list:
     """Each file below the source root that is chezmoi data by its name (`.chezmoidata.<anything>`, or a
     file in a `.chezmoidata/` folder), as "<path> (<why>)", relative to the source root (`src`, or the folder a `.chezmoiroot` in it
@@ -1108,11 +1145,12 @@ def shadowing_data(src: Path) -> list:
     notwithstanding, and a file read later replaces an earlier one's lists. A finding is by name: some are
     ignored by chezmoi (`.chezmoidata.txt`, a dot file in `.chezmoidata/`), some make it fail first (a
     `README.md` in `.chezmoidata/`, a data file in `.chezmoitemplates/`), some leave the render as it
-    was (an empty file); the guard refuses all, and judges none of them. An apply walks no dot
+    was (an empty file); the guard refuses all, and claims no effect in the part of a line that
+    every kind shares. An apply walks no dot
     folder except `.chezmoidata`, `.chezmoiexternals`, `.chezmoiscripts` and `.chezmoitemplates`
-    (APPLY_DOT_FOLDERS; sourcestate.go, measured on v2.74.2 and pinned for worktrees by
-    tests/test-chezmoi-skips-worktrees.py), so a worktree under `.claude/worktrees/` or `.worktrees/`
-    is never read by an apply (`managed`, `cat`, `diff`, `apply`) and is not walked here, nor is an
+    (APPLY_DOT_FOLDERS: the set measured on v2.74.2, not read from chezmoi's source, and pinned for
+    worktrees by tests/test-chezmoi-skips-worktrees.py), so a worktree under `.claude/worktrees/` or
+    `.worktrees/` is never read by an apply (`managed`, `cat`, `diff`, `apply`) and is not walked here, nor is an
     unknown `.chezmoi<name>/` folder. `chezmoi data` and `chezmoi execute-template` DO read a
     worktree: that is how, on 2026-12-02 (commit fecd173), a suite that rendered from the live source
     root got the grants of a worktree on an older base in place of the checkout's. Those suites now
@@ -1125,7 +1163,9 @@ def shadowing_data(src: Path) -> list:
     same relative path byte for byte included: such a twin was measured to change an apply's result
     (the root's `.chezmoidata.yaml` against its `.chezmoidata/` folder, and two files inside the
     root's `.chezmoidata/`), so the root's own copy gives no reason to pass it. The reason in each line says whether
-    the root has the file, has it with other bytes, or has it with the same bytes.
+    the root has the file, has it with other bytes, or has it with the same bytes; for the same bytes
+    it adds what an apply does with that kind of file (chezmoi_reading): "still read by an apply",
+    "an apply ignores it", or that chezmoi fails on it, with its words.
     `node_modules` is read as source like any other plain folder (measured: an apply reads data under
     `node_modules/`, `sub/node_modules/` and `node_modules/pkg/`, in both forms), and is walked at any
     depth, and there only a `.chezmoidata.<format>` file or a file in
@@ -1133,39 +1173,58 @@ def shadowing_data(src: Path) -> list:
     skipped as elsewhere. The walk begins at the folder a `.chezmoiroot` names (the checkout's own
     data is that folder's), so a root named for a dot folder is still checked.
 
-    A `.chezmoidata` below the root that is a symlink to a folder is followed, and its files are
+    A finding below a folder that holds a `.git` entry (a linked worktree, or a clone) says so and says
+    to move that folder out of the source tree, not to delete files from it (checkout_note).
+
+    A link is removed with `unlink <path>`, and its line prints that command (UNLINK_HOW): `rm -r
+    <link>/` with a trailing slash follows the link and empties the folder it points to (measured with
+    GNU rm 9.12: "Not a directory", the target emptied, the link left; the test pins it on Linux). A
+    `.chezmoidata` below the root that is a symlink to a folder is followed, and its files are
     listed on one line that names the link, not a path through it: `sub/.chezmoidata -> <target> (a
-    link to a folder: remove the link, never the folder it points to) holds: <file> (<why>); ...`.
-    Removing a path through the link (`rm -r sub/.chezmoidata/`) deletes the target's files, which is
-    why no line names one. A file that is a symlink is listed as `<path> -> <target> (a link to a
-    file ...)`. Measured on v2.74.2 with `chezmoi cat`: the
-    data under such a link is read and replaces the root's. A symlink to a file inside a
-    `.chezmoidata/` folder is read too (and is listed as a file here). A symlinked subfolder inside
-    a real `.chezmoidata/` folder is not read, and neither is a plain symlinked folder holding a
+    link to a folder: ...) holds: <file> (<why>); ...`. No line names a path through the link, and an
+    error below one (OSError, exit 2) names the link too, never the file below it, because removing a
+    path through the link deletes the target's file. A file that is a symlink is listed as `<path> ->
+    <target> (a link to a file ...)` when it is found in the source tree, and as an unmarked entry of
+    the link's line when it is below a linked folder (the link's `unlink` covers it). Measured on
+    v2.74.2 with `chezmoi cat`: the data under a linked folder is read and replaces the root's. A
+    symlink to a file inside a `.chezmoidata/` folder is read too, and so is a
+    `.chezmoidata.<format>` name that links to a file. A symlinked subfolder inside a real
+    `.chezmoidata/` folder is not read, and neither is a plain symlinked folder holding a
     `.chezmoidata.<format>` file or folder (`managed` lists the link, `cat` renders the root's data),
     so neither is followed. A link whose target is missing or unreadable makes chezmoi fail ("no such
     file or directory"), so the guard raises OSError for it and `nested-data` exits 2, as it does for
-    an unreadable data file: a dangling link or a mode-000 file inside a `.chezmoidata/` folder, with
-    or without a copy at the root (the file is read before the root's copy is looked for). Exit 2
-    means "could not check", and `pre` refuses on it as on a finding, so the stricter code costs
-    nothing and matches that chezmoi fails there. A second link to a folder already followed is
-    listed too, on its own line. Every folder below a `.chezmoidata/` folder, a dot folder included,
-    is walked, whether the folder is real or linked (chezmoi reads no dot folder there; refusing
-    it too is the safe side)."""
+    an unreadable data file or folder (mode 000, in a real or a linked `.chezmoidata/`, or below any
+    plain folder an apply walks: chezmoi fails on each, measured): a dangling link or a mode-000 file
+    inside a `.chezmoidata/` folder, with or without a copy at the root (the file is read before the
+    root's copy is looked for). A `.chezmoidata.<format>` name that is a folder, or links to one, is a
+    finding that says chezmoi fails on it ("is a directory", measured). Exit 2 means "could not
+    check", and `pre` refuses on it as on a finding, so the stricter code costs nothing and matches
+    that chezmoi fails there. A second link to a folder already followed is listed too, on its own
+    line. Every folder below a `.chezmoidata/` folder, a dot folder included, is walked, whether the
+    folder is real or linked (chezmoi reads no dot folder there; refusing it too is the safe side)."""
     src = chezmoi_source_root(src)
     found = []  # a str, or a [link, target, [entry, ...]] list for the files below one linked folder
 
     def raise_it(e: OSError) -> None:
         raise e
 
+    def raise_for(link: Path, target: Path, e: OSError) -> None:
+        """An error below a linked folder names the link, never a path through it."""
+        rel = shlex.quote(str(link.relative_to(src)))
+        raise OSError(f"{link.relative_to(src)} -> {target} is a link to a folder, and something below it"
+                      f" cannot be read ({e.strerror}). Remove no path below the link: `unlink {rel}`"
+                      " removes the link itself and leaves the folder it points to") from None
+
     def walk():
-        for dirpath, dirnames, filenames in os.walk(src):
+        for dirpath, dirnames, filenames in os.walk(src, onerror=raise_it):
             here = Path(dirpath)
             inside = ".chezmoidata" in here.relative_to(src).parts
+            folders = [] if inside or here == src else [
+                d for d in dirnames if d.startswith(".chezmoidata.") and Path(d).suffix in DATA_FORMATS]
             # Below a `.chezmoidata/` folder every folder is walked, a dot folder too, as in a linked one.
             dirnames[:] = sorted(d for d in dirnames
                                  if inside or not d.startswith(".") or d in APPLY_DOT_FOLDERS)
-            yield dirpath, filenames, None
+            yield dirpath, filenames, None, folders
             if inside or here == src:
                 continue
             link = here / ".chezmoidata"
@@ -1179,11 +1238,11 @@ def shadowing_data(src: Path) -> list:
                     raise OSError(f"{link.relative_to(src)} is a symlink chezmoi cannot follow: {e}")
                 if not target.is_dir():
                     continue
-                for sub, _, names in os.walk(link, onerror=raise_it):
-                    yield sub, names, (link, target)
+                for sub, _, names in os.walk(link, onerror=lambda e, l=link, t=target: raise_for(l, t, e)):
+                    yield sub, names, (link, target), []
 
     linked = {}
-    for dirpath, filenames, via in walk():
+    for dirpath, filenames, via, folders in walk():
         here = Path(dirpath)
         parts = here.relative_to(src).parts
         if ".chezmoidata" in parts:
@@ -1195,23 +1254,39 @@ def shadowing_data(src: Path) -> list:
             files = [here / f for f in sorted(filenames) if f.startswith(".chezmoidata.")]
         if base == src:
             continue
+        for d in sorted(folders):
+            rel = (here / d).relative_to(src)
+            note = checkout_note(src, rel)
+            if (here / d).is_symlink():
+                found.append(f"{rel} -> {(here / d).resolve()} (a link to a folder named like a data file; chezmoi"
+                             f" fails on it, \"is a directory\": {UNLINK_HOW % shlex.quote(str(rel))}{note})")
+            else:
+                found.append(f"{rel} (a folder named like a data file; chezmoi fails on it, \"is a directory\""
+                             f"{note})")
         for f in files:
             twin = src / f.relative_to(base)
             rel = f.relative_to(src)
             # Read the file first: chezmoi fails on one it cannot read (a dangling link, mode 000), so
             # this raises OSError whether or not the root has a copy, and `nested-data` exits 2.
-            data = f.read_bytes()
+            try:
+                data = f.read_bytes()
+            except OSError as e:
+                if via is None:
+                    raise
+                raise_for(via[0], via[1], e)
             if not twin.is_file():
                 why = f"the checkout has no {twin.relative_to(src)}"
             elif data != twin.read_bytes():
                 why = f"differs from the checkout's {twin.relative_to(src)}"
             else:
-                why = f"same bytes as the checkout's {twin.relative_to(src)}, still read by an apply"
+                what = chezmoi_reading(rel)
+                tail = {"read": "still read by an apply", "ignored": "an apply ignores it"}.get(what, f"chezmoi {what}")
+                why = f"same bytes as the checkout's {twin.relative_to(src)}, {tail}"
             if via is None and f.is_symlink():
-                found.append(f"{rel} -> {f.resolve()} (a link to a file: remove the link, never its target;"
-                             f" {why})")
+                found.append(f"{rel} -> {f.resolve()} (a link to a file: {UNLINK_HOW % shlex.quote(str(rel))};"
+                             f" {why}{checkout_note(src, rel)})")
             elif via is None:
-                found.append(f"{rel} ({why})")
+                found.append(f"{rel} ({why}{checkout_note(src, rel)})")
             else:
                 entry = linked.get(via[0])
                 if entry is None:
@@ -1219,8 +1294,8 @@ def shadowing_data(src: Path) -> list:
                     found.append(entry)
                 entry[2].append(f"{f.relative_to(via[0])} ({why})")
     return [x if isinstance(x, str) else
-            f"{x[0]} -> {x[1]} (a link to a folder: remove the link, never the folder it points to) holds: "
-            + "; ".join(x[2])
+            f"{x[0]} -> {x[1]} (a link to a folder: {UNLINK_HOW % shlex.quote(str(x[0]))}"
+            f"{checkout_note(src, x[0])}) holds: " + "; ".join(x[2])
             for x in found]
 
 
@@ -1287,10 +1362,12 @@ def pre() -> int:
         say("pre-apply", "each line below " + NESTED_DATA_IS + " (by its name: `.chezmoidata.<anything>`, or a file"
             " in a `.chezmoidata/` folder; this check does not judge whether it changes an apply's render):\n  "
             + "\n  ".join(shadows)
-            + "\n  Remove the file each line names, nothing more. A line `path -> target` names a link:"
-            " remove the link itself, never its target. A worktree kept outside a dot folder lists here:"
-            " move it under `.claude/worktrees/` or `.worktrees/` (`git worktree move`), do not delete files"
-            " from it. A copy of the checkout's own data counts too. Apply ABORTED, nothing was deployed.")
+            + "\n  Paths are relative to the source root. A line that says it sits in a git worktree or clone:"
+            " move that folder under `.claude/worktrees/` or `.worktrees/` (`git worktree move`), do not delete"
+            " files from it. Every other line: remove the file it names, nothing more. A line `path ->"
+            " target` names a link: run the `unlink` command it prints, never `rm -r` on the path with a"
+            " trailing slash and never anything on the target. A copy of the checkout's own data counts too."
+            " Apply ABORTED, nothing was deployed.")
         refuse("nested chezmoi data below the source root: " + "; ".join(shadows), None)
         return 1
     env = hook_env()

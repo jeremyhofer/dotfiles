@@ -14,11 +14,16 @@ depth below it. Under `node_modules` only `.chezmoidata*` names count, nothing e
 dot folder (`.claude/worktrees/`, `.worktrees/`, `.github/`, an unknown `.chezmoi<name>/`) is skipped,
 since an apply never enters one (measured on chezmoi 2.74.2). A `.chezmoiroot` moves the root the walk
 starts from, even to a dot folder. A `.chezmoidata` that is a symlink to a folder is followed and listed on one line
-as `sub/.chezmoidata -> <target> (a link to a folder: remove the link, never the folder it points to) holds: ...`,
-so that removing the path a line names never deletes a link's target; a dangling link or a mode-000 file in a
-data folder exits 2 (chezmoi fails there). A tree with no nested data prints nothing and exits 0; ROOT that is not a directory exits 2. APPLY_SUITES_UNDER_TEST=<file>
+as `sub/.chezmoidata -> <target> (a link to a folder: remove the link itself with `unlink sub/.chezmoidata`, ...) holds: ...`,
+so that removing what a line says never deletes a link's target (a path below the link, or the link with a trailing
+slash, would); a dangling link, a mode-000 file or a mode-000 folder in or below a data folder or any plain
+folder exits 2 (chezmoi fails there), and the message names the link, not a path through it. A same-bytes line says
+what an apply does with that kind of file (read, ignored, or fails), checked against `chezmoi cat`; a finding below
+a folder with a `.git` entry says to move the folder; a `.chezmoidata.<format>` that is a folder is a finding. A tree with no nested data prints nothing and exits 0; ROOT that is not a directory exits 2. APPLY_SUITES_UNDER_TEST=<file>
 tests a copy instead of this source tree's (how the old tool is shown to fail)."""
 import os
+import hashlib
+import shlex
 import shutil
 import subprocess
 import sys
@@ -28,6 +33,12 @@ import pytest
 
 HERE = Path(__file__).resolve().parent
 TOOL = Path(os.environ.get("APPLY_SUITES_UNDER_TEST") or HERE / "apply-suites.py")
+
+
+def how(rel: str) -> str:
+    """What every link line says about removing the link (apply-suites.py UNLINK_HOW)."""
+    return (f"remove the link itself with `unlink {shlex.quote(rel)}`, never its target and never with a trailing"
+            " slash (`rm -r` on a path with one follows the link and empties the folder it points to)")
 
 
 def nested(root: Path) -> subprocess.CompletedProcess:
@@ -326,8 +337,8 @@ def test_a_symlinked_data_folder_is_followed_and_listed_as_a_link(src: Path) -> 
     r = nested(src)
     assert r.returncode == 1, r.stderr
     assert r.stdout.splitlines() == [
-        f"sub/.chezmoidata -> {target.resolve()} (a link to a folder: remove the link, never the folder"
-        " it points to) holds: x.yaml (the checkout has no .chezmoidata/x.yaml)"]
+        f"sub/.chezmoidata -> {target.resolve()} (a link to a folder: {how('sub/.chezmoidata')})"
+        " holds: x.yaml (the checkout has no .chezmoidata/x.yaml)"]
 
 
 def test_every_file_below_a_symlinked_data_folder_is_on_the_links_one_line(src: Path) -> None:
@@ -336,8 +347,8 @@ def test_every_file_below_a_symlinked_data_folder_is_on_the_links_one_line(src: 
     (target / "deep" / "y.yaml").write_text("who: deep\n")
     r = nested(src)
     assert r.stdout.splitlines() == [
-        f"sub/.chezmoidata -> {target.resolve()} (a link to a folder: remove the link, never the folder"
-        " it points to) holds: x.yaml (the checkout has no .chezmoidata/x.yaml);"
+        f"sub/.chezmoidata -> {target.resolve()} (a link to a folder: {how('sub/.chezmoidata')})"
+        " holds: x.yaml (the checkout has no .chezmoidata/x.yaml);"
         " deep/y.yaml (the checkout has no .chezmoidata/deep/y.yaml)"]
 
 
@@ -363,21 +374,6 @@ def test_a_second_link_to_a_followed_folder_is_listed_too(src: Path) -> None:
     lines = r.stdout.splitlines()
     assert [ln.split(" -> ")[0] for ln in lines] == ["sub/.chezmoidata", "sub2/.chezmoidata"]
     assert all("holds: x.yaml (" in ln for ln in lines)
-
-
-def test_the_removal_the_advice_gives_for_a_link_keeps_its_targets_file(src: Path) -> None:
-    """The line names the link; removing exactly that path (`rm -r`, as a person would) must leave the
-    target's file. Round 3 named `sub/.chezmoidata/x.yaml` and advised removing the folder: `rm -r
-    sub/.chezmoidata/` with its trailing slash deleted the target's contents."""
-    target = linked(src)
-    kept = target / "x.yaml"
-    for line in nested(src).stdout.splitlines():
-        path = line.split(" -> ")[0] if " -> " in line else line.split(" (")[0]
-        subprocess.run(["rm", "-r", "--", path], cwd=src, check=True)
-    assert kept.read_text() == "who: linked\n", "the removal deleted the link's target"
-    assert not (src / "sub" / ".chezmoidata").exists() and not (src / "sub" / ".chezmoidata").is_symlink()
-    r = nested(src)
-    assert (r.returncode, r.stdout) == (0, ""), r.stderr
 
 
 def test_a_symlinked_data_folder_with_no_target_exits_2(src: Path) -> None:
@@ -421,8 +417,8 @@ def test_a_file_link_inside_a_data_folder_is_listed_as_a_link(src: Path) -> None
     (src / "sub" / ".chezmoidata" / "a.yaml").symlink_to(src / "store" / "a.yaml")
     r = nested(src)
     assert r.stdout.splitlines() == [
-        f"sub/.chezmoidata/a.yaml -> {(src / 'store' / 'a.yaml').resolve()} (a link to a file: remove the link,"
-        " never its target; the checkout has no .chezmoidata/a.yaml)"]
+        f"sub/.chezmoidata/a.yaml -> {(src / 'store' / 'a.yaml').resolve()} (a link to a file:"
+        f" {how('sub/.chezmoidata/a.yaml')}; the checkout has no .chezmoidata/a.yaml)"]
 
 
 @pytest.mark.parametrize("where", ["real", "linked"])
@@ -489,6 +485,9 @@ class Rig:
         (root / "c.toml").write_text("")
 
     def cat(self) -> tuple:
+        return self.cat_full()[:2]
+
+    def cat_full(self) -> tuple:
         env = {k: v for k, v in os.environ.items() if not k.startswith("CHEZMOI")}
         env.update(HOME=str(self.root / "home"), XDG_CONFIG_HOME=str(self.root / "xc"),
                    XDG_DATA_HOME=str(self.root / "xd"), XDG_CACHE_HOME=str(self.root / "xk"),
@@ -498,7 +497,7 @@ class Rig:
              str(self.root / "home"), "--persistent-state", str(self.root / "s.db"), "--cache",
              str(self.root / "cache"), "--no-tty", "cat", str(self.root / "home" / ".probe")],
             env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
-        return r.returncode, r.stdout
+        return r.returncode, r.stdout, r.stderr
 
     def data(self, rel: str, text: str = "extra: x\n") -> Path:
         p = self.store / rel
@@ -612,6 +611,294 @@ def test_chezmoi_does_not_read_a_dot_folder_inside_a_data_folder_but_the_guard_w
     (d / ".hid" / "a.yaml").write_text("extra: x\n")
     assert crig.cat() == (0, "root")
     assert nested(crig.src).returncode == 1
+
+
+# --- following a line's own words must never delete a file outside the source ---------------------
+# The store sits OUTSIDE the source tree. Each test builds the case, runs the command a line (or an
+# error) prints on the exact path it prints, and compares the store's files by hash.
+
+@pytest.fixture
+def out(tmp_path: Path) -> Path:
+    """A source tree with root data, and a store beside it, both under tmp_path."""
+    s = tmp_path / "source"
+    (s / ".chezmoidata").mkdir(parents=True)
+    (s / ".chezmoidata" / "grants.yaml").write_text("grants: [a, b]\n")
+    (tmp_path / "store").mkdir()
+    return s
+
+
+def hashes(d: Path) -> dict:
+    return {str(p.relative_to(d)): hashlib.sha256(p.read_bytes()).hexdigest()
+            for p in sorted(d.rglob("*")) if p.is_file()}
+
+
+def printed_command(text: str, verb: str) -> list:
+    """The argv of the first `<verb> <path>` a line or an error prints in backticks."""
+    for chunk in text.split("`"):
+        words = shlex.split(chunk)
+        if words and words[0] == verb and len(words) == 2:
+            return words
+    raise AssertionError(f"no `{verb} <path>` in: {text!r}")
+
+
+def test_the_unlink_a_folder_link_line_prints_keeps_the_stores_files(out: Path) -> None:
+    store = out.parent / "store"
+    (store / "x.yaml").write_text("who: linked\n")
+    (store / "deep").mkdir()
+    (store / "deep" / "y.yaml").write_text("who: deep\n")
+    (out / "sub").mkdir()
+    (out / "sub" / ".chezmoidata").symlink_to(store, target_is_directory=True)
+    before = hashes(store)
+    r = nested(out)
+    assert r.returncode == 1, r.stderr
+    argv = printed_command(r.stdout, "unlink")
+    assert argv == ["unlink", "sub/.chezmoidata"], argv
+    assert "trailing slash" in r.stdout
+    subprocess.run(argv, cwd=out, check=True)
+    assert hashes(store) == before, "the printed command deleted the store's files"
+    assert not (out / "sub" / ".chezmoidata").is_symlink()
+    assert (nested(out).returncode, nested(out).stdout) == (0, "")
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the trailing-slash result is GNU rm's")
+def test_the_trailing_slash_form_the_line_warns_of_does_empty_the_store(out: Path) -> None:
+    """Why the line says `unlink` and no trailing slash: on GNU rm, `rm -r sub/.chezmoidata/` fails with
+    "Not a directory" after deleting every file in the folder the link points to, and leaves the link."""
+    store = out.parent / "store"
+    (store / "x.yaml").write_text("who: linked\n")
+    (out / "sub").mkdir()
+    (out / "sub" / ".chezmoidata").symlink_to(store, target_is_directory=True)
+    r = subprocess.run(["rm", "-r", "--", "sub/.chezmoidata/"], cwd=out, capture_output=True, text=True)
+    print("rm -r sub/.chezmoidata/ ->", r.returncode, r.stderr.strip(), "| store now:", hashes(store))
+    assert hashes(store) == {}, "the trailing-slash form no longer empties the target: update the line's reason"
+    assert (out / "sub" / ".chezmoidata").is_symlink()
+
+
+def test_the_unlink_a_file_link_line_prints_keeps_its_target(out: Path) -> None:
+    store = out.parent / "store"
+    (store / "a.yaml").write_text("who: x\n")
+    (out / "sub" / ".chezmoidata").mkdir(parents=True)
+    (out / "sub" / ".chezmoidata" / "a.yaml").symlink_to(store / "a.yaml")
+    (out / "sub" / ".chezmoidata.yaml").symlink_to(store / "a.yaml")
+    before = hashes(store)
+    r = nested(out)
+    assert r.returncode == 1 and r.stdout.count("`unlink ") == 2, r.stdout
+    for line in r.stdout.splitlines():
+        subprocess.run(printed_command(line, "unlink"), cwd=out, check=True)
+    assert hashes(store) == before
+    assert (nested(out).returncode, nested(out).stdout) == (0, "")
+
+
+def test_a_path_with_a_space_is_quoted_so_the_printed_command_unlinks_the_link(out: Path) -> None:
+    store = out.parent / "store"
+    (store / "x.yaml").write_text("who: linked\n")
+    (out / "my sub").mkdir()
+    (out / "my sub" / ".chezmoidata").symlink_to(store, target_is_directory=True)
+    argv = printed_command(nested(out).stdout, "unlink")
+    assert argv == ["unlink", "my sub/.chezmoidata"]
+    subprocess.run(argv, cwd=out, check=True)
+    assert hashes(store) == {"x.yaml": hashlib.sha256(b"who: linked\n").hexdigest()}
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
+def test_an_unreadable_file_below_a_linked_folder_names_the_link_and_its_unlink_keeps_the_store(out: Path) -> None:
+    store = out.parent / "store"
+    f = store / "real.yaml"
+    f.write_text("who: real\n")
+    (out / "sub").mkdir()
+    (out / "sub" / ".chezmoidata").symlink_to(store, target_is_directory=True)
+    want = hashes(store)
+    f.chmod(0)
+    try:
+        r = nested(out)
+        assert r.returncode == 2 and r.stdout == "", (r.returncode, r.stdout)
+        assert "real.yaml" not in r.stderr, "the error names the target's file"
+        assert "sub/.chezmoidata/" not in r.stderr, "the error names a path through the link"
+        assert "sub/.chezmoidata -> " in r.stderr and "Permission denied" in r.stderr
+        argv = printed_command(r.stderr, "unlink")
+        assert argv == ["unlink", "sub/.chezmoidata"]
+        subprocess.run(argv, cwd=out, check=True)
+    finally:
+        f.chmod(0o644)
+    assert hashes(store) == want
+    assert (nested(out).returncode, nested(out).stdout) == (0, "")
+
+
+def test_a_dangling_link_below_a_linked_folder_names_the_link_and_its_unlink_keeps_the_store(out: Path) -> None:
+    store = out.parent / "store"
+    (store / "keep.yaml").write_text("who: keep\n")
+    (store / "a.yaml").symlink_to(out.parent / "nowhere.yaml")
+    (out / "sub").mkdir()
+    (out / "sub" / ".chezmoidata").symlink_to(store, target_is_directory=True)
+    want = hashes(store)
+    r = nested(out)
+    assert r.returncode == 2 and r.stdout == "", (r.returncode, r.stdout)
+    assert "a.yaml" not in r.stderr and "sub/.chezmoidata/" not in r.stderr, r.stderr
+    argv = printed_command(r.stderr, "unlink")
+    subprocess.run(argv, cwd=out, check=True)
+    assert hashes(store) == want
+
+
+# --- an unreadable folder, below a real or a linked data folder or a plain folder ----------------
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 folder")
+@pytest.mark.parametrize("where", ["real", "linked", "plain"])
+def test_an_unreadable_folder_exits_2_whether_real_linked_or_plain(out: Path, where: str) -> None:
+    store = out.parent / "store"
+    if where == "real":
+        bad = out / "sub" / ".chezmoidata" / "deep"
+    elif where == "linked":
+        (out / "sub").mkdir()
+        (out / "sub" / ".chezmoidata").symlink_to(store, target_is_directory=True)
+        bad = store / "deep"
+    else:
+        bad = out / "sub" / "plain"
+    bad.mkdir(parents=True)
+    (bad / "a.yaml").write_text("x: 1\n")
+    bad.chmod(0)
+    try:
+        r = nested(out)
+    finally:
+        bad.chmod(0o755)
+    assert r.returncode == 2 and r.stdout == "", (r.returncode, r.stdout, r.stderr)
+    assert "Permission denied" in r.stderr
+    if where == "linked":
+        assert "deep" not in r.stderr and "sub/.chezmoidata/" not in r.stderr, r.stderr
+
+
+# --- a `.chezmoidata.<format>` that is a folder, or a link to one: chezmoi fails on it -------------
+
+def test_a_data_named_folder_is_a_finding(out: Path) -> None:
+    (out / "sub" / ".chezmoidata.yaml").mkdir(parents=True)
+    r = nested(out)
+    assert (r.returncode, r.stdout.splitlines()) == (1, [
+        'sub/.chezmoidata.yaml (a folder named like a data file; chezmoi fails on it, "is a directory")']), r.stderr
+
+
+def test_a_link_to_a_folder_named_like_a_data_file_is_a_finding_and_its_unlink_keeps_the_store(out: Path) -> None:
+    store = out.parent / "store"
+    (store / "x.yaml").write_text("who: x\n")
+    (out / "sub").mkdir()
+    (out / "sub" / ".chezmoidata.yaml").symlink_to(store, target_is_directory=True)
+    r = nested(out)
+    assert r.returncode == 1 and r.stdout.startswith("sub/.chezmoidata.yaml -> "), r.stdout
+    assert "a link to a folder named like a data file" in r.stdout
+    before = hashes(store)
+    subprocess.run(printed_command(r.stdout, "unlink"), cwd=out, check=True)
+    assert hashes(store) == before
+    assert (nested(out).returncode, nested(out).stdout) == (0, "")
+
+
+@pytest.mark.parametrize("name", [".chezmoidata.d", ".chezmoidata.txt", ".chezmoidata.yaml.bak"])
+def test_a_folder_with_a_name_chezmoi_does_not_read_as_data_is_not_a_finding(out: Path, name: str) -> None:
+    (out / "sub" / name).mkdir(parents=True)
+    assert (nested(out).returncode, nested(out).stdout) == (0, "")
+
+
+# --- a finding below a git checkout says to move it ------------------------------------------------
+
+def test_a_finding_below_a_git_worktree_says_to_move_it_and_one_below_a_plain_folder_does_not(out: Path) -> None:
+    (out / "wt" / ".chezmoidata").mkdir(parents=True)
+    (out / "wt" / ".git").write_text("gitdir: /elsewhere\n")
+    (out / "wt" / ".chezmoidata" / "g.yaml").write_text("x: 1\n")
+    (out / "clone" / "deep").mkdir(parents=True)
+    (out / "clone" / ".git").mkdir()
+    (out / "clone" / "deep" / ".chezmoidata.yaml").write_text("x: 1\n")
+    (out / "plain").mkdir()
+    (out / "plain" / ".chezmoidata.yaml").write_text("x: 1\n")
+    lines = {ln.split(" (")[0]: ln for ln in nested(out).stdout.splitlines()}
+    assert set(lines) == {"wt/.chezmoidata/g.yaml", "clone/deep/.chezmoidata.yaml", "plain/.chezmoidata.yaml"}
+    assert "it sits in a git worktree or clone at wt: move that folder out of the source tree" in lines[
+        "wt/.chezmoidata/g.yaml"]
+    assert "it sits in a git worktree or clone at clone: move" in lines["clone/deep/.chezmoidata.yaml"]
+    assert "worktree" not in lines["plain/.chezmoidata.yaml"] and "move" not in lines["plain/.chezmoidata.yaml"]
+
+
+# --- the reason of a same-bytes line is true of the kind, against the real chezmoi ------------------
+# Each kind: chezmoi cat with a differing file decides whether an apply reads it ("root+x"), ignores it
+# ("root") or fails; the guard's line for the same-bytes copy of it must say the same.
+
+KIND_NAMES = [
+    "sub/.chezmoidata.yaml", "sub/.chezmoidata.json", "sub/.chezmoidata/a.yaml", "sub/.chezmoidata/deep/a.toml",
+    "node_modules/pkg/.chezmoidata.yaml",
+    "sub/.chezmoidata.txt", "sub/.chezmoidata.yaml.bak", "sub/.chezmoidata/.hidden.yaml",
+    "sub/.chezmoidata/.hid/a.yaml", "sub/.chezmoidata/deep/.hid.yaml",
+    ".chezmoitemplates/.chezmoidata.yaml", ".chezmoiscripts/.chezmoidata.yaml",
+    ".chezmoiexternals/.chezmoidata.yaml", "sub/.chezmoitemplates/.chezmoidata.yaml",
+    ".chezmoitemplates/.chezmoidata/a.yaml",
+    "sub/.chezmoidata/README.md", "sub/.chezmoidata/a.txt",
+]
+
+
+def chezmoi_truth(root: Path, rel: str) -> tuple:
+    """(`read` | `ignored` | `fails`, chezmoi's stderr) for a differing data file at `rel`."""
+    root.mkdir()
+    rig = Rig(root)
+    p = rig.src / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text('{"extra": "x"}\n' if rel.endswith(".json") else
+                 'extra = "x"\n' if rel.endswith(".toml") else "extra: x\n")
+    code, out_, err = rig.cat_full()
+    if code != 0:
+        return "fails", err
+    return ("read" if out_ == "root+x" else "ignored"), err
+
+
+@needs_chezmoi
+@pytest.mark.parametrize("rel", KIND_NAMES)
+def test_the_reason_of_a_same_bytes_line_is_what_chezmoi_does_with_that_kind(tmp_path: Path, rel: str) -> None:
+    truth, err = chezmoi_truth(tmp_path / "t", rel)
+    d = tmp_path / "g"
+    d.mkdir()
+    parts = Path(rel).parts
+    # the twin the guard compares with: the file at the same relative path below the folder it walks
+    if ".chezmoidata" in parts:
+        twin_rel = "/".join(parts[parts.index(".chezmoidata"):])
+    else:
+        twin_rel = parts[-1]
+    for target in (twin_rel, rel):
+        (d / target).parent.mkdir(parents=True, exist_ok=True)
+        (d / target).write_text("x: 1\n")
+    r = nested(d)
+    line = next(ln for ln in r.stdout.splitlines() if ln.startswith(rel + " ("))
+    assert f"same bytes as the checkout's {twin_rel}," in line, line
+    if truth == "read":
+        assert line.endswith("still read by an apply)"), line
+    elif truth == "ignored":
+        assert "an apply ignores it" in line and "still read" not in line, line
+    else:
+        said = line.split(", chezmoi fails: ")[1].rstrip(")")
+        assert said in err, (said, err)
+        assert "still read" not in line and "ignores" not in line, line
+
+
+@needs_chezmoi
+@pytest.mark.parametrize("mode", ["deep", "plain"])
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 folder")
+def test_chezmoi_fails_on_an_unreadable_folder_and_so_does_the_guard(crig: Rig, mode: str) -> None:
+    bad = crig.src / "sub" / ".chezmoidata" / "deep" if mode == "deep" else crig.src / "sub" / "plain"
+    bad.mkdir(parents=True)
+    bad.chmod(0)
+    try:
+        assert crig.cat()[0] != 0
+        assert nested(crig.src).returncode == 2
+    finally:
+        bad.chmod(0o755)
+
+
+@needs_chezmoi
+@pytest.mark.parametrize("kind", ["folder", "link to a folder"])
+def test_chezmoi_fails_on_a_data_named_folder_and_the_guard_refuses_it(crig: Rig, kind: str) -> None:
+    f = crig.src / "sub" / ".chezmoidata.yaml"
+    f.parent.mkdir()
+    if kind == "folder":
+        f.mkdir()
+    else:
+        f.symlink_to(crig.store, target_is_directory=True)
+    code, _, err = crig.cat_full()
+    assert code != 0 and "is a directory" in err, err
+    r = nested(crig.src)
+    assert r.returncode == 1 and '"is a directory"' in r.stdout, (r.stdout, r.stderr)
 
 
 if __name__ == "__main__":

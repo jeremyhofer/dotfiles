@@ -763,9 +763,10 @@ the step above, after the apply has finished. No private layer has to change.
 
 ---
 
-## 2026-12-21 (the nested-data guard closes three gaps, drops its identical-copy pass and starts from `.chezmoiroot`; `pre` runs one pinning test first; move a worktree kept outside a dot folder)
+## 2026-12-21 (the nested-data guard closes three gaps, drops its identical-copy pass and starts from `.chezmoiroot`; `pre` runs one pinning test first; move a worktree kept outside a dot folder; ACTION if a private layer's apply wrapper rewrites the guard's lines)
 
-Nothing to do after the apply, unless `pre` now refuses one: see below. A machine that keeps a git
+Nothing to do after the apply, unless `pre` now refuses one: see below. **ACTION if a private layer's apply
+wrapper rewrites the guard's lines:** see the paragraph after the next one. A machine that keeps a git
 worktree outside `.claude/worktrees/` and `.worktrees/` has to move it (`git worktree move`). This amends the entry under it,
 which named two forms the guard missed and said a follow-up would close them. This is that follow-up.
 
@@ -784,9 +785,26 @@ The other is two files inside the root's `.chezmoidata/`. No copy can be assumed
 refuses them all. This replaces the rule of the 2026-12-02 entry, which let an identical copy pass.
 
 A worktree below `.claude/worktrees/` or `.worktrees/` still passes, as before, because an apply never
-reads it. The refusal line for a copy with the same bytes says "same bytes as the checkout's". The advice
-is to remove the file each line names, not the folder around it. A machine whose `pre` now refuses an
-up-to-date worktree kept outside a dot folder has to move that worktree, not delete files from it.
+reads it. The refusal line for a copy with the same bytes says "same bytes as the checkout's X" and then
+what an apply does with that kind of file, as `chezmoi cat` shows it: "still read by an apply", "an apply
+ignores it" (`.chezmoidata.txt`, a dot file or dot folder in `.chezmoidata/`), or "chezmoi fails: <its
+words>" (a data name in `.chezmoitemplates/`, `.chezmoiscripts/` or `.chezmoiexternals/`, an unlisted
+extension in `.chezmoidata/`). The advice is to remove the file each line names, not the folder around
+it. A line for a link prints `unlink <path>`, with no trailing slash: on GNU `rm`, `rm -r <link>/` fails
+with "Not a directory" after it has emptied the folder the link points to. A finding below a folder that
+holds a `.git` entry (a linked worktree or a clone) says so and says to move that folder
+(`git worktree move`), not to delete files from it. A machine whose `pre` now refuses an up-to-date
+worktree kept outside a dot folder has to move that worktree, not delete files from it.
+
+**ACTION if a private layer's apply wrapper rewrites each guard line** (for example into a sentence that says
+the finding would replace the checkout's data and tells the reader to delete it or to make it match the
+checkout's). Pass each
+line through unchanged and add only the wrapper's own worktree command. Claim no effect for any finding:
+the guard refuses by name, and a finding may be ignored by chezmoi, make it fail, or change nothing in the
+render. Give no "make it match" for any finding: a copy with the same bytes is refused too, so matching the
+checkout clears nothing, and for a link it would mean editing the target outside the source tree. For a
+link, the line's own `unlink` command is the whole instruction. Do not turn a link line into "delete" of
+the path below the link.
 
 The forms:
 
@@ -798,10 +816,14 @@ The forms:
   level.
 - A `.chezmoidata` below the root that is a symlink to a folder. Measured with `chezmoi cat`: the data
   under the link replaces the root's. The guard lists the link on one line, with its target. The
-  advice is to remove the link, never the folder it points to. A path through the link, removed with
-  `rm -r`, deletes the target's files. A second link to the same folder is listed too. A link with no
-  target exits 2, and so does a dangling link or a mode-000 file inside a `.chezmoidata/` folder. A symlinked subfolder inside a real `.chezmoidata/`, and a plain symlinked folder
-  holding data, are not read, so the guard leaves them.
+  advice is to remove the link with `unlink`, never the folder it points to. A path through the link, or
+  the link with a trailing slash, removed with `rm -r`, deletes the target's files. A second link to the same folder is listed too. A link with no
+  target exits 2, and so does a dangling link, a mode-000 file or a mode-000 folder inside a
+  `.chezmoidata/` folder, real or linked, and a mode-000 plain folder (chezmoi fails on each). The
+  message for one below a linked folder names the link and gives its `unlink` command, never a path
+  through the link. A `.chezmoidata.<format>` that is a folder, or links to one, is a finding too (chezmoi
+  fails: "is a directory"). A symlinked subfolder inside a real `.chezmoidata/`, and a plain symlinked
+  folder holding data, are not read, so the guard leaves them.
 
 What else changed:
 

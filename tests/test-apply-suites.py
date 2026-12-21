@@ -1291,6 +1291,7 @@ KINDS = [
     ("sub/.chezmoidata.txt", "a: 2\n"),                      # a name chezmoi does not read
     ("sub/.chezmoidata.yaml.bak", "a: 2\n"),                 # likewise
     ("sub/.chezmoidata/.hidden.yaml", "a: 2\n"),             # a dot file inside the folder: ignored
+    ("sub/.chezmoidata/.hid/a.yaml", "a: 2\n"),              # a dot folder inside the folder: ignored
     ("sub/.chezmoidata.yaml", ""),                            # empty: changes nothing
     (".chezmoitemplates/.chezmoidata.yaml", "a: 2\n"),       # chezmoi fails first
     (".chezmoiscripts/.chezmoidata.yaml", "a: 2\n"),
@@ -1309,8 +1310,38 @@ def test_pre_says_of_every_kind_only_that_it_is_chezmoi_data_below_the_root_and_
     for false in ("change the data an apply renders", "changes what an apply renders", "folder that holds",
                   "Remove each folder"):
         assert false not in out.stderr and false not in rig.ledger()[1][3], false
-    assert "Remove the file each line names" in out.stderr
+    assert "Every other line: remove the file it names" in out.stderr
     assert "nested chezmoi data below the source root" in rig.ledger()[1][3] and rel in rig.ledger()[1][3]
+
+
+# What an apply does with each kind, as `chezmoi cat` shows it (tests/test-nested-data-cli.py measures each
+# one against the chezmoi on the machine); a same-bytes line must say that and no more. Its part before
+# the comma is the twin the guard compares with.
+KIND_TAIL = {
+    "sub/.chezmoidata.txt": "an apply ignores it",
+    "sub/.chezmoidata.yaml.bak": "an apply ignores it",
+    "sub/.chezmoidata/.hidden.yaml": "an apply ignores it",
+    "sub/.chezmoidata/.hid/a.yaml": "an apply ignores it",
+    "sub/.chezmoidata.yaml": "still read by an apply",
+    ".chezmoitemplates/.chezmoidata.yaml": "chezmoi fails: not allowed in .chezmoitemplates directory",
+    ".chezmoiscripts/.chezmoidata.yaml": "chezmoi fails: not allowed in .chezmoiscripts directory",
+    ".chezmoiexternals/.chezmoidata.yaml": "chezmoi fails: not allowed in .chezmoiexternals directory",
+    "sub/.chezmoidata/README.md": "chezmoi fails: unknown format",
+}
+
+
+@pytest.mark.parametrize("rel,text", KINDS)
+def test_pre_says_of_a_same_bytes_copy_of_every_kind_only_what_an_apply_does_with_that_kind(rig, rel, text):
+    twin = rel.split("/.chezmoidata/", 1)
+    twin_rel = ".chezmoidata/" + twin[1] if len(twin) == 2 else rel.rsplit("/", 1)[-1]
+    nested(rig, twin_rel, text)
+    nested(rig, rel, text)
+    out = rig.run("pre")
+    assert out.returncode == 1 and rig.nx_calls() == []
+    line = next(ln.strip() for ln in out.stderr.splitlines() if ln.strip().startswith(rel + " ("))
+    assert line == f"{rel} (same bytes as the checkout's {twin_rel}, {KIND_TAIL[rel]})", line
+    if "still read" not in KIND_TAIL[rel]:
+        assert "still read by an apply" not in line
 
 
 def test_pre_says_of_a_same_bytes_copy_beside_a_single_root_file_only_that_it_is_chezmoi_data(rig):
@@ -1342,13 +1373,48 @@ def test_pre_names_a_link_and_the_advice_for_it_keeps_the_links_target(rig):
     out = rig.run("pre")
     assert out.returncode == 1 and rig.nx_calls() == []
     line = next(ln.strip() for ln in out.stderr.splitlines() if ln.strip().startswith("sub/.chezmoidata"))
-    assert line.startswith(f"sub/.chezmoidata -> {target.resolve()} (a link to a folder: remove the link,"
-                           " never the folder it points to)")
-    assert "never its target" in out.stderr and "Remove each folder" not in out.stderr
-    # Do what the line says, exactly: remove the path it names.
-    subprocess.run(["rm", "-r", "--", line.split(" -> ")[0]], cwd=rig.src, check=True)
+    assert line.startswith(f"sub/.chezmoidata -> {target.resolve()} (a link to a folder: remove the link"
+                           " itself with `unlink sub/.chezmoidata`, never its target")
+    assert "run the `unlink` command it prints" in out.stderr and "Remove each folder" not in out.stderr
+    # Do what the line says, exactly: the command it prints, on the path it prints.
+    assert "`unlink sub/.chezmoidata`" in line and "never with a trailing slash" in line
+    subprocess.run(["unlink", "sub/.chezmoidata"], cwd=rig.src, check=True)
     assert (target / "x.yaml").read_text() == "who: linked\n"
     assert rig.run("pre").returncode == 0
+
+
+def test_pre_marks_a_finding_in_a_git_worktree_and_the_advice_says_to_move_that_folder_first(rig):
+    root_data(rig)
+    nested(rig, "wt/.chezmoidata/grants.toml", "x = [1]\n")
+    nested(rig, "wt/.git", "gitdir: /elsewhere\n")
+    nested(rig, "plain/.chezmoidata.yaml", "a: 2\n")
+    out = rig.run("pre")
+    assert out.returncode == 1
+    lines = {ln.strip().split(" (")[0]: ln.strip() for ln in out.stderr.splitlines() if " (" in ln}
+    assert "it sits in a git worktree or clone at wt: move that folder" in lines["wt/.chezmoidata/grants.toml"]
+    assert "worktree" not in lines["plain/.chezmoidata.yaml"]
+    advice = out.stderr[out.stderr.index("Paths are relative"):]
+    assert advice.index("A line that says it sits in a git worktree or clone: move that folder") < advice.index(
+        "Every other line: remove the file it names")
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
+def test_pre_error_for_a_file_below_a_linked_folder_names_the_link_not_the_file(rig):
+    root_data(rig)
+    store = rig.src.parent / "outside-store"
+    store.mkdir()
+    f = store / "real.yaml"
+    f.write_text("who: real\n")
+    (rig.src / "sub").mkdir()
+    (rig.src / "sub" / ".chezmoidata").symlink_to(store, target_is_directory=True)
+    f.chmod(0)
+    try:
+        out = rig.run("pre")
+    finally:
+        f.chmod(0o644)
+    assert out.returncode == 1 and rig.nx_calls() == []
+    assert "cannot read the source tree" in out.stderr and "`unlink sub/.chezmoidata`" in out.stderr
+    assert "real.yaml" not in out.stderr and "sub/.chezmoidata/" not in out.stderr, out.stderr
 
 
 def test_pre_does_not_look_inside_git_or_a_dot_folder_an_apply_never_enters(rig):
