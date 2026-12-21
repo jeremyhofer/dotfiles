@@ -377,6 +377,12 @@ def test_help_carries_the_rule_lines_29_to_33(fleet):
     assert fleet.run("--help").returncode == 0
 
 
+def test_help_claims_no_reader_that_does_not_exist(fleet):
+    out = " ".join(fleet.run("--help").stdout.split())
+    assert "The launcher shows each stop" not in out and "`ci-trigger` refuses a run" not in out
+    assert "doesn't show stops" in out and "doesn't refuse a run yet" in out
+
+
 # ---- a file another seat can plant -----------------------------------------------------------
 
 def _plant_at(path, kind, victim):

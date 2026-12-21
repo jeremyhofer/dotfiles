@@ -2,9 +2,9 @@
 """fleet-stop -- one record of the stops and holds that are on, for every seat to read.
 
 A stop keeps every seat away from what it names: a repository, a tool, or everything. A hold is a
-stop on one tool that ends by itself at a set time. Today a stop is one message to each seat, and a
-seat that starts later is never told; this record is read by the launcher and by tools such as the
-CI trigger, so a late starter and a tool both find it.
+stop on one tool that ends by itself at a set time. A stop is one message to each running seat, and a
+seat that starts later is never told; this record is where it can find it. Nothing reads the record by
+itself yet: no launcher shows it and no CI trigger checks it.
 
 FILES. Under $FLEET_REQUESTS (default ~/.local/state/fleet-requests), the same root the request
 queue uses. Each writer appends only to its own folder, <writer>/stops.jsonl: JSON Lines, one record a
@@ -56,7 +56,8 @@ Stopping work (the rule for using this tool)
     lines say when to ask for one. The director starts it with the tool `fleet-stop`, which records why. Whoever starts a stop or a hold
     sends a message to each running seat that it reaches. If the director isn't running, start it yourself, for your own repository or for a tool you look after. For another seat's tool,
     ask that seat to start it. If that seat isn't running either, start the stop yourself, and tell Jeremy at once. Then leave the director a message.
-30. While a stop is on, change nothing it covers. The launcher shows each stop to a seat that starts, and `ci-trigger` refuses a run.
+30. While a stop is on, change nothing it covers. The launcher doesn't show stops and `ci-trigger` doesn't refuse a run yet, so look
+    with `fleet-stop list`.
     You can still read, send messages, and park. If you can't write in an entry, put its state in the handoff.
 31. When you meet a stop, leave your work as it is, even if it is half done. Stop any program or subagent of
     yours that is changing what the stop covers. Work on something it doesn't cover.
