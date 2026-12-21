@@ -75,6 +75,20 @@ file is there. The case's script changed, so its recorded reds no longer count: 
 
 ---
 
+## 2026-12-21 (five skill pages are shorter, and their detail is in pages beside them; nothing to do)
+
+No private-layer change. Each of these `SKILL.md` files was over 14,000 bytes. Each now keeps the
+rules and says when to read a page in its `references/` folder. No skill's `description` changed.
+Apply adds these files under `~/.claude/skills/`:
+
+- `canonical-takeover/references/`: `declaring.md`, `launching.md`, `lifecycle-verbs.md`,
+  `requesting.md`.
+- `dotfiles-update/references/`: `apply-suites.md`, `catching-up.md`.
+- `fault-isolation/references/`: `agent-sandbox.md`, `incidents.md`, `shared-machine-load.md`.
+- `writing-zsh-commands/references/`: `cd.md`.
+
+`working-in-worktrees` is shorter too, and adds no file.
+
 ## 2026-12-21 (Linux: `machine-snapshot` counts sandboxed CPU once; its totals fall, and so can a session's `peak`)
 
 - No action. From the first sample after the apply, `now`, `since` and `between` show lower totals on
