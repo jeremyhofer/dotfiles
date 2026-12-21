@@ -868,5 +868,35 @@ out=$("$TOOL" place --seat gamma-canonical 2>&1); rc=$?
 out=$("$TOOL" place --seat 2>&1); rc=$?
 [ "$rc" -ne 0 ] && has "$out" '--seat' && ok "refuses --seat with no name" || bad "--seat with no name" "rc=$rc: $out"
 
+printf '\n== a placement prunes the placed copies of every seat it placed ==\n'
+setup
+P1=2026-09-27-1200-alpha-canonical-park.md; P2=2026-09-27-1200-beta-canonical-park.md
+handoff "$STG/$P1" ''; handoff "$STG/$P2" ''
+out=$("$TOOL" place 2>&1); rc=$?
+[ "$rc" -eq 0 ] && [ ! -e "$STG/$P1" ] && [ ! -e "$STG/$P2" ] \
+  && ok "both seats' staging copies are removed" || bad "a seat's staging copy was left" "rc=$rc: $out; $(ls "$STG")"
+
+printf '\n== with place-commit off, an older staged park is never placed over the newer ==\n'
+setup
+export FLEET_PLACE_COMMIT=false
+P1=2026-09-27-1200-alpha-canonical-park.md; P2=2026-09-27-1300-alpha-canonical-park.md
+handoff "$STG/$P1" ''; printf 'first\n' >> "$STG/$P1"
+"$TOOL" place >/dev/null 2>&1
+out=$("$TOOL" place 2>&1); rc=$?
+[ "$rc" -eq 0 ] && has "$out" 'nothing to place' \
+  && ok "a placed, uncommitted handoff is not placed again" || bad "placed again" "rc=$rc: $out"
+handoff "$STG/$P2" ''; printf 'second\n' >> "$STG/$P2"
+"$TOOL" place >/dev/null 2>&1
+out=$("$TOOL" place 2>&1); rc=$?
+[ "$rc" -eq 0 ] && has "$out" 'nothing to place' && grep -q second "$AO" && ! grep -q first "$AO" \
+  && ok "the file keeps the newer park" || bad "the older park came back" "rc=$rc: $out; $(cat "$AO")"
+# Its owner commits the file, so the newer park is in Git's history and the older one is not.
+git -C "$R" add -- "$AO"; git -C "$R" commit -q -m 'docs(handoffs): place by hand'
+"$TOOL" place >/dev/null 2>&1
+out=$("$TOOL" place 2>&1); rc=$?
+[ "$rc" -eq 0 ] && grep -q second "$AO" && ! grep -q first "$AO" \
+  && ok "after the owner commits it, the older park still stays out" || bad "the older park came back" "rc=$rc: $out; $(cat "$AO")"
+export FLEET_PLACE_COMMIT=true
+
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

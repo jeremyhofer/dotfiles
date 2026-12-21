@@ -44,7 +44,8 @@ chain, so no handoff names the one it replaces. The pointer file keeps its `set-
 - Handoffs placed earlier keep their dated names, and a pointer that names one still resolves. Nothing is renamed or deleted.
 - The freshness gate (`up`, `down`, `refresh`, `follow`) dates `<seat>.md` by the staged name in its placement commit, else
   by a staged copy with the same content, else by its latest commit, never by the commit that first added the file.
-  A newer handoff placed as `<seat>.md` refuses a pointer at an older one.
+  A newer handoff placed as `<seat>.md` refuses a pointer at an older one. With `place-commit` off, `place` no longer
+  places an older staged handoff over a newer one.
 - `stage` records a park's "What follows this park" line in `$FLEET_STATE/<seat>.follows`. `fleet-canonicals status` adds
   `[follows: back at 06:00]`, `[follows: on Jeremy]` or `[follows: on <event>]` to a stopped seat. A refresh shows nothing.
 - **ACTION, where the handoffs repository gates its commits:** the gate now sees a changed file where it saw a new one. A check that

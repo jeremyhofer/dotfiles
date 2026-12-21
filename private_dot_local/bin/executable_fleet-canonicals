@@ -1772,9 +1772,24 @@ def placed_copy(tree, base: str, staged: str, dest: str):
         return p
     seat = seat_of(base)
     one = "%s/%s" % (dest, placed_name(seat)) if seat and dest else ""
-    if one and os.path.isfile(one) and in_placed_history_one(staged, one):
+    if not one or not os.path.isfile(one):
+        return None
+    if in_placed_history_one(staged, one) or (not place_commits() and one_file_holds(one, base)):
         return one
     return None
+
+
+def place_commits() -> bool:
+    return config_value("FLEET_PLACE_COMMIT", "place-commit") in ("true", "yes", "on", "1")
+
+
+def one_file_holds(one: str, base: str) -> bool:
+    """Where `place` commits nothing there is no history to ask: the seat's one file holds BASE, or a later
+    handoff of the seat, when it equals the staged copy of one. Without this an older staged park would be
+    placed again over the newer."""
+    data, seat = read_own(one), seat_of(base)
+    return data is not None and any(f >= base and seat_of(f) == seat and read_own(staging_dir() + "/" + f) == data
+                                    for f in staged_files())
 
 
 # ---- git, for the placing verbs ---------------------------------------------------------------------
@@ -2132,8 +2147,11 @@ def prune_staging(dry: int, seat: str = "", names: list = ()) -> None:
         items.append((base, staging + "/" + base, placed))
     hist = in_placed_history_many([(f, placed) for _b, f, placed in items])
     kept = 0
+    held: set = set()    # seats with an older copy kept: where `place` commits nothing, the newer stays too
+    commits = place_commits()
     for (base, f, placed), seen in zip(items, hist):
-        if not seen:
+        if not seen or (not commits and seat_of(base) in held):
+            held.add(seat_of(base))
             kept += 1
             if dry == 1:
                 out("kept            %s  (content in no commit of %s)\n" % (base, placed))
