@@ -32,39 +32,80 @@ Entries are newest first.
 
 ---
 
-## 2026-12-20 (local-context-sync: it forgets a committed file only where HEAD and the folder lack its text; advice that keeps edits and committed files; ignore routes)
+## 2026-12-20 (local-context-sync: a committed file's entry is released, not dropped; a second record file; advice that keeps edits and committed files; ignore routes)
 
-No private-layer change. `local-context-sync`: changes to what the tool keeps and when a run fails,
-and the rest advice and text. What it writes and removes changes in one case. While HEAD holds the
-tool's text and the index has its removal staged, it writes and removes nothing. Before, it rewrote or
-removed the file there. What it refuses changes in one case: a file it forgot (below) is refused where
-it was once the tool's.
+No private-layer change. `local-context-sync`: changes to the record, to what the tool keeps and when
+a run fails, and the rest advice and text. What it writes and removes changes in one case. While
+HEAD holds the tool's text and the index has its removal staged, it writes and removes nothing.
+Before, it rewrote or removed the file there.
 
-The tool now forgets a file the repository commits, unless HEAD's blob or the file is its own
-unchanged text. Here HEAD holds the path (committed, not in the index only), and neither is that
-text. The tool drops the file's record entry, writes nothing in the clone and leaves the file as it
-is. From then on any file at that path is foreign to the tool, so a file untracked and ignored again
-is refused and never overwritten.
+The record gains a second file, `record.v2.json`, beside `record.json`. It keeps every hash the tool
+wrote to each path, oldest first, and whether the entry is released (below). `record.json` keeps the
+older form, each entry's last hash, for a tool from before this entry. Such a tool reads and rewrites
+only `record.json`, and refuses an entry in the new form. The new tool rewrites `record.json` on every
+save, with every entry, released ones too. A value there that an older tool wrote since is taken as
+the newest write.
+
+An entry an older tool dropped from `record.json` stays in `record.v2.json`. To remove an entry by
+hand, remove it from the "files" of `record.v2.json` and leave its "mirror".
+
+A test runs the tool from before this entry on a record the new tool wrote. It drops no entry, and
+writes or removes no file it would leave alone on its own record. Another test shows the new tool
+reads a record the older tool wrote, keeps every entry, and leaves none released.
+
+The costs: a released entry stays in the record, and an entry holds one hash for each write. The tool
+writes only when the text changes, so an entry gains one hash for each change of its text.
+
+The tool now releases the record entry of a committed file, unless the file, HEAD's blob or the index
+holds a text it wrote there. Here HEAD holds the path (committed, not in the index
+only). The tool keeps the entry, writes nothing in the clone and leaves the file as it is. While the
+entry is released, the file is the repository's own. No line warns of it or calls it edited, and the
+tool never rewrites or removes it. A file untracked and ignored again is refused and never
+overwritten.
+
+A released entry turns active again where the file, HEAD's blob or the index holds a text the tool
+wrote there, or its current text. A revert of the commit that replaced the file does that, and so
+does a checkout of an older commit.
 
 While the text for that clone stays, the run fails with one line saying to remove the text. Once the
-text left, the run passes, with a line on stdout saying the file was forgotten. The line of the run
-that forgets a path the tool wrote before warns: HEAD may hold some or all of its private text. Each
-run after that has no entry for the path, so its line does not warn. A path in the index only keeps
-its entry. Before, the line also said to remove the record entry by hand.
+text left, the run passes, with a line on stdout saying the entry was released. The line of the run
+that releases an entry warns: HEAD may hold some or all of the tool's private text. Before, the line
+also said to remove the record entry by hand.
 
-While HEAD's blob or the file is the tool's own unchanged text, the record entry stays. So an edit
-made and undone before the removal is committed leaves the file the tool's. Where HEAD holds that
-text, every run fails with the same warning, also where the file is gone from the folder or edited
-since.
+While the file, HEAD's blob or the index holds a text the tool wrote, the record entry stays active.
+So an edit made and undone before the removal is committed leaves the file the tool's. Where HEAD
+holds that text, every run fails with the same warning, also where the file is gone from the folder or
+edited since. Where the index holds that text over the repository's own file in HEAD, the line says to
+unstage it (`git restore --staged`).
 
-For an edited file the line says first to move it out of the clone. Where the removal is
-staged and not yet committed, the line says HEAD still holds the text and to commit the removal. The
-warning lasts until a commit takes the text out of HEAD. The next run then rewrites the file, or
-removes it once its text left. To tell, the tool runs one or two more Git commands for each clone with
-a record entry.
+For an edited file the line says first to move it out of the clone. Where the removal is staged and
+not yet committed, the line says HEAD still holds the text. It says to commit the removal with `git
+commit -- CLAUDE.local.md`, which commits that path alone. That command takes the path's text from
+the folder. So the line says first to move an edited file out of the clone, or to delete the tool's
+own file. Where the index holds the tool's text at another path, as after a `git mv`, the line names
+that path too.
 
-Known limit: a repository cannot commit a file identical to the tool's text. The tool keeps such a
-file as its own, and warns on every run until a commit untracks it.
+The warning lasts until a commit takes the text out of HEAD. The next run treats the file as the
+tool's own: it rewrites it while its text stays, and removes it once its text left. An edited
+file whose removal was committed with the file still standing meets the "edited since" line instead.
+
+The tool watches only HEAD. A text of the tool's on another branch or in a stash draws no line until a
+checkout brings it to HEAD. Where the text was withdrawn and the entry dropped before that, it draws
+none.
+
+To tell these cases apart, the tool runs more Git commands for a clone with a record entry. An
+untracked file holding the tool's text takes four in all, as before. Where HEAD holds the
+repository's own file and the text stays, a run takes six. A released entry takes up to three more on
+every run. A gone file takes three where Git does not track the path, and four or five where it does.
+
+Known limit: where a repository commits a file identical to a text the tool wrote there, every run
+warns. The tool keeps such a file as its own. To commit it, the repository withdraws the
+text and removes the record entry by hand.
+
+Where Git could not say what HEAD or the index holds at the path, the entry stays, also where the
+file is gone. A path in the index only keeps its entry, also where its file is
+gone. Before, both entries were dropped once the file was gone. A link, or another file that is not a
+regular file, is no longer called edited: the line says it is not a regular file.
 
 No failure line for an edited or hand-made file says to delete it now. Each says to move the file out
 of the clone, which keeps the edits and lets the next run pass. Where Git tracks such a file, the line
@@ -80,7 +121,7 @@ tool's, removing the text led to a line that said to untrack the file.
 
 Where the repository commits a `CLAUDE.local.md` of its own (HEAD holds it), no line says to untrack
 it or move it out. `git rm --cached` would stage the deletion of the repository's file. The line says
-to remove the text for the clone, and no record step: the tool drops that entry itself (above). Where
+to remove the text for the clone, and no record step: the tool releases that entry itself (above). Where
 Git could not say whether HEAD holds the file, or what its blob holds, the line says so, instead of
 saying that HEAD holds it. There the entry stays. Where the file stands and is not the tool's unchanged text, the line also
 says to remove the entry from the record by hand.

@@ -31,12 +31,12 @@ A FILE IS WRITTEN ONLY WHERE ALL OF THESE HOLD.
      would show that file to its owner). Either keeps the file out of Git only. A packaging tool
      that reads `.gitignore` alone (npm) can still pick up a file kept out by `info/exclude`, and a
      container build context, which reads neither, can pick it up by either route.
-  3. Nothing stands at the path, or the tool's own last write stands there unchanged: a regular file
-     (never a link) whose SHA-256 is the one recorded at the last write.
+  3. Nothing stands at the path, or a text the tool wrote there stands unchanged: a regular file
+     (never a link) whose SHA-256 is one the record holds for the path, or that of the current text.
 The file is created with O_EXCL and O_NOFOLLOW. The checks below narrow the window for a swap between
 the check and the write; they do not close it. The tool's own file is replaced by a rename: the new
 text goes to a temporary file in the clone's Git folder (`git rev-parse --absolute-git-dir`), and just
-before the rename the path must still be the inode that was read, holding the recorded hash. It is
+before the rename the path must still be the inode that was read, holding that hash. It is
 removed only if the path still names the inode whose hash was checked. Where a swap shows, the file
 is left, one line says so, and the run fails.
 
@@ -50,12 +50,17 @@ file tracked by a repository the walk can see: the line then says the index hold
 text. The walk sees a repository by a `.git` entry in the clone or a folder above it. A bare repository
 whose `core.worktree` names the clone or a folder above it has no such entry. The walk does not see it,
 and a file only it tracks can be removed. A foreign file (anything
-the tool did not write, a link, or its own file edited since) is left, with one line, and the run fails.
+the tool did not write, or its own file edited since) is left, with one line, and the run fails. A link
+or another file that is not a regular file is left the same way; its line says it is not a regular
+file, never that it was edited.
 
 KNOWN LIMITS. A clone whose Git folder is on another filesystem than its root cannot have its file
 rewritten (the rename fails): the run fails with a line and leaves the file. Chezmoi detection reads
-only the `.chezmoi*` names at the clone's root. A repository cannot commit a file identical to the
-tool's text: the tool keeps it as its own and warns on every run until a commit untracks it.
+only the `.chezmoi*` names at the clone's root. A repository that commits a file identical to a text
+the tool wrote there gets a warning on every run: the tool keeps the file as its own. To commit it, the
+repository withdraws the text and removes the record entry by hand (RECORD, below). The tool watches
+only HEAD: a text of the tool's on another branch or in a stash draws no line until a checkout brings
+it to HEAD, and none at all where the entry was dropped before that (A TEXT THAT LEFT, below).
 
 A TEXT THAT LEFT the folder has the tool's own unchanged file removed. A foreign or tracked file is
 left, with one line, and the run fails. Where Git tracks the tool's own unchanged file, the line says
@@ -64,7 +69,7 @@ The removal is made also where
 the folder's Git entry is gone, because the file loads by folder, Git or not. There a `.git` entry (a
 folder or a file, valid or not) in any folder above it, up to `/`, on the path as given or on the path
 it really leads to, keeps the file, with one line, and the run fails, because a repository there may
-track it. Where the file is not the tool's own unchanged write, the line says it was edited since the
+track it. Where a regular file there is not a text the tool wrote, the line says it was edited since the
 last write and never says to delete it: it says to move the file out of the clone, which keeps the
 edits and lets the next run pass. The same holds where a link stands on the way down to the clone,
 and where Git tracks the edited file (there the line says to move it out first and then untrack it,
@@ -73,27 +78,41 @@ commits a CLAUDE.local.md of its own (HEAD holds it), whether its text stays or 
 says to untrack the file or move it out: `git rm --cached` would stage the deletion of the
 repository's file.
 
-WHERE HEAD HOLDS THE PATH (committed, not in the index only), and neither HEAD's blob there nor the
-file in the folder is the tool's own unchanged text, the tool forgets the file. It drops the file's
-record entry, writes nothing in the clone and leaves the file as it is. From then on any file at the
-path is foreign to the tool, so once Git stops tracking it and ignores it again, the tool refuses it
-and never overwrites it. While the text for that clone stays, the run fails with one line that says to
-remove the text; once the text left, the run passes, with one line on stdout saying the file was
-forgotten. On the run that forgets a path the tool wrote before, that line also says HEAD may hold some
-or all of the tool's private text. A later run has no entry for the path, so its line does not say so.
+WHERE HEAD HOLDS THE PATH (committed, not in the index only), and neither the file in the folder,
+HEAD's blob nor the index holds a text the tool wrote there (or its current text), the tool releases
+the file's record entry. It keeps the entry, with every hash it wrote there, writes nothing in the
+clone and leaves the file as it is. While the entry is released, the file is the repository's own: no
+line warns of it, none calls it edited, and the tool never rewrites or removes it. Once Git stops
+tracking it and ignores it again, the tool refuses it with a line that calls it the repository's own
+file, and never overwrites it. While the text for that clone stays, the run fails with one line that
+says to remove the text; once the text left, the run passes. On the run that releases the entry, a
+line (stdout once the text left) says HEAD may hold some or all of the tool's private text.
 
-While HEAD's blob or the file is the tool's own unchanged text, the file is still the tool's, whatever
-Git holds, and its record entry stays. Where HEAD holds that text, every run fails with one line,
-whether the text stays or left: HEAD holds the tool's private text. The line says to remove the file
-from the index and commit that removal, since the history still holds the text. Where the file was
-edited since, it says first to move the file out of the clone, which keeps the edits. Where the
-removal is staged and not yet committed, the line says HEAD still holds the text and to commit the
-removal. Nothing is written or removed while HEAD holds the text. The next run after that commit treats
-the file as the tool's own again: it is rewritten while its text stays and removed once its text left.
-A path in the index only keeps its entry. Where Git could not say whether HEAD holds the file, or
-whether HEAD's blob is the tool's text, the line says so and the entry stays. Where the record names a
-file that stands and is not the tool's unchanged text, that line also says to remove the entry from
-the record by hand.
+A released entry turns active again where the file, HEAD's blob or the index holds a text the tool
+wrote there, or its current text: a revert of the commit that replaced it, a checkout of an older
+commit, or the text restored by hand. From then on the rules below hold. To tell, a run checks the
+three on every run while the entry is released.
+
+While the file, HEAD's blob or the index holds a text the tool wrote, the file is still the tool's,
+whatever Git holds, and its record entry stays active. Where HEAD holds that text, every run fails with
+one line, whether the text stays or left: HEAD holds the tool's private text. The line says to remove
+the file from the index and commit that removal, since the history still holds the text. Where the
+file was edited since, it says first to move the file out of the clone, which keeps the edits. Where
+the index holds that text over the repository's own file in HEAD, the line says to unstage it (`git
+restore --staged`). Where the removal is staged and not yet committed, the line says HEAD still holds
+the text and to commit the removal with `git commit -- CLAUDE.local.md`, which commits that path
+alone. That command takes the path's text from the folder, so the line says first to move an edited
+file out of the clone, or to delete the tool's unchanged file; a later run writes it again while the
+text stays. Where the index holds the tool's text at another path (a `git mv`), the line names that
+path too. Nothing is written or removed while HEAD holds the text. The next run after the commit
+treats the file as the tool's own again: it rewrites it while its text stays, and removes it once its
+text left. An edited file whose removal was committed with the file still standing meets the "edited
+since" line instead, which says to move it out of the clone.
+
+A path in the index only keeps its entry, also where its file is gone. Where Git could not say whether
+HEAD holds the file, or what HEAD's blob or the index holds, the line says so and the entry stays,
+also where the file is gone. Where the record names a file that stands and is not the tool's
+unchanged text, that line also says to remove the entry from the record by hand.
 
 A line that says to remove a text says to remove it from the private layer's source and then apply
 the private layer: that layer deploys the texts folder from an `exact_` source, so its next apply puts
@@ -108,7 +127,11 @@ deletion of the repository's own file or loses an edit. The tool looks for a `.g
 itself: Git skips a corrupt `.git` and walks on, so asking Git would read a corrupt repository that
 tracks the file as none. The cost: a stale file inside a clone
 stays until a hand removes it. A record entry whose file is gone (lstat says ENOENT or ENOTDIR) is
-dropped, unless HEAD holds the tool's text there (above); where lstat fails otherwise (a folder on the way lacks its search (x) permission, which the
+dropped where Git says the index does not track the path and HEAD holds no text the tool wrote there,
+and where no Git runs (no `.git` entry, or a link on the way), unless the entry is released. Where Git
+tracks the path or could not say, the entry is kept (above). For a gone file the run takes three Git
+commands where Git does not track the path (four where HEAD is unborn), and four or five where it
+does. A released entry takes up to three more on every run. Where lstat fails otherwise (a folder on the way lacks its search (x) permission, which the
 read bit does not give, or is a link that loops or ends too long a chain of links), the entry is kept,
 one line names the clone, the error and, where the tool finds it on the way down from `/`, the folder
 at fault (where it finds none, the line says to fix what the error names), and the run fails. A loop
@@ -131,12 +154,17 @@ LOCK. A run holds an exclusive flock on `record.lock` in the record's folder, an
 up to 30 seconds (LOCAL_CONTEXT_SYNC_LOCK_WAIT, in seconds, overrides) and then fails with one line,
 doing nothing. Creating and locking that file also proves the folder is writable, so where a sandbox
 makes it read-only the run stops before it writes any clone. With no text for a clone and no record
-the run takes no lock and makes no folder.
+the run takes no lock and makes no folder. The probe proves both record files can be replaced.
 
-RECORD. ${LOCAL_CONTEXT_SYNC_STATE:-${XDG_STATE_HOME:-~/.local/state}/local-context-sync}/record.json
-maps each file's path below home to the hash of the tool's last write; an entry whose path HEAD holds
-is dropped where neither HEAD's blob nor the file is the tool's unchanged text (WHERE HEAD HOLDS THE
-PATH, above). No grant of the base's or of the
+RECORD. Two files in ${LOCAL_CONTEXT_SYNC_STATE:-${XDG_STATE_HOME:-~/.local/state}/local-context-sync}.
+record.v2.json maps each file's path below home to every hash the tool wrote there, oldest first, and
+whether the entry is released (WHERE HEAD HOLDS THE PATH, above). The tool writes only when the text
+changes, so an entry gains one hash for each change of its text. record.json holds the older form, each
+entry's last hash, for a tool from before release, which reads only that file; the tool rewrites it on
+every save. record.v2.json also keeps a copy of what it last wrote there ("mirror"): a value in
+record.json that differs was written by an older tool since, and is taken as the newest write. To
+remove an entry by hand, remove it from the "files" of record.v2.json and leave "mirror". No grant of
+the base's or of the
 user settings covers it: a session that could write it could mark its own edit as the tool's. A session
 started in the record's folder or a folder above it can still write it, through the write grant every
 session has on its own start folder. One started in the home folder can write every clone and the texts
@@ -171,8 +199,8 @@ INDEX_NOTE = " (the file is the tool's own, so the index holds the tool's privat
 # keeps the text whatever the index does.
 HEAD_NOTE = (" (the file is the tool's own, and HEAD holds the tool's private text: remove it from the index "
              "(git rm --cached) and commit that removal, then run again; the history still holds the text)")
-# Where the tool forgets a file HEAD holds at a path it wrote before: HEAD's blob is not its text,
-# but it may hold part of it, or an earlier text of the tool's whole.
+# Where the tool releases the entry of a path it wrote before, HEAD's blob is no text the tool wrote
+# there, but it may hold part of one.
 WROTE_NOTE = "; the tool wrote this path before, so HEAD may hold some or all of its private text"
 # The same where Git could not say whether HEAD holds it.
 UNKNOWN_NOTE = (" (the file is the tool's own, so the index holds the tool's private text; remove it from the index "
@@ -266,68 +294,161 @@ def scan_texts(folder):
 
 
 # --- the record --------------------------------------------------------------------------------
+def check_key(path, k):
+    """Raise ValueError for a record key that is not a text path below home."""
+    try:
+        # A lone surrogate does not encode as UTF-8. os.walk gives one for a folder name that is not
+        # UTF-8, but such a clone fails is_clone_root (Git's answer is decoded with "replace"), so the
+        # tool never writes such a key: one here was made by hand.
+        k.encode("utf-8")
+        unusable = "\0" in k
+    except UnicodeEncodeError:
+        unusable = True
+    parts = k.split("/")
+    if unusable or any(c in ("", ".", "..") for c in parts) or not k.endswith("/" + NAME):
+        raise ValueError("%s holds the key %r, which is not a text path below home; "
+                         "remove that entry from the record, then run again" % (path, k))
+
+
+def is_hashes(v):
+    return isinstance(v, list) and bool(v) and all(isinstance(h, str) for h in v)
+
+
 class Record(object):
+    """Two files. record.v2.json holds each entry: every hash the tool wrote to the path, oldest
+    first, and whether the entry is released. record.json holds the old form, each entry's last
+    hash, for a tool from before release, which reads only that file; v2's "mirror" is what this
+    tool last wrote there, so a value an older tool wrote since shows as a difference."""
+
     def __init__(self, folder):
-        self.path = os.path.join(folder, "record.json")
-        self.files = {}
+        self.path = os.path.join(folder, "record.v2.json")
+        self.old_path = os.path.join(folder, "record.json")
+        self.files = {}          # path below home: {"hashes": [oldest, ..., last], "released": bool}
         self.dirty = False
         self.broken = False      # a save failed: no further clone is written
-        self.held = set()        # entries kept because HEAD holds the tool's text; prune keeps them
+        self.held = set()        # entries kept whose file is gone; prune keeps them
+
+    def last(self, rel):
+        e = self.files.get(rel)
+        return e["hashes"][-1] if e else None
+
+    def released(self, rel):
+        e = self.files.get(rel)
+        return bool(e and e["released"])
+
+    def own(self, rel, data):
+        """Every hash the tool wrote to the path, and the hash of its current text: a file or blob
+        holding any of them is the tool's. Empty where the record has no entry."""
+        e = self.files.get(rel)
+        if not e:
+            return frozenset()
+        return frozenset(e["hashes"]) | (frozenset([sha(data)]) if data is not None else frozenset())
+
+    def wrote(self, rel, h):
+        e = self.files.setdefault(rel, {"hashes": [], "released": False})
+        if h in e["hashes"]:
+            e["hashes"].remove(h)
+        e["hashes"].append(h)
+        e["released"] = False
+        self.dirty = True
+
+    def release(self, rel):
+        """Keep the entry, but treat the file as the repository's own until it holds a text of the tool's."""
+        if not self.files[rel]["released"]:
+            self.files[rel]["released"] = True
+            self.dirty = True
+
+    def activate(self, rel):
+        if self.files[rel]["released"]:
+            self.files[rel]["released"] = False
+            self.dirty = True
+
+    def drop(self, rel):
+        if rel in self.files:
+            del self.files[rel]
+            self.dirty = True
+
+    def mirror(self):
+        """The old form: each entry's last hash, a released entry's too, as an older tool, which
+        releases nothing, would hold it."""
+        return dict((rel, e["hashes"][-1]) for rel, e in self.files.items())
 
     def prove_writable(self):
-        """Prove the folder takes a new file and a replacement of record.json, changing nothing."""
-        probe = "%s.probe.%d" % (self.path, os.getpid())
-        try:
+        """Prove the folder takes a new file and a replacement of each record file, changing nothing."""
+        for path in (self.old_path, self.path):
+            probe = "%s.probe.%d" % (path, os.getpid())
             try:
-                with open(self.path, "rb") as f:
-                    kept = f.read()
-            except FileNotFoundError:
-                kept = None
-            with open(probe, "wb") as f:
-                f.write(kept or b"")
-            if kept is None:
-                os.unlink(probe)
-            else:
-                os.replace(probe, self.path)
-        except OSError:
-            try:
-                os.unlink(probe)
+                try:
+                    with open(path, "rb") as f:
+                        kept = f.read()
+                except FileNotFoundError:
+                    kept = None
+                with open(probe, "wb") as f:
+                    f.write(kept or b"")
+                if kept is None:
+                    os.unlink(probe)
+                else:
+                    os.replace(probe, path)
             except OSError:
-                pass
-            raise
+                try:
+                    os.unlink(probe)
+                except OSError:
+                    pass
+                raise
+
+    @staticmethod
+    def read(path):
+        try:
+            with open(path, "r") as f:
+                return json.load(f)
+        except FileNotFoundError:
+            return None
 
     def load(self):
-        try:
-            with open(self.path, "r") as f:
-                doc = json.load(f)
-        except FileNotFoundError:
-            return
-        files = doc.get("files") if isinstance(doc, dict) else None
-        if not isinstance(files, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in files.items()):
-            raise ValueError("%s is not a record of this tool" % self.path)
-        for k in files:
-            try:
-                # A lone surrogate does not encode as UTF-8. os.walk gives one for a folder name that
-                # is not UTF-8, but such a clone fails is_clone_root (Git's answer is decoded with
-                # "replace"), so the tool never writes such a key: one here was made by hand.
-                k.encode("utf-8")
-                unusable = "\0" in k
-            except UnicodeEncodeError:
-                unusable = True
-            parts = k.split("/")
-            if unusable or any(c in ("", ".", "..") for c in parts) or not k.endswith("/" + NAME):
-                raise ValueError("%s holds the key %r, which is not a text path below home; "
-                                 "remove that entry from the record, then run again" % (self.path, k))
+        doc = self.read(self.path)
+        files, mirror = {}, {}
+        if doc is not None:
+            raw = doc.get("files") if isinstance(doc, dict) else None
+            mirror = doc.get("mirror", {}) if isinstance(doc, dict) else None
+            if (not isinstance(raw, dict) or not isinstance(mirror, dict)
+                    or not all(isinstance(k, str) and isinstance(v, dict) and is_hashes(v.get("hashes"))
+                               and isinstance(v.get("released"), bool) for k, v in raw.items())
+                    or not all(isinstance(k, str) and isinstance(v, str) for k, v in mirror.items())):
+                raise ValueError("%s is not a record of this tool" % self.path)
+            for k in raw:
+                check_key(self.path, k)
+            files = dict((k, {"hashes": list(v["hashes"]), "released": v["released"]}) for k, v in raw.items())
+        old = self.read(self.old_path)
+        if old is not None:
+            ofiles = old.get("files") if isinstance(old, dict) else None
+            if not isinstance(ofiles, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in ofiles.items()):
+                raise ValueError("%s is not a record of this tool" % self.old_path)
+            for k in ofiles:
+                check_key(self.old_path, k)
+        else:
+            ofiles = {}
         self.files = files
+        # A value in record.json that this tool did not put there was written by an older tool: its
+        # write, and the newest. An entry an older tool dropped from record.json stays here; the runs
+        # of this tool judge it again.
+        for rel, h in sorted(ofiles.items()):
+            if mirror.get(rel) != h:
+                self.wrote(rel, h)
+        self.dirty = ofiles != self.mirror() or mirror != self.mirror() or (doc is None and bool(ofiles))
 
     def save(self):
         d = os.path.dirname(self.path)
         os.makedirs(d, exist_ok=True)
-        tmp = "%s.%d.tmp" % (self.path, os.getpid())
-        with open(tmp, "w") as f:
-            json.dump({"version": 1, "files": self.files}, f, indent=1, sort_keys=True)
-            f.write("\n")
-        os.replace(tmp, self.path)
+        mirror = self.mirror()
+        # record.json first: a run that stops between the two writes leaves a value there that the
+        # mirror lacks, which the next load takes as the newest write.
+        for path, doc in ((self.old_path, {"version": 1, "files": mirror}),
+                          (self.path, {"version": 2, "files": self.files, "mirror": mirror})):
+            tmp = "%s.%d.tmp" % (path, os.getpid())
+            with open(tmp, "w") as f:
+                json.dump(doc, f, indent=1, sort_keys=True)
+                f.write("\n")
+            os.replace(tmp, path)
         self.dirty = False
 
 
@@ -347,13 +468,13 @@ def git_env():
     return env
 
 
-def git(clone, *args, env=None, config=()):
+def git(clone, *args, env=None, config=(), input=None):
     cmd = ["git", "-c", "core.fsmonitor=false"]
     for c in config:
         cmd += ["-c", c]
     try:
-        p = subprocess.run(cmd + ["-C", clone] + list(args),
-                           env=env or git_env(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        p = subprocess.run(cmd + ["-C", clone] + list(args), env=env or git_env(), input=input,
+                           stdin=subprocess.DEVNULL if input is None else None, stdout=subprocess.PIPE,
                            stderr=subprocess.PIPE, timeout=60)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise GitFailed(str(e))
@@ -398,11 +519,11 @@ def is_committed(clone):
     """True when HEAD's tree holds the file, False when it does not or HEAD is unborn, None when Git
     could not say.
 
-    It shapes advice, and True drops the record entry of a file that is not the tool's own unchanged
-    text (forget). Such a file is never told to be untracked or moved out, because `git rm --cached`
-    would stage the deletion of the repository's own file. None gets the same advice, the side that
-    stages nothing, and keeps the entry; the line says Git could not tell rather than that HEAD holds
-    the file."""
+    It shapes advice, and True releases the record entry of a file where neither the folder, HEAD's
+    blob nor the index holds a text the tool wrote (release). Such a file is never told to be
+    untracked or moved out, because `git rm --cached` would stage the deletion of the repository's
+    own file. None gets the same advice, the side that stages nothing, and keeps the entry active;
+    the line says Git could not tell rather than that HEAD holds the file."""
     try:
         p = git(clone, "ls-tree", "-z", "--name-only", "HEAD", "--", NAME)
         if p.returncode == 0:
@@ -412,27 +533,53 @@ def is_committed(clone):
         return None
 
 
-def head_text_is_own(clone, recorded, committed):
-    """True when HEAD's blob at the path is the tool's own unchanged text (it hashes to `recorded`),
-    False when HEAD holds no such blob or the record names no text, None when Git could not say.
-    `committed` is is_committed(clone)."""
-    if recorded is None or committed is False:
+def blob_is_own(clone, spec, own):
+    """True when the blob at `spec` (HEAD:<name>, or :<name> for the index) hashes to one of `own`,
+    False when it does not or `own` is empty, None when Git could not read it."""
+    if not own:
         return False
-    if committed is None:
-        return None
     try:
-        p = git(clone, "cat-file", "blob", "HEAD:" + NAME)
+        p = git(clone, "cat-file", "blob", spec)
     except GitFailed:
         return None
     if p.returncode != 0:
         return None
-    return sha(p.stdout) == recorded
+    return sha(p.stdout) in own
+
+
+def head_text_is_own(clone, own, committed):
+    """True when HEAD's blob at the path is a text the tool wrote there (its hash is in `own`), False
+    when HEAD holds no such blob or the record names no text, None when Git could not say.
+    `committed` is is_committed(clone)."""
+    if not own or committed is False:
+        return False
+    if committed is None:
+        return None
+    return blob_is_own(clone, "HEAD:" + NAME, own)
+
+
+def git_says(answer, what):
+    """`answer`, or GitFailed where Git could not say (None)."""
+    if answer is None:
+        raise GitFailed("Git could not say whether %s holds a text the tool wrote to %s" % (what, NAME))
+    return answer
+
+
+def reactivates(clone, path, own, tracked):
+    """For a released entry: True where the file, HEAD's blob or the index holds a text the tool wrote
+    there or its current text. Raises GitFailed where Git could not say."""
+    if path is not None and classify(path, own) == "own":
+        return True
+    committed = git_says(is_committed(clone), "HEAD")
+    if committed and git_says(blob_is_own(clone, "HEAD:" + NAME, own), "HEAD"):
+        return True
+    return bool(tracked) and git_says(blob_is_own(clone, ":" + NAME, own), "the index")
 
 
 def head_held_line(clone, rel, rec, state, prefix):
-    """Where Git tracks the file, HEAD holds the tool's unchanged text, and the file is gone from the
-    folder or edited since: one line, and the entry kept (prune too keeps it while the file is gone).
-    The line repeats on every run while HEAD holds the text."""
+    """Where Git tracks the file, HEAD holds a text the tool wrote there, and the file is gone from
+    the folder or edited since: one line, and the entry kept (prune too keeps it while the file is
+    gone). The line repeats on every run while HEAD holds the text."""
     rec.held.add(rel)
     fail_line(clone, "%sGit tracks %s; left alone (HEAD holds the tool's private text, and %s, then run again; "
               "the history still holds the text)" % (prefix, NAME,
@@ -442,17 +589,62 @@ def head_held_line(clone, rel, rec, state, prefix):
     return False
 
 
-def staged_line(clone, rel, rec, recorded, prefix):
-    """Where the index no longer tracks the file but HEAD still holds the tool's own text (a removal
-    staged, not committed): one line, the entry kept, and True. Nothing is written or removed, so
-    the warning lasts until a commit takes the text out of HEAD. False where HEAD does not hold it,
-    or Git could not say; then the run goes on as for any untracked file."""
-    if recorded is None or head_text_is_own(clone, recorded, is_committed(clone)) is not True:
+def index_over_head_line(clone, rel, rec, committed, prefix):
+    """Where the index holds a text the tool wrote and HEAD does not: one line, the entry kept."""
+    rec.held.add(rel)
+    fail_line(clone, "%sthe index holds the tool's private text in %s%s; left alone; %s, then run again"
+              % (prefix, NAME, ", over the repository's own file in HEAD" if committed else "",
+                 "unstage it (git restore --staged -- %s)" % NAME if committed else
+                 "remove it from the index (git rm --cached)"))
+    return False
+
+
+def staged_others(clone, own):
+    """The other paths where the index differs from HEAD and holds a text of `own` (a `git mv`, or a
+    copy of the text staged by hand), sorted."""
+    p = git(clone, "diff", "--cached", "-z", "--name-only", "--no-renames", "--diff-filter=AMT", "HEAD", "--")
+    if p.returncode != 0:
+        raise GitFailed("git diff --cached failed")
+    paths = [x for x in p.stdout.split(b"\0") if x and x != NAME.encode()]
+    if not paths:
+        return []
+    q = git(clone, "cat-file", "--batch", "-z", input=b"".join(b":" + x + b"\0" for x in paths))
+    if q.returncode != 0:
+        raise GitFailed("git cat-file --batch failed")
+    found, buf = [], q.stdout
+    for x in paths:
+        head, _, buf = buf.partition(b"\n")
+        fields = head.rsplit(b" ", 2)
+        if len(fields) != 3 or fields[1] in (b"missing", b"ambiguous") or not fields[2].isdigit():
+            continue
+        size = int(fields[2])
+        body, buf = buf[:size], buf[size + 1:]
+        if sha(body) in own:
+            found.append(x.decode("utf-8", "replace"))
+    return sorted(found)
+
+
+def staged_line(clone, rel, rec, own, path, prefix):
+    """Where the index no longer tracks the file but HEAD still holds a text the tool wrote there (a
+    removal staged, not committed): one line, the entry kept, and True. Nothing is written or
+    removed, so the warning lasts until a commit takes the text out of HEAD. False where HEAD does
+    not hold it; then the run goes on as for any untracked file. Raises GitFailed where Git could
+    not say. `path` is the file, or None where it is gone."""
+    committed = is_committed(clone) if own else False
+    if git_says(head_text_is_own(clone, own, committed), "HEAD") is not True:
         return False
     rec.held.add(rel)
+    state = classify(path, own) if path is not None else "none"
+    # `git commit -- <path>` takes the path's text from the folder: with the file standing there, it
+    # commits the file again instead of its removal.
+    first = ("to keep the edits, move the file out of the clone first; " if state == "foreign" else
+             "delete the file first (the tool's unchanged text, which a later run writes again while the "
+             "text stays); " if state == "own" else "")
+    others = "".join("; the index holds the tool's private text in %s as well: unstage it there "
+                     "(git restore --staged -- %s)" % (x, x) for x in staged_others(clone, own))
     fail_line(clone, "%sHEAD still holds the tool's private text in %s, and the index no longer tracks it; left "
-              "alone; commit the removal staged in the index (git commit), then run again; the history still "
-              "holds the text" % (prefix, NAME))
+              "alone; %scommit the removal staged in the index (git commit -- %s)%s, then run again; the "
+              "history still holds the text" % (prefix, NAME, first, NAME, others))
     return True
 
 
@@ -480,20 +672,10 @@ def text_step(rel):
             "the private layer" % os.path.join(texts_dir(), rel))
 
 
-def forget(rec, rel):
-    """Drop the record entry of a file HEAD holds where neither HEAD's blob nor the file in the folder
-    is the tool's unchanged text: the repository commits that path, so the tool never writes or
-    removes the file again, and once Git stops tracking it the file is foreign. While either one is
-    the tool's unchanged text, the file is still the tool's, and its entry stays."""
-    if rel in rec.files:
-        del rec.files[rel]
-        rec.dirty = True
-
-
 def record_step(rec, rel):
     """The step that drops a clone's entry from the record, which no run of the tool takes for a
     file the repository commits."""
-    return 'remove the entry "%s" from the record %s by hand' % (rel, rec.path)
+    return 'remove the entry "%s" from the record %s by hand (from its "files"; leave "mirror")' % (rel, rec.path)
 
 
 def is_ignored(clone):
@@ -613,20 +795,21 @@ def open_regular(path, flags):
     return fd
 
 
-def classify(path, recorded):
-    """'none' | 'own' (the tool's last write, unchanged) | 'foreign'."""
+def classify(path, own):
+    """'none' | 'own' (a text the tool wrote there, unchanged, or its current text) | 'foreign'.
+    `own` is Record.own(): the hashes that count as the tool's."""
     try:
         st = os.lstat(path)
     except FileNotFoundError:
         return "none"
-    if not stat.S_ISREG(st.st_mode) or recorded is None:
+    if not stat.S_ISREG(st.st_mode) or not own:
         return "foreign"
     try:
         fd = open_regular(path, os.O_RDONLY)
     except OSError:
         return "foreign"
     with os.fdopen(fd, "rb") as f:
-        return "own" if sha(f.read()) == recorded else "foreign"
+        return "own" if sha(f.read()) in own else "foreign"
 
 
 def create(path, data):
@@ -639,11 +822,11 @@ def identity(st):
     return (st.st_dev, st.st_ino)
 
 
-def rewrite_own(path, data, recorded, gitdir):
+def rewrite_own(path, data, own, gitdir):
     """Replace the tool's own file by a rename, so a swap between the check and the write is seen.
 
     The new text goes to a temporary file in the clone's Git folder. Just before the rename the path
-    must still be the inode that was read, and that inode must still hold the recorded hash. Returns
+    must still be the inode that was read, and that inode must still hold a hash of `own`. Returns
     False, with the file untouched, when either fails; the temporary file never outlives the call."""
     fd = open_regular(path, os.O_RDONLY)
     tmp = os.path.join(gitdir, "%s.%d.tmp" % (PROG, os.getpid()))
@@ -651,14 +834,14 @@ def rewrite_own(path, data, recorded, gitdir):
     try:
         with os.fdopen(fd, "rb") as f:
             first = identity(os.fstat(f.fileno()))
-            if sha(f.read()) != recorded:
+            if sha(f.read()) not in own:
                 return False
             tfd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | NOFOLLOW, 0o600)
             made = True
             with os.fdopen(tfd, "wb") as t:
                 t.write(data)
             f.seek(0)
-            if sha(f.read()) != recorded or identity(os.lstat(path)) != first:
+            if sha(f.read()) not in own or identity(os.lstat(path)) != first:
                 return False
             os.replace(tmp, path)
             made = False
@@ -671,12 +854,12 @@ def rewrite_own(path, data, recorded, gitdir):
                 pass
 
 
-def remove_own(path, recorded):
+def remove_own(path, own):
     """Unlink the tool's own file, unless the path no longer names the inode that was hashed."""
     fd = open_regular(path, os.O_RDONLY)
     with os.fdopen(fd, "rb") as f:
         first = identity(os.fstat(f.fileno()))
-        if sha(f.read()) != recorded:
+        if sha(f.read()) not in own:
             return False
         if identity(os.lstat(path)) != first:
             return False
@@ -684,12 +867,12 @@ def remove_own(path, recorded):
     return True
 
 
-def tighten(path, recorded):
+def tighten(path, own):
     """Set the tool's own file to mode 0600, once the inode and hash prove it is the tool's own."""
     fd = open_regular(path, os.O_RDONLY)
     with os.fdopen(fd, "rb") as f:
         first = identity(os.fstat(f.fileno()))
-        if sha(f.read()) != recorded or identity(os.lstat(path)) != first:
+        if sha(f.read()) not in own or identity(os.lstat(path)) != first:
             return False
         if stat.S_IMODE(os.fstat(f.fileno()).st_mode) != 0o600:
             os.fchmod(f.fileno(), 0o600)
@@ -697,17 +880,30 @@ def tighten(path, recorded):
 
 
 # --- one text ----------------------------------------------------------------------------------
-def refuse_clone(clone, path, rel, recorded, state, rec, why, fix):
+# A file in the path's place that is no regular file: never the tool's, and never called edited.
+NOT_REGULAR = "%s is not a regular file (a link, or another kind of file), so it is not the tool's" % NAME
+# A file whose record entry is released: the repository's own, and never called edited.
+RELEASED_OWN = ("%s is the repository's own file: the tool released its record entry when HEAD held another "
+                "text there, and the file holds no text the tool wrote" % NAME)
+
+
+def is_regular(path):
+    try:
+        return stat.S_ISREG(os.lstat(path).st_mode)
+    except OSError:
+        return False
+
+
+def refuse_clone(clone, path, rel, own, state, rec, why, fix):
     """Refuse a clone for `why`: remove the tool's own unchanged file first, then report. Always False."""
     if state == "own":
         try:
-            gone = remove_own(path, recorded)
+            gone = remove_own(path, own)
         except OSError as e:
             fail_line(clone, "%s and removing the tool's file failed: %s; remove the file by hand, then %s, then run again" % (why, e, fix))
             return False
         if gone:
-            del rec.files[rel]
-            rec.dirty = True
+            rec.drop(rel)
             fail_line(clone, "%s; removed the tool's file; %s, then run again" % (why, fix))
             return False
     fail_line(clone, "%s; nothing written; %s, then run again" % (why, fix))
@@ -724,36 +920,53 @@ def sync_text(home, rel, data, rec):
     if link:
         fail_line(clone, "%s is a link, so the path may lead into another clone; nothing written; use a real folder, then run again" % link)
         return False
-    recorded = rec.files.get(rel)
     entry = chezmoi_entry(clone)
+    released = rec.released(rel)
+    own = rec.own(rel, data)
     try:
         is_clone_root(clone)
         tracked = is_tracked(clone)
+        if released:
+            if reactivates(clone, path, own, tracked):
+                rec.activate(rel)
+                released = False
+            else:
+                own = frozenset()       # released: the file is the repository's own
     except GitFailed as e:
+        rec.held.add(rel)
         fail_line(clone, "%s; nothing written; check the clone with git status, then run again" % e)
         return False
-    state = classify(path, recorded)
-    # Where Git tracks the path, nothing is removed on any refusal path below.
+    has_entry = rel in rec.files and not released
+    state = classify(path, own)
+    # Where Git tracks the path, nothing is removed on any refusal path below, and the entry stays.
     if tracked:
+        rec.held.add(rel)
         committed = is_committed(clone)
-        held = head_text_is_own(clone, recorded, committed) if committed and state != "own" else False
+        held = head_text_is_own(clone, own, committed) if committed and state != "own" else False
         if committed and state != "own" and held is False:
-            # HEAD holds the path, and neither its blob nor the file is the tool's unchanged text: the
-            # tool forgets it. WROTE_NOTE shows on this run only; later runs have no entry to tell.
-            forget(rec, rel)
+            index = blob_is_own(clone, ":" + NAME, own)
+            if index:
+                return index_over_head_line(clone, rel, rec, committed, "")
+            if index is None:
+                fail_line(clone, "Git could not read %s in the index; nothing written; check the clone with git "
+                          "status, then run again" % NAME)
+                return False
+            first = has_entry
+            if rel in rec.files:
+                rec.release(rel)
             # The repository's own file: no step may untrack it or move it out.
-            fail_line(clone, "Git tracks %s: %s%s; left alone, and the tool forgets it; %s, then run again"
-                      % (NAME, commits_why(committed), WROTE_NOTE if recorded is not None else "", text_step(rel)))
+            fail_line(clone, "Git tracks %s: %s%s; left alone%s; %s, then run again"
+                      % (NAME, commits_why(committed), WROTE_NOTE if first else "",
+                         ", and the tool releases its record entry" if rel in rec.files else "", text_step(rel)))
             return False
         if held:
-            # HEAD holds the tool's unchanged text: still the tool's, so the entry stays.
+            # HEAD holds a text the tool wrote: still the tool's, so the entry stays.
             return head_held_line(clone, rel, rec, state, "")
         if state != "own" and (committed is None or held is None):
-            # Git could not say: the advice that stages nothing, and the entry stays. The record step
-            # is named only for a file that stands: once the text left, an entry whose file is gone drops.
+            # Git could not say: the advice that stages nothing, and the entry stays.
             fail_line(clone, "Git tracks %s: %s; left alone; %s%s, then run again"
                       % (NAME, commits_why(committed) if held is False else UNREAD_WHY, text_step(rel),
-                         (", and " + record_step(rec, rel)) if recorded is not None and state == "foreign" else ""))
+                         (", and " + record_step(rec, rel)) if has_entry and state == "foreign" else ""))
             return False
         # Removing the text is offered only where it lets the next run pass: an edited file of the
         # tool's keeps its record entry, so once its text left the line would say to untrack it.
@@ -762,17 +975,18 @@ def sync_text(home, rel, data, rec):
             NAME, own_note(committed) if state == "own" else
             commit_choice + "untrack it (git rm --cached), then run again" if state == "none" else
             commit_choice + "move the file out of the clone to keep it, then untrack it (git rm --cached), then run again"
-            if recorded is None else
+            if not has_entry else
             "; move the file out of the clone to keep it, then untrack it (git rm --cached), then run again"))
         return False
     try:
-        if staged_line(clone, rel, rec, recorded, ""):
+        if staged_line(clone, rel, rec, own, path, ""):
             return False
     except GitFailed as e:
+        rec.held.add(rel)
         fail_line(clone, "%s; nothing written; check the clone with git status, then run again" % e)
         return False
     if entry:
-        return refuse_clone(clone, path, rel, recorded, state, rec,
+        return refuse_clone(clone, path, rel, own, state, rec,
                             "the clone holds %s, so it is a chezmoi source checkout and a file here "
                             "would be deployed to the home folder",
                             text_step(rel))
@@ -792,26 +1006,32 @@ def sync_text(home, rel, data, rec):
         else:
             how = ("add the line %s to the clone's .gitignore or to %s (a client's or an employer's "
                    "repository uses only the second)" % (NAME, exclude_file(clone)))
-        return refuse_clone(clone, path, rel, recorded, state, rec, "Git does not ignore %s in this clone" % NAME, how)
+        return refuse_clone(clone, path, rel, own, state, rec, "Git does not ignore %s in this clone" % NAME, how)
     if state == "foreign":
-        # With no record entry (a file made by hand), dropping the text also lets the next run
-        # pass; an edited own file would meet the same line again once its text left.
-        fail_line(clone, "%s is not the tool's file or was edited since the last write; left alone; "
-                  "to keep it, move it out of the clone%s, then run again"
-                  % (NAME, (", or " + text_step(rel)) if recorded is None else ""))
+        # With no active record entry (a file made by hand, or the repository's own), dropping the
+        # text also lets the next run pass; an edited own file would meet the same line again once
+        # its text left.
+        what = (NOT_REGULAR if not is_regular(path) else RELEASED_OWN if released else
+                "%s is not the tool's file or was edited since the last write" % NAME)
+        fail_line(clone, "%s; left alone; to keep it, move it out of the clone%s, then run again"
+                  % (what, (", or " + text_step(rel)) if not has_entry else ""))
         return False
     want = sha(data)
-    if state == "own" and want == recorded:
+    if state == "own":
+        # The file holds a text the tool wrote there. Where that is the current text, nothing is
+        # written; the record takes it as the last write, where it was not.
         try:
-            tighten(path, recorded)
+            if tighten(path, frozenset([want])):
+                if rec.last(rel) != want:
+                    rec.wrote(rel, want)
+                return True
         except OSError as e:
             fail_line(clone, "cannot set the mode of %s to 0600: %s; delete the file by hand, then run again" % (NAME, e))
             return False
-        return True
     try:
         if state == "none":
             create(path, data)
-        elif not rewrite_own(path, data, recorded, git_dir(clone)):
+        elif not rewrite_own(path, data, own, git_dir(clone)):
             fail_line(clone, "%s changed while it was read; left alone; run again" % NAME)
             return False
     except GitFailed as e:
@@ -820,8 +1040,7 @@ def sync_text(home, rel, data, rec):
     except OSError as e:
         fail_line(clone, "writing %s failed: %s; check the folder's permissions and space, then run again" % (NAME, e))
         return False
-    rec.files[rel] = want
-    rec.dirty = True
+    rec.wrote(rel, want)
     try:
         rec.save()
     except OSError as e:
@@ -831,7 +1050,7 @@ def sync_text(home, rel, data, rec):
         edited = False
         try:
             tracked_now = is_tracked(clone)
-            undone = False if tracked_now else remove_own(path, want)
+            undone = False if tracked_now else remove_own(path, frozenset([want]))
             edited = not tracked_now and not undone
         except (OSError, GitFailed):
             tracked_now, undone = False, False
@@ -852,22 +1071,23 @@ def sync_gone(home, rel, rec):
     """A text left the folder: remove the tool's file if it is unchanged and untracked."""
     path = os.path.join(home, rel)
     clone = os.path.dirname(path)
-    recorded = rec.files[rel]
     try:
         if is_gone(path):
-            if head_holds_gone(home, clone, rel, rec, recorded):
-                return False
-            del rec.files[rel]
-            rec.dirty = True
-            return True
+            return gone_file(home, clone, rel, rec)
     except OSError as e:
         fail_line(clone, "its text left, but %s cannot be looked at: %s; the record entry is kept; "
                   "%s, then run again" % (NAME, e.strerror or e, at_fault(path)))
         return False
+    released = rec.released(rel)
+    own = rec.own(rel, None)
     link = link_below_home(home, clone)
     if link:
+        # No Git runs through a link: a released entry turns active only by the file.
+        if released and classify(path, own) != "own":
+            return True
+        rec.activate(rel)
         # No Git runs through a link, so each line names the step for a file Git tracks as well.
-        if classify(path, recorded) != "own":
+        if classify(path, own) != "own":
             fail_line(clone, "its text left, but %s is a link, and %s was edited since the tool's last write, or is not "
                       "the tool's file; left alone; to keep it, move it out of the clone, then run again; where the "
                       "repository commits it (HEAD holds it), leave it and %s instead, then run again"
@@ -881,23 +1101,25 @@ def sync_gone(home, rel, rec):
         try:
             is_clone_root(clone)
             tracked = is_tracked(clone)
+            if released:
+                if not reactivates(clone, path, own, tracked):
+                    return True         # the repository's own file: left, with no line
+                rec.activate(rel)
+            if not tracked and staged_line(clone, rel, rec, own, path, "its text left, but "):
+                return False
         except GitFailed as e:
             fail_line(clone, "%s; left %s; check the clone with git status, then run again" % (e, NAME))
             return False
-        if not tracked:
-            try:
-                if staged_line(clone, rel, rec, recorded, "its text left, but "):
-                    return False
-            except GitFailed as e:
-                fail_line(clone, "%s; left %s; check the clone with git status, then run again" % (e, NAME))
-                return False
     else:
+        if released and classify(path, own) != "own":
+            return True
+        rec.activate(rel)
         # The clone's Git entry is gone, but Claude Code loads the file by walking up the folders,
         # Git or not, so the withdrawn text would keep loading: the file goes, unless a `.git` entry
         # stands in any folder above, where a repository may track it.
         above = git_entry_above(clone)
         if above:
-            if classify(path, recorded) != "own":
+            if classify(path, own) != "own":
                 # Not the tool's last write: the usual advice (delete it by hand) would destroy edits.
                 fail_line(clone, "its text left, but %s was edited since the tool's last write, or is not the tool's file, "
                           "and a .git entry stands above this folder (%s); left alone; to keep it, move it out of "
@@ -911,17 +1133,25 @@ def sync_gone(home, rel, rec):
                       "the file, and delete the file; then run again" % (above, NAME))
             return False
         tracked = False
-    state = classify(path, recorded)
+    state = classify(path, own)
     if tracked:
         committed = is_committed(clone)
-        held = head_text_is_own(clone, recorded, committed) if committed and state != "own" else False
+        held = head_text_is_own(clone, own, committed) if committed and state != "own" else False
         if committed and state != "own" and held is False:
-            # HEAD holds the path, and neither its blob nor the file is the tool's unchanged text: the
-            # tool forgets it and leaves it. While either one is the tool's text, the entry stays: the
-            # lines below and staged_line warn until a commit takes the text out of HEAD, and the next
-            # run then removes the file.
-            forget(rec, rel)
-            say("%s: forgot %s (the repository commits it; the file is left)%s" % (clone, NAME, WROTE_NOTE))
+            index = blob_is_own(clone, ":" + NAME, own)
+            if index:
+                return index_over_head_line(clone, rel, rec, committed, "its text left, but ")
+            if index is None:
+                fail_line(clone, "its text left, but Git could not read %s in the index; left alone; check the "
+                          "clone with git status, then run again" % NAME)
+                return False
+            # HEAD holds the path, and neither the folder, HEAD's blob nor the index holds a text the
+            # tool wrote: the entry is released, and the file left. While any of them holds one, the
+            # entry stays active: the lines below and staged_line warn until a commit takes the text
+            # out of HEAD, and the next run then removes the file.
+            rec.release(rel)
+            say("%s: released the record entry of %s (the repository commits it; the file is left)%s"
+                % (clone, NAME, WROTE_NOTE))
             return True
         if held:
             return head_held_line(clone, rel, rec, state, "its text left, but ")
@@ -935,39 +1165,65 @@ def sync_gone(home, rel, rec):
                   "(git rm --cached), then run again"))
         return False
     if state != "own":
-        fail_line(clone, "its text left, but %s is not the tool's file or was edited since; left alone; "
-                  "to keep it, move it out of the clone, then run again" % NAME)
+        fail_line(clone, "its text left, but %s; left alone; to keep it, move it out of the clone, then run again"
+                  % (NOT_REGULAR if not is_regular(path) else
+                     "%s is not the tool's file or was edited since" % NAME))
         return False
     try:
-        if not remove_own(path, recorded):
+        if not remove_own(path, own):
             fail_line(clone, "its text left, but %s changed while it was read; left alone; run again" % NAME)
             return False
     except OSError as e:
         fail_line(clone, "removing %s failed: %s; delete it by hand, then run again" % (NAME, e))
         return False
-    del rec.files[rel]
-    rec.dirty = True
+    rec.drop(rel)
     say("%s: removed %s (its text left)" % (clone, NAME))
     return True
 
 
-def head_holds_gone(home, clone, rel, rec, recorded):
-    """For a withdrawn text whose file is gone from the folder: True, with one line, where HEAD still
-    holds the tool's unchanged text, so the entry stays and the warning repeats until a commit takes
-    it out. False (the entry drops, as for any gone file) where HEAD does not hold it, no Git runs
-    there (no `.git` entry, or a link on the way), or Git could not say."""
+def gone_file(home, clone, rel, rec):
+    """A withdrawn text whose file is gone from the folder. Returns True where the run passes (the
+    entry dropped, or kept with no line), False with one line, the entry kept.
+
+    Where no Git runs (no `.git` entry, or a link on the way), an active entry drops and a released
+    one stays. Otherwise the entry drops only where Git says the index does not track the path and
+    HEAD holds no text the tool wrote there; where Git could not say, it stays, with one line."""
+    released = rec.released(rel)
     if not has_git_entry(clone) or link_below_home(home, clone):
-        return False
+        if not released:
+            rec.drop(rel)
+        return True
+    own = rec.own(rel, None)
+    prefix = "its text left, but "
     try:
         is_clone_root(clone)
         tracked = is_tracked(clone)
+        if released:
+            if not reactivates(clone, None, own, tracked):
+                if not tracked:
+                    rec.drop(rel)       # nothing holds a text of the tool's at the path
+                return True
+            rec.activate(rel)
         if not tracked:
-            return staged_line(clone, rel, rec, recorded, "its text left, but ")
-        if head_text_is_own(clone, recorded, is_committed(clone)) is not True:
-            return False
-    except GitFailed:
+            if staged_line(clone, rel, rec, own, None, prefix):
+                return False
+            rec.drop(rel)
+            return True
+        committed = git_says(is_committed(clone), "HEAD")
+        if committed and git_says(blob_is_own(clone, "HEAD:" + NAME, own), "HEAD"):
+            return head_held_line(clone, rel, rec, "none", prefix)
+        if git_says(blob_is_own(clone, ":" + NAME, own), "the index"):
+            return index_over_head_line(clone, rel, rec, committed, prefix)
+    except GitFailed as e:
+        rec.held.add(rel)
+        fail_line(clone, "%s%s; the record entry is kept; check the clone with git status, then run again" % (prefix, e))
         return False
-    head_held_line(clone, rel, rec, "none", "its text left, but ")
+    rec.held.add(rel)
+    if committed:
+        rec.release(rel)
+        say("%s: released the record entry of %s (the repository commits it; the file is gone from the "
+            "folder)%s" % (clone, NAME, WROTE_NOTE))
+    # A path in the index only, holding no text of the tool's: the entry stays, with no line.
     return True
 
 
@@ -1015,9 +1271,8 @@ def prune(home, rec, reported=()):
                           % (NAME, e.strerror or e, at_fault(path)))
             ok = False
             continue
-        if gone and rel not in rec.held:
-            del rec.files[rel]
-            rec.dirty = True
+        if gone and rel not in rec.held and not rec.released(rel):
+            rec.drop(rel)
     return ok
 
 
@@ -1039,7 +1294,7 @@ def lock_wait():
 def take_lock(folder):
     """Create the record's folder, then lock `record.lock` there for the rest of the run.
 
-    Once the lock is held, a probe file is created and removed in the folder and record.json is
+    Once the lock is held, a probe file is created and removed in the folder and each record file is
     replaced by its own content, so no clone is written when the record cannot be saved.
     Returns the open file; closing it releases the lock."""
     wait = lock_wait()
@@ -1095,7 +1350,7 @@ def sync():
     # With no text for a clone and no record, there is nothing to write or remove: take no lock and
     # make no folder.
     try:
-        has_work = not is_gone(rec.path)
+        has_work = not (is_gone(rec.path) and is_gone(rec.old_path))
     except OSError as e:
         fail_line(os.path.dirname(rec.path), "cannot look at the record: %s; nothing done; %s, then run again"
                   % (e.strerror or e, at_fault(rec.path)))

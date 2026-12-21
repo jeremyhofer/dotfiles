@@ -1019,7 +1019,7 @@ folder's root, not below a linked folder) and writes nothing.
 
 `local-context-sync` writes a file only where the folder is the root of a Git clone, no folder from home
 down to it is a link, the root holds no entry whose name starts `.chezmoi`, `git check-ignore` says the
-clone's own ignore files ignore the path, and nothing stands there but the tool's own last write,
+clone's own ignore files ignore the path, and nothing stands there but a text the tool wrote,
 unchanged (a content hash in its record, a regular file, never a link). Only the clone's `.gitignore`
 files and its `info/exclude` count. The check runs with no global or per-user ignore file, because a Git
 run under another HOME would not see one and would list the file as untracked. Each clone needs the line
@@ -1050,8 +1050,11 @@ tool's private text. A text that leaves the folder has the tool's unchanged file
 folder's Git entry is gone, because Claude Code loads the file by folder, Git or not. There a `.git`
 entry (a folder or a file, valid or not) in any folder above it, up to `/`, on the path as given or on the
 path it really leads to, keeps the file, with one line,
-and the run fails, because a repository there may track it. Where the file is not the tool's own unchanged
-write, the line says it was edited since the last write, and to move it out of the clone to keep it.
+and the run fails, because a repository there may track it. Where a regular file there is not a text
+the tool wrote, the line says it was edited since the last write. It says to move the file out of the
+clone to keep it. For a link, or another file that is not a regular file, the line says so and never calls it
+edited.
+
 No line for an edited file says to delete it, and the step each such line names lets the next run
 pass. This holds below a link and where Git tracks the edited file. There the line says to move the
 file out first and then untrack it (`git rm --cached`). The order matters: `git rm --cached` refuses a
@@ -1059,34 +1062,51 @@ force-added, edited file that still stands. Where the repository commits a `CLAU
 own (HEAD holds it), the line never says to untrack the file or move it out. `git rm --cached` would
 stage the deletion of the repository's file.
 
-The tool forgets a file the repository commits, unless HEAD's blob or the file is the tool's own
-unchanged text. Here HEAD holds the path (committed, not in the index only), and neither is that
-text. The tool drops the file's record entry, writes nothing in the clone and leaves the file as it
-is. From then on any file at that path is foreign to the tool. If Git then stops tracking it and
-ignores it again, the tool refuses the file and never overwrites it.
+The tool releases the record entry of a committed file, unless the file, HEAD's blob or the index
+holds a text it wrote there. Here HEAD holds the path
+(committed, not in the index only). The tool keeps the entry, with every hash it wrote there. It
+writes nothing in the clone and leaves the file as it is. While the entry is released, the file is the
+repository's own. No line warns of it or calls it edited, and the tool never rewrites or removes it.
+
+If Git then stops tracking it and ignores it again, the tool refuses the file and never overwrites it.
 
 While the text for that clone stays, the run fails with one line: remove the text. Once the text
-left, the run passes, with one line on stdout saying the file was forgotten. The line of the run that
-forgets a path the tool wrote before warns: HEAD may hold some or all of the tool's private text. Each
-run after that has no entry for the path, so its line does not warn.
+left, the run passes, with one line on stdout saying the entry was released. The line of the run that
+releases an entry warns: HEAD may hold some or all of the tool's private text.
 
-While HEAD's blob or the file is the tool's own unchanged text, the file stays the tool's, and so does
-its record entry. Where HEAD holds that text, every run fails with one line, whether the text stays or
-left: HEAD holds the tool's private text. The line says to remove the file from the index and commit
-that removal, since the history still holds it. Where the file was edited since, it says first to move
-the file out of the clone, which keeps the edits. Where the removal is staged and not yet committed,
-the line says HEAD still holds the text and to commit the removal.
+A released entry turns active again where the file, HEAD's blob or the index holds a text the tool
+wrote there, or its current text. A revert of the commit that replaced the file does that, and so does
+a checkout of an older commit. To tell, a run checks all three on every run while the entry is
+released.
 
-After that commit the next run
-treats the file as the tool's own again. It rewrites the file while the text stays, and removes it
-once the text left.
+While the file, HEAD's blob or the index holds a text the tool wrote, the file stays the tool's, and
+its record entry stays active. Where HEAD holds that text, every run fails with one line, whether the
+text stays or left: HEAD holds the tool's private text. The line says to remove the file from the index
+and commit that removal, since the history still holds it. Where the file was edited since, it says
+first to move the file out of the clone, which keeps the edits. Where the index holds that text over
+the repository's own file in HEAD, the line says to unstage it (`git restore --staged`).
 
-Known limit: a repository cannot commit a file identical to the tool's text. The tool keeps such a
-file as its own, and warns on every run until a commit untracks it.
+Where the removal is staged and not yet committed, the line says HEAD still holds the text. It says to
+commit the removal with `git commit -- CLAUDE.local.md`, which commits that path alone. That command
+takes the path's text from the folder. So the line says first to move an edited file out of the
+clone, or to delete the tool's own file. A run after the commit writes it again while the text stays. Where
+the index holds the tool's text at another path, as after a `git mv`, the line names that path too.
 
-A path in the index only keeps its entry. Where Git could not say whether HEAD holds the file, or
-what its blob holds, the line says so and the entry stays. Where the record names a standing file other than the tool's unchanged
-text, that line also says to remove the entry by hand.
+After that commit the next run treats the file as the tool's own again. It rewrites the file while the
+text stays, and removes it once the text left. An edited file whose removal was committed while it
+stood meets the "edited since" line, which says to move it out of the clone.
+
+The tool watches only HEAD. A text of the tool's on another branch or in a stash draws no line until
+a checkout brings it to HEAD. Where the text was withdrawn and the entry dropped before that, it draws
+none.
+
+Known limit: where a repository commits a file identical to a text the tool wrote there, every run
+warns. The tool keeps such a file as its own. To commit it, the repository withdraws the
+text and removes the record entry by hand.
+
+A path in the index only keeps its entry, also where its file is gone. Where Git could not say what
+HEAD or the index holds at the path, the line says so. The entry stays, also where the file is gone. Where the record names a standing file other than the tool's unchanged text,
+that line also says to remove the entry by hand.
 
 A file made by hand where a text stands is offered two choices: move it out, or remove the text.
 Where Git tracks such a file in its index only, the second choice is offered only for a file with no
@@ -1108,8 +1128,14 @@ ignoring it; and a link or a `.git` entry above. Each path passes within four st
 deletion of the repository's own file, moves it, or loses an edit.
 
 The tool looks for a `.git` entry above the folder itself: Git skips a corrupt `.git` and walks on, so asking Git would read a corrupt repository that tracks the file
-as none. The cost: a stale file inside a clone stays until a hand removes it. A record entry whose
-file is gone (lstat says not found, or not a folder on the way) is dropped. Lstat can fail otherwise:
+as none. The cost: a stale file inside a clone stays until a hand removes it.
+
+A record entry whose file is gone (lstat says not found, or not a folder on the way) is dropped in two
+cases. In one, Git says the index does not track the path, and HEAD holds no text the tool wrote
+there. In the other, no Git runs (no `.git` entry, or a link on the way), and the entry is not
+released. Where Git tracks the path or could not say, the entry is kept (above).
+
+Lstat can fail otherwise:
 a folder on the way lacks its search (x) permission (the read bit does not give it), or is a link that
 loops or ends too long a chain of links. Then the entry is kept, one line names the path, and the run
 fails. Where the tool finds it, the line names the first such folder on the way down from `/`; where it
@@ -1150,14 +1176,16 @@ that the path still holds the inode and hash it read, and unlinks only the inode
 swapped in between is left and fails the run. These checks narrow the window for a swap between the check
 and the write; they do not close it. While a text stays, a record entry whose file stands is kept
 while its clone is absent, so the file is still the tool's when the clone returns. An entry whose file
-lstat reports as ENOENT or ENOTDIR is dropped. Any other lstat error (a clone folder that cannot be
+lstat reports as ENOENT or ENOTDIR is dropped, except where Git tracks the path or could not say
+(above). Any other lstat error (a clone folder that cannot be
 read) keeps the entry, prints one line naming the clone and the error, and fails the run. A record whose shape is wrong, or whose key is
 absolute, holds an empty, `.` or `..` component or does not end in `/CLAUDE.local.md`, is refused and
 nothing is done.
+
 A run holds `record.lock` in the record's folder, and a second run waits up to 30 seconds, then fails.
 `LOCAL_CONTEXT_SYNC_LOCK_WAIT` overrides the wait; a value that is not a finite number of 0 or more is a
-usage error (exit 2). With the lock held, the tool creates and removes a probe file in the folder and
-replaces `record.json` by its own content, so a folder that cannot be written stops the run with one
+usage error (exit 2). With the lock held, the tool creates and removes a probe file in the folder, and
+replaces both record files by their own content. So a folder that cannot be written stops the run with one
 line before any clone is written. If a record save fails during the run, the run stops with one line that
 names the record's folder and the fault: the tool removes the file it just wrote (a file the record does
 not name would read as foreign on the next run) unless Git tracks it by then, and writes no later clone.
@@ -1170,7 +1198,23 @@ Known limits. A clone whose Git folder is on another filesystem than its root ca
 rewritten, because the rename fails; the run fails with a line and leaves the file. Chezmoi detection
 reads only the `.chezmoi*` names at the clone's root.
 
-The record of last writes is `${XDG_STATE_HOME:-~/.local/state}/local-context-sync/record.json`.
+The record is two files in `${XDG_STATE_HOME:-~/.local/state}/local-context-sync`.
+`record.v2.json` maps each path to every hash the tool wrote there, oldest first, and whether its
+entry is released. The tool writes only when the text changes, so an entry gains one hash for each
+change of its text, and a released entry stays. The tool takes a file as its own where its hash is one of these, or that of
+the current text.
+
+`record.json` keeps the older form, each entry's last
+hash, for a tool from before release, which reads only that file. The tool rewrites it on every save,
+with every entry. `record.v2.json` keeps a copy of what it last wrote there (`mirror`). A value in
+`record.json` that differs was written by an older tool since, and is taken as the newest write. To
+remove an entry by hand, remove it from the `files` of `record.v2.json` and leave `mirror`.
+
+For a clone with a record entry, the tool runs more Git commands. An untracked file holding the tool's
+text takes four in all. Where HEAD holds the repository's own file and the text stays, a run takes
+six. A released entry takes up to three more on every run. A gone file takes three where Git does not
+track the path, and four or five where it does.
+
 No grant in the base's rows or the user settings covers it today, and no check enforces that. A grant
 of a folder above it would let a session mark its own edit as the tool's. A session started in the record's
 folder or a folder above it can write it, through the write grant every session has on its own start

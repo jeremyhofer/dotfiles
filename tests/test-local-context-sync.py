@@ -99,6 +99,14 @@ FOREIGN = "is not the tool's file or was edited since the last write"
 GONE_FOREIGN = "its text left, but %s is not the tool's file or was edited since; left alone" % NAME
 
 
+def rename_in_record(e, old, new):
+    """Rename a path in both record files by hand, as if the tool had written it under the new name."""
+    for name in ("record.json", "record.v2.json"):
+        rec = e.state / name
+        if rec.exists():
+            rec.write_text(rec.read_text().replace(old, new))
+
+
 def failed(r, *words):
     """A failure: exit 1 and, on one line in the output, the clone and every word given."""
     out = (r.stdout + r.stderr).strip()
@@ -252,8 +260,8 @@ def test_a_link_at_the_path_is_left_with_a_failure(e):
     target.write_text("untouched\n")
     (c / NAME).symlink_to(target)
     e.text()
-    out = failed(e.run(), str(c), FOREIGN)
-    assert len(out.splitlines()) == 1
+    out = failed(e.run(), str(c), "not a regular file")
+    assert len(out.splitlines()) == 1 and "edited" not in out
     assert (c / NAME).is_symlink()
     assert target.read_text() == "untouched\n"
 
@@ -268,7 +276,7 @@ def test_a_link_never_stands_in_for_the_tools_own_file(e):
     target.write_text(body)          # same content, so only the lstat check can refuse it
     (c / NAME).symlink_to(target)
     e.text(body="two\n")
-    failed(e.run(), str(c), FOREIGN)
+    failed(e.run(), str(c), "not a regular file")
     assert (c / NAME).is_symlink()
     assert target.read_text() == body
 
@@ -565,8 +573,7 @@ def test_a_link_above_a_text_that_left_leaves_its_file(e):
     t = e.text("real/repo")
     assert e.run().returncode == 0
     t.unlink()
-    rec = e.state / "record.json"
-    rec.write_text(rec.read_text().replace("real/repo", "w/repo"))
+    rename_in_record(e, "real/repo", "w/repo")
     (e.home / "w").symlink_to(e.home / "real")
     out = failed(e.run(), "link")
     assert len(out.splitlines()) == 1
@@ -1843,8 +1850,7 @@ def test_a_withdrawn_file_below_a_link_with_an_edit_is_not_advised_to_be_deleted
     assert e.run().returncode == 0
     (c / NAME).write_text("rule one, and my own edit\n")
     t.unlink()
-    rec = e.state / "record.json"
-    rec.write_text(rec.read_text().replace("real/repo", "w/repo"))
+    rename_in_record(e, "real/repo", "w/repo")
     (e.home / "w").symlink_to(e.home / "real")
     out = failed(e.run(), str(e.home / "w" / "repo"), "link", "edit")
     assert len(out.splitlines()) == 1
@@ -1858,8 +1864,7 @@ def test_the_own_unchanged_file_of_a_withdrawn_text_below_a_link_is_left_with_th
     t = e.text("real/repo")
     assert e.run().returncode == 0
     t.unlink()
-    rec = e.state / "record.json"
-    rec.write_text(rec.read_text().replace("real/repo", "w/repo"))
+    rename_in_record(e, "real/repo", "w/repo")
     (e.home / "w").symlink_to(e.home / "real")
     out = failed(e.run(), str(e.home / "w" / "repo"), "link", "delete the file by hand")
     assert "edited" not in out and len(out.splitlines()) == 1
@@ -1883,9 +1888,10 @@ def commit_own_file(e, c):
 
 
 def drop_record_entry(e, rel="w/repo/" + NAME):
-    """Remove one entry from the record by hand, as the committed-file line says."""
+    """Remove one entry from the record by hand, as the committed-file line says: from the "files" of
+    record.v2.json, leaving its "mirror"."""
     import json
-    rec = e.state / "record.json"
+    rec = e.state / "record.v2.json"
     doc = json.loads(rec.read_text())
     del doc["files"][rel]
     rec.write_text(json.dumps(doc))
@@ -1908,13 +1914,13 @@ def edited_case(e, case):
         return c, (FOREIGN, "move it out of the clone"), lambda kept: (c / NAME).rename(kept / NAME)
     if case == "committed":
         # The repository commits a CLAUDE.local.md of its own over the tool's earlier write: the
-        # file is the repository's, so the tool forgets it, and the step is to drop the text, never
-        # to untrack the file or move it out.
+        # file is the repository's, so the tool releases its entry, and the step is to drop the
+        # text, never to untrack the file or move it out.
         c = e.clone()
         t = e.text()
         assert e.run().returncode == 0
         commit_own_file(e, c)
-        return c, (COMMITS, "the tool forgets it", "remove the text for this clone"), \
+        return c, (COMMITS, RELEASED_LINE, "remove the text for this clone"), \
             lambda kept: (t.unlink(), c / NAME)[1]
     if case == "link":
         real = e.clone("real/repo")
@@ -1922,8 +1928,7 @@ def edited_case(e, case):
         assert e.run().returncode == 0
         (real / NAME).write_text(EDIT)
         t.unlink()
-        rec = e.state / "record.json"
-        rec.write_text(rec.read_text().replace("real/repo", "w/repo"))
+        rename_in_record(e, "real/repo", "w/repo")
         (e.home / "w").symlink_to(e.home / "real")
         return real, ("is a link", "move it out of the clone"), lambda kept: (real / NAME).rename(kept / NAME)
     c = e.clone("w/outer/repo") if case == "above" else e.clone()
@@ -2100,7 +2105,7 @@ def test_a_file_the_repository_commits_is_never_told_to_be_untracked_or_moved(e)
     c, words, follow = edited_case(e, "committed")
     out = failed(e.run(), str(c), *words)
     assert len(out.splitlines()) == 1
-    assert "git rm" not in out and not MOVE.search(out) and "index" not in out and "record" not in out, out
+    assert "git rm" not in out and not MOVE.search(out) and "index" not in out and not RECORD_STEP_RE.search(out), out
     follow(e.tmp)
     r = e.run()
     assert r.returncode == 0, r.stderr
@@ -2108,11 +2113,11 @@ def test_a_file_the_repository_commits_is_never_told_to_be_untracked_or_moved(e)
     assert (c / NAME).read_text() == EDIT
     assert git_out(e, c, "status", "--porcelain", "--", NAME) == ""
     assert git_out(e, c, "ls-tree", "--name-only", "HEAD", "--", NAME).strip() == NAME
-    assert "w/repo/" + NAME not in (e.state / "record.json").read_text()
+    assert v2_entry(e)["released"] is True
     assert e.run().returncode == 0
 
 
-def test_a_committed_file_whose_text_left_is_forgotten_and_left_and_the_run_passes(e):
+def test_a_committed_file_whose_text_left_is_released_and_left_and_the_run_passes(e):
     c = e.clone()
     t = e.text()
     assert e.run().returncode == 0
@@ -2120,10 +2125,11 @@ def test_a_committed_file_whose_text_left_is_forgotten_and_left_and_the_run_pass
     t.unlink()
     r = e.run()
     assert r.returncode == 0, r.stderr
-    assert "forgot %s (the repository commits it; the file is left)" % NAME in r.stdout, r.stdout
+    assert "released the record entry of %s (the repository commits it; the file is left)" % NAME in r.stdout, r.stdout
     # The tool wrote this path, so the line warns that HEAD may hold its private text.
     assert "the tool wrote this path before, so HEAD may hold some or all of its private text" in r.stdout, r.stdout
-    assert "w/repo/" + NAME not in record_keys(e)
+    assert "w/repo/" + NAME in record_keys(e)
+    assert v2_entry(e)["released"] is True
     assert (c / NAME).read_text() == EDIT
     assert git_out(e, c, "status", "--porcelain", "--", NAME) == ""
     assert e.run().returncode == 0
@@ -2353,9 +2359,15 @@ def m_alternatives(e, line):
             return [(None, ["move", "rmcached", "commit"])]
         return [(None, ["rmcached", "commit"])]
     if "HEAD still holds the tool's private text" in line:
-        assert "commit the removal staged in the index (git commit)" in line, line
+        assert "commit the removal staged in the index (git commit -- %s)" % NAME in line, line
         assert "the history still holds" in line, line
-        return [(None, ["commit"])]
+        if "move the file out of the clone first" in line:
+            return [(None, ["move", "commitpath"])]
+        if "delete the file first" in line:
+            return [(None, ["delete", "commitpath"])]
+        return [(None, ["commitpath"])]
+    if "unstage it (git restore --staged -- %s)" % NAME in line:
+        return [(None, ["restore"])]
     if "index holds the tool's private text" in line:
         steps = ["rmcached"]
         if "commit that removal if HEAD holds it" in line and m_head_holds(e):
@@ -2410,6 +2422,12 @@ def m_perform(e, action, intent, line):
     elif action == "commit":
         r = m_repo(e)
         m_git(e, r[0], "commit", "-q", "-m", "remove the private text")
+    elif action == "commitpath":
+        r = m_repo(e)
+        m_git(e, r[0], "commit", "-q", "-m", "remove the private text", "--", r[1])
+    elif action == "restore":
+        r = m_repo(e)
+        m_git(e, r[0], "restore", "--staged", "--", r[1])
     elif action == "delete":
         assert f.read_text() == TOOL_TEXT, ("told to delete a file that is not the tool's unchanged text", line)
         f.unlink()
@@ -2567,16 +2585,18 @@ def test_the_tools_text_committed_in_head_is_told_to_commit_its_removal(e, text)
 
 
 def test_a_committed_file_gone_from_the_folder_is_not_told_to_edit_the_record(e):
-    # Removing the text alone passes: the text's leaving drops an entry whose file is gone.
+    # Removing the text alone passes: the text's leaving releases the entry of a file HEAD holds as
+    # the repository's own.
     c = e.clone()
     t = e.text()
     assert e.run().returncode == 0
     commit_own_file(e, c)
     (c / NAME).unlink()
     out = failed(e.run(), str(c), COMMITS)
-    assert "record" not in out, out
+    assert not RECORD_STEP_RE.search(out), out
     t.unlink()
     assert e.run().returncode == 0
+    assert v2_entry(e)["released"] is True
 
 
 def test_the_own_file_under_a_repository_above_is_told_to_untrack_and_delete_it(e):
@@ -2610,24 +2630,29 @@ def test_a_git_failure_on_head_does_not_claim_head_holds_the_file(e):
 
 
 
-# --- a file HEAD holds that is not the tool's unchanged text: the tool forgets it --------------------
+# --- a file HEAD holds that is no text the tool wrote: the tool releases its entry -----------------
 
 def record_keys(e):
+    """The keys of record.json, the old form, which an older tool reads."""
     import json
     return set(json.loads((e.state / "record.json").read_text())["files"])
 
 
-def test_a_file_head_holds_has_its_entry_dropped_and_the_run_fails_until_the_text_is_removed(e):
+def test_a_file_head_holds_has_its_entry_released_and_the_run_fails_until_the_text_is_removed(e):
     c = e.clone()
     t = e.text()
     assert e.run().returncode == 0
     commit_own_file(e, c)
-    out = failed(e.run(), str(c), COMMITS, "the tool forgets it",
+    out = failed(e.run(), str(c), COMMITS, RELEASED_LINE,
                  "remove the text for this clone from the private layer's source")
-    assert len(out.splitlines()) == 1 and "record" not in out, out
-    # The tool wrote this path, so the line of the run that forgets it warns that HEAD may hold its text.
+    assert len(out.splitlines()) == 1 and not RECORD_STEP_RE.search(out), out
+    # The tool wrote this path, so the line of the run that releases it warns that HEAD may hold its text.
     assert "the tool wrote this path before, so HEAD may hold some or all of its private text" in out, out
-    assert "w/repo/" + NAME not in record_keys(e)
+    assert "w/repo/" + NAME in record_keys(e)
+    assert v2_entry(e) == {"hashes": [sha(TOOL_TEXT)], "released": True}
+    # A later run releases nothing, so its line does not say so.
+    out = failed(e.run(), str(c), COMMITS, RELEASED_LINE)
+    assert "the tool wrote this path before" not in out, out
     assert (c / NAME).read_text() == EDIT
     t.unlink()
     r = e.run()
@@ -2663,7 +2688,8 @@ def test_an_edited_file_head_held_then_untracked_and_ignored_again_is_never_over
     e.git(c, "rm", "-q", "--cached", NAME)
     e.git(c, "commit", "-q", "-m", "two")
     e.text(body="a new rule\n")
-    failed(e.run(), str(c), FOREIGN)
+    out = failed(e.run(), str(c), "the repository's own file")
+    assert "edited since" not in out, out
     assert (c / NAME).read_bytes() == before
 
 
@@ -2884,6 +2910,358 @@ def test_a_removal_staged_and_not_committed_still_warns_that_head_holds_the_text
         assert "w/repo/" + NAME not in record_keys(e)
     else:
         assert (c / NAME).read_text() == TOOL_TEXT
+
+
+# --- release, never forget ---------------------------------------------------------------------------
+#
+# Where HEAD holds the path and neither HEAD's blob, the index nor the file is a text the tool wrote,
+# the tool releases the record entry: it keeps it, with every hash it ever wrote there, and treats the
+# file as the repository's own. The entry turns active again once the file, the index or HEAD holds any
+# of those texts, or the tool's current text.
+
+REL = "w/repo/" + NAME
+RELEASED_LINE = "the tool releases its record entry"
+
+
+def record_v2(e):
+    import json
+    p = e.state / "record.v2.json"
+    return json.loads(p.read_text()) if p.exists() else {"files": {}}
+
+
+def v2_entry(e, rel=REL):
+    return record_v2(e)["files"].get(rel)
+
+
+def released_after_an_edit_commit(e):
+    """Write, force-add, commit, edit, commit the edit, run: the entry is released. Returns (clone, text)."""
+    c, t = commit_tools_text(e)
+    (c / NAME).write_text(EDIT)
+    e.git(c, "commit", "-q", "-am", "edit")
+    out = failed(e.run(), str(c), COMMITS, RELEASED_LINE)
+    assert "forget" not in out, out
+    assert v2_entry(e) == {"hashes": [sha(TOOL_TEXT)], "released": True}, record_v2(e)
+    return c, t
+
+
+@pytest.mark.parametrize("text", ["present", "withdrawn"])
+def test_a_released_entry_turns_active_when_the_tools_text_is_restored_and_untracked(e, text):
+    c, t = released_after_an_edit_commit(e)
+    (c / NAME).write_text(TOOL_TEXT)
+    e.git(c, "rm", "-q", "--cached", NAME)
+    e.git(c, "commit", "-q", "-m", "untrack")
+    if text == "withdrawn":
+        t.unlink()
+    r = e.run()
+    assert r.returncode == 0, r.stderr
+    assert "edited" not in r.stdout + r.stderr, (r.stdout, r.stderr)
+    if text == "withdrawn":
+        # As main's tool does: the withdrawn private text is removed.
+        assert not (c / NAME).exists(), "the withdrawn private text still stands in the clone"
+        assert "removed %s (its text left)" % NAME in r.stdout, r.stdout
+        assert v2_entry(e) is None
+    else:
+        assert (c / NAME).read_text() == TOOL_TEXT
+        assert v2_entry(e)["released"] is False
+
+
+@pytest.mark.parametrize("text", ["present", "withdrawn"])
+def test_a_revert_of_the_edit_commit_warns_that_head_holds_the_tools_text(e, text):
+    c, t = released_after_an_edit_commit(e)
+    e.git(c, "revert", "--no-edit", "HEAD")
+    assert git_out(e, c, "show", "HEAD:" + NAME) == TOOL_TEXT
+    if text == "withdrawn":
+        t.unlink()
+    failed(e.run(), str(c), HEAD_WARNING, HEAD_STEP)
+    assert v2_entry(e)["released"] is False
+
+
+def test_a_revert_to_an_older_text_of_the_tools_turns_the_entry_active(e):
+    c = e.clone()
+    e.text(body="text one\n")
+    assert e.run().returncode == 0
+    e.git(c, "add", "-f", NAME)
+    e.git(c, "commit", "-q", "-m", "v1")
+    v1 = git_out(e, c, "rev-parse", "HEAD").strip()
+    e.git(c, "rm", "-q", "--cached", NAME)
+    e.git(c, "commit", "-q", "-m", "untrack")
+    e.text(body="text two\n")
+    r = e.run()
+    assert r.returncode == 0, r.stderr
+    assert (c / NAME).read_text() == "text two\n"
+    e.git(c, "add", "-f", NAME)
+    e.git(c, "commit", "-q", "-m", "v2")
+    (c / NAME).write_text(EDIT)
+    e.git(c, "commit", "-q", "-am", "edit")
+    failed(e.run(), str(c), COMMITS, RELEASED_LINE)
+    assert v2_entry(e) == {"hashes": [sha("text one\n"), sha("text two\n")], "released": True}, record_v2(e)
+    e.git(c, "checkout", "-q", v1, "--", NAME)
+    e.git(c, "commit", "-q", "-m", "back to the first text")
+    out = failed(e.run(), str(c), HEAD_WARNING)
+    assert "edited" not in out, out
+    assert v2_entry(e)["released"] is False
+
+
+def test_a_released_file_untracked_and_ignored_again_is_not_called_edited_and_never_overwritten(e):
+    c, t = released_after_an_edit_commit(e)
+    e.git(c, "rm", "-q", "--cached", NAME)
+    e.git(c, "commit", "-q", "-m", "untrack")
+    out = failed(e.run(), str(c), "the repository's own file")
+    assert "edited" not in out, out
+    assert (c / NAME).read_text() == EDIT
+    assert v2_entry(e)["released"] is True
+    # Its step, moving the file out, lets the next run write the text and the entry turn active.
+    (c / NAME).rename(e.tmp / "kept")
+    r = e.run()
+    assert r.returncode == 0, r.stderr
+    assert (c / NAME).read_text() == TOOL_TEXT
+    assert v2_entry(e)["released"] is False
+
+
+def test_a_released_entry_whose_text_left_passes_with_no_line_and_stays(e):
+    c, t = released_after_an_edit_commit(e)
+    t.unlink()
+    for n in range(2):
+        r = e.run()
+        assert (r.returncode, r.stderr) == (0, ""), (n, r.stderr)
+        assert "edited" not in r.stdout, r.stdout
+        assert v2_entry(e)["released"] is True, n
+    assert (c / NAME).read_text() == EDIT
+
+
+def test_the_index_holding_the_tools_text_over_the_repositorys_own_file_keeps_the_entry(e):
+    c = e.clone()
+    e.text()
+    assert e.run().returncode == 0
+    commit_own_file(e, c)                        # HEAD and the folder hold the repository's own file
+    (c / NAME).write_text(TOOL_TEXT)
+    e.git(c, "add", "-f", NAME)                  # the index holds the tool's text
+    (c / NAME).write_text(EDIT)
+    failed(e.run(), str(c), "the index holds the tool's private text", "git restore --staged -- %s" % NAME)
+    assert v2_entry(e)["released"] is False
+    e.git(c, "restore", "--staged", "--", NAME)
+    failed(e.run(), str(c), COMMITS, RELEASED_LINE)
+    assert v2_entry(e)["released"] is True
+
+
+# --- fault 2: where Git cannot say, a gone file keeps its entry ----------------------------------------
+
+@pytest.mark.parametrize("text", ["present", "withdrawn"])
+@pytest.mark.parametrize("how", ["tree", "head"])
+def test_a_gone_file_keeps_its_entry_where_git_cannot_say(e, text, how):
+    c, t = commit_tools_text(e)
+    (c / NAME).unlink()
+    if how == "tree":
+        tree = git_out(e, c, "rev-parse", "HEAD^{tree}").strip()
+        (c / ".git" / "objects" / tree[:2] / tree[2:]).unlink()      # Git cannot say what HEAD holds
+    else:
+        (c / ".git" / "HEAD").write_text("garbage\n")                 # Git fails outright
+    if text == "withdrawn":
+        t.unlink()
+    for n in range(2):
+        out = failed(e.run(), str(c))
+        assert REL in (e.state / "record.json").read_text(), (n, out)
+        assert v2_entry(e) is not None, (n, out)
+
+
+# --- fault 3: an index-only path whose file is gone keeps its entry -------------------------------------
+
+@pytest.mark.parametrize("text", ["present", "withdrawn"])
+@pytest.mark.parametrize("index", ["tools", "edited"])
+def test_an_index_only_path_whose_file_is_gone_keeps_its_entry(e, text, index):
+    c = e.clone()
+    t = e.text()
+    assert e.run().returncode == 0
+    if index == "edited":
+        (c / NAME).write_text(EDIT)
+    e.git(c, "add", "-f", NAME)
+    (c / NAME).unlink()
+    if text == "withdrawn":
+        t.unlink()
+    r = e.run()
+    if text == "present":
+        failed(r, str(c), "Git tracks")
+    elif index == "tools":
+        failed(r, str(c), "the index holds the tool's private text", "git rm --cached")
+    assert REL in (e.state / "record.json").read_text(), r.stderr
+    assert v2_entry(e) is not None, (r.stdout, r.stderr)
+
+
+# --- fault 4: an edited file whose removal was staged ---------------------------------------------------
+
+def test_the_staged_line_tells_an_edited_file_to_move_out_first(e):
+    c, t = commit_tools_text(e)
+    e.git(c, "rm", "-q", "--cached", NAME)
+    (c / NAME).write_text(EDIT)
+    failed(e.run(), str(c), STAGED_WARNING, "move the file out of the clone first")
+    (c / NAME).rename(e.tmp / "kept")
+    e.git(c, "commit", "-q", "-m", "untrack", "--", NAME)
+    r = e.run()
+    assert r.returncode == 0, r.stderr
+    assert (e.tmp / "kept").read_text() == EDIT
+
+
+# --- fault 5: the staged line's commit names the path, and the index holding the text elsewhere ---------
+
+def test_the_staged_line_names_the_path_to_commit(e):
+    c, t = commit_tools_text(e)
+    e.git(c, "rm", "-q", "--cached", NAME)
+    failed(e.run(), str(c), STAGED_WARNING, "(git commit -- %s)" % NAME)
+
+
+@pytest.mark.parametrize("copy", ["mv", "current"])
+def test_the_staged_line_names_another_path_where_the_index_holds_the_tools_text(e, copy):
+    c, t = commit_tools_text(e)
+    if copy == "mv":
+        e.git(c, "mv", "-f", NAME, "notes.md")
+    else:
+        e.git(c, "rm", "-q", "--cached", NAME)
+        e.text(body="a new rule\n")              # the current text, never written here, staged elsewhere
+        (c / "notes.md").write_text("a new rule\n")
+        e.git(c, "add", "notes.md")
+    out = failed(e.run(), str(c), STAGED_WARNING, "notes.md", "git restore --staged -- notes.md")
+    assert len(out.splitlines()) == 1, out
+
+
+# --- fault 6: the tool watches only HEAD ----------------------------------------------------------------
+
+@pytest.mark.parametrize("text", ["present", "withdrawn"])
+def test_a_branch_switch_that_brings_the_tools_text_back(e, text):
+    c = e.clone()
+    (c / "base").write_text("x\n")
+    e.git(c, "add", "base", ".gitignore")
+    e.git(c, "commit", "-q", "-m", "base")
+    first = git_out(e, c, "branch", "--show-current").strip()
+    t = e.text()
+    assert e.run().returncode == 0
+    e.git(c, "checkout", "-q", "-b", "other")
+    e.git(c, "add", "-f", NAME)
+    e.git(c, "commit", "-q", "-m", "the tool's text on another branch")
+    e.git(c, "checkout", "-q", first)            # Git deletes the tracked file from the folder
+    if text == "withdrawn":
+        t.unlink()
+    r = e.run()                                  # HEAD does not hold the text: no line names the other branch
+    assert (r.returncode, r.stderr) == (0, ""), r.stderr
+    e.git(c, "checkout", "-q", "other")
+    assert (c / NAME).read_text() == TOOL_TEXT
+    r = e.run()
+    if text == "present":
+        failed(r, str(c), HEAD_WARNING)          # the next run catches it
+    else:
+        # The run on the first branch dropped the entry of the gone file, so no run looks again.
+        assert (r.returncode, r.stdout, r.stderr) == (0, "", ""), (r.stdout, r.stderr)
+
+
+# --- nit: a link in the file's place is not called edited ------------------------------------------------
+
+def test_a_link_in_the_files_place_is_said_not_to_be_a_regular_file(e):
+    c = e.clone()
+    e.text()
+    assert e.run().returncode == 0
+    (c / NAME).unlink()
+    (c / NAME).symlink_to(e.tmp / "elsewhere")
+    out = failed(e.run(), str(c), "not a regular file")
+    assert "edited" not in out, out
+
+
+# --- the record's two forms ------------------------------------------------------------------------------
+
+MAIN_REV = "0c3182f"
+
+
+def main_tool(dst: Path) -> Path:
+    """The tool as main's commit holds it, written into the test's temp dir."""
+    p = subprocess.run(["git", "-C", str(HERE), "show",
+                        MAIN_REV + ":private_dot_local/bin/executable_local-context-sync"], capture_output=True)
+    assert p.returncode == 0, p.stderr
+    out = dst / "local-context-sync-main"
+    out.write_bytes(p.stdout)
+    return out
+
+
+def run_with(e, tool):
+    return subprocess.run([sys.executable, str(tool)], env=e.env(), capture_output=True, text=True,
+                          stdin=subprocess.DEVNULL, timeout=60)
+
+
+def test_the_tool_reads_the_record_main_writes_keeps_every_entry_and_releases_none(e):
+    import json
+    old = main_tool(e.tmp)
+    e.clone("a/one")
+    e.clone("b/two")
+    e.text("a/one")
+    e.text("b/two", body="other\n")
+    r = run_with(e, old)
+    assert r.returncode == 0, r.stderr
+    doc = json.loads((e.state / "record.json").read_text())
+    assert len(doc["files"]) == 2 and not (e.state / "record.v2.json").exists()
+    r = e.run()
+    assert (r.returncode, r.stdout, r.stderr) == (0, "", ""), (r.stdout, r.stderr)
+    files = record_v2(e)["files"]
+    assert set(files) == set(doc["files"]), files
+    for rel, h in doc["files"].items():
+        assert files[rel] == {"hashes": [h], "released": False}, files
+    assert json.loads((e.state / "record.json").read_text())["files"] == doc["files"]
+
+
+def compat_case(e, case, tool):
+    """One sequence, every run made by `tool`. Returns the clone."""
+    c = e.clone()
+    e.text()
+    if case == "released":
+        assert run_with(e, tool).returncode == 0
+        e.git(c, "add", "-f", NAME)
+        e.git(c, "commit", "-q", "-m", "one")
+        (c / NAME).write_text(EDIT)
+        e.git(c, "commit", "-q", "-am", "edit")
+        run_with(e, tool)
+    elif case == "older":
+        e.text(body="text one\n")
+        assert run_with(e, tool).returncode == 0
+        e.text(body="text two\n")
+        assert run_with(e, tool).returncode == 0
+    elif case == "index-gone":
+        assert run_with(e, tool).returncode == 0
+        e.git(c, "add", "-f", NAME)
+        (c / NAME).unlink()
+        run_with(e, tool)
+        e.git(c, "rm", "-q", "--cached", NAME)
+    else:
+        assert run_with(e, tool).returncode == 0
+    return c
+
+
+def compat_outcome(e, tool, c):
+    """`tool` run with the text as it stands, then with a changed text, then with the text withdrawn."""
+    seen = []
+    for step in ("as-is", "changed", "withdrawn"):
+        if step == "changed":
+            e.text(body="a third text\n")
+        if step == "withdrawn":
+            (e.texts / REL).unlink()
+        r = run_with(e, tool)
+        out = (r.stdout + r.stderr).replace(str(e.tmp), "T")
+        seen.append((step, r.returncode, (c / NAME).read_text() if (c / NAME).is_file() else None, out))
+    return seen
+
+
+@pytest.mark.parametrize("case", ["plain", "older", "released", "index-gone"])
+def test_mains_tool_given_the_new_record_drops_no_entry_and_acts_as_on_its_own(tmp_path, case):
+    old = main_tool(tmp_path)
+    a_root, b_root = tmp_path / "a", tmp_path / "b"
+    a_root.mkdir()
+    b_root.mkdir()
+    a, b = Env(a_root), Env(b_root)
+    ca = compat_case(a, case, TOOL)              # the new tool keeps the record
+    cb = compat_case(b, case, old)               # main's tool keeps it all along
+    before = (a.state / "record.v2.json").read_text()
+    entries = set(record_v2(a)["files"])
+    assert compat_outcome(a, old, ca) == compat_outcome(b, old, cb)
+    # Main's tool never reads or writes the new form, so it drops none of its entries.
+    assert (a.state / "record.v2.json").read_text() == before
+    # The new tool, run after it, still has every entry it kept.
+    run_with(a, TOOL)
+    assert entries <= set(record_v2(a)["files"]) | {REL}
 
 
 if __name__ == "__main__":

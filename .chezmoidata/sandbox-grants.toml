@@ -48,7 +48,7 @@ inSession = false
 tool = "local-context-sync"
 kind = "write"
 value = "~/.local/state/local-context-sync"
-reason = "The record of the CLAUDE.local.md files the tool wrote, each with the hash of its last write. No session is granted it, on purpose: a session that could write the record could pass its own edit off as the tool's. The tool runs from the apply, outside every sandbox."
+reason = "The record of the CLAUDE.local.md files the tool wrote, each with every hash the tool wrote to its path. No session is granted it, on purpose: a session that could write the record could pass its own edit off as the tool's. The tool runs from the apply, outside every sandbox."
 inSession = false
 keptOut = true
 
