@@ -58,7 +58,8 @@ only the `.chezmoi*` names at the clone's root.
 
 A TEXT THAT LEFT the folder has the tool's own unchanged file removed. A foreign or tracked file is
 left, with one line, and the run fails. Where Git tracks the tool's own unchanged file, the line says
-the index (or HEAD, where it holds it) holds the tool's private text, and the record entry is kept. The removal is made also where
+the index (or HEAD, where it holds it) holds the tool's private text; the record entry is kept unless
+HEAD holds the path (below). The removal is made also where
 the folder's Git entry is gone, because the file loads by folder, Git or not. There a `.git` entry (a
 folder or a file, valid or not) in any folder above it, up to `/`, on the path as given or on the path
 it really leads to, keeps the file, with one line, and the run fails, because a repository there may
@@ -69,15 +70,25 @@ and where Git tracks the edited file (there the line says to move it out first a
 `git rm --cached`, which refuses a force-added, edited file that still stands). Where the repository
 commits a CLAUDE.local.md of its own (HEAD holds it), whether its text stays or left, the line never
 says to untrack the file or move it out: `git rm --cached` would stage the deletion of the
-repository's file. It says to remove the text for this clone and, where the record names a file that
-stands, to remove that entry from the record by hand; no run drops the entry while the file stands.
-Where Git could not say whether HEAD holds the file, the line says so and gives the same advice.
-Where HEAD holds the tool's own unchanged text, the line says so: remove it from the index and commit
-that removal; the history still holds the text. A line that says to remove a text says to remove it
-from the private layer's source and then apply the private layer: that layer deploys the texts folder
-from an `exact_` source, so its next apply puts back a text deleted only from the folder. Where the
-tool runs no Git (below a link, or under a `.git` entry above), the line also names the step for a
-file a repository tracks or commits. A test follows the step of every failure line across the file's
+repository's file.
+
+WHERE HEAD HOLDS THE PATH (committed, not in the index only), the tool forgets the file: it drops the
+file's record entry, writes nothing in the clone and leaves the file as it is. From then on any file
+at the path is foreign to the tool, so once Git stops tracking it and ignores it again, the tool
+refuses it and never overwrites it. While the text for that clone stays, the run fails with one line
+that says to remove the text; once the text left, the run passes, with one line on stdout saying the
+file was forgotten. Where HEAD holds the tool's own unchanged text, the line says so: remove it from
+the index and commit that removal, since the history still holds the text, or remove the text if the
+repository is to commit the file. A path in the index only keeps its entry. Where Git could not say
+whether HEAD holds the file, the line says so, the entry stays, and where the record names a file that
+stands the line also says to remove that entry from the record by hand.
+
+A line that says to remove a text says to remove it from the private layer's source and then apply
+the private layer: that layer deploys the texts folder from an `exact_` source, so its next apply puts
+back a text deleted only from the folder. Where the tool runs no Git (below a link, or under a `.git`
+entry above), the line also names the step for a file a repository tracks or commits; for a file a
+repository commits, that step is to remove the record entry by hand, since no Git run shows the tool
+that HEAD holds it. A test follows the step of every failure line across the file's
 states (absent, the tool's text, edited, made by hand), the text present or removed, the record entry,
 Git's states (ignored, in the index only, committed in HEAD, deleted from the folder but tracked, not
 ignored) and a link or a `.git` entry above: each path passes within four steps, and none stages the
@@ -111,7 +122,8 @@ makes it read-only the run stops before it writes any clone. With no text for a 
 the run takes no lock and makes no folder.
 
 RECORD. ${LOCAL_CONTEXT_SYNC_STATE:-${XDG_STATE_HOME:-~/.local/state}/local-context-sync}/record.json
-maps each file's path below home to the hash of the tool's last write. No grant of the base's or of the
+maps each file's path below home to the hash of the tool's last write; an entry whose path HEAD holds
+is dropped (WHERE HEAD HOLDS THE PATH, above). No grant of the base's or of the
 user settings covers it: a session that could write it could mark its own edit as the tool's. A session
 started in the record's folder or a folder above it can still write it, through the write grant every
 session has on its own start folder. One started in the home folder can write every clone and the texts
@@ -401,6 +413,14 @@ def text_step(rel):
             "the private layer" % os.path.join(texts_dir(), rel))
 
 
+def forget(rec, rel):
+    """Drop the record entry of a file HEAD holds: the repository commits that path, so the tool never
+    writes or removes the file again, and once Git stops tracking it the file is foreign."""
+    if rel in rec.files:
+        del rec.files[rel]
+        rec.dirty = True
+
+
 def record_step(rec, rel):
     """The step that drops a clone's entry from the record, which no run of the tool takes for a
     file the repository commits."""
@@ -647,9 +667,22 @@ def sync_text(home, rel, data, rec):
     # Where Git tracks the path, nothing is removed on any refusal path below.
     if tracked:
         committed = is_committed(clone)
-        if state != "own" and committed is not False:
-            # The repository's own file: no step may untrack it or move it out. The record step is
-            # named only for a file that stands: once the text left, an entry whose file is gone drops.
+        if committed:
+            # HEAD holds the path: the tool forgets the file, whoever wrote it.
+            forget(rec, rel)
+            if state == "own":
+                fail_line(clone, "Git tracks %s and HEAD holds the tool's private text; left alone, and the tool "
+                          "forgets it; if the repository is to commit it, %s, then run again; if not, remove it "
+                          "from the index (git rm --cached) and commit that removal, then run again; the history "
+                          "still holds the text" % (NAME, text_step(rel)))
+                return False
+            # The repository's own file: no step may untrack it or move it out.
+            fail_line(clone, "Git tracks %s: %s; left alone, and the tool forgets it; %s, then run again"
+                      % (NAME, commits_why(committed), text_step(rel)))
+            return False
+        if state != "own" and committed is None:
+            # Git could not say: the advice that stages nothing, and the entry stays. The record step
+            # is named only for a file that stands: once the text left, an entry whose file is gone drops.
             fail_line(clone, "Git tracks %s: %s; left alone; %s%s, then run again"
                       % (NAME, commits_why(committed), text_step(rel),
                          (", and " + record_step(rec, rel)) if recorded is not None and state == "foreign" else ""))
@@ -798,7 +831,17 @@ def sync_gone(home, rel, rec):
     state = classify(path, recorded)
     if tracked:
         committed = is_committed(clone)
-        if state != "own" and committed is not False:
+        if committed:
+            # HEAD holds the path: the tool forgets the file and leaves it.
+            forget(rec, rel)
+            if state == "own":
+                fail_line(clone, "its text left, but Git tracks %s and HEAD holds the tool's private text; left "
+                          "alone, and the tool forgets it; remove it from the index (git rm --cached) and commit "
+                          "that removal, then run again; the history still holds the text" % NAME)
+                return False
+            say("%s: forgot %s (the repository commits it; the file is left)" % (clone, NAME))
+            return True
+        if state != "own" and committed is None:
             # The repository's own file: no step may untrack it or move it out.
             fail_line(clone, "its text left, but Git tracks %s: %s; left alone; %s, then run again"
                       % (NAME, commits_why(committed), record_step(rec, rel)))

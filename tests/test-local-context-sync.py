@@ -1073,28 +1073,32 @@ def test_a_name_listed_only_in_the_clones_info_exclude_is_written(e):
 
 # --- a tracked file that is the tool's own -------------------------------------------------------
 
-def test_a_tracked_own_file_is_left_and_the_line_names_the_index(e):
+@pytest.mark.parametrize("held", ["index", "head"])
+def test_a_tracked_own_file_is_left_and_the_line_names_the_index(e, held):
     c = e.clone()
     e.text()
     assert e.run().returncode == 0
     e.git(c, "add", "-f", NAME)
-    e.git(c, "commit", "-q", "-m", "one")
+    if held == "head":
+        e.git(c, "commit", "-q", "-m", "one")
     out = failed(e.run(), str(c), "index", "private text")
     assert len(out.splitlines()) == 1
     assert (c / NAME).read_text() == "rule one\n"
-    assert "w/repo/" + NAME in (e.state / "record.json").read_text()
+    assert ("w/repo/" + NAME in (e.state / "record.json").read_text()) == (held == "index")
 
 
-def test_a_text_that_left_with_a_tracked_own_file_names_the_index_and_keeps_the_entry(e):
+@pytest.mark.parametrize("held", ["index", "head"])
+def test_a_text_that_left_with_a_tracked_own_file_names_the_index_and_keeps_the_entry_unless_head_holds_it(e, held):
     c = e.clone()
     t = e.text()
     assert e.run().returncode == 0
     e.git(c, "add", "-f", NAME)
-    e.git(c, "commit", "-q", "-m", "one")
+    if held == "head":
+        e.git(c, "commit", "-q", "-m", "one")
     t.unlink()
     out = failed(e.run(), str(c), "index", "private text")
     assert (c / NAME).read_text() == "rule one\n"
-    assert "w/repo/" + NAME in (e.state / "record.json").read_text()
+    assert ("w/repo/" + NAME in (e.state / "record.json").read_text()) == (held == "index")
 
 
 def test_a_tracked_foreign_file_does_not_claim_the_index_holds_the_tools_text(e):
@@ -1110,17 +1114,20 @@ def test_a_tracked_foreign_file_does_not_claim_the_index_holds_the_tools_text(e)
 
 # --- a refusal never removes a tracked file -------------------------------------------------------
 
-def test_a_chezmoi_entry_never_removes_a_tracked_own_file(e):
+@pytest.mark.parametrize("held", ["index", "head"])
+def test_a_chezmoi_entry_never_removes_a_tracked_own_file(e, held):
     c = e.clone()
     e.text()
     assert e.run().returncode == 0
     e.git(c, "add", "-f", NAME)
-    e.git(c, "commit", "-q", "-m", "one")
+    if held == "head":
+        e.git(c, "commit", "-q", "-m", "one")
     (c / ".chezmoiignore").write_text("")
     out = failed(e.run(), str(c), "index")
     assert len(out.splitlines()) == 1
     assert (c / NAME).read_text() == "rule one\n"
-    assert "w/repo/" + NAME in (e.state / "record.json").read_text()
+    # An entry stays for a file in the index only; one HEAD holds is forgotten.
+    assert ("w/repo/" + NAME in (e.state / "record.json").read_text()) == (held == "index")
 
 
 
@@ -1861,9 +1868,8 @@ def test_the_own_unchanged_file_of_a_withdrawn_text_below_a_link_is_left_with_th
 # --- the edited-file lines: never "delete", and the step they name makes the next run pass --------
 
 EDIT = "rule one, and my own edit\n"
-# The line for a file the repository commits, and the step it names for the tool's record.
+# The line for a file the repository commits.
 COMMITS = "the repository commits %s (HEAD holds it), so the file is its own" % NAME
-RECORD_STEP = 'remove the entry "w/repo/%s" from the record ' % NAME
 
 
 def commit_own_file(e, c):
@@ -1897,19 +1903,16 @@ def edited_case(e, case):
             return c, ("Git tracks", "move the file out of the clone to keep it, then untrack it (git rm --cached)"), \
                 lambda kept: ((c / NAME).rename(kept / NAME), e.git(c, "rm", "-q", "--cached", NAME))
         return c, (FOREIGN, "move it out of the clone"), lambda kept: (c / NAME).rename(kept / NAME)
-    if case in ("committed", "committed-withdrawn"):
+    if case == "committed":
         # The repository commits a CLAUDE.local.md of its own over the tool's earlier write: the
-        # file is the repository's, so the step is to drop the text and the record entry, never to
-        # untrack the file or move it out.
+        # file is the repository's, so the tool forgets it, and the step is to drop the text, never
+        # to untrack the file or move it out.
         c = e.clone()
         t = e.text()
         assert e.run().returncode == 0
         commit_own_file(e, c)
-        if case == "committed-withdrawn":
-            t.unlink()
-            return c, ("its text left", COMMITS, RECORD_STEP), lambda kept: (drop_record_entry(e), c / NAME)[1]
-        return c, (COMMITS, "remove the text for this clone", RECORD_STEP), \
-            lambda kept: (t.unlink(), drop_record_entry(e), c / NAME)[2]
+        return c, (COMMITS, "the tool forgets it", "remove the text for this clone"), \
+            lambda kept: (t.unlink(), c / NAME)[1]
     if case == "link":
         real = e.clone("real/repo")
         t = e.text("real/repo")
@@ -1939,7 +1942,7 @@ def edited_case(e, case):
     return c, (GONE_FOREIGN, "move it out of the clone"), lambda kept: (c / NAME).rename(kept / NAME)
 
 
-CASES = ["present", "present-tracked", "withdrawn", "tracked", "link", "above", "committed", "committed-withdrawn"]
+CASES = ["present", "present-tracked", "withdrawn", "tracked", "link", "above", "committed"]
 
 
 @pytest.mark.parametrize("case", CASES)
@@ -2090,12 +2093,11 @@ def git_out(e, c, *args):
                           capture_output=True, text=True).stdout
 
 
-@pytest.mark.parametrize("case", ["committed", "committed-withdrawn"])
-def test_a_file_the_repository_commits_is_never_told_to_be_untracked_or_moved(e, case):
-    c, words, follow = edited_case(e, case)
+def test_a_file_the_repository_commits_is_never_told_to_be_untracked_or_moved(e):
+    c, words, follow = edited_case(e, "committed")
     out = failed(e.run(), str(c), *words)
     assert len(out.splitlines()) == 1
-    assert "git rm" not in out and not MOVE.search(out) and "index" not in out, out
+    assert "git rm" not in out and not MOVE.search(out) and "index" not in out and "record" not in out, out
     follow(e.tmp)
     r = e.run()
     assert r.returncode == 0, r.stderr
@@ -2104,6 +2106,21 @@ def test_a_file_the_repository_commits_is_never_told_to_be_untracked_or_moved(e,
     assert git_out(e, c, "status", "--porcelain", "--", NAME) == ""
     assert git_out(e, c, "ls-tree", "--name-only", "HEAD", "--", NAME).strip() == NAME
     assert "w/repo/" + NAME not in (e.state / "record.json").read_text()
+    assert e.run().returncode == 0
+
+
+def test_a_committed_file_whose_text_left_is_forgotten_and_left_and_the_run_passes(e):
+    c = e.clone()
+    t = e.text()
+    assert e.run().returncode == 0
+    commit_own_file(e, c)
+    t.unlink()
+    r = e.run()
+    assert r.returncode == 0, r.stderr
+    assert "forgot %s (the repository commits it; the file is left)" % NAME in r.stdout, r.stdout
+    assert "w/repo/" + NAME not in record_keys(e)
+    assert (c / NAME).read_text() == EDIT
+    assert git_out(e, c, "status", "--porcelain", "--", NAME) == ""
     assert e.run().returncode == 0
 
 
@@ -2314,7 +2331,11 @@ def m_alternatives(e, line):
     if "HEAD holds the tool's private text" in line:
         assert "remove it from the index (git rm --cached) and commit that removal" in line, line
         assert "the history still holds" in line, line
-        return [(None, ["rmcached", "commit"])]
+        alts = [(None, ["rmcached", "commit"])]
+        if "if the repository is to commit it" in line:
+            assert text, line
+            alts.append(("commit", text))
+        return alts
     if "index holds the tool's private text" in line:
         steps = ["rmcached"]
         if "commit that removal if HEAD holds it" in line and m_head_holds(e):
@@ -2416,7 +2437,8 @@ def m_walk(e, person, counter, depth=0, intent=None, last=None, expect_failure=F
         ("the step an edited-file line names did not let the next run pass", r.stderr, trail)
     if r.returncode == 0:
         assert not expect_failure, ("a record step was named where the next run passes without it", trail)
-        for spec in ("HEAD:%s", ":%s"):
+        # Where the person chose to have the repository commit the file, Git holds it by that choice.
+        for spec in (() if intent == "commit" else ("HEAD:%s", ":%s")):
             assert m_blob(e, spec) != TOOL_TEXT, ("the run passes, but Git still holds the tool's private text", spec, trail)
         return 1
     if expect_failure:
@@ -2565,6 +2587,59 @@ def test_a_git_failure_on_head_does_not_claim_head_holds_the_file(e):
     out = failed(e.run(), str(c), "Git could not say whether HEAD holds it; treat it as the repository's own")
     assert "(HEAD holds it)" not in out, out
     assert (c / NAME).read_text() == HAND
+
+
+
+# --- a file HEAD holds: the tool forgets it ----------------------------------------------------------
+
+def record_keys(e):
+    import json
+    return set(json.loads((e.state / "record.json").read_text())["files"])
+
+
+def test_a_file_head_holds_has_its_entry_dropped_and_the_run_fails_until_the_text_is_removed(e):
+    c = e.clone()
+    t = e.text()
+    assert e.run().returncode == 0
+    commit_own_file(e, c)
+    out = failed(e.run(), str(c), COMMITS, "the tool forgets it",
+                 "remove the text for this clone from the private layer's source")
+    assert len(out.splitlines()) == 1 and "record" not in out, out
+    assert "w/repo/" + NAME not in record_keys(e)
+    assert (c / NAME).read_text() == EDIT
+    t.unlink()
+    r = e.run()
+    assert r.returncode == 0, r.stderr
+    assert (c / NAME).read_text() == EDIT
+    assert git_out(e, c, "status", "--porcelain", "--", NAME) == ""
+
+
+def test_a_file_in_the_index_only_keeps_its_entry(e):
+    c = e.clone()
+    e.text()
+    assert e.run().returncode == 0
+    (c / NAME).write_text(EDIT)
+    e.git(c, "add", "-f", NAME)
+    failed(e.run(), str(c), "Git tracks %s in its index" % NAME)
+    assert "w/repo/" + NAME in record_keys(e)
+
+
+@pytest.mark.parametrize("held", ["the tool's text", "an edit"])
+def test_a_file_head_held_then_untracked_and_ignored_again_is_never_overwritten(e, held):
+    c = e.clone()
+    e.text()
+    assert e.run().returncode == 0
+    if held == "an edit":
+        (c / NAME).write_text(EDIT)
+    before = (c / NAME).read_bytes()
+    e.git(c, "add", "-f", NAME)
+    e.git(c, "commit", "-q", "-m", "one")
+    failed(e.run(), str(c), "Git tracks")
+    e.git(c, "rm", "-q", "--cached", NAME)
+    e.git(c, "commit", "-q", "-m", "two")
+    e.text(body="a new rule\n")
+    failed(e.run(), str(c), FOREIGN)
+    assert (c / NAME).read_bytes() == before
 
 
 if __name__ == "__main__":

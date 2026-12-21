@@ -1045,7 +1045,7 @@ or the clone holds a `.chezmoi*` entry, the tool's own unchanged file is removed
 one with a `.git` entry in the clone or above it. A bare repository whose `core.worktree` names the clone
 or a folder above it has no such entry. The walk does not see it, and a file only it tracks can be
 removed. Where a repository it sees tracks the
-tool's own unchanged file, the file stays, its record entry stays, and the line says the index holds the
+tool's own unchanged file, the file stays, its record entry stays unless HEAD holds the path, and the line says the index holds the
 tool's private text. A text that leaves the folder has the tool's unchanged file removed, also where the
 folder's Git entry is gone, because Claude Code loads the file by folder, Git or not. There a `.git`
 entry (a folder or a file, valid or not) in any folder above it, up to `/`, on the path as given or on the
@@ -1057,13 +1057,19 @@ pass. This holds below a link and where Git tracks the edited file. There the li
 file out first and then untrack it (`git rm --cached`). The order matters: `git rm --cached` refuses a
 force-added, edited file that still stands. Where the repository commits a `CLAUDE.local.md` of its
 own (HEAD holds it), the line never says to untrack the file or move it out. `git rm --cached` would
-stage the deletion of the repository's file. The line says to remove the text for this clone. Where the
-record names a file that stands, it also says to remove that entry from the record by hand. No run
-drops that entry while the file stands. Where the folder holds no file, removing the text is enough:
-the run after it drops the entry of a file that is gone. Where Git could not say whether HEAD holds the
-file, the line says so and gives the same advice. Where HEAD holds the tool's own unchanged text, the
-line says that HEAD holds the private text: remove it from the index, commit that removal, and know
-that the history still holds it. A file made by hand where a text stands is offered two choices: move
+stage the deletion of the repository's file.
+
+The tool forgets a file the repository commits. Where HEAD holds the path (committed, not in the
+index only), the tool drops the file's record entry, writes nothing in the clone and leaves the file as
+it is. From then on any file at that path is foreign to the tool. If Git later stops tracking it and
+ignores it again, the tool refuses the file and never overwrites it. While the text for that clone
+stays, the run fails with one line: remove the text. Once the text left, the run passes, with one line
+on stdout saying the file was forgotten. Where HEAD holds the tool's own unchanged text, the line says
+that HEAD holds the private text. It says to remove the file from the index and commit that removal,
+since the history still holds it, or to remove the text if the repository is to commit the file. A
+path in the index only keeps its entry. Where Git could not say whether HEAD holds the file, the line
+says so and the entry stays. Where the record names a file that stands, that line also says to remove
+the entry from the record by hand. A file made by hand where a text stands is offered two choices: move
 it out, or remove the text. Where Git tracks such a file in its index only, the second choice is
 offered only for a file with no record entry. An edited file of the tool's keeps its entry, so once its
 text left, the line would say to untrack it.
@@ -1072,7 +1078,8 @@ A line that says to remove a text says to remove it from the private layer's sou
 private layer. The layer deploys the texts folder from an `exact_` source (below), so its next apply
 puts back a text deleted only from the deployed folder. Where the tool runs no Git (below a link, or
 under a `.git` entry above the folder), the line also names the step for a file a repository tracks
-or commits. Under a `.git` entry above, the tool's own file is to be removed from that repository's
+or commits. For a committed file that step is to remove the record entry by hand, because no Git run
+shows the tool that HEAD holds it. Under a `.git` entry above, the tool's own file is to be removed from that repository's
 index and deleted, since `git rm --cached` alone leaves it standing there.
 
 A test follows the step each failure line names across these cases: the file absent, the tool's text,
