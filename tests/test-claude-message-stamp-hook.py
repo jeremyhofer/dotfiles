@@ -16,7 +16,11 @@ the real clock. What is held:
   take out the time being written and to move any other below the first line.
 * The current minute, a time further ahead, a later time on the line or below it, and a first line
   with no time pass.
-* A time with a date or a zone beside it passes, with the rest of its line. am and pm are read.
+* A time right after "until" or "by" passes, with "about" or "around" between them or not.
+* A time with a day word or a date within 20 characters of it, or a zone beside it, passes. So does
+  the rest of its line. am and pm are read.
+* "about" or "around" alone, a quoted time, a duration, a ratio and a port are refused, as accepted
+  costs, and the refusal names them.
 * What only looks like a time is skipped, and the next real time on the line is the one judged.
 * Another tool and any input the hook cannot read pass. It exits 0 and writes no file.
 * The base's settings source wires it once, on SendMessage.
@@ -66,7 +70,8 @@ def test_one_minute_ahead_is_refused():
     assert reason(run(call("12:31 the build passed"))) == (
         "Refused: this message's first line holds 12:31, later than this machine's clock (12:30). "
         "If it is the time you are writing, take it out: a typed time is often wrong. If it is "
-        "anything else, such as an event's time, move it below the first line.")
+        "anything else, such as an event's time, move it below the first line. So too after "
+        '"about" or "around" alone, or for a quoted time, a duration, a ratio or a port.')
 
 
 @pytest.mark.parametrize("refused,advised", [
@@ -137,6 +142,73 @@ def test_not_a_time(not_a_time):
     assert reason(run(call(f"see {not_a_time} now"))) is None
     # It is skipped, not taken as the line's first time: the next real time is judged.
     assert reason(run(call(f"see {not_a_time} at 12:31"))) is not None
+
+
+@pytest.mark.parametrize("message", [
+    "the slot is held until 12:45",
+    "park by 12:45 with a handoff",
+    "the slot is held until about 12:45",
+    "the slot is held until around 12:45",
+    "done by about 12:45",
+    "done by around 12:45",
+    "Until 12:45 the node is taken",
+    "BY 12:45 at the latest",
+    "held until **12:45**",
+    "held until 12:45, then 12:59",     # the rest of the line passes too
+])
+def test_after_until_or_by_passes(message):
+    assert reason(run(call(message))) is None
+
+
+@pytest.mark.parametrize("message", [
+    "about 12:45",                      # "about" and "around" alone: accepted
+    "moves to around 12:45",
+    'the reply was "be there 12:45"',   # a quoted time
+    "the run took 12:45",               # a duration
+    "ratio 12:45",
+    "port 12:45",
+    "nearby 12:45",                     # "by" is a whole word
+    "bypass 12:45",
+    "by then 12:45",                    # not right after
+])
+def test_accepted_costs_are_refused(message):
+    assert reason(run(call(message))) is not None
+
+
+@pytest.mark.parametrize("now,message", [
+    ("12:30", "Yesterday's 12:45 run failed"),
+    ("12:30", "Friday's 12:45 run failed"),
+    ("12:30", "received 2026-12-20 around 12:45"),
+    ("12:30", "12:45 last Friday"),
+    ("12:30", "2026-12-20 | 12:45 |"),
+    ("12:30", "2026-12-20-12:45"),
+    ("23:00", "Last night's 23:50 run failed"),
+    ("12:30", "today's 12:45 run is next"),
+    ("23:00", "tonight at about 23:50"),
+    ("12:30", "12:45 in the Dec 20 log"),
+    ("12:30", "Friday" + " " * 20 + "12:45"),      # the far edge of "near"
+    ("12:30", "12:45" + " " * 20 + "Friday"),
+])
+def test_a_day_word_or_date_near_the_time_passes(now, message):
+    assert reason(run(call(message), now=now)) is None
+
+
+@pytest.mark.parametrize("day", [
+    "Monday", "Mon", "Tuesday", "Tue", "Tues", "Wednesday", "Wed", "Weds", "Thursday", "Thu",
+    "Thur", "Thurs", "Friday", "Fri", "Saturday", "Sat", "Sunday", "Sun",  # codespell:ignore thur
+])
+def test_every_day_counts(day):
+    assert reason(run(call(f"{day} 12:45 run failed"))) is None
+
+
+@pytest.mark.parametrize("message", [
+    "Friday" + " " * 21 + "12:45",
+    "12:45" + " " * 21 + "Friday",
+    "12:45 the sunset job is satisfied",    # a day's short form is a whole word
+    "12:45 done\nFriday",                   # not on the line
+])
+def test_a_day_word_that_is_not_near_does_not_pass(message):
+    assert reason(run(call(message))) is not None
 
 
 @pytest.mark.parametrize("dated_or_zoned", [

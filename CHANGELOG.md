@@ -80,8 +80,14 @@ file is there. The case's script changed, so its recorded reds no longer count: 
 No private-layer change. The base now wires a `PreToolUse` hook on `SendMessage`,
 `claude-message-stamp-hook`. It does not run where managed settings set `allowManagedHooksOnly: true`.
 It judges only the first `HH:MM` on a message's first line. It refuses one that is 1 to 60 minutes
-ahead of the local clock, by day and across midnight. A time with a date or a zone beside it passes,
-and `01:45 pm` is read as 13:45.
+ahead of the local clock, by day and across midnight.
+
+A time passes right after "until" or "by",
+with "about" or "around" between them or not. It also passes with a date or a day word within 20
+characters of it, or a zone beside it. `01:45 pm` is read as 13:45.
+
+Some true times are refused as accepted costs: one after "about" or "around" alone, a quoted time, a
+duration, a ratio and a port.
 
 The refusal says to take out the time being written, and to move any
 other time, such as an event's, below the first line.
