@@ -24,8 +24,10 @@ What is held:
   entry that reaches it, from sandbox.filesystem.allowWrite, allow rules for every file tool (Edit, Write,
   MultiEdit, NotebookEdit) and added directories, and from an in-session row of the data; relative sandbox
   forms read against the settings file's folder; an unresolvable form (a file-tool rule written /x among
-  them) a finding; an empty allowWrite entry skipped; a covering denyWrite clearing it; an entry inside the
-  path reported; a kept-out path under a symlinked parent followed; a glob matched by fleet-canonicals'
+  them) a finding that no deny clears, a bare rule apart; an empty allowWrite entry skipped; a covering deny
+  clearing only an entry equal to it or broader, compared through a symlinked parent's real path too; an
+  entry inside the path reported; a non-string added directory reported as such; no bytecode written beside
+  the tool; a kept-out path under a symlinked parent followed; a glob matched by fleet-canonicals'
   matcher, and a missing or broken matcher an exit 2 that still prints the other lines; the shipped data
   exposes none of its own rows; the texts describing the check agree with it; overlay-doctor counts the line.
 * `sandbox-grants check`: clean when the live settings hold every in-session row and each directory
@@ -392,8 +394,8 @@ def test_an_edit_allow_rule_or_an_added_directory_over_a_kept_out_path_is_report
     assert p.returncode == 1 and len(lines) == 1 and "~/.local/state/d" in lines[0], p.stdout + p.stderr
 
 
-# `/x` in a file-tool rule is read against the settings file's folder by one reading and the project root by
-# another, and neither is confirmed from Claude Code, so the check names the rule as unresolved.
+# `/x` in a file-tool rule is relative to the settings source: in the user settings it is ~/.claude/x (Claude
+# Code's permissions page). The check does not resolve that form; it names the rule so it is written as ~/ or //.
 @pytest.mark.parametrize("rule", ["Edit(/home/.local/state/d)", "Edit(/elsewhere/**)", "Write(/x/**)", "MultiEdit(/docs)",
                                   "NotebookEdit(/a.ipynb)"], ids=["edit-root-relative", "edit-elsewhere", "write", "multiedit",
                                                                   "notebookedit"])
@@ -402,7 +404,15 @@ def test_a_file_tool_rule_with_one_leading_slash_is_unresolved(tmp_path, rule):
     lines = [x for x in p.stdout.splitlines() if x.startswith("EXPOSED")]
     assert p.returncode == 1 and len(lines) == 1, p.stdout + p.stderr
     assert "permissions.allow %s" % rule in lines[0] and "cannot be resolved" in lines[0], lines[0]
-    assert "project root" in lines[0], lines[0]
+    assert "~/.claude/x" in lines[0] and "project root" not in lines[0] and "confirmed" not in lines[0], lines[0]
+
+
+def test_the_texts_state_the_one_slash_reading_as_settled():
+    for path in (TOOL, REPO / "docs" / "reference" / "sandbox-grants.md"):
+        text = " ".join(path.read_text().split())
+        for unsettled in ("neither is confirmed", "not been confirmed", "not confirmed", "by one reading"):
+            assert unsettled not in text, (path.name, unsettled)
+        assert "~/.claude/x" in text, path.name
 
 
 def test_an_edit_deny_with_one_leading_slash_clears_nothing(tmp_path):
@@ -520,10 +530,10 @@ def test_a_deny_write_does_not_hide_an_unresolved_form(tmp_path):
 
 
 @pytest.mark.parametrize("deny", ["Edit(~/.local/state/d)", "Edit(~/.local/state/d/**)", "Edit(//HOME/.local/state/d/**)",
-                                  "Edit(//HOME/.local/state/d)", "Edit(~/.local/state)"])
+                                  "Edit(//HOME/.local/state/d)", "Edit(~/.local/state)", "Edit(~/.local/state/**)"])
 def test_an_edit_deny_over_the_kept_out_path_clears_every_source(tmp_path, deny):
     m = Machine(tmp_path)
-    s = with_permissions(allow=["Edit(~/.local/state/**)", "Edit(*.md)"], **{k: v for k, v in ALL_SOURCES.items() if k != "allow"})
+    s = with_permissions(allow=["Edit(~/.local/state/**)", "Edit"], **{k: v for k, v in ALL_SOURCES.items() if k != "allow"})
     s["permissions"]["deny"] = [deny.replace("HOME", str(m.home)[1:])]
     m.settings.write_text(json.dumps(s))
     p = m.check()
@@ -555,6 +565,75 @@ def test_an_edit_deny_the_check_cannot_place_or_another_tools_deny_clears_nothin
 def test_a_deny_write_that_is_not_a_literal_path_or_covers_less_than_the_path_clears_nothing(tmp_path, deny):
     p = Machine(tmp_path, settings=with_permissions(allow_write=["~/.local/state"], deny_write=deny)).check()
     assert p.returncode == 1 and "EXPOSED" in p.stdout, p.stdout + p.stderr
+
+
+# A deny clears a hit only from an entry equal to the deny or broader than it. An entry strictly inside the deny
+# stays a hit: if Claude Code honors an allow inside a deny for writes, that entry opens the path. This is the
+# worst-case reading, so it can only over-report.
+@pytest.mark.parametrize("kw,deny", [
+    (dict(allow_write=["~/.local/state/d/sub"], deny_write=["~/.local/state/d"]), None),
+    (dict(allow_write=["~/.local/state/d"], deny_write=["~/.local/state"]), None),
+    (dict(allow_write=["~/.local/state/d/*"], deny_write=["~/.local/state/d/**"]), None),
+    (dict(allow_write=["~/.local/state/d"]), "Edit(~/.local/state)"),
+    (dict(allow=["Edit(~/.local/state/d/**)"]), "Edit(~/.local/state)"),
+    (dict(allow=["Write(~/.local/state/d/x)"]), "Edit(~/.local/state/d)"),
+    (dict(dirs=["~/.local/state/d"]), "Edit(~/.local/state/**)"),
+], ids=["allow-write-below-the-path", "allow-write-at-the-path-below-the-deny", "allow-write-glob", "allow-write-edit-deny",
+        "edit-allow", "write-allow", "added-directory"])
+def test_a_deny_does_not_clear_an_entry_strictly_inside_it(tmp_path, kw, deny):
+    s = with_permissions(**kw)
+    if deny:
+        s.setdefault("permissions", {})["deny"] = [deny]
+    p = Machine(tmp_path, settings=s).check()
+    lines = [x for x in p.stdout.splitlines() if x.startswith("EXPOSED")]
+    assert p.returncode == 1 and len(lines) == 1 and "~/.local/state/d (d)" in lines[0], p.stdout + p.stderr
+
+
+@pytest.mark.parametrize("kw,deny", [
+    (dict(allow_write=["~/.local/state/d"], deny_write=["~/.local/state/d"]), None),
+    (dict(allow_write=["~/.local/state/**"], deny_write=["~/.local/state/d"]), None),
+    (dict(allow=["Edit(~/.local/state/d/**)"]), "Edit(~/.local/state/d)"),
+    (dict(allow=["Edit"]), "Edit(~/.local/state/d)"),
+    (dict(dirs=["~/.local"]), "Edit(~/.local/state/d/**)"),
+], ids=["equal", "broader-glob", "edit-equal", "bare-edit", "added-directory-broader"])
+def test_a_deny_clears_an_entry_equal_to_it_or_broader(tmp_path, kw, deny):
+    s = with_permissions(**kw)
+    if deny:
+        s.setdefault("permissions", {})["deny"] = [deny]
+    p = Machine(tmp_path, settings=s).check()
+    assert p.returncode == 0 and "EXPOSED" not in p.stdout, p.stdout + p.stderr
+
+
+def test_an_in_session_row_strictly_inside_a_deny_write_stays_a_hit(tmp_path):
+    grants = GRANTS + [row("e", "write", "~/.local/state/d/x")]
+    s = settings_for(grants)
+    s["sandbox"]["filesystem"]["denyWrite"] = ["~/.local/state/d"]
+    p = Machine(tmp_path, grants=grants, settings=s).check()
+    line = next((x for x in p.stdout.splitlines() if x.startswith("EXPOSED")), "")
+    assert 'in-session row e "~/.local/state/d/x"' in line, p.stdout + p.stderr
+
+
+@pytest.mark.parametrize("kind", ["denyWrite", "edit-deny"])
+def test_a_deny_written_through_the_real_path_of_a_symlinked_parent_clears(tmp_path, kind):
+    m = Machine(tmp_path)
+    (m.home / ".local/state").rename(m.home / "real-state")
+    (m.home / ".local/state").symlink_to(m.home / "real-state")
+    real = "/" + str(m.home / "real-state" / "d")
+    if kind == "denyWrite":
+        s = with_permissions(allow_write=["~/.local/state"], deny_write=[real])
+    else:
+        s = with_permissions(allow=["Edit(~/.local/state/**)"])
+        s["permissions"]["deny"] = ["Edit(%s)" % real]
+    m.settings.write_text(json.dumps(s))
+    p = m.check()
+    assert p.returncode == 0 and "EXPOSED" not in p.stdout, p.stdout + p.stderr
+
+
+def test_an_added_directory_that_is_not_a_string_is_reported_as_invalid(tmp_path):
+    p = Machine(tmp_path, settings=with_permissions(dirs=[7])).check()
+    line = next(x for x in p.stdout.splitlines() if x.startswith("EXPOSED"))
+    assert "permissions.additionalDirectories 7" in line and "is not a path string" in line, line
+    assert "working directory" not in line, line
 
 
 def test_a_row_is_reported_once_with_every_entry_that_covers_it(tmp_path):
@@ -672,13 +751,25 @@ def test_a_missing_or_broken_matcher_still_prints_missing_lines_and_says_the_exp
     assert "kept-out check could not run" in p.stderr and "fleet-canonicals" in p.stderr, p.stderr
 
 
+def test_loading_the_matcher_writes_no_bytecode_beside_the_tool(tmp_path):
+    m = Machine(tmp_path)
+    tool = lone_tool(tmp_path, (BIN / "executable_fleet-canonicals").read_text())
+    env = {**os.environ, "HOME": str(m.home), "PATH": "%s:/usr/bin:/bin" % m.bin, "FLEET_RECORD": str(m.record)}
+    env.pop("PYTHONDONTWRITEBYTECODE", None)
+    env.pop("PYTHONPYCACHEPREFIX", None)
+    p = subprocess.run([sys.executable, str(tool), "check", "--grants", str(m.grants), "--settings", str(m.settings),
+                        "--managed-dir", str(m.managed)], env=env, capture_output=True, text=True)
+    assert p.returncode == 0 and "kept-out path(s) (1) checked" in p.stdout, p.stdout + p.stderr
+    assert not (tool.parent / "__pycache__").exists(), sorted(x.name for x in tool.parent.iterdir())
+
+
 # --- the unresolved forms, the keys that open every path, the same path in two rows ---------------------
 
 def test_an_unresolved_line_names_the_rule_where_it_lives_and_the_remedy(tmp_path):
     p = Machine(tmp_path, settings=with_permissions(allow=["Edit(*.md)"])).check()
     line = next(x for x in p.stdout.splitlines() if x.startswith("EXPOSED"))
     assert "permissions.allow Edit(*.md)" in line and "user settings" in line and "~/" in line, line
-    assert "Edit(...) deny" in line and "~/.local/state/d" in line, line
+    assert "~/.local/state/d" in line and "a deny clears only an entry equal to it or broader" in line, line
 
 
 @pytest.mark.parametrize("arg", ["Edit(~root/x)", "Edit(~jo/.local/state/d)"])
@@ -701,29 +792,35 @@ def test_an_unresolved_form_is_reported_once_however_many_rows_are_kept_out(tmp_
     assert len(lines) == 1 and "~/.local/state/d" in lines[0] and "~/.local/state/g" in lines[0], p.stdout
 
 
-def test_an_unresolved_allow_write_entry_is_dropped_by_a_deny_write_but_an_unresolved_edit_rule_is_not(tmp_path):
-    (tmp_path / "one").mkdir()
-    s = with_permissions(allow_write=["~root/x"], deny_write=["~/.local/state/d"])
-    p = Machine(tmp_path / "one", settings=s).check()
-    assert p.returncode == 0 and "EXPOSED" not in p.stdout, p.stdout + p.stderr
-    (tmp_path / "two").mkdir()
-    s = with_permissions(allow=["Edit(~root/x)"], deny_write=["~/.local/state/d"])
-    p = Machine(tmp_path / "two", settings=s).check()
+# An unresolved form's place is unknown, so it may lie inside a deny; a deny clears only an entry equal to it or
+# broader, so no deny drops one (the worst-case reading). A bare rule allows every path, so it is broader than any
+# deny and one that covers every kept-out path drops it.
+@pytest.mark.parametrize("kw", [dict(allow_write=["~root/x"], deny_write=["~/.local/state/d"]),
+                                dict(allow=["Edit(~root/x)"], deny_write=["~/.local/state/d"])], ids=["allow-write", "edit"])
+def test_a_deny_write_does_not_drop_an_unresolved_form(tmp_path, kw):
+    p = Machine(tmp_path, settings=with_permissions(**kw)).check()
     assert p.returncode == 1 and "another user's home" in p.stdout, p.stdout + p.stderr
 
 
-def test_an_unresolved_form_is_dropped_where_an_edit_deny_clears_every_kept_out_row(tmp_path):
+def test_an_edit_deny_over_every_kept_out_row_does_not_drop_an_unresolved_form(tmp_path):
     s = with_permissions(allow=["Edit(*.md)"])
     s["permissions"]["deny"] = ["Edit(~/.local/state/d/**)"]
     p = Machine(tmp_path, settings=s).check()
-    assert p.returncode == 0 and "EXPOSED" not in p.stdout, p.stdout
+    assert p.returncode == 1 and "permissions.allow Edit(*.md)" in p.stdout, p.stdout
 
 
-def test_an_unresolved_form_is_kept_for_a_row_the_edit_deny_does_not_clear(tmp_path):
-    grants = GRANTS + [row("g", "write", "~/.local/state/g", False, True)]
-    s = with_permissions(grants=grants, allow=["Edit(*.md)"])
+@pytest.mark.parametrize("rule", ["Edit", "Write()"])
+def test_a_bare_rule_is_dropped_by_an_edit_deny_over_every_kept_out_row_and_kept_for_a_row_it_does_not_clear(tmp_path, rule):
+    (tmp_path / "one").mkdir()
+    s = with_permissions(allow=[rule])
     s["permissions"]["deny"] = ["Edit(~/.local/state/d)"]
-    p = Machine(tmp_path, grants=grants, settings=s).check()
+    p = Machine(tmp_path / "one", settings=s).check()
+    assert p.returncode == 0 and "EXPOSED" not in p.stdout, p.stdout
+    (tmp_path / "two").mkdir()
+    grants = GRANTS + [row("g", "write", "~/.local/state/g", False, True)]
+    s = with_permissions(grants=grants, allow=[rule])
+    s["permissions"]["deny"] = ["Edit(~/.local/state/d)"]
+    p = Machine(tmp_path / "two", grants=grants, settings=s).check()
     lines = [x for x in p.stdout.splitlines() if x.startswith("EXPOSED")]
     assert len(lines) == 1 and "~/.local/state/g" in lines[0] and "~/.local/state/d" not in lines[0], p.stdout
 
@@ -848,6 +945,26 @@ def test_overlay_doctor_ok_line_does_not_speak_for_in_session_grants_alone(tmp_p
     mod.note = seen.append
     mod.tier_g()
     assert any("in-session" in n and "kept-out" in n for n in seen), seen
+
+
+@pytest.mark.parametrize("out,said,not_said", [
+    ("MISSING  a\nsandbox-grants: the kept-out check could not run, so no EXPOSED line is shown: x\n",
+     "kept-out check could not run", "could not read its inputs"),
+    ("sandbox-grants: the user settings are not JSON\n", "could not read its inputs", "kept-out check"),
+], ids=["matcher-missing", "input-unreadable"])
+def test_overlay_doctor_names_the_cause_of_exit_2(tmp_path, out, said, not_said):
+    import importlib.machinery
+    import importlib.util
+    loader = importlib.machinery.SourceFileLoader("overlay_doctor_exit_2", str(REPO / "setup" / "overlay-doctor"))
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("overlay_doctor_exit_2", loader))
+    loader.exec_module(mod)
+    seen = []
+    mod.which = lambda name: "/bin/sandbox-grants"
+    mod.isf = lambda p: True
+    mod.spawn = lambda argv, env=None, capture=True, merge_err=False: (2, out)
+    mod.note = seen.append
+    mod.tier_g()
+    assert any(said in n and not_said not in n for n in seen), seen
 
 
 @pytest.mark.parametrize("dropin", [False, True], ids=["managed-settings.json", "managed-settings.d"])

@@ -34,14 +34,19 @@ the rows to ~/.local/share/dotfiles/sandbox-grants.json, which this tool reads. 
      denyWrite; a deny for Write, MultiEdit or NotebookEdit alone clears nothing. A deny clears only when it
      equals the path or lies above it and its path is literal, or literal with only a trailing /** (the same
      folder); any other wildcard in a deny clears nothing, because on Linux no other wildcard works in
-     denyWrite.
+     denyWrite. And a deny clears a hit only from an entry equal to the deny or broader than it: an entry
+     strictly inside the deny stays a hit. This is the worst-case reading (provisional; it can only
+     over-report): if Claude Code honors an allow inside a deny for writes, that entry opens the path. Both
+     the deny and the path are compared as written and through the real path of their deepest existing
+     parent, so a deny written through a symlink's real path clears too.
      UNRESOLVED forms: a file-tool rule written bare or with ./ (relative to the working directory), a bare
-     Edit or Write (every path), a file-tool rule written /x (one reading takes it from the settings file's
-     folder, another from the project root, and neither is confirmed), an Edit(~user/x) or sandbox entry
-     naming another user's home, an added directory written relative, an entry that is not a string. Each
-     is reported as EXPOSED, naming the rule and that it lives in the user settings, with the reason; it shows
-     only while a kept-out path remains that the forms' source is not cleared for (an Edit deny over every
-     kept-out path drops it, a sandbox denyWrite drops an allowWrite form only). The remedy is to write it as a ~/ or // path, or an Edit deny over the kept-out path.
+     Edit or Write (every path), a file-tool rule written /x (relative to the settings file's folder: in the
+     user settings ~/.claude/x, per Claude Code's permissions page; this check does not resolve the form), an
+     Edit(~user/x) or sandbox entry naming another user's home, an added directory written relative, an
+     entry that is not a string. Each is reported as EXPOSED, naming the rule and that it lives in the user
+     settings, with the reason. Its place is unknown, so it may lie inside a deny, and no deny clears it;
+     only a bare rule, which allows every path and so is broader than any deny, is dropped where a deny for
+     its source covers every kept-out path. The remedy is to write it as a ~/ or // path.
      KEYS THAT OPEN EVERY PATH, each its own EXPOSED line when present in the user settings and a keptOut row
      exists, whatever else clears: sandbox.filesystem.default "allow", sandbox.filesystem.disabled true,
      sandbox.enabled false, permissions.defaultMode "bypassPermissions".
@@ -97,6 +102,9 @@ import re
 import shutil
 import subprocess
 import sys
+
+# Loading fleet-canonicals for its matcher would otherwise write a __pycache__ directory beside it.
+sys.dont_write_bytecode = True
 
 ARRAYS = {
     "write": ("filesystem", "allowWrite"),
@@ -305,15 +313,17 @@ def other_home(e):
 ALLOWS_EVERY_PATH = "allows every path"
 ANOTHER_HOME = "names another user's home, which this check cannot resolve"
 CWD = "is relative to the working directory"
-ONE_SLASH = ("starts with one slash, which one reading takes from the settings file's folder and another from the "
-             "project root, and neither is confirmed")
+NOT_A_STRING = "is not a path string"
+ONE_SLASH = ("starts with one slash, so it is relative to the settings file's folder (in the user settings "
+             "~/.claude/x, per Claude Code's permissions page), a form this check does not resolve")
 
 
 def edit_place(arg):
     """(absolute path, None) for the argument of a file-tool rule such as Edit(...), or (None, why) when this
     check cannot resolve it: //x is absolute and ~/x under home. An empty argument allows every path; /x is
-    relative to a folder that is not confirmed (ONE_SLASH); ~user/x is another user's home; a bare or ./
-    argument is relative to the working directory, which a check cannot know."""
+    relative to the settings file's folder, ~/.claude/x in the user settings (ONE_SLASH), a form this check
+    leaves unresolved; ~user/x is another user's home; a bare or ./ argument is relative to the working
+    directory, which a check cannot know."""
     e = arg.strip()
     if not e:
         return None, ALLOWS_EVERY_PATH
@@ -368,7 +378,7 @@ def write_roots(settings, a):
                 continue  # an empty entry names no path, as fleet-canonicals reads it
             if not isinstance(e, str):
                 if into is grants:
-                    unresolved.append((src, json.dumps(e), "is not a path string"))
+                    unresolved.append((src, json.dumps(e), NOT_A_STRING))
             elif other_home(e):
                 if into is grants:
                     unresolved.append((src, e, ANOTHER_HOME))
@@ -401,7 +411,7 @@ def write_roots(settings, a):
             grants.append(("permissions.additionalDirectories", e, place, any(ch in place for ch in fc.GLOB_CHARS)))
         else:
             unresolved.append(("permissions.additionalDirectories", e if isinstance(e, str) else json.dumps(e),
-                               ANOTHER_HOME if isinstance(e, str) and other_home(e) else CWD))
+                               NOT_A_STRING if not isinstance(e, str) else ANOTHER_HOME if other_home(e) else CWD))
     return grants, sb_denies, edit_denies, unresolved
 
 
@@ -411,10 +421,26 @@ def reaches(fc, entry, is_glob, path):
     return fc.write_reach((entry, None, is_glob), (path, None, False)) is not None
 
 
+def real_forms(fc, place, is_glob):
+    """The component lists PLACE stands for: the matcher's place_forms (as written, and resolved when the path
+    or a glob's literal prefix exists), and for a literal path that does not exist, the real path of its deepest
+    existing parent too (os.path.realpath)."""
+    out = fc.place_forms(place, is_glob)
+    if not is_glob and os.path.realpath(place) != place:
+        out = out + fc.place_forms(os.path.realpath(place), False)
+    return out
+
+
+def at_or_above(fc, entry, is_glob, path):
+    """True when ENTRY (an absolute path, or a glob) equals the literal PATH or lies above it, in any pairing of
+    their forms (real_forms)."""
+    ws = real_forms(fc, entry, is_glob)
+    return any(fc.glob_matches(w, l[:k]) for w in ws for l in real_forms(fc, path, False) for k in range(len(l) + 1))
+
+
 def denies_all(fc, entry, path):
     """True when the literal deny path ENTRY equals PATH or lies above it, so nothing at or under PATH is writable."""
-    ls = fc.place_forms(path, False)
-    return any(fc.glob_matches(w, l[:k]) for w in fc.place_forms(entry, False) for l in ls for k in range(len(l) + 1))
+    return at_or_above(fc, entry, False, path)
 
 
 OPENS_EVERY_PATH = (  # (keys, value that opens every path, what it says)
@@ -450,23 +476,28 @@ def exposed(a, rows, settings):
         forms = [path] + ([os.path.realpath(path)] if os.path.realpath(path) != path else [])
         # An Edit(...) deny clears a hit from every source, since Claude Code also merges it into denyWrite. A
         # sandbox denyWrite clears allowWrite hits only: an Edit allow rule or an added directory reaches the
-        # path through the file tools, which obey permission rules and not denyWrite.
-        if any(denies_all(fc, e, path) for _, e in edit_denies):
-            continue
-        sandbox_denied = any(denies_all(fc, e, path) for _, e in sb_denies)
+        # path through the file tools, which obey permission rules and not denyWrite. A deny counts here only
+        # when it covers the whole path, compared in every form of the path.
+        edit_cover = [e for _, e in edit_denies if any(denies_all(fc, e, f) for f in forms)]
+        sb_cover = [e for _, e in sb_denies if any(denies_all(fc, e, f) for f in forms)]
 
-        def live(src):
-            return not (sandbox_denied and src == ALLOW_WRITE)
+        def cleared(src, entry, is_glob):
+            """A covering deny for SRC clears the hit only from an entry equal to the deny or broader than it. An
+            entry strictly inside the deny stays a hit: the worst-case reading, in which Claude Code honors an
+            allow inside a deny for writes. ENTRY None is a bare rule, which allows every path."""
+            covering = edit_cover + (sb_cover if src == ALLOW_WRITE else [])
+            return any(entry is None or at_or_above(fc, entry, is_glob, d) for d in covering)
 
         for u in unresolved:
-            if live(u[0]):
+            # Its place is unknown, so it may lie inside a deny; only a bare rule is broader than every deny.
+            if not (u[2] == ALLOWS_EVERY_PATH and cleared(u[0], None, False)):
                 unresolved_rows.setdefault(u, []).extend(rs)
         hits = [(src, raw) for src, raw, e, g in grants
-                if live(src) and any(reaches(fc, e, g, f) for f in forms)]
+                if any(reaches(fc, e, g, f) for f in forms) and not cleared(src, e, g)]
         # An in-session row of the base's data that reaches the path grants it to every session once applied
         # (an allowWrite entry, so a covering denyWrite clears it too); it is reported before the apply as well.
         row_hits = [o for o in in_session
-                    if live(ALLOW_WRITE) and any(reaches(fc, place(o), False, f) for f in forms)]
+                    if any(reaches(fc, place(o), False, f) for f in forms) and not cleared(ALLOW_WRITE, place(o), False)]
         if hits or row_hits:
             fixes, held = [], []
             if hits:
@@ -493,9 +524,8 @@ def exposed(a, rows, settings):
             if r["value"] not in paths:
                 paths.append(r["value"])
         lines.append("EXPOSED  %s %s in the user settings %s %s and cannot be resolved here, so it may reach a path kept "
-                     "out of sessions (%s); write it as a ~/ or // path, or put an Edit(...) deny over the kept-out "
-                     "path, written as a // or ~/ literal path (a trailing /** is fine), which clears every source"
-                     % (src, raw, at, why, ", ".join(paths)))
+                     "out of sessions (%s); write it as a ~/ or // path, because a deny clears only an entry equal to it "
+                     "or broader, and this entry's place is unknown" % (src, raw, at, why, ", ".join(paths)))
     for keys, bad, what in OPENS_EVERY_PATH:
         if dig(settings, keys) == bad and type(dig(settings, keys)) is type(bad):
             lines.append("EXPOSED  %s in the user settings %s, which opens every path to sessions, the kept-out path(s) "

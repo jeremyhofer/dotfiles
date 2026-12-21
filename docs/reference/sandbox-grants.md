@@ -152,14 +152,14 @@ sandbox-grants list --all
   row of the base's data that reaches a kept-out path is reported too, before the apply and after it,
   because a path cannot be both granted to sessions and kept out of them. A sandbox entry written relative
   is relative to the settings file's folder (`~/.claude` for the user settings); `~/` is home; `/x` and
-  `//x` are absolute. In a file-tool rule `//x` is absolute and `/x` is unresolved (below). An empty
-  `allowWrite` entry names no path and is skipped. A glob is matched component by component with `fleet-canonicals`' matcher
+  `//x` are absolute. A file-tool rule reads them differently: `//x` is absolute, and `/x` is relative to
+  the settings file's folder, which this check does not resolve (below). An empty `allowWrite` entry names
+  no path and is skipped. A glob is matched component by component with `fleet-canonicals`' matcher
   (`*`, `?`, `[...]`, `{a,b}` within a component, `**` across components; a trailing `/**` is the folder
   before it, as on Linux), so `~/.local/state/claude-*` does not reach `~/.local/state/local-context-sync`
   and `~/.local/state/*` does. Both sides are compared as written and with symlinks resolved. A kept-out
   path that does not exist yet is also compared through the real path of its deepest existing parent, so a
-  symlinked `~/.local/state` is followed. The tool
-  loads the matcher from the `fleet-canonicals` file next to it (or on `PATH`), and does not copy it.
+  symlinked `~/.local/state` is followed. The tool loads the matcher from the `fleet-canonicals` file next to it (or on `PATH`), and does not copy it.
 
   **What clears a path, by the source of the hit.** A `sandbox.filesystem.denyWrite` entry clears the
   `allowWrite` hits only: the file tools (Edit, Write, MultiEdit, NotebookEdit) obey permission rules and
@@ -170,18 +170,26 @@ sandbox-grants list --all
   `~/.local/state/local-*` clears nothing. An Edit deny is written as `Edit(//abs/path/**)` or
   `Edit(~/path)`. Only an `Edit(...)` deny clears: Claude Code applies an Edit rule to every tool that
   edits files, so a deny for `Write`, `MultiEdit` or `NotebookEdit` alone leaves the other tools open and
-  clears nothing.
+  clears nothing. A deny and a kept-out path are compared as written and through the real path of their
+  deepest existing parent, so a deny written through a symlink's real path clears too.
+
+  A deny clears a hit only from an entry equal to the deny or broader than it. An entry strictly inside
+  the deny stays a hit: `denyWrite` of `~/.local/state` does not clear an `allowWrite` of
+  `~/.local/state/local-context-sync`. This is the worst-case reading, and it is provisional. Claude Code's
+  permissions page says an allow rule cannot carve an exception out of a deny rule. This check does not
+  rely on that for writes: if Claude Code honors an allow inside a deny, the entry opens the path. The
+  reading can only over-report; to clear such a line, remove or narrow the entry.
 
   **Unresolved forms.** A file-tool rule written bare or with `./`, a relative added directory (both depend
   on the working directory), a bare `Edit` or `Write` (every path), a file-tool rule written `/x`, an
   `Edit(~user/x)` or sandbox entry naming another user's home, and an entry that is not a string cannot
-  be resolved here. A rule written `/x` is read against the settings file's folder by one reading and
-  against the project root by another, and Claude Code's behavior has not been confirmed for either, so
-  the check names it rather than pick one that could hide a hit. Each is reported as its own
-  `EXPOSED` line, naming the rule, the user settings file it lives in and the reason, and is not passed as
-  safe. These lines show while any kept-out path is not cleared for that rule's source: an `Edit(...)` deny
-  over every kept-out path drops them, and a `denyWrite` drops only an unresolved `allowWrite` entry. To
-  clear one, write it as a `~/` or `//` path, or put an `Edit(...)` deny over the kept-out path.
+  be resolved here. A file-tool rule written `/x` is relative to the settings file's folder: Claude Code's
+  permissions page says that in the user settings `/x` is `~/.claude/x`. The check reports the form
+  rather than resolve it, so it is written as the path it means. Each is reported as its own `EXPOSED`
+  line, naming the rule, the user settings file it lives in and the reason, and is not passed as safe.
+  Its place is unknown, so it may lie inside a deny, and no deny clears it. The one exception is a bare
+  rule, which allows every path and so is broader than any deny: a deny for its source over every
+  kept-out path drops it. To clear one, write it as a `~/` or `//` path.
 
   **Keys that open every path.** When a `keptOut` row exists, each of these in the user settings is its own
   `EXPOSED` line, whatever else clears: `sandbox.filesystem.default` set to `"allow"`,

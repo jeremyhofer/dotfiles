@@ -123,10 +123,14 @@ path is reported too. A relative sandbox entry is read against the settings file
 path of its deepest existing parent, so a symlinked parent is followed. A hit is cleared by its source: a
 `sandbox.filesystem.denyWrite` entry clears `allowWrite` hits only, and an `Edit(...)` deny in
 `permissions.deny` clears hits from every source; a deny clears only when its path is literal, or literal
-with a trailing `/**`, so a deny with any other wildcard clears nothing. A form it cannot resolve (a
-file-tool rule written bare, with `./` or with one leading slash `/x`, `Edit(~user/x)`, a relative added
-directory) is reported as its own EXPOSED line, naming the rule and the settings file, while a kept-out
-path remains that the form's source is not cleared for. Each key that opens every path is its own EXPOSED
+with a trailing `/**`, so a deny with any other wildcard clears nothing. A deny clears a hit only from an
+entry equal to it or broader: an entry strictly inside the deny stays a hit. That is the worst-case
+reading, provisional, and it can only over-report. A deny is compared as written and through the real
+path of a symlinked parent. A form it cannot resolve (a file-tool rule written bare, with `./` or with
+one leading slash `/x`, which in the user settings is `~/.claude/x`; `Edit(~user/x)`; a relative added
+directory; an entry that is not a string) is reported as its own EXPOSED line, naming the rule and the
+settings file. Its place is unknown, so no deny clears it, except a bare rule, which a deny for its source
+over every kept-out path drops. Each key that opens every path is its own EXPOSED
 line too: `sandbox.enabled` false, `sandbox.filesystem.default` "allow", `sandbox.filesystem.disabled`
 true, `permissions.defaultMode` "bypassPermissions". Globs are matched with `fleet-canonicals`' matcher,
 which the tool loads from that file; when that file is missing or does not load, the other lines still

@@ -22,8 +22,9 @@
 # keptOut (optional, true or false; absent is false): true on a write row that no session may hold a
 # write entry over, such as a record a tool keeps for itself. Only a row with inSession = false can
 # carry it. `sandbox-grants check` reports (EXPOSED) a user-settings write entry that equals, lies
-# above or lies inside such a path, unless a literal deny over it clears that entry's source (docs/reference/sandbox-grants.md). A row
-# without keptOut is never reported, whatever its inSession. The JSON copy carries the field.
+# above or lies inside such a path, unless a literal deny over it clears that entry's source and the
+# entry is not strictly inside the deny (docs/reference/sandbox-grants.md). A row without keptOut is
+# never reported, whatever its inSession. The JSON copy carries the field.
 #
 # WHY HERE AND NOT IN A DOMAIN'S FRAGMENT. A tool shipped by this base must work in a sandboxed
 # session on every machine, whatever its private layer declares. And the user settings are the

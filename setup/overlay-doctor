@@ -1361,6 +1361,10 @@ def tier_g():
         elif rc == 1:
             n = sum(1 for ln in lines_of(o) if re.match(r"(MISSING|NO DIR|INERT|EXPOSED)", ln))
             note("advisory    Tier G: %d sandbox-grant finding(s); run `sandbox-grants check` for each" % n)
+        elif "kept-out check could not run" in o:
+            # Exit 2 also when the matcher it loads from fleet-canonicals is missing or broken.
+            note("advisory    Tier G: the sandbox-grants kept-out check could not run, because fleet-canonicals "
+                 "is missing or does not load (exit %d); run `sandbox-grants check` by hand" % rc)
         else:
             note("advisory    Tier G: sandbox-grants check could not read its inputs (exit %d); "
                  "run it by hand" % rc)
