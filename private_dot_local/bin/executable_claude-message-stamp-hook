@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """claude-message-stamp-hook -- a Claude Code PreToolUse hook on SendMessage that refuses a message
-whose first line holds a time ahead of the local clock.
+whose first line holds a time up to 60 minutes ahead of the local clock.
 
 USAGE (wired by the base's dot_claude/modify_settings.json.tmpl, matcher "SendMessage"):
 
@@ -10,26 +10,32 @@ The hook's JSON input arrives on stdin.
 
 WHY. A session types a time into its messages from memory, which tends to run a few minutes ahead of
 the clock, and a record copied from such a time dates a fact before it happened. A written rule does
-not stop it, so the send itself is refused. The refusal says to take the time out, since the
-receiver's hook prints the arrival time, and to put a time that belongs to an event below the first
-line.
+not stop it, so the send itself is refused. The refusal says to take out the time being written, and
+to move any other time, such as an event's, below the first line.
 
-WHICH TIME IS JUDGED. The first HH:MM on the message's first line. A later one on that line, and any
-below it, is not judged. A first line with none passes. So an event's time on the first line ("the
-job runs at 17:00") is judged too, and belongs on a later line.
+WHICH TIME IS JUDGED. Only the first HH:MM on the message's first line. A later one on that line, and
+any below it, is not judged. A first line with none passes. So an event's time up to an hour away
+("the job runs at 13:00", sent at 12:30) is refused too, and belongs on a later line.
 
 HH:MM is two digits each, 00:00 to 23:59. These are not times and are skipped, so that the next
 real one on the line is judged: an hour or minute out of range (25:99); HH:MM:SS; a decimal
 (13:45.5); and anything a letter, digit or underscore touches, or a colon or period leads (a
-file:line reference, a ratio such as 16:9, 13:45Z, which is another zone's clock, or 1:45pm).
+file:line reference, a ratio such as 16:9).
 
-THE CLOCK. A time at the current minute or before passes; a later one is refused. The time carries
-no date, so around midnight:
+A doubtful time lets the whole message through:
 
-  * over 12 hours ahead is read as the day before: 23:59 sent at 00:01 passes;
-  * over 12 hours behind, and up to 60 minutes ahead once the next day is counted, is read as
-    tomorrow's and refused: 00:01 sent at 23:59 is two minutes ahead. The window is narrow so that
-    a morning time named in the evening ("08:00", sent at 23:00) is not refused as nine hours ahead.
+  * a date beside it, before or after: 2026-12-20, "Dec 20", "20 December", a weekday,
+    "yesterday", "tomorrow";
+  * a zone beside it: UTC, GMT, Z, an offset such as +01:00, a common abbreviation such as EST or
+    CET, "Pacific". In a range ("13:00-14:00 UTC") the zone after the end covers the start. A range
+    ending in an hour from 01 to 12 on the hour or half ("09:00-10:00") reads as an offset;
+  * am or pm after an hour outside 1 to 12, or only after the end of a range.
+
+Otherwise "01:45 pm" is read as 13:45.
+
+THE CLOCK. A time 1 to 60 minutes ahead of the current minute is refused; every other passes. This
+holds across midnight: 00:01 sent at 23:59 is two minutes ahead. The window is narrow so that a true
+time further off ("runs at 17:00", last night's 23:10, "port 22:22") is not refused.
 
 CLAUDE_MESSAGE_STAMP_NOW=HH:MM replaces the clock (the tests' override); any other value is ignored.
 
@@ -51,10 +57,32 @@ import sys
 from datetime import datetime
 
 DAY = 24 * 60
-HALF_DAY = 12 * 60
-TOMORROW_WINDOW = 60
+WINDOW = 60
+BESIDE = 80  # characters read on each side of a time; a bound keeps a long line fast
 TIME = r"([01][0-9]|2[0-3]):([0-5][0-9])"
-STAMP = re.compile(r"(?<![\w:.])" + TIME + r"(?!\w|[:.][0-9])")
+ISO_T = r"(?<=[0-9]{4}-[0-9]{2}-[0-9]{2}T)"
+STAMP = re.compile(r"(?:(?<![\w:.])|" + ISO_T + ")" + TIME + r"(?![0-9]|[:.][0-9])")
+
+MONTH = (r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?"
+         r"|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)")
+DAY_OF_MONTH = r"[0-9]{1,2}(?:st|nd|rd|th)?"  # codespell:ignore nd
+DATE = (r"(?i:\b(?:[0-9]{4}[-/][0-9]{2}[-/][0-9]{2}"
+        r"|" + MONTH + r"\.? " + DAY_OF_MONTH + r"(?:,? [0-9]{4})?"
+        r"|" + DAY_OF_MONTH + " " + MONTH + r"\.?(?:,? [0-9]{4})?"
+        r"|yesterday|tomorrow|(?:mon|tues|wednes|thurs|fri|satur|sun)day|mon|tue|thu|fri)(?:(?=T\Z|T[0-9])|(?![a-z0-9])))")
+ZONE = (r"(?:(?i:utc|gmt)(?:[+-][0-9]{1,2}(?::?[0-9]{2})?)?|[ECMP][SD]?T|AK[SD]T|HST|BST|CET|CEST"
+        r"|EET|EEST|WET|WEST|IST|JST|KST|HKT|AEST|AEDT|ACST|ACDT|AWST|NZST|NZDT"  # codespell:ignore ist
+        r"|Eastern|Central|Mountain|Pacific)(?!\w)")
+OFFSET = r"(?:\+(?:0[0-9]|1[0-4])(?::?[0-5][0-9])?|-(?:0[1-9]|1[0-2])(?::?(?:00|30))?)(?![\w:])"
+MERIDIEM = r"\s*([ap])\.?m(?!\w)\.?"
+RANGE_END = r"\s*(?:-|–|\bto\b)\s*[0-9]{1,2}(?::[0-9]{2})?"
+
+DATED_OR_ZONED_BEFORE = re.compile(r"(?:" + DATE + r"|\b" + ZONE + r")[\s,:(*`\[]*(?:T|at\s+)?[*`]*$")
+DATED_OR_ZONED_AFTER = re.compile(
+    r"[*`)\]]*(?:" + MERIDIEM + r")?(?:" + RANGE_END + r")?"
+    r"(?:\s*\(?\s*(?:Z(?!\w)|" + ZONE + r")|\s?" + OFFSET + r"|[\s,(]*(?:on\s+)?" + DATE + r")")
+AM_PM = re.compile(MERIDIEM, re.IGNORECASE)
+RANGE_AM_PM = re.compile(RANGE_END + MERIDIEM, re.IGNORECASE)
 
 
 def now_minutes():
@@ -65,11 +93,26 @@ def now_minutes():
     return now.hour * 60 + now.minute
 
 
-def is_ahead(stamp, now):
-    delta = stamp - now
-    if delta > 0:
-        return delta <= HALF_DAY
-    return delta < -HALF_DAY and delta + DAY <= TOMORROW_WINDOW
+def first_time(line):
+    """(minutes, text as written) of the line's first time; None if it has none or is in doubt."""
+    for found in STAMP.finditer(line):
+        before = line[max(0, found.start() - BESIDE):found.start()]
+        after = line[found.end():found.end() + BESIDE]
+        if DATED_OR_ZONED_BEFORE.search(before) or DATED_OR_ZONED_AFTER.match(after):
+            return None
+        hour, minute, end = int(found[1]), int(found[2]), found.end()
+        half = AM_PM.match(after)
+        if half:
+            if not 1 <= hour <= 12:
+                return None
+            hour = hour % 12 + (12 if half[1].lower() == "p" else 0)
+            end += half.end()
+        elif re.match(r"\w", after):
+            continue
+        elif RANGE_AM_PM.match(after):
+            return None
+        return hour * 60 + minute, line[found.start():end]
+    return None
 
 
 def refusal(data):
@@ -77,15 +120,17 @@ def refusal(data):
     if data.get("tool_name") != "SendMessage":
         return None
     message = data["tool_input"]["message"]
-    found = STAMP.search(message.split("\n", 1)[0])
+    found = first_time(message.split("\n", 1)[0])
     if not found:
         return None
+    stamp, written = found
     now = now_minutes()
-    if not is_ahead(int(found[1]) * 60 + int(found[2]), now):
+    if not 0 < (stamp - now) % DAY <= WINDOW:
         return None
-    return (f"Refused: this message's first line holds {found[0]}, later than the clock's "
-            f"{now // 60:02d}:{now % 60:02d}. Take the time out: the receiver's hook prints the "
-            "arrival time. A time that belongs to an event goes below the first line.")
+    return (f"Refused: this message's first line holds {written}, later than this machine's clock "
+            f"({now // 60:02d}:{now % 60:02d}). If it is the time you are writing, take it out: a "
+            "typed time is often wrong. If it is anything else, such as an event's time, move it "
+            "below the first line.")
 
 
 def main():

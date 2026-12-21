@@ -79,7 +79,7 @@ what it is for. **Before using one, read its `--help`**, or its entry in
   `claude-mask-sweep` (stale sandbox placeholder files) · `pre-commit-sandbox-sync` (in a session,
   copy the installed `pre-commit` hooks into the session's own hook folder) · `install-claude-plugins` ·
   `claude-dispatch-hook` (refuses a dispatch naming no model, or Fable without its opt-in, or with `--order` no "Done when") ·
-  `claude-message-stamp-hook` (refuses a message whose first line holds a time ahead of the clock) ·
+  `claude-message-stamp-hook` (refuses a message when the first time on its first line is 1 to 60 minutes ahead of the clock) ·
   `claude-writing-hook` (shows a session the writing report on a markdown file it wrote) ·
   `claude-worklog-hook` (dispatch and work-note log) · `claude-worktree-hook` (worktree command
   guard) · `claude-mise-path-hook` (mise's shims first in a session) · `mise-fixture-guard` (refuses a session's mise run in a test fixture that would write the real state) · `claude-scratch-hook` (scratch-tree tidying) · `skill-externals-sync` (pinned external

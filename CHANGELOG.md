@@ -75,13 +75,16 @@ file is there. The case's script changed, so its recorded reds no longer count: 
 
 ---
 
-## 2026-12-21 (claude-message-stamp-hook: a time ahead of the clock on a message's first line is refused; nothing to do)
+## 2026-12-21 (claude-message-stamp-hook: a time up to 60 minutes ahead on a message's first line is refused; nothing to do)
 
 No private-layer change. The base now wires a `PreToolUse` hook on `SendMessage`,
-`claude-message-stamp-hook`, in every session. It refuses a message whose first line holds an `HH:MM`
-later than the local clock's minute. The refusal says to take the time out, since the receiver's hook
-prints the arrival time. A time that belongs to an event goes below the first line, which is not
-judged. A first line with no time passes.
+`claude-message-stamp-hook`. It does not run where managed settings set `allowManagedHooksOnly: true`.
+It judges only the first `HH:MM` on a message's first line. It refuses one that is 1 to 60 minutes
+ahead of the local clock, by day and across midnight. A time with a date or a zone beside it passes,
+and `01:45 pm` is read as 13:45.
+
+The refusal says to take out the time being written, and to move any
+other time, such as an event's, below the first line.
 
 ## 2026-12-21 (a follow no longer acts on a handoff that is being restaged, and three park rules; nothing to do)
 
