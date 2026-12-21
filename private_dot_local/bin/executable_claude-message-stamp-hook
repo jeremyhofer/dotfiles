@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+"""claude-message-stamp-hook -- a Claude Code PreToolUse hook on SendMessage that refuses a message
+whose time stamp is ahead of the local clock.
+
+USAGE (wired by the base's dot_claude/modify_settings.json.tmpl, matcher "SendMessage"):
+
+  claude-message-stamp-hook
+
+The hook's JSON input arrives on stdin.
+
+WHY. A session stamps its messages with a time typed from memory, which tends to run a few minutes
+ahead of the clock, and a record copied from such a stamp dates a fact before it happened. A written
+rule does not stop it, so the send itself is refused.
+
+WHICH TIME IS JUDGED. The first HH:MM on the message's first line: the sender's own stamp. A later
+one on that line, and any below it, is quoted and not judged. A first line with none passes. So a
+time on the first line that is no stamp ("the job runs at 17:00") is judged as one, and belongs on a
+later line.
+
+HH:MM is two digits each, 00:00 to 23:59. These are not times and are skipped, so that the next
+real one on the line is judged: an hour or minute out of range (25:99); HH:MM:SS; a decimal
+(13:45.5); and anything a letter, digit or underscore touches, or a colon or period leads (a
+file:line reference, a ratio such as 16:9, 13:45Z, which is another zone's clock, or 1:45pm).
+
+THE CLOCK. A stamp at the current minute or before passes; a later one is refused. A stamp carries
+no date, so around midnight:
+
+  * over 12 hours ahead is read as the day before: 23:59 sent at 00:01 passes;
+  * over 12 hours behind, and up to 60 minutes ahead once the next day is counted, is read as
+    tomorrow's and refused: 00:01 sent at 23:59 is two minutes ahead. The window is narrow so that
+    a morning time named in the evening ("08:00", sent at 23:00) is not refused as nine hours ahead.
+
+CLAUDE_MESSAGE_STAMP_NOW=HH:MM replaces the clock (the tests' override); any other value is ignored.
+
+It refuses and never rewrites. It reads the message and the clock, and writes no file.
+
+NOT RUN UNDER allowManagedHooksOnly. Where managed settings set `allowManagedHooksOnly: true` (a
+managed work machine can), Claude Code runs only the hooks the managed settings declare, so nothing
+is checked there.
+
+FAIL OPEN. It always exits 0. Another tool, input it cannot read, a `message` that is not text or
+any internal error: it prints nothing, and the call goes.
+
+Stdlib only, Python 3.9 or later. Tests: tests/test-claude-message-stamp-hook.py.
+"""
+import json
+import os
+import re
+import sys
+from datetime import datetime
+
+DAY = 24 * 60
+HALF_DAY = 12 * 60
+TOMORROW_WINDOW = 60
+TIME = r"([01][0-9]|2[0-3]):([0-5][0-9])"
+STAMP = re.compile(r"(?<![\w:.])" + TIME + r"(?!\w|[:.][0-9])")
+
+
+def now_minutes():
+    fixed = re.fullmatch(TIME, os.environ.get("CLAUDE_MESSAGE_STAMP_NOW", ""))
+    if fixed:
+        return int(fixed[1]) * 60 + int(fixed[2])
+    now = datetime.now()
+    return now.hour * 60 + now.minute
+
+
+def is_ahead(stamp, now):
+    delta = stamp - now
+    if delta > 0:
+        return delta <= HALF_DAY
+    return delta < -HALF_DAY and delta + DAY <= TOMORROW_WINDOW
+
+
+def refusal(data):
+    """The reason to refuse this call, or None to let it go."""
+    if data.get("tool_name") != "SendMessage":
+        return None
+    message = data["tool_input"]["message"]
+    found = STAMP.search(message.split("\n", 1)[0])
+    if not found:
+        return None
+    now = now_minutes()
+    if not is_ahead(int(found[1]) * 60 + int(found[2]), now):
+        return None
+    return (f"Refused: this message's first line is stamped {found[0]}, and the clock says "
+            f"{now // 60:02d}:{now % 60:02d}. Run `date +%H:%M` just before the send and stamp "
+            "from it. A time that is not this message's stamp goes below the first line.")
+
+
+def main():
+    reason = refusal(json.load(sys.stdin))
+    if reason:
+        print(json.dumps({"hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": reason,
+        }}))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception:  # fail open: a hook that breaks a send is worse than one that misses a case
+        pass
+    sys.exit(0)

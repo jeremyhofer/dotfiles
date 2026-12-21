@@ -15,8 +15,8 @@
 # TWO LAYERS OF DECLARED KEYS, merged in order, the later winning:
 #
 #   1. The base block below: preferences true on any machine (editor mode, UI, the status line),
-#      and the hooks of the tools this base ships (claude-worktree-hook, and claude-mise-path-hook
-#      where miseActive is set; see each script's header).
+#      and the hooks of the tools this base ships (claude-worktree-hook, claude-message-stamp-hook,
+#      and claude-mise-path-hook where miseActive is set; see each script's header).
 #   2. The domain's fragment: an executable at ~/.dotlocal/claude/settings-declared (or
 #      $CLAUDE_SETTINGS_FRAGMENT) that prints {"declared": {...}, "retiredHooks": [...]} (and
 #      optionally "ensureAllow" and "retiredEnv", below). A private
@@ -229,6 +229,10 @@ base=$(cat <<EOF
       {
         "matcher": "Bash",
         "hooks": [ { "command": "${HOME}/.local/bin/claude-worktree-hook bash", "type": "command" } ]
+      },
+      {
+        "matcher": "SendMessage",
+        "hooks": [ { "command": "${HOME}/.local/bin/claude-message-stamp-hook", "type": "command" } ]
       }
     ],
     "SubagentStart": [

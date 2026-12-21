@@ -166,6 +166,7 @@ test-claude-usage-override.py       private_dot_local/bin/executable_claude-usag
 test-claude-worklog-hook.sh         private_dot_local/bin/executable_claude-worklog-hook
 test-claude-mise-path-hook.py       private_dot_local/bin/executable_claude-mise-path-hook
 test-mise-fixture-guard.py          private_dot_local/libexec/executable_mise-fixture-guard private_dot_local/bin/executable_claude-mise-path-hook
+test-claude-message-stamp-hook.py   private_dot_local/bin/executable_claude-message-stamp-hook dot_claude/modify_settings.json.tmpl
 test-claude-worktree-hook.sh        private_dot_local/bin/executable_claude-worktree-hook
 test-comment-lint.sh                private_dot_local/bin/executable_comment-lint
 test-repo-hygiene.sh                private_dot_local/bin/executable_comment-lint .chezmoiignore package.json package-lock.json nx.json mise.toml
