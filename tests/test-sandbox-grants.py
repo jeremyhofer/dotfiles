@@ -629,6 +629,101 @@ def test_a_deny_written_through_the_real_path_of_a_symlinked_parent_clears(tmp_p
     assert p.returncode == 0 and "EXPOSED" not in p.stdout, p.stdout + p.stderr
 
 
+# A glob entry is cleared only when no match of it that reaches the kept-out path lies strictly inside the deny.
+# Kept out: ~/.local/state/d/data, under a deny of ~/.local/state/d; or the deny's own path, ~/.local/state/d.
+DEEP = [row("a", "write", "~/.local/state/a"), row("d", "write", "~/.local/state/d/data", False, True)]
+
+
+def deep_settings(grants=DEEP, allow=(), allow_write=(), deny_write=(), deny=()):
+    s = with_permissions(grants=grants, allow=allow, allow_write=allow_write, deny_write=deny_write)
+    if deny:
+        s.setdefault("permissions", {})["deny"] = list(deny)
+    return s
+
+
+@pytest.mark.parametrize("grants,kw", [
+    (DEEP, dict(allow=["Edit(~/.local/state/{d,d/data})"], deny=["Edit(~/.local/state/d)"])),
+    (DEEP, dict(allow=["Edit(~/.local/state/**/*)"], deny=["Edit(~/.local/state/d)"])),
+    (DEEP, dict(allow=["Edit(~/.local/state/**/d*)"], deny=["Edit(~/.local/state/d)"])),
+    (DEEP, dict(allow_write=["~/.local/state/{d,d/data}"], deny_write=["~/.local/state/d"])),
+    (DEEP, dict(allow=["Edit(~/.local/state/d/*)"], deny=["Edit(~/.local/state/d)"])),
+    (GRANTS, dict(allow=["Edit(~/.local/state/{d,d/x})"], deny=["Edit(~/.local/state/d)"])),
+], ids=["brace-alternative-inside", "mid-path-double-star", "mid-path-double-star-prefix", "allow-write-brace",
+        "star-below-the-deny", "brace-at-the-deny"])
+def test_a_glob_with_a_match_strictly_inside_the_deny_stays_a_hit(tmp_path, grants, kw):
+    p = Machine(tmp_path, grants=grants, settings=deep_settings(grants=grants, **kw)).check()
+    lines = [x for x in p.stdout.splitlines() if x.startswith("EXPOSED")]
+    assert p.returncode == 1 and len(lines) == 1, p.stdout + p.stderr
+
+
+@pytest.mark.parametrize("grants,entry", [(DEEP, "~/.local/state/*"), (DEEP, "~/.local/state/**"), (GRANTS, "~/.local/state/*"),
+                                          (GRANTS, "~/.local/state/**"), (DEEP, "~/.local/state/{d,d/other}"),
+                                          (DEEP, "~/.local/state/{d/**,x}"), (DEEP, "~/.local/*")],
+                         ids=["star", "double-star", "star-at-the-deny", "double-star-at-the-deny", "brace-alternative-elsewhere",
+                              "brace-subtree", "star-above"])
+@pytest.mark.parametrize("source", ["edit", "allow-write"])
+def test_a_glob_whose_reaching_matches_are_at_or_above_the_deny_is_cleared(tmp_path, grants, entry, source):
+    if source == "edit":
+        s = deep_settings(grants=grants, allow=["Edit(%s)" % entry], deny=["Edit(~/.local/state/d)"])
+    else:
+        s = deep_settings(grants=grants, allow_write=[entry], deny_write=["~/.local/state/d"])
+    p = Machine(tmp_path, grants=grants, settings=s).check()
+    assert p.returncode == 0 and "EXPOSED" not in p.stdout, p.stdout + p.stderr
+
+
+# An entry is resolved through the real path of its deepest existing parent, as a kept-out path is, so a
+# symlinked folder in the entry is followed before the folder under it exists.
+@pytest.mark.parametrize("kw", [dict(allow=["Edit(~/lnk/d/**)"]), dict(allow_write=["~/lnk/d"])], ids=["edit", "allow-write"])
+def test_an_entry_through_a_symlink_is_resolved_before_its_folder_exists(tmp_path, kw):
+    m = Machine(tmp_path)
+    (m.home / "lnk").symlink_to(m.home / ".local/state")
+    assert not (m.home / ".local/state/d").exists()
+    m.settings.write_text(json.dumps(with_permissions(**kw)))
+    p = m.check()
+    assert p.returncode == 1 and "EXPOSED" in p.stdout, p.stdout + p.stderr
+
+
+# A deny clears an entry only when the entry is at or above it both as written and resolved: ~/a/b/up is ~/a,
+# so the entry ~/a/b, above the deny as written, lies strictly inside it once resolved.
+def test_an_entry_inside_the_deny_once_resolved_stays_a_hit(tmp_path):
+    grants = [row("a", "write", "~/.local/state/a"), row("r", "write", "~/a/b/rec", False, True)]
+    m = Machine(tmp_path, grants=grants, settings=deep_settings(grants=grants, allow=["Edit(~/a/b)"], deny=["Edit(~/a/b/up)"]))
+    (m.home / "a/b").mkdir(parents=True)
+    (m.home / "a/b/up").symlink_to(m.home / "a")
+    p = m.check()
+    assert p.returncode == 1 and "EXPOSED" in p.stdout, p.stdout + p.stderr
+
+
+# A deny covers a kept-out path only when it covers the path's real path: a deny of ~/x does not cover ~/x/link/data
+# when ~/x/link leads to ~/elsewhere, since a write through the link lands outside the deny.
+@pytest.mark.parametrize("kind", ["edit-deny", "denyWrite"])
+def test_a_deny_that_covers_the_path_only_by_a_symlinked_name_clears_nothing(tmp_path, kind):
+    grants = [row("a", "write", "~/.local/state/a"), row("r", "write", "~/x/link/data", False, True)]
+    if kind == "edit-deny":
+        s = deep_settings(grants=grants, allow=["Edit(~/*)"], deny=["Edit(~/x)"])
+    else:
+        s = deep_settings(grants=grants, allow_write=["~/*"], deny_write=["~/x"])
+    m = Machine(tmp_path, grants=grants, settings=s)
+    (m.home / "x").mkdir()
+    (m.home / "elsewhere").mkdir()
+    (m.home / "x/link").symlink_to(m.home / "elsewhere")
+    p = m.check()
+    assert p.returncode == 1 and "EXPOSED" in p.stdout, p.stdout + p.stderr
+
+
+# An in-session row of the base's data is an allowWrite entry once applied, so a denyWrite equal to it or under it
+# clears it; one strictly inside the deny stays a hit (test_an_in_session_row_strictly_inside_a_deny_write_stays_a_hit).
+@pytest.mark.parametrize("value", ["~/.local/state/d", "~/.local/state"])
+def test_an_in_session_row_equal_to_or_broader_than_a_deny_write_is_cleared(tmp_path, value):
+    grants = GRANTS + [row("e", "write", value)]
+    s = settings_for(grants)
+    s["sandbox"]["filesystem"]["denyWrite"] = ["~/.local/state/d"]
+    m = Machine(tmp_path, grants=grants, settings=s)
+    (m.home / ".local/state/d").mkdir()
+    p = m.check()
+    assert p.returncode == 0 and "EXPOSED" not in p.stdout, p.stdout + p.stderr
+
+
 def test_an_added_directory_that_is_not_a_string_is_reported_as_invalid(tmp_path):
     p = Machine(tmp_path, settings=with_permissions(dirs=[7])).check()
     line = next(x for x in p.stdout.splitlines() if x.startswith("EXPOSED"))
@@ -770,6 +865,22 @@ def test_an_unresolved_line_names_the_rule_where_it_lives_and_the_remedy(tmp_pat
     line = next(x for x in p.stdout.splitlines() if x.startswith("EXPOSED"))
     assert "permissions.allow Edit(*.md)" in line and "user settings" in line and "~/" in line, line
     assert "~/.local/state/d" in line and "a deny clears only an entry equal to it or broader" in line, line
+
+
+@pytest.mark.parametrize("kw,says,not_says", [
+    (dict(allow=["Edit"]), ["an Edit(...) deny over every kept-out path drops it", "narrow it"], ["unplaced"]),
+    (dict(allow=["Write()"]), ["an Edit(...) deny over every kept-out path drops it", "narrow it"], ["unplaced"]),
+    (dict(dirs=[7]), ["remove it", "path string"], ["unplaced", "deny over every kept-out path"]),
+    (dict(allow=["Edit(/x/**)"]), ["write it as a ~/ or // path", "unplaced", "does not resolve yet"],
+     ["deny over every kept-out path"]),
+], ids=["bare-edit", "bare-write", "not-a-string", "one-slash"])
+def test_the_remedy_of_an_unresolved_line_fits_its_case(tmp_path, kw, says, not_says):
+    line = next(x for x in Machine(tmp_path, settings=with_permissions(**kw)).check().stdout.splitlines()
+                if x.startswith("EXPOSED"))
+    for part in says:
+        assert part in line, (part, line)
+    for part in not_says:
+        assert part not in line, (part, line)
 
 
 @pytest.mark.parametrize("arg", ["Edit(~root/x)", "Edit(~jo/.local/state/d)"])

@@ -119,19 +119,23 @@ nothing). The check reports each kept-out path once, naming every row and every 
 entry, a `permissions.allow` rule for a file tool (`Edit`, `Write`, `MultiEdit`, `NotebookEdit`) or a
 `permissions.additionalDirectories` entry. An in-session row of the base's data that reaches a kept-out
 path is reported too. A relative sandbox entry is read against the settings file's folder, and an empty
-`allowWrite` entry is skipped. A kept-out path that does not exist yet is also matched through the real
-path of its deepest existing parent, so a symlinked parent is followed. A hit is cleared by its source: a
-`sandbox.filesystem.denyWrite` entry clears `allowWrite` hits only, and an `Edit(...)` deny in
-`permissions.deny` clears hits from every source; a deny clears only when its path is literal, or literal
-with a trailing `/**`, so a deny with any other wildcard clears nothing. A deny clears a hit only from an
-entry equal to it or broader: an entry strictly inside the deny stays a hit. That is the worst-case
-reading, provisional, and it can only over-report. A deny is compared as written and through the real
-path of a symlinked parent. Some forms cannot be resolved: a file-tool rule written bare, with `./` or
+`allowWrite` entry is skipped. A kept-out path and each write entry are also matched through the real
+path of their deepest existing parent, so a symlinked parent is followed before the folder under it
+exists. A hit is cleared by its source: a `sandbox.filesystem.denyWrite` entry clears `allowWrite` hits
+only, and an `Edit(...)` deny in `permissions.deny` clears hits from every source. A deny clears only
+when its path is literal, or literal with a trailing `/**`, so a deny with any other wildcard clears
+nothing. A deny covers a kept-out path only when it lies at or above the path's real path, so a deny over
+a name that a symlink inside it leads out of clears nothing. A deny clears a hit only from an entry equal
+to it or broader, both as written and resolved: an entry strictly inside the deny stays a hit. A glob
+clears only when no match of it that reaches the kept-out path lies strictly inside the deny, each
+`{a,b}` alternative judged alone. So `~/.local/state/**` and `~/.local/state/*` clear under a deny of
+`~/.local/state/d`, and `~/.local/state/**/*` does not. That is the worst-case reading, provisional, and
+it can only over-report. Some forms cannot be resolved: a file-tool rule written bare, with `./` or
 with one leading slash `/x` (in the user settings `~/.claude/x`), `Edit(~user/x)`, a relative added
-directory, an entry that is not a string. Each is its own EXPOSED line, naming the rule and the settings
-file. Its place is unknown, so no deny clears it. A bare rule is the exception: a deny for its source over
-every kept-out path drops it. Each key that opens every path is its own EXPOSED
-line too: `sandbox.enabled` false, `sandbox.filesystem.default` "allow", `sandbox.filesystem.disabled`
+directory, an entry that is not a string. Each is its own EXPOSED line, naming the rule, the settings
+file and a remedy that fits its case. The check does not resolve these forms yet, so no deny clears one.
+A bare rule is the exception: an `Edit(...)` deny over every kept-out path drops it. Each key that
+opens every path is its own EXPOSED line too: `sandbox.enabled` false, `sandbox.filesystem.default` "allow", `sandbox.filesystem.disabled`
 true, `permissions.defaultMode` "bypassPermissions". Globs are matched with `fleet-canonicals`' matcher,
 which the tool loads from that file; when that file is missing or does not load, the other lines still
 print and the check exits 2. It does not read `sandbox.excludedCommands`, `sandbox.allowUnsandboxedCommands`,

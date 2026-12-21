@@ -25,28 +25,36 @@ the rows to ~/.local/share/dotfiles/sandbox-grants.json, which this tool reads. 
      uses as write roots. An in-session write row of the base's data that reaches a kept-out path is reported
      too, before the apply as after it. A path is resolved as Claude Code reads it: ~/ is home, // or / an
      absolute path, and a sandbox entry written relative is relative to the settings file's folder. An empty
-     allowWrite entry names no path and is skipped. A kept-out path is compared as written and, where a
-     parent on the way is a symlink, through the real path of its deepest existing parent.
+     allowWrite entry names no path and is skipped. A kept-out path and each write entry are compared as
+     written and, where a parent on the way is a symlink, through the real path of the deepest existing parent
+     (for a glob, of its literal prefix), so a symlinked folder is followed before the folder under it exists.
      CLEARING, by the source of the hit. A sandbox.filesystem.denyWrite entry clears the hits from
      allowWrite only; the file tools obey permission rules, not denyWrite, so a file-tool allow rule or an
      added directory stays a hit. An Edit(...) deny rule in permissions.deny clears the hits from every
      source, since Claude Code applies an Edit rule to every tool that edits files and also merges it into
-     denyWrite; a deny for Write, MultiEdit or NotebookEdit alone clears nothing. A deny clears only when it
-     equals the path or lies above it and its path is literal, or literal with only a trailing /** (the same
-     folder); any other wildcard in a deny clears nothing, because on Linux no other wildcard works in
-     denyWrite. And a deny clears a hit only from an entry equal to the deny or broader than it: an entry
-     strictly inside the deny stays a hit. This is the worst-case reading (provisional; it can only
-     over-report): if Claude Code honors an allow inside a deny for writes, that entry opens the path. Both
-     the deny and the path are compared as written and through the real path of their deepest existing
-     parent, so a deny written through a symlink's real path clears too.
+     denyWrite; a deny for Write, MultiEdit or NotebookEdit alone clears nothing. A deny clears only when its
+     path is literal, or literal with only a trailing /** (the same folder), because on Linux no other
+     wildcard works in denyWrite; and only when, as written or resolved, it equals the kept-out path's real
+     path or lies above it. A deny over a name that a symlink inside it leads out of does not cover the place
+     a write through that name lands, so it clears nothing. A deny clears a hit only from an entry equal to
+     the deny or broader than it: an entry strictly inside the deny stays a hit. This is the worst-case
+     reading (provisional; it can only over-report): if Claude Code honors an allow inside a deny for writes,
+     that entry opens the path. So the entry must lie at or above the deny both as written and resolved, and
+     a glob clears only when no match of it that reaches the kept-out path lies strictly inside the deny:
+     each {a,b} alternative that reaches the path is judged alone; a trailing /** is a grant of the folder
+     before it and clears when that folder is at or above the deny; ~/top/* clears under a deny of
+     ~/top/d, since its only match that reaches a path there is the deny itself; a mid-path ** or a
+     wildcard component followed by more components that can reach inside the deny stays a hit.
      UNRESOLVED forms: a file-tool rule written bare or with ./ (relative to the working directory), a bare
      Edit or Write (every path), a file-tool rule written /x (relative to the settings file's folder: in the
-     user settings ~/.claude/x, per Claude Code's permissions page; this check does not resolve the form), an
-     Edit(~user/x) or sandbox entry naming another user's home, an added directory written relative, an
-     entry that is not a string. Each is reported as EXPOSED, naming the rule and that it lives in the user
-     settings, with the reason. Its place is unknown, so it may lie inside a deny, and no deny clears it;
-     only a bare rule, which allows every path and so is broader than any deny, is dropped where a deny for
-     its source covers every kept-out path. The remedy is to write it as a ~/ or // path.
+     user settings ~/.claude/x, per Claude Code's permissions page), an Edit(~user/x) or sandbox entry naming
+     another user's home, an added directory written relative, an entry that is not a string. Each is
+     reported as EXPOSED, naming the rule and that it lives in the user settings, with the reason. The check
+     does not resolve these forms yet, so it treats each as unplaced, and no deny clears it. A bare rule is
+     the one exception: it allows every path, so it is broader than any deny, and it is dropped where an
+     Edit(...) deny covers every kept-out path. The remedy the line gives fits its case: for a bare rule,
+     narrow it to a ~/ or // path or add that Edit deny; for an entry that is not a string, remove it or
+     replace it with a path string; for any other form, write it as a ~/ or // path.
      KEYS THAT OPEN EVERY PATH, each its own EXPOSED line when present in the user settings and a keptOut row
      exists, whatever else clears: sandbox.filesystem.default "allow", sandbox.filesystem.disabled true,
      sandbox.enabled false, permissions.defaultMode "bypassPermissions".
@@ -263,12 +271,12 @@ def repository_grants(data):
     return out
 
 
-MATCHER_NAMES = ("GLOB_CHARS", "FILE_TOOLS", "place_forms", "glob_matches", "write_reach")
+MATCHER_NAMES = ("GLOB_CHARS", "FILE_TOOLS", "brace_alts", "glob_consumes", "glob_matches")
 
 
 def load_matcher():
-    """fleet-canonicals' module, loaded from its file for its glob matcher (brace_alts, place_forms,
-    glob_consumes, glob_matches, write_reach) and its list of file tools (FILE_TOOLS), which this tool reuses
+    """fleet-canonicals' module, loaded from its file for its glob matcher (brace_alts, glob_consumes,
+    glob_matches) and its list of file tools (FILE_TOOLS), which this tool reuses
     and does not copy. The tool's own folder is tried first (the deployed name, then the checkout's
     executable_ one), then PATH. A file that is missing, fails to load or lacks one of MATCHER_NAMES is
     MatcherUnavailable, which stops the kept-out check only."""
@@ -315,7 +323,15 @@ ANOTHER_HOME = "names another user's home, which this check cannot resolve"
 CWD = "is relative to the working directory"
 NOT_A_STRING = "is not a path string"
 ONE_SLASH = ("starts with one slash, so it is relative to the settings file's folder (in the user settings "
-             "~/.claude/x, per Claude Code's permissions page), a form this check does not resolve")
+             "~/.claude/x, per Claude Code's permissions page), a form this check does not resolve yet")
+# The remedy an unresolved line prints, by its reason.
+PLACE_UNKNOWN = ("write it as a ~/ or // path, because a deny clears only an entry equal to it or broader, and this check "
+                 "treats this entry as unplaced, so no deny clears it")
+UNRESOLVED_REMEDY = {
+    ALLOWS_EVERY_PATH: ("narrow it to a ~/ or // path, or remove it; an Edit(...) deny over every kept-out path drops "
+                        "it, because a rule that allows every path is broader than that deny"),
+    NOT_A_STRING: "remove it, or replace it with a ~/ or // path string",
+}
 
 
 def edit_place(arg):
@@ -415,32 +431,89 @@ def write_roots(settings, a):
     return grants, sb_denies, edit_denies, unresolved
 
 
-def reaches(fc, entry, is_glob, path):
-    """True when the write entry ENTRY (an absolute path, or a glob) equals PATH, lies above it or lies
-    inside it: the matcher's write_reach, which compares as written and with symlinks resolved."""
-    return fc.write_reach((entry, None, is_glob), (path, None, False)) is not None
+def entry_alts(fc, place, is_glob):
+    """The alternatives an entry stands for, each a normalized absolute path: a glob's {a,b} groups expanded
+    (the matcher's brace_alts), and a trailing /** dropped from each, since on Linux the sandbox reads it as
+    the folder before it (a subtree grant from that folder)."""
+    def strip(t):
+        while is_glob and t.endswith("/**"):
+            t = t[:-3] or "/"
+        return t
+    return [strip(alt) for alt in (fc.brace_alts(strip(place)) if is_glob else [place])]
 
 
-def real_forms(fc, place, is_glob):
-    """The component lists PLACE stands for: the matcher's place_forms (as written, and resolved when the path
-    or a glob's literal prefix exists), and for a literal path that does not exist, the real path of its deepest
-    existing parent too (os.path.realpath)."""
-    out = fc.place_forms(place, is_glob)
-    if not is_glob and os.path.realpath(place) != place:
-        out = out + fc.place_forms(os.path.realpath(place), False)
+def real_forms(place, is_glob):
+    """The component lists one alternative PLACE stands for: as written, and through the real path of the deepest
+    existing parent of its literal prefix (os.path.realpath, which resolves every part that exists and keeps the
+    rest), so a symlink on the way is followed before the folder under it exists."""
+    comps = [c for c in place.split("/") if c]
+    k = 0
+    while is_glob and k < len(comps) and not any(ch in comps[k] for ch in "*?["):
+        k += 1
+    k = k if is_glob else len(comps)
+    out = [comps]
+    if k:
+        res = [c for c in os.path.realpath("/" + "/".join(comps[:k])).split("/") if c] + comps[k:]
+        if res != comps:
+            out.append(res)
     return out
 
 
-def at_or_above(fc, entry, is_glob, path):
-    """True when ENTRY (an absolute path, or a glob) equals the literal PATH or lies above it, in any pairing of
-    their forms (real_forms)."""
-    ws = real_forms(fc, entry, is_glob)
-    return any(fc.glob_matches(w, l[:k]) for w in ws for l in real_forms(fc, path, False) for k in range(len(l) + 1))
+def reach_form(fc, w, l):
+    """The pattern W (components) can match L, a path inside it, or a folder that holds it."""
+    return fc.glob_consumes(w, l) or any(fc.glob_matches(w, l[:k]) for k in range(len(l)))
 
 
-def denies_all(fc, entry, path):
-    """True when the literal deny path ENTRY equals PATH or lies above it, so nothing at or under PATH is writable."""
-    return at_or_above(fc, entry, False, path)
+def reaches(fc, entry, is_glob, path):
+    """True when the write entry ENTRY (an absolute path, or a glob) equals the literal PATH, lies above it or
+    lies inside it, in any pairing of their forms (real_forms)."""
+    ls = real_forms(path, False)
+    return any(reach_form(fc, w, l) for alt in entry_alts(fc, entry, is_glob) for w in real_forms(alt, is_glob) for l in ls)
+
+
+def matches_deeper(fc, w, base):
+    """W can match a path strictly inside BASE: a leading part of W matches BASE and the rest of W, or a `**`
+    that ends that part, matches at least one more component."""
+    return any(fc.glob_matches(w[:i], base) and (i < len(w) or (i and w[i - 1] == "**")) for i in range(len(w) + 1))
+
+
+def strictly_inside(fc, w, l, d):
+    """The pattern W has a match that reaches the kept-out path L (equals it, lies above it or inside it) and lies
+    strictly inside the deny D: a folder between D and L, or a path inside the deeper of the two."""
+    if l[:len(d)] == d:
+        return any(fc.glob_matches(w, l[:k]) for k in range(len(d) + 1, len(l) + 1)) or matches_deeper(fc, w, l)
+    return d[:len(l)] == l and matches_deeper(fc, w, d)
+
+
+def alt_clears(fc, ws, ls, deny):
+    """The alternative with forms WS, which reaches the kept-out path with forms LS, is cleared by the literal deny
+    DENY: it is at or above the deny in some pairing of forms, and in no pairing has it a match that reaches the
+    path and lies strictly inside the deny."""
+    ds = real_forms(deny, False)
+    return (any(fc.glob_matches(w, d[:k]) for w in ws for d in ds for k in range(len(d) + 1))
+            and not any(strictly_inside(fc, w, l, d) for w in ws for l in ls for d in ds))
+
+
+def cleared_by(fc, entry, is_glob, denies, path):
+    """True when the literal denies DENIES, each covering PATH, clear the hit from ENTRY: every alternative of
+    ENTRY that reaches PATH is cleared by one of them (alt_clears). So an entry above a deny as written but inside
+    it once resolved stays a hit, and so does a glob with a match below the deny (a mid-path `**`, or a wildcard
+    component followed by more); a subtree grant from a folder at or above the deny (a trailing `/**`) clears, as
+    does a `*` whose only reaching match is the deny itself."""
+    ls = real_forms(path, False)
+    for alt in entry_alts(fc, entry, is_glob):
+        ws = real_forms(alt, is_glob)
+        if any(reach_form(fc, w, l) for w in ws for l in ls) and not any(alt_clears(fc, ws, ls, d) for d in denies):
+            return False
+    return True
+
+
+def denies_all(fc, deny, path):
+    """True when the literal deny path DENY, as written or resolved, equals PATH's real path (the last of its
+    real_forms) or lies above it, so nothing at or under PATH is writable. PATH as written does not count: a deny
+    over a name that a symlink inside it leads out of does not cover the place a write through that name lands."""
+    real = real_forms(path, False)[-1]
+    return any(real[:len(d)] == d for d in real_forms(deny, False))
 
 
 OPENS_EVERY_PATH = (  # (keys, value that opens every path, what it says)
@@ -471,33 +544,33 @@ def exposed(a, rows, settings):
     in_session = [o for o in rows if o["kind"] == "write" and o["inSession"]]
     lines, unresolved_rows = [], {}
     for path, rs in groups.items():
-        # The path as written and, where a parent on the way is a symlink, through the deepest existing parent's
-        # real path (the matcher resolves a path only when the whole of it exists).
-        forms = [path] + ([os.path.realpath(path)] if os.path.realpath(path) != path else [])
         # An Edit(...) deny clears a hit from every source, since Claude Code also merges it into denyWrite. A
         # sandbox denyWrite clears allowWrite hits only: an Edit allow rule or an added directory reaches the
         # path through the file tools, which obey permission rules and not denyWrite. A deny counts here only
-        # when it covers the whole path, compared in every form of the path.
-        edit_cover = [e for _, e in edit_denies if any(denies_all(fc, e, f) for f in forms)]
-        sb_cover = [e for _, e in sb_denies if any(denies_all(fc, e, f) for f in forms)]
+        # when it covers the whole path, in some pairing of the forms of each (real_forms).
+        edit_cover = [e for _, e in edit_denies if denies_all(fc, e, path)]
+        sb_cover = [e for _, e in sb_denies if denies_all(fc, e, path)]
 
         def cleared(src, entry, is_glob):
-            """A covering deny for SRC clears the hit only from an entry equal to the deny or broader than it. An
-            entry strictly inside the deny stays a hit: the worst-case reading, in which Claude Code honors an
-            allow inside a deny for writes. ENTRY None is a bare rule, which allows every path."""
+            """The covering denies for SRC clear the hit only from an entry equal to a deny or broader than it, as
+            written and resolved (cleared_by). An entry strictly inside the deny stays a hit: the worst-case reading,
+            in which Claude Code honors an allow inside a deny for writes. ENTRY None is a bare rule, which allows
+            every path, so any covering deny clears it."""
             covering = edit_cover + (sb_cover if src == ALLOW_WRITE else [])
-            return any(entry is None or at_or_above(fc, entry, is_glob, d) for d in covering)
+            if entry is None:
+                return bool(covering)
+            return bool(covering) and cleared_by(fc, entry, is_glob, covering, path)
 
         for u in unresolved:
-            # Its place is unknown, so it may lie inside a deny; only a bare rule is broader than every deny.
+            # The check treats it as unplaced, so it may lie inside a deny; only a bare rule is broader than every deny.
             if not (u[2] == ALLOWS_EVERY_PATH and cleared(u[0], None, False)):
                 unresolved_rows.setdefault(u, []).extend(rs)
         hits = [(src, raw) for src, raw, e, g in grants
-                if any(reaches(fc, e, g, f) for f in forms) and not cleared(src, e, g)]
+                if reaches(fc, e, g, path) and not cleared(src, e, g)]
         # An in-session row of the base's data that reaches the path grants it to every session once applied
         # (an allowWrite entry, so a covering denyWrite clears it too); it is reported before the apply as well.
         row_hits = [o for o in in_session
-                    if any(reaches(fc, place(o), False, f) for f in forms) and not cleared(ALLOW_WRITE, place(o), False)]
+                    if reaches(fc, place(o), False, path) and not cleared(ALLOW_WRITE, place(o), False)]
         if hits or row_hits:
             fixes, held = [], []
             if hits:
@@ -524,8 +597,7 @@ def exposed(a, rows, settings):
             if r["value"] not in paths:
                 paths.append(r["value"])
         lines.append("EXPOSED  %s %s in the user settings %s %s and cannot be resolved here, so it may reach a path kept "
-                     "out of sessions (%s); write it as a ~/ or // path, because a deny clears only an entry equal to it "
-                     "or broader, and this entry's place is unknown" % (src, raw, at, why, ", ".join(paths)))
+                     "out of sessions (%s); %s" % (src, raw, at, why, ", ".join(paths), UNRESOLVED_REMEDY.get(why, PLACE_UNKNOWN)))
     for keys, bad, what in OPENS_EVERY_PATH:
         if dig(settings, keys) == bad and type(dig(settings, keys)) is type(bad):
             lines.append("EXPOSED  %s in the user settings %s, which opens every path to sessions, the kept-out path(s) "
