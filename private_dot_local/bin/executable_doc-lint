@@ -18,7 +18,8 @@ WHAT IT CHECKS
                     tracked here. A bare target that resolves from the repository root instead
                     is left to dangling-path. Skipped: URLs and other schemes, absolute and
                     home paths, placeholders, anchors, links inside code, links that climb out
-                    of the repository, and files under a frozen: prefix.
+                    of the repository, and files under a frozen: prefix. `memory-ptr` skips
+                    files under a frozen: prefix too.
     dangling-path   a repo-relative path cited in backticks or a markdown link that this
                     repository does not track. ADVISORY (low precision; see below).
     Enabled by the repository's config (CONFIG below), because each needs a vocabulary that
@@ -64,9 +65,10 @@ CONFIG
                                   the bare form is correct.
         id-prefixes: A B C        work-item prefixes whose slash/comma shorthand is reported.
         frozen: path/ other/      path prefixes exempt from the reference-form checks
-                                  (bare-adr, bare-adr-decision, id-shorthand) and from
-                                  broken-link: frozen snapshots record what was written at
-                                  the time, and a moved snapshot's relative links break.
+                                  (bare-adr, bare-adr-decision, id-shorthand), from
+                                  broken-link and from memory-ptr: frozen snapshots record
+                                  what was written at the time, a moved snapshot's relative
+                                  links break, and a memory pointer in one is history.
         ledger-sections: Name     heading texts (one word each, matched case-insensitively
                                   as the heading's first word) whose sections are LEDGERS of
                                   which memories were absorbed. There a memory slug is an
@@ -557,7 +559,7 @@ def check_file(text, rel, files, dirs, tops, cfg: Config):
 
         # Reads the RAW line: the live form puts backticks INSIDE the parens, so masking would
         # blank the slug. A match wholly inside one code span is a quotation, not a use.
-        if not ledger_level:
+        if not ledger_level and not frozen:
             slugs: dict[str, None] = {}
             for pat in (MEMORY_PTR, MEMORY_BARE, MEMORY_OPEN):
                 for m in pat.finditer(raw):

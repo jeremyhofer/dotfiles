@@ -13,6 +13,7 @@ parts are in `~/.config/handing-over-work/forms.json`, which the tools read.
 Work passes between sessions in five forms. Each has these parts, as headings, in this order.
 
 - **Order**, to a session or a subagent: Why, Done when, Limits, Entry.
+  Before an order runs on another machine or account, list what its answer may carry back, then check each item against the start file's private list.
 - **Plan**: Why, Done when, Left out, Steps.
 - **Report**: Result, Proof, Decisions made, Put off. The answer to a question needs only the first two.
 - **Review**: Verdict, Faults.
@@ -27,7 +28,7 @@ A part means the same in every form.
 - **Left out**: what the plan won't do.
 - **Steps**: in order, with who does each.
 - **Result**: what is true now, for each "done when".
-- **Proof**: what you ran or opened, and what happened.
+- **Proof**: what you ran or opened, and what happened. A report that names a mutant gives its file:line and the change it makes.
 - **Decisions made**: each choice that the order didn't settle, and why.
 - **Put off**: each thing left for later, why, and when it will be done.
 - **Verdict**: "done", "not done" or "can't tell" for each "done when", and what you saw.

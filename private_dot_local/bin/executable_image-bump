@@ -390,7 +390,8 @@ def load_descriptor(root, service):
     directory = os.path.join(root, service)
     path = os.path.join(directory, "image_bump.py")
     if not os.path.isfile(path):
-        raise DescriptorError(["no descriptor at %s" % path])
+        raise DescriptorError(["no descriptor at %s; pass --root DIR to point at a source tree "
+                               "that holds %s/image_bump.py" % (path, service)])
     spec = importlib.util.spec_from_file_location("image_bump_descriptor_" + service, path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

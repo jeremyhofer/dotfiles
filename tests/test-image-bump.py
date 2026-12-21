@@ -471,6 +471,13 @@ def test_validate_without_a_descriptor_is_refused(work, tool):
            label="no descriptor", stream="err")
 
 
+def test_the_no_descriptor_error_names_root_as_the_way_to_a_source_tree(work, tool):
+    (work / "root").mkdir()
+    expect(tool("validate", "absent", "--root", work / "root"), 4,
+           "pass --root DIR to point at a source tree", label="no descriptor names --root",
+           stream="err")
+
+
 def test_a_descriptor_raising_at_import_is_status_2_never_1(work, tool):
     (work / "root" / "boom").mkdir(parents=True)
     (work / "root" / "boom" / "image_bump.py").write_text('raise RuntimeError("boom")\n')
