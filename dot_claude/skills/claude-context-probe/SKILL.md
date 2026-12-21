@@ -156,7 +156,8 @@ and `opus[1m]`), so it costs a few model calls, billed wherever that machine's u
 Run it in an ordinary terminal, not inside an agent session, and run it at home first as the
 baseline to compare other machines against.
 
-Every row reads `yes`, `no`, or `INCONCLUSIVE (reason)`; the summary carries no paths, names or
+A row reads `yes`, `no`, or `INCONCLUSIVE (reason)`. But the `tool` rows read `present` or `absent`, and
+the `append-` rows can read `INVALID (...)`. The summary carries no paths, names or
 values, so it can be retyped. Every session it started is removed, even on failure.
 Read `references/fleet-checks.md` when you read what a row means: it has one row for each check.
 
@@ -167,7 +168,8 @@ at all, so the fleet checks need a terminal.
 
 A `no` on `bg-launch` makes the rows that need a session `INCONCLUSIVE`; it reads
 `no (exit N: <first line of the launch's stderr>)`. The exit status is non-zero unless every row
-before `tool` is `yes`, apart from the two informational `agents-` rows.
+before `tool` is `yes`, apart from the two informational `agents-` rows
+and a `respawn` that reads `INCONCLUSIVE (no pid ...)`.
 
 ## What it does not test
 

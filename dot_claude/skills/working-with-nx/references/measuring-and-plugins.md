@@ -1,5 +1,11 @@
 # Measuring Nx runs, and plugin and atomizer behavior
 
+Nearly every trap in this skill is the same shape: Nx does exactly what is declared, the declaration
+was not what the author believed, and nothing errors. The skill records what was read in the installed
+source or measured, so you can act on it instead of re-deriving it.
+
+Version caveat: Nx's internals move between majors.
+
 ## Timing a repeated edit
 
 **A repeated identical edit times the cache, not the work.** A timing scenario that writes the same
@@ -12,6 +18,11 @@ text each sample replays the first sample's result from the second on (3.6 to 3.
 (`nx/dist/src/tasks-runner/life-cycles/task-profiling-life-cycle.js:11`). A profile written into a
 path git does not ignore changes every whole-repository input and spoils the next warm run (4 cache
 hits against 12). Give a relative path inside an ignored directory.
+
+## Nested Nx in a profile
+
+That the outer process overwrites the inner run's per-task profile is how the single-invocation rule
+shows up when you measure.
 
 ## Splitting a cached test target
 

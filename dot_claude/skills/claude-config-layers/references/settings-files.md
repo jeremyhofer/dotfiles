@@ -2,7 +2,7 @@
 
 ## Why a settings file is merged, never overwritten
 
-This is not defensive style. A settings file can be clobbered exactly this way, destroying an
+Merging is not defensive style. A settings file can be clobbered by `printf >` or `cat >`, destroying an
 accreted permission allow-list, even in a session that has just read guidance telling it to merge.
 The allow-lists are the part that hurts: they are built up one grant at a time, they are not
 reproducible from anywhere, and nothing warns you they are gone.
@@ -38,6 +38,12 @@ the fragment's contract.
   rather than unioning them, so declaring it would silently discard every permission granted since
   the file was last captured.
 
+## The layers
+
+The managed file is root-owned, so a session cannot quietly change it. The committed project file
+holds reviewable declarations of intent. When an apply reverts a key named in the `declared` block,
+that is the script doing its job.
+
 ## The `/model` trap and the enforced default
 
 **Confirming a model pick in `/model` writes the `model` key into `~/.claude/settings.json` as the
@@ -69,6 +75,7 @@ unrecognized model**, so exit status is not a usable check. The rejection appear
 - **`.claude/settings.json`** — committed. Deliberate, project-wide, structural: hooks the project
   needs, a `worktree` policy, permissions that are a property of the project rather than of your
   machine. Being committed and reviewable is the point.
+- **`.claude/settings.local.json`** — per-session permission grants accumulate there, and it gets large.
 
 ## A hook that runs your own tools
 

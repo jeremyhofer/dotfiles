@@ -25,8 +25,10 @@ session in the repository, with nothing announcing it. Hence:
   the root's local file; move a leftover file's sandbox grants into the directory's declared file,
   then delete it. Permission rules are declarable only in a directory's file: an allow of a whole
   tool (`Bash`, `Bash(*)`) or of a protected directory is refused, and the root's file takes none,
-  since Claude Code saves approvals into those arrays. `apply` never removes a rule: removal is the
-  person's edit, and so is the choice to declare one, rule by rule.
+  since Claude Code saves approvals into those arrays. `apply` never removes a rule from the root's
+  local file: removal is the person's edit, and so is the choice to declare one, rule by rule. In a
+  directory's file, a declared permission array replaces the live one, so a rule added there by hand is
+  removed on the next apply.
 
 A repository whose only session starts at its root has one reader of that file, and none of this
 applies.

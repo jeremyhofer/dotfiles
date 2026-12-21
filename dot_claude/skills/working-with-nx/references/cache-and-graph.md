@@ -8,6 +8,14 @@ A checkout whose `node_modules` predates a lockfile bump runs the old Nx and sho
 behavior: one checkout ran 23.1.1 under a lockfile at 24.0.0 and kept a per-checkout cache until
 `npm ci` ran. Any "Nx does X" claim made from a stale install is a claim about the wrong version.
 
+## One cache for every worktree
+
+A second worktree of the same repository therefore starts warm: Nx 24 keeps one cache per workspace,
+at `~/.nx/<workspace id>/`.
+
+A `cacheDirectory` override switches the sharing off. Do not set one; the shared default is the
+point.
+
 ## The cache cap
 
 **Cap each workspace's cache in its own `nx.json` (`maxCacheSize`), and set no `NX_MAX_CACHE_SIZE`.**

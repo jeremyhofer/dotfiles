@@ -80,3 +80,13 @@ sandbox from 24.0.6** with `PrivateInstallRootError`. It installs under `~/.nx/t
 (`createInPrivateInstallRoot`, `nx/dist/src/utils/package-manager.js`; read, not measured here).
 Run it from a terminal, or set `NX_ALLOW_INSECURE_DIRECTORIES=true` on that one command: Nx then
 installs under `$TMPDIR`, which in a Claude Code session is a private directory only you can write.
+
+## `SANDBOX_RUNTIME` in the dotfiles base
+
+Every suite target there hashes that variable, so that a pass recorded inside a sandbox never replays
+in the terminal apply, where a suite can behave differently. The cache is shared by every checkout and
+worktree, so a sandboxed run without the variable writes an entry the terminal apply will trust.
+
+## A registry round trip
+
+The scratch consumer fetches third-party dependencies from the public registry.

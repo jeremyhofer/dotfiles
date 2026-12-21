@@ -10,6 +10,15 @@ missing input. Legacy mode also over-selects dependents, which costs time, not c
 reading of this from source once said the opposite; the rule above was planted and seen twice. Plant
 a change in a file the input list must cover before trusting a narrowed list.)
 
+## Two writers of one file
+
+Two writers make the cached output depend on run order, which is a correctness bug the cache hides.
+
+## Nx inside Nx
+
+A shell target that runs Nx inside Nx hides the real task graph from the profile, from `--graph` and
+from the cache view, and every process writes the same `NX_PROFILE` file.
+
 ## A committed file that a cached task writes
 
 **A committed file that a cached task writes is that task's output, never another target's plain

@@ -7,11 +7,9 @@ description: 'Use when running, configuring, profiling or timing tasks in an Nx 
 
 Nx is a build orchestrator: it reads a *task graph* (which target of which project runs, and what it
 depends on), hashes each task's declared *inputs*, and replays a stored result from its *cache* when
-the hash has been seen. Nearly every trap below is the same shape: Nx does exactly what is declared,
-the declaration was not what the author believed, and nothing errors. This skill records what was
-read in the installed source or measured, so you can act on it instead of re-deriving it.
+the hash has been seen.
 
-Version caveat: Nx's internals move between majors. The points are verified on **Nx 24.0.2** unless
+The points are verified on **Nx 24.0.2** unless
 a line says otherwise. Before believing any of them, check which Nx is actually installed (first
 section). Paths like `nx/dist/src/...` are inside `node_modules/nx`; read the file, not this skill,
 when the answer matters.
@@ -26,14 +24,13 @@ node -p "require('./node_modules/nx/package.json').version"
 
 A checkout whose `node_modules` predates a lockfile bump runs the old Nx and shows the old
 behavior. Any "Nx does X" claim made from a stale install is a claim about the wrong version.
-Read `references/cache-and-graph.md` when a checkout's Nx differs from its lockfile.
+Read `references/cache-and-graph.md` when a checkout's Nx differs from its lockfile, or a second worktree
+starts cold.
 
 **Nx 24 keeps one cache per workspace, shared by every checkout and worktree, at `~/.nx/<workspace
-id>/`** (`nx/dist/src/utils/cache-directory.js`). A second worktree of the same repository therefore
-starts warm. Two things switch the sharing off without telling you:
+id>/`** (`nx/dist/src/utils/cache-directory.js`). Two things switch the sharing off without telling you:
 
-- A `cacheDirectory` override in `nx.json` or the environment. Do not set one; the shared default is
-  the point.
+- A `cacheDirectory` override in `nx.json` or the environment. Do not set one.
 - A `~/.nx` Nx cannot write. It falls back to a per-checkout `.nx/cache`. In an agent sandbox this
   means the sandbox must grant write access to `~/.nx`; without the grant every checkout is cold and
   nothing says why.
@@ -45,8 +42,7 @@ database lists:** a cache directory without a row stays until `nx reset`.
 Read `references/cache-and-graph.md` when you set or size a cap, or when the cache outgrows it.
 
 **Claude Code sessions run Nx with no socket at all: `NX_DAEMON=false` and `NX_ISOLATE_PLUGINS=false`.**
-The dotfiles base sets both in each session's `~/.claude/settings.json` `env`. A terminal's Nx is
-untouched. Where the base's settings are not deployed, set both per command. The failures this
+The dotfiles base sets both in each session's `~/.claude/settings.json` `env`. Where the base's settings are not deployed, set both per command. The failures this
 avoids:
 
 - "Attempted to open socket that exceeds the maximum socket length": a fallback socket in a nested checkout.
@@ -68,7 +64,7 @@ too** ("UntrustedDataDirectoryError … is not safe to use: /tmp is owned by uid
   serve**, for example `$ws/.nx/cache`, ignored by the fixture's git.
 - Do not set `NX_ALLOW_INSECURE_DIRECTORIES=true` in a session's environment.
 - `nx migrate`, and anything else that installs packages to a temporary directory, fails in a
-  sandbox with `PrivateInstallRootError`. Run it from a terminal, or set
+  sandbox from 24.0.6 with `PrivateInstallRootError` (read, not measured here). Run it from a terminal, or set
   `NX_ALLOW_INSECURE_DIRECTORIES=true` on that one command.
 
 Read `references/sockets-and-sandbox.md` when Nx refuses a directory, or a tool cannot keep its
@@ -97,8 +93,8 @@ list must cover before trusting a narrowed list.
 Read `references/inputs-and-gates.md` when `affected` selects too little or too much.
 
 **One file has one writer.** No task writes or edits another task's output. When two tasks
-contribute to one file, each writes a fragment and a third task joins them. Two writers make the
-cached output depend on run order, which is a correctness bug the cache hides.
+contribute to one file, each writes a fragment and a third task joins them.
+Read `references/inputs-and-gates.md` before you let two tasks touch one file.
 
 **A committed file that a cached task writes is that task's output, never another target's plain
 input.** Leave the file out of the reader's plain globs and depend on the writer, so
@@ -115,7 +111,9 @@ Read `references/inputs-and-gates.md` when you carve such a project out.
 
 **An input list derived from what a test reaches must follow every import path the runner adds**
 (in Python, pytest's `pythonpath`). Plant a change in each module a target should not depend on,
-and in one it should, before trusting a derived list.
+and in one it should, before trusting a derived list. Import paths are not the whole list. A helper in
+another module's test directory can be reached yet sit outside the importer's inputs. A test that
+reads all source as text depends on every module.
 Read `references/inputs-and-gates.md` when you derive an input list from tests.
 
 **Read `verify-task-io` findings against a single-target differential before adding an input.**
@@ -123,17 +121,19 @@ Re-audit a target reported `UNREPRODUCED` (exit 2, untrusted, never ok) alone, o
 checkout, before acting on it.
 Read `references/inputs-and-gates.md` for `.venv/.lock` and harness-file findings.
 
+**Leave a target uncached only for a recorded reason.**
+
 **A repeated identical edit times the cache, not the work.** Vary the edit per timing sample.
 
 ## 3. Running gates
 
 A *gate* is one command that must pass before work lands (a lint, test and build run).
 
-**One Nx invocation per gate.** A shell target that runs Nx inside Nx hides the real task graph from
-the profile, from `--graph` and from the cache view, and every process writes the same `NX_PROFILE`
-file. Declare the targets with `dependsOn` edges and run them in one invocation.
+**One Nx invocation per gate.** Declare the targets with `dependsOn` edges and run them in one invocation.
+Read `references/inputs-and-gates.md` when a shell target runs Nx inside Nx.
 
-**`--nxBail` skips tasks not yet started; tasks already running finish.** The gate exits when the
+**`--nxBail` skips tasks not yet started; tasks already running finish** (Nx 23.1.1 and 24.0.2,
+`task-orchestrator.js`). The gate exits when the
 longest running task ends, not at the first failure. Do cheap file-local checks in an earlier tier,
 such as a commit hook, not behind a `dependsOn` edge.
 Read `references/inputs-and-gates.md` when you order a gate's tasks or set `"parallelism": false`.
@@ -149,12 +149,14 @@ every file fail ("Permission denied", a parse error on an empty file). Run such 
 worktree, where the files are real or absent.
 
 ## 4. Profiling and measuring
-**`NX_PROFILE` is joined to the workspace root even when given an absolute path.** Give a relative
-path inside an ignored directory.
+
+**`NX_PROFILE` is joined to the workspace root even when given an absolute path**
+(`task-profiling-life-cycle.js:11`). A profile in a path git does not ignore changes every
+whole-repository input and spoils the next warm run (fewer cache hits). Give a relative path inside
+an ignored directory.
 
 **Under nested Nx the outer process writes the profile last** (Nx 24 reads the variable in
-`run-command.js`) and overwrites the inner run's per-task profile. This is how the single-invocation
-rule shows up when you measure.
+`run-command.js`) and overwrites the inner run's per-task profile.
 
 **Splitting one cached test target into per-layer targets moves the cost; it does not only cut
 it.** Time both a top-layer and a bottom-layer edit against an adjacent control before landing a
@@ -164,7 +166,7 @@ split. Read `references/measuring-and-plugins.md` when you plan a split.
 flags the file.
 
 **Nx 24's task graph writes each dependency edge as an object, `{id, waitFor?, inputs?}`; Nx 23
-wrote the id string.** A tool that reads edges as ids crashes (Python) or silently finds no
+wrote the id string** (`create-task-graph.js:124-166`). A tool that reads edges as ids crashes (Python) or silently finds no
 dependencies (JavaScript). Read `edge.id` and accept both shapes.
 
 **Time one lane with `--excludeTaskDependencies`** and the lane run alone, or the time of the lanes
@@ -172,22 +174,25 @@ it depends on folds into it.
 
 **A one-spec timing run of a suite with a global coverage threshold exits non-zero on coverage
 alone.** Read the test summary, not the exit code. Measure coverage with the project's own options.
+
 **Check a lane's worker bound before crediting a change in file layout.**
 Read `references/measuring-and-plugins.md` when a coverage run or a lane's timing looks wrong.
 
 ## 5. Plugins and atomizers
 
 A *plugin* adds targets by inferring them from config files. An *atomizer* splits one target (all
-tests of a project) into one task per file, so a change reruns only the affected atoms.
+tests of a project) into one task per file, so a change reruns only the affected atoms. Every atom
+hashes the whole project root (read in 24.0.2): an edit inside the project reruns them all. Atomize only the critical
+path. The Vitest atomizer has no coverage merge.
 
-- The export is `createNodes`; `createNodesV2` is deprecated.
+- Nx 24: the export is `createNodes`; `createNodesV2` is deprecated.
 - A `{workspaceRoot}` token is refused inside a `run-commands` command string.
 - `tsc` copies no non-TypeScript file. A package that ships one needs a target that assembles it
   and a check that asserts it is in the output.
-- Atomizer overrides in `project.json` never reach the atoms. Configure atoms through
+- Read in 24.0.2: atomizer overrides in `project.json` never reach the atoms. Configure atoms through
   `targetDefaults` glob keys.
-- Plant a change to a generated input and confirm the atom reruns before relying on it: by default
-  an atom replays stale.
+- With the defaults, an atom replays stale after a generated input is regenerated (still in 24.0.2).
+  Plant a change to the generated file and confirm the atom reruns before relying on it.
 - `@nx/playwright` silently ignores a config not named `playwright.config.*` that sits beside
   `project.json`, and its atoms run every Playwright project.
 
@@ -197,16 +202,15 @@ edge, or atomize a target.
 ## 6. Sandboxes
 
 **A registry round trip (publish to a local registry, install back) needs the public registry in the
-command's allowed domains.** The scratch consumer fetches third-party dependencies from it. Without
+command's allowed domains.** Without
 the grant the sandbox proxy answers E403. That is an environment fault, not a defect in the package:
 stop and report the missing grant instead of retrying or routing around the proxy.
 
 **Never run Nx in the dotfiles base with `SANDBOX_RUNTIME` removed or changed** (`env -u
-SANDBOX_RUNTIME`, `SANDBOX_RUNTIME=`). Every suite target there hashes that variable, so that a pass
-recorded inside a sandbox never replays in the terminal apply, where a suite can behave differently.
-The cache is shared by every checkout and worktree, so a sandboxed run without the variable writes
-an entry the terminal apply will trust. If one was written, clear the cache with Nx's own
+SANDBOX_RUNTIME`, `SANDBOX_RUNTIME=`). A sandboxed run without it writes a cache
+entry the terminal apply will trust. If one was written, clear the cache with Nx's own
 `nx reset --onlyCache` in the base, never by deleting files under `~/.nx`.
+Read `references/sockets-and-sandbox.md` for why, and for what a registry round trip fetches.
 
 For the other sandbox cases in this skill, see the cache write grant (section 1) and placeholder
 dotfiles (section 3).

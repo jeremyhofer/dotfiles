@@ -9,13 +9,13 @@ description: 'Use when changing ANY Claude Code setting, permission, hook, plugi
 
 | Layer | Path | What belongs here |
 | --- | --- | --- |
-| **Managed** (root) | `/etc/claude-code/managed-settings.json` | machine-wide **enforcement**: safety hooks, the enforced model default. Root-owned, so a session cannot quietly change it. |
+| **Managed** (root) | `/etc/claude-code/managed-settings.json` | machine-wide **enforcement**: safety hooks, the enforced model default. |
 | **CLI flag** | `--model`, `--settings` | one session, deliberately different. Does **not** write anything back. |
-| **Project local** | `<repo>/.claude/settings.local.json` | per-machine, gitignored. Accreting permission grants live here. Read by every session in the repository, including one started in a subdirectory (§5a). |
-| **Project shared** | `<repo>/.claude/settings.json` | committed, structural, project-wide. Reviewable declarations of intent. |
+| **Project local** | `<repo>/.claude/settings.local.json` | per-machine, gitignored. Shared: §5a. |
+| **Project shared** | `<repo>/.claude/settings.json` | committed, structural, project-wide. |
 | **User** | `~/.claude/settings.json` | personal preferences across all projects. |
 
-Two consequences worth holding onto: **a `deny` rule at any layer wins** and cannot be loosened by a
+Two consequences: **a `deny` rule at any layer wins** and cannot be loosened by a
 lower one, and **`CLAUDE.md` is context, not enforcement** — anything that must be *obeyed* rather
 than merely known belongs in settings, a hook, or a managed rule, never in prose.
 
@@ -25,7 +25,7 @@ than merely known belongs in settings, a hook, or a managed rule, never in prose
 
 Read `references/settings-files.md` for what a blind overwrite has destroyed.
 
-Merging looks like this — read, transform, write, never truncate-then-write:
+Read, transform, write; never truncate-then-write:
 
 ```bash
 tmp=$(mktemp)
@@ -34,14 +34,14 @@ jq '.permissions.allow += ["Bash(foo:*)"]' ~/.claude/settings.json > "$tmp" && m
 
 ## 3. `~/.claude/settings.json` is managed, but only PARTIALLY
 
-The right way to manage it is as a chezmoi **`modify_` script** (`dot_claude/modify_settings.json.tmpl`
-in the chezmoi source), not as a normal managed file, because **Claude Code writes to this file at
-runtime**. The script enforces the declared keys and keeps everything else.
+It is a chezmoi **`modify_` script** (`dot_claude/modify_settings.json.tmpl`), because **Claude Code
+writes to this file at runtime**. The script enforces the declared keys and keeps everything else.
 
-**To make a preference apply on every machine:** set it however you like locally (`/config` is
-fine), then add the same key to the declared block of the `modify_` script and commit. A key not in
+**To make a preference apply on every machine:** set it locally, then
+add the same key to the declared block of the `modify_` script and commit. A key not in
 that block is local to this machine. Keys that belong to one domain (plugins, hooks, sandbox paths,
-permission rules) go in that domain's fragment, `~/.dotlocal/claude/settings-declared`.
+permission rules) go in that domain's fragment,
+`~/.dotlocal/claude/settings-declared`, a script. The `modify_` script runs it and merges it on top.
 
 **Two keys should deliberately NOT be declared:**
 
@@ -54,7 +54,9 @@ Read `references/settings-files.md` when you change the `modify_` script or its 
 ## 4. The `/model` trap, and how the default is enforced
 
 **Confirming a model pick in `/model` writes the `model` key into `~/.claude/settings.json` as the
-default for every session started afterwards — not just the one it was typed in.**
+default for every session started afterwards.**
+
+The fix is layered, and both halves matter:
 
 - **Enforced default** — `model` in the managed file, which outranks the user file.
 - **Per-session pinning** — every launch script passes `--model <alias>` explicitly. `--model` is
@@ -69,11 +71,13 @@ model value.
 ## 5. Repo-level settings: shared vs local
 
 - **`.claude/settings.json`** — committed. Deliberate, project-wide, structural.
-  **A hook that runs your own tools goes in the user layer** (§3), not the project's file. Exit 2
+  **A hook that runs your own tools, even one meant for a single project's sessions, goes in the
+  domain's fragment** (§3), not the project's file. It limits itself in the command: Claude Code sets
+  `CLAUDE_PROJECT_DIR` for every hook command. Exit 2
   from a `UserPromptSubmit` hook blocks the prompt, so end a user-layer one with `|| true` unless
   blocking is its purpose. Read `references/settings-files.md` when you wire such a hook.
 - **`.claude/settings.local.json`** — gitignored, per-machine. This is where per-session permission
-  grants accumulate, and it gets large. **Do not promote that accretion into the committed file.**
+  grants accumulate. **Do not promote that accretion into the committed file.**
 
 Widening what a repo's settings *permit* is a change to what every future session may do there.
 Treat it as needing explicit, fresh agreement for that specific edit — not inferred from an adjacent
@@ -89,7 +93,9 @@ v2.1.211 and later):
 - **A subdirectory session's own grants go only in `<directory>/.claude/settings.json`**, which the
   repository must gitignore (git commits that name by default). Never in the root's local file.
 - **The root's local file holds only what every session in the repository may have.**
-- `claude-project-settings apply` never removes a rule: a person does. See `references/subdirectory-sessions.md`.
+- `claude-project-settings apply` never removes a rule from the root's local file: a person does. In a
+  directory's `settings.json`, a declared permission array replaces the live one, so a hand-added
+  rule there is removed on the next apply.
 
 **Under an admin-required sandbox none of these files grants anything** (managed
 `sandbox.allowUnsandboxedCommands: false` or `sandbox.network.allowManagedDomainsOnly: true`; deny
@@ -100,8 +106,9 @@ Read `references/subdirectory-sessions.md` when a repository grant has no effect
 
 ## 5b. `CLAUDE.md` discovery walks to the filesystem root; the other layers do not
 
-`CLAUDE.md` loading walks up to `/` with **no `.git` boundary**; the other layers do not. On a
-managed machine, keep each repo self-contained as the fallback.
+The walk goes up to `/` with **no `.git` boundary**. A managed
+install may clamp this, so on a managed machine rely on inheritance first, and keep each repo
+self-contained as the fallback.
 Read `references/subdirectory-sessions.md` when a parent `CLAUDE.md` does or does not reach a repo.
 
 ## 6. When a setting does not take effect
@@ -114,12 +121,12 @@ Work down this list before concluding anything is broken:
    those only, the session that wrote the file does not benefit, so restart before concluding the
    file is wrong. `CLAUDE.md`, its imports and the memory index load only at session start.
 
-   The `env` keys: added or changed keys apply live in an ordinary running session. A removed key
-   can stay until a restart (§6a).
+   The `env` keys: added or changed keys apply live in an ordinary running session. Before build
+   2.1.329 it keeps a removed key until its next start; a background session keeps one until the
+   daemon restarts (§6a).
 2. **Is a higher layer overriding it?** Check managed first, then a CLI flag, then project-local.
-   A `deny` at any layer cannot be loosened lower down.
-3. **Did an apply revert it?** Only for keys named in the `declared` block — that is the script
-   doing its job. Change the declared value, not the deployed file.
+3. **Did an apply revert it?** Only for keys named in the `declared` block.
+   Change the declared value, not the deployed file.
 4. **Did you edit the deployed file instead of the source?** Edits to `~/.claude/...` are overwritten
    on the next apply. Edit the chezmoi source, then apply.
 
@@ -129,51 +136,48 @@ Work down this list before concluding anything is broken:
 restart the Claude daemon. Then that person must launch each background session fresh. Until then,
 a background session can run on the old value. Restarting the session alone does not help.
 
-A session must not run the step itself: the stop ends every background session. Hand the step to
-the person at the machine, to run after the apply has finished:
-
-1. Park each long-running session that can park. The stop ends them all, parked or not.
-2. At the machine itself, in a plain terminal outside any Claude session and not over SSH, run
-   `claude daemon stop --any`.
-3. Launch each background session fresh. Where it is a fleet seat that parked, run
-   `fleet-canonicals refresh <name>`. Where it is a seat that could not park, run
-   `fleet-canonicals resume <name>`.
+A session must not run the step itself. The stop ends every background session on the machine,
+parked or not. Hand the step to the person at the machine, to run after the apply has finished. They
+park each long-running session that can park. Then, at the machine, in a plain terminal outside any Claude
+session and not over SSH, they run `claude daemon stop --any`.
 
 The settings apply prints `modify_settings.json: Claude env keys removed` on stderr for the user
 settings file only. A key removed from managed settings, or from a session's launch settings file
 (`--settings`, `canonicalLaunchSettings`), prints no line and needs the same step by hand.
-Read `references/env-removal.md` when you hand over this step, or when an `env` change prints a line.
+Read `references/env-removal.md` before you hand over this step (it has the fleet seat
+commands), or when an `env` change prints a line.
 
 ## 7. `~/.claude.json` is the app's STATE file, not a settings layer: never write it
 
 **Do not write it, by hand or by script.** Read it for diagnosis; change behavior through a
 settings layer. **Workspace trust is granted only by accepting the prompt**: setting
-`hasTrustDialogAccepted` does not grant it. A `claude --bg` in an untrusted directory fails; the human owner runs
-`claude` once there and accepts. Trust is kept per path. Do not build tooling around it.
+`hasTrustDialogAccepted` does not grant it. Since a release around 2.1.277–2.1.280,
+`claude --bg` in an untrusted directory asks for trust, or exits when it cannot ask. The human owner
+runs `claude` once there and accepts. Trust is kept per path. Do not build tooling around it.
 Read `references/settings-files.md` when a background session will not start for lack of trust.
 
 ## 8. A denial is a decision: name the layer, report it, do not route around it
 
-Five things can refuse a tool call, and each is a setting someone chose. Say which one refused,
+Five things can refuse a tool call. Say which one refused,
 what you were trying to do, and who can change it; then stop, unless the refusal itself names a
 sanctioned next step.
 
 | You see | Which layer | What is sanctioned |
 | --- | --- | --- |
-| `Read-only file system` or `Operation not permitted` on a write | the Bash sandbox's filesystem allow-list | write in the working directory or `$TMPDIR`, or tell the person which path the work needs; for a path needed on every run, skill `sandbox-grants` |
-| `Permission denied` or `Not a directory` writing `.vscode`, `.idea`, `.mcp.json` or a `.claude/` settings file in the working directory | the sandbox's protected-path placeholders | build such a fixture under `$TMPDIR`; a file the checkout needs is the person's to create |
+| `Read-only file system` or `Operation not permitted` on a write | the Bash sandbox's filesystem allow-list | write where the session was given (such as the working directory or `$TMPDIR`), or tell the person which path the work needs; for a path needed on every run, skill `sandbox-grants` |
+| `Permission denied` or `Not a directory` writing `.vscode`, `.idea`, `.mcp.json` or a `.claude/` settings file in the working directory | the sandbox's protected-path placeholders: empty read-only files, untracked in `git status` (`.bashrc`, `.mcp.json`); never commit or delete one | build such a fixture under `$TMPDIR`; a file the checkout needs is the person's to create from a plain shell |
 | a `<sandbox_violations>` block naming a host | the sandbox's network proxy | in auto mode, re-run with that host in `allowed_domains`, when the task needs it; otherwise report |
-| npm's `ERESOLVE unable to resolve dependency tree` with a package `@undefined` | the sandbox's network proxy, not the dependency tree | read any `<sandbox_violations>` block first; re-run with `registry.npmjs.org` in `allowed_domains` |
+| a tool's own error that hides a refused fetch, such as npm's `ERESOLVE unable to resolve dependency tree` with a package `@undefined` | the sandbox's network proxy, not the dependency tree | read any `<sandbox_violations>` block first; then as the row above, with `registry.npmjs.org` |
 | `Permission to use … has been denied`, or a prompt the person declined | a `permissions.deny` rule, or the person | nothing: ask, naming the rule if you can see it |
 | `PreToolUse:… hook error:` with a reason | a hook (a shell or secret guard, say) | the alternative form the reason names, when your command really is that case |
 | `The user doesn't want to proceed`, or a refusal naming the risk (`Dangerous rm operation …`) | auto mode's permission check, or the person | rewrite the command so the risk is gone (§18 of `writing-zsh-commands` for `rm`), or ask |
 
-**What routing around looks like**, and why it is out: the same content sent through a different
+**What routing around looks like**: the same content sent through a different
 tool, another path to the same place, a broader permission requested to clear a narrow refusal.
 **When you believe a refusal is a false positive,** say so and propose a fix to the check, with the
 command that tripped it; the person or the check's owner decides.
 
-Changing what a layer allows is a settings change like any other: it belongs in the right layer (§1)
+A change to what a layer allows belongs in the right layer (§1)
 and, for permissions and the sandbox, needs the person's explicit yes for that change.
 
 **And a grant names a tool, never a shell.** A `sandbox.excludedCommands` entry or an allow rule
