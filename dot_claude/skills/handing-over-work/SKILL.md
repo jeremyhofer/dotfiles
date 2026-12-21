@@ -32,7 +32,7 @@ A part means the same in every form.
 - **Decisions made**: each choice that the order didn't settle, and why.
 - **Put off**: each thing left for later, why, and when it will be done.
 - **Verdict**: "done", "not done" or "can't tell" for each "done when", and what you saw.
-- **Faults**: the worst first, each with its place, what goes wrong, and how sure you are.
+- **Faults**: the worst first, each with its place, what goes wrong, and how sure you are. A report that names a mutant gives its file:line and the change it makes.
 - **What follows**: open it with `**What follows this park: (1) refresh now.**`. (1) is refresh now, (2) stop until a named time or event, (3) stop. A seat the human is working with writes `held: the human is working live with this seat` on that line. Skill `parking-and-handoff` has the rest.
 - **Read first**: the register entries to open, by id. With no register, the one committed file that holds the state.
 - **Next step**: the next thing to do in each of those entries.

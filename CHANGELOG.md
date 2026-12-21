@@ -263,19 +263,19 @@ unsearchable folders.
 
 ---
 
-## 2026-12-21 (five small fixes to agent texts and tools; no ACTION)
+## 2026-12-21 (five small fixes to agent texts and tools; nothing to do)
 
 Nothing here needs a step on an adopted machine. Each change reaches a machine at its next apply.
 
 - Skill `handing-over-work`: the order form says what to do before an order runs on another machine
   or account. List what its answer may carry back. Check each item against the start file's private
   list.
-- Skill `handing-over-work` and the `checker` agent: a report that names a mutant gives its file:line
-  and the change it makes. A reader then need not run the mutation pass again.
-- Agent `builder`: name the branch when the worktree is made, and rename none. A rename exits 128
-  where `.git/config` is read-only, though the rename lands.
+- Skill `handing-over-work` and the `checker` and `critic` agents: a report that names a mutant gives its
+  file:line and the change it makes. A reader then need not run the mutation pass again.
+- Agent `builder`: keep the branch the worktree came with, and rename none; the dispatcher names it
+  when it pushes. A rename exits 128 where `.git/config` is read-only, though the rename lands.
 - `image-bump`: the "no descriptor" error names `--root DIR` as the way to point at a source tree.
-  A descriptor that deploys to one machine only is not under the deployed `~/.dotlocal`.
+  A descriptor that deploys to one machine only is not under the deployed `~/.dotlocal` on any other machine.
 - `doc-lint`: `memory-ptr` is skipped in a file under a `frozen:` prefix, as `broken-link` is. A
   snapshot records what was written at the time, and a pointer in it is history. Outside a prefix
   nothing changes.

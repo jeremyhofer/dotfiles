@@ -12,14 +12,13 @@ WHAT IT CHECKS
     wikilink        `[[slug]]` — memory-store link syntax, which resolves inside a memory
                     store and nowhere else, so in a repository it points at nothing.
     memory-ptr      a `(memory some-slug)` or ``memory `some-slug` `` pointer — the prose form
-                    of the same defect.
+                    of the same defect. Skips files under a `frozen:` prefix.
     broken-link     an inline markdown link `[text](target)` whose relative target, resolved
                     from the citing file's own directory as a renderer resolves it, is not
                     tracked here. A bare target that resolves from the repository root instead
                     is left to dangling-path. Skipped: URLs and other schemes, absolute and
                     home paths, placeholders, anchors, links inside code, links that climb out
-                    of the repository, and files under a frozen: prefix. `memory-ptr` skips
-                    files under a frozen: prefix too.
+                    of the repository.
     dangling-path   a repo-relative path cited in backticks or a markdown link that this
                     repository does not track. ADVISORY (low precision; see below).
     Enabled by the repository's config (CONFIG below), because each needs a vocabulary that

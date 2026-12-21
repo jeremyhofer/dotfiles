@@ -18,6 +18,7 @@ an edge the page does not cover. Headings follow the page's. Path:
 
 - **Step 1, the worktree.** The primary checkout is the directory the declared launch starts in
   (`canonicalLaunchDir`). Never park from a worktree entered mid-session.
+- **A kept worktree.** Enter it by path (`EnterWorktree` with `path`) before you commit in it.
 - **Step 1, the audit's limit.** Under the Bash sandbox the PID namespace is isolated, so `ps` sees only
   the sandbox and a session cannot enumerate its own OS descendants.
 - **A watch promised to a peer** ("X is armed and I'll tell you the moment Y") outlives the session in
