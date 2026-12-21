@@ -346,7 +346,7 @@ def test_a_text_that_left_never_removes_a_tracked_file(e):
     assert (c / NAME).exists()
 
 
-def test_a_record_entry_whose_clone_is_gone_is_dropped(e):
+def test_a_record_entry_whose_clone_is_gone_is_kept(e):
     c = e.clone()
     t = e.text()
     assert e.run().returncode == 0
@@ -356,17 +356,17 @@ def test_a_record_entry_whose_clone_is_gone_is_dropped(e):
     t.unlink()
     r = e.run()
     assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
-    assert sha("rule one\n") not in "".join(p.read_text() for p in e.state.iterdir())
+    assert sha("rule one\n") in "".join(p.read_text() for p in e.state.iterdir())
 
 
-def test_a_record_entry_whose_file_is_gone_is_dropped(e):
+def test_a_record_entry_whose_file_is_gone_is_kept(e):
     c = e.clone()
     t = e.text()
     assert e.run().returncode == 0
     (c / NAME).unlink()
     t.unlink()
     assert e.run().returncode == 0
-    assert sha("rule one\n") not in "".join(p.read_text() for p in e.state.iterdir())
+    assert sha("rule one\n") in "".join(p.read_text() for p in e.state.iterdir())
 
 
 def test_a_file_made_by_hand_where_no_text_ever_was_is_not_touched(e):
@@ -796,7 +796,7 @@ def test_a_text_that_left_has_its_unchanged_file_removed_while_the_git_entry_is_
     assert r.returncode == 0, r.stderr
     assert "removed" in r.stdout and str(c) in r.stdout, r.stdout
     assert not (c / NAME).exists()
-    assert "w/repo/" + NAME not in (e.state / "record.json").read_text()
+    assert "w/repo/" + NAME in (e.state / "record.json").read_text()
 
 
 def test_a_text_that_left_leaves_an_edited_file_while_the_git_entry_is_absent(e):
@@ -1378,16 +1378,16 @@ def test_the_negation_check_ignores_a_global_ignore_file(e):
     assert "remove or change" not in out and "global-excludes" not in out
 
 
-def test_a_record_entry_whose_file_was_deleted_and_whose_clone_is_gone_is_pruned(e):
+def test_a_record_entry_whose_file_was_deleted_and_whose_clone_is_gone_is_kept(e):
     import shutil
     c = e.clone()
     e.text()
     assert e.run().returncode == 0
     (c / NAME).unlink()
-    shutil.rmtree(c / ".git")           # the text stays, the clone is gone, so only prune can drop the entry
+    shutil.rmtree(c / ".git")           # the text stays, the clone is gone: the run skips the entry and keeps it
     r = e.run()
     assert r.returncode == 0, r.stderr
-    assert "w/repo/" + NAME not in (e.state / "record.json").read_text()
+    assert "w/repo/" + NAME in (e.state / "record.json").read_text()
 
 
 def test_open_regular_does_not_block_on_a_pipe(e, monkeypatch):
@@ -1647,7 +1647,7 @@ def test_a_withdrawn_file_in_a_clone_without_search_permission_keeps_its_entry_a
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads any folder")
-def test_prune_keeps_the_entry_of_a_file_in_a_clone_without_search_permission_and_fails(e):
+def test_the_path_check_keeps_the_entry_of_a_file_in_a_clone_without_search_permission_and_fails(e):
     # The text stays; the clone cannot be looked into. The entry is kept and the run fails.
     c = e.clone()
     e.text()
@@ -1664,7 +1664,7 @@ def test_prune_keeps_the_entry_of_a_file_in_a_clone_without_search_permission_an
 
 
 def test_a_file_under_a_path_that_became_a_file_counts_as_gone(e):
-    # ENOTDIR is "gone" like ENOENT: the entry is dropped and the run passes.
+    # ENOTDIR is "gone" like ENOENT: the entry is kept and the run passes.
     c = e.clone()
     t = e.text()
     assert e.run().returncode == 0
@@ -1674,7 +1674,7 @@ def test_a_file_under_a_path_that_became_a_file_counts_as_gone(e):
     c.write_text("now a file\n")
     r = e.run()
     assert r.returncode == 0, r.stderr
-    assert "w/repo/" + NAME not in (e.state / "record.json").read_text()
+    assert "w/repo/" + NAME in (e.state / "record.json").read_text()
 
 
 def test_a_home_below_a_link_is_refused_for_a_git_entry_above_the_link_only(e):
@@ -2048,8 +2048,8 @@ def test_a_present_text_names_the_folder_that_lacks_search_permission(e, which):
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root searches any folder")
-def test_prune_names_the_folder_that_lacks_search_permission(e):
-    # A refused text is not a text that left, so only prune looks at its entry.
+def test_the_path_check_names_the_folder_that_lacks_search_permission(e):
+    # A refused text is not a text that left, so only the path check looks at its entry.
     c = e.clone()
     e.text()
     assert e.run().returncode == 0
@@ -2728,7 +2728,7 @@ def test_a_withdrawn_text_whose_file_head_held_is_removed_once_the_advised_steps
     assert not (c / NAME).exists(), "the withdrawn private text still stands in the clone"
     assert "removed %s (its text left)" % NAME in r.stdout, r.stdout
     assert git_out(e, c, "ls-tree", "--name-only", "HEAD", "--", NAME) == ""
-    assert "w/repo/" + NAME not in record_keys(e)
+    assert "w/repo/" + NAME in record_keys(e)
 
 
 @pytest.mark.parametrize("text", ["present", "withdrawn"])
@@ -2804,8 +2804,8 @@ def test_where_git_cannot_read_heads_blob_an_edited_file_keeps_its_entry(e, text
 
 # --- HEAD's blob or the working-tree file: either one that is the tool's text keeps the entry -------
 #
-# The tool forgets a committed file only where neither HEAD's blob nor the file in the folder is the
-# tool's own unchanged text. While HEAD holds that text, every run warns, whatever the folder or the
+# The tool releases a committed file's entry only where neither HEAD's blob, the index nor the file in
+# the folder is a text the tool wrote. While HEAD holds that text, every run warns, whatever the folder or the
 # index holds, until a commit takes the text out of HEAD.
 
 STAGED_WARNING = "HEAD still holds the tool's private text"
@@ -2835,7 +2835,7 @@ def test_an_edit_undone_before_the_removal_is_committed_leaves_the_file_the_tool
     if text == "withdrawn":
         assert not (c / NAME).exists(), "the withdrawn private text still stands in the clone"
         assert "removed %s (its text left)" % NAME in r.stdout, r.stdout
-        assert "w/repo/" + NAME not in record_keys(e)
+        assert "w/repo/" + NAME in record_keys(e)
     else:
         assert (c / NAME).read_text() == TOOL_TEXT
         assert "w/repo/" + NAME in record_keys(e)
@@ -2875,7 +2875,7 @@ def test_the_head_warning_repeats_while_head_holds_the_tools_text_whatever_the_f
         assert (kept / NAME).read_text() == EDIT
     if text == "withdrawn":
         assert not (c / NAME).exists()
-        assert "w/repo/" + NAME not in record_keys(e)
+        assert "w/repo/" + NAME in record_keys(e)
     else:
         assert (c / NAME).read_text() == TOOL_TEXT
 
@@ -2907,7 +2907,7 @@ def test_a_removal_staged_and_not_committed_still_warns_that_head_holds_the_text
     assert r.returncode == 0, r.stderr
     if text == "withdrawn":
         assert not (c / NAME).exists()
-        assert "w/repo/" + NAME not in record_keys(e)
+        assert "w/repo/" + NAME in record_keys(e)
     else:
         assert (c / NAME).read_text() == TOOL_TEXT
 
@@ -2959,7 +2959,7 @@ def test_a_released_entry_turns_active_when_the_tools_text_is_restored_and_untra
         # As main's tool does: the withdrawn private text is removed.
         assert not (c / NAME).exists(), "the withdrawn private text still stands in the clone"
         assert "removed %s (its text left)" % NAME in r.stdout, r.stdout
-        assert v2_entry(e) is None
+        assert v2_entry(e)["released"] is False
     else:
         assert (c / NAME).read_text() == TOOL_TEXT
         assert v2_entry(e)["released"] is False
@@ -3145,11 +3145,8 @@ def test_a_branch_switch_that_brings_the_tools_text_back(e, text):
     e.git(c, "checkout", "-q", "other")
     assert (c / NAME).read_text() == TOOL_TEXT
     r = e.run()
-    if text == "present":
-        failed(r, str(c), HEAD_WARNING)          # the next run catches it
-    else:
-        # The run on the first branch dropped the entry of the gone file, so no run looks again.
-        assert (r.returncode, r.stdout, r.stderr) == (0, "", ""), (r.stdout, r.stderr)
+    # The entry is kept on the first branch, so the next run catches the text, whether it stays or left.
+    failed(r, str(c), HEAD_WARNING)
 
 
 # --- nit: a link in the file's place is not called edited ------------------------------------------------
@@ -3266,3 +3263,56 @@ def test_mains_tool_given_the_new_record_drops_no_entry_and_acts_as_on_its_own(t
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q", *sys.argv[1:]]))
+
+
+# --- an entry is never removed ---------------------------------------------------------------------------
+#
+# The tool watches HEAD and the folder at each run; an entry is never removed. A clone folder that is
+# missing for a run (deleted, then cloned again at the same path) keeps its entry, so a HEAD that brings
+# the tool's text back is caught.
+
+@pytest.mark.parametrize("text", ["present", "withdrawn"])
+def test_a_clone_folder_missing_for_a_run_keeps_its_entry_and_head_is_caught_on_return(e, text):
+    import shutil
+    c, t = commit_tools_text(e)                  # HEAD holds the tool's text from here on
+    aside = e.tmp / "aside"
+    shutil.move(str(c), str(aside))              # the clone folder is gone
+    if text == "withdrawn":
+        t.unlink()
+    r = e.run()
+    assert (r.returncode, r.stderr) == (0, ""), r.stderr
+    assert REL in record_keys(e), record_v2(e)
+    shutil.move(str(aside), str(c))              # cloned again at the same path
+    failed(e.run(), str(c), HEAD_WARNING)
+    assert v2_entry(e) == {"hashes": [sha(TOOL_TEXT)], "released": False}, record_v2(e)
+
+
+# --- the HEAD note only where HEAD's blob is the tool's ---------------------------------------------------
+
+REPO_OWN = "the repository's own file\n"
+
+
+@pytest.mark.parametrize("text", ["present", "withdrawn"])
+def test_the_tools_text_over_the_repositorys_own_file_in_head_is_not_called_head_held(e, text):
+    c = e.clone()
+    t = e.text()
+    assert e.run().returncode == 0
+    (c / NAME).write_text(REPO_OWN)
+    e.git(c, "add", "-f", NAME)
+    e.git(c, "commit", "-q", "-m", "the repository's own file")
+    (c / NAME).write_text(TOOL_TEXT)             # the folder holds the tool's text, HEAD and the index do not
+    if text == "withdrawn":
+        t.unlink()
+    out = failed(e.run(), str(c), "git restore -- " + NAME)
+    assert HEAD_WARNING not in out, out
+    assert (c / NAME).read_text() == TOOL_TEXT
+    assert v2_entry(e)["released"] is False, record_v2(e)
+    e.git(c, "restore", "--", NAME)              # the step the line names
+    r = e.run()
+    if text == "present":
+        failed(r, str(c), RELEASED_LINE)
+    else:
+        assert r.returncode == 0, r.stderr
+        assert "released the record entry" in r.stdout, r.stdout
+    assert (c / NAME).read_text() == REPO_OWN
+    assert v2_entry(e)["released"] is True, record_v2(e)

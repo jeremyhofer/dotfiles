@@ -32,7 +32,7 @@ Entries are newest first.
 
 ---
 
-## 2026-12-20 (local-context-sync: a committed file's entry is released, not dropped; a second record file; advice that keeps edits and committed files; ignore routes)
+## 2026-12-20 (local-context-sync: no record entry is removed, and a committed file's is released; a second record file; advice that keeps edits; ignore routes)
 
 No private-layer change. `local-context-sync`: changes to the record, to what the tool keeps and when
 a run fails, and the rest advice and text. What it writes and removes changes in one case. While
@@ -53,8 +53,14 @@ A test runs the tool from before this entry on a record the new tool wrote. It d
 writes or removes no file it would leave alone on its own record. Another test shows the new tool
 reads a record the older tool wrote, keeps every entry, and leaves none released.
 
-The costs: a released entry stays in the record, and an entry holds one hash for each write. The tool
-writes only when the text changes, so an entry gains one hash for each change of its text.
+The tool watches HEAD and the folder at each run; an entry is never removed. Before, an entry whose
+file was gone was dropped where Git did not track the path. A checkout, a revert or a clone again at
+that path could then bring the tool's text back with no entry, and no line warned. Now such an entry
+is kept. Where the clone folder or its `.git` entry is missing, the run skips the entry and keeps it.
+
+The costs: the record keeps an entry for every path the tool ever wrote, released or not, and each run
+looks at each one. An entry holds one hash for each write. The tool writes only when the text changes,
+so an entry gains one hash for each change of its text.
 
 The tool now releases the record entry of a committed file, unless the file, HEAD's blob or the index
 holds a text it wrote there. Here HEAD holds the path (committed, not in the index
@@ -89,22 +95,24 @@ The warning lasts until a commit takes the text out of HEAD. The next run treats
 tool's own: it rewrites it while its text stays, and removes it once its text left. An edited
 file whose removal was committed with the file still standing meets the "edited since" line instead.
 
-The tool watches only HEAD. A text of the tool's on another branch or in a stash draws no line until a
-checkout brings it to HEAD. Where the text was withdrawn and the entry dropped before that, it draws
-none.
+A text of the tool's on another branch or in a stash draws no line until a checkout brings it to HEAD
+or the folder.
+
+A line says HEAD holds the tool's private text at a tracked path only after a check of HEAD's blob
+shows it. The folder may hold the tool's text over the repository's
+own file in HEAD and the index. Then the line says to restore that file (`git restore`).
 
 To tell these cases apart, the tool runs more Git commands for a clone with a record entry. An
 untracked file holding the tool's text takes four in all, as before. Where HEAD holds the
 repository's own file and the text stays, a run takes six. A released entry takes up to three more on
 every run. A gone file takes three where Git does not track the path, and four or five where it does.
+A clone whose folder or `.git` entry is missing takes none.
 
 Known limit: where a repository commits a file identical to a text the tool wrote there, every run
 warns. The tool keeps such a file as its own. To commit it, the repository withdraws the
 text and removes the record entry by hand.
 
-Where Git could not say what HEAD or the index holds at the path, the entry stays, also where the
-file is gone. A path in the index only keeps its entry, also where its file is
-gone. Before, both entries were dropped once the file was gone. A link, or another file that is not a
+Where Git could not say what HEAD or the index holds at the path, the line says so. A link, or another file that is not a
 regular file, is no longer called edited: the line says it is not a regular file.
 
 No failure line for an edited or hand-made file says to delete it now. Each says to move the file out
