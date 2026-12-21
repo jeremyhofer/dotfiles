@@ -109,7 +109,9 @@ HOW A COMMENT IS FOUND
     file whose language is not in the table yields nothing, so an unknown extension is a
     silent no-op rather than a stream of garbage. Python is handled by the language's own
     tokenizer, plus its syntax tree for docstrings, because a docstring is documentation
-    by position and guessing at that is exactly what this avoids.
+    by position and guessing at that is exactly what this avoids. A file is Python by its
+    `.py` or `.pyi` name, or by a shebang that runs `python` or `uv run --script`, so a
+    script named without an extension has its docstrings checked too.
 
     Machine-written files are skipped wholesale. A generator's banner is a generator's
     words; flagging it teaches nobody anything and trains the reader to ignore the tool.
@@ -204,6 +206,7 @@ BY_NAME = {
 }
 
 SHEBANG = re.compile(r"^#!.*\b(sh|bash|zsh|python[0-9.]*|ruby|perl)\b")
+PYTHON_SHEBANG = re.compile(r"^#!.*(\bpython[0-9.]*\b|\buv\s+run\s+(\S+\s+)*--script\b)")
 HEREDOC_OPEN = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
 
 # Skipped wholesale: machine-written files, where a "comment" is a generator's banner and
@@ -235,7 +238,7 @@ def flavor_for(path: str, first_line: str = "") -> dict | None:
         ext = name.rsplit(".", 1)[-1]
         if ext in FLAVORS:
             return FLAVORS[ext]
-    if SHEBANG.match(first_line):
+    if SHEBANG.match(first_line) or PYTHON_SHEBANG.match(first_line):
         return HASH
     return None
 
@@ -388,7 +391,7 @@ def extract(text: str, path: str) -> list[tuple[int, str]]:
     if fl is None:
         return []
     name = path.rsplit("/", 1)[-1]
-    if name.endswith((".py", ".pyi")):
+    if name.endswith((".py", ".pyi")) or PYTHON_SHEBANG.match(first):
         found = _python(text)
     else:
         found = _scan(text, fl)

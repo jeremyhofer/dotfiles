@@ -115,6 +115,39 @@ assert_lacks "'per requested' is not deixis" "per requested" "$out"
 assert_lacks "'as requested by' is a modifier, not deixis" "as requested" "$out"
 assert_lacks "a clean file yields nothing" "clean.sh" "$out"
 
+# --- a docstring is commentary whatever the file is called -----------------------------
+# A Python script is often named without .py, and then only its shebang says what it is. The
+# module, class and function docstrings are checked there too; any other string is code.
+for shebang in '/usr/bin/env python3' '/usr/bin/env -S uv run --script'; do
+  printf '#!%s\n' "$shebang" > tool
+  cat >> tool <<'EOF'
+"""Module docstring for ZED-21."""
+
+
+class Widget:
+    """Class docstring for ZED-22."""
+
+    async def run(self):
+        """Function docstring for ZED-23."""
+        text = """ZED-24 in a plain string is code."""
+        """ZED-25 in a later bare string is not a docstring."""
+        return text
+
+
+DATA = """
+# ZED-26 behind a hash inside a plain string is code too.
+"""
+EOF
+  git add tool
+  tool=$(python3 "$lint" tool 2>&1 || true)
+  assert_has "$shebang: a module docstring is linted" "[program-marker] tool:2:" "$tool"
+  assert_has "$shebang: a class docstring is linted" "[program-marker] tool:6:" "$tool"
+  assert_has "$shebang: a function docstring is linted" "[program-marker] tool:9:" "$tool"
+  assert_lacks "$shebang: an assigned string is not linted" "ZED-24" "$tool"
+  assert_lacks "$shebang: a later bare string is not linted" "ZED-25" "$tool"
+  assert_lacks "$shebang: a hash line in a plain string is not linted" "ZED-26" "$tool"
+done
+
 # --- exit status and the advisory split ------------------------------------------------
 if python3 "$lint" planted.py >/dev/null 2>&1; then
   bad "a blocking finding exits non-zero"
