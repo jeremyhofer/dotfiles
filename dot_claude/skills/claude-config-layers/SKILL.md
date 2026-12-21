@@ -89,6 +89,7 @@ v2.1.211 and later):
 - **A subdirectory session's own grants go only in `<directory>/.claude/settings.json`**, which the
   repository must gitignore (git commits that name by default). Never in the root's local file.
 - **The root's local file holds only what every session in the repository may have.**
+- `claude-project-settings apply` never removes a rule: a person does. See `references/subdirectory-sessions.md`.
 
 **Under an admin-required sandbox none of these files grants anything** (managed
 `sandbox.allowUnsandboxedCommands: false` or `sandbox.network.allowManagedDomainsOnly: true`; deny
