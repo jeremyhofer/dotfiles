@@ -112,21 +112,33 @@
 # from the live env (retired_env below), drops it from the fragment's declared env with a line on
 # stderr, and names a leftover ~/.dotlocal/claude/context-cap-percent (or $CLAUDE_CONTEXT_CAP_FILE)
 # on stderr; neither stops the apply. A background session keeps the removed key until the Claude
-# daemon restarts and the session is launched again (next section); on a build before 2.1.329, any
-# other running session keeps it until it restarts.
+# daemon restarts and the session is launched again (next section). On a build before 2.1.329, an
+# ordinary running session (one the daemon did not start) keeps a removed key until it restarts.
 #
-# A CHANGED ENV REACHES A BACKGROUND SESSION ONLY AFTER THE DAEMON RESTARTS. A background session is
-# started by the long-running Claude daemon and inherits the daemon's process environment, and Claude
-# Code puts a variable that no settings source sets back to the value its process started with. So a
-# key this merge removes or changes keeps its old value in every background session, even one
-# launched after the apply, for as long as a daemon started before the apply runs. Restarting a
-# session alone does not clear it: its next start inherits the same daemon's environment. When the
-# merged env differs from the live one, the script prints one line on stderr. The line names each key
-# added, removed (a retired key included) or changed, and never a value, which can be private. It
-# gives the step: from a plain terminal, one outside any Claude session, run `claude daemon stop
-# --any`, then launch each background session fresh (a seat: `fleet-canonicals refresh <name>`). A
-# session launched before the restart keeps the old value until it is launched again. The line never
-# stops the apply and leaves the merged output byte for byte as it was; an unchanged env prints nothing.
+# A REMOVED ENV KEY LEAVES A BACKGROUND SESSION ONLY AFTER THE DAEMON RESTARTS. The long-running
+# Claude daemon starts every background session, and each one inherits the daemon's process
+# environment. Claude Code puts a variable that no settings source sets back to the value its
+# process started with. So a key this merge removes keeps its old value in every background
+# session, even one launched after the apply, while a daemon started before the apply runs. This
+# was seen on 2026-12-21. Restarting a session alone does not clear it: its next start inherits the
+# same daemon's environment. Whether an added or changed key reaches a session of a daemon started
+# before the apply is not measured.
+# When the merged env differs from the live one, the script prints up to two lines on stderr, each
+# naming keys and never a value, which can be private:
+#   - Removed keys (a retired key included): the line names them and gives the stop step. The stop
+#     ends every background session on the machine, so each long-running session parks first where
+#     it can. Then, at the machine itself, in a plain terminal outside any Claude session and not
+#     over SSH, run `claude daemon stop --any`. Then launch each background session fresh: a fleet
+#     seat that parked with `fleet-canonicals refresh <name>`, one that could not park with
+#     `fleet-canonicals resume <name>`. A session launched before the restart keeps the removed
+#     key until it is launched again.
+#   - Added or changed keys: the line names each and its kind, says a background session started
+#     after the apply has the new value, and gives no stop step. On a new machine every key reads
+#     as added, so no stop step prints.
+# Only this file's env is compared. An env change in managed settings or in a session's own launch
+# settings file (--settings) prints no line and needs the same step by hand. The lines never stop
+# the apply and leave the merged output byte for byte as it was; an unchanged env and a failed merge
+# print nothing.
 #
 # worktree.baseRef IS NOT DECLARED: Claude Code's default ("fresh", branch from the remote's default
 # branch) is wanted, and freshness of a worktree's base is otherwise handled by worktrunk's hooks
@@ -289,7 +301,7 @@ retired_env=$(jq -cn --argjson b "$retired_env" --argjson d "$domain_retired_env
   || retired_env='["NX_SOCKET_DIR","CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"]'
 
 # The merge is captured, with a sentinel so its trailing newline survives, and printed unchanged
-# after the env-change line below; its exit status is the script's, as when it went straight out.
+# after the env-change lines below; its exit status is the script's, as when it went straight out.
 merged=$(printf '%s' "$live" | jq -S --argjson base "$base" --argjson domain "$domain" --argjson retired "$retired" --argjson ensure "$ensure" --argjson retiredEnv "$retired_env" --argjson grants "$grants" '
   def once: reduce .[] as $x ([]; if index([$x]) then . else . + [$x] end);
   def arr: if type == "array" then . else [] end;
@@ -321,24 +333,32 @@ merged=$(printf '%s' "$live" | jq -S --argjson base "$base" --argjson domain "$d
 rc=$?
 merged=${merged%x}
 
-# The env-change line (header, A CHANGED ENV REACHES A BACKGROUND SESSION ONLY AFTER THE DAEMON
+# The env-change lines (header, A REMOVED ENV KEY LEAVES A BACKGROUND SESSION ONLY AFTER THE DAEMON
 # RESTARTS): each key the merge adds, removes or changes, by name and never by value. A failure here
-# prints nothing and leaves the merge alone.
-# Only the live env is passed as an argument, since one argument is capped (128 KiB on Linux) and
-# the whole file can exceed it; a control character in a key name is shown as ?, so it stays one line.
+# prints nothing and leaves the merge alone. The live env and the merged file reach jq on stdin, not
+# as arguments: one argument is capped (128 KiB on Linux), and either can exceed it. A control
+# character in a key name is shown as ?, so each list stays on one line. jq prints two lines: the
+# added and changed keys, then the removed ones; either may be empty.
 if [ "$rc" -eq 0 ]; then
   changes=$(live_env=$(printf '%s' "$live" | jq -c 'try .env catch null | if type == "object" then . else {} end') \
-    && printf '%s' "$merged" | jq -r --argjson o "$live_env" '
-    (.env | if type == "object" then . else {} end) as $n
+    && { printf '%s\n' "$live_env"; printf '%s' "$merged"; } | jq -rn '
+    input as $o | (input | .env | if type == "object" then . else {} end) as $n
     | [(($o | keys) + ($n | keys) | unique[]) as $k
         | ($k | gsub("[[:cntrl:]]"; "?")) as $name
-        | if ($o | has($k)) and ($n | has($k) | not) then "\($name) removed"
-          elif ($n | has($k)) and ($o | has($k) | not) then "\($name) added"
-          elif $o[$k] != $n[$k] then "\($name) changed"
-          else empty end]
-    | join(", ")' 2>/dev/null) || changes=''
-  if [ -n "$changes" ]; then
-    printf 'modify_settings.json: this apply changes the Claude env (%s); a background session keeps the Claude daemon'"'"'s old environment until the daemon restarts, and a session launched before the restart keeps the old value until it is launched again; from a plain terminal, one outside any Claude session, run `claude daemon stop --any`, then launch each background session fresh (a seat: fleet-canonicals refresh <name>)\n' "$changes" >&2
+        | if ($o | has($k)) and ($n | has($k) | not) then {r: true, s: "\($name) removed"}
+          elif ($n | has($k)) and ($o | has($k) | not) then {r: false, s: "\($name) added"}
+          elif $o[$k] != $n[$k] then {r: false, s: "\($name) changed"}
+          else empty end] as $c
+    | ($c | map(select(.r | not) | .s) | join(", ")), ($c | map(select(.r) | .s) | join(", "))' 2>/dev/null) \
+    || changes=''
+  env_other=${changes%%$'\n'*}
+  env_removed=''
+  case $changes in *$'\n'*) env_removed=${changes#*$'\n'} ;; esac
+  if [ -n "$env_other" ]; then
+    printf 'modify_settings.json: Claude env keys added or changed (%s); a background session started after this apply has the new value\n' "$env_other" >&2
+  fi
+  if [ -n "$env_removed" ]; then
+    printf 'modify_settings.json: Claude env keys removed (%s); a background session keeps a removed key from the Claude daemon'"'"'s environment until the daemon restarts, and a session launched before the restart keeps it until it is launched again; the stop ends every background session on this machine, so first park each long-running session that can park; then, at this machine itself, in a plain terminal outside any Claude session and not over SSH, run `claude daemon stop --any`; then launch each background session fresh: a fleet seat that parked with `fleet-canonicals refresh <name>`, one that could not park with `fleet-canonicals resume <name>`\n' "$env_removed" >&2
   fi
 fi
 printf '%s' "$merged"

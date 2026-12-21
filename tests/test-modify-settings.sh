@@ -186,8 +186,8 @@ again=$(run "$out" "$ens_frag")
 out=$(run '{"env":{"CLAUDE_CODE_AUTO_COMPACT_WINDOW":"1000000","KEEP_ME":"1"}}' "$TMP/absent")
 [ "$(printf '%s' "$out" | jq -c '.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW')" = '"400000"' ] && [ "$(val "$out" '.env.KEEP_ME')" = "1" ] \
   || { echo "FAIL: the base must pin env.CLAUDE_CODE_AUTO_COMPACT_WINDOW at \"400000\" over a live value, keeping other env: $(val "$out" '.env')"; fail=1; }
-[ -z "$(grep -v '^modify_settings.json: this apply changes the Claude env' "$TMP/err")" ] \
-  || { echo "FAIL: with no cap file and no fragment, the merge must print nothing on stderr but the env-change line (section M): $(cat "$TMP/err")"; fail=1; }
+[ -z "$(grep -v '^modify_settings.json: Claude env keys ' "$TMP/err")" ] \
+  || { echo "FAIL: with no cap file and no fragment, the merge must print nothing on stderr but the env lines (section M): $(cat "$TMP/err")"; fail=1; }
 out=$(run '{"env":{"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE":"40","KEEP_ME":"1"}}' "$TMP/absent")
 [ "$(val "$out" '.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE')" = "null" ] && [ "$(val "$out" '.env.KEEP_ME')" = "1" ] \
   || { echo "FAIL: a live CLAUDE_AUTOCOMPACT_PCT_OVERRIDE must be removed: $(val "$out" '.env')"; fail=1; }
@@ -236,81 +236,121 @@ out=$(run '{}' "$win_frag")
 [ "$(printf '%s' "$out" | jq -c '.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW')" = '"200000"' ] \
   || { echo "FAIL: a fragment's own window must win over the base's: $(val "$out" '.env')"; fail=1; }
 
-# M) the env-change line: a background session inherits the Claude daemon's process environment, and
+# M) the env-change lines. A background session inherits the Claude daemon's process environment, and
 # Claude Code puts a variable no settings source sets back to the value its process started with, so
-# an apply that adds, removes or changes an env key reaches a background session only after the
-# daemon restarts. When the merged env differs from the live one, the merge prints one line on
-# stderr naming each key and how it changes (never a value, which can be private), with the restart
-# step. An unchanged env prints no such line, and the line never alters the merged output.
-envline() { grep '^modify_settings.json: this apply changes the Claude env' "$TMP/err"; }
+# a key an apply REMOVES stays set in a background session until the daemon restarts. A removed key
+# (a retired one included) prints a line naming it with the stop step; an added or changed key
+# prints a line naming it with no stop step; a mix prints both lines, the step on the removed line
+# only. No line prints a value, which can be private; an unchanged env and a failed merge print
+# none; and the lines never alter the merged output.
+envline() { grep '^modify_settings.json: Claude env keys ' "$TMP/err"; }
+rmline() { grep '^modify_settings.json: Claude env keys removed ' "$TMP/err"; }
+chline() { grep '^modify_settings.json: Claude env keys added or changed ' "$TMP/err"; }
+stop_step='claude daemon stop --any'
 steady=$(run '' "$TMP/absent")
 steady_env=$(printf '%s' "$steady" | jq -c .env)
 with_env() { printf '%s' "$steady" | jq -c --argjson e "$1" '.env = $e'; }
-# A key removed by the base's retired list (retired_env) counts as removed.
+# Removed only: a key removed by the base's retired list (retired_env) counts as removed.
 out=$(run "$(with_env "$(printf '%s' "$steady_env" | jq -c '. + {"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "private-pct-50"}')")" "$TMP/absent"); rc=$?
-line=$(envline)
-[ "$rc" = 0 ] && [ "$(printf '%s\n' "$line" | grep -c .)" = 1 ] \
-  || { echo "FAIL: a removed env key must print exactly one env-change line and not stop the apply (rc=$rc): $(cat "$TMP/err")"; fail=1; }
+line=$(rmline)
+[ "$rc" = 0 ] && [ "$(envline | grep -c .)" = 1 ] && [ -n "$line" ] \
+  || { echo "FAIL: a removed env key alone must print exactly one line, the removed line, and not stop the apply (rc=$rc): $(cat "$TMP/err")"; fail=1; }
 printf '%s' "$line" | grep -q 'CLAUDE_AUTOCOMPACT_PCT_OVERRIDE removed' \
-  || { echo "FAIL: the env-change line must name a retired key as removed: $line"; fail=1; }
-printf '%s' "$line" | grep -q 'private-pct-50' && { echo "FAIL: the env-change line must print no value: $line"; fail=1; }
-for phrase in "keeps the Claude daemon's old environment until the daemon restarts" \
-              'a session launched before the restart keeps the old value until it is launched again' \
-              'from a plain terminal, one outside any Claude session, run `claude daemon stop --any`' \
-              'then launch each background session fresh' 'fleet-canonicals refresh <name>'; do
-  printf '%s' "$line" | grep -qF "$phrase" || { echo "FAIL: the env-change line must say '$phrase': $line"; fail=1; }
-done
+  || { echo "FAIL: the removed line must name a retired key as removed: $line"; fail=1; }
+printf '%s' "$line" | grep -q 'private-pct-50' && { echo "FAIL: the removed line must print no value: $line"; fail=1; }
+removed_step_phrases() { # <line>: the removed line must carry every part of the stop step
+  for phrase in 'a background session keeps a removed key from the Claude daemon'"'"'s environment until the daemon restarts' \
+                'a session launched before the restart keeps it until it is launched again' \
+                'the stop ends every background session on this machine' \
+                'so first park each long-running session that can park' \
+                'at this machine itself, in a plain terminal outside any Claude session and not over SSH' \
+                "run \`$stop_step\`" 'then launch each background session fresh' \
+                'a fleet seat that parked with `fleet-canonicals refresh <name>`' \
+                'one that could not park with `fleet-canonicals resume <name>`'; do
+    printf '%s' "$1" | grep -qF "$phrase" || { echo "FAIL: the removed line must say '$phrase': $1"; fail=1; }
+  done
+}
+removed_step_phrases "$line"
 # A fragment's retiredEnv key counts as removed too.
 printf '#!/usr/bin/env bash\necho %s\n' "'{\"declared\": {}, \"retiredEnv\": [\"OLD_A\"]}'" > "$TMP/renv-m-frag"
 out=$(run "$(with_env "$(printf '%s' "$steady_env" | jq -c '. + {"OLD_A": "private-old-a"}')")" "$TMP/renv-m-frag")
-line=$(envline)
+line=$(rmline)
 printf '%s' "$line" | grep -q 'OLD_A removed' && ! printf '%s' "$line" | grep -q 'private-old-a' \
-  || { echo "FAIL: a key the fragment retires must be named as removed, with no value: $(cat "$TMP/err")"; fail=1; }
-# A changed value: named as changed, neither value printed.
+  && printf '%s' "$line" | grep -qF "$stop_step" \
+  || { echo "FAIL: a key the fragment retires must be named on the removed line, with the step and no value: $(cat "$TMP/err")"; fail=1; }
+added_or_changed_only() { # <case>: one line, the added-or-changed line, with no stop step
+  [ "$(envline | grep -c .)" = 1 ] && [ -n "$(chline)" ] && [ -z "$(rmline)" ] \
+    || { echo "FAIL: $1 must print exactly one line, the added-or-changed line: $(cat "$TMP/err")"; fail=1; }
+  chline | grep -qF 'a background session started after this apply has the new value' \
+    || { echo "FAIL: $1: the line must say a background session started after the apply has the new value: $(cat "$TMP/err")"; fail=1; }
+  grep -qF -e "$stop_step" -e 'fleet-canonicals' -e 'park' "$TMP/err" \
+    && { echo "FAIL: $1 must print no stop step: $(cat "$TMP/err")"; fail=1; }
+}
+# Changed only: named as changed, neither value printed, no stop step.
 out=$(run "$(with_env "$(printf '%s' "$steady_env" | jq -c '.CLAUDE_CODE_AUTO_COMPACT_WINDOW = "123456"')")" "$TMP/absent")
-line=$(envline)
-printf '%s' "$line" | grep -q 'CLAUDE_CODE_AUTO_COMPACT_WINDOW changed' \
-  || { echo "FAIL: a changed env value must print the line naming the key as changed: $(cat "$TMP/err")"; fail=1; }
-printf '%s' "$line" | grep -Eq '123456|400000' && { echo "FAIL: the env-change line must print neither value: $line"; fail=1; }
-# An added key: named as added.
+chline | grep -q 'CLAUDE_CODE_AUTO_COMPACT_WINDOW changed' \
+  || { echo "FAIL: a changed env value must be named as changed: $(cat "$TMP/err")"; fail=1; }
+grep -Eq '123456|400000' "$TMP/err" && { echo "FAIL: the changed line must print neither value: $(cat "$TMP/err")"; fail=1; }
+added_or_changed_only 'a changed key alone'
+# Added only: named as added, no stop step.
 out=$(run "$(with_env "$(printf '%s' "$steady_env" | jq -c 'del(.NX_ISOLATE_PLUGINS)')")" "$TMP/absent")
-envline | grep -q 'NX_ISOLATE_PLUGINS added' \
-  || { echo "FAIL: an added env key must print the line naming it as added: $(cat "$TMP/err")"; fail=1; }
-# Several at once: one line naming each.
-out=$(run "$(with_env '{"NX_DAEMON":"true","GONE_KEY":"x","CLAUDE_AUTOCOMPACT_PCT_OVERRIDE":"50","CLAUDE_CODE_AUTO_COMPACT_WINDOW":"400000","NX_ISOLATE_PLUGINS":"false"}')" "$TMP/absent")
-line=$(envline)
-{ [ "$(grep -c '^modify_settings.json: ' "$TMP/err")" = 1 ] \
+chline | grep -q 'NX_ISOLATE_PLUGINS added' \
+  || { echo "FAIL: an added env key must be named as added: $(cat "$TMP/err")"; fail=1; }
+added_or_changed_only 'an added key alone'
+# A new machine: an empty live file reads every key as added, so no stop step prints.
+out=$(run '' "$TMP/absent")
+chline | grep -q 'CLAUDE_CODE_AUTO_COMPACT_WINDOW added' \
+  || { echo "FAIL: on an empty live file every key must read as added: $(cat "$TMP/err")"; fail=1; }
+added_or_changed_only 'an empty live file'
+# A mix: two lines, every key named, the stop step on the removed line only.
+out=$(run "$(with_env '{"NX_DAEMON":"true","GONE_KEY":"x","CLAUDE_AUTOCOMPACT_PCT_OVERRIDE":"50","CLAUDE_CODE_AUTO_COMPACT_WINDOW":"400000"}')" "$TMP/absent")
+line=$(rmline); other=$(chline)
+{ [ "$(grep -c '^modify_settings.json: ' "$TMP/err")" = 2 ] \
   && printf '%s' "$line" | grep -q 'CLAUDE_AUTOCOMPACT_PCT_OVERRIDE removed' \
-  && printf '%s' "$line" | grep -q 'NX_DAEMON changed' && ! printf '%s' "$line" | grep -q 'GONE_KEY'; } \
-  || { echo "FAIL: several env changes must share one line naming each changed key and no live-only key: $(cat "$TMP/err")"; fail=1; }
-# A live file over one argument's cap (128 KiB on Linux) still gets its line, and a key name with a
-# newline in it still gives one line.
+  && printf '%s' "$other" | grep -q 'NX_DAEMON changed' && printf '%s' "$other" | grep -q 'NX_ISOLATE_PLUGINS added' \
+  && ! grep -q 'GONE_KEY' "$TMP/err"; } \
+  || { echo "FAIL: a mix must print the removed line and the added-or-changed line, naming each key the merge changes and no live-only key: $(cat "$TMP/err")"; fail=1; }
+removed_step_phrases "$line"
+grep 'NX_DAEMON changed' "$TMP/err" | grep -qF -e "$stop_step" -e 'fleet-canonicals' -e 'park' \
+  && { echo "FAIL: in a mix, the line naming the changed and added keys must carry no stop step: $(cat "$TMP/err")"; fail=1; }
+[ "$(grep -cF "$stop_step" "$TMP/err")" = 1 ] || { echo "FAIL: in a mix, the stop step must print once: $(cat "$TMP/err")"; fail=1; }
+# A failed merge (a live file that parses but is not an object) still fails, and prints no env line.
+out=$(run '[1,2]' "$TMP/absent"); rc=$?
+[ "$rc" != 0 ] || { echo "FAIL: a merge over a live [1,2] must exit nonzero"; fail=1; }
+[ -z "$(envline)" ] || { echo "FAIL: a failed merge must print no env line: $(cat "$TMP/err")"; fail=1; }
+# A live file over one argument's cap (128 KiB on Linux) still gets its line, whether the bulk is
+# outside env or in it, and a key name with a newline in it still gives one line.
 big=$(with_env "$(printf '%s' "$steady_env" | jq -c '. + {"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "50"}')" \
   | jq -c '.permissions.allow = [range(4000) | "Bash(a-long-granted-command-number-\(.):*)"]')
 out=$(run "$big" "$TMP/absent")
-envline | grep -q 'CLAUDE_AUTOCOMPACT_PCT_OVERRIDE removed' \
-  || { echo "FAIL: a live file of $(printf '%s' "$big" | wc -c) bytes must still get the env-change line: $(cat "$TMP/err")"; fail=1; }
+rmline | grep -q 'CLAUDE_AUTOCOMPACT_PCT_OVERRIDE removed' \
+  || { echo "FAIL: a live file of $(printf '%s' "$big" | wc -c) bytes must still get the removed line: $(cat "$TMP/err")"; fail=1; }
+bigenv=$(printf '%s' "$steady" | jq -c '.env += {"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "50", "BULK": ([range(20000) | "0123456789"] | join(""))}')
+out=$(run "$bigenv" "$TMP/absent")
+rmline | grep -q 'CLAUDE_AUTOCOMPACT_PCT_OVERRIDE removed' \
+  || { echo "FAIL: a live env of $(printf '%s' "$bigenv" | jq -c .env | wc -c) bytes must still get the removed line: $(cat "$TMP/err")"; fail=1; }
 cat > "$TMP/nlkey-frag" <<'EOF'
 #!/usr/bin/env bash
 echo '{"declared": {}, "retiredEnv": ["X\nY"]}'
 EOF
 out=$(run "$(with_env "$(printf '%s' "$steady_env" | jq -c '. + {"X\nY": "1"}')")" "$TMP/nlkey-frag")
-envline | grep -q 'X?Y removed' || { echo "FAIL: a key name with a newline must be named with ? for it: $(cat "$TMP/err")"; fail=1; }
+rmline | grep -q 'X?Y removed' || { echo "FAIL: a key name with a newline must be named with ? for it: $(cat "$TMP/err")"; fail=1; }
 [ "$(wc -l < "$TMP/err" | tr -d ' ')" = 1 ] || { echo "FAIL: a key name with a newline must still give one line: $(cat "$TMP/err")"; fail=1; }
-# An unchanged env prints no such line.
+# No change: nothing on stderr, so no stop step.
 out=$(run "$steady" "$TMP/absent")
 [ -z "$(envline)" ] && [ ! -s "$TMP/err" ] || { echo "FAIL: an unchanged env must print nothing on stderr: $(cat "$TMP/err")"; fail=1; }
+grep -qF "$stop_step" "$TMP/err" && { echo "FAIL: an unchanged env must print no stop step"; fail=1; }
 out=$(run "$(printf '%s' "$steady" | jq -c '.editorMode = "emacs"')" "$TMP/absent")
-[ -z "$(envline)" ] || { echo "FAIL: a change outside env must print no env-change line: $(cat "$TMP/err")"; fail=1; }
-# The merged output is the same with and without the line: the run that prints it and the second
+[ -z "$(envline)" ] || { echo "FAIL: a change outside env must print no env line: $(cat "$TMP/err")"; fail=1; }
+# The merged output is the same with and without the lines: the run that prints them and the second
 # run, which does not, write the same bytes, trailing newline included, and nothing but JSON.
 live_m=$(with_env '{"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE":"50","NX_DAEMON":"true"}')
 first=$(run "$live_m" "$TMP/absent"; printf x); first=${first%x}
-[ -n "$(envline)" ] || { echo "FAIL: the first run must print the env-change line"; fail=1; }
+[ -n "$(envline)" ] || { echo "FAIL: the first run must print an env line"; fail=1; }
 second=$(run "${first%
 }" "$TMP/absent"; printf x); second=${second%x}
-[ -z "$(envline)" ] || { echo "FAIL: the second run must print no env-change line: $(cat "$TMP/err")"; fail=1; }
-[ "$first" = "$second" ] || { echo "FAIL: the merged output must be the same with and without the env-change line"; fail=1; }
+[ -z "$(envline)" ] || { echo "FAIL: the second run must print no env line: $(cat "$TMP/err")"; fail=1; }
+[ "$first" = "$second" ] || { echo "FAIL: the merged output must be the same with and without the env lines"; fail=1; }
 nl='
 '
 [ "$first" = "$(printf '%s' "$first" | jq -S .)$nl" ] || { echo "FAIL: the merged output must be the JSON alone, ending in one newline"; fail=1; }

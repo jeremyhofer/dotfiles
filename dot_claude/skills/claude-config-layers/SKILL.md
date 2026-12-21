@@ -1,6 +1,6 @@
 ---
 name: claude-config-layers
-description: 'Use when changing ANY Claude Code setting, permission, hook, plugin toggle or model default — deciding which of the four layers a setting belongs in, adding a permission, wiring a hook, or making a preference apply on every machine. Also fires on the failure signatures: a setting that will not stick or silently reverts, a preference that works on one machine and not another, a background/agent session coming up on the wrong model, or a settings file that was overwritten instead of merged, a background session that will not start until the workspace trust prompt is accepted, settings for a session started in a subdirectory of a repository, or any thought of editing `~/.claude.json`; and whenever a tool call is refused — `Read-only file system`, a `<sandbox_violations>` block, "Permission to use … has been denied", a `PreToolUse` hook error, or auto mode declining a command. Covers the precedence order, the never-blind-overwrite rule, why the user settings file is only PARTIALLY managed, why a repository root''s `settings.local.json` is shared by every session in the repository, and which layer a refusal came from and what may be done about it.'
+description: 'Use when changing ANY Claude Code setting, permission, hook, plugin toggle or model default — deciding which of the four layers a setting belongs in, adding a permission, wiring a hook, or making a preference apply on every machine. Also fires on the failure signatures: a setting that will not stick or silently reverts, a preference that works on one machine and not another, a background/agent session coming up on the wrong model, or a settings file that was overwritten instead of merged, a background session running on an old value of a Claude environment variable after an apply, a background session that will not start until the workspace trust prompt is accepted, settings for a session started in a subdirectory of a repository, or any thought of editing `~/.claude.json`; and whenever a tool call is refused — `Read-only file system`, a `<sandbox_violations>` block, "Permission to use … has been denied", a `PreToolUse` hook error, or auto mode declining a command. Covers the precedence order, the never-blind-overwrite rule, why the user settings file is only PARTIALLY managed, why a repository root''s `settings.local.json` is shared by every session in the repository, and which layer a refusal came from and what may be done about it.'
 ---
 
 # Claude Code config: four layers, and which one a thing belongs in
@@ -171,8 +171,9 @@ Work down this list before concluding anything is broken:
 1. **Is it one of the few keys read at session start?** Most settings edits apply to running
    sessions live (permissions, hooks, the sandbox's filesystem lists). The exceptions are `model`, `effortLevel`,
    `modelSettings` and keys decided at launch such as `worktree.bgIsolation`; for those only, the
-   session that wrote the file does not benefit, so restart before concluding the file is wrong. An
-   `env` change reaches a background session only after the Claude daemon restarts (§6a).
+   session that wrote the file does not benefit, so restart before concluding the file is wrong.
+   Before build 2.1.329, an ordinary session (not a background one) keeps a removed `env` key
+   until its next start. A background session keeps it until the Claude daemon restarts (§6a).
    `CLAUDE.md`, its imports and the memory index load only at session start.
 2. **Is a higher layer overriding it?** Check managed first, then a CLI flag, then project-local.
    A `deny` at any layer cannot be loosened lower down.
@@ -181,29 +182,44 @@ Work down this list before concluding anything is broken:
 4. **Did you edit the deployed file instead of the source?** Edits to `~/.claude/...` are overwritten
    on the next apply. Edit the chezmoi source, then apply.
 
-## 6a. A changed Claude environment variable reaches a background session only after the daemon restarts
+## 6a. A removed Claude environment variable leaves a background session only after the daemon restarts
 
-**Rule:** after a Claude environment variable changes, restart the Claude daemon, then launch each
-background session fresh. A change is a key in a settings file's `env` added, removed or changed.
-Until the restart, a background session can run on the old value.
+**Rule:** when a key is removed from a settings file's `env`, the person at the machine must
+restart the Claude daemon. Then that person must launch each background session fresh. Until then,
+a background session can run on the old value.
 
 The long-running Claude daemon starts every background session, and each one inherits the daemon's
 process environment. Claude Code puts a variable that no settings source sets back to the value its
-process started with. So a session launched after the change still gets the old value from a daemon
+process started with. So a session launched after the removal still gets the old value from a daemon
 started before it. Restarting the session alone does not help: its next start inherits the same
 daemon. A session launched before the daemon restart keeps the old value until it is launched again.
 
-This has happened. An apply removed `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`, but a daemon started earlier
-kept it at 50. Every background session then compacted near 190k tokens instead of near 367k.
+This was seen on 2026-12-21. An apply removed `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`, but a daemon started
+earlier kept it at 50. Every background session then compacted near 190k tokens instead of near 367k.
 
-The step:
+An added or changed key is different: a settings source sets it. Whether it reaches a session of a
+daemon started before the change is not measured.
 
-1. From a plain terminal, one outside any Claude session, run `claude daemon stop --any`.
-2. Launch each background session fresh. For a seat, run `fleet-canonicals refresh <name>`.
+A session must not run the step itself. The step runs outside every Claude session, and the stop
+ends every background session. Hand the step to the person at the machine. The step:
 
-The settings apply prints this step. When the merged `env` differs from the live file's, the merge
-prints one `modify_settings.json:` line on stderr. The line names each key added, removed or
-changed, and never a value. The line does not stop the apply.
+1. Park each long-running session that can park. The stop ends every background session on the
+   machine, parked or not.
+2. At the machine itself, in a plain terminal outside any Claude session and not over SSH, run
+   `claude daemon stop --any`.
+3. Launch each background session fresh. Where it is a fleet seat that parked, run
+   `fleet-canonicals refresh <name>`. Where it is a seat that could not park, run
+   `fleet-canonicals resume <name>`.
+
+The settings apply prints this step. It compares only the user settings file it writes,
+`~/.claude/settings.json`. When a key leaves that file's `env`, the merge prints one
+`modify_settings.json: Claude env keys removed` line on stderr, naming the keys and giving the step.
+When a key is added or changed, it prints one `modify_settings.json: Claude env keys added or
+changed` line with no step. On a new machine every key reads as added, so no step prints. No line
+names a value, and no line stops the apply.
+
+An `env` change in managed settings, or in a session's own launch settings file (`--settings`, a
+seat's `canonicalLaunchSettings`), prints no line. A key removed there needs the same step by hand.
 
 ## 7. `~/.claude.json` is the app's STATE file, not a settings layer: never write it
 

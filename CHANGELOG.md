@@ -32,25 +32,45 @@ Entries are newest first.
 
 ---
 
-## 2026-12-21 (the settings apply names a changed Claude `env` and prints the daemon-restart step; nothing to do in a private layer)
+## 2026-12-21 (the settings apply names a changed Claude `env` and prints the daemon-restart step for a removed key; ACTION once where background sessions run)
 
 When the merged `env` in `~/.claude/settings.json` differs from the live file's, `modify_settings.json`
-now prints one line on stderr. It names each key added, removed or changed, a retired key included, and
-never a value. It gives the step: from a plain terminal, one outside any Claude session, run
-`claude daemon stop --any`, then launch each background session fresh (a seat:
-`fleet-canonicals refresh <name>`). The line does not stop the apply or change what it writes. An
-unchanged `env` prints nothing.
+now prints up to two lines on stderr. No line names a value, stops the apply or changes what it writes.
+An unchanged `env` prints nothing.
+
+- A removed key, a retired key included, gets a `Claude env keys removed` line naming it, with the
+  daemon-restart step below.
+- An added or changed key gets a `Claude env keys added or changed` line naming it and its kind,
+  with no step. On a new machine every key reads as added, so no step prints.
 
 The reason: the Claude daemon starts every background session, and each one inherits the daemon's
 process environment. Claude Code puts a variable that no settings source sets back to the value its
-process started with. So a background session launched after an apply can still run on the old value.
-Restarting the session alone does not clear it. A session launched before the daemon restart keeps
-the old value until it is launched again.
+process started with. So a key an apply removes stays set in a background session until the daemon
+restarts, as was seen on 2026-12-21. Restarting the session alone does not clear it. Whether an added or
+changed key reaches a session of a daemon started before the apply is not measured.
+
+The step is for the person at the machine. A session cannot run it: the step runs outside every
+Claude session, and the stop ends every background session.
+
+1. Park each long-running session that can park. The stop ends every background session on the
+   machine, parked or not.
+2. At the machine itself, in a plain terminal outside any Claude session and not over SSH, run
+   `claude daemon stop --any`.
+3. Launch each background session fresh. Where it is a fleet seat that parked, run
+   `fleet-canonicals refresh <name>`. Where it is a seat that could not park, run
+   `fleet-canonicals resume <name>`.
+
+The step is harmless where no Claude daemon runs: there is nothing to stop. The lines compare only
+`~/.claude/settings.json`. A key removed from managed settings or from a seat's
+`canonicalLaunchSettings` file prints no line, and needs the same step by hand. Skill
+`claude-config-layers` has the rule.
 
 This corrects the last line of the 400k-window entry below. A background session started before that
-apply keeps its old window until the daemon restarts, not until the session restarts. After pulling
-this, a machine whose background sessions were launched before that apply needs the step once. Skill
-`claude-config-layers` has the rule.
+apply keeps the removed `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` until the daemon restarts, not until the
+session restarts.
+
+**ACTION once on a machine whose background sessions were launched before the 400k-window apply:** run
+the step above. No private layer has to change.
 
 ---
 
