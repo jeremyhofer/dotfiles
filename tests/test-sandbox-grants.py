@@ -1074,15 +1074,32 @@ def test_sandbox_enabled_not_set_is_not_reported_where_no_row_is_kept_out(tmp_pa
     assert p.returncode == 0 and "EXPOSED" not in p.stdout, p.stdout + p.stderr
 
 
-@pytest.mark.parametrize("user", ["missing", False, True], ids=["user-missing", "user-false", "user-true"])
-def test_a_managed_sandbox_enabled_true_wins_over_the_user_settings(tmp_path, user):
+UNSEEN = "this check cannot see server-managed settings or a macOS profile"
+
+
+def test_a_managed_sandbox_enabled_true_with_a_user_true_gives_no_line(tmp_path):
+    m = Machine(tmp_path)  # the user settings say true
+    managed(m, "managed-settings.json", {"sandbox": {"enabled": True}})
+    p = m.check()
+    assert p.returncode == 0 and "EXPOSED" not in p.stdout, p.stdout + p.stderr
+
+
+@pytest.mark.parametrize("user", ["missing", False, "true", 1], ids=["user-missing", "user-false", "user-quoted", "user-number"])
+@pytest.mark.parametrize("value", [True, "true"], ids=["boolean", "quoted"])
+def test_a_managed_sandbox_enabled_true_without_a_user_true_is_exposed(tmp_path, user, value):
+    # A server-managed setting or a macOS profile outranks the managed files and, holding any policy key, sets them
+    # aside (Claude Code's default first-wins); the check cannot see either, so only a user true silences the line.
     s = without_enabled()
     if user != "missing":
         s["sandbox"]["enabled"] = user
     m = Machine(tmp_path, settings=s)
-    managed(m, "managed-settings.json", {"sandbox": {"enabled": True}})
+    f = managed(m, "managed-settings.json", {"sandbox": {"enabled": value}})
     p = m.check()
-    assert p.returncode == 0 and "EXPOSED" not in p.stdout, p.stdout + p.stderr
+    lines = exposed_lines(p)
+    assert p.returncode == 1 and len(lines) == 1, p.stdout + p.stderr
+    assert "sandbox.enabled is true in the managed settings %s" % f in lines[0] and UNSEEN in lines[0], lines[0]
+    assert "the user settings %s" % m.settings in lines[0] and "~/.local/state/d" in lines[0], lines[0]
+    assert lines[0].endswith("; set sandbox.enabled to true in the user settings too"), lines[0]
 
 
 @pytest.mark.parametrize("rel", ["managed-settings.json", "managed-settings.d/50-off.json"])
@@ -1097,11 +1114,14 @@ def test_a_managed_sandbox_enabled_false_is_exposed_naming_the_managed_file(tmp_
 
 
 def test_a_managed_drop_in_wins_over_managed_settings_json(tmp_path):
-    m = Machine(tmp_path, settings=without_enabled())
+    m = Machine(tmp_path)  # the user settings say true
     managed(m, "managed-settings.json", {"sandbox": {"enabled": False}})
-    managed(m, "managed-settings.d/50-on.json", {"sandbox": {"enabled": True}})
+    f = managed(m, "managed-settings.d/50-on.json", {"sandbox": {"enabled": True}})
     p = m.check()
     assert p.returncode == 0 and "EXPOSED" not in p.stdout, p.stdout + p.stderr
+    m.settings.write_text(json.dumps(without_enabled()))
+    lines = exposed_lines(m.check())
+    assert len(lines) == 1 and "sandbox.enabled is true in the managed settings %s" % f in lines[0], lines
 
 
 @pytest.mark.parametrize("rel", ["managed-settings.json", "managed-settings.d/50-off.json"])

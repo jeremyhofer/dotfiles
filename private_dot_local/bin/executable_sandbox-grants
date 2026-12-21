@@ -59,10 +59,13 @@ the rows to ~/.local/share/dotfiles/sandbox-grants.json, which this tool reads. 
      under ~/.claude.
      KEYS THAT OPEN EVERY PATH, each its own EXPOSED line when present in the user settings and a keptOut row
      exists, whatever else clears: sandbox.filesystem.default "allow", sandbox.filesystem.disabled true,
-     permissions.defaultMode "bypassPermissions". SANDBOX OFF is one too. A managed sandbox.enabled wins:
-     true gives no line, false a line naming the managed file. The last managed source that sets a boolean
-     counts, and a quoted "true" or "false" (lower case only) counts as that boolean, as Claude Code reads
-     it; any other managed value is ignored. Otherwise the user settings decide: false is a line, and so is a missing or non-boolean value,
+     permissions.defaultMode "bypassPermissions". SANDBOX OFF is one too. Of the managed files, the last that
+     sets a boolean counts, and a quoted "true" or "false" (lower case only) counts as that boolean, as Claude
+     Code reads it; any other managed value is ignored. A managed false is a line naming the file. A managed
+     true gives no line only when the user settings say true too, else a line naming the file: under Claude
+     Code's default managedSourcesBehavior (first-wins), a server-managed setting or a macOS profile that holds
+     any policy key outranks the managed files and sets them aside, and this check cannot see either. With no
+     managed boolean, the user settings decide: false is a line, and so is a missing or non-boolean value,
      since Claude Code's default is off. The fix is to set it to true; removing a false leaves it unset.
      Repository settings files are not read for this key.
      FIXING. A hit from allowWrite or an added directory: change it where the settings are made (the domain's
@@ -563,20 +566,30 @@ def managed_boolean(v):
 
 
 def sandbox_off(managed_dir, settings, at):
-    """(why, fix) when the sandbox is off, WHY the start of an EXPOSED line and FIX its remedy, or None when it is
-    on. A managed boolean wins (the last managed file that sets one, a quoted "true" or "false" counting); else the
-    user settings decide, where a missing or non-boolean value is off, Claude Code's default. Repository settings
-    files are not read for this key."""
+    """(why, fix) when the sandbox may be off, WHY the start of an EXPOSED line and FIX its remedy, or None when it
+    is on. Of the managed files, the last that sets a boolean counts (a quoted "true" or "false" counting): false
+    is a line naming it. A managed true gives no line only when the user settings say true too. Under Claude
+    Code's default managedSourcesBehavior (first-wins), a server-managed setting or a macOS profile that holds
+    any policy key outranks the managed files and sets them aside; this check cannot see either, and the user
+    settings decide where neither sets the key. With no managed boolean, the user settings decide, where a
+    missing or non-boolean value is off, Claude Code's default. Repository settings files are not read for this
+    key."""
     managed = [(src, managed_boolean(v)) for src, v in ((s, dig(d, ("sandbox", "enabled")))
                                                         for s, d in managed_sources(managed_dir))
                if managed_boolean(v) is not None]
+    v = dig(settings, ("sandbox", "enabled"))
     if managed:
-        src, v = managed[-1]
-        return None if v else ("sandbox.enabled is false in the managed settings %s" % home_path(src),
-                               "set it to true there")
+        src, on = managed[-1]
+        if not on:
+            return "sandbox.enabled is false in the managed settings %s" % home_path(src), "set it to true there"
+        if v is True:
+            return None
+        return ("sandbox.enabled is true in the managed settings %s, but this check cannot see server-managed "
+                "settings or a macOS profile, either of which outranks that file and, holding any policy key, sets it "
+                "aside; the user settings %s, which then decide, do not set it to true" % (home_path(src), at),
+                "set sandbox.enabled to true in the user settings too")
     # Removing a user false leaves the key unset, which is off too, so the remedy is true, not removal.
     fix = "set sandbox.enabled to true"
-    v = dig(settings, ("sandbox", "enabled"))
     if v is True:
         return None
     if v is False:
