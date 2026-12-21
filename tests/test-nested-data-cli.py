@@ -13,9 +13,13 @@ the root lacks it: a twin of the root's data still changes an apply's result (me
 depth below it. Under `node_modules` only `.chezmoidata*` names count, nothing else. Data below any other
 dot folder (`.claude/worktrees/`, `.worktrees/`, `.github/`, an unknown `.chezmoi<name>/`) is skipped,
 since an apply never enters one (measured on chezmoi 2.74.2). A `.chezmoiroot` moves the root the walk
-starts from, even to a dot folder. A tree with no nested data prints nothing and exits 0; ROOT that is not a directory exits 2. APPLY_SUITES_UNDER_TEST=<file>
+starts from, even to a dot folder. A `.chezmoidata` that is a symlink to a folder is followed and listed on one line
+as `sub/.chezmoidata -> <target> (a link to a folder: remove the link, never the folder it points to) holds: ...`,
+so that removing the path a line names never deletes a link's target; a dangling link or a mode-000 file in a
+data folder exits 2 (chezmoi fails there). A tree with no nested data prints nothing and exits 0; ROOT that is not a directory exits 2. APPLY_SUITES_UNDER_TEST=<file>
 tests a copy instead of this source tree's (how the old tool is shown to fail)."""
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -317,26 +321,30 @@ def linked(src: Path, where: str = "sub", files: dict = None) -> Path:
     return target
 
 
-def test_a_symlinked_data_folder_is_followed_and_named_by_the_link(src: Path) -> None:
-    linked(src)
+def test_a_symlinked_data_folder_is_followed_and_listed_as_a_link(src: Path) -> None:
+    target = linked(src)
     r = nested(src)
     assert r.returncode == 1, r.stderr
-    assert r.stdout.splitlines() == ["sub/.chezmoidata/x.yaml (the checkout has no .chezmoidata/x.yaml)"]
+    assert r.stdout.splitlines() == [
+        f"sub/.chezmoidata -> {target.resolve()} (a link to a folder: remove the link, never the folder"
+        " it points to) holds: x.yaml (the checkout has no .chezmoidata/x.yaml)"]
 
 
-def test_a_file_below_a_symlinked_data_folder_is_followed(src: Path) -> None:
+def test_every_file_below_a_symlinked_data_folder_is_on_the_links_one_line(src: Path) -> None:
     target = linked(src)
     (target / "deep").mkdir()
     (target / "deep" / "y.yaml").write_text("who: deep\n")
     r = nested(src)
-    assert r.stdout.splitlines() == ["sub/.chezmoidata/x.yaml (the checkout has no .chezmoidata/x.yaml)",
-                                     "sub/.chezmoidata/deep/y.yaml (the checkout has no .chezmoidata/deep/y.yaml)"]
+    assert r.stdout.splitlines() == [
+        f"sub/.chezmoidata -> {target.resolve()} (a link to a folder: remove the link, never the folder"
+        " it points to) holds: x.yaml (the checkout has no .chezmoidata/x.yaml);"
+        " deep/y.yaml (the checkout has no .chezmoidata/deep/y.yaml)"]
 
 
 def test_a_symlinked_data_folder_with_the_roots_file_name_is_compared(src: Path) -> None:
     linked(src, files={"grants.yaml": "grants: [z]\n"})
     r = nested(src)
-    assert r.stdout.splitlines() == ["sub/.chezmoidata/grants.yaml (differs from the checkout's .chezmoidata/grants.yaml)"]
+    assert "holds: grants.yaml (differs from the checkout's .chezmoidata/grants.yaml)" in r.stdout
 
 
 def test_a_symlink_to_a_folder_that_leads_back_up_terminates(src: Path) -> None:
@@ -344,15 +352,32 @@ def test_a_symlink_to_a_folder_that_leads_back_up_terminates(src: Path) -> None:
     (target / "back").symlink_to(src, target_is_directory=True)
     r = nested(src)
     assert r.returncode == 1, r.stderr
-    assert r.stdout.splitlines() == ["sub/.chezmoidata/x.yaml (the checkout has no .chezmoidata/x.yaml)"]
+    assert r.stdout.count("\n") == 1 and "holds: x.yaml (" in r.stdout
 
 
-def test_a_second_link_to_a_followed_folder_is_not_walked_again(src: Path) -> None:
+def test_a_second_link_to_a_followed_folder_is_listed_too(src: Path) -> None:
     target = linked(src)
     (src / "sub2").mkdir()
     (src / "sub2" / ".chezmoidata").symlink_to(target, target_is_directory=True)
     r = nested(src)
-    assert r.stdout.splitlines() == ["sub/.chezmoidata/x.yaml (the checkout has no .chezmoidata/x.yaml)"]
+    lines = r.stdout.splitlines()
+    assert [ln.split(" -> ")[0] for ln in lines] == ["sub/.chezmoidata", "sub2/.chezmoidata"]
+    assert all("holds: x.yaml (" in ln for ln in lines)
+
+
+def test_the_removal_the_advice_gives_for_a_link_keeps_its_targets_file(src: Path) -> None:
+    """The line names the link; removing exactly that path (`rm -r`, as a person would) must leave the
+    target's file. Round 3 named `sub/.chezmoidata/x.yaml` and advised removing the folder: `rm -r
+    sub/.chezmoidata/` with its trailing slash deleted the target's contents."""
+    target = linked(src)
+    kept = target / "x.yaml"
+    for line in nested(src).stdout.splitlines():
+        path = line.split(" -> ")[0] if " -> " in line else line.split(" (")[0]
+        subprocess.run(["rm", "-r", "--", path], cwd=src, check=True)
+    assert kept.read_text() == "who: linked\n", "the removal deleted the link's target"
+    assert not (src / "sub" / ".chezmoidata").exists() and not (src / "sub" / ".chezmoidata").is_symlink()
+    r = nested(src)
+    assert (r.returncode, r.stdout) == (0, ""), r.stderr
 
 
 def test_a_symlinked_data_folder_with_no_target_exits_2(src: Path) -> None:
@@ -385,6 +410,208 @@ def test_a_plain_symlinked_folder_holding_data_is_not_read(src: Path) -> None:
     r = nested(src)
     # The folder itself is a plain folder with data, so it is refused by its own name only.
     assert r.stdout.splitlines() == ["holder/.chezmoidata.yaml (the checkout has no .chezmoidata.yaml)"]
+
+
+# --- a file that is a link, a file chezmoi cannot read, and a dot folder inside a data folder ---
+
+def test_a_file_link_inside_a_data_folder_is_listed_as_a_link(src: Path) -> None:
+    (src / "store").mkdir()
+    (src / "store" / "a.yaml").write_text("who: x\n")
+    (src / "sub" / ".chezmoidata").mkdir(parents=True)
+    (src / "sub" / ".chezmoidata" / "a.yaml").symlink_to(src / "store" / "a.yaml")
+    r = nested(src)
+    assert r.stdout.splitlines() == [
+        f"sub/.chezmoidata/a.yaml -> {(src / 'store' / 'a.yaml').resolve()} (a link to a file: remove the link,"
+        " never its target; the checkout has no .chezmoidata/a.yaml)"]
+
+
+@pytest.mark.parametrize("where", ["real", "linked"])
+def test_a_dangling_link_inside_a_data_folder_exits_2_with_no_root_copy(src: Path, where: str) -> None:
+    d = src / "sub" / ".chezmoidata"
+    if where == "linked":
+        t = src / "store"
+        t.mkdir()
+        d.parent.mkdir()
+        d.symlink_to(t, target_is_directory=True)
+        d = t
+    else:
+        d.mkdir(parents=True)
+    (d / "gone.yaml").symlink_to(src / "nowhere.yaml")
+    r = nested(src)
+    assert r.returncode == 2 and r.stdout == "", (r.returncode, r.stdout)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
+def test_a_file_chezmoi_cannot_read_exits_2_with_no_root_copy(src: Path) -> None:
+    (src / "sub" / ".chezmoidata").mkdir(parents=True)
+    f = src / "sub" / ".chezmoidata" / "new.yaml"
+    f.write_text("y: 2\n")
+    f.chmod(0)
+    r = nested(src)
+    assert r.returncode == 2 and r.stdout == "", (r.returncode, r.stdout)
+
+
+@pytest.mark.parametrize("where", ["real", "linked"])
+def test_a_dot_folder_inside_a_data_folder_is_walked_alike_real_or_linked(src: Path, where: str) -> None:
+    d = src / "sub" / ".chezmoidata"
+    if where == "linked":
+        t = src / "store"
+        t.mkdir()
+        d.parent.mkdir()
+        d.symlink_to(t, target_is_directory=True)
+        d = t
+    (d / ".hid").mkdir(parents=True, exist_ok=True)
+    (d / ".hid" / "a.yaml").write_text("y: 2\n")
+    r = nested(src)
+    assert r.returncode == 1, r.stderr
+    assert ".hid/a.yaml (the checkout has no .chezmoidata/.hid/a.yaml)" in r.stdout
+
+
+# --- each symlink fact, against the real chezmoi (measured on v2.74.2 with `chezmoi cat`) ---------
+# A test here runs chezmoi in a fixture of its own (source, destination, config, cache and state all
+# under tmp_path) and the guard on the same tree, and asserts both, so it fails when chezmoi's reading
+# changes and when the guard's answer does.
+
+CHEZMOI = shutil.which("chezmoi")
+needs_chezmoi = pytest.mark.skipif(CHEZMOI is None, reason="chezmoi not installed")
+
+
+class Rig:
+    def __init__(self, root: Path):
+        self.root = root
+        self.src = root / "source"
+        self.store = root / "store"
+        self.src.mkdir()
+        self.store.mkdir()
+        (self.src / ".chezmoidata.yaml").write_text("who: root\n")
+        (self.src / "dot_probe.tmpl").write_text('{{ .who }}{{ if hasKey . "extra" }}+{{ .extra }}{{ end }}')
+        (root / "home").mkdir()
+        (root / "c.toml").write_text("")
+
+    def cat(self) -> tuple:
+        env = {k: v for k, v in os.environ.items() if not k.startswith("CHEZMOI")}
+        env.update(HOME=str(self.root / "home"), XDG_CONFIG_HOME=str(self.root / "xc"),
+                   XDG_DATA_HOME=str(self.root / "xd"), XDG_CACHE_HOME=str(self.root / "xk"),
+                   XDG_STATE_HOME=str(self.root / "xs"))
+        r = subprocess.run(
+            [CHEZMOI, "--config", str(self.root / "c.toml"), "--source", str(self.src), "--destination",
+             str(self.root / "home"), "--persistent-state", str(self.root / "s.db"), "--cache",
+             str(self.root / "cache"), "--no-tty", "cat", str(self.root / "home" / ".probe")],
+            env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+        return r.returncode, r.stdout
+
+    def data(self, rel: str, text: str = "extra: x\n") -> Path:
+        p = self.store / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+        return p
+
+
+@pytest.fixture
+def crig(tmp_path: Path) -> Rig:
+    return Rig(tmp_path)
+
+
+@needs_chezmoi
+def test_chezmoi_a_data_folder_linked_to_a_folder_is_read_and_the_guard_lists_the_link(crig: Rig) -> None:
+    crig.data("t/a.yaml")
+    (crig.src / "sub").mkdir()
+    (crig.src / "sub" / ".chezmoidata").symlink_to(crig.store / "t", target_is_directory=True)
+    assert crig.cat() == (0, "root+x")
+    r = nested(crig.src)
+    assert r.returncode == 1 and r.stdout.startswith("sub/.chezmoidata -> "), r.stdout
+
+
+@needs_chezmoi
+def test_chezmoi_a_linked_subfolder_inside_a_real_data_folder_is_not_read(crig: Rig) -> None:
+    crig.data("t/a.yaml")
+    (crig.src / "sub" / ".chezmoidata").mkdir(parents=True)
+    (crig.src / "sub" / ".chezmoidata" / "lnk").symlink_to(crig.store / "t", target_is_directory=True)
+    assert crig.cat() == (0, "root")
+    assert nested(crig.src).returncode == 0
+
+
+@needs_chezmoi
+def test_chezmoi_a_plain_linked_folder_holding_data_is_not_read(crig: Rig) -> None:
+    crig.data("t/.chezmoidata.yaml")
+    (crig.src / "sub").mkdir()
+    (crig.src / "sub" / "lnk").symlink_to(crig.store / "t", target_is_directory=True)
+    assert crig.cat() == (0, "root")
+    assert nested(crig.src).returncode == 0
+
+
+@needs_chezmoi
+def test_chezmoi_a_file_linked_inside_a_data_folder_is_read(crig: Rig) -> None:
+    a = crig.data("a.yaml")
+    (crig.src / "sub" / ".chezmoidata").mkdir(parents=True)
+    (crig.src / "sub" / ".chezmoidata" / "a.yaml").symlink_to(a)
+    assert crig.cat() == (0, "root+x")
+    r = nested(crig.src)
+    assert r.returncode == 1 and r.stdout.startswith("sub/.chezmoidata/a.yaml -> "), r.stdout
+
+
+@needs_chezmoi
+def test_chezmoi_a_data_folder_name_linked_to_a_file_is_not_read(crig: Rig) -> None:
+    a = crig.data("a.yaml")
+    (crig.src / "sub").mkdir()
+    (crig.src / "sub" / ".chezmoidata").symlink_to(a)
+    assert crig.cat() == (0, "root")
+    r = nested(crig.src)
+    assert (r.returncode, r.stdout) == (0, ""), r.stderr
+
+
+@needs_chezmoi
+def test_chezmoi_a_data_file_name_linked_to_a_file_is_read_and_the_guard_follows_it(crig: Rig) -> None:
+    a = crig.data("a.yaml")
+    (crig.src / "sub").mkdir()
+    (crig.src / "sub" / ".chezmoidata.yaml").symlink_to(a)
+    assert crig.cat() == (0, "root+x")
+    r = nested(crig.src)
+    assert r.returncode == 1 and r.stdout.startswith("sub/.chezmoidata.yaml -> "), r.stdout
+
+
+@needs_chezmoi
+@pytest.mark.parametrize("kind", ["dangling", "loop"])
+def test_chezmoi_a_dangling_or_looping_data_folder_link_fails_and_the_guard_exits_2(crig: Rig, kind: str) -> None:
+    (crig.src / "sub").mkdir()
+    link = crig.src / "sub" / ".chezmoidata"
+    link.symlink_to(crig.store / "gone" if kind == "dangling" else link, target_is_directory=True)
+    assert crig.cat()[0] != 0
+    assert nested(crig.src).returncode == 2
+
+
+@needs_chezmoi
+def test_chezmoi_a_dangling_file_link_inside_a_data_folder_fails_and_the_guard_exits_2(crig: Rig) -> None:
+    (crig.src / "sub" / ".chezmoidata").mkdir(parents=True)
+    (crig.src / "sub" / ".chezmoidata" / "a.yaml").symlink_to(crig.store / "gone.yaml")
+    assert crig.cat()[0] != 0
+    assert nested(crig.src).returncode == 2
+
+
+@needs_chezmoi
+def test_chezmoi_a_plain_data_folder_below_the_root_is_read_and_the_guard_refuses_it(crig: Rig) -> None:
+    """The base case every symlink form is measured against."""
+    (crig.src / "sub" / ".chezmoidata").mkdir(parents=True)
+    (crig.src / "sub" / ".chezmoidata" / "a.yaml").write_text("extra: x\n")
+    assert crig.cat() == (0, "root+x")
+    r = nested(crig.src)
+    assert r.returncode == 1
+    assert r.stdout.splitlines() == ["sub/.chezmoidata/a.yaml (the checkout has no .chezmoidata/a.yaml)"]
+
+
+@needs_chezmoi
+@pytest.mark.parametrize("where", ["real", "linked"])
+def test_chezmoi_does_not_read_a_dot_folder_inside_a_data_folder_but_the_guard_walks_it(crig: Rig, where: str) -> None:
+    d = crig.src / "sub" / ".chezmoidata"
+    if where == "linked":
+        crig.store.joinpath("t").mkdir()
+        d.parent.mkdir()
+        d.symlink_to(crig.store / "t", target_is_directory=True)
+        d = crig.store / "t"
+    (d / ".hid").mkdir(parents=True, exist_ok=True)
+    (d / ".hid" / "a.yaml").write_text("extra: x\n")
+    assert crig.cat() == (0, "root")
+    assert nested(crig.src).returncode == 1
 
 
 if __name__ == "__main__":

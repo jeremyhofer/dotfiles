@@ -21,16 +21,16 @@
     python3 tests/apply-suites.py run SUITE... the named suites, uncached, their whole output here: the
                                                way to run one by hand (`test-x.sh`, `suite-x` or `x`)
     python3 tests/apply-suites.py nested-data [ROOT]
-                                               the nested chezmoi data files `pre` refuses, one per
-                                               line, under ROOT (default: this source tree); exit 1
+                                               the chezmoi data files below the root `pre` refuses,
+                                               one per line, under ROOT (default: this source tree); exit 1
                                                when there is one, 0 when none, 2 when it cannot
                                                answer. Tests nothing. dotfiles-apply runs it on each
                                                machine before an apply.
 
-`pre` ORDER. The skip switch skips everything. Then the nested-data guard (refuses). Then, with chezmoi,
-python3 and git on the hook's PATH, tests/test-chezmoi-skips-worktrees.py in its `--plain` mode, which needs
-neither uv nor pytest, so a machine missing another tool still tests its chezmoi (refuses on a failure; not
-run, as before, when one of the three is missing). Then the missing-tool skip, then the suites.
+`pre` ORDER. The skip switch skips everything. Then the nested-data guard (refuses). Then, with chezmoi
+and python3 on the hook's PATH, tests/test-chezmoi-skips-worktrees.py in its `--plain` mode, which needs
+neither uv nor pytest, so a machine missing another tool (git too) still tests its chezmoi (refuses on a
+failure; not run when chezmoi or python3 is missing). Then the missing-tool skip, then the suites.
 
 chezmoi reaches `pre` and `post` through tests/pre-apply.sh (`hooks.apply.pre`) and
 tests/post-apply.sh (`hooks.apply.post`), both wired in .chezmoi.toml.tmpl. chezmoi aborts the apply
@@ -1099,13 +1099,16 @@ def chezmoi_source_root(src: Path) -> Path:
 
 
 def shadowing_data(src: Path) -> list:
-    """Each chezmoi data file below the source root that would change the data an apply renders,
-    as "<path> (<why>)", relative to the source root (`src`, or the folder a `.chezmoiroot` in it
+    """Each file below the source root that is chezmoi data by its name (`.chezmoidata.<anything>`, or a
+    file in a `.chezmoidata/` folder), as "<path> (<why>)", relative to the source root (`src`, or the folder a `.chezmoiroot` in it
     names; OSError when that names no folder inside `src`).
 
     chezmoi reads a `.chezmoidata.<format>` file and every file at any depth in a `.chezmoidata/`
     directory not only at the source root but in every directory it walks below it, .chezmoiignore
-    notwithstanding, and a file read later replaces an earlier one's lists. An apply walks no dot
+    notwithstanding, and a file read later replaces an earlier one's lists. A finding is by name: some are
+    ignored by chezmoi (`.chezmoidata.txt`, a dot file in `.chezmoidata/`), some make it fail first (a
+    `README.md` in `.chezmoidata/`, a data file in `.chezmoitemplates/`), some leave the render as it
+    was (an empty file); the guard refuses all, and judges none of them. An apply walks no dot
     folder except `.chezmoidata`, `.chezmoiexternals`, `.chezmoiscripts` and `.chezmoitemplates`
     (APPLY_DOT_FOLDERS; sourcestate.go, measured on v2.74.2 and pinned for worktrees by
     tests/test-chezmoi-skips-worktrees.py), so a worktree under `.claude/worktrees/` or `.worktrees/`
@@ -1131,27 +1134,39 @@ def shadowing_data(src: Path) -> list:
     data is that folder's), so a root named for a dot folder is still checked.
 
     A `.chezmoidata` below the root that is a symlink to a folder is followed, and its files are
-    named through the link's own name, not its target. Measured on v2.74.2 with `chezmoi cat`: the
+    listed on one line that names the link, not a path through it: `sub/.chezmoidata -> <target> (a
+    link to a folder: remove the link, never the folder it points to) holds: <file> (<why>); ...`.
+    Removing a path through the link (`rm -r sub/.chezmoidata/`) deletes the target's files, which is
+    why no line names one. A file that is a symlink is listed as `<path> -> <target> (a link to a
+    file ...)`. Measured on v2.74.2 with `chezmoi cat`: the
     data under such a link is read and replaces the root's. A symlink to a file inside a
     `.chezmoidata/` folder is read too (and is listed as a file here). A symlinked subfolder inside
     a real `.chezmoidata/` folder is not read, and neither is a plain symlinked folder holding a
     `.chezmoidata.<format>` file or folder (`managed` lists the link, `cat` renders the root's data),
     so neither is followed. A link whose target is missing or unreadable makes chezmoi fail ("no such
     file or directory"), so the guard raises OSError for it and `nested-data` exits 2, as it does for
-    an unreadable data file. A link whose target was already followed is not walked again."""
+    an unreadable data file: a dangling link or a mode-000 file inside a `.chezmoidata/` folder, with
+    or without a copy at the root (the file is read before the root's copy is looked for). Exit 2
+    means "could not check", and `pre` refuses on it as on a finding, so the stricter code costs
+    nothing and matches that chezmoi fails there. A second link to a folder already followed is
+    listed too, on its own line. Every folder below a `.chezmoidata/` folder, a dot folder included,
+    is walked, whether the folder is real or linked (chezmoi reads no dot folder there; refusing
+    it too is the safe side)."""
     src = chezmoi_source_root(src)
-    found = []
-    followed = set()
+    found = []  # a str, or a [link, target, [entry, ...]] list for the files below one linked folder
 
     def raise_it(e: OSError) -> None:
         raise e
 
     def walk():
         for dirpath, dirnames, filenames in os.walk(src):
-            dirnames[:] = sorted(d for d in dirnames if not d.startswith(".") or d in APPLY_DOT_FOLDERS)
-            yield dirpath, filenames
             here = Path(dirpath)
-            if ".chezmoidata" in here.relative_to(src).parts or here == src:
+            inside = ".chezmoidata" in here.relative_to(src).parts
+            # Below a `.chezmoidata/` folder every folder is walked, a dot folder too, as in a linked one.
+            dirnames[:] = sorted(d for d in dirnames
+                                 if inside or not d.startswith(".") or d in APPLY_DOT_FOLDERS)
+            yield dirpath, filenames, None
+            if inside or here == src:
                 continue
             link = here / ".chezmoidata"
             if link.is_symlink():
@@ -1162,13 +1177,13 @@ def shadowing_data(src: Path) -> list:
                     target = link.resolve(strict=True)
                 except (OSError, RuntimeError) as e:
                     raise OSError(f"{link.relative_to(src)} is a symlink chezmoi cannot follow: {e}")
-                if not target.is_dir() or target in followed:
+                if not target.is_dir():
                     continue
-                followed.add(target)
                 for sub, _, names in os.walk(link, onerror=raise_it):
-                    yield sub, names
+                    yield sub, names, (link, target)
 
-    for dirpath, filenames in walk():
+    linked = {}
+    for dirpath, filenames, via in walk():
         here = Path(dirpath)
         parts = here.relative_to(src).parts
         if ".chezmoidata" in parts:
@@ -1183,13 +1198,30 @@ def shadowing_data(src: Path) -> list:
         for f in files:
             twin = src / f.relative_to(base)
             rel = f.relative_to(src)
+            # Read the file first: chezmoi fails on one it cannot read (a dangling link, mode 000), so
+            # this raises OSError whether or not the root has a copy, and `nested-data` exits 2.
+            data = f.read_bytes()
             if not twin.is_file():
-                found.append(f"{rel} (the checkout has no {twin.relative_to(src)})")
-            elif f.read_bytes() != twin.read_bytes():
-                found.append(f"{rel} (differs from the checkout's {twin.relative_to(src)})")
+                why = f"the checkout has no {twin.relative_to(src)}"
+            elif data != twin.read_bytes():
+                why = f"differs from the checkout's {twin.relative_to(src)}"
             else:
-                found.append(f"{rel} (same bytes as the checkout's {twin.relative_to(src)}, still read by an apply)")
-    return found
+                why = f"same bytes as the checkout's {twin.relative_to(src)}, still read by an apply"
+            if via is None and f.is_symlink():
+                found.append(f"{rel} -> {f.resolve()} (a link to a file: remove the link, never its target;"
+                             f" {why})")
+            elif via is None:
+                found.append(f"{rel} ({why})")
+            else:
+                entry = linked.get(via[0])
+                if entry is None:
+                    entry = linked[via[0]] = [via[0].relative_to(src), via[1], []]
+                    found.append(entry)
+                entry[2].append(f"{f.relative_to(via[0])} ({why})")
+    return [x if isinstance(x, str) else
+            f"{x[0]} -> {x[1]} (a link to a folder: remove the link, never the folder it points to) holds: "
+            + "; ".join(x[2])
+            for x in found]
 
 
 def nested_data(root: Path) -> int:
@@ -1210,8 +1242,12 @@ def nested_data(root: Path) -> int:
     return 1 if found else 0
 
 
+NESTED_DATA_IS = "is chezmoi data below the source root"
+
+
 PIN_TEST = SRC / "tests" / "test-chezmoi-skips-worktrees.py"
-PIN_TOOLS = ("chezmoi", "python3", "git")
+# The pinning test calls chezmoi and python3 only (no git), so a machine without git still runs it.
+PIN_TOOLS = ("chezmoi", "python3")
 
 
 def pin_worktrees(env: dict):
@@ -1248,12 +1284,14 @@ def pre() -> int:
         refuse(f"nested chezmoi data could not be checked ({e})", None)
         return 1
     if shadows:
-        say("pre-apply", "chezmoi reads every .chezmoidata file below the source root (outside the dot"
-            " folders it skips), and these change the data an apply renders:\n  "
+        say("pre-apply", "each line below " + NESTED_DATA_IS + " (by its name: `.chezmoidata.<anything>`, or a file"
+            " in a `.chezmoidata/` folder; this check does not judge whether it changes an apply's render):\n  "
             + "\n  ".join(shadows)
-            + "\n  Remove each folder that holds one (a worktree kept outside a dot folder is one):"
-            " a copy of the checkout's own data counts too. Apply ABORTED, nothing was deployed.")
-        refuse("nested chezmoi data changes what an apply renders: " + "; ".join(shadows), None)
+            + "\n  Remove the file each line names, nothing more. A line `path -> target` names a link:"
+            " remove the link itself, never its target. A worktree kept outside a dot folder lists here:"
+            " move it under `.claude/worktrees/` or `.worktrees/` (`git worktree move`), do not delete files"
+            " from it. A copy of the checkout's own data counts too. Apply ABORTED, nothing was deployed.")
+        refuse("nested chezmoi data below the source root: " + "; ".join(shadows), None)
         return 1
     env = hook_env()
     pinned = pin_worktrees(env)

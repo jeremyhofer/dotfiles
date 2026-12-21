@@ -500,7 +500,15 @@ What it costs:
      each apply pins the skip.
    - The check before an apply refuses every nested data file an apply reads. That means nested data
      below a plain folder, below `node_modules` at any depth (`.chezmoidata*` names only), and at
-     any depth below a `.chezmoidata/` folder.
+     any depth below a `.chezmoidata/` folder. It also follows a `.chezmoidata` that is a symlink to
+     a folder, because an apply reads the data under such a link. It lists the link on one line, with
+     its target. It says to remove the link, never the folder it points to: removing a path through
+     the link deletes the target's files. A link whose target is missing makes chezmoi fail, and the
+     check exits 2 for it. A symlinked subfolder inside a real `.chezmoidata/`, and a plain symlinked
+     folder that holds data, are not read, so it leaves them.
+   - It refuses by name, not by effect. Some of what it lists chezmoi ignores, fails on, or reads with
+     no change to the render. Its message says only that the file is chezmoi data below the source
+     root, and names the file to remove.
    - It refuses a nested file with the same bytes as the checkout's file at the same relative
      path. Such a copy was measured to change an apply's result. One case is the root's
      `.chezmoidata.yaml` against its `.chezmoidata/` folder. The other is two files inside the

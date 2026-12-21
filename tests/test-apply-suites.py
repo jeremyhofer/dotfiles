@@ -1282,6 +1282,75 @@ def test_pre_refuses_nested_data_that_would_change_what_the_apply_renders(rig, r
     assert "nested chezmoi data" in rig.ledger()[1][3] and rel in rig.ledger()[1][3]
 
 
+# The line `pre` prints for a finding must be true of every kind the guard returns: chezmoi reads some,
+# ignores some (`.chezmoidata.txt`, a dot file in `.chezmoidata/`), fails on some (`.chezmoidata/README.md`,
+# data in `.chezmoitemplates/`), and for some the render is the same. So it says only that the file is
+# chezmoi data below the source root, by name.
+NEUTRAL = "is chezmoi data below the source root"
+KINDS = [
+    ("sub/.chezmoidata.txt", "a: 2\n"),                      # a name chezmoi does not read
+    ("sub/.chezmoidata.yaml.bak", "a: 2\n"),                 # likewise
+    ("sub/.chezmoidata/.hidden.yaml", "a: 2\n"),             # a dot file inside the folder: ignored
+    ("sub/.chezmoidata.yaml", ""),                            # empty: changes nothing
+    (".chezmoitemplates/.chezmoidata.yaml", "a: 2\n"),       # chezmoi fails first
+    (".chezmoiscripts/.chezmoidata.yaml", "a: 2\n"),
+    (".chezmoiexternals/.chezmoidata.yaml", "a: 2\n"),
+    ("sub/.chezmoidata/README.md", "text\n"),                # chezmoi fails on a non-data file
+]
+
+
+@pytest.mark.parametrize("rel,text", KINDS)
+def test_pre_says_of_every_kind_only_that_it_is_chezmoi_data_below_the_root_and_names_the_file(rig, rel, text):
+    root_data(rig)
+    nested(rig, rel, text)
+    out = rig.run("pre")
+    assert out.returncode == 1 and rig.nx_calls() == []
+    assert rel in out.stderr and NEUTRAL in out.stderr
+    for false in ("change the data an apply renders", "changes what an apply renders", "folder that holds",
+                  "Remove each folder"):
+        assert false not in out.stderr and false not in rig.ledger()[1][3], false
+    assert "Remove the file each line names" in out.stderr
+    assert "nested chezmoi data below the source root" in rig.ledger()[1][3] and rel in rig.ledger()[1][3]
+
+
+def test_pre_says_of_a_same_bytes_copy_beside_a_single_root_file_only_that_it_is_chezmoi_data(rig):
+    nested(rig, ".chezmoidata.yaml", "a: 1\n")
+    nested(rig, "sub/.chezmoidata.yaml", "a: 1\n")
+    out = rig.run("pre")
+    assert out.returncode == 1
+    assert "sub/.chezmoidata.yaml (same bytes" in out.stderr and NEUTRAL in out.stderr
+    assert "renders" not in out.stderr and "renders" not in rig.ledger()[1][3]
+
+
+def test_pre_does_not_claim_a_finding_it_could_not_read_changes_the_render(rig):
+    root_data(rig)
+    d = rig.src / "sub" / ".chezmoidata"
+    d.mkdir(parents=True)
+    (d / "gone.yaml").symlink_to(rig.src / "nowhere.yaml")
+    out = rig.run("pre")
+    assert out.returncode == 1 and rig.nx_calls() == []
+    assert "cannot read the source tree" in out.stderr and "renders" not in out.stderr
+
+
+def test_pre_names_a_link_and_the_advice_for_it_keeps_the_links_target(rig):
+    root_data(rig)
+    target = rig.src / "store"
+    target.mkdir()
+    (target / "x.yaml").write_text("who: linked\n")
+    (rig.src / "sub").mkdir()
+    (rig.src / "sub" / ".chezmoidata").symlink_to(target, target_is_directory=True)
+    out = rig.run("pre")
+    assert out.returncode == 1 and rig.nx_calls() == []
+    line = next(ln.strip() for ln in out.stderr.splitlines() if ln.strip().startswith("sub/.chezmoidata"))
+    assert line.startswith(f"sub/.chezmoidata -> {target.resolve()} (a link to a folder: remove the link,"
+                           " never the folder it points to)")
+    assert "never its target" in out.stderr and "Remove each folder" not in out.stderr
+    # Do what the line says, exactly: remove the path it names.
+    subprocess.run(["rm", "-r", "--", line.split(" -> ")[0]], cwd=rig.src, check=True)
+    assert (target / "x.yaml").read_text() == "who: linked\n"
+    assert rig.run("pre").returncode == 0
+
+
 def test_pre_does_not_look_inside_git_or_a_dot_folder_an_apply_never_enters(rig):
     root_data(rig)
     nested(rig, ".git/x/.chezmoidata.yaml", "a: 9\n")
@@ -1305,7 +1374,7 @@ def test_pre_refuses_a_chezmoiroot_that_names_no_folder(rig):
 # --- the pinning test runs before the missing-tool skip ---------------------------------------------
 # `pre` runs tests/test-chezmoi-skips-worktrees.py (`--plain`: python3 and chezmoi only) once the nested
 # data guard has passed, and before it looks for the tools the other suites need, so a machine missing
-# one of those still refuses an apply its chezmoi would corrupt. chezmoi, python3 or git missing: it does
+# one of those still refuses an apply its chezmoi would corrupt. chezmoi or python3 missing: it does
 # not run, as before. DOTFILES_SKIP_PRE_APPLY=1 skips it with the rest.
 
 real_chezmoi = pytest.mark.skipif(shutil.which("chezmoi") is None, reason="chezmoi not installed")
@@ -1369,12 +1438,21 @@ def test_without_chezmoi_the_pin_does_not_run_and_a_missing_tool_still_skips(rig
     assert rig.events() == ["start", "skipped"]
 
 
-def test_without_git_the_pin_does_not_run(rig):
-    add_pin(rig, broken=True)
+@real_chezmoi
+def test_without_git_the_pin_still_runs(rig):
+    """The pinning test calls no git, so a machine without it still tests its chezmoi."""
+    add_pin(rig)
     (rig.bin / "git").unlink()
     out = rig.run("pre")
     assert out.returncode == 0, out.stderr
-    assert "suites SKIPPED, not installed: git" in out.stderr
+    assert "ran with chezmoi" in out.stderr and "suites SKIPPED, not installed: git" in out.stderr
+
+
+def test_without_git_a_failing_pin_still_refuses(rig):
+    add_pin(rig, broken=True)
+    (rig.bin / "git").unlink()
+    out = rig.run("pre")
+    assert out.returncode == 1 and "test-chezmoi-skips-worktrees.py failed" in out.stderr
 
 
 def test_the_skip_switch_skips_the_pin_too(rig):

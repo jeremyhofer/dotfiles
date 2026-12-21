@@ -763,15 +763,20 @@ the step above, after the apply has finished. No private layer has to change.
 
 ---
 
-## 2026-12-21 (the nested-data guard closes three gaps, drops its identical-copy pass and starts from `.chezmoiroot`; `pre` runs one pinning test first; nothing to do)
+## 2026-12-21 (the nested-data guard closes three gaps, drops its identical-copy pass and starts from `.chezmoiroot`; `pre` runs one pinning test first; move a worktree kept outside a dot folder)
 
-Nothing to do after the apply, unless `pre` now refuses one: see below. This amends the entry under it,
+Nothing to do after the apply, unless `pre` now refuses one: see below. A machine that keeps a git
+worktree outside `.claude/worktrees/` and `.worktrees/` has to move it (`git worktree move`). This amends the entry under it,
 which named two forms the guard missed and said a follow-up would close them. This is that follow-up.
 
 `apply-suites.py pre` and `nested-data` now refuse three more forms. They also stop passing a nested data
 file with the same bytes as the checkout's file at the same relative path. Each nested file an apply
 reads is refused. It does not matter whether the file differs from the checkout's, has the same bytes,
-or has no counterpart there.
+or has no counterpart there. The guard goes by name. A file named `.chezmoidata.<anything>`, or any
+file in a `.chezmoidata/` folder, is refused. That holds when chezmoi reads it, ignores it
+(`.chezmoidata.txt`), fails on it (`.chezmoidata/README.md`, data in `.chezmoitemplates/`) or renders
+the same with it. The
+message says only that each line "is chezmoi data below the source root" and does not claim an effect.
 
 Why the identical copy no longer passes: on chezmoi 2.74.2 an identical copy was measured to change an
 apply's result in two cases. One is the root's `.chezmoidata.yaml` against its `.chezmoidata/` folder.
@@ -779,9 +784,9 @@ The other is two files inside the root's `.chezmoidata/`. No copy can be assumed
 refuses them all. This replaces the rule of the 2026-12-02 entry, which let an identical copy pass.
 
 A worktree below `.claude/worktrees/` or `.worktrees/` still passes, as before, because an apply never
-reads it. The refusal line for a copy with the same bytes says "same bytes as the checkout's". Its remedy
-is to remove the folder. A machine whose `pre` now refuses an up-to-date worktree kept outside a dot
-folder has to move that worktree.
+reads it. The refusal line for a copy with the same bytes says "same bytes as the checkout's". The advice
+is to remove the file each line names, not the folder around it. A machine whose `pre` now refuses an
+up-to-date worktree kept outside a dot folder has to move that worktree, not delete files from it.
 
 The forms:
 
@@ -792,8 +797,10 @@ The forms:
 - A file at any depth below a `.chezmoidata/` folder (`sub/.chezmoidata/deep/a.yaml`), not only the first
   level.
 - A `.chezmoidata` below the root that is a symlink to a folder. Measured with `chezmoi cat`: the data
-  under the link replaces the root's. The guard names its files by the link's name. A link with no
-  target exits 2. A symlinked subfolder inside a real `.chezmoidata/`, and a plain symlinked folder
+  under the link replaces the root's. The guard lists the link on one line, with its target. The
+  advice is to remove the link, never the folder it points to. A path through the link, removed with
+  `rm -r`, deletes the target's files. A second link to the same folder is listed too. A link with no
+  target exits 2, and so does a dangling link or a mode-000 file inside a `.chezmoidata/` folder. A symlinked subfolder inside a real `.chezmoidata/`, and a plain symlinked folder
   holding data, are not read, so the guard leaves them.
 
 What else changed:
@@ -811,10 +818,10 @@ What else changed:
   the other tools the suites need. Its template check now calls a template that a worktree shadows. A
   `diff` now shows whether a worktree's `.chezmoiremove` would delete from the destination.
 - `pre` now does this. `DOTFILES_SKIP_PRE_APPLY=1`: skips everything, as before. Nested data found:
-  refuses, as before. Otherwise, with `chezmoi`, `python3` and `git` all on the hook's PATH: runs that test,
+  refuses, as before. Otherwise, with `chezmoi` and `python3` both on the hook's PATH: runs that test,
   and refuses the apply if it fails. Passing, it goes on to the suites, or skips them when another tool
-  is missing, as before. With any of the three missing: does not run it, and goes on as before. The test
-  also runs once more among the suites, cached.
+  is missing, as before. With either missing: does not run it, and goes on as before. git is not needed
+  for it: the test calls none. The test also runs once more among the suites, cached.
 - `tests/test-chezmoiremove.py` leaves `.worktrees` out of its copy, as it leaves out `.claude`.
 
 ---
