@@ -1207,13 +1207,19 @@ the current text.
 `record.json` keeps the older form, each entry's last
 hash, for a tool from before release, which reads only that file. The tool rewrites it on every save,
 with every entry. `record.v2.json` keeps a copy of what it last wrote there (`mirror`). A value in
-`record.json` that differs was written by an older tool since, and is taken as the newest write. To
-remove an entry by hand, remove it from the `files` of `record.v2.json` and leave `mirror`.
+`record.json` that differs was written by an older tool since, and is taken as the newest write.
+
+Where an older tool removes the file of a withdrawn text, it drops that entry from `record.json`.
+`record.v2.json` keeps it, and the next run writes it back. To remove an entry by hand, remove it
+from the `files` of `record.v2.json` and leave `mirror`.
 
 For a clone with a record entry, the tool runs more Git commands. An untracked file holding the tool's
-text takes four in all. Where HEAD holds the repository's own file and the text stays, a run takes
-six. A released entry takes up to three more on every run. A gone file takes three where Git does not
-track the path, and four or five where it does.
+text takes four in all, and five where HEAD is unborn (the clone has no commit yet). The tool from
+before release took three.
+
+Where HEAD holds the repository's own file and the text stays, a run takes six. A released entry
+takes up to three more on every run. A gone file takes three where Git does not track the path, and
+four or five where it does.
 
 A clone whose folder or `.git` entry is missing takes
 none. The record keeps an entry for every path the tool ever wrote, so these counts apply to each.

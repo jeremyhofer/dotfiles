@@ -35,9 +35,16 @@ Entries are newest first.
 ## 2026-12-20 (local-context-sync: no record entry is removed, and a committed file's is released; a second record file; advice that keeps edits; ignore routes)
 
 No private-layer change. `local-context-sync`: changes to the record, to what the tool keeps and when
-a run fails, and the rest advice and text. What it writes and removes changes in one case. While
-HEAD holds the tool's text and the index has its removal staged, it writes and removes nothing.
-Before, it rewrote or removed the file there.
+a run fails, and the rest advice and text. What it writes and removes changes in three cases:
+
+- The tool takes a file as its own where it holds any text the tool wrote there, or the current
+  text. Before, only the last write counted. So an earlier text put back by hand is rewritten
+  while the text stays, and removed once the text is withdrawn. Before, the run called that file
+  edited, left it and failed.
+- A hand edit equal to the new text passes, and the record takes it as the last write. Before, the
+  run called the file edited and failed.
+- While HEAD holds the tool's text and the index has its removal staged, it writes and removes
+  nothing. Before, it rewrote or removed the file there.
 
 The record gains a second file, `record.v2.json`, beside `record.json`. It keeps every hash the tool
 wrote to each path, oldest first, and whether the entry is released (below). `record.json` keeps the
@@ -49,8 +56,11 @@ the newest write.
 An entry an older tool dropped from `record.json` stays in `record.v2.json`. To remove an entry by
 hand, remove it from the "files" of `record.v2.json` and leave its "mirror".
 
-A test runs the tool from before this entry on a record the new tool wrote. It drops no entry, and
-writes or removes no file it would leave alone on its own record. Another test shows the new tool
+A test runs the tool from before this entry on a record the new tool wrote. It leaves
+`record.v2.json` as it was, and writes or removes no file it would leave alone on its own record.
+Where it removes the file of a withdrawn text, it drops that entry from `record.json`, as on its own
+record. The new tool's next run keeps the entry from `record.v2.json` and writes it back to
+`record.json`. Another test shows the new tool
 reads a record the older tool wrote, keeps every entry, and leaves none released.
 
 The tool watches HEAD and the folder at each run; an entry is never removed. Before, an entry whose
@@ -76,7 +86,7 @@ does a checkout of an older commit.
 While the text for that clone stays, the run fails with one line saying to remove the text. Once the
 text left, the run passes, with a line on stdout saying the entry was released. The line of the run
 that releases an entry warns: HEAD may hold some or all of the tool's private text. Before, the line
-also said to remove the record entry by hand.
+also said to remove the record entry by hand. Each run after it says the entry stays released.
 
 While the file, HEAD's blob or the index holds a text the tool wrote, the record entry stays active.
 So an edit made and undone before the removal is committed leaves the file the tool's. Where HEAD
@@ -104,7 +114,10 @@ own file in HEAD and the index. Then the line says to restore that file (`git re
 that the restore discards only the tool's unchanged text.
 
 To tell these cases apart, the tool runs more Git commands for a clone with a record entry. An
-untracked file holding the tool's text takes four in all, as before. Where HEAD holds the
+untracked file holding the tool's text takes four in all, and five where HEAD is unborn (the clone
+has no commit yet). The tool from before this entry takes three there.
+
+Where HEAD holds the
 repository's own file and the text stays, a run takes six. A released entry takes up to three more on
 every run. A gone file takes three where Git does not track the path, and four or five where it does.
 A clone whose folder or `.git` entry is missing takes none.
