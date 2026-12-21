@@ -13,7 +13,7 @@ parts are in `~/.config/handing-over-work/forms.json`, which the tools read.
 Work passes between sessions in five forms. Each has these parts, as headings, in this order.
 
 - **Order**, to a session or a subagent: Why, Done when, Limits, Entry.
-  Before an order runs on another machine or account, list what its answer may carry back, then check each item against the start file's private list.
+  Before an order runs on another machine or account, list what its answer may carry back. Check each item against the start file's private list.
 - **Plan**: Why, Done when, Left out, Steps.
 - **Report**: Result, Proof, Decisions made, Put off. The answer to a question needs only the first two.
 - **Review**: Verdict, Faults.

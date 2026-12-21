@@ -267,11 +267,11 @@ unsearchable folders.
 
 Nothing here needs a step on an adopted machine. Each change reaches a machine at its next apply.
 
-- Skill `handing-over-work`: the order form says that, before an order runs on another machine or
-  account, the sender lists what its answer may carry back and checks each item against the start
-  file's private list.
+- Skill `handing-over-work`: the order form says what to do before an order runs on another machine
+  or account. List what its answer may carry back. Check each item against the start file's private
+  list.
 - Skill `handing-over-work` and the `checker` agent: a report that names a mutant gives its file:line
-  and the change it makes, so a later reader need not run the mutation pass again.
+  and the change it makes. A reader then need not run the mutation pass again.
 - Agent `builder`: name the branch when the worktree is made, and rename none. A rename exits 128
   where `.git/config` is read-only, though the rename lands.
 - `image-bump`: the "no descriptor" error names `--root DIR` as the way to point at a source tree.
