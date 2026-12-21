@@ -2665,9 +2665,11 @@ def test_a_file_head_holds_has_its_entry_released_and_the_run_fails_until_the_te
     assert "the tool wrote this path before, so HEAD may hold some or all of its private text" in out, out
     assert "w/repo/" + NAME in record_keys(e)
     assert v2_entry(e) == {"hashes": [sha(TOOL_TEXT)], "released": True}
-    # A later run releases nothing, so its line does not say so.
-    out = failed(e.run(), str(c), COMMITS, RELEASED_LINE)
-    assert "the tool wrote this path before" not in out, out
+    # A later run releases nothing, so its line does not say so: the entry stays released.
+    for n in range(2):
+        out = failed(e.run(), str(c), COMMITS, STAYS_RELEASED)
+        assert RELEASED_LINE not in out and "the tool wrote this path before" not in out, (n, out)
+        assert v2_entry(e)["released"] is True, (n, record_v2(e))
     assert (c / NAME).read_text() == EDIT
     t.unlink()
     r = e.run()
@@ -2795,6 +2797,7 @@ def test_where_git_cannot_say_whether_head_holds_the_file_the_entry_stays(e, fil
     out = failed(e.run(), str(c), "Git could not say")
     assert "forget" not in out, out
     assert "w/repo/" + NAME in record_keys(e)
+    assert v2_entry(e)["released"] is False, record_v2(e)
     assert (c / NAME).read_text() == (EDIT if file == "edited" else "rule one\n")
 
 
@@ -2814,6 +2817,7 @@ def test_where_git_cannot_read_heads_blob_an_edited_file_keeps_its_entry(e, text
     out = failed(e.run(), str(c), "Git could not say")
     assert "forget" not in out, out
     assert "w/repo/" + NAME in record_keys(e)
+    assert v2_entry(e)["released"] is False, record_v2(e)
     assert (c / NAME).read_text() == EDIT
 
 
@@ -2936,6 +2940,8 @@ def test_a_removal_staged_and_not_committed_still_warns_that_head_holds_the_text
 
 REL = "w/repo/" + NAME
 RELEASED_LINE = "the tool releases its record entry"
+# The same line on a later run, where the entry was released before it.
+STAYS_RELEASED = "the tool's record entry stays released"
 
 
 def record_v2(e):
@@ -3059,6 +3065,52 @@ def test_the_index_holding_the_tools_text_over_the_repositorys_own_file_keeps_th
     assert v2_entry(e)["released"] is True
 
 
+# Each route by which a released entry turns active again, alone: the index, then HEAD's blob, then
+# HEAD's blob where the file is gone and its text left. A route that went unchecked would leave the
+# tool's private text in Git with no line.
+
+@pytest.mark.parametrize("text", ["present", "withdrawn"])
+def test_a_released_entry_turns_active_where_only_the_index_holds_the_tools_text(e, text):
+    c, t = released_after_an_edit_commit(e)
+    (c / NAME).write_text(TOOL_TEXT)
+    e.git(c, "add", "-f", NAME)                  # the index holds the tool's text
+    (c / NAME).write_text("a later edit\n")      # the folder and HEAD hold edits
+    if text == "withdrawn":
+        t.unlink()
+    out = failed(e.run(), str(c), "the index holds the tool's private text", "git restore --staged -- %s" % NAME)
+    assert len(out.splitlines()) == 1, out
+    assert (c / NAME).read_text() == "a later edit\n"
+    assert v2_entry(e)["released"] is False, record_v2(e)
+
+
+@pytest.mark.parametrize("text", ["present", "withdrawn"])
+def test_a_released_entry_turns_active_where_only_heads_blob_holds_the_tools_text(e, text):
+    c, t = released_after_an_edit_commit(e)
+    e.git(c, "revert", "--no-edit", "HEAD")      # HEAD holds the tool's text again
+    e.git(c, "rm", "-q", "--cached", NAME)       # the index does not
+    (c / NAME).unlink()                          # nor the folder
+    if text == "withdrawn":
+        t.unlink()
+    out = failed(e.run(), str(c), STAGED_WARNING, STAGED_STEP)
+    assert len(out.splitlines()) == 1, out
+    assert not (c / NAME).exists(), "the tool wrote its text while HEAD held it"
+    assert v2_entry(e)["released"] is False, record_v2(e)
+
+
+def test_a_released_entry_whose_file_is_gone_is_caught_when_head_holds_the_tools_text_again(e):
+    c, t = released_after_an_edit_commit(e)
+    t.unlink()
+    (c / NAME).unlink()
+    r = e.run()                                  # nothing holds the tool's text: no line
+    assert (r.returncode, r.stderr) == (0, ""), r.stderr
+    assert v2_entry(e)["released"] is True, record_v2(e)
+    e.git(c, "revert", "--no-edit", "HEAD")      # HEAD and the folder hold the tool's text again
+    (c / NAME).unlink()
+    out = failed(e.run(), str(c), "its text left", HEAD_WARNING, "the file is gone from the folder")
+    assert len(out.splitlines()) == 1, out
+    assert v2_entry(e)["released"] is False, record_v2(e)
+
+
 # --- fault 2: where Git cannot say, a gone file keeps its entry ----------------------------------------
 
 @pytest.mark.parametrize("text", ["present", "withdrawn"])
@@ -3076,7 +3128,7 @@ def test_a_gone_file_keeps_its_entry_where_git_cannot_say(e, text, how):
     for n in range(2):
         out = failed(e.run(), str(c))
         assert REL in (e.state / "record.json").read_text(), (n, out)
-        assert v2_entry(e) is not None, (n, out)
+        assert v2_entry(e)["released"] is False, (n, out)
 
 
 # --- fault 3: an index-only path whose file is gone keeps its entry -------------------------------------
@@ -3183,6 +3235,10 @@ MAIN_REV = "0c3182f"
 
 def main_tool(dst: Path) -> Path:
     """The tool as main's commit holds it, written into the test's temp dir."""
+    if subprocess.run(["git", "-C", str(HERE), "cat-file", "-e", MAIN_REV + "^{commit}"],
+                      capture_output=True).returncode != 0:
+        pytest.fail("commit %s is missing from this checkout: the suite needs the full history (a shallow "
+                    "checkout lacks it; git fetch --unshallow)" % MAIN_REV, pytrace=False)
     p = subprocess.run(["git", "-C", str(HERE), "show",
                         MAIN_REV + ":private_dot_local/bin/executable_local-context-sync"], capture_output=True)
     assert p.returncode == 0, p.stderr
@@ -3258,7 +3314,7 @@ def compat_outcome(e, tool, c):
 
 
 @pytest.mark.parametrize("case", ["plain", "older", "released", "index-gone"])
-def test_mains_tool_given_the_new_record_drops_no_entry_and_acts_as_on_its_own(tmp_path, case):
+def test_mains_tool_given_the_new_record_leaves_the_new_form_alone_and_acts_as_on_its_own(tmp_path, case):
     old = main_tool(tmp_path)
     a_root, b_root = tmp_path / "a", tmp_path / "b"
     a_root.mkdir()
@@ -3269,15 +3325,59 @@ def test_mains_tool_given_the_new_record_drops_no_entry_and_acts_as_on_its_own(t
     before = (a.state / "record.v2.json").read_text()
     entries = set(record_v2(a)["files"])
     assert compat_outcome(a, old, ca) == compat_outcome(b, old, cb)
-    # Main's tool never reads or writes the new form, so it drops none of its entries.
+    # Main's tool never reads or writes the new form; where it removes the file of a withdrawn text,
+    # it drops the entry from record.json alone.
     assert (a.state / "record.v2.json").read_text() == before
     # The new tool, run after it, still has every entry it kept.
     run_with(a, TOOL)
-    assert entries <= set(record_v2(a)["files"]) | {REL}
+    assert entries <= set(record_v2(a)["files"]), record_v2(a)
 
 
-if __name__ == "__main__":
-    sys.exit(pytest.main([__file__, "-q", *sys.argv[1:]]))
+def test_an_entry_mains_tool_drops_from_record_json_stays_in_the_new_form_and_is_acted_on(e):
+    old = main_tool(e.tmp)
+    c = e.clone()
+    (c / "base").write_text("x\n")
+    e.git(c, "add", "base", ".gitignore")
+    e.git(c, "commit", "-q", "-m", "base")
+    first = git_out(e, c, "branch", "--show-current").strip()
+    t = e.text()
+    assert e.run().returncode == 0
+    e.git(c, "checkout", "-q", "-b", "other")
+    e.git(c, "add", "-f", NAME)
+    e.git(c, "commit", "-q", "-m", "the tool's text on another branch")
+    e.git(c, "checkout", "-q", first)            # Git deletes the tracked file from the folder
+    assert not (c / NAME).exists()
+    t.unlink()
+    r = run_with(e, old)
+    assert r.returncode == 0, r.stderr
+    assert REL not in record_keys(e)             # main's tool drops the entry from record.json
+    assert REL in record_v2(e)["files"]          # and leaves the new form as it was
+    r = e.run()
+    assert (r.returncode, r.stderr) == (0, ""), r.stderr
+    assert v2_entry(e) == {"hashes": [sha(TOOL_TEXT)], "released": False}, record_v2(e)
+    assert REL in record_keys(e)                 # the new tool writes the entry back
+    e.git(c, "checkout", "-q", "other")
+    out = failed(e.run(), str(c), "its text left", HEAD_WARNING)
+    assert len(out.splitlines()) == 1, out
+    assert (c / NAME).read_text() == TOOL_TEXT
+
+
+def test_a_text_mains_tool_wrote_since_counts_as_the_newest_write(e):
+    old = main_tool(e.tmp)
+    c = e.clone()
+    t = e.text(body="text one\n")
+    assert e.run().returncode == 0
+    e.text(body="text two\n")
+    r = run_with(e, old)
+    assert r.returncode == 0, r.stderr
+    assert (c / NAME).read_text() == "text two\n"
+    t.unlink()
+    r = e.run()
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert "edited" not in r.stdout + r.stderr, (r.stdout, r.stderr)
+    assert not (c / NAME).exists(), "the withdrawn private text still stands in the clone"
+    assert "removed %s (its text left)" % NAME in r.stdout, r.stdout
+    assert v2_entry(e) == {"hashes": [sha("text one\n"), sha("text two\n")], "released": False}, record_v2(e)
 
 
 # --- an entry is never removed ---------------------------------------------------------------------------
@@ -3358,3 +3458,7 @@ def test_where_git_cannot_read_heads_blob_under_the_tools_own_file_no_line_says_
         assert claim not in out, (claim, out)
     assert (c / NAME).read_text() == TOOL_TEXT
     assert v2_entry(e)["released"] is False, record_v2(e)
+
+
+if __name__ == "__main__":
+    sys.exit(pytest.main([__file__, "-q", *sys.argv[1:]]))

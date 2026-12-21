@@ -645,9 +645,13 @@ def staged_line(clone, rel, rec, own, path, prefix):
 
 def own_over_head(clone, rel, rec, own, prefix):
     """The tool's own unchanged file stands, Git tracks it, HEAD holds the path, and Git says HEAD's
-    blob is no text the tool wrote there: one line, the entry kept active. Where Git could not say,
-    the callers do not come here: the lines here say what HEAD holds, so they give the line of
-    own_note, which claims nothing of HEAD. Always False."""
+    blob is no text the tool wrote there: one line, the entry kept active. The index blob is read
+    here: where it is a text the tool wrote, the index line; where Git cannot read it, a line that
+    says so; else the restore line. That line's "the repository's own file in HEAD and the index"
+    means only that neither HEAD's blob nor the index blob is a text the tool wrote; the two blobs
+    are not compared, and need not match. Where Git could not say what HEAD's blob is, the callers
+    do not come here: the lines here say what HEAD holds, so they give the line of own_note, which
+    claims nothing of HEAD. Always False."""
     index = blob_is_own(clone, ":" + NAME, own)
     if index:
         return index_over_head_line(clone, rel, rec, True, prefix)
@@ -969,10 +973,12 @@ def sync_text(home, rel, data, rec):
             first = has_entry
             if rel in rec.files:
                 rec.release(rel)
-            # The repository's own file: no step may untrack it or move it out.
+            # The repository's own file: no step may untrack it or move it out. The run that releases
+            # the entry says so; a later one says it stays released.
             fail_line(clone, "Git tracks %s: %s%s; left alone%s; %s, then run again"
                       % (NAME, commits_why(committed), WROTE_NOTE if first else "",
-                         ", and the tool releases its record entry" if rel in rec.files else "", text_step(rel)))
+                         ", and the tool releases its record entry" if first else
+                         ", and the tool's record entry stays released" if rel in rec.files else "", text_step(rel)))
             return False
         if held and state != "own":
             # HEAD holds a text the tool wrote: still the tool's, so the entry stays.
