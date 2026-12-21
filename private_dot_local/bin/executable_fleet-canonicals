@@ -3974,8 +3974,8 @@ def one_file_epoch(path: str, name: str):
 
 
 def newest_standard_handoff(name: str):
-    """(epoch, path) of the newest standard-named handoff for NAME in the staging and handoffs
-    directories (top level only); None when there is none."""
+    """(epoch, path) of the newest handoff for NAME in the staging and handoffs directories (top level
+    only): a standard-named one, or the seat's one file by its date; None when there is none."""
     handoffs_dir = handoff_config()[0]
     best, best_e = None, 0
     for d in ("%s/handoff-staging" % FLEET_STATE, handoffs_dir):
@@ -3994,6 +3994,11 @@ def newest_standard_handoff(name: str):
                 continue
             if best is None or e > best_e:
                 best, best_e = f, e
+    one = "%s/%s" % (handoffs_dir, placed_name(name))
+    if handoffs_dir and os.path.isfile(one):
+        e = one_file_epoch(one, name)
+        if e is not None and (best is None or e > best_e):
+            best, best_e = one, e
     return None if best is None else (best_e, best)
 
 

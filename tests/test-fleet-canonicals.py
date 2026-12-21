@@ -4089,6 +4089,15 @@ def test_up_dates_a_replaced_file_that_no_placement_commit_describes(fx, ua, how
         "a replaced file %s is dated by what it holds" % how, "rc=%s: %s" % (r.rc, r.out))
 
 
+def test_up_sees_a_newer_park_that_was_placed_as_the_seats_one_file(fx, ua):
+    ua.fresh(ua.good)
+    _placements(fx, ua, (ua.start + 1000, ua.start + 900))
+    ua.transcript(ua.start + 900, 3)
+    r = ua.fc("up", "zeta-canonical", "--dry-run")
+    chk(r.rc != 0 and "a NEWER handoff exists" in r.out, "the placed newer park refuses the older pointer",
+        "rc=%s: %s" % (r.rc, r.out))
+
+
 def test_up_with_several_seats_refuses_the_stale_one_and_starts_the_other(fx, ua):
     ua.fresh(ua.stale)
     ua.transcript(ua.start + 600, 3)

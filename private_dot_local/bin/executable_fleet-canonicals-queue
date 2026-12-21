@@ -3096,7 +3096,8 @@ def handoff_since_start(name: str, session_id: str, placed_under: str = "") -> s
     newest: tuple[int, Path] | None = None
     for d in handoff_dirs(placed_under):
         for f in sorted(d.glob("*.md")):
-            stamp = standard_handoff_stamp(f.name, name)
+            stamp = (one_file_epoch(str(f), name) if f.name == name + ".md" and os.path.realpath(d) in placed_dirs
+                     else standard_handoff_stamp(f.name, name))
             if (stamp is not None and f.is_file() and f.name != os.path.basename(target)
                     and stamp > floor and (newest is None or stamp > newest[0])):
                 newest = (stamp, f)

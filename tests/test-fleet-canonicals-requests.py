@@ -774,6 +774,18 @@ def test_the_queue_dates_a_seats_one_file_by_its_latest_placement(fleet, monkeyp
     assert why is None, why
 
 
+def test_the_queue_sees_a_newer_park_placed_as_the_seats_one_file(fleet, monkeypatch):
+    _placements(fleet, monkeypatch, TRANSCRIPT_START + 900)
+    older = fleet.state / "handoff-staging" / ("%s-alpha-canonical-park.md" % _stamp(TRANSCRIPT_START + 300))
+    older.parent.mkdir(exist_ok=True)
+    older.write_text("older\n")
+    fleet.set_handoff("alpha-canonical", older)
+    _pointer_set_at(fleet, "alpha-canonical", TRANSCRIPT_START + 1200)
+    fleet.transcript("s-fw", "ended")
+    why = fleet.q.handoff_since_start("alpha-canonical", "s-fw")
+    assert why and "a newer handoff" in why, why
+
+
 def _placed_by_place(fleet, f):
     """What a real `place` does to a staged file: copy it into the handoffs directory and repoint."""
     dest = fleet.T / "handoffs" / f.name
