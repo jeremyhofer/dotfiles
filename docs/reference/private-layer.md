@@ -238,12 +238,13 @@ model, or at the model's own window when that is smaller.
 - The 367k figure is documented for the auto setting at 400k. The same trigger for the pinned value
   is inferred.
 - A domain that needs another window declares the key in its settings fragment (below), as a string
-  of digits, and the fragment's value wins. A gateway that stops at 200k is one such case. A value
-  that is not a string of digits is dropped with a line on stderr.
+  of digits from 100000 to 1000000, and the fragment's value wins. A gateway that stops at 200k is one
+  such case. A value outside that range is dropped with a line on stderr: Claude Code ignores a
+  window under 100000 and falls back to its build's default.
 
 The old context cap, `~/.dotlocal/claude/context-cap-percent`, is no longer read. It set
 `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`, a percent of the window, so beside the pinned 400k window a cap of
-50 would compact near 200k.
+50 would compact near half of the 367k trigger, about 183k.
 - The base removes `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` from the live env at every apply. On a build
   before 2.1.329, a running session keeps it until it restarts.
 - A leftover cap file (or `$CLAUDE_CONTEXT_CAP_FILE`) is named on stderr at every apply until it is
@@ -251,6 +252,9 @@ The old context cap, `~/.dotlocal/claude/context-cap-percent`, is no longer read
   `.chezmoiremove`: chezmoi leaves a deployed file in place when its source goes.
 - A fragment that declares `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` has the key dropped, with a line on
   stderr.
+- `fleet-canonicals` takes the key out of every seat launch. It drops a copy inherited from the
+  environment of a session started under the old settings. It drops one in a seat's
+  `canonicalLaunchSettings` file with a line, since `--settings` outranks the user settings.
 
 ### Settings: `~/.dotlocal/claude/settings-declared`
 

@@ -1049,6 +1049,10 @@ def snapshot_version(name: str) -> str:
     return text
 
 
+# The context cap the base retired when it pinned the auto-compact window: a percent of that window. No launch
+# carries it, from the launcher's own environment or a seat's settings file.
+RETIRED_ENV = "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"
+
 CONTEXT = {}
 for _env, _key, _name, _default in (("FLEET_CONTEXT_WATCH_PCT", "context-watch-pct", "watch", 20),
                                     ("FLEET_CONTEXT_HIGH_PCT", "context-high-pct", "high", 25),
@@ -5271,7 +5275,15 @@ def seat_file_settings(name: str):
                       "(canonicalLaunchSettings %s)" % (path, rel))
     if not isinstance(docs[0], dict):
         return None, "could not merge the seat settings file %s (canonicalLaunchSettings %s)" % (path, rel)
-    return docs[0], None
+    seat = docs[0]
+    senv = seat.get("env")
+    if isinstance(senv, dict) and RETIRED_ENV in senv:
+        # --settings outranks the user settings, where the base removes the retired cap, so a seat file's
+        # copy would still compact the seat at a percent of the pinned window. Dropped with a line, not refused.
+        err("fleet-canonicals: the seat settings file %s sets env.%s, the retired context cap (a percent of "
+            "the auto-compact window); dropped from this launch. Delete it from the file.\n" % (path, RETIRED_ENV))
+        seat = dict(seat, env={k: v for k, v in senv.items() if k != RETIRED_ENV})
+    return seat, None
 
 
 def compose_settings(name: str, root: str):
@@ -6212,7 +6224,8 @@ def find_exe(name: str, path_var):
 def launch_environ(fragment: list, cwd=None, quiet: bool = False):
     """The environment the shell that ran a launch handed on: one level deeper in SHLVL, no `_`, the launch
     fragment applied (after the first two, before the `cd`, as the body did), and with CWD, PWD and OLDPWD as
-    its `cd` left them. None when the shell could not enter CWD (its message is printed unless QUIET)."""
+    its `cd` left them, and without the retired context cap. None when the shell could not enter CWD (its
+    message is printed unless QUIET)."""
     env = dict(os.environ)
     try:
         env["SHLVL"] = str(int(env.get("SHLVL") or 0) + 1)
@@ -6222,6 +6235,9 @@ def launch_environ(fragment: list, cwd=None, quiet: bool = False):
     for kv in fragment:
         k, _eq, v = kv.partition("=")
         env[k] = v
+    # The retired context cap is exported by any session started under the old settings; a seat launched from
+    # one would inherit it, and settings can add an env key but not unset one, so it is taken out here.
+    env.pop(RETIRED_ENV, None)
     if cwd is None:
         return env
     before = env["PWD"] if any(kv.startswith("PWD=") for kv in fragment) else logical_cwd()

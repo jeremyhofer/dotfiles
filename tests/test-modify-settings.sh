@@ -214,12 +214,12 @@ for badenv in '"x"' 'null' '[1]'; do
     || { echo "FAIL: a fragment env of $badenv must be dropped and the base env stand: $(val "$out" '.env')"; fail=1; }
   grep -q 'declares an env that is not an object' "$TMP/err" || { echo "FAIL: a fragment env of $badenv must be named on stderr"; fail=1; }
 done
-for badwin in '400000' 'null' '"400k"' '""'; do
+for badwin in '400000' 'null' '"400k"' '""' '"50"' '"0"' '"99999"' '"1000001"'; do
   printf '#!/usr/bin/env bash\necho %s\n' "'{\"declared\": {\"env\": {\"CLAUDE_CODE_AUTO_COMPACT_WINDOW\": $badwin}}}'" > "$TMP/badwin-frag"
   out=$(run '{}' "$TMP/badwin-frag")
   [ "$(printf '%s' "$out" | jq -c '.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW')" = '"400000"' ] \
     || { echo "FAIL: a fragment window of $badwin must be dropped and the base window stand: $(val "$out" '.env')"; fail=1; }
-  grep -q 'is not a string of digits' "$TMP/err" || { echo "FAIL: a fragment window of $badwin must be named on stderr"; fail=1; }
+  grep -q 'is not a whole number of tokens from 100000 to 1000000' "$TMP/err" || { echo "FAIL: a fragment window of $badwin must be named on stderr"; fail=1; }
 done
 ln -s "$TMP/nowhere" "$TMP/cap-dangling"
 out=$(CAP="$TMP/cap-dangling" run '{}' "$TMP/absent")

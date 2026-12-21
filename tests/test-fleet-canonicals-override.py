@@ -201,6 +201,22 @@ def test_the_launcher_never_reads_the_retired_percent_variable(seated):
     assert s["env"]["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] == "700000", "the seat file's own window stands: %s" % s
 
 
+def test_a_launch_never_inherits_the_retired_cap_from_its_own_environment(fleet):
+    # A session started under the old settings exports the cap; a seat launched from it must not carry it.
+    r = fleet.fc("up", SEAT, env={"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "50"})
+    assert r.status == 0, r
+    assert Path(str(fleet.log) + ".cap").read_text() == "<unset>\n", "the launch handed on the retired cap"
+
+
+def test_a_seat_file_that_sets_the_retired_cap_has_it_dropped_with_a_line(seated):
+    seated.seat_file.write_text(json.dumps({"env": {"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "50", "KEEP": "me"}}))
+    r = seated.fc("up", SEAT)
+    assert r.status == 0, r
+    s = _settings(seated)
+    assert "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE" not in s["env"] and s["env"]["KEEP"] == "me", s
+    assert "retired context cap" in r.out and str(seated.seat_file) in r.out, r
+
+
 @pytest.mark.parametrize("model", ["haiku", "sonnet", "opus", "fable", "opus[1m]", "fable[1m]"])
 def test_each_tier_including_fable_is_accepted(fleet, model):
     r = fleet.request("up", SEAT, "--reason", "r", "--model", model, "--as", DIRECTOR)
@@ -382,6 +398,17 @@ def test_follow_refuses_a_refresh_with_no_override_after_a_launch_that_carried_o
     assert r.status == 1 and not fleet.queued(), r
     assert "--model 'opus[1m]' --effort high" in r.out and "r-ov" in r.out, r
     assert "Nothing was placed or queued" in r.out and fleet.place_log.read_text() == "", "refused before place"
+
+
+def test_follow_names_a_retired_percent_the_last_launch_carried_and_does_not_carry_it(fleet, monkeypatch):
+    # An audit line from before the pin: follow cannot keep --compact-pct, and says so rather than drop it unsaid.
+    fcq._follow_setup(fleet, monkeypatch, fcq.LINE1)
+    _launch_audit(fleet, 200, rid="r-pct", override_compact_pct="50")
+    r = fcq._follow(fleet, FSEAT, "--as", DIRECTOR, "--wait", "0")
+    assert r.status == 0, r
+    assert "carried --compact-pct 50, which is retired" in r.out and "--compact-window" in r.out, r
+    doc = fcq._queued_doc(fleet)
+    assert not any(k.startswith("override_") for k in doc), doc
 
 
 def test_follow_given_the_flags_after_a_launch_that_carried_an_override_queues_them(fleet, monkeypatch):

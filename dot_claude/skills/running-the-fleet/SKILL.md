@@ -63,9 +63,8 @@ order). Where the machine has a skill for alerts or for CI runs, use it for thos
     near 367k. `--compact-pct` is retired and refused.
 
   They replace the declared values for that start and nothing is saved, so the next start without them uses the
-  declared ones. Only
-  requesters in `request-override` may pass them (the default is `director-canonical`; the config can add names), else
-  the request is refused naming the key. A `resume` takes none. The audit line names each one.
+  declared ones. Only requesters in `request-override` may pass them (the default is `director-canonical`; the
+  config can add names), else the request is refused naming the key. A `resume` takes none. The audit line names each one.
 - `request cancel <id|name>` withdraws a request the runner has not picked up. A second request for a seat that already
   has one queued is refused.
 - The runner refuses a stale request (older than 10 minutes), more actions for one seat per hour than

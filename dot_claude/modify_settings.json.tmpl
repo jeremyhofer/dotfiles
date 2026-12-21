@@ -103,11 +103,12 @@
 # subagent's own autoCompactWindow may still lower it. The value is a bare token count, a string of
 # digits, which every build reads (a k or M suffix needs 2.1.304). A domain may declare its own in the
 # fragment, such as 200000 behind a gateway that stops at 200k; the later wins. A fragment value that
-# is not a string of digits, or a fragment env that is not an object, is dropped with a line on
+# is not a string of digits from 100000 to 1000000 (Claude Code ignores a window under 100000 and falls
+# back to its build's default), or a fragment env that is not an object, is dropped with a line on
 # stderr, and the base's env stands.
 #
 # THE CONTEXT CAP IS RETIRED. CLAUDE_AUTOCOMPACT_PCT_OVERRIDE is a percent of the window, so beside the
-# pinned 400k window a cap meant for a 1M one (50) would compact near 200k. The base removes the key
+# pinned 400k window a cap meant for a 1M one (50) would compact near half of the 367k trigger, about 183k. The base removes the key
 # from the live env (retired_env below), drops it from the fragment's declared env with a line on
 # stderr, and names a leftover ~/.dotlocal/claude/context-cap-percent (or $CLAUDE_CONTEXT_CAP_FILE)
 # on stderr; neither stops the apply. On a build before 2.1.329 a running session keeps the removed
@@ -250,8 +251,9 @@ if [ -f "$frag_path" ]; then
       domain=$(printf '%s' "$domain" | jq -c 'del(.env)')
     fi
     if printf '%s' "$domain" | jq -e '(.env | type) == "object" and (.env | has("CLAUDE_CODE_AUTO_COMPACT_WINDOW"))
-         and ((.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW | type) != "string" or (.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW | test("^[0-9]+$") | not))' >/dev/null 2>&1; then
-      printf 'modify_settings.json: settings fragment %s declares env.CLAUDE_CODE_AUTO_COMPACT_WINDOW that is not a string of digits; it is dropped and the base window stands\n' "$frag_path" >&2
+         and (.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW | (type == "string" and test("^[0-9]{6,7}$")
+              and tonumber >= 100000 and tonumber <= 1000000) | not)' >/dev/null 2>&1; then
+      printf 'modify_settings.json: settings fragment %s declares env.CLAUDE_CODE_AUTO_COMPACT_WINDOW that is not a whole number of tokens from 100000 to 1000000 (Claude Code ignores a smaller one); it is dropped and the base window stands\n' "$frag_path" >&2
       domain=$(printf '%s' "$domain" | jq -c 'del(.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW)')
     fi
     if printf '%s' "$domain" | jq -e '(.env | type) == "object" and (.env | has("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"))' >/dev/null 2>&1; then

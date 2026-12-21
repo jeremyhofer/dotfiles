@@ -6,6 +6,12 @@ message of its `ok`/`bad` pair, or the label argument of its `expect`), and the 
 that now makes it. The shell suite is in this repository's history at the commit before its deletion;
 the line numbers are its.
 
+**Changed since the port.** On 2026-12-20 the context band defaults moved from 50/65/80 to 20/25/35,
+below compaction under the base's pinned auto-compact window. The rows for shell lines 889 to 906 keep
+the shell's labels; the assertion messages in `test_status_context_bands` and
+`test_snapshot_context_is_the_last_main_thread_prompt` now name the new levels (19.9%, 20%, 24.9%, 25%,
+34.9%, 35%, and CONTEXT-CRITICAL at 72.8%).
+
 **How it was checked.** The labels were extracted from the shell suite by script (every `ok "..."`
 and every `expect ID OUTCOME CHECK "..."`, plus the one bare `bad` that guards a fixture), a label
 written with a shell variable expanded to one row per value it took (`request refuses verb '$v'` three

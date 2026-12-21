@@ -42,9 +42,12 @@ The variable outranks `/autocompact` and `--autocompact`, so neither changes the
 
 The context cap, `~/.dotlocal/claude/context-cap-percent`, is no longer read. It set
 `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`, a percent of the window: beside the pinned window, a cap of 50 would
-compact near 200k. The apply now removes that key from the live env. A leftover cap file is named on
+compact near half of the 367k trigger, about 183k. The apply now removes that key from the live env. A leftover cap file is named on
 stderr at every apply. A fragment that declares the key has it dropped, with a line; neither stops the
-apply. A fragment may still declare its own window as a string of digits, and its value wins. See
+apply. A fragment may still declare its own window, a whole number of tokens from 100000 to 1000000,
+and its value wins; a value outside that range is dropped with a line, since Claude Code ignores a
+window under 100000. `fleet-canonicals` also takes the retired key out of every seat launch: from the
+environment it inherits, and, with a line, from a seat's `canonicalLaunchSettings` file. See
 `docs/reference/private-layer.md`.
 
 `fleet-canonicals`' one-launch override `--compact-pct N` is retired. `--compact-window TOKENS` (100000
@@ -61,7 +64,8 @@ runs such seats sets its own bands in `~/.config/fleet-canonicals/config`.
 
 **ACTION if the private layer ships a cap file:** delete `dot_dotlocal/claude/context-cap-percent` from its
 source and list `.dotlocal/claude/context-cap-percent` in its `.chezmoiremove`, since chezmoi leaves a
-deployed file in place. Drop any `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` from its settings fragment. A
+deployed file in place. Drop any `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` from its settings fragment and from
+every seat's `canonicalLaunchSettings` file. A
 context band or flag set as a share of the 1M window now sits against compaction near 367k, which is
 36.7% of 1M: check each against that. After the apply, `~/.claude/settings.json` has
 `env.CLAUDE_CODE_AUTO_COMPACT_WINDOW` = `"400000"` and no `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`. A session

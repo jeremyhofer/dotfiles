@@ -125,6 +125,8 @@ case "$1" in
            # The launch's arguments one per NUL, so a case can read the prompt whole (the log line above
            # splits a multi-line prompt across lines).
            printf '%s\0' "$@" > "$CLAUDE_LOG.argv"
+           # The retired context cap as the launch handed it on (a case shows no launch inherits it).
+           printf '%s\n' "${CLAUDE_AUTOCOMPACT_PCT_OVERRIDE-<unset>}" > "$CLAUDE_LOG.cap"
            # A launch that fails, for the case that shows a failed start is not counted as seen.
            [ -n "${CLAUDE_STUB_FAIL:-}" ] && exit "$CLAUDE_STUB_FAIL"
            # A row whose id is not a string (LAUNCH_ODD_ID, as JSON), listed only from the launch on, for the
