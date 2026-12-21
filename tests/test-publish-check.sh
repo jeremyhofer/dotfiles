@@ -226,6 +226,22 @@ put "$w" tests/t 'x'; put "$w" docs/d.md 'x'; put "$w" setup/s 'x'; put "$w" REA
 cm "$w" $D "tests, docs, setup, root files"; git -C "$w" push -q origin main
 expect "tests, docs, setup and ignored root files need no entry" 0 "no commit in the range adds" --skip-tests
 
+echo "changelog only (the landing gate's mode)"
+mk onlynone
+put "$w" dot_new 'x'; cm "$w" $D "add deployed file"
+git -C "$w" remote set-url pub "$tmp/does-not-exist.git"
+expect "an unnamed deployed file, off origin, remote unreachable" 1 "token 'new'" --changelog-only
+mutant "changelog only, unnamed file" changelog --changelog-only
+mk onlynamed
+put "$w" dot_new 'x'; cl '- new thing'; cm "$w" $D "add deployed file"
+SUITES_RC=1 CL_RC=1 expect "a named file passes, no other check runs" 0 "named in the entries" --changelog-only
+mk onlyunfetched
+git -C "$w" update-ref -d refs/remotes/pub/main
+expect "no known tip of the publish remote is not a pass" 2 "git fetch pub" --changelog-only
+mk onlyunset
+git -C "$w" config --unset dotfiles.publishRemote
+expect "no publish remote is not a pass" 2 "git config dotfiles.publishRemote" --changelog-only
+
 echo "inventory"
 mk inv
 put "$w" private_dot_local/bin/executable_bar '#!/bin/sh'; cl '- bar is new'

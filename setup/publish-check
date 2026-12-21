@@ -7,8 +7,11 @@
 # Publishing has gone out with the changelog, the tool inventory or the docs behind. This makes
 # publishing a gate instead of a memory.
 #
-# Usage: sh setup/publish-check [--remote <name>] [--skip-tests]
+# Usage: sh setup/publish-check [--remote <name>] [--skip-tests] [--changelog-only]
 #   The publish remote is --remote, else `git config dotfiles.publishRemote`, else a refusal.
+#   --changelog-only runs check 4 alone, for the landing gate (`tests/apply-suites.py land`), so an
+#   unnamed file is refused before it reaches main. It fetches nothing: the range starts at the
+#   publish remote's main as last pushed or fetched here, and with none known it exits 2.
 #
 # Exit: 0 every check passed (or nothing to publish); 1 a check failed; 2 a check could not be made,
 # in which case no line printed before it should be believed.
@@ -36,12 +39,13 @@ note() { printf '        %s\n' "$*"; }
 bad()  { printf '  FAIL  %s: %s\n' "$1" "$2"; fail=1; }
 cannot() { printf '  could not check: %s\n' "$*" >&2; printf 'publish-check: nothing above can be believed\n' >&2; exit 2; }
 
-remote=""; skip_tests=0
+remote=""; skip_tests=0; changelog_only=0
 while [ $# -gt 0 ]; do
   case $1 in
     --remote) [ $# -ge 2 ] || cannot "--remote needs a name"; remote=$2; shift 2 ;;
     --skip-tests) skip_tests=1; shift ;;
-    -h|--help) sed -n '2,23p' "$0"; exit 0 ;;
+    --changelog-only) changelog_only=1; shift ;;
+    -h|--help) sed -n '2,26p' "$0"; exit 0 ;;
     *) printf 'publish-check: unknown argument: %s\n' "$1" >&2; exit 2 ;;
   esac
 done
@@ -66,6 +70,9 @@ trap 'rm -rf "$work"' EXIT
 
 echo "publish-check: $root -> $remote"
 
+# Checks 1, 2, the fetch and the fast-forward belong to publishing itself, not to a landing.
+if [ "$changelog_only" -eq 0 ]; then
+
 # 1. Clean tree on main.
 branch=$(git symbolic-ref --short -q HEAD || true)
 dirty=$(git status --porcelain --untracked-files=no 2>/dev/null)
@@ -86,11 +93,18 @@ else
   bad origin "HEAD is not in origin/main. Push to origin first: git push origin HEAD:main"
 fi
 
-# 3. The range to publish.
 git fetch -q "$remote" 2>"$work/err" || { cat "$work/err" >&2; cannot "git fetch $remote failed"; }
-git rev-parse -q --verify "refs/remotes/$remote/main" >/dev/null || cannot "$remote has no main branch"
+fi
+
+# 3. The range to publish.
+if ! git rev-parse -q --verify "refs/remotes/$remote/main" >/dev/null; then
+  [ "$changelog_only" -eq 0 ] && cannot "$remote has no main branch"
+  cannot "no $remote/main is known here, so the range to publish is unknown. Run: git fetch $remote"
+fi
 range="$remote/main..HEAD"
-if git merge-base --is-ancestor "$remote/main" HEAD 2>/dev/null; then
+if [ "$changelog_only" -eq 1 ]; then
+  note "against $remote/main as last fetched: $(git rev-parse --short "$remote/main")"
+elif git merge-base --is-ancestor "$remote/main" HEAD 2>/dev/null; then
   ok "$remote/main is an ancestor of HEAD (fast-forward)"
 else
   bad fastforward "$remote/main is not an ancestor of HEAD, so a push would not fast-forward. Reconcile first."
@@ -181,6 +195,10 @@ else
   else
     note "add an entry naming each path's token above under a dated heading"
   fi
+fi
+
+if [ "$changelog_only" -eq 1 ]; then
+  exit "$fail"
 fi
 
 # 5. Tool inventory: every installed bin tool is named in backticks in tooling.md.

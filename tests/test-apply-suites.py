@@ -1771,6 +1771,61 @@ def test_land_fails_on_a_failing_suite(rig):
     assert audit_calls(rig) == []
 
 
+def publish_rig(rig: Rig) -> None:
+    """land_rig with this repository's publish-check, a CHANGELOG, and a publish remote `pub` that
+    holds `main`; the branch `work` sits one commit ahead of it."""
+    land_rig(rig)
+    rig.git("checkout", "-q", "main")
+    (rig.src / "setup").mkdir()
+    shutil.copy(SRC / "setup" / "publish-check", rig.src / "setup" / "publish-check")
+    (rig.src / ".chezmoiignore").write_text("tests/\nsetup/\nnode_modules\n")
+    (rig.src / "CHANGELOG.md").write_text("# Changelog\n")
+    rig.git("add", "-A")
+    rig.git("commit", "-q", "-m", "publishing")
+    bare = rig.root / "pub.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(bare)], env=rig.env(), check=True)
+    rig.git("remote", "add", "pub", str(bare))
+    rig.git("config", "dotfiles.publishRemote", "pub")
+    rig.git("push", "-q", "pub", "main")
+    rig.git("checkout", "-q", "work")
+    rig.git("rebase", "-q", "main")
+
+
+def publish_land(rig: Rig):
+    return rig.run("land", PATH=f"{rig.bin}{os.pathsep}/usr/bin{os.pathsep}/bin")
+
+
+def test_land_refuses_a_deployed_file_the_changelog_does_not_name(rig):
+    publish_rig(rig)
+    commit_change(rig, "dot_new", "x\n")
+    out = publish_land(rig)
+    assert out.returncode == 1, out.stdout + out.stderr
+    assert "dot_new" in out.stdout
+    assert rig.nx_calls() == [], "refused before any suite"
+
+
+def test_land_takes_a_deployed_file_the_changelog_names(rig):
+    publish_rig(rig)
+    commit_change(rig, "dot_new", "x\n")
+    commit_change(rig, "CHANGELOG.md", "# Changelog\n\n- new\n")
+    out = publish_land(rig)
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert len(run_many_calls(rig)) == 1
+
+
+@pytest.mark.parametrize("unknown,says", [
+    (("update-ref", "-d", "refs/remotes/pub/main"), "git fetch pub"),
+    (("config", "--unset", "dotfiles.publishRemote"), "git config dotfiles.publishRemote"),
+], ids=["never-fetched", "no-remote-configured"])
+def test_land_does_not_pass_without_the_publish_remote_s_tip(rig, unknown, says):
+    publish_rig(rig)
+    rig.git(*unknown)
+    out = publish_land(rig)
+    assert out.returncode == 1, out.stdout + out.stderr
+    assert says in out.stderr
+    assert rig.nx_calls() == []
+
+
 def test_land_needs_no_inotifywait(rig):
     land_rig(rig)
     (rig.bin / "inotifywait").unlink()

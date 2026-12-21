@@ -192,6 +192,13 @@ would show (a suite that reads a file it does not declare and replays a stale pa
 mutant test) surfaces in the next nightly alert instead of at the landing. `land` runs on any
 system and needs no inotifywait: only the nightly audit traces file access.
 
+LAND'S CHANGELOG CHECK. Before the macOS job and any suite, `land` runs `sh setup/publish-check
+--changelog-only` when this tree has a setup/publish-check: every deployed file that the commits
+not yet on the publish remote add, delete or rename must be named in CHANGELOG.md, the rule
+publishing would refuse on after the change is already on main. It fails too when the publish
+remote is not configured or its main was never fetched here: the range is then unknown. The rule
+lives in this repository's gate and not in the `land` tool, which other repositories use.
+
 LAND'S FIRST STEP: A JOB ON ANOTHER SYSTEM, WHEN THE MACHINE NAMES ONE. A machine sets
 DOTFILES_LAND_MACOS_JOB to a command (split as a shell would, no shell run) that runs these suites
 on macOS for a commit. After its install checks and before any suite, `land` runs it with the head
@@ -1418,6 +1425,19 @@ def macos_job(env: dict) -> int:
     return 0
 
 
+def changelog_check(env: dict) -> int:
+    """`publish-check --changelog-only` on this tree; 0 when it passes or the tree has no
+    publish-check."""
+    tool = SRC / "setup" / "publish-check"
+    if not tool.is_file():
+        return 0
+    sys.stdout.flush()
+    if subprocess.run(["sh", str(tool), "--changelog-only"], cwd=SRC, env=env).returncode == 0:
+        return 0
+    say("land", "publish-check's changelog check did not pass (its lines above); no suite ran.")
+    return 1
+
+
 def land() -> int:
     env = hook_env()
     missing = missing_tools(env)
@@ -1429,6 +1449,8 @@ def land() -> int:
         require_install(prefix)
     except Refused as e:
         say("land", f"{e}.")
+        return 1
+    if changelog_check(env) != 0:
         return 1
     if macos_job(env) != 0:
         return 1
