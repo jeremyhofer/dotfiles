@@ -174,21 +174,26 @@ the run takes no lock and makes no folder. The probe proves both record files ca
 
 RECORD. Two files in ${LOCAL_CONTEXT_SYNC_STATE:-${XDG_STATE_HOME:-~/.local/state}/local-context-sync}.
 record.v2.json maps each file's path below home to every hash the tool wrote there, oldest first, and
-whether the entry is released (WHERE HEAD HOLDS THE PATH, above). The tool writes only when the text
-changes, so an entry gains one hash for each change of its text. No entry is ever removed, released
+whether the entry is released (WHERE HEAD HOLDS THE PATH, above), and "older_wrote": true where an
+older tool wrote to the path since (the flag is kept once set; an entry migrated from record.json
+alone has it). The tool writes only when the text changes, so an entry gains one hash for each change
+of its text. No entry is ever removed, released
 or not. record.json holds the older form, each
 entry's last hash, for a tool from before release, which reads only that file; the tool rewrites it on
 every save. record.v2.json also keeps a copy of what it last wrote there ("mirror"): a value in
 record.json that differs was written by an older tool since, and is taken as the newest write.
-A limit: the tool takes one hash from record.json, the last. An older tool may write more than one
-text there between two runs of this tool. Every hash before the last is lost, whether or not the
-entry was dropped. Example: this tool wrote A. An older tool wrote B, then C. This tool then ran on
+A limit: the older tool keeps one hash per path in record.json, so this tool sees only the last. An
+older tool may write more than one text there between two runs of this tool. Every hash before the
+last is lost, whether or not the entry was dropped. Example: this tool wrote A. An older tool wrote B, then C. This tool then ran on
 C. record.v2.json holds A and C, and B is lost. A lost text is not the tool's own, so the next run
 judges a file or blob that holds it as foreign or the repository's. A file in the folder that holds
 it is left, and the run fails. The line says the file is not the tool's file or was edited since,
 and says to move it out of the clone. Where HEAD holds it, the file counts as the repository's own.
 The tool then releases the entry, leaves the file, and says HEAD may hold some or all of the tool's
-private text. It does not say HEAD holds it. For a lost hash the tool writes, removes and overwrites
+private text. For an entry flagged "older_wrote" it says instead that HEAD may hold a text of the
+tool's that the record lost, and to run git rm --cached and commit only if HEAD's file is not the
+user's own. It can say only "may": the older tool keeps one hash per path, so no record says whether
+HEAD's file is a lost text or the repository's own. For a lost hash the tool writes, removes and overwrites
 nothing; the loss makes it more careful.
 To remove an entry by hand, remove it from the "files" of record.v2.json and leave "mirror". No grant of
 the base's or of the
@@ -229,6 +234,16 @@ HEAD_NOTE = (" (the file is the tool's own, and HEAD holds the tool's private te
 # Where the tool releases the entry of a path it wrote before, HEAD's blob is no text the tool wrote
 # there, but it may hold part of one.
 WROTE_NOTE = "; the tool wrote this path before, so HEAD may hold some or all of its private text"
+# The same where an older tool wrote to the path since (the entry is flagged): that tool keeps one hash
+# per path, so a text it wrote and replaced is lost to the record, and HEAD's file may be that text or the
+# repository's own. The tool cannot tell which, so the step is conditional.
+LOST_NOTE = ("; the tool wrote this path before, and an older tool wrote there since, keeping one hash per path, "
+             "so HEAD may hold a text of the tool's that the record lost; only if HEAD's file is not your own, "
+             "remove it from the index (git rm --cached) and commit that removal")
+
+
+def wrote_note(rec, rel):
+    return LOST_NOTE if rec.files.get(rel, {}).get("older_wrote") else WROTE_NOTE
 # The same where Git could not say whether HEAD holds it.
 UNKNOWN_NOTE = (" (the file is the tool's own, so the index holds the tool's private text; remove it from the index "
                 "(git rm --cached), and commit that removal if HEAD holds it (Git could not say), then run again)")
@@ -370,8 +385,10 @@ class Record(object):
             return frozenset()
         return frozenset(e["hashes"]) | (frozenset([sha(data)]) if data is not None else frozenset())
 
-    def wrote(self, rel, h):
+    def wrote(self, rel, h, older=False):
         e = self.files.setdefault(rel, {"hashes": [], "released": False})
+        if older:
+            e["older_wrote"] = True
         if h in e["hashes"]:
             e["hashes"].remove(h)
         e["hashes"].append(h)
@@ -433,12 +450,14 @@ class Record(object):
             mirror = doc.get("mirror", {}) if isinstance(doc, dict) else None
             if (not isinstance(raw, dict) or not isinstance(mirror, dict)
                     or not all(isinstance(k, str) and isinstance(v, dict) and is_hashes(v.get("hashes"))
-                               and isinstance(v.get("released"), bool) for k, v in raw.items())
+                               and isinstance(v.get("released"), bool)
+                               and isinstance(v.get("older_wrote", False), bool) for k, v in raw.items())
                     or not all(isinstance(k, str) and isinstance(v, str) for k, v in mirror.items())):
                 raise ValueError("%s is not a record of this tool" % self.path)
             for k in raw:
                 check_key(self.path, k)
-            files = dict((k, {"hashes": list(v["hashes"]), "released": v["released"]}) for k, v in raw.items())
+            files = dict((k, dict({"hashes": list(v["hashes"]), "released": v["released"]},
+                                  **({"older_wrote": True} if v.get("older_wrote") else {}))) for k, v in raw.items())
         old = self.read(self.old_path)
         if old is not None:
             ofiles = old.get("files") if isinstance(old, dict) else None
@@ -454,7 +473,7 @@ class Record(object):
         # of this tool judge it again.
         for rel, h in sorted(ofiles.items()):
             if mirror.get(rel) != h:
-                self.wrote(rel, h)
+                self.wrote(rel, h, older=True)
         self.dirty = ofiles != self.mirror() or mirror != self.mirror() or (doc is None and bool(ofiles))
 
     def save(self):
@@ -999,7 +1018,7 @@ def sync_text(home, rel, data, rec):
             # The repository's own file: no step may untrack it or move it out. The run that releases
             # the entry says so; a later one says it stays released.
             fail_line(clone, "Git tracks %s: %s%s; left alone%s; %s, then run again"
-                      % (NAME, commits_why(committed), WROTE_NOTE if first else "",
+                      % (NAME, commits_why(committed), wrote_note(rec, rel) if first else "",
                          ", and the tool releases its record entry" if first else
                          ", and the tool's record entry stays released" if rel in rec.files else "", text_step(rel)))
             return False
@@ -1201,7 +1220,7 @@ def sync_gone(home, rel, rec):
             # out of HEAD, and the next run then removes the file.
             rec.release(rel)
             say("%s: released the record entry of %s (the repository commits it; the file is left)%s"
-                % (clone, NAME, WROTE_NOTE))
+                % (clone, NAME, wrote_note(rec, rel)))
             return True
         if held and state != "own":
             return head_held_line(clone, rel, rec, state, "its text left, but ")
@@ -1263,7 +1282,7 @@ def gone_file(home, clone, rel, rec):
     if committed:
         rec.release(rel)
         say("%s: released the record entry of %s (the repository commits it; the file is gone from the "
-            "folder)%s" % (clone, NAME, WROTE_NOTE))
+            "folder)%s" % (clone, NAME, wrote_note(rec, rel)))
     # A path in the index only, holding no text of the tool's: the entry stays, with no line.
     return True
 

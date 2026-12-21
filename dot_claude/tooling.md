@@ -44,20 +44,30 @@ what it is for. **Before using one, read its `--help`**, or its entry in
   worktree's frozen install) · `wt-fetch-base` (a new worktree starts from a fetched base) ·
   `wt-config-gen` (worktrunk's user config) · `worktrees-subvolume` (a clone's `.claude/worktrees` as
   a btrfs subvolume, so snapshots skip worktrees).
-- The fleet: `fleet-canonicals` (the long-running named sessions: status, up/down, refresh,
-  handoffs, the request queue, the presence mark (`presence set|clear|show`, `--human-ok`); skills
-  `canonical-takeover`, `running-the-fleet`) · `fleet-canonicals-queue` (behind
-  `fleet-canonicals request`) · `asks` (the questions seats put to the person they work for, and
-  the answers; `add`, `list`, `answer`, `show`) · `fleet-slot` (the timing slot, held only for timing
-  measurements) · `fleet-wait` (a coordinating session's heartbeat, at most 55m) · `machine-snapshot` (what is loading the machine)
-  · `fleet-readout` (the fixed format of the week, usage, fleet and closure readouts: mechanical values filled, judged ones left as `[judge: ...]` slots; `lint` checks a finished readout; `trend` charts usage by day, week or month)
-  · `disk-audit` (read-only: where the disk is going, down to the size of each home directory; `report`, `record`, `history`)
-  · `scratch-expiring` (scratch-area files about to age out, by folder)
-  · `machine-log` (read-only: the systemd journal by unit, kernel, Wi-Fi or crashes over a fixed window, a unit's state, the next timers; no environment or command-line field is printed, and lines of known command-line shapes are dropped)
-  · `sandbox-route-scan` (read-only: symlinks in sandbox-writable folders and git config keys that name a command; `--since DATE`; exit 1 on a finding)
-  · `local-context-sync` (writes the private layer's `CLAUDE.local.md` texts into ignored clone roots; `--check`; of the hashes an older tool wrote to `record.json` between two runs, only the last is kept)
-  · `apply-status` (the dotfiles apply ledger; `wait --since T`) · `launchagent-status` (macOS:
-  agents not loaded or stale; `reload`) · `chezmoi-overlay` (runs the private chezmoi instance).
+- The fleet. `fleet-canonicals`: the long-running named sessions (status, up/down, refresh,
+  handoffs, the request queue, the presence mark: `presence set|clear|show`, `--human-ok`); skills
+  `canonical-takeover` and `running-the-fleet`. `fleet-canonicals-queue`: behind
+  `fleet-canonicals request`. `asks`: the questions seats put to the person they work for, and the
+  answers (`add`, `list`, `answer`, `show`). `fleet-slot`: the timing slot, held only for timing
+  measurements. `fleet-wait`: a coordinating session's heartbeat, at most 55m. `machine-snapshot`:
+  what is loading the machine.
+- `fleet-readout`: the fixed format of the week, usage, fleet and closure readouts. It fills the
+  mechanical values and leaves the judged ones as `[judge: ...]` slots; `lint` checks a finished
+  readout, and `trend` charts usage by day, week or month.
+- `disk-audit`: read-only, where the disk is going, down to the size of each home directory
+  (`report`, `record`, `history`). `scratch-expiring`: scratch-area files about to age out, by
+  folder.
+- `machine-log`: read-only, the systemd journal by unit, kernel, Wi-Fi or crashes over a fixed
+  window, a unit's state, the next timers. It prints no environment or command-line field, and drops
+  lines of known command-line shapes.
+- `sandbox-route-scan`: read-only, symlinks in sandbox-writable folders and git config keys that
+  name a command (`--since DATE`; exit 1 on a finding).
+- `local-context-sync`: writes the private layer's `CLAUDE.local.md` texts into ignored clone roots
+  (`--check`). The older tool keeps one hash per path in `record.json`. Of the hashes it wrote
+  between two runs, only the last is kept. So a release line for an entry it wrote to says only that
+  HEAD may hold a lost text.
+- `apply-status`: the dotfiles apply ledger (`wait --since T`). `launchagent-status`: macOS agents
+  not loaded or stale (`reload`). `chezmoi-overlay`: runs the private chezmoi instance.
 - Claude Code: `claude-usage-report` (where tokens went; `--sessions` per session) ·
   `claude-usage-override` (one temporary override of usage throttles) · `context-footprint` (bytes
   of always-on context against a budget) · `memory-doctor` (auto-memory store health) ·

@@ -1199,8 +1199,9 @@ rewritten, because the rename fails; the run fails with a line and leaves the fi
 reads only the `.chezmoi*` names at the clone's root.
 
 The record is two files in `${XDG_STATE_HOME:-~/.local/state}/local-context-sync`.
-`record.v2.json` maps each path to every hash the tool wrote there, oldest first, and whether its
-entry is released. The tool writes only when the text changes, so an entry gains one hash for each
+`record.v2.json` maps each path to every hash the tool wrote there, oldest first, whether its
+entry is released, and `older_wrote: true` where an older tool wrote to the path since (set once, kept; an entry
+migrated from `record.json` alone has it). The tool writes only when the text changes, so an entry gains one hash for each
 change of its text. No entry is ever removed, released or not. The tool takes a file as its own where its hash is one of these, or that of
 the current text.
 
@@ -1214,7 +1215,7 @@ refused clone's: the path is not ignored, or a `.chezmoi*` entry stands at its r
 gone, and on every run for any entry whose path is gone. `record.v2.json` keeps it, and the next run
 writes it back.
 
-A limit: the tool takes one hash from `record.json`, the last. An older tool may write more than one
+A limit: the older tool keeps one hash per path in `record.json`, so the tool sees only the last. An older tool may write more than one
 text there between two runs of this tool. Every hash before the last is lost, whether or not the
 entry was dropped. Example: this tool wrote A. An older tool wrote B, then C. This tool then ran on
 C. `record.v2.json` holds A and C, and B is lost.
@@ -1225,7 +1226,10 @@ file is not the tool's file or was edited since, and says to move it out of the 
 holds it, the file counts as the repository's own.
 
 The tool then releases the entry, leaves the file, and says HEAD may hold some or all of the tool's
-private text. It does not say HEAD holds it. For a lost hash the tool writes, removes and overwrites
+private text. For an entry flagged `older_wrote` it says instead that HEAD may hold a text of the
+tool's that the record lost, and to run `git rm --cached` and commit only if HEAD's file is not the
+user's own. It can say only "may": the older tool keeps one hash per path, so no record says whether
+HEAD's file is a lost text or the repository's own. For a lost hash the tool writes, removes and overwrites
 nothing; the loss makes it more careful.
 
 To remove an entry by hand, remove it from the `files` of `record.v2.json` and leave `mirror`.

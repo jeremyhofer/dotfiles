@@ -61,6 +61,26 @@ The builder's raw results for the 82 are gone, so the 82 were not re-run.
 
 ---
 
+## 2026-12-21 (local-context-sync fix 9: a flag for entries an older tool wrote to, and a sharper line)
+
+No private-layer change. `local-context-sync`: `record.v2.json` entries gain `"older_wrote": true`
+where `record.json` held a value the tool did not put there (an older tool wrote to the path since),
+and for every entry migrated from `record.json` alone. The flag is kept once set. `record.json` is
+unchanged, so the older tool reads it as before; it never reads `record.v2.json`.
+
+Why: the older tool keeps one hash per path, so a text it wrote and then replaced is lost to the
+record. The tool cannot tell whether HEAD's file at such a path is that text or the repository's own.
+Before, the line that releases an entry said HEAD "may hold some or all of the tool's private text". Now,
+for a flagged entry, it says HEAD may hold a text of the tool's that the record lost, and to remove the
+file from the index (`git rm --cached`) and commit that removal only if HEAD's file is not the user's own. An entry
+only this tool wrote keeps the earlier line. Nothing is written, removed or overwritten for a hash the
+tool cannot prove it wrote, as before.
+
+The tool of fix 8 drops the field when it saves, so a machine that runs fix 8 between two applies loses
+the flag; the next run of this tool sets it again only where an older tool has written since.
+
+---
+
 ## 2026-12-21 (`sandbox-grants check` follows symlinks a glob matches and reads launch folders' and their repository roots' settings in full; nothing to do)
 
 The kept-out check now reports too much rather than too little, except in the ways its help names.
@@ -142,7 +162,7 @@ not ignored, or a `.chezmoi*` entry stands at its root); where the file is gone;
 for any entry whose path is gone. To remove an entry by hand, remove it from the "files" of
 `record.v2.json` and leave its "mirror".
 
-A limit: the tool takes one hash from `record.json`, the last. An older tool may write more than one
+A limit: the older tool keeps one hash per path in `record.json`, so this tool sees only the last. An older tool may write more than one
 text there between two runs of this tool. Every hash before the last is lost, whether or not the
 entry was dropped. Example: this tool wrote A. An older tool wrote B, then C. This tool then ran on
 C. `record.v2.json` holds A and C, and B is lost.
@@ -153,7 +173,7 @@ file is not the tool's file or was edited since, and says to move it out of the 
 holds it, the file counts as the repository's own.
 
 The tool then releases the entry, leaves the file, and says HEAD may hold some or all of the tool's
-private text. It does not say HEAD holds it. For a lost hash the tool writes, removes and overwrites
+private text (fix 9 of this tool sharpens this for a flagged entry; see the entry above). For a lost hash the tool writes, removes and overwrites
 nothing; the loss makes it more careful.
 
 A test runs the tool from before this entry on a record the new tool wrote. It leaves

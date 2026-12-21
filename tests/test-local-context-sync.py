@@ -3360,7 +3360,7 @@ def test_the_tool_reads_the_record_main_writes_keeps_every_entry_and_releases_no
     files = record_v2(e)["files"]
     assert set(files) == set(doc["files"]), files
     for rel, h in doc["files"].items():
-        assert files[rel] == {"hashes": [h], "released": False}, files
+        assert files[rel] == {"hashes": [h], "released": False, "older_wrote": True}, files   # migrated: flagged
     assert json.loads((e.state / "record.json").read_text())["files"] == doc["files"]
 
 
@@ -3470,7 +3470,72 @@ def test_a_text_mains_tool_wrote_since_counts_as_the_newest_write(e):
     assert "edited" not in r.stdout + r.stderr, (r.stdout, r.stderr)
     assert not (c / NAME).exists(), "the withdrawn private text still stands in the clone"
     assert "removed %s (its text left)" % NAME in r.stdout, r.stdout
-    assert v2_entry(e) == {"hashes": [sha("text one\n"), sha("text two\n")], "released": False}, record_v2(e)
+    assert v2_entry(e) == {"hashes": [sha("text one\n"), sha("text two\n")], "released": False,
+                           "older_wrote": True}, record_v2(e)
+
+
+# --- an entry an older tool wrote to since is flagged, and its release line is the sharper one -------------
+#
+# The older tool keeps one hash per path, so every write of it before its last is lost to this tool. The
+# tool cannot know whether HEAD's file is such a lost text or the user's own, so the line says "may" and
+# names the condition for untracking.
+
+WROTE_PLAIN = "the tool wrote this path before, so HEAD may hold some or all of its private text"
+FLAGGED_LINE = ("the tool wrote this path before, and an older tool wrote there since, keeping one hash per path, "
+                "so HEAD may hold a text of the tool's that the record lost; only if HEAD's file is not your own, "
+                "remove it from the index (git rm --cached) and commit that removal")
+
+
+def test_a_text_lost_to_an_older_tool_and_held_by_head_gets_the_flagged_line(e):
+    # The new tool writes A, the older tool B and then C, and HEAD holds B.
+    old = main_tool(e.tmp)
+    c = e.clone()
+    (c / "base").write_text("x\n")
+    e.git(c, "add", "base", ".gitignore")
+    e.git(c, "commit", "-q", "-m", "base")
+    first = git_out(e, c, "branch", "--show-current").strip()
+    e.text(body="text A\n")
+    assert e.run().returncode == 0
+    e.text(body="text B\n")
+    assert run_with(e, old).returncode == 0
+    e.git(c, "checkout", "-q", "-b", "other")
+    e.git(c, "add", "-f", NAME)
+    e.git(c, "commit", "-q", "-m", "B")
+    e.git(c, "checkout", "-q", first)
+    e.text(body="text C\n")
+    assert run_with(e, old).returncode == 0
+    assert (c / NAME).read_text() == "text C\n"
+    e.git(c, "checkout", "-q", "other")
+    assert git_out(e, c, "show", "HEAD:" + NAME) == "text B\n"
+    out = failed(e.run(), str(c), COMMITS, RELEASED_LINE, FLAGGED_LINE)
+    assert WROTE_PLAIN not in out, out
+    assert v2_entry(e) == {"hashes": [sha("text A\n"), sha("text C\n")], "released": True, "older_wrote": True}, record_v2(e)
+
+
+def test_a_file_the_user_committed_over_an_older_tools_text_gets_the_same_flagged_line(e):
+    # The older tool writes C; the user then commits a file of their own at the path. The line is
+    # as true here: it says HEAD "may" hold a lost text, and untracks only if HEAD's file is not the user's.
+    old = main_tool(e.tmp)
+    c = e.clone()
+    e.text(body="text C\n")
+    assert run_with(e, old).returncode == 0
+    commit_own_file(e, c)
+    out = failed(e.run(), str(c), COMMITS, RELEASED_LINE, FLAGGED_LINE)
+    assert WROTE_PLAIN not in out, out
+    assert "older_wrote" in str(v2_entry(e)), record_v2(e)
+    assert (c / NAME).read_text() == EDIT
+
+
+def test_an_entry_only_this_tool_wrote_keeps_the_plain_line_and_no_flag(e):
+    c = e.clone()
+    e.text(body="text A\n")
+    assert e.run().returncode == 0
+    e.text(body="text C\n")
+    assert e.run().returncode == 0
+    commit_own_file(e, c)
+    out = failed(e.run(), str(c), COMMITS, RELEASED_LINE, WROTE_PLAIN)
+    assert "older tool" not in out, out
+    assert v2_entry(e) == {"hashes": [sha("text A\n"), sha("text C\n")], "released": True}, record_v2(e)
 
 
 # --- an entry is never removed ---------------------------------------------------------------------------
