@@ -1414,7 +1414,8 @@ def test_pre_marks_a_finding_in_a_git_worktree_and_the_advice_says_to_move_that_
     assert "worktree" not in lines["plain/.chezmoidata.yaml"]
     advice = out.stderr[out.stderr.index("Paths are relative"):]
     assert advice.index("A line that says it sits in a git worktree or clone: that folder has to leave the source"
-                        " tree, and moving it (`git worktree move`) is the user's to do, in a terminal of their own") < advice.index(
+                        " tree, and moving it is the user's to do, in a terminal of their own (a worktree:"
+                        " `git worktree move`; a clone: move the clone's folder as a plain folder, with no git command)") < advice.index(
         "Every other line: remove the file it names")
     assert ".claude/worktrees/" not in advice, advice
 

@@ -44,9 +44,15 @@ def how(rel: str) -> str:
 RERUN = "Re-run after the unlink: the folder it points to may hold findings of its own."
 
 
+DEADLINE = 20  # seconds: a run that needs longer is a hang, and fails the test instead of stalling it
+
+
 def nested(root: Path) -> subprocess.CompletedProcess:
-    return subprocess.run([sys.executable, str(TOOL), "nested-data", str(root)],
-                          capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    try:
+        return subprocess.run([sys.executable, str(TOOL), "nested-data", str(root)],
+                              capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=DEADLINE)
+    except subprocess.TimeoutExpired:
+        pytest.fail(f"nested-data did not finish in {DEADLINE} s (it opened a file that blocks?)")
 
 
 @pytest.fixture
@@ -860,7 +866,7 @@ def test_a_finding_below_a_git_worktree_says_to_move_it_and_one_below_a_plain_fo
     assert ("it sits in a git worktree or clone at wt: that folder has to leave the source tree, and moving it is"
             " the user's to do, in a terminal of their own (`git worktree move`); do not move it yourself and"
             " do not delete files from it)") in lines["wt/.chezmoidata/g.yaml"]
-    assert "it sits in a git worktree or clone at clone: that folder has to leave" in lines[
+    assert "it sits in a git worktree or clone at clone: move the clone's folder out of the source tree" in lines[
         "clone/deep/.chezmoidata.yaml"]
     assert "worktree" not in lines["plain/.chezmoidata.yaml"] and "move" not in lines["plain/.chezmoidata.yaml"]
 
@@ -879,6 +885,8 @@ KIND_NAMES = [
     ".chezmoiexternals/.chezmoidata.yaml", "sub/.chezmoitemplates/.chezmoidata.yaml",
     ".chezmoitemplates/.chezmoidata/a.yaml",
     "sub/.chezmoidata/README.md", "sub/.chezmoidata/a.txt",
+    "sub/.chezmoidata/.chezmoifoo.yaml", "sub/.chezmoidata/.chezmoidata.yaml",
+    "sub/.chezmoidata/deep/.chezmoifoo.yaml", "sub/.chezmoidata/.chezmoifoo/a.yaml",
 ]
 
 
@@ -972,6 +980,140 @@ def test_chezmoi_fails_on_a_data_named_folder_and_the_guard_refuses_it(crig: Rig
     assert code != 0 and "is a directory" in err, err
     r = nested(crig.src)
     assert r.returncode == 1 and '"is a directory"' in r.stdout, (r.stdout, r.stderr)
+
+
+# --- a file that is not a regular file is listed, never opened -------------------------------------
+# A named pipe blocks a reader until a writer comes. chezmoi exits 1 on one ("unsupported file type
+# named pipe"); the guard must list it and exit 1 without opening it.
+
+def fifo(path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    os.mkfifo(path)
+    return path
+
+
+@pytest.mark.parametrize("rel", ["sub/.chezmoidata/p.yaml", "sub/.chezmoidata.yaml", "node_modules/.chezmoidata.toml",
+                                 "sub/.chezmoidata/deep/p.yaml"])
+def test_a_named_pipe_is_listed_without_being_opened(src: Path, rel: str) -> None:
+    fifo(src / rel)
+    r = nested(src)
+    assert r.returncode == 1, (r.stdout, r.stderr)
+    assert r.stdout.splitlines() == [
+        f"{rel} (not a regular file, so the guard did not open it; chezmoi fails on one, \"unsupported file type\")"]
+
+
+def test_a_named_pipe_with_a_twin_at_the_root_is_listed_without_being_opened(src: Path) -> None:
+    fifo(src / "sub" / ".chezmoidata" / "grants.yaml")
+    r = nested(src)
+    assert r.returncode == 1, (r.stdout, r.stderr)
+    assert r.stdout.splitlines() == [
+        "sub/.chezmoidata/grants.yaml (not a regular file, so the guard did not open it; chezmoi fails on one,"
+        " \"unsupported file type\")"]
+
+
+def test_a_named_pipe_anywhere_under_a_link_to_the_root_is_listed_without_being_opened(src: Path) -> None:
+    (src / "sub").mkdir()
+    (src / "sub" / ".chezmoidata").symlink_to(src, target_is_directory=True)
+    fifo(src / "other" / "q.pipe")
+    r = nested(src)
+    assert r.returncode == 1, (r.stdout, r.stderr)
+    assert "other/q.pipe (not a regular file, so the guard did not open it" in r.stdout, r.stdout
+
+
+def test_a_link_to_a_named_pipe_is_listed_without_being_opened(src: Path) -> None:
+    fifo(src / "store" / "p")
+    (src / "sub" / ".chezmoidata").mkdir(parents=True)
+    (src / "sub" / ".chezmoidata" / "a.yaml").symlink_to(src / "store" / "p")
+    r = nested(src)
+    assert r.returncode == 1, (r.stdout, r.stderr)
+    assert "not a regular file, so the guard did not open it" in r.stdout, r.stdout
+
+
+@needs_chezmoi
+def test_chezmoi_fails_on_a_named_pipe_and_so_does_the_guard(crig: Rig) -> None:
+    fifo(crig.src / "sub" / ".chezmoidata" / "p.yaml")
+    code, _, err = crig.cat_full()
+    assert code != 0 and "unsupported file type" in err, err
+    assert nested(crig.src).returncode == 1
+
+
+# --- a link to an in-tree folder whose own findings are held back always has its line --------------
+
+def test_a_link_to_an_in_tree_folder_holding_only_a_data_named_folder_still_fails_the_check(out: Path) -> None:
+    real = out / "real"
+    (real / ".chezmoidata.yaml").mkdir(parents=True)
+    (out / "sub").mkdir()
+    (out / "sub" / ".chezmoidata").symlink_to(real, target_is_directory=True)
+    r = nested(out)
+    assert r.returncode == 1, (r.stdout, r.stderr)
+    [line] = r.stdout.splitlines()
+    assert line.startswith("sub/.chezmoidata -> ") and RERUN in line, line
+    subprocess.run(printed_command(line, "unlink"), cwd=out, check=True)
+    assert (real / ".chezmoidata.yaml").is_dir()
+    again = nested(out)
+    assert again.returncode == 1 and again.stdout.startswith("real/.chezmoidata.yaml (a folder named like"), again.stdout
+
+
+@needs_chezmoi
+def test_chezmoi_fails_through_a_link_to_a_folder_holding_a_data_named_folder_and_so_does_the_guard(crig: Rig) -> None:
+    (crig.src / "real" / ".chezmoidata.yaml").mkdir(parents=True)
+    (crig.src / "sub").mkdir()
+    (crig.src / "sub" / ".chezmoidata").symlink_to(crig.src / "real", target_is_directory=True)
+    code, _, err = crig.cat_full()
+    assert code != 0, err
+    assert nested(crig.src).returncode != 0
+
+
+# --- a link to a file in the tree: its line only, the target's own line held back -------------------
+
+@pytest.mark.parametrize("target_rel,link_rel", [
+    ("real/.chezmoidata.yaml", "sub/.chezmoidata.yaml"),
+    ("real/.chezmoidata/x.yaml", "sub/.chezmoidata/y.yaml"),
+])
+def test_a_link_to_an_in_tree_data_file_prints_only_its_own_line_and_the_commands_keep_the_target(
+        out: Path, target_rel: str, link_rel: str) -> None:
+    target = out / target_rel
+    target.parent.mkdir(parents=True)
+    target.write_text("who: real\n")
+    link = out / link_rel
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(target)
+    before = hashes(out / "real")
+    r = nested(out)
+    assert r.returncode == 1, r.stderr
+    [line] = r.stdout.splitlines()
+    assert line.startswith(f"{link_rel} -> ") and "Re-run after the unlink" in line, line
+    assert "remove the file it names" not in line and target_rel not in line.split(" -> ")[0], line
+    subprocess.run(printed_command(line, "unlink"), cwd=out, check=True)
+    assert hashes(out / "real") == before, "a printed command changed the target"
+    again = nested(out)
+    assert again.returncode == 1 and again.stdout.startswith(f"{target_rel} ("), again.stdout
+    assert "->" not in again.stdout and "unlink" not in again.stdout
+
+
+def test_a_link_to_a_data_file_outside_the_tree_says_nothing_of_a_rerun(out: Path) -> None:
+    store = out.parent / "store"
+    (store / "a.yaml").write_text("who: x\n")
+    (out / "sub").mkdir()
+    (out / "sub" / ".chezmoidata.yaml").symlink_to(store / "a.yaml")
+    r = nested(out)
+    assert r.returncode == 1 and "Re-run" not in r.stdout, r.stdout
+
+
+# --- a clone is moved as a folder, a worktree with git ----------------------------------------------
+
+def test_a_finding_in_a_clone_says_to_move_the_folder_and_names_no_git_command(out: Path) -> None:
+    (out / "clone" / "deep").mkdir(parents=True)
+    (out / "clone" / ".git").mkdir()
+    (out / "clone" / "deep" / ".chezmoidata.yaml").write_text("x: 1\n")
+    (out / "wt").mkdir()
+    (out / "wt" / ".git").write_text("gitdir: /elsewhere\n")
+    (out / "wt" / ".chezmoidata.yaml").write_text("x: 1\n")
+    lines = {ln.split(" (")[0]: ln for ln in nested(out).stdout.splitlines()}
+    clone, wt = lines["clone/deep/.chezmoidata.yaml"], lines["wt/.chezmoidata.yaml"]
+    assert "git worktree move" not in clone, clone
+    assert "move the clone's folder out of the source tree" in clone and "no git command" in clone, clone
+    assert "`git worktree move`" in wt and "clone's folder" not in wt, wt
 
 
 if __name__ == "__main__":
