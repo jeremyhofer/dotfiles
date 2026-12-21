@@ -84,6 +84,12 @@ def test_a_frozen_value_matches_as_a_prefix(tmp_path, value, exempt, kept):
     assert reported(out) == [kept]
 
 
+def test_every_frozen_value_counts(tmp_path):
+    out = lint(tree(tmp_path, "frozen: docs/archive/ docs/old/\n", POINTER,
+                    "docs/archive/a.md", "docs/old/b.md", "docs/live.md"))
+    assert reported(out) == ["docs/live.md"]
+
+
 def test_a_wikilink_in_a_frozen_file_is_not_reported(tmp_path):
     r = tree(tmp_path, "frozen: docs/archive/\n", "See [[some-slug]].\n",
              "docs/archive/old.md", "docs/live.md")

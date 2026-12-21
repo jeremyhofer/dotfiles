@@ -486,6 +486,18 @@ def test_the_no_descriptor_error_drops_the_root_hint_when_root_was_passed(work, 
     assert "--root" not in result.err
 
 
+@pytest.mark.parametrize("verb", [["check", "absent", "1.2.3"], ["deploy", "absent"],
+                                  ["latest", "absent"]], ids=lambda v: v[0])
+def test_every_verb_names_root_only_when_it_was_not_passed(work, tool, monkeypatch, verb):
+    (work / "root").mkdir()
+    monkeypatch.setenv("IMAGE_BUMP_ROOT", str(work / "root"))
+    expect(tool(*verb), 4, "pass --root DIR to point at a source tree",
+           label="no --root", stream="err")
+    result = tool(*verb, "--root", work / "root")
+    expect(result, 4, "no descriptor at", label="--root passed", stream="err")
+    assert "--root" not in result.err
+
+
 def test_a_descriptor_raising_at_import_is_status_2_never_1(work, tool):
     (work / "root" / "boom").mkdir(parents=True)
     (work / "root" / "boom" / "image_bump.py").write_text('raise RuntimeError("boom")\n')

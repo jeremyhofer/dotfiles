@@ -175,8 +175,9 @@ LINE REFERENCES
     Cite it with the commit it was read at (`x.py:12` at `c599d63`, or `c599d63:x.py:12`).
     Read as a file and line: a name with a source or text extension, a build file such as
     `Makefile`, or a tracked path, then `:` and a line, a range or a comma list. Prose and code
-    spans are both read; fenced blocks and URLs are not. So a time (`14:57`), a `host:port`
-    and an image tag (`node:22`) are no finding.
+    spans are both read; fenced blocks and URLs are not. So a time (`14:57`) is no finding.
+    A `host:port` or an image tag (`node:22`) is one only when its name reads as such a file
+    or path: `docs.rs:443` is reported.
     A line NAMES A COMMIT when it holds 7 to 40 lowercase hex characters standing alone, with
     both a digit and a letter, or any such run (all digits too) after `at`, `commit` or `@`.
     A tag, a branch and `HEAD` do not count: they move.
