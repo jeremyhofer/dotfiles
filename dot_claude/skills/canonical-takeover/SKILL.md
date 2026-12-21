@@ -30,62 +30,29 @@ canonical.
 
 ## Declaring a canonical
 
-Each canonical's project in the record declares:
-
-| key | meaning |
-| --- | --- |
-| `canonical` | the session name; unique across the record |
-| `canonicalIdentity` | the phrase after "You are <name>," in the launch prompt |
-| `canonicalLaunchDir` | the launch directory, relative to `FLEET_ROOT` (default `~/Devel`) |
-| `canonicalLaunchModel` | the `--model` value |
-| `canonicalMachines` | the machines it runs on, each as `hostname` prints it |
-| `canonicalRemoteControl` | optional, `true` or `false`: launch with `--remote-control <name>`, overriding the machine's `remote-control` key in `fleet-canonicals`' config |
-| `canonicalAutostart` | optional, `true` or `false`: whether a bare `up` (and `resume-at`) starts it, overriding the machine's `autostart-default` key (default `true`); `up <name>` and `up --all` start it either way, and `status` shows it down as `off (on demand)` |
-
-`fleet-decl --check` reports a canonical declared incompletely. **"This machine" is the output of
-`hostname`, matched whole and case-sensitively**, not an SSH alias or a label. Run `hostname` on the
-machine before declaring it: a name that does not match makes the canonical silently unexpected
-there, and `up` never launches it. A canonical's directory, name or model changes in the record,
-never at a park.
+When you declare a canonical or change one in the record, read `references/declaring.md`: the
+`canonical*` keys and what each sets. `fleet-decl --check` reports a canonical declared incompletely.
+**"This machine" is the output of `hostname`, matched whole and case-sensitively.** Run `hostname`
+on the machine before declaring it: a name that does not match makes the canonical silently
+unexpected there, and `up` never launches it. A canonical's directory, name or model changes in the
+record, never at a park.
 
 ## What a launch runs
 
 `fleet-canonicals` composes every launch from the record; nothing per repository stores one. The
-equivalent by hand, which is also the fallback when the tool is unavailable:
+handoff path is resolved through the pointer at launch. A missing pointer, or one whose file is
+gone, launches nothing: `up` prints `REFUSED <name>` with the reason (on `--dry-run` too), and
+`refresh` and `down` refuse before stopping the session, `--force` included. Only `--stub`, which
+writes a new handoff, gets past it. Read the pointer back after recording it all the same.
 
-```bash
-cd "$FLEET_ROOT/<canonicalLaunchDir>"
-handoff=$(fleet-canonicals handoff <name>)
-claude --bg -n <name> --model <canonicalLaunchModel> \
-  "This session is <name>, <canonicalIdentity>. The previous session's handoff is at $handoff: read it first and resume the work it describes. Reply with one line confirming you have resumed, then begin."
-```
+**On macOS, no launch over SSH.** `up`, `refresh` and `resume` refuse while `SSH_CONNECTION` is set.
 
-`-n` sets the name at launch, so no rename step follows. Typed by hand, the prompt is a shell
-argument: keep it to this one line. Where Remote Control is on for the canonical, the launch also
-carries `--remote-control <name>` after `-n <name>`; the flag's name is optional, so it is always
-given, or the prompt that follows would be taken as the name.
+**The model is declared, never inherited.** Change a canonical's tier in its `canonicalLaunchModel`,
+not with `/model`.
 
-**No handoff path is stored in the record, and that is the point.** What changes between parks is
-the handoff, and it is resolved through the pointer at launch, so a launch never quietly aims at a
-path written down for an earlier sitting. A missing pointer, or one whose file is gone, launches
-nothing: `up` prints `REFUSED <name>` with the reason (on `--dry-run` too), and `refresh` and `down`
-refuse before stopping the session, `--force` included. Only `--stub`, which writes a new handoff,
-gets past it. Read the pointer back after recording it all the same.
-
-**On macOS, no launch over SSH.** `up`, `refresh` and `resume` refuse while `SSH_CONNECTION` is set
-(`refresh` before it stops anything): an SSH login cannot read the login Keychain, and the daemon it
-would start keeps that environment for every background session after it. Launch from a terminal at
-the Mac, or `request` it for the request runner. A launch also exports the domain's launch fragment,
-`~/.dotlocal/fleet-canonicals/launch.env`, when not over SSH; a malformed line there refuses it
-(the base's `docs/reference/private-layer.md`, "Session launches").
-
-**The model is declared, never inherited.** A launch with no `--model` inherits the account's saved
-default, and running `/model` in any session and confirming the pick writes the `model` key into
-`~/.claude/settings.json` for every session started afterwards. One interactive switch made for a
-throwaway session would re-tier every canonical launched after it. `--model` overrides the default
-for that session only, which is why the tool always passes `canonicalLaunchModel`. Change a tier
-there, not with `/model`. The tier is the domain's model policy, declared per seat as `canonicalLaunchModel` in the
-fleet record. Prefer an alias (`opus`, `sonnet`, a context-qualified form such as `opus[1m]`) to a dated id.
+When the tool is unavailable, when a launch fails or comes up on an unexpected model, or before
+choosing a model, read `references/launching.md`: the launch by hand, Remote Control, the SSH
+refusal, `launch.env` and the model rules.
 
 ## Takeover procedure
 
@@ -157,10 +124,8 @@ When a listed session's transcript cannot be read the calls cannot be counted, a
 
 **These are the human's, run from a terminal; a session names the command and does not run it,
 or, for `up`, `down`, `refresh` and `resume`, requests it** (next section).
-Each acts on the list of live sessions, and inside a session's sandbox that list can be wrong: on a
-machine whose sandbox could not reach the session service, every other session read as stopped, so
-`up` would duplicate them and `clean` would remove their scratch roots (the base's
-`docs/reference/fleet-sessions.md`, "Sandbox and permissions").
+Each acts on the list of live sessions, and inside a session's sandbox that list can be wrong
+(`references/lifecycle-verbs.md`).
 
 - `up [--dry-run] [name...]`: launch missing canonicals as declared. An unknown name is refused, not
   treated as "no filter".
@@ -170,47 +135,29 @@ machine whose sandbox could not reach the session service, every other session r
   means none remain.
 - `resume <name> [--dry-run] [--fork] [--prompt TEXT]`: bring a canonical back **from its own
   transcript** when it was never parked (its handoff predates the work). When it did park, use
-  `refresh`, which reads the handoff. **The wake:** a stopped session is woken in place by a
-  flagless `claude --bg --resume <full session UUID> "<prompt>"`, run from the directory the session
-  recorded (a seat with none, or one that is gone, is refused: another directory loads another
-  project's context). It continues the SAME session id with its saved launch options (model,
-  `--settings`, added directories). **Any flag passed with that command starts a copy** under a new
-  id that carries only the flags passed (a copy without `--model` runs without the seat's model), and
-  so does a resume of a live session; so the wake passes no flag, a live seat is refused, and a new
-  id coming back instead of the old one is reported as a copy and nothing is closed (exit non-zero).
-  The wake is done only when the same id is listed with a process again. **`--fork`** is the
-  deliberate copy: a new id, the transcript copied, carrying every option `up` passes (name, Remote
-  Control, the declared model, context, a new scratch root); it closes the older rows once the copy is
-  seen. A woken seat that was working in a git worktree enters it again with the `EnterWorktree`
-  tool's `path` argument; the wake restores the recording directory, not the tool's worktree state.
-- The scratch directories each launch creates are removed by `down`, `refresh` and `dedupe`; where
-  no cleanup hook runs, `fleet-canonicals clean` sweeps the ones whose session is gone (run
-  `--dry-run` first; it keeps anything it cannot prove orphaned).
+  `refresh`, which reads the handoff. **Any flag passed with a `claude --bg --resume` wake starts a
+  copy.** Before you resume one, read `references/lifecycle-verbs.md`: the wake in place, `--fork`,
+  and re-entering a worktree.
+- `down`, `refresh` and `dedupe` remove a launch's scratch directories. Where no cleanup hook runs,
+  `fleet-canonicals clean` sweeps the orphaned ones (`--dry-run` first).
 
 ## Requesting from a sandbox
 
-Where the machine's owner has enabled the request runner (the base's
-`docs/reference/fleet-sessions.md`, "Requesting a lifecycle action"), a session asks for a lifecycle
-action instead of running it (the runner is a timer or LaunchAgent, or, on a Mac that cannot load
-the LaunchAgent, `fleet-canonicals serve-requests --loop` in a tmux pane):
+Where the machine's owner has enabled the request runner, a session asks for a lifecycle action
+instead of running it:
 
 ```sh
 fleet-canonicals request <up|down|refresh|resume> <name> --reason '<why; the request and its result keep it, the audit line does not>'
 ```
 
-It writes one file and runs nothing; the runner, outside every sandbox, checks it within a minute
-and runs the plain verb, so the pre-flight and the handoff gate still apply. The outcome is in
+It writes one file and runs nothing; the runner checks it within a minute, and the pre-flight and
+the handoff gate still apply. The outcome is in
 `~/.local/state/fleet-requests/<requester>/<id>.result.json` (the path `request` prints); read it
-rather than assuming success. A seat writes only its own folder there, so it requests only as itself.
+rather than assuming success.
 
 - **A canonical requests only its own actions.** A request naming another canonical is refused
-  unless the requester is on the config's `request-any` list (by default the director seat). Its
-  own are limited too where the config's `request-own-verbs` leaves a verb out: a domain that keeps
-  `refresh` and `down` with the hub has every other seat hand its park to the hub, which follows
-  it. The
-  requester is your session's name, read from the session; `--as` only names it where it cannot be
-  read, such as a terminal, and cannot contradict it. Until a director runs, another canonical's
-  action is the human's, from a terminal.
+  unless the requester is on the config's `request-any` list (by default the director seat). The
+  config's `request-own-verbs` can limit its own too.
 - **Some names are never touched.** A canonical on `never-touch` (by default the director seat) is
   refused at `request` for every verb: its lifecycle is the human's.
 - **It will not stop work in flight.** A `down` or `refresh` of a session whose listed state is
@@ -222,26 +169,15 @@ rather than assuming success. A seat writes only its own folder there, so it req
   stale. `request` returns at once, and so does `follow <your own name>`, whatever `--wait` says.
   Then end the turn without asking anything: a turn that ends on a question leaves the session
   listed `blocked`, which is not among `request-idle-states` by default, so the request waits until
-  it is stale. Both failures were measured on one self-refresh (2026-12-07).
+  it is stale.
 - **No escape hatches.** `--force` and `--stub` are refused; a handoff the gate refuses is fixed by
   parking properly, or by the human from a terminal.
-- **`resume`** runs `fleet-canonicals resume <name>` (the wake in place, above) on the canonical's
-  last session, for a session that stopped without parking; `up` starts a fresh one from its
-  handoff. `--message` (or `--message-file`; at most 40 lines and 6,000 characters) is accepted on it as on `up` and
-  `refresh`. On `up` and `refresh` it is an order the seat sees above its handoff and does first; on `resume` it follows
-  the woken session's prompt.
-  A session the list still shows, in any state (an idle stop often leaves one `blocked`), is
-  resumed only when no live pid record holds the name and the daemon roster
-  (`~/.claude/daemon/roster.json`) lists no worker for it (the snapshot reads such a seat
-  `stopped`, which the verb accepts), and the result says `done` only once the same id is listed
-  with a process again; a copy under a new id is `failed`. A live process is refused, whatever its
-  row says.
-- Also refused: a second request for a canonical already queued, more than three actions per
-  canonical (ten for the fleet) an hour, a starting verb at 85% of the 7-day window unless exempt
-  or a usage override is active (`claude-usage-override status`),
-  `up` or `resume` in an untrusted workspace, any verb for a name a live process holds while the
-  sessions list shows no live row for it (check `live-process`: the list cannot be trusted for that
-  canonical, so the human acts), and anything while `requests/PAUSED` exists.
+- **`--message`** (or `--message-file`; at most 40 lines and 6,000 characters) goes with `up`,
+  `refresh` or `resume`.
+- **Also refused:** a second request for a queued canonical, too many actions in an hour, a high
+  7-day usage window, an untrusted workspace, a live process with no live row, and
+  `requests/PAUSED`. When a request is refused, or before you request a `resume` or send a
+  `--message`, read `references/requesting.md`.
 
 **Never open a stale row to find out whether it is live.** Opening a listed row resumes that session,
 which re-registers it under the canonical name with a rewritten start time: it then looks like a
