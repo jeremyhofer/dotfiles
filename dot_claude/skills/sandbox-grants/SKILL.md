@@ -57,8 +57,8 @@ repository settings files grant nothing.
 **A write grant to another repository's `.git` also opens its `hooks/` and `config`.** Claude Code
 protects those two only in the repository a session started in (measured 2026-12-05: a seat wrote
 `.git/hooks` in a granted repository and was refused in its own). Where a `.git` is granted, deny
-both in the same place with `sandbox.filesystem.denyWrite`; a project's declared file
-(`claude-project-settings`) accepts it, and a deny is a permission change made with the same consent.
+both in the same place with `Edit(...)` rules in `permissions.deny`; a deny is a permission change made
+with the same consent. `check` reports the grants that lack them.
 
 Before adding a row for a base tool, `sandbox-grants list --all` shows whether it is declared: a
 row marked `not in a session` that a session does need is a classification to correct, with the
@@ -89,7 +89,8 @@ it, and Claude Code saves each seat's approvals there.
 `sandbox-grants check` reads the deployed copy of the base's grants (`~/.local/share/dotfiles/sandbox-grants.json`),
 the settings file (`~/.claude/settings.json`, or a copy of it passed with `--settings`), the machine's
 managed settings, and `.claude/settings*.json` in each seat's launch folder, in the repository root and
-the Git root above it, and, for a seat in a worktree, in the main checkout. Exit 0 means every grant
+the Git root above it, and, for a seat in a worktree, in the main checkout. It also reads each seat's composed launch settings; one that
+cannot be composed is a line, exit 2. Exit 0 means every grant
 the base declares for a session is live. It also means no write entry or key in those files reaches a
 kept-out path. No `sandbox.enabled` it can see leaves the sandbox off: the user settings, the managed settings, and the
 repository files above (a repository file with it set and not `true` is a line, saying whether the managed settings make
@@ -99,9 +100,8 @@ anchor Claude Code gives them, and also against the file's `.claude` folder and 
 `GIT_WORK_TREE` is not seen. A named pipe, device or socket where a file is expected is opened without blocking (`O_NONBLOCK`), refused after `fstat` and not read (exit 2), and a
 sandbox placeholder (a link to `/dev/null`, an empty read-only file, an empty folder) reads as no file, with a note. It does not read `sandbox.excludedCommands` or
 `sandbox.allowUnsandboxedCommands` (a command run outside the sandbox writes anywhere), the session's
-working directory (a write root), managed settings' write entries, other repositories' write entries,
-a seat's composed launch settings (fleet-canonicals `compose_settings`, passed as inline JSON with
-`--settings`), or `--add-dir`, so it does not show that no session can write a kept-out path. It reports
+working directory (a write root), managed settings' write entries, other repositories' write entries
+or `--add-dir`, so it does not show that no session can write a kept-out path. It reports
 too much rather than too little, except through a symlink it does not walk: one a glob with `**` matches,
 or one inside a granted folder that leads into or above a kept-out path (`Edit(~/**)` with a deny of
 `Edit(~/kept)` and `~/lnk` leading to `~/kept`). Each finding is one line:
@@ -111,14 +111,14 @@ or one inside a granted folder that leads into or above a kept-out path (`Edit(~
 | `MISSING` | a base grant is not in `~/.claude/settings.json` | apply the base, then re-run |
 | `NO DIR` | a granted directory does not exist (Linux), so the grant does nothing | apply the base (it creates them), then re-run |
 | `EXPOSED` | a write entry in a settings file it reads (`allowWrite`, an allow rule for `Edit`, `Write`, `MultiEdit` or `NotebookEdit`, an added directory) or an in-session row of the base's data equals, covers or lies inside a path a row marks `keptOut`; a file-tool rule written `/x` is read against the file's own anchor: `~/.claude/x` in the user settings, that file's folder too in a `--settings` file outside `~/.claude`, and both the `.claude` folder and its parent in a repository file; relative sandbox entries likewise. A glob with no `**` is matched against the disk too, following each symlink it matches; an `{a,b}` alternative whose walk lists more than 2000 names, or reaches a network mount, counts as reaching every kept-out path under its literal prefix. Or a form it cannot resolve: a file-tool rule with no path (every path) or a relative one (bare or `./`), `~user/x`, a relative added directory, an entry that is not a string or holds a NUL character. Or a key that opens every path: `sandbox.filesystem.default` "allow", `permissions.defaultMode` "bypassPermissions", or `sandbox.filesystem.disabled` true, or a quoted `"true"`, in any source the check reads (one line naming each). Or a repository `.claude/settings*.json` (in a seat's launch folder, the repository root or the Git root above it, or the main checkout of its worktree) whose `sandbox.enabled` is set and not `true`; the line says whether the managed settings make that file inert. A rule's `/x` and a relative sandbox entry in such a file are read against the launch folder too. Or the sandbox off. That is `sandbox.enabled` false in the last managed file that sets it, where a quoted `"false"` counts. With no managed value, it is false, missing or set but not a boolean in the settings file. A managed `true` counts only beside a user `true`, since server-managed settings or a macOS profile, which the check cannot see, can set the managed files aside | in the user settings, an `allowWrite` entry or an added directory: change it in the fragment or the base data, because the apply overwrites those arrays. A `permissions.allow` rule: also delete it from the live file, because the apply only appends there. Sandbox off: set `sandbox.enabled` to `true` in the fragment; removing a `false` leaves it unset, which is off too. In another `--settings` file, change that file itself; the apply does not write it. In a repository file, change it where that file is made. Two deny forms clear. A `sandbox.filesystem.denyWrite` entry (`~/`, `/` or `//`, or relative to the settings file's folder) clears `allowWrite` hits only. An `Edit(...)` deny in `permissions.deny` (`//x`, `~/x`, or `/x` read against the anchor of the file it is in) clears every source of that file; the settings file's denies also clear a repository file's hits. Either must be a literal path, or one ending `/**`, and lie at or above the kept-out path once that path's symlinks are resolved. Against a file-tool hit an `Edit(...)` deny counts only as written, so the kept-out path as written and its real path must each lie under a deny: one deny, or one for each name. A deny clears only an entry equal to it or broader, never one strictly inside it, nor a form it cannot resolve: narrow or rewrite those. The one exception is a file-tool rule with no path, which an `Edit(...)` deny over every kept-out path drops |
-| `INERT` | under an admin-required sandbox, a declared repository file holds a grant Claude Code ignores | move it to the fragment (every seat) or the seat's launch file (one seat), §3 |
+| `EXPOSED` naming another repository | a write entry reaches its `.git/hooks`, `.git/config` or `core.hooksPath` folder, undenied. A seat's own repository is left out. The search goes four folders below the entry | add the `Edit(...)` denies it names, or narrow the grant, with the person's yes |
+| `INERT` | under an admin-required sandbox (the machine's, or a seat's own launch settings), a declared repository file holds a grant Claude Code ignores | move it to the fragment (every seat) or the seat's launch file (one seat), §3 |
 
 Exit 2 means an input is unreadable; its message names the file. It also means the kept-out check could
 not run, because `fleet-canonicals` is missing or does not load; the other lines print first. `sh setup/overlay-doctor`
-(from the base's checkout) runs the same check as advisory Tier G and prints the count.
+runs the same check as advisory Tier G and prints the count.
 
-A passing check proves the settings carry the grants, not that the refused command now works:
-retry the command itself, which is the claim.
+A passing check does not prove the refused command now works: retry it.
 
 **Measure it where the documentation is not enough.** Which layer grants what to which seat, and
 whether Claude Code's own worktree tools work under a machine's policy, are measured by `seam-probe`

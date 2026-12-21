@@ -414,8 +414,8 @@ sandbox-grants list --all
   The rest is still read and printed, and the exit status is 2.
 
   Two cases leave the run clean. A sandbox placeholder reads as no file, with a note. The exit status is
-  0, or 1 with findings. A run with no `keptOut` row reads repository files only for the INERT lines.
-  It passes over a dangling link and a file holding `[1]`: exit 0, with empty stderr. `--no-repos`, or no
+  0, or 1 with findings. The INERT reading of a declared file that no launch folder holds passes over a
+  dangling link and a file holding `[1]`: exit 0, with empty stderr. `--no-repos`, or no
   fleet record, skips these files with a note.
 
   **Limits.** The check reports too much rather than too little, except in these ways:
@@ -427,8 +427,6 @@ sandbox-grants list --all
     the disk.
   - `sandbox.excludedCommands`: a command run outside the sandbox can write any path.
   - The session's working directory and `--add-dir`, each a write root.
-  - A seat's composed launch settings. `fleet-canonicals` composes them (`compose_settings`) and passes
-    them to the seat as inline JSON with `--settings`. This check does not read them.
   - A Git root found only through `GIT_DIR` or `GIT_WORK_TREE`. The check finds a Git root by its `.git`
     entry, walking up from the launch folder's real path; it ignores `GIT_CEILING_DIRECTORIES` and a file
     system boundary.
@@ -453,20 +451,56 @@ sandbox-grants list --all
 
   What the check reads, exactly: the settings file, the managed admin-required keys,
   `sandbox.enabled` and `sandbox.filesystem.disabled`, the repository files of each launch folder and of
-  the places above it named under Launch folders, and the base's own rows. What it does not read: `sandbox.excludedCommands` and `sandbox.allowUnsandboxedCommands` in the
+  the places above it named under Launch folders, each seat's composed launch settings, and the base's own rows. What it does not read: `sandbox.excludedCommands` and `sandbox.allowUnsandboxedCommands` in the
   settings file (a command run outside the sandbox can write any path the user can), the session's working
   directory (a write root of every session), managed settings beyond those keys, any other repository
-  settings file's write entries (except for `INERT`), a seat's composed launch settings, `--add-dir`, a
+  settings file's write entries (except for `INERT`), `--add-dir`, a
   symlink named under Limits, and any other source of a write root. A clean result speaks
   for what is read only; a note under `check` repeats this. `overlay-doctor` counts an `EXPOSED` line with the others. `list --all` marks a `keptOut` row. When `fleet-canonicals`
   is missing or does not load, the other lines still print, then a line on stderr says the kept-out check
   could not run, and the exit status is 2.
+- `EXPOSED`, git hooks and config: a write entry reaches another repository's `.git/hooks`, `.git/config` or
+  the folder its `core.hooksPath` names. A hook, or a command named in the config, runs for whoever next runs
+  git there, outside any sandbox. Claude Code protects both only in the repository a session started in.
+
+  It applies to every write entry of every source above, with or without a `keptOut` row, and clears by the
+  same deny rules. A grant with both denied is quiet. With one denied, the other is reported. There is one line
+  for each entry and repository. It names the entry, its file, what it reaches and the `Edit(...)` deny that
+  would close it. An entry inside the hooks folder has no such deny, so the line says to narrow it. The tool
+  adds no deny and removes no grant. The label and exit status are those of the kept-out finding, so
+  `overlay-doctor` counts these too.
+
+  **Another repository.** For a seat's composed settings and a repository settings file, the repository of the
+  launch folder is the session's own. In a linked worktree that is the main repository's Git directory. It is
+  left out only when every seat that reads the source shares it. The user settings reach sessions started
+  anywhere, so for them every repository is another.
+
+  **Repositories found.** Those at or above the literal start of the entry, and those up to four folders below
+  it: a `.git`, a bare repository, a submodule's Git directory under `modules/`, the folder a `.git` file
+  names and a worktree's common directory. Each project the fleet record names counts at any depth. The search
+  follows no symlink, lists no network mount and stops after 2000000 names, with a note. It does not find:
+
+  - a deeper repository that neither the record names nor a `.git` file leads to;
+  - a repository that only a symlink inside a granted folder leads to;
+  - a `core.hooksPath` set outside the repository's own config (the user's Git configuration, or an include);
+  - a `.git` file that a grant lets a session rewrite to point at a Git directory of its own.
+
+- **Composed launch settings.** For each seat with a `canonicalLaunchSettings`, the check calls
+  `fleet-canonicals`' `compose_settings` and reads the result: the launch file, the record's reach and the
+  request queue's grants. Every rule above applies to it, and a line names "the composed launch settings of
+  seat X" and the launch file, or says that the launcher added the entry. A rule's `/x` and a relative sandbox
+  entry are read against the launch folder and `~/.claude`. A seat whose settings cannot be composed is a line
+  on stderr, and the run exits 2. A record with no launch settings composes nothing, and so does `--no-repos`.
+
 - `INERT`: the sandbox is admin-required and a repository settings file the fleet record declares
   (`claudeLocalSettings`, `claudeDirSettings`) holds a grant, which Claude Code ignores. Move it to the
   fragment (every seat) or the seat's launch file (one seat).
 
-`sh setup/overlay-doctor` runs it as an advisory tier and prints the count. It reads only the
-machine's managed settings, so a seat made admin-required by its own `--settings` file is not seen.
+`sh setup/overlay-doctor` runs it as an advisory tier and prints the count.
+
+A seat whose own composed launch settings set `sandbox.allowUnsandboxedCommands` to `false` is
+admin-required too, unless the managed settings set it `true`. Then each grant in a declared repository file
+in its launch folder, or above it, is an `INERT` line naming the seat.
 
 `claude-project-settings apply`, which writes those repository files, says the same at the moment it
 writes them: on an admin-required machine it warns on stderr, one line per file whose declaration
