@@ -491,16 +491,23 @@ What it costs:
 2. The worktree directory has to be in the repo's `.gitignore`, or tools that walk the tree meet a
    second copy of the repo. Nx fails to load its plugins.
 3. `chezmoi data` and `chezmoi execute-template` read `.chezmoidata` in every directory under the
-   source root, a worktree's included, and a worktree on an older base replaced the checkout's
-   data. It happened on 2026-12-02, in a test suite that rendered from the live source root: the
-   sandbox grants rendered one row short. An apply never reads a worktree, since chezmoi's apply
-   walks no dot folder except `.chezmoidata`, `.chezmoiexternals`, `.chezmoiscripts` and
-   `.chezmoitemplates`. So the suites render from a copy
-   of the tracked files, and a test that runs on each machine before each apply pins that behavior.
-   The check before an apply still refuses nested data below a plain folder, below `node_modules` at
-   any depth (`.chezmoidata*` names only) and at any depth below a `.chezmoidata/` folder. It walks
-   no dot folder except `.chezmoidata`, `.chezmoiexternals`, `.chezmoiscripts` and `.chezmoitemplates`,
-   and starts from the folder a `.chezmoiroot` names. All of this was measured on chezmoi 2.74.2.
+   source root, a worktree's included. A worktree on an older base replaced the checkout's data. It
+   happened on 2026-12-02, in a test suite that rendered from the live source root. The sandbox
+   grants rendered one row short.
+   - An apply never reads a worktree. Chezmoi's apply walks no dot folder except `.chezmoidata`,
+     `.chezmoiexternals`, `.chezmoiscripts` and `.chezmoitemplates`.
+   - So the suites render from a copy of the tracked files. A test that runs on each machine before
+     each apply pins the skip.
+   - The check before an apply refuses every nested data file an apply reads. That means nested data
+     below a plain folder, below `node_modules` at any depth (`.chezmoidata*` names only), and at
+     any depth below a `.chezmoidata/` folder.
+   - It refuses a nested file with the same bytes as the checkout's file at the same relative
+     path. Such a copy was measured to change an apply's result. One case is the root's
+     `.chezmoidata.yaml` against its `.chezmoidata/` folder. The other is two files inside the
+     root's `.chezmoidata/`. So no copy is passed as safe.
+   - The check walks no dot folder except the four above, and starts from the folder a `.chezmoiroot`
+     names.
+   - All of this was measured on chezmoi 2.74.2.
 4. On btrfs, `.claude/worktrees` is its own subvolume, so snapshots skip worktrees. The trade is
    that uncommitted work in a worktree can't be restored from a snapshot, so I commit early.
 5. worktrunk has one maintainer and isn't 1.0 yet, so the version is pinned and I watch it.

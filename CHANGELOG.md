@@ -763,18 +763,32 @@ the step above, after the apply has finished. No private layer has to change.
 
 ---
 
-## 2026-12-21 (the nested-data guard closes two gaps and starts from `.chezmoiroot`; `pre` runs one pinning test first; nothing to do)
+## 2026-12-21 (the nested-data guard closes two gaps, drops its identical-copy pass and starts from `.chezmoiroot`; `pre` runs one pinning test first; nothing to do)
 
 Nothing to do after the apply, unless `pre` now refuses one: see below. This amends the entry under it,
 which named two forms the guard missed and said a follow-up would close them. This is that follow-up.
 
-`apply-suites.py pre` and `nested-data` now refuse two more forms. They treat each as they treat nested
-data elsewhere: refused when it differs from the checkout's file at the same relative path, or the
-checkout lacks it.
+`apply-suites.py pre` and `nested-data` now refuse two more forms. They also stop passing a nested data
+file with the same bytes as the checkout's file at the same relative path. Each nested file an apply
+reads is refused. It does not matter whether the file differs from the checkout's, has the same bytes,
+or has no counterpart there.
+
+Why the identical copy no longer passes: on chezmoi 2.74.2 an identical copy was measured to change an
+apply's result in two cases. One is the root's `.chezmoidata.yaml` against its `.chezmoidata/` folder.
+The other is two files inside the root's `.chezmoidata/`. No copy can be assumed safe, so the check
+refuses them all. This replaces the rule of the 2026-12-02 entry, which let an identical copy pass.
+
+A worktree below `.claude/worktrees/` or `.worktrees/` still passes, as before, because an apply never
+reads it. The refusal line for a copy with the same bytes says "same bytes as the checkout's". Its remedy
+is to remove the folder. A machine whose `pre` now refuses an up-to-date worktree kept outside a dot
+folder has to move that worktree.
+
+The two forms:
 
 - A `.chezmoidata.<fmt>` file or a `.chezmoidata/` folder under `node_modules`, at any depth. Nothing
   else under `node_modules` is read, and a dot folder in it is skipped. Measured on chezmoi 2.74.2 with
-  `chezmoi cat`: an apply reads such a file there.
+  `chezmoi cat`: an apply reads data under `node_modules/`, `sub/node_modules/` and `node_modules/pkg/`,
+  in both forms.
 - A file at any depth below a `.chezmoidata/` folder (`sub/.chezmoidata/deep/a.yaml`), not only the first
   level.
 

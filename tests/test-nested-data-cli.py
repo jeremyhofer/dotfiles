@@ -7,13 +7,13 @@
 `pre` runs, which dotfiles-apply runs on each machine before an apply.
 
 Held: nested data that an apply reads (below a plain folder, below `node_modules` at any depth, or in
-`.chezmoidata`, `.chezmoiexternals`, `.chezmoiscripts` or `.chezmoitemplates`) that differs from the
-root's, or that the root lacks, is printed and the exit is 1. A `.chezmoidata/` folder counts at every
+`.chezmoidata`, `.chezmoiexternals`, `.chezmoiscripts` or `.chezmoitemplates`) is printed and the exit
+is 1, whether it differs from the root's file at the same relative path, matches it byte for byte, or
+the root lacks it: a twin of the root's data still changes an apply's result (measured on chezmoi 2.74.2). A `.chezmoidata/` folder counts at every
 depth below it. Under `node_modules` only `.chezmoidata*` names count, nothing else. Data below any other
 dot folder (`.claude/worktrees/`, `.worktrees/`, `.github/`, an unknown `.chezmoi<name>/`) is skipped,
 since an apply never enters one (measured on chezmoi 2.74.2). A `.chezmoiroot` moves the root the walk
-starts from, even to a dot folder. A file byte-identical to the root's prints nothing and exits 0, as
-does a tree with no nested data; ROOT that is not a directory exits 2. APPLY_SUITES_UNDER_TEST=<file>
+starts from, even to a dot folder. A tree with no nested data prints nothing and exits 0; ROOT that is not a directory exits 2. APPLY_SUITES_UNDER_TEST=<file>
 tests a copy instead of this source tree's (how the old tool is shown to fail)."""
 import os
 import subprocess
@@ -70,12 +70,16 @@ def test_a_file_the_root_lacks_is_printed(src: Path) -> None:
         "nested/new/.chezmoidata.yaml (the checkout has no .chezmoidata.yaml)"]
 
 
-def test_a_byte_identical_nested_file_passes(src: Path) -> None:
+def test_a_byte_identical_nested_file_is_refused(src: Path) -> None:
     wt = plain(src, "same")
     (wt / ".chezmoidata" / "grants.yaml").write_bytes((src / ".chezmoidata" / "grants.yaml").read_bytes())
     (wt / ".chezmoidata.toml").write_bytes((src / ".chezmoidata.toml").read_bytes())
     r = nested(src)
-    assert (r.returncode, r.stdout) == (0, ""), r.stderr
+    assert r.returncode == 1, r.stderr
+    assert r.stdout.splitlines() == [
+        "nested/same/.chezmoidata.toml (same bytes as the checkout's .chezmoidata.toml, still read by an apply)",
+        "nested/same/.chezmoidata/grants.yaml"
+        " (same bytes as the checkout's .chezmoidata/grants.yaml, still read by an apply)"]
 
 
 def test_no_nested_data_passes(src: Path) -> None:
@@ -141,13 +145,17 @@ def test_a_differing_data_file_under_node_modules_is_refused(src: Path, rel: str
     assert r.stdout.splitlines() == [f"{rel} ({why})"]
 
 
-def test_a_byte_identical_data_file_under_node_modules_passes(src: Path) -> None:
+def test_a_byte_identical_data_file_under_node_modules_is_refused(src: Path) -> None:
     d = src / "node_modules" / "n"
     (d / ".chezmoidata").mkdir(parents=True)
     (d / ".chezmoidata" / "grants.yaml").write_bytes((src / ".chezmoidata" / "grants.yaml").read_bytes())
     (d / ".chezmoidata.toml").write_bytes((src / ".chezmoidata.toml").read_bytes())
     r = nested(src)
-    assert (r.returncode, r.stdout) == (0, ""), r.stderr
+    assert r.returncode == 1, r.stderr
+    assert r.stdout.splitlines() == [
+        "node_modules/n/.chezmoidata.toml (same bytes as the checkout's .chezmoidata.toml, still read by an apply)",
+        "node_modules/n/.chezmoidata/grants.yaml"
+        " (same bytes as the checkout's .chezmoidata/grants.yaml, still read by an apply)"]
 
 
 def test_node_modules_is_read_for_data_names_only(src: Path) -> None:
@@ -183,13 +191,15 @@ def test_a_differing_file_below_the_first_level_of_a_data_folder_is_refused(src:
     assert r.stdout.splitlines() == [f"{rel} (the checkout has no {twin})"]
 
 
-def test_a_deep_data_file_is_compared_with_the_roots_at_the_same_relative_path(src: Path) -> None:
+def test_a_deep_data_file_is_named_with_its_roots_file_at_the_same_relative_path(src: Path) -> None:
     (src / ".chezmoidata" / "deep").mkdir()
     (src / ".chezmoidata" / "deep" / "a.yaml").write_text("y: 1\n")
     same = src / "sub" / ".chezmoidata" / "deep"
     same.mkdir(parents=True)
     (same / "a.yaml").write_text("y: 1\n")
-    assert (nested(src).returncode, nested(src).stdout) == (0, "")
+    r = nested(src)
+    assert r.returncode == 1 and r.stdout.splitlines() == [
+        "sub/.chezmoidata/deep/a.yaml (same bytes as the checkout's .chezmoidata/deep/a.yaml, still read by an apply)"]
     (same / "a.yaml").write_text("y: 2\n")
     r = nested(src)
     assert r.returncode == 1 and r.stdout.splitlines() == [
@@ -201,6 +211,23 @@ def test_the_roots_own_deep_data_file_is_not_a_finding(src: Path) -> None:
     (src / ".chezmoidata" / "deep" / "a.yaml").write_text("y: 1\n")
     r = nested(src)
     assert (r.returncode, r.stdout) == (0, ""), r.stderr
+
+
+# --- a top-level plain folder and the one below it: an apply reads data in both (measured, v2.74.2) ---
+
+@pytest.mark.parametrize("rel", [
+    "ci-x/.chezmoidata.yaml",
+    "ci-x/sub/.chezmoidata.yaml",
+    "ci-x/.chezmoidata/f.yaml",
+    "ci-x/sub/.chezmoidata/f.yaml",
+])
+def test_data_in_a_top_level_plain_folder_and_the_one_below_it_is_refused(src: Path, rel: str) -> None:
+    (src / rel).parent.mkdir(parents=True)
+    (src / rel).write_text("y: 2\n")
+    twin = rel[rel.index(".chezmoidata"):]
+    r = nested(src)
+    assert r.returncode == 1, r.stderr
+    assert r.stdout.splitlines() == [f"{rel} (the checkout has no {twin})"]
 
 
 # --- a `.chezmoi<unknown>` folder is skipped: an apply never enters it (cat reads no data from it) ---
@@ -258,7 +285,9 @@ def test_with_a_chezmoiroot_the_roots_own_data_is_the_comparison(tmp_path: Path)
     (home / "sub" / ".chezmoidata").mkdir(parents=True)
     (home / "sub" / ".chezmoidata" / "grants.yaml").write_text("grants: [a, b]\n")
     r = nested(tmp_path)
-    assert (r.returncode, r.stdout) == (0, ""), r.stderr
+    assert r.returncode == 1, r.stderr
+    assert r.stdout.splitlines() == [
+        "sub/.chezmoidata/grants.yaml (same bytes as the checkout's .chezmoidata/grants.yaml, still read by an apply)"]
 
 
 @pytest.mark.parametrize("text", [".missing", "../outside", "/etc"])

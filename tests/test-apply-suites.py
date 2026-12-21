@@ -1205,8 +1205,8 @@ def test_a_dirty_source_is_recorded_dirty(rig):
 
 
 # An apply reads every .chezmoidata file and .chezmoidata/ directory BELOW the source root too, outside
-# a dot folder not named .chezmoi*, and a later one replaces an earlier one's lists. Pre refuses a
-# nested data file that is not byte-identical to the checkout's file at the same relative path. A
+# a dot folder not named .chezmoi*, and a later one replaces an earlier one's lists. Pre refuses every
+# nested data file, a copy of the checkout's file at the same relative path included. A
 # worktree under .claude/worktrees or .worktrees is not read by an apply, so pre passes it (only
 # `chezmoi data` and `execute-template` read it, which is why the suites render from a copy).
 
@@ -1222,14 +1222,32 @@ def root_data(rig):
     nested(rig, ".chezmoidata/grants.toml", "x = [1, 2]\n")
 
 
-@pytest.mark.parametrize("folder", ["somewhere", ".claude/worktrees/w", ".worktrees/w"])
-def test_pre_passes_nested_data_that_matches_the_checkout(rig, folder):
+@pytest.mark.parametrize("folder", [".claude/worktrees/w", ".worktrees/w"])
+def test_pre_passes_a_worktree_whose_data_matches_the_checkout(rig, folder):
     root_data(rig)
     nested(rig, f"{folder}/.chezmoidata.yaml", "a: 1\n")
     nested(rig, f"{folder}/.chezmoidata/grants.toml", "x = [1, 2]\n")
     out = rig.run("pre")
     assert out.returncode == 0, out.stderr
     assert len(rig.nx_calls()) == 1
+
+
+@pytest.mark.parametrize("rel,text", [
+    ("somewhere/.chezmoidata.yaml", "a: 1\n"),
+    ("somewhere/.chezmoidata/grants.toml", "x = [1, 2]\n"),
+    ("node_modules/pkg/.chezmoidata.yaml", "a: 1\n"),
+    ("ci-x/sub/.chezmoidata/grants.toml", "x = [1, 2]\n"),
+])
+def test_pre_refuses_nested_data_that_matches_the_checkout_byte_for_byte(rig, rel, text):
+    root_data(rig)
+    nested(rig, rel, text)
+    out = rig.run("pre")
+    assert out.returncode == 1
+    assert rig.nx_calls() == [], "the suites ran although the apply was refused"
+    assert rel in out.stderr and "same bytes as the checkout's" in out.stderr and "Apply ABORTED" in out.stderr
+    assert rig.events() == ["start", "refused"]
+    assert "nested chezmoi data" in rig.ledger()[1][3] and rel in rig.ledger()[1][3]
+    assert "identical" not in out.stderr and "up to date" not in out.stderr
 
 
 @pytest.mark.parametrize("rel,text", [

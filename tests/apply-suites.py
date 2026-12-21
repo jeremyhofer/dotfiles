@@ -1118,9 +1118,14 @@ def shadowing_data(src: Path) -> list:
     reads `chezmoi data` for `trustCheck`; that key is config data no `.chezmoidata` sets, and the
     check it gates is advisory. docs/reference/private-layer.md shows a hand-run `chezmoi
     execute-template` of the start file from the checkout; its output takes a differing worktree's
-    data. A nested file byte-identical to the root's file at the same relative path changes nothing;
-    any other does.
-    `node_modules` is walked at any depth, and there only a `.chezmoidata.<format>` file or a file in
+    data. Every nested data file an apply reads is reported, one that matches the root's file at the
+    same relative path byte for byte included: such a twin was measured to change an apply's result
+    (the root's `.chezmoidata.yaml` against its `.chezmoidata/` folder, and two files inside the
+    root's `.chezmoidata/`), so the root's own copy gives no reason to pass it. The reason in each line says whether
+    the root has the file, has it with other bytes, or has it with the same bytes.
+    `node_modules` is read as source like any other plain folder (measured: an apply reads data under
+    `node_modules/`, `sub/node_modules/` and `node_modules/pkg/`, in both forms), and is walked at any
+    depth, and there only a `.chezmoidata.<format>` file or a file in
     a `.chezmoidata/` folder is read; every other file under it is ignored. A dot folder in it is
     skipped as elsewhere. The walk begins at the folder a `.chezmoiroot` names (the checkout's own
     data is that folder's), so a root named for a dot folder is still checked."""
@@ -1146,6 +1151,8 @@ def shadowing_data(src: Path) -> list:
                 found.append(f"{rel} (the checkout has no {twin.relative_to(src)})")
             elif f.read_bytes() != twin.read_bytes():
                 found.append(f"{rel} (differs from the checkout's {twin.relative_to(src)})")
+            else:
+                found.append(f"{rel} (same bytes as the checkout's {twin.relative_to(src)}, still read by an apply)")
     return found
 
 
@@ -1206,12 +1213,11 @@ def pre() -> int:
         return 1
     if shadows:
         say("pre-apply", "chezmoi reads every .chezmoidata file below the source root (outside the dot"
-            " folders it skips), and these would replace this checkout's data with their own:\n  "
+            " folders it skips), and these change the data an apply renders:\n  "
             + "\n  ".join(shadows)
-            + "\n  Remove each folder that holds one (a worktree kept outside a dot folder is one),"
-            " or bring its branch up to date with main (data files identical to the checkout's"
-            " change nothing). Apply ABORTED, nothing was deployed.")
-        refuse("nested chezmoi data would replace the checkout's: " + "; ".join(shadows), None)
+            + "\n  Remove each folder that holds one (a worktree kept outside a dot folder is one):"
+            " a copy of the checkout's own data counts too. Apply ABORTED, nothing was deployed.")
+        refuse("nested chezmoi data changes what an apply renders: " + "; ".join(shadows), None)
         return 1
     env = hook_env()
     pinned = pin_worktrees(env)
