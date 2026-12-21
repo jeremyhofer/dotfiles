@@ -594,8 +594,10 @@ def sandbox_off(managed_dir, settings, at):
         return None
     if v is False:
         return "sandbox.enabled is false in the user settings %s" % at, fix
-    return ("sandbox.enabled is not set in the user settings %s%s, and Claude Code's default is off"
-            % (at, "" if v is None else " (%s is not true or false)" % json.dumps(v)), fix)
+    if v is None:  # missing, or null
+        return "sandbox.enabled is not set in the user settings %s, and Claude Code's default is off" % at, fix
+    return ("sandbox.enabled is set in the user settings %s, but to %s, which is not a boolean; this check does not "
+            "read it as true, and Claude Code's default is off" % (at, json.dumps(v)), fix)
 
 
 def exposed(a, rows, settings):

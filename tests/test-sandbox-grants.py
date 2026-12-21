@@ -1056,7 +1056,7 @@ def exposed_lines(p):
     return [x for x in p.stdout.splitlines() if x.startswith("EXPOSED")]
 
 
-@pytest.mark.parametrize("value", ["missing", "false", 0, None], ids=["missing", "a-string", "a-number", "null"])
+@pytest.mark.parametrize("value", ["missing", None], ids=["missing", "null"])
 def test_sandbox_enabled_not_set_in_the_user_settings_is_exposed(tmp_path, value):
     s = without_enabled()
     if value != "missing":
@@ -1066,6 +1066,20 @@ def test_sandbox_enabled_not_set_in_the_user_settings_is_exposed(tmp_path, value
     assert p.returncode == 1 and len(lines) == 1, p.stdout + p.stderr
     assert "sandbox.enabled is not set" in lines[0] and "Claude Code's default is off" in lines[0], lines[0]
     assert "~/.local/state/d" in lines[0] and lines[0].endswith("set sandbox.enabled to true"), lines[0]
+
+
+@pytest.mark.parametrize("value", ["false", "true", 0, 1, []], ids=["quoted-false", "quoted-true", "zero", "one", "a-list"])
+def test_sandbox_enabled_set_to_a_non_boolean_in_the_user_settings_says_it_is_set(tmp_path, value):
+    s = without_enabled()
+    s["sandbox"]["enabled"] = value
+    m = Machine(tmp_path, settings=s)
+    p = m.check()
+    lines = exposed_lines(p)
+    assert p.returncode == 1 and len(lines) == 1, p.stdout + p.stderr
+    assert "not set" not in lines[0], lines[0]
+    assert ("sandbox.enabled is set in the user settings %s, but to %s, which is not a boolean"
+            % (m.settings, json.dumps(value))) in lines[0], lines[0]
+    assert "Claude Code's default is off" in lines[0] and lines[0].endswith("set sandbox.enabled to true"), lines[0]
 
 
 def test_sandbox_enabled_not_set_is_not_reported_where_no_row_is_kept_out(tmp_path):

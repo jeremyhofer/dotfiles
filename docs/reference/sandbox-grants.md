@@ -230,18 +230,21 @@ sandbox-grants list --all
   `sandbox.filesystem.disabled` true, `permissions.defaultMode` set to `"bypassPermissions"`.
 
   **Sandbox off.** `sandbox.enabled` is read from the managed settings first, the same files that decide
-  admin-required. Of these, the last that sets a boolean is the one read. A quoted `"true"` or `"false"` counts as that
-  boolean, as Claude Code reads it. Only these lower-case spellings count, since Claude Code's page names no
-  other. Any other managed value is ignored. Managed `false` gives an `EXPOSED` line naming that file.
+  admin-required. Of these, the last that sets a boolean is the one read. A quoted `"true"` or `"false"`
+  counts as that boolean, as Claude Code reads it. Only these lower-case spellings count, since Claude
+  Code's page names no other. Any other managed value is ignored.
 
-  Managed `true` gives no line only when the user settings say `true` too; otherwise it is a line naming
-  the managed file. The reason is that the check cannot see every managed source. Under Claude Code's
-  default `managedSourcesBehavior`, `"first-wins"`, server-managed settings and a macOS profile outrank the
-  managed files. If either holds any policy key, Claude Code sets the files aside, and the user settings
-  decide unless that source sets the key. The line says that the check cannot see those two sources.
+  Managed `false` gives an `EXPOSED` line naming that file. Managed `true` gives no line only when the user
+  settings say `true` too; otherwise it is a line naming the managed file, because the check cannot see
+  every managed source. Under Claude Code's default `managedSourcesBehavior`, `"first-wins"`,
+  server-managed settings and a macOS profile outrank the managed files. If either holds any policy key,
+  Claude Code sets the files aside, and the user settings decide unless that source sets the key. The line
+  says that the check cannot see those two sources.
 
-  With no managed boolean, the user settings decide. `false` is a line. A missing or non-boolean value is a
-  line too, because Claude Code's default is off. The remedy is to set the key to `true`, not to remove it. Repository settings files are not read for this key.
+  With no managed boolean, the user settings decide. `false` is a line. A missing value is a line too,
+  because Claude Code's default is off. So is a value that is set but not a boolean, such as `"false"`,
+  and the line says it is set. The remedy is to set the key to `true`, not to remove it. Repository
+  settings files are not read for this key.
 
   **Fixing a line.** A hit from `allowWrite` or an added directory: change it where the settings are made,
   the domain's settings fragment or the base's data file, because the apply overwrites the arrays it
