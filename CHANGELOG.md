@@ -763,6 +763,44 @@ the step above, after the apply has finished. No private layer has to change.
 
 ---
 
+## 2026-12-21 (the nested-data guard closes two gaps and starts from `.chezmoiroot`; `pre` runs one pinning test first; nothing to do)
+
+Nothing to do after the apply, unless `pre` now refuses one: see below. This amends the entry under it,
+which named two forms the guard missed and said a follow-up would close them. This is that follow-up.
+
+`apply-suites.py pre` and `nested-data` now refuse two more forms. They treat each as they treat nested
+data elsewhere: refused when it differs from the checkout's file at the same relative path, or the
+checkout lacks it.
+
+- A `.chezmoidata.<fmt>` file or a `.chezmoidata/` folder under `node_modules`, at any depth. Nothing
+  else under `node_modules` is read, and a dot folder in it is skipped. Measured on chezmoi 2.74.2 with
+  `chezmoi cat`: an apply reads such a file there.
+- A file at any depth below a `.chezmoidata/` folder (`sub/.chezmoidata/deep/a.yaml`), not only the first
+  level.
+
+What else changed:
+
+- The guard no longer walks a `.chezmoi<name>/` folder an apply does not enter. Measured with `chezmoi
+  cat`: data in `.chezmoifoo/`, `sub/.chezmoibar/`, `.chezmoidata.d/` and `.chezmoiignore.d/` is not read.
+  The guard walks only `.chezmoidata`, `.chezmoiexternals`, `.chezmoiscripts` and `.chezmoitemplates`
+  among dot folders. That set is what was measured, not read from chezmoi's source. A chezmoi that reads
+  another dot folder would escape the guard.
+- The walk starts from the folder a `.chezmoiroot` names. A source root that is a dot folder is checked
+  again. Data outside that folder, which an apply does not read, is not. A `.chezmoiroot`
+  that names no folder inside the checkout refuses the apply.
+- `tests/test-chezmoi-skips-worktrees.py` can run without uv or pytest: `python3
+  tests/test-chezmoi-skips-worktrees.py --plain`. `pre` runs it right after the guard, before it looks for
+  the other tools the suites need. Its template check now calls a template that a worktree shadows. A
+  `diff` now shows whether a worktree's `.chezmoiremove` would delete from the destination.
+- `pre` now does this. `DOTFILES_SKIP_PRE_APPLY=1`: skips everything, as before. Nested data found:
+  refuses, as before. Otherwise, with `chezmoi`, `python3` and `git` all on the hook's PATH: runs that test,
+  and refuses the apply if it fails. Passing, it goes on to the suites, or skips them when another tool
+  is missing, as before. With any of the three missing: does not run it, and goes on as before. The test
+  also runs once more among the suites, cached.
+- `tests/test-chezmoiremove.py` leaves `.worktrees` out of its copy, as it leaves out `.claude`.
+
+---
+
 ## 2026-12-21 (the nested-data guard skips a worktree; suites render from a copy; nothing to do)
 
 Nothing to do after the apply. `apply-suites.py pre` and `nested-data` no longer refuse an apply for

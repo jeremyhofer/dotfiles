@@ -6,11 +6,14 @@
 """Tests for `apply-suites.py nested-data [ROOT]`, the command line of the nested-data guard that
 `pre` runs, which dotfiles-apply runs on each machine before an apply.
 
-Held: nested data that an apply reads (below a plain folder, or one named `.chezmoi*`) that differs
-from the root's, or that the root lacks, is printed and the exit is 1; data below any other dot folder
-(`.claude/worktrees/`, `.worktrees/`, `.github/`) is skipped, since an apply never enters one; a file
-byte-identical to the root's prints nothing and exits 0, as does a tree with no nested data; ROOT that
-is not a directory exits 2. APPLY_SUITES_UNDER_TEST=<file>
+Held: nested data that an apply reads (below a plain folder, below `node_modules` at any depth, or in
+`.chezmoidata`, `.chezmoiexternals`, `.chezmoiscripts` or `.chezmoitemplates`) that differs from the
+root's, or that the root lacks, is printed and the exit is 1. A `.chezmoidata/` folder counts at every
+depth below it. Under `node_modules` only `.chezmoidata*` names count, nothing else. Data below any other
+dot folder (`.claude/worktrees/`, `.worktrees/`, `.github/`, an unknown `.chezmoi<name>/`) is skipped,
+since an apply never enters one (measured on chezmoi 2.74.2). A `.chezmoiroot` moves the root the walk
+starts from, even to a dot folder. A file byte-identical to the root's prints nothing and exits 0, as
+does a tree with no nested data; ROOT that is not a directory exits 2. APPLY_SUITES_UNDER_TEST=<file>
 tests a copy instead of this source tree's (how the old tool is shown to fail)."""
 import os
 import subprocess
@@ -120,6 +123,150 @@ def test_a_dot_folder_named_chezmoi_something_is_still_walked(src: Path) -> None
     assert r.returncode == 1, r.stderr
     assert r.stdout.splitlines() == [
         ".chezmoiscripts/x/.chezmoidata.yaml (the checkout has no .chezmoidata.yaml)"]
+
+
+# --- node_modules: every depth, `.chezmoidata*` names only (an apply reads these; measured, v2.74.2) ---
+
+@pytest.mark.parametrize("rel,text,why", [
+    ("node_modules/n/.chezmoidata.yaml", "y: 2\n", "the checkout has no .chezmoidata.yaml"),
+    ("node_modules/a/node_modules/b/.chezmoidata.toml", "y = 2\n", "differs from the checkout's .chezmoidata.toml"),
+    ("node_modules/n/.chezmoidata/grants.yaml", "grants: [z]\n", "differs from the checkout's .chezmoidata/grants.yaml"),
+    ("node_modules/.chezmoidata.toml", "x = 2\n", "differs from the checkout's .chezmoidata.toml"),
+])
+def test_a_differing_data_file_under_node_modules_is_refused(src: Path, rel: str, text: str, why: str) -> None:
+    (src / rel).parent.mkdir(parents=True)
+    (src / rel).write_text(text)
+    r = nested(src)
+    assert r.returncode == 1, r.stderr
+    assert r.stdout.splitlines() == [f"{rel} ({why})"]
+
+
+def test_a_byte_identical_data_file_under_node_modules_passes(src: Path) -> None:
+    d = src / "node_modules" / "n"
+    (d / ".chezmoidata").mkdir(parents=True)
+    (d / ".chezmoidata" / "grants.yaml").write_bytes((src / ".chezmoidata" / "grants.yaml").read_bytes())
+    (d / ".chezmoidata.toml").write_bytes((src / ".chezmoidata.toml").read_bytes())
+    r = nested(src)
+    assert (r.returncode, r.stdout) == (0, ""), r.stderr
+
+
+def test_node_modules_is_read_for_data_names_only(src: Path) -> None:
+    """Nothing else under node_modules counts: another yaml, a non-data name, a hidden folder."""
+    n = src / "node_modules" / "n"
+    (n / "sub").mkdir(parents=True)
+    (n / "package.json").write_text("{}")
+    (n / "other.yaml").write_text("y: 2\n")
+    (n / "chezmoidata.yaml").write_text("y: 2\n")
+    (n / "sub" / "grants.yaml").write_text("y: 2\n")
+    (n / ".hid").mkdir()
+    (n / ".hid" / ".chezmoidata.yaml").write_text("y: 2\n")
+    (src / "node_modules" / ".cache" / "q").mkdir(parents=True)
+    (src / "node_modules" / ".cache" / "q" / ".chezmoidata.yaml").write_text("y: 2\n")
+    r = nested(src)
+    assert (r.returncode, r.stdout) == (0, ""), r.stderr
+
+
+# --- a `.chezmoidata/` folder is read at every depth ---
+
+@pytest.mark.parametrize("rel", [
+    "sub/.chezmoidata/deep/a.yaml",
+    "sub/.chezmoidata/deep/er/still/a.toml",
+    "a/b/.chezmoidata/c/d.json",
+    "node_modules/n/.chezmoidata/deep/a.yaml",
+])
+def test_a_differing_file_below_the_first_level_of_a_data_folder_is_refused(src: Path, rel: str) -> None:
+    (src / rel).parent.mkdir(parents=True)
+    (src / rel).write_text("y: 2\n")
+    twin = rel[rel.index(".chezmoidata"):]
+    r = nested(src)
+    assert r.returncode == 1, r.stderr
+    assert r.stdout.splitlines() == [f"{rel} (the checkout has no {twin})"]
+
+
+def test_a_deep_data_file_is_compared_with_the_roots_at_the_same_relative_path(src: Path) -> None:
+    (src / ".chezmoidata" / "deep").mkdir()
+    (src / ".chezmoidata" / "deep" / "a.yaml").write_text("y: 1\n")
+    same = src / "sub" / ".chezmoidata" / "deep"
+    same.mkdir(parents=True)
+    (same / "a.yaml").write_text("y: 1\n")
+    assert (nested(src).returncode, nested(src).stdout) == (0, "")
+    (same / "a.yaml").write_text("y: 2\n")
+    r = nested(src)
+    assert r.returncode == 1 and r.stdout.splitlines() == [
+        "sub/.chezmoidata/deep/a.yaml (differs from the checkout's .chezmoidata/deep/a.yaml)"]
+
+
+def test_the_roots_own_deep_data_file_is_not_a_finding(src: Path) -> None:
+    (src / ".chezmoidata" / "deep").mkdir()
+    (src / ".chezmoidata" / "deep" / "a.yaml").write_text("y: 1\n")
+    r = nested(src)
+    assert (r.returncode, r.stdout) == (0, ""), r.stderr
+
+
+# --- a `.chezmoi<unknown>` folder is skipped: an apply never enters it (cat reads no data from it) ---
+
+@pytest.mark.parametrize("folder", [".chezmoifoo", "sub/.chezmoibar", ".chezmoidata.d", ".chezmoiignore.d"])
+def test_data_below_an_unknown_chezmoi_dot_folder_is_skipped(src: Path, folder: str) -> None:
+    (src / folder / "x").mkdir(parents=True)
+    (src / folder / ".chezmoidata.yaml").write_text("y: 2\n")
+    (src / folder / "x" / ".chezmoidata.yaml").write_text("y: 2\n")
+    (src / folder / ".chezmoidata").mkdir()
+    (src / folder / ".chezmoidata" / "a.yaml").write_text("y: 2\n")
+    r = nested(src)
+    assert (r.returncode, r.stdout) == (0, ""), r.stderr
+
+
+@pytest.mark.parametrize("folder", [".chezmoiexternals", ".chezmoiscripts", ".chezmoitemplates"])
+def test_the_chezmoi_folders_an_apply_reads_are_still_walked(src: Path, folder: str) -> None:
+    (src / folder).mkdir()
+    (src / folder / ".chezmoidata.yaml").write_text("y: 2\n")
+    r = nested(src)
+    assert r.returncode == 1, r.stderr
+    assert r.stdout.splitlines() == [f"{folder}/.chezmoidata.yaml (the checkout has no .chezmoidata.yaml)"]
+
+
+# --- .chezmoiroot: the walk starts from the folder it names, a dot folder too ---
+
+def rooted(tmp_path: Path, name: str) -> Path:
+    (tmp_path / ".chezmoiroot").write_text(name + "\n")
+    home = tmp_path / name
+    (home / ".chezmoidata").mkdir(parents=True)
+    (home / ".chezmoidata" / "grants.yaml").write_text("grants: [a, b]\n")
+    return home
+
+
+@pytest.mark.parametrize("name", [".home", "home", "a/.b"])
+def test_a_chezmoiroot_moves_the_walk_to_its_target(tmp_path: Path, name: str) -> None:
+    home = rooted(tmp_path, name)
+    (home / "sub").mkdir()
+    (home / "sub" / ".chezmoidata.yaml").write_text("y: 2\n")
+    r = nested(tmp_path)
+    assert r.returncode == 1, r.stderr
+    assert r.stdout.splitlines() == ["sub/.chezmoidata.yaml (the checkout has no .chezmoidata.yaml)"]
+
+
+def test_with_a_chezmoiroot_data_outside_its_target_is_not_read(tmp_path: Path) -> None:
+    rooted(tmp_path, ".home")
+    (tmp_path / "other").mkdir()
+    (tmp_path / "other" / ".chezmoidata.yaml").write_text("y: 2\n")
+    r = nested(tmp_path)
+    assert (r.returncode, r.stdout) == (0, ""), r.stderr
+
+
+def test_with_a_chezmoiroot_the_roots_own_data_is_the_comparison(tmp_path: Path) -> None:
+    home = rooted(tmp_path, ".home")
+    (home / "sub" / ".chezmoidata").mkdir(parents=True)
+    (home / "sub" / ".chezmoidata" / "grants.yaml").write_text("grants: [a, b]\n")
+    r = nested(tmp_path)
+    assert (r.returncode, r.stdout) == (0, ""), r.stderr
+
+
+@pytest.mark.parametrize("text", [".missing", "../outside", "/etc"])
+def test_a_chezmoiroot_that_names_no_folder_inside_the_tree_exits_2(tmp_path: Path, text: str) -> None:
+    (tmp_path / ".chezmoiroot").write_text(text + "\n")
+    r = nested(tmp_path)
+    assert r.returncode == 2 and r.stdout == ""
+    assert ".chezmoiroot" in r.stderr
 
 
 def test_a_root_that_is_not_a_directory_exits_2(tmp_path: Path) -> None:

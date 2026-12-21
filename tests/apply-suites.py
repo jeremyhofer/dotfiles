@@ -27,6 +27,11 @@
                                                answer. Tests nothing. dotfiles-apply runs it on each
                                                machine before an apply.
 
+`pre` ORDER. The skip switch skips everything. Then the nested-data guard (refuses). Then, with chezmoi,
+python3 and git on the hook's PATH, tests/test-chezmoi-skips-worktrees.py in its `--plain` mode, which needs
+neither uv nor pytest, so a machine missing another tool still tests its chezmoi (refuses on a failure; not
+run, as before, when one of the three is missing). Then the missing-tool skip, then the suites.
+
 chezmoi reaches `pre` and `post` through tests/pre-apply.sh (`hooks.apply.pre`) and
 tests/post-apply.sh (`hooks.apply.post`), both wired in .chezmoi.toml.tmpl. chezmoi aborts the apply
 when a pre hook exits non-zero (measured with chezmoi 2.74: exit 1, no target written). The commit
@@ -1071,36 +1076,63 @@ def tagged_projects(prefix: list, env: dict, tag: str):
     return found
 
 
+# The dot folders an apply walks. Measured on chezmoi 2.74.2 in a fixture with `chezmoi cat`: data
+# below `.chezmoi<other>/` (`.chezmoifoo`, `.chezmoidata.d`, `.chezmoiignore.d`, `.chezmoiroot.d`,
+# `.chezmoi`) is not read, nor is data below any other dot folder; the four below are walked.
+# `.chezmoiexternals`, `.chezmoiscripts` and `.chezmoitemplates` refuse a data file in them ("not
+# allowed in ... directory"), and `.chezmoidata` is the data folder itself.
+APPLY_DOT_FOLDERS = (".chezmoidata", ".chezmoiexternals", ".chezmoiscripts", ".chezmoitemplates")
+
+
+def chezmoi_source_root(src: Path) -> Path:
+    """The folder chezmoi reads as the source: `src`, or the one a `.chezmoiroot` file in it names
+    (measured: `chezmoi source-path` and the data read follow it, a dot folder included, and data
+    outside it is not read). OSError when the file cannot be read or names no folder inside `src`."""
+    f = src / ".chezmoiroot"
+    if not f.is_file():
+        return src
+    name = f.read_text(errors="replace").strip()
+    target = (src / name).resolve()
+    if not name or not target.is_dir() or not (target == src or target.is_relative_to(src)):
+        raise OSError(f".chezmoiroot names {name!r}, which is no folder inside {src}")
+    return target
+
+
 def shadowing_data(src: Path) -> list:
     """Each chezmoi data file below the source root that would change the data an apply renders,
-    as "<path> (<why>)", relative to src.
+    as "<path> (<why>)", relative to the source root (`src`, or the folder a `.chezmoiroot` in it
+    names; OSError when that names no folder inside `src`).
 
-    chezmoi reads a `.chezmoidata.<format>` file and every file in a `.chezmoidata/` directory not
-    only at the source root but in every directory it walks below it, .chezmoiignore
+    chezmoi reads a `.chezmoidata.<format>` file and every file at any depth in a `.chezmoidata/`
+    directory not only at the source root but in every directory it walks below it, .chezmoiignore
     notwithstanding, and a file read later replaces an earlier one's lists. An apply walks no dot
-    folder whose name does not start with `.chezmoi` (sourcestate.go, measured on v2.74.2 and
-    pinned by tests/test-chezmoi-skips-worktrees.py), so a worktree under `.claude/worktrees/` or
-    `.worktrees/` is never read by an apply (`managed`, `cat`, `diff`, `apply`) and is not walked
-    here. `chezmoi data` and `chezmoi execute-template` DO read it: that is how, on 2026-12-02
-    (commit fecd173), a suite that rendered from the live source root got the grants of a worktree
-    on an older base in place of the checkout's. Those suites now render from a copy of the tracked
-    files (tests/source_copy.py), which holds no worktree. Two live readers of a worktree's data
-    are left in the base. setup/overlay-doctor's trust_check_wanted() reads `chezmoi data` for
-    `trustCheck`; that key is config data no `.chezmoidata` sets, and the check it gates is
-    advisory. docs/reference/private-layer.md shows a hand-run `chezmoi execute-template` of the
-    start file from the checkout; its output takes a differing worktree's data. A nested file byte-identical to the root's file at the same relative path changes
-    nothing; any other does.
-    .git and node_modules are not walked: chezmoi does not read them as source."""
+    folder except `.chezmoidata`, `.chezmoiexternals`, `.chezmoiscripts` and `.chezmoitemplates`
+    (APPLY_DOT_FOLDERS; sourcestate.go, measured on v2.74.2 and pinned for worktrees by
+    tests/test-chezmoi-skips-worktrees.py), so a worktree under `.claude/worktrees/` or `.worktrees/`
+    is never read by an apply (`managed`, `cat`, `diff`, `apply`) and is not walked here, nor is an
+    unknown `.chezmoi<name>/` folder. `chezmoi data` and `chezmoi execute-template` DO read a
+    worktree: that is how, on 2026-12-02 (commit fecd173), a suite that rendered from the live source
+    root got the grants of a worktree on an older base in place of the checkout's. Those suites now
+    render from a copy of the tracked files (tests/source_copy.py), which holds no worktree. Two live
+    readers of a worktree's data are left in the base. setup/overlay-doctor's trust_check_wanted()
+    reads `chezmoi data` for `trustCheck`; that key is config data no `.chezmoidata` sets, and the
+    check it gates is advisory. docs/reference/private-layer.md shows a hand-run `chezmoi
+    execute-template` of the start file from the checkout; its output takes a differing worktree's
+    data. A nested file byte-identical to the root's file at the same relative path changes nothing;
+    any other does.
+    `node_modules` is walked at any depth, and there only a `.chezmoidata.<format>` file or a file in
+    a `.chezmoidata/` folder is read; every other file under it is ignored. A dot folder in it is
+    skipped as elsewhere. The walk begins at the folder a `.chezmoiroot` names (the checkout's own
+    data is that folder's), so a root named for a dot folder is still checked."""
+    src = chezmoi_source_root(src)
     found = []
     for dirpath, dirnames, filenames in os.walk(src):
-        dirnames[:] = sorted(d for d in dirnames if d not in (".git", "node_modules")
-                             and (not d.startswith(".") or d.startswith(".chezmoi")))
+        dirnames[:] = sorted(d for d in dirnames if not d.startswith(".") or d in APPLY_DOT_FOLDERS)
         here = Path(dirpath)
-        if here == src:
-            continue
-        files = []
-        if here.name == ".chezmoidata":
-            base = here.parent
+        parts = here.relative_to(src).parts
+        if ".chezmoidata" in parts:
+            # Every file at any depth in the outermost `.chezmoidata/` folder counts.
+            base = src.joinpath(*parts[:parts.index(".chezmoidata")])
             files = [here / f for f in sorted(filenames)]
         else:
             base = here
@@ -1135,6 +1167,28 @@ def nested_data(root: Path) -> int:
     return 1 if found else 0
 
 
+PIN_TEST = SRC / "tests" / "test-chezmoi-skips-worktrees.py"
+PIN_TOOLS = ("chezmoi", "python3", "git")
+
+
+def pin_worktrees(env: dict):
+    """Run the pinning test of what the nested-data guard assumes (the chezmoi on this machine skips a
+    worktree below a dot folder), in its `--plain` mode that needs python3 and chezmoi and nothing
+    else, and return (exit status, its output); an exit status that is not 0 is a failure. None when
+    it does not run: a tool of PIN_TOOLS is missing from the hook's PATH (chezmoi among them is
+    today's behavior: the other suites decide), or the file is absent. It does not wait for the
+    other tools `missing_tools` names, so a machine without one still tests its chezmoi."""
+    if not PIN_TEST.is_file() or any(shutil.which(t, path=env.get("PATH", "")) is None for t in PIN_TOOLS):
+        return None
+    try:
+        done = subprocess.run([sys.executable, str(PIN_TEST), "--plain"], env=env, cwd=str(SRC),
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              universal_newlines=True, errors="replace", timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 1, f"the pinning test could not run: {e}"
+    return done.returncode, done.stdout
+
+
 def pre() -> int:
     ledger("start")
     # `post` reports this apply's counts from the pre profile; a pre that skips must leave none.
@@ -1143,16 +1197,32 @@ def pre() -> int:
         say("pre-apply", "SKIPPED by DOTFILES_SKIP_PRE_APPLY=1; the apply goes ahead untested.")
         ledger("skipped", "DOTFILES_SKIP_PRE_APPLY=1")
         return 0
-    shadows = shadowing_data(SRC)
+    try:
+        shadows = shadowing_data(SRC)
+    except OSError as e:
+        say("pre-apply", f"cannot read the source tree for nested chezmoi data ({e}). Apply ABORTED,"
+            " nothing was deployed.")
+        refuse(f"nested chezmoi data could not be checked ({e})", None)
+        return 1
     if shadows:
-        say("pre-apply", "chezmoi reads every .chezmoidata below the source root outside a dot folder,"
-            " and these would replace this checkout's data with their own:\n  " + "\n  ".join(shadows)
+        say("pre-apply", "chezmoi reads every .chezmoidata file below the source root (outside the dot"
+            " folders it skips), and these would replace this checkout's data with their own:\n  "
+            + "\n  ".join(shadows)
             + "\n  Remove each folder that holds one (a worktree kept outside a dot folder is one),"
             " or bring its branch up to date with main (data files identical to the checkout's"
             " change nothing). Apply ABORTED, nothing was deployed.")
         refuse("nested chezmoi data would replace the checkout's: " + "; ".join(shadows), None)
         return 1
     env = hook_env()
+    pinned = pin_worktrees(env)
+    if pinned is not None:
+        if pinned[0] != 0:
+            say("pre-apply", "this chezmoi no longer skips what the nested-data guard assumes it skips"
+                " (tests/test-chezmoi-skips-worktrees.py failed). Apply ABORTED, nothing was deployed:\n  "
+                + "\n  ".join(pinned[1].splitlines()[-15:]))
+            refuse("chezmoi no longer skips worktrees (tests/test-chezmoi-skips-worktrees.py failed)", None)
+            return 1
+        say("pre-apply", (pinned[1].strip().splitlines() or ["chezmoi skips worktrees"])[-1])
     missing = missing_tools(env)
     if missing:
         say("pre-apply", "suites SKIPPED, not installed: " + " ".join(missing)

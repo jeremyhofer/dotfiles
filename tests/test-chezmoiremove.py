@@ -42,7 +42,7 @@ CHEZMOI = shutil.which("chezmoi")
 DATA = {key: True for key in ("miseActive", "miseStrict", "devTls", "toolchainFloor", "machineSnapshot",
                               "nightlyAudit")} | {"dpi": "120"}
 EXTERNALS = ".chezmoiexternal.toml.tmpl"
-HEAVY = {".git", ".nx", ".claude", "node_modules", "tests", "docs"}  # never deployed, and large
+HEAVY = {".git", ".nx", ".claude", ".worktrees", "node_modules", "tests", "docs"}  # never deployed, and large
 
 pytestmark = pytest.mark.skipif(CHEZMOI is None, reason="chezmoi not installed")
 
@@ -139,6 +139,11 @@ def test_a_line_that_removes_only_what_is_gone_passes(tmp_path, line):
     with open(tree / ".chezmoiremove", "a") as file:
         file.write(f"\n{line}\n")
     assert refusal(tmp_path, tree, "linux") == ""
+
+
+def test_the_copy_leaves_out_both_worktree_folders():
+    """`.claude/worktrees/` and `.worktrees/` hold other branches' trees; an apply never reads either."""
+    assert {".claude", ".worktrees"} <= HEAVY
 
 
 def test_every_switch_of_the_ignore_list_is_set_or_deploys_when_absent():

@@ -1249,6 +1249,9 @@ def test_pre_passes_a_worktree_whose_data_differs_since_an_apply_never_reads_it(
     ("wt/w/.chezmoidata.yaml", "a: 2\n"),                             # the root file, changed
     ("wt/w/.chezmoidata/new.toml", "y = 1\n"),                        # no counterpart at all
     ("somewhere/deeper/.chezmoidata/grants.toml", "x = [1]\n"),       # not only one folder
+    ("somewhere/.chezmoidata/deep/new.toml", "y = 1\n"),              # below the first level
+    ("node_modules/pkg/.chezmoidata.yaml", "a: 2\n"),                 # an apply reads node_modules data
+    ("node_modules/a/node_modules/b/.chezmoidata/g.toml", "x = [1]\n"),  # at any depth
 ])
 def test_pre_refuses_nested_data_that_would_change_what_the_apply_renders(rig, rel, text):
     root_data(rig)
@@ -1261,12 +1264,115 @@ def test_pre_refuses_nested_data_that_would_change_what_the_apply_renders(rig, r
     assert "nested chezmoi data" in rig.ledger()[1][3] and rel in rig.ledger()[1][3]
 
 
-def test_pre_does_not_look_inside_git_or_node_modules(rig):
+def test_pre_does_not_look_inside_git_or_a_dot_folder_an_apply_never_enters(rig):
     root_data(rig)
-    nested(rig, "node_modules/pkg/.chezmoidata/grants.toml", "x = [9]\n")
     nested(rig, ".git/x/.chezmoidata.yaml", "a: 9\n")
+    nested(rig, ".chezmoifoo/.chezmoidata.yaml", "a: 9\n")
+    nested(rig, "node_modules/pkg/.hid/.chezmoidata.yaml", "a: 9\n")
+    nested(rig, "node_modules/pkg/package.json", "{}")
+    nested(rig, "node_modules/pkg/other.toml", "x = [9]\n")
     out = rig.run("pre")
     assert out.returncode == 0, out.stderr
+
+
+def test_pre_refuses_a_chezmoiroot_that_names_no_folder(rig):
+    nested(rig, ".chezmoiroot", "nowhere\n")
+    out = rig.run("pre")
+    assert out.returncode == 1
+    assert rig.nx_calls() == []
+    assert ".chezmoiroot" in out.stderr and "Apply ABORTED" in out.stderr
+    assert rig.events() == ["start", "refused"]
+
+
+# --- the pinning test runs before the missing-tool skip ---------------------------------------------
+# `pre` runs tests/test-chezmoi-skips-worktrees.py (`--plain`: python3 and chezmoi only) once the nested
+# data guard has passed, and before it looks for the tools the other suites need, so a machine missing
+# one of those still refuses an apply its chezmoi would corrupt. chezmoi, python3 or git missing: it does
+# not run, as before. DOTFILES_SKIP_PRE_APPLY=1 skips it with the rest.
+
+real_chezmoi = pytest.mark.skipif(shutil.which("chezmoi") is None, reason="chezmoi not installed")
+
+
+def add_pin(rig, broken: bool = False) -> None:
+    """The pinning test in the rig's tree, and a chezmoi on its PATH: the real one, or a stand-in that
+    fails every call (so that the pin cannot pass)."""
+    shutil.copy(HERE / "test-chezmoi-skips-worktrees.py", rig.src / "tests" / "test-chezmoi-skips-worktrees.py")
+    if broken:
+        stub(rig.bin / "chezmoi", "sys.exit(1)\n")
+    else:
+        os.symlink(shutil.which("chezmoi"), rig.bin / "chezmoi")
+
+
+@real_chezmoi
+def test_the_pin_runs_and_passes_before_the_suites(rig):
+    add_pin(rig)
+    out = rig.run("pre")
+    assert out.returncode == 0, out.stderr
+    assert "ran with chezmoi" in out.stderr
+    assert len(rig.nx_calls()) == 1
+
+
+@real_chezmoi
+def test_the_pin_runs_although_another_suite_tool_is_missing(rig):
+    add_pin(rig)
+    (rig.bin / "uv").unlink()
+    out = rig.run("pre")
+    assert out.returncode == 0, out.stderr
+    assert "ran with chezmoi" in out.stderr and "suites SKIPPED, not installed: uv" in out.stderr
+    assert rig.nx_calls() == []
+    assert rig.events() == ["start", "skipped"]
+
+
+def test_a_failing_pin_refuses_the_apply_although_another_suite_tool_is_missing(rig):
+    add_pin(rig, broken=True)
+    (rig.bin / "uv").unlink()
+    out = rig.run("pre")
+    assert out.returncode == 1
+    assert "test-chezmoi-skips-worktrees.py failed" in out.stderr and "Apply ABORTED" in out.stderr
+    assert rig.nx_calls() == []
+    assert rig.events() == ["start", "refused"]
+    assert "chezmoi no longer skips worktrees" in rig.ledger()[1][3]
+
+
+def test_a_failing_pin_refuses_the_apply_with_every_tool_present(rig):
+    add_pin(rig, broken=True)
+    out = rig.run("pre")
+    assert out.returncode == 1
+    assert rig.nx_calls() == [], "the suites ran although the apply was refused"
+    assert rig.events() == ["start", "refused"]
+
+
+def test_without_chezmoi_the_pin_does_not_run_and_a_missing_tool_still_skips(rig):
+    shutil.copy(HERE / "test-chezmoi-skips-worktrees.py", rig.src / "tests" / "test-chezmoi-skips-worktrees.py")
+    (rig.bin / "uv").unlink()
+    out = rig.run("pre", NX_STUB_RC="1")
+    assert out.returncode == 0
+    assert "ran with chezmoi" not in out.stderr and "suites SKIPPED, not installed: uv" in out.stderr
+    assert rig.events() == ["start", "skipped"]
+
+
+def test_without_git_the_pin_does_not_run(rig):
+    add_pin(rig, broken=True)
+    (rig.bin / "git").unlink()
+    out = rig.run("pre")
+    assert out.returncode == 0, out.stderr
+    assert "suites SKIPPED, not installed: git" in out.stderr
+
+
+def test_the_skip_switch_skips_the_pin_too(rig):
+    add_pin(rig, broken=True)
+    out = rig.run("pre", DOTFILES_SKIP_PRE_APPLY="1")
+    assert out.returncode == 0
+    assert rig.events() == ["start", "skipped"]
+
+
+def test_the_nested_data_guard_still_comes_before_the_pin(rig):
+    add_pin(rig, broken=True)
+    root_data(rig)
+    nested(rig, "wt/w/.chezmoidata.yaml", "a: 2\n")
+    out = rig.run("pre")
+    assert out.returncode == 1 and "wt/w/.chezmoidata.yaml" in out.stderr
+    assert "test-chezmoi-skips-worktrees.py failed" not in out.stderr
 
 
 def test_the_skip_switch_records_a_start_and_a_skipped_with_its_reason(rig):

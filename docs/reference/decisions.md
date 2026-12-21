@@ -494,11 +494,13 @@ What it costs:
    source root, a worktree's included, and a worktree on an older base replaced the checkout's
    data. It happened on 2026-12-02, in a test suite that rendered from the live source root: the
    sandbox grants rendered one row short. An apply never reads a worktree, since chezmoi's apply
-   walks no dot folder whose name does not start with `.chezmoi`. So the suites render from a copy
+   walks no dot folder except `.chezmoidata`, `.chezmoiexternals`, `.chezmoiscripts` and
+   `.chezmoitemplates`. So the suites render from a copy
    of the tracked files, and a test that runs on each machine before each apply pins that behavior.
-   The check before an apply still refuses nested data below a plain folder, except two forms it
-   still misses: a `.chezmoidata*` file under `node_modules`, and a file below the first level of a
-   `.chezmoidata/` folder. A follow-up round closes them.
+   The check before an apply still refuses nested data below a plain folder, below `node_modules` at
+   any depth (`.chezmoidata*` names only) and at any depth below a `.chezmoidata/` folder. It walks
+   no dot folder except `.chezmoidata`, `.chezmoiexternals`, `.chezmoiscripts` and `.chezmoitemplates`,
+   and starts from the folder a `.chezmoiroot` names. All of this was measured on chezmoi 2.74.2.
 4. On btrfs, `.claude/worktrees` is its own subvolume, so snapshots skip worktrees. The trade is
    that uncommitted work in a worktree can't be restored from a snapshot, so I commit early.
 5. worktrunk has one maintainer and isn't 1.0 yet, so the version is pinned and I watch it.

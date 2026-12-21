@@ -191,7 +191,8 @@ def test_the_command_line_copies_a_checkout_for_a_shell_suite(checkout, tmp_path
     assert (dest / "tracked.txt").read_text() == "edited\n" and not (dest / "node_modules").exists()
     bad = subprocess.run([sys.executable, str(Path(source_copy.__file__)), str(tmp_path / "none"), str(dest)],
                          capture_output=True, text=True)
-    assert bad.returncode != 0
+    assert bad.returncode == 2 and bad.stdout == ""
+    assert "usage: source_copy.py ROOT DEST" in bad.stderr and "ROOT must be a directory" in bad.stderr
 
 
 if __name__ == "__main__":
