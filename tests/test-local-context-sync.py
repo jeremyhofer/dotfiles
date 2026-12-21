@@ -3065,9 +3065,13 @@ def test_the_index_holding_the_tools_text_over_the_repositorys_own_file_keeps_th
     assert v2_entry(e)["released"] is True
 
 
-# Each route by which a released entry turns active again, alone: the index, then HEAD's blob, then
-# HEAD's blob where the file is gone and its text left. A route that went unchecked would leave the
-# tool's private text in Git with no line.
+# Each route by which a released entry turns active again, each where only that route holds the
+# tool's text, for every caller of `reactivates` and both routes that look at the file alone. Where
+# the text stays (`sync_text`): the file, the index, HEAD's blob. Where the text left and the file
+# stands (`sync_gone`): the file, the index, HEAD's blob; where its `.git` is gone, and where a link
+# is on the way, the file alone. Where the text left and the file is gone (`gone_file`): the index,
+# HEAD's blob untracked, HEAD's blob tracked. A route that went unchecked would leave the tool's
+# private text in Git, or in the folder where it still loads, with no line.
 
 @pytest.mark.parametrize("text", ["present", "withdrawn"])
 def test_a_released_entry_turns_active_where_only_the_index_holds_the_tools_text(e, text):
@@ -3104,11 +3108,99 @@ def test_a_released_entry_whose_file_is_gone_is_caught_when_head_holds_the_tools
     r = e.run()                                  # nothing holds the tool's text: no line
     assert (r.returncode, r.stderr) == (0, ""), r.stderr
     assert v2_entry(e)["released"] is True, record_v2(e)
-    e.git(c, "revert", "--no-edit", "HEAD")      # HEAD and the folder hold the tool's text again
-    (c / NAME).unlink()
+    e.git(c, "revert", "--no-edit", "HEAD")      # HEAD holds the tool's text again
+    (c / NAME).write_text("a later edit\n")
+    e.git(c, "add", "-f", NAME)                  # the index does not
+    (c / NAME).unlink()                          # nor the folder
+    assert git_out(e, c, "show", ":" + NAME) == "a later edit\n"
     out = failed(e.run(), str(c), "its text left", HEAD_WARNING, "the file is gone from the folder")
     assert len(out.splitlines()) == 1, out
     assert v2_entry(e)["released"] is False, record_v2(e)
+
+
+def test_a_released_entry_whose_file_is_gone_is_caught_where_only_the_index_holds_the_tools_text(e):
+    # `gone_file`'s index route: the file is gone, HEAD holds an edit, the index the tool's text.
+    c, t = released_after_an_edit_commit(e)
+    t.unlink()
+    (c / NAME).write_text(TOOL_TEXT)
+    e.git(c, "add", "-f", NAME)                  # the index holds the tool's text
+    (c / NAME).unlink()                          # the folder does not, nor HEAD
+    assert git_out(e, c, "show", "HEAD:" + NAME) == EDIT
+    out = failed(e.run(), str(c), "its text left", "the index holds the tool's private text",
+                 "unstage it (git restore --staged -- %s)" % NAME)
+    assert len(out.splitlines()) == 1, out
+    assert git_out(e, c, "show", ":" + NAME) == TOOL_TEXT
+    assert v2_entry(e)["released"] is False, record_v2(e)
+
+
+def test_a_released_entry_whose_text_left_is_caught_where_only_heads_blob_holds_the_tools_text(e):
+    # `sync_gone`'s HEAD route: the file stands, edited, the index holds the edit, HEAD the tool's text.
+    c, t = released_after_an_edit_commit(e)
+    e.git(c, "revert", "--no-edit", "HEAD")      # HEAD holds the tool's text again
+    (c / NAME).write_text("a later edit\n")
+    e.git(c, "add", "-f", NAME)                  # the index and the folder hold an edit
+    t.unlink()
+    out = failed(e.run(), str(c), "its text left", HEAD_WARNING, "the file was edited since")
+    assert len(out.splitlines()) == 1, out
+    assert (c / NAME).read_text() == "a later edit\n"
+    assert v2_entry(e)["released"] is False, record_v2(e)
+
+
+def test_a_released_entry_whose_git_entry_is_gone_has_the_tools_file_removed(e):
+    # `sync_gone` with no `.git`: the file alone turns the entry active, and the withdrawn text goes.
+    import shutil
+    c, t = released_after_an_edit_commit(e)
+    (c / NAME).write_text(TOOL_TEXT)             # the folder holds the tool's text again
+    shutil.rmtree(c / ".git")
+    t.unlink()
+    r = e.run()
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert not (c / NAME).exists(), "the withdrawn private text still stands in the folder"
+    assert "%s: removed %s (its text left)" % (c, NAME) in r.stdout, r.stdout
+    assert v2_entry(e)["released"] is False, record_v2(e)
+
+
+def test_a_released_entry_below_a_link_is_caught_where_the_file_holds_the_tools_text(e):
+    # `sync_gone` with a link on the way: no Git runs, the file alone turns the entry active, and the
+    # line says to remove it by hand; the tool removes nothing through a link.
+    c, t = released_after_an_edit_commit(e)
+    (c / NAME).write_text(TOOL_TEXT)
+    (e.home / "w").rename(e.home / "real")
+    (e.home / "w").symlink_to(e.home / "real")   # w/repo now leads through a link
+    t.unlink()
+    out = failed(e.run(), str(c), "its text left", "is a link", "delete the file by hand")
+    assert len(out.splitlines()) == 1, out
+    assert (e.home / "real" / "repo" / NAME).read_text() == TOOL_TEXT
+    assert v2_entry(e)["released"] is False, record_v2(e)
+
+
+def test_a_file_moved_out_while_its_text_is_withdrawn_is_removed_when_moved_back(e, tmp_path):
+    # The fourth case where the new tool removes a file the older tool leaves: the text is withdrawn,
+    # the file moved out, a run, the file moved back, a run. The older tool dropped the entry at the
+    # second step, so the file is foreign to it.
+    old = main_tool(tmp_path)
+    results = {}
+    for name, tool in (("new", TOOL), ("old", old)):
+        if name == "new":
+            env = e
+        else:
+            (tmp_path / "old-env").mkdir()
+            env = Env(tmp_path / "old-env")
+        c = env.clone()
+        env.text()
+        assert run_with(env, tool).returncode == 0
+        (env.texts / REL).unlink()
+        (c / NAME).rename(env.tmp / "moved-out")
+        r = run_with(env, tool)
+        assert (r.returncode, r.stderr) == (0, ""), r.stderr
+        (env.tmp / "moved-out").rename(c / NAME)
+        r = run_with(env, tool)
+        results[name] = (c, r, (c / NAME).exists())
+    c, r, there = results["new"]
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert not there
+    assert "%s: removed %s (its text left)" % (c, NAME) in r.stdout, r.stdout
+    assert results["old"][2], "the older tool removed the file too: the case is not a difference"
 
 
 # --- fault 2: where Git cannot say, a gone file keeps its entry ----------------------------------------
@@ -3329,7 +3421,8 @@ def test_mains_tool_given_the_new_record_leaves_the_new_form_alone_and_acts_as_o
     # it drops the entry from record.json alone.
     assert (a.state / "record.v2.json").read_text() == before
     # The new tool, run after it, still has every entry it kept.
-    run_with(a, TOOL)
+    r = run_with(a, TOOL)
+    assert r.returncode == 0, (r.stdout, r.stderr)
     assert entries <= set(record_v2(a)["files"]), record_v2(a)
 
 

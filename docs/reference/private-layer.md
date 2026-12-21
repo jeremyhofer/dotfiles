@@ -1209,8 +1209,11 @@ hash, for a tool from before release, which reads only that file. The tool rewri
 with every entry. `record.v2.json` keeps a copy of what it last wrote there (`mirror`). A value in
 `record.json` that differs was written by an older tool since, and is taken as the newest write.
 
-Where an older tool removes the file of a withdrawn text, it drops that entry from `record.json`.
-`record.v2.json` keeps it, and the next run writes it back. To remove an entry by hand, remove it
+An older tool drops an entry from `record.json` where it removes the file (a withdrawn text's, or a
+refused clone's: the path is not ignored, or a `.chezmoi*` entry stands at its root), where the file is
+gone, and on every run for any entry whose path is gone. `record.v2.json` keeps it, and the next run
+writes it back. A hash the older tool wrote to `record.json` is lost where it also drops the entry,
+since `record.v2.json` never held it. To remove an entry by hand, remove it
 from the `files` of `record.v2.json` and leave `mirror`.
 
 For a clone with a record entry, the tool runs more Git commands. An untracked file holding the tool's

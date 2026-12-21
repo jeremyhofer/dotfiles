@@ -35,7 +35,7 @@ Entries are newest first.
 ## 2026-12-20 (local-context-sync: no record entry is removed, and a committed file's is released; a second record file; advice that keeps edits; ignore routes)
 
 No private-layer change. `local-context-sync`: changes to the record, to what the tool keeps and when
-a run fails, and the rest advice and text. What it writes and removes changes in three cases:
+a run fails, and the rest advice and text. What it writes and removes changes in four cases:
 
 - The tool takes a file as its own where it holds any text the tool wrote there, or the current
   text. Before, only the last write counted. So an earlier text put back by hand is rewritten
@@ -45,6 +45,9 @@ a run fails, and the rest advice and text. What it writes and removes changes in
   run called the file edited and failed.
 - While HEAD holds the tool's text and the index has its removal staged, it writes and removes
   nothing. Before, it rewrote or removed the file there.
+- The text is withdrawn and the file moved out of the clone, a run, and the file moved back. The
+  tool from before this entry dropped the entry at that run, so it leaves the file. This tool keeps
+  the entry, so it removes the file and says so.
 
 The record gains a second file, `record.v2.json`, beside `record.json`. It keeps every hash the tool
 wrote to each path, oldest first, and whether the entry is released (below). `record.json` keeps the
@@ -53,8 +56,15 @@ only `record.json`, and refuses an entry in the new form. The new tool rewrites 
 save, with every entry, released ones too. A value there that an older tool wrote since is taken as
 the newest write.
 
-An entry an older tool dropped from `record.json` stays in `record.v2.json`. To remove an entry by
-hand, remove it from the "files" of `record.v2.json` and leave its "mirror".
+An entry an older tool dropped from `record.json` stays in `record.v2.json`. The older tool drops an
+entry where it removes the file, whether the text was withdrawn or the clone is refused (the path is
+not ignored, or a `.chezmoi*` entry stands at its root); where the file is gone; and, on every run,
+for any entry whose path is gone. To remove an entry by hand, remove it from the "files" of
+`record.v2.json` and leave its "mirror".
+
+A limit: a hash the older tool wrote to `record.json` is lost to the new tool where that tool also
+drops the entry in the same run or a later one. `record.v2.json` never held it, so a file holding
+that text is not the tool's own.
 
 A test runs the tool from before this entry on a record the new tool wrote. It leaves
 `record.v2.json` as it was, and writes or removes no file it would leave alone on its own record.
@@ -86,7 +96,7 @@ does a checkout of an older commit.
 While the text for that clone stays, the run fails with one line saying to remove the text. Once the
 text left, the run passes, with a line on stdout saying the entry was released. The line of the run
 that releases an entry warns: HEAD may hold some or all of the tool's private text. Before, the line
-also said to remove the record entry by hand. Each run after it says the entry stays released.
+also said to remove the record entry by hand. While the text stays, each run after it says the entry stays released; once the text left, a later run prints nothing.
 
 While the file, HEAD's blob or the index holds a text the tool wrote, the record entry stays active.
 So an edit made and undone before the removal is committed leaves the file the tool's. Where HEAD
