@@ -3,7 +3,7 @@
 # requires-python = ">=3.15"
 # dependencies = ["pytest==8.4.2"]
 # ///
-"""Tests for doc-lint's `frozen:` exemption of the `memory-ptr` check.
+"""Tests for doc-lint's `frozen:` key: what a value matches, and the checks it exempts a file from.
 
 A file under a `frozen:` prefix is a snapshot of what was written at the time, so a memory pointer
 in it is history and not a claim a reader must follow. The fixture plants the same pointer inside
@@ -46,6 +46,48 @@ def test_pointer_outside_the_frozen_prefix_is_reported_and_inside_is_not(tmp_pat
     out = lint(fixture(tmp_path, "frozen: docs/archive/\n"))
     assert "[memory-ptr] docs/live.md" in out
     assert "archive/old.md" not in out
+
+
+def tree(tmp_path, config, text, *paths):
+    r = tmp_path / "r"
+    r.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=r, check=True, env=ENV)
+    (r / ".doc-lint").write_text(config)
+    for p in paths:
+        (r / p).parent.mkdir(parents=True, exist_ok=True)
+        (r / p).write_text(text)
+    subprocess.run(["git", "add", "-A"], cwd=r, check=True, env=ENV)
+    return r
+
+
+def reported(out, category="memory-ptr"):
+    return sorted(line.split()[1].split(":")[0] for line in out.splitlines()
+                  if line.startswith("[%s]" % category))
+
+
+@pytest.mark.parametrize("value,exempt,kept", [
+    pytest.param("docs/initiatives/*/specs/", "docs/initiatives/A-1/specs/s.md",
+                 "docs/initiatives/A-1/research/n.md", id="whole-segment"),
+    pytest.param("docs/research/2026-*", "docs/research/2026-09-note.md",
+                 "docs/research/2027-01-note.md", id="inside-a-segment-no-trailing-slash"),
+    pytest.param("docs/*/specs/", "docs/a/specs/s.md", "docs/a/b/specs/s.md",
+                 id="a-star-does-not-cross-a-slash"),
+    pytest.param("docs/*.md", "docs/top.md", "docs/sub/deep.md", id="a-star-stays-in-its-folder"),
+    pytest.param("docs/[ab]/*/", "docs/[ab]/x/s.md", "docs/a/x/s.md", id="brackets-are-literal"),
+    pytest.param("docs/v?/*/", "docs/v?/x/s.md", "docs/v1/x/s.md", id="question-mark-is-literal"),
+    pytest.param("docs/*/specs/", "docs/a/specs/s.md", "other/docs/a/specs/s.md",
+                 id="matched-from-the-root"),
+    pytest.param("docs/arch", "docs/archive/old.md", "docs/live.md", id="plain-prefix-as-before"),
+])
+def test_a_frozen_value_matches_as_a_prefix(tmp_path, value, exempt, kept):
+    out = lint(tree(tmp_path, "frozen: %s\n" % value, POINTER, exempt, kept))
+    assert reported(out) == [kept]
+
+
+def test_a_wikilink_in_a_frozen_file_is_not_reported(tmp_path):
+    r = tree(tmp_path, "frozen: docs/archive/\n", "See [[some-slug]].\n",
+             "docs/archive/old.md", "docs/live.md")
+    assert reported(lint(r), "wikilink") == ["docs/live.md"]
 
 
 def test_without_a_frozen_key_both_pointers_are_reported(tmp_path):

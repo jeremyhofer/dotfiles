@@ -386,13 +386,15 @@ class DescriptorError(Exception):
         self.problems = list(problems)
 
 
-def load_descriptor(root, service):
-    """Load <root>/<service>/image_bump.py by path; return (module, directory)."""
+def load_descriptor(root, service, root_hint):
+    """Load <root>/<service>/image_bump.py by path; return (module, directory). ROOT_HINT: the
+    caller gave no --root, so a missing descriptor's message names that flag."""
     directory = os.path.join(root, service)
     path = os.path.join(directory, "image_bump.py")
     if not os.path.isfile(path):
-        raise DescriptorError(["no descriptor at %s; pass --root DIR to point at a source tree "
-                               "that holds %s/image_bump.py" % (path, service)])
+        hint = ("; pass --root DIR to point at a source tree that holds %s/image_bump.py"
+                % service) if root_hint else ""
+        raise DescriptorError(["no descriptor at %s%s" % (path, hint)])
     spec = importlib.util.spec_from_file_location("image_bump_descriptor_" + service, path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -579,7 +581,7 @@ def default_root(verb):
 
 def cmd_validate(args):
     try:
-        module, directory = load_descriptor(args.root, args.service)
+        module, directory = load_descriptor(args.root, args.service, args.root_hint)
     except DescriptorError as exc:
         for p in exc.problems:
             sys.stderr.write("image-bump: %s: %s\n" % (args.service, p))
@@ -2371,7 +2373,7 @@ def deploy_service(args, desc, directory):
 
 def with_descriptor(args, work):
     try:
-        desc, directory = load_descriptor(args.root, args.service)
+        desc, directory = load_descriptor(args.root, args.service, args.root_hint)
         problems = descriptor_problems(desc, directory)
         if problems:
             raise DescriptorError(problems)
@@ -2421,6 +2423,7 @@ def build_parser():
 def main(argv=None):
     try:
         args = build_parser().parse_args(argv)
+        args.root_hint = args.root is None
         if args.root is None:
             args.root = default_root(args.verb)
         return args.func(args)

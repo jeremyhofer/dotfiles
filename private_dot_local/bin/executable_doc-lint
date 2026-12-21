@@ -10,7 +10,8 @@ WHY THIS EXISTS
 
 WHAT IT CHECKS
     wikilink        `[[slug]]` — memory-store link syntax, which resolves inside a memory
-                    store and nowhere else, so in a repository it points at nothing.
+                    store and nowhere else, so in a repository it points at nothing. Skips
+                    files under a `frozen:` prefix.
     memory-ptr      a `(memory some-slug)` or ``memory `some-slug` `` pointer — the prose form
                     of the same defect. Skips files under a `frozen:` prefix.
     broken-link     an inline markdown link `[text](target)` whose relative target, resolved
@@ -21,6 +22,9 @@ WHAT IT CHECKS
                     of the repository.
     dangling-path   a repo-relative path cited in backticks or a markdown link that this
                     repository does not track. ADVISORY (low precision; see below).
+    line-ref        a file and line number (`x.py:12`, `x.py:12-20,31`) on a line that names no
+                    commit (see LINE REFERENCES below). Skips files under a `frozen:` prefix.
+                    ADVISORY.
     Enabled by the repository's config (CONFIG below), because each needs a vocabulary that
     is itself private or repo-specific:
     session-path    a concrete per-machine agent-state path, BARE in running prose.
@@ -63,11 +67,16 @@ CONFIG
                                   repository citing only its OWN log should not set it: there
                                   the bare form is correct.
         id-prefixes: A B C        work-item prefixes whose slash/comma shorthand is reported.
-        frozen: path/ other/      path prefixes exempt from the reference-form checks
-                                  (bare-adr, bare-adr-decision, id-shorthand), from
-                                  broken-link and from memory-ptr: frozen snapshots record
-                                  what was written at the time, a moved snapshot's relative
-                                  links break, and a memory pointer in one is history.
+        frozen: path/ other/*/    path prefixes exempt from wikilink, memory-ptr, broken-link,
+                                  line-ref, invented-label and the reference-form checks
+                                  (bare-adr, bare-adr-decision, id-shorthand): a frozen
+                                  snapshot records what was written at the time. The other
+                                  checks still read it. A value is matched from the repository
+                                  root against the start of a path, so `docs/arch` covers
+                                  `docs/archive/`. It may hold `*`, which matches any run of
+                                  characters, or none, within one path segment and never a `/`
+                                  (`docs/initiatives/*/specs/`, `docs/research/2026-*`; `**`
+                                  is no more than `*`). Every other character is literal.
         ledger-sections: Name     heading texts (one word each, matched case-insensitively
                                   as the heading's first word) whose sections are LEDGERS of
                                   which memories were absorbed. There a memory slug is an
@@ -160,6 +169,17 @@ SPECS
     decisions untouched. Ids with another owner's prefix, and `<repo>:<path>` homes, are
     accepted by their form: another repository's index is not visible from here.
 
+LINE REFERENCES
+    A line number moves with the next edit, so `x.py:12` alone stops pointing at what it cited.
+    Cite it with the commit it was read at (`x.py:12` at `c599d63`, or `c599d63:x.py:12`).
+    Read as a file and line: a name with a source or text extension, a build file such as
+    `Makefile`, or a tracked path, then `:` and a line, a range or a comma list. Prose and code
+    spans are both read; fenced blocks and URLs are not. So a time (`14:57`), a `host:port`
+    and an image tag (`node:22`) are no finding.
+    A line NAMES A COMMIT when it holds 7 to 40 lowercase hex characters standing alone, with
+    both a digit and a letter, or any such run (all digits too) after `at`, `commit` or `@`.
+    A tag, a branch and `HEAD` do not count: they move.
+
 CODE AND FENCES
     Code spans (a run of one or more backticks, closed by a run of the same length, so a table
     cell's code span holding an escaped pipe and `](` too) and fenced blocks are mentions: no link or path inside is read. A
@@ -199,6 +219,11 @@ WHAT IT CANNOT CHECK — stated because a gate that hides its blind spots gets o
       without the area's own segment ("the brief in the exchange folder, `peer-a/x.md`"). Only
       what scratch-path: matches is seen; a pattern loose enough to catch the bare area name
       also fires on every sentence ABOUT the area.
+    * A commit named on another line than the line number it pins (a wrapped sentence, a
+      heading or a sentence that gives the commit for all that follows): line-ref reports it.
+      Nor is a commit on the line checked to be the one the number was read at.
+    * A line number written in words (`lines 147 and 187`), or after a name with none of the
+      extensions above.
     * A decision record cited by bare number with no decision after it (`0073 states
       that...`), or a bare `D4` whose owning record is not on the line.
     * Prose that is self-contained in form and incomprehensible in substance.
@@ -216,7 +241,9 @@ BLOCKING vs ADVISORY
     across five repositories (2026-11-28) every relative link it would report outside frozen
     snapshots and test fixtures was a real break, a target moved or never committed. `dangling-path`
     cannot separate this repo's path from a foreign one sharing a generic top-level segment;
-    `id-shorthand`'s comma form also matches ordinary prose after an id. Both advise.
+    `id-shorthand`'s comma form also matches ordinary prose after an id. Both advise. `line-ref`
+    advises too, as `dangling-path` does, its nearest neighbor: both are about a cited path,
+    both rest on a guess at what a path is, and lines already committed carry both.
 
 RATCHET
     `--added-only` reads each file's STAGED BLOB and reports only findings on lines the
@@ -265,6 +292,22 @@ PLACEHOLDER = re.compile(r"[<>*?{}]|\bNN\b|\bnn\b|\bN\b|\bXX\b|\bYY\b")
 # A trailing line or line-range suffix on a cited path: `x.ts:128`, `x.ts:32-37`, and a comma
 # list of either, `x.ts:89-106,143-196`.
 LINE_SUFFIX = re.compile(r":\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*$")
+# A file and line number. The look-behind keeps off the tail of a longer token and of a
+# placeholder (`<file>.py:12`); the look-ahead off a version or image tag (`:1.25`).
+LINE_REF = re.compile(r"(?<![\w./~+@>}-])(?P<path>[\w./~+@-]+):\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*"
+                      r"(?![\w-]|\.\d)")
+SOURCE_SUFFIXES = frozenset((
+    "bash c cfg cjs conf cpp css csv go h hpp html ini java js json jsonc jsx kt lock lua map md "
+    "mjs nix php py rb rn rs scss service sh sql svelte swift tf timer tmpl toml ts tsv tsx txt "
+    "vue xml yaml yml zsh").split())
+BUILD_FILES = frozenset(("Brewfile", "Containerfile", "Dockerfile", "Gemfile", "Justfile",
+                         "Makefile", "Procfile", "Rakefile", "justfile"))
+LINE_HINT = re.compile(r":\d")
+URL_RUN = re.compile(r"(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://[^\s`)\]>\"']*")
+# A commit named on a line: see LINE REFERENCES above.
+COMMIT_NAME = re.compile(
+    r"(?<![\w-])(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}(?![\w-])"
+    r"|(?:\bat\b|\bcommit\b|@)\s*[`*]*[0-9a-f]{7,40}(?![\w-])")
 # A fenced block opens with a run of three or more backticks or tildes (CommonMark). A backtick
 # run's info string holds no backtick, so a line of inline code that starts with three of them
 # is not an opener. It closes only on a run of the same character, at least as long.
@@ -272,7 +315,7 @@ FENCE_OPEN = re.compile(r"^\s*(?P<run>`{3,}(?=[^`]*$)|~{3,})")
 FENCE_CLOSE = re.compile(r"^\s*(`{3,}|~{3,})\s*$")
 HEADING = re.compile(r"^(#{1,6})\s+(\S+)")
 HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
-ADVISORY = {"dangling-path", "id-shorthand", "spec-undated", "invented-label"}
+ADVISORY = {"dangling-path", "id-shorthand", "spec-undated", "invented-label", "line-ref"}
 SPEC_KEYS = {"spec-dirs", "spec-cutover"}
 SCRATCH_KEYS = {"scratch-path", "scratch-defines"}
 LABEL_KEYS = {"label-shape"}
@@ -307,7 +350,9 @@ class Config:
                 r"\b(?:%s)-(?:ADR-)?\d+"
                 r"(?:\s*(?:/|,|\band\b|&)\s*(?!(?:%s)-)\d{1,4}\b(?![-\d]))+" % (alt, alt)
             )
-        self.frozen = tuple(raw.get("frozen", "").split())
+        # Each frozen: value as a pattern for the start of a path; only `*` is not literal.
+        self.frozen = [re.compile("[^/]*".join(map(re.escape, v.split("*"))))
+                       for v in raw.get("frozen", "").split()]
         self.ledgers = {w.lower() for w in raw.get("ledger-sections", "").split()}
         self.spec_dirs = tuple(d.rstrip("/") + "/" for d in raw.get("spec-dirs", "").split())
         self.spec_cutover = raw.get("spec-cutover", "").strip()
@@ -340,6 +385,24 @@ class Config:
         self.unknown_spec_keys = sorted(k for k in raw if k.startswith("spec") and k not in SPEC_KEYS)
         self.unknown_scratch_keys = sorted(k for k in raw
                                            if k.startswith("scratch") and k not in SCRATCH_KEYS)
+
+
+def is_frozen(rel: str, cfg: Config) -> bool:
+    return any(p.match(rel) for p in cfg.frozen)
+
+
+def line_refs(line: str, files: set[str]) -> list[str]:
+    """The file-and-line references in LINE, or none when the line names a commit."""
+    if not LINE_HINT.search(line) or COMMIT_NAME.search(line):
+        return []  # most lines end at the hint, which spares them the longer patterns
+    out = []
+    for m in LINE_REF.finditer(URL_RUN.sub(" ", line)):
+        path = m.group("path")
+        name = path.rsplit("/", 1)[-1]
+        suffix = name.rpartition(".")[2] if "." in name else ""
+        if suffix in SOURCE_SUFFIXES or name in BUILD_FILES or path in files:
+            out.append(m.group(0))
+    return out
 
 
 def load_config(root: pathlib.Path, explicit: str | None) -> tuple[Config, str | None]:
@@ -513,7 +576,7 @@ def check_file(text, rel, files, dirs, tops, cfg: Config):
     findings = []
     fence = ""  # the run that opened the fenced block being read, or empty outside one
     scratch = cfg.scratch_path is not None and not scratch_defines(rel, cfg)
-    frozen = bool(cfg.frozen) and rel.startswith(cfg.frozen)
+    frozen = is_frozen(rel, cfg)
     owners = ", ".join("`%s-ADR-`" % o for o in cfg.adr_owners)
     ledger_level = 0  # >0 while inside a ledger section opened by a heading of that level
     all_lines = text.splitlines()
@@ -551,7 +614,7 @@ def check_file(text, rel, files, dirs, tops, cfg: Config):
                     "be followed by any other reader; describe what it held, or cite a committed "
                     "artifact. (Code-formatted paths are operands or named subjects, not reported.)"))
 
-        for m in WIKILINK.finditer(masked):
+        for m in WIKILINK.finditer("" if frozen else masked):
             findings.append(("wikilink", rel, n,
                 f"memory-store wikilink `[[{m.group(1)}]]` in a committed doc — resolves only "
                 "inside a memory store; state the claim, or cite the committed record that owns it"))
@@ -591,6 +654,12 @@ def check_file(text, rel, files, dirs, tops, cfg: Config):
                 findings.append(("id-shorthand", rel, n,
                     f"`{m.group(0)}` elides the prefix on later ids, so grep for them misses "
                     "this line — spell each id in full"))
+
+        if not frozen:
+            for ref in line_refs(raw, files):
+                findings.append(("line-ref", rel, n,
+                    f"`{ref}` cites a line with no commit, and lines move — name the commit it "
+                    "was read at on this line, or cite a name or a heading instead"))
 
         broken: set[str] = set()
         if not frozen:
@@ -653,7 +722,7 @@ def label_text(raw: str, table: bool = False) -> str:
 def label_matches(text: str, rel: str, cfg: Config) -> list[tuple[int, int, str]]:
     """(line number, shape index, matched text) for each invented label in TEXT, whole file read
     for its fences, in line then shape order. Nothing for a file under a frozen: prefix."""
-    if not cfg.label_shapes or (cfg.frozen and rel.startswith(cfg.frozen)):
+    if not cfg.label_shapes or is_frozen(rel, cfg):
         return []
     out = []
     fence = ""
