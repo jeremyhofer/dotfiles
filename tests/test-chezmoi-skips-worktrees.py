@@ -22,6 +22,10 @@ differing `.chezmoidata.yaml` and `.chezmoidata/` file, a `.chezmoitemplates/` t
   `.chezmoiremove` in a plain folder does show its removal, so a `diff` that read none would not pass;
 * positive control: a differing `sub/.chezmoidata.yaml` at the fixture's root changes what `cat`
   renders, so a `cat` that ignored every nested file would not pass;
+* each data form alone, in `.worktrees/ci-x/file/` (a `.chezmoidata.yaml`) and `.worktrees/ci-x/dir/` (a
+  `.chezmoidata/` folder): `cat` of a template that tests for each key renders `file=root dir=root`,
+  while `data` lists both keys and `execute-template` renders `file=worktree dir=worktree` (measured on
+  v2.74.2);
 * `chezmoi data` and `execute-template` DO read a worktree's data (why the guard's reasoning still
   holds for a suite). Should an upgrade stop that, one line says so and the test still passes.
 
@@ -87,6 +91,13 @@ class Rig:
             write(self.home / parent / "w" / ".victim", "x\n")
             write(wt / ".chezmoiexternal.toml", '[".wtext"]\n    type = "file"\n    url = "file:///nonexistent"\n')
             write(wt / "dot_wtfile", "worktree\n")
+        # One worktree per data form, each with a key of its own, so that a chezmoi that read only one
+        # form still fails: a `.chezmoidata.yaml` file, and a file in a `.chezmoidata/` folder.
+        write(src / "dot_forms.tmpl",
+              'file={{ if hasKey . "ci_file" }}worktree{{ else }}root{{ end }}'
+              ' dir={{ if hasKey . "ci_dir" }}worktree{{ else }}root{{ end }}')
+        write(src / WORKTREE_PARENTS[1] / "ci-x" / "file" / ".chezmoidata.yaml", "ci_file: x\n")
+        write(src / WORKTREE_PARENTS[1] / "ci-x" / "dir" / ".chezmoidata" / "f.yaml", "ci_dir: x\n")
         write(root / "c.toml", "")
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("CHEZMOI")}
         self.env.update(HOME=str(self.home), XDG_CONFIG_HOME=str(root / "xdg-config"),
@@ -125,6 +136,25 @@ def test_cat_renders_the_roots_value(rig):
 def test_cat_renders_the_roots_template_t_not_the_worktrees(rig):
     """The root template calls `t`; each worktree holds a `t` that says otherwise."""
     assert rig("cat", str(rig.home / ".calls")) == "root"
+
+
+def test_cat_ignores_each_data_form_in_a_worktree(rig):
+    """`.worktrees/ci-x/file/` holds only a `.chezmoidata.yaml`, `.worktrees/ci-x/dir/` only a
+    `.chezmoidata/` folder. Measured on v2.74.2: `cat` renders `file=root dir=root`."""
+    assert rig("cat", str(rig.home / ".forms")) == "file=root dir=root"
+
+
+def test_data_reads_each_data_form_in_a_worktree(rig, capsys):
+    """Measured on v2.74.2, `data` lists `ci_file` and `ci_dir`, so the control is a chezmoi that does
+    read a worktree, against which the `cat` check above could fail. Should an upgrade stop that,
+    one line says so and the test still passes."""
+    data = json.loads(rig("data", "--format=json"))
+    missing = [k for k in ("ci_file", "ci_dir") if k not in data]
+    if missing:
+        with capsys.disabled():
+            print(f"\nchezmoi-skips-worktrees: NOTE `data` no longer reads {missing} from a worktree.")
+    else:
+        assert data["ci_file"] == data["ci_dir"] == "x"
 
 
 def test_diff_shows_no_removal_from_a_worktrees_chezmoiremove(rig):
