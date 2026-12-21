@@ -216,9 +216,9 @@ before the apply achieves nothing. The step:
 The settings apply prints this step. It compares only the user settings file it writes,
 `~/.claude/settings.json`. When a key leaves that file's `env`, the merge prints one
 `modify_settings.json: Claude env keys removed` line on stderr, naming the keys and giving the step.
-When a key is added or changed, it prints one `modify_settings.json: Claude env keys added or
-changed` line with no step, saying that is not measured for a background session. On a new machine every key reads as added, so no step prints. No line
-names a value, and no line stops the apply.
+When a key is added or changed, one `modify_settings.json: Claude env keys added or changed` line
+prints with no step: its effect on a background session is not measured. On a new machine every
+key reads as added, so no step prints. No line names a value, and no line stops the apply.
 
 An `env` change in managed settings, or in a session's own launch settings file (`--settings`, a
 seat's `canonicalLaunchSettings`), prints no line. A key removed there needs the same step by hand.

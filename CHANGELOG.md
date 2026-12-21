@@ -32,7 +32,7 @@ Entries are newest first.
 
 ---
 
-## 2026-12-21 (the settings apply names a changed Claude `env` and prints the daemon-restart step for a removed key; ACTION once where the Claude daemon started before the 400k-window apply)
+## 2026-12-21 (the settings apply names a changed Claude `env` and gives a removed key's restart step; ACTION once where the daemon predates the 400k-window apply)
 
 When the merged `env` in `~/.claude/settings.json` differs from the live file's, `modify_settings.json`
 now prints up to two lines on stderr. No line names a value, stops the apply or changes what it writes.
@@ -40,8 +40,9 @@ An unchanged `env` prints nothing.
 
 - A removed key, a retired key included, gets a `Claude env keys removed` line naming it, with the
   daemon-restart step below.
-- An added or changed key gets a `Claude env keys added or changed` line naming it and its kind,
-  saying that is not measured for a background session, with no step. On a new machine every key reads as added, so no step prints.
+- An added or changed key gets a `Claude env keys added or changed` line naming it and its kind.
+  The line says its effect on a background session is not measured, and gives no step. On a new
+  machine every key reads as added, so no step prints.
 
 The reason: the Claude daemon starts every background session, and each one inherits the daemon's
 process environment. Claude Code puts a variable that no settings source sets back to the value its
