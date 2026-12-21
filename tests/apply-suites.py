@@ -1068,8 +1068,11 @@ def shadowing_data(src: Path) -> list:
     here. `chezmoi data` and `chezmoi execute-template` DO read it: that is how, on 2026-12-02
     (commit fecd173), a suite that rendered from the live source root got the grants of a worktree
     on an older base in place of the checkout's. Those suites now render from a copy of the tracked
-    files (tests/source_copy.py), which holds no worktree. A nested file byte-identical to the
-    root's file at the same relative path changes nothing; any other does.
+    files (tests/source_copy.py), which holds no worktree. The one live reader of a worktree's data
+    left in the base is setup/overlay-doctor's trust_check_wanted(), which reads `chezmoi data` for
+    `trustCheck`; that key is config data no `.chezmoidata` sets, and the check it gates is
+    advisory. A nested file byte-identical to the root's file at the same relative path changes
+    nothing; any other does.
     .git and node_modules are not walked: chezmoi does not read them as source."""
     found = []
     for dirpath, dirnames, filenames in os.walk(src):
