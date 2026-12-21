@@ -128,10 +128,10 @@ inside one, and noted when it matches a folder that holds one. A trailing `/**` 
 it, as the sandbox does on Linux, where no other wildcard works in a write list. A write folder that contains a
 live-data path is not refused: the live-data path inside it is an empty mount, and `access` notes it. A
 record that `fleet-decl --live-data-paths` cannot read refuses the launch. `fleet-decl --check` reports the
-overlap of a record's own `canonicalData` and `canonicalWrites` paths as `[liveDataPaths-overlap]`, on macOS
-without regard to case too; it does
-not read a launch file's `allowWrite`, the launch directory or a glob, and `sandbox-grants check` and
-`overlay-doctor` do not compare the two lists, so those show at the next start of the seat.
+overlap of a record's own `canonicalData` and `canonicalWrites` paths as `[liveDataPaths-overlap]`. On macOS
+it compares them without regard to case. It does not read a launch file's `allowWrite`, the launch directory
+or a glob. `sandbox-grants check` and `overlay-doctor` do not compare the two lists, so those show at the
+next start of the seat.
 
 ## Checking a machine
 
@@ -236,7 +236,7 @@ sandbox-grants list --all
   Code's page names no other. Any other managed value is ignored.
 
   Managed `false` gives an `EXPOSED` line naming that file. Managed `true` gives no line only when the user
-  settings say `true` too; otherwise it is a line naming the managed file, because the check cannot see
+  settings say `true` too. Otherwise it is a line naming the managed file, because the check cannot see
   every managed source. Under Claude Code's default `managedSourcesBehavior`, `"first-wins"`,
   server-managed settings and a macOS profile outrank the managed files. If either holds any policy key,
   Claude Code sets the files aside, and the user settings decide unless that source sets the key. The line
