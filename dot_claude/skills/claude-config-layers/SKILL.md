@@ -169,13 +169,14 @@ inheritance first and keep each repo self-contained as the fallback.
 Work down this list before concluding anything is broken:
 
 1. **Is it one of the few keys read at session start?** Most settings edits apply to running
-   sessions live (permissions, hooks, the sandbox's filesystem lists). The exceptions are `model`, `effortLevel`,
-   `modelSettings` and keys decided at launch such as `worktree.bgIsolation`; for those only, the
-   session that wrote the file does not benefit, so restart before concluding the file is wrong.
-   In an ordinary running session, added or changed `env` keys apply live. Before build 2.1.329, such
-   a session keeps a removed key until its next start. A background session keeps a removed key until
-   the Claude daemon restarts (§6a).
-   `CLAUDE.md`, its imports and the memory index load only at session start.
+   sessions live (permissions, hooks, the sandbox's filesystem lists). The exceptions are `model`,
+   `effortLevel`, `modelSettings` and keys decided at launch such as `worktree.bgIsolation`. For
+   those only, the session that wrote the file does not benefit, so restart before concluding the
+   file is wrong. `CLAUDE.md`, its imports and the memory index load only at session start.
+
+   The `env` keys: in an ordinary running session, added or changed keys apply live. Before build
+   2.1.329, such a session keeps a removed key until its next start. A background session keeps a
+   removed key until the Claude daemon restarts (§6a).
 2. **Is a higher layer overriding it?** Check managed first, then a CLI flag, then project-local.
    A `deny` at any layer cannot be loosened lower down.
 3. **Did an apply revert it?** Only for keys named in the `declared` block — that is the script
@@ -202,7 +203,7 @@ An added or changed key is different: a settings source sets it. An added or cha
 
 A session must not run the step itself. The step runs outside every Claude session, and the stop
 ends every background session. Hand the step to the person at the machine, to run after the apply
-has finished: the lines below also print on `chezmoi diff` and `chezmoi status`, and a restart
+has finished. The lines below also print on `chezmoi diff` and `chezmoi status`, and a restart
 before the apply achieves nothing. The step:
 
 1. Park each long-running session that can park. The stop ends every background session on the
