@@ -120,15 +120,15 @@ entry, a `permissions.allow` rule for a file tool (`Edit`, `Write`, `MultiEdit`,
 `permissions.additionalDirectories` entry. An in-session row of the base's data that reaches a kept-out
 path is reported too. A relative sandbox entry is read against the settings file's folder, and an empty
 `allowWrite` entry is skipped. A kept-out path and each write entry are also matched through the real
-path of their deepest existing parent, so a symlinked parent is followed before the folder under it
+path of their deepest existing parent. So a symlinked parent is followed before the folder under it
 exists. A hit is cleared by its source: a `sandbox.filesystem.denyWrite` entry clears `allowWrite` hits
 only, and an `Edit(...)` deny in `permissions.deny` clears hits from every source. A deny clears only
 when its path is literal, or literal with a trailing `/**`, so a deny with any other wildcard clears
-nothing. A deny covers a kept-out path only when it lies at or above the path's real path, so a deny over
+nothing. A deny covers a kept-out path only when it lies at or above the path's real path. So a deny over
 a name that a symlink inside it leads out of clears nothing. A deny clears a hit only from an entry equal
-to it or broader, both as written and resolved: an entry strictly inside the deny stays a hit. A glob
-clears only when no match of it that reaches the kept-out path lies strictly inside the deny, each
-`{a,b}` alternative judged alone. So `~/.local/state/**` and `~/.local/state/*` clear under a deny of
+to it or broader, both as written and resolved. An entry strictly inside the deny stays a hit. A glob
+clears only when no match of it that reaches the kept-out path lies strictly inside the deny. Each
+`{a,b}` alternative is judged alone. So `~/.local/state/**` and `~/.local/state/*` clear under a deny of
 `~/.local/state/d`, and `~/.local/state/**/*` does not. That is the worst-case reading, provisional, and
 it can only over-report. Some forms cannot be resolved: a file-tool rule written bare, with `./` or
 with one leading slash `/x` (in the user settings `~/.claude/x`), `Edit(~user/x)`, a relative added

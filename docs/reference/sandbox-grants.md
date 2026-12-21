@@ -173,9 +173,10 @@ sandbox-grants list --all
 
   An Edit deny is written as `Edit(//abs/path/**)` or `Edit(~/path)`. A deny's path must be literal,
   or literal with only a trailing `/**` (the same folder). On Linux no other wildcard works in
-  `denyWrite`, so `~/.local/state/local-*` clears nothing. A deny covers a
-  kept-out path only when the deny, as written or resolved, is at or above the path's real path. So a
-  deny written through a symlink's real path clears too. A deny over a name that a symlink inside it
+  `denyWrite`, so `~/.local/state/local-*` clears nothing.
+
+  A deny covers a kept-out path only when the deny, as written or resolved, is at or above the path's
+  real path. So a deny written through a symlink's real path clears too. A deny over a name that a symlink inside it
   leads out of clears nothing, because a write through that name lands outside the deny.
 
   A deny clears a hit only from an entry equal to the deny or broader than it. An entry strictly inside
@@ -203,7 +204,7 @@ sandbox-grants list --all
   `Edit(~user/x)` or sandbox entry naming another user's home, and an entry that is not a string cannot
   be resolved here. A file-tool rule written `/x` is relative to the settings file's folder: Claude Code's
   permissions page says that in the user settings `/x` is `~/.claude/x`. Each is reported as its own
-  `EXPOSED` line, naming the rule, the user settings file it lives in and the reason, and is not passed as
+  `EXPOSED` line, naming the rule, the user settings file it lives in and the reason. None is passed as
   safe. The check does not resolve these forms yet. It treats each as unplaced, so no deny clears it.
 
   A bare rule is the exception. It allows every path, so it is broader than any deny, and an `Edit(...)`
