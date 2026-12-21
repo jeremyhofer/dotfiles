@@ -208,6 +208,8 @@ test-pre-commit-trigger.sh          private_dot_local/bin/executable_install-tes
 test-land.py                        private_dot_local/bin/executable_land private_dot_local/bin/executable_leak-guard private_dot_local/bin/executable_fleet-decl
 test-worktree-removable.py          private_dot_local/bin/executable_worktree-removable private_dot_local/bin/executable_land
 test-nested-data-cli.py             tests/apply-suites.py
+# The chezmoi on the machine, pinned: it skips a worktree under a dot folder (the guard above relies on it). `chezmoi --version` is an Nx runtime input of every suite, so an upgrade re-runs it.
+test-chezmoi-skips-worktrees.py     tests/test-chezmoi-skips-worktrees.py
 test-verify-task-io.py              private_dot_local/bin/executable_verify-task-io
 test-leak-guard.sh                  private_dot_local/bin/executable_leak-guard private_dot_local/bin/executable_run-repo-gates private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_hook-launcher tests/fixtures/leak-guard/grep-skips-invalid-utf8
 test-leak-guard-perf.sh             private_dot_local/bin/executable_leak-guard private_dot_local/bin/executable_fleet-decl
@@ -239,7 +241,7 @@ test-machine-snapshot-darwin.sh     private_dot_local/bin/executable_machine-sna
 test-memory-doctor.sh               private_dot_local/bin/executable_memory-doctor
 test-memory-doctor.sh               private_dot_local/bin/executable_register
 test-ntfy-inbox.sh                  private_dot_local/bin/executable_ntfy-inbox tests/stub-ntfy-server.py
-test-sops-key-loader.py             private_dot_local/bin/executable_sops-key-loader dot_zshrc.tmpl .chezmoiignore dot_config/systemd/user/sops-key-loader.service dot_config/systemd/user/default.target.wants/symlink_sops-key-loader.service
+test-sops-key-loader.py             private_dot_local/bin/executable_sops-key-loader dot_zshrc.tmpl .chezmoiignore dot_config/systemd/user/sops-key-loader.service dot_config/systemd/user/default.target.wants/symlink_sops-key-loader.service tests/source_copy.py
 test-portability-lint.sh            private_dot_local/bin/executable_portability-lint
 test-register.sh                    private_dot_local/bin/executable_register private_dot_local/bin/executable_fleet-decl
 test-register-lint.sh               private_dot_local/bin/executable_register-lint private_dot_local/bin/executable_register dot_config/handing-over-work/forms.json
@@ -261,12 +263,12 @@ test-python39-lint.py               private_dot_local/bin/** tests/apply-suites.
 test-us-spelling-lint.sh            private_dot_local/bin/executable_us-spelling-lint private_dot_local/bin/executable_fleet-decl
 test-bootstrap-mac.py               bootstrap-mac.sh
 test-wt-bootstrap.sh                private_dot_local/bin/executable_wt-bootstrap
-test-wt-config-gen.sh               private_dot_local/bin/executable_wt-config-gen private_dot_local/bin/executable_fleet-decl dot_config/worktrunk/base.toml.tmpl dot_config/worktrunk/worktree-dir.tmpl .chezmoitemplates/worktrunk.worktree-dir .chezmoi.toml.tmpl .chezmoidata.yaml .chezmoidata/* run_onchange_after_generate-worktrunk-config.sh.tmpl
+test-wt-config-gen.sh               private_dot_local/bin/executable_wt-config-gen private_dot_local/bin/executable_fleet-decl dot_config/worktrunk/base.toml.tmpl dot_config/worktrunk/worktree-dir.tmpl .chezmoitemplates/worktrunk.worktree-dir .chezmoi.toml.tmpl .chezmoidata.yaml .chezmoidata/* run_onchange_after_generate-worktrunk-config.sh.tmpl tests/source_copy.py
 # Its flag-readers arm reads every template in the source, wherever it is, so any edit re-runs it
 # (about 10 s; a template-only glob would need ** mid-pattern, which the plugin refuses).
 tree test-wt-config-gen.sh          **
 test-worktrees-subvolume.py         private_dot_local/bin/executable_worktrees-subvolume dot_config/worktrunk/base.toml.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/** tests/git-isolated.gitconfig tests/source_copy.py
-test-wt-fetch-base.sh               private_dot_local/bin/executable_wt-fetch-base private_dot_local/bin/executable_wt-config-gen dot_config/worktrunk/base.toml.tmpl .chezmoitemplates/* .chezmoidata.yaml .chezmoidata/*
+test-wt-fetch-base.sh               private_dot_local/bin/executable_wt-fetch-base private_dot_local/bin/executable_wt-config-gen dot_config/worktrunk/base.toml.tmpl .chezmoitemplates/* .chezmoidata.yaml .chezmoidata/* tests/source_copy.py
 # The Vale rules of the writing standard, and the generator of the American-spelling rule, which
 # loads the us-spelling-lint tool as a module for its word list.
 test-writing-standard-vale.py       dot_config/writing-standard/** tools/vale/gen-us-spelling.py private_dot_local/bin/executable_us-spelling-lint
@@ -288,13 +290,13 @@ test-publish-pre-push.sh           .githooks/pre-push setup/publish-check
 test-scaffold-overlay.sh            setup/scaffold-overlay overlay-skeleton/**
 
 # --- deployed configuration with a suite ---------------------------------------------------------
-test-modify-settings.sh             dot_claude/modify_settings.json.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/**
+test-modify-settings.sh             dot_claude/modify_settings.json.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/** tests/source_copy.py
 test-sandbox-grants.py              private_dot_local/bin/executable_sandbox-grants private_dot_local/bin/executable_fleet-decl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/** private_dot_local/share/dotfiles/sandbox-grants.json.tmpl run_after_create-sandbox-grant-dirs.sh.tmpl private_dot_local/bin/executable_* tests/source_copy.py setup/overlay-doctor
 test-statusline-dir.sh              dot_claude/statusline-command.sh
 test-statusline-context-window.py   dot_claude/statusline-command.sh
 test-statusline-usage.sh            dot_claude/statusline-command.sh private_dot_local/bin/executable_claude-usage-override mise.toml package.json
 test-tooling-inventory.sh           dot_claude/tooling.md dot_claude/tooling-reference.md
-test-mani-config.sh                 dot_zshenv.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/**
+test-mani-config.sh                 dot_zshenv.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/** tests/source_copy.py
 test-mise-fleet-trust.py            private_dot_local/bin/executable_mise-fleet-trust private_dot_local/bin/executable_fleet-decl run_onchange_after_trust-mise-configs.sh.tmpl .chezmoiignore .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/** mise.toml tests/source_copy.py
 test-nx-suites.sh                   tools/nx/suites.js nx.json tests/coverage.map package.json package-lock.json
 # A tracked .npmrc has no line on purpose: a glob matching no tracked file is refused as dead. A new
@@ -303,12 +305,12 @@ test-nx-suites.sh                   tools/nx/suites.js nx.json tests/coverage.ma
 test-npm-registry.py               package.json package-lock.json
 test-no-new-shell.py                tests/shell-allowlist.txt
 test-mutant-text-check.py           private_dot_local/bin/executable_mutant-text-check tests/mutants.map private_dot_local/bin/executable_image-bump private_dot_local/bin/executable_fleet-canonicals-queue private_dot_local/bin/executable_mise-fleet-trust setup/publish-check
-test-skip-skills.sh                 dot_config/fleet/toolchain.toml .chezmoiignore .chezmoi.toml.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/**
+test-skip-skills.sh                 dot_config/fleet/toolchain.toml .chezmoiignore .chezmoi.toml.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/** tests/source_copy.py
 test-chezmoiremove.py               .chezmoiremove .chezmoiignore .chezmoiexternal.toml.tmpl .chezmoidata.yaml
 tree test-chezmoiremove.py          **
 test-start-file.py                  .chezmoitemplates/claude-start-file.md dot_claude/CLAUDE.md.tmpl .chezmoi.toml.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/** tests/source_copy.py
 test-source-copy.py                 tests/source_copy.py tests/git-isolated.gitconfig private_dot_local/bin/executable_land
-test-mise-base.py                   dot_config/mise/** run_before_create-mise-state-dir.sh .chezmoiignore .chezmoi.toml.tmpl
+test-mise-base.py                   dot_config/mise/** run_before_create-mise-state-dir.sh .chezmoiignore .chezmoi.toml.tmpl tests/source_copy.py
 test-mise-path.py                   .chezmoidata.yaml .chezmoidata/* dot_zshenv.tmpl dot_zprofile.tmpl dot_zshrc.tmpl dot_config/environment.d/session-env.conf.tmpl dot_config/systemd/user/*.service* private_Library/LaunchAgents/* tests/source_copy.py
 test-zshrc-omz-cache.py             .chezmoidata.yaml .chezmoidata/* dot_zshrc.tmpl .chezmoitemplates/zshrc.* tests/source_copy.py
 test-spell-tier-name.sh             dot_config/nvim/lua/config/spell.lua

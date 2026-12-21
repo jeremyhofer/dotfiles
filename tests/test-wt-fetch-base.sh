@@ -24,11 +24,13 @@ command -v chezmoi >/dev/null 2>&1 || { echo "SKIP: chezmoi not installed, so th
 TD=${TMPDIR:-/tmp}; TD=${TD%/}
 T=$(mktemp -d "$TD/test-fetch-base.XXXXXX") || exit 1
 trap 'rm -rf "$T"' EXIT
+# chezmoi lists a placeholder-free copy of the tracked files, not the live checkout (tests/source_copy.py)
+python3 "$here/source_copy.py" "$SRC" "$T/source" || { echo "FAIL: cannot copy the source"; exit 1; }
 
 # The shipped base.toml, rendered against a scratch chezmoi config and state, never the machine's.
 CONF="$T/base.toml"
 printf 'sourceDir = "%s"\n[data]\n' "$SRC" > "$T/chezmoi.toml"
-chezmoi --config "$T/chezmoi.toml" --source "$SRC" --persistent-state "$T/chezmoi.db" \
+chezmoi --config "$T/chezmoi.toml" --source "$T/source" --persistent-state "$T/chezmoi.db" \
   execute-template < "$SRC/dot_config/worktrunk/base.toml.tmpl" > "$CONF" \
   || { echo "FAIL: the shipped base.toml.tmpl does not render"; exit 1; }
 

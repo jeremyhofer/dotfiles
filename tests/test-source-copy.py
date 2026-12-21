@@ -181,6 +181,19 @@ def test_chezmoi_renders_from_the_copy_while_a_placeholder_comes_and_goes(checko
         thread.join()
 
 
+def test_the_command_line_copies_a_checkout_for_a_shell_suite(checkout, tmp_path):
+    """`source_copy.py ROOT DEST` gives a shell suite the same copy a Python suite gets, in a folder
+    the caller removes; it prints nothing, and a ROOT that is no directory is an error."""
+    dest = tmp_path / "from-shell"
+    done = subprocess.run([sys.executable, str(Path(source_copy.__file__)), str(checkout), str(dest)],
+                          capture_output=True, text=True)
+    assert (done.returncode, done.stdout) == (0, ""), done.stderr
+    assert (dest / "tracked.txt").read_text() == "edited\n" and not (dest / "node_modules").exists()
+    bad = subprocess.run([sys.executable, str(Path(source_copy.__file__)), str(tmp_path / "none"), str(dest)],
+                         capture_output=True, text=True)
+    assert bad.returncode != 0
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, *sys.argv[1:]]))
 

@@ -13,6 +13,8 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 SRC="$HERE/.."
 TMP=$(mktemp -d "$_TMP/test-modify-settings.XXXXXX"); trap 'rm -rf "$TMP"' EXIT
 fail=0
+# chezmoi lists a placeholder-free copy of the tracked files, not the live checkout (tests/source_copy.py)
+python3 "$HERE/source_copy.py" "$SRC" "$TMP/source" || { echo "FAIL: cannot copy the source"; exit 1; }
 command -v jq >/dev/null 2>&1 || { echo "SKIP: jq not present"; exit 0; }
 command -v chezmoi >/dev/null 2>&1 || { echo "SKIP: chezmoi not present"; exit 0; }
 : > "$TMP/chezmoi.toml"
@@ -21,7 +23,7 @@ render() { # <source dir> <output script>: the merge template as chezmoi renders
     --destination "$TMP/home" execute-template < "$SRC/dot_claude/modify_settings.json.tmpl" > "$2"
 }
 SCRIPT="$TMP/modify_settings.json"
-render "$SRC" "$SCRIPT" || { echo "FAIL: the merge template does not render from this repository"; exit 1; }
+render "$TMP/source" "$SCRIPT" || { echo "FAIL: the merge template does not render from this repository"; exit 1; }
 
 frag="$TMP/settings-declared"
 cat > "$frag" <<'EOF'
@@ -353,7 +355,7 @@ done
 # SessionStart entries alone.
 render_with() { # <toml [data] body> <output script>
   printf '[data]\n%s\n' "$1" > "$TMP/chezmoi-$$.toml"
-  chezmoi --config "$TMP/chezmoi-$$.toml" --persistent-state "$TMP/chezmoistate-$$.boltdb" --source "$SRC" \
+  chezmoi --config "$TMP/chezmoi-$$.toml" --persistent-state "$TMP/chezmoistate-$$.boltdb" --source "$TMP/source" \
     --destination "$TMP/home" execute-template < "$SRC/dot_claude/modify_settings.json.tmpl" > "$2"
 }
 runs() { printf '%s' "$2" | CLAUDE_SETTINGS_FRAGMENT="$TMP/absent" CLAUDE_CONTEXT_CAP_FILE="$TMP/no-cap" HOME=/h bash "$1" 2>"$TMP/err"; }

@@ -39,6 +39,9 @@ from pathlib import Path
 
 import pytest
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from source_copy import chezmoi_source  # noqa: E402  (a placeholder-free copy for chezmoi's --source)
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 DROPIN = ROOT / "dot_config" / "mise" / "conf.d" / "10-base.toml"
@@ -225,7 +228,7 @@ def render_ignore(tmp: Path, data_lines: str, path_dirs: list[Path]) -> set[str]
     cfg = chezmoi_config(tmp, data_lines)
     env = dict(os.environ, PATH=os.pathsep.join(str(d) for d in path_dirs))
     out = subprocess.run(
-        [CHEZMOI, "--config", str(cfg), "--source", str(ROOT),
+        [CHEZMOI, "--config", str(cfg), "--source", str(chezmoi_source(ROOT)),
          "--persistent-state", str(tmp / "s.db"), "execute-template"],
         stdin=open(ROOT / ".chezmoiignore"), env=env, capture_output=True, text=True, timeout=60)
     assert out.returncode == 0, out.stderr
@@ -333,7 +336,7 @@ def test_active_manages_the_dropin_and_the_step(tmp_path, source_copy):
 def init_render(tmp: Path, data_lines: str) -> str:
     cfg = chezmoi_config(tmp, data_lines)
     out = subprocess.run(
-        [CHEZMOI, "--config", str(cfg), "--source", str(ROOT),
+        [CHEZMOI, "--config", str(cfg), "--source", str(chezmoi_source(ROOT)),
          "--persistent-state", str(tmp / "s.db"), "execute-template", "--init", "--no-tty"],
         stdin=open(ROOT / ".chezmoi.toml.tmpl"), capture_output=True, text=True, timeout=60)
     assert out.returncode == 0, out.stderr

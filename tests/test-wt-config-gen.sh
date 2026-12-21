@@ -23,6 +23,8 @@ command -v wt >/dev/null 2>&1 || { echo "wt-config-gen tests: wt absent, cannot 
 command -v chezmoi >/dev/null 2>&1 || { echo "wt-config-gen tests: chezmoi absent, cannot run"; exit 1; }
 
 tmp=$(mktemp -d "$_TMP/test-wt-config-gen.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
+# chezmoi lists a placeholder-free copy of the tracked files, not the live checkout (tests/source_copy.py)
+python3 "$here/source_copy.py" "$src" "$tmp/source" || { echo "FAIL: cannot copy the source"; exit 1; }
 mkdir -p "$tmp/bin"; cp "$decl" "$tmp/bin/fleet-decl"; chmod +x "$tmp/bin/fleet-decl"
 # `wt config show` (text output) runs `claude plugin list --json`, which starts Claude Code and contacts
 # Anthropic's API and a telemetry intake. A stub that fails keeps this suite off the network; worktrunk
@@ -56,7 +58,7 @@ table() { awk -v h="[projects.\"$2\"]" 'index($0,h)==1{f=1;next} /^\[/{f=0} f' "
 # so neither the machine's chezmoi config nor its state is read or written.
 render() {
   printf 'sourceDir = "%s"\n[data]\n%s\n' "$src" "$1" > "$tmp/cz.toml"
-  chezmoi --config "$tmp/cz.toml" --source "$src" --persistent-state "$tmp/cz.db" \
+  chezmoi --config "$tmp/cz.toml" --source "$tmp/source" --persistent-state "$tmp/cz.db" \
     execute-template < "$src/$2"
 }
 ON='    claudeWorktrees = true'; OFF='    claudeWorktrees = false'
@@ -261,12 +263,12 @@ readers=$(cd "$src" && git ls-files --cached --others --exclude-standard -- '*.t
 # chezmoi init carries the flag forward: a value set by hand in the generated config survives.
 for v in true false; do
   printf '[data]\n    domain = "personal"\n    overlayRepo = ""\n    dpi = "120"\n    claudeWorktrees = %s\n' "$v" > "$tmp/old.toml"
-  cfg=$(chezmoi --config "$tmp/old.toml" --source "$src" --persistent-state "$tmp/cz.db" \
+  cfg=$(chezmoi --config "$tmp/old.toml" --source "$tmp/source" --persistent-state "$tmp/cz.db" \
     execute-template --init --no-tty < "$src/.chezmoi.toml.tmpl" 2>&1)
   printf '%s\n' "$cfg" | grep -qx "    claudeWorktrees = $v" && ok "chezmoi init keeps claudeWorktrees = $v" || bad "init keeps $v" "$cfg"
 done
 printf '[data]\n    domain = "personal"\n    overlayRepo = ""\n    dpi = "120"\n' > "$tmp/old.toml"
-cfg=$(chezmoi --config "$tmp/old.toml" --source "$src" --persistent-state "$tmp/cz.db" \
+cfg=$(chezmoi --config "$tmp/old.toml" --source "$tmp/source" --persistent-state "$tmp/cz.db" \
   execute-template --init --no-tty < "$src/.chezmoi.toml.tmpl" 2>&1)
 printf '%s\n' "$cfg" | grep -qx '    claudeWorktrees = false' && ok "chezmoi init writes claudeWorktrees = false when it was never set" || bad "init default false" "$cfg"
 

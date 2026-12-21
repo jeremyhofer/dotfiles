@@ -10,6 +10,8 @@ the tracked and the untracked-but-not-ignored files (uncommitted edits are still
 without the placeholders, and removed when the process exits. A placeholder that vanishes while the
 copy is made is skipped, not an error.
 
+A shell suite runs `python3 tests/source_copy.py ROOT DEST` for the same copy in a folder of its own.
+
 A suite still reads a file of the checkout by its own path (a template it pipes in, a tool it runs).
 Only the directory chezmoi lists, its `--source`, must be the copy. The copy leaves out `.git` (it is
 not listed), so a rendering that asks chezmoi for a git fact about its source is not covered.
@@ -92,3 +94,13 @@ def chezmoi_source(root):
         atexit.register(shutil.rmtree, tmp, ignore_errors=True)
         _copies[key] = copy_source(root, tmp / "source")
     return _copies[key]
+
+
+if __name__ == "__main__":
+    # `python3 source_copy.py ROOT DEST`: the copy for a shell suite, which has no process of its own
+    # to remove one at exit. DEST is the caller's, under its own temporary folder, and it removes it.
+    import sys
+    if len(sys.argv) != 3 or not Path(sys.argv[1]).is_dir():
+        print("usage: source_copy.py ROOT DEST   (ROOT must be a directory)", file=sys.stderr)
+        sys.exit(2)
+    copy_source(sys.argv[1], sys.argv[2])

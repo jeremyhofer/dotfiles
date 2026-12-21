@@ -2569,8 +2569,8 @@ def test_init_keeps_the_machines_postapplyskip(tmp_path, old, want):
     cfg = tmp_path / "old.toml"
     cfg.write_text('[data]\n    domain = "personal"\n    overlayRepo = ""\n    dpi = "120"\n' + old)
     src = Path(__file__).resolve().parent.parent
-    out = subprocess.run(["chezmoi", "--config", str(cfg), "--source", str(src), "--persistent-state",
-                          str(tmp_path / "s.db"), "execute-template", "--init", "--no-tty"],
+    out = subprocess.run(["chezmoi", "--config", str(cfg), "--source", str(chezmoi_source(src)),
+                          "--persistent-state", str(tmp_path / "s.db"), "execute-template", "--init", "--no-tty"],
                          input=(src / ".chezmoi.toml.tmpl").read_text(), capture_output=True, text=True,
                          timeout=60)
     assert out.returncode == 0, out.stderr

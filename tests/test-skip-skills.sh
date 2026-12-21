@@ -10,10 +10,12 @@ here=$(cd "$(dirname "$0")" && pwd)
 src=$(cd "$here/.." && pwd)
 command -v chezmoi >/dev/null 2>&1 || { echo "SKIP: chezmoi not installed"; exit 0; }
 tmp=$(mktemp -d "$_TMP/test-skip-skills.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
+# chezmoi lists a placeholder-free copy of the tracked files, not the live checkout (tests/source_copy.py)
+python3 "$here/source_copy.py" "$src" "$tmp/source" || { echo "FAIL: cannot copy the source"; exit 1; }
 
 render() {  # $1 = TOML data lines for a throwaway config, $2 = domain; renders the source's .chezmoiignore
   printf 'sourceDir = "%s"\n[data]\n    domain = "%s"\n    overlayRepo = ""\n    dpi = "120"\n%s\n' "$src" "${2:-personal}" "$1" > "$tmp/c.toml"
-  chezmoi --config "$tmp/c.toml" --source "$src" --persistent-state "$tmp/s.db" \
+  chezmoi --config "$tmp/c.toml" --source "$tmp/source" --persistent-state "$tmp/s.db" \
     execute-template < "$src/.chezmoiignore"
 }
 
@@ -84,11 +86,11 @@ done
 
 # Regenerating the config keeps the value (and an unset value stays empty).
 printf '[data]\n    domain = "personal"\n    overlayRepo = ""\n    dpi = "120"\n    skipSkills = ["seo"]\n' > "$tmp/old.toml"
-cfg=$(chezmoi --config "$tmp/old.toml" --source "$src" --persistent-state "$tmp/s.db" \
+cfg=$(chezmoi --config "$tmp/old.toml" --source "$tmp/source" --persistent-state "$tmp/s.db" \
   execute-template --init --no-tty < "$src/.chezmoi.toml.tmpl")
 printf '%s\n' "$cfg" | grep -q 'skipSkills = \["seo"\]' || { echo "FAIL: init dropped skipSkills; got:"; echo "$cfg"; exit 1; }
 printf '[data]\n    domain = "personal"\n    overlayRepo = ""\n    dpi = "120"\n' > "$tmp/old.toml"
-cfg=$(chezmoi --config "$tmp/old.toml" --source "$src" --persistent-state "$tmp/s.db" \
+cfg=$(chezmoi --config "$tmp/old.toml" --source "$tmp/source" --persistent-state "$tmp/s.db" \
   execute-template --init --no-tty < "$src/.chezmoi.toml.tmpl")
 printf '%s\n' "$cfg" | grep -q 'skipSkills = \[\]' || { echo "FAIL: init did not write an empty skipSkills; got:"; echo "$cfg"; exit 1; }
 
@@ -99,7 +101,7 @@ for kv in 'alacrittyConfig = true' 'imageBump = true' 'devTls = false' 'machineS
   printf '%s\n' "$cfg" | grep -qx "    $kv" || { echo "FAIL: init did not write the default $kv; got:"; echo "$cfg"; exit 1; }
 done
 printf '[data]\n    domain = "personal"\n    overlayRepo = ""\n    dpi = "120"\n    alacrittyConfig = false\n    imageBump = false\n    devTls = true\n    machineSnapshot = true\n    toolchainFloor = true\n    nightlyAudit = true\n    trustCheck = false\n    installFoundation = false\n    sopsSecrets = false\n    slowSuiteCheck = false\n' > "$tmp/old.toml"
-cfg=$(chezmoi --config "$tmp/old.toml" --source "$src" --persistent-state "$tmp/s.db" \
+cfg=$(chezmoi --config "$tmp/old.toml" --source "$tmp/source" --persistent-state "$tmp/s.db" \
   execute-template --init --no-tty < "$src/.chezmoi.toml.tmpl")
 for kv in 'alacrittyConfig = false' 'imageBump = false' 'devTls = true' 'machineSnapshot = true' \
           'toolchainFloor = true' 'nightlyAudit = true' 'trustCheck = false' 'installFoundation = false' 'sopsSecrets = false' 'slowSuiteCheck = false'; do

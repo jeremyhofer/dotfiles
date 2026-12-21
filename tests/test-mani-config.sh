@@ -11,6 +11,8 @@ src=$(cd "$here/.." && pwd)
 command -v chezmoi >/dev/null 2>&1 || { echo "SKIP: chezmoi not installed"; exit 0; }
 command -v zsh >/dev/null 2>&1 || { echo "SKIP: zsh not installed"; exit 0; }
 tmp=$(mktemp -d "$_TMP/test-mani-config.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
+# chezmoi lists a placeholder-free copy of the tracked files, not the live checkout (tests/source_copy.py)
+python3 "$here/source_copy.py" "$src" "$tmp/source" || { echo "FAIL: cannot copy the source"; exit 1; }
 
 # mani searches from the current directory up to / for any of these four names (measured on
 # v0.32.1), and no test can fence that search off. So a stray manifest above the temporary directory,
@@ -29,7 +31,7 @@ while :; do
 done
 
 printf 'sourceDir = "%s"\n[data]\n    domain = "personal"\n    overlayRepo = ""\n    dpi = "120"\n' "$src" > "$tmp/c.toml"
-chezmoi --config "$tmp/c.toml" --source "$src" --persistent-state "$tmp/s.db" \
+chezmoi --config "$tmp/c.toml" --source "$tmp/source" --persistent-state "$tmp/s.db" \
   execute-template < "$src/dot_zshenv.tmpl" > "$tmp/zshenv"
 
 home=$tmp/home; mkdir -p "$home/Devel" "$tmp/elsewhere" "$tmp/local/sub"
