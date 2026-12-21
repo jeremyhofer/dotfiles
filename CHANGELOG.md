@@ -51,7 +51,9 @@ No private-layer change.
   that the unpublished commits add, delete or rename and the changelog does not name. In a clone
   whose `land.gate` runs it, set `dotfiles.publishRemote` and fetch that remote once. Without both,
   the gate fails. The `land` tool is unchanged, and so is a repository without
-  `setup/publish-check`. With `DOTFILES_SUITE_SESSION` set and not empty, `land` skips this check.
+  `setup/publish-check`.
+
+  With `DOTFILES_SUITE_SESSION` set and not empty, `land` skips this check.
   Such a run tests a commit for a landing made elsewhere, and the machine that lands runs it.
 
 ---
