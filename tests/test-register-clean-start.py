@@ -21,7 +21,8 @@ What is held:
      keeps its number and its quote.
   4. References: a link, a code-span path and a bare path to a moved file are corrected in every
      markdown file outside `.doc-lint`'s `frozen:` list, dated records included; a fenced path and
-     a file that is not markdown are left alone and printed with file and line.
+     a file that is not markdown are left alone and printed with file and line. A frozen file that
+     the move itself moves has the links the move breaks corrected, and no other byte changed.
   5. A code-span path in the draft that names no file from the repository root is tried from the
      draft's folder, then the folder above it, and written from the root.
   6. The real run refuses in nine cases (a tracked change, a `--draft` finding, the tag missing
@@ -1365,6 +1366,84 @@ def test_a_path_into_another_repositorys_register_is_left_alone(tmp_path):
     t = read(repo, "docs/more.md")
     assert "`other:docs/register/closed/XYZ-0001-a.md:12`" in t
     assert "`~/src/other/docs/register/closed/XYZ-0002-b.md`" in t
+
+
+# 8. a frozen closed folder: the move corrects the links it breaks, and nothing else ----------
+FROZEN_DIR = "docs/register/old/closed"
+# (as written, as the move leaves it).
+FROZEN_LINES = [
+    ("Out: [plan](../../initiatives/ABC-0001-alpha/plans/p.md#top) and [readme](../README.md:3).",
+     "Out: [plan](../../../initiatives/ABC-0001-alpha/plans/p.md#top) and [readme](../../README.md:3)."),
+    ('Titled: [plan](<../../initiatives/ABC-0001-alpha/plans/p.md> "The plan").',
+     'Titled: [plan](<../../../initiatives/ABC-0001-alpha/plans/p.md> "The plan").'),
+    ("Moved: [beta](../../register/ABC-0002-beta.md) and [root](/docs/register/ABC-0001-alpha.md).",
+     "Moved: [beta](../ABC-0002-beta.md) and [root](/docs/register/old/ABC-0001-alpha.md)."),
+    ("Label: [`docs/register/ABC-0001-alpha.md`](../README.md).",
+     "Label: [`docs/register/ABC-0001-alpha.md`](../../README.md)."),
+    ("[plan]: ../../initiatives/ABC-0001-alpha/plans/p.md",
+     "[plan]: ../../../initiatives/ABC-0001-alpha/plans/p.md"),
+]
+FROZEN_KEPT = [
+    "Still resolves: [alpha](../ABC-0001-alpha.md), [gamma](./ABC-0008-gamma.md), [sub](sub/).",
+    "Already broken: [no](../../nowhere.md) and [not yet](../INTENT.md).",
+    "Span: `docs/register/ABC-0001-alpha.md` and bare docs/register/ABC-0002-beta.md.",
+    "```",
+    "[fenced](../README.md) docs/register/ABC-0002-beta.md",
+    "```",
+]
+
+
+def frozen_repo(root, eol="\n"):
+    repo = make_repo(root)
+    head = "# ABC-0004: Old\n\n**Status:** done\n\n"
+    old, new = [(head + "\n".join([pair[i] for pair in FROZEN_LINES] + FROZEN_KEPT) + "\n")
+                .replace("\n", eol).encode() for i in (0, 1)]
+    (repo / "docs/register/closed/ABC-0004-old.md").write_bytes(old)
+    write(repo, "docs/register/closed/sub/note.txt", "a note\n")
+    write(repo, ".doc-lint", "frozen: frozen/ docs/register/closed/\n")
+    committed(repo)
+    git(repo, "tag", "-f", TAG)
+    return repo, new
+
+
+@pytest.mark.parametrize("eol", ["\n", "\r\n"])
+def test_a_frozen_moved_file_changes_only_in_the_link_targets_the_move_breaks(tmp_path, eol):
+    repo, expected = frozen_repo(tmp_path, eol)
+    res = run(repo, dry=False)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert (repo / FROZEN_DIR / "ABC-0004-old.md").read_bytes() == expected
+
+
+def test_every_link_in_a_frozen_moved_file_resolves_after_the_run(tmp_path):
+    repo, _ = frozen_repo(tmp_path)
+    res = run(repo, dry=False)
+    assert res.returncode == 0, res.stdout + res.stderr
+    text = re.sub(r"(?ms)^```.*?^```$|`[^`\n]*`", "", read(repo, FROZEN_DIR + "/ABC-0004-old.md"))
+    targets = re.findall(r"\]\(<?([^)\s>]+)", text) + re.findall(r"(?m)^\[[^\]]+\]:\s*(\S+)", text)
+    assert len(targets) == 12, targets
+    for t in targets:
+        if t in ("../../nowhere.md", "../INTENT.md"):
+            continue  # broken before the move, and left so
+        path = re.sub(r":\d+$", "", t.split("#")[0])
+        base = repo if path.startswith("/") else repo / FROZEN_DIR
+        assert os.path.exists(os.path.normpath(str(base) + "/" + path.lstrip("/"))), t
+
+
+def test_the_report_of_a_frozen_moved_file_and_a_frozen_file_that_stays(tmp_path):
+    repo, _ = frozen_repo(tmp_path)
+    res = run(repo, dry=False)
+    out, f = res.stdout, FROZEN_DIR + "/ABC-0004-old.md"
+    assert read(repo, "frozen/snap.md") == "[alpha](../docs/register/ABC-0001-alpha.md)\n"
+    assert "left alone (frozen): frozen/snap.md:1" in out
+    left = [l.split("left alone (frozen): ")[1] for l in out.splitlines()
+            if "left alone (frozen): " + f in l]
+    lines = read(repo, f).split("\n")
+    at = lambda start: next(n for n, l in enumerate(lines, 1) if l.startswith(start))
+    assert sorted(left) == sorted("%s:%d docs/register/%s" % (f, at(s), name) for s, name in [
+        ("Label:", "ABC-0001-alpha.md"), ("Span:", "ABC-0001-alpha.md"),
+        ("Span:", "ABC-0002-beta.md"), ("[fenced]", "ABC-0002-beta.md")]), out
+    assert "link already broken: %s:%d ../../nowhere.md" % (f, at("Already")) in out
+    assert f in git(repo, "diff", "--cached", "--name-only")
 
 
 # 7. the skill pages -------------------------------------------------------------------------

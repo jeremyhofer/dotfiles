@@ -75,6 +75,15 @@ file is there. The case's script changed, so its recorded reds no longer count: 
 
 ---
 
+## 2026-12-21 (`register clean-start` corrects the links it breaks in a frozen archive; nothing to do)
+
+Where `.doc-lint` lists a moved folder such as the closed entries under `frozen:`, the move left
+those files' text as it was. So their relative links broke. A frozen file that the move moves now has
+the markdown links the move breaks corrected. Nothing else in it changes. A frozen file that
+stays in place is left alone, as before.
+
+---
+
 ## 2026-12-21 (claude-message-stamp-hook: a time up to 60 minutes ahead on a message's first line is refused; nothing to do)
 
 No private-layer change. The base now wires a `PreToolUse` hook on `SendMessage`,

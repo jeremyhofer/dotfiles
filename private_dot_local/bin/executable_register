@@ -123,10 +123,12 @@ CLEAN-START. `clean-start --draft FILE [--dry-run [--write]] [--tag NAME]` makes
     from its `From` endings), and `<new id>/friction.md` where a map row sends an old standing
     entry with a `### Friction` list whole to a new one: its open lines, each with its number. It
     corrects each markdown link, code-span path and bare path to a moved file, in every tracked
-    markdown file outside the `.doc-lint` `frozen:` list. A path in a fenced block, in a frozen
-    file or in a file that is not markdown is left alone and printed with its file and line. A
-    code-span path in the draft that names no file from the repository root is tried from the
-    draft's folder, then the folder above it, and written from the root.
+    markdown file outside the `.doc-lint` `frozen:` list. A frozen file that the move itself
+    moves has only the markdown links the move breaks corrected. A path in a fenced block, a path
+    left as written in a frozen file, or one in a file that is not markdown is left alone and
+    printed with its file and line. A code-span path in the draft that names no file from the
+    repository root is tried from the draft's folder, then the folder above it, and written from
+    the root.
 
     The real run refuses, and writes nothing, in nine cases: a tracked file is changed or staged;
     the draft has a `--draft` finding; the tag (default `register-old-form`) is missing or not at
@@ -2111,9 +2113,18 @@ class CleanStart:
         hits.append((kind, n, path))
         return tok[:m.start()] + new + tok[m.start() + len(path):]
 
-    def fix_link(self, target, old_dir, new_dir, hits, n, src=None):
+    def moved_folder(self, rel):
+        """Where a folder under a moved folder goes with the files in it, or None."""
+        rel = rel.rstrip("/")
+        for src, dst in self.moved_dirs.items():
+            if rel.startswith(src + "/") and any(m.startswith(rel + "/") for m in self.moved):
+                return dst + rel[len(src):]
+        return None
+
+    def fix_link(self, target, old_dir, new_dir, hits, n, src=None, frozen=False):
         """A link's target, corrected for the move. `src` is the file the text came from, when
-        it is written into another file: an anchor-only link then names that file."""
+        it is written into another file: an anchor-only link then names that file. In a `frozen`
+        file, only a link that the move breaks is rewritten."""
         if target.startswith("#") and src is not None:
             if not src.is_relative_to(self.repo):
                 # A draft outside the repository: its heading is in no file the move writes.
@@ -2125,7 +2136,8 @@ class CleanStart:
         # A file name with a line suffix (`x.md:12`, `x.md:3-5`) is a path, not a URL scheme.
         line_ref = re.match(r"^([^:#]*\.[A-Za-z0-9]+)(:\d+(?:-\d+)?)$", target)
         if line_ref:
-            return self.fix_link(line_ref.group(1), old_dir, new_dir, hits, n, src) + line_ref.group(2)
+            return self.fix_link(line_ref.group(1), old_dir, new_dir, hits, n, src,
+                                 frozen) + line_ref.group(2)
         if re.match(r"^[a-z][a-z0-9+.-]*:|^#", target, re.I):
             return target
         path, _, anchor = target.partition("#")
@@ -2135,12 +2147,20 @@ class CleanStart:
             return target
         rel_old = abs_old.relative_to(self.repo).as_posix()
         moved = self.new_of(rel_old)
+        if frozen and moved is None:
+            moved = self.moved_folder(rel_old)
         abs_new = self.repo / moved if moved else abs_old
         if moved is None and old_dir == new_dir:
             return target
-        if not (abs_old.exists() or moved or rel_old.rstrip("/") in self.future_paths):
+        # A frozen file's link to a path that only the move makes was broken before it.
+        made = not frozen and rel_old.rstrip("/") in self.future_paths
+        if not (abs_old.exists() or moved or made):
             hits.append(("broken", n, target))
             return target
+        if frozen:
+            from_new = self.repo if path.startswith("/") else new_dir
+            if pathlib.Path(os.path.normpath(from_new / path.lstrip("/"))) == abs_new:
+                return target            # as written, it still resolves
         if path.startswith("/"):
             if moved is None:
                 return target            # from the root, so the file's own move changes nothing
@@ -2162,10 +2182,12 @@ class CleanStart:
             last = cm.end()
         return out + [("prose", text[last:])]
 
-    def fix_text(self, text, old_dir, new_dir, src=None):
+    def fix_text(self, text, old_dir, new_dir, src=None, frozen=False):
         """(text, hits): the text with each reference to a moved file corrected, and each
         reference found as (kind, line, path as written). A path in a fenced block is found as
-        `fence` and left as written: a fenced block holds a command or captured output."""
+        `fence` and left as written: a fenced block holds a command or captured output. In a
+        `frozen` text only link targets are corrected; a path in a code span or in bare text is
+        still found, and left as written."""
         out, fence, hits = [], None, []
         for n, line in enumerate(text.split("\n"), 1):
             fence, is_fence = fence_step(fence, line)
@@ -2179,8 +2201,8 @@ class CleanStart:
                 continue
             d = LINK_DEF.match(line)
             if d:
-                out.append(d.group(1) + self.fix_link(d.group(2), old_dir, new_dir, hits, n, src)
-                           + d.group(3))
+                out.append(d.group(1) + self.fix_link(d.group(2), old_dir, new_dir, hits, n, src,
+                                                      frozen) + d.group(3))
                 continue
             # A link is found first, since its text may hold a code span (`[`ABC-0001`](x.md)`);
             # a link that starts inside a code span is code, not a link.
@@ -2199,19 +2221,21 @@ class CleanStart:
                     label = "".join(re.sub(r"[^`\s]+", lambda t: self.fix_token(
                         t.group(0), "code", hits, n), x) if k == "code" else x
                         for k, x in self.split_code(seg.group(1)))
-                    res.append(label + self.fix_link(seg.group(2), old_dir, new_dir, hits, n, src)
-                               + seg.group(3))
-                elif kind == "code":
-                    res.append(re.sub(r"[^`\s]+", lambda t: self.fix_token(t.group(0), "code",
-                                                                           hits, n), seg))
+                    res.append((seg.group(1) if frozen else label) + self.fix_link(
+                        seg.group(2), old_dir, new_dir, hits, n, src, frozen) + seg.group(3))
+                    continue
+                if kind == "code":
+                    fixed = re.sub(r"[^`\s]+", lambda t: self.fix_token(t.group(0), "code", hits, n),
+                                   seg)
                 else:
-                    res.append(re.sub(r"\S+", lambda t: self.fix_token(t.group(0), "bare", hits, n),
-                                      seg))
+                    fixed = re.sub(r"\S+", lambda t: self.fix_token(t.group(0), "bare", hits, n),
+                                   seg)
+                res.append(seg if frozen else fixed)
             out.append("".join(res))
         return "\n".join(out), hits
 
     def plan_references(self):
-        frozen = self.frozen()
+        prefixes = self.frozen()
         finals = []
         listed = git_out(self.repo, "ls-files", "-z") or ""
         todo = [(p, self.moved.get(p, p)) for p in listed.split("\0") if p]
@@ -2219,16 +2243,22 @@ class CleanStart:
             full = self.repo / cur
             if not full.is_file() or full.is_symlink():
                 continue
+            frozen = cur.startswith(prefixes)
+            # The move breaks links in a file it moves, so those are corrected even when the
+            # file is frozen, and nothing else in it changes, line ends included.
+            links_only = frozen and cur in self.moved and cur.endswith(".md")
             try:
-                text = full.read_text(encoding="utf-8")
+                text = (full.read_bytes().decode("utf-8") if links_only
+                        else full.read_text(encoding="utf-8"))
             except (UnicodeDecodeError, OSError):
                 continue
-            fixed, hits = self.fix_text(text, full.parent, (self.repo / new).parent)
-            finals.append((new, fixed, cur.startswith(frozen) if frozen else False))
-            why = ("frozen" if frozen and cur.startswith(frozen) else
+            fixed, hits = self.fix_text(text, full.parent, (self.repo / new).parent,
+                                        frozen=links_only)
+            finals.append((new, fixed, frozen))
+            why = ("frozen" if frozen else
                    "not markdown" if not cur.endswith(".md") else None)
-            self.tally(new, hits, why, cur in self.moved)
-            if why is None and fixed != text:
+            self.tally(new, hits, why, cur in self.moved, links_only)
+            if (why is None or links_only) and fixed != text:
                 self.changed[new] = fixed
                 self.counts["ref_files"] += 1
         for rel in list(self.files):
@@ -2309,12 +2339,12 @@ class CleanStart:
                 if hit is not None:
                     self.stale.append((rel, n, hit, frozen))
 
-    def tally(self, rel, hits, why, archive):
+    def tally(self, rel, hits, why, archive, links_only=False):
         for kind, n, path in hits:
             if kind == "broken":
                 self.counts["left_broken"] += 1
                 self.broken.append((rel, n, path))
-            elif why or kind == "fence":
+            elif kind == "fence" or (why and not (links_only and kind == "link")):
                 reason = why or "fenced"
                 self.counts["left_" + reason.replace(" ", "_")] += 1
                 self.left.append((reason, rel, n, path))

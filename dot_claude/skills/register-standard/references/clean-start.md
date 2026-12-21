@@ -55,6 +55,9 @@ the old work in them. The human reads the draft in one sitting.
    - `--dry-run` prints the change, and what the real run would refuse, and writes nothing.
      `--dry-run --write` also renders the tree, unstaged, and is run in a scratch clone only.
    - It stages each path it moves, writes or corrects, by name. It sets no tag and makes no commit.
+   - A `.doc-lint` `frozen:` entry is a plain path prefix. A frozen file that stays is left as
+     it is. A frozen file that the move moves has only the markdown links the move breaks
+     corrected. What is left as written is printed.
    - The old register becomes an archive, `docs/register/old/`, with open and closed entries
      together. Nothing in them is rewritten but the links that the move breaks.
    - `docs/initiatives/` stays where it is, and nothing new goes into it. A new entry links to the
