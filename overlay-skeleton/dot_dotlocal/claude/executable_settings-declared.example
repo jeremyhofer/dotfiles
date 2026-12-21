@@ -20,6 +20,7 @@ cat <<EOF
 {
   "declared": {
     "sandbox": {
+      "enabled": true,
       "filesystem": {
         "allowWrite": [
           "~/.local/state/example-domain-tool"

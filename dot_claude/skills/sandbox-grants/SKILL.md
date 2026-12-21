@@ -83,8 +83,9 @@ it, and Claude Code saves each seat's approvals there.
 
 `sandbox-grants check` reads the deployed copy of the base's grants
 (`~/.local/share/dotfiles/sandbox-grants.json`), `~/.claude/settings.json` and the machine's managed
-settings. Exit 0 means every grant the base declares for a session is live and, in the user settings
-only, no write entry or key reaches a kept-out path. It does not read `sandbox.excludedCommands` or
+settings. Exit 0 means every grant the base declares for a session is live. It also means no write entry
+or key in the user settings reaches a kept-out path. Neither the user nor the managed `sandbox.enabled`
+leaves the sandbox off. It does not read `sandbox.excludedCommands` or
 `sandbox.allowUnsandboxedCommands` (a command run outside the sandbox writes anywhere), the session's
 working directory (a write root), managed settings' write entries, a repository's settings, a seat's
 launch file or `--add-dir`, so it does not show that no session can write a kept-out path. Each finding is one line:

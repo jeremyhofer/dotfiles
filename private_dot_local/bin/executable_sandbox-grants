@@ -688,7 +688,7 @@ def exposed(a, rows, settings):
             "rules, permissions.additionalDirectories, and the keys that open every path (sandbox.enabled, "
             "sandbox.filesystem.default and disabled, permissions.defaultMode); not read: sandbox.excludedCommands and "
             "sandbox.allowUnsandboxedCommands (a command run outside the sandbox can write any path), the session's "
-            "working directory, which is a write root, managed settings (read for sandbox.enabled only), repository "
+            "working directory, which is a write root, managed settings other than sandbox.enabled and the admin-required keys, repository "
             "settings files, a seat's launch file, --add-dir, any other source" % (len(kept), at, ", ".join(fc.FILE_TOOLS)))
     return lines, note
 
