@@ -6594,6 +6594,49 @@ def _show_head(fleet):
     return _presence(fleet, "show").out.splitlines()[0]
 
 
+# A compaction's resume turn is a `user` entry Claude Code writes. Its shape, with made-up text.
+def _compacted(ago):
+    """The boundary line and the resume entry of one compaction, AGO seconds back."""
+    at = _iso(time.time() - ago)
+    return [{"type": "system", "subtype": "compact_boundary", "isSidechain": False, "timestamp": at,
+             "compactMetadata": {"trigger": "auto"}},
+            {"type": "user", "isSidechain": False, "isCompactSummary": True, "isVisibleInTranscriptOnly": True,
+             "timestamp": at, "message": {"role": "user", "content": "Made-up summary of the earlier work."}}]
+
+
+def _held(fleet):
+    """What the fallback hold says of a `down` of alpha, its handoff pointer recorded before every prompt."""
+    _pointer_set_at(fleet, "alpha-canonical", int(time.time()) - 3700)
+    req = {"verb": "down", "name": "alpha-canonical"}
+    return fleet.q.check_human_recent(req, fleet.q.Pass(fleet.q.config()), Path("x"))
+
+
+def test_presence_a_compactions_resume_entry_alone_sets_no_mark_and_no_hold(fleet):
+    _seat_prompted(fleet, "alpha-canonical", "s-a", None, _compacted(60))
+    assert _present(fleet, "alpha-canonical") is None and _show_head(fleet) == "presence: none", \
+        "nobody typed a compaction's resume turn: %s" % fleet.fc("status").out
+    assert "user-active none" in _status_of(fleet, "alpha-canonical"), _status_of(fleet, "alpha-canonical")
+    assert _held(fleet) is None, "and it holds no down: %r" % _held(fleet)
+
+
+def test_presence_a_compaction_leaves_the_clock_at_the_typed_prompt(fleet):
+    _seat_prompted(fleet, "alpha-canonical", "s-a", 240, _compacted(10))
+    line = _status_of(fleet, "alpha-canonical")
+    assert "user-active 4m ago" in line and "present 4m" in line, "the clock stays at his prompt: %s" % line
+    held = _held(fleet)
+    assert isinstance(held, fleet.q.Wait) and "4m ago" in held, "and so does the hold: %r" % held
+
+
+def test_presence_a_typed_prompt_after_a_compaction_starts_the_clock(fleet):
+    _seat_prompted(fleet, "alpha-canonical", "s-a", None, _compacted(600))
+    assert _present(fleet, "alpha-canonical") is None, \
+        "no clock runs until he types: %s" % fleet.fc("status").out
+    _seat_prompted(fleet, "alpha-canonical", "s-a", None, _compacted(600) + [_typed(180)])
+    assert _present(fleet, "alpha-canonical") == 3, "his first prompt after it starts the clock: %s" % fleet.fc("status").out
+    held = _held(fleet)
+    assert isinstance(held, fleet.q.Wait) and "3m ago" in held, held
+
+
 def test_presence_one_mark_names_at_most_one_seat(fleet):
     _seat_prompted(fleet, "alpha-canonical", "s-a", 600)
     _seat_prompted(fleet, "beta-canonical", "s-b", 120)

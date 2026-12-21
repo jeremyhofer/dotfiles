@@ -704,6 +704,11 @@ The mark has two sources. One is the human's last typed prompt in each seat's tr
 its own `<request root>/<writer>/presence.jsonl`. The writer is the folder, never a field, as for a
 request. So a seat's own-folder grant is all it needs, and no session gains access.
 
+A compaction's resume turn is not a prompt. Claude Code writes it as a `user` entry marked
+`isCompactSummary`, and neither the mark nor the hold above counts it. So a compaction moves no clock,
+and the first prompt he types after it starts one. A `/compact` typed by hand moves no clock either,
+as no slash command counts.
+
 A seat's clock starts at a typed prompt or an accepted `set`. The mark is the seat whose clock started
 last. It ends 15 minutes after that start, or at a `clear` after it. The reader ignores each of these,
 and `presence show` names it:

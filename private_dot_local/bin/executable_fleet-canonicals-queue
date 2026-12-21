@@ -2470,7 +2470,8 @@ def transcript_tail(session_id: str) -> list[str] | None:
 def typed_prompt_text(e: dict) -> str:
     """The text of a transcript entry when a human typed it, else "". THE RULE, from the entries'
     shape and the worklog hook's own classification of a prompt: a main-thread `user` entry, not marked
-    meta, whose content is a string or a list of text blocks (a list holding a tool_result is a tool's
+    meta, not marked `isCompactSummary` (the turn Claude Code writes to resume the work after a
+    compaction: it is not a prompt, so it starts no clock and holds nothing), whose content is a string or a list of text blocks (a list holding a tool_result is a tool's
     answer, not a prompt), whose stripped text is not empty and does not open with a tag (`<cross-
     session-message`, `<task-notification>`, `<command-name>`, `<local-command-stdout>`, `<system-
     reminder>`) or with the prefix a delivered cross-session message carries. A HUMAN WHO TYPES A LINE
@@ -2478,7 +2479,7 @@ def typed_prompt_text(e: dict) -> str:
     unsafe direction, taken because no field separates a typed tag from a system one. A seat's kickoff,
     the launch prompt `up` and `refresh` compose (LAUNCH_PROMPT), is not counted: nobody typed it, and
     counting it read every freshly launched seat as one a human had just prompted."""
-    if e.get("type") != "user" or e.get("isSidechain") or e.get("isMeta"):
+    if e.get("type") != "user" or e.get("isSidechain") or e.get("isMeta") or e.get("isCompactSummary"):
         return ""
     content = (e.get("message") or {}).get("content")
     if isinstance(content, str):

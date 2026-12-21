@@ -222,9 +222,9 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     not the build `claude --version` reports (advisory: refresh the seat), and
                     `user-active Nm ago`: the age of the last prompt a human typed to it (`none`
                     when its transcript holds none, `?` when there is no transcript to read;
-                    a seat's own kickoff is not counted). The seat that holds the presence mark
-                    (`presence`, below) ends its line with `present Nm`, N the mark's age in whole
-                    minutes. A live ad hoc session (`request adhoc`
+                    a seat's own kickoff and a compaction's resume turn are not counted). The seat
+                    that holds the presence mark (`presence`, below) ends its line with `present Nm`,
+                    N the mark's age in whole minutes. A live ad hoc session (`request adhoc`
                     below) gets an ADHOC line, which does not change the exit status. A
                     staged handoff not yet placed gets a `handoff UNPLACED` line; one a newer
                     staged handoff names on its Supersedes line gets `handoff SUPERSEDED`,
@@ -575,10 +575,10 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     the presence mark: which seat the human is in now. It is read, not stored: from the
                     human's last typed prompt to each seat (its transcript), and from `set` and `clear`
                     records each writer appends to $FLEET_REQUESTS/<writer>/presence.jsonl (the writer
-                    is the folder). A seat's clock starts at a typed prompt or an accepted `set`; the
-                    mark is the seat whose clock started last, and ends 15 minutes after that start
-                    (or at a `clear` after it). A prompt to the director moves it there: the director
-                    is a seat for the mark. A seat sets or clears its own mark (one `set` for each
+                    is the folder). A compaction's resume turn is not a prompt. A seat's clock starts
+                    at a typed prompt or an accepted `set`; the mark is the seat whose clock started
+                    last, and ends 15 minutes after that start (or at a `clear` after it). A prompt to the
+                    director moves it there: the director is a seat for the mark. A seat sets or clears its own mark (one `set` for each
                     prompt of his, refused after that); a requester in request-any sets or clears any
                     seat's. A record dated ahead of the clock is ignored, and a link at presence.jsonl
                     reads as no records. `show` prints the live mark and each clock start it read, and
