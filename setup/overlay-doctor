@@ -703,15 +703,11 @@ def srcdir(tree, target):
     return rec(tree, "", True)
 
 
-def ext_parents(tree):
-    """Each parent directory an external implies, sorted, once each. An external (.chezmoiexternal.toml,
-    or .toml.tmpl) makes its instance create every parent of its target, with plain attributes unless
-    the source tree declares that directory itself. Those directories never appear in the tree, so the
-    overlay's clone into ~/.local/share/<name> made ~/.local 0755 against the base's private 0700, with
-    chezmoi asking to overwrite ~/.local on every apply and nothing here to see. Each key is a target
-    path; a templated key contributes the part before its first `{{`. YAML and JSON externals files
-    are not read."""
-    found = set()
+def ext_keys(tree):
+    """Each external's key, in file order, as (key, templated). A key is a target path; a templated
+    key is given as the part before its first `{{`, so its target is that text followed by something
+    unknown. Read from .chezmoiexternal.toml and .toml.tmpl; YAML and JSON externals files are not."""
+    keys = []
     key_re = re.compile(r'^' + SP + r'*\[' + SP + r'*"([^"]*)"' + SP + r'*\]' + SP + r'*$')
     for name in (".chezmoiexternal.toml", ".chezmoiexternal.toml.tmpl"):
         text = read_text(tree + "/" + name)
@@ -723,14 +719,29 @@ def ext_parents(tree):
                 continue
             k = m.group(1)
             if "{{" in k:
-                k = k.split("{{", 1)[0]
-                if k.endswith("/"):
-                    k = k[:-1]
-                k = k + "/x"
-            d = dirname(k)
-            while d and d != "." and d != "/":
-                found.add(d)
-                d = dirname(d)
+                keys.append((k.split("{{", 1)[0], True))
+            else:
+                keys.append((k, False))
+    return keys
+
+
+def ext_parents(tree):
+    """Each parent directory an external implies, sorted, once each. An external (.chezmoiexternal.toml,
+    or .toml.tmpl) makes its instance create every parent of its target, with plain attributes unless
+    the source tree declares that directory itself. Those directories never appear in the tree, so the
+    overlay's clone into ~/.local/share/<name> made ~/.local 0755 against the base's private 0700, with
+    chezmoi asking to overwrite ~/.local on every apply and nothing here to see. A templated key
+    contributes the part before its first `{{` (ext_keys)."""
+    found = set()
+    for k, templated in ext_keys(tree):
+        if templated:
+            if k.endswith("/"):
+                k = k[:-1]
+            k = k + "/x"
+        d = dirname(k)
+        while d and d != "." and d != "/":
+            found.add(d)
+            d = dirname(d)
     return sorted(found)
 
 
@@ -744,17 +755,20 @@ def all_dirs(tree):
 
 def find_destructive(root):
     """Everything under root named exact_*, remove_* or with _exact_ or _remove_ inside, in the
-    order `find` lists it; a `.git` is pruned, and a root that is itself a symlink is not entered."""
+    order `find` lists it. An entry below root whose name starts with a dot is skipped with all it
+    holds: chezmoi ignores every such source entry, so a stale worktree copy under .claude/ or a
+    `.git` deploys nothing. root itself is never skipped by its name, and a root that is itself a
+    symlink is not entered."""
     hits = []
 
     def rec(path, name, entered):
-        if path.endswith("/.git"):
-            return
         if (name.startswith("exact_") or "_exact_" in name or name.startswith("remove_")
                 or "_remove_" in name):
             hits.append(path)
         if entered:
             for e in scan(path):
+                if e.name.startswith("."):
+                    continue
                 rec(e.path, e.name, is_dir_nl(e))
 
     if os.path.lexists(root):
@@ -1128,16 +1142,52 @@ def cross_layer():
     out("\n")
     out("cross-layer safety (base <-> overlay):\n")
 
-    # (1) Destructive attributes anywhere (exact_/remove_) — the ONLY attrs that delete unmanaged
-    #     files. A stray exact_ on a co-owned dir (~/.local/bin, ~/.config) wipes the other layer +
-    #     real tools.
-    dz = find_destructive(BSRC) + find_destructive(OSRC)
-    if dz:
-        for d in dz:
-            out("  found       %s\n" % d)
-        xbad("'exact_'/'remove_' attribute present (above) — it deletes unmanaged files in its target "
-             "dir; forbidden on the co-owned home tree. Remove it, or confine it to a directory ONLY "
-             "this layer owns.")
+    # (1) Destructive attributes (exact_/remove_) — the ONLY attrs that delete unmanaged files. A
+    #     stray exact_ on a co-owned dir (~/.local/bin, ~/.config) wipes the other layer + real tools.
+    #     An entry is a conflict only when the OTHER layer manages its target or anything below it: a
+    #     file or directory it deploys, a directory an external implies, or an external's own key.
+    #     .chezmoiignore is not read here, so this can only over-report. An exact_ folder on a
+    #     directory only its own layer manages is how a withdrawn file there gets removed; it gets an
+    #     informational line instead.
+    for who, tree, other, otree in (("base", BSRC, "overlay", OSRC), ("overlay", OSRC, "base", BSRC)):
+        hits = find_destructive(tree)
+        if not hits:
+            continue
+        managed = set(t for t, _ in emit_targets(otree, False))
+        managed.update(t for t, _ in all_dirs(otree)[0])
+        prefixes = []
+        for k, templated in ext_keys(otree):
+            if templated:
+                prefixes.append(k)
+            else:
+                managed.add(k.rstrip("/"))
+        for path in hits:
+            rel = os.path.relpath(path, tree)
+            tgt = totarget(rel)[0]
+            name = basename(path)
+            attr = "exact_" if (name.startswith("exact_") or "_exact_" in name) else "remove_"
+            if tgt:
+                below = sorted(m for m in managed if m.startswith(tgt + "/"))
+                at = [tgt] if tgt in managed else []
+                # A templated key is its prefix followed by something unknown: count it whenever
+                # some completion of it could be the target or lie below it.
+                maybe = sorted(p + "{{...}}" for p in prefixes
+                               if (tgt + "/").startswith(p) or p.startswith(tgt + "/"))
+            else:
+                below, at, maybe = sorted(m for m in managed if m), [], sorted(p + "{{...}}" for p in prefixes)
+            seen = below + maybe + at
+            if not seen:
+                out("  ok          %s %s: %s on ~/%s, which only this layer manages\n"
+                    % (who, rel, attr, tgt))
+                continue
+            more = " (and %d more)" % (len(seen) - 1) if len(seen) > 1 else ""
+            if attr == "exact_":
+                harm = "It deletes what the %s does not manage there" % who
+            else:
+                harm = "It deletes ~/%s and what it holds" % tgt
+            xbad("%s %s: %s on ~/%s, where the %s manages ~/%s%s. %s, so the two layers undo each "
+                 "other on every apply. Remove the attribute, or confine it to a directory only the "
+                 "%s manages." % (who, rel, attr, tgt, other, seen[0], more, harm, who))
 
     # (2) Directory attribute conflicts on co-owned dirs (e.g. private_ vs plain -> 0700<->0755
     #     flip-flop). Seen on a machine as chezmoi asking, on every apply, to overwrite the

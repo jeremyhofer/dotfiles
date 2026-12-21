@@ -32,6 +32,20 @@ Entries are newest first.
 
 ---
 
+## 2026-12-20 (overlay-doctor: an `exact_` or `remove_` entry fails only over a target the other layer manages; nothing to do)
+
+No private-layer change. The cross-layer check flagged every `exact_` or `remove_` entry in either
+layer. So a private layer with an `exact_` folder failed the doctor on every machine. An entry now
+fails only when the other layer manages its target or a path below it. That covers a file, a
+directory, a parent an external implies, and an external's own key.
+
+The CONFLICT line names the entry and the other layer's path under it. An entry that does not fail
+gets an `ok` line. `.chezmoiignore` is not read for this check, so it can over-report but never
+under-report. An entry below a dot-named folder, such as a stale worktree copy under `.claude/`, is
+no longer reported, since chezmoi ignores it.
+
+---
+
 ## 2026-12-20 (the auto-compact window is pinned at 400k; the context cap and `--compact-pct` are retired; the context flags move below compaction; ACTION: remove the cap file)
 
 The base's `modify_settings.json` now declares `env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = "400000"` on every
