@@ -497,6 +497,8 @@ def _lock_refused(fl, make, tmp_target=None):
     assert not (lock.parent / "park-marks.json").exists(), "a mark was written under a refused lock"
     if tmp_target is not None:
         assert not tmp_target.exists(), "the lock's link was followed"
+    assert err.decode().count("refusing the park mark lock") == 1, err.decode()
+    assert p.returncode == 1, (p.returncode, out, err)
     return out.decode(), err.decode()
 
 
@@ -507,6 +509,13 @@ def test_a_symlinked_mark_lock_is_refused_by_the_wait(fl):
 
 def test_a_fifo_as_the_mark_lock_does_not_block_the_wait(fl):
     _lock_refused(fl, os.mkfifo)
+
+
+def test_a_hard_linked_mark_lock_is_refused_by_the_wait(fl):
+    other = fl.tmp / "mark-lock-other"
+    other.write_text("keep")
+    _, err = _lock_refused(fl, lambda lock: os.link(other, lock))
+    assert "2 links" in err and other.read_text() == "keep", err
 
 
 def test_an_unresolved_reader_wakes_once_on_a_park_and_never_at_the_start(fl, monkeypatch):

@@ -390,9 +390,9 @@ already had.
   refresh`, `fleet-wait`) and a requester folder's withdraw lock (`request cancel`, `follow`, the
   runner). Each is taken without blocking and waited for 2 s at most. Then the caller goes on
   without it and prints one stderr line. `fleet-wait` prints its header first.
-- The mark's lock file is now opened without following a symlink and without blocking. It is
-  refused unless it is a regular file. A link or a FIFO a seat planted under its name gets one
-  stderr line and no mark. Before, the link was followed, and a FIFO blocked the open for ever.
+- The mark's lock file is opened without following a symlink and without blocking. It is refused
+  unless it is a regular file with one link. A link, a hard link or a FIFO a seat planted under its
+  name gets one stderr line and no mark. Main has no such lock, so this adds none of the old risk.
 - A seat holding its own folder's withdraw lock had stopped every runner pass. The runner's systemd
   unit ends a pass after 15 minutes; a Mac's LaunchAgent has no limit. Another seat can now delay a
   mark 2 s, and it cannot write one. It can delay the runner 2 s for each requester folder whose
@@ -403,22 +403,26 @@ already had.
   stopped the runner's snapshot check, the presence guard, `follow` and `request refresh`. The same
   blocking read stopped every `fleet-canonicals` verb that reads the snapshot. All now read it the
   same way. A FIFO, a device or a file over the cap reads as unreadable.
+- `fleet-canonicals refresh` reads the snapshot twice more after it stops the old session, to wait
+  for a retaken one (`snapshot_taken_fresh`, `snapshot_state_fresh`). Both used a blocking open with
+  no size cap, so a FIFO there left the seat stopped and `refresh` hung. They now use the same
+  reader. A snapshot they refuse reads as not fresh, as an unreadable one did. They print nothing
+  for it, as the runner's read does not.
 - A transcript under a session id's name must be a regular file for `transcript_start` to read it.
   A session id the snapshot names must be a safe id before it reaches a glob.
 - Every seat may write the snapshot's folder, so the park signals warn, and they are not proof.
-- Four limits that no text above names.
-  - `fleet-wait` reads each JSON file it watches (the slot, the notification state, the snapshot)
-    as a regular file of at most 16 MiB. It opens the file without blocking. A FIFO or a larger
-    file reads as absent.
+- Three limits that no text above names.
+  - `fleet-wait` reads each JSON file it watches as a regular file of at most 16 MiB. These are the
+    slot, the notification state, the snapshot and the result files. It opens the file without
+    blocking. A FIFO or a larger file reads as absent.
   - The runner reads a result file through the same bounded reader as a request. A result over
     4 MiB reads as none.
   - The transcript readers refuse a session id that is not a safe one. The check comes before the id
     reaches a glob.
-  - The `fleet-canonicals` verbs read the snapshot with the same 16 MiB regular-file cap as the
-    runner.
 - **Upgrade effects.** A withdrawn file with an id over 128 characters gets one more audit line
-  after the upgrade, if it is still within its seven-day retention. The earlier lines were cut and
-  carry no sha256 to match. After that line it is recorded once.
+  after the upgrade, if it is still within its seven-day retention. The line main wrote for it
+  carries the whole id and no `id_sha256`. The check for a recorded withdrawal matches an id over
+  128 only by `id_sha256`. After the new line, which has the sha256, it is recorded once.
 - An ad hoc session named over 128 characters can be stopped only from a terminal. Only one
   launched before the upgrade can have such a name, since intake now refuses a requester of 102 or
   more characters.
@@ -426,23 +430,24 @@ already had.
   which is now `{"offset": ..., "ids": [...]}`, and reads on from there. It reads 64 KiB pieces,
   at most 8 MiB a poll. An audit shorter than the offset is read from its head. A wait with no
   mark offset yet starts at the audit's end, so it wakes only on a park served during it.
-- The queue streams the whole audit in 64 KiB pieces, and its readers' results are unchanged. In
-  both tools, a line over 64 KiB is skipped and counted on stderr.
+- The queue streams the whole audit in 64 KiB pieces. In both tools, a line over 64 KiB is skipped
+  and counted on stderr, so a reader no longer sees it. That is the one change to its results.
 - **The runner cuts each free-text field it copies into an audit line to 128 characters**, served or
   refused. That includes a message and a handoff path; the result file keeps them whole. A refusal's
   detail is cut to 2048 characters. A seat's long requests can no longer push other lines out of a read.
   The request's reason is in no audit line, only in the request and its result.
-- **The id and the name are never cut in an audit line.** Cutting them had two faults. A withdrawn
-  file with an id over 128 characters got a new audit line on every pass. An ad hoc name over 128
-  characters never matched the audit line that recorded its launch, so `request down` could not
-  stop it.
+- **The id and the name are never cut in an audit line.** Main cut them, which had two faults. A
+  withdrawn file with an id over 128 characters got a new audit line on every pass. An ad hoc name
+  over 128 characters never matched the audit line that recorded its launch, so `request down`
+  could not stop it.
   - Intake now refuses an id or a name over 128 characters (the `shape` check). `request` refuses
     it before queueing. `request adhoc` names the requester that makes the name too long: more
     than 101 characters.
   - That refusal is recorded once. Its line holds the id or name cut to 128 characters, marked
     `id_cut` or `name_cut`, with the whole text's sha256 (`id_sha256`, `name_sha256`).
   - A withdrawn file with such an id is recorded once. Its line holds the id cut and marked, as a
-    refusal's does, and the file is matched by that sha256.
+    refusal's does, and the file is matched by that sha256. A withdrawn short-id request a seat
+    wrote with a name over 128 characters gets its name cut and marked the same way.
   - The id a request tool makes keeps at most the first 104 characters of the name, so it is never
     over the cap. The request's own `name` field is whole.
 - Three smaller changes of this round, not named above:
@@ -456,9 +461,10 @@ already had.
     object for `seats`. It also goes absent when the seat's context reading is missing or out of
     range.
   - (b) goes absent when the seat has no session id, or an unsafe one. It also goes absent when the
-    session's transcript is missing or not a regular file.
-  - (d) goes absent when the context percent is out of range. It also goes absent when the park
-    text cannot be read as a regular file of at most 1 MiB.
+    session's transcript is missing or not a regular file, or no timestamp in it parses.
+  - (d) goes absent when the snapshot is missing, stale or unreadable, or the context percent is
+    missing or out of range. It also goes absent when the park text cannot be read as a regular
+    file of at most 1 MiB.
 - `fleet-wait` also wakes on a failed refresh's park line, which then says the seat may have no
   successor.
 - `follow` and `request refresh` mark the park line they printed only in the requester's own

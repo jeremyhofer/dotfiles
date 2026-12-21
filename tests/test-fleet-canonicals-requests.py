@@ -2072,6 +2072,18 @@ def test_a_fifo_as_the_mark_lock_is_refused_without_blocking(fleet):
     assert _mark(fleet) is None and r.out.count("refusing the park mark lock") == 1, (r, _mark(fleet))
 
 
+def test_a_hard_linked_mark_lock_is_refused_and_the_other_file_never_locked(fleet):
+    # A hard link to another file would be locked as if it were the seat's own, as withdraw_lock refuses.
+    folder = fleet.Q / HUB
+    folder.mkdir(parents=True, exist_ok=True)
+    other = fleet.Q.parent / "mark-lock-other"
+    other.write_text("keep")
+    os.link(other, folder / ".park-marks.lock")
+    r = fleet.call(fleet.q.mark_park_seen, HUB, "r-1", timer=False)
+    assert _mark(fleet) is None and r.out.count("refusing the park mark lock") == 1, (r, _mark(fleet))
+    assert "2 links" in r.out and other.read_text() == "keep", r.out
+
+
 @pytest.mark.parametrize("text", [
     "Parked early, below the context gate.",
     "Parked before the context gate, for the usage window.",
@@ -6112,6 +6124,18 @@ MUTANTS = [
      "            if not lock_bounded(lock_fd):\n",
      "            if False:\n",
      "test_two_writers_of_one_mark_keep_both_ids"),
+    ("park-mark-lock-open", "the mark's lock is opened with open(path, \"a\"): a link is followed",
+     "        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600)\n        st = os.fstat(fd)\n        if not stat.S_ISREG(st.st_mode):\n            raise OSError(errno.EPERM, \"not a regular file\")\n        if st.st_nlink > 1:\n            raise OSError(errno.EPERM, f\"it has {st.st_nlink} links (a hard link to another file)\")\n        return fd\n",
+     "        fd = os.dup(open(path, \"a\").fileno())\n        return fd\n",
+     "test_a_symlinked_mark_lock_is_refused_and_its_target_never_made"),
+    ("park-mark-lock-fifo", "the mark's lock is opened with open(path, \"a\"): a FIFO blocks it",
+     "        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600)\n        st = os.fstat(fd)\n        if not stat.S_ISREG(st.st_mode):\n            raise OSError(errno.EPERM, \"not a regular file\")\n        if st.st_nlink > 1:\n            raise OSError(errno.EPERM, f\"it has {st.st_nlink} links (a hard link to another file)\")\n        return fd\n",
+     "        fd = os.dup(open(path, \"a\").fileno())\n        return fd\n",
+     "test_a_fifo_as_the_mark_lock_is_refused_without_blocking"),
+    ("park-mark-lock-nlink", "a hard link to another file is locked as if it were the mark's own",
+     "        if st.st_nlink > 1:\n            raise OSError(errno.EPERM, f\"it has {st.st_nlink} links (a hard link to another file)\")\n        return fd\n",
+     "        return fd\n",
+     "test_a_hard_linked_mark_lock_is_refused_and_the_other_file_never_locked"),
     ("park-mark-lock-unbounded", "a seat holding the park mark's lock stops follow and request refresh",
      "            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n            return True",
      "            fcntl.flock(fd, fcntl.LOCK_EX)\n            return True",

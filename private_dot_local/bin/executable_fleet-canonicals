@@ -456,8 +456,10 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     reads the text from a file when the request is made (not with --message). An order
                     the start cannot deliver is reported as NOT delivered. It is recorded in the request
                     and its result; its audit line keeps its first 128 characters, as it keeps each
-                    free-text field it copies from a request (never an id or a name). --handoff (init only) is stored as an absolute path
-                    and run as `init --up --handoff <path>`, which makes its own checks on the file;
+                    free-text field it copies from a request (a requester too; an id or a name only in
+                    an intake refusal's line or a withdrawn file's, when over 128). --handoff (init
+                    only) is stored as an absolute path and run as `init --up --handoff <path>`, which
+                    makes its own checks on the file;
                     it too is recorded in the request, its result and (its first 128 characters) its
                     audit line.
                     --model, --effort and --compact-window (up or refresh) change ONE launch and are never
@@ -6746,12 +6748,12 @@ def cmd_adhoc(args: list) -> int:
 # ---- up ------------------------------------------------------------------------------------------
 
 def snapshot_taken_fresh() -> str:
-    """`jq -r '.takenAt // empty' $SNAPSHOT_FILE` read now, not from the copy read at the start."""
-    try:
-        with open(SNAPSHOT_FILE, "rb") as fh:
-            docs = parse_docs(fh.read())
-    except OSError:
+    """`jq -r '.takenAt // empty' $SNAPSHOT_FILE` read now, not from the copy read at the start. Read by
+    read_regular: a FIFO, a device or a file over the cap reads as "" (not fresh)."""
+    raw = read_regular(SNAPSHOT_FILE, SNAPSHOT_READ_MAX)
+    if raw is None:
         return ""
+    docs = parse_docs(raw)
     lines = []
     for doc in docs or []:
         if doc is None:
@@ -6765,12 +6767,12 @@ def snapshot_taken_fresh() -> str:
 
 
 def snapshot_state_fresh(name: str) -> str:
-    """`jq -r --arg n NAME '.seats[$n].state // "absent"' $SNAPSHOT_FILE` read now; "" where jq fails."""
-    try:
-        with open(SNAPSHOT_FILE, "rb") as fh:
-            docs = parse_docs(fh.read())
-    except OSError:
+    """`jq -r --arg n NAME '.seats[$n].state // "absent"' $SNAPSHOT_FILE` read now; "" where jq fails, or
+    where read_regular refuses the file (a FIFO, a device, over the cap)."""
+    raw = read_regular(SNAPSHOT_FILE, SNAPSHOT_READ_MAX)
+    if raw is None:
         return ""
+    docs = parse_docs(raw)
     lines = []
     for doc in docs or []:
         if doc is not None and not isinstance(doc, dict):

@@ -1871,6 +1871,51 @@ def run_helper(fx, func, *args, path=None):
     return R(p.returncode, p.stdout.rstrip("\n"))
 
 
+def run_helper_bounded(fx, func, *args, timeout=20):
+    """run_helper in its own process group with a bound: a call that blocks is killed and fails the
+    case, so a red run ends. Returns the helper's stdout, or None when it did not end in time."""
+    p = subprocess.Popen([sys.executable, "-c", HELPER_PY, str(TOOL), func, *map(str, args)], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=dict(fx.env),
+                         start_new_session=True)
+    try:
+        out, _ = p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        os.killpg(p.pid, signal.SIGKILL)
+        p.communicate(timeout=10)
+        return None
+    return out.rstrip("\n")
+
+
+@pytest.mark.parametrize("func,args", [("snapshot_taken_fresh", []), ("snapshot_state_fresh", ["alpha-canonical"])])
+def test_the_refresh_snapshot_reads_never_hang_on_a_fifo_and_read_it_as_not_fresh(fx, func, args):
+    # cmd_refresh reads the snapshot again after the old session stops. open(SNAPSHOT_FILE, "rb") blocks
+    # on a FIFO with no writer, so a seat that planted one left the seat stopped and `refresh` hung.
+    snap = Path(fx.env["FLEET_SNAPSHOT_FILE"])
+    good = run_helper_bounded(fx, func, *args)
+    chk(good not in (None, ""), "(control) a regular snapshot is read by %s" % func, "read %r" % good)
+    snap.unlink()
+    os.mkfifo(snap)
+    try:
+        out = run_helper_bounded(fx, func, *args)
+    finally:
+        with contextlib.suppress(OSError):
+            os.close(os.open(snap, os.O_WRONLY | os.O_NONBLOCK))
+        snap.unlink()
+    chk(out is not None, "%s ends on a FIFO at the snapshot" % func, "it did not end within 20 s")
+    chk(out == "", "%s reads a FIFO as not fresh" % func, "read %r" % out)
+
+
+@pytest.mark.parametrize("func,args", [("snapshot_taken_fresh", []), ("snapshot_state_fresh", ["alpha-canonical"])])
+def test_the_refresh_snapshot_reads_refuse_a_file_over_the_cap(fx, func, args):
+    # The runner reads the snapshot as a regular file of at most 16 MiB; so do these. A sparse file one
+    # byte over the cap holds no data and is cheap.
+    snap = Path(fx.env["FLEET_SNAPSHOT_FILE"])
+    with open(snap, "r+b") as fh:
+        fh.truncate(16 * 1024 * 1024 + 1)
+    out = run_helper_bounded(fx, func, *args)
+    chk(out == "", "%s reads a snapshot over 16 MiB as not fresh" % func, "read %r" % out)
+
+
 def test_file_mtime_returns_an_epoch(fx):
     r = run_helper(fx, "file_mtime", TOOL)
     chk(r.out.isdigit(), "file_mtime returns an epoch on this platform (GNU or BSD stat)", "file_mtime did not resolve an mtime here: %s" % r.out)

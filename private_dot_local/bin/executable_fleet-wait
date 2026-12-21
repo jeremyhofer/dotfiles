@@ -387,15 +387,19 @@ def park_entry(raw: bytes, cutoff: float) -> tuple[str, str] | None:
 def open_mark_lock(folder: Path) -> int:
     """The park mark's lock file in FOLDER, as a descriptor: opened without following a symlink
     (O_NOFOLLOW), without blocking (O_NONBLOCK, so a FIFO planted under its name never hangs the open)
-    and without truncating, then refused unless it is a regular file. The requester folder is the
-    seat's own, so the name may be a link or a FIFO it planted. A refusal says so on stderr and raises
+    and without truncating, then refused unless it is a regular file with one link (a hard link to
+    another file would be locked as if it were ours). The requester folder is the seat's own, so the
+    name may be a link or a FIFO it planted. A refusal says so on stderr and raises
     OSError; the wait then keeps no mark."""
     path = folder / PARK_MARK_LOCK
     fd = -1
     try:
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600)
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
             raise OSError(errno.EPERM, "not a regular file")
+        if st.st_nlink > 1:
+            raise OSError(errno.EPERM, f"it has {st.st_nlink} links (a hard link to another file)")
         return fd
     except OSError as exc:
         if fd >= 0:

@@ -64,9 +64,10 @@ directory $FLEET_STATE (default $XDG_STATE_HOME/fleet-canonicals) that every sea
                                   result is cut to AUDIT_FIELD_MAX (128) characters, so a seat's own
                                   files cannot make its lines long. The id and the name are never cut:
                                   intake refuses one over 128 characters, and that refusal's line holds
-                                  it cut, as does the line of a withdrawn file with such an id, each
-                                  with `id_cut` or `name_cut` and the whole text's sha256. It is read forward in 64 KiB pieces, and a line over 64 KiB
-                                  is skipped and counted on stderr
+                                  it cut, as does the line of a withdrawn file with such an id or name,
+                                  each with `id_cut` or `name_cut` and the whole text's sha256. It is
+                                  read forward in 64 KiB pieces, and a line over 64 KiB is skipped and
+                                  counted on stderr
 Served and cancelled requests and their results older than seven days are removed by the runner.
 
 CANCEL AND CLAIM ARE ONE RENAME EACH. The runner claims a request by renaming <id>.request.json to
@@ -1677,15 +1678,19 @@ def read_park_mark(folder: Path) -> tuple[set[str], int | None, bool]:
 def open_mark_lock(folder: Path) -> int:
     """The park mark's lock file in FOLDER, as a descriptor: opened without following a symlink
     (O_NOFOLLOW), without blocking (O_NONBLOCK, so a FIFO planted under its name never hangs the open)
-    and without truncating, then refused unless it is a regular file. The requester folder is the
-    seat's own, so the name may be a link or a FIFO it planted. A refusal says so on stderr and raises
+    and without truncating, then refused unless it is a regular file with one link (a hard link to
+    another file would be locked as if it were ours). The requester folder is the seat's own, so the
+    name may be a link or a FIFO it planted. A refusal says so on stderr and raises
     OSError; the mark is then not written, and fleet-wait wakes on the park as it arrives."""
     path = folder / PARK_MARK_LOCK
     fd = -1
     try:
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600)
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
             raise OSError(errno.EPERM, "not a regular file")
+        if st.st_nlink > 1:
+            raise OSError(errno.EPERM, f"it has {st.st_nlink} links (a hard link to another file)")
         return fd
     except OSError as exc:
         if fd >= 0:
@@ -3667,10 +3672,11 @@ ID_NAME_PART = IDENT_MAX - ID_FIXED
 def audit_ident(entry: dict, key: str, v) -> None:
     """Set ENTRY[KEY] to the id or name V as an audit line keeps it: WHOLE, never cut, since a reader
     matches an id or a name against the line (a withdrawn file's line, an ad hoc session's launch).
-    Intake refuses one over IDENT_MAX, and only two lines carry one cut, that refusal's and a withdrawn
-    over-cap id's: to IDENT_MAX
-    characters, marked `<key>_cut` and with the whole text's `<key>_sha256`, so a reader can tell it
-    from a whole one and two cut ones from each other."""
+    Intake refuses one over IDENT_MAX. Only two kinds of line carry one cut: that refusal's, and a
+    withdrawn file's (record_unrecorded_cancels), whose id, or whose name when a seat wrote a short-id
+    request with a long name, may be over the cap. Each is cut to IDENT_MAX characters, marked
+    `<key>_cut` and given the whole text's `<key>_sha256`, so a reader can tell it from a whole one
+    and two cut ones from each other."""
     if v is None or isinstance(v, (bool, int, float)):
         entry[key] = v
         return
