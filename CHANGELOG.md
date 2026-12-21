@@ -32,11 +32,38 @@ Entries are newest first.
 
 ---
 
-## 2026-12-21 (sessions are denied writes into `~/.cache/yay` and `~/.cache/mise/python/pyenv`; nothing to do)
+## 2026-12-21 (sessions are denied writes into `~/.cache/yay` and `~/.cache/mise/python/pyenv`; ACTION once on each Linux machine: empty both)
 
+- **ACTION, once, after the apply.** Sessions could write both folders until now. The deny keeps what
+  they hold, and yay and mise run it. No private-layer change.
+
+  Close the running sessions, then run this from a terminal. Each step empties a folder and keeps the
+  folder, so the deny always finds it. Where the apply said that either path is a symlink, look at the
+  link first.
+  - On Arch and the systems built on it:
+
+    ```sh
+    chmod -R u+w "$HOME/.cache/yay"
+    find "$HOME/.cache/yay" -mindepth 1 -delete
+    yay -Y --gendb
+    ```
+
+    It deletes yay's package clones, downloaded sources and built packages, so you can't downgrade
+    from those. It also deletes your edits to a build file, and `vcs.json`, yay's record of
+    development packages' commits. None of the deletion can be undone. yay clones a package again at its next install or update.
+    `--gendb` rebuilds the record. It takes each development package's newest commit as the one
+    installed, so rebuild any that you want brought up to date.
+  - On every Linux machine:
+
+    ```sh
+    find "$HOME/.cache/mise/python/pyenv" -mindepth 1 -delete
+    ```
+
+    It deletes mise's clone of pyenv. mise clones it again when it next needs it (read in mise
+    2026.11.14's source, not run). A Python that mise already built stays as it is.
 - The base's `permissions.deny` now denies every session writes into both folders, by a command or a
-  file tool. yay and mise later run what they hold, outside every sandbox, and every session may
-  write the rest of `~/.cache`.
+  file tool. yay and mise run what they hold outside every sandbox. They are two of the folders under
+  `~/.cache` with such content, and sessions may still write the others.
 - The rule on pyenv does not cover the folders above it. A new suite, `test-cache-deny-rename.py`,
   measures whether a command can rename one and make a new pyenv. It runs uncached, before each apply
   too, and aborts the apply where the result differs from the one it records. It skips where bwrap

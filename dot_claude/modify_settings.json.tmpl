@@ -70,7 +70,7 @@
 # writable.
 # Every session is denied writes into ~/.cache/yay and ~/.cache/mise/python/pyenv, by a command or a
 # file tool: yay and mise later run what those folders hold, outside every sandbox, and the base
-# grants every session ~/.cache. Claude Code adds an Edit deny to the sandbox's denyWrite too. Each
+# grants every session ~/.cache. They are two of the folders there with such content. Claude Code adds an Edit deny to the sandbox's denyWrite too. Each
 # folder has two rules: `/**` for what it holds, and the bare path for the name itself, which `/**`
 # leaves out of a file tool's match. run_after_create-sandbox-deny-dirs.sh.tmpl makes the folders.
 # A rule on pyenv does not cover the folders above it. tests/test-cache-deny-rename.py measures

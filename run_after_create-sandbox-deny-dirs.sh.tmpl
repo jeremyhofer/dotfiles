@@ -12,10 +12,13 @@
 {{ if hasKey .chezmoi "osRelease" }}{{ $release = .chezmoi.osRelease }}{{ end -}}
 set -u
 folder() {
+    if [ -h "$1" ]; then
+        echo "sandbox deny folders: $1 is a symlink and was left as it is; the deny may not cover what it points at" >&2
+    fi
     if [ -f "$1" ] && [ ! -h "$1" ] && [ ! -s "$1" ]; then
         rm -f "$1"
     fi
-    mkdir -p "$1" || echo "sandbox deny folders: $1 is not a folder and was left as it is" >&2
+    mkdir -p "$1" || echo "sandbox deny folders: could not make $1 a folder; what is there was left as it is" >&2
 }
 {{ if or (eq (get $release "id") "arch") (has "arch" (splitList " " (get $release "idLike" | toString))) -}}
 folder "$HOME/.cache/yay"

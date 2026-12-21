@@ -3,8 +3,8 @@
 # requires-python = ">=3.15"
 # dependencies = ["pytest==8.4.2"]
 # ///
-"""The folders under ~/.cache that no session may write, because a program later runs what they hold
-outside every sandbox: the base's permissions.deny rules in the composed user settings
+"""Two of the folders under ~/.cache whose content a program later runs outside every sandbox, which
+the base denies every session's writes to: the permissions.deny rules in the composed user settings
 (dot_claude/modify_settings.json.tmpl), and the apply step that makes the folders
 (run_after_create-sandbox-deny-dirs.sh.tmpl).
 
@@ -102,13 +102,42 @@ def test_the_apply_keeps_a_folder_and_what_it_holds(tmp_path):
     assert (home / YAY / "pkg").is_dir()
 
 
-def test_the_apply_leaves_a_file_with_content_says_so_and_goes_on(tmp_path):
+@pytest.mark.parametrize("folder, other", [(YAY, PYENV), (PYENV, YAY)])
+def test_the_apply_leaves_a_file_with_content_says_so_and_goes_on(tmp_path, folder, other):
+    # pyenv's is the script's last step, so there a failure that is not caught fails the apply.
+    home = tmp_path / "home"
+    (home / folder).parent.mkdir(parents=True)
+    (home / folder).write_text("someone's")
+    done = apply(tmp_path, "linux", {"id": "arch"}, home)
+    assert (home / folder).read_text() == "someone's" and str(home / folder) in done.stderr, done.stderr
+    assert (home / other).is_dir(), "the other folder is still made"
+
+
+@pytest.mark.parametrize("target", ["empty file", "folder", "nothing"])
+def test_the_apply_keeps_a_symlink_and_says_so(tmp_path, target):
     home = tmp_path / "home"
     (home / YAY).parent.mkdir(parents=True)
-    (home / YAY).write_text("someone's")
+    if target == "empty file":
+        (tmp_path / "target").touch()
+    elif target == "folder":
+        (tmp_path / "target").mkdir()
+    (home / YAY).symlink_to(tmp_path / "target")
     done = apply(tmp_path, "linux", {"id": "arch"}, home)
-    assert (home / YAY).read_text() == "someone's" and str(home / YAY) in done.stderr, done.stderr
-    assert (home / PYENV).is_dir(), "the other folder is still made"
+    assert (home / YAY).is_symlink(), "the link was removed"
+    assert "%s is a symlink" % (home / YAY) in done.stderr, done.stderr
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root writes a read-only folder")
+def test_the_apply_does_not_call_a_missing_folder_a_file(tmp_path):
+    home = tmp_path / "home"
+    (home / ".cache").mkdir(parents=True)
+    (home / ".cache").chmod(0o500)
+    try:
+        done = apply(tmp_path, "linux", {"id": "arch"}, home)
+    finally:
+        (home / ".cache").chmod(0o700)
+    assert "could not make %s" % (home / YAY) in done.stderr, done.stderr
+    assert "is not a folder" not in done.stderr, done.stderr
 
 
 if __name__ == "__main__":

@@ -83,8 +83,8 @@ is caught at the first apply, and by the suites before a commit.
 
 ## Cache folders the base denies writes to
 
-The base grants every session `~/.cache`. Two folders under it hold programs that run later outside
-every sandbox, so the base's `permissions.deny` denies every session writes into them:
+The base grants every session `~/.cache`. Some folders under it hold programs that run later outside
+every sandbox. The base's `permissions.deny` denies every session writes into two of the folders:
 
 | Folder | What runs from it |
 | :- | :- |
@@ -97,8 +97,8 @@ folder itself. A file tool reads the rules as gitignore patterns, where `/**` ma
 folder holds, so the bare rule covers the name.
 
 A deny on a folder does not cover the folders above it. On Linux, pyenv's rule is a read-only mount
-inside the writable `~/.cache`, so a command may be able to rename `~/.cache/mise` or
-`~/.cache/mise/python` and make a new `pyenv` at the old path. `tests/test-cache-deny-rename.py`
+inside the writable `~/.cache`. So a command may be able to rename `~/.cache/mise` or
+`~/.cache/mise/python`, and then make a new `pyenv` at the old path. `tests/test-cache-deny-rename.py`
 measures that rename on scratch mounts. Its recorded result is that the rename works, and it fails on
 a machine that measures otherwise. It skips in a session's sandbox, so run it from a terminal:
 
