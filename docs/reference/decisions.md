@@ -514,12 +514,19 @@ What it costs:
      Every link that a line stands for holds back its target, even when that line is held back
      itself. A target is a file or a folder, with each further link its path goes through. The rule
      is the same for a `.chezmoidata` link, a data-named link and a `.chezmoi*` link in a data
-     folder. It covers each link a `holds:` list stands for.
+     folder. It covers each link a `holds:` list stands for. It covers the source root's own link:
+     a `.chezmoidata.<format>` file, the `.chezmoidata/` folder, or a link inside that folder.
+
+     The root's link is a finding only while it holds something back. Alone it is a valid setup.
+     Its line says to keep the target. Its step moves the target to where the link is. Where a move
+     would leave a known link dangling, or take more than data, the step copies instead. A link that
+     chezmoi reads no data through gets an `unlink`.
 
      No finding at or below a held target is printed, nor a folder whose removal would take one.
-     Otherwise those lines would ask for files to go beside the link's `unlink`. The `unlink` is the
-     one step that leaves the target alone, so the rest waits for the run after it. Links that hold
-     each other are printed together, so something is printed while anything is held.
+     Otherwise those lines would ask for files to go beside the link's `unlink`. For a link below
+     the root, the `unlink` is the one step that leaves the target alone. So the rest waits for the
+     run after it.
+     Links that hold each other are printed together, so something is printed while anything is held.
 
      A link inside a git worktree or clone gets that checkout's move step in place of an `unlink`,
      on the exit-2 path too. Inside a `.chezmoidata/` folder, a folder whose first dot-led name

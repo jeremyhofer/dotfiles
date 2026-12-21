@@ -1383,6 +1383,17 @@ def test_pre_names_a_link_and_the_advice_for_it_keeps_the_links_target(rig):
     assert rig.run("pre").returncode == 0
 
 
+def test_pre_advice_for_the_roots_own_link_says_to_run_the_step_that_line_prints(rig):
+    nested(rig, "sub/.chezmoidata.yaml", "a: 1\n")
+    (rig.src / ".chezmoidata.yaml").symlink_to("sub/.chezmoidata.yaml")
+    out = rig.run("pre")
+    assert out.returncode == 1 and rig.nx_calls() == []
+    assert "keep its target" in out.stderr
+    assert not [ln for ln in out.stderr.splitlines() if ln.strip().startswith("sub/")], out.stderr
+    advice = out.stderr[out.stderr.index("Paths are relative"):]
+    assert "A link line for data of the source root itself: run the step it prints" in advice, advice
+
+
 def test_pre_blocks_on_a_link_to_a_nested_data_folder_in_the_tree_and_again_on_the_target_after_its_unlink(rig):
     root_data(rig)
     nested(rig, "real/.chezmoidata/x.yaml", "who: real\n")

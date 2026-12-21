@@ -1211,10 +1211,80 @@ def link_path(link: Path) -> list:
 
 class Finding:
     """One line of the guard's output. `at` is what the line's step acts on; `tree` says the step removes a
-    folder with what is in it; `links` are the links the line stands for, whose targets it holds back."""
+    folder with what is in it; `links` are the links the line stands for, whose targets it holds back.
+    `root` marks a link that is the source root's own data (root_data_links); `read` says that chezmoi
+    reads through it."""
 
-    def __init__(self, at: Path, text: str = "", tree: bool = False, links: tuple = ()):
+    def __init__(self, at: Path, text: str = "", tree: bool = False, links: tuple = (),
+                 root: bool = False, read: bool = False):
         self.at, self.text, self.tree, self.links = at, text, tree, list(links)
+        self.root, self.read = root, read
+
+
+def root_data_links(src: Path) -> list:
+    """[(link, read)] for each symlink that is the source root's own data: `.chezmoidata.<format>`, a
+    `.chezmoidata` folder, and every link inside that folder, real or linked. `read` is false where
+    chezmoi reads no data through the link (measured on v2.74.2): a format name that leads to a folder
+    (it fails), `.chezmoidata` that leads to a file, and inside the folder a link to a folder or a
+    dot-led path. A link with no target that can be reached is left out: it covers nothing."""
+    out = []
+    data = src / ".chezmoidata"
+    for p in sorted(src.iterdir()):
+        if p.is_symlink() and (p == data or is_data_format_name(p.name)) and os.path.exists(p):
+            out.append((p, p.is_dir() == (p == data)))
+    # A folder that holds the source is not walked: its link holds the whole tree already.
+    if data.is_dir() and not Path(os.path.realpath(src)).is_relative_to(os.path.realpath(data)):
+        def raise_it(e: OSError) -> None:
+            raise e
+
+        for dirpath, dirnames, filenames in os.walk(data, onerror=raise_it):
+            dirnames.sort()
+            for name in sorted(dirnames + filenames):
+                p = Path(dirpath) / name
+                if p.is_symlink() and os.path.exists(p):
+                    out.append((p, not p.is_dir() and chezmoi_reading(p.relative_to(src)) == "read"))
+    return out
+
+
+def root_link_line(src: Path, finding: Finding, chain: list, chains: list) -> str:
+    """The line of a root data link that holds something back: the link, its target, and the one step that
+    ends it. `chain` is its link_path, `chains` those of every other link the guard knows. The step moves
+    the target into the link's place only where that takes data alone and leaves no known link dangling;
+    otherwise it copies, and the old files are listed by the runs after it."""
+    real_src = Path(os.path.realpath(src))
+    link, end = finding.at, chain[-1]
+    rel = str(link.relative_to(src))
+    name = shlex.quote(rel)
+    head = (f"{rel} -> {end} (a link that is data of the source root itself: keep its target, remove nothing"
+            " at or below it")
+    if not finding.read or Path(os.path.realpath(link.parent)).is_relative_to(end):
+        return head + f" while the link is there. chezmoi reads no data through it, so {UNLINK_HOW % name})"
+    head += ". "
+
+    def moves() -> bool:
+        direct_in_tree = len(chain) == 1 and end.is_relative_to(real_src)
+        if not direct_in_tree or not Path(os.path.realpath(link.parent)).is_relative_to(real_src):
+            return False
+        inner = end.relative_to(real_src)
+        if checkout_note(src, inner / "x"):
+            return False
+        if any(p.is_relative_to(end) or end.is_relative_to(p) for c in chains for p in c):
+            return False
+        if end.is_dir():
+            return end.name == ".chezmoidata" and not any(
+                os.path.islink(os.path.join(d, n)) for d, ds, fs in os.walk(end) for n in ds + fs)
+        return is_data_format_name(end.name) or ".chezmoidata" in inner.parts[:-1]
+
+    if moves():
+        target = shlex.quote(str(end.relative_to(real_src)))
+        return head + f"To end this, move the target to where the link is: `unlink {name} && mv -- {target} {name}`)"
+    spare = rel + ".copy"
+    while os.path.lexists(src / spare):
+        spare += ".copy"
+    copy = shlex.quote(spare)
+    return head + (f"To end this, put a copy where the link is: `cp -RL {name} {copy} && unlink {name}"
+                   f" && mv -- {copy} {name}`. Then run again: the old files can be listed, and the root has"
+                   " a copy of its own)")
 
 
 def printed_findings(found: list) -> list:
@@ -1224,7 +1294,10 @@ def printed_findings(found: list) -> list:
     line calls "never its target". Links that hold each other (a link to a folder above it, or two into each
     other's folders) would leave no line at all, so they are printed together unless a link outside their
     circle holds one of them: a link's step is its `unlink`, which removes no file. So something is always
-    printed while anything is held. Returns [(finding, chain)], chain the link_path of a single link."""
+    printed while anything is held. A root data link (Finding.root) is a line only while it holds some
+    other finding back: it then holds that finding in every case, since removing it loses the root's data,
+    and it waits only for a link that no root data link holds. Returns [(finding, chain)], chain the
+    link_path of a single link."""
     chains = [[link_path(k) for k in f.links] for f in found]
     held = [{identity(p, False) for c in cs for p in c} for cs in chains]
     above = [{identity(a) for c in cs for p in c for a in p.parents} for cs in chains]
@@ -1241,21 +1314,27 @@ def printed_findings(found: list) -> list:
         ids = parent_ids(f.at.parent) | {own}
         holders.append({i for i, h in enumerate(held) if i != j and (h & ids or (f.tree and own in above[i]))})
 
+    roots = {j for j, f in enumerate(found) if f.root}
+    others = [j for j in range(len(found)) if j not in roots]
+    root_held = {j for j in others if holders[j] & roots}
+
     def all_holders(j: int) -> set:
         seen, todo = set(), [j]
         while todo:
-            for i in holders[todo.pop()] - seen:
+            for i in holders[todo.pop()] - roots - seen:
                 seen.add(i)
                 todo.append(i)
         return seen
 
-    closure = {i: all_holders(i) for i, f in enumerate(found) if f.links}
-    out = []
-    for j, f in enumerate(found):
-        printed = all(j in closure[i] for i in closure[j]) if f.links else not holders[j]
-        if printed:
-            out.append((f, chains[j][0] if chains[j] else []))
-    return out
+    closure = {i: all_holders(i) for i in others if found[i].links}
+    useful = {r for r in roots if any(r in holders[j] for j in others)}
+    printed = {r for r in useful if holders[r] - roots <= root_held}
+    for j in others:
+        if j not in root_held and (all(j in closure[i] for i in closure[j]) if found[j].links else not holders[j]):
+            printed.add(j)
+    if others and not printed:  # never exit 0 over a finding, nor exit 1 with no line
+        printed = useful or set(others)
+    return [(f, chains[j][0] if chains[j] else []) for j, f in enumerate(found) if j in printed]
 
 
 def shadowing_data(src: Path) -> list:
@@ -1316,7 +1395,10 @@ def shadowing_data(src: Path) -> list:
     <target> (a link to a file ...)` when it is found in the source tree, and as an unmarked entry of the link's
     line when it is below a linked folder (the link's `unlink` covers it). One rule holds back a link's target
     (printed_findings), for every link a line stands for: a `.chezmoidata` link, a data-named link, a
-    `.chezmoi*` link in a data folder, and each link a `holds:` list covers. The target may be a file or a
+    `.chezmoi*` link in a data folder, each link a `holds:` list covers, and the source root's own data
+    link (root_data_links: the `.chezmoidata.<format>` file, the `.chezmoidata/` folder, a link inside
+    it). The last has a line only while it holds a finding back (root_link_line).
+    The target may be a file or a
     folder, inside the source tree or above it, and it covers each further link the link's text goes through
     (link_path). No finding at or below a held target is printed, nor a folder whose removal would take one:
     printed beside the link's line they would tell the reader to remove what that line calls "never its target".
@@ -1495,10 +1577,14 @@ def shadowing_data(src: Path) -> list:
 
     of_a_link_line = {line: (link, target, entries) for link, (line, target, entries) in linked.items()}
     own_entries = {identity(f.at, False) for f in found}
+    found += [Finding(p, links=[p], root=True, read=read) for p, read in root_data_links(src)]
     lines = []
     for finding, chain in printed_findings(found):
         rel = finding.at.relative_to(src)
-        if finding in of_a_link_line:
+        if finding.root:
+            chains = [link_path(k) for f in found if f is not finding for k in f.links]
+            lines.append(root_link_line(src, finding, chain, chains))
+        elif finding in of_a_link_line:
             _, target, entries = of_a_link_line[finding]
             step = link_step(src, rel)
             rerun = f". {rerun_text(src, rel, RERUN_AFTER_UNLINK)}" if covers_tree(target) else ""
@@ -1584,8 +1670,9 @@ def pre() -> int:
             " own (a worktree: `git worktree move`; a clone: move the clone's folder as a plain folder, with no"
             " git command), so do not move it and do not delete files from it. A line `path -> target` names a link:"
             " run the `unlink` command it prints, never `rm -r` on the path with a trailing slash and never"
-            " anything on the target. A link line holds back what its target covers, so run the check again"
-            " after that step. Every other line: remove the file it names, or the folder if"
+            " anything on the target. A link line for data of the source root itself: run the step it prints, which"
+            " may move or copy the target, and remove nothing by hand. A link line holds back what its target"
+            " covers, so run the check again after that step. Every other line: remove the file it names, or the folder if"
             " it calls it a folder, nothing more. A folder may hold files of its own, so look in it first. A copy of the"
             " checkout's own data counts too."
             " Apply ABORTED, nothing was deployed.")

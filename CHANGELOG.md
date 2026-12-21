@@ -868,7 +868,8 @@ What else changed:
 
 - A link's target is held back, so no printed step can empty it. That covers a `.chezmoidata` link, a
   data-named link, and a `.chezmoi*` link in a data folder. It covers the links a `holds:` list stands
-  for. The target may be a file or a folder, and includes each further link its path goes through.
+  for. It covers the source root's own link, listed below. The target may be a file or a folder, and
+  includes each further link its path goes through.
 - No finding at or below a held target is printed. Nor is a folder whose removal would take one. The
   link's line stands, and the rest is listed by the run after its step. Both runs block the apply.
 - A link's line may add "Re-run after the unlink:". It then says that the target "may hold findings of
@@ -876,6 +877,18 @@ What else changed:
   when nothing below it is a finding. Chezmoi can still fail on what it holds.
 - Links that hold each other are printed together, or nothing would be listed. Two links into each
   other's folders are one example. A link's step removes no file.
+- The source root's own data can be a link too. That is a `.chezmoidata.<format>` file, the
+  `.chezmoidata/` folder, or a link inside that folder. The guard had listed a nested target of such a
+  link to remove, which loses the root's data. It now holds that target back and prints a new line.
+
+  The line names the link and its target, and says to keep the target. It prints one step that loses no
+  data. The step moves the target to where the link is, or copies it there when a move is unsafe.
+  After a copy, the next runs can list the old files. A link that chezmoi reads no data through gets
+  an `unlink`.
+
+  A root link is a valid setup when nothing at or below its target is a finding. It then gets no line.
+  Measured on chezmoi 2.74.2: it reads a root link in all five formats, a root folder link, and a file
+  link inside the folder. It reads no folder link and no dot-named link inside the folder.
 - An empty folder whose name starts with `.chezmoi`, inside a `.chezmoidata/` folder, is a finding.
   That holds for a real folder and one reached through a link, at any depth. A folder that holds a file
   keeps the one line of that file.
