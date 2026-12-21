@@ -3484,7 +3484,7 @@ def test_a_text_mains_tool_wrote_since_counts_as_the_newest_write(e):
 WROTE_PLAIN = "the tool wrote this path before, so HEAD may hold some or all of its private text"
 FLAGGED_LINE = ("the record flags this path (an older tool, which keeps one hash per path, may have written there), "
                 "so HEAD may hold a text of the tool's that the record lost; compare HEAD's file with the "
-                "private layer's text for this clone")
+                "history of the private layer's text for this clone")
 
 
 def test_a_text_lost_to_an_older_tool_and_held_by_head_gets_the_flagged_line(e):
@@ -3733,7 +3733,7 @@ def test_every_release_line_of_a_flagged_entry_says_what_stays(e, site):
     c, t = colleague_sequence(e, site)
     r = e.run()
     out = r.stdout + r.stderr
-    assert "compare HEAD's file with the private layer's text for this clone" in out, out
+    assert "compare HEAD's file with the history of the private layer's text for this clone" in out, out
     assert "may hold a text of the tool's that the record lost" in out, out
     assert (STAYS_GONE if site == "file-gone" else STAYS) in out, out
     assert "an older tool wrote there since" not in out, out    # an order that need not have happened
@@ -3795,6 +3795,25 @@ def test_an_entry_an_older_tool_dropped_from_record_json_is_flagged(e):
     assert e.run().returncode == 0
     assert v2_entry(e) == {"hashes": [sha("text A\n")], "released": False, "older_wrote": True}, record_v2(e)
     assert json.loads((e.state / "record.json").read_text())["files"] == {REL: sha("text A\n")}
+
+
+def test_a_deleted_record_json_flags_every_entry_the_mirror_holds(e):
+    e.clone()
+    e.text(body="text A\n")
+    assert e.run().returncode == 0
+    assert "older_wrote" not in v2_entry(e), record_v2(e)
+    (e.state / "record.json").unlink()
+    assert (e.state / "record.v2.json").exists()
+    assert e.run().returncode == 0
+    assert v2_entry(e) == {"hashes": [sha("text A\n")], "released": False, "older_wrote": True}, record_v2(e)
+
+
+def test_help_names_the_deleted_record_json_case_beside_the_stopped_run_case(e):
+    r = subprocess.run([sys.executable, str(TOOL), "--help"], env=e.env(), capture_output=True, text=True,
+                       stdin=subprocess.DEVNULL, timeout=60)
+    out = " ".join((r.stdout + r.stderr).split())
+    assert "stopped between its two saves" in out, out
+    assert "and so does deleting record.json: every entry the mirror holds is flagged" in out, out
 
 
 def test_a_record_json_that_matches_the_mirror_sets_no_flag(e):

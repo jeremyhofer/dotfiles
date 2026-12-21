@@ -192,14 +192,14 @@ it is left, and the run fails. The line says the file is not the tool's file or 
 and says to move it out of the clone. Where HEAD holds it, the file counts as the repository's own.
 The tool then releases the entry, leaves the file, and says HEAD may hold some or all of the tool's
 private text. For an entry flagged "older_wrote" it says instead that HEAD may hold a text of the
-tool's that the record lost, and to compare HEAD's file with the private layer's text for this clone.
+tool's that the record lost, and to compare HEAD's file with the history of the private layer's text for this clone.
 It can say only "may": the older tool keeps one hash per path, so no record says whether HEAD's file
 is a lost text or the repository's own. No such line gives a step on the file. Each says what stays:
 the file in the folder, loading (where the file is gone from the folder, that HEAD's file stays
 tracked), and the text in the history.
 The flag is a hint, not proof. It is not set where an older tool wrote and a later write restored the
 same hash (A, B, A). A save by a tool of fix 8 drops it. It can be set where no older tool wrote: a run
-of this tool that stopped between its two saves leaves record.json differing from the mirror. For a lost hash the tool writes, removes and overwrites
+of this tool that stopped between its two saves leaves record.json differing from the mirror, and so does deleting record.json: every entry the mirror holds is flagged. For a lost hash the tool writes, removes and overwrites
 nothing; the loss makes it more careful.
 To remove an entry by hand, remove it from the "files" of record.v2.json and leave "mirror". No grant of
 the base's or of the
@@ -244,10 +244,12 @@ HEAD_NOTE = (" (the file is the tool's own, and HEAD holds the tool's private te
 WROTE_NOTE = "; the tool wrote this path before, so HEAD may hold some or all of its private text"
 # The same where the entry is flagged (an older tool may have written to the path since): that tool
 # keeps one hash per path, so a text it wrote and replaced is lost to the record, and HEAD's file may be
-# that text or the repository's own. The tool cannot tell which; the line asks for a comparison.
+# that text or the repository's own. The tool cannot tell which; the line asks for a comparison. The
+# text it lost is an earlier version, and the private layer's text for the clone is the current one (or
+# withdrawn), so the comparison is with the history of that text.
 LOST_NOTE = ("; the record flags this path (an older tool, which keeps one hash per path, may have written "
              "there), so HEAD may hold a text of the tool's that the record lost; compare HEAD's file with the "
-             "private layer's text for this clone")
+             "history of the private layer's text for this clone")
 # What stays where the release leaves the file in the folder, and where it is gone from the folder.
 STAYS_FILE = "; the file stays where it is and keeps loading, and the history keeps any text HEAD holds"
 STAYS_GONE = "; HEAD's file stays tracked, and the history keeps any text it holds"
@@ -499,7 +501,6 @@ class Record(object):
         for rel in sorted(files):
             if rel not in ofiles and rel in mirror and not files[rel].get("older_wrote"):
                 files[rel]["older_wrote"] = True
-                self.dirty = True
         self.dirty = ofiles != self.mirror() or mirror != self.mirror() or (doc is None and bool(ofiles))
 
     def save(self):

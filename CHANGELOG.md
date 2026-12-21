@@ -71,8 +71,8 @@ tool dropped) and for every entry migrated from `record.json` alone. The flag is
 Why: the older tool keeps one hash per path, so a text it wrote and then replaced is lost to the
 record. The tool cannot tell whether HEAD's file at such a path is that text or the repository's own
 (a colleague's committed file, for one). For a flagged entry, the line that releases it now says HEAD
-may hold a text of the tool's that the record lost, and to compare HEAD's file with the private layer's
-text for this clone. No release line gives a step on the file: none says to untrack, move or delete it.
+may hold a text of the tool's that the record lost, and to compare HEAD's file with the history of the private
+layer's text for this clone (the lost text is an earlier version, not the current one). No release line gives a step on the file: none says to untrack, move or delete it.
 Each says what stays: the file in the folder, loading (where the file is gone from the folder, that HEAD's
 file stays tracked), and the text in the history. An entry only this tool wrote keeps the earlier line,
 with the same statement of what stays. Nothing is written, removed or overwritten for a hash the tool
@@ -82,7 +82,8 @@ file that is corrupt.
 
 A limit: the flag is a hint. It is not set where an older tool wrote and a later write restored the same
 hash (A, B, A), and a save by the tool of fix 8 drops it. It can be set where no older tool wrote: a run of
-this tool that stopped between its two saves leaves `record.json` differing from the mirror.
+this tool that stopped between its two saves leaves `record.json` differing from the mirror, and so does
+deleting `record.json`: every entry the mirror holds is flagged.
 
 ---
 

@@ -65,7 +65,7 @@ what it is for. **Before using one, read its `--help`**, or its entry in
 - `local-context-sync`: writes the private layer's `CLAUDE.local.md` texts into ignored clone roots
   (`--check`). The older tool keeps one hash per path in `record.json`. Of the hashes it wrote
   between two runs, only the last is kept. So the release line of an entry flagged as written to by it
-  says HEAD may hold a lost text, to compare with the private layer's text, and what stays; of any
+  says HEAD may hold a lost text, to compare with the history of the private layer's text, and what stays; of any
   other entry, that HEAD may hold some or all of the tool's text. It gives no step on the file.
 - `apply-status`: the dotfiles apply ledger (`wait --since T`). `launchagent-status`: on macOS, agents
   not loaded or stale (`reload`). `chezmoi-overlay`: runs the private chezmoi instance.

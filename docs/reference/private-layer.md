@@ -1222,7 +1222,8 @@ C. `record.v2.json` holds A and C, and B is lost.
 
 The flag is a hint, not proof. It is not set where an older tool wrote and a later write restored the same
 hash (A, B, A). A save by a tool of fix 8 drops it. It can be set where no older tool wrote: a run of this
-tool that stopped between its two saves leaves `record.json` differing from the mirror.
+tool that stopped between its two saves leaves `record.json` differing from the mirror, and so does
+deleting `record.json`: every entry the mirror holds is flagged.
 
 A lost text is not the tool's own, so the next run judges a file or blob that holds it as foreign or
 the repository's. A file in the folder that holds it is left, and the run fails. The line says the
@@ -1231,7 +1232,7 @@ holds it, the file counts as the repository's own.
 
 The tool then releases the entry, leaves the file, and says HEAD may hold some or all of the tool's
 private text. For an entry flagged `older_wrote` it says instead that HEAD may hold a text of the
-tool's that the record lost, and to compare HEAD's file with the private layer's text for this clone.
+tool's that the record lost, and to compare HEAD's file with the history of the private layer's text for this clone.
 It can say only "may": the older tool keeps one hash per path, so no record says whether HEAD's file is
 a lost text or the repository's own. No such line gives a step on the file. Each says what stays: the
 file in the folder, loading (where the file is gone from the folder, that HEAD's file stays tracked),
