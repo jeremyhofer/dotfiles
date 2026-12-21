@@ -894,7 +894,47 @@ def place_of(raw):
     return os.path.normpath(raw)
 
 
+_CANONICALS = []
+
+
+def canonicals():
+    """fleet-canonicals' module, loaded once from its file (beside this tool under its deployed name, then the
+    checkout's executable_ name, then PATH), or None when it is missing or does not load. --check takes the
+    platform's case decision from it (path_case_folds), so the finding cannot drift from the launch's refusal."""
+    if not _CANONICALS:
+        import importlib.machinery
+        import importlib.util
+        import shutil
+        mod = None
+        here = os.path.dirname(os.path.realpath(__file__))
+        for cand in (os.path.join(here, "fleet-canonicals"), os.path.join(here, "executable_fleet-canonicals"),
+                     shutil.which("fleet-canonicals")):
+            if cand and os.path.isfile(cand):
+                loader = importlib.machinery.SourceFileLoader("fleet_canonicals_for_decl", cand)
+                m = importlib.util.module_from_spec(importlib.util.spec_from_loader("fleet_canonicals_for_decl", loader))
+                try:
+                    loader.exec_module(m)
+                except (Exception, SystemExit):
+                    continue
+                if callable(getattr(m, "path_case_folds", None)):
+                    mod = m
+                    break
+        _CANONICALS.append(mod)
+    return _CANONICALS[0]
+
+
+def case_folds():
+    """True where paths compare without regard to case: fleet-canonicals' path_case_folds, which is macOS alone.
+    When fleet-canonicals cannot be loaded, True on every platform: a fold only adds findings, and the check
+    errs toward a finding rather than miss an overlap the launch refuses."""
+    fc = canonicals()
+    return True if fc is None else bool(fc.path_case_folds())
+
+
 def inside(path, tree):
+    """PATH equals TREE or lies inside it, compared case-folded where case_folds()."""
+    if case_folds():
+        path, tree = path.casefold(), tree.casefold()
     return path == tree or path.startswith(tree.rstrip("/") + "/")
 
 
@@ -903,7 +943,8 @@ def live_overlap_findings(rec):
     canonicalWrites) that equals a liveDataPaths path of any project or lies inside one. Every session's
     settings deny reading and writing a live-data path, and the sandbox leaves a folder that is also
     granted for writing readable, so fleet-canonicals refuses the launch; this reports it before. Compared as
-    places, and again with symlinks resolved where both paths exist. An entry another finding already
+    places, and again with symlinks resolved where both paths exist, and on macOS without regard to case, as
+    the launch compares them (case_folds, fleet-canonicals' own decision). An entry another finding already
     reports as invalid is skipped. A write folder that only CONTAINS a live-data path is no finding."""
     def strings(p, v, key):
         node = v.get(key) if isinstance(v, dict) else None

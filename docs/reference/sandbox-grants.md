@@ -128,7 +128,8 @@ inside one, and noted when it matches a folder that holds one. A trailing `/**` 
 it, as the sandbox does on Linux, where no other wildcard works in a write list. A write folder that contains a
 live-data path is not refused: the live-data path inside it is an empty mount, and `access` notes it. A
 record that `fleet-decl --live-data-paths` cannot read refuses the launch. `fleet-decl --check` reports the
-overlap of a record's own `canonicalData` and `canonicalWrites` paths as `[liveDataPaths-overlap]`; it does
+overlap of a record's own `canonicalData` and `canonicalWrites` paths as `[liveDataPaths-overlap]`, on macOS
+without regard to case too; it does
 not read a launch file's `allowWrite`, the launch directory or a glob, and `sandbox-grants check` and
 `overlay-doctor` do not compare the two lists, so those show at the next start of the seat.
 

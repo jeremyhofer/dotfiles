@@ -247,7 +247,8 @@ and `Write` tools ignore it and need a `permissions.deny` rule. So a launch does
   live-data path or one inside it (a trailing `/**` is the folder before it). It also refuses when
   `fleet-decl --live-data-paths` cannot read the record (exit 2); exit 1, none declared, refuses nothing. A write
   folder or glob that contains a live-data path is not refused, and `access` prints a note for each such pair.
-  `fleet-decl --check` reports a `canonicalData` or `canonicalWrites` overlap as `[liveDataPaths-overlap]`. Every
+  `fleet-decl --check` reports a `canonicalData` or `canonicalWrites` overlap as `[liveDataPaths-overlap]`, on
+  macOS without regard to case too, taking that decision from `fleet-canonicals`. Every
   verb that starts a seat (`up`, `init`, `refresh`, `resume`, a queued request) comes through this one check.
 - It appends all of this to the seat's launch file and the request-queue grants, and replaces nothing. A record in
   which no seat declares either key gives the settings it gave before.
