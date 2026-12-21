@@ -126,11 +126,11 @@ path of its deepest existing parent, so a symlinked parent is followed. A hit is
 with a trailing `/**`, so a deny with any other wildcard clears nothing. A deny clears a hit only from an
 entry equal to it or broader: an entry strictly inside the deny stays a hit. That is the worst-case
 reading, provisional, and it can only over-report. A deny is compared as written and through the real
-path of a symlinked parent. A form it cannot resolve (a file-tool rule written bare, with `./` or with
-one leading slash `/x`, which in the user settings is `~/.claude/x`; `Edit(~user/x)`; a relative added
-directory; an entry that is not a string) is reported as its own EXPOSED line, naming the rule and the
-settings file. Its place is unknown, so no deny clears it, except a bare rule, which a deny for its source
-over every kept-out path drops. Each key that opens every path is its own EXPOSED
+path of a symlinked parent. Some forms cannot be resolved: a file-tool rule written bare, with `./` or
+with one leading slash `/x` (in the user settings `~/.claude/x`), `Edit(~user/x)`, a relative added
+directory, an entry that is not a string. Each is its own EXPOSED line, naming the rule and the settings
+file. Its place is unknown, so no deny clears it. A bare rule is the exception: a deny for its source over
+every kept-out path drops it. Each key that opens every path is its own EXPOSED
 line too: `sandbox.enabled` false, `sandbox.filesystem.default` "allow", `sandbox.filesystem.disabled`
 true, `permissions.defaultMode` "bypassPermissions". Globs are matched with `fleet-canonicals`' matcher,
 which the tool loads from that file; when that file is missing or does not load, the other lines still

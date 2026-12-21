@@ -286,9 +286,9 @@ Rules the merge imposes:
   `sandbox.excludedCommands` and `sandbox.network.allowedDomains` the merge joins the base's entries
   and the fragment's, base first, an entry both declare kept once, and the join replaces the live
   array. So list only this domain's own grants here, never the base's; a grant added by hand to the
-  live file is reverted on the next apply ([`sandbox-grants.md`](sandbox-grants.md)). A write entry
-  here that reaches a path the base marks `keptOut` in `.chezmoidata/sandbox-grants.toml` is reported
-  by `sandbox-grants check` as `EXPOSED`. Narrow it here. Delete a file-tool allow rule, such as
+  live file is reverted on the next apply ([`sandbox-grants.md`](sandbox-grants.md)). `sandbox-grants
+  check` reports as `EXPOSED` a write entry here that reaches a path marked `keptOut` in
+  `.chezmoidata/sandbox-grants.toml`. Narrow it here. Delete a file-tool allow rule, such as
   `Edit(...)` or `Write(...)`, from the live file as well, because the apply only appends to it.
 - **`permissions.deny` is joined with the base's.** The base denies the file tools every `.jsonl`
   file under `~/.claude/projects`, the session transcripts, which a resume loads. The merge joins

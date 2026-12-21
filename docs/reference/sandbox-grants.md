@@ -187,9 +187,9 @@ sandbox-grants list --all
   permissions page says that in the user settings `/x` is `~/.claude/x`. The check reports the form
   rather than resolve it, so it is written as the path it means. Each is reported as its own `EXPOSED`
   line, naming the rule, the user settings file it lives in and the reason, and is not passed as safe.
-  Its place is unknown, so it may lie inside a deny, and no deny clears it. The one exception is a bare
-  rule, which allows every path and so is broader than any deny: a deny for its source over every
-  kept-out path drops it. To clear one, write it as a `~/` or `//` path.
+  Its place is unknown, so it may lie inside a deny, and no deny clears it. A bare rule is the exception.
+  It allows every path, so it is broader than any deny, and a deny for its source over every kept-out
+  path drops it. To clear one, write it as a `~/` or `//` path.
 
   **Keys that open every path.** When a `keptOut` row exists, each of these in the user settings is its own
   `EXPOSED` line, whatever else clears: `sandbox.filesystem.default` set to `"allow"`,
