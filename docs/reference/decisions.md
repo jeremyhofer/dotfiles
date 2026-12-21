@@ -489,10 +489,13 @@ What it costs:
    through `wt remove`, never `rm`.
 2. The worktree directory has to be in the repo's `.gitignore`, or tools that walk the tree meet a
    second copy of the repo. Nx fails to load its plugins.
-3. chezmoi reads `.chezmoidata` in every directory under its source root. In this repo that means a
-   worktree on an older base can replace the checkout's data during an apply. It happened on
-   2026-12-02 and the sandbox grants rendered one row short. The check before an apply now refuses
-   it.
+3. `chezmoi data` and `chezmoi execute-template` read `.chezmoidata` in every directory under the
+   source root, a worktree's included, and a worktree on an older base replaced the checkout's
+   data. It happened on 2026-12-02, in a test suite that rendered from the live source root: the
+   sandbox grants rendered one row short. An apply never reads a worktree, since chezmoi's apply
+   walks no dot folder whose name does not start with `.chezmoi`. So the suites render from a copy
+   of the tracked files, and a test that runs on each machine before each apply pins that behavior.
+   The check before an apply still refuses nested data below a plain folder.
 4. On btrfs, `.claude/worktrees` is its own subvolume, so snapshots skip worktrees. The trade is
    that uncommitted work in a worktree can't be restored from a snapshot, so I commit early.
 5. worktrunk has one maintainer and isn't 1.0 yet, so the version is pinned and I watch it.

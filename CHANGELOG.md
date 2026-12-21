@@ -32,6 +32,34 @@ Entries are newest first.
 
 ---
 
+## 2026-12-21 (the nested-data guard skips a worktree; suites render from a copy; nothing to do)
+
+Nothing to do after the apply. `apply-suites.py pre` and `nested-data` no longer refuse an apply for
+a worktree under `.claude/worktrees/` or `.worktrees/` whose `.chezmoidata` differs from the
+checkout's. They walk no dot folder whose name does not start with `.chezmoi`.
+
+Why: chezmoi's apply path (`managed`, `cat`, `diff`, `apply`) enters no such folder, so it never
+read a worktree's data (measured on v2.74.2). Only `chezmoi data` and `chezmoi execute-template` do.
+The 2026-12-02 incident, behind the guard's first entry, was a suite that rendered with
+`execute-template` from the live source root, not an apply. Nested data below any other folder is
+still refused, in both forms (`sub/.chezmoidata.<fmt>` and `sub/.chezmoidata/<file>`).
+
+What defends it:
+
+- Every suite that renders with chezmoi now gives it a copy of the tracked files
+  (`tests/source_copy.py`; a shell suite runs `python3 tests/source_copy.py ROOT DEST`), so a
+  worktree cannot make a suite pass or fail.
+- `tests/test-chezmoi-skips-worktrees.py` runs in the fast tier, so `pre` runs it before each apply.
+  It builds a fixture whose worktree folders hold data, a template, a script, a remove file, an
+  external and a `dot_` file, and checks that `chezmoi managed` lists none of them and `chezmoi cat`
+  renders the root's value, with a nested `sub/.chezmoidata.yaml` as the positive control. It prints
+  the chezmoi version it ran with, and notes in one line if `data` or `execute-template` stop
+  reading a worktree. `chezmoi --version` is an input of every suite's cache, so an upgrade re-runs
+  it. If it fails after an upgrade, that chezmoi reads worktrees again: revert the guard's
+  narrowing before the next apply.
+
+---
+
 ## 2026-12-20 (`sandbox-grants check` reads a `/x` rule as `~/.claude/x` and reports the sandbox off as EXPOSED; ACTION if the user settings lack `sandbox.enabled: true`)
 
 This entry amends the earlier `EXPOSED` entry of the same date. A file-tool rule written with one leading

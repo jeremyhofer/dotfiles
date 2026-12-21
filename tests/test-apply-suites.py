@@ -1204,10 +1204,11 @@ def test_a_dirty_source_is_recorded_dirty(rig):
     assert rig.ledger()[0][2].endswith("-dirty")
 
 
-# chezmoi reads every .chezmoidata file and .chezmoidata/ directory BELOW the source root too, and a
-# later one replaces an earlier one's lists: a worktree under .claude/worktrees on an older base put
-# its sandbox grants in place of the checkout's (2026-12-02). Pre refuses a nested data file that is
-# not byte-identical to the checkout's file at the same relative path.
+# An apply reads every .chezmoidata file and .chezmoidata/ directory BELOW the source root too, outside
+# a dot folder not named .chezmoi*, and a later one replaces an earlier one's lists. Pre refuses a
+# nested data file that is not byte-identical to the checkout's file at the same relative path. A
+# worktree under .claude/worktrees or .worktrees is not read by an apply, so pre passes it (only
+# `chezmoi data` and `execute-template` read it, which is why the suites render from a copy).
 
 def nested(rig, rel: str, text: str) -> Path:
     p = rig.src / rel
@@ -1221,20 +1222,33 @@ def root_data(rig):
     nested(rig, ".chezmoidata/grants.toml", "x = [1, 2]\n")
 
 
-def test_pre_passes_a_nested_worktree_whose_data_matches_the_checkout(rig):
+@pytest.mark.parametrize("folder", ["somewhere", ".claude/worktrees/w", ".worktrees/w"])
+def test_pre_passes_nested_data_that_matches_the_checkout(rig, folder):
     root_data(rig)
-    nested(rig, ".claude/worktrees/w/.chezmoidata.yaml", "a: 1\n")
-    nested(rig, ".claude/worktrees/w/.chezmoidata/grants.toml", "x = [1, 2]\n")
+    nested(rig, f"{folder}/.chezmoidata.yaml", "a: 1\n")
+    nested(rig, f"{folder}/.chezmoidata/grants.toml", "x = [1, 2]\n")
     out = rig.run("pre")
     assert out.returncode == 0, out.stderr
     assert len(rig.nx_calls()) == 1
 
 
 @pytest.mark.parametrize("rel,text", [
-    (".claude/worktrees/w/.chezmoidata/grants.toml", "x = [1]\n"),    # a list an older base had
-    (".claude/worktrees/w/.chezmoidata.yaml", "a: 2\n"),              # the root file, changed
-    (".claude/worktrees/w/.chezmoidata/new.toml", "y = 1\n"),         # no counterpart at all
-    ("somewhere/deeper/.chezmoidata/grants.toml", "x = [1]\n"),       # not only under worktrees
+    (".claude/worktrees/w/.chezmoidata/grants.toml", "x = [1]\n"),
+    (".worktrees/w/.chezmoidata.yaml", "a: 2\n"),
+])
+def test_pre_passes_a_worktree_whose_data_differs_since_an_apply_never_reads_it(rig, rel, text):
+    root_data(rig)
+    nested(rig, rel, text)
+    out = rig.run("pre")
+    assert out.returncode == 0, out.stderr
+    assert len(rig.nx_calls()) == 1
+
+
+@pytest.mark.parametrize("rel,text", [
+    ("wt/w/.chezmoidata/grants.toml", "x = [1]\n"),                   # a list an older base had
+    ("wt/w/.chezmoidata.yaml", "a: 2\n"),                             # the root file, changed
+    ("wt/w/.chezmoidata/new.toml", "y = 1\n"),                        # no counterpart at all
+    ("somewhere/deeper/.chezmoidata/grants.toml", "x = [1]\n"),       # not only one folder
 ])
 def test_pre_refuses_nested_data_that_would_change_what_the_apply_renders(rig, rel, text):
     root_data(rig)

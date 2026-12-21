@@ -1060,16 +1060,21 @@ def shadowing_data(src: Path) -> list:
     as "<path> (<why>)", relative to src.
 
     chezmoi reads a `.chezmoidata.<format>` file and every file in a `.chezmoidata/` directory not
-    only at the source root but in every directory below it, .chezmoiignore notwithstanding, and a
-    file read later replaces an earlier one's lists. A worktree under .claude/worktrees is such a
-    directory, read after the root's own `.chezmoidata` (`.claude` sorts after it), so a worktree on
-    an older base deployed its sandbox grants in place of the checkout's (2026-12-02; the suite
-    test-sandbox-grants.py caught it only because its own inputs had changed). A nested file
-    byte-identical to the root's file at the same relative path changes nothing; any other does.
+    only at the source root but in every directory it walks below it, .chezmoiignore
+    notwithstanding, and a file read later replaces an earlier one's lists. An apply walks no dot
+    folder whose name does not start with `.chezmoi` (sourcestate.go, measured on v2.74.2 and
+    pinned by tests/test-chezmoi-skips-worktrees.py), so a worktree under `.claude/worktrees/` or
+    `.worktrees/` is never read by an apply (`managed`, `cat`, `diff`, `apply`) and is not walked
+    here. `chezmoi data` and `chezmoi execute-template` DO read it: that is how, on 2026-12-02
+    (commit fecd173), a suite that rendered from the live source root got the grants of a worktree
+    on an older base in place of the checkout's. Those suites now render from a copy of the tracked
+    files (tests/source_copy.py), which holds no worktree. A nested file byte-identical to the
+    root's file at the same relative path changes nothing; any other does.
     .git and node_modules are not walked: chezmoi does not read them as source."""
     found = []
     for dirpath, dirnames, filenames in os.walk(src):
-        dirnames[:] = sorted(d for d in dirnames if d not in (".git", "node_modules"))
+        dirnames[:] = sorted(d for d in dirnames if d not in (".git", "node_modules")
+                             and (not d.startswith(".") or d.startswith(".chezmoi")))
         here = Path(dirpath)
         if here == src:
             continue
@@ -1120,11 +1125,11 @@ def pre() -> int:
         return 0
     shadows = shadowing_data(SRC)
     if shadows:
-        say("pre-apply", "chezmoi reads every .chezmoidata below the source root, and these would"
-            " replace this checkout's data with their own:\n  " + "\n  ".join(shadows)
-            + "\n  Remove each worktree that holds one, or bring its branch up to date with main"
-            " (data files identical to the checkout's change nothing). Apply ABORTED, nothing was"
-            " deployed.")
+        say("pre-apply", "chezmoi reads every .chezmoidata below the source root outside a dot folder,"
+            " and these would replace this checkout's data with their own:\n  " + "\n  ".join(shadows)
+            + "\n  Remove each folder that holds one (a worktree kept outside a dot folder is one),"
+            " or bring its branch up to date with main (data files identical to the checkout's"
+            " change nothing). Apply ABORTED, nothing was deployed.")
         refuse("nested chezmoi data would replace the checkout's: " + "; ".join(shadows), None)
         return 1
     env = hook_env()
